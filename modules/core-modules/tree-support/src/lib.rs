@@ -32,12 +32,13 @@
 //!    `crates/slicer-gcode/src/emit.rs` selects `;TYPE:Support interface` and
 //!    `support_interface_speed`.
 //!
-//! # Speed normalization
+//! # Speed
 //!
-//! All extrusion speeds are normalized relative to a base speed:
-//! `speed_factor = configured_speed / BASE_SPEED` where `BASE_SPEED = 50.0`.
-//! The configured speed is read from the `support_speed` config key at
-//! `from_config` and stored as `self.support_speed`.
+//! Support paths carry the neutral `speed_factor = 1.0`. The host emitter
+//! resolves the absolute feedrate per role from the same raw keys
+//! (`support_speed` for `SupportMaterial`, `support_interface_speed` for the
+//! interface roles), so dividing by a module-private base here multiplied a
+//! configured speed twice (wayfinder ticket 168, the ticket-134 contract).
 
 #![warn(missing_docs)]
 #![warn(unused_imports)]
@@ -52,9 +53,6 @@ use slicer_sdk::slicer_module;
 use slicer_sdk::traits::{LayerModule, PaintRegionLayerView, SupportPaintPolicy};
 use slicer_sdk::views::SliceRegionView;
 use slicer_sdk::LayerCollectionBuilder;
-
-/// Default base speed used for normalizing speed factors (mm/s).
-const BASE_SPEED: f32 = 50.0;
 
 /// Required read of a `percent`-declared key's raw magnitude.
 ///
@@ -83,8 +81,6 @@ fn required_percent_magnitude(config: &ConfigView, key: &str) -> Result<f32, Mod
 pub struct TreeSupport {
     /// Whether support generation is enabled.
     enabled: bool,
-    /// Support print speed in mm/s.
-    support_speed: f32,
     /// Extrusion line width in millimeters.
     line_width: f32,
     /// Resolved interface flow ratio as a percentage.
@@ -306,8 +302,6 @@ impl LayerModule for TreeSupport {
         // stale in-code literal (the pre-migration fallbacks).
         let enabled = config.require_bool("enable_support")?;
 
-        let support_speed = config.require_float("support_speed")? as f32;
-
         // Required read (packet 06): `nozzle_diameter` is `float` in the
         // manifest with a seeded 0.4 default (matching the registry's
         // existing declarers), so absence is a contract violation, not a
@@ -352,7 +346,6 @@ impl LayerModule for TreeSupport {
 
         Ok(Self {
             enabled,
-            support_speed,
             line_width,
             interface_flow_percent,
             wall_loops,
@@ -375,7 +368,9 @@ impl LayerModule for TreeSupport {
             return Ok(());
         }
 
-        let speed_factor = self.support_speed / BASE_SPEED;
+        // Neutral: the host emitter selects `support_speed` /
+        // `support_interface_speed` as the per-role base (ticket 168).
+        let speed_factor = 1.0;
         for region in regions {
             let z = region.z();
             // F-7: interface roles are pitched by canonical

@@ -23,6 +23,7 @@ property_testing = []
 slicer-sdk = { path = "../../../crates/slicer-sdk", features = ["test", "property_testing"] }
 proptest = { workspace = true }
 slicer-wasm-host = { path = "../../../crates/slicer-wasm-host" }
+slicer-gcode = { path = "../../../crates/slicer-gcode" }
 toml = "0.8"
 
 [[test]]

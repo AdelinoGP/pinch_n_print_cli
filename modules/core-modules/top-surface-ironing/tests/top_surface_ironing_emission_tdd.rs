@@ -627,3 +627,99 @@ fn hole_crossing_regression_no_ironing_segment_enters_the_hole() {
         }
     }
 }
+
+/// Wayfinder ticket 168: a configured ironing speed reaches the emitter
+/// exactly once. The module contributes the neutral factor, and the host
+/// selects `filament_ironing_speed` (when non-zero) or `ironing_speed` as the
+/// Ironing base. Before the fix, `ironing_speed = 30` emitted F1080
+/// (18 mm/s) because the module divided by its private 50 mm/s base on top of
+/// the host base.
+#[test]
+fn configured_ironing_speed_emits_exact_feedrates() {
+    use slicer_gcode::{DefaultGCodeEmitter, GCodeEmitter};
+    use slicer_ir::{FeedrateConfig, GCodeCommand, LayerCollectionIR, PrintEntity, ResolvedConfig};
+    use slicer_sdk::test_support::fixtures::print_entity_base;
+
+    fn feeds_for(paths: &[slicer_ir::ExtrusionPath3D], feedrate: FeedrateConfig) -> Vec<f32> {
+        let layer = LayerCollectionIR {
+            z: 1.0,
+            ordered_entities: paths
+                .iter()
+                .enumerate()
+                .map(|(index, path)| PrintEntity {
+                    entity_id: index as u64,
+                    path: path.clone(),
+                    ..print_entity_base(path.role.clone())
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let emitter = DefaultGCodeEmitter::new_with_config("1.0".into(), feedrate)
+            .with_resolved_config(ResolvedConfig::default());
+        let gcode = emitter.emit_gcode(&[layer]).expect("emit ironing gcode");
+        gcode
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                GCodeCommand::Move {
+                    role: move_role,
+                    e: Some(e),
+                    f: Some(f),
+                    ..
+                } if *move_role == ExtrusionRole::Ironing && *e > 0.0 => Some(*f),
+                _ => None,
+            })
+            .collect()
+    }
+
+    let config = config_with(&[
+        ("ironing_enabled", ConfigValue::Bool(true)),
+        ("ironing_speed", ConfigValue::Float(30.0)),
+        ("ironing_flow", ConfigValue::Float(10.0)),
+        ("ironing_spacing", ConfigValue::Float(0.1)),
+        (
+            "ironing_pattern",
+            ConfigValue::String("rectilinear".to_string()),
+        ),
+    ]);
+    let module = TopSurfaceIroning::from_config(&config).unwrap();
+    let region = region_with(Some(0), None, vec![square_polygon(0.0, 0.0, 10.0)]);
+    let mut output = InfillOutputBuilder::new();
+    module
+        .run_infill(0, &[region], &empty_paint_view(), &mut output, &config)
+        .unwrap();
+
+    let paths = output.ironing_paths().to_vec();
+    assert!(
+        paths.iter().all(|path| path.speed_factor == 1.0),
+        "ironing paths must carry the neutral factor"
+    );
+    let feeds = feeds_for(
+        &paths,
+        FeedrateConfig {
+            ironing_speed: 30.0,
+            filament_ironing_speed: 0.0,
+            ..Default::default()
+        },
+    );
+    assert!(!feeds.is_empty(), "the module must emit Ironing moves");
+    assert!(
+        feeds.iter().all(|feed| *feed == 1800.0),
+        "ironing_speed=30 must emit F1800, got {feeds:?}"
+    );
+
+    // The host override is authoritative too: a non-zero filament_ironing_speed
+    // must not be scaled by the module.
+    let overridden = feeds_for(
+        &paths,
+        FeedrateConfig {
+            ironing_speed: 30.0,
+            filament_ironing_speed: 40.0,
+            ..Default::default()
+        },
+    );
+    assert!(
+        overridden.iter().all(|feed| *feed == 2400.0),
+        "filament_ironing_speed=40 must emit F2400, got {overridden:?}"
+    );
+}

@@ -115,7 +115,7 @@ use slicer_sdk::test_support::property_testing::oracles::{
 use slicer_sdk::test_support::property_testing::PropertyRun;
 use slicer_sdk::traits::LayerModule;
 
-use super::{TreeSupport, BASE_SPEED};
+use super::TreeSupport;
 
 /// 1/16 mm in canonical units.
 const TICK: i64 = 625;
@@ -548,10 +548,14 @@ fn module_for(line_width_mm: f64, support_speed: f64, wall_count: i64) -> TreeSu
         .expect("every key from_config reads is supplied")
 }
 
-/// The caller's speed factor, computed as `TreeSupport::run_support` does;
-/// the kernels only propagate it.
-fn speed_factor_for(support_speed: f64) -> f32 {
-    (support_speed as f32) / BASE_SPEED
+/// The caller's speed factor, computed as `TreeSupport::run_support` does.
+///
+/// Support paths carry the neutral factor: the host emitter resolves the
+/// absolute feedrate from `support_speed` / `support_interface_speed`
+/// (wayfinder ticket 168, the ticket-134 contract). Varying the configured
+/// speed in a case must therefore leave the emitted factor at 1.0.
+fn speed_factor_for(_support_speed: f64) -> f32 {
+    1.0
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -2718,7 +2722,7 @@ fn tree_renderer_controls() {
         .points
         .iter()
         .all(|q| q.width == 0.4375 && q.z == 0.2 && q.flow_factor == 1.0)
-        && p.speed_factor == 45.0 / 50.0));
+        && p.speed_factor == 1.0));
 
     // Degenerate modes: actual empty outcome; nonempty output rejected.
     for kind in SCAN_DEGENERATES {

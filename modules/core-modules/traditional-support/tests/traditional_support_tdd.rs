@@ -278,9 +278,10 @@ fn extrusion_role_is_support_material() {
     }
 }
 
-/// Test 4: Speed factor derived from config support_speed / BASE_SPEED.
+/// Test 4: support paths carry the neutral factor; the host emitter owns the
+/// absolute speed (wayfinder ticket 168, the ticket-134 contract).
 #[test]
-fn speed_factor_from_config() {
+fn speed_factor_is_neutral_for_host_owned_speed() {
     let config = make_config(true, 2.5, 0.0, 80.0, 0.4);
     let module = TraditionalSupport::from_config(&config).unwrap();
 
@@ -302,8 +303,8 @@ fn speed_factor_from_config() {
     assert!(!output.support_paths().is_empty());
     for path in output.support_paths() {
         assert!(
-            (path.speed_factor - 1.6).abs() < 0.001,
-            "speed_factor should be 80/50=1.6, got {}",
+            (path.speed_factor - 1.0).abs() < 0.001,
+            "support paths must carry the neutral factor, got {} at support_speed=80",
             path.speed_factor
         );
     }
@@ -665,4 +666,129 @@ fn zero_base_and_interface_spacing_clamp_to_solid_pitch() {
     assert!(fill_paths
         .iter()
         .all(|path| path.points.iter().all(|point| point.width == 0.4)));
+}
+
+/// Wayfinder ticket 168: a configured support speed reaches the emitter
+/// exactly once. The renderer contributes the neutral factor, and the host
+/// selects `support_speed` / `support_interface_speed` as the per-role base.
+/// Before the fix, `support_speed = 25` emitted F750 (12.5 mm/s) because the
+/// module divided by its private 50 mm/s base on top of the host base.
+#[test]
+fn configured_support_speeds_emit_exact_feedrates() {
+    use slicer_gcode::{DefaultGCodeEmitter, GCodeEmitter};
+    use slicer_ir::{FeedrateConfig, GCodeCommand, LayerCollectionIR, PrintEntity, ResolvedConfig};
+    use slicer_sdk::test_support::fixtures::print_entity_base;
+
+    fn feeds_for(
+        paths: &[slicer_ir::ExtrusionPath3D],
+        feedrate: FeedrateConfig,
+        role: ExtrusionRole,
+    ) -> Vec<f32> {
+        let layer = LayerCollectionIR {
+            z: 0.3,
+            ordered_entities: paths
+                .iter()
+                .enumerate()
+                .map(|(index, path)| PrintEntity {
+                    entity_id: index as u64,
+                    path: path.clone(),
+                    ..print_entity_base(path.role.clone())
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let emitter = DefaultGCodeEmitter::new_with_config("1.0".into(), feedrate)
+            .with_resolved_config(ResolvedConfig::default());
+        let gcode = emitter.emit_gcode(&[layer]).expect("emit support gcode");
+        gcode
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                GCodeCommand::Move {
+                    role: move_role,
+                    e: Some(e),
+                    f: Some(f),
+                    ..
+                } if *move_role == role && *e > 0.0 => Some(*f),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // Body role: the host base is `support_speed`.
+    let body_config = make_config(true, 2.5, 0.0, 25.0, 0.4);
+    let body_module = TraditionalSupport::from_config(&body_config).unwrap();
+    let mut body_output = SupportOutputBuilder::new();
+    body_module
+        .run_support(
+            0,
+            &[make_square_region(10.0, 0.3)],
+            &paint_with_plan("traditional"),
+            &mut body_output,
+            &mut slicer_sdk::LayerCollectionBuilder::new(),
+            &body_config,
+        )
+        .unwrap();
+    let body_paths = body_output.support_paths().to_vec();
+    assert!(
+        body_paths.iter().all(|path| path.speed_factor == 1.0),
+        "support paths must carry the neutral factor"
+    );
+    let body_feeds = feeds_for(
+        &body_paths,
+        FeedrateConfig {
+            support_speed: 25.0,
+            ..Default::default()
+        },
+        ExtrusionRole::SupportMaterial,
+    );
+    assert!(
+        !body_feeds.is_empty(),
+        "the body plan must emit SupportMaterial moves"
+    );
+    assert!(
+        body_feeds.iter().all(|feed| *feed == 1500.0),
+        "support_speed=25 must emit F1500, got {body_feeds:?}"
+    );
+
+    // Interface role: the host base is `support_interface_speed`, a different
+    // key from the body speed, so one shared module factor cannot be right.
+    let interface_config = make_config(true, 2.5, 0.0, 25.0, 0.4);
+    let interface_module = TraditionalSupport::from_config(&interface_config).unwrap();
+    let mut interface_output = SupportOutputBuilder::new();
+    interface_module
+        .run_support(
+            0,
+            &[make_square_region(10.0, 0.3)],
+            &paint_with_interface_plan(),
+            &mut interface_output,
+            &mut slicer_sdk::LayerCollectionBuilder::new(),
+            &interface_config,
+        )
+        .unwrap();
+    let interface_paths: Vec<_> = interface_output
+        .interface_paths()
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
+    assert!(
+        interface_paths.iter().all(|path| path.speed_factor == 1.0),
+        "interface paths must carry the neutral factor"
+    );
+    let interface_feeds = feeds_for(
+        &interface_paths,
+        FeedrateConfig {
+            support_interface_speed: 40.0,
+            ..Default::default()
+        },
+        ExtrusionRole::SupportInterface,
+    );
+    assert!(
+        !interface_feeds.is_empty(),
+        "the interface plan must emit SupportInterface moves"
+    );
+    assert!(
+        interface_feeds.iter().all(|feed| *feed == 2400.0),
+        "support_interface_speed=40 must emit F2400, got {interface_feeds:?}"
+    );
 }

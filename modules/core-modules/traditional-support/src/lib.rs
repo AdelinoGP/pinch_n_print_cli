@@ -24,12 +24,13 @@
 //! eligibility independently; eligibility is resolved upstream by the
 //! `traditional-support-planner`.
 //!
-//! # Speed normalization
+//! # Speed
 //!
-//! All extrusion speeds are normalized relative to a base speed:
-//! `speed_factor = configured_speed / BASE_SPEED` where `BASE_SPEED = 50.0`.
-//! The configured speed is read from the `support_speed` config key at
-//! `from_config` and stored as `self.support_speed`.
+//! Support paths carry the neutral `speed_factor = 1.0`. The host emitter
+//! resolves the absolute feedrate per role from the same raw keys
+//! (`support_speed` for `SupportMaterial`, `support_interface_speed` for the
+//! interface roles), so dividing by a module-private base here multiplied a
+//! configured speed twice (wayfinder ticket 168, the ticket-134 contract).
 
 #![warn(missing_docs)]
 #![warn(unused_imports)]
@@ -43,9 +44,6 @@ use slicer_sdk::slicer_module;
 use slicer_sdk::traits::{LayerModule, PaintRegionLayerView};
 use slicer_sdk::views::SliceRegionView;
 use slicer_sdk::LayerCollectionBuilder;
-
-/// Default base speed used for normalizing speed factors (mm/s).
-const BASE_SPEED: f32 = 50.0;
 
 /// Fallback layer height (mm) used only when the region view reports a
 /// non-positive `effective_layer_height`. Interface pitch degenerates to the
@@ -83,8 +81,6 @@ pub struct TraditionalSupport {
     base_pattern_spacing_mm: f32,
     /// Base support angle in degrees.
     base_angle: f32,
-    /// Support print speed in mm/s.
-    support_speed: f32,
     /// Extrusion line width in millimeters.
     line_width: f32,
     /// Resolved interface flow ratio as a percentage.
@@ -120,8 +116,6 @@ impl LayerModule for TraditionalSupport {
         let enabled = config.require_bool("enable_support")?;
 
         let base_angle = config.require_float("support_angle")? as f32;
-
-        let support_speed = config.require_float("support_speed")? as f32;
 
         let line_width = config.require_float("line_width")? as f32;
 
@@ -177,7 +171,6 @@ impl LayerModule for TraditionalSupport {
             enabled,
             base_pattern_spacing_mm,
             base_angle,
-            support_speed,
             line_width,
             interface_flow_percent,
             top_interface_spacing_mm,
@@ -211,7 +204,9 @@ impl LayerModule for TraditionalSupport {
         let cos_a = angle_rad.cos();
         let sin_a = angle_rad.sin();
 
-        let speed_factor = self.support_speed / BASE_SPEED;
+        // Neutral: the host emitter selects `support_speed` /
+        // `support_interface_speed` as the per-role base (ticket 168).
+        let speed_factor = 1.0;
         for region in regions {
             let z = region.z();
             // Canonical `SupportParameters` derives the interface *pitch* as

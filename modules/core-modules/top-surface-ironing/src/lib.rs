@@ -34,10 +34,6 @@ use slicer_sdk::slicer_module;
 use slicer_sdk::traits::{LayerModule, PaintRegionLayerView};
 use slicer_sdk::views::SliceRegionView;
 
-/// Base speed (mm/s) used to normalise the ironing speed into a
-/// `speed_factor` multiplier on the emitted `ExtrusionPath3D`.
-const BASE_SPEED: f64 = 50.0;
-
 /// Default ironing line width (mm).
 const IRONING_LINE_WIDTH: f32 = 0.4;
 
@@ -54,7 +50,6 @@ const IRONING_LINE_WIDTH: f32 = 0.4;
 #[derive(Debug)]
 pub struct TopSurfaceIroning {
     enabled: bool,
-    ironing_speed: f64,
     ironing_flow: f64,
     ironing_spacing: f64,
     ironing_pattern: String,
@@ -64,11 +59,6 @@ impl TopSurfaceIroning {
     /// Whether ironing is enabled.
     pub fn enabled(&self) -> bool {
         self.enabled
-    }
-
-    /// Ironing speed in mm/s.
-    pub fn ironing_speed(&self) -> f64 {
-        self.ironing_speed
     }
 
     /// Ironing flow multiplier.
@@ -405,8 +395,6 @@ impl LayerModule for TopSurfaceIroning {
         // (`ironing_type = no ironing`); users opt in explicitly.
         let enabled = config.require_bool("ironing_enabled")?;
 
-        let ironing_speed = config.require_float("ironing_speed")?;
-
         // Canonical default: coPercent 10 (10 = 10%) —
         // `PrintConfigDef::init_fff_params`
         // (`OrcaSlicerDocumented/src/libslic3r/PrintConfig.cpp`).
@@ -439,7 +427,6 @@ impl LayerModule for TopSurfaceIroning {
 
         Ok(Self {
             enabled,
-            ironing_speed,
             ironing_flow,
             ironing_spacing,
             ironing_pattern,
@@ -467,7 +454,11 @@ impl LayerModule for TopSurfaceIroning {
             return Ok(());
         }
 
-        let speed_factor = (self.ironing_speed / BASE_SPEED) as f32;
+        // Neutral: the host emitter selects `filament_ironing_speed` (when
+        // non-zero) or `ironing_speed` as the Ironing base, so dividing by a
+        // module-private base here multiplied the configured speed twice
+        // (wayfinder ticket 168, the ticket-134 contract).
+        let speed_factor = 1.0;
         // `ironing_flow` is percent magnitude (coPercent 0..100); the ÷100
         // happens at consumption, exactly canonical
         // `ConfigOptionPercent::get_abs_value`

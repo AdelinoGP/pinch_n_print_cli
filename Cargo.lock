@@ -4637,6 +4637,7 @@ name = "top-surface-ironing"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "slicer-gcode",
  "slicer-ir",
  "slicer-schema",
  "slicer-sdk",
@@ -4680,6 +4681,7 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "slicer-core",
+ "slicer-gcode",
  "slicer-ir",
  "slicer-schema",
  "slicer-sdk",
@@ -4706,6 +4708,7 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "slicer-core",
+ "slicer-gcode",
  "slicer-ir",
  "slicer-schema",
  "slicer-sdk",
