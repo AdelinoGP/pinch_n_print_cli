@@ -1867,6 +1867,27 @@ per-key tier table in
   which is now unblocked; [168](issues/168-retire-remaining-host-owned-speed-factor-bases.md)
   owns the three same-shape survivors 114's inventory missed
   (`tree-support`, `traditional-support`, `top-surface-ironing`).
+- [168 — Retire the remaining host-owned `BASE_SPEED` factors (support + top-surface ironing)](issues/168-retire-remaining-host-owned-speed-factor-bases.md)
+  — **retired all three survivors; every role those modules emit is
+  host-owned.** `role_base_speed_mm_per_s`
+  (`crates/slicer-gcode/src/emit.rs`) selects `support_speed` for
+  `SupportMaterial` and `support_interface_speed` for the interface roles in
+  both support renderers, and `filament_ironing_speed` / `ironing_speed` for
+  `Ironing`, so one neutral factor 1.0 is correct per role (no ratio needed).
+  Deleted the private `BASE_SPEED` constants, the `support_speed` /
+  `ironing_speed` module fields and reads, and top-surface-ironing's
+  `ironing_speed()` accessor. `support-surface-ironing` keeps its factor:
+  `support_ironing_speed` is module-owned and outside `SPEED_KEYS` (ticket
+  109). Measured on `support_test_modifier_normal_in_tree.3mf` at
+  `support_speed=25`, `support_interface_speed=40`, `ironing_speed=30` (both
+  support families): before F750 / F1200 / F1080, after **F1500 / F2400 /
+  F1800**. The interface arm was double-counted against the *body* key, so
+  the defect was never a single-key rounding; the default ironing path was
+  also wrong (20 mm/s emitted F480, now F1200) while support's 50/50 default
+  stays byte-identical. New per-module e2e `F` pins, module suites, both tree
+  properties, integrated parity, ironing/support e2e, workspace
+  build/clippy/fmt/literals/test-quality and guest freshness all green. No
+  deviation row; queue count unchanged.
 
 ## Not yet specified
 
