@@ -4503,7 +4503,11 @@ mod scope_eligibility_tests {
     fn speed_denial_table_is_positionally_aligned_with_speed_keys() {
         use crate::feedrate::{SPEED_DENIED_SCOPES, SPEED_KEYS, SPEED_KEY_COUNT, SPEED_META};
 
-        assert_eq!(SPEED_KEY_COUNT, 26, "AC-1 names 26 speed keys");
+        assert_eq!(
+            SPEED_KEY_COUNT, 27,
+            "one row per host speed key; 26 -> 27 when wayfinder ticket 133 \
+             added `internal_solid_infill_speed`"
+        );
         assert_eq!(SPEED_KEYS.len(), SPEED_KEY_COUNT);
         assert_eq!(SPEED_META.len(), SPEED_KEY_COUNT);
         assert_eq!(SPEED_DENIED_SCOPES.len(), SPEED_KEY_COUNT);

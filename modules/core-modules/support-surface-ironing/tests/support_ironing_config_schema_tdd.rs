@@ -71,7 +71,6 @@ fn support_ironing_is_the_only_gate_and_sibling_schema_is_unchanged() {
 type = "float"
 default = 30.0
 min = 1.0
-max = 300.0
 display = "Ironing Speed"
 group = "Support"
 denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]

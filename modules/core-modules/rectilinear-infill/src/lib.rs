@@ -211,11 +211,11 @@ impl LayerModule for RectilinearInfill {
         // speed fields are not read here: `crates/slicer-ir/src/feedrate.rs`'s
         // `FeedrateConfig::from_raw_config` builds the host's feedrate table
         // from the raw config (`SPEED_KEYS`, which includes
-        // `top_surface_speed` and `sparse_infill_speed` but has no
-        // `internal_solid_infill_speed` entry — `crates/slicer-gcode/src/emit.rs`
-        // routes `InternalSolidInfill` to the sparse speed), and the emitter
-        // consults that table. Do not couple sparse, solid, and bridge paths
-        // through one scalar.
+        // `top_surface_speed`, `sparse_infill_speed` and — since wayfinder
+        // ticket 133 — `internal_solid_infill_speed`, whose key
+        // `crates/slicer-gcode/src/emit.rs` resolves for the
+        // `InternalSolidInfill` role), and the emitter consults that table.
+        // Do not couple sparse, solid, and bridge paths through one scalar.
         let speed_factor = 1.0;
         // The bridge settings are intentionally owned by the host: its
         // `PrePass::ShellClassification` internal-bridge gate reads the same

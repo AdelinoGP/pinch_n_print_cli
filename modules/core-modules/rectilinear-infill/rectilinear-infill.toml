@@ -75,11 +75,11 @@ denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
 
 [config.schema.internal_solid_infill_speed]
 type    = "float"
-default = 60.0
+default = 100.0
 min     = 1.0
-max     = 300.0
 display = "Internal Solid Infill Speed"
 group   = "Infill"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
 
 [config.schema.line_width]
 type    = "float"

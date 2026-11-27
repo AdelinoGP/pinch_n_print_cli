@@ -940,6 +940,45 @@ fn per_point_profile_replaces_rather_than_scales_whole_entity_speed_factor() {
 }
 
 #[test]
+fn internal_solid_infill_speed_drives_the_internal_solid_role() {
+    // Wayfinder ticket 133: `InternalSolidInfill` resolves its base from the
+    // canonical `internal_solid_infill_speed` key (`role_base_speed_mm_per_s`,
+    // `crates/slicer-gcode/src/emit.rs`, retargeted from the old
+    // `sparse_infill_speed` alias). At the key's non-default value the role's
+    // F must follow it and leave sparse's F alone; at defaults both keys are
+    // 100 mm/s, so the retarget leaves the default path unchanged.
+    let raw = std::collections::HashMap::from([
+        (
+            "internal_solid_infill_speed".to_string(),
+            ConfigValue::Float(200.0),
+        ),
+        ("sparse_infill_speed".to_string(), ConfigValue::Float(120.0)),
+    ]);
+    let emitter = DefaultGCodeEmitter::new_with_config(
+        "1.0".to_string(),
+        FeedrateConfig::from_raw_config(&raw),
+    );
+    assert_eq!(
+        emitter.resolve_feedrate(&ExtrusionRole::InternalSolidInfill, 1.0),
+        Some(12000.0),
+        "200 mm/s * 60 must drive InternalSolidInfill at a non-default value"
+    );
+    assert_eq!(
+        emitter.resolve_feedrate(&ExtrusionRole::SparseInfill, 1.0),
+        Some(7200.0),
+        "120 mm/s * 60: sparse keeps its own key"
+    );
+
+    let defaults =
+        DefaultGCodeEmitter::new_with_config("1.0".to_string(), FeedrateConfig::default());
+    assert_eq!(
+        defaults.resolve_feedrate(&ExtrusionRole::InternalSolidInfill, 1.0),
+        defaults.resolve_feedrate(&ExtrusionRole::SparseInfill, 1.0),
+        "both default to 100 mm/s: the default path equals the old sparse alias"
+    );
+}
+
+#[test]
 fn raw_config_source_wires_feedrate_table_into_emitted_f_values() {
     // The production path builds FeedrateConfig::from_raw_config(&config_source)
     // and passes it via new_with_config; a raw [speeds] key must reach the F

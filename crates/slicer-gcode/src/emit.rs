@@ -399,10 +399,12 @@ impl DefaultGCodeEmitter {
             ExtrusionRole::ThinWall => self.feedrate_config.thin_wall_speed,
             ExtrusionRole::TopSolidInfill => self.feedrate_config.top_surface_speed,
             ExtrusionRole::BottomSolidInfill => self.feedrate_config.bottom_surface_speed,
-            // No dedicated internal-solid speed in FeedrateConfig; use the infill
-            // speed (OrcaSlicer's internal_solid_infill_speed family). Defaults
-            // match sparse, so cube output is unchanged.
-            ExtrusionRole::InternalSolidInfill => self.feedrate_config.sparse_infill_speed,
+            // Canonical `internal_solid_infill_speed` (`PrintConfig.cpp`
+            // `init_fff_params`, default 100) drives this role directly
+            // (wayfinder ticket 133 retargeted this arm from the sparse
+            // alias). The default equals `sparse_infill_speed`'s, so the
+            // default path is unchanged.
+            ExtrusionRole::InternalSolidInfill => self.feedrate_config.internal_solid_infill_speed,
             ExtrusionRole::SparseInfill => self.feedrate_config.sparse_infill_speed,
             ExtrusionRole::BridgeInfill => self.feedrate_config.bridge_speed,
             ExtrusionRole::InternalBridgeInfill => resolve_internal_bridge_speed_mm(

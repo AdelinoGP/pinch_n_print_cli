@@ -239,7 +239,7 @@ is the authoritative catalog of their defaults and ranges.
 | `internal_bridge_flow` | float | `1.0` | >= 0.0 | — | `rectilinear-infill` |
 | `internal_bridge_speed` | float_or_percent | `"150%"` | >= 1.0 | — | `rectilinear-infill` |
 | `internal_solid_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `rectilinear-infill` |
-| `internal_solid_infill_speed` | float | `60.0` | [1.0, 300.0] | — | `rectilinear-infill` |
+| `internal_solid_infill_speed` | float | `100.0` | >= 1.0 | — | `rectilinear-infill` |
 | `line_width` | float | `0` | [0.0, 2.0] | — | `rectilinear-infill` |
 | `sparse_infill_density` | float | `20.0` | [0.0, 100.0] | — | `rectilinear-infill` |
 | `sparse_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `rectilinear-infill` |
@@ -264,7 +264,7 @@ is the authoritative catalog of their defaults and ranges.
 | `support_ironing` | bool | `false` | — | — | `support-surface-ironing` |
 | `support_ironing_flow` | percent | `"10%"` | [0.0, 100.0] | — | `support-surface-ironing` |
 | `support_ironing_spacing` | float | `0.1` | [0.01, 1.0] | — | `support-surface-ironing` |
-| `support_ironing_speed` | float | `30.0` | [1.0, 300.0] | — | `support-surface-ironing` |
+| `support_ironing_speed` | float | `30.0` | >= 1.0 | — | `support-surface-ironing` |
 | `ironing_enabled` | bool | `false` | — | — | `top-surface-ironing` |
 | `ironing_flow` | float | `10.0` | [0.0, 100.0] | — | `top-surface-ironing` |
 | `ironing_pattern` | enum | `"rectilinear"` | — (values: rectilinear) | — | `top-surface-ironing` |
@@ -351,7 +351,7 @@ is the authoritative catalog of their defaults and ranges.
 | `wave_overhang_minimum_width` | float | `0.7` | [0.0, 10.0] | — | `wave-overhangs` |
 | `wave_overhang_pattern` | string | `"smart"` | — | — | `wave-overhangs` |
 | `wave_overhang_perimeter_overlap` | float | `0.1` | [0.0, 5.0] | — | `wave-overhangs` |
-| `wave_overhang_print_speed` | float | `2.0` | [0.1, 300.0] | — | `wave-overhangs` |
+| `wave_overhang_print_speed` | float | `2.0` | >= 0.1 | — | `wave-overhangs` |
 | `enable_prime_tower` | bool | `false` | — | — | `wipe-tower` |
 | `flush_multiplier` | float | `0.3` | >= 0.0 | — | `wipe-tower` |
 | `flush_volumes_matrix` | float-list | `—` | — | — | `wipe-tower` |
@@ -437,6 +437,7 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `initial_layer_travel_speed` | float | `120.0` | > 0 | — | `feedrate.rs::FeedrateConfig` |
 | `inner_wall_speed` | float | `60.0` | >= 0 (0 selects emitter-owned volumetric AUTO (ADR-0072)) | — | `feedrate.rs::FeedrateConfig` |
 | `internal_bridge_speed` | float_or_percent | `37.5` | > 0 | — | `feedrate.rs::FeedrateConfig` |
+| `internal_solid_infill_speed` | float | `100.0` | > 0 | — | `feedrate.rs::FeedrateConfig` |
 | `ironing_speed` | float | `20.0` | > 0 | — | `feedrate.rs::FeedrateConfig` |
 | `outer_wall_speed` | float | `60.0` | >= 0 (0 selects emitter-owned volumetric AUTO (ADR-0072)) | — | `feedrate.rs::FeedrateConfig` |
 | `overhang_1_4_speed` | float | `0.0` | >= 0 (0 = no override (packet 57)) | — | `feedrate.rs::FeedrateConfig` |
@@ -566,7 +567,6 @@ upstream or has no upstream equivalent.
 | `filter_out_gap_fill` | `classic-perimeters` | `0.5` | `0.0` |
 | `infill_shift_step` | `rectilinear-infill` | `0.0` | `0.4` |
 | `inner_wall_speed` | `classic-perimeters` | `45.0` | `60.0` |
-| `internal_solid_infill_speed` | `rectilinear-infill` | `60.0` | `100.0` |
 | `nozzle_temperature_initial_layer` | `machine-gcode-emit` | `215` | `200.0` |
 | `outer_wall_speed` | `classic-perimeters` | `30.0` | `60.0` |
 | `precise_outer_wall` | `arachne-perimeters` | `false` | `1.0` |

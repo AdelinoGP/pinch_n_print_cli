@@ -38,7 +38,7 @@ use slicer_ir::config_schema::{ConfigFieldEntry, ConfigSchema};
 use slicer_ir::ConfigValue;
 
 /// AC-1 whole-print-only keys authored on host declaration channels, other
-/// than the 26 [`SPEED_KEYS`].
+/// than the 27 [`SPEED_KEYS`].
 const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     // Machine / emitter keys authored on the host DSL rows.
     "printable_area",
@@ -120,7 +120,11 @@ fn host_channel_policies() -> BTreeMap<String, Vec<&'static str>> {
 fn assert_host_denial_roster_is_exact() {
     // The speed table is positionally aligned and length-locked; a drift in
     // any of the three tables is this exit condition.
-    assert_eq!(SPEED_KEY_COUNT, 26, "AC-1 names 26 speed keys");
+    assert_eq!(
+        SPEED_KEY_COUNT, 27,
+        "one row per host speed key; 26 -> 27 when wayfinder ticket 133 \
+         added `internal_solid_infill_speed`"
+    );
     assert_eq!(SPEED_KEYS.len(), SPEED_KEY_COUNT);
     assert_eq!(SPEED_META.len(), SPEED_KEY_COUNT);
     assert_eq!(SPEED_DENIED_SCOPES.len(), SPEED_KEY_COUNT);
@@ -161,7 +165,7 @@ fn assert_host_denial_roster_is_exact() {
     }
 
     // No spurious denials: a host key outside AC-1's roster (and outside the
-    // 26 speed keys, which the feedrate table pins) is not denied.
+    // 27 speed keys, which the feedrate table pins) is not denied.
     for (key, policy) in &policies {
         if policy.is_empty() {
             continue;
@@ -386,7 +390,7 @@ fn scope_pairs() -> [(ConfigScope, &'static str); 4] {
 fn admission_sets_are_derived_only_from_registry_denials() {
     let registry = eligibility_registry();
 
-    // AC-1 whole-print-only keys, including the 26 speed keys, are excluded
+    // AC-1 whole-print-only keys, including the 27 speed keys, are excluded
     // from every sub-print admission set.
     for key in AC1_WHOLE_PRINT_ONLY {
         for (scope, label) in scope_pairs() {

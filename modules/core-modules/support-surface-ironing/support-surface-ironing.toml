@@ -35,7 +35,6 @@ group   = "Support"
 type    = "float"
 default = 30.0
 min     = 1.0
-max     = 300.0
 display = "Ironing Speed"
 group   = "Support"
 # ADR-0069: the feedrate table is built once per whole print, so no sub-print

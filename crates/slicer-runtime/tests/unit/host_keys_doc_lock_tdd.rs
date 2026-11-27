@@ -111,6 +111,7 @@ fn speeds_match_feedrate_default() {
         top_surface_speed,
         bottom_surface_speed,
         sparse_infill_speed,
+        internal_solid_infill_speed,
         bridge_speed,
         internal_bridge_speed,
         support_speed,
@@ -132,13 +133,17 @@ fn speeds_match_feedrate_default() {
         overhang_3_4_speed,
         overhang_4_4_speed,
     } = FeedrateConfig::default();
-    let fields: [(&str, f64); 26] = [
+    let fields: [(&str, f64); 27] = [
         ("outer_wall_speed", outer_wall_speed as f64),
         ("inner_wall_speed", inner_wall_speed as f64),
         ("thin_wall_speed", thin_wall_speed as f64),
         ("top_surface_speed", top_surface_speed as f64),
         ("bottom_surface_speed", bottom_surface_speed as f64),
         ("sparse_infill_speed", sparse_infill_speed as f64),
+        (
+            "internal_solid_infill_speed",
+            internal_solid_infill_speed as f64,
+        ),
         ("bridge_speed", bridge_speed as f64),
         ("internal_bridge_speed", internal_bridge_speed.value),
         ("support_speed", support_speed as f64),

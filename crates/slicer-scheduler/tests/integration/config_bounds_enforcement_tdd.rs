@@ -226,6 +226,56 @@ fn manifest_declared_bound_rejects_out_of_range_value() {
 }
 
 #[test]
+fn module_owned_speeds_accept_values_above_the_retired_300_cap() {
+    // Wayfinder ticket 133 retired the invented `max = 300.0` from the three
+    // module-owned speed rows: canonical `PrintConfigDef::init_fff_params`
+    // (`PrintConfig.cpp`) declares no speed maximum, and the cap rejected
+    // legitimate high-speed profiles. The behaviour change is at the
+    // non-default value: 320 mm/s resolves where it used to be OutOfRange,
+    // while each row's kept min still rejects below its floor.
+    let cases: [(&str, &str, f64); 3] = [
+        ("rectilinear-infill", "internal_solid_infill_speed", 1.0),
+        ("support-surface-ironing", "support_ironing_speed", 1.0),
+        ("wave-overhangs", "wave_overhang_print_speed", 0.1),
+    ];
+    for (module_name, key, min) in cases {
+        let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../modules/core-modules")
+            .join(module_name)
+            .join(format!("{module_name}.toml"));
+        let wasm = manifest.with_extension("wasm");
+        let module = load_module_from_paths(&manifest, &wasm).unwrap_or_else(|error| {
+            panic!("real {module_name} manifest must load: {error:?}");
+        });
+        // `base_key = "nozzle_diameter"` rows reconcile against a declarer of
+        // that key and `ConfigBoundsIndex::from_modules` fails closed without
+        // one, so pair each subject with `classic-perimeters` (a declarer the
+        // subject modules that omit `nozzle_diameter` do not ship).
+        let nozzle_manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../modules/core-modules/classic-perimeters/classic-perimeters.toml");
+        let nozzle_wasm = nozzle_manifest.with_extension("wasm");
+        let nozzle_module =
+            load_module_from_paths(&nozzle_manifest, &nozzle_wasm).unwrap_or_else(|error| {
+                panic!("real classic-perimeters manifest must load: {error:?}");
+            });
+        let bounds = ConfigBoundsIndex::from_modules([&nozzle_module, &module]);
+
+        let mut source = HashMap::new();
+        source.insert(key.to_string(), ConfigValue::Float(320.0));
+        resolve_global_config(&source, &bounds).unwrap_or_else(|error| {
+            panic!("`{key} = 320.0` must resolve after the cap retirement: {error:?}");
+        });
+
+        let below_min = min / 2.0;
+        let mut too_small = HashMap::new();
+        too_small.insert(key.to_string(), ConfigValue::Float(below_min));
+        let err = resolve_global_config(&too_small, &bounds)
+            .expect_err("a value below the kept min must still reject");
+        assert_out_of_range(err, key, below_min, None);
+    }
+}
+
+#[test]
 fn rejects_max_bridge_length_below_min() {
     let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../modules/core-modules/tree-support-planner/tree-support-planner.toml");

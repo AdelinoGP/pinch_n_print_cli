@@ -19,6 +19,9 @@ pub struct FeedrateConfig {
     pub bottom_surface_speed: f32,
     /// Speed for sparse infill.
     pub sparse_infill_speed: f32,
+    /// Speed for internal solid infill (canonical `internal_solid_infill_speed`,
+    /// `PrintConfig.cpp` `init_fff_params`; default 100).
+    pub internal_solid_infill_speed: f32,
     /// Speed for bridging.
     pub bridge_speed: f32,
     /// Speed for internal bridging, absolute or as a percentage of
@@ -71,6 +74,7 @@ impl Default for FeedrateConfig {
             top_surface_speed: 100.0,
             bottom_surface_speed: 100.0,
             sparse_infill_speed: 100.0,
+            internal_solid_infill_speed: 100.0,
             bridge_speed: 25.0,
             internal_bridge_speed: ResolvedFloatOrPercent {
                 value: 37.5,
@@ -227,6 +231,7 @@ pub const SPEED_META: [Option<HostKeyMeta>; SPEED_KEY_COUNT] = [
         ..HOST_META_NONE
     }),
     None, // sparse_infill_speed (Orca identity)
+    None, // internal_solid_infill_speed (Orca identity)
     None, // bridge_speed (Orca identity)
     None, // internal_bridge_speed (Orca identity)
     None, // support_speed (Orca identity)
@@ -316,6 +321,9 @@ pub const SPEED_KEYS: &[(&str, fn(&mut FeedrateConfig) -> &mut dyn FeedrateField
     ("top_surface_speed", |fc| &mut fc.top_surface_speed),
     ("bottom_surface_speed", |fc| &mut fc.bottom_surface_speed),
     ("sparse_infill_speed", |fc| &mut fc.sparse_infill_speed),
+    ("internal_solid_infill_speed", |fc| {
+        &mut fc.internal_solid_infill_speed
+    }),
     ("bridge_speed", |fc| &mut fc.bridge_speed),
     ("internal_bridge_speed", |fc| &mut fc.internal_bridge_speed),
     ("support_speed", |fc| &mut fc.support_speed),
@@ -407,6 +415,7 @@ pub const SPEED_BOUNDS: [(f64, Option<f64>); SPEED_KEY_COUNT] = [
     (1.0, None),  // top_surface_speed — canonical min 1
     (1.0, None),  // bottom_surface_speed — PnP-only; no canonical counterpart
     (1.0, None),  // sparse_infill_speed — canonical min 1
+    (1.0, None),  // internal_solid_infill_speed — canonical min 1
     (1.0, None),  // bridge_speed — canonical min 1
     (1.0, None),  // internal_bridge_speed — canonical min 1 (coFloatsOrPercents over bridge_speed)
     (1.0, None),  // support_speed — canonical min 1

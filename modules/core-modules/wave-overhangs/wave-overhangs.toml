@@ -95,7 +95,6 @@ group   = "Wave Overhangs"
 type    = "float"
 default = 2.0
 min     = 0.1
-max     = 300.0
 display = "Wave Overhang Print Speed"
 group   = "Wave Overhangs"
 
