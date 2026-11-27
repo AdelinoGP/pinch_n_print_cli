@@ -31,7 +31,14 @@ fn expansion() -> ExpansionContext {
 }
 
 #[test]
-fn live_wall_speed_schema_admits_auto_zero_and_retains_numeric_bounds() {
+fn live_wall_speed_schema_admits_auto_zero_and_has_no_upper_bound() {
+    // Wayfinder ticket 169: the live `classic-perimeters` manifest re-declared
+    // the invented `max = 300.0` on these three host-owned speeds after ticket
+    // 113 retired it. Canonical `PrintConfigDef::init_fff_params`
+    // (`PrintConfig.cpp`) declares `min = 1` and no maximum on any speed, and
+    // the host table (`SPEED_BOUNDS`) leaves all three unbounded with the 0.0
+    // volumetric AUTO floor (ADR-0072). The manifest may therefore declare no
+    // max; a value above the retired cap must resolve.
     let manifest_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../modules/core-modules/classic-perimeters/classic-perimeters.toml");
     let manifest: toml::Value = std::fs::read_to_string(manifest_path)
@@ -42,12 +49,17 @@ fn live_wall_speed_schema_admits_auto_zero_and_retains_numeric_bounds() {
         .into_iter()
         .map(|key| {
             let field = &manifest["config"]["schema"][key];
+            assert!(
+                field.get("max").is_none(),
+                "{key} must declare no maximum — canonical has none and the \
+                 host table is the bound authority"
+            );
             (
                 key.to_owned(),
                 ConfigFieldEntry {
                     field_type: field["type"].as_str().unwrap().to_owned(),
                     min: Some(field["min"].as_float().unwrap()),
-                    max: Some(field["max"].as_float().unwrap()),
+                    max: None,
                     ..ConfigFieldEntry::default()
                 },
             )
@@ -55,7 +67,7 @@ fn live_wall_speed_schema_admits_auto_zero_and_retains_numeric_bounds() {
         .collect();
     let registry = registry(entries);
     for key in ["outer_wall_speed", "inner_wall_speed", "gap_infill_speed"] {
-        for value in [0.0, 30.0, -1.0, 301.0] {
+        for value in [0.0, 30.0, -1.0, 400.0] {
             let mut ingestor = ConfigIngestor::new(&registry);
             ingestor
                 .ingest_flat(&HashMap::from([(
@@ -69,7 +81,7 @@ fn live_wall_speed_schema_admits_auto_zero_and_retains_numeric_bounds() {
                 &ResolutionTarget::default(),
                 &expansion(),
             );
-            if !(0.0..=300.0).contains(&value) {
+            if value < 0.0 {
                 assert!(
                     matches!(
                         result,

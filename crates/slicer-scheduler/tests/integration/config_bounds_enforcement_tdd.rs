@@ -276,6 +276,43 @@ fn module_owned_speeds_accept_values_above_the_retired_300_cap() {
 }
 
 #[test]
+fn host_owned_wall_and_gap_speeds_accept_values_above_the_retired_300_cap() {
+    // Wayfinder ticket 169: `classic-perimeters.toml` still carried the
+    // invented `max = 300.0` on the three host-owned speeds that
+    // `SPEED_BOUNDS` (`crates/slicer-ir/src/feedrate.rs`) leaves unbounded.
+    // `ConfigBoundsIndex` intersects manifest bounds with the host seed, so
+    // the stale manifest row won and rejected values canonical accepts. The
+    // real manifest is the subject: `outer_wall_speed = 400` must resolve,
+    // while the 0.0 AUTO floor and the negative floor both still hold.
+    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/core-modules/classic-perimeters/classic-perimeters.toml");
+    let wasm = manifest.with_extension("wasm");
+    let module = load_module_from_paths(&manifest, &wasm)
+        .unwrap_or_else(|error| panic!("real classic-perimeters manifest must load: {error:?}"));
+    let bounds = ConfigBoundsIndex::from_modules([&module]);
+
+    for key in ["outer_wall_speed", "inner_wall_speed", "gap_infill_speed"] {
+        let mut above_cap = HashMap::new();
+        above_cap.insert(key.to_string(), ConfigValue::Float(400.0));
+        resolve_global_config(&above_cap, &bounds).unwrap_or_else(|error| {
+            panic!("`{key} = 400.0` must resolve after the cap retirement: {error:?}");
+        });
+
+        let mut auto = HashMap::new();
+        auto.insert(key.to_string(), ConfigValue::Float(0.0));
+        resolve_global_config(&auto, &bounds).unwrap_or_else(|error| {
+            panic!("`{key} = 0.0` must still select volumetric AUTO: {error:?}");
+        });
+
+        let mut negative = HashMap::new();
+        negative.insert(key.to_string(), ConfigValue::Float(-1.0));
+        let err = resolve_global_config(&negative, &bounds)
+            .expect_err("a negative speed must still reject");
+        assert_out_of_range(err, key, -1.0, None);
+    }
+}
+
+#[test]
 fn rejects_max_bridge_length_below_min() {
     let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../modules/core-modules/tree-support-planner/tree-support-planner.toml");

@@ -111,11 +111,11 @@ is the authoritative catalog of their defaults and ranges.
 | `extra_perimeters_on_overhangs` | bool | `false` | — | — | `classic-perimeters` |
 | `filter_out_gap_fill` | float | `0.5` | [0.0, 5.0] | — | `classic-perimeters` |
 | `gap_fill_medial_axis_on_painted` | bool | `false` | — | — | `classic-perimeters` |
-| `gap_infill_speed` | float | `30.0` | [0.0, 300.0] | — | `classic-perimeters` |
+| `gap_infill_speed` | float | `30.0` | >= 0.0 | — | `classic-perimeters` |
 | `infill_wall_overlap` | percent | `"15%"` | — | — | `classic-perimeters` |
 | `initial_layer_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `classic-perimeters` |
 | `inner_wall_line_width` | float_or_percent | `0` | [0.0, 2.0] | base `nozzle_diameter` | `classic-perimeters` |
-| `inner_wall_speed` | float | `60.0` | [0.0, 300.0] | — | `classic-perimeters` |
+| `inner_wall_speed` | float | `60.0` | >= 0.0 | — | `classic-perimeters` |
 | `layer_height` | float | `0.2` | [0.01, 2.0] | — | `classic-perimeters` |
 | `line_width` | float | `0` | [0.0, 2.0] | — | `classic-perimeters` |
 | `min_width_top_surface` | float_or_percent | `"0.0"` | >= 0.0 | — | `classic-perimeters` |
@@ -124,7 +124,7 @@ is the authoritative catalog of their defaults and ranges.
 | `only_one_wall_first_layer` | bool | `false` | — | — | `classic-perimeters` |
 | `only_one_wall_top` | bool | `false` | — | — | `classic-perimeters` |
 | `outer_wall_line_width` | float_or_percent | `0` | [0.0, 2.0] | base `nozzle_diameter` | `classic-perimeters` |
-| `outer_wall_speed` | float | `60.0` | [0.0, 300.0] | — | `classic-perimeters` |
+| `outer_wall_speed` | float | `60.0` | >= 0.0 | — | `classic-perimeters` |
 | `overhang_1_4_speed` | float_or_percent | `0.0` | — | base `outer_wall_speed` | `classic-perimeters` |
 | `overhang_2_4_speed` | float_or_percent | `0.0` | — | base `outer_wall_speed` | `classic-perimeters` |
 | `overhang_3_4_speed` | float_or_percent | `0.0` | — | base `outer_wall_speed` | `classic-perimeters` |
