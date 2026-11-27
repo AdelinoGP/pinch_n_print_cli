@@ -1591,6 +1591,25 @@ per-key tier table in
   witness, the two `algo_region_mapping_tdd` precedence tests, and
   `region_mapping_paint_semantic_tdd` onto `ScopedConfig` +
   `resolve_scope_stack`.
+- [154 — Re-ground config-scope assumptions (`ADRs 0067–0070`) across Map Notes and open tickets](issues/154-reground-config-scope-assumptions-on-map-and-open-tickets.md)
+  — verified every config Map Note and tickets `125`/`128`/`132`/`140` against
+  the merged tree (`8821b30f`) in
+  [`154-asset-config-scope-regrounding.md`](issues/154-asset-config-scope-regrounding.md):
+  manifest `default =` stays dead for all 3 host channels (retired for non-host
+  module keys via `seed_registry_defaults`); `ConfigView::from_declared` still
+  whitelists while `require_*` + contract gates retire silent core-module
+  fallbacks; `ConfigScope::Tool` + `resolve_scope_stack` + `ExpansionContext::tool_bases`
+  replace `resolve_per_tool_configs`/`overlay_resolved` (retiring `125`'s old
+  overlay blocker while leaving vector explosion, unpainted-region
+  `execute_region_mapping_inner` tool identity, module list/`tool-count()`
+  surface, extruder axis, and `nozzle_diameter` home open); `128` narrows to
+  mis-typed `bridge_density`/`internal_bridge_density`, skipped percent `max`
+  bounds, and 2 remaining `[speeds]` keys (`initial_layer_travel_speed`,
+  `wipe_speed`); `132` shrinks to a bounded audit/direct-fix (Half A and most
+  of Half B already landed); `140` is ready to close (3/3 surviving e2e tests
+  pass, 2 retired); Section 7 captures the authoritative Phase 2
+  schema-registration checklist. Standing Map Note edits wait for
+  [156](issues/156-reconcile-map-notes-stale-warnings-and-remaining-open-tickets.md).
 
 
 ## Not yet specified
