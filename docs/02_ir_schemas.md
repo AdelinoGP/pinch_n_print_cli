@@ -2217,23 +2217,37 @@ entry without `omit_from_config_block`, or a
 the host runtime reads directly — so registered host-consumed keys are
 registered before reconciliation and survive ingestion; `config_block_map`
 runs over the registered `HOST_RUNTIME_KEYS` plus every module manifest's
-`[config.schema]` declarations. Exactly four keys carry
+`[config.schema]` declarations. Exactly five keys carry
 `config_block = false` (`omit_from_config_block = true`) and are absent from
-the block: the three `mmu_segmented_region_*` keys and `thumbnail_path`.
-String values are escaped per canonical `escape_string_cstyle`
-(`ConfigOptionString::serialize`, OrcaSlicer `Config.cpp`).
+the block: the three `mmu_segmented_region_*` keys, `silent_mode` (it only
+selects the stealth `machine_max_*` variants for the time estimator), and
+`thumbnail_path`. String values are escaped per canonical
+`escape_string_cstyle` (`ConfigOptionString::serialize`, OrcaSlicer
+`Config.cpp`).
 
-**Minimum-key gate (normative — packet 167):** PNP pads `CONFIG_BLOCK` with
-`; key = value` entries until the block holds 96 entries even when `raw_config`
-is minimal (`serialize_config_block` in `crates/slicer-gcode/src/serialize.rs`
-stops once `emitted.len() >= 96`), keeping OrcaSlicer's viewer minimum-key gate
-(`ConfigBase::load_from_gcode_file` rejects blocks under ~80 pairs) satisfied.
-Cosmetic padding must not fabricate motion or machine-limit values — a padding
-key may only be a key the viewer's `GCodeProcessor` does not feed into
-motion/time computation (pattern/enum/toggle/count/geometry-cosmetic keys such
-as `wall_loops`, `top_shell_layers`, `infill_direction`, `wall_generator`,
-`support_type`), and any retained cosmetic padding key uses the corresponding
-OrcaSlicer upstream default value per `docs/ORCA_CONFIG_REFERENCE.md`.
+**Minimum-key gate (normative — packet 167; corrected by ticket 132):** the
+gate is counted in **accepted pairs**, not lines. OrcaSlicer's
+`ConfigBase::load_from_gcode_file` increments its `key_value_pairs` counter
+only after `set_deserialize` returns without throwing, so a key canonical does
+not declare contributes nothing — the block can hold 140 lines and still be
+rejected. PNP pads `CONFIG_BLOCK` with `; key = value` entries until the block
+holds `CONFIG_BLOCK_ACCEPTED_TARGET` (96) accepted pairs
+(`serialize_config_block` in `crates/slicer-gcode/src/serialize.rs`).
+`orca_config_key_is_loadable` names the classification: every PnP-emitted key
+absent from canonical's `PrintConfigDef::init_common_params` +
+`init_fff_params` is listed in `ORCA_CONFIG_REJECTED_KEYS` with its measured
+evidence, and the `CONFIG_BLOCK` canaries fail if the emitted rejected set
+diverges from that list in either direction. `ORCA_CONFIG_PADDING` is disjoint
+from the assembled `ConfigSchemaRegistry`, so a hardcoded row can never shadow
+a real effective value; the residual rows cover keys nothing in-tree declares,
+and each names a key the loader accepts. Cosmetic padding must not fabricate
+motion or machine-limit values — a padding key may only be a key
+the viewer's `GCodeProcessor` does not feed into
+motion/time computation (pattern/enum/toggle/count/geometry-cosmetic keys
+such as `sparse_infill_pattern`, `ironing_type`, `gap_fill_target`,
+`fuzzy_skin_mode`), and any retained cosmetic padding key uses the
+corresponding OrcaSlicer upstream default value per
+`docs/ORCA_CONFIG_REFERENCE.md`.
 
 When `raw_config` lacks `printer_model`, PNP emits
 `; printer_model = Generic PNP Printer`. This synthesis uses the same

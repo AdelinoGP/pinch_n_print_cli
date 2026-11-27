@@ -23,8 +23,10 @@ pub use error::GCodeEmitError;
 pub use estimator::{estimate_print, EstimatorLimits, PrintEstimate};
 pub use m73::{filament_stats_comment_block, inject_m73};
 pub use serialize::{
-    format_coord, format_xyz, resolved_config_to_map, tolerance_for_role, DefaultGCodeSerializer,
-    GCodeSerializer, ThumbnailAwareSerializer,
+    config_block_alias_rows, config_block_padding_rows, format_coord, format_xyz,
+    orca_config_key_is_loadable, resolved_config_to_map, tolerance_for_role,
+    DefaultGCodeSerializer, GCodeSerializer, ThumbnailAwareSerializer,
+    CONFIG_BLOCK_ACCEPTED_TARGET, ORCA_CONFIG_REJECTED_KEYS,
 };
 pub use thumbnail::{
     decode_base64, encode_base64, parse_thumbnails_key, render_thumbnail_entries,

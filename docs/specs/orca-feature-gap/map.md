@@ -1824,6 +1824,23 @@ per-key tier table in
   segment), [167](issues/167-rule-on-input-shaping-divergence.md) (input-shaping
   ruling). Asset:
   [123-asset-gap-source-key-set-completeness.md](issues/123-asset-gap-source-key-set-completeness.md).
+- [132 — The CONFIG_BLOCK is a contract with OrcaSlicer's reader](issues/132-author-packet-config-block-reader-contract.md)
+  — **the gate now counts accepted pairs, and the padding table is disjoint
+  from the registry.** Canonical's loader counts a pair only after
+  `set_deserialize` returns, so the production block's 241 keys resolve to
+  **184 accepted / 57 rejected** and the legacy typed projection to
+  **96 / 16**; the old line-counted break left the legacy path at exactly 80
+  accepted (zero real margin). `ORCA_CONFIG_REJECTED_KEYS` +
+  `orca_config_key_is_loadable` pin the classification,
+  `CONFIG_BLOCK_ACCEPTED_TARGET` (96) drives the break, and the canaries fail
+  if either the rejected set or the padding/registry disjointness drifts.
+  Padding went 68 → 57 rows: 35 registry-declared twins deleted, the
+  `support_material` alias removed, 24 canonical neutral rows added so the
+  residual table carries the floor plus margin by itself. `silent_mode`
+  documented as the fifth `config_block = false` key; the e2e alias list is
+  derived from `config_block_alias_rows()`; the enum audit found 0 value
+  mismatches. Residual: the legacy entry point still has no registry
+  projection (pipeline-API change, recorded not folded).
 
 ## Not yet specified
 

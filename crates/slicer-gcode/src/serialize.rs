@@ -376,6 +376,12 @@ fn serialize_config_block(
     // Track emitted keys so padding never duplicates a user/host key and so we can
     // count toward OrcaSlicer's minimum-keys gate.
     let mut emitted: BTreeSet<String> = BTreeSet::new();
+    // OrcaSlicer's loader counts only keys its own PrintConfigDef accepts; a
+    // key it does not know throws before its `key_value_pairs` counter moves.
+    // Padding therefore breaks on *accepted* pairs, not emitted lines, or PnP's
+    // own keys would let the block satisfy the line count while falling below
+    // canonical's >= 80 gate.
+    let mut accepted: usize = 0;
 
     // OrcaSlicer's `escape_string_cstyle` (`Config.cpp`, reached via
     // `ConfigOptionString::serialize`) escapes these four characters so string
@@ -416,12 +422,19 @@ fn serialize_config_block(
             _ => "1.75".to_string(),
         };
         let diam = vec![effective.as_str(); filament_count].join(",");
-        emit_config_kv(&mut out, &mut emitted, "filament_diameter", &diam);
+        emit_config_kv(
+            &mut out,
+            &mut emitted,
+            &mut accepted,
+            "filament_diameter",
+            &diam,
+        );
     }
     if !raw_config.contains_key("filament_colour") {
         emit_config_kv(
             &mut out,
             &mut emitted,
+            &mut accepted,
             "filament_colour",
             filament_colour_csv,
         );
@@ -430,6 +443,7 @@ fn serialize_config_block(
         emit_config_kv(
             &mut out,
             &mut emitted,
+            &mut accepted,
             "extruder_colour",
             filament_colour_csv,
         );
@@ -441,6 +455,7 @@ fn serialize_config_block(
         emit_config_kv(
             &mut out,
             &mut emitted,
+            &mut accepted,
             "printer_model",
             "Generic PNP Printer",
         );
@@ -452,7 +467,13 @@ fn serialize_config_block(
             _ => None,
         })
         .unwrap_or_else(|| flavor.config_str());
-    emit_config_kv(&mut out, &mut emitted, "gcode_flavor", flavor_value);
+    emit_config_kv(
+        &mut out,
+        &mut emitted,
+        &mut accepted,
+        "gcode_flavor",
+        flavor_value,
+    );
 
     // Derive OrcaSlicer-named appendix keys whose PnP resolved-config name
     // differs (see ORCA_CONFIG_ALIAS_KEYS). Emitted before the raw passthrough
@@ -465,7 +486,13 @@ fn serialize_config_block(
             .get(*pnp_key)
             .and_then(|value| render_appendix_alias_value(value, appendix_key))
         {
-            emit_config_kv(&mut out, &mut emitted, appendix_key, &rendered);
+            emit_config_kv(
+                &mut out,
+                &mut emitted,
+                &mut accepted,
+                appendix_key,
+                &rendered,
+            );
         }
     }
 
@@ -473,7 +500,7 @@ fn serialize_config_block(
     // canonical defaults for serializers constructed without resolved config.
     for (key, value) in SUPPORT_CONFIG_DEFAULTS {
         if !raw_config.contains_key(*key) {
-            emit_config_kv(&mut out, &mut emitted, key, value);
+            emit_config_kv(&mut out, &mut emitted, &mut accepted, key, value);
         }
     }
 
@@ -536,19 +563,23 @@ fn serialize_config_block(
                     parts.join(if all_numeric { "," } else { ";" })
                 }
             };
-            emit_config_kv(&mut out, &mut emitted, key, &value_str);
+            emit_config_kv(&mut out, &mut emitted, &mut accepted, key, &value_str);
         }
     }
 
-    // Pad from the neutral table until the block reaches the OrcaSlicer minimum
-    // key gate (≥80 lines). Synthetic keys (filament_diameter, filament_colour,
-    // extruder_colour, printer_model) and raw_config passthrough go first, then
-    // the table.
+    // Pad from the neutral table until the block reaches the OrcaSlicer
+    // minimum-key gate, counted in *accepted* pairs (see
+    // `CONFIG_BLOCK_ACCEPTED_TARGET`). Synthetic keys (filament_diameter,
+    // filament_colour, extruder_colour, printer_model, gcode_flavor) and
+    // raw_config passthrough go first, then the table. Keys canonical does not
+    // declare count as lines but never as accepted pairs, so a block padded on
+    // emitted lines alone can satisfy the line count and still be rejected by
+    // the loader.
     for (key, value) in ORCA_CONFIG_PADDING {
-        if emitted.len() >= 96 {
+        if accepted >= CONFIG_BLOCK_ACCEPTED_TARGET {
             break;
         }
-        emit_config_kv(&mut out, &mut emitted, key, value);
+        emit_config_kv(&mut out, &mut emitted, &mut accepted, key, value);
     }
 
     writeln!(out, "; CONFIG_BLOCK_END").unwrap();
@@ -572,13 +603,21 @@ fn format_config_float(value: f64) -> String {
 
 /// Emit one `; key = value` config line, skipping keys already written so padding
 /// never duplicates a host/user-supplied key.
+///
+/// `accepted` counts only keys OrcaSlicer's loader can resolve
+/// ([`orca_config_key_is_loadable`]), which is the quantity the loader's
+/// minimum-key gate actually measures.
 fn emit_config_kv(
     out: &mut String,
     emitted: &mut std::collections::BTreeSet<String>,
+    accepted: &mut usize,
     key: &str,
     value: &str,
 ) {
     if emitted.insert(key.to_string()) {
+        if orca_config_key_is_loadable(key) {
+            *accepted += 1;
+        }
         let _ = writeln!(out, "; {key} = {value}");
     }
 }
@@ -641,10 +680,138 @@ fn translate_appendix_enum<'a>(key: &str, value: &'a str) -> &'a str {
     }
 }
 
+/// The OrcaSlicer minimum-key gate is counted over *accepted* pairs, with a
+/// margin: `ConfigBase::load_from_gcode_file` (`Config.cpp`) increments its
+/// `key_value_pairs` counter only after `set_deserialize` returns without
+/// throwing, and throws `RuntimeError` below 80. A key OrcaSlicer does not
+/// recognise throws `UnknownOptionException` and contributes nothing.
+///
+/// The margin stays at 96 accepted pairs (canonical floor 80 + 16).
+pub const CONFIG_BLOCK_ACCEPTED_TARGET: usize = 96;
+
+/// Keys PnP emits in its resolved-config view that OrcaSlicer's loader does
+/// **not** accept, so they cannot count toward the `>= 80` gate.
+///
+/// Measured 2026-11-27 against `PrintConfigDef::init_common_params` +
+/// `init_fff_params` (`PrintConfig.cpp`): 57 of the keys the default resolved
+/// view emits are absent from that definition, so
+/// `ConfigBase::set_deserialize_raw` reaches its `UnknownOptionException`
+/// branch and `load_from_gcode_file`'s counter never increments. Five of them
+/// are PnP's own `*_fill_holder`/`infill_type` plumbing, the rest are PnP
+/// module or host key names that canonical never declared (`support_material`,
+/// `retract_length`, `spiral_vase`, the `wave_overhang_*` family, ...).
+///
+/// This list is the anti-drift pin for that measurement, not a hand-curated
+/// guess: [`crate::serialize`]'s unit test proves every entry is absent from
+/// the reference snapshot, the end-to-end canary
+/// (`crates/slicer-runtime/tests/e2e/slice_end_to_end_tdd.rs`) proves the
+/// production block's rejected set is *exactly* this list, and
+/// `crates/slicer-runtime/tests/integration/gcode_header_thumbnail_config_blocks_tdd.rs`
+/// proves the legacy projection emits no rejected key that is missing here. A
+/// new PnP key that reaches the block fails one of those tests until it is
+/// classified.
+pub const ORCA_CONFIG_REJECTED_KEYS: &[&str] = &[
+    "apply_to_all",
+    "base_raft_layers",
+    "bed_temperature_initial_layer_single",
+    "bottom_fill_holder",
+    "bottom_surface_speed",
+    "bridge_fill_holder",
+    "extra_perimeters",
+    "fill_authored_coloring",
+    "gap_fill_medial_axis_on_painted",
+    "gcode_resolution",
+    "gcode_xy_decimals",
+    "infill_overlap",
+    "infill_resolution",
+    "infill_type",
+    "interface_raft_layers",
+    "ironing_enabled",
+    "max_bead_count",
+    "min_central_distance",
+    "min_segment_length",
+    "min_width",
+    "narrow_loop_length_threshold_mm",
+    "num_top_base_interface_layers",
+    "outer_wall_offset",
+    "path_optimization_emit_layer_markers",
+    "perimeter_arc_tolerance",
+    "prepared_plan_diagnostic",
+    "prime_tower_speed",
+    "raft_line_spacing",
+    "retract_length",
+    "retract_mode",
+    "seam_candidate_angle_threshold_deg",
+    "skirt_brim_enabled",
+    "slice_has_paint",
+    "smaller_perimeter_line_width",
+    "solid_infill_speed",
+    "sparse_fill_holder",
+    "spiral_vase",
+    "support_area_rasterizer",
+    "support_branch_merge_distance_mm",
+    "support_interface_flow",
+    "support_ironing_speed",
+    "support_layer_height_mm",
+    "support_max_branches_per_layer",
+    "support_raft_layers",
+    "support_resolution",
+    "thin_wall_speed",
+    "top_fill_holder",
+    "wave_overhang_anchor_depth_mm",
+    "wave_overhang_flow_mm3_per_mm",
+    "wave_overhang_line_spacing",
+    "wave_overhang_max_iterations",
+    "wave_overhang_min_length",
+    "wave_overhang_min_new_area",
+    "wave_overhang_minimum_width",
+    "wave_overhang_pattern",
+    "wave_overhang_perimeter_overlap",
+    "wave_overhang_print_speed",
+];
+
+/// Whether OrcaSlicer's loader counts `key` toward its minimum-key gate.
+///
+/// `false` means PnP emits the key for its own disclosure but canonical's
+/// `PrintConfigDef` has never declared it, so the loader drops it silently and
+/// the pair does not count. See [`ORCA_CONFIG_REJECTED_KEYS`].
+#[must_use]
+pub fn orca_config_key_is_loadable(key: &str) -> bool {
+    !ORCA_CONFIG_REJECTED_KEYS.contains(&key)
+}
+
+/// The residual hardcoded padding rows, for tests that pin their provenance.
+///
+/// `(key, value)` pairs emitted only when the effective config map does not
+/// already carry the key. Every row is canonically grounded, is not declared
+/// by any loaded module or host channel (so it can never shadow a real value),
+/// and is loadable by `PrintConfigDef` (so it counts toward the gate).
+#[must_use]
+pub fn config_block_padding_rows() -> &'static [(&'static str, &'static str)] {
+    ORCA_CONFIG_PADDING
+}
+
+/// The Orca-named appendix alias rows, as `(appendix_key, pnp_key)`.
+///
+/// Exposed so the end-to-end CONFIG_BLOCK canary can derive its expected alias
+/// keys from the single authority instead of a hand-copied list.
+#[must_use]
+pub fn config_block_alias_rows() -> &'static [(&'static str, &'static str)] {
+    ORCA_CONFIG_ALIAS_KEYS
+}
+
 /// Padding table contains only neutral cosmetic CONFIG_BLOCK keys. PNP never
 /// emits speed/accel/jerk/machine-limit values here; those are the fork's
 /// responsibility per the CONFIG_BLOCK viewer-key contract in
 /// `docs/02_ir_schemas.md`.
+///
+/// Every row that a loaded module, a `ResolvedConfig` typed field or a host
+/// runtime channel declares has been **removed**: those keys are emitted from
+/// the registry projection with their real effective value, so a hardcoded
+/// twin here could only ever fire when the real value is absent — shadowing a
+/// registered key with a fabricated number. The residual rows below belong to
+/// keys nothing in-tree owns; they are canonically grounded and loadable by
+/// OrcaSlicer's loader.
 const ORCA_CONFIG_PADDING: &[(&str, &str)] = &[
     // Not `single_extruder_multi_material`, `ooze_prevention`, `printable_height`
     // or `z_offset`: each of those is read by the viewer's `GCodeProcessor`
@@ -655,26 +822,16 @@ const ORCA_CONFIG_PADDING: &[(&str, &str)] = &[
     // feeds into motion/time computation. `spiral_mode` is retained because it is
     // not a fabrication — `ORCA_CONFIG_ALIAS_KEYS` renders it from PnP's real
     // `spiral_vase` setting.
-    ("seam_position", "aligned"),
     ("spiral_mode", "0"),
-    ("detect_thin_wall", "0"),
-    ("detect_overhang_wall", "1"),
-    ("enable_support", "0"),
     ("raft_layers", "0"),
     ("brim_type", "auto_brim"),
-    ("brim_width", "0"),
-    ("skirt_loops", "1"),
-    ("skirt_distance", "2"),
-    ("sparse_infill_density", "20%"),
     ("sparse_infill_pattern", "crosshatch"),
     ("top_surface_pattern", "monotonicline"),
     ("bottom_surface_pattern", "monotonic"),
     ("ironing_type", "no ironing"),
     ("fuzzy_skin", "disabled_fuzzy"),
-    ("bottom_shell_layers", "3"),
     ("reduce_crossing_wall", "0"),
     ("max_travel_detour_distance", "0"),
-    ("resolution", "0.01"),
     ("xy_hole_compensation", "0"),
     ("xy_contour_compensation", "0"),
     ("elefant_foot_compensation", "0"),
@@ -682,39 +839,16 @@ const ORCA_CONFIG_PADDING: &[(&str, &str)] = &[
     ("wipe_on_loops", "0"),
     ("reduce_infill_retraction", "0"),
     ("print_sequence", "by layer"),
-    ("slow_down_for_layer_cooling", "1"),
-    ("slow_down_layer_time", "5"),
     ("fan_cooling_layer_time", "60"),
     ("reduce_fan_stop_start_freq", "0"),
     ("prime_tower_brim_width", "3"),
     ("wipe_tower_rotation_angle", "0"),
-    ("wall_loops", "2"),
-    ("top_shell_layers", "4"),
-    ("infill_direction", "45"),
-    ("wall_generator", "arachne"),
-    ("ironing_pattern", "rectilinear"),
-    ("support_type", "normal(auto)"),
-    ("support_style", "default"),
-    ("tree_support_branch_angle", "40"),
-    ("tree_support_branch_diameter", "5"),
-    ("tree_support_branch_diameter_angle", "5"),
     ("interface_shells", "0"),
     ("seam_slope_type", "none"),
-    ("brim_object_gap", "0"),
-    ("skirt_height", "1"),
-    ("raft_first_layer_density", "90%"),
-    ("filter_out_gap_fill", "0"),
     ("fuzzy_skin_mode", "displacement"),
-    ("fuzzy_skin_thickness", "0.2"),
-    ("fuzzy_skin_point_distance", "0.3"),
     ("wipe_tower_no_sparse_layers", "0"),
-    ("wipe_tower_x", "15"),
-    ("wipe_tower_y", "220"),
-    ("prime_tower_width", "60"),
     ("gap_fill_target", "nowhere"),
     ("enable_arc_fitting", "0"),
-    ("extra_perimeters_on_overhangs", "0"),
-    ("wall_direction", "ccw"),
     // Not `outer_wall_direction` / `infill_first` / `solid_infill_filament` /
     // `top_fill_pattern`: those are not OrcaSlicer keys at all (absent from the
     // pinned `PrintConfig.cpp` and from OrcaSlicer 2.4.1 output), so they cannot
@@ -724,13 +858,38 @@ const ORCA_CONFIG_PADDING: &[(&str, &str)] = &[
     ("is_infill_first", "0"),
     ("top_solid_infill_flow_ratio", "1.0"),
     ("top_surface_density", "100%"),
-    // Replacing the four forbidden viewer-consumed rows above: same class of
-    // neutral toggle/count/geometry-cosmetic keys, none of them read by
-    // `GCodeProcessor`.
+    // Same class of neutral toggle/count/geometry-cosmetic keys as the rows
+    // above; none of them is read by `GCodeProcessor`.
     ("precise_z_height", "0"),
     ("hole_to_polyhole", "0"),
-    ("staggered_inner_seams", "0"),
-    ("wall_distribution_count", "1"),
+    // Scarf-joint / precision cosmetic defaults. PnP implements no scarf seam
+    // yet, so the canonical defaults below are exactly what the slice used —
+    // padding here is disclosure, not coverage (Authoring rule 2).
+    ("scarf_angle_threshold", "155"),
+    ("scarf_overhang_threshold", "40%"),
+    ("scarf_joint_flow_ratio", "1"),
+    ("has_scarf_joint_seam", "0"),
+    ("seam_slope_conditional", "0"),
+    ("seam_slope_entire_loop", "0"),
+    ("seam_slope_min_length", "20"),
+    ("seam_slope_steps", "10"),
+    ("seam_slope_inner_walls", "0"),
+    ("wipe_before_external_loop", "0"),
+    ("elefant_foot_compensation_layers", "1"),
+    ("hole_to_polyhole_twisted", "1"),
+    ("ironing_inset", "0"),
+    // Flow-ratio defaults (all 1.0 except the shell thicknesses).
+    ("print_flow_ratio", "1"),
+    ("bottom_solid_infill_flow_ratio", "1"),
+    ("first_layer_flow_ratio", "1"),
+    ("outer_wall_flow_ratio", "1"),
+    ("inner_wall_flow_ratio", "1"),
+    ("gap_fill_flow_ratio", "1"),
+    ("support_interface_flow_ratio", "1"),
+    ("small_area_infill_flow_compensation", "0"),
+    ("bridge_angle", "0"),
+    ("top_shell_thickness", "0.6"),
+    ("bottom_shell_thickness", "0"),
 ];
 
 const SUPPORT_CONFIG_DEFAULTS: &[(&str, &str)] = &[
@@ -768,13 +927,15 @@ const ORCA_CONFIG_ALIAS_KEYS: &[(&str, &str)] = &[
     // feature-gap tracker's `resolution` <-> `gcode_resolution` adjudication
     // ("exact") is superseded by perf-vs-orca ticket 80's measurement.
     ("resolution", "resolution"),
-    // Legacy Slic3r spelling of the support toggle; the resolved bool is
-    // `enable_support`.
-    ("support_material", "enable_support"),
     // slicer-scheduler reads `spiral_vase` (`SPIRAL_VASE_CONFIG_KEY` in
     // `crates/slicer-scheduler/src/execution_plan.rs`); Orca names the bool
     // `spiral_mode`.
     ("spiral_mode", "spiral_vase"),
+    // `support_material` was removed (ticket 132): bare `support_material` is
+    // not a `PrintConfigDef` key in the pinned `PrintConfig.cpp` — only the
+    // `support_material_*` spellings are, and `handle_legacy` does not rename
+    // the bare form. It therefore threw `UnknownOptionException` and counted
+    // toward nothing; `enable_support` is already disclosed under its own name.
 ];
 
 /// Render an alias source value into the appendix's scalar spelling, or `None`
@@ -1712,6 +1873,156 @@ mod tests {
             "every ORCA_CONFIG_PADDING row must name a key OrcaSlicer's loader \
              recognizes (silently-ignored keys do not count toward its minimum-key \
              gate); unloadable rows: {unloadable:#?}"
+        );
+
+        // The production predicate must agree with the reference for every
+        // padding row: a row the predicate calls loadable but the snapshot does
+        // not contain (or vice versa) means the two oracles have diverged.
+        let disagreeing: Vec<(&str, bool)> = ORCA_CONFIG_PADDING
+            .iter()
+            .map(|(key, _)| *key)
+            .filter(|key| {
+                let in_reference =
+                    reference.contains(&format!("\"{key}\"")) || legacy_renames.contains(key);
+                in_reference != orca_config_key_is_loadable(key)
+            })
+            .map(|key| (key, orca_config_key_is_loadable(key)))
+            .collect();
+        assert!(
+            disagreeing.is_empty(),
+            "orca_config_key_is_loadable must agree with the reference snapshot \
+             on every padding row; disagreements (key, predicate): {disagreeing:#?}"
+        );
+    }
+
+    /// The rejected-key list is the measurement behind
+    /// [`orca_config_key_is_loadable`], so it is pinned to the in-repo record of
+    /// OrcaSlicer's declared keys rather than trusted as a hand-kept list.
+    ///
+    /// A key in this list that the reference *does* name would be a real
+    /// OrcaSlicer key wrongly excluded from the minimum-key count — the block
+    /// would pad unnecessarily, and the gate would demand a larger margin than
+    /// canonical. A key absent from the reference and absent from this list is
+    /// an unknown key counted as accepted — the unsafe direction, because the
+    /// loader throws `UnknownOptionException` before its counter moves.
+    #[test]
+    fn orca_config_rejected_keys_are_absent_from_the_reference() {
+        let reference = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../docs/ORCA_CONFIG_REFERENCE.md"),
+        )
+        .expect("ORCA_CONFIG_REFERENCE.md must be present");
+
+        let mut sorted = ORCA_CONFIG_REJECTED_KEYS.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(
+            sorted, ORCA_CONFIG_REJECTED_KEYS,
+            "ORCA_CONFIG_REJECTED_KEYS must stay sorted and duplicate-free"
+        );
+
+        let named_by_reference: Vec<&str> = ORCA_CONFIG_REJECTED_KEYS
+            .iter()
+            .copied()
+            .filter(|key| reference.contains(&format!("\"{key}\"")))
+            .collect();
+        assert!(
+            named_by_reference.is_empty(),
+            "a key the reference snapshot names is an OrcaSlicer key and must \
+             count toward the loader's gate; falsely rejected: {named_by_reference:#?}"
+        );
+    }
+
+    /// Padding and the rejected-key list must stay disjoint: a rejected row
+    /// would be emitted as a line that never counts toward the gate it exists to
+    /// satisfy.
+    #[test]
+    fn padding_rows_never_name_rejected_keys() {
+        let offenders: Vec<&str> = ORCA_CONFIG_PADDING
+            .iter()
+            .map(|(key, _)| *key)
+            .filter(|key| !orca_config_key_is_loadable(key))
+            .collect();
+        assert!(
+            offenders.is_empty(),
+            "padding rows must be loadable by OrcaSlicer's loader; offenders: {offenders:?}"
+        );
+    }
+
+    /// The padding break must count *accepted* pairs, not emitted lines.
+    ///
+    /// A resolved view with a large PnP-only tail still writes one line per key,
+    /// so an `emitted.len() >= target` break stops padding before the accepted
+    /// count is close to canonical's gate — the block passes a line count and
+    /// fails the gate. This fixture crosses 96 emitted lines with the accepted
+    /// count still well short, and pins that the padding is written anyway.
+    #[test]
+    fn padding_break_counts_accepted_pairs_not_emitted_lines() {
+        let reference = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../docs/ORCA_CONFIG_REFERENCE.md"),
+        )
+        .expect("ORCA_CONFIG_REFERENCE.md must be present");
+        let reference_keys: Vec<&str> = reference
+            .lines()
+            .filter_map(|line| line.strip_prefix("| \""))
+            .filter_map(|rest| rest.split_once('"'))
+            .map(|(key, _)| key)
+            .collect();
+
+        let mut cfg: HashMap<String, ConfigValue> = HashMap::new();
+        for key in ORCA_CONFIG_REJECTED_KEYS {
+            cfg.insert((*key).to_string(), ConfigValue::Bool(true));
+        }
+        let real_keys: Vec<&str> = reference_keys
+            .into_iter()
+            .filter(|key| {
+                orca_config_key_is_loadable(key)
+                    && !ORCA_CONFIG_PADDING
+                        .iter()
+                        .any(|(padding, _)| padding == key)
+            })
+            .take(40)
+            .collect();
+        for key in &real_keys {
+            cfg.insert((*key).to_string(), ConfigValue::Bool(true));
+        }
+
+        let block = serialize_config_block(&cfg, &filament_colour_csv(1), GcodeFlavor::Marlin);
+        let emitted_keys: Vec<&str> = block
+            .lines()
+            .filter_map(|line| line.strip_prefix("; "))
+            .filter_map(|rest| rest.split_once(" = "))
+            .map(|(key, _)| key)
+            .collect();
+        assert!(
+            emitted_keys.len() >= CONFIG_BLOCK_ACCEPTED_TARGET,
+            "fixture must cross the emitted-line threshold without crossing the \
+             accepted threshold; got {} lines",
+            emitted_keys.len()
+        );
+
+        let accepted = emitted_keys
+            .iter()
+            .filter(|key| orca_config_key_is_loadable(key))
+            .count();
+        let pre_padding_accepted = real_keys
+            .iter()
+            .filter(|key| orca_config_key_is_loadable(key))
+            .count();
+        assert!(
+            pre_padding_accepted < CONFIG_BLOCK_ACCEPTED_TARGET,
+            "fixture must start below the accepted target so the padding loop \
+             runs; got {pre_padding_accepted}"
+        );
+        assert_eq!(
+            accepted,
+            CONFIG_BLOCK_ACCEPTED_TARGET,
+            "the padding loop must stop at {CONFIG_BLOCK_ACCEPTED_TARGET} accepted \
+             pairs, not at the emitted-line count. This fixture emits {} lines, so \
+             a line-counted break stops before any padding row is written and \
+             leaves {pre_padding_accepted} accepted.",
+            emitted_keys.len()
         );
     }
 

@@ -625,21 +625,13 @@ fn wedge_per_region_config_delivery_structural_canary() {
     // spelling. These are deliberately not registry keys — the alias table is
     // the single authority for the rename surface, and the registry
     // reconciliation stays in PnP's own vocabulary — so the registry-derived
-    // projection above cannot see them. Added explicitly, exactly like the
-    // synthetic `plain`-typed keys above; the alias table's own tests pin the
-    // values these keys carry.
+    // projection above cannot see them. Read from that authority rather than a
+    // hand-copied list (this block previously mirrored eight historical alias
+    // names after the table had shrunk to three).
     expected.extend(
-        [
-            "wall_loops",
-            "infill_direction",
-            "resolution",
-            "support_material",
-            "seam_position",
-            "spiral_mode",
-            "fuzzy_skin_thickness",
-            "fuzzy_skin_point_distance",
-        ]
-        .map(str::to_owned),
+        slicer_gcode::config_block_alias_rows()
+            .iter()
+            .map(|(appendix_key, _)| (*appendix_key).to_owned()),
     );
     expected.sort_unstable();
     expected.dedup();
@@ -665,6 +657,54 @@ fn wedge_per_region_config_delivery_structural_canary() {
         keys, expected,
         "CONFIG_BLOCK key set diverged from the manifest-first registry \
          (including claim-losing modules)"
+    );
+
+    // ── OrcaSlicer's minimum-key gate, counted the way the loader counts it ──
+    // `load_from_gcode_file` increments after `set_deserialize` returns; an
+    // unknown key throws and contributes nothing. Counting lines would stay
+    // green through a regression that takes the accepted count below 80.
+    let rejected: Vec<&str> = keys
+        .iter()
+        .copied()
+        .filter(|key| !slicer_gcode::orca_config_key_is_loadable(key))
+        .collect();
+    let accepted = keys.len() - rejected.len();
+    assert!(
+        accepted >= slicer_gcode::CONFIG_BLOCK_ACCEPTED_TARGET,
+        "the production CONFIG_BLOCK carries {accepted} Orca-accepted pairs out \
+         of {} keys; canonical's `load_from_gcode_file` throws below 80 and this \
+         seam targets 96. Keys canonical drops: {rejected:?}",
+        keys.len()
+    );
+
+    // The rejected-key classification is a measurement, not a hand-kept list:
+    // this production block emits the whole registry surface, so its rejected
+    // set must be *exactly* the pinned list. A new PnP key that reaches the
+    // block fails here until it is classified (and stops inflating the count).
+    let measured_rejected: Vec<&str> = rejected;
+    let mut expected_rejected: Vec<&str> = slicer_gcode::ORCA_CONFIG_REJECTED_KEYS.to_vec();
+    expected_rejected.sort_unstable();
+    assert_eq!(
+        measured_rejected, expected_rejected,
+        "the emitted block's Orca-unknown key set diverged from \
+         ORCA_CONFIG_REJECTED_KEYS — classify the difference against \
+         `PrintConfigDef` before changing either side"
+    );
+
+    // ── Padding rows can never shadow a registered key ───────────────────────
+    // A padding row for a key a loaded module, host channel or typed field
+    // declares would only fire when the real effective value is absent, i.e.
+    // exactly when the hardcoded twin is a fabricated disclosure. The table is
+    // therefore disjoint from the assembled registry.
+    let shadowing: Vec<&str> = slicer_gcode::config_block_padding_rows()
+        .iter()
+        .map(|(key, _)| *key)
+        .filter(|key| registry.entry(key).is_some())
+        .collect();
+    assert!(
+        shadowing.is_empty(),
+        "ORCA_CONFIG_PADDING rows must not name a registry key (the registry \
+         already emits its real effective value); shadowing rows: {shadowing:?}"
     );
 
     // ── Layer count and monotonic Z ─────────────────────────────────────────

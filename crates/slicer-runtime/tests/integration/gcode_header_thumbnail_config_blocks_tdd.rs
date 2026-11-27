@@ -628,19 +628,73 @@ fn config_block_covers_effective_config() {
     }
 }
 
+/// The minimum-key gate, measured the way OrcaSlicer measures it.
+///
+/// `ConfigBase::load_from_gcode_file` (`Config.cpp`) increments its
+/// `key_value_pairs` counter only after `set_deserialize` returns without
+/// throwing, and throws `RuntimeError` below 80. A key canonical does not
+/// recognise throws `UnknownOptionException` and contributes nothing, so
+/// counting block *lines* overstates the margin: it stays green through a
+/// regression that takes the accepted count below 80.
 #[test]
 fn config_block_meets_orca_minimum_key_gate() {
     let gcode = slice_no_thumb();
     let config_region = region_between(&gcode, "; CONFIG_BLOCK_START", "; CONFIG_BLOCK_END");
 
-    let key_count = config_region
+    let keys: Vec<&str> = config_region
         .lines()
-        .filter(|line| line.starts_with("; ") && line.contains(" = "))
-        .count();
+        .filter_map(|line| line.strip_prefix("; "))
+        .filter_map(|rest| rest.split_once(" = "))
+        .map(|(key, _)| key)
+        .collect();
+    let rejected: Vec<&str> = keys
+        .iter()
+        .copied()
+        .filter(|key| !slicer_gcode::orca_config_key_is_loadable(key))
+        .collect();
+    let accepted = keys.len() - rejected.len();
 
     assert!(
-        key_count >= 80,
-        "CONFIG_BLOCK must contain at least 80 key-value lines, found {key_count}"
+        accepted >= slicer_gcode::CONFIG_BLOCK_ACCEPTED_TARGET,
+        "OrcaSlicer's loader counts {accepted} accepted pairs out of {} emitted \
+         lines; its `load_from_gcode_file` throws below 80, and this seam keeps a \
+         margin to {} (canonical floor + 16) so a few rejected keys cannot take the \
+         block under the floor. Keys canonical drops (they count toward nothing): \
+         {rejected:?}",
+        keys.len(),
+        slicer_gcode::CONFIG_BLOCK_ACCEPTED_TARGET
+    );
+}
+
+/// The rejected-key classification must stay pinned to the measured list.
+///
+/// This is the *safe-direction* half of the anti-drift property: a key this
+/// path emits that the list does not know about would be counted as accepted
+/// while the loader drops it. (The exact-set half runs on the production
+/// registry path in `tests/e2e/slice_end_to_end_tdd.rs`, which emits the full
+/// surface; this legacy path emits only the typed projection.)
+#[test]
+fn config_block_rejected_keys_match_the_measured_classification() {
+    let gcode = slice_no_thumb();
+    let config_region = region_between(&gcode, "; CONFIG_BLOCK_START", "; CONFIG_BLOCK_END");
+    let keys: Vec<&str> = config_region
+        .lines()
+        .filter_map(|line| line.strip_prefix("; "))
+        .filter_map(|rest| rest.split_once(" = "))
+        .map(|(key, _)| key)
+        .collect();
+
+    let unclassified: Vec<&str> = keys
+        .iter()
+        .copied()
+        .filter(|key| !slicer_gcode::orca_config_key_is_loadable(key))
+        .filter(|key| !slicer_gcode::ORCA_CONFIG_REJECTED_KEYS.contains(key))
+        .collect();
+    assert!(
+        unclassified.is_empty(),
+        "these emitted keys are classified as rejected by construction but are \
+         missing from ORCA_CONFIG_REJECTED_KEYS; add them with their canonical \
+         evidence: {unclassified:?}"
     );
 }
 
