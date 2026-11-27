@@ -1,0 +1,82 @@
+# 164 — Align the two typed wall-speed defaults to canonical 60, and make the speed doc lock read the lived value
+
+Type: task
+Status: open
+Assignee: —
+Blocked by: 155, 134 (155: premise recorded in [its asset](./155-asset-layer-prep-and-feedrate-regrounding.md) § B2; 134: the default may not move to 60 before `BASE_SPEED` is retired — see step 4)
+Map: ../map.md
+
+## Question
+
+**`outer_wall_speed` and `inner_wall_speed` are documented, defaulted and
+canonical-bound at 60 mm/s — but the pipeline actually runs them at 50, and
+nothing in the tree notices.**
+
+Filed by [ticket 155](./155-reground-layer-preparation-and-feedrate-on-map-and-open-tickets.md).
+Measured at `9efb3050`:
+
+- `ResolvedConfig` declares `cli "outer_wall_speed" outer_wall_speed: f32 = 50.0`
+  and `cli "inner_wall_speed" inner_wall_speed: f32 = 50.0`
+  (`crates/slicer-ir/src/resolved_config.rs`).
+- `FeedrateConfig::default()` declares **60.0** for both
+  (`crates/slicer-ir/src/feedrate.rs`), and `docs/config/host-keys.toml` `[speeds]`
+  documents 60.0 for both.
+- Canonical `PrintConfig.cpp` `init_fff_params` declares both as `coFloats`,
+  `min = 1`, `nullable = true`, `set_default_value(new ConfigOptionFloatsNullable{60})`.
+- `docs/DEVIATION_LOG.md` has **87** rows and none names either key.
+
+The live path takes the **50.0**, not the 60.0: `overlay_expanded_global`
+(`crates/slicer-runtime/src/run.rs`) inserts every `ResolvedConfig::to_config_map()`
+pair over the module config source, and
+`DefaultGCodeEmitter::new_with_config(..., FeedrateConfig::from_raw_config(&expanded_global_source))`
+builds the emitter's table from that overlaid map. `seed_registry_defaults`
+(`crates/slicer-config/src/resolution.rs`) does **not** rescue the registry value
+for these two, because it skips any key whose canonical identity is a
+`declare_resolved_config!` typed field — so the typed default shadows the
+`FeedrateConfig` default, which in turn shadows the module manifests.
+
+`speeds_match_feedrate_default`
+(`crates/slicer-runtime/tests/unit/host_keys_doc_lock_tdd.rs`) locks
+`host-keys.toml` against `FeedrateConfig::default()`, so both sides read 60 and
+the test is green while the slicer emits 50 mm/s walls. `gen_config_docs`'
+deviation gate reads the same doc rows, so it is green too.
+
+**This is the map's documented "a manifest `default =` is DEAD" hazard, moved one
+level up: the doc lock compares the default nobody uses.** The other 23 `[speeds]`
+rows are fine — every one is host-declared through `SPEED_KEYS`, so the registry
+seeds exactly the `FeedrateConfig::default()` value that the doc row mirrors.
+`sparse_infill_speed`, the third typed speed key, agrees on all three sites
+(100.0) because ticket 114 already aligned it.
+
+### Decide and execute
+
+1. **Confirm the emitted value before changing anything.** Slice one fixture
+   (a cube is enough) and grep the outer-wall `F` word. The 50-vs-60 finding above
+   is a source-derived call chain, not a byte-level observation; the ticket's
+   first act is to close that gap. Record the observed `F` and the `;TYPE:Outer
+   wall` line it sits on.
+2. **Decide: align or record.** Aligning to canonical 60 is the default under the
+   map's standing parity policy (ticket 100's `prime_volume`/`enable_prime_tower`
+   precedent, ticket 134's ruling). Recording it as a `DEV-###` row is the
+   alternative only if a measured reason exists to keep 50 — "it changes
+   baselines" is a cost, not a reason, and must not be used as one.
+3. **Fix the detection, not just the value.** A green `speeds_match_feedrate_default`
+   must not be possible while the lived default disagrees with the doc row.
+   Either extend the lock to compare `ResolvedConfig`'s typed defaults for the
+   two keys against their `[speeds]` rows (a second assertion in the same test is
+   enough), or have `host-keys.toml`'s `[speeds]` header say which rows are
+   shadows of a typed field and which are the live `FeedrateConfig` value. Do not
+   weaken the existing assertion.
+4. **Land in the right order relative to [ticket 134](./134-retire-classic-perimeters-speed-factor-bases.md).**
+   At defaults `configured_speed_factor(50.0) = 50/50 = 1.0` coincides with the
+   host base **only because both are 50**. Moving the default to 60 before
+   `BASE_SPEED` is retired makes the same default emit `F = 60 × 60 × 1.2 = 4320`
+   (72 mm/s, 20 % over). **Ticket 134 retires `BASE_SPEED` first, or the two land
+   together.**
+5. **Regenerate and re-baseline.** `cargo xtask gen-config-docs` after the change;
+   any fixture whose wall `F` moves is a predicted-movement re-record, listed
+   explicitly. Do not re-baseline a fixture this change does not touch.
+
+Not a queue key. Changes no queue count.
+
+## Answer

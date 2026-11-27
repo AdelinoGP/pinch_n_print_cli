@@ -1610,7 +1610,33 @@ per-key tier table in
   pass, 2 retired); Section 7 captures the authoritative Phase 2
   schema-registration checklist. Standing Map Note edits wait for
   [156](issues/156-reconcile-map-notes-stale-warnings-and-remaining-open-tickets.md).
-
+- [155 — Re-ground layer-preparation and feedrate on Map Notes and open tickets](issues/155-reground-layer-preparation-and-feedrate-on-map-and-open-tickets.md)
+  — **the map's flagship "analysis + apply" example is dead and a third seam has
+  appeared.** `LightningTreeIR` has zero code occurrences; `PrePass::LightningTreeGen`
+  is gone from `STAGE_ORDER`; `LayerStageInput` has no `lightning_tree_ir` field
+  (`SeamPlanIR`/`SupportPlanIR` are the surviving public-prepass examples). The
+  replacement rubric is four seams chosen by **consumer set**: private
+  `LayerPreparation::prepare_print` (single-consumer plans, no WIT record) → public
+  prepass IR → host built-in → `Layer::SlicePostProcess`. `prepare_print` **plans**
+  and never mutates IR, so it cannot host a slice-mutating pass's application half
+  and does not relieve the one-coarse-`SliceIR`-mutator constraint — that is 148's
+  answer. `Layer::SlicePostProcess` has **zero** production occupants (measured);
+  two other stages already host two modules each by narrow writes. ADR-0071 and
+  ADR-0073 carry no stale premise into `260a`/`260b`/`265`/`298`/`256`/`307`
+  (none mentions the symbols), though packet 306's two `LightningTreeIR` citations
+  are dead and its seam should be re-derived against the new rubric before
+  implementation. ADR-0072 shipped as specified; 133's premise stands; **134's
+  defect stands but its default-path arithmetic is wrong** — the live emitter base
+  is `ResolvedConfig`'s **50.0**, not `FeedrateConfig::default()`'s 60.0, so defaults
+  emit F3000 not F3600, and `BASE_SPEED` must retire before any default moves to
+  canonical 60. `perf-vs-orca` changed no feedrate contract (premise falsified;
+  the only relevant commit is `70f00731`, the three-key `0.0` AUTO floor). Filed
+  [164](issues/164-align-typed-wall-speed-defaults-and-decouple-the-speed-doc-lock.md):
+  `outer_wall_speed`/`inner_wall_speed` are documented and canonical at 60 but ship
+  50 with no deviation row, because the doc lock and the deviation gate both read
+  `FeedrateConfig::default()` while the typed field wins. Standing Map Note edits
+  still wait for [156](issues/156-reconcile-map-notes-stale-warnings-and-remaining-open-tickets.md);
+  ready-to-paste prose is the asset's § A7.
 
 ## Not yet specified
 
