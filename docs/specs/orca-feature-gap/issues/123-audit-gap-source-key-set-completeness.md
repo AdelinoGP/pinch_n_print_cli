@@ -1,8 +1,8 @@
 # 123 — Audit the gap source's key set for completeness against upstream
 
 Type: research
-Status: open
-Assignee: —
+Status: resolved
+Assignee: wayfinder session (ses_de4a8692effegJ9mmdnPefysT7) — claimed 2026-11-27, resolved 2026-11-27
 Blocked by: —
 Map: ../map.md
 
@@ -89,3 +89,81 @@ result of one.
 them. The remaining two are untriaged and belong to this ticket's diff.
 
 ## Answer
+
+**Resolved 2026-11-27. The reference's row set is not complete, and the six
+known absentees are evidence of staleness, not of snapshot-time omissions.**
+Full per-key evidence: [the asset](./123-asset-gap-source-key-set-completeness.md).
+
+The diff was taken at canonical `HEAD 3e1daccd7c` (2026-09-15,
+`nightly-builds-1078-g3e1daccd7c`) against the reference's recorded generation
+date 2026-05-19. The reference records no source revision, so its source cannot
+be reproduced exactly; every count below is a fact about the audit pin.
+
+### 1. The row-set answer
+
+- **134 active FFF keys** in `PrintConfigDef::init_common_params` +
+  `init_fff_params` are absent from both the feature tables and the
+  cross-reference index (raw textual diff 136; `adaptive_layer_height` and
+  `spaghetti_detector` are commented out and excluded).
+- **39 of them existed before the recorded snapshot date** — the true row-set
+  omissions, Table A in the asset.
+- **95 were added upstream after the snapshot** — staleness, Table B. This
+  includes every one of the six known absentees: `flush_multiplier_fast` and
+  `prime_volume_mode` (2026-07-09), `top_surface_fill_order` and
+  `bottom_surface_fill_order` (2026-07-14), `separated_infills` and
+  `center_of_surface_pattern` (2026-07-08). They are not evidence that the
+  generator dropped rows that existed; they are evidence that a 2026-05-19
+  snapshot is four months behind the audit pin.
+- The reference's own coverage report does not reconcile: it claims 814
+  `def.add` keys / ~740 documented / 167 unclassified, while its tables hold 646
+  unique keys and its index 682. It records no exclusion rule and no source
+  revision.
+
+### 2. The 39 pre-snapshot omissions
+
+| disposition | count | gist |
+|---|---:|---|
+| live in the port | 5 | two role-change G-code keys, `filament_extruder_id`, `wall_maximum_deviation`, `wall_maximum_resolution` — reference false negatives, not work |
+| carried by an existing ticket/packet | 5 | three fuzzy-ripple keys (packet 259b; ticket 14's list needs them), `part_cooling_fan_min_pwm` (161), `has_filament_switcher` (142/P63) |
+| recorded divergence | 3 | two per-filament air-filtration keys (packet 253 DIV-A), `wipe_tower_type` (307 / DEV-201) |
+| dead in the slicing pipeline | 4 | `ironing_expansion` (GUI only), `enable_long_retraction_when_cut` (legacy master; feature keys are in 276/277), `preset_name` / `preset_names` (preset plumbing) |
+| **clear gaps, no owner** | **16** | infill/elefant 1, brim 2, wipe tower 3, travel accel/jerk 2, additional-fan placeholders 3, dynamic filament map 1, ZAA 4 |
+| **input shaping, pending ruling** | **6** | `input_shaping_emit/type/damp_x/damp_y/freq_x/freq_y`; packet 267 records `DIV-267-4` but the divergence suppresses a feature rather than improving on it |
+
+The 16 clear gaps are listed with canonical read sites in Table A. The 5
+carried keys are missing from the tree but already owned; they were never in
+the queue count because they were never in the reference.
+
+### 3. Queue-count consequence
+
+The old **407** target is stale and must not be carried forward. The audit adds
+**21 confirmed keys** (16 clear + 5 carried) plus **6 more if ticket 167 queues
+input shaping**. The 95 post-snapshot keys are a separate population and are
+not in that delta. [166](./166-queue-pre-snapshot-source-omissions.md) owns the
+tiering, fold-or-packet decisions, and the re-derived target; do not quote a
+new absolute number until it has re-derived one from
+[04](./04-asset-tier-assignment.md) and [05](./05-asset-packet-list.md).
+
+### 4. Follow-ons
+
+- [165](./165-audit-post-snapshot-upstream-additions.md) — triage the 84
+  untriaged post-snapshot keys (7 live, 2 carried by 275, 2 excluded by 05's
+  P23 note are already classified).
+- [166](./166-queue-pre-snapshot-source-omissions.md) — queue the 21 confirmed
+  pre-snapshot keys and update the three carrying tickets.
+- [167](./167-rule-on-input-shaping-divergence.md) — the HITL ruling on
+  `DIV-267-4` and the six input-shaping keys.
+
+### 5. Verification and gaps
+
+Research only: no production code, manifest, or test changed; no build/test gate
+applies. The key enumeration, the table/index parse, the first-appearance
+history, and the read-site probe are reproducible from the asset's **Reproduce**
+section; the audit's scratch dump is `target/scratch/123-all-triage.json`.
+Gaps: (a) the reference's source revision is unrecorded, so "pre-snapshot" is a
+commit-date boundary, not a proof the key was in the generator's input — the
+2026-05-19 `part_cooling_fan_min_pwm` commit is the explicit boundary case;
+(b) the bare-identifier read-site probe can miss a read reached through a
+differently named member, so the 19 "no pipeline read found" post-snapshot keys
+are a follow-on question, not a ruling; (c) the 16 clear gaps' owners are
+signposts, not tiered decisions — 166 does that work.

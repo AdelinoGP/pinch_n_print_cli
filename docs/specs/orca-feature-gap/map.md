@@ -109,6 +109,27 @@ implementation (`/swarm`) runs off-map, after; direct implementation does not.
   the `Default` column is machine-read, by `xtask/src/gen_config_docs.rs`).
   Ticket 01 measured it: wrong on 66 of 574 FFF keys. **Never size anything off
   that column** — use ticket 01's asset, or re-derive.
+- **The row set is incomplete too, and the snapshot is stale (ticket 123,
+  2026-11-27).** 134 active FFF keys in `PrintConfigDef::init_common_params` +
+  `init_fff_params` are absent from both the reference's feature tables and its
+  cross-reference index: **39 existed before the recorded 2026-05-19 snapshot date** (the true
+  row-set omissions) and **95 were added upstream after it** (staleness). The
+  six absentees tickets 30 and 33 found are all in the second group, so they
+  are not evidence the generator dropped existing rows. The reference records
+  no source revision and its own coverage report does not reconcile (it claims
+  814 `def.add` keys / ~740 documented / 167 unclassified against 646 unique
+  table keys and 682 index keys). Use
+  [123's asset](issues/123-asset-gap-source-key-set-completeness.md) as the
+  mechanical inventory; the reference remains useful for defaults and
+  descriptions, not as a completeness oracle. The 39 resolve to **16 clear
+  gaps** (including ticket 93's `elefant_foot_layers_density`), **5
+  already-carried keys, 6 input-shaping keys pending a ruling, 5 live keys, 3
+  recorded divergences, 4 dead**; the 95 are a separate population.
+  [166](issues/166-queue-pre-snapshot-source-omissions.md) queues the
+  pre-snapshot set, [165](issues/165-audit-post-snapshot-upstream-additions.md)
+  audits the post-snapshot set, and
+  [167](issues/167-rule-on-input-shaping-divergence.md) rules on
+  `DIV-267-4`.
 - **Pinch 'n Print renamed Orca's keys — now being standardised away.**
   Ticket 07's ruling: **standardise to Orca's names**, not document. The rename
   workstream is tickets **99–107** (24 keys after ticket 105's re-adjudication
@@ -279,7 +300,12 @@ gap set; the 407→410 step is ticket 46's three source-missing
 per-key tier table in
   [`04-asset-tier-assignment.md`](issues/04-asset-tier-assignment.md), packet
   list in [`05-asset-packet-list.md`](issues/05-asset-packet-list.md). Size
-  packets off those, never off the reference's ❌ column.
+  packets off those, never off the reference's ❌ column. **The 407 is stale
+  since 2026-11-27 (ticket 123):** the source's row set omits 134 canonical FFF
+  keys, of which 21 confirmed pre-snapshot keys (16 clear + 5 carried) are not
+  in the 407 and 6 input-shaping keys wait on ticket 167; the 95 post-snapshot
+  additions are a separate population under ticket 165. Re-derive the target
+  from 04/05 after 165/166; do not quote 407.
 - **Execution override:** this map deliberately carries execution — packet
   *authoring* happens inside the map, not after it, and under the rule below so
   does the *implementation* of small config-key work. Only packeted
@@ -493,13 +519,18 @@ per-key tier table in
   (which closes every key) versus real object-by-object emission (which reorders
   the layer loop) — on the ticket-29 precedent. Do not declare any of these keys
   in the meantime.
-- **The queue is only as complete as its source, and that has not been checked.**
-  Ticket 30 found two keys canonical's flush path reads
-  (`flush_multiplier_fast`, `prime_volume_mode`) that appear **nowhere** in
-  `docs/ORCA_CONFIG_REFERENCE.md`, and so nowhere in the queue. Ticket 01 audited
-  the reference's ✅/❌ column, not its row set. [123 — Audit the gap source's key
-  set for completeness against upstream](issues/123-audit-gap-source-key-set-completeness.md)
-  measures it. Until it resolves, treat "the queue is closed" as weaker than "the
+- **The queue is only as complete as its source — ticket 123 measured it
+  (2026-11-27).** Ticket 30 found two keys canonical's flush path reads
+  (`flush_multiplier_fast`, `prime_volume_mode`) and ticket 33 four more, all
+  absent from `docs/ORCA_CONFIG_REFERENCE.md`; all six are **post-snapshot
+  additions** (2026-07), not snapshot-time omissions. The mechanical diff found
+  **134** canonical FFF keys absent from both the reference's tables and its
+  index: **39 pre-snapshot** (16 clear gaps, 5 carried, 6 input-shaping pending,
+  5 live, 3 recorded divergences, 4 dead) and **95 post-snapshot**.
+  [166](issues/166-queue-pre-snapshot-source-omissions.md) queues the
+  pre-snapshot survivors and
+  [165](issues/165-audit-post-snapshot-upstream-additions.md) audits the
+  post-snapshot set. Until both land, "the queue is closed" is weaker than "the
   destination is reached".
 - **The canonical oracle is `D:\slicerProject\pinch_n_print_cli\OrcaSlicerDocumented`
   — and only that checkout (user ruling, 2026-09-03, ticket 33).** Two other
@@ -1773,6 +1804,26 @@ per-key tier table in
   internal-solid moves flip `F7200` → `F12000` under `200`/`120`, and `350`
   now slices where the cap rejected it. The rectilinear default alignment closes
   one generated deviation row (29, re-derived).
+- [123 — Audit the gap source's key set for completeness against upstream](issues/123-audit-gap-source-key-set-completeness.md)
+  — **the row set is incomplete, and the six known absentees are stale-snapshot
+  artifacts, not row-set omissions.** 134 active FFF keys are absent from both
+  the feature tables and the index; **39 existed before the recorded 2026-05-19
+  date** and **95 were added upstream after it**. The 39 resolve to **16 clear
+  gaps** (infill/elefant 1, brim 2, wipe tower 3, travel accel/jerk 2,
+  additional-fan placeholders 3, dynamic filament map 1, ZAA 4), **5
+  already-carried keys** (fuzzy ripple 3
+  → packet 259b/ticket 14, `part_cooling_fan_min_pwm` → 161,
+  `has_filament_switcher` → 142), **6 input-shaping keys pending a ruling**
+  (packet 267's `DIV-267-4` suppresses a feature rather than improving on
+  canonical), **5 live keys**, **3 recorded divergences**, and **4 dead keys**.
+  The reference's coverage report does not reconcile and it records no source
+  revision. The 407 queue target is stale: +21 confirmed (+6 pending) from the
+  pre-snapshot set, plus 165's 84 untriaged post-snapshot keys. Filed
+  [165](issues/165-audit-post-snapshot-upstream-additions.md) (post-snapshot
+  audit), [166](issues/166-queue-pre-snapshot-source-omissions.md) (queue
+  segment), [167](issues/167-rule-on-input-shaping-divergence.md) (input-shaping
+  ruling). Asset:
+  [123-asset-gap-source-key-set-completeness.md](issues/123-asset-gap-source-key-set-completeness.md).
 
 ## Not yet specified
 
@@ -1796,11 +1847,13 @@ per-key tier table in
   `perf-vs-orca`, `proptest-openrscad`), with freedom to redesign seams,
   fold/split, dissolve already-live/dead packets, or demote small items to
   direct implementation. Exact batch tickets are deliberately un-sliced until
-  [158 — Triage all 52 draft packets for architectural drift, SOTA quality gaps, and Phase 2 batching](issues/158-triage-draft-packets-for-drift-and-phase2-batching.md),
-  [123 — Audit the gap source's key set for completeness against upstream](issues/123-audit-gap-source-key-set-completeness.md),
+  [158 — Triage all 52 draft packets for architectural drift, SOTA quality gaps, and Phase 2 batching](issues/158-triage-draft-packets-for-drift-and-phase2-batching.md)
   and [159 — Gate: merge closed `perf-vs-orca` and `proptest-openrscad` into `orca-feature-gaps`](issues/159-gate-merge-closed-perf-and-proptest-into-branch.md)
   complete, and [160 — Graduate Phase 2 SOTA packet re-authoring batches](issues/160-graduate-phase2-sota-packet-reauthoring-batches.md)
-  graduates them.
+  graduates them. [123](issues/123-audit-gap-source-key-set-completeness.md)
+  is resolved (2026-11-27); its post-snapshot follow-on
+  [165](issues/165-audit-post-snapshot-upstream-additions.md) is a separate
+  queue-completeness audit and does not gate the draft-packet batches.
 
 - **Post-audit code remediation of questionable "canonicity" and
   master-superseded commits on `orca-feature-gaps` — done 2026-11-26.**
@@ -2053,25 +2106,19 @@ per-key tier table in
   `c6cbab2d`) builds the per-object contour brim. Fog until 257a and packet 303
   land; the re-file should fold into or sequence after them.
 
-- **The gap source is missing at least one live canonical key.** Surfaced by ticket
-  93: `elefant_foot_layers_density` (coPercent, min 50, max 100, default 100) is read
-  by `Fill.cpp` to densify solid infill across the same layer band the elephant-foot
-  compensation covers, and is toggled beside `elefant_foot_compensation` in
-  `ConfigManipulation.cpp` — but it appears **nowhere** in
-  `docs/ORCA_CONFIG_REFERENCE.md`, so it is not in the 409-key queue and no packet can
-  legitimately scope it. **Second instance, surfaced by ticket 122's authoring
-  (2026-09-11):** `farthest_point_timelapse` (coBool, default false) — declared
-  beside `timelapse_type` in `PrintConfigDef::init_fff_params` and read in
-  `GCode::process_layer`'s traditional-snapshot arm, inert except on H2C/H2D
-  profiles — is likewise absent from the snapshot. This is a *completeness* defect
-  in the gap source, distinct from the known *accuracy* defect in its ✅/❌ column
-  (ticket 01 measured that one). Belongs to
-  [ticket 123](issues/123-audit-gap-source-key-set-completeness.md), which is on
-  the frontier and unblocked; if 123 confirms a class of missing keys rather than a
-  one-off, the queue count itself moves. Fog until 123 reports.
 
 ## Out of scope
 
+- **Seven source-omitted keys ruled non-work by
+  [123](issues/123-audit-gap-source-key-set-completeness.md) (2026-11-27).**
+  `ironing_expansion`, `enable_long_retraction_when_cut`, `preset_name` and
+  `preset_names` have no read site in the slicing pipeline (GUI, legacy-master,
+  or preset plumbing), so authoring rule 3 fails. `activate_air_filtration_during_print`
+  and `activate_air_filtration_on_completion` are packet 253's recorded
+  per-filament collapse (`DIV-A`), and `wipe_tower_type` is packet 307 /
+  `DEV-201`'s deliberately unqueued single-tower union. The five live keys in
+  Table A are covered, not out of scope; the five carried keys go to
+  [166](issues/166-queue-pre-snapshot-source-omissions.md).
 - **SLA printing** — the whole `## SLA Printing` section (Support/Material/Pad/
   Display/Exposure/Hollowing/Faded-layers). A different pipeline entirely, not an FFF feature
   gap. Ruled out at charting time by the effort's scope decision; returns only
