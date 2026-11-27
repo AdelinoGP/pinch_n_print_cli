@@ -3,7 +3,8 @@
 Type: task
 Status: open
 Assignee: —
-Blocked by: 122, 125
+Blocked by: 125 (122 resolved 2026-09-11; header verified 2026-11-26 by 156)
+Packet standard: two-file `docs/spec_packets/orca-feature-gaps_<NN>_<slug>/` (`packet.spec.md` + `implementation-plan.md`), Authoring Rules 1–6 + `docs/22_test_quality.md` — do not author a legacy 5-file packet (map Notes ruling 2).
 Map: ../map.md
 
 ## Question

@@ -29,8 +29,15 @@ implementation (`/swarm`) runs off-map, after; direct implementation does not.
 
 ## Notes
 
-- **⚠ 2026-11-23 RE-ALIGNMENT WAVE ACTIVE — treat pre-2026-11 Notes, open
-  tickets, and draft packets as unverified until re-grounded.** This branch
+- **⚠ RE-ALIGNMENT WAVE (narrowed 2026-11-26 by
+  [156](issues/156-reconcile-map-notes-stale-warnings-and-remaining-open-tickets.md))
+  — the Map Notes are now re-grounded (154/155 verdicts applied) and the open
+  tickets' premises start from truth; what remains in flight is the set of open
+  HITL rulings (125, 127, 128, 148, …) and Phase 2 re-alignment of the 52
+  pre-2026-11 draft packets — treat those draft packets as unverified until
+  re-authored.** Original 2026-11-23 warning, now historical: treat pre-2026-11
+  Notes, open
+  tickets, and draft packets as unverified until re-grounded. This branch
   (`orca-feature-gaps`) paused on 2026-09-11 (`fb58aaf6`) while `origin/master`
   landed `config-scope-resolution` (ADRs 0067–0070), `layer-module-preparation`
   (ADRs 0066, 0071, 0073, 0074), `test-quality-remediation` (ADRs 0064–0065,
@@ -135,30 +142,45 @@ implementation (`/swarm`) runs off-map, after; direct implementation does not.
   (`num_of` returned `None` for `toml::Value::Boolean`), so any pre-100 claim
   that a boolean default "matches Orca" was never actually checked. Re-verify
   rather than trust those.
-- **A manifest `default =` is DEAD for any plain-typed key that also exists as
-  a `ResolvedConfig` field — checking the manifest proves nothing.**
-  `resolve_global_config` (`crates/slicer-scheduler/src/config_resolution.rs`)
-  seeds from `ResolvedConfig::default()`, and its schema-default back-fill loop
-  iterates `ConfigBoundsIndex::schema_defaults`, which holds **`percent` /
-  `float_or_percent` fields only**. Module config is then built from
-  `ResolvedConfig::to_config_map()`
-  (`crates/slicer-wasm-host/src/marshal/in_.rs`, `marshal/native.rs`), so for a
-  plain float/int/bool key the *macro* default reaches the module and the
-  manifest's value is never consulted. Confirmed instance:
-  `sparse_infill_speed` — three manifests declare `100.0` (aligned to canonical
-  by ticket 107), every module actually receives `ResolvedConfig`'s `50.0`.
-  **Instance resolved by ticket 114 (2026-09-05):** the `ResolvedConfig`
-  default moved to canonical `100.0` and the module-side
-  `value / BASE_SPEED` factor mechanics were retired — sparse paths carry
-  factor 1.0 and the host `FeedrateConfig` owns the role speed (the same
-  shared raw key was previously multiplied twice, e.g. with gyroid/lightning
-  as the fill holder a configured 200 emitted 800 mm/s before and 200 after).
-  The hazard itself stands for the other plain-typed fields. **Consequence: every "default
-  aligned to canonical" claim in tickets 99–107
-  and packets 253–266 that was verified by reading a manifest is unverified for
-  this class of key.** Not enumerated. Before asserting a default matches, check
-  whether the key has a `ResolvedConfig` field and compare *that*
-  (2026-09-01 grilling, Q11).
+- **A manifest `default =` is DEAD for any key that also exists as a
+  host-declared key — checking the manifest proves nothing** (re-grounded by
+  [154](issues/154-asset-config-scope-regrounding.md) § 1 against
+  `config-scope-resolution` ADR-0067). The host declaration channels are
+  `ResolvedConfig::host_config_keys()` and `HOST_RUNTIME_KEYS`
+  (`crates/slicer-ir/src/resolved_config.rs`) plus `SPEED_KEYS`
+  (`crates/slicer-ir/src/feedrate.rs`): `assemble_registry`
+  (`crates/slicer-config/src/lib.rs`) takes the host default unconditionally —
+  a module `default =` on such a key is documentation-only and warns
+  `RegistryWarning::ModuleDefaultForHostKey` — and `seed_registry_defaults`
+  (`crates/slicer-config/src/resolution.rs`) skips
+  `ResolvedConfig::typed_field_keys()`, so the typed macro default reaches the
+  module and the manifest's value is never consulted. **Retired for non-host
+  module keys:** the old `ConfigBoundsIndex::schema_defaults` percent-only
+  back-fill is gone from the production path (`run_slice_shared`,
+  `crates/slicer-runtime/src/run.rs`, resolves through `resolve_scope_stack`);
+  `seed_registry_defaults` now seeds every declared wire type into
+  `ResolvedConfig.extensions`. Historical instance: `sparse_infill_speed`
+  (three manifests said `100.0`, modules received `50.0`) — resolved by ticket
+  114. **Consequence: every "default aligned to canonical" claim in tickets
+  99–107 and packets 253–266 that was verified by reading a manifest is
+  unverified for this class of key.** Not enumerated. Before asserting a default
+  matches, compare the host channel's value (2026-09-01 grilling, Q11).
+  **The same hazard reaches `docs/config/host-keys.toml`'s `[speeds]` table —
+  but only two rows.** `speeds_match_feedrate_default`
+  (`crates/slicer-runtime/tests/unit/host_keys_doc_lock_tdd.rs`) locks those rows
+  against `FeedrateConfig::default()`. For 23 of 26 rows that *is* the live
+  source (the registry seeds it); for the three keys that are also `ResolvedConfig`
+  typed fields, `seed_registry_defaults` skips the seed and the typed field
+  wins. Two of those three disagree with the doc row: `outer_wall_speed` and
+  `inner_wall_speed` document and default at **60.0** in
+  `FeedrateConfig::default()` but ship **50.0** in `ResolvedConfig`, so the live
+  wall speed is 50 mm/s while canonical `PrintConfig.cpp` `init_fff_params`
+  declares 60, and no deviation row exists.
+  [164](issues/164-align-typed-wall-speed-defaults-and-decouple-the-speed-doc-lock.md)
+  owns the correction;
+  [134](issues/134-retire-classic-perimeters-speed-factor-bases.md) must land
+  first or with it (source-derived call chain, 155 asset § B2 — 164 measures it
+  in emitted G-code first).
 - **Ticket 01's asset cannot see a key that lives only in `ResolvedConfig` — a
   false-negative class in the same direction as the ✅/❌ column it replaced.** Measured by
   ticket 96. Ticket 01's own Reproduction scrapes live keys from module `[config.schema]`
@@ -197,10 +219,40 @@ implementation (`/swarm`) runs off-map, after; direct implementation does not.
   which has `LayerStageCommit::SlicePostProcess { polygon_updates: Vec<(RegionKey,
   Vec<ExPolygon>)> }` (`crates/slicer-ir/src/stage_io.rs`) for precisely this. The user caught
   it. A second bad reason rode with it — "the algorithm is whole-object, not per-layer" —
-  which conflated a global **analysis** phase with a per-layer **application** phase; the
-  established idiom for that shape is a prepass IR consumed by a layer-stage guest
-  (`LightningTreeIR` → `lightning-infill` via `LayerStageInput`; likewise `SeamPlanIR`,
-  `SupportPlanIR`, `SurfaceClassificationIR`), not a wholly host-side pass. **Watch the
+  which conflated a global **analysis** phase with a per-layer **application** phase.
+  Four seams carry cross-layer work, and the choice is decided by **who consumes the
+  result**, not by whether the work is cross-layer
+  ([155's asset](issues/155-asset-layer-prep-and-feedrate-regrounding.md) § A3):
+
+  1. **Private `LayerPreparation::prepare_print`** (`crates/slicer-sdk/src/preparation.rs`;
+     `[preparation]` manifest table) — a plan for **exactly one module**, published as
+     opaque named pieces, read back only by that module's own Layer stage. No WIT record,
+     no `LayerStageInput` field, no new stage. Shipped example: `LightningInfill::prepare_print`
+     (`modules/core-modules/lightning-infill/src/preparation.rs`).
+  2. **Public prepass IR** (`PrepassStageOutput`, `crates/slicer-core/src/stage_io.rs`) —
+     when **more than one module**, or a host algorithm, consumes a whole-print analysis,
+     or when it is a versioned cross-boundary contract. Live examples: `SeamPlanIR` →
+     `LayerStageInput.seam_plan`, `SupportPlanIR` → `support_plan`, `SurfaceClassificationIR`
+     → `surface_classification` (also read by `PrePass::OverhangAnnotation`), `RegionMapIR`,
+     `LayerPlanIR`, `SupportGeometryIR`; specialist package `slicer:support-queries@1.0.0`
+     + `exact-z-support-query`.
+  3. **Host built-in prepass** (`run_builtin_stage`, `crates/slicer-runtime/src/prepass.rs`;
+     `STAGE_ORDER` + the test-local `HOST_ONLY_STAGES`) — when the pass **mutates blackboard
+     IR** and must finish before any consumer. Examples: `PrePass::Slice`, `OverhangAnnotation`,
+     `ShellClassification` (`commit_shell_classification_builtin`, the clone-mutate-
+     `replace_slice_ir` precedent), `SupportAnalysis`, `RegionMapping`.
+  4. **`Layer::SlicePostProcess`** (`LayerStageCommit::SlicePostProcess`,
+     `crates/slicer-ir/src/stage_io.rs`) — a per-layer rewrite of a region's own footprint,
+     after all whole-print work. **At most one coarse `SliceIR` mutator**:
+     `EdgeReason::IrWriteRead` (`crates/slicer-scheduler/src/dag.rs`) fires on exact
+     `ir_reads()` containment, so a second occupant must declare narrow writes
+     (`writes = ["SliceIR.regions.polygons"]`) on the `seam-placer` / `part-cooling`
+     precedent. **Zero production occupants today.**
+
+  `LightningTreeIR` is **deleted** (ADR-0066 as amended 2026-10-20, ADR-0074;
+  `TASK-577`); it is not an example of anything and must not be cited as one.
+  `prepare_print` **plans**, it never mutates IR — the application half of any
+  slice-mutating pass still lands on seam 3 or seam 4. **Watch the
   aggregate, not just each packet.** Tickets 94, 95 and 96 each proposed moving a queue key's
   owner from a module to the host, each with a plausible-looking case. 94's and 95's rest on
   different arguments and stand; 96's did not survive contact with the tree. The modular
@@ -210,8 +262,9 @@ implementation (`/swarm`) runs off-map, after; direct implementation does not.
   Checklist before writing "the tier table's owner cannot work":
   1. Name the exact stage you are ruling out, not "a module".
   2. Read that stage's commit variant and ask whether it can express your output.
-  3. If the blocker is cross-layer data, ask whether it decomposes into analysis + apply
-     before concluding the whole pass is host-side.
+  3. If the blocker is cross-layer data, run the four-seam decision test above
+     (who consumes the result — one module, several, or the host?) before
+     concluding the whole pass is host-side.
   4. If two modules would collide on one stage, check narrow dotted write paths
      (`seam-placer`, `part-cooling`, `skirt-brim` all ship them) before re-homing either.
 - **The scoped target is 407 queue keys** (03's 415 minus 04's 11 rulings plus
@@ -395,20 +448,37 @@ per-key tier table in
   layer, equalised depth, and an outer wall as the wipe target — so it lands
   with the body, not with config plumbing. Its one cross-module clause (the
   traditional-injection suppression in `DEV-168` (d)) lands there too.
-- **A per-tool config axis already exists — do not build a second one.**
-  Ticket 118 measured it: `tool_config:<tool_index>:<key>` on the raw config
-  source yields a whole `ResolvedConfig` per tool
-  (`resolve_per_tool_configs`, `crates/slicer-scheduler/src/config_resolution.rs`),
-  covering every CLI-bound field plus module-manifest keys, at precedence
-  `global < per_object < per_paint_semantic < per_tool`. Before treating any key
-  as "blocked on there being no per-tool model", read
-  [118's asset](issues/118-asset-per-tool-config-inventory.md) — the blockers are
-  ingest, `overlay_resolved`'s 29-of-83 narrowing, and the paint-chain-only tool
-  identity, not the absence of a mechanism. Two traps it corrects: the
-  `@filament` / `@printer` scope markers are **GUI preset-routing labels with no
-  runtime semantics** (`filament_diameter` is `@filament` *and* a scalar), and
-  `tool-count()` **is** callable from a `PostPass` module — it returns 1 only
-  because no core module declares `filament_density`, its sole source of truth.
+- **A per-tool config axis already exists — do not build a second one**
+  (re-grounded by [154](issues/154-asset-config-scope-regrounding.md) § 3).
+  `tool_config:<tool_index>:<key>` is decoded at ingest into sparse
+  `ConfigScope::Tool(u32)` `ScopeDelta`s (`decode_wire_key`,
+  `crates/slicer-config/src/ingestion.rs`; malformed keys fail fatally), and
+  `resolve_scope_stack` (`crates/slicer-config/src/resolution.rs`) composes at
+  precedence `Global < Object < LayerRange < Modifier < PaintSemantic < Tool`.
+  Two-pass `ExpansionContext::tool_bases` (`crates/slicer-runtime/src/run.rs` →
+  `ExpansionResolver::required_base`, `crates/slicer-config/src/lib.rs`) feeds
+  Phase-B automatic expansion, so `tool_config:1:nozzle_diameter` already drives
+  per-tool `base_key` widths. `DefaultGCodeEmitter` (`crates/slicer-gcode/src/emit.rs`)
+  reads **four** per-tool keys (`retract_length`; `enable_pressure_advance` /
+  `pressure_advance`; `filament_max_volumetric_speed`; `filament_diameter` for
+  the estimator). Ticket 118's `resolve_per_tool_configs` and `overlay_resolved`
+  are **both deleted** (ADR-0068 + [162](issues/162-delete-production-dead-overlay-engine.md));
+  [118's asset](issues/118-asset-per-tool-config-inventory.md) is superseded by
+  154 asset § 3 where they disagree. Before treating any key as "blocked on
+  there being no per-tool model", read that inventory — the open blockers are
+  [125](issues/125-rule-per-tool-config-model.md)'s rulings, not a missing
+  mechanism: Orca `coFloats`/`coInts` vector ingest (a scalar-declared list is
+  still collapsed to element 0 by `coerce_scalar_list`), unpainted-region tool
+  identity (`execute_region_mapping_inner`, `crates/slicer-core/src/algos/region_mapping.rs`,
+  still derives tool identity from the material paint chain only —
+  `extensions["extruder"]` is read by `LayerSelection`/`layer_executor`/
+  `dispatch` but not there), the module per-tool/list `ConfigView` surface and
+  `tool-count()`, a possible separate extruder axis, and `nozzle_diameter`'s
+  home. Two traps stand: the `@filament` / `@printer` scope markers are **GUI
+  preset-routing labels with no runtime semantics** (`filament_diameter` is
+  `@filament` *and* a scalar), and `tool-count()` **is** callable from a
+  `PostPass` module — it returns 1 only because no core module declares
+  `filament_density`, its sole source of truth.
 - **Sequential printing (`print_sequence == ByObject`) is a missing *feature*,
   and its keys are scattered across three packets that cannot close alone.**
   Ticket 32 found `nozzle_height`'s only slicing-pipeline decision points inside
@@ -456,31 +526,53 @@ per-key tier table in
   `remap_infill_order_locks_from` / `next_global_infill_tag` / `validate_infill_order_locks`
   (`crates/slicer-runtime/src/layer_executor.rs`) walk `InfillRegion::sparse_infill` **only**,
   so no lock emitted on `solid_infill`, `ironing`, or `internal_bridge_infill` survives.
-  Packet 275 closes that as ADR conformance, not as an amendment — do not file an
+  Draft packet 275 (`docs/spec_packets/275-top-fill-order-and-calibration-order/`,
+  `status: draft`, extension **unimplemented** as verified 2026-11-26) is scoped
+  to close that as ADR conformance, not as an amendment — do not file an
   `ADR-AMENDED` deviation for it. ADR-0063 additionally makes locked paths **self-clipping**:
   the producer guarantees the whole swept footprint is in its legal domain, the linker
   neither clips nor links them, and it differences that footprint out of untagged fill of
   the same region. Any packet that emits a lock takes on both obligations; asserting them is
   not optional.
 - **A passing module test does not prove a percent key reaches the guest in the
-  right unit.** Ticket 34 measured it on `bridge_density`: manifest bounds check a
-  bare number as a **percent** (`is_numeric_field_type` includes `percent` /
-  `float_or_percent`, and `check_value` bounds the raw number), while
-  `ConfigView::get_abs_value` reads a bare `Float` as a **fraction**. Canonical's
-  own spelling `100.0` therefore passes `[10, 125]` and reaches the guest as
-  density 100. `1.0` is rejected as below min. `100` (an `Int`) is unhandled and
-  falls back. Only the percent **string** is correct, and strings skip bounds
-  entirely. Module tests spell fractions, so they never see it.
-  [128](issues/128-percent-key-numeric-spelling-units-mismatch.md) settles the
-  unit and where the coercion lands; until then, do not read "the key is live" as
-  "a user's profile value drives it".
+  right unit.** Ticket 34 measured it on `bridge_density`: manifest bounds checked
+  a bare number as a **percent** while `ConfigView::get_abs_value`
+  (`crates/slicer-ir/src/slice_ir.rs`) read a bare `Float` as a **fraction**, so
+  canonical's `100.0` reached the guest as density 100 and only the percent
+  string was correct (and strings skipped bounds). Module tests spell fractions,
+  so they never see it. **Re-grounded by [154](issues/154-asset-config-scope-regrounding.md)
+  § 4: half of this class is now fixed** — `type = "percent"` keys coerce bare
+  `Int`/`Float` to `Percent` at ingest (`ConfigIngestor::coerce_value`,
+  `crates/slicer-config/src/ingestion.rs`). **Still broken, and
+  [128](issues/128-percent-key-numeric-spelling-units-mismatch.md) stays open,
+  narrowed to three questions:** (a) `bridge_density` / `internal_bridge_density`
+  are mis-typed `float_or_percent` in `rectilinear-infill.toml` /
+  `wave-overhangs.toml` (canonical `coPercent`), so `100` / `100.0` still reach
+  the guest 100× over-dense and `1.0` fails `min = 10.0`; (b) percent **`max`**
+  bounds are skipped unconditionally (`check_extension_percent` /
+  `check_percent_scalar`, `crates/slicer-config/src/resolution.rs` — `min` is
+  enforced), with no post-expansion `max` re-check for `base_key` widths; (c)
+  host `[speeds]` `initial_layer_travel_speed` and `wipe_speed` still reject `%`
+  spellings. Until 128 resolves, do not read "the key is live" as "a user's
+  profile value drives it".
 - **A module cannot read a key its own manifest does not declare.**
-  `ConfigView::from_declared` (`crates/slicer-ir/src/slice_ir.rs`) whitelists the
-  raw source by the module's schema keys, so an undeclared key is filtered out and
-  the guest's `unwrap_or` fallback always wins — silently, and a comment saying
-  "profiles supply it" reads exactly like a working key. Found in `wave-overhangs`
-  for `thick_bridges` (ticket 34). When checking whether a key is live, check the
-  owner's manifest declares it, not just that the code reads it.
+  `project_declared_config_view` → `ConfigView::from_declared`
+  (`crates/slicer-scheduler/src/execution_plan.rs`, `crates/slicer-ir/src/slice_ir.rs`)
+  whitelists by the module's `[config.schema]` keys (now always projected from a
+  resolved `&ResolvedConfig`), so an undeclared key is filtered out. Found in
+  `wave-overhangs` for `thick_bridges` (ticket 34) — silently, and a comment
+  saying "profiles supply it" reads exactly like a working key. When checking
+  whether a key is live, check the owner's manifest declares it, not just that
+  the code reads it. **Re-grounded by [154](issues/154-asset-config-scope-regrounding.md)
+  § 2: the silent-fallback half of this hazard is retired across core modules** —
+  `seed_registry_defaults` materialises every declared default, fail-closed
+  `ConfigView::require_*` (`ConfigReadError`) replaces `.unwrap_or(<literal>)`,
+  and `guest_config_reads_are_declared` /
+  `guest_config_literal_fallback_census_is_zero`
+  (`crates/slicer-runtime/tests/contract/resolved_config_view_tdd.rs`) enforce
+  both. Residual hazard: an external/community module that reads a key its
+  manifest omits still falls back silently. Every new core-module read must
+  declare the key in the owning manifest and use `require_*`.
 - **A queue ticket's keys may not belong in one packet — or in a new packet at
   all.** Ticket 35 re-derived P28's three owners and got three different seams, none
   of them ticket 04's `infill modules`. Two of the keys were *operators on decisions
@@ -490,22 +582,25 @@ per-key tier table in
   decision the key modifies — `ls docs/spec_packets/` and read the neighbouring
   packet's Goal. A fold is cheaper than a packet and keeps the decision in one place;
   packets 253–266 are being re-authored anyway, so amending one costs little.
-- **This port has no internal-solid fill *domain*, and the object's rotation does
-  not survive loading.** Two structural absences measured by ticket 35 that will
-  bite any packet touching solid fill or fill angles:
-  - `SlicedRegion::internal_solid_fill` is a **marker** (`top_solid_fill −
-    top_solid_seed`), read by `arachne-perimeters` for the exposed top and by
-    internal-bridge detection for what is not sparse. **Nothing fills it.** The
-    `InternalSolidInfill` role comes from a **per-region** `top_shell_index` /
-    `bottom_shell_index` ≥ 1 (`solid_fill_role`,
-    `modules/core-modules/rectilinear-infill/src/lib.rs`). So (a) a polygon
-    reclassified from sparse to solid has no dedicated vector to land in, and (b)
-    canonical's per-polygon pattern overrides cannot be expressed as a second claim
-    holder — the claim seam is per region. Do not assume `internal_solid_fill` is a
-    fill domain because its name reads like one.
-  - `ObjectMesh.transform` is `identity_transform()` for **every** loaded object:
-    `resolve_object` (`crates/slicer-model-io/src/loader.rs`) composes the 3MF build
-    item's transform, bakes it into the vertices, and discards it. Canonical's
+- **Internal-solid fill became a real fill domain in `71a4c832` (it was not
+  before), and the object's rotation still does not survive loading.** Ticket 35
+  measured both as structural absences; the first has since been fixed (ticket
+  35's 2026-09-04 follow-up recorded it first; this Note was the stale artifact —
+  re-verified 2026-11-26):
+  - `SlicedRegion::internal_solid_fill` (`crates/slicer-ir/src/slice_ir.rs`) is a
+    genuine fill bucket under the **five-way fill partition** `bridge > bottom >
+    top > internal > sparse` (`sync_perimeter_infill_areas_into_slice`,
+    `crates/slicer-runtime/src/region_partition.rs`): the old `top_solid_fill −
+    top_solid_seed` marker is carved to empty by the partition and converted
+    sparse islands (`minimum_sparse_infill_area`) survive in the bucket, which
+    the `claim:top-fill` holders emit as `ExtrusionRole::InternalSolidInfill`
+    (`rectilinear-infill`, `gyroid-infill`). What still stands from the old
+    warning: the claim seam is **per region**, so canonical's per-polygon pattern
+    overrides cannot be expressed as a second claim holder.
+  - `ObjectMesh.transform` is `identity_transform()` for **every** loaded object
+    (unchanged): `resolve_object` / `assemble_object`
+    (`crates/slicer-model-io/src/loader.rs`) compose the 3MF build-item
+    transform, bake it into mesh and paint vertices, and discard it. Canonical's
     `object->trafo()` has no counterpart to read, so any key deriving from object
     orientation needs a model-io change first, not a config declaration.
 - **The CONFIG_BLOCK is parsed by OrcaSlicer, and it silently corrects what it
@@ -540,6 +635,22 @@ per-key tier table in
   `max`** — a `max` on a speed in a module manifest is a PnP invention, and
   twelve such rows were retired by ticket 113 ([133](issues/133-retire-invented-speed-maxima-on-module-owned-speeds.md)
   carries three more on module-owned speeds).
+- **Phase 2 speed/emitter packets design against ADR-0052 + ADR-0072 + ticket
+  113's no-max rule + the per-key `0.0` AUTO floor (`70f00731`) — `perf-vs-orca`
+  changed no feedrate contract** (ticket 155 § B5 falsified that premise; the
+  only relevant commit is `70f00731`). The contract checklist is
+  [155's asset](issues/155-asset-layer-prep-and-feedrate-regrounding.md) § B6;
+  the load-bearing items: `role_base_speed_mm_per_s`'s match arms
+  (`crates/slicer-gcode/src/emit.rs`) are the exhaustive list of roles that
+  resolve a base (`InternalSolidInfill` resolves its own
+  `internal_solid_infill_speed` since
+  [133](issues/133-retire-invented-speed-maxima-on-module-owned-speeds.md);
+  `WipeTower` is `min(wipe_tower_max_purge_speed, sparse_infill_speed)`);
+  `SPEED_KEYS` / `SPEED_META` / `SPEED_BOUNDS` move in lockstep
+  (`crates/slicer-ir/src/feedrate.rs`); `0.0` is the AUTO sentinel on exactly
+  `outer_wall_speed` / `inner_wall_speed` / `gap_infill_speed` and must only be
+  granted alongside an automatic-branch consumer; factors stay multipliers
+  (clamp `0.05..=5.0`), never absolute mm/s; automatic speeds fail closed.
 - **A shipped parity port can be live, tested, and still silently destroying
   geometry — "the key drives a behaviour change" is a weaker claim than it
   looks.** Ticket 98 measured it on Phase 5. `mmu_segmented_region_max_width`
@@ -642,8 +753,9 @@ per-key tier table in
   `ls -d docs/spec_packets/[0-9]*/ | sed ... | sort -n | tail -1`; next free =
   +1; letter suffixes only for re-splits (210a/b precedent). All packets born
   `status: draft`; activation is a `/swarm`-time act. Authoring proceeds in
-  parallel with live packet work (200–205 are committed; 200/201 have in-flight
-  edits) — no merge blocking; numbering decouples via Rule 1.
+  parallel with live packet work — no merge blocking; numbering decouples via
+  Rule 1. (The entry's one-time "200–205 committed / in-flight" ledger fragment
+  was removed by ticket 156: it was a frozen ledger fact and had rotted.)
 - [07 — Document the Orca→Pinch alias map and retire the hand-maintained ❌ column](issues/07-alias-map-and-column-retirement.md)
   — **standardise to Orca's names, don't document; the alias map is
   eliminated, not maintained.** 26 mechanical renames (22 exact rows + 3
@@ -687,7 +799,7 @@ per-key tier table in
   packet tickets were re-wired to gate on the rename tickets touching their
   owner; **P01 (ticket 08) is now the unblocked queue head**.
 - [08 — Author packet P01 — Cooling / Notes — part-cooling](issues/08-author-packet-p01-cooling-notes-part-cooling.md)
-  — ⚠ **Correction required (Authoring rules):** `dont_slow_down_outer_wall` is declared+emitted with no slowdown stage — build the stage or drop the key; re-verify the 4 header/footer co-declarations are consumed by templates, not padding. Packet `docs/spec_packets/253-part-cooling-fan-scale-and-cooling-keys/`
+  — **Badge reconciled by 156 (2026-11-26): discharged by the early-Sept re-authoring** — `cb410a79` (2026-09-02) builds the layer-time slowdown stage that `dont_slow_down_outer_wall` gates (AC-10/AC-11) instead of declaring it inert, and the 4 header/footer co-declarations are carried by AC-8's emission + template-suppression arms. Still `status: draft`; Phase 2 SOTA re-alignment owed (rule 7). Historical authoring record: Packet `docs/spec_packets/253-part-cooling-fan-scale-and-cooling-keys/`
   authored (`draft`), preflight **PASS**: percent-normalizes the two fan-scale
   keys, ports the canonical fan curve + role-fan/±1/threshold/re-timing
   semantics, co-declares the 4 header/footer keys into `machine-gcode-emit`
@@ -700,7 +812,7 @@ per-key tier table in
   `..\pinch_n_print_cli\OrcaSlicerDocumented` in this clone, not in-tree; future
   tickets/packets must pin that path.
 - [09 — Author packet P02 — Multimaterial / Prime tower (1/2) — wipe-tower](issues/09-author-packet-p02-multimaterial-prime-tower-wipe-tower.md)
-  — ⚠ **Correction required (Authoring rules):** 12 of 13 keys declared-with-gap; the packet must implement the interface / ramming / framework / brim / travel-avoid behaviours or shed those keys as unimplemented. Packet `docs/spec_packets/254-prime-tower-keys-wipe-tower/` authored
+  — **Badge reconciled by 156 (2026-11-26): discharged by the early-Sept re-authoring** — `58922e59` (2026-09-02) split the packet into `254a-prime-tower-geometry-keys` (3 geometry keys + per-layer tower depth model) and `254b-prime-tower-interface-and-ramming` (the 9 interface/ramming keys), replacing the declared-with-gap state the badge flagged; both remain `status: draft` and still owe Phase 2 SOTA re-alignment (rule 7). Historical authoring record: Packet `docs/spec_packets/254-prime-tower-keys-wipe-tower/` (pre-split) authored
   (`draft`), preflight **PASS**. Grounding found **only one of the 13 keys has
   a live decision point** (`prime_tower_infill_gap` → the tower's scan-line
   pitch, hardcoded `y += line_width` today); the packet wires that one
@@ -713,7 +825,7 @@ per-key tier table in
   (packet-185 machinery) verified in code, not assumed. No deviation rows; no
   human sign-off consumed.
 - [10 — Author packet P03 — Multimaterial / Prime tower (2/2) — wipe-tower](issues/10-author-packet-p03-multimaterial-prime-tower-wipe-tower.md)
-  — ⚠ **Correction required (Authoring rules):** 10 of 12 keys declared-with-gap and the one wired key is identity at defaults; implement the cone/rib/fillet/rotation/wall-type geometry or shed. Packet `docs/spec_packets/255-wipe-tower-geometry-keys/` authored
+  — **Badge reconciled by 156 (2026-11-26): discharged by the early-Sept re-authoring** — `36ae0757` (2026-09-02) re-authored the packet under rules 1–6 (the prior revision declared 12 keys and wired none readable; 7 kept, with the cone/rib/fillet/rotation/wall-type geometry in scope as behaviour); still `status: draft`, Phase 2 SOTA re-alignment owed (rule 7). Historical authoring record: Packet `docs/spec_packets/255-wipe-tower-geometry-keys/` authored
   (`draft`), preflight **PASS**. Grounding found one live decision point:
   `wipe_tower_extra_flow` wires to the purge scan-lines' hardcoded
   `flow_factor: 1.0` (identity at defaults); 10 keys declared-with-gaps
@@ -770,7 +882,7 @@ per-key tier table in
   the configured maximum and `sparse_infill_speed`; canonical min-10 validation
   is deferred to ticket 113.
 - [11 — Author packet P04 — Printer / Machine / Print volume — wipe-tower](issues/11-author-packet-p04-printer-machine-print-volume-wipe-tower.md)
-  — ⚠ **Correction required (Authoring rules):** wires only the wipe-tower corner check; canonical's feature is object-footprint validation (`Print::validate`), recorded here as a gap — implement it at the port's validation seam. Packet `docs/spec_packets/256-wipe-tower-bed-exclude-area/` authored
+  — **Badge reconciled by 156 (2026-11-26): discharged by the early-Sept re-authoring** — `616ff273` (2026-09-02) re-scoped the packet onto the real feature (object-footprint validation as a new `print-validator` core module at `PrePass::MeshAnalysis`) and `5dabd0ed` (2026-09-05) folded `start_end_points` in as the travel-path decision point; still `status: draft`, Phase 2 SOTA re-alignment owed (rule 7). Historical authoring record: Packet `docs/spec_packets/256-wipe-tower-bed-exclude-area/` authored
   (`draft`), preflight **PASS**. Grounding found `bed_exclude_area` is a true
   zero-occurrence gap whose canonical consumers **disagree on the value's
   geometry** (one polygon in `get_bed_excluded_area`, 4-point rectangles in
@@ -786,7 +898,7 @@ per-key tier table in
   semantics) is recorded as a Tier-B/C gap, and the tier row's gcode-side half
   is deferred to the `printable_height` P18/P19 family.
 - [12 — Author packet P05 — Others / Brim — skirt-brim](issues/12-author-packet-p05-others-brim-skirt-brim.md)
-  — ⚠ **Correction required (Authoring rules):** 4 of 5 keys declared-with-gap (`brim_type` modes beyond `no_brim`, ears, efc outline); implement in `skirt-brim` or shed. Packet `docs/spec_packets/257-brim-type-and-brim-keys/` authored
+  — **Badge reconciled by 156 (2026-11-26): discharged by the early-Sept re-authoring** — `c6cbab2d` (2026-09-02) split the packet into `257a-brim-type-and-object-gap` (per-object contour brim; `brim_type` outer/inner/both/none + `brim_object_gap`) and `257b-brim-ears` (the ears anchor generator over `brim_ears_detection_length` / `brim_ears_max_angle`), replacing the declared-with-gap state the badge flagged (the efc-outline key rides the `brim_use_efc_outline` fog patch); both remain `status: draft`, Phase 2 SOTA re-alignment owed (rule 7). Historical authoring record: Packet `docs/spec_packets/257-brim-type-and-brim-keys/` (pre-split) authored
   (`draft`), preflight **PASS**. Scope ruling (user-confirmed): P05 covers
   **5 keys, not 6** — canonical's `brim_ears` bool is dead (declared in
   `PrintConfig.cpp`, no reads, no typed-struct member; ear physics live in
@@ -802,7 +914,7 @@ per-key tier table in
   config; packet-254/255 precedent); explicit values reach the block once via
   `emit_config_kv` dedup (AC-5).
 - [13 — Author packet P06 — Others / Skirt — skirt-brim](issues/13-author-packet-p06-others-skirt-skirt-brim.md)
-  — ⚠ **Correction required (Authoring rules):** `skirt_type` (per-object skirt) and `min_skirt_length` declared-with-gap; implement per-object grouping, and either build the e-per-mm input or shed `min_skirt_length` to Tier D. Packet `docs/spec_packets/258-skirt-type-and-draft-shield-keys/` authored
+  — **Badge reconciled by 156 (2026-11-26): discharged by the early-Sept re-authoring** — `2cff3ced` (2026-09-02) re-authored the packet so all five keys go live (the declared-with-gap pair included: per-object grouping and the `min_skirt_length` e-per-mm input are now behaviour the packet builds, per rule 1); still `status: draft`, Phase 2 SOTA re-alignment owed (rule 7). Historical authoring record: Packet `docs/spec_packets/258-skirt-type-and-draft-shield-keys/` authored
   (`draft`), preflight **PASS**. All 5 keys verified true zero-occurrence gaps.
   **Three wired** (decision points re-derived in code): `draft_shield` →
   skirt layer span extends to the full layer set (`Print::has_infinite_skirt`
@@ -841,7 +953,7 @@ per-key tier table in
   doc-only change). Deviation count stays 27. Unblocks the 13 packet tickets
   gated on 104 (P11–P13, P29–P31, P68–P70, P72, P81–P83).
 - [14 — Author packet P07 — Others / Fuzzy Skin — fuzzy-skin](issues/14-author-packet-p07-others-fuzzy-skin-fuzzy-skin.md)
-  — ⚠ **Correction required (Authoring rules):** 5 of 7 keys declared-with-gap (`fuzzy_skin_mode`, noise type/octaves/persistence/scale); noise types are alternative algorithms → module/claim shape per rule 4; the padding edit is not a deliverable. Packet `docs/spec_packets/259-fuzzy-skin-keys/` authored (`draft`),
+  — **Badge reconciled by 156 (2026-11-26): discharged by the early-Sept re-authoring** — `8c6a2f99` (2026-09-01) split the packet into `259a-fuzzy-skin-gate-and-mode-keys` (gate/mode keys) and `259b-fuzzy-skin-noise-modules` (the rule-4 shape the badge demanded: `fuzzy_skin_noise_type` → `claim:fuzzy-skin-generator` held by six modules over a shared `fuzzy-skin-core` crate); both remain `status: draft`, Phase 2 SOTA re-alignment owed (rule 7). Historical authoring record: Packet `docs/spec_packets/259-fuzzy-skin-keys/` (pre-split) authored (`draft`),
   preflight **PASS**. Canonical read corrected the snapshot: `fuzzy_skin` is
   an **enum** (`none/external/hole/all/allwalls/disabled_fuzzy`, default
   `disabled_fuzzy`), not a bool — the master loop-selection switch
@@ -902,7 +1014,7 @@ per-key tier table in
   table stays 27 rows. All 44 guests rebuilt (the two ironing guests were the only
   stale ones). **Unblocks P14/P15 (tickets 21, 22).**
 - [18 — Author packet P11 — Support / Interface — support-planner](issues/18-author-packet-p11-support-interface-support-planner.md)
-  — ⚠ **Correction required (Authoring rules):** two keys were already live (no packet work) and two are declared-with-gap (`support_interface_pattern` dispatch, `support_interface_loop_pattern` contact loops); implement the dispatch as claim-held interface fillers and the loop pass, or shed. Packet `docs/spec_packets/260-support-interface-keys/` authored (`draft`), preflight
+  — **Badge reconciled by 156 (2026-11-26): discharged by the early-Sept re-authoring** — `f60e2d84` (2026-09-02) split the packet into `260a-support-interface-spacing-and-loops` (the contact-loop pass + spacing corrections) and `260b-support-interface-fill-claim-holders` (the `claim:support-interface-fill` dispatch the badge demanded — carries open `[BLOCK]` entries, do not activate); both remain `status: draft`, Phase 2 SOTA re-alignment owed (rule 7). Historical authoring record: Packet `docs/spec_packets/260-support-interface-keys/` (pre-split) authored (`draft`), preflight
   **PASS**. Grounding re-derived the tier picture: the tier-table owner `support-planner`
   (a claim held by the two planner modules) is a mis-attribution — the four keys'
   decision points live in `tree-support` + `traditional-support`, and the packet declares
@@ -925,7 +1037,7 @@ per-key tier table in
   four keys in `SUPPORT_CONFIG_DEFAULTS`/`ORCA_CONFIG_PADDING`); both modules need the
   `toml` dev-dep for the guard tests.
 - [19 — Author packet P12 — Support / Raft — support-planner](issues/19-author-packet-p12-support-raft-support-planner.md)
-  — ⚠ **Correction required (Authoring rules):** both keys declared-with-gap on a raft generator that does not exist; fold into / sequence after packet 240's raft geometry, or return the keys to the queue. Packet `docs/spec_packets/261-raft-keys/` authored (`draft`), preflight **PASS**.
+  — **Badge reconciled by 156 (2026-11-26): discharged by deletion-and-absorption** — `59f21d36` (2026-09-02) removed `docs/spec_packets/261-raft-keys/` entirely (declaration-with-gap prohibited by rule 1) and absorbed its two keys into packet 240's raft geometry (ACs migrated to the archived `docs/spec_packets/_OLD/240b-support-raft-module.md`); both keys are now **implemented** in `modules/core-modules/raft-default/` (`102719b6`, 2026-09-07). Historical authoring record: Packet `docs/spec_packets/261-raft-keys/` authored (`draft`), preflight **PASS**.
   Both keys (`raft_contact_distance` 0.1, `raft_expansion` 1.5) zero-occurrence,
   re-adjudicated **declared-with-gap**: no raft geometry generator exists in-tree (draft
   packet 240-support-raft's `com.core.raft-default` is unimplemented; `RaftPlan` carries
@@ -965,7 +1077,7 @@ per-key tier table in
   136/136 and 44 guests rebuilt twice.
 
 - [15 — Author packet P08 — Strength / Infill — infill modules](issues/15-author-packet-p08-strength-infill-infill-modules.md)
-  — ⚠ **Correction required (Authoring rules):** `sparse_infill_pattern` / `internal_solid_infill_pattern` declared-with-gap as "module identity" — that *is* the claim-holder mechanism; map pattern values to `claim:sparse-fill`/`claim:top-fill` holders (shipping at least the canonical defaults `crosshatch`/`monotonic` as modules), and `gap_fill_target` must gate a real fill-side gap fill or be shed. The padding edit is not a deliverable. Packet `docs/spec_packets/262-infill-pattern-keys/` authored (`draft`), preflight
+  — **Badge reconciled by 156 (2026-11-26): discharged by the early-Sept re-authoring** — `72fedac9` (2026-09-01) split the packet into `262a-infill-angle-and-multiline-keys` (angle/multiline keys) and `262b-infill-pattern-holder-mapping` (the claim-holder mapping + `gap_fill_target` post-pass the badge demanded); both remain `status: draft`, Phase 2 SOTA re-alignment owed (rule 7). Historical authoring record: Packet `docs/spec_packets/262-infill-pattern-keys/` (pre-split) authored (`draft`), preflight
   **PASS**. **Four keys wired (default-path identity), three declared-with-gap.**
   `solid_infill_direction` → the solid-role angle read in rectilinear + gyroid (sparse
   keeps `infill_direction`; 45 = 45); `sparse_infill_rotate_template` /
@@ -989,7 +1101,7 @@ per-key tier table in
   different keys.
 
 - [16 — Author packet P09 — Strength / Infill pattern-specific — infill modules](issues/16-author-packet-p09-strength-infill-pattern-specific-infill-modules.md)
-  — ⚠ **Correction required (Authoring rules):** a pure-declaration packet (10 keys, zero reads). Re-author as the locked-zag / lateral-lattice / lateral-honeycomb pattern modules (claim holders) that consume these keys, or return all 10 to the queue. Packet `docs/spec_packets/263-infill-pattern-specific-keys/` authored (`draft`),
+  — **Badge reconciled by 156 (2026-11-26): discharged by the early-Sept re-authoring** — `72fedac9` (2026-09-01) re-authored the packet into exactly the demanded shape: three new `claim:sparse-fill` modules (`locked-zag-infill`, `lateral-lattice-infill`, `lateral-honeycomb-infill`) consuming the 10 keys; still `status: draft`, Phase 2 SOTA re-alignment owed (rule 7). Historical authoring record: Packet `docs/spec_packets/263-infill-pattern-specific-keys/` authored (`draft`),
   preflight **PASS**. **All 10 keys re-adjudicated declared-with-gap — a pure-declaration
   packet (zero module-source reads, zero behavior change at any value).** Canonical
   grounding pinned every decision point: six keys (`infill_lock_depth`, both densities,
@@ -1011,7 +1123,7 @@ per-key tier table in
   AC-4). No user rulings. **P10 (ticket 17) is now the unblocked queue head.**
 
 - [17 — Author packet P10 — Strength / Top/bottom shells — infill modules](issues/17-author-packet-p10-strength-top-bottom-shells-infill-modules.md)
-  — ⚠ **Correction required (Authoring rules):** `top_surface_pattern` / `bottom_surface_pattern` declared-with-gap → claim-holder mapping per rule 4 (ship `monotonicline`/`monotonic` fillers); the padding edit is not a deliverable. Density keys stand. Packet `docs/spec_packets/264-top-bottom-surface-keys/` authored (`draft`), preflight
+  — **Badge reconciled by 156 (2026-11-26): discharged by the early-Sept re-authoring** — `ed074f60` (2026-09-01) re-authored the packet so the pattern keys stop being module identity (claim-holder mapping per rule 4) and the density keys stand as wired; still `status: draft`, Phase 2 SOTA re-alignment owed (rule 7). Historical authoring record: Packet `docs/spec_packets/264-top-bottom-surface-keys/` authored (`draft`), preflight
   **PASS** (S0–S8 all green). **Two keys wired, two declared-with-gap.** Canonical
   grounding verified all four keys exist on `PrintRegionConfig` and re-derived the
   dispositions: **`top_surface_density` / `bottom_surface_density` (coPercent 100; top min
@@ -1041,7 +1153,7 @@ per-key tier table in
   machinery).
 
 - [20 — Author packet P13 — Support / Support — support-planner](issues/20-author-packet-p13-support-support-support-planner.md)
-  — ⚠ **Correction required (Authoring rules):** five keys declared-with-gap (`raft_first_layer_expansion`, `support_bottom_z_distance`, `support_critical_regions_only`, `support_object_first_layer_gap`, `support_remove_small_overhang`) and six were already live; implement the five or shrink to `enforce_support_layers` + the type corrections. Packet `docs/spec_packets/265-support-support-keys/` authored (`draft`), preflight
+  — **Badge reconciled by 156 (2026-11-26): discharged by the early-Sept re-authoring** — `7d51b82c` (2026-09-02) re-authored the packet under rules 1–7 so ten of the twelve keys go live (the five declared-with-gap keys included); still `status: draft`, Phase 2 SOTA re-alignment owed (rule 7). Historical authoring record: Packet `docs/spec_packets/265-support-support-keys/` authored (`draft`), preflight
   **PASS** (S0–S8 + AC + Doc-Impact green). Re-derivation split the 12 Tier-A keys into
   four states: **six already wired + canonical-faithful** (`support_object_xy_distance`
   0.35/[0,10] in both planner manifests + both clearance reads; `support_threshold_angle`
@@ -1070,7 +1182,7 @@ per-key tier table in
    Unblocks nothing downstream; **P14 was the next unblocked queue head and is resolved below**.
 
 - [21 — Author packet P14 — Quality / Ironing — top-surface-ironing](issues/21-author-packet-p14-quality-ironing-top-surface-ironing.md)
-  — ⚠ **Review under Authoring rules:** modes and inset are real; the relative-angle fallback substitutes a layer-index turn for canonical's solid-infill-direction base — carry the direction through `SliceRegionView` (rule 4) or record it as a divergence with rationale, not fog. Packet `docs/spec_packets/266-top-surface-ironing-keys/` authored as `draft`,
+  — **Badge reconciled by 156 (2026-11-26): discharged** — the review's own "or" branch was taken: the exact relative angle is recorded as bounded divergence `DIV-266-B` (the layer-index fallback withdrawn as `DIV-266-A`), and `1361fcda` (2026-09-02) re-authored the packet in place; still `status: draft`, Phase 2 SOTA re-alignment owed (rule 7). Historical authoring record: Packet `docs/spec_packets/266-top-surface-ironing-keys/` authored as `draft`,
   preflight **PASS** (S0-S8, AC-command, and Doc Impact checks). Canonical
   grounding corrected the ticket's both-manifest premise: all four P14 keys are
   consumed only by top-surface ironing, so the packet replaces the top module's
@@ -1420,7 +1532,7 @@ per-key tier table in
 - [112 — Derive the CONFIG_BLOCK padding table from the resolved config](issues/112-derive-config-block-padding-from-resolved-config.md) — **decided, not executed; the premise inverted and the scope grew, so it filed a packet ticket instead.** The hardcoded padding table turned out to be the *correctly spelled* part; the resolved-config emission that shadows it is where values are silently corrupted (see the CONFIG_BLOCK Note above). Rulings: derive from **module manifest `[config.schema]` defaults** via `ConfigFieldEntry.default` (a string for every type, unlike the percent-only `parsed_default`) — and the map's "manifest default is dead" hazard **inverts** here, because a key with a `ResolvedConfig` field is already emitted and padding never fires for it; keep an explicit canonically-grounded floor list for the keys no module declares, pinned by a test that each entry is live in `PrintConfigDef` and declared by no module (that, not "nothing hardcoded", is the anti-drift property Q5 wanted); delete the canonical-unknown rows (`top_fill_pattern`, `support_material`, `outer_wall_direction`, `infill_first`, `extra_perimeters` — none of them a legacy alias, all silently dropped by canonical). Measured taxonomy of the 69 rows: **9 dead** (shadowed by `to_config_map`), **24 live and derivable**, **36 live with no in-tree owner**. **The ≥80 floor is not currently guaranteed:** canonical counts only *accepted* pairs, and the port's integration test counts *lines*, so it asserts the wrong quantity; the true accepted count is **unmeasured**. **Two ledger facts in the ticket body re-verified false:** `skirt_loops` / `skirt_distance` / `brim_width` were *not* realigned by Q14(a) (padding still reads 1/2/0 against manifests 6/3.0/8.0), and `support_raft_layers` is not in the table at all. Implementation handed to [132 — Author packet — the CONFIG_BLOCK is a contract with OrcaSlicer's reader](issues/132-author-packet-config-block-reader-contract.md).
 - [113 — Add range validation to `FeedrateConfig`](issues/113-feedrate-config-range-validation.md) — **implemented directly; bounds now enforced for all 26 host speed keys.** The premise needed correcting first: canonical *declares* these bounds but never enforces them (see the GUI-hint Note above), so this is a deliberate divergence, ruled by the user as reject-the-slice. It was warranted — `read_speed` rejects nothing and `resolve_feedrate` applies no floor, so a configured `0` emitted `F0` and a negative emitted a negative feedrate. **14 of the 26 keys were already checked by accident** (a module manifest happened to declare a twin) and the other 12 by nothing at all; `ConfigBoundsIndex::from_modules` now seeds `slicer_ir::feedrate::speed_bounds()` so all 26 go through one seam with one error. Canonical's inclusive mins (`1`, `0` for the sentinel keys, `10` for `wipe_tower_max_purge_speed` — the bound ticket 108 called inexpressible) fit `NumericBounds` as-is, so the "`> 0` is inexpressible" problem dissolved. **Retired the invented `max = 300.0`** from 12 manifest rows. Three keys have no canonical counterpart (`thin_wall_speed`, `bottom_surface_speed`, `prime_tower_speed`). Six percent-form `ratio_over` keys are silently ignored by `read_speed` — handed to ticket 128, not fixed blind. Also found: `docs/15_config_keys_reference.md` was **already stale on HEAD** (`bridge_density` 120 vs 125), absorbed by this ticket's regen.
   - [36 — Author packet P29 — Quality / Line width — support-planner](issues/36-author-packet-p29-quality-line-width-support-planner.md) — **closed by direct implementation, no packet.** The tier table's `support-planner` owner was narrow: the key's decision points span the planner smoothing, both support renderers, and the host resolver. Both renderers read the key without declaring it — dead on the production path (`bind_module_config_view` whitelist), the ticket-34 shape — so the fix declares it in both manifests and aligns every site to the canonical auto chain (`support_material_flow` + `auto_extrusion_width`: value → `line_width` → nozzle; the `1.125×` factor is wall roles only). Retired the three misapplications of the wall auto to this key (renderer 0.45, planner 0.35, host 0-to-nozzle shortcut); default support width is now 0.4 everywhere, and the tree renderer's pitch test now pins the same Orca-measured 0.757 mm as the traditional one. No new deviation (canonical default is identically 0.0). Evidence: manifest guards, two geometry two-run comparisons, auto-chain unit tests at all four sites; contract 296/296, integration 345/345, e2e 144/144 green.
-  - [37 — Author packet P30 — Support / Advanced (Support) — support-planner](issues/37-author-packet-p30-support-advanced-support-support-planner.md) — **closed by direct implementation, no packet**, after claim-time re-sizing. `bridge_no_support` now reaches `resolve_contact_params` from the typed `ResolvedConfig` field, and each `SlicedRegion::bridge_areas` reaches the existing bridge-removal decision point in `detect_support_contacts`; the producer regression compares the same bridge geometry with the flag off and on. `independent_support_layer_height`, `max_bridge_length`, and `support_base_pattern_spacing` were already covered by their existing packet work and needed no duplicate change. Q3's holder-only ruling removed the dead `support_base_pattern` enum declaration, object-metadata alias, planner field, and `traditional-base-pattern` capability label; the actual holder/module implementation is returned to [135](issues/135-author-packet-support-base-pattern-holder.md). Focused producer, core support-contact, model-I/O, and traditional-planner tests pass; workspace check, clippy, generated config docs, check-literals, and rebuilt guest freshness all pass.
+  - [37 — Author packet P30 — Support / Advanced (Support) — support-planner](issues/37-author-packet-p30-support-advanced-support-support-planner.md) — **closed by direct implementation, no packet**, after claim-time re-sizing. `bridge_no_support` now reaches `resolve_contact_params` from the typed `ResolvedConfig` field, and each `SlicedRegion::bridge_areas` reaches the existing bridge-removal decision point in `detect_support_contacts`; the producer regression compares the same bridge geometry with the flag off and on. `independent_support_layer_height`, `max_bridge_length`, and `support_base_pattern_spacing` were already covered by their existing packet work and needed no duplicate change. Q3's holder-only ruling removed the dead `support_base_pattern` enum declaration, object-metadata alias, planner field, and `traditional-base-pattern` capability label; the actual holder/module implementation is returned to [135](issues/135-author-packet-support-base-pattern-holder.md). (Update 2026-11-26 by 156: the declaration + capability were later restored by the master merge and ruled to **stay** by 153 — only object metadata drops the key; see 135's premise reconciliation.) Focused producer, core support-contact, model-I/O, and traditional-planner tests pass; workspace check, clippy, generated config docs, check-literals, and rebuilt guest freshness all pass.
   - [38 — Author packet P31 — Support / Support filament — support-planner](issues/38-author-packet-p31-support-support-filament-support-planner.md) — **closed without a new packet**: packet 172 already implemented `support_filament` / `support_interface_filament` parsing, 1-based-to-0-based rebasing, global runtime support/interface routing, 3MF metadata handling, and real-fixture G-code coverage. Claim-time grounding corrected the owner from support-planner to runtime entity assembly and the tier from new logic to already-live decision points; `TASK-210`/`TASK-211` are already recorded done.
   - [39 — Author packet P32 — Extruder / Nozzle / Extruder geometry / mapping — emitter](issues/39-author-packet-p32-extruder-nozzle-extruder-geometry-mapping-emitter.md) — **re-sized at claim time: not authorable now, one of seven keys already covered.** `extruder_colour` is **covered**: canonical's only pipeline read is the CONFIG_BLOCK alias to `filament_colour` (`GCode::append_full_config`); the port emits the directive in HEADER_BLOCK + CONFIG_BLOCK with the authored palette when supplied, pinned by `cube_4color_gcode_output_tdd`. The other six (`extruder_offset`, `extruder_type`, `master_extruder_id`, `physical_extruder_map`, `printer_extruder_id`, `printer_extruder_variant`) have **zero occurrences in the tree**, and their canonical decision points are per-extruder vectors or whole absent features (`GCode::point_to_gcode` offset subtraction + `WipeTowerIntegration::post_process_wipe_tower_moves` toolchange bridge moves; `ToolOrdering.cpp::build_filament_group_context` bowden/direct preferencing; the `FilamentGroup.cpp` grouping algorithm (`FilamentGroup::calc_group_by_kmedoids`); the physical T-map in `GCode::_do_export`'s reorder, placeholder seeds and `WipeTower`'s M104/M109 targets; `get_index_for_extruder_parameter` variant-array shape) — none of which exists here, so a packet would have to build the per-extruder config model itself, which is exactly what 125/126 rule on. **Re-filed as [136](issues/136-author-packet-p32-per-extruder-keys-refiled.md), blocked on 125** (which is blocked on 126) — the 28→119 pattern. Tier table + packet-list P32 rows annotate the re-file; no queue-count change (covered keys don't shrink the count, per P31's precedent).
   - [40 — Author packet P33 — Extruder / Nozzle / MMU Hardware — emitter](issues/40-author-packet-p33-extruder-nozzle-mmu-hardware-emitter.md) — **closed by direct implementation of one key; the other returned to the queue** (the ticket-22 shape). `grab_length` is **live**: the tier table's `crates/slicer-gcode (toolchange)` owner was wrong for this tree — the port computes the purge volume once, in `WipeTower::purge_volume_for` (`modules/core-modules/wipe-tower/src/lib.rs`, ticket 30's decision point), and the emitter only emits what the module produced. Declared on `wipe-tower.toml` (float, default 0, min 0 — canonical `coFloats` min 0 default `{0}`), and `purge_volume_for` now subtracts `grab_length × 2.4` (the `(diameter/2)^2*PI` cross-section both canonical read sites hardcode — `GCode.cpp` toolchange path, `Print.cpp` wipe-tower planning) clamped at 0, matching canonical's `std::max(0.f, wipe_volume - grab_purge_volume)`. 4 new tests (default identity, fallback + matrix reduction, zero clamp, emitted-geometry shrink); **DEV-170** records scalar-vs-per-extruder `coFloats` (the `flush_multiplier` precedent) and the fallback application. `start_end_points` is **returned to the queue as unimplemented**: canonical's only read site is `get_path_of_change_filament` (`GCode.cpp`), which computes the `travel_point_*` placeholders for `change_filament_gcode` from `start_end_points` + `bed_exclude_area` + object bounding boxes — and returns the safe default path when `bed_exclude_area.size() != 4`. `bed_exclude_area` is packet 256's scope (authored, **not implemented**), so wiring this key alone would be declaration-only (rule 1); the path computation also needs object bounding boxes at a seam reaching the postpass substitution (new `ResolvedConfig` fields or extensions + `travel_point_*` schema on `machine-gcode-emit`). Missing feature named in the tier table; re-file when 256 lands. P33 now covers 1 key. Gates: wipe-tower 36/36, `cube_4color_gcode_output_tdd` 9/9, clippy + check-literals + gen-config-docs clean, 46 guests rebuilt fresh.
@@ -1637,6 +1749,30 @@ per-key tier table in
   `FeedrateConfig::default()` while the typed field wins. Standing Map Note edits
   still wait for [156](issues/156-reconcile-map-notes-stale-warnings-and-remaining-open-tickets.md);
   ready-to-paste prose is the asset's § A7.
+- [156 — Reconcile Map Notes, stale `⚠` badges, and remaining open tickets against current `master`](issues/156-reconcile-map-notes-stale-warnings-and-remaining-open-tickets.md)
+  — **the map is re-grounded: Notes rewritten per 154/155, 14 stale `⚠` badges
+  reconciled against disk + git history, open-ticket premises updated, fog
+  pruned, banner narrowed** (documentation-only). Highlights: the
+  `internal_solid_fill` half of the transform Note was stale — it is a real
+  five-way-partition fill domain since `71a4c832`; the deleted `LightningTreeIR`
+  example replaced by the four-seam rubric; `resolve_per_tool_configs` /
+  `overlay_resolved` retired from the Notes; packet **261 recorded as deleted**
+  (`59f21d36`) with its keys live in `modules/core-modules/raft-default/`; the
+  12 `125`-gated refiles carry the two-file packet standard; **132 demoted** to
+  bounded audit/direct-fix and **140's** re-verify edge answered (ready to
+  close); entry 37 annotated where it contradicts the post-merge tree.
+- [133 — Retire the invented `max = 300.0` on the three module-owned speed keys](issues/133-retire-invented-speed-maxima-on-module-owned-speeds.md)
+  — **decided and implemented directly; all three invented maxima retired**
+  (canonical `init_fff_params` declares no speed maximum). `internal_solid_infill_speed`
+  joins `SPEED_KEYS` and now drives `InternalSolidInfill` (default 100 = the old
+  sparse alias's default, so the default path is byte-identical — measured: the
+  only G-code delta is the CONFIG_BLOCK disclosure line 60 → 100, which
+  pre-change misdisclosed the live base), `support_ironing_speed` /
+  `wave_overhang_print_speed` stay module-owned (PnP-only ratio inputs) with
+  their kept mins and no max. Measured behaviour change at non-default values:
+  internal-solid moves flip `F7200` → `F12000` under `200`/`120`, and `350`
+  now slices where the cap rejected it. The rectilinear default alignment closes
+  one generated deviation row (29, re-derived).
 
 ## Not yet specified
 
@@ -1713,7 +1849,9 @@ per-key tier table in
   guest prepass-module dispatch and visual-debug tap ordering, host built-ins execute in
   `run_prepass`'s hardcoded call order — but the list reads as a single fixed order and
   `docs/04_host_scheduler.md` presents it as one. Packet 306 sidestepped it by choosing a slot
-  where both agree. The open question is whether the two orders should be reconciled (one
+  where both agree. (Re-verified 2026-11-26: 155 § A1.2's `STAGE_ORDER` listing matches this
+  description and `run_prepass`'s hardcoded call order is unchanged.) The open question is
+  whether the two orders should be reconciled (one
   ordering source of truth) or the distinction documented, and it is entangled with
   [148](issues/148-rule-slice-mutating-pass-home.md): if every slice-mutating pass becomes a
   host built-in, the declared list stops describing where the work happens for a whole class
@@ -1728,27 +1866,31 @@ per-key tier table in
   ticket 27, recorded as `DEV-168`. `machine-gcode-emit` now gates
   `time_lapse_gcode` on `printer_structure`, but canonical's gate is
   `(is_i3 && !spiral_vase) || is_multi_extruder` and this port can express
-  neither trailing term: it has no spiral mode (`spiral_mode` is an
-  unimplemented queue key, owner `crates/slicer-gcode` + orchestration), and no
+  neither trailing term: it has no spiral mode (`spiral_mode` is adopted by
+  draft packet `279-spiral-vase-modes`, not yet implemented), and no
   extruder-count key reaches a `PostPass` module, so `is_multi_extruder` is
-  approximated by "this print performs a toolchange". Whichever packet lands
-  spiral mode inherits the obligation to extend the gate; whether a printer-level
+  approximated by "this print performs a toolchange". Draft packet
+  `279-spiral-vase-modes` inherits the obligation to extend the gate when it
+  lands; whether a printer-level
   extruder count should reach the postpass seam is a config-surface question for
   the extruder/nozzle packets. Fog until one of them picks it up.
 
-- **The prepass seam plan never covers painted-variant regions.** Surfaced
-  by ticket 102: `PrePass::SeamPlanning` runs before
-  `PrePass::PaintSegmentation`, so its plan keys are `(global_layer_index
-  ≥ 1, region_id 0, chain [])` only — painted-variant `PerimeterIR`
-  regions (material-chain ids 1/2/3/…) never match, and the aligned
-  `seam-placer` takes its code-6 degraded fallback once per painted
-  region per layer (`seam_degraded_fallback_tdd.rs` semantics: walls
-  preserved, local candidate chosen). Non-fatal since the dispatch fix,
-  but every aligned painted slice now emits one warn per region per
-  layer (~125 on cube_4color). The fix shape (plan per painted variant,
-  or teach the placer to key the base region's plan entry) is geometry
-  work — queue-sized, not a rename follow-up. Fog until a packet picks
-  it up.
+- **Does the prepass seam plan emit one entry per painted variant?** Surfaced
+  by ticket 102 (aligned painted slices take the `seam-placer` code-6 degraded
+  fallback once per painted region per layer — walls preserved, local candidate
+  chosen; one warn per region per layer, ~125 on cube_4color, non-fatal since
+  the dispatch fix). Re-phrased by [155](issues/155-asset-layer-prep-and-feedrate-regrounding.md)
+  § A6.2 (2026-11-26): the original *cause* — "the plan cannot represent painted
+  variants" — **no longer holds**. `SeamPlanIR` entries are one per
+  `(layer, object, region, variant_chain)` full identity with
+  `duplicate_region_key` rejecting same-`RegionKey` duplicates
+  (`crates/slicer-ir/src/slice_ir.rs`), and ADR-0073 extends full-chain identity
+  to `SupportAnalysisIR::family_assignments`. What remains unmeasured is the
+  **producer**: whether `PrePass::SeamPlanning` emits per-chain entries or only
+  per base region (ticket 102 observed plan keys at `chain []`). Verify the
+  producer first; the fix shape (plan per painted variant, or teach the placer to
+  key the base region's plan entry) is geometry work — queue-sized, not a rename
+  follow-up. Fog until a packet picks it up.
 - **Degraded module errors don't surface in slice stats.** The wasm
   dispatch's `fatal=false` warn is a log line only; `SliceEventCollector`
   never hears it, so a slice carried entirely on degraded fallbacks still
@@ -1756,15 +1898,18 @@ per-key tier table in
   gap only (docs/09 §Required Events); pair it with the seam-plan fix
   above when that packets.
 
-- **Object-footprint validation against `bed_exclude_area`.** Surfaced by
-  ticket 11: canonical `Print::validate` intersects each model volume's 2D
-  convex hull with the exclusion polygon (fatal, `Print.cpp`); the port's
-  packet 256 wires the wipe-tower rectangle instead (the only live bed
-  decision point) and records the object-hull check as a gap. Whether to
-  build the object-side check — and where it lives in this tree's
-  orchestration — depends on whether the print-orchestration packets
-  (P18/P19, tickets 86/87) stand up a `Print::validate`-level stage. Fog
-  until those packets' grounding decides.
+- **Object-footprint validation against `bed_exclude_area` — graduated into
+  draft packet 256 (removed from the fog, 2026-11-26).** Surfaced by ticket 11:
+  canonical `Print::validate` intersects each model volume's 2D convex hull with
+  the exclusion polygon (fatal, `Print.cpp`); ticket 11's packet originally wired
+  the wipe-tower rectangle instead and recorded the object-hull check as a gap.
+  The "whether to build the object-side check, and where" question is now
+  **decided**: `5dabd0ed`/`616ff273`'s re-authored `256-wipe-tower-bed-exclude-area`
+  builds it as a new `print-validator` core module at `PrePass::MeshAnalysis`
+  (fatal on object-footprint intrusion), folding `start_end_points` as the
+  travel-path decision point. Remaining coordination (not fog): reconcile 256's
+  validation seam with [124](issues/124-author-packet-sequential-printing-and-toolhead-clearance.md)'s
+  sequential-clearance validator at one of their claim times.
 - **How far the per-tool config axis must reach into geometry.** The
   *inventory* and the *ruling* halves of this patch have both graduated —
   [118](issues/118-inventory-per-tool-config-mechanism.md) measured the mechanism,
@@ -1774,10 +1919,13 @@ per-key tier table in
   [126](issues/126-overlay-resolved-field-narrowing.md)'s resolution
   (overlay composition is origin-aware over every declared field; see the
   Decisions entry).
-  What stays fog is what 125's answer implies downstream: a region's tool identity
-  exists today only inside a `("material", ToolIndex(n))` paint variant chain, so
-  "this object prints with tool 2" has no representation anywhere in the prepass
-  IR. Whether that needs one — and whether an *extruder* axis is distinct from the
+  What stays fog is what 125's answer implies downstream. (Re-grounded 2026-11-26
+  by [154](issues/154-asset-config-scope-regrounding.md) § 3: object tool identity
+  is no longer representation-less — `extensions["extruder"]` is populated at
+  load and read by `LayerSelection` / `layer_executor` / `dispatch`; the gap is
+  that `execute_region_mapping_inner` derives region tool identity from the
+  `("material", ToolIndex(n))` paint chain only.) Whether region mapping needs
+  the unpainted identity — and whether an *extruder* axis is distinct from the
   *tool* axis at all — is not phraseable as a ticket until 125 picks a model. The
   deferred Tier D keys, ticket 119's keys, and ticket 136's six keys (P32's
   per-extruder identity/geometry/tool-map re-file) hang on 125; take their counts from
@@ -1800,26 +1948,32 @@ per-key tier table in
   per-pattern angles in `support_interface_angle()` (snug −45°, interlaced
   ±45°, grid = `base_angle`, auto/concentric = `interface_angle`). The port's
   interface generator is a single scan-line path with a universal 90°-per-layer
-  alternation; packet 260 declares the enum with-gap. Building the dispatch
-  (concentric/grid/interlaced generators + angle semantics) is Tier B+ geometry
-  work in the support modules — fog until a queue packet or the
-  support-interface closure packets pick it up.
+  alternation; the pre-split packet 260 (now `260a`/`260b`) declared the enum
+  with-gap. The dispatch is now specced in `260b-support-interface-fill-claim-holders`
+  (`claim:support-interface-fill` concentric/grid/interlaced modules, split
+  `f60e2d84`); the residual fog is the per-pattern `support_interface_angle()`
+  semantics — check whether 260b carries them at its activation. Fog until then.
 - **Contact-loop interface generation (`support_interface_loop_pattern`).**
   Surfaced by ticket 18's authoring: canonical's `LoopInterfaceProcessor`
   (`n_contact_loops = value ? 1 : 0` in `generate_support_toolpaths`,
   `SupportMaterial::has_contact_loops`) prints the top contact layer of
   supports as concentric loops; the port has no contact-loop generator at all
-  (packet 260 declares the coBool with-gap, default false). Wiring it is new
-  geometry (a loop-filling pass over the interface plan regions) — queue-sized,
-  Tier B+; fog until picked up.
+  (the pre-split packet 260 declared the coBool with-gap, default false). Picked
+  up by `260a-support-interface-spacing-and-loops` (split `f60e2d84`), which
+  builds the contact-loop pass in both renderers — queue-sized geometry as it
+  was, now owned. Fog retired to that packet (2026-11-26); verify at its
+  activation.
 - **Traditional-family raft handling is absent.** Surfaced by ticket 19's
   authoring: `traditional-support-planner` declares no raft keys and emits no
   `RaftPlan`, and `traditional-support` has no raft handling — raft is
   tree-family-only in this port (canonical supports raft for both families).
-  Packet 261 declares the raft keys in `tree-support-planner.toml` and pins
-  the traditional omission (AC-N2). Whether the traditional family gains raft
-  handling — and where the keys would be declared if it does — is a port-state
-  question for the raft geometry work (draft packet 240) and for P13
+  (Updated 2026-11-26: packet 261 was **removed** — `59f21d36` absorbed its two
+  keys into packet 240's raft work, and they are now implemented in
+  `modules/core-modules/raft-default/` (`102719b6`), not declared in any planner
+  manifest.) Whether the traditional family gains raft handling — and where the
+  keys would be declared if it does — is a port-state question for the raft
+  geometry work (archived packets `_OLD/240a-support-raft-substrate` /
+  `_OLD/240b-support-raft-module`, both `implemented`) and for P13
   (`raft_first_layer_expansion`); fog until one of them picks it up.
 - **Gyroid solid-fill density semantics.** Surfaced by ticket 17's authoring:
   gyroid's ADR-0027 opt-in solid emission (top/bottom roles when the user
@@ -1830,7 +1984,10 @@ per-key tier table in
   omission (AC-N2). Whether gyroid's solid roles should consume
   `top_surface_density` / `bottom_surface_density` (per-role density in
   `emit_polys`) — and whether that changes the ADR-0027 opt-in contract — is a
-  port-state question for a future gyroid-solid packet; fog until picked up.
+  port-state question ruled alongside
+  [127](issues/127-gyroid-bridge-and-solid-fill-density.md) (gyroid bridge and
+  solid-fill density, the frontier grilling that owns this subject); fog until
+  127 or a gyroid-solid packet picks it up.
 - **Extra-internal-solid-fill machinery (`infill_only_where_needed`).** Surfaced
   by ticket 17's authoring: canonical `group_fills` produces an extra internal
   solid fill when internal voids exist and no `stInternalSolid` fill absorbed
@@ -1868,18 +2025,19 @@ per-key tier table in
    solid-infill direction or rotation-template metadata. Whether the IR gains
    the canonical base direction, and which other ironing consumers use it, is
    future IR/geometry work; fog until a packet picks it up.
-- **The filament-change travel path (`start_end_points`).** Surfaced by ticket
+- **The filament-change travel path (`start_end_points`) — picked up by draft
+  packet 256 (fog retired, 2026-11-26).** Surfaced by ticket
   40's authoring: canonical's `get_path_of_change_filament` (`GCode.cpp`)
   computes the three `travel_point_*` placeholders for `change_filament_gcode`
   from `start_end_points` + `bed_exclude_area` + object bounding boxes, and
   returns the safe default path when `bed_exclude_area.size() != 4`. The key
-  was returned to the queue as unimplemented (tier-table row annotated):
+  was returned to the queue as unimplemented (tier-table row annotated), because
   wiring it alone would be declaration-only until packet 256's
-  `bed_exclude_area` implementation lands, and the path computation needs
-  object bounding boxes at a seam that reaches the postpass substitution (new
-  `ResolvedConfig` fields or an extensions mechanism + `travel_point_*` schema
-  on `machine-gcode-emit`). Fog until packet 256's implementation lands; the
-  re-file should fold into or sequence after it.
+  `bed_exclude_area` implementation lands and the path computation needs object
+  bounding boxes at a seam that reaches the postpass substitution. Packet 256's
+  second re-author (`5dabd0ed`, 2026-09-05) **folded the key in as the
+  travel-path decision point**, so the residual substitution-schema work is 256's
+  scope at activation — re-check the tier-table row then.
 
 - **`brim_use_efc_outline` is unblocked on one axis and still blocked on the other.**
   Surfaced by ticket 93. The key is currently `shed-to-queue` in
@@ -1891,8 +2049,9 @@ per-key tier table in
   never reaches the brim. Consequence: packet 303 deliberately stores no
   uncompensated footprint (canonical's `lslices_elfoot_uncompensated`) and **no
   observable behaviour differs** because of it. Owner stays `skirt-brim` per ticket
-  04. Fog until brim follows the real contour; the re-file should fold into or
-  sequence after whatever packet does that.
+  04. The second axis is now specced: `257a-brim-type-and-object-gap` (split
+  `c6cbab2d`) builds the per-object contour brim. Fog until 257a and packet 303
+  land; the re-file should fold into or sequence after them.
 
 - **The gap source is missing at least one live canonical key.** Surfaced by ticket
   93: `elefant_foot_layers_density` (coPercent, min 50, max 100, default 100) is read

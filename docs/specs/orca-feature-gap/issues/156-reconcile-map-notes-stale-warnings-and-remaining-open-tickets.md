@@ -1,9 +1,9 @@
 # 156 — Reconcile Map Notes, stale `⚠` badges, and remaining open tickets against current `master`
 
 Type: task
-Status: open
-Assignee: —
-Blocked by: 154, 155
+Status: resolved
+Assignee: wayfinder session (ses_de51cf379ffeXCgreWgr3qCBW1) — claimed 2026-11-26, resolved 2026-11-26
+Blocked by: 154, 155 (both resolved 2026-11-26)
 Map: ../map.md
 
 ## Question
@@ -34,3 +34,114 @@ Apply the verified re-grounding findings from [154 — Re-ground config-scope as
 - Resolved when `map.md` and the affected open tickets' headers/premise notes are updated and verified cleanly, with the staleness banner narrowed to reflect that Map Notes are now re-grounded while Phase 2 packet re-alignment and open rulings remain in flight.
 
 ## Answer
+
+**Resolved 2026-11-26. Map Notes, Decisions-so-far badges, and the remaining
+open tickets' premises are re-grounded against the merged tree; the staleness
+banner is narrowed.** Documentation-only: no production code, manifest, or test
+changed. Evidence: two read-only sweeps (tree facts; packet dirs + `git log`)
+plus [154's asset](./154-asset-config-scope-regrounding.md) and
+[155's asset](./155-asset-layer-prep-and-feedrate-regrounding.md); every path and
+symbol re-derived at edit time.
+
+### 1. Standing Notes (work item 1)
+
+- **Manifest-`default=` hazard** — rewritten per 154 § 1 (three host channels;
+  `RegistryWarning::ModuleDefaultForHostKey`; the `ConfigBoundsIndex::schema_defaults`
+  explanation retired — `seed_registry_defaults` now seeds every wire type for
+  non-host module keys), plus 155 § A7.2's appended `[speeds]` doc-lock sibling
+  (two rows — `outer_wall_speed` / `inner_wall_speed` ship 50.0 vs documented
+  60.0; ticket 164 owns it).
+- **`ConfigView::from_declared`** — kept & narrowed per 154 § 2 (whitelist stands,
+  projected from `&ResolvedConfig`; silent core-module fallbacks retired by
+  `ConfigView::require_*` + the `resolved_config_view_tdd` contract gates).
+- **Per-tool config axis** — rewritten per 154 § 3 (`ConfigScope::Tool(u32)` sparse
+  `ScopeDelta`s, `resolve_scope_stack`, `ExpansionContext::tool_bases`; emitter
+  reads 4 per-tool keys; `resolve_per_tool_configs` / `overlay_resolved` deleted);
+  125's five open sub-questions named in place.
+- **Percent-key units** — re-grounded per 154 § 4 (class half-fixed at ingest;
+  `bridge_density` / `internal_bridge_density` mis-typing, skipped percent `max`,
+  and 2 `[speeds]` keys remain — 128 narrowed).
+- **Cross-layer owner Note** — 155 § A7.1's four-seam rubric pasted
+  (`prepare_print` → public prepass IR → host built-in → `Layer::SlicePostProcess`);
+  the deleted `LightningTreeIR` retired as an example; checklist item 3 rewritten
+  as the four-seam decision test.
+- **Feedrate/emitter** — new Notes bullet: the Phase-2 speed-packet contract
+  (155 § B5/§ B6; the `perf-vs-orca`-changed-the-contract premise is falsified).
+- **`order_lock` Note** — packet 275 recorded as `draft`/unimplemented (verified).
+- **`internal_solid_fill` / `ObjectMesh.transform` Note** — first half was stale
+  and is corrected: `71a4c832` made internal-solid fill a real five-way-partition
+  fill domain (`sync_perimeter_infill_areas_into_slice`,
+  `crates/slicer-runtime/src/region_partition.rs`; `claim:top-fill` holders emit
+  `ExtrusionRole::InternalSolidInfill`). The per-region claim-seam caveat and the
+  transform-baking hazard stand unchanged.
+- The obsolete "200–205" ledger fragment in ticket 06's entry is removed (the
+  named *"Live ledger note: 200–205 untracked"* paragraph no longer existed; the
+  rotted parenthetical in the 06 entry was its remnant).
+
+### 2. Decisions-so-far badges and pre-split paths (work item 2)
+
+14 entries reconciled against disk + `git log`, each replacing its `⚠` lead-in
+with the September disposition while preserving the historical authoring record
+and the Phase-2 re-alignment still owed: **08** (253 re-author `cb410a79` builds
+the slowdown stage `dont_slow_down_outer_wall` gates — AC-10/AC-11), **09**
+(split `58922e59` → `254a-prime-tower-geometry-keys` + `254b-prime-tower-interface-and-ramming`),
+**10** (255 re-author `36ae0757`, 7 keys kept), **11** (256 re-authors
+`616ff273` + `5dabd0ed` — object-footprint validation as a `print-validator`
+module, `start_end_points` folded), **12** (split `c6cbab2d` → `257a`/`257b`),
+**13** (258 re-author `2cff3ced`, all five keys live), **14** (split `8c6a2f99`
+→ `259a`/`259b`, the rule-4 noise-holder shape), **15** (split `72fedac9` →
+`262a`/`262b`), **16** (263 re-author — three `claim:sparse-fill` modules),
+**17** (264 re-author `ed074f60`), **18** (split `f60e2d84` → `260a`/`260b`),
+**19** (**261 deleted** in `59f21d36`; keys implemented in
+`modules/core-modules/raft-default/` by `102719b6`), **20** (265 re-author
+`7d51b82c`, ten of twelve live), **21** (266 re-author `1361fcda`; the badge's
+"record a divergence" branch = `DIV-266-B`). Entry **37** annotated: its
+`support_base_pattern` removal claim contradicts the post-merge tree (153 ruled
+the declaration + capability stay). Pre-split directory names now appear only as
+explicitly-labelled historical mentions.
+
+### 3. Remaining open tickets (work item 3)
+
+- Premise updates, each sweep-verified: **124** (sequential printing entirely
+  absent — `print_sequence` is padding-only), **127** (gyroid reads only
+  `sparse_infill_density` + direction/width keys), **135** (declaration +
+  capability stay per 153; the two named tests only fixture/assert-drop; ticket
+  37's contradiction flagged), **150** (defect still present — eroded area
+  dropped, never returned to base).
+- Premise updates from the research assets: **125** (154 § 3 — `overlay_resolved`
+  blocker retired; five sub-questions re-grounded), **128** (§ 4 — narrowed to
+  three questions), **132** (§ 5 — demoted to bounded audit / direct-fix
+  candidate), **133** (155 § B3 — three ADR-0072 constraints added),
+  **134** (§ B4 — the F3000-not-F3600 correction, the AUTO branch to preserve,
+  and the retire-`BASE_SPEED`-first ordering), **140** (§ 6 — ready to close;
+  `Blocked by:` collapsed to `—` with the re-verify question answered),
+  **148** (§ A4 — `LightningTreeGen` dropped; new finding 3b on `prepare_print`).
+- All 12 `125`-gated refiles (**119**, **136–147**): `Blocked by:` headers
+  verified accurate (resolved blockers collapsed; 145's transitive gating noted)
+  and each gained the two-file `orca-feature-gaps_<NN>_<slug>/` packet-standard
+  note. No substantive HITL ruling in 125/127/128/148 was touched.
+
+### 4. Fog (work item 4)
+
+Re-phrased per 155 § A6.2 (seam-plan painted variants — identity blocker gone,
+producer emission unmeasured); graduated the object-footprint-validation patch
+into draft 256 and retired the `start_end_points` patch (folded into 256 by
+`5dabd0ed`); pointed `brim_use_efc_outline` at 257a + 303 and the two
+support-interface patches at 260a/260b (angle semantics stays fog); updated the
+traditional-raft patch for 261's removal + `raft-default`; re-grounded the
+per-tool patch on `extensions["extruder"]`; cross-referenced the gyroid patch to
+127; updated the time-lapse patch for packet 279. Banner narrowed: Notes are
+re-grounded; open rulings and Phase 2 packet re-alignment remain in flight.
+
+### Verification and gaps
+
+Documentation-only — nothing to compile; no build/test gate applies and none was
+run (none edits a check). All factual claims come from the two sweeps and the
+154/155 assets, cited inline. Gaps: the September re-authorings' internal quality
+was judged from commit history + packet goals, not re-preflighted (Phase 2's
+job); entry 08's badge discharge rests on packet 253's AC-10/AC-11 text, not a
+test run. One in-session editing mistake (time-lapse text spliced into the
+gap-source fog patch) was caught and repaired the same session. No new tickets
+surfaced sharp enough to file; the one sharp question (does `PrePass::SeamPlanning`
+emit per-chain seam entries) deliberately stays fog per 155's recommendation.
+Nothing was ruled out of scope.

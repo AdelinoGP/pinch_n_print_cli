@@ -88,4 +88,17 @@ Sized at claim time per the map's "Packets are for complex implementation only"
 rule: this is a geometry change to a parity-critical pass with an invariant to
 add, so it is a packet candidate, not obviously a direct in-session fix.
 
+### Premise update (applied by ticket 156, 2026-11-26)
+
+Defect **still present** after the `proptest-openrscad` / `perf-vs-orca` merges
+(verified in tree): `run_phase5_width_limit`
+(`crates/slicer-core/src/algos/paint_segmentation/mod.rs`) writes back **painted
+regions only** (`if region.variant_chain.is_empty() { continue; }`), and the
+kernel `width_limit::cut_segmented_layers`
+(`crates/slicer-core/src/algos/paint_segmentation/width_limit.rs`) erodes the
+whole-layer union inward and subtracts that interior from each painted chain
+while `continue`-ing the base chain. The eroded area therefore vanishes instead
+of returning to the base partition, and a variant that empties stays empty
+(D15). No return path exists anywhere in the pass.
+
 ## Answer

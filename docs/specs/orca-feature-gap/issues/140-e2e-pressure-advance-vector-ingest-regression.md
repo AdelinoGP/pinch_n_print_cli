@@ -3,7 +3,7 @@
 Type: task
 Status: open
 Assignee: —
-Blocked by: 125, 154 (re-verify whether commit `44e10bcb` and `ConfigIngestor` already closed the 5 e2e reds)
+Blocked by: — (re-verify question answered by 154, 2026-11-26: commit `44e10bcb` + `ConfigIngestor` closed the 5 e2e reds; the residual multi-element vector fidelity hands to 125 and no longer gates this ticket)
 Map: ../map.md
 
 ## Question

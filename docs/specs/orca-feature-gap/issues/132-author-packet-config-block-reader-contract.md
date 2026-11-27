@@ -82,4 +82,31 @@ Not a queue key; changes no queue count. Authoring rules 1–6 bind as usual.
 Ledger facts (next packet number, the 95, line counts) re-derived from disk at
 authoring time.
 
+### Premise update (applied by ticket 156, 2026-11-26; source: [154 asset § 5](./154-asset-config-scope-regrounding.md))
+
+**Demote from a multi-crate packet to a bounded audit + direct-fix candidate**
+(map rule: "Packets are for complex implementation only"). Half A already landed
+(`f0d46bb4`: `1`/`0` bools, `translate_appendix_enum`, `ORCA_CONFIG_ALIAS_KEYS`,
+`escape_cstyle` in `serialize_config_block`, `crates/slicer-gcode/src/serialize.rs`);
+Half B mostly landed (`ConfigSchemaRegistry::config_block_map` threaded
+`run_pipeline_fork` → `run_postpass_with_thumbnail` → `ThumbnailAwareSerializer`;
+`assemble_registry` resolves the 3 multi-module default disagreements; the e2e
+canary derives `expected` from the registry — no magic `95`). Residual scope at
+claim time:
+
+1. Measure Orca-accepted pairs against `PrintConfigDef` and fix the ≥80 floor
+   gate (`gcode_header_thumbnail_config_blocks_tdd.rs` still asserts raw line
+   count; `serialize_config_block`'s `emitted.len() >= 96` break counts PnP-only
+   keys that canonical does not accept).
+2. Add the `ORCA_CONFIG_PADDING` anti-drift test (residual rows live in
+   `PrintConfigDef` and disjoint from registered keys).
+3. Hygiene: `docs/03_wit_and_manifest.md` says four `config_block = false` keys —
+   `silent_mode` is a fifth; the e2e canary still appends 8 historical alias
+   names against `ORCA_CONFIG_ALIAS_KEYS`' 3 rows; audit `translate_appendix_enum`
+   coverage for enums added since `f0d46bb4`.
+
+Packet-standard note: if it stays a packet, it is the two-file
+`docs/spec_packets/orca-feature-gaps_<NN>_<slug>/` layout, not the legacy 5-file
+form.
+
 ## Answer

@@ -71,4 +71,27 @@ Not a queue key (host-owned plumbing correction, ticket 113/114 class) — like
 adjudication (ticket 109, kept out of `SPEED_KEYS`, fallback aligned to 30.0)
 was separately decided and stays as ruled.
 
+### Premise update (applied by ticket 156, 2026-11-26; source: [155 asset § B4](./155-asset-layer-prep-and-feedrate-regrounding.md))
+
+Defect stands; the arithmetic and one branch were wrong. Corrections:
+
+1. **The default path emits `F3000` (50 mm/s), not `F3600`.** The live emitter base
+   is `ResolvedConfig`'s **50.0**, not `FeedrateConfig::default()`'s 60.0 (the
+   map's `[speeds]` doc-lock Note / 155 asset § B2). The `50/50 = 1.0` coincidence
+   is against the same 50.0 on both sides — which is why no test catches the
+   factor bug.
+2. **`configured_speed_factor` (`modules/core-modules/classic-perimeters/src/lib.rs`)
+   now has an AUTO branch** (`speed == 0.0` ⇒ factor `1.0`) that the fix must
+   preserve — deleting the `BASE_SPEED` (`crates/slicer-core/src/perimeter_utils.rs`)
+   division entirely satisfies it, and the manifest `min` for these keys must stay
+   `0.0` (the three AUTO-sentinel keys, commit `70f00731`).
+3. **The "dead fallbacks 30.0 / 45.0" alignment is a trap:** the host ships 50.0,
+   not 60.0. The canonical order is a three-part change — **retire `BASE_SPEED`
+   first** (factor becomes 1.0 everywhere), **then** align `ResolvedConfig`'s two
+   field defaults to 60.0 and the (dead) manifest defaults — and it interacts with
+   [164](./164-align-typed-wall-speed-defaults-and-decouple-the-speed-doc-lock.md)'s
+   deviation-row decision.
+4. `wave-overhangs`' ratio-of-two-keys factor (`wave_overhang_print_speed /
+   bridge_speed`) self-cancels and stays; per-path modifiers stay.
+
 ## Answer

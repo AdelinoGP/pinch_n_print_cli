@@ -55,3 +55,20 @@ User ruling 2026-11-26 (ticket 153, from the ticket-152 audit): master's
 capability stay. The packet owns the missing holder/algorithm seam, not the key's
 removal. The restored capability pin is
 `traditional_family_tdd::base_interface_obstacle`.
+
+### Premise reconciliation (applied by ticket 156, 2026-11-26)
+
+Tree state swept clean for the two files the ticket was told to reconcile:
+`crates/slicer-runtime/tests/executor/live_layer_support_tdd.rs` supplies
+`support_base_pattern` only as fixture config (not an assertion);
+`crates/slicer-model-io/tests/threemf_sidecar_classification_tdd.rs` asserts the
+holder-only rule (object metadata must drop the key). The declaration (string
+enum in `traditional-support-planner.toml`) and the
+`traditional-base-pattern:<value>` capability string are present and stay per the
+ruling above; `support_base_pattern_spacing` is live in three manifests
+(`traditional-support`, `traditional-support-planner`, `tree-support`). Note the
+tree contradicts ticket 37's older claim that the declaration and capability were
+removed. The missing seam is unchanged: no `claim:*` holder or module carries a
+base-pattern role (swept across every `modules/core-modules/*/*.toml` `[claims]`
+table). Interaction with 151: none beyond its verification that the merged state
+matches the ruling.

@@ -66,6 +66,28 @@ the percent-string and fraction-float spellings** — the ones module tests use.
 Do not read a passing module test as proof that a user's numeric profile value
 reaches the decision point in the right unit.
 
+### Premise update (applied by ticket 156, 2026-11-26; source: [154 asset § 4](./154-asset-config-scope-regrounding.md))
+
+`config-scope-resolution` **partially fixed** this ticket's class: `type =
+"percent"` keys now coerce bare `Int`/`Float` → `Percent` at ingest
+(`ConfigIngestor::coerce_value`, `crates/slicer-config/src/ingestion.rs`), so the
+class-wide bare-number vs percent-string mismatch is fixed for correctly-typed
+keys. The ruling narrows to three questions:
+
+1. Re-type `bridge_density` / `internal_bridge_density` from `float_or_percent`
+   to `percent` in `rectilinear-infill.toml` / `wave-overhangs.toml` (canonical
+   `coPercent`), auditing other mis-typed `coPercent` keys — today `100` / `100.0`
+   reach `ConfigView::get_abs_value` 100× over-dense and `1.0` fails
+   `min = 10.0` (watch module tests that feed fractions directly into
+   `ConfigView`, bypassing `ConfigIngestor`).
+2. Enforce **`max`** bounds on percent keys (`check_extension_percent` /
+   `check_percent_scalar`, `crates/slicer-config/src/resolution.rs`, skip `max`
+   unconditionally) and decide whether `base_key`-backed `float_or_percent` keys
+   re-check `max` after Phase-B expansion (no post-expansion check today).
+3. Wire `initial_layer_travel_speed` and `wipe_speed` (`crates/slicer-ir/src/feedrate.rs`)
+   to accept `%` spellings over `travel_speed` (the other 4 `[speeds]` percent
+   keys plus `internal_bridge_speed` already work).
+
 ## Answer
 
 ## Measured evidence — `sparse_infill_density` is INERT on the numeric spelling (2026-09-04)

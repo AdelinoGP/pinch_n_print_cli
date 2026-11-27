@@ -58,4 +58,17 @@ nothing at all on that holder — they are live only on `rectilinear-infill` and
    (`crates/slicer-scheduler/src/validation.rs`) — an unmatched holder is now a
    fatal error, so dropping a claim changes what configs are valid.
 
+### Premise update (applied by ticket 156, 2026-11-26; source: [155 asset § B3](./155-asset-layer-prep-and-feedrate-regrounding.md) companion — sweep-verified)
+
+Premise holds: `modules/core-modules/gyroid-infill/src/lib.rs` reads only
+`sparse_infill_density` for density (module-global `from_config` + per-region
+`resolve_percent_float`), plus `infill_direction` and six width keys
+(`line_width`, `bridge_line_width`, `initial_layer_line_width`,
+`sparse_infill_line_width`, `internal_solid_infill_line_width`,
+`top_surface_line_width`). No bridge / top-surface / bottom-surface /
+internal-solid density key is read or declared in `gyroid-infill.toml`
+(`sparse_infill_speed` is declared but host-owned). The related fog patch
+("Gyroid solid-fill density semantics") is unchanged and is this ticket's
+subject alongside bridges.
+
 ## Answer

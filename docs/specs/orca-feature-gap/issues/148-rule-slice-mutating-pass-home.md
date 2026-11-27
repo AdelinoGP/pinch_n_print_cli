@@ -77,3 +77,22 @@ now declined it once.
 
 Resolved when the human rules, the affected packets are updated (or explicitly left as-is),
 and the map's Notes record the standing rule for the next slice-mutating pass.
+
+### Premise update (applied by ticket 156, 2026-11-26; source: [155 asset § A4](./155-asset-layer-prep-and-feedrate-regrounding.md))
+
+- **Finding 1 (canonical order inversion, polyhole vs EFC): unchanged** — no edit.
+- **Finding 2 (one coarse `SliceIR` mutator): unchanged and still load-bearing** —
+  `Layer::SlicePostProcess` has zero production occupants (measured by 155), the
+  `seam-placer` narrow-write escape is precedented, `EdgeReason::IrWriteRead`
+  exact-containment and `SchedulerError::CyclicDependency` stand.
+- **Finding 3: drop `LightningTreeGen`** — `PrePass::LightningTreeGen` no longer
+  exists. The prepass-consumer list is `OverhangAnnotation`, `ShellClassification`,
+  `SupportAnalysis`, `SupportGeometry` (all still read committed `SliceIR` before
+  `Layer::SlicePostProcess`); the argument survives intact.
+- **New finding 3b:** `LayerPreparation::prepare_print` can host the **analysis**
+  half of these passes but never the **application** half (it writes module-private
+  opaque pieces; no IR commit channel), and does **not** relieve the
+  one-coarse-mutator constraint. The seam question is now the map Notes' four-seam
+  decision test (155 asset § A3): private `prepare_print` → public prepass IR →
+  host built-in prepass → `Layer::SlicePostProcess` (narrow writes for a second
+  mutator). This ticket's ruling is which of those each of the four passes takes.

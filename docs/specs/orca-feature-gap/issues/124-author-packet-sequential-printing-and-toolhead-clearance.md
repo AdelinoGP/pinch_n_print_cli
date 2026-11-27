@@ -94,4 +94,22 @@ the human, and the answer determines whether this is one packet or a series.
 Resolved when the packet (or packet series) is authored, preflighted, and its
 directory linked here.
 
+### Premise update (applied by ticket 156, 2026-11-26)
+
+Premise holds — the feature is entirely absent from the tree (verified): no
+by-object emission mode and no toolhead-clearance validation exist anywhere in
+source. `print_sequence` appears only as the `("print_sequence", "by layer")`
+`ORCA_CONFIG_PADDING` row (`crates/slicer-gcode/src/serialize.rs` — rule 2: not
+evidence); `nozzle_height` / `extruder_clearance_*` have zero occurrences under
+`crates/*/src` and `modules/*/`; `ByObject` hits are the unrelated
+`SortKey::ByObjectIdThenPriority`. Corroboration: `DEV-103`, packets 256/258's
+requirements. **Packet-standard note:** authoring obligations are the two-file
+`docs/spec_packets/orca-feature-gaps_<NN>_<slug>/` layout (`packet.spec.md` +
+`implementation-plan.md`) under Authoring Rules 1–6 and `docs/22_test_quality.md`
+— do **not** author a legacy 5-file packet. Related: the `bed_exclude_area`
+object-footprint check folded into this ticket's validation question now also
+appears as draft `256-wipe-tower-bed-exclude-area`'s `print-validator` module —
+reconcile the seam at claim time (256's validation vs this ticket's sequential
+clearance validator).
+
 ## Answer
