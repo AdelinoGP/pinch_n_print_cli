@@ -186,22 +186,23 @@ implementation (`/swarm`) runs off-map, after; direct implementation does not.
   99–107 and packets 253–266 that was verified by reading a manifest is
   unverified for this class of key.** Not enumerated. Before asserting a default
   matches, compare the host channel's value (2026-09-01 grilling, Q11).
-  **The same hazard reaches `docs/config/host-keys.toml`'s `[speeds]` table —
-  but only two rows.** `speeds_match_feedrate_default`
+  **The same hazard reaches `docs/config/host-keys.toml`'s `[speeds]` table.**
+  `speeds_match_feedrate_default`
   (`crates/slicer-runtime/tests/unit/host_keys_doc_lock_tdd.rs`) locks those rows
-  against `FeedrateConfig::default()`. For 23 of 26 rows that *is* the live
-  source (the registry seeds it); for the three keys that are also `ResolvedConfig`
-  typed fields, `seed_registry_defaults` skips the seed and the typed field
-  wins. Two of those three disagree with the doc row: `outer_wall_speed` and
-  `inner_wall_speed` document and default at **60.0** in
-  `FeedrateConfig::default()` but ship **50.0** in `ResolvedConfig`, so the live
-  wall speed is 50 mm/s while canonical `PrintConfig.cpp` `init_fff_params`
-  declares 60, and no deviation row exists.
-  [164](issues/164-align-typed-wall-speed-defaults-and-decouple-the-speed-doc-lock.md)
-  owns the correction;
-  [134](issues/134-retire-classic-perimeters-speed-factor-bases.md) must land
-  first or with it (source-derived call chain, 155 asset § B2 — 164 measures it
-  in emitted G-code first).
+  against the lived default. For 24 of 27 rows `FeedrateConfig::default()` *is*
+  the live source (the registry seeds it); for the three keys that are also
+  `ResolvedConfig` typed fields, `seed_registry_defaults` skips the seed and the
+  typed field wins. The lock now resolves each row through
+  `ResolvedConfig::typed_field_keys()` + `to_config_map()` first, so this class
+  cannot recur silently. **Corrected 2026-11-27 by
+  [164](issues/164-align-typed-wall-speed-defaults-and-decouple-the-speed-doc-lock.md):**
+  `outer_wall_speed` and `inner_wall_speed` were documented at 60.0 but shipped
+  50.0 in `ResolvedConfig`, and the old lock compared only
+  `FeedrateConfig::default()` — so it was green while the slicer emitted
+  50 mm/s. Both typed defaults are now canonical 60.0 (measured `F3000` →
+  `F3600`; CONFIG_BLOCK 50 → 60), and the false-green is falsified by the new
+  assertion. A leftover of the same bound class remains open as
+  [169](issues/169-retire-invented-max-on-host-owned-wall-speeds.md).
 - **Ticket 01's asset cannot see a key that lives only in `ResolvedConfig` — a
   false-negative class in the same direction as the ✅/❌ column it replaced.** Measured by
   ticket 96. Ticket 01's own Reproduction scrapes live keys from module `[config.schema]`
@@ -1888,6 +1889,32 @@ per-key tier table in
   properties, integrated parity, ironing/support e2e, workspace
   build/clippy/fmt/literals/test-quality and guest freshness all green. No
   deviation row; queue count unchanged.
+
+- [164 — Align the two typed wall-speed defaults to canonical 60, and make the speed doc lock read the lived value](issues/164-align-typed-wall-speed-defaults-and-decouple-the-speed-doc-lock.md)
+  — **both wall speeds now default to 60 mm/s and the doc lock can no longer
+  go green on a default the slicer ignores.** Measured before: a default
+  `20mm_cube.obj` slice emitted `F3000` (50 mm/s) on every outer- and inner-wall
+  move and disclosed `50` in the CONFIG_BLOCK. The `ResolvedConfig` typed
+  defaults (`to_config_map()` overlays the module source) moved 50 → 60, and
+  the dead `classic-perimeters` manifest declarations moved 30/45 → 60.
+  `speeds_match_feedrate_default` now resolves each `[speeds]` row through
+  `ResolvedConfig::typed_field_keys()` + `to_config_map()` before falling back
+  to `FeedrateConfig::default()`, so the typed field always wins the comparison;
+  flipping the defaults back to 50 fails it with the key and both values
+  (`host-keys.toml=60 != lived default=50`). After: `F3600` on both wall types,
+  CONFIG_BLOCK 60, explicit 30/45 still `F1800`/`F2700`. Doc 15's generated
+  deviation table drops 29 → 27 rows (the `45→60` and `30→60` entries vanish).
+  The frozen `region_map_v3_0_0` fixture pins the two archived 50.0 values in
+  its `archived_default`, with whole-struct equality retained. A pre-existing
+  red left by 134 — `per_layer_config_speed_override` still asserted the
+  retired 30/50 + 40/50 module division and failed at HEAD — was re-pinned at
+  the neutral factor 1.0. The same probe surfaced
+  [169](issues/169-retire-invented-max-on-host-owned-wall-speeds.md): the
+  manifest's invented `max = 300.0` still rejects `outer_wall_speed = 400` where
+  canonical accepts it. After that re-pin, the full runtime suite,
+  `slicer-ir`, `slicer-gcode`, module suites, workspace
+  build/clippy/fmt/literals/test-quality, `check-deviations --check`, and 49
+  rebuilt guests with `--check` exit 0 are green.
 
 ## Not yet specified
 

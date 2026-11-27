@@ -1,8 +1,8 @@
 # 164 — Align the two typed wall-speed defaults to canonical 60, and make the speed doc lock read the lived value
 
 Type: task
-Status: open
-Assignee: —
+Status: resolved
+Assignee: wayfinder session (ses_de1388731ffemlpkUiUmOFFTWR) — claimed 2026-11-27, resolved 2026-11-27
 Blocked by: 155 (resolved 2026-11-26); 134 resolved 2026-11-27 — its measured Answer records default F3000 and explicit 30/45 → F1800/F2700; the ordering clause in step 4 is discharged
 Map: ../map.md
 
@@ -90,3 +90,81 @@ the default slice emits `F3000` (50 mm/s) unchanged, and explicit
 (30 / 45) remain dead declarations; align them here as step 2 planned.
 
 ## Answer
+
+**Resolved 2026-11-27. Both wall speeds now default to canonical 60 mm/s at
+every site, and the speed doc lock reads the value the pipeline actually uses.**
+
+### Measured before / after
+
+Debug `pnp_cli`, `resources/20mm_cube.obj`, default config:
+
+- **Before:** all 500 outer-wall and all 500 inner-wall moves carried `F3000`
+  (50 mm/s), and the CONFIG_BLOCK disclosed `; outer_wall_speed = 50` /
+  `; inner_wall_speed = 50`.
+- **After:** the same slice emits `F3600` (60 mm/s) on both wall types, and the
+  CONFIG_BLOCK discloses `60`.
+- **Explicit values still resolve exactly:** `outer_wall_speed = 30` emits
+  `F1800`, `inner_wall_speed = 45` emits `F2700` (the ticket-134 measurement,
+  re-confirmed here).
+
+### Changes
+
+1. `crates/slicer-ir/src/resolved_config.rs` — the two `cli` typed defaults
+   moved 50.0 → 60.0. This is the lived default: `to_config_map()` overlays
+   the module config source before `FeedrateConfig::from_raw_config` runs.
+2. `modules/core-modules/classic-perimeters/classic-perimeters.toml` — the
+   dead manifest declarations moved 30.0/45.0 → 60.0. They remain
+   documentation-only (the host typed field wins) but no longer contradict the
+   value in force. `overhang-classifier-default` already declared 60.
+3. `crates/slicer-runtime/tests/unit/host_keys_doc_lock_tdd.rs` — the lock now
+   derives the lived default per row: when the key is in
+   `ResolvedConfig::typed_field_keys()`, it asserts against
+   `ResolvedConfig::default().to_config_map()`; otherwise against
+   `FeedrateConfig::default()`. No hand-maintained typed-key roster, and a
+   future typed speed field is covered automatically.
+4. **Falsified the new lock:** flipping the typed defaults back to 50 makes
+   `speeds_match_feedrate_default` fail with
+   `[speeds.outer_wall_speed]: host-keys.toml=60 != lived default=50 (typed
+   ResolvedConfig field: true)`. Restored 60. The old form passed at 50 — this
+   is the defect class the ticket named.
+5. `cargo xtask gen-config-docs` — doc 15's module table reads 60.0 for both
+   rows, and the two deviation entries (`45.0 → 60.0`, `30.0 → 60.0`) are gone;
+   the generated deviation table drops 29 → 27 rows. No `DEVIATION_LOG` row
+   (the defaults now match canonical).
+6. `crates/slicer-ir/tests/region_map_versioned_decode_tdd.rs` — the frozen
+   3.0.0 fixture's `archived_default` now pins the two archived 50.0 wall
+   speeds beside the already-pinned `sparse_infill_speed: 50.0`. Whole-struct
+   equality is retained; the fixture still reproduces the archived default, not
+   today's.
+7. **Pre-existing red fixed (not caused by this ticket):**
+   `per_layer_config_speed_override` asserted the pre-134 module division
+   (`30/50 = 0.6`, `40/50 = 0.8`). It fails at HEAD — verified by
+   `git stash` + re-run: `outer wall speed_factor should be 0.6, got 1`.
+   Renamed to `per_layer_speed_overrides_do_not_reintroduce_module_scaling`
+   and re-pinned at the neutral factor 1.0 that ticket 134 established; the
+   per-layer propagation intent stays covered by
+   `per_layer_config_wall_count_override`.
+8. **Filed [169](./169-retire-invented-max-on-host-owned-wall-speeds.md)** for
+   a leftover of the same class found while probing bounds:
+   `classic-perimeters.toml` still declares `max = 300.0` on both host-owned
+   wall speeds, so `outer_wall_speed = 400` fails with
+   `value 400 outside allowed range [0, 300]` where canonical declares no max
+   (`PrintConfig.cpp` `init_fff_params`; ticket 113's no-max rule).
+
+### Verification
+
+- Slice observations above (default, 30/45 override, 400 probe).
+- `cargo test -p slicer-ir -p classic-perimeters --no-fail-fast` — 30 test
+  binaries green.
+- `cargo test -p slicer-gcode --no-fail-fast` — 19 binaries green.
+- `cargo test -p slicer-runtime --no-fail-fast` — unit 151, integration 385
+  (4 ignored), executor 242, e2e 177 (1 ignored), plus the smaller buckets
+  green. The only red was the pre-existing stale contract test above; after the
+  fix the contract bucket re-ran 315/315 green (production code unchanged
+  between the two runs).
+- `cargo xtask build-guests` rebuilt all 49 guests (slicer-ir is in every
+  closure); `cargo xtask build-guests --check` exit 0 afterwards.
+- Gates: `cargo build --workspace`; `cargo clippy --workspace --all-targets --
+  -D warnings`; `cargo xtask check-fmt` (62 clean); `cargo xtask check-literals`
+  (0); `cargo xtask check-test-quality --report` (0 findings);
+  `cargo xtask check-deviations --check` (OK).
