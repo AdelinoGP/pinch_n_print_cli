@@ -1,9 +1,9 @@
 # 134 — Retire classic-perimeters' module-private wall-speed factor bases
 
 Type: task
-Status: open
-Assignee: —
-Blocked by: 155 (re-ground against ADR-0072 context-aware feedrate resolution)
+Status: resolved
+Assignee: wayfinder session (ses_de465b392ffeSpyKS67XOu4IG4) — claimed 2026-11-27, resolved 2026-11-27
+Blocked by: 155 (resolved 2026-11-26)
 Map: ../map.md
 
 ## Question
@@ -95,3 +95,87 @@ Defect stands; the arithmetic and one branch were wrong. Corrections:
    bridge_speed`) self-cancels and stays; per-path modifiers stay.
 
 ## Answer
+
+**Resolved 2026-11-27 by direct implementation — no packet** (defaults/plumbing
+correction, not a gap; the "Packets are for complex implementation only" rule).
+
+**The module-side factor base is retired, not re-based.** The host
+`FeedrateConfig` reads the same raw `outer_wall_speed` / `inner_wall_speed` /
+`gap_infill_speed` keys and selects their values as the role bases; dividing
+them by a private `BASE_SPEED` here multiplied every user-set speed twice. All
+classic wall and gap-fill paths now carry `speed_factor = 1.0`, the
+ticket-114 contract.
+
+### Changes (6 files)
+
+1. `modules/core-modules/classic-perimeters/src/lib.rs` — deleted the
+   `BASE_SPEED` import, the `outer_speed_factor` / `inner_speed_factor` fields
+   and their `from_config` reads, the `configured_speed_factor` helper, and the
+   per-invocation speed reads. `emit_walls` no longer takes the two factors or
+   `gap_infill_speed`; wall paths and the medial-axis gap-fill path set
+   `speed_factor = 1.0` with the ticket-134 rationale.
+2. `crates/slicer-core/src/perimeter_utils.rs` — deleted the shared
+   `pub const BASE_SPEED` (no consumer remained; the support modules define
+   their own private constants).
+3. `modules/core-modules/classic-perimeters/tests/classic_perimeters_tdd.rs` —
+   `speed_factor_from_config` re-pinned from 30/50 and 60/50 to neutral 1.0 at
+   configured 30/60; the gap-fill test re-pinned to 1.0 at 0 and 30; the
+   absolute-`F` e2e now expects the configured value
+   (`30`/`45` → **F1800/F2700**, previously F1080/F2430); the baseline no longer
+   seeds the host-owned speed keys.
+4. `modules/core-modules/classic-perimeters/src/property_tests.rs` — expected
+   factors are 1.0 and no longer derived from `BASE_SPEED`; `classic_module()`
+   seeds only the three declared keys the module still reads.
+5. `crates/slicer-runtime/tests/integration/manifest_default_reconcile_tdd.rs`
+   — the two wall-speed keys and `gap_infill_speed` are classified `Unread`
+   (the manifest still declares them; the host owns them), and the behavioral
+   leg asserts the neutral emitted factor instead of rescaling it by 50.
+6. `crates/slicer-runtime/tests/common/mod.rs` — the classic fixture comment no
+   longer claims the speed keys are fail-closed module reads.
+
+The manifest defaults (outer 30, inner 45) and `ResolvedConfig`'s 50/50 are
+untouched: the manifest defaults are dead for these host-typed keys, and
+[164](./164-align-typed-wall-speed-defaults-and-decouple-the-speed-doc-lock.md)
+owns the canonical-60 alignment plus the doc-lock correction.
+
+### Measured behaviour (real slice, `resources/test_stl/ASCII/20mmbox-LF.stl`)
+
+| run | `;TYPE:Outer wall` F | `;TYPE:Inner wall` F |
+|---|---:|---:|
+| default (`ResolvedConfig` 50/50) | 3000 | 3000 |
+| `{"outer_wall_speed":30,"inner_wall_speed":45}` | **1800** | **2700** |
+
+The default path is unchanged (50/50 gave factor 1.0 before, 1.0 now). Explicit
+speeds now emit exactly what was configured; the old contract emitted 18 and
+40.5 mm/s. All **5315** motion commands (coordinates + E, F stripped) are
+identical between the two runs, so wall geometry and ordering are untouched.
+The CONFIG_BLOCK correctly discloses 50/50 and 30/45 respectively.
+
+### Verification
+
+- `cargo test -p classic-perimeters` — 34 tests across 6 binaries, green.
+- `cargo xtask test --properties --tier routine --property
+  M-CLASSIC-WALL-STRUCTURE --property M-CLASSIC-BAND-SELECTION` — both
+  registered properties green (64 accepted cases each). The bare
+  `--features property_testing` run's two panics are the registry-context
+  guard, not a logic failure.
+- `cargo test -p slicer-runtime --test integration
+  manifest_default_reconcile_tdd` — 4/4.
+- `cargo test -p slicer-runtime --test contract
+  integrated_parity_classic_perimeters` — 1/1 (native vs rebuilt wasm).
+- `cargo clippy --workspace --all-targets -- -D warnings` — clean.
+- `cargo xtask check-fmt` — 62/62 clean; `check-literals` — 0 violations;
+  `check-test-quality --report` — 0 findings.
+- `cargo xtask build-guests --check` — exit 0; the 49 affected guests were
+  rebuilt after the source change.
+
+No deviation rows: the module now emits the configured speed instead of
+scaling it twice.
+
+**Follow-up filed:** [168](./168-retire-remaining-host-owned-speed-factor-bases.md)
+— implementing this ticket falsified 114's "one same-shape survivor" premise.
+`tree-support` and `traditional-support` (`support_speed`) and
+`top-surface-ironing` (`ironing_speed`) still divide host-owned `SPEED_KEYS`
+values by private `BASE_SPEED` constants; 152's audit had listed them, but no
+ticket owned them. `support-surface-ironing` is correctly excluded (its key is
+module-owned per ticket 109).

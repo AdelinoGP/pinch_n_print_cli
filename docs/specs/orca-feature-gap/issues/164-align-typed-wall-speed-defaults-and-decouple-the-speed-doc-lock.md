@@ -3,7 +3,7 @@
 Type: task
 Status: open
 Assignee: —
-Blocked by: 155, 134 (155: premise recorded in [its asset](./155-asset-layer-prep-and-feedrate-regrounding.md) § B2; 134: the default may not move to 60 before `BASE_SPEED` is retired — see step 4)
+Blocked by: 155 (resolved 2026-11-26); 134 resolved 2026-11-27 — its measured Answer records default F3000 and explicit 30/45 → F1800/F2700; the ordering clause in step 4 is discharged
 Map: ../map.md
 
 ## Question
@@ -78,5 +78,15 @@ seeds exactly the `FeedrateConfig::default()` value that the doc row mirrors.
    explicitly. Do not re-baseline a fixture this change does not touch.
 
 Not a queue key. Changes no queue count.
+
+### Premise update (2026-11-27, from ticket 134's resolution)
+
+Step 4's ordering clause is discharged: ticket 134 retired `BASE_SPEED` and
+classic-perimeter paths now carry the neutral factor. Measured on the 20 mm box:
+the default slice emits `F3000` (50 mm/s) unchanged, and explicit
+`outer_wall_speed = 30` / `inner_wall_speed = 45` emit exactly `F1800` /
+`F2700`. Moving the typed default to 60 therefore changes the default path to
+`F3600` with no multiply-through left to compensate. The manifest defaults
+(30 / 45) remain dead declarations; align them here as step 2 planned.
 
 ## Answer

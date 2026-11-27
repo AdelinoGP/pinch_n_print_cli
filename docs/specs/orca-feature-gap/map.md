@@ -1850,6 +1850,23 @@ per-key tier table in
   derived from `config_block_alias_rows()`; the enum audit found 0 value
   mismatches. Residual: the legacy entry point still has no registry
   projection (pipeline-API change, recorded not folded).
+- [134 — Retire classic-perimeters' module-private wall-speed factor bases](issues/134-retire-classic-perimeters-speed-factor-bases.md)
+  — **retired the module-side factor base; classic walls and gap fill now carry
+  factor 1.0.** The host `FeedrateConfig` reads the same `outer_wall_speed` /
+  `inner_wall_speed` / `gap_infill_speed` keys and selects them as role bases,
+  so `speed / BASE_SPEED` multiplied every user-set speed twice. Deleted the
+  two factor fields and their reads, the `configured_speed_factor` helper, the
+  three `emit_walls` parameters, and the shared
+  `slicer_core::perimeter_utils::BASE_SPEED` constant; contract tests re-pinned
+  at 1.0. Measured on the 20 mm box: default emits **F3000** (unchanged —
+  50/50 was already 1.0), explicit `30`/`45` now emit **F1800/F2700** (the
+  retired contract pinned F1080/F2430), and the two runs carry the same 5315
+  motion commands with F stripped. Clippy/fmt/literals/test-quality
+  clean, guests fresh, both classic properties green. The manifest 30/45
+  defaults stay dead for [164](issues/164-align-typed-wall-speed-defaults-and-decouple-the-speed-doc-lock.md),
+  which is now unblocked; [168](issues/168-retire-remaining-host-owned-speed-factor-bases.md)
+  owns the three same-shape survivors 114's inventory missed
+  (`tree-support`, `traditional-support`, `top-surface-ironing`).
 
 ## Not yet specified
 
