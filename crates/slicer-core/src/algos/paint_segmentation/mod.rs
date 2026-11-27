@@ -2044,9 +2044,41 @@ fn build_modifier_segment_annotations(
 // Phase 5 width-limit integration helper
 // ---------------------------------------------------------------------------
 
+/// Pre-Phase-5 painted footprint of one BASE region, keyed by
+/// `(object_id, base_region_id)`.
+///
+/// Painted regions are minted as
+/// `base_region_id * PAINT_VARIANT_REGION_ID_STRIDE + hash`
+/// (`try_paint_variant_region_id`), so integer division recovers the owning
+/// base. The captured footprint lets the driver return exactly the area the
+/// kernel eroded out of that base's painted chains; it is never the whole
+/// layer union, which would duplicate polygons on multi-base objects.
+#[cfg(feature = "host-algos")]
+struct Phase5BaseFootprint {
+    /// BASE is on the full layer contours because modifier-volume annotations
+    /// address it positionally (`build_modifier_segment_annotations`). Such a
+    /// BASE already covers the erased interior and must not grow a copy.
+    annotated: bool,
+    /// Union of this base's painted polygons before the kernel runs.
+    painted_before: Vec<slicer_ir::ExPolygon>,
+}
+
+/// Recover the owning base region id from a painted variant region id.
+#[cfg(feature = "host-algos")]
+fn phase5_base_id(region_id: u64) -> u64 {
+    region_id / PAINT_VARIANT_REGION_ID_STRIDE
+}
+
 /// Read Phase 5 config from `region_map`, guard on `!interlocking_beam`, build
 /// adapter slices, invoke [`width_limit::cut_segmented_layers`], and write the
 /// eroded polygons back into `working`.
+///
+/// Canonical `apply_mm_segmentation` (`PrintObjectSlice.cpp`) keeps a parent
+/// `LayerRegion` covering the whole slice and prints whatever no extruder
+/// claims. This port's regions are a partition, so the equivalent fallback is
+/// BASE absorbing the interior the kernel erodes out of each painted chain.
+/// Without that step the eroded area belongs to no region and vanishes
+/// (ticket 150).
 ///
 /// Returns `true` if the kernel was invoked, `false` if the beam guard or
 /// zero-default short-circuit applied. The boolean is used only by AC-N3.
@@ -2080,6 +2112,72 @@ fn run_phase5_width_limit(
         return Ok(false);
     }
 
+    // Capture the pre-erosion painted footprint per BASE region before the
+    // kernel mutates the adapter map. `painted_before` is a union because one
+    // base can own several painted chains (one per semantic/value pair).
+    let base_footprints: Vec<std::collections::BTreeMap<(String, u64), Phase5BaseFootprint>> =
+        working
+            .iter()
+            .map(|layer| {
+                let mut footprints: std::collections::BTreeMap<(String, u64), Phase5BaseFootprint> =
+                    std::collections::BTreeMap::new();
+                // Seed every BASE region, including one with no painted chains.
+                for region in &layer.regions {
+                    if region.variant_chain.is_empty() {
+                        footprints
+                            .entry((region.object_id.clone(), region.region_id))
+                            .or_insert_with(|| Phase5BaseFootprint {
+                                annotated: !region.segment_annotations.is_empty(),
+                                painted_before: Vec::new(),
+                            });
+                    }
+                }
+                for region in &layer.regions {
+                    if region.variant_chain.is_empty() {
+                        continue;
+                    }
+                    let base_id = phase5_base_id(region.region_id);
+                    footprints
+                        .entry((region.object_id.clone(), base_id))
+                        .or_insert_with(|| Phase5BaseFootprint {
+                            annotated: false,
+                            painted_before: Vec::new(),
+                        })
+                        .painted_before
+                        .extend(region.polygons.iter().cloned());
+                }
+                for footprint in footprints.values_mut() {
+                    footprint.painted_before =
+                        crate::polygon_ops::union_ex(&footprint.painted_before);
+                }
+                footprints
+            })
+            .collect();
+
+    // Debug-only area-conservation reference: the whole region set per object
+    // before Phase 5. The post-Phase-5 union must match it; that assertion is
+    // what would have caught the ticket-150 area loss.
+    #[cfg(debug_assertions)]
+    let phase5_layer_totals: Vec<
+        std::collections::BTreeMap<String, Vec<slicer_ir::ExPolygon>>,
+    > = working
+        .iter()
+        .map(|layer| {
+            let mut per_object: std::collections::BTreeMap<String, Vec<slicer_ir::ExPolygon>> =
+                std::collections::BTreeMap::new();
+            for region in &layer.regions {
+                per_object
+                    .entry(region.object_id.clone())
+                    .or_default()
+                    .extend(region.polygons.iter().cloned());
+            }
+            per_object
+                .into_iter()
+                .map(|(object_id, polygons)| (object_id, crate::polygon_ops::union_ex(&polygons)))
+                .collect()
+        })
+        .collect();
+
     // Build per-layer variant maps (painted chains only).
     let mut variants_per_layer = working
         .iter()
@@ -2095,14 +2193,20 @@ fn run_phase5_width_limit(
         })
         .collect::<Vec<_>>();
 
-    // Input geometry per layer: full union of all regions (BASE + painted).
+    // Input geometry per layer: the full layer cross-section, unioned. The
+    // kernel offsets this set as one region; passing the partition's disjoint
+    // BASE cells and painted cells as a flat list would offset each hole
+    // independently and leave the painted interior inside the enlarged hole
+    // un-eroded (ticket 150's second half).
     let input_expolygons_per_layer = working
         .iter()
         .map(|s| {
-            s.regions
+            let all: Vec<slicer_ir::ExPolygon> = s
+                .regions
                 .iter()
                 .flat_map(|r| r.polygons.iter().cloned())
-                .collect::<Vec<_>>()
+                .collect();
+            crate::polygon_ops::union_ex(&all)
         })
         .collect::<Vec<_>>();
 
@@ -2126,6 +2230,84 @@ fn run_phase5_width_limit(
             if let Some(polys) = layer_map.get(&region.variant_chain) {
                 region.polygons = polys.clone();
             }
+        }
+    }
+
+    // Return the eroded interior to its owning BASE region. For every base,
+    // `painted_before - painted_after` is exactly the area the kernel removed
+    // from that base's chains; adding it keeps the partition complete and
+    // lets the unpainted/interior area print with the object's default
+    // filament, matching canonical's parent-region fallback.
+    for (layer_index, footprints) in base_footprints.iter().enumerate() {
+        let Some(layer) = working.get_mut(layer_index) else {
+            break;
+        };
+        let mut painted_after: std::collections::BTreeMap<
+            (String, u64),
+            Vec<slicer_ir::ExPolygon>,
+        > = std::collections::BTreeMap::new();
+        for region in &layer.regions {
+            if region.variant_chain.is_empty() {
+                continue;
+            }
+            painted_after
+                .entry((region.object_id.clone(), phase5_base_id(region.region_id)))
+                .or_default()
+                .extend(region.polygons.iter().cloned());
+        }
+        for ((object_id, base_id), footprint) in footprints {
+            if footprint.annotated {
+                // Modifier-volume layers keep BASE on the full contours so
+                // annotations remain addressable. BASE already covers the
+                // erased interior; growing it would double the geometry.
+                continue;
+            }
+            let Some(base_region) = layer.regions.iter_mut().find(|region| {
+                region.variant_chain.is_empty()
+                    && region.region_id == *base_id
+                    && region.object_id == *object_id
+            }) else {
+                continue;
+            };
+            let after = painted_after
+                .get(&(object_id.clone(), *base_id))
+                .cloned()
+                .unwrap_or_default();
+            let after = crate::polygon_ops::union_ex(&after);
+            let returned = crate::polygon_ops::difference_ex(&footprint.painted_before, &after);
+            if returned.is_empty() {
+                continue;
+            }
+            let mut grown = base_region.polygons.clone();
+            grown.extend(returned);
+            base_region.polygons = crate::polygon_ops::union_ex(&grown);
+        }
+    }
+
+    // Debug-only invariant: Phase 5 partitions area, it never removes it.
+    // The ticket-150 defect left the eroded interior unowned, so this would
+    // have failed on the real slice, not just on a synthetic fixture.
+    #[cfg(debug_assertions)]
+    for (layer_index, totals) in phase5_layer_totals.iter().enumerate() {
+        let Some(layer) = working.get(layer_index) else {
+            break;
+        };
+        for (object_id, total) in totals {
+            let after: Vec<slicer_ir::ExPolygon> = layer
+                .regions
+                .iter()
+                .filter(|region| region.object_id == *object_id)
+                .flat_map(|region| region.polygons.iter().cloned())
+                .collect();
+            let after = crate::polygon_ops::union_ex(&after);
+            let total_area: f64 = total.iter().map(crate::polygon_ops::expolygon_area).sum();
+            let after_area: f64 = after.iter().map(crate::polygon_ops::expolygon_area).sum();
+            let tolerance = (total_area.abs() * 1e-3).max(1.0);
+            debug_assert!(
+                (total_area - after_area).abs() <= tolerance,
+                "Phase 5 area conservation failed on layer {layer_index} object {object_id}: \
+                 before {total_area} units^2, after {after_area} units^2"
+            );
         }
     }
 
@@ -3237,6 +3419,223 @@ mod driver_v2_tests {
             working, working_snapshot,
             "beam=true must leave working unmodified"
         );
+    }
+
+    /// Ticket 150: Phase 5 must return the eroded interior to BASE instead of
+    /// letting it belong to no region.
+    ///
+    /// Geometry: a 10 mm layer partitioned into a BASE ring and a centered
+    /// 2 mm painted square. A 2 mm width limit erodes the painted square to
+    /// empty; the fix grows BASE back to the full 10 mm contour (canonical's
+    /// parent-region fallback) and keeps the per-object area conserved.
+    #[test]
+    #[cfg(feature = "host-algos")]
+    fn width_limit_returns_eroded_interior_to_base() {
+        let square = |x0: i64, y0: i64, x1: i64, y1: i64| ExPolygon {
+            contour: Polygon {
+                points: vec![
+                    Point2 { x: x0, y: y0 },
+                    Point2 { x: x1, y: y0 },
+                    Point2 { x: x1, y: y1 },
+                    Point2 { x: x0, y: y1 },
+                ],
+            },
+            holes: Vec::new(),
+        };
+
+        let full = square(0, 0, 100_000, 100_000);
+        let painted = square(40_000, 40_000, 60_000, 60_000);
+        let base_ring = crate::polygon_ops::difference_ex(&[full.clone()], &[painted.clone()]);
+        let chain = vec![("material".to_string(), PaintValue::ToolIndex(1))];
+        let painted_region_id = super::paint_variant_region_id(0, &chain);
+
+        let mut working = vec![SliceIR {
+            schema_version: slicer_ir::CURRENT_SLICE_IR_SCHEMA_VERSION,
+            global_layer_index: 0,
+            z: 0.5,
+            regions: vec![
+                SlicedRegion {
+                    object_id: "obj1".to_string(),
+                    region_id: 0u64,
+                    polygons: base_ring,
+                    variant_chain: vec![],
+                    ..Default::default()
+                },
+                SlicedRegion {
+                    object_id: "obj1".to_string(),
+                    region_id: painted_region_id,
+                    polygons: vec![painted],
+                    variant_chain: chain.clone(),
+                    ..Default::default()
+                },
+            ],
+        }];
+
+        let cfg = slicer_ir::ResolvedConfig {
+            mmu_segmented_region_max_width: 2.0,
+            ..slicer_ir::ResolvedConfig::default()
+        };
+        let mut entries = std::collections::HashMap::new();
+        entries.insert(
+            RegionKey {
+                global_layer_index: 0,
+                object_id: "obj1".to_string(),
+                region_id: 0u64,
+                variant_chain: vec![],
+            },
+            RegionPlan::default(),
+        );
+        entries.insert(
+            RegionKey {
+                global_layer_index: 0,
+                object_id: "obj1".to_string(),
+                region_id: painted_region_id,
+                variant_chain: chain,
+            },
+            RegionPlan::default(),
+        );
+        let region_map = slicer_ir::RegionMapIR {
+            schema_version: CURRENT_REGION_MAP_IR_SCHEMA_VERSION,
+            entries,
+            configs: vec![cfg],
+        };
+
+        let invoked = super::run_phase5_width_limit(&mut working, &region_map)
+            .expect("run_phase5_width_limit must not error");
+        assert!(invoked, "nonzero width must invoke Phase 5");
+
+        let painted_after = working[0]
+            .regions
+            .iter()
+            .find(|region| !region.variant_chain.is_empty())
+            .expect("painted region must persist");
+        assert!(
+            painted_after.polygons.is_empty(),
+            "the centered 2 mm paint is inside the 2 mm erosion and must be emptied"
+        );
+
+        let base_after = working[0]
+            .regions
+            .iter()
+            .find(|region| region.variant_chain.is_empty())
+            .expect("BASE region must persist");
+        let base_area: f64 = base_after
+            .polygons
+            .iter()
+            .map(crate::polygon_ops::expolygon_area)
+            .sum();
+        let full_area: f64 = crate::polygon_ops::expolygon_area(&full);
+        let tolerance = full_area * 1e-6;
+        assert!(
+            (base_area - full_area).abs() <= tolerance,
+            "BASE must absorb the eroded painted area: expected ~{full_area}, got {base_area}"
+        );
+
+        let layer_area: f64 = working[0]
+            .regions
+            .iter()
+            .flat_map(|region| region.polygons.iter())
+            .map(crate::polygon_ops::expolygon_area)
+            .sum();
+        assert!(
+            (layer_area - full_area).abs() <= tolerance,
+            "Phase 5 must conserve layer area: expected ~{full_area}, got {layer_area}"
+        );
+    }
+
+    /// Two objects can share base id `0`; their eroded footprints must stay
+    /// separate. The driver keys the capture by `(object_id, base_region_id)`,
+    /// so each BASE absorbs only its own object's removed paint. A base-id-only
+    /// key would add both squares to both BASE regions (and the debug area
+    /// assertion would see 104 mm² on a 100 mm² layer).
+    #[test]
+    #[cfg(feature = "host-algos")]
+    fn width_limit_returns_interior_to_each_objects_base() {
+        let square = |x0: i64, y0: i64, x1: i64, y1: i64| ExPolygon {
+            contour: Polygon {
+                points: vec![
+                    Point2 { x: x0, y: y0 },
+                    Point2 { x: x1, y: y0 },
+                    Point2 { x: x1, y: y1 },
+                    Point2 { x: x0, y: y1 },
+                ],
+            },
+            holes: Vec::new(),
+        };
+        let chain = vec![("material".to_string(), PaintValue::ToolIndex(1))];
+        let painted_region_id = super::paint_variant_region_id(0, &chain);
+        let object_regions = |object_id: &str, x_offset: i64| {
+            let full = square(x_offset, 0, x_offset + 100_000, 100_000);
+            let painted = square(x_offset + 40_000, 40_000, x_offset + 60_000, 60_000);
+            vec![
+                SlicedRegion {
+                    object_id: object_id.to_string(),
+                    region_id: 0u64,
+                    polygons: crate::polygon_ops::difference_ex(
+                        &[full.clone()],
+                        &[painted.clone()],
+                    ),
+                    variant_chain: vec![],
+                    ..Default::default()
+                },
+                SlicedRegion {
+                    object_id: object_id.to_string(),
+                    region_id: painted_region_id,
+                    polygons: vec![painted],
+                    variant_chain: chain.clone(),
+                    ..Default::default()
+                },
+            ]
+        };
+        let mut working = vec![SliceIR {
+            schema_version: slicer_ir::CURRENT_SLICE_IR_SCHEMA_VERSION,
+            global_layer_index: 0,
+            z: 0.5,
+            regions: [object_regions("obj_a", 0), object_regions("obj_b", 200_000)].concat(),
+        }];
+
+        let cfg = slicer_ir::ResolvedConfig {
+            mmu_segmented_region_max_width: 2.0,
+            ..slicer_ir::ResolvedConfig::default()
+        };
+        let mut entries = std::collections::HashMap::new();
+        entries.insert(
+            RegionKey {
+                global_layer_index: 0,
+                object_id: "obj_a".to_string(),
+                region_id: 0u64,
+                variant_chain: vec![],
+            },
+            RegionPlan::default(),
+        );
+        let region_map = slicer_ir::RegionMapIR {
+            schema_version: CURRENT_REGION_MAP_IR_SCHEMA_VERSION,
+            entries,
+            configs: vec![cfg],
+        };
+
+        super::run_phase5_width_limit(&mut working, &region_map)
+            .expect("run_phase5_width_limit must not error");
+
+        let full_area = crate::polygon_ops::expolygon_area(&square(0, 0, 100_000, 100_000));
+        let tolerance = full_area * 1e-6;
+        for object_id in ["obj_a", "obj_b"] {
+            let base = working[0]
+                .regions
+                .iter()
+                .find(|region| region.variant_chain.is_empty() && region.object_id == object_id)
+                .expect("each object keeps its BASE region");
+            let area: f64 = base
+                .polygons
+                .iter()
+                .map(crate::polygon_ops::expolygon_area)
+                .sum();
+            assert!(
+                (area - full_area).abs() <= tolerance,
+                "{object_id} BASE must grow only by its own eroded paint: \
+                 expected ~{full_area}, got {area}"
+            );
+        }
     }
 
     // ---- None facets retain BASE identity with a nondefault extruder ---------

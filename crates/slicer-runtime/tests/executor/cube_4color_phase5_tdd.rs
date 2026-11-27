@@ -10,6 +10,9 @@
 //!   - AC-7: `mmu_segmented_region_interlocking_beam = true` skips Phase 5 at the
 //!     driver, so the geometry is byte-identical to the default despite non-zero
 //!     width/depth.
+//!   - Ticket 150: width limiting must return the eroded interior to BASE, not
+//!     let it belong to no region (sparse/internal fill and total extrusion
+//!     conservation at a non-default width).
 //!
 //! Comparisons use MOTION lines only (`G0`/`G1`): setting a config key adds it to
 //! the gcode CONFIG_BLOCK header, which would change a whole-file hash even when
@@ -79,6 +82,42 @@ fn motion(gcode: &str) -> Vec<String> {
         .collect()
 }
 
+/// Sum relative-E extrusion per `;TYPE:` role.
+///
+/// `cube_4color.3mf` slices with `M83` (relative extrusion), so each `E` token
+/// is the amount deposited on that move. The guard below makes an absolute-E
+/// change fail loudly instead of silently turning this measurement into a
+/// meaningless sum of absolute positions.
+fn extrusion_by_type(gcode: &str) -> std::collections::BTreeMap<String, f64> {
+    assert!(
+        gcode.lines().any(|line| line.trim() == "M83"),
+        "measurement requires relative extrusion (M83) in the sliced G-code"
+    );
+    let mut totals: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
+    let mut current: Option<String> = None;
+    for line in gcode.lines() {
+        let line = line.trim();
+        if let Some(role) = line.strip_prefix(";TYPE:") {
+            current = Some(role.to_string());
+            continue;
+        }
+        if !(line.starts_with("G0 ") || line.starts_with("G1 ")) {
+            continue;
+        }
+        let Some(role) = current.as_ref() else {
+            continue;
+        };
+        if let Some(extrusion) = line
+            .split_whitespace()
+            .find_map(|token| token.strip_prefix('E'))
+            .and_then(|value| value.parse::<f64>().ok())
+        {
+            *totals.entry(role.clone()).or_insert(0.0) += extrusion.abs();
+        }
+    }
+    totals
+}
+
 /// AC-5 — width limiting erodes painted variant regions (geometry changes).
 #[test]
 fn cube_4color_phase5_width_limit_bands() {
@@ -141,5 +180,56 @@ fn cube_4color_phase5_interlocking_beam_skips_phase5() {
         "interlocking_beam=true must skip Phase 5 at the driver, so the toolpath \
          is identical to the default slice even with non-zero width/depth \
          (OrcaSlicer parity, MultiMaterialSegmentation.cpp:2452)."
+    );
+}
+
+/// Ticket 150 — the width limit must return the eroded interior to BASE.
+///
+/// Before the fix, eroding every painted chain left the interior belonging to
+/// no region: on this fixture the sparse infill collapsed from ~1568 mm to
+/// ~55 mm and internal solid infill from ~198 mm to ~70 mm at width 0.5 mm.
+/// The fix makes BASE absorb `painted_before − painted_after`, restoring the
+/// interior fill and conserving extruded material.
+#[test]
+fn cube_4color_phase5_width_limit_returns_interior_to_base() {
+    let default_g = slice_cube("ac8_default", None);
+    let width_g = slice_cube(
+        "ac8_width05",
+        Some(r#"{"mmu_segmented_region_max_width": 0.5}"#),
+    );
+
+    let default_types = extrusion_by_type(&default_g);
+    let width_types = extrusion_by_type(&width_g);
+    let get =
+        |map: &std::collections::BTreeMap<String, f64>, key: &str| *map.get(key).unwrap_or(&0.0);
+
+    let sparse_default = get(&default_types, "Sparse infill");
+    let sparse_width = get(&width_types, "Sparse infill");
+    let internal_default = get(&default_types, "Internal solid infill");
+    let internal_width = get(&width_types, "Internal solid infill");
+    let total = |map: &std::collections::BTreeMap<String, f64>| {
+        map.iter()
+            .filter(|(role, _)| role.as_str() != "Prime tower")
+            .map(|(_, length)| *length)
+            .sum::<f64>()
+    };
+    let total_default = total(&default_types);
+    let total_width = total(&width_types);
+
+    assert!(sparse_default > 0.0 && internal_default > 0.0);
+    assert!(
+        sparse_width >= 0.5 * sparse_default,
+        "eroded interior must return to BASE: sparse infill {sparse_width:.2} mm \
+         vs default {sparse_default:.2} mm"
+    );
+    assert!(
+        internal_width >= 0.75 * internal_default,
+        "eroded interior must return to BASE: internal solid infill \
+         {internal_width:.2} mm vs default {internal_default:.2} mm"
+    );
+    assert!(
+        total_width >= 0.95 * total_default,
+        "Phase 5 must conserve extruded material: total {total_width:.2} mm \
+         vs default {total_default:.2} mm"
     );
 }
