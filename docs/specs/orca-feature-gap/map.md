@@ -676,6 +676,15 @@ per-key tier table in
   `max`** — a `max` on a speed in a module manifest is a PnP invention, and
   twelve such rows were retired by ticket 113 ([133](issues/133-retire-invented-speed-maxima-on-module-owned-speeds.md)
   carries three more on module-owned speeds).
+  **Check the manifest side too, not only `SPEED_BOUNDS`:** a module manifest's
+  `min`/`max` still enters `ConfigBoundsIndex`'s intersection even when the key
+  is host-owned (the host default wins, but the bounds do not), so a stale row
+  silently narrows the host table. Ticket 169 removed the last three
+  (`outer_wall_speed`, `inner_wall_speed`, `gap_infill_speed` in
+  `classic-perimeters.toml`), which ticket 113 had retired and the 2026-10-19
+  `origin/master` merge (`c70e1c0a`) reintroduced; a live-manifest test had
+  pinned the regression as desired. When a host-owned key's bound is in
+  question, assert against the live manifest **and** the host table.
 - **Phase 2 speed/emitter packets design against ADR-0052 + ADR-0072 + ticket
   113's no-max rule + the per-key `0.0` AUTO floor (`70f00731`) — `perf-vs-orca`
   changed no feedrate contract** (ticket 155 § B5 falsified that premise; the
@@ -1915,6 +1924,28 @@ per-key tier table in
   `slicer-ir`, `slicer-gcode`, module suites, workspace
   build/clippy/fmt/literals/test-quality, `check-deviations --check`, and 49
   rebuilt guests with `--check` exit 0 are green.
+
+- [169 — Retire the invented 300 mm/s max on the host-owned wall speeds](issues/169-retire-invented-max-on-host-owned-wall-speeds.md)
+  — **the manifest rows were merge residue, and a live-manifest test was
+  protecting them.** Ticket 113 had retired `max = 300.0` on the three
+  host-owned speeds in `classic-perimeters.toml` (`f16c9ca5`); the 2026-10-19
+  `origin/master` merge (`c70e1c0a`) brought them back, and
+  `live_wall_speed_schema_admits_auto_zero_and_retains_numeric_bounds`
+  (`crates/slicer-config/tests/resolver_validation_tdd.rs`) asserted the
+  manifest **retains** a max and that `301.0` rejects, so the suite was green
+  while `outer_wall_speed = 400` was rejected. Removed all **three** rows —
+  the ticket named the two wall speeds, but `gap_infill_speed` sits in the
+  same file, is host-owned the same way, has the same `(0.0, None)`
+  `SPEED_BOUNDS` row, and has the same canonical shape (`coFloats`,
+  `min = 1`, no max) — and inverted the test to assert the manifest declares
+  no max and `400` resolves. Measured: before, `outer_wall_speed = 400` fails
+  resolution with `[0, 300]`; after, 500 outer-wall moves at `F24000`, inner
+  walls unchanged at `F3600`, default and volumetric-AUTO (`0.0` on both wall
+  keys) G-code **byte-identical** before/after; `gap_infill_speed = 400`
+  slices and discloses 400. New real-manifest bounds test; doc 15's three rows
+  regenerate `[0.0, 300.0]` → `>= 0.0` with 27 deviation rows unchanged;
+  `classic-perimeters-guest` rebuilt (manifest TOMLs are guest fingerprint
+  inputs) and `--check` exit 0; clippy/fmt/literals/test-quality green.
 
 ## Not yet specified
 
