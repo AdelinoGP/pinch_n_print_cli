@@ -370,16 +370,25 @@ per-key tier table in
      only as a side effect of the key being live.
      **The table is load-bearing, not cosmetic — do not delete it.**
      Canonical `ConfigBase::load_from_gcode_file` (`Config.cpp`) *throws*
-     `Slic3r::RuntimeError` when a CONFIG_BLOCK yields fewer than 80
-     key-value pairs, on the same delimited path this port emits; the
-     `emitted.len() >= 96` break in `serialize.rs` is a deliberate margin
-     over that floor. An earlier wording here called the table "cosmetic",
-     which is false: padding fires only for keys the host config map does
-     *not* emit — which is every module-manifest-owned key — so for those the
-     hardcoded padding value is the only value a viewer or re-slicer sees.
+     `Slic3r::RuntimeError` when a CONFIG_BLOCK yields fewer than 80 key-value
+     pairs, on the same delimited path this port emits. The counter increments
+     only after `set_deserialize` returns, so a key canonical does not declare
+     contributes nothing; the gate is therefore counted in **accepted pairs**,
+     and `CONFIG_BLOCK_ACCEPTED_TARGET` (96) is the margin
+     (`serialize.rs`, ticket 132). Padding must never name a key the assembled
+     `ConfigSchemaRegistry` declares — those keys are emitted from the real
+     effective value, so a hardcoded twin could only shadow it with a
+     fabrication; the e2e canary enforces the disjointness. What padding still
+     covers is the residual: keys nothing in-tree owns, at their canonical
+     upstream defaults, each loadable by the loader.
+     An earlier wording here called the table "cosmetic", which is false: for
+     a residual key the hardcoded value is the only value a viewer or
+     re-slicer sees.
      Ruling (2026-09-01 grilling, Q5): the table is **derived mechanically
      from the resolved config** rather than hardcoded, so a twin cannot drift
-     from what the slicer did, while still clearing the 80-pair floor.
+     from what the slicer did, while still clearing the 80-pair floor. Ticket
+     132 applied that ruling: registry-declared twins were deleted and the
+     residual list re-grounded.
   3. **Dead-in-canonical keys are out of scope, checked per key at
      authoring.** A key must have a read site inside OrcaSlicer's *slicing
      pipeline* (`libslic3r/`, not `ConfigManipulation.cpp`, GUI tooltips,
