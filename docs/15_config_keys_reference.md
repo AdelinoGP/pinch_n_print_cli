@@ -115,7 +115,7 @@ is the authoritative catalog of their defaults and ranges.
 | `infill_wall_overlap` | percent | `"15%"` | — | — | `classic-perimeters` |
 | `initial_layer_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `classic-perimeters` |
 | `inner_wall_line_width` | float_or_percent | `0` | [0.0, 2.0] | base `nozzle_diameter` | `classic-perimeters` |
-| `inner_wall_speed` | float | `45.0` | [0.0, 300.0] | — | `classic-perimeters` |
+| `inner_wall_speed` | float | `60.0` | [0.0, 300.0] | — | `classic-perimeters` |
 | `layer_height` | float | `0.2` | [0.01, 2.0] | — | `classic-perimeters` |
 | `line_width` | float | `0` | [0.0, 2.0] | — | `classic-perimeters` |
 | `min_width_top_surface` | float_or_percent | `"0.0"` | >= 0.0 | — | `classic-perimeters` |
@@ -124,7 +124,7 @@ is the authoritative catalog of their defaults and ranges.
 | `only_one_wall_first_layer` | bool | `false` | — | — | `classic-perimeters` |
 | `only_one_wall_top` | bool | `false` | — | — | `classic-perimeters` |
 | `outer_wall_line_width` | float_or_percent | `0` | [0.0, 2.0] | base `nozzle_diameter` | `classic-perimeters` |
-| `outer_wall_speed` | float | `30.0` | [0.0, 300.0] | — | `classic-perimeters` |
+| `outer_wall_speed` | float | `60.0` | [0.0, 300.0] | — | `classic-perimeters` |
 | `overhang_1_4_speed` | float_or_percent | `0.0` | — | base `outer_wall_speed` | `classic-perimeters` |
 | `overhang_2_4_speed` | float_or_percent | `0.0` | — | base `outer_wall_speed` | `classic-perimeters` |
 | `overhang_3_4_speed` | float_or_percent | `0.0` | — | base `outer_wall_speed` | `classic-perimeters` |
@@ -566,9 +566,7 @@ upstream or has no upstream equivalent.
 | `filament_max_volumetric_speed` | `resolved_config.rs::ResolvedConfig` | `0.0` | `2.0` |
 | `filter_out_gap_fill` | `classic-perimeters` | `0.5` | `0.0` |
 | `infill_shift_step` | `rectilinear-infill` | `0.0` | `0.4` |
-| `inner_wall_speed` | `classic-perimeters` | `45.0` | `60.0` |
 | `nozzle_temperature_initial_layer` | `machine-gcode-emit` | `215` | `200.0` |
-| `outer_wall_speed` | `classic-perimeters` | `30.0` | `60.0` |
 | `precise_outer_wall` | `arachne-perimeters` | `false` | `1.0` |
 | `precise_outer_wall` | `classic-perimeters` | `false` | `1.0` |
 | `printable_height` | `resolved_config.rs::ResolvedConfig` | `250.0` | `100.0` |

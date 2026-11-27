@@ -178,15 +178,40 @@ fn speeds_match_feedrate_default() {
     let v = host_keys();
     let speeds = v["speeds"].as_table().expect("[speeds] table");
 
-    // code -> toml: every struct field is present and matches.
-    for (name, code) in fields {
+    // The doc row must mirror the default the pipeline actually uses, not just
+    // `FeedrateConfig::default()`. `ResolvedConfig::to_config_map()` is
+    // overlaid onto the module config source before
+    // `FeedrateConfig::from_raw_config` runs, so a typed `ResolvedConfig` field
+    // wins wherever the two defaults disagree — the exact shape of wayfinder
+    // ticket 164's 50-vs-60 defect. Reading the lived value here means a green
+    // lock cannot coexist with a doc row the slicer ignores.
+    let resolved = ResolvedConfig::default();
+    let typed: std::collections::HashSet<&str> =
+        ResolvedConfig::typed_field_keys().iter().copied().collect();
+    let lived = resolved.to_config_map();
+
+    // code -> toml: every struct field is present and matches the lived default.
+    for (name, feedrate_default) in fields {
         let spec = speeds
             .get(name)
             .unwrap_or_else(|| panic!("[speeds.{name}] missing from host-keys.toml"));
         let doc = doc_num(spec);
+        let code = if typed.contains(name) {
+            match lived.get(name) {
+                Some(ConfigValue::Float(value)) => *value,
+                Some(ConfigValue::Int(value)) => *value as f64,
+                Some(ConfigValue::FloatOrPercent { value, .. }) => *value,
+                other => panic!(
+                    "[speeds.{name}] is a typed ResolvedConfig field but its lived value is {other:?}"
+                ),
+            }
+        } else {
+            feedrate_default
+        };
         assert!(
             (doc - code).abs() < 1e-6,
-            "[speeds.{name}]: host-keys.toml={doc} != FeedrateConfig::default()={code}"
+            "[speeds.{name}]: host-keys.toml={doc} != lived default={code} (typed ResolvedConfig field: {})",
+            typed.contains(name)
         );
     }
 

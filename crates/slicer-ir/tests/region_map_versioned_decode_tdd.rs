@@ -533,11 +533,14 @@ fn frozen_region_map_3_0_0_fixture_decodes_unchanged_with_absent_extension_defau
         );
     }
     // The archived pre-seed was the *then-current* `ResolvedConfig::default()`.
-    // One default has moved since: wayfinder ticket 114 raised
-    // `sparse_infill_speed` from 50 to the canonical 100. The lifted payload
-    // must reproduce the archived default exactly, not today's.
+    // Defaults have moved since: wayfinder ticket 114 raised
+    // `sparse_infill_speed` from 50 to the canonical 100, and ticket 164 raised
+    // both wall speeds from 50 to the canonical 60. The lifted payload must
+    // reproduce the archived default exactly, not today's.
     let archived_default = ResolvedConfig {
         sparse_infill_speed: 50.0,
+        outer_wall_speed: 50.0,
+        inner_wall_speed: 50.0,
         ..ResolvedConfig::default()
     };
     assert_eq!(

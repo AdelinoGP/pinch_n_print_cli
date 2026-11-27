@@ -2791,10 +2791,13 @@ declare_resolved_config! {
     // Walls
     /// Number of walls (perimeters). Orca key `wall_loops`.
     cli "wall_loops"             wall_loops: u32 = 2 => extract_int_as_u32;
-    /// Outer wall speed in mm/s.
-    cli "outer_wall_speed"       outer_wall_speed: f32 = 50.0 => extract_float;
-    /// Inner wall speed in mm/s.
-    cli "inner_wall_speed"       inner_wall_speed: f32 = 50.0 => extract_float;
+    /// Outer wall speed in mm/s. Canonical `PrintConfig.cpp`
+    /// `init_fff_params` declares 60 for both wall speeds; this typed field is
+    /// the lived default (`to_config_map` overlays the module source), so it
+    /// must not drift from `FeedrateConfig::default()` and the doc row.
+    cli "outer_wall_speed"       outer_wall_speed: f32 = 60.0 => extract_float;
+    /// Inner wall speed in mm/s. See `outer_wall_speed`.
+    cli "inner_wall_speed"       inner_wall_speed: f32 = 60.0 => extract_float;
     /// Wall generator algorithm. Not CLI-bound today.
     plain                        wall_generator: WallGenerator = WallGenerator::Classic;
     /// Minimum feature size for Arachne (optional).

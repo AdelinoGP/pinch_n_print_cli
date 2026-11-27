@@ -1,5 +1,6 @@
 // per_layer_config_override_tdd.rs — LayerOverrides per-layer config plumbing
-// (wall_loops, outer_wall_speed, inner_wall_speed read per invocation)
+// (wall_loops is read per invocation; wall speeds are host-owned and the module
+// must carry the neutral factor — wayfinder ticket 134).
 
 use crate::common::classic_perimeters_baseline;
 use classic_perimeters::ClassicPerimeters;
@@ -149,7 +150,12 @@ fn per_layer_config_missing_wall_count_falls_back_to_from_config() {
 }
 
 #[test]
-fn per_layer_config_speed_override() {
+fn per_layer_speed_overrides_do_not_reintroduce_module_scaling() {
+    // Wayfinder ticket 134 retired classic-perimeters' private `BASE_SPEED`
+    // division: wall speeds are host-owned, `DefaultGCodeEmitter` resolves the
+    // configured absolute feedrate, and the module must stamp the neutral
+    // factor even when the per-layer view carries non-default speeds. A
+    // reintroduced module-side divide fails this test.
     let module =
         ClassicPerimeters::from_config(&base_module_config()).expect("from_config should succeed");
 
@@ -173,20 +179,16 @@ fn per_layer_config_speed_override() {
 
     let walls = output.wall_loops();
     assert_eq!(walls.len(), 2, "should emit 2 walls");
-    // Outer wall (perimeter_index 0) should have speed_factor = 30.0/50.0 = 0.6
     let outer_wall = &walls[0];
     assert_eq!(outer_wall.perimeter_index, 0);
-    assert!(
-        (outer_wall.path.speed_factor - 0.6).abs() < 0.001,
-        "outer wall speed_factor should be 0.6, got {}",
-        outer_wall.path.speed_factor
+    assert_eq!(
+        outer_wall.path.speed_factor, 1.0,
+        "outer_wall_speed is host-owned; the module must carry the neutral factor"
     );
-    // Inner wall (perimeter_index 1) should have speed_factor = 40.0/50.0 = 0.8
     let inner_wall = &walls[1];
     assert_eq!(inner_wall.perimeter_index, 1);
-    assert!(
-        (inner_wall.path.speed_factor - 0.8).abs() < 0.001,
-        "inner wall speed_factor should be 0.8, got {}",
-        inner_wall.path.speed_factor
+    assert_eq!(
+        inner_wall.path.speed_factor, 1.0,
+        "inner_wall_speed is host-owned; the module must carry the neutral factor"
     );
 }
