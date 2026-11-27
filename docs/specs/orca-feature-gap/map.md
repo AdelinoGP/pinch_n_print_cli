@@ -724,7 +724,8 @@ per-key tier table in
      claims" has no counterpart here; it must become an explicit BASE
      re-derivation. Check this for every canonical pass that *subtracts* from a
      region set. [150](issues/150-phase5-width-limit-drops-area-instead-of-returning-it-to-base.md)
-     carries the fix.
+     fixed the Phase 5 instance; the standing rule still binds every new
+     subtracting pass.
 - **Skills every session should consult:** `/grilling` and `/domain-modeling`
   for decision tickets; `/spec-packet-generator` for authoring (two-file
   `orca-feature-gaps_<NN>_<slug>/` format per `docs/spec_packets/README.md` and
@@ -1946,6 +1947,22 @@ per-key tier table in
   regenerate `[0.0, 300.0]` → `>= 0.0` with 27 deviation rows unchanged;
   `classic-perimeters-guest` rebuilt (manifest TOMLs are guest fingerprint
   inputs) and `--check` exit 0; clippy/fmt/literals/test-quality green.
+
+- [150 — Phase 5 width-limiting deletes slice area instead of returning it to BASE](issues/150-phase5-width-limit-drops-area-instead-of-returning-it-to-base.md)
+  — **fixed directly; no packet.** Two coupled defects: the driver wrote the
+  eroded painted chains back without crediting BASE, and
+  `input_expolygons_per_layer` was a flat region list rather than a union, so
+  Clipper2 enlarged the BASE cells' holes instead of eroding the filled layer
+  (at `max_width = 2.0` the pre-fix pass was even a G-code no-op). The driver
+  now unions the layer cross-section, captures each `(object_id, base_region_id)`
+  painted footprint before the kernel, and adds `painted_before - painted_after`
+  to that BASE; modifier-annotated BASEs are skipped because they already carry
+  the full contours. A debug-only per-object area-conservation assertion fails
+  if Phase 5 drops area. Measured at `max_width = 0.5` on `cube_4color.3mf`:
+  sparse infill 55.40 → 927.23 (default 1568.26), internal solid 69.55 → 164.50
+  (default 198.07), total extrusion 2990.00 → 4984.65 (default 4593.32). New
+  unit + e2e regression tests; existing Phase 5 gates and 214 `slicer-core`
+  lib tests green; clippy/fmt/literals/test-quality clean.
 
 ## Not yet specified
 
