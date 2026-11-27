@@ -18,12 +18,16 @@ fn make_square(side_mm: f32) -> ExPolygon {
 
 /// Baseline builder for `run_perimeters` fixtures (packet 06 5c-prime,
 /// design.md item 11): holds every key the module's classified reads touch on
-/// the tested path — the 27 require_* keys — at the guest's manifest-default
+/// the tested path — the `require_*` keys — at the guest's manifest-default
 /// values (classic-perimeters.toml [config.schema]). The wall-width keys hold
 /// the auto sentinel 0 and resolve through the fixture's `line_width` (the
 /// already-expanded base width), matching the pre-migration fallback behavior
 /// exactly. Tests that exercise a specific key add it after this baseline so
 /// their explicit value wins.
+///
+/// The wall/gap speeds are deliberately absent: the module no longer reads
+/// them. They feed the host `FeedrateConfig` directly, and classic paths carry
+/// the neutral speed factor (wayfinder ticket 134).
 fn baseline_config() -> ConfigViewBuilder {
     ConfigViewBuilder::new()
         .float("resolution", 0.01)
@@ -34,7 +38,6 @@ fn baseline_config() -> ConfigViewBuilder {
         .float("outer_wall_line_width", 0.0)
         .float("inner_wall_line_width", 0.0)
         .float("seam_candidate_angle_threshold_deg", 30.0)
-        .float("gap_infill_speed", 30.0)
         .float("filter_out_gap_fill", 0.5)
         .float("sparse_infill_density", 20.0)
         .float("bridge_flow", 1.0)
@@ -56,13 +59,6 @@ fn baseline_config() -> ConfigViewBuilder {
         .bool("thick_bridges", false)
         .int("extra_perimeters", 0)
         .int("support_raft_layers", 0)
-        // Fail-closed migration keys (classic-perimeters.toml manifest
-        // defaults): `outer_wall_speed` (30.0), `inner_wall_speed` (45.0) and
-        // `perimeter_arc_tolerance` (0.0125) are `require_*` reads since the
-        // guest's config-literal fallbacks migrated. The manifest defaults
-        // equal the retired literals, so behavior is unchanged.
-        .float("outer_wall_speed", 30.0)
-        .float("inner_wall_speed", 45.0)
         .float("perimeter_arc_tolerance", 0.0125)
 }
 
@@ -113,8 +109,10 @@ fn auto_wall_factors_emit_absolute_volumetric_feedrates() {
         // 8 / (0.4 * 0.2 * 1) * 60 = F6000; 12 gives F9000.
         (0.0, 0.0, 8.0, 6000.0, 6000.0),
         (0.0, 0.0, 12.0, 9000.0, 9000.0),
-        // Preserve explicit factor scaling: 30/50 and 45/50, respectively.
-        (30.0, 45.0, 0.0, 1080.0, 2430.0),
+        // Explicit speeds emit exactly the configured value: 30 mm/s -> F1800,
+        // 45 mm/s -> F2700. Before ticket 134 the module's private /50 base
+        // double-counted these as F1080/F2430.
+        (30.0, 45.0, 0.0, 1800.0, 2700.0),
     ] {
         // Construct with positive speeds, then override at invocation time:
         // this also catches incorrectly retaining cached non-AUTO factors.
@@ -189,8 +187,8 @@ fn auto_wall_factors_emit_absolute_volumetric_feedrates() {
 }
 
 #[test]
-fn auto_gap_fill_produces_neutral_factor_and_preserves_explicit_factor() {
-    for (speed, expected_factor) in [(0.0, 1.0), (30.0, 0.6)] {
+fn gap_fill_paths_carry_neutral_speed_factor() {
+    for speed in [0.0, 30.0] {
         let config = baseline_config()
             .int("wall_loops", 2)
             .float("line_width", 0.4)
@@ -234,7 +232,9 @@ fn auto_gap_fill_produces_neutral_factor_and_preserves_explicit_factor() {
             "the narrow rib must produce live medial-axis gap fill"
         );
         for gap in gaps {
-            assert_eq!(gap.path.speed_factor, expected_factor, "gap speed={speed}");
+            // The host FeedrateConfig resolves gap_infill_speed; the module
+            // must not scale it a second time (wayfinder ticket 134).
+            assert_eq!(gap.path.speed_factor, 1.0, "gap speed={speed}");
         }
     }
 }
@@ -589,7 +589,7 @@ fn seam_candidates_generated() {
 }
 
 #[test]
-fn speed_factor_from_config() {
+fn speed_factor_is_neutral_at_configured_speeds() {
     let config = make_speed_config(2, 0.4, 30.0, 60.0);
     let module = ClassicPerimeters::from_config(&config).unwrap();
     let regions = vec![make_region(10.0, 0.2)];
@@ -603,22 +603,20 @@ fn speed_factor_from_config() {
     let walls = output.wall_loops();
     assert!(walls.len() >= 2);
 
-    // Outer wall: 30/50 = 0.6
+    // Wall and gap speeds feed FeedrateConfig directly; the module must not
+    // divide them by a private base a second time (wayfinder ticket 134).
     let outer = &walls[0];
     assert_eq!(outer.path.role, ExtrusionRole::OuterWall);
-    assert!(
-        (outer.path.speed_factor - 0.6).abs() < 0.01,
-        "Outer speed_factor should be 30/50=0.6, got {}",
-        outer.path.speed_factor
+    assert_eq!(
+        outer.path.speed_factor, 1.0,
+        "Outer speed_factor must stay neutral at a configured 30 mm/s"
     );
 
-    // Inner wall: 60/50 = 1.2
     let inner = &walls[1];
     assert_eq!(inner.path.role, ExtrusionRole::InnerWall);
-    assert!(
-        (inner.path.speed_factor - 1.2).abs() < 0.01,
-        "Inner speed_factor should be 60/50=1.2, got {}",
-        inner.path.speed_factor
+    assert_eq!(
+        inner.path.speed_factor, 1.0,
+        "Inner speed_factor must stay neutral at a configured 60 mm/s"
     );
 
     // Verify boundary types

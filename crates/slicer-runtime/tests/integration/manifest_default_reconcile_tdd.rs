@@ -13,21 +13,25 @@
 //!
 //! 1. **Behavioral** (`classic_perimeters_defaults_match_manifest`): seeds the
 //!    observed keys at their manifest defaults (mirroring production's
-//!    `seed_registry_defaults`), drives `run_perimeters`, and reads the three
-//!    values back out of the emitted walls — so a module that read the wrong
-//!    key, or mis-plumbed a value, fails even though both sides cite the same
-//!    manifest. Its converse
-//!    (`classic_perimeters_absent_observed_keys_are_a_config_defect`) pins the
-//!    fail-closed half: with the keys absent, `from_config` aborts naming the
-//!    key instead of substituting a literal.
+//!    `seed_registry_defaults`), drives `run_perimeters`, and reads
+//!    `wall_loops` back out of the emitted walls — so a module that read the
+//!    wrong key, or mis-plumbed a value, fails even though both sides cite the
+//!    same manifest. The same run proves the wall-speed keys stay host-owned:
+//!    the emitted `speed_factor` is neutral, not a second scaling of the
+//!    configured speed (wayfinder ticket 134). Its converse
+//!    (`classic_perimeters_absent_required_key_is_a_config_defect`) pins the
+//!    fail-closed half: with a required key absent, `from_config` aborts naming
+//!    the key instead of substituting a literal.
 //!
 //!    The original form of this leg omitted the keys and observed the module's
 //!    in-code fallbacks. That premise was retired by the packet-06 fail-closed
-//!    migration — `wall_count`, `outer_wall_speed` and `inner_wall_speed` are
+//!    migration — `wall_loops`, `perimeter_arc_tolerance` and `resolution` are
 //!    `require_*` reads in `from_config` now, so absence aborts and there is no
-//!    fallback left to observe. Divergence between manifest and behavior is
-//!    correspondingly impossible for these keys: the manifest default is the
-//!    only value that can reach the reader.
+//!    fallback left to observe. The wall-speed keys were `require_*` reads too
+//!    until ticket 134 made them host-owned; they are classified `Unread` in
+//!    the exhaustive table below. Divergence between manifest and behavior is
+//!    correspondingly impossible for the remaining read keys: the manifest
+//!    default is the only value that can reach the reader.
 //!
 //! 2. **Exhaustive by enumeration** (`*_manifest_defaults_are_the_code_fallbacks`):
 //!    every `[config.schema.*]` key in the classic + arachne manifests must
@@ -56,11 +60,6 @@ use slicer_ir::{ExPolygon, Point2, Polygon};
 use slicer_sdk::builders::PerimeterOutputBuilder;
 use slicer_sdk::traits::{LayerModule, PaintRegionLayerView};
 use slicer_sdk::views::SliceRegionView;
-
-/// Outer-wall speed normalisation reference (mm/s); mirrors
-/// `slicer_core::perimeter_utils::BASE_SPEED`. Both modules store/compute speeds
-/// as `speed / BASE_SPEED` factors, so the observed factor is rescaled here.
-const BASE_SPEED: f32 = 50.0;
 
 const CLASSIC_MANIFEST: &str =
     include_str!("../../../../modules/core-modules/classic-perimeters/classic-perimeters.toml");
@@ -96,31 +95,27 @@ fn square_region(z: f32) -> SliceRegionView {
 /// Drive `run_perimeters` for `ClassicPerimeters` with the observed keys
 /// seeded at their manifest defaults (mirroring production's
 /// `seed_registry_defaults`), then read them back out of the emitted wall
-/// loops. Returns `(wall_loops, outer_wall_speed, inner_wall_speed)`.
+/// loops. Returns `(wall_loops, outer_speed_factor, inner_speed_factor)`.
 ///
 /// The baseline supplies every other contract-required key at its
 /// manifest-default value, and `line_width` supplies the already-expanded base
 /// width so the D-162 spacing gate passes. A 10mm square at the 0.4mm line
 /// width fits 3 walls, so the emitted loop count equals the seeded
-/// `wall_loops`, and the outer (perimeter_index 0) / inner (perimeter_index
-/// >= 1) loops carry the seeded speeds as `speed_factor`.
+/// `wall_loops`.
+///
+/// The wall-speed keys are declared in the manifest but the module no longer
+/// reads them: they drive the host `FeedrateConfig` directly and classic paths
+/// carry the neutral speed factor (wayfinder ticket 134). The observed factors
+/// therefore prove the module does not re-scale the host's speed decision.
 fn observed_seeded_defaults() -> (usize, f32, f32) {
     // Bound-view baseline (packet 06 5c-prime): contract-required `require_*`
-    // reads need the full classic surface; the three observed keys are seeded
-    // here at the manifest defaults the host injects.
+    // reads need the full classic surface; `wall_loops` is seeded here at the
+    // manifest default the host injects.
     let config = crate::common::classic_perimeters_baseline()
         .float("line_width", 0.4)
         .int(
             "wall_loops",
             manifest_default(CLASSIC_MANIFEST, "wall_loops") as i64,
-        )
-        .float(
-            "outer_wall_speed",
-            manifest_default(CLASSIC_MANIFEST, "outer_wall_speed"),
-        )
-        .float(
-            "inner_wall_speed",
-            manifest_default(CLASSIC_MANIFEST, "inner_wall_speed"),
         )
         .build();
     let module = ClassicPerimeters::from_config(&config).expect("from_config should succeed");
@@ -147,42 +142,43 @@ fn observed_seeded_defaults() -> (usize, f32, f32) {
         .expect("an inner wall (perimeter_index >= 1) should be emitted");
     (
         walls.len(),
-        outer.path.speed_factor * BASE_SPEED,
-        inner.path.speed_factor * BASE_SPEED,
+        outer.path.speed_factor,
+        inner.path.speed_factor,
     )
 }
 
-fn assert_reconciled(manifest: &str, wall_loops: usize, outer: f32, inner: f32) {
+fn assert_reconciled(manifest: &str, wall_loops: usize, outer_factor: f32, inner_factor: f32) {
     assert_eq!(
         wall_loops as f64,
         manifest_default(manifest, "wall_loops"),
         "wall_loops code fallback must equal the manifest default"
     );
-    let expected_outer = manifest_default(manifest, "outer_wall_speed");
-    assert!(
-        (outer as f64 - expected_outer).abs() < 0.001,
-        "outer_wall_speed code fallback {outer} must equal manifest default {expected_outer}"
+    // The speed keys are host-owned: the manifest declares them for the config
+    // surface, but the module must not turn the host's absolute speed into a
+    // factor again (wayfinder ticket 134).
+    assert_eq!(
+        outer_factor, 1.0,
+        "outer_wall_speed is host-owned; the module must carry the neutral factor"
     );
-    let expected_inner = manifest_default(manifest, "inner_wall_speed");
-    assert!(
-        (inner as f64 - expected_inner).abs() < 0.001,
-        "inner_wall_speed code fallback {inner} must equal manifest default {expected_inner}"
+    assert_eq!(
+        inner_factor, 1.0,
+        "inner_wall_speed is host-owned; the module must carry the neutral factor"
     );
 }
 
 #[test]
 fn classic_perimeters_defaults_match_manifest() {
-    let (wall_loops, outer, inner) = observed_seeded_defaults();
-    assert_reconciled(CLASSIC_MANIFEST, wall_loops, outer, inner);
+    let (wall_loops, outer_factor, inner_factor) = observed_seeded_defaults();
+    assert_reconciled(CLASSIC_MANIFEST, wall_loops, outer_factor, inner_factor);
 }
 
-/// The converse half of the behavioral guard: with the observed keys absent
-/// from an otherwise-complete bound view, `from_config` must abort naming the
-/// key rather than substitute a literal. This is what makes the reconcile
+/// The converse half of the behavioral guard: with a required key absent from
+/// an otherwise-complete bound view, `from_config` must abort naming the key
+/// rather than substitute a literal. This is what makes the reconcile
 /// non-vacuous after the fail-closed migration — divergence between the
 /// manifest default and behavior is impossible because there is no fallback.
 #[test]
-fn classic_perimeters_absent_observed_keys_are_a_config_defect() {
+fn classic_perimeters_absent_required_key_is_a_config_defect() {
     let config = crate::common::classic_perimeters_baseline()
         .float("line_width", 0.4)
         .build();
@@ -268,12 +264,14 @@ const CLASSIC_FALLBACKS: &[(&str, CodeFallback)] = &[
     ("wall_sequence", Str("InnerOuter")),
     ("detect_thin_wall", Bool(false)), // ticket 100: Orca coBool = 0
     ("seam_candidate_angle_threshold_deg", Float(30.0)),
-    ("gap_infill_speed", Float(30.0)),
+    // Host-owned speed keys: the module no longer reads them (wayfinder ticket
+    // 134); the emitter resolves the absolute feedrate from FeedrateConfig.
+    ("gap_infill_speed", Unread),
     ("filter_out_gap_fill", Float(0.5)),
     ("gap_fill_medial_axis_on_painted", Bool(false)),
     ("slice_has_paint", Bool(false)),
-    ("outer_wall_speed", Float(30.0)), // from_config `_ => 30.0`
-    ("inner_wall_speed", Float(45.0)), // from_config `_ => 45.0`
+    ("outer_wall_speed", Unread),
+    ("inner_wall_speed", Unread),
     ("perimeter_arc_tolerance", Float(0.0125)),
     ("only_one_wall_top", Bool(false)),
     ("only_one_wall_first_layer", Bool(false)),

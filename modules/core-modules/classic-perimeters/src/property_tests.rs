@@ -84,7 +84,7 @@ use proptest::test_runner::{TestCaseError, TestCaseResult, TestRunner};
 
 use slicer_core::flow::line_width_to_spacing;
 use slicer_core::perimeter_spatial::{PathAnnotationMode, PerimeterSpatialContext};
-use slicer_core::perimeter_utils::{WallSequence, BASE_SPEED};
+use slicer_core::perimeter_utils::WallSequence;
 use slicer_ir::{
     mm_to_units, units_to_mm, ConfigView, ExPolygon, ExtrusionRole, LoopType, PaintSemantic,
     PaintValue, Point2, Point3, Point3WithWidth, Polygon, WallFeatureFlags, WallLoop,
@@ -140,19 +140,17 @@ const MIN_SHRINK_CANDIDATES: u32 = 1;
 const MIN_WALL_COUNT: u32 = 1;
 
 /// `from_config` keys this test supplies. The module's `require_*` reads are
-/// fail-closed, so all five declared keys must be present.
-const OUTER_WALL_SPEED_MM_S: f32 = 25.0;
-const INNER_WALL_SPEED_MM_S: f32 = 50.0;
+/// fail-closed, so every declared key it reads must be present.
 const PERIMETER_ARC_TOLERANCE_MM: f32 = 0.0125;
 const RESOLUTION_MM: f32 = 0.01;
 
-/// Independent re-derivation of the documented speed-factor rule
-/// (`BASE_SPEED` is `slicer_core::perimeter_utils::BASE_SPEED`; a configured
-/// `0.0` speed is the AUTO sentinel and means neutral 1.0). The oracle compares
-/// `emit_walls` output against these, so a swapped or unscaled mapping in
-/// `from_config` is visible.
-const EXPECTED_OUTER_SPEED_FACTOR: f32 = OUTER_WALL_SPEED_MM_S / BASE_SPEED;
-const EXPECTED_INNER_SPEED_FACTOR: f32 = INNER_WALL_SPEED_MM_S / BASE_SPEED;
+/// Classic-perimeter paths carry the neutral speed factor: the host emitter
+/// resolves the absolute feedrate from the same raw speed keys this module used
+/// to divide against a private `BASE_SPEED` (wayfinder ticket 134). The oracle
+/// compares `emit_walls` output against these so a reintroduced module-side
+/// scaling is visible.
+const EXPECTED_OUTER_SPEED_FACTOR: f32 = 1.0;
+const EXPECTED_INNER_SPEED_FACTOR: f32 = 1.0;
 
 /// Deterministic 20 mm witness, fixed at the canonical-unit scale.
 const WITNESS_SIDE_MM: f32 = 20.0;
@@ -165,7 +163,6 @@ const WITNESS_Z_MM: f32 = 0.2;
 const BRIDGE_FLOW_RATIO: f32 = 1.0;
 const INFILL_WALL_OVERLAP_MM: f32 = 0.15;
 const NOZZLE_DIAMETER_MM: f32 = 0.4;
-const GAP_INFILL_SPEED_MM_S: f32 = 30.0;
 const FILTER_OUT_GAP_FILL_MM: f32 = 0.5;
 const SEAM_CANDIDATE_ANGLE_DEG: f32 = 30.0;
 const REGION_ID: u64 = 0;
@@ -683,20 +680,17 @@ fn classic_strategy(limits: &ClassicLimits, classes: &[ClassTag]) -> BoxedStrate
 // The real private kernel.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Build the module from the five declared configuration keys.
+/// Build the module from the declared configuration keys it reads.
 fn classic_module() -> ClassicPerimeters {
     let config: ConfigView = ConfigViewBuilder::new()
         .int("wall_loops", i64::from(WITNESS_WALL_COUNT))
-        .float("outer_wall_speed", f64::from(OUTER_WALL_SPEED_MM_S))
-        .float("inner_wall_speed", f64::from(INNER_WALL_SPEED_MM_S))
         .float(
             "perimeter_arc_tolerance",
             f64::from(PERIMETER_ARC_TOLERANCE_MM),
         )
         .float("resolution", f64::from(RESOLUTION_MM))
         .build();
-    ClassicPerimeters::from_config(&config)
-        .expect("the five declared keys configure classic-perimeters")
+    ClassicPerimeters::from_config(&config).expect("the declared keys configure classic-perimeters")
 }
 
 /// Call the real private `emit_walls` for one case.
@@ -726,8 +720,6 @@ fn run_classic(
         emit_inner,
         &mut output,
         case.wall_count,
-        module.outer_speed_factor,
-        module.inner_speed_factor,
         BRIDGE_FLOW_RATIO,
         false,
         case.outer_width_mm,
@@ -738,7 +730,6 @@ fn run_classic(
         false,
         NOZZLE_DIAMETER_MM,
         case.layer_height_mm,
-        GAP_INFILL_SPEED_MM_S,
         FILTER_OUT_GAP_FILL_MM,
         REGION_ID,
         false,
@@ -1176,16 +1167,6 @@ fn case_with_polygons(polygons: Vec<ExPolygon>) -> ClassicCase {
 #[test]
 fn classic_required_witnesses_are_nonempty() {
     let module = classic_module();
-    // The fixture's speed-factor expectation must match `from_config`'s mapping;
-    // otherwise the generated property would certify the wrong expectation.
-    assert!(bits_eq(
-        module.outer_speed_factor,
-        EXPECTED_OUTER_SPEED_FACTOR
-    ));
-    assert!(bits_eq(
-        module.inner_speed_factor,
-        EXPECTED_INNER_SPEED_FACTOR
-    ));
 
     for variant_fuzzy in [false, true] {
         let case = witness_case(variant_fuzzy);

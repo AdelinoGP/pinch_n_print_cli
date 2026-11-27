@@ -20,9 +20,6 @@ use slicer_ir::{
 
 use crate::geometry::closest_point_on_segment;
 
-/// Default base speed used for normalizing speed factors (mm/s).
-pub const BASE_SPEED: f32 = 50.0;
-
 /// Build feature flags for wall points by propagating segment_annotations.
 ///
 /// Reads Material and FuzzySkin semantics from `segment_annotations` for the given

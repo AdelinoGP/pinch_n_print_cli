@@ -29,7 +29,7 @@ use slicer_core::perimeter_spatial::{
 };
 use slicer_core::perimeter_utils::{
     apply_seam_paint_bias, build_wall_flags, generate_sharp_corner_seam_candidates,
-    seam_paint_boxes, wall_sequence_reorder, WallSequence, BASE_SPEED,
+    seam_paint_boxes, wall_sequence_reorder, WallSequence,
 };
 use slicer_core::polygon_ops::{
     offset2_ex, opening_ex, opening_is_empty, remove_small_and_small_holes,
@@ -54,16 +54,12 @@ use slicer_sdk::views::SliceRegionView;
 ///
 /// NOTE (P105 R2): Per-object/per-layer overridable config keys
 /// (outer_wall_line_width, inner_wall_line_width, wall_sequence,
-/// detect_thin_wall, gap_infill_speed, filter_out_gap_fill, precise_outer_wall)
+/// detect_thin_wall, filter_out_gap_fill, precise_outer_wall)
 /// are read per-invocation from `_config` in `run_perimeters`, NOT cached here.
 /// Only machine constants that cannot change mid-print are cached.
 pub struct ClassicPerimeters {
     /// Number of wall loops to generate (Orca key `wall_loops`).
     wall_loops: u32,
-    /// Outer-wall multiplier: neutral for AUTO, otherwise speed / BASE_SPEED.
-    outer_speed_factor: f32,
-    /// Inner-wall multiplier: neutral for AUTO, otherwise speed / BASE_SPEED.
-    inner_speed_factor: f32,
     /// Arc tolerance for polygon offset operations (mm).
     perimeter_arc_tolerance: f32,
     /// OrcaSlicer `resolution`: slicing-time contour simplification tolerance,
@@ -89,17 +85,6 @@ const DEGENERATE_MIN_AREA_SQ_UNITS: f64 = 1.0;
 /// named constant in `arachne-perimeters`.
 const ERR_NEGATIVE_SPACING: u32 = 1;
 
-/// AUTO selects the host's geometry-dependent base, not a zero multiplier.
-/// Keep positive configured-speed scaling and the emitter's clamp unchanged
-/// (docs/adr/0072-context-aware-feedrate-resolution-preserves-factor-contract.md).
-fn configured_speed_factor(speed: f32) -> f32 {
-    if speed == 0.0 {
-        1.0
-    } else {
-        speed / BASE_SPEED
-    }
-}
-
 #[slicer_module]
 impl LayerModule for ClassicPerimeters {
     fn from_config(config: &ConfigView) -> Result<Self, ModuleError> {
@@ -108,15 +93,11 @@ impl LayerModule for ClassicPerimeters {
         // contract violation, not a configurable fallback.
         let wall_loops = config.require_int("wall_loops")? as u32;
 
-        let outer_wall_speed = config.require_float("outer_wall_speed")? as f32;
-        let inner_wall_speed = config.require_float("inner_wall_speed")? as f32;
         let perimeter_arc_tolerance = config.require_float("perimeter_arc_tolerance")? as f32;
         let resolution = config.require_float("resolution")? as f32;
 
         Ok(Self {
             wall_loops,
-            outer_speed_factor: configured_speed_factor(outer_wall_speed),
-            inner_speed_factor: configured_speed_factor(inner_wall_speed),
             perimeter_arc_tolerance,
             resolution_units: slicer_sdk::contour_resolution::tolerance_units(resolution),
         })
@@ -210,7 +191,6 @@ impl LayerModule for ClassicPerimeters {
         // emission to sharp corners only, instead of every outer-wall vertex.
         let seam_candidate_angle_threshold_deg =
             _config.require_float("seam_candidate_angle_threshold_deg")? as f32;
-        let gap_infill_speed = _config.require_float("gap_infill_speed")? as f32;
         let filter_out_gap_fill = _config.require_float("filter_out_gap_fill")? as f32;
         // Medial-axis backend gate (diagnose 2026-06-24). On painted slices the
         // gap-fill / thin-wall medial axis can OOM-abort boostvoronoi on degenerate
@@ -332,18 +312,12 @@ impl LayerModule for ClassicPerimeters {
         } else {
             base_wall_count
         };
-        let outer_wall_speed = _config
-            .get_float("outer_wall_speed")
-            .map(|s| s as f32)
-            .or_else(|| _config.get_int("outer_wall_speed").map(|s| s as f32))
-            .unwrap_or(self.outer_speed_factor * BASE_SPEED);
-        let inner_wall_speed = _config
-            .get_float("inner_wall_speed")
-            .map(|s| s as f32)
-            .or_else(|| _config.get_int("inner_wall_speed").map(|s| s as f32))
-            .unwrap_or(self.inner_speed_factor * BASE_SPEED);
-        let outer_speed_factor = configured_speed_factor(outer_wall_speed);
-        let inner_speed_factor = configured_speed_factor(inner_wall_speed);
+        // Wall and gap-fill paths carry the neutral speed factor: the emitted
+        // feedrate is the host `FeedrateConfig` decision for the role. The raw
+        // `outer_wall_speed` / `inner_wall_speed` / `gap_infill_speed` keys feed
+        // `FeedrateConfig` directly, so dividing them by a private `BASE_SPEED`
+        // here double-counted every user-set speed (wayfinder ticket 134;
+        // ticket 114 precedent).
         // bridge_flow / thick_bridges (packet 149, D4/D-104g): read once per
         // invocation, applied per-vertex in emit_walls wherever is_bridge is true.
         let bridge_flow_ratio = _config.require_float("bridge_flow")? as f32;
@@ -485,8 +459,6 @@ impl LayerModule for ClassicPerimeters {
                         true,
                         output,
                         wall_loops + 1,
-                        outer_speed_factor,
-                        inner_speed_factor,
                         bridge_flow_ratio,
                         thick_bridges,
                         region_outer_wall_line_width,
@@ -497,7 +469,6 @@ impl LayerModule for ClassicPerimeters {
                         detect_thin_wall,
                         nozzle_diameter,
                         layer_height,
-                        gap_infill_speed,
                         filter_out_gap_fill,
                         rid,
                         medial_axis_enabled,
@@ -517,8 +488,6 @@ impl LayerModule for ClassicPerimeters {
                         true,
                         output,
                         wall_loops,
-                        outer_speed_factor,
-                        inner_speed_factor,
                         bridge_flow_ratio,
                         thick_bridges,
                         region_outer_wall_line_width,
@@ -529,7 +498,6 @@ impl LayerModule for ClassicPerimeters {
                         detect_thin_wall,
                         nozzle_diameter,
                         layer_height,
-                        gap_infill_speed,
                         filter_out_gap_fill,
                         rid,
                         medial_axis_enabled,
@@ -583,8 +551,6 @@ impl LayerModule for ClassicPerimeters {
                         true,
                         output,
                         1,
-                        outer_speed_factor,
-                        inner_speed_factor,
                         bridge_flow_ratio,
                         thick_bridges,
                         region_outer_wall_line_width,
@@ -595,7 +561,6 @@ impl LayerModule for ClassicPerimeters {
                         detect_thin_wall,
                         nozzle_diameter,
                         layer_height,
-                        gap_infill_speed,
                         filter_out_gap_fill,
                         rid,
                         medial_axis_enabled,
@@ -615,8 +580,6 @@ impl LayerModule for ClassicPerimeters {
                         true,
                         output,
                         layer_wall_count,
-                        outer_speed_factor,
-                        inner_speed_factor,
                         bridge_flow_ratio,
                         thick_bridges,
                         region_outer_wall_line_width,
@@ -627,7 +590,6 @@ impl LayerModule for ClassicPerimeters {
                         detect_thin_wall,
                         nozzle_diameter,
                         layer_height,
-                        gap_infill_speed,
                         filter_out_gap_fill,
                         rid,
                         medial_axis_enabled,
@@ -647,8 +609,6 @@ impl LayerModule for ClassicPerimeters {
                     true,
                     output,
                     wall_loops,
-                    outer_speed_factor,
-                    inner_speed_factor,
                     bridge_flow_ratio,
                     thick_bridges,
                     region_outer_wall_line_width,
@@ -659,7 +619,6 @@ impl LayerModule for ClassicPerimeters {
                     detect_thin_wall,
                     nozzle_diameter,
                     layer_height,
-                    gap_infill_speed,
                     filter_out_gap_fill,
                     rid,
                     medial_axis_enabled,
@@ -722,8 +681,6 @@ impl ClassicPerimeters {
         emit_inner: bool,
         output: &mut PerimeterOutputBuilder,
         wall_loops: u32,
-        outer_speed_factor: f32,
-        inner_speed_factor: f32,
         bridge_flow_ratio: f32,
         thick_bridges: bool,
         outer_wall_line_width: f32,
@@ -734,7 +691,6 @@ impl ClassicPerimeters {
         detect_thin_wall: bool,
         nozzle_diameter: f32,
         layer_height: f32,
-        gap_infill_speed: f32,
         filter_out_gap_fill: f32,
         region_id: u64,
         medial_axis_enabled: bool,
@@ -893,11 +849,9 @@ impl ClassicPerimeters {
             } else {
                 ExtrusionRole::InnerWall
             };
-            let speed_factor = if is_outer {
-                outer_speed_factor
-            } else {
-                inner_speed_factor
-            };
+            // Neutral factor: the host emitter owns the absolute role speed
+            // (wayfinder ticket 134; ticket 114 precedent).
+            let speed_factor = 1.0;
 
             // Raw (pre-spacing) mm flow width for this wall's beads — reused
             // below by bridging_flow's thick_bridges round-cross-section
@@ -1191,7 +1145,9 @@ impl ClassicPerimeters {
                         for pt in &mut path.points {
                             pt.z = z;
                         }
-                        path.speed_factor = configured_speed_factor(gap_infill_speed);
+                        // Neutral factor: `gap_infill_speed` feeds the host
+                        // FeedrateConfig directly (wayfinder ticket 134).
+                        path.speed_factor = 1.0;
                         let flags =
                             vec![slicer_core::perimeter_utils::default_feature_flags(); num_pts];
                         output.push_wall_loop(WallLoop {
