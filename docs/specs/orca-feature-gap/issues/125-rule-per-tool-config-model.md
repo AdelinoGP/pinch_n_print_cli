@@ -2,7 +2,7 @@
 
 Type: grilling
 Status: open
-Assignee: —
+Assignee: — (claim released 2026-11-27, unworked — user redirected to an AFK ticket)
 Blocked by: 154 (re-ground against `config-scope-resolution` ADRs 0067–0070; `resolve_per_tool_configs` and master's `overlay_resolved` were retired — formerly blocked on 126, resolved 2026-09-06)
 Map: ../map.md
 

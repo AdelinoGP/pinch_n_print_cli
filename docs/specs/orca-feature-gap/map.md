@@ -1964,6 +1964,33 @@ per-key tier table in
   unit + e2e regression tests; existing Phase 5 gates and 214 `slicer-core`
   lib tests green; clippy/fmt/literals/test-quality clean.
 
+- [135 — Author packet — support base-pattern holder](issues/135-author-packet-support-base-pattern-holder.md)
+  — **packet authored: `orca-feature-gaps_53_support-base-pattern-holder`.**
+  The seam is a `traditional-base-pattern:<value>` claim namespace, not a new
+  config key: a holder declares `support-family:traditional` + its values and no
+  `support-generator`, and `module_claims_match_active_region` filters it by the
+  region's resolved `support_base_pattern`. Two holders ship
+  (`traditional-support-body` for `default`/`rectilinear`/`hollow`/`lightning` at
+  a constant `support_angle`; `traditional-support-body-grid` for
+  `rectilinear-grid` at `support_angle + 90°` on odd layers); `traditional-support`
+  drops `SupportBody` and keeps interface/raft. Canonical grounding:
+  `SupportParameters::SupportParameters` selects `ipHoneycomb` only for
+  `smpHoneycomb`, and `generate_support_toolpaths` extends the angle list to
+  `{base_angle, support_angle + 90°}` only for `smpRectilinearGrid`, so the port
+  currently implements grid semantics under every value, including the
+  `rectilinear` default — the packet corrects that default (odd layers change from
+  `support_angle + 90°` to `support_angle`) and records the measurement in its
+  implementation plan. `hollow`/`lightning` are canonical warning-only
+  degradations to the line filler; the warning itself is out of scope.
+  `honeycomb` is the one unimplemented value and is returned as
+  [170](issues/170-author-packet-honeycomb-support-body-holder.md); selecting it
+  before that lands is a fatal
+  `SchedulerError::UnmatchedSupportBasePatternHolder`, not a silent hole. The
+  packet also accumulates anchored event collections across `Layer::Support`
+  writers (today the second writer replaces the first) and records ADR-0059
+  Ruling 5. Preflighted inline 11/11 (a cold reviewer was unavailable); no
+  packet code has landed yet.
+
 ## Not yet specified
 
 - **Canonical part-cooling model ([161](issues/161-canonical-part-cooling-model.md)).**
