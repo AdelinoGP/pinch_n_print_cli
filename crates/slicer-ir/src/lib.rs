@@ -7,7 +7,14 @@
 #![warn(missing_docs)]
 #![warn(unused_imports)]
 #![warn(unused_must_use)]
+#![recursion_limit = "512"]
+// The declare_resolved_config! DSL expands one recursive macro arm per declared
+// field; it hit the default 128 limit when the belt-printer keys (ticket 10)
+// pushed the invocation past ~117 fields. 512 leaves headroom for further
+// printer families.
 
+/// Belt-printer kinematics (ticket 10, P2.2/P2.3).
+pub mod belt;
 pub mod config_schema;
 pub mod entity_id;
 /// Feedrate computation and configuration.
@@ -28,6 +35,7 @@ pub use polygon_predicate::{point_in_contour_winding, point_in_polygon_winding};
 pub use prepared_regions::PreparedRegionData;
 pub use resolved_config::{
     classify_declared_key, is_declared_float_or_percent_key, parse_orca_point_string,
+    BeltConfig, BeltConfigError,
     ConfigResolutionError, DeclaredKeyKind, ResolvedConfig, DEFAULT_RESOLUTION_MM,
     RESOLUTION_FLOOR_MM,
 };

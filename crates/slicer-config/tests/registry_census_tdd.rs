@@ -245,7 +245,7 @@ fn assembled_real_registry() -> slicer_config::ConfigSchemaRegistry {
 
 #[test]
 fn host_runtime_rows_are_exact() {
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 26);
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 36);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -359,6 +359,17 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "nozzle_temperature_range_high",
             "gcode_add_line_number",
             "post_process",
+            // Ticket 10 (P2.1): belt-printer keys appended after post_process.
+            "belt_printer",
+            "belt_printer_infinite_y",
+            "belt_slice_rotation",
+            "belt_slice_rotation_angle",
+            "build_plate_tilt_x",
+            "gcode_remap_x",
+            "gcode_remap_y",
+            "gcode_remap_z",
+            "printable_height",
+            "printer_extruder_id",
         ]
     );
 
@@ -427,6 +438,45 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
     assert_eq!(nozzle_high.meta.max, Some(1500.0));
     assert!(!nozzle_high.selector);
     assert!(nozzle_high.denied_scopes.is_empty());
+}
+
+/// Ticket 10 (P2.1) belt rows: all printer-scoped, whole-print-only, carrying
+/// real defaults so the registry seed materializes them into `extensions`
+/// for [`ResolvedConfig::belt_config`] to read.
+#[test]
+fn host_runtime_belt_rows_carry_p21_types_scopes_and_defaults() {
+    let expected = [
+        ("belt_printer", "bool", Some("false")),
+        ("belt_printer_infinite_y", "bool", Some("true")),
+        ("belt_slice_rotation", "string", Some("x")),
+        ("belt_slice_rotation_angle", "float", Some("45")),
+        ("build_plate_tilt_x", "float", Some("0")),
+        ("gcode_remap_x", "string", Some("pos_x")),
+        ("gcode_remap_y", "string", Some("pos_y")),
+        ("gcode_remap_z", "string", Some("pos_z")),
+        ("printable_height", "float", Some("100")),
+        ("printer_extruder_id", "int-list", Some("1")),
+    ];
+    for (offset, (key, field_type, default)) in expected.iter().enumerate() {
+        let row = &HOST_RUNTIME_KEYS[17 + offset];
+        assert_eq!(row.key, *key);
+        assert_eq!(row.field_type, *field_type, "belt {key} type");
+        assert_eq!(row.scope, "printer", "belt {key} scope");
+        assert_eq!(row.default, *default, "belt {key} default");
+        assert!(!row.selector, "belt {key} is not a selector");
+        assert_eq!(
+            row.denied_scopes,
+            [
+                "object",
+                "layer_range",
+                "modifier",
+                "paint_semantic",
+                "tool"
+            ]
+            .as_slice(),
+            "belt {key} is a machine-frame key and must deny object/layer_range/modifier/paint_semantic/tool"
+        );
+    }
 }
 
 #[test]

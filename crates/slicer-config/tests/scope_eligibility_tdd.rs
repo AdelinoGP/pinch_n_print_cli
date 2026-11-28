@@ -60,6 +60,17 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     "wall_generator",
     "gcode_add_line_number",
     "post_process",
+    // Ticket 10 (P2.1) belt-printer machine-frame keys, also `HOST_RUNTIME_KEYS`.
+    "belt_printer",
+    "belt_printer_infinite_y",
+    "belt_slice_rotation",
+    "belt_slice_rotation_angle",
+    "build_plate_tilt_x",
+    "gcode_remap_x",
+    "gcode_remap_y",
+    "gcode_remap_z",
+    "printable_height",
+    "printer_extruder_id",
 ];
 
 /// AC-1 tool-capable roster: a per-tool statement is meaningful, so the tool

@@ -154,6 +154,17 @@ where
     }
 }
 
+/// Read the belt-printer configuration from the raw config source (ticket 10).
+///
+/// Delegates to [`ResolvedConfig::belt_config_from_source`] in `slicer-ir` —
+/// the pre-resolution counterpart of [`ResolvedConfig::belt_config`], sharing
+/// `parse_belt_config` so the two paths cannot disagree on defaults.
+fn belt_config_from_source(
+    source: &std::collections::HashMap<String, ConfigValue>,
+) -> Result<slicer_ir::BeltConfig, slicer_ir::BeltConfigError> {
+    ResolvedConfig::belt_config_from_source(source)
+}
+
 fn resolved_host_options(
     config: &ResolvedConfig,
 ) -> (bool, crate::layer_executor::SupportToolSelection) {
@@ -1731,6 +1742,23 @@ fn run_slice_shared(
             .entry(key.clone())
             .or_insert_with(|| value.clone());
     }
+
+    // Belt printers (ticket 10, P2.2): the forward rotation is the only
+    // mesh-side transform, and it must be composed before config resolution —
+    // `resolve_runtime_scopes` bakes per-object heights and layer Z tops from
+    // the mesh extents. Read the belt keys from the raw source (with Orca
+    // defaults) and rotate the mesh here; `belt_printer = 0` is a no-op.
+    let mesh_ir = {
+        let belt = belt_config_from_source(&config_source)
+            .map_err(|e| SliceRunError(format!("{e}")))?;
+        if belt.belt_printer {
+            let mut owned = (*mesh_ir).clone();
+            slicer_ir::belt::apply_forward_transform(&mut owned, &belt);
+            Arc::new(owned)
+        } else {
+            mesh_ir
+        }
+    };
 
     // Insert thumbnail_path into config_source when --thumbnail is supplied.
     if let Some(ref thumb_path) = opts.thumbnail {

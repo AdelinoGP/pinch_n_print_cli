@@ -1,0 +1,1 @@
+{"belt_printer":true,"belt_printer_infinite_y":true,"belt_slice_rotation":"x","belt_slice_rotation_angle":45,"build_plate_tilt_x":44,"first_layer_height":0.2,"gcode_remap_x":"rev_x","gcode_remap_y":"pos_z","gcode_remap_z":"pos_y","layer_height":0.2,"printable_area":[0,0,256,256],"printable_height":260}
