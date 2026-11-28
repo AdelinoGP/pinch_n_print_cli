@@ -24,7 +24,7 @@ property_testing_scad = ["property_testing", "slicer-sdk/property_testing_scad"]
 # [t70 vendoring] Explicit path dep into the in-tree pristine copy of
 # clipper2-rust 1.1.0 (vendor/clipper2-rust; registry archive sha256
 # 0fd663fe..., provenance in
-# docs/specs/perf-vs-orca/evidence/t70-clipper-candidate/vendor-provenance.json).
+# docs/specs/_OLD/perf-vs-orca/evidence/t70-clipper-candidate/vendor-provenance.json).
 # Deliberately NOT `{ workspace = true }`: the guest freshness fingerprint
 # walks `path` deps through Cargo.toml files and their `src/**`, so any
 # engine source change marks every guest carrying slicer-core stale — a

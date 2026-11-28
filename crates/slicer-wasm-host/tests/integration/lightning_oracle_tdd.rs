@@ -1493,13 +1493,13 @@ fn outcome_records_gate_a() {
 
     // The source-plan outcome section and the existing TASK-576 item.
     let plan = std::fs::read_to_string(
-        support::workspace_root().join("docs/specs/layer-module-preparation-plan.md"),
+        support::workspace_root().join("docs/specs/_OLD/layer-module-preparation-plan.md"),
     )
     .expect("the source plan is readable");
     assert!(
         plan.lines()
             .any(|line| line.trim_end() == "## Lightning geometry/portability gate outcomes"),
-        "docs/specs/layer-module-preparation-plan.md has no `## Lightning geometry/portability gate outcomes` section"
+        "docs/specs/_OLD/layer-module-preparation-plan.md has no `## Lightning geometry/portability gate outcomes` section"
     );
 
     let backlog =

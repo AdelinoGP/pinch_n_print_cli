@@ -10,7 +10,7 @@
 //! zero), or of `resources/calicat.stl` for a mesh whose decimation stops
 //! above the declared target under the default error budget — the two
 //! pre-ticket defects recorded in
-//! `docs/specs/perf-vs-orca/evidence/t15-criterion-refresh/FINDINGS.md`
+//! `docs/specs/_OLD/perf-vs-orca/evidence/t15-criterion-refresh/FINDINGS.md`
 //! (findings #2 and #3).
 
 use std::path::PathBuf;
@@ -83,7 +83,7 @@ fn decimate_bench_fixture_reaches_declared_target() {
 /// the old bench's `load_cube_mesh` did). Neither predicate holds — repair
 /// touches nothing and decimate stops above the declared target — which is
 /// exactly the defect
-/// `docs/specs/perf-vs-orca/evidence/t15-criterion-refresh/FINDINGS.md`
+/// `docs/specs/_OLD/perf-vs-orca/evidence/t15-criterion-refresh/FINDINGS.md`
 /// recorded as findings #2 and #3. This proves the guard predicates are
 /// falsifiable by the defect they exist to catch, rather than vacuously true.
 ///

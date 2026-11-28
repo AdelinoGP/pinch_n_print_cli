@@ -4,7 +4,7 @@ Status: **Approved source plan — ready for packet generation.** The interview
 decisions, consolidated interface, acceptance witnesses, and dependency map are
 confirmed as a complete design. Production implementation has not begun.
 
-Decision record: [ADR-0066 — Private preparation belongs to the consuming Layer module](../adr/0066-private-layer-preparation-capability.md).
+Decision record: [ADR-0066 — Private preparation belongs to the consuming Layer module](../../adr/0066-private-layer-preparation-capability.md).
 
 ## Goal
 
@@ -762,7 +762,7 @@ Gate B. Prerequisite rows 01–06 are `implemented` in the tree: each packet's o
 implementation status; the queue's `status` column above records *generation*
 status (row 05 carries a mixed value) and is not the implementation ledger. The
 governing decision record is
-[ADR-0074](../adr/0074-lightning-migration-on-recorded-equivalence.md), whose
+[ADR-0074](../../adr/0074-lightning-migration-on-recorded-equivalence.md), whose
 registered deviations are `D-LMP08-ADR-0066-RETIREMENT-PRECONDITION` and
 `D-LMP08-ADR-0029-HOST-OWNERSHIP`; re-derive both at use.
 

@@ -8,7 +8,7 @@ ordinary Layer execution. We choose an opt-in preparation capability in the same
 artifact as the consuming Layer module, with a private immutable plan whose
 format belongs to that module. The host owns transport, lifetime, access checks,
 and selection, while module authors own planning and interpretation. Full design
-and acceptance gates: [Generalized private Layer-module preparation](../specs/layer-module-preparation-plan.md).
+and acceptance gates: [Generalized private Layer-module preparation](../specs/_OLD/layer-module-preparation-plan.md).
 
 ## Why this shape
 

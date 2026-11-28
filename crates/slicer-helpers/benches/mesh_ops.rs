@@ -11,7 +11,7 @@
 //! that the default error budget reaches the 0.5 target). Both replace the
 //! pre-ticket `cube.step` mesh, which produced a no-op repair scan and a
 //! decimate run the default budget rejected — see
-//! `docs/specs/perf-vs-orca/evidence/t15-criterion-refresh/FINDINGS.md`
+//! `docs/specs/_OLD/perf-vs-orca/evidence/t15-criterion-refresh/FINDINGS.md`
 //! (findings #2 and #3). **Pre-ticket `mesh_ops/repair/*` and
 //! `mesh_ops/decimate/*` baseline numbers are not comparable to these
 //! leaves; the fixture changed.** Each leaf carries a loud fixture guard
