@@ -1753,6 +1753,23 @@ fn run_slice_shared(
     let mesh_ir = {
         let belt = belt_config_from_source(&config_source)
             .map_err(|e| SliceRunError(format!("{e}")))?;
+        // A raft is a stack of flat layers under the part; on a belt the first
+        // slicing layers are tilted planes that meet the belt only along a
+        // strip, so a raft has nothing to stand on. Upstream refuses it in
+        // Print::validate and the GUI resets it; refuse it here by name.
+        if belt.belt_printer {
+            let raft = match config_source.get("support_raft_layers") {
+                Some(ConfigValue::Int(n)) => *n,
+                Some(ConfigValue::Float(f)) => *f as i64,
+                _ => 0,
+            };
+            if raft > 0 {
+                return Err(SliceRunError(format!(
+                    "support_raft_layers={raft}: rafts are not available on belt printers (belt_printer=1)"
+                ))
+                .into());
+            }
+        }
         if belt.belt_printer {
             let mut owned = (*mesh_ir).clone();
             let z_shift = slicer_ir::belt::apply_forward_transform(&mut owned, &belt);

@@ -595,6 +595,9 @@ fn parse_belt_config<'a>(
     let rotation_axis = string_of("belt_slice_rotation", "x")?;
     let rotation_angle = float_of("belt_slice_rotation_angle", 45.0)?;
     let tilt = float_of("build_plate_tilt_x", 0.0)?;
+    let tilt_y = float_of("build_plate_tilt_y", 0.0)?;
+    let frame_tilt_decouple = bool_of("belt_frame_tilt_decouple", false)?;
+    let frame_tilt_angle = float_of("belt_frame_tilt_angle", 45.0)?;
     let remap_x = string_of("gcode_remap_x", "pos_x")?;
     let remap_y = string_of("gcode_remap_y", "pos_y")?;
     let remap_z = string_of("gcode_remap_z", "pos_z")?;
@@ -651,6 +654,9 @@ fn parse_belt_config<'a>(
         printable_height,
         extruder_ids,
         z_shift,
+        tilt_y,
+        frame_tilt_decouple,
+        frame_tilt_angle,
     })
 }
 
@@ -680,6 +686,47 @@ pub struct BeltConfig {
     /// `belt_z_shift`: host-computed plate-wide slicing-frame lift (mm),
     /// added after the forward rotation and removed first by `to_machine`.
     pub z_shift: f32,
+    /// `build_plate_tilt_y`: degrees; 0 = unset.
+    pub tilt_y: f32,
+    /// `belt_frame_tilt_decouple`: drive the machine frame from
+    /// `belt_frame_tilt_angle` instead of the belt angle (expert override).
+    pub frame_tilt_decouple: bool,
+    /// `belt_frame_tilt_angle`: the decoupled machine-frame tilt, degrees.
+    pub frame_tilt_angle: f32,
+}
+
+impl BeltConfig {
+    /// Whether the belt is tilted at all: an X or Y rotation by a non-zero angle.
+    #[must_use]
+    pub fn has_rotation(&self) -> bool {
+        self.rotation_axis != "none" && self.rotation_angle.abs() > 1e-9
+    }
+
+    /// Physical plate tilt `(about X, about Y)` in degrees implied by the
+    /// rotation — upstream `BeltTransformPipeline::physical_tilt`, and exactly
+    /// what the GUI syncs `build_plate_tilt_{x,y}` to. `|angle|` on the rotation
+    /// axis; a Z or no rotation does not tilt the belt.
+    #[must_use]
+    pub fn physical_tilt(&self) -> (f32, f32) {
+        let mag = self.rotation_angle.abs();
+        match self.rotation_axis.as_str() {
+            "x" => (mag, 0.0),
+            "y" => (0.0, mag),
+            _ => (0.0, 0.0),
+        }
+    }
+
+    /// The tilt the machine-frame shear/scale is derived from: the belt angle,
+    /// or `belt_frame_tilt_angle` when decoupled (upstream
+    /// `MachineFrameTransform::init_from_config`).
+    #[must_use]
+    pub fn frame_tilt(&self) -> f32 {
+        if self.frame_tilt_decouple {
+            self.frame_tilt_angle
+        } else {
+            self.rotation_angle
+        }
+    }
 }
 
 /// Belt configuration errors naming the offending key.
@@ -703,12 +750,17 @@ pub enum BeltConfigError {
         /// The rejected value.
         value: String,
     },
-    /// `build_plate_tilt_x` is non-zero and disagrees with the belt angle.
+    /// A non-zero `build_plate_tilt_x`/`_y` disagrees with the tilt the belt
+    /// rotation implies.
     TiltMismatch {
-        /// The configured `build_plate_tilt_x` value.
+        /// `build_plate_tilt_x` or `build_plate_tilt_y`.
+        key: &'static str,
+        /// The configured value.
         tilt: f32,
         /// The belt angle it must match.
         angle: f32,
+        /// The physical tilt the angle implies on that axis.
+        expected: f32,
     },
 }
 
@@ -721,9 +773,14 @@ impl std::fmt::Display for BeltConfigError {
             Self::UnknownValue { key, value } => {
                 write!(f, "config key '{key}': unknown value '{value}'")
             }
-            Self::TiltMismatch { tilt, angle } => write!(
+            Self::TiltMismatch {
+                key,
+                tilt,
+                angle,
+                expected,
+            } => write!(
                 f,
-                "build_plate_tilt_x={tilt} disagrees with belt_slice_rotation_angle={angle}: \
+                "{key}={tilt} disagrees with belt_slice_rotation_angle={angle} (expected {expected}): \
                  in belt mode the plate tilt is synced to the belt angle"
             ),
         }
@@ -732,9 +789,13 @@ impl std::fmt::Display for BeltConfigError {
 
 impl std::error::Error for BeltConfigError {}
 
-/// P2.4 tilt check: the effective tilt is the belt angle; a non-zero
-/// `build_plate_tilt_x` must agree with it within 0.01° or this is an error
-/// naming both keys. Zero means "unset" and follows the belt angle.
+/// P2.4 tilt check. In belt mode the GUI syncs `build_plate_tilt_{x,y}` to the
+/// physical tilt the rotation implies (`|angle|` on the rotation axis, upstream
+/// `physical_tilt`); a non-zero value that disagrees with it by more than 0.01°
+/// is an error naming both keys, never a silent pick. Zero means "unset". The
+/// machine frame follows `frame_tilt()`, which the expert decouple may set
+/// apart from the rotation, so the plate tilt is checked against the rotation,
+/// not the frame (the asset's P2.4.1 wording predates the decouple port).
 fn validate_belt_config(config: &BeltConfig) -> Result<BeltConfig, BeltConfigError> {
     let enum_checks: [(&str, &str, &[&str]); 4] = [
         ("belt_slice_rotation", &config.rotation_axis, BELT_ROTATION_AXIS_VALUES),
@@ -750,14 +811,21 @@ fn validate_belt_config(config: &BeltConfig) -> Result<BeltConfig, BeltConfigErr
             });
         }
     }
-    if config.belt_printer
-        && config.tilt.abs() > f32::EPSILON
-        && (config.tilt - config.rotation_angle).abs() > 0.01
-    {
-        return Err(BeltConfigError::TiltMismatch {
-            tilt: config.tilt,
-            angle: config.rotation_angle,
-        });
+    if config.belt_printer {
+        let (expect_x, expect_y) = config.physical_tilt();
+        for (key, tilt, expected) in [
+            ("build_plate_tilt_x", config.tilt, expect_x),
+            ("build_plate_tilt_y", config.tilt_y, expect_y),
+        ] {
+            if tilt.abs() > f32::EPSILON && (tilt - expected).abs() > 0.01 {
+                return Err(BeltConfigError::TiltMismatch {
+                    key,
+                    tilt,
+                    angle: config.rotation_angle,
+                    expected,
+                });
+            }
+        }
     }
     Ok(config.clone())
 }
@@ -2159,6 +2227,40 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         scope: SCOPE_PRINTER,
         default: Some("1"),
         meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    // Ticket 10 reopen: the belt keys upstream defines beyond the P2.1 table.
+    HostRuntimeKey {
+        key: "build_plate_tilt_y",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("0"),
+        meta: HostKeyMeta {
+            max: Some(89.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "belt_frame_tilt_decouple",
+        field_type: "bool",
+        scope: SCOPE_PRINTER,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "belt_frame_tilt_angle",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("45"),
+        meta: HostKeyMeta {
+            max: Some(89.9),
+            ..HostKeyMeta::NONE
+        },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
     },
@@ -4905,6 +5007,9 @@ mod scope_eligibility_tests {
         "gcode_remap_z",
         "printable_height",
         "printer_extruder_id",
+        "build_plate_tilt_y",
+        "belt_frame_tilt_decouple",
+        "belt_frame_tilt_angle",
         "belt_z_shift",
     ];
 
@@ -5027,6 +5132,9 @@ mod belt_schema_tests {
         ("gcode_remap_z", "string", Some("pos_z")),
         ("printable_height", "float", Some("100")),
         ("printer_extruder_id", "int-list", Some("1")),
+        ("build_plate_tilt_y", "float", Some("0")),
+        ("belt_frame_tilt_decouple", "bool", Some("false")),
+        ("belt_frame_tilt_angle", "float", Some("45")),
         ("belt_z_shift", "float", Some("0")),
     ];
 
@@ -5122,8 +5230,10 @@ mod belt_schema_tests {
         assert_eq!(
             err,
             BeltConfigError::TiltMismatch {
+                key: "build_plate_tilt_x",
                 tilt: 44.0,
                 angle: 45.0,
+                expected: 45.0,
             }
         );
         let message = err.to_string();
@@ -5147,6 +5257,44 @@ mod belt_schema_tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn plate_tilt_is_checked_against_the_physical_tilt() {
+        let cfg_with = |pairs: &[(&str, ConfigValue)]| {
+            let mut cfg = ResolvedConfig::default();
+            cfg.extensions.insert("belt_printer".into(), ConfigValue::Bool(true));
+            for (k, v) in pairs {
+                cfg.extensions.insert((*k).into(), v.clone());
+            }
+            cfg.belt_config()
+        };
+        // A negative belt angle: the GUI syncs the tilt to |angle|.
+        assert!(cfg_with(&[
+            ("belt_slice_rotation_angle", ConfigValue::Float(-45.0)),
+            ("build_plate_tilt_x", ConfigValue::Float(45.0)),
+        ])
+        .is_ok());
+        // A Y-axis belt: tilt_y carries the tilt, tilt_x must stay unset.
+        assert!(cfg_with(&[
+            ("belt_slice_rotation", ConfigValue::String("y".into())),
+            ("build_plate_tilt_y", ConfigValue::Float(45.0)),
+        ])
+        .is_ok());
+        let err = cfg_with(&[
+            ("belt_slice_rotation", ConfigValue::String("y".into())),
+            ("build_plate_tilt_x", ConfigValue::Float(45.0)),
+        ])
+        .expect_err("an X tilt on a Y-axis belt is stale");
+        assert!(err.to_string().contains("build_plate_tilt_x"), "{err}");
+        // The decouple moves the machine frame, not the plate tilt.
+        let cfg = cfg_with(&[
+            ("belt_frame_tilt_decouple", ConfigValue::Bool(true)),
+            ("belt_frame_tilt_angle", ConfigValue::Float(40.0)),
+            ("build_plate_tilt_x", ConfigValue::Float(45.0)),
+        ])
+        .expect("plate tilt follows the rotation");
+        assert_eq!(cfg.frame_tilt(), 40.0);
     }
 
     #[test]

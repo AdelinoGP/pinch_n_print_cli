@@ -1310,6 +1310,23 @@ impl DefaultGCodeEmitter {
             .belt_config()
             .map_err(|e| GCodeEmitError::Emit(e.to_string()))?;
         if belt.belt_printer {
+            // The belt header (upstream BeltGCode::write_belt_header): the GUI
+            // preview reads `belt_slice_rotation_angle` outside the config
+            // block to switch its belt (designed/raw) view on, and must see it
+            // before any start-G-code G92 Z, so it leads the command stream.
+            let header = [
+                format!("belt_slice_rotation = {}", belt.rotation_axis),
+                format!("belt_slice_rotation_angle = {:.1}", belt.rotation_angle),
+                format!(
+                    "belt_frame_tilt_decouple = {}",
+                    u8::from(belt.frame_tilt_decouple)
+                ),
+                format!("belt_frame_tilt_angle = {:.1}", belt.frame_tilt_angle),
+            ];
+            gcode_ir.commands.splice(
+                0..0,
+                header.into_iter().map(|text| GCodeCommand::Comment { text }),
+            );
             let [xmax, ymax] = slicer_ir::belt::bed_max_xy(&self.resolved_config.bed_shape);
             slicer_ir::belt::apply_to_gcode(
                 &mut gcode_ir,

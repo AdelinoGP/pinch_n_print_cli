@@ -57,12 +57,6 @@ pub const IDENTITY: [f64; 16] = [
     0.0, 0.0, 0.0, 1.0,
 ];
 
-/// Whether the config selects a non-trivial rotation (upstream
-/// `BeltTransformPipeline::has_rotation`).
-fn has_rotation(config: &BeltConfig) -> bool {
-    config.rotation_axis != "none" && f64::from(config.rotation_angle).abs() > 1e-9
-}
-
 /// Rotation about `axis` by `angle_deg` (column-major 4x4), matching upstream
 /// `Eigen::AngleAxisd(angle, unit_axis).toRotationMatrix()`.
 fn rotation_matrix(axis: &str, angle_deg: f32) -> [f64; 16] {
@@ -159,7 +153,7 @@ impl BeltFloor {
     /// Upstream `belt_floor_shear` / `BeltTransformPipeline::floor_shear`.
     #[must_use]
     pub fn from_config(config: &BeltConfig) -> Option<Self> {
-        if !config.belt_printer || !has_rotation(config) {
+        if !config.belt_printer || !config.has_rotation() {
             return None;
         }
         let a = f64::from(config.rotation_angle).to_radians();
@@ -348,15 +342,16 @@ fn remap_matrix(config: &BeltConfig, vmax: [f64; 3]) -> [f64; 16] {
     m
 }
 
-/// Machine-frame shear/scale from the effective tilt (upstream
+/// Machine-frame shear/scale from the effective frame tilt — the belt angle,
+/// or `belt_frame_tilt_angle` when decoupled (upstream
 /// `MachineFrameTransform::init_from_config`): for an X tilt
 /// `(x, y, z) → (x, y/|sin a|, z + y·cot a)`; for a Y tilt the same on X with
 /// the shear negated. Identity for `none`/`z` or a degenerate angle.
 fn machine_frame_matrix(config: &BeltConfig) -> [f64; 16] {
-    if !config.belt_printer || !has_rotation(config) {
+    if !config.belt_printer || !matches!(config.rotation_axis.as_str(), "x" | "y") {
         return IDENTITY;
     }
-    let a = f64::from(config.rotation_angle).to_radians();
+    let a = f64::from(config.frame_tilt()).to_radians();
     let sin_a = a.sin();
     if sin_a.abs() <= 1e-9 {
         return IDENTITY;
@@ -456,6 +451,9 @@ pub(crate) fn fixture_config() -> BeltConfig {
         printable_height: 260.0,
         extruder_ids: vec![1],
         z_shift: 0.0,
+        tilt_y: 0.0,
+        frame_tilt_decouple: false,
+        frame_tilt_angle: 45.0,
     }
 }
 

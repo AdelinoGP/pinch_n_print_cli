@@ -183,12 +183,17 @@ fn parse_moves(gcode: &str) -> Vec<Move> {
     out
 }
 
-/// Machine → bed frame, from the physical belt model (module docs).
-fn machine_to_bed(m: [f64; 3]) -> [f64; 3] {
-    let a = ANGLE_DEG.to_radians();
+/// Machine → bed frame, from the physical belt model (module docs), for a
+/// machine frame tilted at `frame_deg`.
+fn machine_to_bed_at(m: [f64; 3], frame_deg: f64) -> [f64; 3] {
+    let a = frame_deg.to_radians();
     let z = m[1] * a.sin();
     let y = m[2] - z * a.cos() / a.sin();
     [BED - m[0], y, z]
+}
+
+fn machine_to_bed(m: [f64; 3]) -> [f64; 3] {
+    machine_to_bed_at(m, ANGLE_DEG)
 }
 
 /// Slicing-frame height of a box rotated about X by the belt angle.
@@ -434,4 +439,73 @@ fn tilt_mismatch_is_refused_end_to_end() {
         err.contains("build_plate_tilt_x") && err.contains("belt_slice_rotation_angle"),
         "the refusal must name both keys, got: {err}"
     );
+}
+
+#[test]
+fn belt_header_leads_the_gcode_for_the_preview() {
+    // The GUI enables its belt view from this comment, read outside the
+    // config block and before any start-G-code G92.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let stl = dir.path().join("hdr.stl");
+    write_box_stl(&stl, Aabb::new([118.0, 118.0, 0.0], [20.0, 20.0, 20.0]));
+    let gcode = slice(&stl, &belt_config(serde_json::json!({})), dir.path()).expect("belt slice");
+    let header = gcode
+        .find("; belt_slice_rotation_angle = 45.0")
+        .expect("belt header present");
+    let first_move = gcode
+        .match_indices("G1 ")
+        .map(|(i, _)| i)
+        .find(|&i| i == 0 || gcode.as_bytes()[i - 1] == b'\n')
+        .expect("moves present");
+    assert!(
+        header < first_move,
+        "the belt header (at {header}) must precede the first move (at {first_move}): {}",
+        &gcode[..gcode.len().min(first_move + 40)]
+    );
+    assert!(gcode.contains("; belt_frame_tilt_decouple = 0"));
+    let cartesian = slice(&stl, &belt_config(serde_json::json!({ "belt_printer": false })), dir.path())
+        .expect("cartesian slice");
+    // The CONFIG_BLOCK lists belt_slice_rotation_angle for every printer; only
+    // the belt header carries it outside the block.
+    let outside_block = cartesian
+        .split("; CONFIG_BLOCK_START")
+        .next()
+        .expect("text before the config block");
+    assert!(
+        !outside_block.contains("; belt_slice_rotation_angle ="),
+        "no belt header off belt mode"
+    );
+    let belt_outside = gcode.split("; CONFIG_BLOCK_START").next().expect("text");
+    assert!(belt_outside.contains("; belt_slice_rotation_angle = 45.0"));
+}
+
+#[test]
+fn decoupled_machine_frame_maps_back_with_its_own_angle() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let part = Aabb::new([118.0, 60.0, 0.0], [20.0, 60.0, 20.0]);
+    let stl = dir.path().join("decouple.stl");
+    write_box_stl(&stl, part);
+    let config = belt_config(serde_json::json!({
+        "belt_frame_tilt_decouple": true,
+        "belt_frame_tilt_angle": 30.0,
+    }));
+    let gcode = slice(&stl, &config, dir.path()).expect("belt slice");
+    for m in parse_moves(&gcode).iter().filter(|m| m.extrudes) {
+        let bed = machine_to_bed_at(m.pos, 30.0);
+        assert!(
+            part.contains(bed, INSIDE_TOL),
+            "extrusion at {:?} maps to {bed:?} with the 30-degree frame, outside the part",
+            m.pos
+        );
+    }
+}
+
+#[test]
+fn raft_is_refused_on_a_belt() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let stl = dir.path().join("raft.stl");
+    write_box_stl(&stl, Aabb::new([118.0, 118.0, 0.0], [20.0, 20.0, 20.0]));
+    let err = slice(&stl, &belt_config(serde_json::json!({ "support_raft_layers": 2 })), dir.path())
+        .expect_err("a raft cannot stand on a tilted belt");
+    assert!(err.contains("support_raft_layers"), "{err}");
 }

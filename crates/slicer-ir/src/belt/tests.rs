@@ -161,6 +161,22 @@ fn canonical_45_degree_frame_matches_upstream_comment() {
 }
 
 #[test]
+fn decoupled_frame_tilt_drives_the_machine_frame_only() {
+    // Rotation stays 45 (the slicing planes); the machine frame follows the
+    // expert angle, so machine Y = z / sin(30) and Z = y + z * cot(30).
+    let config = BeltConfig {
+        frame_tilt_decouple: true,
+        frame_tilt_angle: 30.0,
+        ..fixture_config()
+    };
+    let a = 30.0_f64.to_radians();
+    let p = apply(&machine_frame_matrix(&config), [5.0, 20.0, 30.0]);
+    assert!(close(p[1], 20.0 / a.sin(), 1e-9) && close(p[2], 30.0 + 20.0 * a.cos() / a.sin(), 1e-9), "{p:?}");
+    // The forward rotation is untouched by the decouple.
+    assert_eq!(build_forward_transform(&config).matrix, build_forward_transform(&fixture_config()).matrix);
+}
+
+#[test]
 fn y_axis_tilt_uses_negated_shear_on_x() {
     let config = BeltConfig {
         rotation_axis: "y".to_string(),
