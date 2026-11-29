@@ -263,3 +263,91 @@ fn empty_layers_no_output() {
     wt.process(&mut layers).unwrap();
     assert!(layers.is_empty());
 }
+
+fn make_extrusion_entity(
+    tool_index: u32,
+    role: ExtrusionRole,
+    length_mm: f32,
+) -> slicer_ir::PrintEntity {
+    use slicer_ir::{ExtrusionPath3D, Point3WithWidth, PrintEntity, RegionKey};
+    PrintEntity {
+        entity_id: 0,
+        path: ExtrusionPath3D {
+            points: vec![
+                Point3WithWidth {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.2,
+                    width: 0.4,
+                    flow_factor: 0.0,
+                    overhang_quartile: None,
+                    dist_to_top_mm: 0.0,
+                    overhang_distance_mm: None,
+                },
+                Point3WithWidth {
+                    x: length_mm,
+                    y: 0.0,
+                    z: 0.2,
+                    width: 0.4,
+                    flow_factor: 1.0,
+                    overhang_quartile: None,
+                    dist_to_top_mm: 0.0,
+                    overhang_distance_mm: None,
+                },
+            ],
+            role: role.clone(),
+            speed_factor: 1.0,
+            tool_index: Some(tool_index),
+            order_lock: None,
+        },
+        role,
+        tool_index,
+        region_key: RegionKey {
+            global_layer_index: 0,
+            object_id: "part".to_string(),
+            region_id: 0,
+            variant_chain: Vec::new(),
+        },
+        topo_order: 0,
+    }
+}
+
+#[test]
+fn flush_into_infill_support_and_objects_absorb_purge_volume() {
+    // 200 mm of 0.4 mm x 0.2 mm extrusion = 16 mm³ > 10 mm³ default purge volume.
+    for (flag, role) in [
+        ("flush_into_infill", ExtrusionRole::SparseInfill),
+        ("flush_into_support", ExtrusionRole::SupportMaterial),
+        ("flush_into_objects", ExtrusionRole::OuterWall),
+    ] {
+        let mut map = HashMap::new();
+        map.insert("wipe_tower_enabled".to_string(), ConfigValue::Bool(true));
+        map.insert("wipe_tower_x".to_string(), ConfigValue::Float(100.0));
+        map.insert("wipe_tower_y".to_string(), ConfigValue::Float(100.0));
+        map.insert("wipe_tower_width".to_string(), ConfigValue::Float(20.0));
+        map.insert("wipe_tower_purge_volume".to_string(), ConfigValue::Float(10.0));
+        map.insert("line_width".to_string(), ConfigValue::Float(0.4));
+        map.insert("retract_length".to_string(), ConfigValue::Float(2.0));
+        map.insert(flag.to_string(), ConfigValue::Bool(true));
+        let cfg = ConfigView::from_declared(&map, map.keys().map(|k| k.as_str()));
+        let wt = WipeTower::from_config(&cfg).unwrap();
+
+        let mut layer = make_layer(0, 0.2, vec![tool_change(0, 0, 1)]);
+        layer.ordered_entities = vec![
+            make_extrusion_entity(0, ExtrusionRole::OuterWall, 10.0),
+            make_extrusion_entity(1, role.clone(), 200.0),
+        ];
+        let mut layers = vec![layer];
+        wt.process(&mut layers).unwrap();
+
+        let wipe_count = layers[0]
+            .ordered_entities
+            .iter()
+            .filter(|e| e.role == ExtrusionRole::WipeTower)
+            .count();
+        assert_eq!(
+            wipe_count, 0,
+            "{flag}: 16 mm³ of {role:?} should fully absorb 10 mm³ purge"
+        );
+    }
+}

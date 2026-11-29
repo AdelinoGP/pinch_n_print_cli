@@ -113,6 +113,27 @@ description = "Retract length in mm before tool change"
 # ADR-0069: retraction is per tool, so tool scope stays statable.
 denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
 
+[config.schema.flush_into_infill]
+type    = "bool"
+default = false
+display = "Flush Into Infill"
+group   = "Wipe Tower"
+description = "Absorb tool-change purge volume into sparse/internal infill of the incoming tool."
+
+[config.schema.flush_into_support]
+type    = "bool"
+default = false
+display = "Flush Into Support"
+group   = "Wipe Tower"
+description = "Absorb tool-change purge volume into support extrusions of the incoming tool."
+
+[config.schema.flush_into_objects]
+type    = "bool"
+default = false
+display = "Flush Into Objects"
+group   = "Wipe Tower"
+description = "Absorb tool-change purge volume into object extrusions of the incoming tool."
+
 [config.schema.belt_printer]
 type          = "bool"
 display       = "Belt Printer"
