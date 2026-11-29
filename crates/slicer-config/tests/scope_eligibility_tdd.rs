@@ -78,6 +78,15 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     "belt_support_floor_offset",
     "belt_frame_tilt_angle",
     "belt_z_shift",
+    // Ticket 09 (P1.1) IMEX multi-gantry machine-frame keys, also `HOST_RUNTIME_KEYS`.
+    "is_imex",
+    "imex_gantry_count",
+    "imex_tools_per_gantry",
+    "imex_tool_layout",
+    "imex_nozzle_clearance_x",
+    "imex_mode_names",
+    "imex_mode_active_tools",
+    "imex_mode_gcodes",
 ];
 
 /// AC-1 tool-capable roster: a per-tool statement is meaningful, so the tool

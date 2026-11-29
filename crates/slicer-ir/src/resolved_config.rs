@@ -537,6 +537,18 @@ impl ResolvedConfig {
     ) -> Result<BeltConfig, BeltConfigError> {
         parse_belt_config(get)
     }
+
+    /// Build an [`crate::ImexConfig`] from this resolved config's extension carrier (ticket 09).
+    pub fn imex_config(&self) -> Result<crate::ImexConfig, crate::ImexError> {
+        crate::imex::parse_imex_config(|key| self.extensions.get(key))
+    }
+
+    /// Build an [`crate::ImexConfig`] from a pre-resolution config source map (ticket 09).
+    pub fn imex_config_from_source(
+        source: &std::collections::HashMap<String, ConfigValue>,
+    ) -> Result<crate::ImexConfig, crate::ImexError> {
+        crate::imex::parse_imex_config(|key| source.get(key))
+    }
 }
 
 /// Parse the ten P2.1 belt keys from a key lookup (ticket 10).
@@ -2335,6 +2347,96 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
             omit_from_config_block: true,
             ..HostKeyMeta::NONE
         },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    // IMEX / iXex multi-gantry printer keys (ticket 09, P1.1). Carried in
+    // `extensions` for the same frozen-fixture reason as the belt keys; all
+    // are printer-scoped machine-frame keys. `printer_extruder_id` is shared
+    // with belt and declared above.
+    HostRuntimeKey {
+        key: "is_imex",
+        field_type: "bool",
+        scope: SCOPE_PRINTER,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "imex_gantry_count",
+        field_type: "int",
+        scope: SCOPE_PRINTER,
+        default: Some("1"),
+        meta: HostKeyMeta {
+            min: Some(1.0),
+            max: Some(2.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "imex_tools_per_gantry",
+        field_type: "int",
+        scope: SCOPE_PRINTER,
+        default: Some("2"),
+        meta: HostKeyMeta {
+            min: Some(1.0),
+            max: Some(4.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "imex_tool_layout",
+        field_type: "string",
+        scope: SCOPE_PRINTER,
+        default: Some("front-left"),
+        meta: HostKeyMeta {
+            values: crate::imex::IMEX_TOOL_LAYOUT_VALUES,
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "imex_nozzle_clearance_x",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("30.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "imex_mode_names",
+        field_type: "string-list",
+        scope: SCOPE_PRINTER,
+        default: Some(""),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "imex_mode_active_tools",
+        field_type: "string-list",
+        scope: SCOPE_PRINTER,
+        default: Some(""),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "imex_mode_gcodes",
+        field_type: "string-list",
+        scope: SCOPE_PRINTER,
+        default: Some(""),
+        meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
     },
@@ -5067,6 +5169,15 @@ mod scope_eligibility_tests {
         "belt_support_floor_offset",
         "belt_frame_tilt_angle",
         "belt_z_shift",
+        // Ticket 09 (P1.1) IMEX multi-gantry keys (HOST_RUNTIME_KEYS rows).
+        "is_imex",
+        "imex_gantry_count",
+        "imex_tools_per_gantry",
+        "imex_tool_layout",
+        "imex_nozzle_clearance_x",
+        "imex_mode_names",
+        "imex_mode_active_tools",
+        "imex_mode_gcodes",
     ];
 
     /// AC-1 tool-capable host keys (the module-only `nozzle_diameter` is
@@ -5378,5 +5489,42 @@ mod belt_schema_tests {
         cfg.extensions.insert("belt_printer".into(), ConfigValue::Bool(true));
         let belt = cfg.belt_config().expect("unset tilt follows the belt angle");
         assert_eq!(belt.tilt, 0.0);
+    }
+}
+
+/// Ticket 09 (P0.2 / P1.1): every IMEX host key plus `printer_extruder_id` is
+/// declared on the host channel with its P1.1 wire type, default, and `printer`
+/// scope.
+#[cfg(test)]
+mod imex_schema_tests {
+    use super::*;
+
+    const IMEX_KEYS: &[(&str, &str, Option<&str>)] = &[
+        ("is_imex", "bool", Some("false")),
+        ("imex_gantry_count", "int", Some("1")),
+        ("imex_tools_per_gantry", "int", Some("2")),
+        ("imex_tool_layout", "string", Some("front-left")),
+        ("imex_nozzle_clearance_x", "float", Some("30.0")),
+        ("imex_mode_names", "string-list", Some("")),
+        ("imex_mode_active_tools", "string-list", Some("")),
+        ("imex_mode_gcodes", "string-list", Some("")),
+        ("printer_extruder_id", "int-list", Some("1")),
+    ];
+
+    #[test]
+    fn host_schema_declares_every_imex_key_with_type_default_and_scope() {
+        for (key, field_type, default) in IMEX_KEYS {
+            let row = HOST_RUNTIME_KEYS
+                .iter()
+                .find(|r| r.key == *key)
+                .unwrap_or_else(|| panic!("{key} is not declared in HOST_RUNTIME_KEYS"));
+            assert_eq!(row.field_type, *field_type, "{key} wire type mismatch");
+            assert_eq!(row.default, *default, "{key} default mismatch");
+            assert_eq!(row.scope, SCOPE_PRINTER, "{key} scope must be printer");
+            assert_eq!(
+                row.denied_scopes, WHOLE_PRINT_ONLY_SCOPES,
+                "{key} must deny narrower scopes"
+            );
+        }
     }
 }

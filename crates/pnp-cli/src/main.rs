@@ -722,6 +722,16 @@ fn main() {
                     config_overrides.insert(key, value);
                 }
             }
+            // Seed `<plate>` metadata from `Metadata/model_settings.config` (ticket 09, P1.0).
+            // Plate metadata overrides project-level defaults, while explicit `--config` wins over both.
+            if let Some(plate_meta) = slicer_model_io::read_3mf_plate_metadata(&model) {
+                for (key, value) in plate_meta {
+                    if key == "thumbnail_path" {
+                        continue;
+                    }
+                    config_overrides.insert(key, slicer_ir::ConfigValue::String(value));
+                }
+            }
             let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let signal_cancel_flag = cancel_flag.clone();
             if let Err(e) = ctrlc::set_handler(move || {

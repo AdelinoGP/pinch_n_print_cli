@@ -14,6 +14,8 @@
 
 /// Belt-printer kinematics (ticket 10, P2.2/P2.3).
 pub mod belt;
+/// IMEX / iXex multi-gantry parallel printing (ticket 09, P1.0–P1.3).
+pub mod imex;
 pub mod config_schema;
 pub mod entity_id;
 /// Feedrate computation and configuration.
@@ -30,6 +32,7 @@ pub mod validation;
 pub use config_schema::{ConfigFieldEntry, ConfigSchema};
 pub use entity_id::LayerEntityIdGen;
 pub use feedrate::FeedrateConfig;
+pub use imex::{ImexConfig, ImexError, ImexMode, ImexPlan, ImexRole, ImexToolLayout};
 pub use polygon_predicate::{point_in_contour_winding, point_in_polygon_winding};
 pub use prepared_regions::PreparedRegionData;
 pub use resolved_config::{

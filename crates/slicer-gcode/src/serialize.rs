@@ -90,6 +90,9 @@ pub struct DefaultGCodeSerializer {
     manual_filament_change: bool,
     /// Decimal places for XYZ coordinate values in serialized GCode (default 3).
     gcode_xy_decimals: u32,
+    /// Optional IMEX mode activation G-code emitted once before
+    /// `machine_start_gcode` and the first `T<n>` (ticket 09, P1.2).
+    imex_mode_gcode: Option<String>,
 }
 
 impl DefaultGCodeSerializer {
@@ -118,7 +121,15 @@ impl DefaultGCodeSerializer {
             support_line_width: 0.4,
             manual_filament_change: false,
             gcode_xy_decimals: 3,
+            imex_mode_gcode: None,
         }
+    }
+
+    /// Sets the IMEX mode activation G-code emitted once before
+    /// `machine_start_gcode` and the first `T<n>` (ticket 09, P1.2).
+    pub fn with_imex_mode_gcode(mut self, gcode: Option<String>) -> Self {
+        self.imex_mode_gcode = gcode.filter(|s| !s.trim().is_empty());
+        self
     }
 
     /// Sets the G-code dialect used for flavor-specific commands.
@@ -1144,12 +1155,30 @@ impl GCodeSerializer for DefaultGCodeSerializer {
             self.support_line_width,
         );
 
+        let imex_prefix = self
+            .imex_mode_gcode
+            .as_deref()
+            .map(|s| {
+                let mut block = String::with_capacity(s.len() + 2);
+                for line in s.lines() {
+                    let trimmed = line.trim_end();
+                    if !trimmed.is_empty() {
+                        block.push_str(trimmed);
+                        block.push('\n');
+                    }
+                }
+                block
+            })
+            .unwrap_or_default();
+
         let commands = &gcode_ir.commands;
         if commands.len() < Self::PARALLEL_THRESHOLD {
-            let mut output =
-                String::with_capacity(header.len() + widths.len() + commands.len() * 44);
+            let mut output = String::with_capacity(
+                header.len() + widths.len() + imex_prefix.len() + commands.len() * 44,
+            );
             output.push_str(&header);
             output.push_str(&widths);
+            output.push_str(&imex_prefix);
             self.serialize_commands_chunk(commands, 0.0, &mut output);
             return Ok(output);
         }
@@ -1176,11 +1205,14 @@ impl GCodeSerializer for DefaultGCodeSerializer {
             })
             .collect();
 
-        let total_len: usize =
-            header.len() + widths.len() + chunk_strings.iter().map(String::len).sum::<usize>();
+        let total_len: usize = header.len()
+            + widths.len()
+            + imex_prefix.len()
+            + chunk_strings.iter().map(String::len).sum::<usize>();
         let mut output = String::with_capacity(total_len);
         output.push_str(&header);
         output.push_str(&widths);
+        output.push_str(&imex_prefix);
         for chunk in chunk_strings {
             output.push_str(&chunk);
         }

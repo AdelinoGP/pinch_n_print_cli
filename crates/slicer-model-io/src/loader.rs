@@ -1293,6 +1293,15 @@ pub fn read_3mf_project_settings(path: &Path) -> Option<HashMap<String, ConfigVa
     Some(parse_project_settings_json(&text))
 }
 
+/// Read `<plate>` metadata key-value pairs from a 3MF's `Metadata/model_settings.config`
+/// sidecar (ticket 09, P1.0). Returns `None` when the file is not a readable 3MF.
+pub fn read_3mf_plate_metadata(path: &Path) -> Option<std::collections::BTreeMap<String, String>> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut archive = zip::ZipArchive::new(BufReader::new(file)).ok()?;
+    let sidecar = parse_3mf_sidecar(&mut archive);
+    Some(sidecar.plate_metadata)
+}
+
 /// Parse `project_settings.config` JSON text into a `HashMap<String, ConfigValue>`.
 ///
 /// Every JSON value is converted without assigning declared types: string

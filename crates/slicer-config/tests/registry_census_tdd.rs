@@ -245,7 +245,7 @@ fn assembled_real_registry() -> slicer_config::ConfigSchemaRegistry {
 
 #[test]
 fn host_runtime_rows_are_exact() {
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 43);
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 51);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -379,6 +379,15 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "belt_support_floor_offset",
             "belt_frame_tilt_angle",
             "belt_z_shift",
+            // Ticket 09 (P1.1): IMEX multi-gantry printer keys.
+            "is_imex",
+            "imex_gantry_count",
+            "imex_tools_per_gantry",
+            "imex_tool_layout",
+            "imex_nozzle_clearance_x",
+            "imex_mode_names",
+            "imex_mode_active_tools",
+            "imex_mode_gcodes",
         ]
     );
 

@@ -259,6 +259,9 @@ pub struct DefaultGCodeEmitter {
     /// `true` = relative-E mode (M83); `false` = absolute-E mode (M82).
     /// Must match the `DefaultGCodeSerializer`'s extrusion-mode setting.
     relative: bool,
+    /// Resolved IMEX parallel-printing execution plan (ticket 09, P1.2).
+    /// Inactive (`ImexPlan::disabled()`) for non-IMEX printers.
+    imex_plan: slicer_ir::ImexPlan,
 }
 
 impl DefaultGCodeEmitter {
@@ -274,6 +277,7 @@ impl DefaultGCodeEmitter {
             tool_configs: std::collections::BTreeMap::new(),
             flavor: GcodeFlavor::Marlin,
             relative: true,
+            imex_plan: slicer_ir::ImexPlan::disabled(),
         }
     }
 
@@ -287,7 +291,14 @@ impl DefaultGCodeEmitter {
             tool_configs: std::collections::BTreeMap::new(),
             flavor: GcodeFlavor::Marlin,
             relative: true,
+            imex_plan: slicer_ir::ImexPlan::disabled(),
         }
+    }
+
+    /// Attaches a resolved IMEX parallel-printing plan (ticket 09, P1.2).
+    pub fn with_imex_plan(mut self, plan: slicer_ir::ImexPlan) -> Self {
+        self.imex_plan = plan;
+        self
     }
 
     /// Attaches per-tool/extruder config overlays (`tool_config:<idx>:<key>`),
@@ -1353,6 +1364,13 @@ impl DefaultGCodeEmitter {
                 [xmax, ymax, f64::from(belt.printable_height)],
             )
             .map_err(GCodeEmitError::Emit)?;
+        }
+        // IMEX parallel printing (ticket 09, P1.2): emit explicit primary tool,
+        // copy/mirror secondary passes with zone transforms, and strip inactive
+        // heaters. Runs before the estimator so print time and filament totals
+        // include the active secondary heads. `is_imex = false` is a no-op.
+        if self.imex_plan.active {
+            slicer_ir::imex::apply_imex_to_gcode(&mut gcode_ir, &self.imex_plan);
         }
         let (estimate, elapsed) =
             crate::estimator::estimate_print_with_elapsed(&gcode_ir, &limits, &tool_diameters);
