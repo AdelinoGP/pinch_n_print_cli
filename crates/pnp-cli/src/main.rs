@@ -1094,7 +1094,7 @@ fn place_model_on_bed(
             object.world_z_extent = extent;
         }
     }
-    warn_if_off_bed(&mesh, &bed_shape);
+    warn_if_off_bed(&mesh, &bed_shape, belt_infinite_y(config_path));
     mesh
 }
 
@@ -1105,8 +1105,15 @@ fn place_model_on_bed(
 /// silently and prints off the bed. Warn rather than fail: `bed_shape` falls
 /// back to a 250 x 250 default when unconfigured, and refusing to slice on an
 /// unconfigured bed would be worse than printing a warning.
-fn warn_if_off_bed(mesh: &slicer_ir::MeshIR, bed_shape: &[f64]) {
+///
+/// On a belt printer with `belt_printer_infinite_y` the belt direction (bed Y)
+/// is unbounded, so only an X overflow is reported.
+fn warn_if_off_bed(mesh: &slicer_ir::MeshIR, bed_shape: &[f64], infinite_y: bool) {
     if let Some((over_x, over_y)) = slicer_model_io::bed_overflow_mm(mesh, bed_shape) {
+        let over_y = if infinite_y { 0.0 } else { over_y };
+        if over_x <= 0.0 && over_y <= 0.0 {
+            return;
+        }
         eprintln!(
             "warning: model extends past the print bed by {over_x:.2} mm in X and              {over_y:.2} mm in Y; slicing anyway, but the print will not fit"
         );
@@ -1134,6 +1141,25 @@ fn parse_printable_area(value: &serde_json::Value) -> Option<Vec<f64>> {
         }
     }
     Some(out)
+}
+
+/// Whether the `--config` JSON selects a belt printer with an unbounded belt
+/// axis (`belt_printer` and `belt_printer_infinite_y`, the latter defaulting
+/// to `true` as in Orca).
+fn belt_infinite_y(config_path: Option<&std::path::Path>) -> bool {
+    let Some(value) = config_path
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+    else {
+        return false;
+    };
+    let flag = |key: &str, default: bool| match value.get(key) {
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(serde_json::Value::Number(n)) => n.as_f64().is_some_and(|v| v != 0.0),
+        Some(serde_json::Value::String(s)) => s == "1" || s == "true",
+        _ => default,
+    };
+    flag("belt_printer", false) && flag("belt_printer_infinite_y", true)
 }
 
 /// `printable_area` from the `--config` JSON, falling back to the resolved default.

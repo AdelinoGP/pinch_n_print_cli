@@ -1743,17 +1743,23 @@ fn run_slice_shared(
             .or_insert_with(|| value.clone());
     }
 
-    // Belt printers (ticket 10, P2.2): the forward rotation is the only
-    // mesh-side transform, and it must be composed before config resolution —
-    // `resolve_runtime_scopes` bakes per-object heights and layer Z tops from
-    // the mesh extents. Read the belt keys from the raw source (with Orca
-    // defaults) and rotate the mesh here; `belt_printer = 0` is a no-op.
+    // Belt printers (ticket 10, P2.2): rotate the plate into the slicing frame
+    // and lift it so the belt floor starts at Z = 0. This must happen before
+    // config resolution — `resolve_runtime_scopes` bakes per-object heights
+    // and layer Z tops from the mesh extents. The lift is host-computed and
+    // published as `belt_z_shift` (overwriting any stray user value) so the
+    // emitter's back-transform and the belt-floor-aware modules read the same
+    // frame. `belt_printer = 0` is a no-op.
     let mesh_ir = {
         let belt = belt_config_from_source(&config_source)
             .map_err(|e| SliceRunError(format!("{e}")))?;
         if belt.belt_printer {
             let mut owned = (*mesh_ir).clone();
-            slicer_ir::belt::apply_forward_transform(&mut owned, &belt);
+            let z_shift = slicer_ir::belt::apply_forward_transform(&mut owned, &belt);
+            config_source.insert(
+                "belt_z_shift".to_string(),
+                ConfigValue::Float(f64::from(z_shift)),
+            );
             Arc::new(owned)
         } else {
             mesh_ir

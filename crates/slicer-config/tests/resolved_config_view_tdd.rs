@@ -443,6 +443,10 @@ fn config_block_map_is_registry_driven() {
         "thumbnail_path".to_owned(),
         ConfigValue::String("/tmp/plate.png".to_owned()),
     );
+    // The host-computed belt lift (ticket 10) is a runtime-row extension too.
+    resolved
+        .extensions
+        .insert("belt_z_shift".to_owned(), ConfigValue::Float(73.25));
     resolved
         .extensions
         .insert("undeclared_extension".to_owned(), ConfigValue::Float(9.0));
@@ -477,6 +481,7 @@ fn config_block_map_is_registry_driven() {
     // Concrete, independently stated properties so a bug in the generic
     // projection above cannot pass both checks.
     for key in [
+        "belt_z_shift",
         "mmu_segmented_region_max_width",
         "mmu_segmented_region_interlocking_depth",
         "mmu_segmented_region_interlocking_beam",
@@ -509,6 +514,7 @@ fn config_block_map_is_registry_driven() {
     assert_eq!(
         omitted,
         [
+            "belt_z_shift",
             "mmu_segmented_region_interlocking_beam",
             "mmu_segmented_region_interlocking_depth",
             "mmu_segmented_region_max_width",

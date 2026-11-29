@@ -245,7 +245,7 @@ fn assembled_real_registry() -> slicer_config::ConfigSchemaRegistry {
 
 #[test]
 fn host_runtime_rows_are_exact() {
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 36);
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 37);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -370,6 +370,8 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "gcode_remap_z",
             "printable_height",
             "printer_extruder_id",
+            // Host-computed plate lift (ticket 10 re-open), never user-set.
+            "belt_z_shift",
         ]
     );
 
@@ -456,6 +458,7 @@ fn host_runtime_belt_rows_carry_p21_types_scopes_and_defaults() {
         ("gcode_remap_z", "string", Some("pos_z")),
         ("printable_height", "float", Some("100")),
         ("printer_extruder_id", "int-list", Some("1")),
+        ("belt_z_shift", "float", Some("0")),
     ];
     for (offset, (key, field_type, default)) in expected.iter().enumerate() {
         let row = &HOST_RUNTIME_KEYS[17 + offset];

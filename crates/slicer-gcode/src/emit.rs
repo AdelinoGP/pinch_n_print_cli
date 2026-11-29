@@ -1301,38 +1301,22 @@ impl DefaultGCodeEmitter {
         };
         // Belt printers (ticket 10, P2.3): rewrite emitted coordinates
         // through back-transform → remap → machine frame, in upstream's
-        // `BeltKinematics::to_machine` order. `belt_printer = 0` is a no-op.
-        // `printable_area` max feeds the `rev_*` offset (bed frame, pre-shear).
-        if let Ok(belt) = self.resolved_config.belt_config() {
-            if belt.belt_printer {
-                // printable_area is [x0,y0,x1,y1] (or a polygon); the rev_*
-                // offset uses the X/Y max.
-                let map = self.resolved_config.to_config_map();
-                let area = match map.get("printable_area") {
-                    Some(slicer_ir::ConfigValue::List(items)) => items
-                        .iter()
-                        .filter_map(|v| match v {
-                            slicer_ir::ConfigValue::Float(f) => Some(*f),
-                            slicer_ir::ConfigValue::Int(i) => Some(*i as f64),
-                            _ => None,
-                        })
-                        .collect::<Vec<f64>>(),
-                    _ => Vec::new(),
-                };
-                let (xmax, ymax) = if area.len() >= 4 {
-                    (area[2], area[3])
-                } else {
-                    (
-                        area.iter().copied().fold(0.0, f64::max),
-                        area.iter().copied().fold(0.0, f64::max),
-                    )
-                };
-                slicer_ir::belt::apply_to_gcode(
-                    &mut gcode_ir,
-                    &belt,
-                    [xmax, ymax, f64::from(belt.printable_height)],
-                );
-            }
+        // `BeltKinematics::to_machine` order. The `rev_*` offset uses the
+        // bed max from the full `bed_shape` polygon (bed frame, pre-shear).
+        // `belt_printer = 0` is a no-op. Runs before the estimator, so the
+        // time estimate measures the machine-frame motion the firmware runs.
+        let belt = self
+            .resolved_config
+            .belt_config()
+            .map_err(|e| GCodeEmitError::Emit(e.to_string()))?;
+        if belt.belt_printer {
+            let [xmax, ymax] = slicer_ir::belt::bed_max_xy(&self.resolved_config.bed_shape);
+            slicer_ir::belt::apply_to_gcode(
+                &mut gcode_ir,
+                &belt,
+                [xmax, ymax, f64::from(belt.printable_height)],
+            )
+            .map_err(GCodeEmitError::Emit)?;
         }
         let (estimate, elapsed) =
             crate::estimator::estimate_print_with_elapsed(&gcode_ir, &limits, &tool_diameters);

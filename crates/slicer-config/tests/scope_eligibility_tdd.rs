@@ -71,6 +71,7 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     "gcode_remap_z",
     "printable_height",
     "printer_extruder_id",
+    "belt_z_shift",
 ];
 
 /// AC-1 tool-capable roster: a per-tool statement is meaningful, so the tool

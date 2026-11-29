@@ -599,6 +599,7 @@ fn parse_belt_config<'a>(
     let remap_y = string_of("gcode_remap_y", "pos_y")?;
     let remap_z = string_of("gcode_remap_z", "pos_z")?;
     let printable_height = float_of("printable_height", 100.0)?;
+    let z_shift = float_of("belt_z_shift", 0.0)?;
     let extruder_ids = match get("printer_extruder_id") {
             None => vec![1],
             Some(ConfigValue::List(items)) => items
@@ -649,6 +650,7 @@ fn parse_belt_config<'a>(
         remap_z,
         printable_height,
         extruder_ids,
+        z_shift,
     })
 }
 
@@ -675,6 +677,9 @@ pub struct BeltConfig {
     pub printable_height: f32,
     /// `printer_extruder_id`: physical tool id per nozzle.
     pub extruder_ids: Vec<i64>,
+    /// `belt_z_shift`: host-computed plate-wide slicing-frame lift (mm),
+    /// added after the forward rotation and removed first by `to_machine`.
+    pub z_shift: f32,
 }
 
 /// Belt configuration errors naming the offending key.
@@ -688,6 +693,15 @@ pub enum BeltConfigError {
         expected: &'static str,
         /// Supplied variant name.
         actual: String,
+    },
+    /// An enum-valued key carries a value outside its accepted set. Without
+    /// this, an unknown remap would silently read as the identity axis and
+    /// print the part in the wrong machine frame.
+    UnknownValue {
+        /// The config key.
+        key: String,
+        /// The rejected value.
+        value: String,
     },
     /// `build_plate_tilt_x` is non-zero and disagrees with the belt angle.
     TiltMismatch {
@@ -704,6 +718,9 @@ impl std::fmt::Display for BeltConfigError {
             Self::TypeMismatch { key, expected, actual } => {
                 write!(f, "config key '{key}': expected {expected}, got {actual}")
             }
+            Self::UnknownValue { key, value } => {
+                write!(f, "config key '{key}': unknown value '{value}'")
+            }
             Self::TiltMismatch { tilt, angle } => write!(
                 f,
                 "build_plate_tilt_x={tilt} disagrees with belt_slice_rotation_angle={angle}: \
@@ -719,6 +736,20 @@ impl std::error::Error for BeltConfigError {}
 /// `build_plate_tilt_x` must agree with it within 0.01° or this is an error
 /// naming both keys. Zero means "unset" and follows the belt angle.
 fn validate_belt_config(config: &BeltConfig) -> Result<BeltConfig, BeltConfigError> {
+    let enum_checks: [(&str, &str, &[&str]); 4] = [
+        ("belt_slice_rotation", &config.rotation_axis, BELT_ROTATION_AXIS_VALUES),
+        ("gcode_remap_x", &config.remap_x, BELT_REMAP_VALUES),
+        ("gcode_remap_y", &config.remap_y, BELT_REMAP_VALUES),
+        ("gcode_remap_z", &config.remap_z, BELT_REMAP_VALUES),
+    ];
+    for (key, value, accepted) in enum_checks {
+        if !accepted.contains(&value) {
+            return Err(BeltConfigError::UnknownValue {
+                key: key.to_string(),
+                value: value.to_string(),
+            });
+        }
+    }
     if config.belt_printer
         && config.tilt.abs() > f32::EPSILON
         && (config.tilt - config.rotation_angle).abs() > 0.01
@@ -1686,6 +1717,14 @@ pub const WHOLE_PRINT_ONLY_SCOPES: &[&str] = &[
 /// else below object scope.
 pub const TOOL_CAPABLE_SCOPES: &[&str] = &["object", "layer_range", "modifier", "paint_semantic"];
 
+/// Accepted `gcode_remap_*` values (Orca's `RemapAxis` enum spelling).
+pub const BELT_REMAP_VALUES: &[&str] = &[
+    "pos_x", "pos_y", "pos_z", "neg_x", "neg_y", "neg_z", "rev_x", "rev_y", "rev_z",
+];
+
+/// Accepted `belt_slice_rotation` values (Orca's `BeltRotationAxis` spelling).
+pub const BELT_ROTATION_AXIS_VALUES: &[&str] = &["none", "x", "y", "z"];
+
 /// Static config keys read directly by host runtime code.
 ///
 /// The first three rows predate packet 06; the remaining rows are the
@@ -2038,7 +2077,10 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         field_type: "string",
         scope: SCOPE_PRINTER,
         default: Some("x"),
-        meta: HostKeyMeta::NONE,
+        meta: HostKeyMeta {
+            values: BELT_ROTATION_AXIS_VALUES,
+            ..HostKeyMeta::NONE
+        },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
     },
@@ -2071,7 +2113,10 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         field_type: "string",
         scope: SCOPE_PRINTER,
         default: Some("pos_x"),
-        meta: HostKeyMeta::NONE,
+        meta: HostKeyMeta {
+            values: BELT_REMAP_VALUES,
+            ..HostKeyMeta::NONE
+        },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
     },
@@ -2080,7 +2125,10 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         field_type: "string",
         scope: SCOPE_PRINTER,
         default: Some("pos_y"),
-        meta: HostKeyMeta::NONE,
+        meta: HostKeyMeta {
+            values: BELT_REMAP_VALUES,
+            ..HostKeyMeta::NONE
+        },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
     },
@@ -2089,7 +2137,10 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         field_type: "string",
         scope: SCOPE_PRINTER,
         default: Some("pos_z"),
-        meta: HostKeyMeta::NONE,
+        meta: HostKeyMeta {
+            values: BELT_REMAP_VALUES,
+            ..HostKeyMeta::NONE
+        },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
     },
@@ -2108,6 +2159,27 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         scope: SCOPE_PRINTER,
         default: Some("1"),
         meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    // Host-computed, never user-set: the plate-wide lift that puts the lowest
+    // belt-floor point under the rotated scene at slicing Z = 0 (ticket 10).
+    // `run_slice_shared` writes it into the config source after the forward
+    // rotation so every consumer — the emitter's back-transform and the
+    // belt-floor-aware modules — reads the one value. Omitted from the
+    // CONFIG_BLOCK like `thumbnail_path`: it describes this slice, not a setting.
+    HostRuntimeKey {
+        key: "belt_z_shift",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("0"),
+        meta: HostKeyMeta {
+            description: Some(
+                "Host-computed slicing-frame lift for belt printers; not a user setting.",
+            ),
+            omit_from_config_block: true,
+            ..HostKeyMeta::NONE
+        },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
     },
@@ -4772,6 +4844,7 @@ mod config_map_parity_tests {
         assert_eq!(
             omitted,
             [
+                "belt_z_shift",
                 "mmu_segmented_region_interlocking_beam",
                 "mmu_segmented_region_interlocking_depth",
                 "mmu_segmented_region_max_width",
@@ -4832,6 +4905,7 @@ mod scope_eligibility_tests {
         "gcode_remap_z",
         "printable_height",
         "printer_extruder_id",
+        "belt_z_shift",
     ];
 
     /// AC-1 tool-capable host keys (the module-only `nozzle_diameter` is
@@ -4953,6 +5027,7 @@ mod belt_schema_tests {
         ("gcode_remap_z", "string", Some("pos_z")),
         ("printable_height", "float", Some("100")),
         ("printer_extruder_id", "int-list", Some("1")),
+        ("belt_z_shift", "float", Some("0")),
     ];
 
     fn belt_row(key: &str) -> (String, String, Option<String>, String, &'static [&'static str]) {
@@ -5056,6 +5131,30 @@ mod belt_schema_tests {
             message.contains("build_plate_tilt_x") && message.contains("belt_slice_rotation_angle"),
             "the error must name both keys, got: {message}"
         );
+    }
+
+    #[test]
+    fn unknown_remap_or_axis_is_refused_by_name() {
+        for (key, value) in [("gcode_remap_y", "pos_w"), ("belt_slice_rotation", "xy")] {
+            let mut cfg = ResolvedConfig::default();
+            cfg.extensions.insert(key.into(), ConfigValue::String(value.into()));
+            let err = cfg.belt_config().expect_err("an unknown enum value must not read as identity");
+            assert_eq!(
+                err,
+                BeltConfigError::UnknownValue {
+                    key: key.into(),
+                    value: value.into()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn belt_z_shift_reads_from_the_host_carrier() {
+        let mut cfg = ResolvedConfig::default();
+        cfg.extensions.insert("belt_z_shift".into(), ConfigValue::Float(12.5));
+        assert_eq!(cfg.belt_config().expect("valid").z_shift, 12.5);
+        assert_eq!(ResolvedConfig::default().belt_config().expect("valid").z_shift, 0.0);
     }
 
     #[test]
