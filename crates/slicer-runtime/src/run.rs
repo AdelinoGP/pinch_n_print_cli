@@ -1773,7 +1773,10 @@ fn run_slice_shared(
         if belt.belt_printer {
             let mut owned = (*mesh_ir).clone();
             if belt.purge_tower_enabled {
-                let bed_shape: Vec<f64> = match config_source.get("bed_shape") {
+                let bed_shape: Vec<f64> = match config_source
+                    .get("printable_area")
+                    .or_else(|| config_source.get("bed_shape"))
+                {
                     Some(ConfigValue::List(items)) => items
                         .iter()
                         .filter_map(|v| match v {
@@ -1784,7 +1787,10 @@ fn run_slice_shared(
                         .collect(),
                     _ => Vec::new(),
                 };
-                let purge_vol = match config_source.get("wipe_tower_purge_volume") {
+                let purge_vol = match config_source
+                    .get("prime_volume")
+                    .or_else(|| config_source.get("wipe_tower_purge_volume"))
+                {
                     Some(ConfigValue::Float(f)) => *f as f32,
                     Some(ConfigValue::Int(i)) => *i as f32,
                     _ => 10.0,

@@ -487,8 +487,6 @@ impl WipeTower {
             return Vec::new();
         }
 
-        let purge_volume = self.purge_volume_for(tc.from_tool, tc.to_tool);
-
         let region_key = RegionKey {
             global_layer_index,
             object_id: "__wipe_tower__".to_string(),
@@ -1172,8 +1170,20 @@ mod tests {
             WipeTower::from_config(&config_with_flush_matrix(1.0, &matrix)).expect("valid config");
 
         let tc = tool_change(0, 1);
-        let low_lines = scan_line_count(&low.generate_purge_paths(0.2, 0.2, 0, &tc));
-        let high_lines = scan_line_count(&high.generate_purge_paths(0.2, 0.2, 0, &tc));
+        let low_lines = scan_line_count(&low.generate_purge_paths(
+            0.2,
+            0.2,
+            0,
+            &tc,
+            low.purge_volume_for(tc.from_tool, tc.to_tool),
+        ));
+        let high_lines = scan_line_count(&high.generate_purge_paths(
+            0.2,
+            0.2,
+            0,
+            &tc,
+            high.purge_volume_for(tc.from_tool, tc.to_tool),
+        ));
 
         // cross_section = line_width * layer_height * tower_width = 0.4*0.2*60 = 4.8 mm^2.
         // depth = volume / cross_section; lines are spaced `line_width` apart
@@ -1208,8 +1218,20 @@ mod tests {
                 .expect("valid config");
 
         let tc = tool_change(0, 1);
-        let baseline_lines = scan_line_count(&baseline.generate_purge_paths(0.2, 0.2, 0, &tc));
-        let matrixed_lines = scan_line_count(&matrixed.generate_purge_paths(0.2, 0.2, 0, &tc));
+        let baseline_lines = scan_line_count(&baseline.generate_purge_paths(
+            0.2,
+            0.2,
+            0,
+            &tc,
+            baseline.purge_volume_for(tc.from_tool, tc.to_tool),
+        ));
+        let matrixed_lines = scan_line_count(&matrixed.generate_purge_paths(
+            0.2,
+            0.2,
+            0,
+            &tc,
+            matrixed.purge_volume_for(tc.from_tool, tc.to_tool),
+        ));
 
         assert!(
             matrixed_lines > baseline_lines,
@@ -1382,8 +1404,20 @@ mod tests {
         let grabbed = WipeTower::from_config(&config_with_grab_length(5.0)).expect("valid config");
 
         let tc = tool_change(0, 1);
-        let baseline_pairs = baseline.generate_purge_paths(0.2, 0.2, 0, &tc);
-        let grabbed_pairs = grabbed.generate_purge_paths(0.2, 0.2, 0, &tc);
+        let baseline_pairs = baseline.generate_purge_paths(
+            0.2,
+            0.2,
+            0,
+            &tc,
+            baseline.purge_volume_for(tc.from_tool, tc.to_tool),
+        );
+        let grabbed_pairs = grabbed.generate_purge_paths(
+            0.2,
+            0.2,
+            0,
+            &tc,
+            grabbed.purge_volume_for(tc.from_tool, tc.to_tool),
+        );
 
         let baseline_lines = scan_line_count(&baseline_pairs);
         let grabbed_lines = scan_line_count(&grabbed_pairs);
@@ -1408,8 +1442,20 @@ mod tests {
             WipeTower::from_config(&config_with_grab_and_prime(0.0, 3.0)).expect("valid config");
         let small_grabbed =
             WipeTower::from_config(&config_with_grab_and_prime(1.0, 3.0)).expect("valid config");
-        let baseline_prime = prime_length(&small_baseline.generate_purge_paths(0.2, 0.2, 0, &tc));
-        let grabbed_prime = prime_length(&small_grabbed.generate_purge_paths(0.2, 0.2, 0, &tc));
+        let baseline_prime = prime_length(&small_baseline.generate_purge_paths(
+            0.2,
+            0.2,
+            0,
+            &tc,
+            small_baseline.purge_volume_for(tc.from_tool, tc.to_tool),
+        ));
+        let grabbed_prime = prime_length(&small_grabbed.generate_purge_paths(
+            0.2,
+            0.2,
+            0,
+            &tc,
+            small_grabbed.purge_volume_for(tc.from_tool, tc.to_tool),
+        ));
         assert!(
             grabbed_prime < baseline_prime,
             "grab_length must shorten the prime entity: {} vs {}",

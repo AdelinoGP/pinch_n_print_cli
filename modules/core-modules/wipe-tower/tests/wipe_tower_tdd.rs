@@ -321,11 +321,11 @@ fn flush_into_infill_support_and_objects_absorb_purge_volume() {
         ("flush_into_objects", ExtrusionRole::OuterWall),
     ] {
         let mut map = HashMap::new();
-        map.insert("wipe_tower_enabled".to_string(), ConfigValue::Bool(true));
+        map.insert("enable_prime_tower".to_string(), ConfigValue::Bool(true));
         map.insert("wipe_tower_x".to_string(), ConfigValue::Float(100.0));
         map.insert("wipe_tower_y".to_string(), ConfigValue::Float(100.0));
-        map.insert("wipe_tower_width".to_string(), ConfigValue::Float(20.0));
-        map.insert("wipe_tower_purge_volume".to_string(), ConfigValue::Float(10.0));
+        map.insert("prime_tower_width".to_string(), ConfigValue::Float(20.0));
+        map.insert("prime_volume".to_string(), ConfigValue::Float(10.0));
         map.insert("line_width".to_string(), ConfigValue::Float(0.4));
         map.insert("retract_length".to_string(), ConfigValue::Float(2.0));
         map.insert(flag.to_string(), ConfigValue::Bool(true));

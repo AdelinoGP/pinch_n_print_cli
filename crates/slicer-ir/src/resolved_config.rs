@@ -507,7 +507,11 @@ impl ResolvedConfig {
     /// more than 0.01° is returned as an error naming both keys (P2.4):
     /// silently picking one would tilt the wrong frame.
     pub fn belt_config(&self) -> Result<BeltConfig, BeltConfigError> {
-        parse_belt_config(&|key| self.extensions.get(key))
+        let mut cfg = parse_belt_config(&|key| self.extensions.get(key))?;
+        if !self.extensions.contains_key("printable_height") {
+            cfg.printable_height = self.printable_height;
+        }
+        Ok(cfg)
     }
 
     /// Build a [`BeltConfig`] from a pre-resolution config source map (ticket 10).
@@ -613,7 +617,7 @@ fn parse_belt_config<'a>(
     let remap_x = string_of("gcode_remap_x", "pos_x")?;
     let remap_y = string_of("gcode_remap_y", "pos_y")?;
     let remap_z = string_of("gcode_remap_z", "pos_z")?;
-    let printable_height = float_of("printable_height", 100.0)?;
+    let printable_height = float_of("printable_height", 250.0)?;
     let z_shift = float_of("belt_z_shift", 0.0)?;
     let extruder_ids = match get("printer_extruder_id") {
             None => vec![1],
@@ -2231,15 +2235,6 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
             values: BELT_REMAP_VALUES,
             ..HostKeyMeta::NONE
         },
-        selector: false,
-        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
-    },
-    HostRuntimeKey {
-        key: "printable_height",
-        field_type: "float",
-        scope: SCOPE_PRINTER,
-        default: Some("100"),
-        meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
     },
@@ -5063,7 +5058,6 @@ mod scope_eligibility_tests {
         "gcode_remap_x",
         "gcode_remap_y",
         "gcode_remap_z",
-        "printable_height",
         "printer_extruder_id",
         "build_plate_tilt_y",
         "belt_frame_tilt_decouple",
@@ -5192,7 +5186,7 @@ mod belt_schema_tests {
         ("gcode_remap_x", "string", Some("pos_x")),
         ("gcode_remap_y", "string", Some("pos_y")),
         ("gcode_remap_z", "string", Some("pos_z")),
-        ("printable_height", "float", Some("100")),
+        ("printable_height", "float", Some("250")),
         ("printer_extruder_id", "int-list", Some("1")),
         ("build_plate_tilt_y", "float", Some("0")),
         ("belt_frame_tilt_decouple", "bool", Some("false")),
@@ -5242,11 +5236,18 @@ mod belt_schema_tests {
                 *default,
                 "{key} default must match the P2.1 table"
             );
-            assert_eq!(scope, SCOPE_PRINTER, "{name} must be printer-scoped");
-            assert_eq!(
-                denied, WHOLE_PRINT_ONLY_SCOPES,
-                "{name} is a machine-frame key and must deny the narrower scopes"
-            );
+            let expected_scope = if *key == "printable_height" {
+                SCOPE_PRINT
+            } else {
+                SCOPE_PRINTER
+            };
+            assert_eq!(scope, expected_scope, "{name} scope mismatch");
+            if *key != "printable_height" {
+                assert_eq!(
+                    denied, WHOLE_PRINT_ONLY_SCOPES,
+                    "{name} is a machine-frame key and must deny the narrower scopes"
+                );
+            }
         }
     }
 
@@ -5262,7 +5263,7 @@ mod belt_schema_tests {
         assert_eq!(belt.remap_x, "pos_x");
         assert_eq!(belt.remap_y, "pos_y");
         assert_eq!(belt.remap_z, "pos_z");
-        assert_eq!(belt.printable_height, 100.0);
+        assert_eq!(belt.printable_height, 250.0);
         assert_eq!(belt.extruder_ids, vec![1]);
     }
 

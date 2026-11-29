@@ -98,8 +98,8 @@ fn belt_config(extra: serde_json::Value) -> serde_json::Value {
     let mut config = serde_json::json!({
         "first_layer_height": LAYER_H,
         "layer_height": LAYER_H,
-        // The GUI wire form: printable_area routed to a flattened polygon.
-        "bed_shape": [0, 0, BED, 0, BED, BED, 0, BED],
+        // The GUI wire form: printable_area flattened polygon.
+        "printable_area": [0, 0, BED, 0, BED, BED, 0, BED],
         "printable_height": 260,
         "belt_printer": true,
         "belt_printer_infinite_y": true,
@@ -412,7 +412,7 @@ fn belt_off_reproduces_the_cartesian_toolpath() {
     let without = serde_json::json!({
         "first_layer_height": LAYER_H,
         "layer_height": LAYER_H,
-        "bed_shape": [0, 0, BED, 0, BED, BED, 0, BED],
+        "printable_area": [0, 0, BED, 0, BED, BED, 0, BED],
         "printable_height": 260,
         "brim_width": 0.0,
     });
