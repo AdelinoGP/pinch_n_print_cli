@@ -566,3 +566,88 @@ fn belt_supports_emit_and_stop_at_the_belt_floor() {
         );
     }
 }
+
+#[test]
+fn belt_brim_lies_flat_on_the_belt_across_contact_layers() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let part = Aabb::new([118.0, 100.0, 0.0], [20.0, 20.0, 20.0]);
+    let stl = dir.path().join("brim_cube.stl");
+    write_box_stl(&stl, part);
+    let cfg = belt_config(serde_json::json!({
+        "skirt_brim_enabled": true,
+        "brim_width": 5.0,
+        "brim_object_gap": 0.1,
+    }));
+    let gcode = slice(&stl, &cfg, dir.path()).expect("belt brim slice");
+
+    let mut cur_brim = false;
+    let mut brim_moves = 0usize;
+    let mut brim_layers = std::collections::BTreeSet::new();
+    let mut cur_layer: Option<i64> = None;
+    let mut min_bed_x = f64::INFINITY;
+    let mut max_bed_x = f64::NEG_INFINITY;
+    let mut last_pos: Option<[f64; 3]> = None;
+    for line in gcode.lines() {
+        if let Some(z_str) = line.strip_prefix(";Z:") {
+            if let Ok(z) = z_str.trim().parse::<f64>() {
+                cur_layer = Some((z * 100.0).round() as i64);
+            }
+            continue;
+        }
+        if let Some(ty) = line.strip_prefix(";TYPE:") {
+            cur_brim = ty.trim() == "Brim";
+            continue;
+        }
+        if !line.starts_with("G0 ") && !line.starts_with("G1 ") {
+            continue;
+        }
+        let mut x = None;
+        let mut y = None;
+        let mut z = None;
+        let mut e = None;
+        for tok in line.split_whitespace().skip(1) {
+            if let Some(v) = tok.strip_prefix('X') {
+                x = v.parse::<f64>().ok();
+            } else if let Some(v) = tok.strip_prefix('Y') {
+                y = v.parse::<f64>().ok();
+            } else if let Some(v) = tok.strip_prefix('Z') {
+                z = v.parse::<f64>().ok();
+            } else if let Some(v) = tok.strip_prefix('E') {
+                e = v.parse::<f64>().ok();
+            }
+        }
+        let pos = match (x, y, z) {
+            (Some(xv), Some(yv), Some(zv)) => Some([xv, yv, zv]),
+            _ => None,
+        };
+        if cur_brim && e.is_some_and(|v| v > 0.0) {
+            for p in [last_pos, pos].into_iter().flatten() {
+                let bed = machine_to_bed_at(p, ANGLE_DEG);
+                assert!(
+                    bed[2].abs() <= 0.15,
+                    "belt brim move must sit flat on the belt (bed_z ≈ 0), got {bed:?}"
+                );
+                min_bed_x = min_bed_x.min(bed[0]);
+                max_bed_x = max_bed_x.max(bed[0]);
+            }
+            brim_moves += 1;
+            if let Some(l) = cur_layer {
+                brim_layers.insert(l);
+            }
+        }
+        if pos.is_some() {
+            last_pos = pos;
+        }
+    }
+    assert!(
+        brim_moves >= 20 && brim_layers.len() >= 10,
+        "expected belt brim across contact layers, got {brim_moves} moves on {} layers",
+        brim_layers.len()
+    );
+    assert!(
+        min_bed_x <= part.min[0] - 3.0 && max_bed_x >= part.max[0] + 3.0,
+        "expected brim flanking both sides of the cube ({}..{}), got {min_bed_x:.2}..{max_bed_x:.2}",
+        part.min[0],
+        part.max[0]
+    );
+}

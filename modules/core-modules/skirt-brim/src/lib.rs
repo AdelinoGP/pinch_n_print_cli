@@ -203,6 +203,10 @@ impl SkirtBrim {
             return Vec::new();
         }
 
+        if let Some(belt_floor) = self.belt_brim_floor() {
+            return self.generate_belt_brim(layers, belt_floor);
+        }
+
         let spacing = self.flow_spacing();
         let max_layer = (self.skirt_height as usize).min(layers.len());
         let first = layers[0];
@@ -589,6 +593,183 @@ impl SkirtBrim {
         generated
     }
 
+    /// Belt floor when belt mode is active and the tilt lies inside upstream's
+    /// belt-brim window `[1°, 85°]` (`BeltBrim.hpp`: `BELT_BRIM_{MIN,MAX}_TILT_DEG`).
+    fn belt_brim_floor(&self) -> Option<slicer_sdk::belt_floor::BeltFloor> {
+        let bf = self.belt_floor?;
+        let abs_shear = bf.context().floor.shear.abs();
+        let min_shear = 1.0_f64.to_radians().tan();
+        let max_shear = 85.0_f64.to_radians().tan();
+        (abs_shear >= min_shear && abs_shear <= max_shear).then_some(bf)
+    }
+
+    /// Generates belt-adhesion brim strips along the first-layer belt-contact
+    /// band of every layer where part geometry touches the belt.
+    ///
+    /// On a tilted belt, layer 0 lies inside the `frame_margin` below the part
+    /// and every layer intersects the belt plane along `u = u_floor(z)`. Each
+    /// belt-contacting island gets cross-belt brim strokes flanking it at
+    /// `u = u_floor(z)` (so `z_bed == 0` in bed frame), trimmed clear of all
+    /// part and support contact footprints on that layer.
+    fn generate_belt_brim(
+        &self,
+        layers: &[LayerSnapshot<'_>],
+        belt_floor: slicer_sdk::belt_floor::BeltFloor,
+    ) -> Vec<GeneratedEntity> {
+        if self.brim_width <= 0.0 {
+            return Vec::new();
+        }
+        let spacing = self.flow_spacing();
+        let quantised = ((self.brim_width / spacing) / 2.0).floor() * spacing * 2.0;
+        let width = if quantised > 0.0 {
+            quantised
+        } else {
+            self.brim_width
+        };
+        let from_axis = belt_floor.context().floor.from_axis;
+        let gap = self.brim_object_gap.max(0.0);
+        let mut out = Vec::new();
+
+        for (layer_pos, layer) in layers.iter().enumerate() {
+            if layer.entities.is_empty() {
+                continue;
+            }
+            let layer_dz = if layer_pos > 0 {
+                (layer.z - layers[layer_pos - 1].z).max(0.05)
+            } else if self.first_layer_height > 0.0 {
+                self.first_layer_height
+            } else {
+                0.2
+            };
+            let band_dz = (2.0 * layer_dz).max(0.4);
+
+            // Gather outer-wall contours and support footprints on this layer.
+            let mut wall_polys: Vec<ExPolygon> = Vec::new();
+            let mut anchor_widths: Vec<f32> = Vec::new();
+            let mut support_polys: Vec<ExPolygon> = Vec::new();
+            for entity in layer.entities {
+                match entity.role {
+                    ExtrusionRole::OuterWall => {
+                        let pts: Vec<(f32, f32)> =
+                            entity.path.points.iter().map(|p| (p.x, p.y)).collect();
+                        if let Some(poly) = geometry::closed_loop_to_ex_polygon(&pts) {
+                            wall_polys.push(poly);
+                            anchor_widths.extend(entity.path.points.iter().map(|p| p.width));
+                        }
+                    }
+                    ExtrusionRole::SupportMaterial
+                    | ExtrusionRole::SupportInterface
+                    | ExtrusionRole::SupportBaseInterface => {
+                        let pts: Vec<(f32, f32)> =
+                            entity.path.points.iter().map(|p| (p.x, p.y)).collect();
+                        support_polys.extend(geometry::polyline_strips(&pts, self.line_width));
+                    }
+                    _ => {}
+                }
+            }
+            if wall_polys.is_empty() {
+                continue;
+            }
+            let anchor_width =
+                geometry::modal_non_zero_width(&anchor_widths).unwrap_or(self.line_width);
+            let wall_contour = geometry::offset(
+                &geometry::union(wall_polys),
+                0.5 * anchor_width,
+                OffsetJoinType::Round,
+                geometry::BRIM_ARC_TOLERANCE_MM,
+            );
+            let contact_islands =
+                belt_floor.clip_polygons_to_contact_band(&wall_contour, layer.z, band_dz);
+            if contact_islands.is_empty() {
+                continue;
+            }
+
+            let span_v = |poly: &ExPolygon| -> Option<(f32, f32)> {
+                let mut lo = f32::INFINITY;
+                let mut hi = f32::NEG_INFINITY;
+                for pt in &poly.contour.points {
+                    let (x, y) = pt.to_mm();
+                    let v = if from_axis == 0 { y } else { x };
+                    lo = lo.min(v);
+                    hi = hi.max(v);
+                }
+                (lo < hi).then_some((lo, hi))
+            };
+
+            let mut exclusions: Vec<(f32, f32)> = Vec::new();
+            let mut candidates: Vec<(f32, f32)> = Vec::new();
+            for island in &contact_islands {
+                if let Some((lo, hi)) = span_v(island) {
+                    exclusions.push((lo - gap, hi + gap));
+                    candidates.push((lo - gap - width, lo - gap));
+                    candidates.push((hi + gap, hi + gap + width));
+                }
+            }
+            if !support_polys.is_empty() {
+                let sup_band =
+                    belt_floor.clip_polygons_to_contact_band(&support_polys, layer.z, band_dz);
+                for sup in &sup_band {
+                    if let Some((lo, hi)) = span_v(sup) {
+                        exclusions.push((lo - gap, hi + gap));
+                    }
+                }
+            }
+
+            let segments = subtract_intervals(merge_intervals(candidates), &exclusions);
+            let u_floor = belt_floor.u_floor_at_z(layer.z);
+            let region_key = RegionKey {
+                global_layer_index: layer.layer_index,
+                object_id: "brim".to_string(),
+                region_id: 0,
+                variant_chain: Vec::new(),
+            };
+            for (v0, v1) in segments {
+                if v1 - v0 < self.line_width * 0.5 {
+                    continue;
+                }
+                let (x0, y0, x1, y1) = if from_axis == 0 {
+                    (u_floor, v0, u_floor, v1)
+                } else {
+                    (v0, u_floor, v1, u_floor)
+                };
+                let path = ExtrusionPath3D {
+                    points: vec![
+                        Point3WithWidth {
+                            x: x0,
+                            y: y0,
+                            z: layer.z,
+                            width: spacing,
+                            flow_factor: 1.0,
+                            overhang_quartile: None,
+                            dist_to_top_mm: 0.0,
+                            overhang_distance_mm: None,
+                        },
+                        Point3WithWidth {
+                            x: x1,
+                            y: y1,
+                            z: layer.z,
+                            width: spacing,
+                            flow_factor: 1.0,
+                            overhang_quartile: None,
+                            dist_to_top_mm: 0.0,
+                            overhang_distance_mm: None,
+                        },
+                    ],
+                    role: ExtrusionRole::Brim,
+                    speed_factor: 1.0,
+                    tool_index: None,
+                    order_lock: None,
+                };
+                out.push(GeneratedEntity {
+                    layer_pos,
+                    path,
+                    region_key: region_key.clone(),
+                });
+            }
+        }
+        out
+    }
+
     /// Canonical flow spacing: `width - height x (1 - pi/4)`
     /// (`Flow::rounded_rectangle_extrusion_spacing`, `Flow.cpp`).
     ///
@@ -725,6 +906,9 @@ impl FinalizationModule for SkirtBrim {
         if self.skirt_loops > 0 && self.skirt_height > 0 {
             needed_layers = needed_layers.max(self.skirt_height as usize);
         }
+        if self.belt_brim_floor().is_some() && self.brim_width > 0.0 {
+            needed_layers = layers.len();
+        }
         if needed_layers == 0 {
             return Ok(());
         }
@@ -764,3 +948,45 @@ impl FinalizationModule for SkirtBrim {
 #[cfg(test)]
 #[cfg(feature = "property_testing")]
 mod property_tests;
+
+/// Merge overlapping or touching 1D intervals `[lo, hi]`.
+fn merge_intervals(mut intervals: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
+    intervals.retain(|&(a, b)| a.is_finite() && b.is_finite() && b > a);
+    intervals.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut merged: Vec<(f32, f32)> = Vec::with_capacity(intervals.len());
+    for (lo, hi) in intervals {
+        if let Some(last) = merged.last_mut() {
+            if lo <= last.1 + 1e-4 {
+                last.1 = last.1.max(hi);
+                continue;
+            }
+        }
+        merged.push((lo, hi));
+    }
+    merged
+}
+
+/// Subtract exclusion intervals from a sorted, non-overlapping interval list.
+fn subtract_intervals(base: Vec<(f32, f32)>, exclusions: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    let mut current = base;
+    for &(ex_lo, ex_hi) in exclusions {
+        if ex_hi <= ex_lo {
+            continue;
+        }
+        let mut next = Vec::with_capacity(current.len());
+        for (lo, hi) in current {
+            if hi <= ex_lo || lo >= ex_hi {
+                next.push((lo, hi));
+            } else {
+                if lo < ex_lo {
+                    next.push((lo, ex_lo));
+                }
+                if hi > ex_hi {
+                    next.push((ex_hi, hi));
+                }
+            }
+        }
+        current = next;
+    }
+    current
+}
