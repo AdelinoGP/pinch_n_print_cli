@@ -109,7 +109,11 @@ impl SkirtBrim {
             .or_else(|| config.get_float("layer_height"))
             .unwrap_or(0.0) as f32;
 
-        if min_skirt_length > 0.0 {
+        let belt_floor = slicer_sdk::belt_floor::BeltFloor::from_config(config)?;
+        // On a tilted belt, skirt loops are not emitted (only belt brims along
+        // the contact band), so a profile's inherited `min_skirt_length > 0`
+        // (e.g. IdeaFormer IR3 V2's 4 mm) must not abort the slice.
+        if min_skirt_length > 0.0 && belt_floor.is_none() {
             // Pinned semantics: the port has no filament-flow model, so a
             // non-zero minimum cannot be honoured faithfully. Fail closed
             // rather than silently print fewer loops than the config asks for.
@@ -121,7 +125,6 @@ impl SkirtBrim {
             ));
         }
 
-        let belt_floor = slicer_sdk::belt_floor::BeltFloor::from_config(config)?;
         Ok(Self {
             skirt_loops,
             skirt_distance,
