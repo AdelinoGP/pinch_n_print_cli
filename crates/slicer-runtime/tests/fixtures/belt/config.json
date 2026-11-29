@@ -10,5 +10,6 @@
   "gcode_remap_y": "pos_z",
   "gcode_remap_z": "pos_y",
   "printable_height": 260,
-  "bed_shape": [0, 0, 256, 0, 256, 256, 0, 256]
+  "bed_shape": [0, 0, 256, 0, 256, 256, 0, 256],
+  "brim_width": 0.0
 }

@@ -109,6 +109,7 @@ fn belt_config(extra: serde_json::Value) -> serde_json::Value {
         "gcode_remap_x": "rev_x",
         "gcode_remap_y": "pos_z",
         "gcode_remap_z": "pos_y",
+        "brim_width": 0.0,
     });
     if let (Some(base), Some(extra)) = (config.as_object_mut(), extra.as_object()) {
         for (k, v) in extra {
@@ -413,6 +414,7 @@ fn belt_off_reproduces_the_cartesian_toolpath() {
         "layer_height": LAYER_H,
         "bed_shape": [0, 0, BED, 0, BED, BED, 0, BED],
         "printable_height": 260,
+        "brim_width": 0.0,
     });
     let motion = |g: String| -> Vec<String> {
         g.lines()
