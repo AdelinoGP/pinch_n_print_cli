@@ -101,6 +101,8 @@ pub struct SupportPlanner {
     /// opts in to the canonical `SupportGridPattern` rasterization and its
     /// DEV-166 block-snapping divergence.
     pub support_area_rasterizer: RasterizerMode,
+    /// Belt-printer floor plane in the slicing frame (`None` in Cartesian mode).
+    belt_floor: Option<slicer_sdk::belt_floor::BeltFloor>,
 }
 
 #[slicer_module]
@@ -157,6 +159,7 @@ impl PrepassModule for SupportPlanner {
             },
             _ => RasterizerMode::LegacySemantic,
         };
+        let belt_floor = slicer_sdk::belt_floor::BeltFloor::from_config(config)?;
         Ok(Self {
             enabled,
             support_family,
@@ -170,6 +173,7 @@ impl PrepassModule for SupportPlanner {
             line_width_mm,
             support_base_pattern_spacing_mm,
             support_area_rasterizer,
+            belt_floor,
         })
     }
 
@@ -500,6 +504,14 @@ impl SupportPlanner {
         // clipper, so a difference against nothing can never empty the carry.
         let mut blocked_at: Option<u32> = None;
         for layer in (termination_layer..trim_end).rev() {
+            if let Some(belt_floor) = self.belt_floor {
+                let z = layer_plan.layers[layer as usize].z;
+                carry = belt_floor.clip_polygons_above_floor(&carry, z);
+                if carry.is_empty() {
+                    // Column has landed cleanly on the belt floor.
+                    break;
+                }
+            }
             let occupancy = occupancy_at(
                 support_analysis,
                 &obj.object_id,
@@ -626,7 +638,23 @@ impl SupportPlanner {
                 blocked_at = Some(layer);
                 break;
             }
+            let printed = if let Some(belt_floor) = self.belt_floor {
+                let z = layer_plan.layers[layer as usize].z;
+                carry = belt_floor.clip_polygons_above_floor(&carry, z);
+                belt_floor.clip_polygons_above_floor(&printed, z)
+            } else {
+                printed
+            };
+            if printed.is_empty() {
+                break;
+            }
             propagated_by_layer.insert(layer, printed);
+            if carry.is_empty() {
+                break;
+            }
+        }
+        if propagated_by_layer.is_empty() && blocked_at.is_none() {
+            return Ok(());
         }
         if let Some(layer) = blocked_at {
             // The object closes off every route below this layer. The demand
@@ -719,12 +747,17 @@ impl SupportPlanner {
         let buffer_for_possible_coarse_order =
             self.independent_support_layer_height && self.support_layer_height_mm > 0.0;
 
+        let lowest_emitted_layer = propagated_by_layer
+            .keys()
+            .next()
+            .copied()
+            .unwrap_or(termination_layer);
         for layer in (termination_layer..=emit_top_layer).rev() {
             let is_interface_layer = is_interface_layer(layer);
             // The termination layer always prints: it is where the column
             // actually lands. Skipping it because it failed the support-layer-
             // height modulo left the support stopping short of the plate.
-            let is_termination_layer = layer == termination_layer;
+            let is_termination_layer = layer == lowest_emitted_layer;
             // Enabled independent-height rows are buffered undecimated so D1a
             // can classify each bracket from the actual support-bearing run.
             // `emit_coarse_entries` then applies this same gate only outside

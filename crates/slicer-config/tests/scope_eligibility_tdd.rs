@@ -73,6 +73,7 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     "printer_extruder_id",
     "build_plate_tilt_y",
     "belt_frame_tilt_decouple",
+    "belt_support_floor_offset",
     "belt_frame_tilt_angle",
     "belt_z_shift",
 ];

@@ -320,3 +320,41 @@ fn a_move_before_the_position_is_known_is_refused() {
         .expect_err("Z unknown: the machine position cannot be computed");
     assert!(err.contains("#0"), "{err}");
 }
+
+#[test]
+fn belt_floor_context_matches_bed_plane_and_support_offset() {
+    let mut cfg = fixture_config();
+    cfg.z_shift = 12.0;
+    cfg.support_floor_offset = -2.0;
+    let ctx = BeltFloorContext::from_config(&cfg).expect("45 deg X belt has floor");
+    // At 45 deg X rotation, shear = tan(45) = 1.0, from_axis = 1 (Y).
+    // z_floor(y) = 1.0 * y + 12.0 - 2.0 = y + 10.0.
+    assert!(close(ctx.z_floor_at_xy(50.0, 5.0), 15.0, 1e-6));
+    assert!(ctx.is_above_floor(50.0, 5.0, 15.0));
+    assert!(ctx.is_above_floor(50.0, 5.0, 20.0));
+    assert!(!ctx.is_above_floor(50.0, 5.0, 14.5));
+    // u_floor_at_z(20.0) = (20.0 - 10.0) / 1.0 = 10.0
+    assert!(close(ctx.u_floor_at_z(20.0), 10.0, 1e-6));
+    assert_eq!(ctx.half_plane_span(20.0, 0.0, 8.0, 10.0), FloorHalfPlane::AllAbove);
+    assert_eq!(ctx.half_plane_span(20.0, 12.0, 20.0, 10.0), FloorHalfPlane::AllBelow);
+    assert_eq!(
+        ctx.half_plane_span(20.0, 0.0, 20.0, 10.0),
+        FloorHalfPlane::Clipped(-10.0, 10.0)
+    );
+    let (u0, u1) = ctx.contact_band_u(20.0, 0.2);
+    assert!(close(u0, 9.8, 1e-6) && close(u1, 10.0, 1e-6), "{u0}..{u1}");
+
+    // Negative shear (Y rotation at +45 deg => shear = -1.0, from_axis = 0).
+    let mut ycfg = fixture_config();
+    ycfg.rotation_axis = "y".into();
+    ycfg.z_shift = 10.0;
+    let yctx = BeltFloorContext::from_config(&ycfg).expect("Y belt has floor");
+    // z_floor(x) = -x + 10.0; at z = 15.0, u_cut = -5.0, valid is x >= -5.0.
+    assert!(close(yctx.u_floor_at_z(15.0), -5.0, 1e-6));
+    assert_eq!(yctx.half_plane_span(15.0, -4.0, 10.0, 10.0), FloorHalfPlane::AllAbove);
+    assert_eq!(yctx.half_plane_span(15.0, -20.0, -6.0, 10.0), FloorHalfPlane::AllBelow);
+    assert_eq!(
+        yctx.half_plane_span(15.0, -20.0, 10.0, 10.0),
+        FloorHalfPlane::Clipped(-5.0, 20.0)
+    );
+}

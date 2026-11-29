@@ -509,3 +509,60 @@ fn raft_is_refused_on_a_belt() {
         .expect_err("a raft cannot stand on a tilted belt");
     assert!(err.contains("support_raft_layers"), "{err}");
 }
+
+#[test]
+fn belt_supports_emit_and_stop_at_the_belt_floor() {
+    // A 20x20x10 box raised 10 mm above the belt needs support down to the
+    // tilted belt plane. Both traditional and tree support must emit support
+    // extrusions and never extrude below the belt (machine Y >= 0).
+    let dir = tempfile::tempdir().expect("tempdir");
+    let stl = dir.path().join("floating_box.stl");
+    write_box_stl(&stl, Aabb::new([118.0, 100.0, 10.0], [20.0, 20.0, 10.0]));
+
+    for (label, support_type) in [("traditional", "normal(auto)"), ("tree", "tree(auto)")] {
+        let cfg = belt_config(serde_json::json!({
+            "enable_support": true,
+            "support_type": support_type,
+        }));
+        let gcode = slice(&stl, &cfg, dir.path())
+            .unwrap_or_else(|e| panic!("{label} belt support slice failed: {e}"));
+        let mut support_moves = 0usize;
+        let mut min_machine_y = f64::INFINITY;
+        // Count support extrusions and verify every extrusion stays on/above the belt.
+        let mut cur_support = false;
+        for line in gcode.lines() {
+            if let Some(ty) = line.strip_prefix(";TYPE:") {
+                cur_support = ty.starts_with("Support");
+                continue;
+            }
+            if !line.starts_with("G1 ") {
+                continue;
+            }
+            let mut y = None;
+            let mut e = None;
+            for tok in line.split_whitespace().skip(1) {
+                if let Some(v) = tok.strip_prefix('Y') {
+                    y = v.parse::<f64>().ok();
+                } else if let Some(v) = tok.strip_prefix('E') {
+                    e = v.parse::<f64>().ok();
+                }
+            }
+            if e.is_some_and(|v| v > 0.0) {
+                if let Some(yv) = y {
+                    min_machine_y = min_machine_y.min(yv);
+                }
+                if cur_support {
+                    support_moves += 1;
+                }
+            }
+        }
+        assert!(
+            support_moves > 0,
+            "{label}: expected support extrusions for a raised box on a belt, got 0"
+        );
+        assert!(
+            min_machine_y >= -0.25,
+            "{label}: extrusion went below the belt floor (min machine Y = {min_machine_y:.3})"
+        );
+    }
+}

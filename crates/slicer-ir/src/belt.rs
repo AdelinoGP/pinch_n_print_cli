@@ -191,6 +191,110 @@ impl BeltFloor {
     }
 }
 
+/// Belt floor plane in the lifted slicing frame:
+/// `z_floor(u) = shear · u + z_shift + support_floor_offset`, where
+/// `u = p[from_axis]` (`0 = X`, `1 = Y`).
+///
+/// A slicing-frame point `(x, y, z)` lies above (or on) the belt when
+/// `z >= z_floor(u)` — equivalently `u <= u_floor(z)` when `shear > 0`, or
+/// `u >= u_floor(z)` when `shear < 0`, where
+/// `u_floor(z) = (z - z_shift - support_floor_offset) / shear`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BeltFloorContext {
+    /// Underlying rotation-derived floor shear and axis.
+    pub floor: BeltFloor,
+    /// Plate-wide slicing-frame lift (`belt_z_shift`, mm).
+    pub z_shift: f64,
+    /// Diagnostic / tuning offset (`belt_support_floor_offset`, mm; negative
+    /// lowers the floor).
+    pub support_floor_offset: f64,
+}
+
+impl BeltFloorContext {
+    /// Build from a [`BeltConfig`]. Returns `None` when belt mode is off or the
+    /// rotation does not tilt the belt.
+    #[must_use]
+    pub fn from_config(config: &BeltConfig) -> Option<Self> {
+        BeltFloor::from_config(config).map(|floor| Self {
+            floor,
+            z_shift: f64::from(config.z_shift),
+            support_floor_offset: f64::from(config.support_floor_offset),
+        })
+    }
+
+    /// Slicing-frame floor height at `(x, y)` (mm).
+    #[must_use]
+    pub fn z_floor_at_xy(&self, x: f64, y: f64) -> f64 {
+        let u = if self.floor.from_axis == 0 { x } else { y };
+        self.floor.shear * u + self.z_shift + self.support_floor_offset
+    }
+
+    /// Whether slicing-frame point `(x, y, z)` lies on or above the belt floor.
+    #[must_use]
+    pub fn is_above_floor(&self, x: f64, y: f64, z: f64) -> bool {
+        z >= self.z_floor_at_xy(x, y) - 1e-6
+    }
+
+    /// Coordinate along `from_axis` where the belt plane intersects slicing
+    /// plane `z` (mm).
+    #[must_use]
+    pub fn u_floor_at_z(&self, z: f64) -> f64 {
+        (z - self.z_shift - self.support_floor_offset) / self.floor.shear
+    }
+
+    /// Axis-aligned half-plane bounds `[u_min, u_max]` (mm) on `from_axis` for
+    /// the valid region above the belt floor at slicing height `z`, clamped to
+    /// the padded polygon span `[span_min, span_max]`.
+    ///
+    /// Returns:
+    /// - `FloorHalfPlane::AllAbove` when `[span_min, span_max]` is entirely
+    ///   above the floor (caller can skip clipping).
+    /// - `FloorHalfPlane::AllBelow` when `[span_min, span_max]` is entirely
+    ///   below the floor (caller can return empty without clipping).
+    /// - `FloorHalfPlane::Clipped(lo, hi)` when the floor cuts through the
+    ///   span; the valid region is `u in [lo, hi]`.
+    #[must_use]
+    pub fn half_plane_span(&self, z: f64, span_min: f64, span_max: f64, pad: f64) -> FloorHalfPlane {
+        let u_cut = self.u_floor_at_z(z);
+        if self.floor.shear > 0.0 {
+            if span_max <= u_cut + 1e-6 {
+                FloorHalfPlane::AllAbove
+            } else if span_min >= u_cut - 1e-6 {
+                FloorHalfPlane::AllBelow
+            } else {
+                FloorHalfPlane::Clipped(span_min - pad, u_cut)
+            }
+        } else if span_min >= u_cut - 1e-6 {
+            FloorHalfPlane::AllAbove
+        } else if span_max <= u_cut + 1e-6 {
+            FloorHalfPlane::AllBelow
+        } else {
+            FloorHalfPlane::Clipped(u_cut, span_max + pad)
+        }
+    }
+
+    /// Interval `[u_lo, u_hi]` (mm) along `from_axis` where the belt floor
+    /// passes through the vertical slab `[z - dz, z]`, i.e. the belt-contact
+    /// band of a layer of thickness `dz` at slicing height `z`.
+    #[must_use]
+    pub fn contact_band_u(&self, z: f64, dz: f64) -> (f64, f64) {
+        let a = self.u_floor_at_z(z - dz);
+        let b = self.u_floor_at_z(z);
+        if a <= b { (a, b) } else { (b, a) }
+    }
+}
+
+/// Classification of a 1D span along `from_axis` against the belt floor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FloorHalfPlane {
+    /// Entire span lies on or above the belt floor.
+    AllAbove,
+    /// Entire span lies below the belt floor.
+    AllBelow,
+    /// Floor cuts through the span; valid region is `[lo, hi]` (mm).
+    Clipped(f64, f64),
+}
+
 /// The forward (mesh-side) rotation, without the lift.
 #[must_use]
 pub fn build_forward_transform(config: &BeltConfig) -> Transform3d {
@@ -454,6 +558,7 @@ pub(crate) fn fixture_config() -> BeltConfig {
         tilt_y: 0.0,
         frame_tilt_decouple: false,
         frame_tilt_angle: 45.0,
+        support_floor_offset: 0.0,
     }
 }
 

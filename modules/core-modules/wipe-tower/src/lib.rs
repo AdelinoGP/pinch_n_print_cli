@@ -54,6 +54,8 @@ pub struct WipeTower {
     /// filament change; the purge volume for that change is reduced by the
     /// corresponding volume (canonical `grab_length`).
     grab_length: f32,
+    /// Belt-printer floor plane in the slicing frame (`None` in Cartesian mode).
+    belt_floor: Option<slicer_sdk::belt_floor::BeltFloor>,
 }
 
 /// Canonical OrcaSlicer default for `flush_multiplier` (`PrintConfig.cpp`).
@@ -251,6 +253,7 @@ impl WipeTower {
             _ => 0.0,
         };
 
+        let belt_floor = slicer_sdk::belt_floor::BeltFloor::from_config(config)?;
         Ok(Self {
             tower_x,
             tower_y,
@@ -263,6 +266,7 @@ impl WipeTower {
             flush_volumes,
             flush_multiplier,
             grab_length,
+            belt_floor,
         })
     }
 
@@ -541,6 +545,18 @@ impl WipeTower {
             order_lock: None,
         };
         pairs.push((prime_path, region_key.clone()));
+
+        if let Some(belt_floor) = self.belt_floor {
+            let mut clipped = Vec::with_capacity(pairs.len());
+            for (path, key) in pairs {
+                for seg in belt_floor.clip_polyline_above_floor(&path.points, z) {
+                    let mut p = path.clone();
+                    p.points = seg;
+                    clipped.push((p, key.clone()));
+                }
+            }
+            return clipped;
+        }
 
         pairs
     }

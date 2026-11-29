@@ -3229,6 +3229,7 @@ fn planner(line_width_mm: f32) -> SupportPlanner {
         line_width_mm,
         support_base_pattern_spacing_mm: 2.0,
         support_area_rasterizer: RasterizerMode::LegacySemantic,
+        belt_floor: None,
     }
 }
 

@@ -107,6 +107,37 @@ max     = 10000.0
 display = "Minimum Skirt Length"
 group   = "Skirt/Brim"
 
+[config.schema.belt_printer]
+type          = "bool"
+display       = "Belt Printer"
+group         = "Printer"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+
+[config.schema.belt_slice_rotation]
+type          = "string"
+values        = ["none", "x", "y", "z"]
+display       = "Belt Slice Rotation"
+group         = "Printer"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+
+[config.schema.belt_slice_rotation_angle]
+type          = "float"
+display       = "Belt Slice Rotation Angle"
+group         = "Printer"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+
+[config.schema.belt_z_shift]
+type          = "float"
+display       = "Belt Z Shift"
+group         = "Printer"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+
+[config.schema.belt_support_floor_offset]
+type          = "float"
+display       = "Belt Support Floor Offset"
+group         = "Printer"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+
 [hints]
 estimated-ms-per-layer = 10
 layer-parallel-safe    = false

@@ -71,6 +71,8 @@ pub struct SkirtBrim {
     /// readable, which falls back to `line_width` as the spacing.
     first_layer_height: f32,
     enabled: bool,
+    /// Belt-printer floor plane in the slicing frame (`None` in Cartesian mode).
+    belt_floor: Option<slicer_sdk::belt_floor::BeltFloor>,
 }
 
 impl SkirtBrim {
@@ -119,6 +121,7 @@ impl SkirtBrim {
             ));
         }
 
+        let belt_floor = slicer_sdk::belt_floor::BeltFloor::from_config(config)?;
         Ok(Self {
             skirt_loops,
             skirt_distance,
@@ -129,6 +132,7 @@ impl SkirtBrim {
             line_width,
             first_layer_height,
             enabled,
+            belt_floor,
         })
     }
 
@@ -566,6 +570,22 @@ impl SkirtBrim {
         }
 
         generated.extend(brim_entities);
+        if let Some(belt_floor) = self.belt_floor {
+            let mut clipped = Vec::with_capacity(generated.len());
+            for entity in generated {
+                let z = layers[entity.layer_pos].z;
+                for seg in belt_floor.clip_polyline_above_floor(&entity.path.points, z) {
+                    let mut path = entity.path.clone();
+                    path.points = seg;
+                    clipped.push(GeneratedEntity {
+                        layer_pos: entity.layer_pos,
+                        path,
+                        region_key: entity.region_key.clone(),
+                    });
+                }
+            }
+            return clipped;
+        }
         generated
     }
 

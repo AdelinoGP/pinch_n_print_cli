@@ -524,6 +524,15 @@ impl ResolvedConfig {
     ) -> Result<BeltConfig, BeltConfigError> {
         parse_belt_config(&|key| source.get(key))
     }
+
+    /// Build a [`BeltConfig`] from any key lookup — for guest modules, whose
+    /// config view is the only carrier they see (`slicer_sdk::belt_floor`).
+    /// Same defaults and validation as [`ResolvedConfig::belt_config`].
+    pub fn belt_config_from_lookup<'a>(
+        get: &dyn Fn(&str) -> Option<&'a ConfigValue>,
+    ) -> Result<BeltConfig, BeltConfigError> {
+        parse_belt_config(get)
+    }
 }
 
 /// Parse the ten P2.1 belt keys from a key lookup (ticket 10).
@@ -598,6 +607,7 @@ fn parse_belt_config<'a>(
     let tilt_y = float_of("build_plate_tilt_y", 0.0)?;
     let frame_tilt_decouple = bool_of("belt_frame_tilt_decouple", false)?;
     let frame_tilt_angle = float_of("belt_frame_tilt_angle", 45.0)?;
+    let support_floor_offset = float_of("belt_support_floor_offset", 0.0)?;
     let remap_x = string_of("gcode_remap_x", "pos_x")?;
     let remap_y = string_of("gcode_remap_y", "pos_y")?;
     let remap_z = string_of("gcode_remap_z", "pos_z")?;
@@ -657,6 +667,7 @@ fn parse_belt_config<'a>(
         tilt_y,
         frame_tilt_decouple,
         frame_tilt_angle,
+        support_floor_offset,
     })
 }
 
@@ -693,6 +704,9 @@ pub struct BeltConfig {
     pub frame_tilt_decouple: bool,
     /// `belt_frame_tilt_angle`: the decoupled machine-frame tilt, degrees.
     pub frame_tilt_angle: f32,
+    /// `belt_support_floor_offset`: shifts the belt floor the support
+    /// generators trim against, in mm (negative lowers it).
+    pub support_floor_offset: f32,
 }
 
 impl BeltConfig {
@@ -2248,6 +2262,15 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         field_type: "bool",
         scope: SCOPE_PRINTER,
         default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "belt_support_floor_offset",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("0"),
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
@@ -5009,6 +5032,7 @@ mod scope_eligibility_tests {
         "printer_extruder_id",
         "build_plate_tilt_y",
         "belt_frame_tilt_decouple",
+        "belt_support_floor_offset",
         "belt_frame_tilt_angle",
         "belt_z_shift",
     ];
@@ -5134,6 +5158,7 @@ mod belt_schema_tests {
         ("printer_extruder_id", "int-list", Some("1")),
         ("build_plate_tilt_y", "float", Some("0")),
         ("belt_frame_tilt_decouple", "bool", Some("false")),
+        ("belt_support_floor_offset", "float", Some("0")),
         ("belt_frame_tilt_angle", "float", Some("45")),
         ("belt_z_shift", "float", Some("0")),
     ];

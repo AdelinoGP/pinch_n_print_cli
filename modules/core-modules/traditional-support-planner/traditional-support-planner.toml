@@ -152,6 +152,37 @@ max     = 2.0
 display = "Line Width"
 group   = "Support"
 
+[config.schema.belt_printer]
+type          = "bool"
+display       = "Belt Printer"
+group         = "Printer"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+
+[config.schema.belt_slice_rotation]
+type          = "string"
+values        = ["none", "x", "y", "z"]
+display       = "Belt Slice Rotation"
+group         = "Printer"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+
+[config.schema.belt_slice_rotation_angle]
+type          = "float"
+display       = "Belt Slice Rotation Angle"
+group         = "Printer"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+
+[config.schema.belt_z_shift]
+type          = "float"
+display       = "Belt Z Shift"
+group         = "Printer"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+
+[config.schema.belt_support_floor_offset]
+type          = "float"
+display       = "Belt Support Floor Offset"
+group         = "Printer"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+
 [hints]
 # Packet 241 (TASK-426) measurement, release `pnp_cli slice --instrument-stderr`
 # on `resources/regression_wedge.stl` (200 layers, wasm guest tier), median of

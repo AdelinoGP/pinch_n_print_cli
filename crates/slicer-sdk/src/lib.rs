@@ -19,6 +19,7 @@
 #![warn(unused_imports)]
 #![warn(unused_must_use)]
 
+pub mod belt_floor;
 pub mod builders;
 pub mod config_predicates;
 pub mod config_resolution;
