@@ -651,3 +651,35 @@ fn belt_brim_lies_flat_on_the_belt_across_contact_layers() {
         part.max[0]
     );
 }
+
+#[test]
+fn belt_purge_prism_slices_through_the_belt_pipeline() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let part = Aabb::new([100.0, 90.0, 0.0], [20.0, 30.0, 20.0]);
+    let stl = dir.path().join("prism_part.stl");
+    write_box_stl(&stl, part);
+    let cfg = belt_config(serde_json::json!({
+        "belt_purge_tower_enabled": true,
+        "belt_purge_tower_width": 20.0,
+        "wipe_tower_purge_volume": 40.0,
+    }));
+    let gcode = slice(&stl, &cfg, dir.path()).expect("belt purge prism slice");
+    // The prism sits at X = 125..145 (5 mm to the right of the part at 100..120).
+    let mut prism_moves = 0usize;
+    let mut min_bed_z = f64::INFINITY;
+    for m in parse_moves(&gcode).iter().filter(|m| m.extrudes) {
+        let bed = machine_to_bed_at(m.pos, ANGLE_DEG);
+        min_bed_z = min_bed_z.min(bed[2]);
+        if bed[0] >= 124.5 && bed[0] <= 145.5 {
+            prism_moves += 1;
+        }
+    }
+    assert!(
+        prism_moves >= 20,
+        "expected extrusions in the belt purge prism region (X=125..145), got {prism_moves}"
+    );
+    assert!(
+        min_bed_z >= -0.25,
+        "no extrusion may drop below the belt (min bed Z = {min_bed_z:.3})"
+    );
+}

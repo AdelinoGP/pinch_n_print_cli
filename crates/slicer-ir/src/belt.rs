@@ -47,7 +47,13 @@
 //!
 //! `belt_printer = 0` makes every function here the identity.
 
-use crate::{resolved_config::BeltConfig, GCodeCommand, GCodeIR, MeshIR, Point3, Transform3d};
+use crate::{
+    resolved_config::BeltConfig, GCodeCommand, GCodeIR, IndexedTriangleSet, MeshIR, ObjectConfig,
+    ObjectMesh, Point3, Transform3d,
+};
+
+/// Synthetic object ID for the auto-generated belt purge prism.
+pub const BELT_PURGE_TOWER_OBJECT_ID: &str = "__belt_purge_tower__";
 
 /// Column-major 4x4 identity.
 pub const IDENTITY: [f64; 16] = [
@@ -306,6 +312,110 @@ pub fn build_forward_transform(config: &BeltConfig) -> Transform3d {
     Transform3d { matrix }
 }
 
+/// Inject a synthetic belt purge prism beside the printed parts in the bed
+/// frame (BEFORE [`apply_forward_transform`]) when `belt_printer` and
+/// `belt_purge_tower_enabled` are both active.
+///
+/// Because the prism is injected in the bed frame ahead of the forward
+/// transform, it rotates, lifts, slices on the global layer grid, and
+/// back-transforms through `to_machine` identically to real parts — matching
+/// upstream `BeltPurgeTower` (whose G-code must go through the belt transform).
+///
+/// Its height scales inversely with `belt_purge_tower_width` from
+/// `purge_volume_mm3`: a wider prism results in a shorter one.
+///
+/// Returns the bed-frame `(min, max)` bounds of the injected prism, or `None`
+/// when inactive or `mesh.objects` is empty.
+pub fn inject_belt_purge_prism(
+    mesh: &mut MeshIR,
+    config: &BeltConfig,
+    bed_shape: &[f64],
+    purge_volume_mm3: f32,
+    layer_height: f32,
+) -> Option<([f32; 3], [f32; 3])> {
+    if !config.belt_printer || !config.purge_tower_enabled || mesh.objects.is_empty() {
+        return None;
+    }
+    if mesh
+        .objects
+        .iter()
+        .any(|o| o.id == BELT_PURGE_TOWER_OBJECT_ID)
+    {
+        return None;
+    }
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for obj in &mesh.objects {
+        let m = effective_matrix(&obj.transform);
+        for v in &obj.mesh.vertices {
+            let w = apply(&m, [f64::from(v.x), f64::from(v.y), f64::from(v.z)]);
+            min_x = min_x.min(w[0]);
+            max_x = max_x.max(w[0]);
+            min_y = min_y.min(w[1]);
+            max_y = max_y.max(w[1]);
+        }
+    }
+    if !min_x.is_finite() {
+        return None;
+    }
+
+    let width = f64::from(config.purge_tower_width.max(4.0));
+    let clearance = 5.0_f64;
+    let [bed_max_x, _] = bed_max_xy(bed_shape);
+    let x0 = if bed_max_x <= 0.0 || max_x + clearance + width <= bed_max_x {
+        max_x + clearance
+    } else {
+        (min_x - clearance - width).max(0.0)
+    };
+    let x1 = x0 + width;
+    let y0 = min_y;
+    let y1 = max_y.max(min_y + 10.0);
+
+    let sin_a = f64::from(config.rotation_angle).to_radians().sin().abs().max(0.1);
+    let lh = f64::from(layer_height.max(0.1));
+    let vol = f64::from(purge_volume_mm3.max(1.0));
+    // Layer cross-section along the belt is width * (lh / sin_a); scale height
+    // inversely with width so wider prisms are shorter.
+    let height = (vol / (width * (lh / sin_a))).clamp(4.0, f64::from(config.printable_height.max(10.0)));
+
+    let verts = vec![
+        Point3 { x: x0 as f32, y: y0 as f32, z: 0.0 },
+        Point3 { x: x1 as f32, y: y0 as f32, z: 0.0 },
+        Point3 { x: x1 as f32, y: y1 as f32, z: 0.0 },
+        Point3 { x: x0 as f32, y: y1 as f32, z: 0.0 },
+        Point3 { x: x0 as f32, y: y0 as f32, z: height as f32 },
+        Point3 { x: x1 as f32, y: y0 as f32, z: height as f32 },
+        Point3 { x: x1 as f32, y: y1 as f32, z: height as f32 },
+        Point3 { x: x0 as f32, y: y1 as f32, z: height as f32 },
+    ];
+    let indices: Vec<u32> = vec![
+        0, 2, 1, 0, 3, 2,
+        4, 5, 6, 4, 6, 7,
+        0, 1, 5, 0, 5, 4,
+        2, 3, 7, 2, 7, 6,
+        0, 4, 7, 0, 7, 3,
+        1, 2, 6, 1, 6, 5,
+    ];
+    mesh.objects.push(ObjectMesh {
+        id: BELT_PURGE_TOWER_OBJECT_ID.to_string(),
+        mesh: IndexedTriangleSet {
+            vertices: verts,
+            indices,
+        },
+        transform: Transform3d { matrix: IDENTITY },
+        config: ObjectConfig::default(),
+        modifier_volumes: Vec::new(),
+        paint_data: None,
+        world_z_extent: Some((0.0, height as f32)),
+    });
+    Some((
+        [x0 as f32, y0 as f32, 0.0],
+        [x1 as f32, y1 as f32, height as f32],
+    ))
+}
+
 /// Rotate every object's placement into the slicing frame and lift the whole
 /// plate by one `z_shift` (P2.2). Returns the lift, which the caller must
 /// publish as `belt_z_shift` so `to_machine` and the belt-floor-aware modules
@@ -559,6 +669,8 @@ pub(crate) fn fixture_config() -> BeltConfig {
         frame_tilt_decouple: false,
         frame_tilt_angle: 45.0,
         support_floor_offset: 0.0,
+        purge_tower_enabled: false,
+        purge_tower_width: 35.0,
     }
 }
 

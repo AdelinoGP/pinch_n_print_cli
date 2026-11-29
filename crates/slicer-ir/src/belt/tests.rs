@@ -358,3 +358,48 @@ fn belt_floor_context_matches_bed_plane_and_support_offset() {
         FloorHalfPlane::Clipped(-5.0, 20.0)
     );
 }
+
+#[test]
+fn belt_purge_prism_places_beside_parts_and_scales_height_with_width() {
+    let bed = [0.0, 0.0, 256.0, 0.0, 256.0, 256.0, 0.0, 256.0];
+    let make_mesh = || {
+        let mut m = MeshIR::default();
+        m.objects.push(ObjectMesh {
+            id: "part".into(),
+            mesh: IndexedTriangleSet {
+                vertices: vec![
+                    Point3 { x: 100.0, y: 80.0, z: 0.0 },
+                    Point3 { x: 120.0, y: 120.0, z: 20.0 },
+                ],
+                indices: Vec::new(),
+            },
+            transform: Transform3d { matrix: IDENTITY },
+            ..Default::default()
+        });
+        m
+    };
+
+    let mut narrow_cfg = fixture_config();
+    narrow_cfg.purge_tower_enabled = true;
+    narrow_cfg.purge_tower_width = 15.0;
+    let mut m_narrow = make_mesh();
+    let (n_min, n_max) = inject_belt_purge_prism(&mut m_narrow, &narrow_cfg, &bed, 100.0, 0.2)
+        .expect("narrow prism injected");
+    assert_eq!(m_narrow.objects.len(), 2);
+    assert_eq!(m_narrow.objects[1].id, BELT_PURGE_TOWER_OBJECT_ID);
+    assert!(n_min[0] >= 124.9 && close(f64::from(n_max[0] - n_min[0]), 15.0, 1e-4));
+    assert!(close(f64::from(n_min[2]), 0.0, 1e-6));
+
+    let mut wide_cfg = fixture_config();
+    wide_cfg.purge_tower_enabled = true;
+    wide_cfg.purge_tower_width = 30.0;
+    let mut m_wide = make_mesh();
+    let (_, w_max) = inject_belt_purge_prism(&mut m_wide, &wide_cfg, &bed, 100.0, 0.2)
+        .expect("wide prism injected");
+    assert!(
+        w_max[2] < n_max[2],
+        "wider prism ({:.2} mm) must be shorter than narrow prism ({:.2} mm)",
+        w_max[2],
+        n_max[2]
+    );
+}

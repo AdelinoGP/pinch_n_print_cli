@@ -165,6 +165,12 @@ display       = "Belt Support Floor Offset"
 group         = "Printer"
 denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
 
+[config.schema.belt_purge_tower_enabled]
+type          = "bool"
+display       = "Belt Purge Tower Enabled"
+group         = "Printer"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+
 [hints]
 estimated-ms-per-layer = 10
 layer-parallel-safe    = false

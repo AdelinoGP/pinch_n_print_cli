@@ -62,6 +62,9 @@ pub struct WipeTower {
     flush_into_support: bool,
     /// Absorb tool-change purge volume into object extrusions of `to_tool`.
     flush_into_objects: bool,
+    /// When true on a belt printer, the synthetic belt purge prism replaces the
+    /// classic rectangular wipe tower.
+    belt_purge_tower_enabled: bool,
 }
 
 /// Canonical OrcaSlicer default for `flush_multiplier` (`PrintConfig.cpp`).
@@ -263,6 +266,7 @@ impl WipeTower {
         let flush_into_infill = config.get_bool("flush_into_infill").unwrap_or(false);
         let flush_into_support = config.get_bool("flush_into_support").unwrap_or(false);
         let flush_into_objects = config.get_bool("flush_into_objects").unwrap_or(false);
+        let belt_purge_tower_enabled = config.get_bool("belt_purge_tower_enabled").unwrap_or(false);
         Ok(Self {
             tower_x,
             tower_y,
@@ -279,6 +283,7 @@ impl WipeTower {
             flush_into_infill,
             flush_into_support,
             flush_into_objects,
+            belt_purge_tower_enabled,
         })
     }
 
@@ -287,7 +292,7 @@ impl WipeTower {
     /// If the tower is disabled, returns immediately without modification.
     #[allow(clippy::ptr_arg)]
     pub fn process(&self, layers: &mut Vec<LayerCollectionIR>) -> Result<(), ModuleError> {
-        if !self.enabled {
+        if !self.enabled || (self.belt_floor.is_some() && self.belt_purge_tower_enabled) {
             return Ok(());
         }
 
@@ -745,7 +750,7 @@ impl FinalizationModule for WipeTower {
         output: &mut FinalizationOutputBuilder,
         config: &ConfigView,
     ) -> Result<(), ModuleError> {
-        if !self.enabled {
+        if !self.enabled || (self.belt_floor.is_some() && self.belt_purge_tower_enabled) {
             return Ok(());
         }
 

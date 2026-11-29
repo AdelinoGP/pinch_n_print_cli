@@ -608,6 +608,8 @@ fn parse_belt_config<'a>(
     let frame_tilt_decouple = bool_of("belt_frame_tilt_decouple", false)?;
     let frame_tilt_angle = float_of("belt_frame_tilt_angle", 45.0)?;
     let support_floor_offset = float_of("belt_support_floor_offset", 0.0)?;
+    let purge_tower_enabled = bool_of("belt_purge_tower_enabled", false)?;
+    let purge_tower_width = float_of("belt_purge_tower_width", 35.0)?;
     let remap_x = string_of("gcode_remap_x", "pos_x")?;
     let remap_y = string_of("gcode_remap_y", "pos_y")?;
     let remap_z = string_of("gcode_remap_z", "pos_z")?;
@@ -668,6 +670,8 @@ fn parse_belt_config<'a>(
         frame_tilt_decouple,
         frame_tilt_angle,
         support_floor_offset,
+        purge_tower_enabled,
+        purge_tower_width,
     })
 }
 
@@ -707,6 +711,10 @@ pub struct BeltConfig {
     /// `belt_support_floor_offset`: shifts the belt floor the support
     /// generators trim against, in mm (negative lowers it).
     pub support_floor_offset: f32,
+    /// `belt_purge_tower_enabled`: generate a belt purge prism beside the parts.
+    pub purge_tower_enabled: bool,
+    /// `belt_purge_tower_width`: width (bed X, mm) of the belt purge prism.
+    pub purge_tower_width: f32,
 }
 
 impl BeltConfig {
@@ -2259,6 +2267,33 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
     },
     HostRuntimeKey {
         key: "belt_frame_tilt_decouple",
+        field_type: "bool",
+        scope: SCOPE_PRINTER,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "belt_purge_tower_enabled",
+        field_type: "bool",
+        scope: SCOPE_PRINTER,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "belt_purge_tower_width",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("35"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "belt_purge_tower_object",
         field_type: "bool",
         scope: SCOPE_PRINTER,
         default: Some("false"),
@@ -5032,6 +5067,9 @@ mod scope_eligibility_tests {
         "printer_extruder_id",
         "build_plate_tilt_y",
         "belt_frame_tilt_decouple",
+        "belt_purge_tower_enabled",
+        "belt_purge_tower_width",
+        "belt_purge_tower_object",
         "belt_support_floor_offset",
         "belt_frame_tilt_angle",
         "belt_z_shift",
@@ -5158,6 +5196,9 @@ mod belt_schema_tests {
         ("printer_extruder_id", "int-list", Some("1")),
         ("build_plate_tilt_y", "float", Some("0")),
         ("belt_frame_tilt_decouple", "bool", Some("false")),
+        ("belt_purge_tower_enabled", "bool", Some("false")),
+        ("belt_purge_tower_width", "float", Some("35")),
+        ("belt_purge_tower_object", "bool", Some("false")),
         ("belt_support_floor_offset", "float", Some("0")),
         ("belt_frame_tilt_angle", "float", Some("45")),
         ("belt_z_shift", "float", Some("0")),

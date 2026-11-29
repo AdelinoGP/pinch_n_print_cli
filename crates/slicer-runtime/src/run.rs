@@ -1772,6 +1772,35 @@ fn run_slice_shared(
         }
         if belt.belt_printer {
             let mut owned = (*mesh_ir).clone();
+            if belt.purge_tower_enabled {
+                let bed_shape: Vec<f64> = match config_source.get("bed_shape") {
+                    Some(ConfigValue::List(items)) => items
+                        .iter()
+                        .filter_map(|v| match v {
+                            ConfigValue::Float(f) => Some(*f),
+                            ConfigValue::Int(i) => Some(*i as f64),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let purge_vol = match config_source.get("wipe_tower_purge_volume") {
+                    Some(ConfigValue::Float(f)) => *f as f32,
+                    Some(ConfigValue::Int(i)) => *i as f32,
+                    _ => 10.0,
+                };
+                let lh = match config_source.get("layer_height") {
+                    Some(ConfigValue::Float(f)) => *f as f32,
+                    _ => 0.2,
+                };
+                let _ = slicer_ir::belt::inject_belt_purge_prism(
+                    &mut owned,
+                    &belt,
+                    &bed_shape,
+                    purge_vol,
+                    lh,
+                );
+            }
             let z_shift = slicer_ir::belt::apply_forward_transform(&mut owned, &belt);
             config_source.insert(
                 "belt_z_shift".to_string(),
