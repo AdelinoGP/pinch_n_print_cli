@@ -481,10 +481,9 @@ impl LayerModule for ArachnePerimeters {
         let mut params = arachne_params_from_config(config, layer_index == 0)?;
         // nozzle_diameter/layer_height (packet 150 step 5): read here (mm,
         // same config keys + seeded defaults as arachne_params_from_config's
-        // own local reads) so the overhang-reverse-threshold resolution and
-        // the thick_bridges round-cross-section formula below have the
-        // physical-spec inputs they need; ArachneParams does not carry them
-        // back out of that function.
+        // own local reads) so the thick_bridges round-cross-section formula
+        // below has the physical-spec inputs it needs; ArachneParams does not
+        // carry them back out of that function.
         let nozzle_diameter_mm = config.require_float("nozzle_diameter")? as f32;
         let layer_height_mm = config.require_float("layer_height")? as f32;
         // OrcaSlicer `resolution`: canonical's `m_scaled_resolution`, read from
@@ -601,24 +600,26 @@ impl LayerModule for ArachnePerimeters {
         // G7 (packet 151, Step 4): overhang-reverse winding. OrcaSlicer
         // coBool key overhang_reverse flips the print direction of wall loops
         // on odd layers containing overhang wall segments (anti-warping;
-        // PerimeterGenerator.cpp:68-77). This packet only wires the parity
-        // flip (detect_overhang_wall disabled + overhang_reverse enabled);
-        // the full steep-overhang threshold detection is out of scope.
-        // All three reads are required (packet 06): the resolved view carries
-        // the seeded defaults (detect_overhang_wall=true, overhang_reverse=
-        // false, overhang_reverse_internal_only=false, overhang_reverse_
-        // threshold=0.0), so the previous literal fallbacks become hard
-        // requirements. `overhang_reverse_threshold` is typed
-        // `float_or_percent` in the manifest, so it resolves through
-        // `require_abs_value` (nozzle base) like the other percent-typed keys.
+        // `traverse_extrusions`/`traverse_loops` in
+        // `PerimeterGenerator.cpp`). Only the canonical "detect overhang
+        // wall disabled" arm is wired here: when `detect_overhang_wall` is
+        // false both contour and hole loops are steep on odd layers. The
+        // `detect_overhang_wall == true` arm needs canonical
+        // `detect_steep_overhang`'s per-loop lower-footprint test, which
+        // ticket 185 removed `overhang_reverse_threshold` from the manifest
+        // for; ticket 186 owns restoring the full family.
+        // The two remaining reads are required (packet 06): the resolved view
+        // carries the seeded defaults (detect_overhang_wall=true,
+        // overhang_reverse=false, overhang_reverse_internal_only=false), so
+        // literal fallbacks are not used.
         let detect_overhang_wall = config.require_bool("detect_overhang_wall")?;
         let overhang_reverse = config.require_bool("overhang_reverse")?;
         let _overhang_reverse_internal_only =
             config.require_bool("overhang_reverse_internal_only")?;
-        let _overhang_reverse_threshold =
-            config.require_abs_value("overhang_reverse_threshold", nozzle_diameter_mm as f64)?;
         // Compose: when detect_overhang_wall==false && overhang_reverse==true,
-        // reverse contour winding on odd layers.
+        // reverse contour winding on odd layers. Do not re-add
+        // `overhang_reverse_threshold` here without the per-loop steep
+        // test this arm lacks (ticket 186).
         let g7_reverse = !detect_overhang_wall && overhang_reverse && (layer_index % 2 == 1);
 
         // bridge_flow / thick_bridges (packet 149, D4/D-104g): read once per

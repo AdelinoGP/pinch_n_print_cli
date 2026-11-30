@@ -460,24 +460,24 @@ fn arachne_parity_pipeline_percent_config_type_for_arachne_keys() {
 }
 
 // ===========================================================================
-// GAP_PIPELINE: overhang_reverse registered but behaviorally inert
+// LIVE: overhang_reverse flips odd-layer walls on the no-detect arm
 // ===========================================================================
 
-/// GAP_PIPELINE: with `detect_overhang_wall` off and `overhang_reverse` on,
-/// OrcaSlicer unconditionally marks contour and holes "steep" and reverses
-/// wall loop direction on odd layers (`PerimeterGenerator.cpp:422-429`,
-/// steep-overhang detection at `:58-98`, reversal applied in
-/// `traverse_extrusions` `:370-523`); `overhang_reverse_threshold`
-/// (coFloatOrPercent) tunes detection. In PnP the keys `overhang_reverse` /
-/// `overhang_reverse_internal_only` / `detect_overhang_wall` are registered
-/// in `arachne-perimeters.toml` but have ZERO readers in
-/// `arachne-perimeters/src/lib.rs` (registration-only, behavior
-/// deferred), and `overhang_reverse_threshold` is not registered at all —
-/// toggling `overhang_reverse` changes nothing.
+/// With `detect_overhang_wall` off and `overhang_reverse` on, OrcaSlicer
+/// unconditionally marks contour and holes "steep" and reverses wall loop
+/// direction on odd layers (`PerimeterGenerator.cpp`'s `traverse_loops` /
+/// `traverse_extrusions`). That arm is live in `arachne-perimeters`
+/// (`g7_reverse` in `run_perimeters`); this test pins the observable
+/// direction flip.
+///
+/// **Not covered here:** canonical `detect_steep_overhang` (the
+/// `detect_overhang_wall == true` arm, which reads
+/// `overhang_reverse_threshold`) and `overhang_reverse_internal_only`.
+/// Ticket 185 removed the threshold declaration and its discarded read as
+/// Rule 1 declaration-only work and returned the feature to the queue;
+/// ticket 186 owns re-adding the family with the per-loop decision point.
 #[test]
 fn arachne_parity_pipeline_overhang_reverse_flips_odd_layer_walls() {
-    let threshold_registered = manifest_has_config_key("overhang_reverse_threshold");
-
     let regions = vec![square_region(10.0, 0.4)];
     let reversed_config = base_config(2)
         .bool("detect_overhang_wall", false)
@@ -496,18 +496,14 @@ fn arachne_parity_pipeline_overhang_reverse_flips_odd_layer_walls() {
     let direction_flipped = reversed_area * normal_area < 0.0;
 
     assert!(
-        threshold_registered && direction_flipped,
-        "PARITY GAP: overhang_reverse | expected: with detect_overhang_wall=\
+        direction_flipped,
+        "overhang_reverse no-detect arm | expected: with detect_overhang_wall=\
          false and overhang_reverse=true, odd-layer walls print in reversed \
-         direction (contour/holes unconditionally marked steep, \
-         PerimeterGenerator.cpp:422-429; detect_steep_overhang :58-98) and \
-         overhang_reverse_threshold is a registered config key | got: \
-         overhang_reverse_threshold registered: {threshold_registered}; \
-         outer-wall signed area with overhang_reverse=true = \
-         {reversed_area:.4} mm² vs false = {normal_area:.4} mm² (flipped: \
-         {direction_flipped}) — the registered keys have zero readers in the \
-         module (registration-only) | ref: \
-         PerimeterGenerator.cpp:422-429"
+         direction (contour/holes unconditionally marked steep; OrcaSlicer \
+         `traverse_extrusions`) | got: outer-wall signed area with \
+         overhang_reverse=true = {reversed_area:.4} mm² vs false = \
+         {normal_area:.4} mm² (flipped: {direction_flipped}) | ref: \
+         PerimeterGenerator.cpp `traverse_loops`/`traverse_extrusions`"
     );
 }
 

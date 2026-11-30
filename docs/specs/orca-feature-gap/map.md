@@ -2222,6 +2222,25 @@ per-key tier table in
   `overhang_reverse_threshold` dead read / tighter literal bound / wrong base
   that grounding defect 2 exposed.
 
+- [185 — `overhang_reverse_threshold` is a dead advisory read with a tighter-than-canonical literal bound](issues/185-overhang-reverse-threshold-dead-read-and-bound.md)
+  — **closed by Rule 1 removal (2026-11-30), not by declaring the feature:**
+  canonical's `detect_steep_overhang` (`PerimeterGenerator.cpp`) needs a
+  per-loop lower-footprint test in **both** perimeter generators, a
+  contour/hole reversal split, the per-loop percent base, and the
+  `overhang_reverse_internal_only` / fuzzy-skin arms — new geometry in two
+  existing owners, so 185 exercised its own removal option. The
+  `arachne-perimeters.toml` row, its `_overhang_reverse_threshold` read, and
+  the reconcile-roster row are gone; the key is returned to the queue as
+  unimplemented, not counted covered. The removed bound/default (port
+  `0.0 mm` / max 10 vs canonical `50%` / `max_literal = 20`) are settled by
+  removal; re-adding the key without the decision point is prohibited.
+  The canonical feature, including the still-declaration-only
+  `overhang_reverse_internal_only` and classic's unread
+  `overhang_reverse`/`detect_overhang_wall`, is queued as
+  [186](issues/186-author-packet-canonical-steep-overhang-wall-reversal.md);
+  the Rule-1 interim exception is named there (key, owner, removal condition)
+  per Rule 9.
+
 ## Not yet specified
 
 - **Part-cooling canonical parity — carried by packets to author

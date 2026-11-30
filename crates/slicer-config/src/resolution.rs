@@ -503,8 +503,9 @@ fn validate_extension(
                     // magnitude's absolute equivalent is unknown until Phase B
                     // (`get_abs_value(base)`). Enforcing `max` against the raw
                     // magnitude rejected canonical's own default
-                    // `overhang_reverse_threshold = 50%` on a `[0, 10]` mm
-                    // declaration (wayfinder ticket 184).
+                    // `overhang_reverse_threshold = 50%` on the then-declared
+                    // `[0, 10]` mm row (wayfinder tickets 184/185; the key is
+                    // now out of the manifest awaiting ticket 186).
                     check_extension_percent_magnitude(key, *number, entry)
                 } else {
                     check_extension_scalar(key, *number, entry, None)

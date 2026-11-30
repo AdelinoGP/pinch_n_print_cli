@@ -549,13 +549,13 @@ fn check_scalar(
 /// percent is invalid regardless of how it expands, so `min` is meaningful in
 /// both the relative and absolute domains. The **max** side is deliberately
 /// NOT enforced here because a declared `[min, max]` is expressed in the key's
-/// absolute unit (e.g. `overhang_reverse_threshold` declares `max = 10.0` mm)
-/// while a percent-authored value carries a relative magnitude whose absolute
-/// equivalent (`50%` × the percent base) is only known once Phase-B expansion
-/// runs — packet 04 owns that. Enforcing an absolute max against a raw
-/// percentage would reject valid Orca values: `resources/cube_4color.3mf`
-/// authors `overhang_reverse_threshold = "50%"`, which would compare `50.0`
-/// against `max = 10.0` mm.
+/// absolute unit while a percent-authored value carries a relative magnitude
+/// whose absolute equivalent (`50%` × the percent base) is only known once
+/// Phase-B expansion runs — packet 04 owns that. Enforcing an absolute max
+/// against a raw percentage would reject valid Orca values: the since-removed
+/// `overhang_reverse_threshold` (wayfinder tickets 184/185; queued as ticket
+/// 186) declared `max = 10.0` mm while Orca authored `50%`, which would have
+/// compared `50.0` against `10.0`.
 fn check_percent_scalar(
     key: &str,
     value: f64,

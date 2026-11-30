@@ -370,7 +370,9 @@ const ARACHNE_FALLBACKS: &[(&str, CodeFallback)] = &[
     ("detect_overhang_wall", Bool(true)),
     ("overhang_reverse", Bool(false)),
     ("overhang_reverse_internal_only", Bool(false)),
-    ("overhang_reverse_threshold", Str("0.0")), // float_or_percent; unwrap_or(0.0)
+    // `overhang_reverse_threshold` was removed from the manifest and the read
+    // by wayfinder ticket 185 (declaration-only key); ticket 186 owns
+    // re-adding it together with canonical `detect_steep_overhang`.
     // t20 consume-only-when-read gate: run_perimeters reads the same
     // liveness predicate as overhang-classifier-default through
     // slicer_sdk::config_predicates. The producer-side helper reports
