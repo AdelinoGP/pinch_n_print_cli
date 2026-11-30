@@ -1,8 +1,8 @@
 # 186 — Author packet — canonical steep-overhang wall reversal (`overhang_reverse_threshold` / `overhang_reverse_internal_only`, arachne + classic)
 
 Type: task
-Status: open
-Assignee: —
+Status: resolved
+Assignee: wayfinder session (ses_dd12afb79ffepMqzHhhAFVLV53) — claimed & resolved 2026-11-30
 Blocked by: —
 Map: ../map.md
 Packet standard: two-file `docs/spec_packets/orca-feature-gaps_<NN>_<slug>/` (`packet.spec.md` + `implementation-plan.md`), Authoring Rules 1–9 + `docs/22_test_quality.md`. Re-derive the next free packet number from disk at authoring time; do not trust a number recorded here.
@@ -131,4 +131,101 @@ geometry in an existing owner, not config plumbing.
 
 ## Answer
 
-_(unresolved — author the packet, then let `/swarm` implement it.)_
+**Resolved 2026-11-30 by authoring packet
+`orca-feature-gaps_55_steep-overhang-wall-reversal`
+(`docs/spec_packets/orca-feature-gaps_55_steep-overhang-wall-reversal/`,
+`status: draft`, two files).** No production code was changed and no packet
+number was reserved beyond the authored directory; the next step is
+`/swarm docs/spec_packets/orca-feature-gaps_55_steep-overhang-wall-reversal`.
+
+### What the packet decides
+
+- **Canonical formula, one implementation.** A shared `slicer-core` primitive
+  implements `detect_steep_overhang`: `threshold < EPSILON` is steep;
+  otherwise `off = threshold - 0.5 * extrusion_width` and the loop is steep
+  when any part of its centerline exits `offset(previous_footprint, off)`.
+  The threshold base is the loop's **role flow width**, never the nozzle
+  diameter; the default is canonical `50%`.
+- **Whole-loop test is canonical, not an approximation.** Arachne's canonical
+  threshold test runs on the supported path fragments and is followed by a
+  second arm that marks the loop steep when any `erOverhangPerimeter` fragment
+  exists. Over a whole loop the two arms are equivalent: if an unsupported
+  fragment exists the second arm fires; if none exists the supported fragments
+  are the whole loop. The port therefore tests the whole loop and adds the
+  `0.5 * nozzle_diameter` second arm, with no path split.
+- **Class-wide reversal.** `reorient_perimeters` reverses every loop of a
+  steep class, not only the loop that triggered the test; the packet mandates
+  short-circuiting per class. Arachne's steep class is the raw
+  `ExtrusionLine::is_contour` (`is_closed && clockwise`); the
+  `pg_extrusions.size() == 2` term stays in the winding normalization only.
+- **Raft/layer gate.** The reversal requires
+  `overhang_reverse && layer_index % 2 == 1 && layer_index > support_raft_layers`;
+  the existing `g7_reverse` no-detect arm omits the raft gate and is corrected.
+- **`overhang_reverse_internal_only`.** Canonical skips a loop iff it contains
+  an `erExternalPerimeter` path. The port proxies this as "outer loop with a
+  supported portion" in the detect arm (a fully unsupported outer loop has
+  only overhang paths and therefore reverses) and "outer loop" in the
+  no-detect arm.
+- **Dense previous-layer boundary.** `annotate_overhangs` will populate
+  `SurfaceClassificationIR.prev_layer_boundaries` on every layer with a
+  predecessor while `overhang_areas` stays sparse. This revisits ticket 142's
+  Shape B rejection: a threshold below 50% makes
+  `threshold - 0.5 * width` negative, so a loop inside the previous footprint
+  can still be steep and the test needs the footprint on a layer with no
+  overhang area. No schema bump; `overhang_distance_mm` flips from `None` to
+  `Some(negative)` on non-overhang layers under packet 193's existing
+  "boundary present => Some" contract, and consumers gate on
+  `overhang_quartile`, so G-code is unchanged. The cost is measured at
+  closure.
+- **Defaults/bounds.** Both manifests get `float_or_percent`,
+  `default = "50%"`, `min = 0`, `max = 20` (literal; percent magnitudes exempt
+  via ticket 184's `check_extension_percent_magnitude`). The three bools keep
+  canonical defaults.
+
+### Deferrals are filed tickets (Rule 9)
+
+- [187](187-implement-canonical-fuzzy-skin-overhang-reversal.md) — canonical's
+  forced reversal for fuzzy-skin loops (`has_fuzzy_skin` / `has_fuzzy_hole`).
+  The perimeter stage cannot see the fuzzy-skin holder's activation; the seam
+  decision and implementation are filed.
+- [188](188-bring-classic-perimeters-wall-direction-parity.md) — non-default
+  `wall_direction` on `classic-perimeters`. The packet assumes canonical's
+  default `CounterClockwise`, which equals Clipper2's contour-CCW/hole-CW
+  invariant; the non-default base winding is a pre-existing gap.
+- [189](189-implement-canonical-overhang-wall-geometric-split.md) — the
+  canonical `erOverhangPerimeter` / overhang-flow geometric split. The reversal
+  does not need it; the split's whether-and-how is filed with the canonical
+  `m_lower_slices_polygons` grounding.
+
+### Self-preflight
+
+- Symbols/paths: every cited pre-existing symbol resolves by crate-qualified
+  path (`SliceRegionView::prev_layer_boundary`, `annotate_overhangs`,
+  `PerimeterSpatialContext::new`, `offset_with_miter_limit`,
+  `clip_polylines`, `ORCA_DEFAULT_MITER_LIMIT`,
+  `classic_perimeters_baseline`, the reconcile tables, the docs sections); the
+  new names (`SteepOverhangFlags`, `SteepOverhangParams`,
+  `polyline_exits_offset`, `polyline_intersects_offset`,
+  `is_steep_overhang`, `reverse_wall_loop`) do not collide with existing
+  symbols.
+- No WIT/IR field or schema bump; no new module, claim, or ADR; no
+  `DEVIATION_LOG.md` row. ADR-0011 records `overhang_reverse` as
+  geometry-coupled and geometry-time, so the reversal belongs in the perimeter
+  modules.
+- Test targets: the new module test binaries are auto-discovered; the new
+  `tests/integration/classic_overhang_reverse_tdd.rs` has its `mod` line named
+  in the plan; the `manifest_default_reconcile` roster rows, the classic
+  baseline, and the fail-closed test fixtures are named as fallout.
+- Docs impact: `docs/02_ir_schemas.md` §IR 2, `docs/15_config_keys_reference.md`
+  §Overhangs (packet 149) and §Wall count, winding, and simplification
+  tolerances (packet 151), both manifest descriptions, and the
+  `overhang_annotation.rs` module doc; the generated tables are refreshed with
+  `cargo xtask gen-config-docs`.
+- No placeholders, `TBD`, or `[BLOCK]` entries; Open questions is `None`.
+
+### Verification
+
+Packet authoring is docs-only; no `cargo` gate applies to this ticket's
+change. The packet's `## Verification` list is the implementation closure gate
+(including the Rule 8 live differential and the dense-boundary measurement).
+
