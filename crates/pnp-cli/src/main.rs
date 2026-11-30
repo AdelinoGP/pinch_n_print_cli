@@ -26,6 +26,7 @@ static ALLOC: slicer_runtime::report::AccountingAllocator<mimalloc::MiMalloc> =
     slicer_runtime::report::AccountingAllocator::new(mimalloc::MiMalloc);
 
 mod helpers_cmd;
+mod plugin_cmd;
 mod support_preview;
 mod visual_debug;
 
@@ -173,6 +174,37 @@ enum Cmd {
     Dag {
         #[command(subcommand)]
         action: DagCmd,
+    },
+    /// Wasm plugin commands (page-data bridge)
+    Plugin {
+        #[command(subcommand)]
+        action: PluginCmd,
+    },
+}
+
+// ---------------------------------------------------------------------------
+// Plugin subcommands
+// ---------------------------------------------------------------------------
+
+#[derive(Subcommand)]
+enum PluginCmd {
+    /// Invoke a plugin's `slicer:plugin-pages/pages.page-data` export and print its JSON to stdout.
+    PageData {
+        /// Directory to search for plugin modules. May be repeated.
+        #[arg(long = "module-dir", value_name = "PATH")]
+        module_dir: Vec<PathBuf>,
+        /// Disable the platform default module search paths.
+        #[arg(long = "no-default-module-paths")]
+        no_default_module_paths: bool,
+        /// Reverse-domain module ID (e.g. `com.example.gcode-stamp`).
+        #[arg(long = "module", value_name = "MODULE_ID")]
+        module: String,
+        /// Page ID declared in the plugin's `[[pages]]`.
+        #[arg(long = "page", value_name = "PAGE_ID")]
+        page: String,
+        /// JSON request payload (default `{}`; max 64 KiB).
+        #[arg(long = "request", value_name = "JSON", default_value = "{}")]
+        request: String,
     },
 }
 
@@ -1048,6 +1080,27 @@ fn main() {
                     load_dag_modules(&module_dir, no_default_module_paths, no_integrated_modules);
                 let producers = dag_producers(&loaded);
                 print_json(&run_dag_claims(&producers));
+            }
+        },
+        // ── plugin ─────────────────────────────────────────────────────────
+        Cmd::Plugin { action } => match action {
+            PluginCmd::PageData {
+                module_dir,
+                no_default_module_paths,
+                module,
+                page,
+                request,
+            } => {
+                if let Err(err) = plugin_cmd::run_plugin_page_data(
+                    &module_dir,
+                    no_default_module_paths,
+                    &module,
+                    &page,
+                    &request,
+                ) {
+                    eprintln!("error: {err}");
+                    std::process::exit(1);
+                }
             }
         },
     }

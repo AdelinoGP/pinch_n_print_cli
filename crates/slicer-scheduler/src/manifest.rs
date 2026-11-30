@@ -12,7 +12,26 @@ use std::path::{Path, PathBuf};
 
 use slicer_ir::resolved_config::HostConfigKey;
 use slicer_ir::{ConfigValue, ModuleId, SemVer, StageId};
+use sha2::{Digest, Sha256};
 use toml::Value;
+
+/// Filename of the per-bundle SHA-256 install audit record (UpstreamSyncMap ticket 11, P3.7).
+///
+/// Present only in installed plugin bundles; search-path modules omit it and are
+/// treated as unverified (allowed to run). When present, every recorded file hash
+/// must match on load or the module is refused as modified.
+pub const PLUGIN_AUDIT_FILENAME: &str = ".pnp-audit.json";
+
+/// One optional HTML plugin page declared in a module manifest (`[[pages]]`, P3.5).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PluginPageDeclaration {
+    /// Stable page identifier passed to `slicer:plugin-pages/pages.page-data`.
+    pub name: String,
+    /// Human-readable page title shown in the host UI.
+    pub title: String,
+    /// Relative path inside the bundle under `pages/` (e.g. `"pages/status.html"`).
+    pub entry: String,
+}
 
 pub use slicer_ir::config_schema::{ConfigFieldEntry, ConfigSchema};
 pub use slicer_ir::slice_ir::RegionSplitValueType;
@@ -143,6 +162,8 @@ pub struct LoadedModule {
     /// (paint-transparent default: runs unconditionally). O(1) membership
     /// probe. See packet 92 and ADR-0071.
     pub region_split_semantics: std::collections::HashSet<String>,
+    /// Optional plugin pages declared via `[[pages]]` (P3.5).
+    pub(crate) pages: Vec<PluginPageDeclaration>,
 }
 
 impl LoadedModule {
@@ -259,6 +280,11 @@ impl LoadedModule {
     pub fn region_split_semantics(&self) -> &std::collections::HashSet<String> {
         &self.region_split_semantics
     }
+
+    /// Optional plugin pages declared via `[[pages]]` (P3.5).
+    pub fn pages(&self) -> &[PluginPageDeclaration] {
+        &self.pages
+    }
 }
 
 /// Builder for [`LoadedModule`]. Required identity fields
@@ -292,6 +318,7 @@ pub struct LoadedModuleBuilder {
     provenance: ModuleProvenance,
     region_splits: Vec<RegionSplitDeclaration>,
     paint_only: bool,
+    pages: Vec<PluginPageDeclaration>,
 }
 
 impl LoadedModuleBuilder {
@@ -323,6 +350,7 @@ impl LoadedModuleBuilder {
             provenance: ModuleProvenance::External,
             region_splits: Vec::new(),
             paint_only: false,
+            pages: Vec::new(),
         }
     }
 
@@ -429,6 +457,12 @@ impl LoadedModuleBuilder {
         self
     }
 
+    /// Set the plugin page declarations parsed from `[[pages]]` (P3.5).
+    pub fn pages(mut self, pages: Vec<PluginPageDeclaration>) -> Self {
+        self.pages = pages;
+        self
+    }
+
     /// Finalize into a [`LoadedModule`].
     pub fn build(self) -> LoadedModule {
         let region_split_semantics = if self.paint_only {
@@ -460,6 +494,7 @@ impl LoadedModuleBuilder {
             region_splits: self.region_splits,
             paint_only: self.paint_only,
             region_split_semantics,
+            pages: self.pages,
         }
     }
 }
@@ -557,6 +592,8 @@ pub enum LoadErrorKind {
     /// semantic to filter on, and the host would otherwise skip the module on
     /// every layer. See ADR-0071.
     PaintOnlyWithoutRegionSplit,
+    /// An installed plugin bundle's SHA-256 audit record did not match the files on disk (P3.7).
+    AuditModified,
 }
 
 /// Result of scanning one or more module roots.
@@ -702,6 +739,7 @@ fn is_placeholder_wasm(wasm_path: &Path) -> bool {
 
 fn ingest_manifest(manifest_path: &Path, wasm_path: &Path) -> Result<IngestedManifest, LoadError> {
     ensure_same_stem_wasm_exists(manifest_path, wasm_path)?;
+    verify_bundle_audit(manifest_path, wasm_path)?;
 
     let manifest_text = fs::read_to_string(manifest_path).map_err(|error| LoadError {
         path: manifest_path.to_path_buf(),
@@ -757,6 +795,7 @@ pub(crate) fn ingest_manifest_text(
     let config_schema = read_config_schema(&root, manifest_path)?;
     let region_splits = parse_region_splits(&root, manifest_path)?;
     validate_region_splits(&region_splits, manifest_path)?;
+    let pages = parse_and_validate_pages(&root, manifest_path, provenance)?;
     let paint_only = optional_bool(&root, manifest_path, "paint_only")?.unwrap_or(false);
     if paint_only && region_splits.is_empty() {
         return Err(LoadError {
@@ -840,6 +879,7 @@ pub(crate) fn ingest_manifest_text(
     .provenance(provenance)
     .region_splits(region_splits)
     .paint_only(paint_only)
+    .pages(pages)
     .build();
 
     Ok(IngestedManifest {
@@ -940,6 +980,16 @@ fn required_stage(
     manifest_path: &Path,
     field: &'static str,
 ) -> Result<StageId, LoadError> {
+    if root.get("stage").is_none() {
+        return Err(LoadError {
+            path: manifest_path.to_path_buf(),
+            field: Some(String::from("stage")),
+            kind: LoadErrorKind::Schema,
+            message: String::from(
+                "missing required manifest section '[stage]' (page-only plugins are not supported in v1)",
+            ),
+        });
+    }
     let stage = required_string(root, manifest_path, field)?;
     if known_stage_ids().contains(&stage.as_str()) {
         Ok(stage)
@@ -951,6 +1001,264 @@ fn required_stage(
             message: format!("unknown stage id '{stage}'"),
         })
     }
+}
+
+/// Computes the lowercase hex SHA-256 digest of a file on disk.
+pub fn sha256_file_hex(path: &Path) -> Result<String, std::io::Error> {
+    let bytes = fs::read(path)?;
+    let digest = Sha256::digest(&bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    Ok(out)
+}
+
+#[derive(serde::Deserialize)]
+struct BundleAuditRecord {
+    schema_version: u32,
+    files: BTreeMap<String, String>,
+}
+
+/// Verifies `.pnp-audit.json` if present beside `manifest_path` (P3.7).
+///
+/// Search-path modules have no audit record and pass as unverified. Installed
+/// bundles carry `.pnp-audit.json` recording SHA-256 digests for `plugin.wasm`
+/// (or the paired `.wasm`) and every page asset; any mismatch or missing file
+/// refuses the module with [`LoadErrorKind::AuditModified`].
+pub fn verify_bundle_audit(manifest_path: &Path, wasm_path: &Path) -> Result<(), LoadError> {
+    let Some(bundle_dir) = manifest_path.parent() else {
+        return Ok(());
+    };
+    let audit_path = bundle_dir.join(PLUGIN_AUDIT_FILENAME);
+    if !audit_path.exists() {
+        return Ok(());
+    }
+
+    let raw = fs::read_to_string(&audit_path).map_err(|e| LoadError {
+        path: audit_path.clone(),
+        field: None,
+        kind: LoadErrorKind::AuditModified,
+        message: format!("installed plugin bundle audit record is unreadable (modified): {e}"),
+    })?;
+    let record: BundleAuditRecord = serde_json::from_str(&raw).map_err(|e| LoadError {
+        path: audit_path.clone(),
+        field: None,
+        kind: LoadErrorKind::AuditModified,
+        message: format!("installed plugin bundle audit record is corrupt (modified): {e}"),
+    })?;
+    if record.schema_version != 1 {
+        return Err(LoadError {
+            path: audit_path,
+            field: Some(String::from("schema_version")),
+            kind: LoadErrorKind::AuditModified,
+            message: format!(
+                "installed plugin bundle audit record has unsupported schema_version {} (modified)",
+                record.schema_version
+            ),
+        });
+    }
+
+    let wasm_name = wasm_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("plugin.wasm");
+    if !record.files.contains_key(wasm_name) {
+        return Err(LoadError {
+            path: wasm_path.to_path_buf(),
+            field: Some(String::from("wasm_path")),
+            kind: LoadErrorKind::AuditModified,
+            message: format!(
+                "installed plugin bundle is modified: audit record does not cover '{wasm_name}'"
+            ),
+        });
+    }
+
+    for (rel_path, expected_hex) in &record.files {
+        if !is_safe_bundle_relative_path(rel_path) {
+            return Err(LoadError {
+                path: audit_path,
+                field: Some(rel_path.clone()),
+                kind: LoadErrorKind::AuditModified,
+                message: format!(
+                    "installed plugin bundle is modified: unsafe relative path '{rel_path}' in audit record"
+                ),
+            });
+        }
+        let target = bundle_dir.join(rel_path);
+        if has_symlink_component(bundle_dir, rel_path) {
+            return Err(LoadError {
+                path: target,
+                field: Some(rel_path.clone()),
+                kind: LoadErrorKind::AuditModified,
+                message: format!(
+                    "installed plugin bundle is modified: symlink not allowed at '{rel_path}'"
+                ),
+            });
+        }
+        let actual_hex = sha256_file_hex(&target).map_err(|e| LoadError {
+            path: target.clone(),
+            field: Some(rel_path.clone()),
+            kind: LoadErrorKind::AuditModified,
+            message: format!(
+                "installed plugin bundle is modified: missing or unreadable audited file '{rel_path}': {e}"
+            ),
+        })?;
+        if !actual_hex.eq_ignore_ascii_case(expected_hex.trim()) {
+            return Err(LoadError {
+                path: target,
+                field: Some(rel_path.clone()),
+                kind: LoadErrorKind::AuditModified,
+                message: format!(
+                    "installed plugin bundle is modified: SHA-256 mismatch for '{rel_path}' \
+                     (expected {expected_hex}, got {actual_hex})"
+                ),
+            });
+        }
+    }
+
+    Ok(())
+}
+
+fn is_safe_bundle_relative_path(rel: &str) -> bool {
+    if rel.is_empty() || rel.starts_with('/') || rel.starts_with('\\') {
+        return false;
+    }
+    let path = Path::new(rel);
+    if path.is_absolute() {
+        return false;
+    }
+    for comp in path.components() {
+        match comp {
+            std::path::Component::Normal(_) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn has_symlink_component(root: &Path, rel: &str) -> bool {
+    let mut cur = root.to_path_buf();
+    for comp in Path::new(rel).components() {
+        if let std::path::Component::Normal(part) = comp {
+            cur.push(part);
+            if let Ok(meta) = fs::symlink_metadata(&cur) {
+                if meta.file_type().is_symlink() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn parse_and_validate_pages(
+    root: &Value,
+    manifest_path: &Path,
+    provenance: ModuleProvenance,
+) -> Result<Vec<PluginPageDeclaration>, LoadError> {
+    let Some(pages_val) = root.get("pages") else {
+        return Ok(Vec::new());
+    };
+    let array = pages_val.as_array().ok_or_else(|| LoadError {
+        path: manifest_path.to_path_buf(),
+        field: Some(String::from("pages")),
+        kind: LoadErrorKind::Schema,
+        message: String::from("manifest field 'pages' must be a TOML array of tables ([[pages]])"),
+    })?;
+
+    let mut seen_names = std::collections::HashSet::new();
+    let mut pages = Vec::with_capacity(array.len());
+    for (idx, item) in array.iter().enumerate() {
+        let table = item.as_table().ok_or_else(|| LoadError {
+            path: manifest_path.to_path_buf(),
+            field: Some(format!("pages[{idx}]")),
+            kind: LoadErrorKind::Schema,
+            message: format!("manifest entry 'pages[{idx}]' must be a TOML table"),
+        })?;
+
+        let read_nonempty = |key: &str| -> Result<String, LoadError> {
+            let val = table
+                .get(key)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| LoadError {
+                    path: manifest_path.to_path_buf(),
+                    field: Some(format!("pages[{idx}].{key}")),
+                    kind: LoadErrorKind::Schema,
+                    message: format!(
+                        "manifest entry 'pages[{idx}].{key}' must be a non-empty string"
+                    ),
+                })?;
+            Ok(val.to_string())
+        };
+
+        let name = read_nonempty("name")?;
+        let title = read_nonempty("title")?;
+        let entry = read_nonempty("entry")?;
+
+        if !seen_names.insert(name.clone()) {
+            return Err(LoadError {
+                path: manifest_path.to_path_buf(),
+                field: Some(format!("pages[{idx}].name")),
+                kind: LoadErrorKind::Validation,
+                message: format!(
+                    "duplicate plugin page name '{name}' in [[pages]]: each page name must be unique"
+                ),
+            });
+        }
+
+        let normalized_entry = entry.replace('\\', "/");
+        if !is_safe_bundle_relative_path(&normalized_entry)
+            || !normalized_entry.starts_with("pages/")
+            || !normalized_entry.ends_with(".html")
+        {
+            return Err(LoadError {
+                path: manifest_path.to_path_buf(),
+                field: Some(format!("pages[{idx}].entry")),
+                kind: LoadErrorKind::Validation,
+                message: format!(
+                    "plugin page entry '{entry}' must be a relative 'pages/*.html' path with no traversal"
+                ),
+            });
+        }
+
+        if provenance == ModuleProvenance::External {
+            if let Some(bundle_dir) = manifest_path.parent() {
+                if has_symlink_component(bundle_dir, &normalized_entry) {
+                    return Err(LoadError {
+                        path: manifest_path.to_path_buf(),
+                        field: Some(format!("pages[{idx}].entry")),
+                        kind: LoadErrorKind::Validation,
+                        message: format!(
+                            "plugin page entry '{entry}' must not traverse symlinks"
+                        ),
+                    });
+                }
+                let full_entry = bundle_dir.join(&normalized_entry);
+                if !full_entry.is_file() {
+                    return Err(LoadError {
+                        path: manifest_path.to_path_buf(),
+                        field: Some(format!("pages[{idx}].entry")),
+                        kind: LoadErrorKind::Validation,
+                        message: format!(
+                            "plugin page entry '{entry}' does not exist in bundle"
+                        ),
+                    });
+                }
+            }
+        }
+
+        pages.push(PluginPageDeclaration {
+            name,
+            title,
+            entry: normalized_entry,
+        });
+    }
+
+    Ok(pages)
 }
 
 fn effective_parallel_safety(

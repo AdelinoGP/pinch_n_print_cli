@@ -1,0 +1,26 @@
+[module]
+id           = "com.pnp.broken-no-stage"
+version      = "0.1.0"
+display-name = "Broken Plugin (missing stage)"
+description  = "Malformed fixture missing the required [stage] section."
+author       = "Pinch 'n Print"
+license      = "MIT"
+
+[ir-access]
+reads  = ["GCodeIR"]
+writes = ["GCodeIR"]
+
+[claims]
+holds    = []
+requires = []
+
+[compatibility]
+incompatible-with = []
+requires          = []
+min-host-version  = "0.1.0"
+min-ir-schema     = "1.0.0"
+max-ir-schema     = "5.0.0"
+
+[hints]
+estimated-ms-per-layer = 0
+layer-parallel-safe    = true

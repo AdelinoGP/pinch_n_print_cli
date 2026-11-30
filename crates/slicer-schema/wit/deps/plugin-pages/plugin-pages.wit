@@ -1,0 +1,9 @@
+package slicer:plugin-pages@1.0.0;
+
+interface pages {
+    page-data: func(page-id: string, request: string) -> result<string, string>;
+}
+
+world plugin-pages {
+    export pages;
+}

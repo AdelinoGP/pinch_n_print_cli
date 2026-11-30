@@ -1,1 +1,6 @@
 package slicer:root@1.0.0;
+
+world gcode-postprocess-plugin {
+    include slicer:postpass-gcode-postprocess/gcode-postprocess-module@1.0.0;
+    export slicer:plugin-pages/pages@1.0.0;
+}

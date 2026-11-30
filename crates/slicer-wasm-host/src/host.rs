@@ -1159,6 +1159,16 @@ pub mod postpass_text {
 
 pub use postpass_text::TextPostprocessModule;
 
+#[allow(missing_docs)]
+pub mod plugin_pages {
+    wasmtime::component::bindgen!({
+        path: "../slicer-schema/wit",
+        world: "slicer:plugin-pages/plugin-pages",
+    });
+}
+
+pub use plugin_pages::PluginPages;
+
 pub use crate::marshal::accumulators::{
     AnchoredEventsCollected, GcodeCommandCollected, GcodeOutputCollected, InfillOutputCollected,
     PerimeterOutputCollected, SlicePostprocessCollected, SupportOutputCollected,
