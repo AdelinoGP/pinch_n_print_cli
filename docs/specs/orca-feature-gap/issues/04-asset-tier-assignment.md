@@ -42,11 +42,7 @@ feature-coherent**, not one catch-all.
 
 ### Tier D — deferred (fog)
 
-The seam itself is unresolved. Currently: the per-filament config model
-(does Pinch 'n Print have a filament-profile concept at all?). All 47
-deferred keys verified genuinely per-filament (coFloats/coStrings/coInts/
-coBools in `PrintConfigDef::init_fff_params`, resolved via `get_at` /
-`FILAMENT_CONFIG`). Tiered C pending; graduates when the fog clears.
+The seam itself is unresolved. **Emptied 2026-11-27 by [ticket 172](./172-triage-tier-d-per-filament-keys-into-packets.md):** ADR-0075 settled the per-filament model (two-tier `Extruder(u32)` / `Tool(u32)` scopes + registry-driven `vector_scope` Orca array explosion), and all 47 formerly deferred keys were re-verified against the oracle, re-tiered, and dispositioned — 2 to A (`filament_max_volumetric_speed`, already live; `filament_cost`, existing statistics block) and 45 to B. No key remains in Tier D. `04`'s original definition (per-filament config model fog) is retained here for history.
 
 ### Out of scope (X)
 
@@ -103,10 +99,10 @@ source-missing `*_filament_id` siblings − ticket 89's preset-management
 
 | Tier | keys | meaning |
 |---:|---:|---|
-| A | 119 | plumbing into an existing decision point (incl. `support_ironing`, +1 from ticket 07) |
-| B | 228 | new logic in an existing owner (incl. `ironing_type` +1 from 07; `fan_max_speed`/`fan_min_speed` +2 from 99; `top/bottom_surface_filament_id` + `inner_wall_filament_id` +3 from 46; − ticket 89's `default_nozzle_volume_type` to X) |
+| A | 121 | plumbing into an existing decision point (incl. `support_ironing` +1 from 07; `filament_max_volumetric_speed` +1 and `filament_cost` +1 from ticket 172) |
+| B | 273 | new logic in an existing owner (incl. `ironing_type` +1 from 07; `fan_max_speed`/`fan_min_speed` +2 from 99; `top/bottom_surface_filament_id` + `inner_wall_filament_id` +3 from 46; the 45 Tier D keys re-tiered by ticket 172; − ticket 89's `default_nozzle_volume_type` to X) |
 | C | 15 | new granular modules (Precision 8, interlocking 6, mmu-segmented-region 2, minus precise_z_height folded into layer-planner) |
-| D | 47 | deferred — per-filament config model (58 minus 11 global keys now assignable) |
+| D | 0 | deferred — emptied 2026-11-27 by ticket 172 (was 47, per-filament config model fog) |
 | X | 12 | out of scope (dead-in-canonical 6+2, preset-management 4 — 11 at 04's closure + ticket 89's `default_nozzle_volume_type`) |
 | **in scope** | **409** (410 at 04's closure − ticket 89) | |
 
@@ -148,7 +144,7 @@ source-missing `*_filament_id` siblings − ticket 89's preset-management
 | Multimaterial / Ooze prevention | B | crates/slicer-gcode | canonical `GCode::OozePrevention::pre_toolchange` |
 | Calibration / Flow / PA calibration | B | infill modules | canonical `FillBase.cpp::fill` |
 | Multimaterial / Multimaterial advanced | C/B | new interlocking module (6), new mmu-segmented-region module (2); `interface_shells` → classic-perimeters; `support_object_skip_flush` → emitter | canonical InterlockingGenerator.cpp (Feature/Interlocking/), MultiMaterialSegmentation.cpp, PrintObject.cpp, GCode.cpp |
-| Filament / Notes, Bed temperature, Temperature (Nozzle), Filament for Features | D/B | 47 keys deferred (per-filament, verified); 9 global keys assignable now (bed-type 3 → emitter/print-orchestration, filament_map 2 → config-resolution, feature-filament 4 → emitter/wipe-tower); 2 out of scope | canonical coFloats/coStrings per-filament arrays vs global keys; `default_bed_type`/`support_chamber_temp_control` GUI-only |
+| Filament / Notes, Bed temperature, Temperature (Nozzle), Filament for Features | B/A | Tier D emptied 2026-11-27 by [ticket 172](./172-triage-tier-d-per-filament-keys-into-packets.md): 12 plate-temperature vectors → ticket 138; `idle_temperature` → ticket 139; 16 wipe-tower/SEMM values → ticket 119; 3 temperature controls → ticket 173; 3 flow/speed keys → ticket 174; 2 shrinkage keys → ticket 175; `filament_soluble`/`filament_is_support` → ticket 176; `filament_type` + 2 temperature ranges → ticket 177; 3 ironing overrides → ticket 178; `filament_cost` → ticket 179; `filament_max_volumetric_speed` is already live (A) | ADR-0075 two-tier model: all surviving keys are `vector_scope = tool` except `filament_cost` (whole-list, indexed by tool); `default_bed_type`/`support_chamber_temp_control` remain GUI-only |
 
 ## Adversarial review corrections (five passes, summary)
 
@@ -275,63 +271,63 @@ findings (the one flagged row was a stale-asset artifact).
 
 ### Filament / Bed temperature
 | `bed_temperature_formula` | B | — **blocked, unimplemented** by ticket 45: highest-vs-first-filament selector (`GCode::_print_first_layer_bed_temperature`, `GCode::process_layer`, `GCode::_do_export`) over per-filament `bed_temperature` vectors that do not exist in this tree (only PnP scalar `bed_temperature_initial_layer_single` in `machine-gcode-emit`); re-filed as ticket 138, blocked on ticket 125 |
-| `cool_plate_temp` | D | deferred (per-filament config model) |
-| `cool_plate_temp_initial_layer` | D | deferred (per-filament config model) |
-| `curr_bed_type` | B | — **blocked, unimplemented** by ticket 45: plate-type selector (`GCode::get_highest_bed_temperature`, `GCode::_print_first_layer_bed_temperature`, `GCode::process_layer`, `GCode::_do_export`) over six Tier D plate-temperature vector pairs with zero occurrences in tree; re-filed as ticket 138, blocked on ticket 125 |
+| `cool_plate_temp` | B | emitter — plate-temperature vector read through `get_bed_temp_key` (`GCode::_do_export`, `GCode::process_layer`, `Print::validate`'s filament-vs-plate arm); zero tree occurrences; **folded into ticket 138** (P38+P78 now 15 keys, blocked on 171); `vector_scope = tool` |
+| `cool_plate_temp_initial_layer` | B | emitter — first-layer plate vector read through `get_bed_temp_1st_layer_key` (same call sites); zero tree occurrences; **folded into ticket 138** (blocked on 171); `vector_scope = tool` |
+| `curr_bed_type` | B | — **blocked, unimplemented** by ticket 45: plate-type selector (`GCode::get_highest_bed_temperature`, `GCode::_print_first_layer_bed_temperature`, `GCode::process_layer`, `GCode::_do_export`) over six plate-temperature vector pairs with zero occurrences in tree; re-filed as ticket 138, blocked on ticket 125 |
 | `default_bed_type` | X | out of scope — no pipeline consumer (GUI Plater.cpp only, preset-management) |
-| `eng_plate_temp` | D | deferred (per-filament config model) |
-| `eng_plate_temp_initial_layer` | D | deferred (per-filament config model) |
-| `hot_plate_temp` | D | deferred (per-filament config model) |
-| `hot_plate_temp_initial_layer` | D | deferred (per-filament config model) |
-| `supertack_plate_temp` | D | deferred (per-filament config model) |
-| `supertack_plate_temp_initial_layer` | D | deferred (per-filament config model) |
+| `eng_plate_temp` | B | emitter — plate-temperature vector (`get_bed_temp_key`); zero tree occurrences; **folded into ticket 138** (blocked on 171); `vector_scope = tool` |
+| `eng_plate_temp_initial_layer` | B | emitter — first-layer plate vector (`get_bed_temp_1st_layer_key`); zero tree occurrences; **folded into ticket 138** (blocked on 171); `vector_scope = tool` |
+| `hot_plate_temp` | B | emitter — plate-temperature vector (`get_bed_temp_key`); zero tree occurrences; **folded into ticket 138** (blocked on 171); `vector_scope = tool` |
+| `hot_plate_temp_initial_layer` | B | emitter — first-layer plate vector (`get_bed_temp_1st_layer_key`); zero tree occurrences; **folded into ticket 138** (blocked on 171); `vector_scope = tool` |
+| `supertack_plate_temp` | B | emitter — plate-temperature vector (`get_bed_temp_key`); zero tree occurrences; **folded into ticket 138** (blocked on 171); `vector_scope = tool` |
+| `supertack_plate_temp_initial_layer` | B | emitter — first-layer plate vector (`get_bed_temp_1st_layer_key`); zero tree occurrences; **folded into ticket 138** (blocked on 171); `vector_scope = tool` |
 | `support_chamber_temp_control` | X | out of scope — no pipeline consumer (GUI only, dead-in-canonical) |
-| `support_multi_bed_types` | B | — **blocked, unimplemented** by ticket 85: gate over the absent plate-selection domain (`is_BBL_printer() \|\| support_multi_bed_types` on `Print::validate`'s filament-vs-plate arm, `get_bed_temp_key(curr_bed_type)` vector lookup over six Tier D plate pairs); folded into ticket 138 with P38's `curr_bed_type`, blocked on ticket 125 |
-| `textured_cool_plate_temp` | D | deferred (per-filament config model) |
-| `textured_cool_plate_temp_initial_layer` | D | deferred (per-filament config model) |
-| `textured_plate_temp` | D | deferred (per-filament config model) |
-| `textured_plate_temp_initial_layer` | D | deferred (per-filament config model) |
+| `support_multi_bed_types` | B | — **blocked, unimplemented** by ticket 85: gate over the absent plate-selection domain (`is_BBL_printer() \|\| support_multi_bed_types` on `Print::validate`'s filament-vs-plate arm, `get_bed_temp_key(curr_bed_type)` vector lookup over six plate pairs); folded into ticket 138 with P38's `curr_bed_type`, blocked on ticket 125 |
+| `textured_cool_plate_temp` | B | emitter — plate-temperature vector (`get_bed_temp_key`); zero tree occurrences; **folded into ticket 138** (blocked on 171); `vector_scope = tool` |
+| `textured_cool_plate_temp_initial_layer` | B | emitter — first-layer plate vector (`get_bed_temp_1st_layer_key`); zero tree occurrences; **folded into ticket 138** (blocked on 171); `vector_scope = tool` |
+| `textured_plate_temp` | B | emitter — plate-temperature vector (`get_bed_temp_key`); zero tree occurrences; **folded into ticket 138** (blocked on 171); `vector_scope = tool` |
+| `textured_plate_temp_initial_layer` | B | emitter — first-layer plate vector (`get_bed_temp_1st_layer_key`); zero tree occurrences; **folded into ticket 138** (blocked on 171); `vector_scope = tool` |
 
 ### Filament / Notes
-| `filament_adaptive_volumetric_speed` | D | deferred (per-filament config model) |
-| `filament_change_length` | D | deferred (per-filament config model) |
-| `filament_cooling_final_speed` | D | deferred (per-filament config model) |
-| `filament_cooling_initial_speed` | D | deferred (per-filament config model) |
-| `filament_cooling_moves` | D | deferred (per-filament config model) |
-| `filament_cost` | D | deferred (per-filament config model) |
+| `filament_adaptive_volumetric_speed` | B | emitter (`GCode::_extrude` adaptive branch → `GCode::calc_max_volumetric_speed`); zero tree occurrences; **ticket 174** (direct); `vector_scope = tool` |
+| `filament_change_length` | B | wipe-tower/emitter (`WipeTower::set_toolchange` nozzle-change ramming length; `WipeTowerEstimate` tower footprint); zero tree occurrences; **folded into ticket 119** — re-size at authoring (Type1 / estimate-side; rule 3 applies per consumer); `vector_scope = tool` |
+| `filament_cooling_final_speed` | B | wipe-tower/emitter (`WipeTower2::tool_change` / `toolchange_Unload` cooling shuttle, gated on `enable_filament_ramming` + SEMM); zero tree occurrences; **folded into ticket 119** (ticket 28's fusion table); `vector_scope = tool` |
+| `filament_cooling_initial_speed` | B | wipe-tower/emitter (same cooling shuttle); zero tree occurrences; **folded into ticket 119**; `vector_scope = tool` |
+| `filament_cooling_moves` | B | wipe-tower/emitter (same cooling shuttle; `0` disables the only use of `cooling_tube_length`); zero tree occurrences; **folded into ticket 119**; `vector_scope = tool` |
+| `filament_cost` | A | `slicer-gcode` statistics (`GCode::do_export` / `Extruder::filament_cost`; `GCodeProcessor` cost tags) — declared as a `string-list` host key but no consumer; the stats block (`filament_stats_comment_block`, `crates/slicer-gcode/src/m73.rs`) emits mm/cm³/g only and the cost total is deliberately omitted in packet `283-printer-timing-emitter`'s design note (its local clause (d)); **ticket 179** (direct); `vector_scope = none` (whole-list, packet 54's classification — the consumer indexes the list by tool) |
 | `filament_density` | A | declare in manifest (consumed in emit.rs); blocked on filament fog |
 | `filament_diameter` | A | declare in manifest (consumed in emit.rs); blocked on filament fog |
-| `filament_flow_ratio` | D | deferred (per-filament config model) |
-| `filament_ironing_flow` | D | deferred (per-filament config model) |
-| `filament_ironing_inset` | D | deferred (per-filament config model) |
-| `filament_ironing_spacing` | D | deferred (per-filament config model) |
-| `filament_is_support` | D | deferred (per-filament config model) |
-| `filament_loading_speed` | D | deferred (per-filament config model) |
-| `filament_loading_speed_start` | D | deferred (per-filament config model) |
-| `filament_max_volumetric_speed` | D | deferred (per-filament config model) |
-| `filament_minimal_purge_on_wipe_tower` | D | deferred (per-filament config model) |
-| `filament_multitool_ramming` | D | deferred (per-filament config model) |
-| `filament_multitool_ramming_flow` | D | deferred (per-filament config model) |
-| `filament_multitool_ramming_volume` | D | deferred (per-filament config model) |
-| `filament_ramming_parameters` | D | deferred (per-filament config model) |
-| `filament_shrink` | D | deferred (per-filament config model) |
-| `filament_shrinkage_compensation_z` | D | deferred (per-filament config model) |
-| `filament_soluble` | D | deferred (per-filament config model) |
-| `filament_stamping_distance` | D | deferred (per-filament config model) |
-| `filament_stamping_loading_speed` | D | deferred (per-filament config model) |
-| `filament_toolchange_delay` | D | deferred (per-filament config model) |
-| `filament_type` | D | deferred (per-filament config model) |
-| `filament_unloading_speed` | D | deferred (per-filament config model) |
-| `filament_unloading_speed_start` | D | deferred (per-filament config model) |
-| `temperature_vitrification` | D | deferred (per-filament config model) |
-| `volumetric_speed_coefficients` | D | deferred (per-filament config model) |
+| `filament_flow_ratio` | B | emitter (`GCode::_extrude`: `_mm3_per_mm *= filament_flow_ratio`, `e_per_mm /= filament_flow_ratio`; `Extruder::filament_flow_ratio`); zero tree occurrences; **ticket 174** (direct); `vector_scope = tool` |
+| `filament_ironing_flow` | B | top-surface-ironing (`Layer::make_ironing`: nil-able per-filament override of `ironing_flow`); zero tree occurrences; **ticket 178** (direct; needs packet 54's `for-tool` view and the module's tool-denied feedrate table relaxed); `vector_scope = tool` |
+| `filament_ironing_inset` | B | top-surface-ironing (same override of `ironing_inset`); zero tree occurrences; **ticket 178** — note the global `ironing_inset` is itself still only a padding row pending packet `266-top-surface-ironing-keys`, so the override is second-order until that lands; `vector_scope = tool` |
+| `filament_ironing_spacing` | B | top-surface-ironing (same override of `ironing_spacing`); zero tree occurrences; **ticket 178**; `vector_scope = tool` |
+| `filament_is_support` | B | wipe-tower + host tool ordering (`WipeTower2::set_extruder` `m_filpar.is_support`; `WipeTower2::first_toolchange_to_nonsoluble_nonsupport`; `GCode::process_layer` purge skip; `ToolOrdering`); zero tree occurrences; **ticket 176** (direct); `vector_scope = tool` |
+| `filament_loading_speed` | B | wipe-tower/emitter (`WipeTower2::toolchange_Load` load ladder); zero tree occurrences; **folded into ticket 119**; `vector_scope = tool` |
+| `filament_loading_speed_start` | B | wipe-tower/emitter (same load ladder); zero tree occurrences; **folded into ticket 119**; `vector_scope = tool` |
+| `filament_max_volumetric_speed` | A | **covered (live)** — `HOST_RUNTIME_KEYS` row with a per-tool accessor, consumed by `DefaultGCodeEmitter`'s automatic role-speed path (`crates/slicer-gcode/src/emit.rs`); per-tool via `tool_config:<idx>:`; Orca vector ingest + `vector_scope = tool` land in packet 54 (171). No follow-on ticket |
+| `filament_minimal_purge_on_wipe_tower` | B | wipe-tower (`WipeTower2::set_toolchange` / `save_on_last_wipe` purge clamp); zero tree occurrences; **folded into ticket 119** (cross-consumer: packet 307's tower-body/planning work); `vector_scope = tool` |
+| `filament_multitool_ramming` | B | wipe-tower/emitter (`WipeTower2::set_extruder` `m_filpar.multitool_ramming`; `WipeTower2::tool_change`; `WipeTowerIntegration::append_tcr2`'s `tool_ramming_enabled`, `GCode.cpp`); zero tree occurrences; **folded into ticket 119**; `vector_scope = tool` |
+| `filament_multitool_ramming_flow` | B | wipe-tower/emitter (same ramming path); zero tree occurrences; **folded into ticket 119**; `vector_scope = tool` |
+| `filament_multitool_ramming_volume` | B | wipe-tower/emitter (same ramming path); zero tree occurrences; **folded into ticket 119**; `vector_scope = tool` |
+| `filament_ramming_parameters` | B | wipe-tower/emitter (`WipeTower2::set_extruder` parses the piecewise ramp; `WipeTower2::tool_change` / `WipeTower::set_toolchange` ramming band); zero tree occurrences; **folded into ticket 119**; `vector_scope = tool` |
+| `filament_shrink` | B | prepass model transform (`Print::shrinkage_compensation` / `has_same_shrinkage_compensations`, consumed by `print_objects_from_model_object` and `PrintObject::update_slicing_parameters`; canonical applies one whole-print scale only when every used filament agrees); zero tree occurrences; **ticket 175** (direct); `vector_scope = tool` |
+| `filament_shrinkage_compensation_z` | B | prepass model transform (same `shrinkage_compensation().z()` scale and build-height gate in `Print::validate`); zero tree occurrences; **ticket 175**; `vector_scope = tool` |
+| `filament_soluble` | B | wipe-tower + support-planner (`WipeTower2::set_extruder` `m_filpar.is_soluble`; `WipeTower2::first_toolchange_to_nonsoluble_nonsupport`; `GCode::process_layer` purge skip; `SupportParameters` soluble interface); zero tree occurrences; **ticket 176** (direct); `vector_scope = tool` |
+| `filament_stamping_distance` | B | wipe-tower/emitter (`WipeTower2::toolchange_Change` stamping block); zero tree occurrences; **folded into ticket 119**; `vector_scope = tool` |
+| `filament_stamping_loading_speed` | B | wipe-tower/emitter (same stamping block); zero tree occurrences; **folded into ticket 119**; `vector_scope = tool` |
+| `filament_toolchange_delay` | B | wipe-tower/emitter (`WipeTower2::set_extruder` `m_filpar.delay`; `toolchange_Change` dwell); zero tree occurrences; **folded into ticket 119**; `vector_scope = tool` |
+| `filament_type` | B | runtime validation + `machine-gcode-emit` (`Print::check_multi_filament_valid` → `check_multi_filaments_compatibility`; `GCode::_do_export`'s `has_tpu_in_first_layer` placeholder; `GCode::append_tcr2`'s PETG branch, dev-gated on `has_filament_switcher`; grouping reads in `ToolOrdering` are absent here); zero tree occurrences; **ticket 177** (direct); `vector_scope = tool` |
+| `filament_unloading_speed` | B | wipe-tower/emitter (`WipeTower2::toolchange_Unload` retraction ladder); zero tree occurrences; **folded into ticket 119**; `vector_scope = tool` |
+| `filament_unloading_speed_start` | B | wipe-tower/emitter (same retraction ladder); zero tree occurrences; **folded into ticket 119**; `vector_scope = tool` |
+| `temperature_vitrification` | B | `machine-gcode-emit` placeholder + `GCodeProcessor` statistics (`GCode::_do_export`'s `min_vitrification_temperature`); zero tree occurrences; **ticket 173** (grouped temperature packet); `vector_scope = tool` |
+| `volumetric_speed_coefficients` | B | emitter (`GCode::calc_max_volumetric_speed` polynomial fit, consumed by `GCode::_extrude` when `filament_adaptive_volumetric_speed` is on); zero tree occurrences; **ticket 174**; `vector_scope = tool` |
 
 ### Filament / Temperature (Nozzle)
-| `chamber_temperature` | D | deferred (per-filament config model) |
-| `idle_temperature` | D | deferred (per-filament config model) |
-| `nozzle_temperature` | D | deferred (per-filament config model) |
-| `nozzle_temperature_range_high` | D | deferred (per-filament config model) |
-| `nozzle_temperature_range_low` | D | deferred (per-filament config model) |
+| `chamber_temperature` | B | emitter + `machine-gcode-emit` (`GCode::_do_export` takes the max over extruders into `GCodeWriter::set_chamber_temperature`, and publishes the `chamber_temperature` / `overall_chamber_temperature` placeholders); zero tree occurrences (one 3MF-array ingest test only); **ticket 173** (grouped temperature packet); `vector_scope = tool` |
+| `idle_temperature` | B | emitter / ooze prevention (`OozePrevention::_get_temp` absolute standby branch, `GCode.cpp`; falls back to `standby_temperature_delta` when 0) — zero tree occurrences, and the emitter emits no `Temperature` commands itself; **folded into ticket 139** (P42 ooze prevention, now 5 keys); `vector_scope = tool` |
+| `nozzle_temperature` | B | emitter (`GCode::process_layer` first-to-second-layer transition; `GCode::set_extruder` toolchange target; `OozePrevention::_get_temp` restore; `GCode::_do_export` placeholders) — the port's only nozzle temperature is the scalar `nozzle_temperature_initial_layer` `machine-gcode-emit` start value; zero occurrences of the other-layers key; **ticket 173** (grouped temperature packet); `vector_scope = tool` |
+| `nozzle_temperature_range_high` | B | **partial**: live as the scalar flush-fallback (`machine-gcode-emit` `[config.schema.nozzle_temperature_range_high]`, ticket 47) with `vector_scope = tool` owed to packet 54; the remaining canonical consumer is `Print::check_multi_filament_valid`'s compatibility arm; **ticket 177** (direct); scalar-subset declaration today |
+| `nozzle_temperature_range_low` | B | runtime validation (`Print::check_multi_filament_valid` → `check_multi_filaments_compatibility`, the lower bound of the filament-vs-filament temperature-range check); zero tree occurrences; **ticket 177** (direct); `vector_scope = tool` |
 
 ### Multimaterial / Filament for Features
 | `filament_map` | B | — **blocked, unimplemented** by ticket 90: the grouping engine's manual input *and* auto-mode write-back output (`Extruder::extruder_id`, `Print::get_extruder_id` / `get_filament_maps`, the `fmmManual` / `fmmNozzleManual` direct wraps + multi-nozzle verification throw in `ToolOrdering::get_recommended_filament_maps`); every live read resolves a filament slot onto a per-extruder / nozzle inventory this port lacks (scalar `nozzle_diameter`, no nozzle list, no grouping scorer, no result table); zero tree occurrences; re-filed as ticket 147, blocked on ticket 125 |

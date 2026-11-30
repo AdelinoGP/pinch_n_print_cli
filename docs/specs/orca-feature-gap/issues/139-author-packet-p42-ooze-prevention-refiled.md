@@ -3,17 +3,26 @@
 Type: task
 Status: open
 Assignee: —
-Blocked by: 125 (header verified 2026-11-26 by 156)
+Blocked by: 171 (125 resolved 2026-11-27 as ADR-0075)
 Packet standard: two-file `docs/spec_packets/orca-feature-gaps_<NN>_<slug>/` (`packet.spec.md` + `implementation-plan.md`), Authoring Rules 1–6 + `docs/22_test_quality.md` — do not author a legacy 5-file packet (map Notes ruling 2).
 Map: ../map.md
 
 ## Question
 
-Close **P42 — Multimaterial / Ooze prevention — emitter** — 4 keys, Tier B —
+Close **P42 — Multimaterial / Ooze prevention — emitter** — 5 keys, Tier B —
 once [ticket 125](125-rule-per-tool-config-model.md) (itself gated on
 [ticket 126](126-overlay-resolved-field-narrowing.md)) has ruled on the
 per-tool config model: `ooze_prevention`, `standby_temperature_delta`,
-`preheat_time`, `preheat_steps`.
+`preheat_time`, `preheat_steps`, and the `idle_temperature` absolute standby
+value adopted by
+[ticket 172](172-triage-tier-d-per-filament-keys-into-packets.md) on
+2026-11-27 (`coInts`, per filament; the `OozePrevention::_get_temp` absolute
+branch, with `standby_temperature_delta` applying when it is 0).
+`idle_temperature` is `vector_scope = tool` under packet 54. This ticket also
+consumes `nozzle_temperature` from
+[ticket 173](173-author-packet-per-filament-nozzle-chamber-temperature.md); it
+should author after (or co-author) that packet so the restored filament
+temperature is available.
 
 Re-filed by
 [ticket 49](49-author-packet-p42-multimaterial-ooze-prevention-emitter.md):

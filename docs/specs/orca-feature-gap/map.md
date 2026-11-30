@@ -38,7 +38,7 @@ implementation (`/swarm`) runs off-map, after; direct implementation does not.
   [156](issues/156-reconcile-map-notes-stale-warnings-and-remaining-open-tickets.md))
   — the Map Notes are now re-grounded (154/155 verdicts applied) and the open
   tickets' premises start from truth; what remains in flight is the set of open
-  HITL rulings (125, 127, 128, 148, …) and Phase 2 re-alignment of the 52
+  HITL rulings (127, 128, 148, …; 125 resolved 2026-11-27 as ADR-0075) and Phase 2 re-alignment of the 52
   pre-2026-11 draft packets — treat those draft packets as unverified until
   re-authored.** Original 2026-11-23 warning, now historical: treat pre-2026-11
   Notes, open
@@ -531,37 +531,36 @@ per-key tier table in
   layer, equalised depth, and an outer wall as the wipe target — so it lands
   with the body, not with config plumbing. Its one cross-module clause (the
   traditional-injection suppression in `DEV-168` (d)) lands there too.
-- **A per-tool config axis already exists — do not build a second one**
-  (re-grounded by [154](issues/154-asset-config-scope-regrounding.md) § 3).
-  `tool_config:<tool_index>:<key>` is decoded at ingest into sparse
-  `ConfigScope::Tool(u32)` `ScopeDelta`s (`decode_wire_key`,
-  `crates/slicer-config/src/ingestion.rs`; malformed keys fail fatally), and
-  `resolve_scope_stack` (`crates/slicer-config/src/resolution.rs`) composes at
-  precedence `Global < Object < LayerRange < Modifier < PaintSemantic < Tool`.
-  Two-pass `ExpansionContext::tool_bases` (`crates/slicer-runtime/src/run.rs` →
-  `ExpansionResolver::required_base`, `crates/slicer-config/src/lib.rs`) feeds
-  Phase-B automatic expansion, so `tool_config:1:nozzle_diameter` already drives
-  per-tool `base_key` widths. `DefaultGCodeEmitter` (`crates/slicer-gcode/src/emit.rs`)
-  reads **four** per-tool keys (`retract_length`; `enable_pressure_advance` /
-  `pressure_advance`; `filament_max_volumetric_speed`; `filament_diameter` for
-  the estimator). Ticket 118's `resolve_per_tool_configs` and `overlay_resolved`
-  are **both deleted** (ADR-0068 + [162](issues/162-delete-production-dead-overlay-engine.md));
-  [118's asset](issues/118-asset-per-tool-config-inventory.md) is superseded by
-  154 asset § 3 where they disagree. Before treating any key as "blocked on
-  there being no per-tool model", read that inventory — the open blockers are
-  [125](issues/125-rule-per-tool-config-model.md)'s rulings, not a missing
-  mechanism: Orca `coFloats`/`coInts` vector ingest (a scalar-declared list is
-  still collapsed to element 0 by `coerce_scalar_list`), unpainted-region tool
-  identity (`execute_region_mapping_inner`, `crates/slicer-core/src/algos/region_mapping.rs`,
-  still derives tool identity from the material paint chain only —
-  `extensions["extruder"]` is read by `LayerSelection`/`layer_executor`/
-  `dispatch` but not there), the module per-tool/list `ConfigView` surface and
-  `tool-count()`, a possible separate extruder axis, and `nozzle_diameter`'s
-  home. Two traps stand: the `@filament` / `@printer` scope markers are **GUI
-  preset-routing labels with no runtime semantics** (`filament_diameter` is
-  `@filament` *and* a scalar), and `tool-count()` **is** callable from a
-  `PostPass` module — it returns 1 only because no core module declares
-  `filament_density`, its sole source of truth.
+- **Two-tier Extruder and Tool config model ruled (ADR-0075, ticket 125,
+  2026-11-27) — do not build a separate ad-hoc per-tool axis.**
+  Re-grounded by [154](issues/154-asset-config-scope-regrounding.md) § 3 and
+  settled by [125](issues/125-rule-per-tool-config-model.md): the shipped
+  `ConfigScope::Tool(u32)` sparse `ScopeDelta` / `resolve_scope_stack` /
+  two-pass `ExpansionContext::tool_bases` mechanism (ADR-0068) is extended into
+  a **two-tier hybrid model** (`ConfigScope::Extruder(u32)` + `ConfigScope::Tool(u32)`,
+  precedence `Global < Object < LayerRange < Modifier < PaintSemantic < Extruder(e) < Tool(f)`,
+  wire prefixes `extruder_config:<u32>:<key>` + `tool_config:<u32>:<key>`,
+  `filament_map` linking tools to extruders with canonical unauthored fallback).
+  Per-extruder and per-tool keys stay **scalar-typed** and opt into Orca array
+  explosion via a reconciled `vector_scope = "tool" | "extruder" | "none"`
+  schema attribute (`arr[0] → Global` only so tool-0 object/modifier overrides
+  are never clobbered; `arr[1..] → scope(i)`; explicit prefix wins; empty `[]`
+  warns and is unset). `filament_density` migrates immediately to scalar +
+  `ConfigScope::Tool(u32)` with a `RegionMapIR` wire bump; `nozzle_diameter`
+  promotes to `HOST_RUNTIME_KEYS`; `execute_region_mapping_inner` unifies
+  unpainted tool identity (`paint chain → extensions["extruder"] → 0`);
+  `tool_count` and `extruder_count` are computed host-side; and WIT gains
+  `config-view.{for-tool,for-extruder,get-float-list,get-string-list}` +
+  `host-services.{extruder-count,extruder-for-tool}`. Implementation is queued
+  in [171](issues/171-author-packet-two-tier-extruder-and-tool-config-model.md)
+  (gating `119`, `136`–`139`, `141`–`147`, and the Tier D follow-ons). Tier D
+  triage [172](issues/172-triage-tier-d-per-filament-keys-into-packets.md) is
+  **resolved 2026-11-27**: the 47 keys are dispositioned (see Decisions so
+  far) and no key remains deferred. Until 171 lands, `coerce_scalar_list` still
+  collapses Orca arrays to element 0,
+  `execute_region_mapping_inner` ignores `extensions["extruder"]`, and
+  `tool-count()` still returns 1 for core modules (`@filament`/`@printer` remain
+  GUI preset-routing labels only).
 - **Sequential printing (`print_sequence == ByObject`) is a missing *feature*,
   and its keys are scattered across three packets that cannot close alone.**
   Ticket 32 found `nozzle_height`'s only slicing-pipeline decision points inside
@@ -2035,6 +2034,82 @@ per-key tier table in
   Ruling 5. Preflighted inline 11/11 (a cold reviewer was unavailable); no
   packet code has landed yet.
 
+- [125 — Rule on the port's per-tool (filament / extruder) config model](issues/125-rule-per-tool-config-model.md)
+  — **ruled (2026-11-27, HITL); formalized in [ADR-0075](../../adr/0075-two-tier-extruder-and-tool-config-model.md) and `GLOSSARY.md` (`Tool`, `Extruder`, `Filament map`).**
+  Adopted a **two-tier hybrid sparse-scope model**: `ConfigScope::Extruder(u32)`
+  + `ConfigScope::Tool(u32)` linked by `filament_map` (`Global < Object <
+  LayerRange < Modifier < PaintSemantic < Extruder(e) < Tool(f)`, wire prefix
+  `extruder_config:<u32>:<key>`, `"extruder"` in `ALLOWED_DENIED_SCOPES`), with
+  explicit schema attribute `vector_scope = "none" | "tool" | "extruder"`
+  driving Orca array explosion (`arr[0] → Global` only so tool-0 object/modifier
+  overrides are never clobbered; `arr[1..] → scope(i)`; explicit prefix wins;
+  empty `[]` warns and is unset; strict object/modifier ingest keeps rejecting
+  arrays on scalar keys). `filament_map` converts 1-based Orca ints to 0-based
+  with fatal bounds validation and canonical unauthored fallback (`extruder_count
+  == 1` → all to `Extruder(0)`, else 1:1 validated). `tool_count` and
+  `extruder_count` are computed host-side; `filament_density` migrates
+  immediately to scalar + `ConfigScope::Tool(u32)` (bumping `RegionMapIR`);
+  `nozzle_diameter` promotes to `HOST_RUNTIME_KEYS` (staying in `extensions`);
+  `execute_region_mapping_inner` unifies unpainted tool identity (`paint chain →
+  extensions["extruder"] → 0`); and WIT adds `config-view.{for-tool,for-extruder,
+  get-float-list,get-string-list}` + `host-services.{extruder-count,
+  extruder-for-tool}`. Graduated
+  [171 — Author packet — two-tier Extruder and Tool config model](issues/171-author-packet-two-tier-extruder-and-tool-config-model.md)
+  (re-gating `119`, `136`–`139`, `141`–`144`, `146`, `147`, and `145` transitively)
+  and [172 — Triage Tier D per-filament keys into packets against ADR-0075](issues/172-triage-tier-d-per-filament-keys-into-packets.md)
+  (blocked on `171`). No keys declared.
+
+- [171 — Author packet — two-tier Extruder and Tool config model](issues/171-author-packet-two-tier-extruder-and-tool-config-model.md)
+  — **packet authored: `orca-feature-gaps_54_two-tier-extruder-and-tool-config-model` (`status: draft`, 2026-11-27).**
+  Two-file packet (`packet.spec.md` + `implementation-plan.md`, 6 ordered steps,
+  10 positive + 5 negative ACs) implementing ADR-0075 across `slicer-ir`,
+  `slicer-config`, `slicer-scheduler`, `slicer-core`, `slicer-schema` WIT,
+  `slicer-wasm-host`, `slicer-macros`, `slicer-sdk`, `slicer-gcode`,
+  `slicer-runtime`, and `machine-gcode-emit`. Key tree-grounded details:
+  `ResolvedConfig::filament_density` migrates to `Option<f64>` (preserving
+  absent `gcode_weight_grams` when unauthored) with a `RegionMapIR` major bump
+  (`3.0.0` → `4.0.0`) and `LegacyResolvedConfig` backward decode; `filament_map`
+  is declared here in `HOST_RUNTIME_KEYS` as the live indirection seam (leaving
+  `filament_map_mode` + grouping engine to
+  [147](issues/147-author-packet-p83-filament-map-refiled.md)); `slicer_ir::ConfigView`
+  carries non-recursive pre-filtered `tool_views`/`extruder_views` hydrated on
+  both WASM (`__slicer_adapt_config`) and native dispatch alongside a
+  thread-local `ToolTopologyScope`; and `machine-gcode-emit` adopts
+  `extruder_count() > 1`, closing `DEV-168` clause (c). Preflighted inline
+  11/11; no packet code has landed yet (tickets `119`, `136`–`139`, `141`–`147`,
+  and `172` await packet 54's `/swarm` implementation).
+
+- [172 — Triage Tier D per-filament keys into packets against ADR-0075](issues/172-triage-tier-d-per-filament-keys-into-packets.md)
+  — **Tier D emptied (2026-11-27): 47 keys re-verified against the oracle and
+  the tree, then dispositioned; no config key declared, no production code
+  changed.** 29 fold into existing packet tickets — 12 plate-temperature
+  vectors into [138](issues/138-author-packet-p38-bed-temperature-selection-refiled.md)
+  (P38+P78), `idle_temperature` into
+  [139](issues/139-author-packet-p42-ooze-prevention-refiled.md) (P42), and the
+  16 wipe-tower/SEMM values from ticket 28's fusion table into
+  [119](issues/119-author-packet-p21-mmu-hardware-wipe-tower-refiled.md) (P21);
+  3 form new
+  [173](issues/173-author-packet-per-filament-nozzle-chamber-temperature.md)
+  (P92: `nozzle_temperature` / `chamber_temperature` /
+  `temperature_vitrification`); 14 go to direct-implementation tickets
+  [174](issues/174-implement-filament-flow-adaptive-volumetric-speed.md)
+  (flow/adaptive speed), [175](issues/175-implement-filament-shrinkage-compensation.md)
+  (pre-slice shrink scale), [176](issues/176-implement-filament-soluble-support-classification.md)
+  (soluble/support purge rules), [177](issues/177-implement-multi-filament-compatibility-validation.md)
+  (compatibility validation + `has_tpu_in_first_layer`),
+  [178](issues/178-implement-per-filament-ironing-overrides.md) (ironing
+  overrides, sequenced after packet 266), and
+  [179](issues/179-implement-filament-cost-statistics.md) (cost footer); and
+  `filament_max_volumetric_speed` is already live (its stale D row corrected).
+  All surviving keys are `vector_scope = tool` except `filament_cost`
+  (whole-list). Notable corrections: `nozzle_temperature_range_high` is
+  partially live (ticket 47 flush fallback); `filament_change_length` is
+  Type1/estimate-side; `filament_ironing_inset` is second-order on packet 266;
+  `filament_type`'s PETG branch is gated on the develop-only
+  `has_filament_switcher`. Tier counts: A 119 → 121, B 228 → 273, D 47 → 0,
+  in-scope unchanged at 409. Downstream: all seven new tickets are blocked on
+   `171` (packet 54), `176` also on 122's packet, `178` on 266.
+
 - [128 — Fix the units mismatch on `percent` / `float_or_percent` config keys](issues/128-percent-key-numeric-spelling-units-mismatch.md)
   — **closed by direct implementation (no packet).** 154's narrowed scope:
   `bridge_density`/`internal_bridge_density` re-typed `float_or_percent` →
@@ -2213,26 +2288,16 @@ per-key tier table in
   travel-path decision point. Remaining coordination (not fog): reconcile 256's
   validation seam with [124](issues/124-author-packet-sequential-printing-and-toolhead-clearance.md)'s
   sequential-clearance validator at one of their claim times.
-- **How far the per-tool config axis must reach into geometry.** The
-  *inventory* and the *ruling* halves of this patch have both graduated —
-  [118](issues/118-inventory-per-tool-config-mechanism.md) measured the mechanism,
-  and the ruling is now
-  [125 — Rule on the port's per-tool config model](issues/125-rule-per-tool-config-model.md),
-  unblocked 2026-09-06 by
-  [126](issues/126-overlay-resolved-field-narrowing.md)'s resolution
-  (overlay composition is origin-aware over every declared field; see the
-  Decisions entry).
-  What stays fog is what 125's answer implies downstream. (Re-grounded 2026-11-26
-  by [154](issues/154-asset-config-scope-regrounding.md) § 3: object tool identity
-  is no longer representation-less — `extensions["extruder"]` is populated at
-  load and read by `LayerSelection` / `layer_executor` / `dispatch`; the gap is
-  that `execute_region_mapping_inner` derives region tool identity from the
-  `("material", ToolIndex(n))` paint chain only.) Whether region mapping needs
-  the unpainted identity — and whether an *extruder* axis is distinct from the
-  *tool* axis at all — is not phraseable as a ticket until 125 picks a model. The
-  deferred Tier D keys, ticket 119's keys, and ticket 136's six keys (P32's
-  per-extruder identity/geometry/tool-map re-file) hang on 125; take their counts from
-  [04's tier table](issues/04-asset-tier-assignment.md) at the point of use.
+- **How far the per-tool config axis must reach into geometry — graduated to
+  tickets [171](issues/171-author-packet-two-tier-extruder-and-tool-config-model.md)
+  and [172](issues/172-triage-tier-d-per-filament-keys-into-packets.md)
+  (removed from fog, 2026-11-27).** Settled by
+  [125 — Rule on the port's per-tool (filament / extruder) config model](issues/125-rule-per-tool-config-model.md)
+  and [ADR-0075](../../adr/0075-two-tier-extruder-and-tool-config-model.md).
+  [172](issues/172-triage-tier-d-per-filament-keys-into-packets.md) is resolved
+  (Tier D emptied; see Decisions so far);
+  [171](issues/171-author-packet-two-tier-extruder-and-tool-config-model.md)'s
+  packet 54 is authored and awaits implementation.
 - **Hole-loop identification in the wall IR.** Surfaced by ticket 14's
   authoring: canonical `fuzzy_skin = "hole"` / `"all"` (contour+hole) cannot
   be wired because `LoopType` has no `Hole` variant and classic-perimeters

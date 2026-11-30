@@ -3,7 +3,7 @@
 Type: task
 Status: open
 Assignee: —
-Blocked by: 125 (06 resolved; header verified 2026-11-26 by 156)
+Blocked by: 171 (125 resolved 2026-11-27 as ADR-0075; 06 resolved)
 Packet standard: two-file `docs/spec_packets/orca-feature-gaps_<NN>_<slug>/` (`packet.spec.md` + `implementation-plan.md`), Authoring Rules 1–6 + `docs/22_test_quality.md` — do not author a legacy 5-file packet (map Notes ruling 2).
 Map: ../map.md
 
@@ -27,9 +27,24 @@ with it — a standalone P78 packet would be declaration-only (rule 1).
 grounding. Re-derive membership from disk at authoring time; do not freeze it
 from here.
 
-Keys (3, all of P38 + all of P78):
+Keys (3, all of P38 + all of P78, plus the 12 plate-temperature vectors adopted
+by [ticket 172](172-triage-tier-d-per-filament-keys-into-packets.md) on
+2026-11-27):
 
-`bed_temperature_formula`, `curr_bed_type`, `support_multi_bed_types`
+`bed_temperature_formula`, `curr_bed_type`, `support_multi_bed_types`,
+`cool_plate_temp`, `cool_plate_temp_initial_layer`, `eng_plate_temp`,
+`eng_plate_temp_initial_layer`, `hot_plate_temp`,
+`hot_plate_temp_initial_layer`, `supertack_plate_temp`,
+`supertack_plate_temp_initial_layer`, `textured_cool_plate_temp`,
+`textured_cool_plate_temp_initial_layer`, `textured_plate_temp`,
+`textured_plate_temp_initial_layer`
+
+The 12 vectors are the data the two selectors choose over (six plate types ×
+`_initial_layer` twin), read through `get_bed_temp_key` /
+`get_bed_temp_1st_layer_key`; they are `vector_scope = tool` under packet 54.
+The authoring session must build the selection domain, not declare the vectors
+alone (Authoring rule 1) — the packet's earlier note that "the honest outcome is
+to defer again" is superseded by ADR-0075, which supplies the carrier.
 
 Per-key canonical decision points (oracle: `PrintConfig.cpp` / `GCode.cpp` /
 `GCodeProcessor.cpp` / `Print.cpp` / `ModelArrange.cpp`, all selection over
@@ -71,12 +86,12 @@ emits no bed temperature.
 
 Authoring obligations:
 
-- **Do not start until 125 lands.** If that ruling defers the per-filament bed
-  vectors again, the honest outcome is to defer this packet again — never
-  declare the keys (Authoring rule 1). The packet, when authorable, must build
-  the missing selection domain (per-filament vectors onto the tool axis, the
-  plate-type axis, and the M140/M190 first-layer + transition emission) or shed
-  the unimplemented key.
+- **Do not start until 171's packet 54 lands** (125 is resolved as ADR-0075;
+  the carrier is the two-tier model, and ticket 172 added the 12 plate vectors
+  to this packet's scope on 2026-11-27). The packet must build the missing
+  selection domain (per-filament vectors onto the tool axis, the plate-type
+  axis, and the M140/M190 first-layer + transition emission) or shed the
+  unimplemented key — never declare the vectors alone (Authoring rule 1).
 - Per-key re-derive the owner from the *tree's* seams at claim time (ticket
   27's hazard): the tier table's `crates/slicer-gcode` owner was reviewed
   against canonical, not against this port — live bed-temperature emission

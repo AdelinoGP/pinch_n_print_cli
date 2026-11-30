@@ -1,14 +1,19 @@
 # Asset — Packet list for the FFF gap queue (ticket 05)
 
 Derived from ticket 04's per-key tier assignment by applying the grouping rule
-below. **91 packets, 360 keys** (Tier A 114, Tier B 231, Tier C 15 — plus 2
-fog-blocked Tier A keys and 47 Tier D keys, deferred). Packet order is the
-queue order: **tier-major (A, B, C), then owning module, then Orca UI section**.
+below. **92 packets, 392 keys** (Tier A 114, Tier B 263, Tier C 15 — plus 2
+formerly fog-blocked Tier A keys, engaged by packet 54; **Tier D emptied
+2026-11-27 by [ticket 172](./172-triage-tier-d-per-filament-keys-into-packets.md)**:
+29 keys folded into P21/P38/P42 and 3 into new P92, the other 14 carried by
+direct-implementation tickets 174–179, and `filament_max_volumetric_speed`
+already live). Packet order is the queue order: **tier-major (A, B, C), then
+owning module, then Orca UI section**.
 (Amended by ticket 07: P14 +`ironing_type` [B], P15 +`support_ironing` [A];
 amended by ticket 99: P01 +`fan_max_speed`/`fan_min_speed` [B]. P01 and P14
 become mixed A/B packets — packet counts are now 18 A, 67 B, 6 C. Amended by
 ticket 25: P18 becomes mixed A/B and sheds `silent_mode` (returned to the
-queue) — packet counts are now 17 A, 68 B, 6 C.)
+queue) — packet counts are now 17 A, 68 B, 6 C. Amended by ticket 172: P21
++16 Tier D keys, P38 +12, P42 +1, new P92 +3.)
 
 ## The grouping rule (all rulings confirmed with the human, ticket 05 session)
 
@@ -61,16 +66,31 @@ Split boundaries are proposals; the authoring ticket may adjust the boundary by
 sub-theme without changing the packet count. `hole_to_polyhole_max_edges`
 (flagged by 04) is still missing from the inventory and not in any packet.
 
-## Deferred (not in this list)
+## Formerly deferred (emptied by ticket 172, 2026-11-27)
 
-- **2 fog-blocked Tier A keys** — `filament_density`, `filament_diameter`
-  (declare-in-manifest work, blocked on the per-filament config model; graduate
-  with Tier D).
-- **47 Tier D keys** — per-filament config model fog (map "Not yet specified").
+- **2 formerly fog-blocked Tier A keys** — `filament_density`, `filament_diameter`
+  (declare-in-manifest work). The fog cleared with ADR-0075, but their carrier is
+  packet 54 (ticket 171), not the Tier D triage: `filament_density` migrates to
+  scalar + `Tool` and `filament_diameter` gains `vector_scope = tool` plus the
+  per-tool E-axis read. Re-derive any residual declaration work at packet 54's
+  implementation.
+- **47 Tier D keys** — dispositioned by
+  [ticket 172](./172-triage-tier-d-per-filament-keys-into-packets.md): 29 fold
+  into existing packets (P21 +16, P38 +12, P42 +1), 3 form new P92,
+  `filament_max_volumetric_speed` is already live, and 14 are carried by the
+  direct-implementation tickets 174–179 listed below. None remain deferred.
+- **Direct-implementation graduates (no packet):** [174](./174-implement-filament-flow-adaptive-volumetric-speed.md)
+  (3 flow/speed keys), [175](./175-implement-filament-shrinkage-compensation.md)
+  (2 shrinkage keys), [176](./176-implement-filament-soluble-support-classification.md)
+  (2 classification keys), [177](./177-implement-multi-filament-compatibility-validation.md)
+  (3 validation keys), [178](./178-implement-per-filament-ironing-overrides.md)
+  (3 ironing overrides), [179](./179-implement-filament-cost-statistics.md)
+  (1 statistics key). None is a packet; each re-sizes at claim time under the
+  *packets are for complex implementation only* rule.
 
 ---
 
-# Packet list (91)
+# Packet list (92)
 
 ## Tier A — 20 packets
 
@@ -234,19 +254,32 @@ pipeline reads of the key are vendor-proprietary branches —
 Elegoo M6211 time estimate (`ElegooGCodeProcessorHelper.cpp`) — which fall in
 ticket 03's Bambu-proprietary / vendor-hardware out-of-scope class.
 
-## Tier B — 65 packets
+## Tier B — 66 packets
 
-### P21 — Extruder / Nozzle / MMU Hardware — wipe-tower (5 keys, Tier B)
+### P21 — Extruder / Nozzle / MMU Hardware — wipe-tower (21 keys, Tier B)
 
-`cooling_tube_length`, `cooling_tube_retraction`, `extra_loading_move`, `high_current_on_filament_swap`, `parking_pos_retraction`
+`cooling_tube_length`, `cooling_tube_retraction`, `extra_loading_move`, `high_current_on_filament_swap`, `parking_pos_retraction`, `filament_change_length`, `filament_cooling_final_speed`, `filament_cooling_initial_speed`, `filament_cooling_moves`, `filament_loading_speed`, `filament_loading_speed_start`, `filament_minimal_purge_on_wipe_tower`, `filament_multitool_ramming`, `filament_multitool_ramming_flow`, `filament_multitool_ramming_volume`, `filament_ramming_parameters`, `filament_stamping_distance`, `filament_stamping_loading_speed`, `filament_toolchange_delay`, `filament_unloading_speed`, `filament_unloading_speed_start`
 
-**Blocked and re-filed (ticket 28, 2026-09-03).** Not authorable: all five keys
-are live only in `WipeTower2`'s Type2 SEMM unload/load choreography, fused with
-Tier D per-filament ramming values, and gated on `single_extruder_multi_material`
-+ `enable_filament_ramming` — neither of which exists in this tree. A packet
-today would be 100% declaration-only (Authoring rule 1). Re-filed as ticket 119,
-which also adopts `extruder_printable_area` / `extruder_printable_height`
-(returned to the queue by ticket 26); both are blocked on ticket 118.
+**Blocked and re-filed (ticket 28, 2026-09-03).** Not authorable: all five
+original keys are live only in `WipeTower2`'s Type2 SEMM unload/load
+choreography, fused with Tier D per-filament ramming values, and gated on
+`single_extruder_multi_material` + `enable_filament_ramming` — neither of which
+exists in this tree. A packet today would be 100% declaration-only (Authoring
+rule 1). Re-filed as ticket 119, which also adopts
+`extruder_printable_area` / `extruder_printable_height` (returned to the queue
+by ticket 26); both were blocked on ticket 118 at re-file time (118 and 125 are
+now resolved, so the live blocker is 171).
+
+**Amended by [ticket 172](172-triage-tier-d-per-filament-keys-into-packets.md)
+(2026-11-27):** ADR-0075 cleared the fusion fog, so the 16 Tier D values that
+ticket 28's table fused with these keys are adopted here rather than re-filed
+separately — the loading/unloading ladders, cooling shuttle, stamping,
+ramming family (`filament_ramming_parameters` / `filament_multitool_ramming*`),
+`filament_toolchange_delay`, the `filament_minimal_purge_on_wipe_tower` clamp,
+and `filament_change_length` (Type1/estimate-side; re-derive its consumer at
+authoring under rule 3). P21 is now 21 keys; the authoring ticket remains 119
+(23 keys including the two adopted from ticket 26), blocked on 171. The
+per-filament values are `vector_scope = tool` (packet 54).
 
 ### P22 — Multimaterial / Filament for Features — wipe-tower (1 keys, Tier B)
 
@@ -389,19 +422,29 @@ taken for them, no new ticket — the future claim packets them.
 
 `retract_before_wipe`, `retract_when_changing_layer`, `retraction_distances_when_cut`, `retraction_distances_when_ec`, `retraction_minimum_travel`, `travel_slope`, `use_firmware_retraction`, `wipe`, `wipe_distance`, `z_hop_types`, `z_offset`
 
-### P38 — Filament / Bed temperature — emitter (2 keys, Tier B; +P78 gate → 3 keys on ticket 138)
+### P38 — Filament / Bed temperature — emitter (15 keys, Tier B; +P78 gate → 3 keys on ticket 138)
 
-`bed_temperature_formula`, `curr_bed_type`
+`bed_temperature_formula`, `curr_bed_type`, `cool_plate_temp`, `cool_plate_temp_initial_layer`, `eng_plate_temp`, `eng_plate_temp_initial_layer`, `hot_plate_temp`, `hot_plate_temp_initial_layer`, `supertack_plate_temp`, `supertack_plate_temp_initial_layer`, `textured_cool_plate_temp`, `textured_cool_plate_temp_initial_layer`, `textured_plate_temp`, `textured_plate_temp_initial_layer`, `support_multi_bed_types`
 
 **Re-sized by ticket 45 (2026-09-06): not authorable as a standalone packet.**
-Both keys are selectors over absent data — the formula over per-filament
-`bed_temperature` vectors, the bed type over six Tier D plate-temperature
-vector pairs (all zero-occurrence) — so a packet today would be 100%
-declaration-only (rule 1). **Re-filed as
+Both original keys are selectors over absent data — the formula over per-filament
+`bed_temperature` vectors, the bed type over six plate-temperature vector pairs
+(all zero-occurrence) — so a packet today would be 100% declaration-only
+(rule 1). **Re-filed as
 [ticket 138](138-author-packet-p38-bed-temperature-selection-refiled.md),
 blocked on ticket 125** (the per-tool config model ruling, itself gated on
 126). **Ticket 85 (2026-09-10) folded P78's `support_multi_bed_types` into 138**
 (the gate over `curr_bed_type`'s subject — 138 now carries 3 keys). The authoring ticket for all three keys is 138, not 45/85.
+
+**Amended by [ticket 172](172-triage-tier-d-per-filament-keys-into-packets.md)
+(2026-11-27):** the 12 plate-temperature vectors the selectors read are adopted
+here — they were Tier D only because their per-filament carrier was unresolved,
+and ADR-0075 supplies it (`vector_scope = tool`, packet 54). Each is read via
+`get_bed_temp_key` / `get_bed_temp_1st_layer_key` in `GCode::_do_export`,
+`GCode::process_layer`, `GCode::get_highest_bed_temperature`,
+`GCode::_print_first_layer_bed_temperature`, and `Print::validate`'s
+filament-vs-plate arm. P38 is now 15 keys; the authoring ticket remains 138,
+blocked on 171.
 
 ### P39 — Multimaterial / Filament for Features — emitter (6 keys, Tier B)
 
@@ -444,19 +487,27 @@ scope, still open); wiring the bool alone would be declaration-only
 (rule 1). Sequences after (or folds into) P44 when ticket 51 lands
 (6→7 keys stays under the B ceiling 12).
 
-### P42 — Multimaterial / Ooze prevention — emitter (4 keys, Tier B)
+### P42 — Multimaterial / Ooze prevention — emitter (5 keys, Tier B)
 
-`ooze_prevention`, `preheat_steps`, `preheat_time`, `standby_temperature_delta`
+`ooze_prevention`, `preheat_steps`, `preheat_time`, `standby_temperature_delta`, `idle_temperature`
 
 **Re-sized by ticket 49 (2026-09-06): not authorable as a standalone packet.**
-All four keys are zero-occurrence as behaviour (the one `ORCA_CONFIG_PADDING`
-row is not evidence, rule 2). The ooze pair needs per-filament nozzle-temp
-vectors the host cannot see (Tier D); the preheat pair needs a
-`GCodeProcessor`-style backtrace injector with no port seam. They are
+All four original keys are zero-occurrence as behaviour (the one
+`ORCA_CONFIG_PADDING` row is not evidence, rule 2). The ooze pair needs
+per-filament nozzle-temp vectors the host cannot see (Tier D); the preheat pair
+needs a `GCodeProcessor`-style backtrace injector with no port seam. They are
 **re-filed as
 [ticket 139](139-author-packet-p42-ooze-prevention-refiled.md), blocked on
 ticket 125** (the per-tool config model ruling, itself gated on 126). The
 authoring ticket for the four is 139, not 49.
+
+**Amended by [ticket 172](172-triage-tier-d-per-filament-keys-into-packets.md)
+(2026-11-27):** `idle_temperature` (the absolute standby branch of
+`OozePrevention::_get_temp`; `standby_temperature_delta` applies when it is 0)
+is adopted here — it was deferred only on the per-filament carrier, now
+`vector_scope = tool` through packet 54. P42 is now 5 keys, still authored by
+139, blocked on 171. 139 also consumes `nozzle_temperature` from P92, so it
+sequences after ticket 173's packet.
 
 ### P43 — Multimaterial / Prime tower — emitter (1 key live, 1 returned; Tier B)
 
@@ -735,6 +786,27 @@ are the feature's core semantic, so no substitute clamp). **Re-filed as
 **Closed by [ticket 92](92-author-packet-p85-others-post-processing-scripts-host-export.md) (2026-09-10) by direct implementation — no packet** (re-sized at claim time: one host key + a shell-out at the export seam, no new module/IR/WIT/seam). `post_process` is a `[host_runtime]` `string-list` key read at the `crates/slicer-runtime` export seam; the configured commands run against the `<output>.pp` working copy and the rewritten text is folded back into `SliceOutcome::gcode_text`, before `gcode_add_line_number` (canonical order). Tier-B owner confirmed as written. Model-supplied values are refused (DEV-206 (a)). No queue-count change.
 
 `post_process`
+
+### P92 — Filament / Temperature (Nozzle) — emitter (3 keys, Tier B; ticket 173)
+
+`chamber_temperature`, `nozzle_temperature`, `temperature_vitrification`
+
+**Added by [ticket 172](172-triage-tier-d-per-filament-keys-into-packets.md)
+(2026-11-27)** from the emptied Tier D. Grouped as the per-filament thermal
+values that share the emitter / `machine-gcode-emit` seam:
+`nozzle_temperature` is the "other layers" hotend target
+(`GCode::process_layer`'s first-to-second-layer transition,
+`GCode::set_extruder`'s toolchange target, `OozePrevention::_get_temp`'s
+restore); `chamber_temperature` is the max-over-extruders chamber command
+(`GCode::_do_export` → `GCodeWriter::set_chamber_temperature`) plus its
+placeholders; `temperature_vitrification` is the
+`min_vitrification_temperature` placeholder (`GCode::_do_export`) and the
+`GCodeProcessor` statistic. All three are zero-occurrence as behaviour today.
+The authoring ticket is [173](173-author-packet-per-filament-nozzle-chamber-temperature.md),
+blocked on 171 (packet 54 supplies the per-tool `for-tool` view); the author
+may split the hotend-emission arm from the placeholder arm if the seams
+diverge at authoring time. Ticket 139's ooze prevention consumes
+`nozzle_temperature` and sequences after this packet.
 
 ## Tier C — 6 packets
 

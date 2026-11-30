@@ -82,9 +82,20 @@ Not packetized: 47 Tier D keys (per-filament fog) and 2 fog-blocked Tier A
 keys (`filament_density`, `filament_diameter`). 116 + 2 + 223 + 15 + 47 = 403 ✓.
 `hole_to_polyhole_max_edges` remains missing from the inventory (04's flag).
 
+**Amended 2026-11-27 by [ticket 172](./172-triage-tier-d-per-filament-keys-into-packets.md):**
+the 47 Tier D keys are no longer deferred — 29 fold into P21/P38/P42, 3 form
+new P92, 14 are carried by direct-implementation tickets 174–179, and one is
+already live. The 2 formerly fog-blocked A keys are engaged by packet 54.
+Re-derive current counts from
+[05-asset-packet-list.md](./05-asset-packet-list.md); the arithmetic above is
+the ticket-05 snapshot, not the current queue.
+
 ### Fog graduated by this ticket
 
 - **"The bulk authoring batches"** — graduated: 91 authoring tickets (one per
   packet), cut from the asset, all blocked on 06 (queue numbering decides
   whether authoring can proceed while `200-205` are in flight).
-- Tier D filament-model fog unchanged (see map "Not yet specified").
+- Tier D filament-model fog unchanged at ticket-05 closure (see map "Not yet
+  specified"). **Graduated 2026-11-27 by
+  [ticket 172](./172-triage-tier-d-per-filament-keys-into-packets.md)** after
+  ADR-0075 settled the model — no Tier D key remains deferred.
