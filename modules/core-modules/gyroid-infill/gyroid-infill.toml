@@ -77,6 +77,52 @@ max     = 2.0
 display = "Bridge Line Width"
 group   = "Infill"
 
+# Canonical bridge density/flow family, mirrored from rectilinear-infill
+# (`PrintConfigDef::init_fff_params`). These make the bridge role a first-class
+# gyroid role: external bridges read bridge_density / bridge_flow /
+# thick_bridges, internal bridges read the internal pair.
+[config.schema.bridge_density]
+type    = "percent"
+default = "100%"
+min     = 10.0
+max     = 125.0
+display = "Bridge Density"
+group   = "Infill"
+
+[config.schema.bridge_flow]
+type    = "float"
+default = 1.0
+min     = 0.0
+display = "Bridge Flow"
+group   = "Infill"
+
+[config.schema.thick_bridges]
+type    = "bool"
+default = false
+display = "Thick Bridges"
+group   = "Infill"
+
+[config.schema.internal_bridge_density]
+type    = "percent"
+default = "100%"
+min     = 10.0
+max     = 125.0
+display = "Internal Bridge Density"
+group   = "Infill"
+
+[config.schema.internal_bridge_flow]
+type    = "float"
+default = 1.0
+min     = 0.0
+display = "Internal Bridge Flow"
+group   = "Infill"
+
+[config.schema.thick_internal_bridges]
+type    = "bool"
+default = true
+display = "Thick Internal Bridges"
+group   = "Infill"
+
 [config.schema.sparse_infill_line_width]
 type    = "float_or_percent"
 base_key = "nozzle_diameter"

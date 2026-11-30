@@ -110,7 +110,7 @@ The change surface above is the authoritative list. No file outside it may be ed
 - `crates/slicer-schema/wit/**` — no WIT change.
 - `crates/slicer-ir/src/slice_ir.rs` — no IR schema change.
 - `crates/slicer-ir/src/resolved_config.rs` — no new field; read-only.
-- `modules/core-modules/gyroid-infill/**`, `modules/core-modules/lightning-infill/**` — untouched (AC-N5 pins the omission).
+- `modules/core-modules/gyroid-infill/**` — **density reads only** (wayfinder ticket 127's 2026-11-30 ruling): the two surface-density declarations and the per-region reads in its exposed top/bottom arms replace its `SOLID_DENSITY` constant; its patterns, widths and bridge family are out of scope here. `modules/core-modules/lightning-infill/**` — untouched (it holds only `claim:sparse-fill`; AC-N5 pins that it declares neither density key).
 - Every other packet directory under `docs/spec_packets/`.
 - `docs/specs/orca-feature-gap/map.md` and `docs/specs/orca-feature-gap/issues/**` — read-only; required updates are reported, not applied.
 - `docs/15_config_keys_reference.md` — generated; regenerate, never hand-edit.

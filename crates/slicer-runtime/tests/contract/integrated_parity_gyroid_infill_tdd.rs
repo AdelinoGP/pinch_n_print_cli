@@ -148,6 +148,32 @@ fn integrated_parity_gyroid_infill() {
                     "line_width".to_string(),
                     slicer_ir::ConfigValue::Float(0.45),
                 ),
+                // Wayfinder ticket 127: the bridge density/flow family at
+                // manifest defaults (100% / 1.0 / false / true).
+                (
+                    "bridge_density".to_string(),
+                    slicer_ir::ConfigValue::Percent(100.0),
+                ),
+                (
+                    "bridge_flow".to_string(),
+                    slicer_ir::ConfigValue::Float(1.0),
+                ),
+                (
+                    "thick_bridges".to_string(),
+                    slicer_ir::ConfigValue::Bool(false),
+                ),
+                (
+                    "internal_bridge_density".to_string(),
+                    slicer_ir::ConfigValue::Percent(100.0),
+                ),
+                (
+                    "internal_bridge_flow".to_string(),
+                    slicer_ir::ConfigValue::Float(1.0),
+                ),
+                (
+                    "thick_internal_bridges".to_string(),
+                    slicer_ir::ConfigValue::Bool(true),
+                ),
             ]))),
             native_entry: GyroidInfill::__slicer_native_entry(),
         },

@@ -68,6 +68,31 @@ divergence from OrcaSlicer, not a port bug.
    (gyroid sparse-only); the user must explicitly configure multi-role to
    activate it.
 
+## Addendum — 2026-11-30 (wayfinder ticket 127)
+
+Decision item 3 was wrong on one fact and incomplete on another. The emission
+block was reachable but not "already correct for the multi-role case":
+`emit_polys` passed one `sparse_infill_density` to every role, so an opted-in
+gyroid top surface at the default 20% sparse density was a porous surface, and
+the bridge density/flow keys were inert on the gyroid holder. Ticket 127's
+ruling keeps the capability and fixes the roles:
+
+- exposed top/bottom shells and internal solid emit at 100% — canonical
+  `group_fills` (`Fill.cpp`) fixes `stInternalSolid` at `100.f` and defaults
+  both surface densities to 100%. Draft packet
+  `orca-feature-gaps_14_top-bottom-surface-keys` replaces the 100% constant
+  with `top_surface_density` / `bottom_surface_density` when those keys land;
+- bridges read `bridge_density` / `internal_bridge_density`,
+  `bridge_flow` / `internal_bridge_flow` and `thick_bridges` /
+  `thick_internal_bridges`, split on `internal_bridge_areas()` exactly as
+  `rectilinear-infill` does;
+- each role resolves its own declared line width through `resolve_role_width`,
+  which makes the four previously inert width declarations live.
+
+The divergence this ADR records remains the **pattern choice**, not the
+density: gyroid fills a solid surface with a wave rather than a scan line, and
+that stays opt-in. The default holders are unchanged.
+
 ## Consequences
 
 **Positive**:
@@ -84,10 +109,11 @@ divergence from OrcaSlicer, not a port bug.
   OrcaSlicer gyroid output under the same density/angle will see different
   solid-shell geometry if multi-role is configured. Documented in
   the deviation record so the divergence is not mistaken for a bug.
-- Gyroid solid shells are not 100% dense (the wave pattern leaves gaps at the
-  surface). For top/bottom surfaces where optical finish matters, this
-  produces a wavy surface instead of a smooth one. The user is responsible for
-  knowing this when they opt in.
+- Gyroid solid shells are filled at the role's canonical density (100% by
+  default since ticket 127), but the wave pattern still leaves a wavy surface
+  rather than a smooth scan line. For top/bottom surfaces where optical finish
+  matters, this produces a textured surface instead of a smooth one. The user
+  is responsible for knowing this when they opt in.
 - The module now holds four claims, so the dispatcher's per-region claim
   resolution can route any of the four roles to it. The
   `docs/04_host_scheduler.md` rule that "a single module may hold multiple
@@ -116,8 +142,8 @@ divergence from OrcaSlicer, not a port bug.
 
 - `docs/adr/0025-infill-linker-as-raw-emit-post-pass.md` — Architecture A (modules emit raw; the gyroid rewrite follows this).
 - `docs/DEVIATION_LOG.md` — this deliberate divergence.
-- `modules/core-modules/gyroid-infill/gyroid-infill.toml` — current single claim.
-- `modules/core-modules/gyroid-infill/src/lib.rs` — existing multi-role emission (currently dead).
+- `modules/core-modules/gyroid-infill/gyroid-infill.toml` — the four fill claims.
+- `modules/core-modules/gyroid-infill/src/lib.rs` — the multi-role emission and its per-role densities/widths.
 - `crates/slicer-sdk/src/views.rs` — `should_emit` held-claim gate.
 - `crates/slicer-ir/src/resolved_config.rs` — default fill-holder config.
 - `crates/slicer-ir/tests/fill_holder_cli_binding_tdd.rs` — fill-holder CLI binding tests.

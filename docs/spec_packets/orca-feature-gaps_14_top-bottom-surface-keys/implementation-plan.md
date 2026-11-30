@@ -8,6 +8,7 @@
 - Every test invocation tees to `target/test-output.log` and is inspected by reading that file, never by re-running.
 - Ledger facts (module counts, deviation row counts) are re-derived from disk at the moment of use, never copied from this document.
 - **FORWARD-DEP gate.** Packet **262b is `draft` as of this packet's authoring** and must reach `status: implemented` before Step 1 begins — re-derive its status from `docs/spec_packets/orca-feature-gaps_12_infill-pattern-holder-mapping/packet.spec.md` at that moment rather than trusting this line. It creates `monotonic-infill` and the pattern→holder derivation this packet extends; every reference in this plan to `monotonic-infill` or to "262b's derivation helper" is a forward dependency, not a shipped symbol.
+- **Ticket-127 amendment (2026-11-30).** Wayfinder ticket 127's ruling puts the two surface-density reads in `gyroid-infill` inside this packet's scope (Steps 9–10, AC-4 and AC-N5): its exposed top/bottom arms adopt the keys and drop their `SOLID_DENSITY` constant. Re-derive gyroid's current shape before editing — it already lands per-role widths, solid density and the bridge density/flow family as ticket 127's direct implementation, so this packet only replaces that one constant and adds the two declarations.
 
 ## Steps
 
@@ -103,32 +104,32 @@
 - **Verification:** `cargo test -p slicer-scheduler --test scheduler_integration top_bottom_pattern_holder 2>&1 | tee target/test-output.log | grep -E "^test result"`
 - **Exit / falsifying condition:** AC-1, AC-2, AC-3, AC-N3 all green. A derivation that satisfies AC-1/AC-2 but not AC-3 means it was added only to `resolve_global_config` — not done.
 
-### Step 9: the density wire in `rectilinear-infill`
+### Step 9: the density wire in `rectilinear-infill` and `gyroid-infill`
 
-- **Objective:** replace the hardcoded `SOLID_DENSITY` with the two resolved fractions and add canonical's top-surface zero skip.
+- **Objective:** replace each holder's hardcoded `SOLID_DENSITY` with the two resolved fractions, add canonical's top-surface zero skip, and add the two `[config.schema]` declarations to both manifests.
 - **Preconditions:** Step 8 exit met.
-- **Allowed reads:** `modules/core-modules/rectilinear-infill/src/lib.rs` — `LayerModule::from_config`, `run_infill`, `solid_fill_role`, `adjust_solid_spacing`.
-- **Edits:** that `src/lib.rs`; `rectilinear-infill.toml` (two `[config.schema]` tables); `rectilinear-infill/Cargo.toml` (`toml = "0.8"` dev-dep, add-if-absent); `tests/top_bottom_fill_tdd.rs`.
-- **Blast radius owned by this step:** adding two fields to `RectilinearInfill` puts every test-code literal of that struct under the struct-literal churn gate — each needs a `..` rest or an `// exhaustive: <reason>` waiver. Fix them here; `cargo xtask check-literals` must pass before the step closes.
+- **Allowed reads:** `modules/core-modules/rectilinear-infill/src/lib.rs` — `LayerModule::from_config`, `run_infill`, `solid_fill_role`, `adjust_solid_spacing`; `modules/core-modules/gyroid-infill/src/lib.rs` — `LayerModule::from_config`, `run_infill`, `solid_fill_role`, `fill_expolygon`; both manifests.
+- **Edits:** both `src/lib.rs`; `rectilinear-infill.toml` and `gyroid-infill.toml` (two `[config.schema]` tables each); `rectilinear-infill/Cargo.toml` (`toml = "0.8"` dev-dep, add-if-absent); `tests/top_bottom_fill_tdd.rs`; `gyroid-infill/tests/gyroid_infill_tdd.rs`.
+- **Blast radius owned by this step:** adding two fields to `RectilinearInfill` puts every test-code literal of that struct under the struct-literal churn gate — each needs a `..` rest or an `// exhaustive: <reason>` waiver. Fix them here; `cargo xtask check-literals` must pass before the step closes. `GyroidInfill` lives under `modules/`, outside the gate, but its `from_config` is a fail-closed contract: every unit and runtime fixture that builds its bound view must seed the two new keys.
 - **Cost:** M
-- **Authorities:** `docs/21_data_defaults_and_fixtures.md`; `docs/08_coordinate_system.md`.
-- **Verification:** `cargo test -p rectilinear-infill --test top_bottom_fill_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`, then `cargo xtask check-literals`, then the AC-N1 command.
-- **Exit / falsifying condition:** AC-4 and AC-5 green **and** AC-N1 still byte-identical. If the default path shifts by even one path, the percent→fraction normalization is wrong — fix it here; never re-baseline AC-N1.
+- **Authorities:** `docs/21_data_defaults_and_fixtures.md`; `docs/08_coordinate_system.md`; `docs/adr/0027-gyroid-multi-role-fill-holder.md`.
+- **Verification:** `cargo test -p rectilinear-infill --test top_bottom_fill_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`, `cargo test -p gyroid-infill 2>&1 | tee target/test-output.log | grep -E "^test result"`, then `cargo xtask check-literals`, then the AC-N1 command.
+- **Exit / falsifying condition:** AC-4 and AC-5 green in both holders **and** AC-N1 still byte-identical. If the default path shifts by even one path, the percent→fraction normalization is wrong — fix it here; never re-baseline AC-N1.
 
 ### Step 10: schema guard and bounds enforcement
 
-- **Objective:** pin the two density tables and their canonical bounds, and pin that no manifest declares either pattern key.
+- **Objective:** pin the two density tables and their canonical bounds on both `rectilinear-infill` and `gyroid-infill`, pin that `lightning-infill` declares neither, and pin that no manifest declares either pattern key.
 - **Preconditions:** Step 9 exit met.
 - **Edits:** net-new `modules/core-modules/rectilinear-infill/tests/top_bottom_surface_config_schema_tdd.rs`; `crates/slicer-scheduler/tests/integration/config_bounds_enforcement_tdd.rs`.
 - **Cost:** S
 - **Verification:** `cargo test -p rectilinear-infill --test top_bottom_surface_config_schema_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"` and `cargo test -p slicer-scheduler --test scheduler_integration config_bounds_enforcement 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **Exit / falsifying condition:** AC-12, AC-13, AC-N5 green. `bottom_surface_density = 5` **must** be rejected; if it resolves, the min of 10 was not carried from canonical.
+- **Exit / falsifying condition:** AC-12, AC-13, AC-N5 green. `bottom_surface_density = 5` **must** be rejected; if it resolves, the min of 10 was not carried from canonical. The guard must assert gyroid's two declarations are present and read, and lightning's are absent.
 
 ### Step 11: claim resolution, docs, guests, closure gates
 
 - **Objective:** prove end-to-end holder selection, land the hand-maintained docs, regenerate the generated one, and refresh the guests.
 - **Preconditions:** Step 10 exit met.
-- **Edits:** `crates/slicer-runtime/tests/contract/` (`native_infill_claim_resolution` arms); `docs/04_host_scheduler.md` § Claim Resolution; `docs/03_wit_and_manifest.md` § Known claim IDs; `docs/15_config_keys_reference.md` via `cargo xtask gen-config-docs`; the eight guest `.wasm` artifacts.
+- **Edits:** `crates/slicer-runtime/tests/contract/` (`native_infill_claim_resolution` arms); `docs/04_host_scheduler.md` § Claim Resolution; `docs/03_wit_and_manifest.md` § Known claim IDs; `docs/15_config_keys_reference.md` via `cargo xtask gen-config-docs`; the nine guest `.wasm` artifacts (six new, plus `rectilinear-infill`, `monotonic-infill` and `gyroid-infill`).
 - **Cost:** M
 - **Verification:** `cargo test -p slicer-runtime --test contract native_infill_claim_resolution 2>&1 | tee target/test-output.log | grep -E "^test result"`; the AC-14 and AC-15 commands; `cargo xtask build-guests --check; echo "exit=$?"` (exit 0 required — never grep for `STALE:`); `git diff --unified=0 -- crates/slicer-gcode/src/serialize.rs | grep -cE "^[+-][^+-]"` must print `0`.
 - **Exit / falsifying condition:** AC-11, AC-14, AC-15, AC-N2, AC-N4 green and `build-guests --check` exits 0.
@@ -164,4 +165,4 @@ All of the following, each delegated with a `FACT pass/fail` return:
 
 ## Acceptance Ceremony
 
-`cargo test --workspace` is **not** required by this packet's ACs and must not be run as an AC command. If the closing agent judges the whole-suite run necessary because eight guests and a shared config-resolution path changed, it runs `cargo xtask test --summary --workspace` (never bare `cargo test --workspace`) and is dispatched to a sub-agent returning `FACT pass/fail` only — after every narrower command above has already passed.
+`cargo test --workspace` is **not** required by this packet's ACs and must not be run as an AC command. If the closing agent judges the whole-suite run necessary because nine guests and a shared config-resolution path changed, it runs `cargo xtask test --summary --workspace` (never bare `cargo test --workspace`) and is dispatched to a sub-agent returning `FACT pass/fail` only — after every narrower command above has already passed.

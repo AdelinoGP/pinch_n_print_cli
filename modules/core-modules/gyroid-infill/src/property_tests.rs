@@ -202,6 +202,7 @@ use proptest::prelude::*;
 use proptest::strategy::{BoxedStrategy, ValueTree};
 use proptest::test_runner::{TestCaseError, TestCaseResult, TestRunner};
 
+use slicer_core::flow::RoleWidthContext;
 use slicer_core::polygon_ops::PreparedPolylineClip;
 use slicer_ir::{units_to_mm, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point2, Polygon};
 use slicer_sdk::test_support::property_testing::domains::DomainError;
@@ -1489,17 +1490,34 @@ impl ClipCase {
             density: self.density,
             base_angle: self.base_angle,
             line_width: self.stamped_width_mm,
+            width_context: RoleWidthContext {
+                line_width: self.stamped_width_mm,
+                nozzle_diameter: 0.4,
+                ..RoleWidthContext::default()
+            },
+            bridge_density: 1.0,
+            internal_bridge_density: 1.0,
+            bridge_flow_ratio: 1.0,
+            internal_bridge_flow_ratio: 1.0,
+            thick_bridges: false,
+            thick_internal_bridges: true,
         }
     }
 
     fn raw_paths(&self) -> Vec<ExtrusionPath3D> {
         let expoly = plain_expolygon(self.generation);
+        // Wayfinder ticket 127 split the one `line_width` argument into the
+        // wave spacing base (`spacing_width_mm`) and the stamped extrusion
+        // width (`stamped_width_mm`); the flow factor is neutral for the sparse
+        // property.
         self.module().fill_expolygon(
             &expoly,
             self.z,
             self.speed_factor,
             self.density,
             self.spacing_width_mm,
+            self.stamped_width_mm,
+            1.0,
         )
     }
 }
@@ -3316,14 +3334,22 @@ fn gyroid_controls() {
     let module = holed.module();
     assert!(
         module
-            .fill_expolygon(&empty_contour, 0.2, 1.0, 0.2, 0.4)
+            .fill_expolygon(&empty_contour, 0.2, 1.0, 0.2, 0.4, 0.4, 1.0)
             .is_empty(),
         "an empty contour must emit no wave"
     );
     for (density, width) in [(0.0_f32, 0.4_f32), (-0.5, 0.4), (0.2, 0.0), (0.2, -0.4)] {
         assert!(
             module
-                .fill_expolygon(&plain.generation_expolygon(), 0.2, 1.0, density, width)
+                .fill_expolygon(
+                    &plain.generation_expolygon(),
+                    0.2,
+                    1.0,
+                    density,
+                    width,
+                    width,
+                    1.0
+                )
                 .is_empty(),
             "density {density} / width {width} must emit no wave"
         );

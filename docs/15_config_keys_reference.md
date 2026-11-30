@@ -84,7 +84,6 @@ is the authoritative catalog of their defaults and ranges.
 | `overhang_4_4_speed` | float_or_percent | `0.0` | — | base `outer_wall_speed` | `arachne-perimeters` |
 | `overhang_reverse` | bool | `false` | — | — | `arachne-perimeters` |
 | `overhang_reverse_internal_only` | bool | `false` | — | — | `arachne-perimeters` |
-| `overhang_reverse_threshold` | float_or_percent | `"0.0"` | [0.0, 10.0] | — | `arachne-perimeters` |
 | `precise_outer_wall` | bool | `false` | — | — | `arachne-perimeters` |
 | `resolution` | float | `0.01` | >= 0.0 | — | `arachne-perimeters` |
 | `seam_candidate_angle_threshold_deg` | float | `30.0` | [0.0, 180.0] | — | `arachne-perimeters` |
@@ -148,14 +147,20 @@ is the authoritative catalog of their defaults and ranges.
 | `apply_to_all` | bool | `false` | — | — | `fuzzy-skin` |
 | `fuzzy_skin_point_distance` | float | `0.3` | [0.01, 5.0] | — | `fuzzy-skin` |
 | `fuzzy_skin_thickness` | float | `0.2` | [0.0, 2.0] | — | `fuzzy-skin` |
+| `bridge_density` | percent | `"100%"` | [10.0, 125.0] | — | `gyroid-infill` |
+| `bridge_flow` | float | `1.0` | >= 0.0 | — | `gyroid-infill` |
 | `bridge_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `gyroid-infill` |
 | `infill_direction` | float | `45.0` | [0.0, 360.0] | — | `gyroid-infill` |
 | `initial_layer_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `gyroid-infill` |
+| `internal_bridge_density` | percent | `"100%"` | [10.0, 125.0] | — | `gyroid-infill` |
+| `internal_bridge_flow` | float | `1.0` | >= 0.0 | — | `gyroid-infill` |
 | `internal_solid_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `gyroid-infill` |
 | `line_width` | float | `0` | [0.0, 2.0] | — | `gyroid-infill` |
 | `sparse_infill_density` | float | `20.0` | [0.0, 100.0] | — | `gyroid-infill` |
 | `sparse_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `gyroid-infill` |
 | `sparse_infill_speed` | float | `100.0` | >= 1.0 | — | `gyroid-infill` |
+| `thick_bridges` | bool | `false` | — | — | `gyroid-infill` |
+| `thick_internal_bridges` | bool | `true` | — | — | `gyroid-infill` |
 | `top_surface_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `gyroid-infill` |
 | `infill_anchor` | float_or_percent | `"400%"` | [0.0, 1000.0] | — | `infill-linker` |
 | `infill_anchor_max` | float_or_percent | `20.0` | [0.0, 1000.0] | — | `infill-linker` |

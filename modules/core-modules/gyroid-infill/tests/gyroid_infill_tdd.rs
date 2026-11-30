@@ -44,6 +44,14 @@ fn make_config(density: f64, angle: f64, speed: f64, line_width: f64) -> ConfigV
         // sentinel for `float_or_percent`).
         .float("bridge_line_width", 0.0)
         .float("initial_layer_line_width", 0.0)
+        // Wayfinder ticket 127: the canonical bridge density/flow family,
+        // seeded at manifest defaults (100% / 1.0 / false / true).
+        .float_or_percent("bridge_density", 100.0, true)
+        .float("bridge_flow", 1.0)
+        .bool("thick_bridges", false)
+        .float_or_percent("internal_bridge_density", 100.0, true)
+        .float("internal_bridge_flow", 1.0)
+        .bool("thick_internal_bridges", true)
         .build()
 }
 
@@ -107,6 +115,26 @@ fn from_config_defaults() {
     values.insert(
         "initial_layer_line_width".into(),
         slicer_ir::ConfigValue::Float(0.0),
+    );
+    // Wayfinder ticket 127: the canonical bridge density/flow family at
+    // manifest defaults (100% / 1.0 / false / true).
+    values.insert(
+        "bridge_density".into(),
+        slicer_ir::ConfigValue::Percent(100.0),
+    );
+    values.insert("bridge_flow".into(), slicer_ir::ConfigValue::Float(1.0));
+    values.insert("thick_bridges".into(), slicer_ir::ConfigValue::Bool(false));
+    values.insert(
+        "internal_bridge_density".into(),
+        slicer_ir::ConfigValue::Percent(100.0),
+    );
+    values.insert(
+        "internal_bridge_flow".into(),
+        slicer_ir::ConfigValue::Float(1.0),
+    );
+    values.insert(
+        "thick_internal_bridges".into(),
+        slicer_ir::ConfigValue::Bool(true),
     );
     let config = ConfigView::from_map(values);
     let module = GyroidInfill::from_config(&config).unwrap();
@@ -990,5 +1018,429 @@ fn per_region_density_overrides_module_global() {
         width_a,
         width_b,
         ratio
+    );
+}
+
+/// Wayfinder ticket 127: the solid roles are filled at canonical role density
+/// (100%), never at `sparse_infill_density`. The old code reused the sparse
+/// density for every role and returned early when it was zero; both are
+/// falsified here: the same solid polygons must emit identical paths at
+/// sparse densities 0% and 80%.
+#[test]
+fn solid_roles_ignore_sparse_density() {
+    let sq = square_polygon(0.0, 0.0, 10.0);
+    let mut region = SliceRegionViewBuilder::new()
+        .object_id("obj1")
+        .region_id(1)
+        .z(0.3)
+        .add_polygon(sq.clone())
+        .top_shell_index(Some(0))
+        .top_solid_fill(vec![sq.clone()])
+        .bottom_shell_index(Some(0))
+        .bottom_solid_fill(vec![sq.clone()])
+        .build();
+    region.set_internal_solid_fill(vec![sq]);
+    region.set_held_claims(vec!["claim:top-fill".into()]);
+
+    let run = |density: f64| {
+        let config = make_config(density, 0.0, 50.0, 0.4);
+        let module = GyroidInfill::from_config(&config).unwrap();
+        let mut output = InfillOutputBuilder::new();
+        module
+            .run_infill(
+                0,
+                std::slice::from_ref(&region),
+                &empty_paint_view(),
+                &mut output,
+                &config,
+            )
+            .unwrap();
+        output.solid_paths().to_vec()
+    };
+
+    let at_zero_sparse = run(0.0);
+    let at_high_sparse = run(0.8);
+    assert!(
+        !at_zero_sparse.is_empty(),
+        "solid roles must emit even when sparse density is zero"
+    );
+    assert_eq!(
+        at_zero_sparse, at_high_sparse,
+        "solid roles must not follow sparse_infill_density"
+    );
+}
+
+/// Wayfinder ticket 127: `bridge_density` scales the gyroid bridge waves, and
+/// a per-region override wins over the module-global value. Falsifies the old
+/// behaviour where the bridge rode `sparse_infill_density`.
+#[test]
+fn bridge_density_scales_waves_and_region_override_wins() {
+    let sq = square_polygon(0.0, 0.0, 10.0);
+    let mut region = SliceRegionViewBuilder::new()
+        .object_id("obj1")
+        .region_id(1)
+        .z(0.3)
+        .add_polygon(sq.clone())
+        .bridge_areas(vec![sq])
+        .build();
+    region.set_held_claims(vec!["claim:bridge-fill".into()]);
+
+    let full = GyroidInfill::from_config(&make_config(0.2, 0.0, 50.0, 0.4)).unwrap();
+    let half_config = ConfigViewBuilder::new()
+        .float("sparse_infill_density", 20.0)
+        .float("infill_direction", 0.0)
+        .float("sparse_infill_speed", 50.0)
+        .float("line_width", 0.4)
+        .float("bridge_line_width", 0.0)
+        .float("initial_layer_line_width", 0.0)
+        .float_or_percent("bridge_density", 50.0, true)
+        .float("bridge_flow", 1.0)
+        .bool("thick_bridges", false)
+        .float_or_percent("internal_bridge_density", 100.0, true)
+        .float("internal_bridge_flow", 1.0)
+        .bool("thick_internal_bridges", true)
+        .build();
+    let half = GyroidInfill::from_config(&half_config).unwrap();
+
+    let run = |module: &GyroidInfill, region: &SliceRegionView| {
+        let config = make_config(0.2, 0.0, 50.0, 0.4);
+        let mut output = InfillOutputBuilder::new();
+        module
+            .run_infill(
+                0,
+                std::slice::from_ref(region),
+                &empty_paint_view(),
+                &mut output,
+                &config,
+            )
+            .unwrap();
+        output.solid_paths().len()
+    };
+
+    let full_count = run(&full, &region);
+    let half_count = run(&half, &region);
+    assert!(full_count > 0, "bridge role must emit");
+    assert!(
+        half_count < full_count,
+        "50% bridge density must emit fewer waves than 100%: full={full_count}, half={half_count}"
+    );
+
+    let mut overridden = region.clone();
+    let mut fields = HashMap::new();
+    fields.insert("bridge_density".into(), slicer_ir::ConfigValue::Float(50.0));
+    overridden.set_config(ConfigView::from_map(fields));
+    assert_eq!(
+        run(&full, &overridden),
+        half_count,
+        "per-region bridge_density must override the module-global value"
+    );
+}
+
+/// Wayfinder ticket 127: internal bridges read `internal_bridge_density` and
+/// carry the `InternalBridgeInfill` role; the external remainder is empty when
+/// every bridge polygon is internal.
+#[test]
+fn internal_bridge_uses_internal_density_and_role() {
+    let sq = square_polygon(0.0, 0.0, 10.0);
+    let mut region = SliceRegionViewBuilder::new()
+        .object_id("obj1")
+        .region_id(1)
+        .z(0.3)
+        .add_polygon(sq.clone())
+        .bridge_areas(vec![sq.clone()])
+        .internal_bridge_areas(vec![sq])
+        .build();
+    region.set_held_claims(vec!["claim:bridge-fill".into()]);
+
+    let run = |density_percent: f64| {
+        let config = ConfigViewBuilder::new()
+            .float("sparse_infill_density", 20.0)
+            .float("infill_direction", 0.0)
+            .float("sparse_infill_speed", 50.0)
+            .float("line_width", 0.4)
+            .float("bridge_line_width", 0.0)
+            .float("initial_layer_line_width", 0.0)
+            .float_or_percent("bridge_density", 100.0, true)
+            .float("bridge_flow", 1.0)
+            .bool("thick_bridges", false)
+            .float_or_percent("internal_bridge_density", density_percent, true)
+            .float("internal_bridge_flow", 1.0)
+            .bool("thick_internal_bridges", true)
+            .build();
+        let module = GyroidInfill::from_config(&config).unwrap();
+        let mut output = InfillOutputBuilder::new();
+        module
+            .run_infill(
+                0,
+                std::slice::from_ref(&region),
+                &empty_paint_view(),
+                &mut output,
+                &config,
+            )
+            .unwrap();
+        output.solid_paths().to_vec()
+    };
+
+    let full = run(100.0);
+    let half = run(50.0);
+    assert!(!full.is_empty());
+    assert!(
+        full.iter()
+            .all(|path| path.role == ExtrusionRole::InternalBridgeInfill),
+        "internal bridge polygons must carry the InternalBridgeInfill role"
+    );
+    assert!(
+        half.len() < full.len(),
+        "50% internal bridge density must emit fewer waves: full={}, half={}",
+        full.len(),
+        half.len()
+    );
+}
+
+/// Wayfinder ticket 127: each role resolves its own declared line width. The
+/// four width keys that were declaration-only before this ticket now change the
+/// emitted stroke width, and the sparse role keeps its own key.
+#[test]
+fn role_line_widths_are_live() {
+    let sq = square_polygon(0.0, 0.0, 10.0);
+    let mut region = SliceRegionViewBuilder::new()
+        .object_id("obj1")
+        .region_id(1)
+        .z(0.3)
+        .add_polygon(sq.clone())
+        .sparse_infill_area(vec![sq.clone()])
+        .top_shell_index(Some(0))
+        .top_solid_fill(vec![sq])
+        .build();
+    region.set_held_claims(vec!["claim:sparse-fill".into(), "claim:top-fill".into()]);
+
+    let config = ConfigViewBuilder::new()
+        .float("sparse_infill_density", 20.0)
+        .float("infill_direction", 0.0)
+        .float("sparse_infill_speed", 50.0)
+        .float("line_width", 0.4)
+        .float("bridge_line_width", 0.0)
+        .float("initial_layer_line_width", 0.0)
+        .float("sparse_infill_line_width", 0.6)
+        .float("top_surface_line_width", 0.8)
+        .float("internal_solid_infill_line_width", 0.7)
+        .float_or_percent("bridge_density", 100.0, true)
+        .float("bridge_flow", 1.0)
+        .bool("thick_bridges", false)
+        .float_or_percent("internal_bridge_density", 100.0, true)
+        .float("internal_bridge_flow", 1.0)
+        .bool("thick_internal_bridges", true)
+        .build();
+    let module = GyroidInfill::from_config(&config).unwrap();
+    let mut output = InfillOutputBuilder::new();
+    module
+        .run_infill(
+            0,
+            std::slice::from_ref(&region),
+            &empty_paint_view(),
+            &mut output,
+            &config,
+        )
+        .unwrap();
+
+    let sparse_width = output.sparse_paths()[0].points[0].width;
+    let top_width = output.solid_paths()[0].points[0].width;
+    assert!(
+        (sparse_width - 0.6).abs() < 1e-4,
+        "sparse role must use sparse_infill_line_width, got {sparse_width}"
+    );
+    assert!(
+        (top_width - 0.8).abs() < 1e-4,
+        "top role must use top_surface_line_width, got {top_width}"
+    );
+}
+
+/// Wayfinder ticket 127: the first layer's `initial_layer_line_width` override
+/// reaches the emitted solid paths, and layer 1 falls back to the role width.
+#[test]
+fn first_layer_uses_initial_layer_line_width() {
+    let sq = square_polygon(0.0, 0.0, 10.0);
+    let mut region = SliceRegionViewBuilder::new()
+        .object_id("obj1")
+        .region_id(1)
+        .z(0.2)
+        .add_polygon(sq.clone())
+        .top_shell_index(Some(0))
+        .top_solid_fill(vec![sq])
+        .build();
+    region.set_held_claims(vec!["claim:top-fill".into()]);
+
+    let config = ConfigViewBuilder::new()
+        .float("sparse_infill_density", 20.0)
+        .float("infill_direction", 0.0)
+        .float("sparse_infill_speed", 50.0)
+        .float("line_width", 0.4)
+        .float("bridge_line_width", 0.0)
+        .float("initial_layer_line_width", 0.7)
+        .float_or_percent("bridge_density", 100.0, true)
+        .float("bridge_flow", 1.0)
+        .bool("thick_bridges", false)
+        .float_or_percent("internal_bridge_density", 100.0, true)
+        .float("internal_bridge_flow", 1.0)
+        .bool("thick_internal_bridges", true)
+        .build();
+    let module = GyroidInfill::from_config(&config).unwrap();
+
+    let width_at = |layer: u32| {
+        let mut output = InfillOutputBuilder::new();
+        module
+            .run_infill(
+                layer,
+                std::slice::from_ref(&region),
+                &empty_paint_view(),
+                &mut output,
+                &config,
+            )
+            .unwrap();
+        output.solid_paths()[0].points[0].width
+    };
+
+    assert!(
+        (width_at(0) - 0.7).abs() < 1e-4,
+        "layer 0 must use initial_layer_line_width"
+    );
+    assert!(
+        (width_at(1) - 0.4).abs() < 1e-4,
+        "layer 1 must fall back to the base line width"
+    );
+}
+
+/// Wayfinder ticket 127: `thick_internal_bridges` selects canonical's
+/// round-thread flow (`LayerRegion::bridging_flow`) for internal bridges: the
+/// wave spacing base becomes the thread spacing and the emitter's flow factor
+/// carries the round-thread volume. The flat arm keeps flow factor 1.0.
+#[test]
+fn thick_internal_bridge_uses_round_thread_flow() {
+    let sq = square_polygon(0.0, 0.0, 10.0);
+    let mut region = SliceRegionViewBuilder::new()
+        .object_id("obj1")
+        .region_id(1)
+        .z(0.3)
+        .effective_layer_height(0.2)
+        .add_polygon(sq.clone())
+        .bridge_areas(vec![sq.clone()])
+        .internal_bridge_areas(vec![sq])
+        .build();
+    region.set_held_claims(vec!["claim:bridge-fill".into()]);
+
+    let run = |thick: bool, flow_ratio: f64| {
+        let config = ConfigViewBuilder::new()
+            .float("sparse_infill_density", 20.0)
+            .float("infill_direction", 0.0)
+            .float("sparse_infill_speed", 50.0)
+            .float("line_width", 0.4)
+            .float("bridge_line_width", 0.0)
+            .float("initial_layer_line_width", 0.0)
+            .float_or_percent("bridge_density", 100.0, true)
+            .float("bridge_flow", 1.0)
+            .bool("thick_bridges", false)
+            .float_or_percent("internal_bridge_density", 100.0, true)
+            .float("internal_bridge_flow", flow_ratio)
+            .bool("thick_internal_bridges", thick)
+            .build();
+        let module = GyroidInfill::from_config(&config).unwrap();
+        let mut output = InfillOutputBuilder::new();
+        module
+            .run_infill(
+                0,
+                std::slice::from_ref(&region),
+                &empty_paint_view(),
+                &mut output,
+                &config,
+            )
+            .unwrap();
+        output.solid_paths().to_vec()
+    };
+
+    let flat = run(false, 1.0);
+    let thick = run(true, 1.0);
+    assert!(!flat.is_empty() && !thick.is_empty());
+    assert!(
+        (flat[0].points[0].flow_factor - 1.0).abs() < 1e-4,
+        "flat bridge keeps flow factor 1.0"
+    );
+    let expected_thick_flow = std::f32::consts::PI * 0.4 * 0.4 / (4.0 * 0.4 * 0.2);
+    assert!(
+        (thick[0].points[0].flow_factor - expected_thick_flow).abs() < 1e-3,
+        "thick bridge must carry canonical round-thread flow: expected {expected_thick_flow}, got {}",
+        thick[0].points[0].flow_factor
+    );
+    assert!(
+        thick.len() < flat.len(),
+        "thick bridge spacing (0.45) is coarser than the flat spacing (0.357), so fewer waves: thick={}, flat={}",
+        thick.len(),
+        flat.len()
+    );
+
+    // The flow ratio scales the thread diameter by sqrt(ratio), not by ratio
+    // (canonical `LayerRegion::bridging_flow`). A double application would give
+    // pi * (0.4 * 1.2)^2 / (4 * 0.4 * 0.2) = 2.26, not 1.885.
+    let thick_high_flow = run(true, 1.2);
+    let expected_scaled = std::f32::consts::PI * 0.4 * 0.4 * 1.2 / (4.0 * 0.4 * 0.2);
+    assert!(
+        (thick_high_flow[0].points[0].flow_factor - expected_scaled).abs() < 1e-3,
+        "flow ratio must scale the thread diameter by sqrt(ratio): expected {expected_scaled}, got {}",
+        thick_high_flow[0].points[0].flow_factor
+    );
+}
+
+/// Wayfinder ticket 127: external bridges read `bridge_flow` and
+/// `thick_bridges` (not the internal pair).
+#[test]
+fn external_bridge_flow_is_read() {
+    let sq = square_polygon(0.0, 0.0, 10.0);
+    let mut region = SliceRegionViewBuilder::new()
+        .object_id("obj1")
+        .region_id(1)
+        .z(0.3)
+        .effective_layer_height(0.2)
+        .add_polygon(sq.clone())
+        .bridge_areas(vec![sq])
+        .build();
+    region.set_held_claims(vec!["claim:bridge-fill".into()]);
+
+    let config = ConfigViewBuilder::new()
+        .float("sparse_infill_density", 20.0)
+        .float("infill_direction", 0.0)
+        .float("sparse_infill_speed", 50.0)
+        .float("line_width", 0.4)
+        .float("bridge_line_width", 0.0)
+        .float("initial_layer_line_width", 0.0)
+        .float_or_percent("bridge_density", 100.0, true)
+        .float("bridge_flow", 1.25)
+        .bool("thick_bridges", false)
+        .float_or_percent("internal_bridge_density", 100.0, true)
+        .float("internal_bridge_flow", 1.0)
+        .bool("thick_internal_bridges", true)
+        .build();
+    let module = GyroidInfill::from_config(&config).unwrap();
+    let mut output = InfillOutputBuilder::new();
+    module
+        .run_infill(
+            0,
+            std::slice::from_ref(&region),
+            &empty_paint_view(),
+            &mut output,
+            &config,
+        )
+        .unwrap();
+
+    let paths = output.solid_paths();
+    assert!(!paths.is_empty());
+    assert!(
+        paths
+            .iter()
+            .all(|path| path.role == ExtrusionRole::BridgeInfill),
+        "external bridge polygons must carry the BridgeInfill role"
+    );
+    assert!(
+        (paths[0].points[0].flow_factor - 1.25).abs() < 1e-4,
+        "external bridge must carry bridge_flow, got {}",
+        paths[0].points[0].flow_factor
     );
 }

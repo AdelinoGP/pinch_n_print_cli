@@ -38,7 +38,8 @@ implementation (`/swarm`) runs off-map, after; direct implementation does not.
   [156](issues/156-reconcile-map-notes-stale-warnings-and-remaining-open-tickets.md))
   — the Map Notes are now re-grounded (154/155 verdicts applied) and the open
   tickets' premises start from truth; what remains in flight is the set of open
-  HITL rulings (127, 128, 148, …; 125 resolved 2026-11-27 as ADR-0075) and Phase 2 re-alignment of the 52
+  HITL rulings (128, 148, …; 125 resolved 2026-11-27 as ADR-0075; 127 ruled
+  2026-11-30) and Phase 2 re-alignment of the 52
   pre-2026-11 draft packets — treat those draft packets as unverified until
   re-authored.** Original 2026-11-23 warning, now historical: treat pre-2026-11
   Notes, open
@@ -2241,6 +2242,31 @@ per-key tier table in
   the Rule-1 interim exception is named there (key, owner, removal condition)
   per Rule 9.
 
+- [127 — Rule on gyroid-infill's density for solid, top/bottom and bridge surfaces](issues/127-gyroid-bridge-and-solid-fill-density.md)
+  — **closed by direct implementation (2026-11-30): gyroid keeps all four
+  fill claims, and every role now carries canonical density and width.** The
+  ruling separated the accepted ADR-0027 capability (gyroid as the *pattern*
+  for top/bottom/bridge) from the defect (one `sparse_infill_density` shared
+  by all roles). Exposed top/bottom and internal solid emit at 100% (canonical
+  `group_fills` defaults and `stInternalSolid`'s fixed `100.f`); draft packet
+  `orca-feature-gaps_14_top-bottom-surface-keys` was amended in place to
+  declare `top_surface_density` / `bottom_surface_density` on gyroid and
+  replace the constant when it lands. External bridges read `bridge_density`
+  / `bridge_flow` / `thick_bridges`, internal bridges the internal triple,
+  split on `internal_bridge_areas()` and emitting `InternalBridgeInfill`; the
+  thick arm reuses canonical `LayerRegion::bridging_flow` through
+  `canonical_bridging_flow`. Every role resolves its own declared width, so
+  the four previously inert width declarations are live. The early
+  `self.density <= 0` return, which suppressed solid roles at sparse density
+  0, is gone. **DEV-115** updated (the divergence is the pattern, not the
+  density); **ADR-0027** gained an addendum correcting Decision item 3.
+  Verified by `cargo test -p gyroid-infill` (27 tests, 7 new), the runtime
+  gyroid parity/claim/partition binaries, the default slice e2e, workspace
+  clippy/literals/fmt/test-quality, `build-guests --check` exit 0, and a live
+  `pnp_cli slice` with `top_fill_holder = "gyroid-infill"`. The fog patch
+  "Gyroid solid-fill density semantics" is retired; the remaining
+  top/bottom-density wiring is packet 14's, not a separate ticket.
+
 ## Not yet specified
 
 - **Part-cooling canonical parity — carried by packets to author
@@ -2441,19 +2467,6 @@ per-key tier table in
   geometry work (archived packets `_OLD/240a-support-raft-substrate` /
   `_OLD/240b-support-raft-module`, both `implemented`) and for P13
   (`raft_first_layer_expansion`); fog until one of them picks it up.
-- **Gyroid solid-fill density semantics.** Surfaced by ticket 17's authoring:
-  gyroid's ADR-0027 opt-in solid emission (top/bottom roles when the user
-  sets `*_fill_holder = "gyroid-infill"`) rides the module's single
-  `self.density` read from `sparse_infill_density` — a pre-existing divergence
-  (gyroid solid at sparse density, e.g. 20% at defaults). Packet 264 declares
-  the P10 density keys in `rectilinear-infill.toml` only and pins the gyroid
-  omission (AC-N2). Whether gyroid's solid roles should consume
-  `top_surface_density` / `bottom_surface_density` (per-role density in
-  `emit_polys`) — and whether that changes the ADR-0027 opt-in contract — is a
-  port-state question ruled alongside
-  [127](issues/127-gyroid-bridge-and-solid-fill-density.md) (gyroid bridge and
-  solid-fill density, the frontier grilling that owns this subject); fog until
-  127 or a gyroid-solid packet picks it up.
 - **Extra-internal-solid-fill machinery (`infill_only_where_needed`).** Surfaced
   by ticket 17's authoring: canonical `group_fills` produces an extra internal
   solid fill when internal voids exist and no `stInternalSolid` fill absorbed

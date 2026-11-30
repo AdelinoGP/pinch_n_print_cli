@@ -33,6 +33,10 @@
 #![warn(missing_docs)]
 #![warn(unused_imports)]
 
+use slicer_core::flow::{
+    bridging_flow, canonical_bridging_flow, line_width_to_spacing, resolve_role_width,
+    RoleWidthContext,
+};
 use slicer_ir::{
     ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point2, Point3WithWidth,
     Polygon,
@@ -49,6 +53,14 @@ use std::f64::consts::{FRAC_PI_2, PI};
 /// This scales the effective density to produce correct fill weight percentage.
 // OrcaSlicer: DensityAdjust = 2.44
 const DENSITY_ADJUST: f64 = 2.44;
+
+/// Solid shell roles are emitted at full density, independently of
+/// `sparse_infill_density` — canonical `group_fills` (`Fill.cpp`) fixes
+/// `stInternalSolid` at `100.f` and defaults both surface densities to 100%.
+/// Until packet `orca-feature-gaps_14_top-bottom-surface-keys` declares
+/// `top_surface_density` / `bottom_surface_density` here, the exposed shells
+/// use this constant; the per-role keys replace it at that point.
+const SOLID_DENSITY: f32 = 1.0;
 
 /// Correction angle applied to the infill rotation (degrees).
 /// Matches OrcaSlicer CorrectionAngle = -45.
@@ -71,8 +83,23 @@ pub struct GyroidInfill {
     density: f32,
     /// Base infill angle in degrees.
     base_angle: f32,
-    /// Extrusion line width in millimeters.
+    /// Sparse-role line width in millimeters.
     line_width: f32,
+    /// Resolved role-width inputs. The per-role width is chosen at emit time
+    /// from the emitted role (wayfinder ticket 127).
+    width_context: RoleWidthContext,
+    /// External bridge density, expressed as a fraction of full density.
+    bridge_density: f32,
+    /// Internal bridge density, expressed as a fraction of full density.
+    internal_bridge_density: f32,
+    /// External bridge flow ratio.
+    bridge_flow_ratio: f32,
+    /// Internal bridge flow ratio.
+    internal_bridge_flow_ratio: f32,
+    /// Whether external bridges use the round-thread flow model.
+    thick_bridges: bool,
+    /// Whether internal bridges use the round-thread flow model.
+    thick_internal_bridges: bool,
 }
 
 /// Maps a top/bottom shell depth index to the emitted extrusion role.
@@ -120,49 +147,64 @@ impl LayerModule for GyroidInfill {
             _ => fallback,
         };
 
-        let line_width = slicer_core::flow::resolve_role_width(
-            ExtrusionRole::SparseInfill,
-            false,
-            false,
-            &slicer_core::flow::RoleWidthContext {
-                // Packet 185 (AC-5): absent `line_width` is the canonical
-                // auto-0 sentinel (1.125 × nozzle), not the legacy 0.4 mm.
-                line_width: width("line_width", 0.0),
-                nozzle_diameter: 0.4,
-                // Packet 06 (AC-3): both keys are declared
-                // `float_or_percent` with `base_key = "nozzle_diameter"`
-                // (0.4) in the manifest, so a bound view always holds them;
-                // a missing value is a contract violation, not a fallback.
-                bridge_line_width: config.require_abs_value("bridge_line_width", 0.4)? as f32,
-                initial_layer_line_width: config
-                    .require_abs_value("initial_layer_line_width", 0.4)?
-                    as f32,
-                sparse_infill_line_width: width("sparse_infill_line_width", 0.0),
-                internal_solid_infill_line_width: width("internal_solid_infill_line_width", 0.0),
-                top_surface_line_width: width("top_surface_line_width", 0.0),
-                ..Default::default()
-            },
-        );
+        // Wayfinder ticket 127: the role-width context carries every declared
+        // width input, so each emitted role resolves its own width at emit
+        // time (`resolve_role_width`). Before this ticket only the sparse
+        // width was read and the other four declarations were inert.
+        let width_context = RoleWidthContext {
+            // Packet 185 (AC-5): absent `line_width` is the canonical
+            // auto-0 sentinel (1.125 × nozzle), not the legacy 0.4 mm.
+            line_width: width("line_width", 0.0),
+            nozzle_diameter: 0.4,
+            // Packet 06 (AC-3): both keys are declared
+            // `float_or_percent` with `base_key = "nozzle_diameter"`
+            // (0.4) in the manifest, so a bound view always holds them;
+            // a missing value is a contract violation, not a fallback.
+            bridge_line_width: config.require_abs_value("bridge_line_width", 0.4)? as f32,
+            initial_layer_line_width: config.require_abs_value("initial_layer_line_width", 0.4)?
+                as f32,
+            sparse_infill_line_width: width("sparse_infill_line_width", 0.0),
+            internal_solid_infill_line_width: width("internal_solid_infill_line_width", 0.0),
+            top_surface_line_width: width("top_surface_line_width", 0.0),
+            ..Default::default()
+        };
+
+        let line_width =
+            resolve_role_width(ExtrusionRole::SparseInfill, false, false, &width_context);
+
+        // Canonical bridge density/flow family (wayfinder ticket 127).
+        // `bridge_density` / `internal_bridge_density` are coPercent upstream;
+        // resolving against base 1.0 returns the fraction directly.
+        let bridge_density = config.require_abs_value("bridge_density", 1.0)? as f32;
+        let internal_bridge_density =
+            config.require_abs_value("internal_bridge_density", 1.0)? as f32;
+        let bridge_flow_ratio = config.require_float("bridge_flow")? as f32;
+        let internal_bridge_flow_ratio = config.require_float("internal_bridge_flow")? as f32;
+        let thick_bridges = config.require_bool("thick_bridges")?;
+        let thick_internal_bridges = config.require_bool("thick_internal_bridges")?;
 
         Ok(Self {
             density,
             base_angle,
             line_width,
+            width_context,
+            bridge_density,
+            internal_bridge_density,
+            bridge_flow_ratio,
+            internal_bridge_flow_ratio,
+            thick_bridges,
+            thick_internal_bridges,
         })
     }
 
     fn run_infill(
         &self,
-        _layer_index: u32,
+        layer_index: u32,
         regions: &[SliceRegionView],
         _paint: &PaintRegionLayerView,
         output: &mut InfillOutputBuilder,
         _config: &ConfigView,
     ) -> Result<(), ModuleError> {
-        if self.density <= 0.0 {
-            return Ok(());
-        }
-
         // Sparse paths carry the neutral speed factor: the emitted feedrate is
         // the host FeedrateConfig::sparse_infill_speed decision (the same raw
         // `sparse_infill_speed` key this module used to divide against a
@@ -170,6 +212,7 @@ impl LayerModule for GyroidInfill {
         // shared source). Wayfinder ticket 114 retired the module-side factor
         // base; the host owns the role speed, matching rectilinear-infill.
         let speed_factor = 1.0;
+        let first_layer = layer_index == 0;
 
         // Per-role per-polygon emit (Q3 + Q5 partition contract): the host
         // pre-partitions every region's wall-inset into five pairwise-disjoint
@@ -200,16 +243,40 @@ impl LayerModule for GyroidInfill {
                 "sparse_infill_density",
                 self.density,
             );
-            let region_line_width =
-                slicer_sdk::config_resolution::resolve_float(region, "line_width", self.line_width);
+
+            // A per-region base/bridge width override remains the fallback for
+            // role widths whose dedicated setting is unset (rectilinear-infill
+            // precedent, packet 131).
+            let mut region_width_context = self.width_context;
+            region_width_context.line_width = slicer_sdk::config_resolution::resolve_float(
+                region,
+                "line_width",
+                self.width_context.line_width,
+            );
+            region_width_context.bridge_line_width = slicer_sdk::config_resolution::resolve_float(
+                region,
+                "bridge_line_width",
+                self.width_context.bridge_line_width,
+            );
+            let layer_height = region.effective_layer_height();
 
             // `gate_role` decides ownership (claim) and `role` is the emitted
             // label. They differ only for internal solid infill, where the
             // top/bottom-fill holder emits deeper shell layers under the
             // InternalSolidInfill label. See handoff G4.
+            //
+            // Wayfinder ticket 127: density, spacing base, extrusion width and
+            // flow factor are per-role. `spacing_base_mm` is the canonical
+            // `Fill::params.spacing` analogue (gyroid's wave period base);
+            // `width_mm` is the emitted stroke width, and `flow_factor` the
+            // emitter's volume multiplier.
             let emit_polys = |polys: &[ExPolygon],
                               role: ExtrusionRole,
                               gate_role: ExtrusionRole,
+                              density: f32,
+                              spacing_base_mm: f32,
+                              width_mm: f32,
+                              flow_factor: f32,
                               push_solid: bool,
                               output: &mut InfillOutputBuilder| {
                 if polys.is_empty() || !region.should_emit(gate_role) {
@@ -220,8 +287,10 @@ impl LayerModule for GyroidInfill {
                         expoly,
                         z,
                         speed_factor,
-                        region_density,
-                        region_line_width,
+                        density,
+                        spacing_base_mm,
+                        width_mm,
+                        flow_factor,
                     );
                     for path in &mut paths {
                         path.role = role.clone();
@@ -236,50 +305,200 @@ impl LayerModule for GyroidInfill {
                 }
             };
 
+            // Sparse role: canonical `sparse_infill_density` and the resolved
+            // sparse width.
+            let sparse_width = resolve_role_width(
+                ExtrusionRole::SparseInfill,
+                first_layer,
+                false,
+                &region_width_context,
+            );
             emit_polys(
                 region.sparse_infill_area(),
                 ExtrusionRole::SparseInfill,
                 ExtrusionRole::SparseInfill,
+                region_density,
+                sparse_width,
+                sparse_width,
+                1.0,
                 false,
                 output,
             );
+
+            // Exposed/buried top shells: canonical fixes solid surfaces at
+            // 100% (the two surface-density keys are packet 14's, not yet
+            // declared here). The emitted role decides the width: depth 0 is
+            // TopSolidInfill, deeper shells are InternalSolidInfill.
+            let top_role = solid_fill_role(region.top_shell_index(), ExtrusionRole::TopSolidInfill);
+            let top_width =
+                resolve_role_width(top_role.clone(), first_layer, false, &region_width_context);
             emit_polys(
                 region.top_solid_fill(),
-                solid_fill_role(region.top_shell_index(), ExtrusionRole::TopSolidInfill),
+                top_role,
                 ExtrusionRole::TopSolidInfill,
+                SOLID_DENSITY,
+                top_width,
+                top_width,
+                1.0,
                 true,
                 output,
+            );
+
+            let bottom_role = solid_fill_role(
+                region.bottom_shell_index(),
+                ExtrusionRole::BottomSolidInfill,
+            );
+            let bottom_width = resolve_role_width(
+                bottom_role.clone(),
+                first_layer,
+                false,
+                &region_width_context,
             );
             emit_polys(
                 region.bottom_solid_fill(),
-                solid_fill_role(
-                    region.bottom_shell_index(),
-                    ExtrusionRole::BottomSolidInfill,
-                ),
+                bottom_role,
                 ExtrusionRole::BottomSolidInfill,
+                SOLID_DENSITY,
+                bottom_width,
+                bottom_width,
+                1.0,
                 true,
                 output,
+            );
+
+            let internal_width = resolve_role_width(
+                ExtrusionRole::InternalSolidInfill,
+                first_layer,
+                false,
+                &region_width_context,
             );
             emit_polys(
                 region.internal_solid_fill(),
-                // The internal bucket's role: the internal-solid label, at
-                // `internal_solid_infill_line_width` (resolve_role_width maps
-                // both solid-shell roles to it). Gated on the top-fill claim,
-                // which owns solid fill for this region — `should_emit` maps
-                // `InternalSolidInfill` to "always allowed", so naming it here
-                // would bypass claim gating.
+                // The internal bucket's role: the internal-solid label at
+                // `internal_solid_infill_line_width`. Gated on the top-fill
+                // claim, which owns solid fill for this region — `should_emit`
+                // maps `InternalSolidInfill` to "always allowed", so naming it
+                // here would bypass claim gating.
                 ExtrusionRole::InternalSolidInfill,
                 ExtrusionRole::TopSolidInfill,
+                SOLID_DENSITY,
+                internal_width,
+                internal_width,
+                1.0,
                 true,
                 output,
             );
-            emit_polys(
-                region.bridge_areas(),
+
+            // Bridges: canonical `Layer::make_fills` overrides every bridge
+            // surface to 100 then applies `bridge_density` (external) or
+            // `internal_bridge_density` (internal). `bridge_areas` carries
+            // both groups; `internal_bridge_areas` identifies the internal
+            // subset, exactly as rectilinear-infill splits them.
+            let internal_bridge_areas = region.internal_bridge_areas();
+            let external_bridge = if internal_bridge_areas.is_empty() {
+                region.bridge_areas().to_vec()
+            } else {
+                slicer_sdk::host::clip_polygons(
+                    region.bridge_areas(),
+                    internal_bridge_areas,
+                    slicer_sdk::host::ClipOperation::Difference,
+                )
+            };
+            let bridge_width = resolve_role_width(
                 ExtrusionRole::BridgeInfill,
-                ExtrusionRole::BridgeInfill,
+                first_layer,
                 true,
-                output,
+                &region_width_context,
             );
+            let bridge_roles = [
+                (false, external_bridge),
+                (true, internal_bridge_areas.to_vec()),
+            ];
+            for (is_internal_bridge, bridge_polys) in bridge_roles {
+                let (density, flow_ratio, thick_bridge) = if is_internal_bridge {
+                    (
+                        slicer_sdk::config_resolution::resolve_percent_float(
+                            region,
+                            "internal_bridge_density",
+                            self.internal_bridge_density,
+                        ),
+                        region
+                            .config()
+                            .and_then(|config| config.get_float("internal_bridge_flow"))
+                            .map(|value| value as f32)
+                            .unwrap_or(self.internal_bridge_flow_ratio),
+                        region
+                            .config()
+                            .and_then(|config| config.get_bool("thick_internal_bridges"))
+                            .unwrap_or(self.thick_internal_bridges),
+                    )
+                } else {
+                    (
+                        slicer_sdk::config_resolution::resolve_percent_float(
+                            region,
+                            "bridge_density",
+                            self.bridge_density,
+                        ),
+                        region
+                            .config()
+                            .and_then(|config| config.get_float("bridge_flow"))
+                            .map(|value| value as f32)
+                            .unwrap_or(self.bridge_flow_ratio),
+                        region
+                            .config()
+                            .and_then(|config| config.get_bool("thick_bridges"))
+                            .unwrap_or(self.thick_bridges),
+                    )
+                };
+
+                // Canonical `LayerRegion::bridging_flow` (through
+                // `Fill::params.spacing`): thick bridges use the round-thread
+                // diameter and its spacing; flat bridges use the resolved
+                // width and `line_width_to_spacing`. `bridging_flow` takes the
+                // *base* diameter (bridge line width, or the nozzle when it is
+                // the auto sentinel) and applies the flow ratio itself.
+                let (spacing_base_mm, thread_base_width) = if thick_bridge {
+                    let base_width = if region_width_context.bridge_line_width > 0.0 {
+                        bridge_width
+                    } else {
+                        region_width_context.nozzle_diameter
+                    };
+                    let spec = canonical_bridging_flow(
+                        region_width_context.bridge_line_width,
+                        flow_ratio,
+                        region_width_context.nozzle_diameter,
+                    );
+                    (spec.spacing_mm, base_width)
+                } else {
+                    (
+                        line_width_to_spacing(bridge_width, layer_height).unwrap_or(bridge_width),
+                        bridge_width,
+                    )
+                };
+                let flow_factor = bridging_flow(
+                    flow_ratio,
+                    thick_bridge,
+                    region_width_context.nozzle_diameter,
+                    thread_base_width,
+                    layer_height,
+                );
+                let role = if is_internal_bridge {
+                    ExtrusionRole::InternalBridgeInfill
+                } else {
+                    ExtrusionRole::BridgeInfill
+                };
+                emit_polys(
+                    &bridge_polys,
+                    role,
+                    ExtrusionRole::BridgeInfill,
+                    density,
+                    spacing_base_mm,
+                    bridge_width,
+                    flow_factor,
+                    true,
+                    output,
+                );
+            }
         }
 
         Ok(())
@@ -289,23 +508,30 @@ impl LayerModule for GyroidInfill {
 impl GyroidInfill {
     /// Generate gyroid wave fill for a single ExPolygon.
     ///
-    /// `density` and `line_width` are passed in by the caller rather than
-    /// read from `self` so the per-region config (packet 131 / TASK-256) can
-    /// override the module-global default set in `from_config`.
+    /// `density`, `spacing_base_mm`, `width_mm` and `flow_factor` are passed
+    /// in by the caller rather than read from `self`, so each emitted role can
+    /// carry its own canonical values (wayfinder ticket 127): the sparse role's
+    /// per-region density/width override (packet 131 / TASK-256), the solid
+    /// roles' full density, and the bridge roles' density/flow family.
     fn fill_expolygon(
         &self,
         expoly: &ExPolygon,
         z: f32,
         speed_factor: f32,
         density: f32,
-        line_width: f32,
+        spacing_base_mm: f32,
+        width_mm: f32,
+        flow_factor: f32,
     ) -> Vec<ExtrusionPath3D> {
-        // Compute density-adjusted spacing in mm
+        // Compute density-adjusted spacing in mm. `spacing_base_mm` is
+        // canonical `Fill::params.spacing` (the flow spacing for bridges, the
+        // resolved line width elsewhere); `DensityAdjust` divides it exactly as
+        // `FillGyroid::_fill_surface_single` does.
         let density_adjusted = (density as f64) * DENSITY_ADJUST;
         if density_adjusted <= 0.0 {
             return Vec::new();
         }
-        let spacing_mm = line_width as f64 / density_adjusted;
+        let spacing_mm = spacing_base_mm as f64 / density_adjusted;
 
         // Compute world-space bbox center (BEFORE rotation) — used as rotation pivot
         let (bb_w_min_x, bb_w_min_y, bb_w_max_x, bb_w_max_y) = {
@@ -487,8 +713,8 @@ impl GyroidInfill {
                     x: x as f32,
                     y: y as f32,
                     z,
-                    width: self.line_width,
-                    flow_factor: 1.0,
+                    width: width_mm,
+                    flow_factor,
                     overhang_quartile: None,
                     dist_to_top_mm: 0.0,
                     overhang_distance_mm: None,
@@ -749,6 +975,17 @@ mod tests {
         // `sparse_infill_density` is the canonical percent key (20 = 20%).
         values.insert("sparse_infill_density".into(), ConfigValue::Float(20.0));
         values.insert("infill_direction".into(), ConfigValue::Float(45.0));
+        // Wayfinder ticket 127: the bridge density/flow family at manifest
+        // defaults (100% / 1.0 / false / true).
+        values.insert("bridge_density".into(), ConfigValue::Percent(100.0));
+        values.insert("bridge_flow".into(), ConfigValue::Float(1.0));
+        values.insert("thick_bridges".into(), ConfigValue::Bool(false));
+        values.insert(
+            "internal_bridge_density".into(),
+            ConfigValue::Percent(100.0),
+        );
+        values.insert("internal_bridge_flow".into(), ConfigValue::Float(1.0));
+        values.insert("thick_internal_bridges".into(), ConfigValue::Bool(true));
         let config = ConfigView::from_map(values);
         let module = GyroidInfill::from_config(&config).unwrap();
         assert!((module.density - 0.2).abs() < 0.001);
