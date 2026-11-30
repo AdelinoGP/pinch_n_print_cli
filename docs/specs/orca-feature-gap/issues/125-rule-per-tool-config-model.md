@@ -1,8 +1,8 @@
 # 125 — Rule on the port's per-tool (filament / extruder) config model
 
 Type: grilling
-Status: open
-Assignee: — (claim released 2026-11-27, unworked — user redirected to an AFK ticket)
+Status: resolved
+Assignee: wayfinder session (7bc04b51-67c6-43ed-b86d-a5941afc63b5) — claimed & resolved 2026-11-27
 Blocked by: 154 (re-ground against `config-scope-resolution` ADRs 0067–0070; `resolve_per_tool_configs` and master's `overlay_resolved` were retired — formerly blocked on 126, resolved 2026-09-06)
 Map: ../map.md
 
@@ -115,3 +115,33 @@ The `Blocked by:` header's `126` reference was already retired (resolved
 2026-09-06); this ticket's only live gate is the HITL ruling itself.
 
 ## Answer
+
+**Ruled 2026-11-27 (HITL grilling + domain modeling). Formalized in [ADR-0075](../../../adr/0075-two-tier-extruder-and-tool-config-model.md) and `GLOSSARY.md` (`Tool`, `Extruder`, `Filament map`).** No config keys were declared in this ticket.
+
+### Summary of rulings
+
+1. **Hybrid two-tier sparse-scope model (Q1, Q2):** Adopt a **two-tier** scope architecture — `ConfigScope::Extruder(u32)` (physical toolhead/nozzle) and `ConfigScope::Tool(u32)` (logical filament slot), connected by `filament_map` — with **registry-driven ingest explosion** of OrcaSlicer `coFloats`/`coInts`/`coBools`/`coStrings`/`coEnums` arrays. Per-extruder and per-tool keys stay **scalar-typed** in `ConfigSchemaRegistry` and `ResolvedConfig`; only genuinely whole-vector/relational keys (`flush_volumes_matrix`, `printable_area`, `filament_colour`, `extruder_colour`, `machine_max_*`, `filament_map`, `fill_authored_coloring`, `post_process`) remain lists.
+2. **Scope precedence, wire encoding, and deny-list eligibility (Q6):**
+   - Precedence: **`Global < Object < LayerRange < Modifier < PaintSemantic < Extruder(e) < Tool(f)`**.
+   - Wire prefix: `extruder_config:<u32>:<key>` joins `tool_config:<u32>:<key>` (decoded once at ingest; malformed syntax is fatal `ConfigIngestionError::MalformedScopeKey`, extending ADR-0068).
+   - Eligibility: add `"extruder"` to `ALLOWED_DENIED_SCOPES` (extending ADR-0069).
+3. **Explicit `vector_scope` schema attribute & array-explosion rules (Q7, Q11):**
+   - Add a reconciled `vector_scope = "none" | "tool" | "extruder"` attribute on `RegistryEntry` (default `"none"`; disagreement across declarers is a fatal load error, matching `type`). `SCOPE_FILAMENT` / `SCOPE_PRINTER` stay GUI preset-routing labels only.
+   - In `ConfigIngestor::tolerant`: an empty array `[]` on a `vector_scope` key is treated as unset with an `IngestionWarning`; a non-empty array `arr[0..N]` sets **`Global = arr[0]` only** (never `scope(0)`, so object/layer-range/modifier/paint overrides on regions using tool/extruder `0` are not clobbered by array element `0`) and populates `scope(i) = arr[i]` for `i >= 1`. Explicitly authored `tool_config:<idx>:<key>` / `extruder_config:<idx>:<key>` (including index `0`) always wins over array-exploded entries. `machine_max_*` stays `vector_scope = "none"`.
+   - Strict `ConfigIngestor::new` (per-object and modifier deltas) continues rejecting arrays on scalar keys as fatal `TypeMismatch`.
+4. **`filament_map` & canonical unauthored fallback (Q2, Q10, Q11):**
+   - Orca's 1-based `filament_map` (`coInts`) converts at ingest to 0-based `Vec<u32>`, with a fatal bounds check against `extruder_count` (`0` or `> extruder_count` rejected).
+   - Unauthored fallback matches canonical `Print::get_extruder_id`: when `extruder_count == 1`, every tool maps to `Extruder(0)`; when `extruder_count > 1`, tools map 1:1 to `Extruder(f)` (validated if `tool_count > extruder_count` without an authored `filament_map`).
+5. **Unpainted-region tool identity (Q3):** Unify `execute_region_mapping_inner` (`crates/slicer-core/src/algos/region_mapping.rs`) with `LayerSelection` / `layer_executor` (`("material", PaintValue::ToolIndex(n))` paint chain → `extensions["extruder"]` → `0`) and precompute `target_configs` in `resolve_runtime_scopes` (`crates/slicer-runtime/src/run.rs`) for all object/modifier-referenced tools.
+6. **Host-computed counts & immediate `filament_density` migration (Q4, Q8):**
+   - Compute `tool_count` and `extruder_count` (each min `1`) once host-side during scope resolution from configured scopes, exploded array lengths, referenced tools, and `filament_map` — completely decoupled from `filament_density` and module declaration whitelists.
+   - Migrate `filament_density` immediately from `Vec<f64>` on `ResolvedConfig` to scalar + `ConfigScope::Tool(u32)` (`vector_scope = "tool"`), bumping `RegionMapIR`'s wire version so zero one-off per-tool `Vec` exceptions remain.
+7. **`nozzle_diameter` authoritative home (Q5):** Promote `nozzle_diameter` to `HOST_RUNTIME_KEYS` (`crates/slicer-ir/src/resolved_config.rs`, `type = "float"`, default `0.4`, `vector_scope = "extruder"`, stored in `ResolvedConfig.extensions`), extend two-pass `ExpansionContext` with `extruder_bases` alongside `tool_bases`, and retire the raw `config_source` read straggler in `run_slice_shared`.
+8. **Module-boundary WIT & SDK surface (Q4, Q9):**
+   - `slicer:common/host-services`: keep truthful `tool-count() -> u32`; add `extruder-count() -> u32` and `extruder-for-tool(tool-index: u32) -> option<u32>`.
+   - `slicer:config/config-types.config-view`: add `for-tool(tool-index: u32) -> option<config-view>` (resolving `Extruder(filament_map(t)) < Tool(t)`), `for-extruder(extruder-index: u32) -> option<config-view>` (both pre-filtered by the calling module's declared `[config.schema]` whitelist), plus typed `get-float-list` / `get-string-list` (and fail-closed Rust `require_float_list` / `require_string_list` on `ConfigView`) for whole-vector keys. No stage function signatures change.
+
+### Graduated follow-on work (Q12)
+
+- **[171 — Author packet — two-tier Extruder and Tool config model](./171-author-packet-two-tier-extruder-and-tool-config-model.md):** authors the two-file spec packet implementing ADR-0075 across `slicer-ir`, `slicer-config`, `slicer-core`, `slicer-schema` WIT, `slicer-wasm-host`, `slicer-sdk`, `slicer-runtime`, and `slicer-gcode`. The 11 open re-filed tickets previously blocked on 125 (`119`, `136`–`139`, `141`–`144`, `146`, `147`, plus `145` transitively via `141`/`144`) are re-gated on `171`.
+- **[172 — Triage Tier D per-filament keys into packets](./172-triage-tier-d-per-filament-keys-into-packets.md)** (blocked on `171`): triages the deferred Tier D keys in [04-asset-tier-assignment.md](./04-asset-tier-assignment.md) into packets or direct-implementation tickets against ADR-0075.

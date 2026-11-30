@@ -52,3 +52,15 @@ _Avoid_: qualifying arm, primary arm
 **Provisional cell win**:
 A mid-map Destination cell win on the binding arm (quiet `n=3` strict separation with zero starvation at `ratio <= 0.85x`, or `>= 4` retained unstarved runs with strict separation for close cells), carried in the running tally pending re-verification on the final single-HEAD `n>=4` 8-of-8 closing board.
 _Avoid_: permanent win, locked cell
+
+**Tool**:
+A logical material/filament slot in a print job, carrying per-material settings (temperatures, flow, shrinkage, ramming, retraction overrides) and mapped to a physical extruder via the filament map.
+_Avoid_: extruder (a physical toolhead), arm (a benchmarked engine)
+
+**Extruder**:
+A physical toolhead/nozzle on the printer, carrying hardware geometry and capability settings (nozzle diameter, XY offset, printable area/height, nozzle type/volume, layer-height envelope) shared by every tool routed through it.
+_Avoid_: tool (a filament slot), filament
+
+**Filament map**:
+The assignment mapping each logical tool (filament slot) to the physical extruder that prints it; single-extruder printers map every tool to extruder 0, while multi-extruder printers default 1:1 or follow an explicit mapping.
+_Avoid_: tool map (ambiguous with physical G-code T-number remapping)

@@ -3,7 +3,7 @@
 Type: task
 Status: open
 Assignee: —
-Blocked by: 125 (header verified 2026-11-26 by 156)
+Blocked by: 171 (125 resolved 2026-11-27 as ADR-0075; packet `orca-feature-gaps_54_two-tier-extruder-and-tool-config-model` authored 2026-11-27 — awaits its implementation; note that packet 54 declares `filament_map` as the live indirection seam, leaving `filament_map_mode` and the multi-nozzle grouping engine to this ticket)
 Packet standard: two-file `docs/spec_packets/orca-feature-gaps_<NN>_<slug>/` (`packet.spec.md` + `implementation-plan.md`), Authoring Rules 1–6 + `docs/22_test_quality.md` — do not author a legacy 5-file packet (map Notes ruling 2).
 Map: ../map.md
 
