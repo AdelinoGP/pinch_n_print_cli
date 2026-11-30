@@ -488,6 +488,28 @@ impl FeedrateConfig {
                 field(&mut fc).apply_raw_value(value);
             }
         }
+        // `initial_layer_travel_speed` (canonical `coFloatsOrPercents`, default
+        // 100%) and `wipe_speed` (canonical `coFloatOrPercent`, default 80%)
+        // accept percent spellings over `travel_speed`. The `f32` fields' `apply_raw_value`
+        // drops percent values, so resolve them here after `travel_speed` is settled.
+        let travel_speed = fc.travel_speed;
+        for (key, target) in [
+            (
+                "initial_layer_travel_speed",
+                &mut fc.initial_layer_travel_speed,
+            ),
+            ("wipe_speed", &mut fc.wipe_speed),
+        ] {
+            if let Some(value) = read_speed(config, key) {
+                if value.is_percent {
+                    let resolved = (value.value / 100.0 * travel_speed as f64) as f32;
+                    // Preserve the canonical 0 sentinel meaning (0 = use the
+                    // base speed): a literal 0% also resolves to 0, which
+                    // downstream already treats as the sentinel.
+                    *target = resolved;
+                }
+            }
+        }
         fc
     }
 }

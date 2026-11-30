@@ -234,8 +234,9 @@ fn extensions_are_typed_bounded_and_presence_preserving() {
 /// Residual-red session: canonical wire spellings that tolerant ingestion
 /// retains untyped must validate at resolution and land in `extensions`
 /// verbatim — the nullable "nil" sentinel (canonical
-/// `ConfigOptionFloatsNullable`), a percent-form magnitude (min-side bounds
-/// only), CLI bool spellings (canonical `normalize_cli_bool_value`), and the
+/// `ConfigOptionFloatsNullable`), a percent-form magnitude (within the
+/// declared percent bounds), CLI bool spellings (canonical
+/// `normalize_cli_bool_value`), and the
 /// per-filament `List` envelope (`extract_float_or_first` shape leniency).
 /// Non-vocabulary garbage keeps AC-2's rejection.
 #[test]
@@ -243,7 +244,7 @@ fn extensions_accept_canonical_wire_vocabulary() {
     let registry = fixture_registry();
     for (key, value) in [
         ("seeded_float", ConfigValue::String("nil".to_owned())),
-        ("seeded_float", ConfigValue::String("85%".to_owned())),
+        ("seeded_float", ConfigValue::String("5%".to_owned())),
         (
             "seeded_float",
             ConfigValue::List(vec![ConfigValue::Float(2.5)]),
@@ -973,4 +974,93 @@ fn config_block_omits_the_serialization_only_carrier() {
             "{ordinary} must still be emitted into CONFIG_BLOCK"
         );
     }
+}
+
+// ── Ticket 128 ───────────────────────────────────────────────────────────────
+
+/// Percent keys enforce `max` as well as `min`: a `200%` value against a
+/// `max = 125.0` bound must be rejected, not silently accepted. Regression
+/// for the `check_extension_percent` min-only check.
+#[test]
+fn percent_max_bound_is_enforced() {
+    let registry = assemble_registry(
+        &[ModuleDeclaration {
+            module_id: "dev.pinch.test.percent-max".to_owned(),
+            schema: ConfigSchema {
+                entries: BTreeMap::from([(
+                    "bounded_percent".to_owned(),
+                    ConfigFieldEntry {
+                        field_type: "percent".to_owned(),
+                        default: Some("100%".to_owned()),
+                        min: Some(10.0),
+                        max: Some(125.0),
+                        ..ConfigFieldEntry::default()
+                    },
+                )]),
+            },
+            ..ModuleDeclaration::default()
+        }],
+        &HostChannels::from_live(),
+    )
+    .expect("percent-max fixture must assemble")
+    .registry;
+
+    // Over-max rejects.
+    let error = resolve_scope_stack(
+        &registry,
+        &scoped([(
+            ConfigScope::Global,
+            delta([("bounded_percent", ConfigValue::Percent(200.0))]),
+        )]),
+        &ResolutionTarget::default(),
+        &expansion(),
+    )
+    .expect_err("200% against max 125 must reject");
+    match error {
+        ResolutionError::Application(ConfigResolutionError::OutOfRange {
+            key,
+            value,
+            min,
+            max,
+            ..
+        }) => {
+            assert_eq!(key, "bounded_percent");
+            assert_eq!(value, 200.0);
+            assert_eq!(min, Some(10.0));
+            assert_eq!(max, Some(125.0));
+        }
+        other => panic!("expected Application(OutOfRange), got {other:?}"),
+    }
+
+    // In-range resolves and lands verbatim.
+    let resolved = resolve_scope_stack(
+        &registry,
+        &scoped([(
+            ConfigScope::Global,
+            delta([("bounded_percent", ConfigValue::Percent(100.0))]),
+        )]),
+        &ResolutionTarget::default(),
+        &expansion(),
+    )
+    .expect("100% against max 125 must resolve");
+    assert_eq!(
+        resolved.extensions.get("bounded_percent"),
+        Some(&ConfigValue::Percent(100.0))
+    );
+
+    // The pre-existing min check still fires.
+    let error = resolve_scope_stack(
+        &registry,
+        &scoped([(
+            ConfigScope::Global,
+            delta([("bounded_percent", ConfigValue::Percent(5.0))]),
+        )]),
+        &ResolutionTarget::default(),
+        &expansion(),
+    )
+    .expect_err("5% against min 10 must reject");
+    assert!(matches!(
+        error,
+        ResolutionError::Application(ConfigResolutionError::OutOfRange { .. })
+    ));
 }

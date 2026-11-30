@@ -582,14 +582,16 @@ fn check_extension_scalar(
     }
 }
 
-/// Percent-magnitude bounds check: only the `min` side is meaningful before
-/// Phase B supplies the base.
+/// Percent-magnitude bounds check against the declared percent range.
 fn check_extension_percent(
     key: &str,
     value: f64,
     entry: &RegistryEntry,
 ) -> Result<(), ResolutionError> {
-    if value.is_finite() && entry.min.is_none_or(|min| value >= min) {
+    if value.is_finite()
+        && entry.min.is_none_or(|min| value >= min)
+        && entry.max.is_none_or(|max| value <= max)
+    {
         Ok(())
     } else {
         Err(ResolutionError::Application(

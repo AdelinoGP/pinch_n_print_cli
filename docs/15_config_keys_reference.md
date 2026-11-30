@@ -225,7 +225,7 @@ is the authoritative catalog of their defaults and ranges.
 | `raft_expansion` | float | `1.5` | >= 0.0 | — | `raft-default` |
 | `raft_first_layer_expansion` | float | `2.0` | >= 0.0 | — | `raft-default` |
 | `raft_line_spacing` | float | `0.5` | >= 0.000001 | — | `raft-default` |
-| `bridge_density` | float_or_percent | `"100%"` | [10.0, 125.0] | — | `rectilinear-infill` |
+| `bridge_density` | percent | `"100%"` | [10.0, 125.0] | — | `rectilinear-infill` |
 | `bridge_flow` | float | `1.0` | >= 0.0 | — | `rectilinear-infill` |
 | `bridge_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `rectilinear-infill` |
 | `bridge_speed` | float | `25.0` | >= 1.0 | — | `rectilinear-infill` |
@@ -235,7 +235,7 @@ is the authoritative catalog of their defaults and ranges.
 | `infill_shift_step` | float | `0.0` | — | — | `rectilinear-infill` |
 | `initial_layer_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `rectilinear-infill` |
 | `internal_bridge_angle` | float | `0.0` | [0.0, 180.0] | — | `rectilinear-infill` |
-| `internal_bridge_density` | float_or_percent | `"100%"` | [10.0, 125.0] | — | `rectilinear-infill` |
+| `internal_bridge_density` | percent | `"100%"` | [10.0, 125.0] | — | `rectilinear-infill` |
 | `internal_bridge_flow` | float | `1.0` | >= 0.0 | — | `rectilinear-infill` |
 | `internal_bridge_speed` | float_or_percent | `"150%"` | >= 1.0 | — | `rectilinear-infill` |
 | `internal_solid_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `rectilinear-infill` |
@@ -331,11 +331,11 @@ is the authoritative catalog of their defaults and ranges.
 | `tree_support_branch_diameter_angle` | float | `5.0` | [0.0, 90.0] | — | `tree-support-planner` |
 | `tree_support_branch_distance` | float | `1.0` | [0.1, 10.0] | — | `tree-support-planner` |
 | `tree_support_wall_count` | int | `1` | [0.0, 10.0] | — | `tree-support-planner` |
-| `bridge_density` | float_or_percent | `"100%"` | [10.0, 125.0] | — | `wave-overhangs` |
+| `bridge_density` | percent | `"100%"` | [10.0, 125.0] | — | `wave-overhangs` |
 | `bridge_flow` | float | `1.0` | >= 0.0 | — | `wave-overhangs` |
 | `bridge_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `wave-overhangs` |
 | `bridge_speed` | float | `25.0` | >= 1.0 | — | `wave-overhangs` |
-| `internal_bridge_density` | float_or_percent | `"100%"` | [10.0, 125.0] | — | `wave-overhangs` |
+| `internal_bridge_density` | percent | `"100%"` | [10.0, 125.0] | — | `wave-overhangs` |
 | `internal_bridge_flow` | float | `1.0` | [0.0, 2.0] | — | `wave-overhangs` |
 | `layer_height` | float | `0.2` | [0.01, 2.0] | — | `wave-overhangs` |
 | `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `wave-overhangs` |

@@ -1,9 +1,9 @@
 # 128 — Fix the units mismatch on `percent` / `float_or_percent` config keys
 
 Type: grilling
-Status: open
+Status: resolved
 Assignee: —
-Blocked by: 154 (re-ground against `ConfigIngestor` and `expand_automatic_values` from `config-scope-resolution`)
+Blocked by: — (154 re-grounding applied; ticket 154 resolved)
 Map: ../map.md
 
 ## Question
@@ -89,6 +89,47 @@ keys. The ruling narrows to three questions:
    keys plus `internal_bridge_speed` already work).
 
 ## Answer
+
+**Resolved 2026-11-30 by direct implementation (no packet).** The narrowed
+scope from 154's re-grounding is closed in three parts:
+
+1. **`bridge_density` / `internal_bridge_density` re-typed
+   `float_or_percent` → `percent`** in
+   `modules/core-modules/rectilinear-infill/rectilinear-infill.toml` and
+   `modules/core-modules/wave-overhangs/wave-overhangs.toml` (canonical
+   `coPercent`, `PrintConfig.cpp`). Bare numbers now coerce to
+   `ConfigValue::Percent` at ingest (`ConfigIngestor::coerce_value`), so
+   `100` means 100% and `1.0` no longer fails `min = 10.0` as an absolute.
+   `ConfigView::get_abs_value` resolves `Percent(p)` against the `1.0` base
+   the rectilinear and wave-overhangs readers pass, so guest behaviour is
+   unchanged. Module tests that feed fractions directly into `ConfigView`
+   (bypassing `ConfigIngestor`) continue to work — `Float` is still read
+   absolute — and are unaffected.
+2. **`max` bounds now enforced on percent keys.** `check_extension_percent`
+   (`crates/slicer-config/src/resolution.rs`) checked only `min`; it now
+   checks `entry.max` too, mirroring `check_extension_scalar`. Regression
+   test `percent_max_bound_is_enforced`
+   (`crates/slicer-config/tests/resolved_config_view_tdd.rs`): `200%`
+   against `max = 125.0` rejects with `OutOfRange`; `100%` resolves;
+   `5%` still rejects against `min = 10.0`. One test premise corrected:
+   `extensions_accept_canonical_wire_vocabulary` used `"85%"` on a key
+   bounded `[0.0, 10.0]` — previously green only because `max` was skipped;
+   it now uses `"5%"`.
+3. **`initial_layer_travel_speed` / `wipe_speed` accept `%` spellings.**
+   `FeedrateConfig::from_raw_config` (`crates/slicer-ir/src/feedrate.rs`)
+   retained percent values on these two keys' `read_speed` but the `f32`
+   fields' `apply_raw_value` dropped them. After the main loop, percent
+   values resolve against the resolved `travel_speed` (canonical
+   `coFloatsOrPercents`/`coFloatOrPercent` over `travel_speed`). Tests
+   `from_raw_config_resolves_percent_speeds_over_travel_speed` and
+   `from_raw_config_absolute_speeds_untouched_by_percent_pass`
+   (`crates/slicer-ir/tests/feedrate_from_raw_config_tdd.rs`) pin both arms.
+
+Docs: `docs/15_config_keys_reference.md` regenerated (4 type rows updated,
+deviation count unchanged at 27); all 49 guests rebuilt. Gates: `slicer-config`
++ `slicer-ir` tests green, `rectilinear-infill` + `wave-overhangs` module tests
+green, `slicer-runtime --test unit` 86/86, clippy `--workspace --all-targets`
+clean, `check-literals` clean.
 
 ## Measured evidence — `sparse_infill_density` is INERT on the numeric spelling (2026-09-04)
 

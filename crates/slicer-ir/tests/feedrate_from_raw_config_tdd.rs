@@ -119,3 +119,49 @@ fn from_raw_config_empty_map_is_default() {
         FeedrateConfig::default().initial_layer_speed
     );
 }
+
+/// Ticket 128: `initial_layer_travel_speed` (canonical `coFloatsOrPercents`
+/// over `travel_speed`, default 100%) and `wipe_speed` (`coFloatOrPercent`
+/// over `travel_speed`, default 80%) accept percent spellings. A percent
+/// value must resolve against the *resolved* `travel_speed`, not the default.
+#[test]
+fn from_raw_config_resolves_percent_speeds_over_travel_speed() {
+    let config = raw(&[
+        ("travel_speed", ConfigValue::Float(200.0)),
+        (
+            "initial_layer_travel_speed",
+            ConfigValue::FloatOrPercent {
+                value: 50.0,
+                is_percent: true,
+            },
+        ),
+        (
+            "wipe_speed",
+            ConfigValue::FloatOrPercent {
+                value: 25.0,
+                is_percent: true,
+            },
+        ),
+    ]);
+    let fc = FeedrateConfig::from_raw_config(&config);
+    assert_eq!(fc.travel_speed, 200.0);
+    assert_eq!(
+        fc.initial_layer_travel_speed, 100.0,
+        "50% of resolved travel_speed 200"
+    );
+    assert_eq!(fc.wipe_speed, 50.0, "25% of resolved travel_speed 200");
+}
+
+/// Absolute (non-percent) values on the two percent-capable keys are
+/// unaffected by the percent-resolution pass.
+#[test]
+fn from_raw_config_absolute_speeds_untouched_by_percent_pass() {
+    let config = raw(&[
+        ("travel_speed", ConfigValue::Float(200.0)),
+        ("initial_layer_travel_speed", ConfigValue::Float(80.0)),
+        ("wipe_speed", ConfigValue::Float(60.0)),
+    ]);
+    let fc = FeedrateConfig::from_raw_config(&config);
+    assert_eq!(fc.initial_layer_travel_speed, 80.0);
+    assert_eq!(fc.wipe_speed, 60.0);
+}

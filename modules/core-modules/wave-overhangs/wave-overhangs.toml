@@ -134,7 +134,7 @@ display = "Bridge Flow"
 group   = "Bridging"
 
 [config.schema.bridge_density]
-type    = "float_or_percent"
+type    = "percent"
 default = "100%"
 min     = 10.0
 max     = 125.0
@@ -148,7 +148,7 @@ display = "Thick Bridges"
 group   = "Bridging"
 
 [config.schema.internal_bridge_density]
-type    = "float_or_percent"
+type    = "percent"
 default = "100%"
 min     = 10.0
 max     = 125.0
