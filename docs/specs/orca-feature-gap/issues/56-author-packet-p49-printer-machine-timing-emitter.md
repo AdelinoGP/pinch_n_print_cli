@@ -22,7 +22,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-**Authored as packet 283** (`docs/spec_packets/283-printer-timing-emitter/`, `draft`), preflight **PASS** (S0–S8 + AC-command + Doc-Impact; one self-review fix before the gate: the behaviour step touched 4 files, split into Step 2 charge + Step 3 footer/validation; one re-verify retraction during the gate — three first-pass `N` greps were wrong-file operator error, all three symbols confirmed on re-run).
+**Authored as packet 283** (`docs/spec_packets/orca-feature-gaps_29_printer-timing-emitter/`, `draft`), preflight **PASS** (S0–S8 + AC-command + Doc-Impact; one self-review fix before the gate: the behaviour step touched 4 files, split into Step 2 charge + Step 3 footer/validation; one re-verify retraction during the gate — three first-pass `N` greps were wrong-file operator error, all three symbols confirmed on re-run).
 
 Claim-time re-derivation kept Tier B with all **4 keys in, none shed, no code change**. All four zero-occurrence in `crates/`, `modules/`, `xtask/`; owner `crates/slicer-gcode` stands (ticket-27 hazard checked: canonical reads are `GCodeProcessor` time estimation + `GCode` stats accumulation — emission/statistics-time, not placeholder publication, so `machine-gcode-emit` is the wrong seam). All four pass rule 3 (live in `libslic3r/`); all four canonical scalar `coFloat` default `0.0` (no ticket-125 vector model).
 

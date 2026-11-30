@@ -22,7 +22,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-Packet authored: [`docs/spec_packets/289-speed-acceleration-emitter/`](../../../spec_packets/289-speed-acceleration-emitter/),
+Packet authored: [`docs/spec_packets/orca-feature-gaps_35_speed-acceleration-emitter/`](../../../spec_packets/orca-feature-gaps_35_speed-acceleration-emitter/),
 `status: draft`, `PREFLIGHT PASS` (S0 five files non-empty; S1 281 `status: draft` — described as draft FORWARD-DEP with no satisfied-dep claim; S2 `DEV-181` absent from the log, format-conformant, collision-free — LOG max DEV-171, drafts claim 172–180; S3 no schema versions; S4 no new ADRs; S5 all symbols resolve — `set_acceleration(u32)->String` / `set_travel_acceleration(u32)->Option<String>` / `supports_separate_travel_acceleration` in `flavor.rs`, `emit_gcode` + per-entity `entity.path.role` loop + `layer.global_layer_index` in `emit.rs` (no M204 emitted today), `declare_resolved_config!` + `extract_float_or_percent` + `ResolvedFloatOrPercent` + `to_config_map` in `resolved_config.rs`, `gcode_flavor`→`with_flavor` in `run.rs`; S6 all fourteen `ExtrusionRole` variants resolve, WIT untouched; S7 file-per-binary auto-discovered (15 files, no aggregator), guard self-contained with named re-baseline home `gcode_emit_tdd.rs` within the 3-edit cap; S8 no ADR-governed surface contradicted).
 
 **Claim-time sizing: Tier B held, owner stands, membership held 11-in — no code change.**

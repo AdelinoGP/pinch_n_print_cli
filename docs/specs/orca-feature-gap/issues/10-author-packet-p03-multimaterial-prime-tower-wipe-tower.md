@@ -22,7 +22,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-Packet `docs/spec_packets/255-wipe-tower-geometry-keys/` authored (`draft`), preflight **PASS** (S0–S8 all green; one dispatch claim retracted via re-check — scheduler flat tests auto-discover, no registration needed).
+Packet `docs/spec_packets/orca-feature-gaps_04_wipe-tower-geometry-keys/` authored (`draft`), preflight **PASS** (S0–S8 all green; one dispatch claim retracted via re-check — scheduler flat tests auto-discover, no registration needed).
 
 Grounding findings, all verified in code at authoring time:
 

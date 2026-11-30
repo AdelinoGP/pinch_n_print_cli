@@ -32,7 +32,7 @@ The map's Authoring rule 4 (Q3) makes alternative behaviours modules holding cla
 - Out:
   - A honeycomb holder (`FillHoneycomb`). It stays unimplemented; selecting it is the fatal validation case. Returned to the queue as its own ticket.
   - `support_base_pattern` for the tree/organic family (`lightning` / `hollow` there). The tree renderer is unchanged.
-  - `support_interface_pattern` and interface fill holders (packet `260b-support-interface-fill-claim-holders`).
+  - `support_interface_pattern` and interface fill holders (packet `orca-feature-gaps_16_support-interface-fill-claim-holders`).
   - `support_angle`'s 60.0-vs-canonical-0.0 default (`key-correction-inventory.md` DEFAULT-MISMATCH); separate work.
   - Canonical's `Print::validate` warning text for `hollow` / `lightning` on normal supports; no warning is emitted (recorded in Design notes).
   - New config keys, IR/WIT changes, `CONFIG_BLOCK` edits, or default changes to `support_base_pattern_spacing`.

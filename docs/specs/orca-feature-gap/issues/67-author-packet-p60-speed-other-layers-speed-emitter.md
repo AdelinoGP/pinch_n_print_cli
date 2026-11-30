@@ -22,7 +22,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-Packet authored: [`docs/spec_packets/293-speed-other-layers-emitter/`](../../../spec_packets/293-speed-other-layers-emitter/),
+Packet authored: [`docs/spec_packets/orca-feature-gaps_39_speed-other-layers-emitter/`](../../../spec_packets/orca-feature-gaps_39_speed-other-layers-emitter/),
 `status: draft`, `PREFLIGHT PASS` (S0 five files non-empty; S1 no satisfied-dep claim — 291 is anchor-awareness not a dep, 289 position-adjacent with no shared helper and no ordering edge; S2 `DEV-185` absent from the log and format-conformant, collision-free — LOG max DEV-171, drafts claim DEV-172–DEV-184; S3 no schema versions; S4 no new ADRs; S5 all symbols resolve — `DefaultGCodeEmitter::resolve_feedrate` InternalSolidInfill→sparse arm + comment in `emit.rs`, `is_loop`/`is_closed` in `slice_ir.rs`, `SPEED_KEYS`/`SPEED_META`/`SPEED_BOUNDS`/`SPEED_KEY_COUNT`/`Default` in `feedrate.rs`, `declare_resolved_config!` + `extract_float_or_first` + `support_threshold_overlap` `ResolvedFloatOrPercent` row + sparse `to_config_map` arm in `resolved_config.rs`, classic `small_perimeter_threshold` toml block + `classify_narrow_island` use with verified-zero `small_perimeter_speed`, rectilinear dead tuple + `speed_factor 1.0`, `run.rs` table+twin composition, `pipeline.rs` resolved-map baseline, `serialize.rs` zero twins; S6 all role spellings resolve, no WIT claim; S7 guard auto-discovered per-file binary, `--test` form matches the 289/291/292 precedent; S8 ADR-0052 cited as precedent only, no normative edit — plus AC-command and Doc-Impact green).
 
 **Claim-time sizing: Tier B held, owner stands with no seam correction, membership held 2-in — no code change.**

@@ -22,7 +22,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-**Authored as packet 281** (`docs/spec_packets/281-machine-motion-limits-emitter/`,
+**Authored as packet 281** (`docs/spec_packets/orca-feature-gaps_27_machine-motion-limits-emitter/`,
 `draft`), preflight **PASS** after one HIGH round (AC-N1 pointed at a
 nonexistent `--test scheduler_integration` binary — corrected to the real
 `--test integration` aggregator that already hosts

@@ -109,7 +109,7 @@ declarations); canonical's `PrintApply` region-assignment bbox growth by
 `PrePass::RegionMapping` before slicing; `MODIFIER_FOOTPRINT_REGION_ID` regions passed
 through uncompensated; and serial-where-canonical-is-parallel.
 
-Packet [`docs/spec_packets/305-xy-size-compensation-slice-prepass/`](../../../spec_packets/305-xy-size-compensation-slice-prepass/)
+Packet [`docs/spec_packets/orca-feature-gaps_51_xy-size-compensation-slice-prepass/`](../../../spec_packets/orca-feature-gaps_51_xy-size-compensation-slice-prepass/)
 authored (`draft`), **preflight PASS** (S0-S8, tree-verified). No WIT/IR/schema change, no
 guest WASM, ungated kernel beside `bridge_over_infill`.
 

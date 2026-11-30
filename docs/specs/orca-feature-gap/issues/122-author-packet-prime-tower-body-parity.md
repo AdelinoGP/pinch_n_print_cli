@@ -94,7 +94,7 @@ directory linked here.
 
 ## Answer
 
-**Authored as packet 307** — `docs/spec_packets/307-prime-tower-body-parity/`
+**Authored as packet 307** — `docs/spec_packets/orca-feature-gaps_20_prime-tower-body-parity/`
 (`status: draft`), preflight **PASS** against the S0–S8 gate. Packet number 307
 and `DEV-201`/`202`/`203` derived from disk at authoring time (max packet 306,
 max DEV-200).

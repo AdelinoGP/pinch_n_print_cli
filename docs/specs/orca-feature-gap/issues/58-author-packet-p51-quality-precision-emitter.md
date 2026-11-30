@@ -22,7 +22,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-Packet authored: [`docs/spec_packets/284-quality-precision-emitter/`](../../../spec_packets/284-quality-precision-emitter/),
+Packet authored: [`docs/spec_packets/orca-feature-gaps_30_quality-precision-emitter/`](../../../spec_packets/orca-feature-gaps_30_quality-precision-emitter/),
 `status: draft`, `PREFLIGHT PASS` (S0–S8 clean; AC-runnable + Doc-Impact clean; one self-retraction during the gate — S2 initially misread DEV-176's presence in the packet's own five files as a collision, re-check proves it appears only there, absent from `docs/DEVIATION_LOG.md` and every other packet).
 
 **Claim-time sizing: Tier B held, membership held — both keys in, none shed, none returned, no code change.**

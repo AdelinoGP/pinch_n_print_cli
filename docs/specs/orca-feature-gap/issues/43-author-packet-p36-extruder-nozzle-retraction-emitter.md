@@ -22,7 +22,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-Packet `docs/spec_packets/276-retraction-toolchange-restart-lift-emitter/` authored (`draft`), preflight **PASS** after one BLOCKED round (6 findings, all fixed and re-verified).
+Packet `docs/spec_packets/orca-feature-gaps_22_retraction-toolchange-restart-lift-emitter/` authored (`draft`), preflight **PASS** after one BLOCKED round (6 findings, all fixed and re-verified).
 
 **Sizing survived, membership did not.** All ten keys are zero-occurrence in `crates/`/`modules/`/`xtask/`, so Tier B holds — but the ten do not belong in one packet. Human-approved scope ruling (Q3–Q5): packet 276 carries **8 keys**; `retract_before_wipe` is **shed to P37** (ticket 44 — it partitions retraction around wipe moves this tree does not emit yet, so wiring it here would be declaration-only under Authoring rule 1); `long_retractions_when_ec` is **returned to the queue as unimplemented** (nullable per-filament bool with no geometric read site; the `_cut` placeholder wiring below names its landing pattern). Canonical spells six kept keys per-filament — declared **scalar-global** with DEV-171; the vector model stays with the ticket-125 ruling.
 

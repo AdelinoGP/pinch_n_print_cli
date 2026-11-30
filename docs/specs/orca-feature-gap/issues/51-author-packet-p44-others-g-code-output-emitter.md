@@ -22,7 +22,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-**Authored as packet 278** (`docs/spec_packets/278-gcode-output-emitter-modes/`,
+**Authored as packet 278** (`docs/spec_packets/orca-feature-gaps_24_gcode-output-emitter-modes/`,
 `draft`), preflight **PASS** (no blockers, no high findings). Claim-time
 re-derivation kept the Tier B sizing but changed the membership and two owners:
 **5 keys in, `filename_format` returned to the queue, no code change.**

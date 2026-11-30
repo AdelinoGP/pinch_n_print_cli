@@ -22,7 +22,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-Packet `docs/spec_packets/256-wipe-tower-bed-exclude-area/` authored (`draft`), preflight **PASS** (2026-08-30; S0–S8 + AC-command + Doc-Impact checks, zero blockers, zero highs).
+Packet `docs/spec_packets/orca-feature-gaps_05_wipe-tower-bed-exclude-area/` authored (`draft`), preflight **PASS** (2026-08-30; S0–S8 + AC-command + Doc-Impact checks, zero blockers, zero highs).
 
 Grounding findings that shaped the packet:
 

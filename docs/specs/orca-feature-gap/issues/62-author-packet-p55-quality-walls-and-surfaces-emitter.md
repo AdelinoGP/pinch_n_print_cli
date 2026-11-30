@@ -22,7 +22,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-Packet authored: [`docs/spec_packets/288-walls-flow-compensation-emitter/`](../../../spec_packets/288-walls-flow-compensation-emitter/),
+Packet authored: [`docs/spec_packets/orca-feature-gaps_34_walls-flow-compensation-emitter/`](../../../spec_packets/orca-feature-gaps_34_walls-flow-compensation-emitter/),
 `status: draft`, `PREFLIGHT PASS` (S0 five files non-empty; S1 no satisfied-dep claim — 287 described as draft FORWARD-DEP with no edge; S2 `DEV-180` absent from the log, format-conformant, collision-free; S3 no schema versions; S4 no new ADRs; S5 all symbols resolve — `emit_gcode`, `ResolvedConfig` + `declare_resolved_config!`, `entity.path.role`, per-point `distance` + `point.flow_factor`, `order_lock`, `ExtrusionRole` sparse/support/interface/top-solid/internal-solid/bottom-solid variants, `to_config_map` omission, `ORCA_CONFIG_PADDING`, `[resolved_config]`; S6 no WIT drift (role variants verified in `slice_ir.rs`); S7 file-per-binary auto-discovered, no aggregator, Step 1 owns the new guard within its edit cap; S8 locked-path bypass conforms to ADR-0062/0063).
 
 **Claim-time sizing: Tier B held, owner stands, membership re-sized 9→7+1 with no code change.**

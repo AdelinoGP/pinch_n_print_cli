@@ -84,7 +84,7 @@ symbol re-derived at edit time.
 with the September disposition while preserving the historical authoring record
 and the Phase-2 re-alignment still owed: **08** (253 re-author `cb410a79` builds
 the slowdown stage `dont_slow_down_outer_wall` gates — AC-10/AC-11), **09**
-(split `58922e59` → `254a-prime-tower-geometry-keys` + `254b-prime-tower-interface-and-ramming`),
+(split `58922e59` → `orca-feature-gaps_02_prime-tower-geometry-keys` + `orca-feature-gaps_03_prime-tower-interface-and-ramming`),
 **10** (255 re-author `36ae0757`, 7 keys kept), **11** (256 re-authors
 `616ff273` + `5dabd0ed` — object-footprint validation as a `print-validator`
 module, `start_end_points` folded), **12** (split `c6cbab2d` → `257a`/`257b`),

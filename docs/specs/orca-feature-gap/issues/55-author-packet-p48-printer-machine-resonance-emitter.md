@@ -22,7 +22,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-**Authored as packet 282** (docs/spec_packets/282-resonance-avoidance-emitter/, draft), preflight **PASS** (S0-S8 + AC-command + Doc-Impact; one S7 fix: AC-7 now targets --test unit host_keys_doc_lock, the real aggregator).
+**Authored as packet 282** (docs/spec_packets/orca-feature-gaps_28_resonance-avoidance-emitter/, draft), preflight **PASS** (S0-S8 + AC-command + Doc-Impact; one S7 fix: AC-7 now targets --test unit host_keys_doc_lock, the real aggregator).
 
 Claim-time re-derivation kept Tier B with all 3 keys in, none shed, no code change. All three zero-occurrence in crates/, modules/, xtask/ (only generated target gcode CONFIG_BLOCK echoes); owner crates/slicer-gcode stands (ticket-27 hazard checked: canonical reads are GCode::_extrude emission-time feedrate adjustments, not placeholder publication, so machine-gcode-emit is the wrong seam).
 

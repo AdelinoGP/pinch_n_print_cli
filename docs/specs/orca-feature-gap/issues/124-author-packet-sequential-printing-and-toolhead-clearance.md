@@ -108,7 +108,7 @@ requirements. **Packet-standard note:** authoring obligations are the two-file
 `implementation-plan.md`) under Authoring Rules 1–6 and `docs/22_test_quality.md`
 — do **not** author a legacy 5-file packet. Related: the `bed_exclude_area`
 object-footprint check folded into this ticket's validation question now also
-appears as draft `256-wipe-tower-bed-exclude-area`'s `print-validator` module —
+appears as draft `orca-feature-gaps_05_wipe-tower-bed-exclude-area`'s `print-validator` module —
 reconcile the seam at claim time (256's validation vs this ticket's sequential
 clearance validator).
 

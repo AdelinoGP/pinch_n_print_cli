@@ -3,7 +3,7 @@
 Type: task
 Status: open
 Assignee: —
-Blocked by: 171 (packet 54 supplies the per-tool view; 122's packet `307-prime-tower-body-parity` must land for the tower toolchange consumer; 125 resolved 2026-11-27 as ADR-0075)
+Blocked by: 171 (packet 54 supplies the per-tool view; 122's packet `orca-feature-gaps_20_prime-tower-body-parity` must land for the tower toolchange consumer; 125 resolved 2026-11-27 as ADR-0075)
 Map: ../map.md
 
 ## Question
@@ -39,7 +39,7 @@ decision families:
 
 - Zero occurrences of both keys under `crates/` / `modules/`.
 - The tower is a purge-only `PostPass::LayerFinalization` module; packet
-  `307-prime-tower-body-parity` (authored under ticket 122) builds the body and
+  `orca-feature-gaps_20_prime-tower-body-parity` (authored under ticket 122) builds the body and
   the `first_toolchange_to_nonsoluble_nonsupport` selection — land this ticket
   after (or with) that packet.
 - Support tool routing exists: `parse_support_tool_selection` /

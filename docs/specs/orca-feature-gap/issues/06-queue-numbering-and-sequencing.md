@@ -93,3 +93,13 @@ in-flight 200/201 edits. The only coupling between the queue and other efforts
 is numbering, and Rule 1 decouples that. No blocking edges to packet dirs —
 `06`'s own unblocking of the 91 authoring tickets is the only sequencing the
 map needs.
+
+### Superseded in part — 2026-11-30 (ticket 157)
+
+Rule 2's bare-number directory naming is superseded by the
+`<prefix>_<NN>_<slug>/` convention in `docs/spec_packets/README.md`: the 52
+legacy draft packets are now `docs/spec_packets/orca-feature-gaps_01`–`_52`,
+in queue order, with `legacy_id` provenance in each `packet.spec.md` (see
+[157's provenance map](./157-asset-packet-provenance-map.md)). Rules 1, 3 and 4
+still hold: numbers are still allocated one at a time from disk; the prefix
+plus number is now the allocation unit.

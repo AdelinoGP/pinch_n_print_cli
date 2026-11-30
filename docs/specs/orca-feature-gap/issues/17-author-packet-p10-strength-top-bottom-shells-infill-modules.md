@@ -22,7 +22,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-Packet `docs/spec_packets/264-top-bottom-surface-keys/` authored (`draft`), preflight
+Packet `docs/spec_packets/orca-feature-gaps_14_top-bottom-surface-keys/` authored (`draft`), preflight
 **PASS** (S0–S8 all green, report in the packet dir). **Two keys wired, two declared-with-gap.**
 Canonical grounding (delegated reads) verified all four keys exist on `PrintRegionConfig`
 and re-derived the dispositions: **`top_surface_density` / `bottom_surface_density`

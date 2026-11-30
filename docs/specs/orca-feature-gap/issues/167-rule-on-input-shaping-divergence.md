@@ -14,7 +14,7 @@ recorded divergence?**
 
 Filed by [123](./123-audit-gap-source-key-set-completeness.md). The audit found
 six canonical keys that are absent from the gap source and that packet
-[267](../../../spec_packets/267-printer-machine-power-recovery-emitter/) records as a
+[267](../../../spec_packets/orca-feature-gaps_19_printer-machine-power-recovery-emitter/) records as a
 divergence rather than a queue item:
 
 | key | type | default | canonical read site |

@@ -66,7 +66,7 @@ exactly and the tier table's module assignment stands.
 **Rule 4 does not fire.** One geometric correction, no canonical alternative
 implementation, so no claim holder is minted: `[claims] holds = []`, `requires = []`.
 
-**Packet `docs/spec_packets/303-elefant-foot-slice-postprocess/` authored (`draft`),
+**Packet `docs/spec_packets/orca-feature-gaps_49_elefant-foot-slice-postprocess/` authored (`draft`),
 preflight PASS** (S0–S8 clean; 11 ACs + 2 negative). Both keys wired, **zero
 declaration-only keys**. Five keys are *re-declared* to reach the decision point —
 `support_raft_layers` (the gate; the `classic-perimeters` / `arachne-perimeters`

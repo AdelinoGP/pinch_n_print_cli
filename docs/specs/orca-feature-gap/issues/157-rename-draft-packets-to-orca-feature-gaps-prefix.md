@@ -1,8 +1,8 @@
 # 157 — Rename the 52 draft packets to `orca-feature-gaps_01`–`52` and record legacy provenance
 
 Type: task
-Status: open
-Assignee: —
+Status: resolved
+Assignee: wayfinder session (ses_dd57883daffewtJzE0DZy1TCcH) — claimed & resolved 2026-11-30
 Blocked by: —
 Map: ../map.md
 
@@ -28,3 +28,72 @@ Execute a **pure structural rename and provenance migration** (no packet content
 - Re-derive every packet directory and reference from disk at claim time.
 
 ## Answer
+
+**Done (2026-11-30; base `1bd16ba9` plus this ticket's claim edit).** All 52
+legacy draft packets now live at `docs/spec_packets/orca-feature-gaps_01`–`_52`;
+no bare-number queue directory remains.
+
+### Numbering
+
+Numbers `01`–`52` are assigned in **queue order** — the `P##` slots of
+[05's packet list](./05-asset-packet-list.md) — so the directory order and the
+cheapest-first execution order now agree. Split pairs stay consecutive
+(`254a/254b` → `02/03`, `257a/257b` → `06/07`, `259a/259b` → `09/10`,
+`262a/262b` → `11/12`, `260a/260b` → `15/16`). `307-prime-tower-body-parity`
+(dissolved queue slots P22 + P24) is `_20`, after the prime-tower stack it
+depends on: `254a → 254b → 255 → 307` is now `02 → 03 → 04 → 20`.
+`orca-feature-gaps_53` and `_54` already existed and keep their numbers. At
+resolution time the next free prefix number measured 55; re-derive it from
+disk at the next authoring session rather than trusting that figure.
+
+The full `old dir ↔ queue slot ↔ new dir` table is the
+[provenance asset](./157-asset-packet-provenance-map.md).
+
+### Mechanical changes
+
+- **52 `git mv` renames** — every packet kept its file history. `_OLD/253-…`
+  and `_OLD/254-…` archive digests are unrelated master artifacts and were not
+  touched; the collision that motivated this ticket is gone because no queue
+  directory uses a bare number.
+- **Provenance front matter** in all 52 `packet.spec.md`: `packet:` now names
+  the new directory, and `legacy_id: <old dir> (<P##>)` records the historical
+  id and queue slot. The H1 was updated where it held the old directory id.
+- **Cross-reference rewrite**: 304 files contained at least one full legacy
+  directory name and were rewritten (map, open and resolved tickets, packet
+  bodies, relative cross-packet links, `implementation-plan.md` links). Body
+  prose, ACs and the 5-file layout are otherwise untouched — Phase 2 owns the
+  two-file SOTA rewrite.
+- **Ticket 06's rule superseded**: the map's 06 decision entry and 06's own
+  answer now record that directory naming is `<prefix>_<NN>_<slug>/`; the
+  derive-from-disk, one-number-at-a-time allocation rule still stands.
+
+### Verification (measured this session)
+
+| Check | Result |
+|---|---|
+| `ls -d docs/spec_packets/[0-9]*` (legacy queue dirs) | **0** |
+| `orca-feature-gaps_*` directories | **54** = 52 renamed + `_53`, `_54` untouched |
+| `packet:` field equals directory name | **54/54** |
+| `legacy_id` present exactly once | **52/52** renamed packets |
+| Markdown links targeting a legacy packet directory | **0** |
+| Markdown links targeting a new packet directory resolving on disk | **17/17** |
+| `git diff --check` | clean (exit 0) |
+| Rust/source files changed | **0** — no build/clippy/literal/fmt gate is triggered by a docs-only move |
+
+### Pre-existing conditions (not fixed here; Phase 2 owns body rewrites)
+
+- 43 local markdown links inside legacy packet bodies are already one `..`
+  short (`../specs/…` from `docs/spec_packets/<packet>/` resolves to
+  `docs/spec_packets/specs/…`). None references a renamed directory and the
+  rename neither created nor deepened them.
+- Some AC commands grep strings such as `'303-elefant-foot'` in
+  `04-asset-tier-assignment.md` / `05-asset-packet-list.md`, which never
+  contained that shorthand — pre-existing false checks.
+- Bare-number shorthand (`254a`, `299`, `267-precedent`) remains in body prose
+  as historical language, per the "pure move + provenance only" obligation;
+  the provenance asset resolves every such id.
+
+### Unblocked
+
+[158 — Triage all 52 draft packets](./158-triage-draft-packets-for-drift-and-phase2-batching.md)
+now has all four blockers resolved (149, 154, 155, 157) and is on the frontier.

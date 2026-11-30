@@ -23,7 +23,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-**Authored as packet 279** (`docs/spec_packets/279-spiral-vase-modes/`,
+**Authored as packet 279** (`docs/spec_packets/orca-feature-gaps_25_spiral-vase-modes/`,
 `draft`), preflight **PASS** (S0–S8 clean, no blockers, no high findings).
 Claim-time re-derivation kept Tier B and all 5 keys in, with one spelling
 adoption and no code change.

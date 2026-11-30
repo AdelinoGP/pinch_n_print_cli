@@ -94,7 +94,7 @@ unchanged at 409).
   rule-3 re-derive, not declared now.
 - **`filament_ironing_inset` is second-order** — the *global* `ironing_inset`
   is not live in `top-surface-ironing` yet (draft packet
-  `docs/spec_packets/266-top-surface-ironing-keys/` adds it); the per-filament
+  `docs/spec_packets/orca-feature-gaps_18_top-surface-ironing-keys/` adds it); the per-filament
   override cannot be honest before that. 178 is sequenced after 266.
 - **`filament_shrink` is a degenerate per-filament key** — canonical applies one
   whole-print XY/Z scale only when every used filament agrees, and identity

@@ -3,7 +3,7 @@
 Type: task
 Status: open
 Assignee: —
-Blocked by: 171 (packet 54 supplies the per-tool `for-tool` view; packet `266-top-surface-ironing-keys` must land the global `ironing_inset`; 125 resolved 2026-11-27 as ADR-0075)
+Blocked by: 171 (packet 54 supplies the per-tool `for-tool` view; packet `orca-feature-gaps_18_top-surface-ironing-keys` must land the global `ironing_inset`; 125 resolved 2026-11-27 as ADR-0075)
 Map: ../map.md
 
 ## Question
@@ -44,7 +44,7 @@ otherwise:
   is actually in scope; these three keys are flow/inset/spacing.
 - The global `ironing_inset` is **not yet live**: the module has no
   `[config.schema.ironing_inset]`; packet
-  `docs/spec_packets/266-top-surface-ironing-keys/` (draft) adds it. The
+  `docs/spec_packets/orca-feature-gaps_18_top-surface-ironing-keys/` (draft) adds it. The
   per-filament override is second-order until 266 lands — sequence after it.
 - `ironing_inset` appears only as an `ORCA_CONFIG_PADDING` row
   (`crates/slicer-gcode/src/serialize.rs`) today; that is rule-2 padding, not

@@ -22,7 +22,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-Packet `docs/spec_packets/265-support-support-keys/` authored (`draft`), preflight **PASS**
+Packet `docs/spec_packets/orca-feature-gaps_17_support-support-keys/` authored (`draft`), preflight **PASS**
 (S0–S8 + AC-runnable + Doc-Impact all green, report in the packet dir). Packets 16/17's
 working tree was committed first (both were resolved-but-uncommitted from a prior session).
 

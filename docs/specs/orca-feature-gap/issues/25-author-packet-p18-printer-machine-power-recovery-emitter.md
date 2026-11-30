@@ -22,7 +22,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-Resolved 2026-09-03 — packet `docs/spec_packets/267-printer-machine-power-recovery-emitter/` authored as `draft`; preflight **PASS**. Re-derivation split the four scoped keys three ways:
+Resolved 2026-09-03 — packet `docs/spec_packets/orca-feature-gaps_19_printer-machine-power-recovery-emitter/` authored as `draft`; preflight **PASS**. Re-derivation split the four scoped keys three ways:
 
 - **`disable_m73` — Tier A plumbing.** The decision point is already live: `DefaultGCodeEmitter::emit_gcode` (`crates/slicer-gcode/src/emit.rs`) gates `crate::m73::inject_m73` on `if !self.resolved_config.disable_m73`, and `crates/pnp-cli/tests/m73_progress_tdd.rs` proves the suppression end-to-end. The gap is ticket 04's "ResolvedConfig-only keys" contract violation — the key is declared in no module manifest. The packet declares it in `machine-gcode-emit.toml` and pins reachability (AC-2).
 - **`emit_machine_limits_to_gcode` — Tier B.** True zero-occurrence gap. The packet builds the canonical machine-limit envelope (`GCode::print_machine_envelope`) as the PnP scalar subset: M203 (`machine_max_speed_x/y/z/e`, RRF × 60), M204 P/T (`machine_max_acceleration_extruding` / `machine_max_acceleration_travel`, Marlin legacy substituting extruding for T), M205 (`machine_max_jerk_x/y/z/e`, RRF M566 × 60), flavor-gated to Marlin/Marlin2/RepRapFirmware, prepended to the GCodeIR stream ahead of `machine_start_gcode`. Missing groups (M201, M204 R, M205 J, M593) are recorded as divergences — the P47 fields do not exist and are not invented.

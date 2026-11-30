@@ -34,7 +34,7 @@ Implement **directly** the one per-filament statistics key graduated by
   (`crates/slicer-gcode/src/m73.rs`) emits `filament used [mm]`,
   `[cm3]`, `[g]` (per tool) and the estimated time. There is no cost line.
 - `DEV-175` clause (d) records the omission deliberately (packet
-  `283-printer-timing-emitter`, authored under ticket 56, adds the
+  `orca-feature-gaps_29_printer-timing-emitter`, authored under ticket 56, adds the
   **printer**-hour cost only; it does not add the filament-cost total). This
   ticket adds the filament half — the two are independent lines in the same
   block, so this one does **not** wait on 283. (Note: that draft packet's

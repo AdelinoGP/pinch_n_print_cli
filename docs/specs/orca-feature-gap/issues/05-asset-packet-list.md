@@ -174,7 +174,7 @@ Q3(a) make it holder-only — never a declared input key — and this port has n
 support-ironing claim seam and no concentric filler. P15 is a 1-key change;
 the single-key implementation was applied directly under ticket 22. The
 holder seam remains a separate follow-up with packet
-`260b-support-interface-fill-claim-holders`.)
+`orca-feature-gaps_16_support-interface-fill-claim-holders`.)
 
 ### P16 — Quality / Wall generator — Arachne — arachne-perimeters (1 keys, Tier A)
 

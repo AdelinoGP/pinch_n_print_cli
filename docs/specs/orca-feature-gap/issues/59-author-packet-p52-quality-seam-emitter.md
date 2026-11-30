@@ -22,7 +22,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-Packet authored: [`docs/spec_packets/285-seam-scarf-joint-emitter/`](../../../spec_packets/285-seam-scarf-joint-emitter/),
+Packet authored: [`docs/spec_packets/orca-feature-gaps_31_seam-scarf-joint-emitter/`](../../../spec_packets/orca-feature-gaps_31_seam-scarf-joint-emitter/),
 `status: draft`, `PREFLIGHT PASS` (S0–S8 clean after three gate rounds: round 1 caught a fictional `SeamPlacer::run` — real symbol is the `LayerModule::run_wall_postprocess` trait-method impl — plus Step-1 edit-cap, log-tee, overhang-bound, `none`-Doc-Impact, `to_config_map`, and viewer-role findings; round 2 caught the host-only-omission vs padding-shadow impossibility and the scheduler-unreachable bounds exit; round 3 clean).
 
 **Claim-time sizing: Tier B held, owner stands, membership held — all 8 keys in, none shed, none returned, no code change.**

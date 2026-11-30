@@ -22,7 +22,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-Packet authored: [`docs/spec_packets/290-speed-advanced-emitter/`](../../../spec_packets/290-speed-advanced-emitter/),
+Packet authored: [`docs/spec_packets/orca-feature-gaps_36_speed-advanced-emitter/`](../../../spec_packets/orca-feature-gaps_36_speed-advanced-emitter/),
 `status: draft`, `PREFLIGHT PASS` (S0 five files non-empty; S1 no satisfied-dep claim — no dep on any draft packet, arc fitting is 284's scope with tooltip-only coupling, spiral-279 ordering not borrowed; S2 `DEV-182` absent from the log, format-conformant, collision-free — LOG max DEV-171, drafts claim 172–181; S3 no schema versions; S4 no new ADRs; S5 all symbols resolve — `extract_float` / `extract_bool` / `declare_resolved_config!` in `resolved_config.rs`, `emit_gcode` + `with_resolved_config` post-loop tail in `emit.rs` (no smoother exists anywhere), `ExtrusionRole` bridge/ironing/outer variants + `Point3WithWidth.overhang_quartile` in `slice_ir.rs`, `ORCA_CONFIG_PADDING` + `serialize_config_block` in `serialize.rs` (zero twins), `gen-config-docs --check` gate spelling, test autodiscovery; S6 all role/quartile identifiers resolve, `smooth_extrusion_rates` net-new; S7 file-per-binary auto-discovered (15 files, no aggregator), guard self-contained within the 3-edit cap; S8 ADR-0062-conformant — F-retime + E-conserved splits are speed-side, direction preserved).
 
 **Claim-time sizing: Tier B held, owner stands but the seam corrected, membership held 3-in — no code change.**

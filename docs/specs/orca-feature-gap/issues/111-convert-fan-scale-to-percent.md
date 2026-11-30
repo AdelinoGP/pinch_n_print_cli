@@ -55,7 +55,7 @@ Decide and execute:
    are listed in the audit's "In-scope keys not ruled on" as STUBs that no
    question reached. Probably a separate ticket; say so either way.
 
-**Binds packet 253** (`docs/spec_packets/253-part-cooling-fan-scale-and-cooling-keys/`,
+**Binds packet 253** (`docs/spec_packets/orca-feature-gaps_01_part-cooling-fan-scale-and-cooling-keys/`,
 authored by ticket 08 and since re-authored under the Authoring rules), which
 covers these fan keys. Sequence this against that packet rather than duplicating
 it; if the packet already specifies the conversion, this ticket's job is to
@@ -65,7 +65,7 @@ confirm and close, not to re-decide.
 
 **Resolved 2026-09-04 — confirm-and-amend. The conversion is packet 253's; this ticket ruled the open semantics, corrected three errors in the packet, and did not re-decide the conversion.**
 
-Packet 253 (`docs/spec_packets/253-part-cooling-fan-scale-and-cooling-keys/`, still `status: draft`) already specifies the percent conversion in AC-1/AC-2/AC-2b/AC-3/AC-4 and negative case AC-N3. Per this ticket's own instruction, the job was to confirm and sequence against it, not duplicate it — so **no code changed in this session**; the deliverable is the packet's corrected text.
+Packet 253 (`docs/spec_packets/orca-feature-gaps_01_part-cooling-fan-scale-and-cooling-keys/`, still `status: draft`) already specifies the percent conversion in AC-1/AC-2/AC-2b/AC-3/AC-4 and negative case AC-N3. Per this ticket's own instruction, the job was to confirm and sequence against it, not duplicate it — so **no code changed in this session**; the deliverable is the packet's corrected text.
 
 **Canonical grounding** (delegated read of the designated oracle at the ticket-33 path `pinch_n_print_cli\OrcaSlicerDocumented`, re-derived at point of use; cited by file + function only):
 

@@ -22,7 +22,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-Packet `docs/spec_packets/277-retraction-wipe-travel-firmware-emitter/` authored (`draft`), preflight **PASS** after two S7 rounds (new-guard-binary home, then the Step 2/3 split it forced — both fixed and re-verified).
+Packet `docs/spec_packets/orca-feature-gaps_23_retraction-wipe-travel-firmware-emitter/` authored (`draft`), preflight **PASS** after two S7 rounds (new-guard-binary home, then the Step 2/3 split it forced — both fixed and re-verified).
 
 **Sizing survived, membership held.** All eleven keys are zero-occurrence as configuration-driven behaviour in `crates/`/`modules/`/`xtask/` (`wipe` hits are overlay labels, `z_offset` is a serializer literal only), so Tier B holds — and unlike P36, no key leaves the packet: the wipe trio lands together as one new emission site (this tree emits no wipe move at all, so `retract_before_wipe` finally gets the moves ticket 43 was missing), and the `_cut`/`_ec` distances publish through the `machine-gcode-emit` placeholder seam (276's `_cut`-bool precedent, generalized to float spelling). Canonical spells nine of the eleven keys per-filament — declared **scalar-global** with DEV-172; the vector model stays with the ticket-125 ruling.
 

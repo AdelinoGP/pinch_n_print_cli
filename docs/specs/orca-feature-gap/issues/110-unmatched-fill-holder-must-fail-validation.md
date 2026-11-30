@@ -16,7 +16,7 @@ it. This is load-bearing for the whole holder-only mechanism: **Q3(a) / Authorin
 rule 4 removes ten algorithm-selecting enums from the declared-key set and makes
 `*_fill_holder` the only selection channel.** If a mistyped or unshipped holder
 name fails silently, that mechanism has no safety net, and packets
-`260b-support-interface-fill-claim-holders` and `262b-infill-pattern-holder-mapping`
+`orca-feature-gaps_16_support-interface-fill-claim-holders` and `orca-feature-gaps_12_infill-pattern-holder-mapping`
 are building on it.
 
 **Correct the ruling's premise before designing.** Q3(b)'s rationale says

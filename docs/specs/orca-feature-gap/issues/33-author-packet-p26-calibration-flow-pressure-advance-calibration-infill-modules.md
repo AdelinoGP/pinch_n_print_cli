@@ -22,7 +22,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-Packet authored: [`docs/spec_packets/275-top-fill-order-and-calibration-order/`](../../../spec_packets/275-top-fill-order-and-calibration-order/),
+Packet authored: [`docs/spec_packets/orca-feature-gaps_21_top-fill-order-and-calibration-order/`](../../../spec_packets/orca-feature-gaps_21_top-fill-order-and-calibration-order/),
 `status: draft`, `PREFLIGHT PASS`. Blocked on packet 264 reaching `status: implemented`.
 
 **The ticket's sizing had rotted.** `calib_flowrate_topinfill_special_order` is not

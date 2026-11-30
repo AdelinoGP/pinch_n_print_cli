@@ -22,7 +22,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-Packet authored: [`docs/spec_packets/292-speed-jerk-xy-emitter/`](../../../spec_packets/292-speed-jerk-xy-emitter/),
+Packet authored: [`docs/spec_packets/orca-feature-gaps_38_speed-jerk-xy-emitter/`](../../../spec_packets/orca-feature-gaps_38_speed-jerk-xy-emitter/),
 `status: draft`, `PREFLIGHT PASS` (S0 five files non-empty; S1 no satisfied-dep claim — FORWARD-DEP on draft 281 for stream position only, 289 position-adjacent with no shared helper and no ordering edge; S2 `DEV-184` absent from the log and all other packets, format-conformant, collision-free — LOG max DEV-171, drafts claim DEV-172–DEV-183; S3 no schema versions; S4 no new ADRs; S5 all symbols resolve — `DefaultGCodeEmitter::emit_gcode` + `with_flavor` + `with_resolved_config` + `resolve_feedrate` in `emit.rs`, `set_jerk_xy` + Marlin2-only `set_junction_deviation` in `flavor.rs` with `M566` confirmed absent, `declare_resolved_config!` + `extract_float_or_first` + `extract_u32_or_first` + hand-built `to_config_map` in `resolved_config.rs`, `FeedrateConfig`, all named `ExtrusionRole` variants, `ORCA_CONFIG_PADDING` zero twins, ticket-113 `ConfigBoundsIndex` seam, `gen-config-docs --check` gate, both fixture patterns, `run.rs` flavor wiring, `host-keys.toml` `[resolved_config]`; S6 all role spellings resolve, no WIT claim; S7 guard auto-discovered per-file binary, `--test` form matches the 289/291 precedent; S8 ADR-0052/ADR-0062 conformant — parallel jerk stage, no `resolve_feedrate`/factor/E touch, no reorder — plus AC-command and Doc-Impact green).
 
 **Claim-time sizing: Tier B held, owner stands but the seam corrected, membership held 8-in — no code change.**

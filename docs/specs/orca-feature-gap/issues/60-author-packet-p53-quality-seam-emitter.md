@@ -22,7 +22,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-Packet authored: [`docs/spec_packets/286-seam-slope-wipe-emitter/`](../../../spec_packets/286-seam-slope-wipe-emitter/),
+Packet authored: [`docs/spec_packets/orca-feature-gaps_32_seam-slope-wipe-emitter/`](../../../spec_packets/orca-feature-gaps_32_seam-slope-wipe-emitter/),
 `status: draft`, `PREFLIGHT PASS` (S0–S8 clean first round: S0 five files incl. `task-map.md`; S1 both prereq packets confirmed `draft` with the activation-block on 285 and the 277 no-dep as written; S2 `DEV-178` absent from the log — the one `docs/` hit re-verified as this packet's own files; S5 all eight symbols resolved in-tree; S7 `slicer-gcode` tests auto-discovered, no registration; S8 slope/wipe bypass conforms to ADR-0062/0063).
 
 **Claim-time sizing: Tier B held, owner stands, membership held — all 8 keys in, none shed, none returned, no code change.**

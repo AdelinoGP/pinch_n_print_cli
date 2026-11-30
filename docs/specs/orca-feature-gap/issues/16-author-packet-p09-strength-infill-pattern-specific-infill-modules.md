@@ -22,7 +22,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-Packet `docs/spec_packets/263-infill-pattern-specific-keys/` authored (`draft`), preflight
+Packet `docs/spec_packets/orca-feature-gaps_13_infill-pattern-specific-keys/` authored (`draft`), preflight
 **PASS** (report in the packet dir). **All 10 keys re-adjudicated declared-with-gap — a
 pure-declaration packet: zero module-source reads, zero behavior change at any value.**
 Canonical grounding (delegated reads) proved every decision point lives in an unshipped

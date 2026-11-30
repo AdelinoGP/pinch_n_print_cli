@@ -22,7 +22,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-Packet `docs/spec_packets/258-skirt-type-and-draft-shield-keys/` authored (`draft`), preflight **PASS** (2026-08-30; S0–S8 + AC-command + Doc-Impact checks, zero blockers, zero highs; report persisted at `preflight-report.md` in the packet dir).
+Packet `docs/spec_packets/orca-feature-gaps_08_skirt-type-and-draft-shield-keys/` authored (`draft`), preflight **PASS** (2026-08-30; S0–S8 + AC-command + Doc-Impact checks, zero blockers, zero highs; report persisted at `preflight-report.md` in the packet dir).
 
 Scope: **5 keys** as listed (no scope-changing rulings; all five are true zero-occurrence gaps — authoring-time whole-tree grep found hits only in docs, no near-variant spellings). Three keys wired (decision points re-derived in code, not trusted from the tier table), two declared-with-gap:
 

@@ -29,7 +29,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-Packet **`docs/spec_packets/253-part-cooling-fan-scale-and-cooling-keys/`** authored
+Packet **`docs/spec_packets/orca-feature-gaps_01_part-cooling-fan-scale-and-cooling-keys/`** authored
 (packet number derived from disk per ticket 06; `status: draft`), `/spec-review
 --preflight` verdict: **PREFLIGHT PASS** (0 blockers, 0 high).
 

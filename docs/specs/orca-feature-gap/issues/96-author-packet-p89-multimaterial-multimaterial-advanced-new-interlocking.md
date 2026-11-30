@@ -28,7 +28,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 analysis prepass. A PnP-invented key name is retired, and a finding about the gap inventory
 falls out sideways.**
 
-Packet: [`docs/spec_packets/306-interlocking-beams-slice-postprocess/`](../../../spec_packets/306-interlocking-beams-slice-postprocess/)
+Packet: [`docs/spec_packets/orca-feature-gaps_52_interlocking-beams-slice-postprocess/`](../../../spec_packets/orca-feature-gaps_52_interlocking-beams-slice-postprocess/)
 — authored, `status: draft`, preflight PASS.
 
 ### The 3+3 split is not implementable, so ticket 97 is dissolved

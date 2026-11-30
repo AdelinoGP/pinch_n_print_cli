@@ -2,16 +2,16 @@
 
 - **Date:** 2026-09-01
 - **HEAD:** `49c39a9005989d2527c0de58737401fbe4edaf0d` (branch `wayfinder/ticket-100-wipe-tower-rename`)
-- **Working tree at audit time:** packet `263-infill-pattern-specific-keys` is mid-re-authoring
+- **Working tree at audit time:** packet `orca-feature-gaps_13_infill-pattern-specific-keys` is mid-re-authoring
   (`design.md` / `implementation-plan.md` / `preflight-report.md` / `task-map.md` deleted, uncommitted);
-  packet `266-top-surface-ironing-keys` is **untracked** (no commit yet). Both audited from the
+  packet `orca-feature-gaps_18_top-surface-ironing-keys` is **untracked** (no commit yet). Both audited from the
   working tree, not from a commit.
 - **Working tree moved during this audit (read this before trusting a packet path).** Packet
   directories are mutable shared state and two of them changed while the audit ran. At enumeration
   time `docs/spec_packets/262-infill-pattern-keys/` existed and was read; by the time the audit
   finished, `git status` showed it renamed and split into
-  `docs/spec_packets/262a-infill-angle-and-multiline-keys/` (tracked rename) plus a new untracked
-  `docs/spec_packets/262b-infill-pattern-holder-mapping/`. Packet 263's deleted files had also been
+  `docs/spec_packets/orca-feature-gaps_11_infill-angle-and-multiline-keys/` (tracked rename) plus a new untracked
+  `docs/spec_packets/orca-feature-gaps_12_infill-pattern-holder-mapping/`. Packet 263's deleted files had also been
   restored and modified. **Every row in this inventory citing "packet 262" was derived from the
   pre-split `262-infill-pattern-keys` tables**, and the `262b` directory was never read. Re-derive
   packet paths and their tables at point of use; do not treat this document's packet directory names

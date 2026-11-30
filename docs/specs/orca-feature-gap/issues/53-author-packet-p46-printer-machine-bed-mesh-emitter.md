@@ -22,7 +22,7 @@ Resolved when the packet is authored, preflighted, and its directory linked here
 
 ## Answer
 
-**Authored as packet 280** (`docs/spec_packets/280-bed-mesh-adaptive-placeholders/`,
+**Authored as packet 280** (`docs/spec_packets/orca-feature-gaps_26_bed-mesh-adaptive-placeholders/`,
 `draft`), preflight **PASS** (no blockers; one S8 high converted to
 `D-280-ADR-0050-AMENDED` with ADR carve-out). Claim-time re-derivation kept
 Tier B sizing and all **4 keys in, none shed, none returned, no code change.**

@@ -61,7 +61,7 @@ hardcoded `50` in the kernel, which rule 4 forbids. **Queue count unchanged: 409
 disposition packet 303 used for its five re-declared non-queue keys. This is a second confirmed
 instance for ticket 123 alongside 93's `elefant_foot_layers_density`.
 
-**Packet `docs/spec_packets/304-polyhole-slice-prepass/` authored (`draft`), preflight PASS**
+**Packet `docs/spec_packets/orca-feature-gaps_50_polyhole-slice-prepass/` authored (`draft`), preflight PASS**
 (S0–S8, tree-verified: 16/16 pre-existing symbols resolved, all net-new paths clear). Seven steps,
 aggregate `M`. No WIT change, no IR field, no schema bump, no guest WASM in the change surface,
 no claim. Kernel lands **ungated** in `crates/slicer-core/src/algos/polyhole.rs` beside
