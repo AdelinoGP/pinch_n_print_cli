@@ -25,6 +25,8 @@ Before grilling, read:
 
 ### Obligations
 
+- **Rules 8 and 9 gate graduation (2026-11-28).** Every graduated batch ticket's packet plan must name the oracle functions to read, the live-differential cases to run at `/swarm` closure, and a filed ticket for every deferral. See the map's Authoring Rules 8–9.
+
 - **HITL ticket:** call `/grilling` and `/domain-modeling`. Never answer for the human.
 - **Plan, don't do:** this session graduates the Phase 2 tickets; it does not rewrite packet files itself.
 - Re-derive the next free ticket number from `docs/specs/orca-feature-gap/issues/` at claim time.

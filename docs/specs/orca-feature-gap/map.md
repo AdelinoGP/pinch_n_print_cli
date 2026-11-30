@@ -19,7 +19,12 @@ Authoring Rules 1–6; `/spec-review --preflight` is optional).
 
 The config keys are the *inventory* of the gap, not the deliverable. A key is
 "covered" only when the behaviour OrcaSlicer attaches to it exists in this
-tree and the key drives it. A packet that declares keys in a manifest, pads
+tree and the key drives it, **and that behaviour equals canonical's** — read
+from the designated oracle and shown equal against the installed OrcaSlicer on
+synthetic models (Authoring Rule 8). Tests written from the implementer's own
+reading of canonical are not evidence of covering a key: ticket 161 closed with
+16/16 green and two parity bugs that only a comparison against canonical found.
+A packet that declares keys in a manifest, pads
 them into the CONFIG_BLOCK, and records the behaviour as a "gap" covers
 nothing — see **Authoring rules** in Notes.
 
@@ -471,6 +476,48 @@ per-key tier table in
      [160](issues/160-graduate-phase2-sota-packet-reauthoring-batches.md))
      before `/swarm` activates any of them. Open packet tickets keep their key
      lists under rules 1–6.
+  8. **Canonical-equivalence bar (added 2026-11-28 after the review of ticket
+     161; binds every ticket claimed from now on and every Phase 2 packet —
+     ticket 160 graduates none that lacks a Rule 8 plan).**
+     - **Before coding:** read the named canonical function in the designated
+       oracle (`D:\slicerProject\pinch_n_print_cli\OrcaSlicerDocumented`;
+       re-derive the path and confirm the file exists — never the GUI-only
+       `Orca(pnp_gui)` fork) and cite it by file + function. Never port from a
+       ticket's prose, from memory, or from a neighbouring in-tree module's
+       reading. If the source is opaque (a cast, an integer/float rule, a unit),
+       write the arithmetic out in the ticket; 161 shipped a comment that
+       misread `int(floor(x) + 0.5)` as rounding.
+     - **To resolve:** a **live differential** against the installed
+       `orca-slicer.exe` (`C:\Program Files\OrcaSlicer`) on synthetic models, run
+       by the implementer, with the command, models, version, and a per-case
+       port-vs-Orca table pasted into the ticket's Answer (packets: into the
+       closure record at `/swarm` time — authoring a packet does not satisfy
+       it). Presets come from the perf-vs-orca vendor tree
+       (`target/orca-vendor`, `prepare_orca_vendor.ps1 -RepoRoot <abs path>`,
+       version-gated against the installed cache); override the keys under test
+       on the CLI (`--key value`, booleans as `--key=0`). Every behaviour-
+       changing decision point needs a case at a non-default value, including
+       each band boundary and unit conversion. Where the installed binary and
+       the oracle source disagree, record both versions and file a ticket; do
+       not pick silently.
+     - **Permanent tests** follow `docs/22_test_quality.md` (non-self-referential
+       oracle, boundary inputs, negative controls) with expected values
+       hand-derived from the cited canonical formula, each test comment citing
+       the oracle function. **No recorded Orca output / goldens** are committed;
+       the differential is closure evidence, not a CI test.
+  9. **Deferrals are tickets, not prose (added 2026-11-28).** Any "non-borrow",
+     "out of scope", "post-snapshot", "separate packet", or "known divergence"
+     statement in a ticket Answer or packet must name a **filed ticket** and
+     carry a **fact re-derived at that moment** (a grep of the oracle and of the
+     installed binary's CONFIG_BLOCK), never an assertion. A key that is in the
+     oracle and the installed binary is not deferrable on "added after the
+     snapshot" grounds. Declaration-only keys (rule 1) block `resolved`; an
+     interim exception needs a ticket that names the key, the owner, and the
+     condition that removes it (current: `slow_down_for_layer_cooling`,
+     `slow_down_min_speed` in `part-cooling.toml` →
+     [180](issues/180-author-packet-cooling-layer-slowdown-and-layer-time-model.md)).
+     Work that needs a new module/seam or more than one session is a packet
+     (Destination), whatever the ticket's title says.
 - **The prime tower is a stub, and closing it is in scope at full canonical
   parity (user ruling, 2026-09-03, ticket 29).** This port's tower emits purge
   scan-lines only — no shell, brim, sparse infill, or idle-layer body — so every
@@ -584,18 +631,15 @@ per-key tier table in
   so they never see it. **Re-grounded by [154](issues/154-asset-config-scope-regrounding.md)
   § 4: half of this class is now fixed** — `type = "percent"` keys coerce bare
   `Int`/`Float` to `Percent` at ingest (`ConfigIngestor::coerce_value`,
-  `crates/slicer-config/src/ingestion.rs`). **Still broken, and
-  [128](issues/128-percent-key-numeric-spelling-units-mismatch.md) stays open,
-  narrowed to three questions:** (a) `bridge_density` / `internal_bridge_density`
-  are mis-typed `float_or_percent` in `rectilinear-infill.toml` /
-  `wave-overhangs.toml` (canonical `coPercent`), so `100` / `100.0` still reach
-  the guest 100× over-dense and `1.0` fails `min = 10.0`; (b) percent **`max`**
-  bounds are skipped unconditionally (`check_extension_percent` /
-  `check_percent_scalar`, `crates/slicer-config/src/resolution.rs` — `min` is
-  enforced), with no post-expansion `max` re-check for `base_key` widths; (c)
-  host `[speeds]` `initial_layer_travel_speed` and `wipe_speed` still reject `%`
-  spellings. Until 128 resolves, do not read "the key is live" as "a user's
-  profile value drives it".
+  `crates/slicer-config/src/ingestion.rs`). **[128](issues/128-percent-key-numeric-spelling-units-mismatch.md)
+  resolved 2026-11-30:** (a) `bridge_density` / `internal_bridge_density`
+  re-typed `float_or_percent` → `percent` in `rectilinear-infill.toml` /
+  `wave-overhangs.toml` (canonical `coPercent`) — `100` / `100.0` now coerce
+  to `Percent` at ingest instead of reaching the guest 100× over-dense;
+  (b) `check_extension_percent` now enforces `max` as well as `min`
+  (`crates/slicer-config/src/resolution.rs`); (c) host `[speeds]`
+  `initial_layer_travel_speed` and `wipe_speed` accept `%` spellings over
+  `travel_speed` (`FeedrateConfig::from_raw_config`).
 - **A module cannot read a key its own manifest does not declare.**
   `project_declared_config_view` → `ConfigView::from_declared`
   (`crates/slicer-scheduler/src/execution_plan.rs`, `crates/slicer-ir/src/slice_ir.rs`)
@@ -1991,13 +2035,53 @@ per-key tier table in
   Ruling 5. Preflighted inline 11/11 (a cold reviewer was unavailable); no
   packet code has landed yet.
 
+- [128 — Fix the units mismatch on `percent` / `float_or_percent` config keys](issues/128-percent-key-numeric-spelling-units-mismatch.md)
+  — **closed by direct implementation (no packet).** 154's narrowed scope:
+  `bridge_density`/`internal_bridge_density` re-typed `float_or_percent` →
+  `percent` in `rectilinear-infill` + `wave-overhangs` (canonical
+  `coPercent`; bare numbers now coerce to `Percent` at ingest, so `100`
+  means 100% instead of reading 100× over-dense); `check_extension_percent`
+  now enforces `max` as well as `min` (the `85%`-on-`[0,10]` test premise
+  that relied on the skipped `max` corrected to `5%`, with a new
+  `percent_max_bound_is_enforced` regression); and
+  `initial_layer_travel_speed`/`wipe_speed` accept `%` spellings resolved
+  against the resolved `travel_speed` in
+  `FeedrateConfig::from_raw_config`. Docs regenerated (deviation count
+   unchanged at 27), guests rebuilt, gates green.
+
+- [161 — Port the canonical part-cooling model (`fan_min_speed`, layer-time interpolation, ramp)](issues/161-canonical-part-cooling-model.md)
+  — **closed by direct implementation; the canonical `change_extruder_set_fan` curve is live.** `fan_max_speed`/`fan_min_speed` re-declared `percent` (defaults 100%/20%, canonical `coFloats`); `fan_min_speed` drives the interpolation floor and the `reduce_fan_stop_start_freq` idle for the first time. The layer-time band (ceiling / interpolation / base), the `full_fan_speed_layer` ramp, and the `part_cooling_fan_min_pwm` floor at `trunc(255.5 × p / 100)` are all pinned at their boundaries; the layer-time estimate is shared by geometry ÷ role base speed. Overhang is now canonical-absolute (`overhang_fan_speed > base` gates replacement; the old multiply is retired). **Reopened and corrected 2026-11-28:** review against the installed OrcaSlicer found the PWM floor compared in S instead of percent and the interpolation rounding where canonical truncates (both fixed, live differential in the ticket); the layer-slowdown/layer-time model and the role-fan family are carried by [180](issues/180-author-packet-cooling-layer-slowdown-and-layer-time-model.md) and [181](issues/181-author-packet-cooling-fan-decision-family-and-fanmover.md) — this should have been a packet. Authoring Rules 8–9 added.
+- [149 — Measure ticket 01's `ResolvedConfig` blind spot in the gap inventory](issues/149-measure-resolvedconfig-blind-spot-in-gap-inventory.md)
+  — **the blind spot is real but small: 7 of the ticket's 30 (upper bound) were
+  live on 2026-08-07** (`mmu_segmented_region_max_width`,
+  `mmu_segmented_region_interlocking_depth`, `filament_diameter`,
+  `filament_density`, `machine_max_acceleration_extruding/_travel`,
+  `disable_m73` — all `cli`/`cli_opt` declarations in `resolved_config.rs`
+  before the asset date); the other 24 are post-gen rot. **The queue count is
+  not wrong beyond ticket 98's fix**: only the two mmu keys were pure phantoms
+  (already removed, 409 → 407); the other five were already special-ruled in
+  ticket 04 as Tier A declaration work and remain owed but real gaps (the
+  machine_max pair describe packet 267's missing emission, not missing keys).
+  The probe needs a **fourth source** (`ResolvedConfig` `cli`/`cli_opt`
+  declarations), not a fifth caveat. Current live inventory re-derived from
+  `ConfigSchemaRegistry` + `resolved_config.rs` + manifests + SPEED_KEYS:
+  **249 keys**, 78 of the asset's `live=no` rows now live, 9 `live=yes` rows
+  gone as rename remnants — handed to ticket 158's triage.
+
 ## Not yet specified
 
-- **Canonical part-cooling model ([161](issues/161-canonical-part-cooling-model.md)).**
-  The port models only `fan_max_speed` plus the overhang multiplier;
-  `fan_min_speed`, the layer-time interpolation band, the `full_fan_speed_layer`
-  ramp and `part_cooling_fan_min_pwm` are not ported. The dead `fan_min_speed`
-  declaration was removed rather than shipped unread.
+- **Part-cooling canonical parity — carried by packets to author
+  ([161](issues/161-canonical-part-cooling-model.md) reopened and re-resolved
+  2026-11-28).** The port's fan curve was found to diverge from canonical (PWM
+  floor unit and interpolation truncation — both fixed — plus no layer
+  slowdown, no travel in the layer-time model, and an incomplete overhang/role
+  fan family).
+  [180](issues/180-author-packet-cooling-layer-slowdown-and-layer-time-model.md)
+  (slowdown + layer-time model) and
+  [181](issues/181-author-packet-cooling-fan-decision-family-and-fanmover.md)
+  (fan-decision family + FanMover, blocked by 180) author the packets;
+  [182](issues/182-audit-direct-implemented-tickets-for-canonical-equivalence.md)
+  audits the other direct-implemented tickets under Rule 8.
 
 - **`is_thin_wall` flag drift under master-era config ([163](issues/163-explain-thin-wall-flag-drift-under-master-config.md)).**
   With `detect_thin_wall = true` and `small_perimeter_threshold = 0.8`, the
