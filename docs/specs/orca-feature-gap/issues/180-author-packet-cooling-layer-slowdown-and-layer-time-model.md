@@ -2,7 +2,7 @@
 
 Type: task
 Status: open
-Assignee: —
+Assignee: — (claimed 2026-11-30 by wayfinder session ses_dd546c985ffeldvHx5DxzLBnhj and released the same day at the user's direction, before any work product — no packet authored, no code change)
 Blocked by: —
 Packet standard: two-file `docs/spec_packets/orca-feature-gaps_<NN>_<slug>/` (`packet.spec.md` + `implementation-plan.md`), Authoring Rules 1–6, 8, 9 + `docs/22_test_quality.md`.
 Map: ../map.md

@@ -123,7 +123,7 @@ fn filament_stats_block_prices_each_tool_with_its_own_density() {
     let estimate = two_tool_estimate();
     // Tool 0 keeps 1.24 g/cm³; tool 1 uses a deliberately distinct 4.0 so a
     // regression back to "first density for everything" is visible.
-    let commands = filament_stats_comment_block(&estimate, &[1.24, 4.0]);
+    let commands = filament_stats_comment_block(&estimate, &[1.24, 4.0], &[]);
     let lines = raw_texts(&commands);
     assert!(
         lines.contains(&"; filament used [g] = 2.98, 4.81"),
@@ -136,7 +136,7 @@ fn filament_stats_block_prices_each_tool_with_its_own_density() {
 #[test]
 fn filament_stats_block_falls_back_to_first_density_for_missing_tools() {
     let estimate = two_tool_estimate();
-    let commands = filament_stats_comment_block(&estimate, &[1.24]);
+    let commands = filament_stats_comment_block(&estimate, &[1.24], &[]);
     let lines = raw_texts(&commands);
     assert!(
         lines.contains(&"; filament used [g] = 2.98, 1.49"),
@@ -147,7 +147,7 @@ fn filament_stats_block_falls_back_to_first_density_for_missing_tools() {
 #[test]
 fn filament_stats_block_two_tools_with_density() {
     let estimate = two_tool_estimate();
-    let commands = filament_stats_comment_block(&estimate, &[1.24]);
+    let commands = filament_stats_comment_block(&estimate, &[1.24], &[]);
     let lines = raw_texts(&commands);
 
     assert_eq!(
@@ -164,7 +164,7 @@ fn filament_stats_block_two_tools_with_density() {
 #[test]
 fn filament_g_line_omitted_without_density() {
     let estimate = two_tool_estimate();
-    let commands = filament_stats_comment_block(&estimate, &[]);
+    let commands = filament_stats_comment_block(&estimate, &[], &[]);
     let lines = raw_texts(&commands);
 
     assert_eq!(
@@ -176,4 +176,112 @@ fn filament_g_line_omitted_without_density() {
         ]
     );
     assert!(!lines.iter().any(|line| line.contains("filament used [g]")));
+}
+
+// ── `filament_cost` footer (ticket 179) ──────────────────────────────────────
+//
+// Expected values are hand-derived from canonical
+// `DoExport::update_print_stats_and_format_filament_stats` (`GCode.cpp`):
+// `filament_weight = extruded_volume * filament_density * 0.001` [g],
+// `filament_cost = filament_weight * filament_cost * 0.001` [money], appended
+// only under `filament_weight > 0. && filament_cost > 0.`, joined `", "` at
+// `%.2lf`, with `; total filament cost = ` accumulating the unrounded values.
+// two_tool_estimate(): tool 0 = 2405.28 mm³, tool 1 = 1202.64 mm³.
+
+/// Distinct per-tool costs price each tool separately and the total sums the
+/// unrounded values (2.9825472 g × 25/kg × 0.001 = 0.07456368 → "0.07";
+/// 4.81056 g × 40/kg × 0.001 = 0.1924224 → "0.19"; total 0.26698608 → "0.27").
+#[test]
+fn filament_cost_line_prices_each_tool_and_sums_unrounded_total() {
+    let estimate = two_tool_estimate();
+    let commands = filament_stats_comment_block(&estimate, &[1.24, 4.0], &[25.0, 40.0]);
+    let lines = raw_texts(&commands);
+
+    assert_eq!(
+        lines,
+        vec![
+            "; filament used [mm] = 1000.00, 500.00",
+            "; filament used [cm3] = 2.41, 1.20",
+            "; filament used [g] = 2.98, 4.81",
+            "; filament cost = 0.07, 0.19",
+            "; total filament cost = 0.27",
+            "; estimated printing time (normal mode) = 1h 2m 5s",
+        ]
+    );
+}
+
+/// A zero-cost tool keeps its slot as `0.00` (canonical `append`'s zero gap
+/// fill keeps tool ids aligned) and contributes nothing to the total.
+#[test]
+fn zero_cost_tool_keeps_zero_slot_and_line_stays() {
+    let estimate = two_tool_estimate();
+    let commands = filament_stats_comment_block(&estimate, &[1.24, 4.0], &[25.0, 0.0]);
+    let lines = raw_texts(&commands);
+
+    assert_eq!(
+        lines,
+        vec![
+            "; filament used [mm] = 1000.00, 500.00",
+            "; filament used [cm3] = 2.41, 1.20",
+            "; filament used [g] = 2.98, 4.81",
+            "; filament cost = 0.07, 0.00",
+            "; total filament cost = 0.07",
+            "; estimated printing time (normal mode) = 1h 2m 5s",
+        ]
+    );
+}
+
+/// Canonical's nested guard: when every tool's cost is zero (the unauthored
+/// default `coFloats { 0. }`), both cost lines are omitted — the block is
+/// byte-identical to the unconfigured one.
+#[test]
+fn cost_lines_omitted_when_all_costs_zero() {
+    let estimate = two_tool_estimate();
+    let unconfigured_commands = filament_stats_comment_block(&estimate, &[1.24, 4.0], &[]);
+    let unconfigured = raw_texts(&unconfigured_commands);
+    let zero_cost_commands = filament_stats_comment_block(&estimate, &[1.24, 4.0], &[0.0, 0.0]);
+    let zero_cost = raw_texts(&zero_cost_commands);
+
+    assert_eq!(zero_cost, unconfigured);
+    assert!(
+        !zero_cost.iter().any(|line| line.contains("filament cost")),
+        "zero costs must omit both cost lines: {zero_cost:?}"
+    );
+}
+
+/// No density means no grams, so the nested `filament_weight > 0.` guard fails
+/// and the cost lines are omitted even at a configured price (canonical:
+/// `filament_density` default `0.` yields `filament_weight = 0`).
+#[test]
+fn cost_lines_omitted_without_density() {
+    let estimate = two_tool_estimate();
+    let commands = filament_stats_comment_block(&estimate, &[], &[25.0]);
+    let lines = raw_texts(&commands);
+
+    assert!(
+        !lines.iter().any(|line| line.contains("filament cost")),
+        "zero weight must suppress the cost lines: {lines:?}"
+    );
+}
+
+/// A short cost list falls back to the first entry, mirroring the density rule
+/// (tool 1: 4.81056 g × 25/kg × 0.001 = 0.120264 → "0.12"; total
+/// 0.19482768 → "0.19").
+#[test]
+fn filament_cost_falls_back_to_first_entry_for_missing_tools() {
+    let estimate = two_tool_estimate();
+    let commands = filament_stats_comment_block(&estimate, &[1.24, 4.0], &[25.0]);
+    let lines = raw_texts(&commands);
+
+    assert_eq!(
+        lines,
+        vec![
+            "; filament used [mm] = 1000.00, 500.00",
+            "; filament used [cm3] = 2.41, 1.20",
+            "; filament used [g] = 2.98, 4.81",
+            "; filament cost = 0.07, 0.12",
+            "; total filament cost = 0.19",
+            "; estimated printing time (normal mode) = 1h 2m 5s",
+        ]
+    );
 }

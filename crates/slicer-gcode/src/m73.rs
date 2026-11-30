@@ -80,10 +80,34 @@ pub fn inject_m73(gcode_ir: &mut GCodeIR, elapsed_s: &[f64]) {
 /// `filament_densities` is the per-filament `filament_density` list (Orca
 /// `coFloats`), indexed by tool id like canonical `Extruder::filament_density`.
 /// Empty means unconfigured, which omits the `filament used [g]` line entirely.
+///
+/// `filament_costs` is the per-filament `filament_cost` list (Orca `coFloats`,
+/// money/kg), indexed the same way (`Extruder::filament_cost`). The
+/// `; filament cost =` / `; total filament cost =` lines follow canonical
+/// `DoExport::update_print_stats_and_format_filament_stats` (`GCode.cpp`):
+/// a tool's cost `= filament_weight * filament_cost * 0.001` is appended only
+/// under the nested guard `filament_weight > 0. && filament_cost > 0.`, skipped
+/// tools keep their slot as `0.00` (canonical `append`'s zero gap fill), and
+/// the line exists only when some tool passed the guard — so an unauthored or
+/// all-zero cost list omits both lines (the canonical default `{ 0. }`).
 pub fn filament_stats_comment_block(
     estimate: &PrintEstimate,
     filament_densities: &[f64],
+    filament_costs: &[f64],
 ) -> Vec<GCodeCommand> {
+    // Per-tool filament weight in grams (canonical `filament_weight =
+    // extruded_volume * filament_density * 0.001` in
+    // `DoExport::update_print_stats_and_format_filament_stats`, `GCode.cpp`).
+    // A short list falls back to the first entry rather than dropping the tool.
+    let weight_grams = |tool: u32, volume_mm3: f64| -> f64 {
+        let density = filament_densities
+            .get(tool as usize)
+            .or_else(|| filament_densities.first())
+            .copied()
+            .unwrap_or_default();
+        volume_mm3 / 1000.0 * density
+    };
+
     let lengths = estimate
         .filament_length_mm
         .values()
@@ -107,24 +131,57 @@ pub fn filament_stats_comment_block(
     ];
 
     if !filament_densities.is_empty() {
-        // Each tool is priced with its own filament's density; a short list
-        // falls back to the first entry rather than dropping the tool.
+        // Each tool is priced with its own filament's density, canonical
+        // `Extruder::filament_density`.
         let grams = estimate
             .extruded_volume_mm3
             .iter()
-            .map(|(tool, value)| {
-                let density = filament_densities
-                    .get(*tool as usize)
-                    .or_else(|| filament_densities.first())
-                    .copied()
-                    .unwrap_or_default();
-                format!("{:.2}", value / 1000.0 * density)
-            })
+            .map(|(tool, value)| format!("{:.2}", weight_grams(*tool, *value)))
             .collect::<Vec<_>>()
             .join(", ");
         lines.push(GCodeCommand::Raw {
             text: format!("; filament used [g] = {grams}"),
         });
+    }
+
+    if !filament_costs.is_empty() {
+        // Canonical appends `filament_cost = filament_weight *
+        // extruder.filament_cost() * 0.001` only under `filament_weight > 0. &&
+        // filament_cost > 0.` and zero-fills the skipped tools' slots;
+        // `; total filament cost =` accumulates exactly the appended (unrounded)
+        // values (`DoExport::update_print_stats_and_format_filament_stats`,
+        // `GCode.cpp`).
+        let priced: Vec<f64> = estimate
+            .extruded_volume_mm3
+            .iter()
+            .map(|(tool, value)| {
+                let cost = filament_costs
+                    .get(*tool as usize)
+                    .or_else(|| filament_costs.first())
+                    .copied()
+                    .unwrap_or_default();
+                let grams = weight_grams(*tool, *value);
+                if grams > 0.0 && cost > 0.0 {
+                    grams * cost * 0.001
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        if priced.iter().any(|value| *value > 0.0) {
+            let values = priced
+                .iter()
+                .map(|value| format!("{value:.2}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            lines.push(GCodeCommand::Raw {
+                text: format!("; filament cost = {values}"),
+            });
+            let total: f64 = priced.iter().sum();
+            lines.push(GCodeCommand::Raw {
+                text: format!("; total filament cost = {total:.2}"),
+            });
+        }
     }
 
     lines.push(GCodeCommand::Raw {

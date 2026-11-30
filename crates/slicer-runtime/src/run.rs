@@ -2173,6 +2173,18 @@ fn run_slice_shared(
             "post_process requires an output file: the configured scripts rewrite the exported G-code in place, so this run needs --output".to_string(),
         )));
     }
+    // Canonical `filament_cost` (`PrintConfig.cpp` coFloats, default `{ 0. }`,
+    // money/kg) is a whole-list per-filament price read as
+    // `filament_cost.get_at(m_id)` by `Extruder::filament_cost` (`Extruder.cpp`)
+    // and consumed only by the export statistics
+    // (`DoExport::update_print_stats_and_format_filament_stats`, `GCode.cpp`).
+    // A present-but-unparseable list keeps the unauthored shape (empty), so the
+    // cost footer lines stay omitted exactly as at defaults.
+    let filament_costs = match config_source.get("filament_cost") {
+        Some(value) => slicer_ir::resolved_config::extract_float_list("filament_cost", value)
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
     let nozzle_diameter_mm = match config_source.get("nozzle_diameter") {
         Some(ConfigValue::Float(value)) => *value as f32,
         Some(ConfigValue::Int(value)) => *value as f32,
@@ -2226,6 +2238,7 @@ fn run_slice_shared(
                 .with_extrusion_mode(relative)
                 .with_resolved_config(default_resolved_config.clone())
                 .with_tool_configs(per_tool_configs_map.clone())
+                .with_filament_costs(filament_costs)
                 .with_flavor(flavor),
             ),
             serializer: Box::new(

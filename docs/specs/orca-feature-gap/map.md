@@ -2164,6 +2164,33 @@ per-key tier table in
   recorded here). Asset:
   [157-asset-packet-provenance-map.md](issues/157-asset-packet-provenance-map.md).
 
+- [179 — Implement filament cost statistics (direct)](issues/179-implement-filament-cost-statistics.md)
+  — **closed by direct implementation (2026-11-30) with a Rule-8 live
+  differential against installed OrcaSlicer 2.5.1; the `171` blocker dissolved
+  at claim time and the ticket's own zero-cost AC wording was falsified and
+  amended.** `filament_cost` (whole-list `HOST_RUNTIME_KEYS` `string-list` row,
+  kept — no tool-scalar migration) now drives canonical's byte-exact
+  `; filament cost = ` and `; total filament cost = ` lines in
+  `filament_stats_comment_block` (`crates/slicer-gcode/src/m73.rs`), read from
+  `config_source` at the `run.rs` export seam and threaded through
+  `DefaultGCodeEmitter::with_filament_costs`. Canonical arithmetic
+  (`filament_weight × filament_cost × 0.001`, unrounded total) and the nested
+  `weight > 0 && cost > 0` guard are ported and live-diffed (preset 15.99 →
+  `0.06`; 25 → `0.10`; 0 → line omitted); zero slots stay `0.00` (Orca case D
+  falsified "a zero-cost tool is omitted": final bytes zero-fill). Default
+  output byte-identical. **DEV-209** records the presence-guard divergence;
+  the `!is_bbl_printers` totals family, the `is_BBL_printer` gate, the
+  `GCodeProcessor::process_used_filament` rewrite and the wipe-tower share
+  statistics are deferred to [183](issues/183-author-export-statistics-totals-family-and-stats-rewrite.md)
+  (Rule 9, facts re-derived at filing). Verification also surfaced a
+  pre-existing real-3MF ingest defect (`pnp_cli slice` on `cube_4color.3mf`
+  fails at `fan_max_speed`: `expected Percent value, got String`, zero config,
+  `build-guests --check` exit 0) which blocked the multi-tool e2e — filed as
+  [184](issues/184-typed-config-resolution-rejects-real-wire-spellings.md)
+  together with `filament_cost`'s numeric-list rejection. Gates: slicer-gcode
+  19 binaries + pnp-cli m73 e2e 5/5 green, workspace clippy/literals/fmt/
+  test-quality clean, guests fresh.
+
 ## Not yet specified
 
 - **Part-cooling canonical parity — carried by packets to author

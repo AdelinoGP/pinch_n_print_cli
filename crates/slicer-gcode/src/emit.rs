@@ -249,6 +249,11 @@ pub struct DefaultGCodeEmitter {
     /// settings (e.g. `retract_length`) since the entity's tool is only known
     /// here, not at region-mapping. Empty → global behaviour unchanged.
     tool_configs: std::collections::BTreeMap<u32, ResolvedConfig>,
+    /// Per-tool `filament_cost` (Orca `coFloats`, money/kg), indexed by tool id
+    /// (`Extruder::filament_cost`). Drives the `; filament cost =` /
+    /// `; total filament cost =` footer lines (ticket 179); empty = unauthored
+    /// (canonical default `{ 0. }`), which omits both lines.
+    filament_costs: Vec<f64>,
     /// G-code dialect used for flavor-specific setup commands (pressure
     /// advance, and — once packet 267 lands — the machine envelope / M413
     /// recovery). Defaults to Marlin; `run_slice`
@@ -272,6 +277,7 @@ impl DefaultGCodeEmitter {
             gcode_xy_decimals: 3,
             resolved_config: ResolvedConfig::default(),
             tool_configs: std::collections::BTreeMap::new(),
+            filament_costs: Vec::new(),
             flavor: GcodeFlavor::Marlin,
             relative: true,
         }
@@ -285,6 +291,7 @@ impl DefaultGCodeEmitter {
             gcode_xy_decimals: 3,
             resolved_config: ResolvedConfig::default(),
             tool_configs: std::collections::BTreeMap::new(),
+            filament_costs: Vec::new(),
             flavor: GcodeFlavor::Marlin,
             relative: true,
         }
@@ -297,6 +304,14 @@ impl DefaultGCodeEmitter {
         tool_configs: std::collections::BTreeMap<u32, ResolvedConfig>,
     ) -> Self {
         self.tool_configs = tool_configs;
+        self
+    }
+
+    /// Attaches the whole-list `filament_cost` values (canonical `coFloats`,
+    /// money/kg) read at the export seam. Empty keeps the cost footer lines
+    /// omitted (the unauthored default).
+    pub fn with_filament_costs(mut self, filament_costs: Vec<f64>) -> Self {
+        self.filament_costs = filament_costs;
         self
     }
 
@@ -1303,6 +1318,7 @@ impl DefaultGCodeEmitter {
             .extend(crate::m73::filament_stats_comment_block(
                 &estimate,
                 &self.resolved_config.filament_density,
+                &self.filament_costs,
             ));
         gcode_ir.metadata.estimated_print_time_s = estimate.total_time_s.round() as u32;
         stash_last_emit_estimate((estimate, limits, tool_diameters));

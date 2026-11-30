@@ -100,3 +100,79 @@ fn disable_m73_suppresses_m73_keeps_comments() {
     assert!(gcode.contains("; filament used [mm]"));
     assert!(gcode.contains("; estimated printing time (normal mode)"));
 }
+
+// ── `filament_cost` footer (ticket 179) ──────────────────────────────────────
+
+fn footer_value<'a>(lines: &'a [&'a str], prefix: &str) -> Option<f64> {
+    lines
+        .iter()
+        .find(|line| line.starts_with(prefix))
+        .and_then(|line| line.strip_prefix(prefix))
+        .and_then(|value| value.trim().parse::<f64>().ok())
+}
+
+/// At a configured price the export carries canonical's
+/// `; filament cost = ` / `; total filament cost = ` lines, and the per-tool
+/// cost is the grams line priced at `money/kg × 0.001` (canonical
+/// `DoExport::update_print_stats_and_format_filament_stats`, `GCode.cpp`) —
+/// checked as a ratio so the assertion holds regardless of the exact extrusion
+/// estimate (both operands carry 2-decimal rounding). The cost list uses the
+/// Orca `coFloats` string wire (`["25"]`, the `project_settings.config`
+/// spelling — the key's `string-list` host declaration matches that wire).
+#[test]
+fn filament_cost_lines_emitted_at_non_default() {
+    let (_output, tmp) = run_slice(Some(
+        r#"{"filament_density":[1.24],"filament_cost":["25"]}"#,
+    ));
+    let gcode = std::fs::read_to_string(tmp.path().join("out.gcode")).expect("gcode written");
+    let lines: Vec<&str> = gcode.lines().collect();
+
+    let grams = footer_value(&lines, "; filament used [g] = ").expect("grams line present");
+    let cost = footer_value(&lines, "; filament cost = ").expect("per-tool cost line present");
+    let total = footer_value(&lines, "; total filament cost = ").expect("total cost line present");
+
+    assert!(
+        cost > 0.0 && (cost - grams * 25.0 * 0.001).abs() < 0.01,
+        "cost must be grams × money/kg × 0.001 (canonical filament_weight × \
+         filament_cost × 0.001): grams={grams}, cost={cost}"
+    );
+    assert!(
+        (total - cost).abs() < 0.005,
+        "single-tool total must equal the per-tool cost: cost={cost}, total={total}"
+    );
+}
+
+/// The unconfigured default and an explicit zero price both keep the export
+/// byte-shape unchanged: canonical's nested `filament_weight > 0. &&
+/// filament_cost > 0.` guard omits both cost lines (default `coFloats { 0. }`).
+#[test]
+fn filament_cost_lines_absent_unconfigured_and_at_zero() {
+    for config in [
+        None,
+        Some(r#"{"filament_density":[1.24],"filament_cost":["0"]}"#),
+    ] {
+        let (_output, tmp) = run_slice(config);
+        let gcode = std::fs::read_to_string(tmp.path().join("out.gcode")).expect("gcode written");
+        assert!(
+            !gcode.lines().any(|line| line.contains("filament cost")),
+            "cost lines must be omitted for config {config:?}"
+        );
+    }
+}
+
+/// Orca serialises `coFloats` lists as strings in `project_settings.config`
+/// (`["25"]`, the 3MF metadata shape) and `filament_density` accepts the same
+/// spelling; the read takes both keys in that wire form.
+#[test]
+fn filament_cost_accepts_orca_string_list_spelling() {
+    let (_output, tmp) = run_slice(Some(
+        r#"{"filament_density":["1.24"],"filament_cost":["25"]}"#,
+    ));
+    let gcode = std::fs::read_to_string(tmp.path().join("out.gcode")).expect("gcode written");
+    let lines: Vec<&str> = gcode.lines().collect();
+
+    assert!(
+        footer_value(&lines, "; filament cost = ").is_some(),
+        "string-list spelling must price the print too"
+    );
+}
