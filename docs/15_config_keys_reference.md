@@ -209,13 +209,37 @@ is the authoritative catalog of their defaults and ranges.
 | `overhang_4_4_speed` | float_or_percent | `0.0` | — | base `outer_wall_speed` | `overhang-classifier-default` |
 | `slowdown_for_curled_perimeters` | bool | `false` | — | — | `overhang-classifier-default` |
 | `thin_wall_speed` | float | `30.0` | — | — | `overhang-classifier-default` |
+| `bottom_surface_speed` | float | `100.0` | >= 0.0 | — | `part-cooling` |
+| `bridge_speed` | float | `25.0` | >= 0.0 | — | `part-cooling` |
 | `close_fan_the_first_x_layers` | int | `1` | >= 0.0 | — | `part-cooling` |
 | `enable_overhang_bridge_fan` | bool | `true` | — | — | `part-cooling` |
-| `fan_max_speed` | int | `255` | [0.0, 255.0] | — | `part-cooling` |
+| `fan_cooling_layer_time` | float | `60.0` | [0.0, 1000.0] | — | `part-cooling` |
+| `fan_max_speed` | percent | `"100%"` | [0.0, 100.0] | — | `part-cooling` |
+| `fan_min_speed` | percent | `"20%"` | [0.0, 100.0] | — | `part-cooling` |
+| `filament_ironing_speed` | float | `0.0` | >= 0.0 | — | `part-cooling` |
+| `full_fan_speed_layer` | int | `0` | [0.0, 1000.0] | — | `part-cooling` |
+| `gap_infill_speed` | float | `30.0` | >= 0.0 | — | `part-cooling` |
+| `inner_wall_speed` | float | `60.0` | >= 0.0 | — | `part-cooling` |
+| `internal_bridge_speed` | float_or_percent | `37.5` | >= 0.0 | — | `part-cooling` |
+| `internal_solid_infill_speed` | float | `100.0` | >= 0.0 | — | `part-cooling` |
+| `ironing_speed` | float | `20.0` | >= 0.0 | — | `part-cooling` |
+| `outer_wall_speed` | float | `60.0` | >= 0.0 | — | `part-cooling` |
 | `overhang_fan_speed` | int | `100` | [0.0, 100.0] | — | `part-cooling` |
+| `part_cooling_fan_min_pwm` | int | `0` | [0.0, 100.0] | — | `part-cooling` |
+| `prime_tower_speed` | float | `90.0` | >= 0.0 | — | `part-cooling` |
+| `reduce_fan_stop_start_freq` | bool | `false` | — | — | `part-cooling` |
+| `skirt_speed` | float | `50.0` | >= 0.0 | — | `part-cooling` |
 | `slow_down_for_layer_cooling` | bool | `true` | — | — | `part-cooling` |
 | `slow_down_layer_time` | float | `5.0` | >= 0.0 | — | `part-cooling` |
 | `slow_down_min_speed` | float | `10.0` | >= 0.0 | — | `part-cooling` |
+| `sparse_infill_speed` | float | `100.0` | >= 0.0 | — | `part-cooling` |
+| `support_interface_speed` | float | `80.0` | >= 0.0 | — | `part-cooling` |
+| `support_speed` | float | `80.0` | >= 0.0 | — | `part-cooling` |
+| `thin_wall_speed` | float | `30.0` | >= 0.0 | — | `part-cooling` |
+| `top_surface_speed` | float | `100.0` | >= 0.0 | — | `part-cooling` |
+| `travel_speed` | float | `120.0` | >= 0.0 | — | `part-cooling` |
+| `wipe_speed` | float | `96.0` | >= 0.0 | — | `part-cooling` |
+| `wipe_tower_max_purge_speed` | float | `90.0` | >= 0.0 | — | `part-cooling` |
 | `path_optimization_emit_layer_markers` | bool | `true` | — | — | `path-optimization-default` |
 | `retract_mode` | enum | `"gcode"` | — (values: gcode|firmware) | — | `path-optimization-default` |
 | `retraction_length` | float | `0.8` | — | — | `path-optimization-default` |
@@ -561,7 +585,6 @@ upstream or has no upstream equivalent.
 |---|---|---|---|
 | `brim_object_gap` | `skirt-brim` | `0.1` | `0.0` |
 | `brim_width` | `skirt-brim` | `8.0` | `0.0` |
-| `fan_max_speed` | `part-cooling` | `255` | `100.0` |
 | `filament_max_volumetric_speed` | `machine-gcode-emit` | `0.0` | `2.0` |
 | `filament_max_volumetric_speed` | `resolved_config.rs::ResolvedConfig` | `0.0` | `2.0` |
 | `filter_out_gap_fill` | `classic-perimeters` | `0.5` | `0.0` |

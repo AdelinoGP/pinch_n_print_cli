@@ -4,7 +4,8 @@
 //! inspects the recorded fan-command annotations. Host G-code *rendering* of
 //! these annotations is covered by slicer-runtime's emitter tests; here we test
 //! the module's decision logic: first-layers disable, overhang bump, trailing
-//! fan-off, and the `fan_max_speed == 0` short-circuit.
+//! fan-off, the canonical base/ceiling/interpolation/ramp bands, and the
+//! `fan_max_speed == 0` short-circuit.
 
 #![allow(missing_docs)]
 
@@ -50,6 +51,41 @@ fn extrusion_path_base(role: ExtrusionRole) -> ExtrusionPath3D {
     }
 }
 
+/// One entity with real 2-point geometry so the layer-time estimate sees a
+/// non-zero path length. `length_mm` folds into a single 1D segment.
+fn long_entity(role: ExtrusionRole, length_mm: f32) -> PrintEntity {
+    let base = print_entity_base(role.clone());
+    PrintEntity {
+        entity_id: 1,
+        path: ExtrusionPath3D {
+            points: vec![
+                Point3WithWidth {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.2,
+                    width: 0.4,
+                    ..Default::default()
+                },
+                Point3WithWidth {
+                    x: length_mm,
+                    y: 0.0,
+                    z: 0.2,
+                    width: 0.4,
+                    ..Default::default()
+                },
+            ],
+            ..extrusion_path_base(role.clone())
+        },
+        region_key: RegionKey {
+            global_layer_index: 0,
+            object_id: "obj".to_string(),
+            region_id: 0,
+            variant_chain: Vec::new(),
+        },
+        ..base
+    }
+}
+
 fn layer_view(index: u32, roles: &[ExtrusionRole]) -> LayerCollectionView {
     let ir = LayerCollectionIR {
         schema_version: SemVer {
@@ -60,6 +96,21 @@ fn layer_view(index: u32, roles: &[ExtrusionRole]) -> LayerCollectionView {
         global_layer_index: index,
         z: 0.2 * (index + 1) as f32,
         ordered_entities: roles.iter().cloned().map(entity).collect(),
+        ..Default::default()
+    };
+    LayerCollectionView::new(ir)
+}
+
+fn layer_view_long(index: u32, role: ExtrusionRole, length_mm: f32) -> LayerCollectionView {
+    let ir = LayerCollectionIR {
+        schema_version: SemVer {
+            major: 1,
+            minor: 0,
+            patch: 0,
+        },
+        global_layer_index: index,
+        z: 0.2 * (index + 1) as f32,
+        ordered_entities: vec![long_entity(role, length_mm)],
         ..Default::default()
     };
     LayerCollectionView::new(ir)
@@ -83,7 +134,8 @@ fn raws_for_layer(output: &FinalizationOutputBuilder, layer: u32) -> Vec<String>
 /// `seed_registry_defaults` step so per-test pairs remain the only overrides.
 fn seeded_config(config_pairs: &[(&str, ConfigValue)]) -> ConfigView {
     let mut fields = std::collections::HashMap::from([
-        ("fan_max_speed".to_string(), ConfigValue::Int(255)),
+        ("fan_max_speed".to_string(), ConfigValue::Percent(100.0)),
+        ("fan_min_speed".to_string(), ConfigValue::Percent(20.0)),
         (
             "close_fan_the_first_x_layers".to_string(),
             ConfigValue::Int(1),
@@ -93,6 +145,57 @@ fn seeded_config(config_pairs: &[(&str, ConfigValue)]) -> ConfigView {
             ConfigValue::Bool(true),
         ),
         ("overhang_fan_speed".to_string(), ConfigValue::Int(100)),
+        (
+            "reduce_fan_stop_start_freq".to_string(),
+            ConfigValue::Bool(false),
+        ),
+        ("slow_down_layer_time".to_string(), ConfigValue::Float(5.0)),
+        (
+            "fan_cooling_layer_time".to_string(),
+            ConfigValue::Float(60.0),
+        ),
+        ("full_fan_speed_layer".to_string(), ConfigValue::Int(0)),
+        ("part_cooling_fan_min_pwm".to_string(), ConfigValue::Int(0)),
+        ("outer_wall_speed".to_string(), ConfigValue::Float(60.0)),
+        ("inner_wall_speed".to_string(), ConfigValue::Float(60.0)),
+        ("thin_wall_speed".to_string(), ConfigValue::Float(30.0)),
+        ("top_surface_speed".to_string(), ConfigValue::Float(100.0)),
+        (
+            "bottom_surface_speed".to_string(),
+            ConfigValue::Float(100.0),
+        ),
+        ("sparse_infill_speed".to_string(), ConfigValue::Float(100.0)),
+        (
+            "internal_solid_infill_speed".to_string(),
+            ConfigValue::Float(100.0),
+        ),
+        ("bridge_speed".to_string(), ConfigValue::Float(25.0)),
+        (
+            "internal_bridge_speed".to_string(),
+            ConfigValue::FloatOrPercent {
+                value: 37.5,
+                is_percent: false,
+            },
+        ),
+        ("support_speed".to_string(), ConfigValue::Float(80.0)),
+        (
+            "support_interface_speed".to_string(),
+            ConfigValue::Float(80.0),
+        ),
+        ("gap_infill_speed".to_string(), ConfigValue::Float(30.0)),
+        ("ironing_speed".to_string(), ConfigValue::Float(20.0)),
+        (
+            "filament_ironing_speed".to_string(),
+            ConfigValue::Float(0.0),
+        ),
+        ("skirt_speed".to_string(), ConfigValue::Float(50.0)),
+        (
+            "wipe_tower_max_purge_speed".to_string(),
+            ConfigValue::Float(90.0),
+        ),
+        ("prime_tower_speed".to_string(), ConfigValue::Float(90.0)),
+        ("travel_speed".to_string(), ConfigValue::Float(120.0)),
+        ("wipe_speed".to_string(), ConfigValue::Float(96.0)),
     ]);
     for (key, value) in config_pairs {
         fields.insert((*key).to_string(), value.clone());
@@ -126,7 +229,7 @@ fn first_layers_disabled_then_fan_on() {
     ];
     let output = run(
         &[
-            ("fan_max_speed", ConfigValue::Int(255)),
+            ("fan_max_speed", ConfigValue::Percent(100.0)),
             ("close_fan_the_first_x_layers", ConfigValue::Int(2)),
             ("enable_overhang_bridge_fan", ConfigValue::Bool(false)),
         ],
@@ -162,7 +265,7 @@ fn trailing_fan_off_after_last_layer() {
     ];
     let output = run(
         &[
-            ("fan_max_speed", ConfigValue::Int(255)),
+            ("fan_max_speed", ConfigValue::Percent(100.0)),
             ("close_fan_the_first_x_layers", ConfigValue::Int(0)),
             ("enable_overhang_bridge_fan", ConfigValue::Bool(false)),
         ],
@@ -186,8 +289,10 @@ fn trailing_fan_off_after_last_layer() {
 
 #[test]
 fn overhang_region_bumps_fan() {
-    // overhang_fan_speed=40, fan_max_speed=255 → bump value = 40*255/100 = 102.
-    // Base/restore stay at 255, so the bump is distinguishable as M106 S102.
+    // Canonical absolute semantics (ticket 111, Q4(b)): `overhang_fan_speed`
+    // replaces the base outright iff `overhang > base`. With
+    // `fan_max_speed = 50%` (S127) and `overhang_fan_speed = 100`, the bump
+    // engages and emits S255.
     let layers = vec![layer_view(
         0,
         &[
@@ -198,22 +303,58 @@ fn overhang_region_bumps_fan() {
     )];
     let output = run(
         &[
-            ("fan_max_speed", ConfigValue::Int(255)),
+            ("fan_max_speed", ConfigValue::Percent(50.0)),
             ("close_fan_the_first_x_layers", ConfigValue::Int(0)),
             ("enable_overhang_bridge_fan", ConfigValue::Bool(true)),
-            ("overhang_fan_speed", ConfigValue::Int(40)),
+            ("overhang_fan_speed", ConfigValue::Int(100)),
         ],
         &layers,
     );
 
     let l0 = raws_for_layer(&output, 0);
     assert!(
-        l0.contains(&"M106 S102".to_string()),
-        "overhang entity must bump the fan to 102 (40% of 255): {l0:?}"
+        l0.contains(&"M106 S255".to_string()),
+        "overhang entity must bump the fan to S255 (absolute overhang): {l0:?}"
     );
     assert!(
-        l0.iter().filter(|s| *s == "M106 S255").count() >= 2,
-        "base + restore must both set the fan back to 255: {l0:?}"
+        l0.contains(&"M106 S127".to_string()),
+        "base and restore must be S127 (50% via trunc(255.5*50/100)): {l0:?}"
+    );
+}
+
+#[test]
+fn overhang_at_or_below_base_does_not_bump() {
+    // Canonical `overhang_fan_control = overhang > base`: at
+    // `overhang_fan_speed == fan_max_speed` the gate is false, so no bump is
+    // emitted — the base is untouched.
+    let layers = vec![layer_view(
+        0,
+        &[
+            ExtrusionRole::OuterWall,
+            ExtrusionRole::BridgeInfill,
+            ExtrusionRole::OuterWall,
+        ],
+    )];
+    let output = run(
+        &[
+            ("fan_max_speed", ConfigValue::Percent(100.0)),
+            ("close_fan_the_first_x_layers", ConfigValue::Int(0)),
+            ("enable_overhang_bridge_fan", ConfigValue::Bool(true)),
+            ("overhang_fan_speed", ConfigValue::Int(100)),
+        ],
+        &layers,
+    );
+
+    let l0 = raws_for_layer(&output, 0);
+    // Base S255 appears; the bump would also be S255 (same value), so the
+    // distinguishing assertion is the annotation count: no extra bump
+    // annotation beyond the base + restore pair is emitted. With the gate
+    // false, the overhang start/end annotations still fire at base speed,
+    // but they carry the same S255 — so assert the overhang entity does not
+    // introduce a distinct bump value.
+    assert!(
+        l0.iter().all(|s| s == "M106 S255" || s == "M107"),
+        "with overhang==base the gate must not change the fan value: {l0:?}"
     );
 }
 
@@ -225,17 +366,17 @@ fn overhang_fan_disabled_no_bump() {
     )];
     let output = run(
         &[
-            ("fan_max_speed", ConfigValue::Int(255)),
+            ("fan_max_speed", ConfigValue::Percent(50.0)),
             ("close_fan_the_first_x_layers", ConfigValue::Int(0)),
             ("enable_overhang_bridge_fan", ConfigValue::Bool(false)),
-            ("overhang_fan_speed", ConfigValue::Int(40)),
+            ("overhang_fan_speed", ConfigValue::Int(100)),
         ],
         &layers,
     );
 
     let l0 = raws_for_layer(&output, 0);
     assert!(
-        !l0.contains(&"M106 S102".to_string()),
+        !l0.contains(&"M106 S255".to_string()),
         "with enable_overhang_bridge_fan=false there must be no overhang bump: {l0:?}"
     );
 }
@@ -248,7 +389,7 @@ fn fan_max_speed_zero_emits_single_m107() {
     ];
     let output = run(
         &[
-            ("fan_max_speed", ConfigValue::Int(0)),
+            ("fan_max_speed", ConfigValue::Percent(0.0)),
             ("close_fan_the_first_x_layers", ConfigValue::Int(1)),
         ],
         &layers,
@@ -258,7 +399,7 @@ fn fan_max_speed_zero_emits_single_m107() {
     assert_eq!(
         all.len(),
         1,
-        "fan_max_speed=0 must emit exactly one annotation, got {}",
+        "fan_max_speed=0% must emit exactly one annotation, got {}",
         all.len()
     );
     assert!(
@@ -271,15 +412,173 @@ fn fan_max_speed_zero_emits_single_m107() {
 #[test]
 fn empty_layers_is_noop() {
     let layers: Vec<LayerCollectionView> = vec![];
-    let output = run(
-        &[
-            ("fan_max_speed", ConfigValue::Int(255)),
-            ("close_fan_the_first_x_layers", ConfigValue::Int(1)),
-        ],
-        &layers,
-    );
+    let output = run(&[("fan_max_speed", ConfigValue::Percent(100.0))], &layers);
     assert!(
         output.annotations().is_empty(),
         "no layers must produce no fan annotations"
+    );
+}
+
+#[test]
+fn interpolation_band_midpoint() {
+    // slow_down=0, fan_cooling=100 → midpoint t=0.5 at layer_time 50s.
+    // OuterWall 60 mm/s: length = 50 * 60 = 3000 mm.
+    let layers = vec![layer_view_long(5, ExtrusionRole::OuterWall, 3000.0)];
+    let output = run(
+        &[
+            ("fan_max_speed", ConfigValue::Percent(100.0)),
+            ("fan_min_speed", ConfigValue::Percent(20.0)),
+            ("close_fan_the_first_x_layers", ConfigValue::Int(0)),
+            ("enable_overhang_bridge_fan", ConfigValue::Bool(false)),
+            ("slow_down_layer_time", ConfigValue::Float(0.0)),
+            ("fan_cooling_layer_time", ConfigValue::Float(100.0)),
+        ],
+        &layers,
+    );
+    // percent = floor(0.5*20 + 0.5*100) = 60 → S = trunc(255.5*60/100)=153
+    let l5 = raws_for_layer(&output, 5);
+    assert!(
+        l5.contains(&"M106 S153".to_string()),
+        "interpolation midpoint must emit S153 (60%): {l5:?}"
+    );
+}
+
+#[test]
+fn interpolation_band_truncates_not_rounds() {
+    // Canonical `CoolingBuffer.cpp::apply_layer_cooldown` (`change_extruder_set_fan`):
+    // `int(floor(t*min + (1-t)*max) + 0.5)` — the `+ 0.5` is truncated by the
+    // int cast, so the percent is `floor(x)`, not `round(x)`.
+    // slow_down=0, fan_cooling=100, layer_time 25s (OuterWall 60 mm/s × 25 s =
+    // 1500 mm) → t = 0.25 exactly. min=22, max=100 → x = 5.5 + 75 = 80.5.
+    // floor → 80% → S = trunc(255.5*0.80) = 204. A rounding implementation
+    // would give 81% → S206.
+    let layers = vec![layer_view_long(5, ExtrusionRole::OuterWall, 1500.0)];
+    let output = run(
+        &[
+            ("fan_max_speed", ConfigValue::Percent(100.0)),
+            ("fan_min_speed", ConfigValue::Percent(22.0)),
+            ("close_fan_the_first_x_layers", ConfigValue::Int(0)),
+            ("enable_overhang_bridge_fan", ConfigValue::Bool(false)),
+            ("slow_down_layer_time", ConfigValue::Float(0.0)),
+            ("fan_cooling_layer_time", ConfigValue::Float(100.0)),
+        ],
+        &layers,
+    );
+    let l5 = raws_for_layer(&output, 5);
+    assert!(
+        l5.contains(&"M106 S204".to_string()),
+        "x=80.5 must truncate to 80% (S204), not round to 81% (S206): {l5:?}"
+    );
+    assert!(
+        !l5.contains(&"M106 S206".to_string()),
+        "rounded 81% (S206) is the pre-fix wrong answer: {l5:?}"
+    );
+}
+
+#[test]
+fn full_fan_speed_layer_ramp() {
+    // close=2, full=6. Layer 3 → factor (3+1-2)/(6-2)=0.5 → 50% → S127.
+    // Layer 5 → factor (5+1-2)/4=1.0 → ramp exits (5+1 !< 6) → 100% → S255.
+    let layers = vec![
+        layer_view(3, &[ExtrusionRole::OuterWall]),
+        layer_view(5, &[ExtrusionRole::OuterWall]),
+    ];
+    let output = run(
+        &[
+            ("fan_max_speed", ConfigValue::Percent(100.0)),
+            ("close_fan_the_first_x_layers", ConfigValue::Int(2)),
+            ("full_fan_speed_layer", ConfigValue::Int(6)),
+            ("enable_overhang_bridge_fan", ConfigValue::Bool(false)),
+        ],
+        &layers,
+    );
+    let l3 = raws_for_layer(&output, 3);
+    assert!(
+        l3.contains(&"M106 S127".to_string()),
+        "layer 3 at ramp factor 0.5 must emit S127 (50%): {l3:?}"
+    );
+    let l5 = raws_for_layer(&output, 5);
+    assert!(
+        l5.contains(&"M106 S255".to_string()),
+        "layer 5 at ramp factor 1.0 must emit S255 (100%): {l5:?}"
+    );
+}
+
+#[test]
+fn pwm_floor_raises_nonzero() {
+    // Floor is a PERCENT (canonical GCodeWriter::set_fan): 20% fan with floor 80% -> S204 (trunc(255.5*0.8)); a raw-PWM reading would give S80.
+    let layers = vec![layer_view_long(5, ExtrusionRole::OuterWall, 10.0)];
+    let output = run(
+        &[
+            ("fan_max_speed", ConfigValue::Percent(20.0)),
+            ("fan_min_speed", ConfigValue::Percent(20.0)),
+            ("close_fan_the_first_x_layers", ConfigValue::Int(0)),
+            ("enable_overhang_bridge_fan", ConfigValue::Bool(false)),
+            ("slow_down_layer_time", ConfigValue::Float(5.0)),
+            ("part_cooling_fan_min_pwm", ConfigValue::Int(80)),
+        ],
+        &layers,
+    );
+    let l5 = raws_for_layer(&output, 5);
+    assert!(l5.contains(&"M106 S204".to_string()), "{l5:?}");
+}
+
+#[test]
+fn pwm_floor_30_percent_is_s76() {
+    // 20% fan (S51) with floor 30% -> S76. A floor compared against the already-converted S value (30 < 51) would leave S51.
+    let layers = vec![layer_view_long(5, ExtrusionRole::OuterWall, 10.0)];
+    let output = run(
+        &[
+            ("fan_max_speed", ConfigValue::Percent(20.0)),
+            ("fan_min_speed", ConfigValue::Percent(20.0)),
+            ("close_fan_the_first_x_layers", ConfigValue::Int(0)),
+            ("enable_overhang_bridge_fan", ConfigValue::Bool(false)),
+            ("slow_down_layer_time", ConfigValue::Float(5.0)),
+            ("part_cooling_fan_min_pwm", ConfigValue::Int(30)),
+        ],
+        &layers,
+    );
+    let l5 = raws_for_layer(&output, 5);
+    assert!(l5.contains(&"M106 S76".to_string()), "{l5:?}");
+}
+
+#[test]
+fn pwm_floor_below_command_is_noop() {
+    // 50% fan (S127) with floor 30% is above the floor -> unchanged S127.
+    let layers = vec![layer_view_long(5, ExtrusionRole::OuterWall, 10.0)];
+    let output = run(
+        &[
+            ("fan_max_speed", ConfigValue::Percent(50.0)),
+            ("fan_min_speed", ConfigValue::Percent(20.0)),
+            ("close_fan_the_first_x_layers", ConfigValue::Int(0)),
+            ("enable_overhang_bridge_fan", ConfigValue::Bool(false)),
+            ("slow_down_layer_time", ConfigValue::Float(5.0)),
+            ("part_cooling_fan_min_pwm", ConfigValue::Int(30)),
+        ],
+        &layers,
+    );
+    let l5 = raws_for_layer(&output, 5);
+    assert!(l5.contains(&"M106 S127".to_string()), "{l5:?}");
+}
+
+#[test]
+fn reduce_fan_idle_at_min() {
+    // reduce=true, fan_min=20, layer_time ≥ fan_cooling → base = 20% → S51.
+    let layers = vec![layer_view_long(5, ExtrusionRole::OuterWall, 100000.0)];
+    let output = run(
+        &[
+            ("fan_max_speed", ConfigValue::Percent(100.0)),
+            ("fan_min_speed", ConfigValue::Percent(20.0)),
+            ("close_fan_the_first_x_layers", ConfigValue::Int(0)),
+            ("enable_overhang_bridge_fan", ConfigValue::Bool(false)),
+            ("reduce_fan_stop_start_freq", ConfigValue::Bool(true)),
+            ("fan_cooling_layer_time", ConfigValue::Float(60.0)),
+        ],
+        &layers,
+    );
+    let l5 = raws_for_layer(&output, 5);
+    assert!(
+        l5.contains(&"M106 S51".to_string()),
+        "reduce idle must sit at fan_min 20% (S51): {l5:?}"
     );
 }

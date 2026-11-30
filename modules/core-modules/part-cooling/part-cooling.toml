@@ -25,12 +25,59 @@ min-ir-schema     = "1.0.0"
 max-ir-schema     = "5.0.0"
 
 [config.schema]
+# Canonical `PrintConfigDef` (`PrintConfig.cpp`): `fan_max_speed` and
+# `fan_min_speed` are `coFloats` percent (0..100, defaults 100/20).
 [config.schema.fan_max_speed]
-type    = "int"
-default = 255
-min     = 0
-max     = 255
+type    = "percent"
+default = "100%"
+min     = 0.0
+max     = 100.0
 display = "Fan Speed Max"
+group   = "Cooling"
+
+[config.schema.fan_min_speed]
+type    = "percent"
+default = "20%"
+min     = 0.0
+max     = 100.0
+display = "Fan Speed Min"
+group   = "Cooling"
+
+[config.schema.fan_cooling_layer_time]
+# Canonical `coFloats`, default 60s, [0, 1000].
+type    = "float"
+default = 60.0
+min     = 0.0
+max     = 1000.0
+display = "Fan Cooling Layer Time"
+group   = "Cooling"
+
+[config.schema.full_fan_speed_layer]
+# Canonical `coInts`, default 0, [0, 1000].
+type    = "int"
+default = 0
+min     = 0
+max     = 1000
+display = "Full Fan Speed Layer"
+group   = "Cooling"
+
+[config.schema.reduce_fan_stop_start_freq]
+# Canonical `coBools`, default false.
+type    = "bool"
+default = false
+display = "Reduce Fan Stop Start Freq"
+group   = "Cooling"
+
+[config.schema.part_cooling_fan_min_pwm]
+# Canonical `coInt` percent (0..100, default 0). Despite the name it is a
+# percentage: `GCodeWriter::set_fan` raises any non-zero fan percent below it
+# to it (zero stays off), then converts percent to S. Applied after every
+# other fan calculation.
+type    = "int"
+default = 0
+min     = 0
+max     = 100
+display = "Part Cooling Fan Min PWM"
 group   = "Cooling"
 
 [config.schema.close_fan_the_first_x_layers]
@@ -73,6 +120,144 @@ default = 5.0
 min     = 0.0
 display = "Slow Down Layer Time"
 group   = "Cooling"
+
+# Guest-side role base speeds for the layer-time estimate. Defaults copy
+# `FeedrateConfig::default()` (`crates/slicer-ir/src/feedrate.rs`) and
+# `docs/config/host-keys.toml` `[speeds]`; the SDK exposes no host feedrate
+# accessor. `internal_bridge_speed` is declared float (absolute mm/s); the
+# emitter resolves the canonical FloatOrPercent against `bridge_speed`.
+[config.schema.outer_wall_speed]
+type = "float"
+default = 60.0
+min = 0.0
+display = "Outer Wall Speed"
+group = "Cooling"
+
+[config.schema.inner_wall_speed]
+type = "float"
+default = 60.0
+min = 0.0
+display = "Inner Wall Speed"
+group = "Cooling"
+
+[config.schema.thin_wall_speed]
+type = "float"
+default = 30.0
+min = 0.0
+display = "Thin Wall Speed"
+group = "Cooling"
+
+[config.schema.top_surface_speed]
+type = "float"
+default = 100.0
+min = 0.0
+display = "Top Surface Speed"
+group = "Cooling"
+
+[config.schema.bottom_surface_speed]
+type = "float"
+default = 100.0
+min = 0.0
+display = "Bottom Surface Speed"
+group = "Cooling"
+
+[config.schema.sparse_infill_speed]
+type = "float"
+default = 100.0
+min = 0.0
+display = "Sparse Infill Speed"
+group = "Cooling"
+
+[config.schema.internal_solid_infill_speed]
+type = "float"
+default = 100.0
+min = 0.0
+display = "Internal Solid Infill Speed"
+group = "Cooling"
+
+[config.schema.bridge_speed]
+type = "float"
+default = 25.0
+min = 0.0
+display = "Bridge Speed"
+group = "Cooling"
+
+[config.schema.internal_bridge_speed]
+type = "float_or_percent"
+default = 37.5
+min = 0.0
+display = "Internal Bridge Speed"
+group = "Cooling"
+
+[config.schema.support_speed]
+type = "float"
+default = 80.0
+min = 0.0
+display = "Support Speed"
+group = "Cooling"
+
+[config.schema.support_interface_speed]
+type = "float"
+default = 80.0
+min = 0.0
+display = "Support Interface Speed"
+group = "Cooling"
+
+[config.schema.gap_infill_speed]
+type = "float"
+default = 30.0
+min = 0.0
+display = "Gap Infill Speed"
+group = "Cooling"
+
+[config.schema.ironing_speed]
+type = "float"
+default = 20.0
+min = 0.0
+display = "Ironing Speed"
+group = "Cooling"
+
+[config.schema.filament_ironing_speed]
+type = "float"
+default = 0.0
+min = 0.0
+display = "Filament Ironing Speed"
+group = "Cooling"
+
+[config.schema.skirt_speed]
+type = "float"
+default = 50.0
+min = 0.0
+display = "Skirt Speed"
+group = "Cooling"
+
+[config.schema.wipe_tower_max_purge_speed]
+type = "float"
+default = 90.0
+min = 0.0
+display = "Wipe Tower Max Purge Speed"
+group = "Cooling"
+
+[config.schema.prime_tower_speed]
+type = "float"
+default = 90.0
+min = 0.0
+display = "Prime Tower Speed"
+group = "Cooling"
+
+[config.schema.travel_speed]
+type = "float"
+default = 120.0
+min = 0.0
+display = "Travel Speed"
+group = "Cooling"
+
+[config.schema.wipe_speed]
+type = "float"
+default = 96.0
+min = 0.0
+display = "Wipe Speed"
+group = "Cooling"
 
 [hints]
 estimated-ms-per-layer = 5

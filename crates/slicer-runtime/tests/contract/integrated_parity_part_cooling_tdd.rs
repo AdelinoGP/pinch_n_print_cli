@@ -69,10 +69,50 @@ fn layer(index: u32, role: ExtrusionRole) -> LayerCollectionIR {
 fn integrated_parity_part_cooling() {
     let config = Arc::new(ConfigView::from_map(
         [
-            ("fan_max_speed".into(), ConfigValue::Int(200)),
+            ("fan_max_speed".into(), ConfigValue::Percent(80.0)),
+            ("fan_min_speed".into(), ConfigValue::Percent(20.0)),
             ("close_fan_the_first_x_layers".into(), ConfigValue::Int(0)),
             ("enable_overhang_bridge_fan".into(), ConfigValue::Bool(true)),
             ("overhang_fan_speed".into(), ConfigValue::Int(100)),
+            (
+                "reduce_fan_stop_start_freq".into(),
+                ConfigValue::Bool(false),
+            ),
+            ("slow_down_layer_time".into(), ConfigValue::Float(5.0)),
+            ("fan_cooling_layer_time".into(), ConfigValue::Float(60.0)),
+            ("full_fan_speed_layer".into(), ConfigValue::Int(0)),
+            ("part_cooling_fan_min_pwm".into(), ConfigValue::Int(0)),
+            ("outer_wall_speed".into(), ConfigValue::Float(60.0)),
+            ("inner_wall_speed".into(), ConfigValue::Float(60.0)),
+            ("thin_wall_speed".into(), ConfigValue::Float(30.0)),
+            ("top_surface_speed".into(), ConfigValue::Float(100.0)),
+            ("bottom_surface_speed".into(), ConfigValue::Float(100.0)),
+            ("sparse_infill_speed".into(), ConfigValue::Float(100.0)),
+            (
+                "internal_solid_infill_speed".into(),
+                ConfigValue::Float(100.0),
+            ),
+            ("bridge_speed".into(), ConfigValue::Float(25.0)),
+            (
+                "internal_bridge_speed".into(),
+                ConfigValue::FloatOrPercent {
+                    value: 37.5,
+                    is_percent: false,
+                },
+            ),
+            ("support_speed".into(), ConfigValue::Float(80.0)),
+            ("support_interface_speed".into(), ConfigValue::Float(80.0)),
+            ("gap_infill_speed".into(), ConfigValue::Float(30.0)),
+            ("ironing_speed".into(), ConfigValue::Float(20.0)),
+            ("filament_ironing_speed".into(), ConfigValue::Float(0.0)),
+            ("skirt_speed".into(), ConfigValue::Float(50.0)),
+            (
+                "wipe_tower_max_purge_speed".into(),
+                ConfigValue::Float(90.0),
+            ),
+            ("prime_tower_speed".into(), ConfigValue::Float(90.0)),
+            ("travel_speed".into(), ConfigValue::Float(120.0)),
+            ("wipe_speed".into(), ConfigValue::Float(96.0)),
         ]
         .into_iter()
         .collect(),

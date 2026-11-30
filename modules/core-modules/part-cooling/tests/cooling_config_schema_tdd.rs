@@ -1,7 +1,7 @@
 //! Manifest schema guard for part-cooling (relocated from slicer-runtime when
 //! the host was decoupled from module crates).
 //!
-//! Asserts that `part-cooling.toml` declares the eight cooling config keys with
+//! Asserts that `part-cooling.toml` declares the cooling config keys with
 //! the expected types, defaults, and `Cooling` group. Parses the manifest TOML
 //! directly (the host's `load_module_from_paths` loader is not a module
 //! dependency), so this test is owned by the module that owns the manifest.
@@ -42,9 +42,10 @@ fn assert_group_cooling(entry: &Value, key: &str) {
 fn int_keys_declared_with_defaults() {
     let m = manifest();
     for (key, default) in [
-        ("fan_max_speed", 255),
         ("close_fan_the_first_x_layers", 1),
         ("overhang_fan_speed", 100),
+        ("full_fan_speed_layer", 0),
+        ("part_cooling_fan_min_pwm", 0),
     ] {
         let entry = schema_entry(&m, key);
         assert_eq!(
@@ -62,11 +63,31 @@ fn int_keys_declared_with_defaults() {
 }
 
 #[test]
+fn percent_keys_declared_with_defaults() {
+    let m = manifest();
+    for (key, default) in [("fan_max_speed", "100%"), ("fan_min_speed", "20%")] {
+        let entry = schema_entry(&m, key);
+        assert_eq!(
+            entry.get("type").and_then(Value::as_str),
+            Some("percent"),
+            "expected percent type for {key}"
+        );
+        assert_eq!(
+            entry.get("default").and_then(Value::as_str),
+            Some(default),
+            "incorrect default for {key}"
+        );
+        assert_group_cooling(entry, key);
+    }
+}
+
+#[test]
 fn bool_keys_declared_with_defaults() {
     let m = manifest();
     for (key, default) in [
         ("enable_overhang_bridge_fan", true),
         ("slow_down_for_layer_cooling", true),
+        ("reduce_fan_stop_start_freq", false),
     ] {
         let entry = schema_entry(&m, key);
         assert_eq!(
@@ -89,6 +110,7 @@ fn float_keys_declared_with_defaults() {
     for (key, default) in [
         ("slow_down_min_speed", 10.0_f64),
         ("slow_down_layer_time", 5.0),
+        ("fan_cooling_layer_time", 60.0),
     ] {
         let entry = schema_entry(&m, key);
         assert_eq!(
