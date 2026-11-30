@@ -492,6 +492,122 @@ fn non_finite_native_float_element_for_declared_float_list_is_rejected() {
 }
 
 #[test]
+fn declared_percent_accepts_canonical_bare_magnitude_string() {
+    // Canonical `coPercent` wire (`ConfigOptionPercent::deserialize`,
+    // `Config.hpp`): the trailing `%` is optional, so a bare numeric string is
+    // the same percent magnitude as the suffixed form. Orca's
+    // `project_settings.config` writes percent keys bare (`fan_max_speed:
+    // "100"`); before wayfinder ticket 184 this was rejected as
+    // `expected Percent value, got String`, aborting every real 3MF.
+    let registry = real_registry();
+    let key = declared_keys_with_type(&registry, "percent")
+        .into_iter()
+        .next()
+        .expect("registry declares at least one percent key");
+    let authored = HashMap::from([(key.clone(), ConfigValue::String("100".to_owned()))]);
+    let mut ingestor = ConfigIngestor::new(&registry);
+
+    ingestor
+        .ingest_flat(&authored)
+        .expect("a bare numeric string is canonical percent wire");
+    let outcome = ingestor.finish();
+
+    assert_eq!(
+        outcome
+            .scoped
+            .global()
+            .and_then(|delta| delta.values.get(&key)),
+        Some(&ConfigValue::Percent(100.0))
+    );
+    assert!(
+        outcome.warnings.is_empty(),
+        "a clean canonical coercion must not warn, got {:?}",
+        outcome.warnings
+    );
+}
+
+#[test]
+fn tolerant_percent_vector_coerces_first_element_and_warns() {
+    // The exact 3MF metadata shape ticket 184 measured: a scalar `percent`
+    // declaration (part-cooling's `fan_max_speed`) receiving Orca's
+    // per-filament `coFloats` vector of bare numeric strings.
+    let registry = real_registry();
+    let key = declared_keys_with_type(&registry, "percent")
+        .into_iter()
+        .next()
+        .expect("registry declares at least one percent key");
+    let authored_value = ConfigValue::List(vec![
+        ConfigValue::String("100".to_owned()),
+        ConfigValue::String("100".to_owned()),
+    ]);
+    let authored = HashMap::from([(key.clone(), authored_value)]);
+    let mut ingestor = ConfigIngestor::tolerant(&registry);
+
+    ingestor
+        .ingest_flat(&authored)
+        .expect("tolerant ingestion must type a canonical percent vector's first element");
+    let outcome = ingestor.finish();
+
+    assert_eq!(
+        outcome
+            .scoped
+            .global()
+            .and_then(|delta| delta.values.get(&key)),
+        Some(&ConfigValue::Percent(100.0)),
+        "first-element resolution must yield a typed percent, not the raw vector"
+    );
+    assert!(
+        matches!(
+            outcome.warnings.as_slice(),
+            [IngestionWarning::UntypedValue { key: warned, .. }] if warned == &key
+        ),
+        "the per-filament envelope stays observable as one warning, got {:?}",
+        outcome.warnings
+    );
+}
+
+#[test]
+fn nullable_nil_vector_is_unset_and_dropped() {
+    // Canonical `ConfigOptionFloatsTempl<NULLABLE>::deserialize` / `is_nil`
+    // (`Config.hpp`): `nil` items deserialize to NaN and an all-nil vector is
+    // an unset option, not a value. Orca writes it for unset per-filament
+    // overrides (`filament_ironing_speed: ["nil", ...]`); the key must fall
+    // back to the registry default instead of reaching a reader as a vector
+    // (wayfinder ticket 184).
+    let registry = real_registry();
+    let key = declared_keys_with_type(&registry, "float")
+        .into_iter()
+        .next()
+        .expect("registry declares at least one float key");
+    let authored = HashMap::from([(
+        key.clone(),
+        ConfigValue::List(vec![
+            ConfigValue::String("nil".to_owned()),
+            ConfigValue::String("nil".to_owned()),
+        ]),
+    )]);
+    let mut ingestor = ConfigIngestor::tolerant(&registry);
+
+    ingestor
+        .ingest_flat(&authored)
+        .expect("an all-nil nullable vector is an unset option, not a mismatch");
+    let outcome = ingestor.finish();
+
+    assert!(
+        outcome
+            .scoped
+            .global()
+            .is_none_or(|delta| !delta.values.contains_key(&key)),
+        "an unset nil option must not enter the delta"
+    );
+    assert!(
+        outcome.warnings.is_empty(),
+        "canonical nil is a clean unset, not a warning, got {:?}",
+        outcome.warnings
+    );
+}
+
+#[test]
 fn declared_float_or_percent_accepts_percent_variant() {
     let registry = real_registry();
     let key = declared_keys_with_type(&registry, "float_or_percent")

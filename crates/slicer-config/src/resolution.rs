@@ -497,14 +497,22 @@ fn validate_extension(
                 is_percent,
             } => {
                 if *is_percent {
-                    check_extension_percent(key, *number, entry)
+                    // Canonical `coFloatOrPercent` bounds are unit bounds
+                    // (`max_literal`, `ratio_over` in `PrintConfig`), so the
+                    // upper side only constrains the literal form: a percent
+                    // magnitude's absolute equivalent is unknown until Phase B
+                    // (`get_abs_value(base)`). Enforcing `max` against the raw
+                    // magnitude rejected canonical's own default
+                    // `overhang_reverse_threshold = 50%` on a `[0, 10]` mm
+                    // declaration (wayfinder ticket 184).
+                    check_extension_percent_magnitude(key, *number, entry)
                 } else {
                     check_extension_scalar(key, *number, entry, None)
                 }
             }
             ConfigValue::Float(number) => check_extension_scalar(key, *number, entry, None),
             ConfigValue::Int(number) => check_extension_scalar(key, *number as f64, entry, None),
-            ConfigValue::Percent(number) => check_extension_percent(key, *number, entry),
+            ConfigValue::Percent(number) => check_extension_percent_magnitude(key, *number, entry),
             other => Err(type_mismatch(key, "FloatOrPercent", other)),
         },
         "int-list" => match value {
@@ -582,7 +590,9 @@ fn check_extension_scalar(
     }
 }
 
-/// Percent-magnitude bounds check against the declared percent range.
+/// Bounds check for a `percent`-typed declaration, whose declared range is
+/// itself in percent units — so both sides constrain the authored magnitude
+/// (wayfinder ticket 128).
 fn check_extension_percent(
     key: &str,
     value: f64,
@@ -592,6 +602,33 @@ fn check_extension_percent(
         && entry.min.is_none_or(|min| value >= min)
         && entry.max.is_none_or(|max| value <= max)
     {
+        Ok(())
+    } else {
+        Err(ResolutionError::Application(
+            ConfigResolutionError::OutOfRange {
+                key: key.to_owned(),
+                value,
+                min: entry.min,
+                max: entry.max,
+                index: None,
+            },
+        ))
+    }
+}
+
+/// Bounds check for a percent-authored magnitude on a `float_or_percent`
+/// declaration, whose `min`/`max` are expressed in the key's absolute unit
+/// (canonical `coFloatOrPercent`'s `ratio_over` / `max_literal`).
+///
+/// The absolute equivalent is only known after Phase-B expansion, so only the
+/// `min` side is meaningful here — the same pre-expansion rule
+/// `slicer-scheduler`'s `check_percent_scalar` documents for the legacy path.
+fn check_extension_percent_magnitude(
+    key: &str,
+    value: f64,
+    entry: &RegistryEntry,
+) -> Result<(), ResolutionError> {
+    if value.is_finite() && entry.min.is_none_or(|min| value >= min) {
         Ok(())
     } else {
         Err(ResolutionError::Application(

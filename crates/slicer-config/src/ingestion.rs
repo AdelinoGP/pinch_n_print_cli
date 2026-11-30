@@ -680,6 +680,22 @@ impl<'registry> ConfigIngestor<'registry> {
             });
         };
 
+        // Canonical's nullable sentinel (canonical
+        // `ConfigOptionFloatsTempl<NULLABLE>::deserialize`, `Config.hpp`: a
+        // `"nil"` item deserializes to NaN, and `is_nil()` reports "all values
+        // nil" as an unset option). An all-nil vector therefore carries *no*
+        // authored value: the key is dropped so the registry default supplies
+        // the consumer's fallback. Restricted to numeric declarations — a
+        // string declaration can legitimately carry the literal text `nil`.
+        if is_numeric_scalar_field_type(&entry.field_type) && is_canonical_nil(authored) {
+            return Ok(PendingEntry {
+                scope,
+                key: key.clone(),
+                value: None,
+                warning: None,
+            });
+        }
+
         let (value, warning) = match coerce_value(&key, authored, &entry.field_type) {
             Ok(value) => (value, None),
             Err(error) if self.tolerant => {
@@ -1006,6 +1022,12 @@ fn coerce_value(
             }
             ConfigValue::Int(value) => Ok(ConfigValue::Percent(*value as f64)),
             ConfigValue::Float(value) if value.is_finite() => Ok(ConfigValue::Percent(*value)),
+            // Canonical `ConfigOptionPercent::deserialize` (`Config.hpp`)
+            // accepts the string wire with the trailing `%` *optional*; a bare
+            // numeric string is a percent magnitude. Orca's
+            // `project_settings.config` spells percent keys this way
+            // (`fan_max_speed: "100"`), so rejecting the bare form fails every
+            // real 3MF at resolution (wayfinder ticket 184).
             ConfigValue::String(value) => parse_percent(value)
                 .map(ConfigValue::Percent)
                 .map_err(|_| mismatch()),
@@ -1227,10 +1249,31 @@ fn parse_bool(value: &str) -> Result<bool, ()> {
     Err(())
 }
 
+/// Numeric scalar declarations that canonical's nullable sentinel can unset.
+fn is_numeric_scalar_field_type(field_type: &str) -> bool {
+    matches!(field_type, "int" | "float" | "percent" | "float_or_percent")
+}
+
+/// Canonical's nullable "nil" sentinel (canonical
+/// `ConfigOptionFloatsTempl<NULLABLE>::deserialize` / `is_nil`, `Config.hpp`):
+/// the scalar string `nil`, or a non-empty vector whose every element is nil.
+fn is_canonical_nil(value: &ConfigValue) -> bool {
+    match value {
+        ConfigValue::String(text) => text.trim().eq_ignore_ascii_case("nil"),
+        ConfigValue::List(items) => !items.is_empty() && items.iter().all(is_canonical_nil),
+        _ => false,
+    }
+}
+
+/// Parse canonical `coPercent` wire (`ConfigOptionPercent::deserialize`,
+/// `Config.hpp`): *"don't try to parse the trailing % since it's optional"*.
+/// A bare numeric string is the same percent magnitude as the `%`-suffixed
+/// form, so `project_settings.config`'s `"100"` means 100% exactly like
+/// `"100%"` (the wire vocabulary `parse_finite_float` already implements). A
+/// bare JSON number never reaches here — the `Int`/`Float` arms of
+/// `coerce_value` already carry it.
 fn parse_percent(value: &str) -> Result<f64, ()> {
-    let trimmed = value.trim();
-    let number = trimmed.strip_suffix('%').ok_or(())?;
-    parse_finite_float(number)
+    parse_finite_float(value)
 }
 
 fn parse_float_or_percent(value: &str) -> Result<(f64, bool), ()> {

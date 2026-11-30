@@ -2190,6 +2190,37 @@ per-key tier table in
   together with `filament_cost`'s numeric-list rejection. Gates: slicer-gcode
   19 binaries + pnp-cli m73 e2e 5/5 green, workspace clippy/literals/fmt/
   test-quality clean, guests fresh.
+- [184 — Typed config resolution rejects real/canonical wire spellings](issues/184-typed-config-resolution-rejects-real-wire-spellings.md)
+  — **closed by direct implementation (2026-11-30): `pnp_cli` slices a real
+  Orca-exported 3MF again, and the multi-tool `filament_cost` e2e ticket 179 had
+  to withdraw is restored green.** Item 1 was a four-defect chain, each
+  canonical-grounded: `parse_percent`
+  (`crates/slicer-config/src/ingestion.rs`) required a trailing `%` where
+  canonical `ConfigOptionPercent::deserialize` makes it optional, so
+  `fan_max_speed: ["100", …]` never typed and `validate_extension` rejected the
+  unwrapped `String`; a `float_or_percent` literal `max` capped percent
+  magnitudes (`overhang_reverse_threshold: 50%` on `[0, 10] mm`, canonical
+  `max_literal` applies to the literal only) — fixed with a min-only
+  `check_extension_percent_magnitude`; canonical's nullable `nil` sentinel
+  (`filament_ironing_speed: ["nil", …]`) stayed a `List` and crashed
+  `part-cooling` at finalization — an all-nil numeric declaration is now dropped
+  as unset so the registry default applies. Item 2 retyped `filament_cost` from
+  `string-list` to `float-list` (canonical `coFloats`; 179's row choice
+  superseded) so numeric and Orca string wire both resolve. **Reconciled the
+  e2e question:** on the stashed pre-fix tree
+  `painted_cube_3mf_reaches_paint_segmentation` was **red** (no environmental
+  delta); 179's session simply ran only the m73 binary. Gates: full slicer-config
+  suite, pnp-cli m73 e2e 8/8, slicer-gcode m73 11/11, the full slicer-runtime
+  e2e binary, workspace clippy/literals/fmt/test-quality, guests fresh. The e2e
+  binary also surfaced a *second* pre-existing red — ticket 161's part-cooling
+  declarations left two `ORCA_CONFIG_PADDING` rows shadowing registry keys
+  (`fan_cooling_layer_time`, `reduce_fan_stop_start_freq`) — fixed by deleting
+  the rows the table's own contract says must not exist. Rule 9: no new DEV
+  row — the nil drop is a recorded leniency (no per-key nullability model), and
+  140's vector honouring / 178's overrides still ride packet 54. Filed
+  [185](issues/185-overhang-reverse-threshold-dead-read-and-bound.md) for the
+  `overhang_reverse_threshold` dead read / tighter literal bound / wrong base
+  that grounding defect 2 exposed.
 
 ## Not yet specified
 

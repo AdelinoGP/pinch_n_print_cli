@@ -37,12 +37,20 @@ fn tail(s: &str, n: usize) -> String {
 }
 
 fn run_slice(config: Option<&str>) -> (Output, TempDir) {
+    run_slice_model(&model_path(), config)
+}
+
+fn model_path_4color() -> PathBuf {
+    workspace_root().join("resources").join("cube_4color.3mf")
+}
+
+fn run_slice_model(model: &std::path::Path, config: Option<&str>) -> (Output, TempDir) {
     let tmp = TempDir::new().expect("tempdir");
     let gcode = tmp.path().join("out.gcode");
     let mut cmd = Command::cargo_bin("pnp_cli").expect("pnp_cli binary");
     cmd.arg("slice")
         .arg("--model")
-        .arg(model_path())
+        .arg(model)
         .arg("--module-dir")
         .arg(module_dir())
         .arg("--no-default-module-paths")
@@ -118,7 +126,7 @@ fn footer_value<'a>(lines: &'a [&'a str], prefix: &str) -> Option<f64> {
 /// checked as a ratio so the assertion holds regardless of the exact extrusion
 /// estimate (both operands carry 2-decimal rounding). The cost list uses the
 /// Orca `coFloats` string wire (`["25"]`, the `project_settings.config`
-/// spelling — the key's `string-list` host declaration matches that wire).
+/// spelling — the `float-list` host declaration parses each numeric string).
 #[test]
 fn filament_cost_lines_emitted_at_non_default() {
     let (_output, tmp) = run_slice(Some(
@@ -173,6 +181,123 @@ fn filament_cost_accepts_orca_string_list_spelling() {
 
     assert!(
         footer_value(&lines, "; filament cost = ").is_some(),
-        "string-list spelling must price the print too"
+        "Orca's string wire for the coFloats list must price the print too"
+    );
+}
+
+/// Canonical declares `filament_cost` as `coFloats`
+/// (`PrintConfigDef::init_fff_params`, `PrintConfig.cpp`), so a numeric list is
+/// canonical spelling. Before wayfinder ticket 184 the `string-list` host row
+/// rejected it with `expected String value, got Int` and aborted the slice.
+#[test]
+fn filament_cost_accepts_numeric_list_spelling() {
+    let (_output, tmp) = run_slice(Some(r#"{"filament_density":[1.24],"filament_cost":[25]}"#));
+    let gcode = std::fs::read_to_string(tmp.path().join("out.gcode")).expect("gcode written");
+    let lines: Vec<&str> = gcode.lines().collect();
+
+    let grams = footer_value(&lines, "; filament used [g] = ").expect("grams line present");
+    let cost = footer_value(&lines, "; filament cost = ").expect("cost line present");
+    assert!(
+        cost > 0.0 && (cost - grams * 25.0 * 0.001).abs() < 0.01,
+        "numeric spelling must price the print by the same formula: grams={grams}, cost={cost}"
+    );
+}
+
+/// Item 1 of wayfinder ticket 184: a real Orca-exported 3MF carries its whole
+/// print profile in `Metadata/project_settings.config`, where scalar keys are
+/// one-element or per-filament string vectors (`fan_max_speed: ["100", ...]`,
+/// nullable `filament_ironing_speed: ["nil", ...]`). With no `--config` at all,
+/// the metadata path must ingest that canonical wire and slice; before the
+/// ticket it aborted at `fan_max_speed` (`expected Percent value, got String`).
+#[test]
+fn real_orca_3mf_metadata_slices_with_zero_config() {
+    let (output, tmp) = run_slice_model(&model_path_4color(), None);
+    let gcode = std::fs::read_to_string(tmp.path().join("out.gcode")).expect("gcode written");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(
+        gcode.lines().any(|line| line.contains(";LAYER_CHANGE"))
+            && gcode.lines().any(|line| line.starts_with("M73 P")),
+        "the real 3MF must produce a layered print with M73 progress"
+    );
+    for bad in [
+        "config resolution failed",
+        "expected Percent value, got String",
+        "is missing or not of type",
+    ] {
+        assert!(
+            !stderr.contains(bad),
+            "metadata ingestion must not abort on canonical wire ({bad:?}); stderr tail:\n{}",
+            tail(&stderr, 20)
+        );
+    }
+}
+
+/// The multi-tool `filament_cost` e2e ticket 179 wrote and withdrew because
+/// item 1 blocked it (wayfinder ticket 184 names it for restoration): four
+/// price slots on the painted four-tool `cube_4color.3mf`, two priced and two
+/// zero. Each extruding tool keeps its slot; a zero price keeps `0.00`
+/// (canonical's nested `filament_cost > 0.` guard applies per slot), and the
+/// total is the unrounded sum.
+#[test]
+fn multi_tool_print_prices_each_tool_slot_and_zero_fills() {
+    let (_output, tmp) = run_slice_model(
+        &model_path_4color(),
+        Some(r#"{"filament_cost":["25","15.99","0","0"]}"#),
+    );
+    let gcode = std::fs::read_to_string(tmp.path().join("out.gcode")).expect("gcode written");
+    let lines: Vec<&str> = gcode.lines().collect();
+
+    let cost_line = lines
+        .iter()
+        .find(|line| line.starts_with("; filament cost = "))
+        .expect("per-tool cost line present");
+    let slots: Vec<&str> = cost_line
+        .trim_start_matches("; filament cost = ")
+        .split(", ")
+        .collect();
+    assert_eq!(
+        slots.len(),
+        4,
+        "one cost slot per extruding tool; got {cost_line:?}"
+    );
+
+    // Canonical prices each tool at `filament_weight * filament_cost * 0.001`
+    // and writes the *unrounded* sum as the total, so compare against the
+    // formula (via the emitted grams) rather than against the rounded slots.
+    let grams_line = lines
+        .iter()
+        .find(|line| line.starts_with("; filament used [g] = "))
+        .expect("per-tool grams line present");
+    let grams: Vec<f64> = grams_line
+        .trim_start_matches("; filament used [g] = ")
+        .split(", ")
+        .map(|value| value.trim().parse::<f64>().expect("grams slot"))
+        .collect();
+    let prices = [25.0, 15.99, 0.0, 0.0];
+    assert_eq!(grams.len(), prices.len(), "one grams slot per price");
+
+    let mut expected_total = 0.0;
+    for (index, (grams, price)) in grams.iter().zip(prices).enumerate() {
+        let expected = grams * price * 0.001;
+        expected_total += expected;
+        let emitted = slots[index].parse::<f64>().expect("cost slot");
+        assert!(
+            (emitted - expected).abs() < 0.01,
+            "tool {index}: cost must be grams × money/kg × 0.001; grams={grams}, \
+             price={price}, expected={expected}, emitted={emitted}"
+        );
+    }
+    assert_eq!(
+        &slots[2..],
+        ["0.00", "0.00"],
+        "zero-priced tools keep their zero slot (no omission)"
+    );
+
+    let total = footer_value(&lines, "; total filament cost = ").expect("total cost line present");
+    assert!(
+        (total - expected_total).abs() < 0.01,
+        "the total is the unrounded sum of per-tool costs: total={total}, \
+         expected={expected_total}"
     );
 }

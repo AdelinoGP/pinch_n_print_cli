@@ -718,40 +718,37 @@ pub fn extract_float_or_percent(
     }
 }
 
-/// Extract a canonical-percent float from a `Float`, `Int`, or percent-form
-/// `String` (`"15%"`).
+/// Extract a canonical-percent float from a `Float`, `Int`, or percent-wire
+/// `String` (`"15%"` or bare `"15"`).
 ///
 /// Used by `sparse_infill_density` (wayfinder ticket 107): the key is
 /// canonical-percent everywhere, and Orca-authored 3MF metadata preserves the
-/// percent form as a raw string (`"15%"`), which the loader stores as
-/// `ConfigValue::String`. The typed field must accept that form (ticket-100
-/// input-adapter precedent) and store the literal percent (15.0); the infill
-/// modules divide by 100 at the read site. A non-percent string is rejected.
+/// percent form as a raw string. Canonical `ConfigOptionPercent::deserialize`
+/// (`Config.hpp`) parses the trailing `%` as optional, so a bare numeric string
+/// is the same percent magnitude. The typed field must accept both forms
+/// (ticket-100 input-adapter precedent, ticket 184) and store the literal
+/// percent (15.0); the infill modules divide by 100 at the read site. A
+/// non-numeric string is rejected.
 #[doc(hidden)]
 pub fn extract_percent_float(key: &str, value: &ConfigValue) -> Result<f32, ConfigResolutionError> {
     match value {
         ConfigValue::Float(f) => Ok(*f as f32),
         ConfigValue::Int(i) => Ok(*i as f32),
         ConfigValue::String(s) => {
-            if let Some(num) = s.strip_suffix('%') {
-                num.trim()
-                    .parse::<f32>()
-                    .map_err(|_| ConfigResolutionError::TypeMismatch {
-                        key: key.to_string(),
-                        expected: "Float (percent string)",
-                        actual: variant_name(value),
-                    })
-            } else {
-                Err(ConfigResolutionError::TypeMismatch {
+            let trimmed = s.trim();
+            let number = trimmed.strip_suffix('%').unwrap_or(trimmed);
+            number
+                .trim()
+                .parse::<f32>()
+                .map_err(|_| ConfigResolutionError::TypeMismatch {
                     key: key.to_string(),
-                    expected: "Float (percent string)",
+                    expected: "Float (percent magnitude)",
                     actual: variant_name(value),
                 })
-            }
         }
         other => Err(ConfigResolutionError::TypeMismatch {
             key: key.to_string(),
-            expected: "Float (percent string)",
+            expected: "Float (percent magnitude)",
             actual: variant_name(other),
         }),
     }
@@ -1500,7 +1497,12 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
     },
     HostRuntimeKey {
         key: "filament_cost",
-        field_type: "string-list",
+        // Canonical `PrintConfigDef::init_fff_params` (`PrintConfig.cpp`)
+        // declares `filament_cost` as `coFloats` (money/kg), so the numeric
+        // list is canonical spelling. `float-list` ingestion also accepts the
+        // 3MF `project_settings.config` string wire (`["25"]`) by parsing each
+        // numeric string, so both spellings resolve (wayfinder ticket 184).
+        field_type: "float-list",
         scope: SCOPE_FILAMENT,
         default: None,
         meta: HostKeyMeta::NONE,
@@ -3965,6 +3967,24 @@ mod orca_point_string_tests {
         cfg.apply_cli_key("sparse_infill_density", &ConfigValue::Float(20.0))
             .expect("numeric percent must be accepted");
         assert_eq!(cfg.sparse_infill_density, 20.0);
+    }
+
+    /// Canonical `ConfigOptionPercent::deserialize` (`Config.hpp`) treats the
+    /// trailing `%` as optional: a bare numeric string is the same percent
+    /// magnitude. `project_settings.config` writes percent keys this way
+    /// (wayfinder ticket 184).
+    #[test]
+    fn sparse_infill_density_accepts_bare_numeric_string() {
+        let mut cfg = ResolvedConfig::default();
+        cfg.apply_cli_key(
+            "sparse_infill_density",
+            &ConfigValue::String("15".to_string()),
+        )
+        .expect("canonical coPercent wire parses a bare numeric string");
+        assert_eq!(
+            cfg.sparse_infill_density, 15.0,
+            "a bare string is a percent magnitude, not an absolute value"
+        );
     }
 
     /// A non-percent string is not a density and must stay a hard error.

@@ -367,7 +367,7 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
         ("printer_model", "string", "printer"),
         ("filament_colour", "string-list", "filament"),
         ("extruder_colour", "string-list", "printer"),
-        ("filament_cost", "string-list", "filament"),
+        ("filament_cost", "float-list", "filament"),
         ("printable_area", "float-list", "printer"),
         ("support_type", "string", "print"),
         ("support_family", "string", "print"),

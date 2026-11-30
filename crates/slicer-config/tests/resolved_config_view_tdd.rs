@@ -851,7 +851,7 @@ fn host_consumed_keys_survive_the_drop() {
         ),
         (
             "filament_cost".to_owned(),
-            ConfigValue::List(vec![ConfigValue::String("31.5".to_owned())]),
+            ConfigValue::List(vec![ConfigValue::Float(31.5)]),
         ),
         (
             "printable_area".to_owned(),

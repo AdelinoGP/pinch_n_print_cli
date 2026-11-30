@@ -839,8 +839,6 @@ const ORCA_CONFIG_PADDING: &[(&str, &str)] = &[
     ("wipe_on_loops", "0"),
     ("reduce_infill_retraction", "0"),
     ("print_sequence", "by layer"),
-    ("fan_cooling_layer_time", "60"),
-    ("reduce_fan_stop_start_freq", "0"),
     ("prime_tower_brim_width", "3"),
     ("wipe_tower_rotation_angle", "0"),
     ("interface_shells", "0"),

@@ -71,4 +71,27 @@ Resolved when the five (re-derived) e2e tests slice their fixtures green
 with the vectors honored per 125's model — or with an explicit,
 human-signed-off divergence if 125 rules the vectors out.
 
+## Progress (2026-11-30)
+
+**The five named e2e cases are green after
+[184](184-typed-config-resolution-rejects-real-wire-spellings.md)'s wire fix;
+this ticket stays open only on the vector-honouring clause.**
+
+184 root-caused the same strict-extractor class and fixed it at the typing
+authority: `parse_percent` (`crates/slicer-config/src/ingestion.rs`) now accepts
+canonical `ConfigOptionPercent`'s bare numeric wire, and
+`check_extension_percent_magnitude` (`crates/slicer-config/src/resolution.rs`)
+stops an absolute `max` from capping a percent magnitude — the exact rule
+`check_percent_scalar` (`crates/slicer-scheduler/src/config_resolution.rs`)
+already documented with this fixture's `overhang_reverse_threshold = "50%"`.
+`pnp_cli slice --model resources/cube_4color.3mf` (no config) exited 1 at
+`fan_max_speed` before that fix and exits 0 after it (125 layers,
+`fatal_error_count: 0`).
+
+What remains here is ADR-0075's model itself: a scalarly-declared key is typed
+from the vector's first element (the documented `get_at(0)` leniency) rather
+than honouring each per-filament element. That work rides
+`docs/spec_packets/orca-feature-gaps_54_two-tier-extruder-and-tool-config-model/`
+and does not gate this ticket's e2e evidence.
+
 ## Answer

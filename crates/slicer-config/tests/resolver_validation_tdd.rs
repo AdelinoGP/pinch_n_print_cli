@@ -356,3 +356,86 @@ fn unsigned_typed_counts_reject_negative_and_overflow_without_registry_bounds() 
         assert_eq!(resolved.wall_loops, value);
     }
 }
+
+/// Canonical `coFloatOrPercent` bounds are *unit* bounds (canonical
+/// `PrintConfigDef::init_fff_params`'s `max_literal` and the declaration's
+/// `ratio_over`, e.g. `overhang_reverse_threshold`): the upper side constrains
+/// the literal form only, because a percent magnitude's absolute equivalent is
+/// only known after Phase-B `get_abs_value(base)`. Enforcing the literal max
+/// against the raw magnitude rejected canonical's own default
+/// `overhang_reverse_threshold = 50%` on a `[0, 10]` mm declaration and aborted
+/// every real 3MF (wayfinder ticket 184).
+#[test]
+fn float_or_percent_literal_max_does_not_cap_a_percent_magnitude() {
+    let registry = registry(BTreeMap::from([(
+        "probe_overhang_threshold".to_owned(),
+        ConfigFieldEntry {
+            field_type: "float_or_percent".to_owned(),
+            min: Some(0.0),
+            max: Some(10.0),
+            ..ConfigFieldEntry::default()
+        },
+    )]));
+
+    for (label, authored) in [
+        (
+            "percent form",
+            ConfigValue::FloatOrPercent {
+                value: 50.0,
+                is_percent: true,
+            },
+        ),
+        ("percent variant", ConfigValue::Percent(50.0)),
+    ] {
+        let mut ingestor = ConfigIngestor::new(&registry);
+        ingestor
+            .ingest_delta(
+                ConfigScope::Global,
+                &HashMap::from([("probe_overhang_threshold".into(), authored)]),
+            )
+            .unwrap();
+        let resolved = resolve_scope_stack(
+            &registry,
+            &ingestor.finish().scoped,
+            &ResolutionTarget::default(),
+            &expansion(),
+        )
+        .unwrap_or_else(|error| {
+            panic!("{label}: a percent magnitude is not capped by the literal max, got {error}")
+        });
+        assert_eq!(
+            resolved.extensions.get("probe_overhang_threshold"),
+            Some(&ConfigValue::FloatOrPercent {
+                value: 50.0,
+                is_percent: true,
+            }),
+            "{label}: the authored magnitude must survive resolution"
+        );
+    }
+
+    // The literal form keeps the cap: 50 mm exceeds the declared 10 mm.
+    let mut ingestor = ConfigIngestor::new(&registry);
+    ingestor
+        .ingest_delta(
+            ConfigScope::Global,
+            &HashMap::from([("probe_overhang_threshold".into(), ConfigValue::Float(50.0))]),
+        )
+        .unwrap();
+    let error = resolve_scope_stack(
+        &registry,
+        &ingestor.finish().scoped,
+        &ResolutionTarget::default(),
+        &expansion(),
+    )
+    .expect_err("a literal value above the declared max must stay rejected");
+    assert_eq!(
+        error,
+        ResolutionError::Application(ConfigResolutionError::OutOfRange {
+            key: "probe_overhang_threshold".into(),
+            value: 50.0,
+            min: Some(0.0),
+            max: Some(10.0),
+            index: None,
+        })
+    );
+}
