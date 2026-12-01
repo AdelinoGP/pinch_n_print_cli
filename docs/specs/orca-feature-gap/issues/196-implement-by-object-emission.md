@@ -1,0 +1,75 @@
+# 196 — Implement by-object emission (the sequential print loop)
+
+Type: task
+Status: open
+Assignee: —
+Blocked by: — (gated by packet `orca-feature-gaps_57_sequential-print-clearance-validation`: its validator must land first; the emission work consumes the same typed config and object order)
+Map: ../map.md
+
+## Question
+
+Implement the emission half of sequential printing that packet
+[`orca-feature-gaps_57_sequential-print-clearance-validation`](../../../spec_packets/orca-feature-gaps_57_sequential-print-clearance-validation/packet.spec.md)
+deliberately deferred: with `print_sequence = "by object"` and an arrangement the
+validator accepts, emit one object instance's **full height** before the next
+starts, at canonical parity.
+
+This ticket is the Rule 9 carrier for packet 57's "no by-object emission"
+divergence. Until it lands, packet 57 fails `print_sequence = "by object"` closed
+after validation (the arrangement is checked, then the slice is rejected with an
+explicit "by-object emission is not implemented" error), so no G-code can
+declare `by object` while printing layer-major.
+
+### Canonical scope (re-derive from the oracle at claim time)
+
+Cite by file + function, never line number. Oracle:
+`D:\slicerProject\pinch_n_print_cli\OrcaSlicerDocumented`.
+
+- **Layer-loop inversion** — `GCode::_do_export` (`src/libslic3r/GCode.cpp`): when
+  `print_sequence == ByObject && !has_wipe_tower`, the outer loop becomes the
+  per-instance ordering and `process_layers` receives a single object's layers;
+  `set_origin(instance.shift)` is applied per instance; the cooling buffer is
+  reset per instance; `m_second_layer_things_done` resets.
+- **Ordering** — the validator writes `ModelInstance::arrange_order`; the emitter
+  sorts by it (`sort_object_instances_by_model_order`). Packet 57 does not persist
+  an `arrange_order` (the port's `MeshIR.objects` order is the only order signal;
+  there is no arrange field). The emission packet must introduce the carrier
+  deliberately — either reuse `MeshIR.objects` order or add an explicit field,
+  and say which.
+- **Inter-object block** — retract or toolchange, rise to `max_layer_z + z_hop`,
+  travel to the plate origin, re-apply first-layer bed/extruder temperatures,
+  emit the `printing_by_object_gcode` template with `current_object_idx`, then
+  descend at the next instance.
+- **Pre-checks** — `Print::validate` rejects smooth timelapse and wrapping
+  detection under by-object; `DynamicPrintConfig::normalize_fdm` forces the prime
+  tower off. Decide each one against the port's actual support (ticket 31 owns
+  `timelapse_type`; `enable_wrapping_detection` has no counterpart here).
+- **Progress/accounting** — `m_layer_count` sums per-instance distinct Z counts;
+  island-level ordering is disabled (`island_level_ordering`); exclude-object
+  flush elision applies only to by-layer.
+
+### In-tree anchors
+
+- The validator and the typed config accessor land with packet 57.
+- The emitter is `DefaultGCodeEmitter` / `DefaultGCodeSerializer`
+  (`crates/slicer-gcode/src/emit.rs`, `serialize.rs`); the layer loop is
+  `run_slice_shared` (`crates/slicer-runtime/src/run.rs`) plus
+  `crates/slicer-runtime/src/layer_executor.rs`.
+- `MeshIR.objects` order is the 3MF `<build>/<item>` order; `ObjectMesh.transform`
+  is identity with placement baked into vertices (`assemble_object`,
+  `crates/slicer-model-io/src/loader.rs`). Re-derive, do not add a transform axis
+  here.
+
+### Authoring obligations
+
+- This is a new IR/loop seam: author a two-file packet
+  (`docs/spec_packets/orca-feature-gaps_<NN>_<slug>/`, number re-derived from
+  disk) under Authoring Rules 1–6, 8, 9 and `docs/22_test_quality.md`, then
+  `/swarm`.
+- Rule 8: a live differential against the installed `orca-slicer.exe` on a
+  two-object scene, per-object ordering, origin travel, and the
+  `printing_by_object_gcode` block; the table goes in the closure record.
+- Resolved when the packet is implemented and a two-object slice emits
+  object-major toolpaths, or the ticket names the reason it cannot.
+
+## Answer
