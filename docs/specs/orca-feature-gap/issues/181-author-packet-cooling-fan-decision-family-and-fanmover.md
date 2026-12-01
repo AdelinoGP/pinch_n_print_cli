@@ -3,7 +3,7 @@
 Type: task
 Status: open
 Assignee: —
-Blocked by: 180
+Blocked by: 180 (resolved 2026-11-30 by packet `orca-feature-gaps_56_cooling-layer-slowdown-and-layer-time-model`; unblocked)
 Packet standard: two-file `docs/spec_packets/orca-feature-gaps_<NN>_<slug>/` (`packet.spec.md` + `implementation-plan.md`), Authoring Rules 1–6, 8, 9 + `docs/22_test_quality.md`.
 Map: ../map.md
 

@@ -2316,18 +2316,48 @@ per-key tier table in
   (arachne two-line winding rule counted per region instead of per island).
   No code has landed; `/swarm` runs off-map.
 
+- [180 — Author packet — layer slowdown and the canonical layer-time model](issues/180-author-packet-cooling-layer-slowdown-and-layer-time-model.md)
+  — **packet authored: `orca-feature-gaps_56_cooling-layer-slowdown-and-layer-time-model`
+  (`status: draft`, 2026-11-30; cold preflight PASS).** Two-file packet
+  (`packet.spec.md` + `implementation-plan.md`, 18 ACs, 6 steps) porting
+  canonical `CoolingBuffer::parse_layer_gcode`'s time model (3D segment length
+  ÷ programmed feedrate; travel/retract/z-hop/G4 counted; `_WIPE` and gated
+  external-perimeter lines non-adjustable; pre-first-extrusion moves zeroed;
+  **no acceleration**) and `calculate_layer_slowdown` /
+  `extruder_range_slow_down_non_proportional` /
+  `new_feedrate_to_reach_time_stretch` (20 iterations, `×1.001` target,
+  strict `>` skip, zero-min proportional arm, min-speed floor), feeding the
+  existing fan curve the post-slowdown total. The finalization view gains
+  travel, retract, speed-profile and annotation accessors (WIT 1.1.0 → 1.2.0);
+  the mutation is composed per-point `SetPointSpeedFactors` (`f_new / base`)
+  because a per-point profile replaces the scalar (ADR-0052) and the
+  classifier writes profiles before part-cooling runs. Keys:
+  `slow_down_for_layer_cooling`, `slow_down_min_speed`,
+  `slow_down_layer_time` (+ canonical `max = 1000`), new
+  `dont_slow_down_outer_wall`. Scope corrections: `slow_down_layers` stays
+  with packet 37 (`GCode::_extrude`, not `CoolingBuffer`); packet 01's
+  AC-10/AC-11 are superseded in substance and Phase 2 (158/160) dissolves it.
+  Rule 9 follow-ups filed: [191](issues/191-fix-retract-unretract-feedrate-units.md)
+  (retract `F` units), [192](issues/192-relax-cooling-slowdown-factor-clamp-and-f-rounding.md)
+  (factor clamp / `F` rounding), [193](issues/193-accumulate-cooling-support-layer-flush.md)
+  (support-layer flush), [194](issues/194-count-skirt-brim-wipe-tower-and-reconciled-travel-in-layer-time.md)
+  (finalization order), [195](issues/195-dont-slow-down-outer-wall-overhang-perimeter-mapping.md)
+  (overhang-perimeter mapping). No code has landed; `/swarm` runs off-map.
+
 ## Not yet specified
 
-- **Part-cooling canonical parity — carried by packets to author
+- **Part-cooling canonical parity — 180 authored, 181 next
   ([161](issues/161-canonical-part-cooling-model.md) reopened and re-resolved
   2026-11-28).** The port's fan curve was found to diverge from canonical (PWM
   floor unit and interpolation truncation — both fixed — plus no layer
   slowdown, no travel in the layer-time model, and an incomplete overhang/role
-  fan family).
-  [180](issues/180-author-packet-cooling-layer-slowdown-and-layer-time-model.md)
-  (slowdown + layer-time model) and
+  fan family). [180](issues/180-author-packet-cooling-layer-slowdown-and-layer-time-model.md)
+  is **resolved 2026-11-30** by packet
+  `orca-feature-gaps_56_cooling-layer-slowdown-and-layer-time-model` (`draft`),
+  which ports the canonical layer-time model and slowdown and files 191–195
+  for its recorded divergences.
   [181](issues/181-author-packet-cooling-fan-decision-family-and-fanmover.md)
-  (fan-decision family + FanMover, blocked by 180) author the packets;
+  (fan-decision family + FanMover) is now unblocked and authors packet 57;
   [182](issues/182-audit-direct-implemented-tickets-for-canonical-equivalence.md)
   audits the other direct-implemented tickets under Rule 8.
 
