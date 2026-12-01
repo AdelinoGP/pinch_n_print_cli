@@ -153,10 +153,14 @@ anchors (a retract lands after the wrong entity); a test must pin that.
    `INTER_OBJECT_LIFT_MM = 5.0`, recorded divergence (canonical lifts to the running
    `m_max_layer_z` plus the **incoming** filament's per-filament `z_hop`; carrier 199).
 3. `Move { x: next_start.x, y: next_start.y, z: None, f: travel_feedrate }`, where
-   `next_start` is the first point of the next instance's first entity. There is no
-   plate origin to travel to: `set_origin` is **not** ported, because placement is
-   baked into vertices and every coordinate is world mm (canonical's
-   `travel_to(Point(0,0))` is a frame-relative target with no counterpart).
+   `next_start` is the **world-space XY bounding-box centre of the next instance** —
+   the faithful analogue of canonical's target (see § Deviations item 3: canonical
+   `travel_to(Point(0,0))` after `set_origin(instance.shift)` lands on the instance
+   frame origin, which OrcaSlicer's 3MF loader recentres onto the placed bbox;
+   measured 2026-12-01 on the installed binary with cubes and an asymmetric
+   triangle). Compute it from `ObjectMesh` (mesh vertices through
+   `ObjectMesh::transform`, the same world-placement routine
+   `ObjectMesh::world_z_extent` uses), not from a first path point.
 4. `Raw(";OBJECT:<object id>")` — a PnP-only marker, recorded divergence, used by the
    tests and harmless to OrcaSlicer's reader. It is emitted at the start of **every
    non-empty instance, including the first** (clarified 2026-12-01; see
@@ -194,19 +198,29 @@ per-layer progress events.
    ordered arbitrarily upstream; `MeshIR.objects` order is strictly deterministic,
    which is the better answer under Rule 4.)
 2. **No `set_origin`.** World coordinates. Canonical's inter-object travel target is
-   literally `GCodeWriter`/`GCode::travel_to(Point(0, 0))` in the *incoming*
-   instance's re-based frame — `set_origin(instance.shift)` runs **before** the
-   transition — so it resolves to that instance's placement origin, not the plate's
-   `(0, 0)`. The port bakes placement into vertices and stores no per-instance
-   shift, so the deliberate target is the next instance's first extrusion point
-   (strictly fewer moves than an origin visit). Recorded.
+   literally `GCode::travel_to(Point(0, 0))` in the *incoming* instance's re-based
+   frame — `set_origin(instance.shift)` runs **before** the transition — so it
+   resolves to that instance's frame origin. OrcaSlicer's 3MF loader recentres each
+   object's geometry onto its bounding box and carries the placement in `shift`, so
+   on the installed binary the emitted target is the **placed instance's XY
+   bounding-box centre** (measured 2026-12-01: `G1 X110 Y10` for a cube spanning
+   x 100–120, y 0–20; `G1 X120 Y5` for a triangle spanning x 100–140, y 0–10 — the
+   bbox centre, not the centroid and not the first path point). This port bakes
+   placement into world-space geometry and stores no instance origin, so it computes
+   the same target as the next instance's world-space XY bbox centre (from
+   `ObjectMesh::transform`-placed vertices). Parity target; the divergence is the
+   frame bookkeeping, not the emitted move.
 3. **Inter-object completeness** (temperatures, `printing_by_object_gcode`,
    per-tool `z_hop`, M624) — carrier
    [199](../../specs/orca-feature-gap/issues/199-inter-object-block-completeness.md).
    Canonical's lift is `m_max_layer_z + z_hop` where `m_max_layer_z` is the **running
    max over everything printed so far** (monotone across instances) and `z_hop` is
    the **incoming** filament's per-filament value — not a per-tool max and not the
-   next object's height. This port substitutes the `INTER_OBJECT_LIFT_MM` constant.
+   next object's height. Measured on the installed binary (2026-12-01): the
+   boundary lifts are small — a 0.4 mm retract/wipe lift to `layer_z + 0.4`, then
+   the travel at `max_layer_z + 0.8` (the A1 preset's `z_hop`) — against this
+   port's `INTER_OBJECT_LIFT_MM = 5.0` constant. Recorded (carrier 199 owns the
+   real `z_hop` read).
    Also canonical brackets the transition with `m_enable_cooling_markers = false` and
    an avoid-crossing-perimeters one-shot toggle; the port's travel planner has no
    counterpart.
@@ -285,9 +299,10 @@ Emitter-level fixtures live in a new `crates/slicer-gcode/tests/by_object_emissi
 - **AC-3** Inter-object block. With the previous instance's last tool equal to the
   next instance's first tool, the block starts with a `Retract`; with different
   tools it starts with a `ToolChange`; either way it contains a Z move to
-  `max_printed_z + 5.0`, a travel to the next instance's first point (not `(0, 0)`),
-  and the `;OBJECT:` marker, in that order. `cargo test -p slicer-gcode --test
-  by_object_emission_tdd -- inter_object_block`
+  `max_printed_z + 5.0`, a travel to the next instance's world-space XY
+  bounding-box centre (canonical's instance origin as loaded — not `(0, 0)`, not
+  the first extrusion point), and the `;OBJECT:` marker, in that order. `cargo test
+  -p slicer-gcode --test by_object_emission_tdd -- inter_object_block`
 - **AC-4** Tool-rotation reset. A two-instance fixture whose cross-layer rotation
   would chain tool A→B across the boundary must, under by-object, start the second
   instance with its own first tool and emit no rotation-induced tool change at the
@@ -384,3 +399,28 @@ are packet-defect fixes; neither changes scope.
 
 Also corrected as a stale ledger fact: `Depends on` named packet 57 as `draft`; it is
 `status: implemented` as of 2026-12-01.
+
+3. **Inter-object travel target (2026-12-01, after the Rule 8 OrcaSlicer-side
+   evidence run).** The design note originally targeted "the first point of the next
+   instance's first entity" and recorded canonical's `travel_to(Point(0, 0))` as a
+   frame-relative target "with no counterpart". The installed OrcaSlicer 2.5.1
+   disproves the premise: the emitted travel is the placed instance's **XY
+   bounding-box centre** (`G1 X110 Y10` for a cube spanning x 100–120 / y 0–20;
+   `G1 X120 Y5` for an asymmetric triangle spanning x 100–140 / y 0–10 — bbox centre,
+   not the centroid, not a first path point), i.e. canonical's instance frame origin,
+   which Orca's 3MF loader recentres onto the bbox while carrying placement in
+   `shift`. The port has the same quantity derivable (`ObjectMesh` world-placement
+   vertices), so the target is now the next instance's world-space XY bbox centre —
+   parity, not divergence. AC-3's expected target was amended accordingly. Evidence:
+   `target/scratch/orca-diff-58/case2_block.txt`, `out/asym_byobject/plate_1.gcode`.
+4. **AC-8 is a port-internal mode-gating invariant, not a canonical-equality
+   claim.** The Rule 8 evidence run shows the installed OrcaSlicer's single-object
+   `by object` and `by layer` outputs are **not** byte-identical (config aside): the
+   machine templates wrap `time_lapse_gcode` and `machine_end_gcode` in
+   `{if print_sequence != "by object"}` (by-layer carries 100 per-layer timelapse
+   blocks, by-object zero), the cooling feedrates differ because the layer-time
+   model counts those blocks, and `M73 P/R` placement differs. Those deltas map to
+   carriers [199](../../specs/orca-feature-gap/issues/199-inter-object-block-completeness.md),
+   [200](../../specs/orca-feature-gap/issues/200-per-instance-cooling-layer-time.md),
+   tickets 180/181's cooling family, and ticket 201 (filed for the template
+   conditionals). Do not "fix" AC-8 to match Orca without landing those carriers.
