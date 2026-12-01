@@ -114,12 +114,14 @@ clearance validator).
 
 ## Answer
 
-**Scope ruled validation-only (2026-11-30); packet authored and preflight
-PASS.** Packet:
+**Scope: by-object emission is part of the feature (ruled 2026-12-01; the earlier
+"validation only" framing is retired).** This ticket's validation half is packet
 [`orca-feature-gaps_57_sequential-print-clearance-validation`](../../../spec_packets/orca-feature-gaps_57_sequential-print-clearance-validation/packet.spec.md)
 (`packet.spec.md` + `implementation-plan.md`, `status: draft`), preflight PASS on
-all 11 checklist items at commit `71b44bd1` after two cold review rounds. Number 57
-was derived from disk at authoring time.
+all 11 checklist items at commit `71b44bd1` after two cold review rounds. The
+emission half is
+[196](196-implement-by-object-emission.md). Number 57 was derived from disk at
+authoring time.
 
 ### What the packet decides
 

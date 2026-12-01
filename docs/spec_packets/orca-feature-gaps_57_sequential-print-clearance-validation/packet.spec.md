@@ -18,9 +18,11 @@ accepts still fails closed rather than emit a layer-major toolpath labelled
 ## Why
 
 Ticket [124](../../specs/orca-feature-gap/issues/124-author-packet-sequential-printing-and-toolhead-clearance.md)
-received its scope ruling on 2026-11-30: **validation only**. Canonical reads
-`nozzle_height` and the three `extruder_clearance_*` keys in one function guarding
-one mode, `print_sequence == PrintSequence::ByObject`
+was split on 2026-12-01: this packet is the **validation half** of sequential
+printing, and by-object **emission** is the second half
+([196](../../specs/orca-feature-gap/issues/196-implement-by-object-emission.md)).
+Canonical reads `nozzle_height` and the three `extruder_clearance_*` keys in one
+function guarding one mode, `print_sequence == PrintSequence::ByObject`
 (`Print::sequential_print_clearance_valid`, `src/libslic3r/Print.cpp`). This port
 has none of it. Measured in source (excluding docs, tests, `target`): `nozzle_height`
 and the three `extruder_clearance_*` keys have **zero** occurrences; `print_sequence`

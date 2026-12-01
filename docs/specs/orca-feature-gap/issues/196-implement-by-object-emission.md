@@ -1,10 +1,19 @@
 # 196 — Implement by-object emission (the sequential print loop)
 
 Type: task
-Status: open
-Assignee: —
+Status: claimed
+Assignee: wayfinder session (2026-12-01)
 Blocked by: — (gated by packet `orca-feature-gaps_57_sequential-print-clearance-validation`: its validator must land first; the emission work consumes the same typed config and object order)
 Map: ../map.md
+
+## Ruling (2026-12-01)
+
+**By-object emission is required; "validation only" is not an accepted scope.**
+Packet 57's fail-closed rejection is a staging device, not the destination. This
+ticket is the feature's second half: with `print_sequence = "by object"` and a
+validated arrangement, the slice must emit one object instance's full height before
+the next, at canonical parity. This ticket's first act is authoring its two-file
+packet.
 
 ## Question
 

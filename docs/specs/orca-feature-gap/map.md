@@ -574,12 +574,13 @@ per-key tier table in
   [124 — Author packet — sequential printing (print-by-object) and toolhead
   clearance validation](issues/124-author-packet-sequential-printing-and-toolhead-clearance.md)
   owns the feature; tickets 76 and 86 carry a note to fold their keys in when
-  claimed. **Ruled 2026-11-30 (ticket 124): validation-only.** The packet is
-  `orca-feature-gaps_57_sequential-print-clearance-validation` — a host-side
-  pre-slice gate, packet 05's exclusion test stays separate, and by-object
-  *emission* is [196](issues/196-implement-by-object-emission.md). Valid arrangements
-  fail closed until 196 lands, so no G-code declares `by object` while printing
-  layer-major. Do not declare these keys outside packet 57's design.
+  claimed. **Ruled 2026-12-01: by-object emission is required — "validation only"
+  is not an accepted scope.** The feature has two halves: packet
+  `orca-feature-gaps_57_sequential-print-clearance-validation` (the pre-slice
+  clearance gate, which fails closed on a valid arrangement until the second half
+  lands) and [196](issues/196-implement-by-object-emission.md) (object-major
+  emission, the loop inversion). Packet 05's exclusion test stays separate. Do not
+  treat the fail-closed interim as the destination.
 - **The queue is only as complete as its source — ticket 123 measured it
   (2026-11-27).** Ticket 30 found two keys canonical's flush path reads
   (`flush_multiplier_fast`, `prime_volume_mode`) and ticket 33 four more, all
@@ -2349,9 +2350,12 @@ per-key tier table in
   (overhang-perimeter mapping). No code has landed; `/swarm` runs off-map.
 
 - [124 — Author packet — sequential printing (print-by-object) and toolhead clearance validation](issues/124-author-packet-sequential-printing-and-toolhead-clearance.md)
-  — **scope ruled validation-only (2026-11-30); packet
+  — **feature scope includes by-object emission (ruled 2026-12-01); the earlier
+  "validation only" framing is retired.** Two halves: packet
   `orca-feature-gaps_57_sequential-print-clearance-validation` authored
-  (`status: draft`), cold preflight PASS after two rounds.** The validator is
+  (`status: draft`), cold preflight PASS after two rounds, and
+  [196](issues/196-implement-by-object-emission.md) for the object-major emission
+  loop. The validator is
   host-side in `run_slice_shared` beside `validate_printable_height`, not a
   `PrePass::MeshAnalysis` module: the verdict's only consumer is the abort path, a
   mesh-analysis guest gets object ids plus `object-bounds` / `raycast-z-down` /
