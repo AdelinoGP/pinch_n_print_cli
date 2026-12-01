@@ -129,7 +129,8 @@ step as written.
   - old→new index map; remap `tool_changes`, `z_hops`, `retracts`, `annotations`;
     drop an anchor that points past the kept set (never clamp); `annotations` whose
     anchor entity was removed are dropped (annotation rules amended:
-    `packet.spec.md` § Deviations items 5 and 8);
+    `packet.spec.md` § Deviations items 5 and 8; row-end retract/z-hop copy:
+    item 10);
   - filter `travel_moves` and `speed_profiles` by kept `entity_id`;
   - omit a row with no kept entity;
   - reset the cross-layer tool rotation carry per instance (apply

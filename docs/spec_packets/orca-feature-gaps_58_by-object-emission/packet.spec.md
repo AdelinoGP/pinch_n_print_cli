@@ -123,9 +123,10 @@ For object `o` and layer row `r`:
   relative order (path optimisation already ordered them; do not re-sort);
 - build an old-index → new-index map and **remap** `tool_changes[*].after_entity_index`,
   `z_hops[*].after_entity_index`, `retracts[*].after_entity_index`,
-  `annotations[*]` (amended — see § Deviations items 5 and 8: removed-entity
-  anchors are dropped, trailing anchors re-seated, and the row's first
-  `after_entity_index == 0` annotation is a row-level copy);
+  `annotations[*]` (amended — see § Deviations items 5, 8 and 10: removed-entity
+  anchors are dropped, trailing anchors re-seated, the row's first
+  `after_entity_index == 0` annotation is a row-level copy, and a retract or z-hop
+  at the row's last entity is a row-end motion event copied to every instance);
 - filter `travel_moves` and `speed_profiles` by membership of the kept
   `entity_id`s;
 - copy the row only when it has at least one kept entity; rows with no entity for
@@ -438,7 +439,8 @@ outputs, `case2_block.txt`, `fc_result.txt`).
 Recorded 2026-12-01. Items 1–2 are packet-defect fixes from swarm planning, before
 any implementation dispatch; item 3 is a Rule 8 evidence correction; items 4–6 are
 implementation clarifications; items 7–8 are review-driven behaviour changes (with
-item 9 noting the same round's smaller fixes). None changes scope.
+item 9 noting the same round's smaller fixes); items 10–11 are from review round 3
+(one behaviour change, one recorded gap). None changes scope.
 
 1. **Step ordering (plan § Ordering).** The plan's original Step 1 removed packet
    57's fail-closed rejection first, contradicting ticket
@@ -492,8 +494,16 @@ Also corrected as a stale ledger fact: `Depends on` named packet 57 as `draft`; 
    tables), while a **trailing** anchor (`after_entity_index` at/past the row's last
    entity — the production part-cooling fan-off annotation uses `u32::MAX`) is
    re-seated to the kept count so `emit_instance`'s `anchor >= entity_count`
-   trailing classification still fires it; dropping it would leave the part fan on
-   after an object's last entity. `tool_changes`/`z_hops`/`retracts` trailing anchors
+   trailing classification still fires it; dropping it would lose the fan-off for
+   the instances that print that row. Coverage is narrower than "after every
+   object": `PartCooling::run_finalization`
+   (`modules/core-modules/part-cooling/src/lib.rs`) pushes its single `u32::MAX`
+   `M107` on the **global** last row only, so the trailing copy reaches only the
+   instances that print that row — when objects differ in height and the tallest is
+   not printed last, the last instance ends with the part fan on (review round 3,
+   finding F3; unmeasured; carrier
+   [200](../../specs/orca-feature-gap/issues/200-per-instance-cooling-layer-time.md)).
+   `tool_changes`/`z_hops`/`retracts` trailing anchors
    are dropped (AC-2), which is behaviour-preserving because those tables are looked
    up by live entity index. AC-2's "a tool_change anchored past the end is dropped
    rather than clamped" is unchanged.
@@ -545,7 +555,13 @@ Also corrected as a stale ledger fact: `Depends on` named packet 57 as `draft`; 
    follow that entity; anchors on removed entities are still dropped.
    The rule rests on a producer contract: `PartCooling::run_finalization`
    (`modules/core-modules/part-cooling/src/lib.rs`) pushes exactly one layer-duty
-   annotation per row via `push_fan_speed` **before** any overhang bump/restore. Its
+   annotation per row via `push_fan_speed` **before** any overhang bump/restore, so
+   in a multi-entity row the first anchor-0 annotation is the layer duty
+   (single-entity rows can carry a path-optimization comment first —
+   `; path-optimization layer …`, pushed by the `Layer::PathOptimization` commit in
+   `crates/slicer-runtime/src/layer_executor.rs` at the end-of-layer anchor, which is
+   `0` there, before part-cooling runs; harmless, since such a row reaches exactly
+   one instance; review round 3, finding F4). Its
    overhang-fan bump lands at anchor 0 when the bridge run starts at row index 0 or
    1, so the round-1 rule ("every anchor-0 annotation is row-level") leaked that
    bump across objects. Round-2 reproduction: row `[a:OuterWall, a:BridgeInfill,
@@ -563,3 +579,38 @@ Also corrected as a stale ledger fact: `Depends on` named packet 57 as `draft`; 
    AC-2's past-the-end one. Count correction: the fix-wave commit message said
    "2 new tests + 2 extended"; the file gained 4 new tests with `side_table_remap`
    extended — 9 → 13 `#[test]` functions in `by_object_emission_tdd`.
+10. **Row-end motion events copy to every instance (ruled 2026-12-01, review
+    round 3).** The `Layer::PathOptimization` commit
+    (`crates/slicer-runtime/src/layer_executor.rs`) anchors its deferred layer-change
+    retract and z-hop at the row's last entity index (`ordered_entities.len() - 1`) —
+    a live index, not a trailing one — so the partition attributed them to whichever
+    object owned that entity, and every other instance changed layer with no retract
+    and no lift (review finding F1, severity medium; measured on a two-cube by-object
+    slice: `E-` retract lines 2 vs 198 and `G0 Z` hops 3 vs 198 across the
+    instances, where by-layer emits one block per row). Ruled: a `retracts` or
+    `z_hops` entry anchored at the row's last entity is a **row-end motion event**,
+    copied into every instance's copy of the row and re-seated at that copy's last
+    kept entity. `tool_changes` and `annotations` at that anchor keep their existing
+    rules (AC-2's `side_table_remap` pins the tool-change drop; item 5 covers
+    annotations); `travel_moves` are **not** copied — the deferred travel's target is
+    one object's geometry (measured `X100.225 Y0.225`, inside cube#1 on a two-cube
+    scene), and the by-layer run already exhibits that pre-existing quirk. Canonical
+    retracts and lifts on every layer change per object (`GCode::change_layer`,
+    `src/libslic3r/GCode.cpp`). Pinned by
+    `layer_change_retract_and_zhop_reach_every_instance`
+    (`crates/slicer-gcode/tests/by_object_emission_tdd.rs`).
+11. **Cross-boundary fan bumps follow their anchored entity (recorded, carrier
+    200).** Review finding F2 (severity low/medium, measured with an emitter probe):
+    row `[a:OuterWall, b:BridgeInfill, b:OuterWall]` with
+    `[M106 S100@0, M106 S255@0, M106 S100@1]` — part-cooling's overhang bump is
+    anchored at `run_start - 1` ("after entity k−1" really means "before entity k"),
+    so the partition gives it to the owner of the *previous* entity: A receives the
+    bump without its restore, and B's bridge runs at the layer duty. The symmetric
+    case (a restore at an object boundary) wants the opposite side, so no anchor-side
+    rule can fix both without an intent marker in the annotation model. Recorded
+    under carrier
+    [200](../../specs/orca-feature-gap/issues/200-per-instance-cooling-layer-time.md)
+    (per-instance cooling owns per-object fan semantics; canonical resets the cooling
+    buffer per instance). Pinned by `bridge_bump_owner_follows_the_anchored_entity`
+    (`crates/slicer-gcode/tests/by_object_emission_tdd.rs`) — a pin of the recorded
+    behaviour, not an endorsement of it. Frequency on real models: unmeasured.

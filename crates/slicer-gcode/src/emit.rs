@@ -2119,7 +2119,7 @@ fn first_emitting_instance(
 enum AnchorRemap {
     /// The anchored entity belongs to this object; emit the anchor here.
     Kept(u32),
-    /// The anchor sat at or past the row's last entity — production's
+    /// The anchor sat **past** the row's last entity — production's
     /// "trailing" position (`after_entity_index = u32::MAX`, e.g. the
     /// part-cooling module's fan-off annotation). Re-seated just past the kept
     /// set, which keeps it trailing; it is never clamped onto a kept entity.
@@ -2182,7 +2182,9 @@ pub enum SharedEntities {
 /// whatever entity now occupies that index in object A's row. Anchors that land
 /// on an entity this object does not own are dropped, never clamped — a clamp
 /// would move the anchor onto an unrelated entity, which is the same aliasing
-/// defect spelled differently.
+/// defect spelled differently. The two row-level exceptions below (the first
+/// anchor-0 annotation, and a row-end retract or z-hop) are row events, not
+/// another object's path, so they are copied instead of dropped.
 ///
 /// The one exception is a **row-level** annotation: the **first** annotation of
 /// the row whose `after_entity_index` is `0` means "after this row's first
@@ -2224,6 +2226,34 @@ pub enum SharedEntities {
 /// always the duty. A future module that pushes a non-duty anchor-0 annotation
 /// first, or a producer that reorders a row's annotations, invalidates this
 /// rule: revisit it then, don't widen it.
+///
+/// **Row-end motion events.** A `retracts` or `z_hops` entry whose
+/// `after_entity_index` is the row's **last** entity
+/// (`ordered_entities.len() - 1`) is a row-level *layer-change* retract or
+/// lift, not an entity-specific one: the
+/// `LayerStageCommit::PathOptimization` arm of `apply`
+/// (`crates/slicer-runtime/src/layer_executor.rs`) stamps the deferred
+/// retract/z-hop queue with exactly that end-of-layer anchor, because the
+/// producer carries no anchor of its own (ADR-0020). Attributed through the
+/// ordinary remap it would fire only in the instance that owns the row's last
+/// entity, and every other instance's export would change layers without
+/// retracting or lifting — canonical retracts and lifts every object at every
+/// layer change (`GCode::change_layer`, `src/libslic3r/GCode.cpp`). The entry is
+/// therefore copied into **every** copy of the row that keeps at least one
+/// entity, re-seated at that copy's last kept entity (`kept_count - 1`); for the
+/// owning instance that is the same index the ordinary remap yields.
+///
+/// Three neighbours deliberately keep their own rules:
+/// - `tool_changes` are never copied: a tool change anchored at the last entity
+///   is entity-specific and stays dropped for non-owners (AC-2's
+///   `side_table_remap` asserts exactly that).
+/// - `annotations` are never copied by this rule; the first anchor-0 annotation
+///   has its own row-level rule above.
+/// - `travel_moves` are never copied: the deferred travel's target lies inside
+///   one object's geometry (it is keyed by `entity_id` and filtered with the
+///   kept entities), and a copy would send every instance there. The resulting
+///   quirk — each instance now retracts and hops at its row end but does not
+///   travel to the next row's start — is recorded in the packet's Deviations.
 ///
 /// `travel_moves`, `speed_profiles` and `support_entity_identities` are keyed by
 /// `PrintEntity::entity_id`, so they are filtered by membership in the kept
@@ -2278,6 +2308,18 @@ pub fn partition_instance_rows(
             None => AnchorRemap::Trailing(kept_count),
         };
 
+        // Row-end motion event (packet 58 review finding F1). The
+        // `LayerStageCommit::PathOptimization` arm of `apply`
+        // (`crates/slicer-runtime/src/layer_executor.rs`) anchors every deferred
+        // retract and z-hop at `ordered_entities.len() - 1`; under by-object
+        // that reads as "whichever object owns the row's last entity", but the
+        // event is the row's layer-change retract/lift, so each instance's copy
+        // carries it re-seated at its own last kept entity. `kept` is non-empty
+        // (checked above), and if the row's last entity is kept it is the last
+        // kept entity, so this agrees with `remap` for the owner.
+        let row_last = (layer.ordered_entities.len() - 1) as u32;
+        let last_kept = kept_count - 1;
+
         let tool_changes = layer
             .tool_changes
             .iter()
@@ -2296,24 +2338,40 @@ pub fn partition_instance_rows(
         let z_hops = layer
             .z_hops
             .iter()
-            .filter_map(|zh| match remap(zh.after_entity_index) {
-                AnchorRemap::Kept(after_entity_index) => Some(slicer_ir::ZHop {
-                    after_entity_index,
-                    hop_height: zh.hop_height,
-                }),
-                AnchorRemap::Trailing(_) | AnchorRemap::Removed => None,
+            .filter_map(|zh| {
+                if zh.after_entity_index == row_last {
+                    return Some(slicer_ir::ZHop {
+                        after_entity_index: last_kept,
+                        hop_height: zh.hop_height,
+                    });
+                }
+                match remap(zh.after_entity_index) {
+                    AnchorRemap::Kept(after_entity_index) => Some(slicer_ir::ZHop {
+                        after_entity_index,
+                        hop_height: zh.hop_height,
+                    }),
+                    AnchorRemap::Trailing(_) | AnchorRemap::Removed => None,
+                }
             })
             .collect();
 
         let retracts = layer
             .retracts
             .iter()
-            .filter_map(|retract| match remap(retract.after_entity_index) {
-                AnchorRemap::Kept(after_entity_index) => Some(slicer_ir::TravelRetract {
-                    after_entity_index,
-                    ..retract.clone()
-                }),
-                AnchorRemap::Trailing(_) | AnchorRemap::Removed => None,
+            .filter_map(|retract| {
+                if retract.after_entity_index == row_last {
+                    return Some(slicer_ir::TravelRetract {
+                        after_entity_index: last_kept,
+                        ..retract.clone()
+                    });
+                }
+                match remap(retract.after_entity_index) {
+                    AnchorRemap::Kept(after_entity_index) => Some(slicer_ir::TravelRetract {
+                        after_entity_index,
+                        ..retract.clone()
+                    }),
+                    AnchorRemap::Trailing(_) | AnchorRemap::Removed => None,
+                }
             })
             .collect();
 

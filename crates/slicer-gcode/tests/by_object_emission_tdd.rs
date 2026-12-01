@@ -48,6 +48,16 @@
 //!   rule, not a dead guard, is what keeps a by-object multi-tool run alive.
 //! - Review ruling 3 `opening_pressure_advance_uses_first_instance_tool`: the
 //!   header pressure advance names the first emitting instance's tool.
+//! - Review finding F1
+//!   `layer_change_retract_and_zhop_reach_every_instance`: a row-end retract or
+//!   z-hop — the `Layer::PathOptimization` commit's deferred layer-change
+//!   motion — reaches every instance, re-seated at that instance's own last
+//!   kept entity (canonical `GCode::change_layer`).
+//! - Review finding F2 pin `bridge_bump_owner_follows_the_anchored_entity`: a
+//!   part-cooling bump anchored at `run_start - 1` stays with the previous
+//!   entity's owner, so a bump can cross instances. This is the **recorded**
+//!   deviation (packet § Deviations item 11, carrier ticket 200), pinned so a
+//!   future fix must change it deliberately.
 //!
 //! All fixtures are hand-built `Vec<LayerCollectionIR>`; no slice runs.
 
@@ -2041,5 +2051,338 @@ fn opening_pressure_advance_uses_first_instance_tool() {
         vec!["M900 K0.0400", "M900 K0.0900"],
         "the header must name the first emitting instance's tool (T0, 0.04), \
          then the boundary tool change to T1 (0.09)"
+    );
+}
+
+// ============================================================================
+// Review finding F1 — the layer-change retract and z-hop reach every instance
+// ============================================================================
+
+/// Review finding F1 (measured on a real two-cube by-object slice: cube #1's
+/// export carried two `E-` retract lines and three `G0 Z` hops, cube #0's 198
+/// of each, one block per row). The `LayerStageCommit::PathOptimization` arm of
+/// `apply` (`crates/slicer-runtime/src/layer_executor.rs`) stamps every
+/// deferred retract and z-hop with the **live** end-of-layer anchor
+/// `ordered_entities.len() - 1`, so the partition attributed the layer-change
+/// retract/lift to whichever object owned the row's last entity and dropped it
+/// for every other instance. Canonical retracts and lifts every object on every
+/// layer change (`GCode::change_layer`, `src/libslic3r/GCode.cpp`), so the entry
+/// is a row-level motion event: each instance's copy of the row carries it,
+/// re-seated at that copy's last kept entity.
+///
+/// Falsified by: the row-end retract/z-hop staying with the owner of the row's
+/// last entity (object A's partition tables are empty and its emitted segment
+/// has no `E-`/hop); a copy seated at anchor 0 instead of object A's last kept
+/// entity (the retract/hop would precede A's second entity move); a copy that
+/// leaks the `tool_change` anchored at the same index (object A would emit a
+/// `T1` it never authored); or a partition that changes the unpartitioned
+/// stream (the by-layer control would then carry two retracts/hops).
+#[test]
+fn layer_change_retract_and_zhop_reach_every_instance() {
+    let mut first_row = row(
+        0,
+        0.2,
+        vec![
+            entity(OBJECT_A, 101, 10.0, 0.2, 0),
+            entity(OBJECT_A, 102, 11.0, 0.2, 0),
+            entity(OBJECT_B, 201, 20.0, 0.2, 0),
+        ],
+    );
+    // Exactly what the `Layer::PathOptimization` commit defers for a layer
+    // change, all stamped with the row's last entity index (2).
+    first_row.retracts = vec![TravelRetract {
+        after_entity_index: 2,
+        length: 0.8,
+        speed: 40.0,
+        ..TravelRetract::default()
+    }];
+    first_row.z_hops = vec![ZHop {
+        after_entity_index: 2,
+        hop_height: 0.4,
+    }];
+    // Anchored at the same row end, but entity-specific: AC-2's
+    // `side_table_remap` already pins that it stays with its owner.
+    first_row.tool_changes = vec![ToolChange {
+        after_entity_index: 2,
+        from_tool: 0,
+        to_tool: 1,
+    }];
+    let rows = vec![
+        first_row,
+        row(
+            1,
+            0.4,
+            vec![
+                entity(OBJECT_A, 103, 10.0, 0.4, 0),
+                entity(OBJECT_B, 202, 20.0, 0.4, 1),
+            ],
+        ),
+    ];
+    let instance_ids = [OBJECT_A, OBJECT_B];
+
+    // Partition level: the anchor is what the rule is about.
+    let a_rows = partition_instance_rows(&rows, OBJECT_A, &instance_ids, SharedEntities::Excluded);
+    assert_eq!(a_rows.len(), 2, "object A prints both rows");
+    assert_eq!(
+        a_rows[0].retracts,
+        vec![TravelRetract {
+            after_entity_index: 1,
+            length: 0.8,
+            speed: 40.0,
+            ..TravelRetract::default()
+        }],
+        "the row-end retract is re-seated at object A's last kept entity (index 1), \
+         not dropped as another object's anchor"
+    );
+    assert_eq!(
+        a_rows[0].z_hops,
+        vec![ZHop {
+            after_entity_index: 1,
+            hop_height: 0.4,
+        }],
+        "the row-end z-hop is re-seated at object A's last kept entity (index 1)"
+    );
+    assert!(
+        a_rows[0].tool_changes.is_empty(),
+        "the tool_change anchored at the same row end must not be copied: got {:?}",
+        a_rows[0].tool_changes
+    );
+
+    let b_rows = partition_instance_rows(&rows, OBJECT_B, &instance_ids, SharedEntities::Excluded);
+    assert_eq!(b_rows.len(), 2, "object B prints both rows");
+    assert_eq!(
+        b_rows[0].retracts,
+        vec![TravelRetract {
+            after_entity_index: 0,
+            length: 0.8,
+            speed: 40.0,
+            ..TravelRetract::default()
+        }],
+        "object B owns the row's last entity, so the retract lands at its kept index 0"
+    );
+    assert_eq!(
+        b_rows[0].z_hops,
+        vec![ZHop {
+            after_entity_index: 0,
+            hop_height: 0.4,
+        }],
+        "object B's z-hop stays at its kept index 0"
+    );
+    assert_eq!(
+        b_rows[0].tool_changes,
+        vec![ToolChange {
+            after_entity_index: 0,
+            from_tool: 0,
+            to_tool: 1,
+        }],
+        "the tool_change stays with its owner (entity-specific, never copied)"
+    );
+
+    // Emitter level: both instances actually emit the deferred motion. The
+    // fixture's retract is the only one with speed 40 (the inter-object block's
+    // boundary retract uses the config's 2.0 mm / 2400 mm/s), so the filter
+    // isolates the row-end event.
+    let gcode = emitter("by object")
+        .emit_gcode_for(&rows, &[object(OBJECT_A), object(OBJECT_B)])
+        .expect("by-object emission");
+    let commands = &gcode.commands;
+    let b_marker = index_of_raw(commands, ";OBJECT:obj-b");
+    let (a_segment, b_segment) = (&commands[..b_marker], &commands[b_marker..]);
+
+    let row_end_retracts = |segment: &[GCodeCommand]| -> Vec<(f32, f32)> {
+        retracts(segment)
+            .into_iter()
+            .filter(|(_, speed)| *speed == 40.0)
+            .collect()
+    };
+    assert_eq!(
+        row_end_retracts(a_segment),
+        vec![(0.8, 40.0)],
+        "object A's export must carry the layer-change retract"
+    );
+    assert_eq!(
+        row_end_retracts(b_segment),
+        vec![(0.8, 40.0)],
+        "object B's export must carry the layer-change retract too"
+    );
+
+    // Z-only moves: the z-hop is a pair (up to `row z + hop` = 0.6, back down to
+    // the row's Z after the tool change), and object A's segment adds the
+    // inter-object lift (pinned by `inter_object_block`).
+    let z_only_moves = |segment: &[GCodeCommand]| -> Vec<f32> {
+        segment
+            .iter()
+            .filter_map(|command| match command {
+                GCodeCommand::Move {
+                    x: None,
+                    y: None,
+                    z: Some(z),
+                    ..
+                } => Some(*z),
+                _ => None,
+            })
+            .collect()
+    };
+    let hop_z = 0.2_f32 + 0.4_f32;
+    let hop_ups = |segment: &[GCodeCommand]| -> usize {
+        z_only_moves(segment)
+            .into_iter()
+            .filter(|z| *z == hop_z)
+            .count()
+    };
+    assert_eq!(
+        hop_ups(a_segment),
+        1,
+        "object A's export must hop once, after its own row end; got {:?}",
+        z_only_moves(a_segment)
+    );
+    assert_eq!(
+        hop_ups(b_segment),
+        1,
+        "object B's export must hop once, at its own row end; got {:?}",
+        z_only_moves(b_segment)
+    );
+
+    // Positional proof of the re-seat: on object A the retract and hop follow
+    // A's **second** (last kept) entity move, not its first.
+    let a_last_kept_entity_move = a_segment
+        .iter()
+        .position(|command| matches!(command, GCodeCommand::Move { x: Some(x), .. } if *x == 11.0))
+        .expect("object A's second entity must emit a move at x = 11");
+    let a_row_end_retract = a_segment
+        .iter()
+        .position(
+            |command| matches!(command, GCodeCommand::Retract { speed, .. } if *speed == 40.0),
+        )
+        .expect("object A's segment must carry the row-end retract");
+    assert!(
+        a_row_end_retract > a_last_kept_entity_move,
+        "the retract must be re-seated at anchor 1 (after A's last kept entity), \
+         not at anchor 0"
+    );
+    let a_row_end_hop = a_segment
+        .iter()
+        .position(|command| {
+            matches!(command, GCodeCommand::Move { x: None, y: None, z: Some(z), .. } if *z == hop_z)
+        })
+        .expect("object A's segment must carry the row-end hop");
+    assert!(
+        a_row_end_hop > a_last_kept_entity_move,
+        "the z-hop must be re-seated at anchor 1 (after A's last kept entity), \
+         not at anchor 0"
+    );
+
+    assert!(
+        tool_changes(a_segment).is_empty(),
+        "object A must not emit the tool_change anchored on object B's entity; got {:?}",
+        tool_changes(a_segment)
+    );
+    assert_eq!(
+        tool_changes(b_segment),
+        vec![(0, 0, 1)],
+        "object B keeps the tool_change anchored on its own entity, once"
+    );
+
+    // Negative control: the unpartitioned by-layer stream is unchanged — the
+    // same fixture still emits exactly one retract and one z-hop.
+    let by_layer = emitter("by layer")
+        .emit_gcode_for(&rows, &[object(OBJECT_A), object(OBJECT_B)])
+        .expect("by-layer emission");
+    assert_eq!(
+        retracts(&by_layer.commands),
+        vec![(0.8, 40.0)],
+        "by-layer must carry the fixture's single row-end retract, unchanged"
+    );
+    assert_eq!(
+        z_only_moves(&by_layer.commands),
+        vec![hop_z, 0.2],
+        "by-layer must carry the fixture's single row-end hop pair (up, down), \
+         unchanged"
+    );
+}
+
+// ============================================================================
+// Review finding F2 — a bridge-fan bump follows the previous entity's owner
+// ============================================================================
+
+/// Review finding F2 **pin**, not a celebration. `PartCooling::run_finalization`
+/// (`modules/core-modules/part-cooling/src/lib.rs`) anchors an overhang bridge
+/// bump at `run_start - 1`, which means "after the entity **before** the bridge
+/// run" — i.e. really "before entity `run_start`". The partition's remap reads
+/// the anchor as "after entity k", so the bump goes to the owner of the
+/// previous entity. When the bridge run starts at row index 1 (object B's
+/// `BridgeInfill`), the bump at anchor 0 lands in object A's segment and the
+/// restore at anchor 1 lands in object B's: A runs a bump with no restore, B a
+/// restore with no bump. The symmetric case (a restore on a run end that is
+/// another object's entity) wants the opposite side, so no single anchor-side
+/// rule fixes both without an intent marker. Canonical computes fan state per
+/// object (the `CoolingBuffer` is reset per instance,
+/// `src/libslic3r/GCode.cpp`), and carrier ticket 200
+/// (`docs/specs/orca-feature-gap/issues/200-per-instance-cooling-layer-time.md`)
+/// owns the real fix. This test records today's behaviour — packet § Deviations
+/// item 11 — so that fix has to change it deliberately.
+///
+/// Falsified by: any change that routes the bump or the restore differently
+/// (for example a per-instance cooling model). That failure is the intended
+/// signal: update this pin together with the deviation, not around it.
+#[test]
+fn bridge_bump_owner_follows_the_anchored_entity() {
+    let mut source = row(
+        0,
+        0.2,
+        vec![
+            entity(OBJECT_A, 101, 10.0, 0.2, 0),
+            role_entity(OBJECT_B, 201, 20.0, 0.2, 0, ExtrusionRole::BridgeInfill),
+            entity(OBJECT_B, 202, 30.0, 0.2, 0),
+        ],
+    );
+    // `PartCooling::run_finalization`'s push order for this row: the layer
+    // duty, then the bridge bump (`run_start - 1 = 0`), then the restore
+    // (`run_end = 1`).
+    source.annotations = vec![
+        LayerAnnotation {
+            after_entity_index: 0,
+            kind: LayerAnnotationKind::Raw("M106 S100".to_string()),
+        },
+        LayerAnnotation {
+            after_entity_index: 0,
+            kind: LayerAnnotationKind::Raw("M106 S255".to_string()),
+        },
+        LayerAnnotation {
+            after_entity_index: 1,
+            kind: LayerAnnotationKind::Raw("M106 S100".to_string()),
+        },
+    ];
+    let rows = vec![source];
+
+    let gcode = emitter("by object")
+        .emit_gcode_for(&rows, &[object(OBJECT_A), object(OBJECT_B)])
+        .expect("by-object emission");
+    let commands = &gcode.commands;
+    let b_marker = index_of_raw(commands, ";OBJECT:obj-b");
+    let (a_segment, b_segment) = (&commands[..b_marker], &commands[b_marker..]);
+
+    assert_eq!(
+        raw_values(a_segment, "M106 S"),
+        vec!["100", "255"],
+        "recorded behaviour: object A carries the layer duty and the bridge bump \
+         (the bump is anchored at run_start - 1 = 0, object A's entity), but not \
+         the restore anchored on object B's bridge entity"
+    );
+    assert_eq!(
+        raw_values(b_segment, "M106 S"),
+        vec!["100", "100"],
+        "recorded behaviour: object B carries the layer duty and the restore \
+         remapped onto its first entity; the bump stayed with object A"
+    );
+    assert!(
+        raw_values(b_segment, "M106 S255").is_empty(),
+        "object B never runs the bridge-fan speed — the deviation is the missing \
+         bump/restore pairing, not a leaked bump"
+    );
+    assert_eq!(
+        raw_values(commands, ";OBJECT:"),
+        vec!["obj-a", "obj-b"],
+        "the annotation rule must not disturb the instance order"
     );
 }
