@@ -184,9 +184,26 @@ fn by_object_clear_pair_slices() {
     ))
     .expect("a validated by-object arrangement must slice");
 
+    // Post-review (2026-12-01): prove the slice took the object-major path, not
+    // merely that it emitted something — packet 58's driver marks each
+    // non-empty instance with `;OBJECT:<id>` (`DefaultGCodeEmitter`'s by-object
+    // driver, `crates/slicer-gcode/src/emit.rs`), so two markers in emission
+    // order are the by-object signature.
+    let markers: Vec<usize> = outcome
+        .gcode_text
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with(";OBJECT:"))
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(
+        markers.len(),
+        2,
+        "a two-object by-object slice must carry one ;OBJECT: marker per instance"
+    );
     assert!(
-        !outcome.gcode_text.is_empty(),
-        "a validated by-object slice must emit G-code"
+        markers[0] < markers[1],
+        "the ;OBJECT: markers must follow MeshIR.objects order"
     );
 }
 

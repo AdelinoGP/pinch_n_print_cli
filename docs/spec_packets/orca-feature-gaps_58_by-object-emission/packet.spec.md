@@ -137,11 +137,14 @@ anchors (a retract lands after the wrong entity); a test must pin that.
 - Carry: `filament_per_tool`, `emitted_layer_count`, the running `max_printed_z`, the
   `filament_used` array, and the tool the previous instance ended on (for the
   toolchange decision).
-- Reset: `prev_role` (a `;TYPE:` marker at the first entity), `e_position` re-bases
-  from the inter-object block's retract/unretract, `last_height_delta` (the first
-  layer's `;HEIGHT:` uses the config's initial layer height), and the cross-layer
-  tool rotation chain — canonical re-plans per object, so `prev_ending_tool` starts
-  fresh per instance.
+- Reset: `prev_role` (a `;TYPE:` marker at the first entity), `last_height_delta`
+  (the first layer's `;HEIGHT:` uses the config's initial layer height), and the
+  cross-layer tool rotation chain — canonical re-plans per object, so
+  `prev_ending_tool` starts fresh per instance.
+- `e_position` is neither reset nor re-based at the boundary: the inter-object
+  block's `Retract` is **not** mirrored into it, because the serializer owns the E
+  accounting and the incoming instance's first extrusion restores the retract, so
+  re-basing would double-count (see § Deviations item 6).
 - `current_tool` is not reset; the toolchange decision uses it, exactly as canonical
   `m_writer.need_toolchange(initial_extruder_id)` does.
 
@@ -225,8 +228,9 @@ per-layer progress events.
    an avoid-crossing-perimeters one-shot toggle; the port's travel planner has no
    counterpart.
 4. **Part-cooling** was computed whole-plate at `PostPass::LayerFinalization` before
-   emission; canonical resets the cooling buffer per instance. The emitted fan
-   duty and slowdown are therefore plate-time-based, not instance-time-based.
+   emission; canonical resets the cooling buffer per instance. Every instance
+   receives its own copy of each row's fan commands (§ Deviations item 8), but the
+   duty and slowdown they carry are plate-time-based, not instance-time-based.
    Carrier [200](../../specs/orca-feature-gap/issues/200-per-instance-cooling-layer-time.md).
 5. **No `ToolOrdering`.** The per-object tool sequence is read from the
    post-`Layer::PathOptimization` `entity.tool_index` and `tool_changes`; the
@@ -310,9 +314,18 @@ Emitter-level fixtures live in a new `crates/slicer-gcode/tests/by_object_emissi
   slicer-gcode --test by_object_emission_tdd -- tool_rotation_resets_per_instance`
 - **AC-5** Prime tower off. In `run_slice_shared`, a by-object print with two objects
   resolves `enable_prime_tower = false` in the default and every per-object config,
-  and the emitted G-code contains no `;TYPE:Prime tower` section and no
-  `MissingToolchangePurge` error. `cargo test -p slicer-runtime --test e2e --
-  by_object_disables_prime_tower`
+  and the emitted G-code contains no `;TYPE:Prime tower` section. `cargo test -p
+  slicer-runtime --test e2e -- by_object_disables_prime_tower`. The consumer half of
+  the claim (no `MissingToolchangePurge`) cannot fail on this single-filament
+  fixture — the wipe-tower module skips every layer without a tool change — so it is
+  pinned at emitter level by `two_tool_boundary_purge_guard_is_off`
+  (`crates/slicer-gcode/tests/by_object_emission_tdd.rs`): a two-object fixture on
+  different tools emits its boundary `ToolChange` and returns `Ok` with
+  `enable_prime_tower = false`, while the same fixture with
+  `enable_prime_tower = true` and no purge returns
+  `Err(GCodeEmitError::MissingToolchangePurge)` — proving the guard is live and the
+  tower-off is what keeps a by-object multi-tool run alive. `cargo test -p
+  slicer-gcode --test by_object_emission_tdd -- two_tool_boundary_purge_guard_is_off`
 - **AC-6** Layer count. A two-instance fixture with 3 and 2 contributing rows emits
   `; total layer number: 5`, `PrintMetadata.layer_count == 5`, and five
   `;LAYER_CHANGE` markers. `cargo test -p slicer-gcode --test by_object_emission_tdd
@@ -420,8 +433,10 @@ outputs, `case2_block.txt`, `fc_result.txt`).
 
 ## Deviations
 
-Recorded at swarm planning (2026-12-01), before any implementation dispatch. Both
-are packet-defect fixes; neither changes scope.
+Recorded 2026-12-01. Items 1–2 are packet-defect fixes from swarm planning, before
+any implementation dispatch; item 3 is a Rule 8 evidence correction; items 4–6 are
+implementation clarifications; items 7–8 are review-driven behaviour changes (with
+item 9 noting the same round's smaller fixes). None changes scope.
 
 1. **Step ordering (plan § Ordering).** The plan's original Step 1 removed packet
    57's fail-closed rejection first, contradicting ticket
@@ -490,3 +505,36 @@ Also corrected as a stale ledger fact: `Depends on` named packet 57 as `draft`; 
    here that restoration is folded into that extrusion's E. Re-basing `e_position`
    at the boundary would double-count and leave the next instance `length` short —
    pinned by `inter_object_block`'s serialized-E assertion (mutation-checked).
+7. **Shared plate-level entities print with the first emitting instance (ruled and
+   implemented 2026-12-01, post-review).** Entities whose `region_key.object_id`
+   matches no `ObjectMesh` — skirt-brim stamps `"brim"` / `"__skirt__"`, and
+   `"__belt_purge_tower__"` likewise — were silently dropped by the partition (review
+   finding, severity critical: a default-on brim/skirt vanished from by-object
+   output). Ruled: shared entities are kept and attach to the first instance in
+   `objects` order whose own partition is non-empty, with their row-relative order
+   preserved; degenerate instances still contribute nothing (AC-N2 unchanged).
+   Canonical places per-object skirt/brim with each object; this port's merged
+   entities carry no object identity, so they print once, with the first instance.
+   The per-object placement gap belongs to packet
+   `orca-feature-gaps_08_skirt-type-and-draft-shield-keys` and ticket
+   [197](../../specs/orca-feature-gap/issues/197-compute-object-skirt-offset-in-sequential-validator.md).
+   Pinned by `shared_entities_print_with_first_instance` plus the e2e `;TYPE:Brim` /
+   `;TYPE:Skirt` presence assertions.
+8. **Row-boundary annotations copy to every instance (ruled and implemented
+   2026-12-01, post-review).** `FinalizationOutputBuilder::push_fan_speed`
+   (`crates/slicer-sdk/src/traits.rs`) anchors each layer's fan command at
+   `after_entity_index: 0`, which the partition attributed to whichever object owned
+   entity 0 — so every instance after the first printed with the fan off (review
+   finding, severity high). Ruled: an annotation at `after_entity_index == 0` is
+   row-level and is copied into every instance's copy of the row, its anchor staying
+   `0` (after that copy's first entity, mirroring the unpartitioned position);
+   trailing (`u32::MAX`) annotations already copy to every instance (item 5);
+   annotations anchored at a specific kept entity still follow that entity; anchors
+   on removed entities are still dropped. The fan **values** stay plate-time-based —
+   divergence 4 is unchanged in substance: each instance receives the same
+   plate-time-derived duty. Pinned by `row_level_fan_annotations_reach_every_instance`.
+9. **Smaller fixes in the same post-review round (2026-12-01).** The opening
+   pressure-advance tool is now derived from the first emitting instance's first
+   entity under by-object, and
+   `side_table_remap` gained a true `u32::MAX` trailing `tool_change` case alongside
+   AC-2's past-the-end one.

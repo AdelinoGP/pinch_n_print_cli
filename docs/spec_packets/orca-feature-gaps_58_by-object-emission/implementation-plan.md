@@ -152,8 +152,10 @@ step as written.
     retract length;
   - `Move { x: None, y: None, z: Some(state.max_printed_z + INTER_OBJECT_LIFT_MM) }`;
   - `Move { x: Some(next_start.x), y: Some(next_start.y), z: None, f: travel_feedrate }`
-    where `next_start` is the first point of the next instance's first entity; if it
-    has no points, use the next non-empty entity;
+    where `next_start` is the next instance's **world-space XY bounding-box centre**
+    (canonical's instance origin as OrcaSlicer loads it; measured `G1 X110 Y10`),
+    computed from `ObjectMesh::transform`-placed vertices — superseding the original
+    first-path-point target (`packet.spec.md` § Deviations item 3);
   - `Raw(";OBJECT:<id>")`.
 - **Tests:** `inter_object_block` (AC-3).
 - **Verify:** `cargo test -p slicer-gcode --test by_object_emission_tdd -- inter_object_block`

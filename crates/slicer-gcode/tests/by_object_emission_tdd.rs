@@ -34,14 +34,25 @@
 //!   does not disturb the surrounding instances' order or transition target.
 //! - AC-N3 `no_anchor_aliasing`: a retract anchored after another object's
 //!   entity must not fire after an unrelated kept entity.
+//! - Review ruling 1 `shared_entities_print_with_first_instance`: plate-level
+//!   shared entities (brim `"brim"`, skirt `"__skirt__"`, purge tower) are kept
+//!   and print once, with the first emitting instance, in row-relative order.
+//! - Review ruling 2 / deviation 5
+//!   `row_level_fan_annotations_reach_every_instance`: the layer-start `M106`
+//!   (anchor 0) and the trailing `M107` reach every instance's rows.
+//! - AC-5 consumer half `two_tool_boundary_purge_guard_is_off`: the tower-off
+//!   rule, not a dead guard, is what keeps a by-object multi-tool run alive.
+//! - Review ruling 3 `opening_pressure_advance_uses_first_instance_tool`: the
+//!   header pressure advance names the first emitting instance's tool.
 //!
 //! All fixtures are hand-built `Vec<LayerCollectionIR>`; no slice runs.
 
 #![allow(missing_docs)]
 
+use slicer_gcode::emit::SharedEntities;
 use slicer_gcode::{
-    partition_instance_rows, DefaultGCodeEmitter, DefaultGCodeSerializer, GCodeEmitter,
-    GCodeSerializer,
+    partition_instance_rows, DefaultGCodeEmitter, DefaultGCodeSerializer, GCodeEmitError,
+    GCodeEmitter, GCodeSerializer,
 };
 use slicer_ir::{
     ConfigValue, EntitySpeedProfile, ExtrusionPath3D, ExtrusionRole, FeedrateConfig, GCodeCommand,
@@ -53,6 +64,12 @@ use slicer_sdk::test_support::fixtures::{extrusion_path3d_base, print_entity_bas
 
 const OBJECT_A: &str = "obj-a";
 const OBJECT_B: &str = "obj-b";
+/// The skirt-brim module's plate-level shared ids (it stamps its merged brim
+/// and skirt with these `region_key.object_id` values;
+/// `modules/core-modules/skirt-brim/src/lib.rs`), neither of which is a
+/// `MeshIR.objects` identity.
+const BRIM: &str = "brim";
+const SKIRT: &str = "__skirt__";
 
 // ============================================================================
 // Fixtures
@@ -95,6 +112,30 @@ fn row(global_layer_index: u32, z: f32, entities: Vec<PrintEntity>) -> LayerColl
         z,
         ordered_entities: entities,
         ..LayerCollectionIR::default()
+    }
+}
+
+/// One plate-level **shared** entity (review ruling 1): its
+/// `region_key.object_id` is not an instance id, matching the skirt-brim
+/// module's `"brim"` / `"__skirt__"` stamps. The path is a closed three-point
+/// loop (`x`, `x + 1`, `x`) so the entity is a legal loop for its role and the
+/// emitter's closure warning stays quiet; the role makes the `;TYPE:` stream
+/// readable.
+fn shared_entity(object: &str, entity_id: u64, x: f32, z: f32, role: ExtrusionRole) -> PrintEntity {
+    PrintEntity {
+        entity_id,
+        path: ExtrusionPath3D {
+            points: vec![pt(x, 20.0, z), pt(x + 1.0, 20.0, z), pt(x, 20.0, z)],
+            ..extrusion_path3d_base(role.clone())
+        },
+        tool_index: 0,
+        region_key: RegionKey {
+            global_layer_index: 0,
+            object_id: object.to_string(),
+            region_id: 0,
+            variant_chain: Vec::new(),
+        },
+        ..print_entity_base(role)
     }
 }
 
@@ -196,6 +237,18 @@ fn index_of_raw(commands: &[GCodeCommand], text: &str) -> usize {
         .iter()
         .position(|command| matches!(command, GCodeCommand::Raw { text: raw } if raw == text))
         .unwrap_or_else(|| panic!("command stream must contain the raw line {text:?}"))
+}
+
+/// Positions of every `Raw` command whose text is exactly `text`.
+fn raw_indices(commands: &[GCodeCommand], text: &str) -> Vec<usize> {
+    commands
+        .iter()
+        .enumerate()
+        .filter_map(|(index, command)| match command {
+            GCodeCommand::Raw { text: raw } if raw == text => Some(index),
+            _ => None,
+        })
+        .collect()
 }
 
 // ============================================================================
@@ -303,7 +356,10 @@ fn object_major_order() {
 /// z-hop and annotation anchored at index 2 must move to index 1, the travel
 /// move and speed profile keyed by A's `entity_id` must survive, B's must not,
 /// and the tool change anchored at index 3 (another object's entity) must be
-/// **dropped**, never clamped onto A's last entity.
+/// **dropped**, never clamped onto A's last entity. A `u32::MAX`-anchored
+/// trailing tool change — production's "after the row's last entity" position —
+/// is dropped too (packet 58 deviation 5: trailing anchors survive only in the
+/// annotation table, whose trailing classification fires them).
 ///
 /// Canonical reference: `GCode::_do_export` gives each instance only its own
 /// `process_layers` input, so a side-table row attached to another object's
@@ -330,6 +386,16 @@ fn side_table_remap() {
             after_entity_index: 3,
             from_tool: 1,
             to_tool: 0,
+        },
+        // A true trailing anchor (`u32::MAX`), production's "after the row's
+        // last entity" position. AC-2 requires it to be dropped from every
+        // partition: keeping it would leave an entry the entity loop can never
+        // fire, and clamping it would move the change onto A's last kept entity
+        // — a tool change this object never authored.
+        ToolChange {
+            after_entity_index: u32::MAX,
+            from_tool: 0,
+            to_tool: 1,
         },
     ];
     source.z_hops = vec![ZHop {
@@ -379,7 +445,12 @@ fn side_table_remap() {
         },
     ];
 
-    let partitioned = partition_instance_rows(std::slice::from_ref(&source), OBJECT_A);
+    let partitioned = partition_instance_rows(
+        std::slice::from_ref(&source),
+        OBJECT_A,
+        &[OBJECT_A, OBJECT_B],
+        SharedEntities::Excluded,
+    );
     assert_eq!(partitioned.len(), 1, "the row keeps one entity of object A");
     let a_row = &partitioned[0];
 
@@ -399,7 +470,9 @@ fn side_table_remap() {
             from_tool: 0,
             to_tool: 1,
         }],
-        "the anchor at 0 is remapped, and the anchor at 3 (object B's entity) is dropped, not clamped"
+        "the anchor at 0 is remapped; the anchor at 3 (object B's entity) is \
+         dropped, not clamped; and the u32::MAX trailing anchor is dropped, not \
+         kept as a trailing entry"
     );
     assert_eq!(
         a_row.z_hops,
@@ -448,7 +521,12 @@ fn side_table_remap() {
 
     // The same row's object-B partition keeps B's side-table rows: an anchor
     // follows its own entity, it is not globally dropped.
-    let b_partitioned = partition_instance_rows(std::slice::from_ref(&source), OBJECT_B);
+    let b_partitioned = partition_instance_rows(
+        std::slice::from_ref(&source),
+        OBJECT_B,
+        &[OBJECT_A, OBJECT_B],
+        SharedEntities::Excluded,
+    );
     let b_row = &b_partitioned[0];
     assert_eq!(
         b_row
@@ -959,7 +1037,8 @@ fn tool_rotation_resets_per_instance() {
     assert_eq!(
         tool_changes(&by_object.commands),
         vec![(u32::MAX, 0, 1), (u32::MAX, 1, 0), (0, 0, 1)],
-        "B starts under its own first tool (the inter-object block's 1 -> 0 boundary          change), then its own 0 -> 1 change"
+        "B starts under its own first tool (the inter-object block's 1 -> 0 \
+         boundary change), then its own 0 -> 1 change"
     );
     assert_eq!(
         numbers_from_raw(&by_object.commands, ";HEIGHT:"),
@@ -1031,7 +1110,12 @@ fn no_anchor_aliasing() {
         },
     ];
 
-    let partitioned = partition_instance_rows(std::slice::from_ref(&source), OBJECT_A);
+    let partitioned = partition_instance_rows(
+        std::slice::from_ref(&source),
+        OBJECT_A,
+        &[OBJECT_A, OBJECT_B],
+        SharedEntities::Excluded,
+    );
     assert_eq!(
         partitioned[0].retracts,
         vec![TravelRetract {
@@ -1087,7 +1171,12 @@ fn no_anchor_aliasing() {
         vec![(0.4, 25.0)],
         "object B's retract still fires inside B's instance, after B's own entity"
     );
-    let b_partitioned = partition_instance_rows(std::slice::from_ref(&source), OBJECT_B);
+    let b_partitioned = partition_instance_rows(
+        std::slice::from_ref(&source),
+        OBJECT_B,
+        &[OBJECT_A, OBJECT_B],
+        SharedEntities::Excluded,
+    );
     assert_eq!(
         b_partitioned[0].retracts,
         vec![TravelRetract {
@@ -1400,4 +1489,402 @@ fn degenerate_instance_is_skipped() {
         ),
         other => panic!("expected the block's third command to be an XY Move, got {other:?}"),
     }
+}
+
+// ============================================================================
+// Review ruling 1 — plate-level shared entities (brim / skirt / purge tower)
+// ============================================================================
+
+/// Review finding (critical). The skirt-brim module stamps its merged brim as
+/// `object_id: "brim"` and its skirt as `"__skirt__"`
+/// (`modules/core-modules/skirt-brim/src/lib.rs`), and the belt purge tower as
+/// `"__belt_purge_tower__"`; none of those is a `MeshIR.objects` id, so the
+/// pre-ruling partition dropped every one of them. Measured on the real binary:
+/// a by-layer slice of the default scene carries `;TYPE:Skirt` once and
+/// `;TYPE:Brim` once, the by-object slice of the same scene zero and zero.
+///
+/// Ruling: an entity whose `region_key.object_id` matches no object id is a
+/// plate-level shared entity. It is kept, prints once, with the first emitting
+/// instance (the first object in `objects` order that owns an entity of its
+/// own), in its row-relative position; a row holding only shared entities is
+/// copied for that instance too, and every other instance never sees them.
+/// Canonical `Print::process` prints a brim and a skirt **per object**; this
+/// port's merged entities carry no object identity, so per-object placement is
+/// packet `orca-feature-gaps_08_skirt-type-and-draft-shield-keys` plus ticket
+/// 197's scope — but nothing is silently dropped.
+///
+/// Falsified by: the pre-ruling partition (object A's entity-X list would be
+/// `[10, 11, 10, 11]` and both `;TYPE:Brim`/`;TYPE:Skirt` markers would be
+/// gone); shared entities leaking into the second instance (B's list would carry
+/// x = 1..8); the shared-only row not being copied for A (`;Z:` would be
+/// `[0.2, 0.6, 0.2, 0.6]`, not `[0.2, 0.4, 0.6, 0.2, 0.6]`); or the by-layer run
+/// changing, which would mean the rule leaked into the default mode.
+#[test]
+fn shared_entities_print_with_first_instance() {
+    let rows = vec![
+        row(
+            0,
+            0.2,
+            vec![
+                shared_entity(BRIM, 1, 1.0, 0.2, ExtrusionRole::Brim),
+                entity(OBJECT_A, 101, 10.0, 0.2, 0),
+                shared_entity(SKIRT, 2, 5.0, 0.2, ExtrusionRole::Skirt),
+                entity(OBJECT_B, 201, 20.0, 0.2, 0),
+            ],
+        ),
+        // Only shared entities: the row still belongs to the first instance (a
+        // row is copied when it carries a shared entity) and to no other.
+        row(
+            1,
+            0.4,
+            vec![
+                shared_entity(BRIM, 3, 3.0, 0.4, ExtrusionRole::Brim),
+                shared_entity(SKIRT, 4, 7.0, 0.4, ExtrusionRole::Skirt),
+            ],
+        ),
+        row(
+            2,
+            0.6,
+            vec![
+                entity(OBJECT_A, 102, 10.0, 0.6, 0),
+                entity(OBJECT_B, 202, 20.0, 0.6, 0),
+            ],
+        ),
+    ];
+    let objects = vec![object(OBJECT_A), object(OBJECT_B)];
+
+    let by_object = emitter("by object")
+        .emit_gcode_for(&rows, &objects)
+        .expect("by-object emission");
+    let commands = &by_object.commands;
+    let b_marker = index_of_raw(commands, ";OBJECT:obj-b");
+
+    assert_eq!(
+        entity_xs(&commands[..b_marker]),
+        vec![
+            1.0, 2.0, 1.0, // brim at x = 1 (a closed loop)
+            10.0, 11.0, // object A's own entity
+            5.0, 6.0, 5.0, // skirt at x = 5
+            3.0, 4.0, 3.0, // the shared-only row's brim
+            7.0, 8.0, 7.0, // the shared-only row's skirt
+            10.0, 11.0, // object A's second row
+        ],
+        "the first emitting instance carries every shared entity exactly once, \
+         in row-relative order, interleaved with its own geometry"
+    );
+    assert_eq!(
+        entity_xs(&commands[b_marker..]),
+        vec![20.0, 21.0, 20.0, 21.0],
+        "the second instance must not see any shared entity"
+    );
+    assert_eq!(
+        numbers_from_raw(commands, ";Z:"),
+        vec![0.2, 0.4, 0.6, 0.2, 0.6],
+        "the shared-only row is object A's (0.4); B contributes only its own rows"
+    );
+    assert_eq!(
+        raw_values(commands, ";TYPE:"),
+        vec![
+            "Brim",
+            "Outer wall",
+            "Skirt",
+            "Brim",
+            "Skirt",
+            "Outer wall",
+            "Outer wall",
+        ],
+        "the shared Brim/Skirt roles appear in the first instance's stream only"
+    );
+    assert_eq!(
+        by_object.metadata.layer_count, 5,
+        "the shared-only row counts for the instance that emits it (3 + 2)"
+    );
+
+    // Negative control: the same fixture is unchanged under `"by layer"` — the
+    // shared-entity rule is a by-object partition rule, not a whole-stream one.
+    let by_layer = emitter("by layer")
+        .emit_gcode_for(&rows, &objects)
+        .expect("by-layer emission");
+    assert!(
+        raw_values(&by_layer.commands, ";OBJECT:").is_empty(),
+        "the shared-entity rule must not activate the object-major path"
+    );
+    assert_eq!(
+        entity_xs(&by_layer.commands),
+        vec![
+            1.0, 2.0, 1.0, 10.0, 11.0, 5.0, 6.0, 5.0, 20.0, 21.0, // row 0, in place
+            3.0, 4.0, 3.0, 7.0, 8.0, 7.0, // row 1, in place
+            10.0, 11.0, 20.0, 21.0, // row 2, in place
+        ],
+        "by-layer keeps every entity in its global row position"
+    );
+}
+
+// ============================================================================
+// Review ruling 2 / deviation 5 — fan annotations reach every instance
+// ============================================================================
+
+/// Review findings (high + medium). `FinalizationOutputBuilder::push_fan_speed`
+/// (`crates/slicer-sdk/src/traits.rs`) anchors every layer's `M106`/`M107` at
+/// `after_entity_index: 0`, which in a mixed row is the *first object's* entity.
+/// The pre-ruling partition dropped that annotation from every other instance,
+/// so after object A's trailing `M107` every later instance printed fan-off
+/// (measured: the only fan command after the second `;OBJECT:` marker was the
+/// final `M107`; canonical's by-object output has four `M106 S>0` after
+/// `printing object Object_2`).
+///
+/// Ruling: anchor 0 is a **row-level** annotation — "after this row's first
+/// entity" — and is copied into every instance's copy of the row with the anchor
+/// unchanged. Trailing annotations (`u32::MAX`, re-seated by
+/// `AnchorRemap::Trailing`) already copy to every instance; deviation 5 records
+/// that they must, or an object's last entity leaves the part fan on. The
+/// command text keeps its plate-time value (packet 58 divergence 4 / ticket
+/// 200), which this test pins by using one identical `M106 S255` for both rows.
+///
+/// Falsified by: reverting the row-level copy (object B's segment loses
+/// `M106 S255` entirely — the high finding); dropping the trailing re-seat (both
+/// segments lose `M107` — deviation 5); an anchor that lands after the wrong
+/// entity (B's `M106` would precede its first move, or follow A's geometry); or
+/// a duplicated annotation (each segment must carry exactly one of each).
+#[test]
+fn row_level_fan_annotations_reach_every_instance() {
+    let rows = vec![
+        row(
+            0,
+            0.2,
+            vec![
+                entity(OBJECT_A, 101, 10.0, 0.2, 0),
+                entity(OBJECT_B, 201, 20.0, 0.2, 0),
+            ],
+        ),
+        row(
+            1,
+            0.4,
+            vec![
+                entity(OBJECT_A, 102, 10.0, 0.4, 0),
+                entity(OBJECT_B, 202, 20.0, 0.4, 0),
+            ],
+        ),
+    ];
+    let rows = rows
+        .into_iter()
+        .map(|mut row| {
+            row.annotations = vec![
+                LayerAnnotation {
+                    after_entity_index: 0,
+                    kind: LayerAnnotationKind::Raw("M106 S255".to_string()),
+                },
+                LayerAnnotation {
+                    after_entity_index: u32::MAX,
+                    kind: LayerAnnotationKind::Raw("M107".to_string()),
+                },
+            ];
+            row
+        })
+        .collect::<Vec<_>>();
+    let objects = vec![object(OBJECT_A), object(OBJECT_B)];
+
+    let gcode = emitter("by object")
+        .emit_gcode_for(&rows, &objects)
+        .expect("by-object emission");
+    let commands = &gcode.commands;
+    let b_marker = index_of_raw(commands, ";OBJECT:obj-b");
+
+    // Each instance: its own rows carry the layer-start fan command after its
+    // own last move of the row (`x + 1`) and the trailing fan-off after the row.
+    for (segment, last_entity_x, instance) in [
+        (&commands[..b_marker], 11.0_f32, "object A"),
+        (&commands[b_marker..], 21.0_f32, "object B"),
+    ] {
+        let start_fans = raw_indices(segment, "M106 S255");
+        assert_eq!(
+            start_fans.len(),
+            2,
+            "{instance} must carry one layer-start fan command per row (both rows), \
+             found {}",
+            start_fans.len()
+        );
+        assert_eq!(
+            raw_indices(segment, "M107").len(),
+            2,
+            "{instance} must carry one trailing fan-off per row (deviation 5)"
+        );
+        for (row_index, &fan) in start_fans.iter().enumerate() {
+            match segment.get(fan.wrapping_sub(1)) {
+                Some(GCodeCommand::Move {
+                    x: Some(x),
+                    e: Some(_),
+                    ..
+                }) => assert_eq!(
+                    *x, last_entity_x,
+                    "{instance} row {row_index}: the fan command must follow that \
+                     row's own last extrusion (x = {last_entity_x}), not another \
+                     object's entity"
+                ),
+                other => panic!(
+                    "{instance} row {row_index}: expected the row's last extrusion \
+                     before M106, got {other:?}"
+                ),
+            }
+        }
+        let fan_offs = raw_indices(segment, "M107");
+        for (row_index, &fan_off) in fan_offs.iter().enumerate() {
+            assert!(
+                fan_off > start_fans[row_index],
+                "{instance} row {row_index}: the trailing M107 must follow its \
+                 row's M106"
+            );
+        }
+    }
+    assert_eq!(
+        raw_values(commands, ";OBJECT:"),
+        vec!["obj-a", "obj-b"],
+        "the annotation plumbing must not disturb the instance order"
+    );
+}
+
+// ============================================================================
+// AC-5's consumer half — the purge guard is live, and tower-off is what saves it
+// ============================================================================
+
+/// AC-5, consumer side. The e2e half asserts "no `;TYPE:Prime tower` and no
+/// `MissingToolchangePurge`", which the single-filament e2e fixture cannot fail:
+/// the wipe-tower module emits nothing when no layer has a tool change, so the
+/// guard never arms. This test builds the state that does arm it — two objects
+/// whose first tools differ (the inter-object block emits a `ToolChange`) and one
+/// intra-row `tool_changes` entry that survives the partition.
+///
+/// Under packet 58's forced `enable_prime_tower = false` the run is `Ok` and the
+/// boundary tool change is emitted; with the tower on and no purge entities the
+/// same fixture returns `MissingToolchangePurge`, proving the guard is live and
+/// that the tower-off rule (not a dead guard) is what keeps a by-object
+/// multi-tool print alive.
+///
+/// Falsified by: a guard that never fires (the negative control returns `Ok`), a
+/// partition that loses the intra-row tool change (same), a missing boundary
+/// `ToolChange`, or a by-object run that only succeeds because the boundary
+/// change is silently suppressed.
+#[test]
+fn two_tool_boundary_purge_guard_is_off() {
+    let mut source = row(
+        0,
+        0.2,
+        vec![
+            entity(OBJECT_A, 101, 10.0, 0.2, 0),
+            entity(OBJECT_B, 201, 20.0, 0.2, 1),
+            entity(OBJECT_B, 202, 30.0, 0.2, 0),
+        ],
+    );
+    // Object B's own intra-row change (global anchor 1 = B's first entity);
+    // object A's partition drops it as another object's anchor.
+    source.tool_changes = vec![ToolChange {
+        after_entity_index: 1,
+        from_tool: 1,
+        to_tool: 0,
+    }];
+    let rows = vec![source];
+    let objects = vec![object(OBJECT_A), object(OBJECT_B)];
+
+    let mut tower_off = config("by object");
+    tower_off.enable_prime_tower = false;
+    let gcode = DefaultGCodeEmitter::new("by-object-tower-off-test".to_string())
+        .with_resolved_config(tower_off)
+        .emit_gcode_for(&rows, &objects)
+        .expect("a by-object multi-tool run must not need a purge tower");
+    assert_eq!(
+        tool_changes(&gcode.commands),
+        vec![(u32::MAX, 0, 1), (0, 1, 0)],
+        "the inter-object block changes 0 -> 1 at the boundary, then object B's \
+         own intra-row change runs 1 -> 0"
+    );
+    assert_eq!(
+        raw_values(&gcode.commands, ";OBJECT:"),
+        vec!["obj-a", "obj-b"],
+        "the multi-tool run still emits both instances"
+    );
+
+    // Negative control: tower on, no purge geometry anywhere.
+    let mut tower_on = config("by object");
+    tower_on.enable_prime_tower = true;
+    let error = DefaultGCodeEmitter::new("by-object-tower-on-test".to_string())
+        .with_resolved_config(tower_on)
+        .emit_gcode_for(&rows, &objects)
+        .expect_err("the purge guard must reject a bare tool change when the tower is on");
+    assert_eq!(
+        error,
+        GCodeEmitError::MissingToolchangePurge {
+            layer_index: 0,
+            tool_change_index: 0,
+        },
+        "the guard is live: without the tower-off rule this is the error a \
+         by-object multi-tool print would hit"
+    );
+}
+
+// ============================================================================
+// Review ruling 3 — the header pressure advance names the first instance's tool
+// ============================================================================
+
+/// Review finding (low). The header used to read the whole-print first row's
+/// first entity. Row 0 here lists object B's entity first, so that entry is T1,
+/// while the first **emitting instance** (objects order) is object A on T0.
+/// Canonical `GCode::_do_export` runs one `process_layers` pass per object and
+/// its start-of-file `set_pressure_advance` follows the object it prints first.
+///
+/// Falsified by: reading the whole-print first row (the header becomes
+/// `M900 K0.0900`, tool 1's per-tool value, and the stream starts with two
+/// identical tool-1 lines).
+#[test]
+fn opening_pressure_advance_uses_first_instance_tool() {
+    let rows = vec![
+        row(
+            0,
+            0.2,
+            vec![
+                entity(OBJECT_B, 201, 20.0, 0.2, 1),
+                entity(OBJECT_A, 101, 10.0, 0.2, 0),
+            ],
+        ),
+        row(1, 0.4, vec![entity(OBJECT_B, 202, 20.0, 0.4, 1)]),
+    ];
+    let objects = vec![object(OBJECT_A), object(OBJECT_B)];
+
+    let mut resolved = config("by object");
+    resolved.enable_pressure_advance = true;
+    // The global value is the fallback; both tools carry an override so the
+    // header line identifies which tool was read.
+    resolved.pressure_advance = 0.02;
+    let tool_0 = ResolvedConfig {
+        enable_pressure_advance: true,
+        pressure_advance: 0.04,
+        ..ResolvedConfig::default()
+    };
+    let tool_1 = ResolvedConfig {
+        enable_pressure_advance: true,
+        pressure_advance: 0.09,
+        ..ResolvedConfig::default()
+    };
+    let gcode = DefaultGCodeEmitter::new("by-object-pa-header-test".to_string())
+        .with_resolved_config(resolved)
+        .with_tool_configs(std::collections::BTreeMap::from([
+            (0u32, tool_0),
+            (1u32, tool_1),
+        ]))
+        .emit_gcode_for(&rows, &objects)
+        .expect("by-object emission");
+
+    let pa_lines: Vec<&str> = gcode
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            GCodeCommand::Raw { text } if text.starts_with("M900 ") => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        pa_lines,
+        vec!["M900 K0.0400", "M900 K0.0900"],
+        "the header must name the first emitting instance's tool (T0, 0.04), \
+         then the boundary tool change to T1 (0.09)"
+    );
 }

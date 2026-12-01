@@ -1001,10 +1001,39 @@ impl DefaultGCodeEmitter {
         // physical start tool) so the layer-boundary reset still emits the
         // initial T<n>; when the first extrusion needs another tool the head PA
         // duplicates the post-change PA with no extrusion between — harmless.
-        let initial_tool: u32 = layer_irs
-            .iter()
-            .find_map(|l| l.ordered_entities.first().map(|e| e.tool_index))
-            .unwrap_or(0);
+        //
+        // Under the by-object driver the header must name the tool the first
+        // **emitted** entity runs on: the first emitting instance's first
+        // entity, not the whole print's first row, whose leading entity may
+        // belong to a later instance (objects starting on different tools).
+        let by_object_driver = print_sequence == PrintSequence::ByObject && objects.len() > 1;
+        log::debug!(
+            "gcode_emit: print_sequence={print_sequence:?} objects={} \
+             by_object_driver={by_object_driver}",
+            objects.len(),
+        );
+
+        // The print's instance ids, in `MeshIR.objects` order. An entity whose
+        // `region_key.object_id` is none of these is a plate-level shared
+        // entity (see [`SharedEntities`]), and the first object that owns an
+        // entity of its own is the instance those shared entities print with
+        // (packet 58 review ruling 1).
+        let instance_ids: Vec<&str> = objects.iter().map(|object| object.id.as_str()).collect();
+        let shared_owner = if by_object_driver {
+            first_emitting_instance(layer_irs, &instance_ids)
+        } else {
+            None
+        };
+
+        let initial_tool: u32 = match shared_owner {
+            Some((_, first_tool)) => first_tool,
+            // By-layer — and an empty by-object print, which emits nothing —
+            // keeps the whole print's first entity, unchanged.
+            None => layer_irs
+                .iter()
+                .find_map(|l| l.ordered_entities.first().map(|e| e.tool_index))
+                .unwrap_or(0),
+        };
         if let Some(pa_cmd) = self.pressure_advance_command_for_tool(initial_tool) {
             commands.push(pa_cmd);
         }
@@ -1024,13 +1053,6 @@ impl DefaultGCodeEmitter {
         // ranges. `current_tool`, `max_printed_z` and the filament counters
         // deliberately carry: the toolchange decision and the print totals are
         // print-wide (the transition block consumes `max_printed_z`).
-        let by_object_driver = print_sequence == PrintSequence::ByObject && objects.len() > 1;
-        log::debug!(
-            "gcode_emit: print_sequence={print_sequence:?} objects={} \
-             by_object_driver={by_object_driver}",
-            objects.len(),
-        );
-
         let summary = if by_object_driver {
             let mut totals = InstanceSummary::default();
             // The transition's travel target is the incoming instance's
@@ -1048,8 +1070,33 @@ impl DefaultGCodeEmitter {
             // block, so a degenerate instance (empty partition, skipped below)
             // must arm neither a block nor a marker.
             let mut finished_instances = 0usize;
+            // The instance that carries the plate-level shared entities
+            // (packet 58 review ruling 1); `None` when no object owns an
+            // entity, in which case nothing prints.
+            let shared_owner_index = shared_owner.map(|(index, _)| index);
             for (object_index, object) in objects.iter().enumerate() {
-                let mut rows = partition_instance_rows(layer_irs, object.id.as_str());
+                // Shared entities — the merged brim (`"brim"`), skirt
+                // (`"__skirt__"`), belt purge tower (`"__belt_purge_tower__"`)
+                // and any id no `ObjectMesh` claims — print once, with the
+                // first emitting instance, in the row-relative position they
+                // hold in the global row. Canonical prints a brim and a skirt
+                // per object (`Print::process`'s per-object skirt hard error
+                // assumes it; `Brim.cpp::make_brim_ears_auto`'s family); this
+                // port's merged entities carry no object identity, so printing
+                // them once with the first instance is the faithful reading of
+                // what they are. The per-object placement gap is packet
+                // `orca-feature-gaps_08_skirt-type-and-draft-shield-keys` plus
+                // ticket 197's scope, not a silent drop.
+                let mut rows = partition_instance_rows(
+                    layer_irs,
+                    object.id.as_str(),
+                    &instance_ids,
+                    if Some(object_index) == shared_owner_index {
+                        SharedEntities::Included
+                    } else {
+                        SharedEntities::Excluded
+                    },
+                );
                 if rows.is_empty() {
                     // A degenerate instance (no kept rows) emits neither the
                     // marker nor a row set.
@@ -2006,6 +2053,63 @@ fn rows_xy_centre(rows: &[LayerCollectionIR]) -> Option<(f32, f32)> {
     }
 }
 
+/// `true` when `object_id` names one of the print's instances.
+///
+/// An entity's `region_key.object_id` that is **not** an instance id is a
+/// plate-level shared entity: the skirt-brim module stamps its merged brim as
+/// `"brim"` and its skirt as `"__skirt__"`
+/// (`modules/core-modules/skirt-brim/src/lib.rs`), and the belt purge tower as
+/// `BELT_PURGE_TOWER_OBJECT_ID` (`crates/slicer-ir/src/belt.rs`) — none of
+/// which is a `MeshIR.objects` identity.
+fn is_instance_id(instance_ids: &std::collections::HashSet<&str>, object_id: &str) -> bool {
+    instance_ids.contains(object_id)
+}
+
+/// The first object that emits anything, with the tool its first emitted entity
+/// runs on.
+///
+/// "First emitting" means the first object in `objects` order that **owns** at
+/// least one entity (packet 58 review ruling 1): that object's instance is the
+/// one the plate-level shared entities attach to, so its first emitted entity
+/// may be a shared skirt/brim in a row that precedes the object's own geometry.
+/// The returned tool is therefore that instance's first *kept* entity's tool —
+/// the tool the by-object header's pressure-advance line must name — and is
+/// `None` when no object owns an entity (nothing prints).
+///
+/// `instance_ids` is `MeshIR.objects` identity order (index = object index).
+fn first_emitting_instance(
+    layers: &[LayerCollectionIR],
+    instance_ids: &[&str],
+) -> Option<(usize, u32)> {
+    // One map for both scans: `objects` order is the instance list's order, and
+    // a linear `position` per entity would make this pass quadratic on a plate
+    // with many objects.
+    let mut index_by_id: HashMap<&str, usize> = HashMap::with_capacity(instance_ids.len());
+    for (index, object_id) in instance_ids.iter().enumerate() {
+        index_by_id.entry(*object_id).or_insert(index);
+    }
+    let mut owns = vec![false; instance_ids.len()];
+    for layer in layers {
+        for entity in &layer.ordered_entities {
+            if let Some(&index) = index_by_id.get(entity.region_key.object_id.as_str()) {
+                owns[index] = true;
+            }
+        }
+    }
+    let owner_index = owns.iter().position(|owned| *owned)?;
+    let owner_id = instance_ids[owner_index];
+    layers.iter().find_map(|layer| {
+        layer
+            .ordered_entities
+            .iter()
+            .find(|entity| {
+                let object_id = entity.region_key.object_id.as_str();
+                object_id == owner_id || !index_by_id.contains_key(object_id)
+            })
+            .map(|entity| (owner_index, entity.tool_index))
+    })
+}
+
 /// Where one row's original entity anchor lands in an object's partitioned row.
 ///
 /// Produced by [`partition_instance_rows`]'s remap and consumed by the
@@ -2024,6 +2128,32 @@ enum AnchorRemap {
     Removed,
 }
 
+/// Whether a partition also carries the plate-level **shared** entities.
+///
+/// An entity is shared when its `region_key.object_id` matches no
+/// [`ObjectMesh`] id in the print (`is_instance_id`): the skirt-brim module
+/// stamps its merged brim as `"brim"` and its skirt as `"__skirt__"`, and the
+/// belt purge tower as `BELT_PURGE_TOWER_OBJECT_ID`
+/// (`crates/slicer-ir/src/belt.rs`). None of those is an instance identity, so
+/// a strict per-object filter would silently drop every one of them (review
+/// finding: a by-object slice lost the default-on skirt and brim entirely).
+///
+/// Canonical `Print::process` prints a skirt and a brim **per object** (its
+/// per-object skirt hard error assumes the geometry is there, and
+/// `Brim.cpp::make_brim_ears_auto`'s family generates it per instance). This
+/// port's merged entities carry no object identity, so they print once, with
+/// the first emitting instance; per-object placement is packet
+/// `orca-feature-gaps_08_skirt-type-and-draft-shield-keys` plus ticket 197.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SharedEntities {
+    /// Keep only this instance's own entities — every instance but the first
+    /// emitting one.
+    Excluded,
+    /// Also keep the shared entities, in their row-relative position. Exactly
+    /// one instance (the first emitting one) may pass this.
+    Included,
+}
+
 /// Split a whole-print row collection into one object instance's rows, with the
 /// index-anchored side tables remapped onto the filtered entity vector.
 ///
@@ -2034,6 +2164,17 @@ enum AnchorRemap {
 /// anywhere. This port finalizes one mixed row per global layer, so an
 /// instance's rows are the per-object *partition* of those rows.
 ///
+/// `instance_ids` is the print's `MeshIR.objects` identity list. An entity
+/// whose `region_key.object_id` is **absent** from it is a plate-level shared
+/// entity (brim / skirt / belt purge tower / any unknown id), not another
+/// instance's: with [`SharedEntities::Included`] it is kept alongside this
+/// instance's own entities, in its row-relative position, and a row is copied
+/// when it holds at least one owned **or** one shared entity. With
+/// [`SharedEntities::Excluded`] the row needs one of this instance's own
+/// entities, and a shared entity anchors nothing (its side-table rows are
+/// dropped like any other non-kept anchor). Only the first emitting instance
+/// passes `Included`; see `DefaultGCodeEmitter::emit_from_reconciled_layers`.
+///
 /// The remap is not optional. An entity's position in `ordered_entities` is the
 /// anchor space of `tool_changes`, `z_hops`, `retracts` and `annotations`, so
 /// filtering the entity vector without remapping silently re-anchors every
@@ -2042,6 +2183,17 @@ enum AnchorRemap {
 /// on an entity this object does not own are dropped, never clamped — a clamp
 /// would move the anchor onto an unrelated entity, which is the same aliasing
 /// defect spelled differently.
+///
+/// The one exception is a **row-level** annotation: an `after_entity_index` of
+/// `0` means "after this row's first entity" (the production writer is
+/// `FinalizationOutputBuilder::push_fan_speed` in
+/// `crates/slicer-sdk/src/traits.rs`, which anchors every layer's `M106`/
+/// `M107` there). Its anchor names the row, not an object's path, so it is
+/// copied into every instance's copy of the row at anchor `0`; without that,
+/// the fan command rides object A's first entity and every later instance
+/// prints its layers fan-off after A's trailing `M107`. The command **text**
+/// keeps its plate-time value — per-instance cooling is packet 58 divergence 4
+/// / ticket 200.
 ///
 /// `travel_moves`, `speed_profiles` and `support_entity_identities` are keyed by
 /// `PrintEntity::entity_id`, so they are filtered by membership in the kept
@@ -2054,14 +2206,24 @@ enum AnchorRemap {
 pub fn partition_instance_rows(
     layers: &[LayerCollectionIR],
     object_id: &str,
+    instance_ids: &[&str],
+    shared: SharedEntities,
 ) -> Vec<LayerCollectionIR> {
+    let include_shared = shared == SharedEntities::Included;
+    // One lookup set per call: the shared predicate is evaluated per entity, and
+    // a linear scan of the instance list there would make the owner's partition
+    // O(rows x entities x objects).
+    let instances: std::collections::HashSet<&str> = instance_ids.iter().copied().collect();
     let mut rows = Vec::new();
     for layer in layers {
         let kept: Vec<usize> = layer
             .ordered_entities
             .iter()
             .enumerate()
-            .filter(|(_, entity)| entity.region_key.object_id.as_str() == object_id)
+            .filter(|(_, entity)| {
+                let id = entity.region_key.object_id.as_str();
+                id == object_id || (include_shared && !is_instance_id(&instances, id))
+            })
             .map(|(index, _)| index)
             .collect();
         if kept.is_empty() {
@@ -2128,15 +2290,34 @@ pub fn partition_instance_rows(
         let annotations = layer
             .annotations
             .iter()
-            .filter_map(|annotation| match remap(annotation.after_entity_index) {
-                AnchorRemap::Kept(after_entity_index)
-                | AnchorRemap::Trailing(after_entity_index) => Some(slicer_ir::LayerAnnotation {
-                    after_entity_index,
-                    kind: annotation.kind.clone(),
-                }),
-                // The anchored entity belongs to another object: the
-                // annotation describes that object's path, so it is dropped.
-                AnchorRemap::Removed => None,
+            .filter_map(|annotation| {
+                // Row-level annotation (packet 58 review ruling 2): anchor 0
+                // means "after this row's first entity", not "after this
+                // object's first entity". Production's writer is
+                // `FinalizationOutputBuilder::push_fan_speed`
+                // (`crates/slicer-sdk/src/traits.rs`), which anchors every
+                // layer's `M106`/`M107` at 0. Copied into every instance's copy
+                // of the row, anchor unchanged; the command text keeps its
+                // plate-time value (divergence 4 / ticket 200).
+                if annotation.after_entity_index == 0 {
+                    return Some(slicer_ir::LayerAnnotation {
+                        after_entity_index: 0,
+                        kind: annotation.kind.clone(),
+                    });
+                }
+                match remap(annotation.after_entity_index) {
+                    AnchorRemap::Kept(after_entity_index)
+                    | AnchorRemap::Trailing(after_entity_index) => {
+                        Some(slicer_ir::LayerAnnotation {
+                            after_entity_index,
+                            kind: annotation.kind.clone(),
+                        })
+                    }
+                    // The anchored entity belongs to another object: the
+                    // annotation describes that object's path, so it is
+                    // dropped.
+                    AnchorRemap::Removed => None,
+                }
             })
             .collect();
 

@@ -425,6 +425,98 @@ fn by_object_slice_emits_and_is_deterministic() {
 }
 
 // ============================================================================
+// Deviation 7: plate-level shared entities (brim / skirt) survive by-object
+// ============================================================================
+
+/// Deviation 7's e2e half (post-review, 2026-12-01). Under `print_sequence =
+/// "by object"` the plate-level shared entities — the merged brim and skirt,
+/// whose `region_key.object_id` (`"brim"` / `"__skirt__"` in
+/// `modules/core-modules/skirt-brim/src/lib.rs`) names no `MeshIR.objects`
+/// identity — must still print, exactly once, with the first emitting
+/// instance (packet `orca-feature-gaps_58_by-object-emission` § Deviations
+/// item 7).
+///
+/// Canonical: `Print::process` (`src/libslic3r/Print.cpp`) builds a skirt/brim
+/// per object for by-object prints (its per-object skirt hard error assumes
+/// it); this port's merged entities carry no object identity, so they print
+/// once with the first instance — the per-object placement gap is packet
+/// `orca-feature-gaps_08_skirt-type-and-draft-shield-keys` / ticket 197.
+///
+/// Falsified by: a missing `;TYPE:Brim` or `;TYPE:Skirt` section (the review's
+/// critical finding — the partition dropped both), a second copy in the
+/// second instance's half of the file, or a shared section after the
+/// `;OBJECT:cube#1` marker.
+#[test]
+fn by_object_keeps_shared_brim_and_skirt() {
+    let root = workspace_root();
+    let dir = tempfile::tempdir().expect("tempdir must be creatable");
+    let config_path = write_config(
+        dir.path(),
+        "by_object_shared_entities.json",
+        &[
+            ("print_sequence", "\"by object\""),
+            // Defaults are on, but authoring them makes the claim independent
+            // of manifest defaults changing under the test.
+            ("skirt_brim_enabled", "true"),
+            ("brim_width", "8.0"),
+            ("skirt_loops", "1"),
+        ],
+    );
+
+    let outcome = run_slice(slice_options(
+        &root,
+        two_cube_mesh(&root, 100.0),
+        config_path,
+    ))
+    .expect("a validated two-object by-object slice must reach the emitter");
+    let gcode = outcome.gcode_text.as_str();
+
+    let brim_lines: Vec<usize> = gcode
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.contains(";TYPE:Brim"))
+        .map(|(index, _)| index)
+        .collect();
+    let skirt_lines: Vec<usize> = gcode
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.contains(";TYPE:Skirt"))
+        .map(|(index, _)| index)
+        .collect();
+    assert!(
+        !brim_lines.is_empty(),
+        "the by-object stream must keep the shared brim section; ;TYPE:Brim is absent \
+         (sections present: {})",
+        section_lines(gcode, ";TYPE:")
+    );
+    assert!(
+        !skirt_lines.is_empty(),
+        "the by-object stream must keep the shared skirt section; ;TYPE:Skirt is absent \
+         (sections present: {})",
+        section_lines(gcode, ";TYPE:")
+    );
+
+    // Exactly one copy of each, all with the first emitting instance (before
+    // the second instance's marker).
+    let marker_one = first_line_containing(gcode, ";OBJECT:cube#1")
+        .expect("the second instance must carry its ;OBJECT:cube#1 marker");
+    for (label, lines) in [(";TYPE:Brim", &brim_lines), (";TYPE:Skirt", &skirt_lines)] {
+        assert_eq!(
+            lines.len(),
+            1,
+            "the shared {label} must print exactly once; got {}",
+            section_lines(gcode, label)
+        );
+        assert!(
+            lines[0] < marker_one,
+            "the shared {label} must print with the first instance (at line {}, before the \
+             ;OBJECT:cube#1 marker at line {marker_one})",
+            lines[0]
+        );
+    }
+}
+
+// ============================================================================
 // AC-8: single-object by-object equals by-layer
 // ============================================================================
 
