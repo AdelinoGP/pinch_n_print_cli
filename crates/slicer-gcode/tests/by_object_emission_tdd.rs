@@ -1,5 +1,6 @@
-//! Packet 58 step 3: object-major emission — per-instance row partition and
-//! side-table remap.
+//! Packet 58: object-major emission — the per-instance row partition, the
+//! side-table remap, the inter-object transition, and the per-instance print
+//! accounting.
 //!
 //! Canonical `GCode::_do_export` (`src/libslic3r/GCode.cpp`) exports a
 //! `print_sequence = "by object"` job as N independent single-object passes:
@@ -23,6 +24,14 @@
 //! - AC-4 `tool_rotation_resets_per_instance`: the cross-layer tool-rotation
 //!   carry restarts at each instance; the by-layer run of the same fixture
 //!   still chains the previous layer's ending tool (negative control).
+//! - AC-6 `layer_count_is_per_instance_sum`: `PrintMetadata::layer_count` and
+//!   the serialized `; total layer number:` header are the sum of the
+//!   per-instance layer rows, not the global row count.
+//! - AC-N1 `by_layer_never_partitions`: the default `"by layer"` mode never
+//!   partitions the same fixture the object-major run partitions.
+//! - AC-N2 `degenerate_instance_is_skipped`: an instance with no rows (a mesh
+//!   with no triangles) contributes no marker, no row and no layer count, and
+//!   does not disturb the surrounding instances' order or transition target.
 //! - AC-N3 `no_anchor_aliasing`: a retract anchored after another object's
 //!   entity must not fire after an unrelated kept entity.
 //!
@@ -30,7 +39,10 @@
 
 #![allow(missing_docs)]
 
-use slicer_gcode::{partition_instance_rows, DefaultGCodeEmitter, GCodeEmitter};
+use slicer_gcode::{
+    partition_instance_rows, DefaultGCodeEmitter, DefaultGCodeSerializer, GCodeEmitter,
+    GCodeSerializer,
+};
 use slicer_ir::{
     ConfigValue, EntitySpeedProfile, ExtrusionPath3D, ExtrusionRole, FeedrateConfig, GCodeCommand,
     IndexedTriangleSet, LayerAnnotation, LayerAnnotationKind, LayerCollectionIR, ObjectMesh,
@@ -521,6 +533,19 @@ fn mesh_box(x_min: f32, y_min: f32, x_max: f32, y_max: f32) -> IndexedTriangleSe
             },
         ],
         indices: vec![0, 1, 2, 0, 2, 3],
+    }
+}
+
+/// A mesh with vertices but **no triangles**: `IndexedTriangleSet::indices`
+/// holds three entries per triangle, so an empty vector is zero triangles —
+/// the shape a load with no printable surfaces leaves behind (packet 58
+/// AC-N2). The vertices are kept so the object still has a placeable XY
+/// extent: the test can then prove the degenerate instance is skipped on its
+/// empty row set, not on a missing mesh.
+fn mesh_without_triangles(x_min: f32, y_min: f32, x_max: f32, y_max: f32) -> IndexedTriangleSet {
+    IndexedTriangleSet {
+        indices: Vec::new(),
+        ..mesh_box(x_min, y_min, x_max, y_max)
     }
 }
 
@@ -1073,4 +1098,306 @@ fn no_anchor_aliasing() {
         }],
         "B's retract (original anchor 1) is remapped to B's kept index 0"
     );
+}
+
+// ============================================================================
+// AC-6 — layer count is the per-instance sum
+// ============================================================================
+
+/// AC-6. Canonical `GCodeProcessor::process` (`src/libslic3r/GCode/GCodeProcessor.cpp`)
+/// derives the file's layer count from the `;LAYER_CHANGE`-equivalent markers it
+/// reads over the whole concatenated stream, and `GCode::_do_export`
+/// (`src/libslic3r/GCode.cpp`) concatenates one single-object export per
+/// instance, so a by-object job's `; total layer number:` is the **sum** of the
+/// per-instance layer rows. Measured on the installed OrcaSlicer 2.5.1
+/// (2026-12-01): two 100-layer cubes printed by-object report
+/// `; total layer number: 200` where the same scene by-layer reports 100.
+///
+/// The fixture makes the sum and the global row count disagree by construction:
+/// three global rows, of which object A contributes all three and object B the
+/// first two, so the sum is 5 and the global count is 3. A build that kept the
+/// by-layer accumulator, or that reported one instance's count, says 3 or 2.
+///
+/// Falsified by: `layer_count` 3 (the global row count) or 2 (an instance
+/// count), a header that disagrees with the body's marker count, or a marker
+/// count that disagrees with the sum. The by-layer negative control below
+/// re-runs the same fixture and expects 3, proving the fixture separates the
+/// two accounting rules rather than passing under either.
+#[test]
+fn layer_count_is_per_instance_sum() {
+    let rows = vec![
+        row(
+            0,
+            0.2,
+            vec![
+                entity(OBJECT_A, 101, 10.0, 0.2, 0),
+                entity(OBJECT_B, 201, 50.0, 0.2, 0),
+            ],
+        ),
+        row(
+            1,
+            0.4,
+            vec![
+                entity(OBJECT_A, 102, 10.0, 0.4, 0),
+                entity(OBJECT_B, 202, 50.0, 0.4, 0),
+            ],
+        ),
+        // Object B has no entity in the third global row: its instance is two
+        // rows tall, object A's is three.
+        row(2, 0.6, vec![entity(OBJECT_A, 103, 10.0, 0.6, 0)]),
+    ];
+    let objects = vec![object(OBJECT_A), object(OBJECT_B)];
+
+    let gcode = emitter("by object")
+        .emit_gcode_for(&rows, &objects)
+        .expect("by-object emission");
+    let commands = &gcode.commands;
+
+    assert_eq!(
+        gcode.metadata.layer_count, 5,
+        "layer_count must be the sum of the per-instance rows (3 + 2), \
+         not the global row count (3) and not one instance's count"
+    );
+    assert_eq!(
+        raw_values(commands, ";LAYER_CHANGE").len(),
+        5,
+        "the metadata must agree with the emitted ;LAYER_CHANGE marker count"
+    );
+    assert_eq!(
+        numbers_from_raw(commands, ";Z:"),
+        vec![0.2, 0.4, 0.6, 0.2, 0.4],
+        "the marker sequence is A's three rows, then B's two"
+    );
+
+    // The header reads `PrintMetadata.layer_count` through the serializer, so
+    // this pins the file-level `; total layer number:` a viewer and
+    // `GCodeProcessor` see, not just the IR field.
+    let text = DefaultGCodeSerializer::new()
+        .serialize_gcode(&gcode)
+        .expect("serialization");
+    let header_line = text
+        .lines()
+        .find(|line| line.starts_with("; total layer number:"))
+        .expect("the serialized file must carry the `; total layer number:` header");
+    assert_eq!(
+        header_line.trim(),
+        "; total layer number: 5",
+        "the header must report the per-instance sum"
+    );
+    assert_eq!(
+        text.matches(";LAYER_CHANGE").count(),
+        5,
+        "the file's `;LAYER_CHANGE` count must equal the header's total"
+    );
+
+    // Negative control: the same fixture under the default `"by layer"` still
+    // counts global rows (3), so AC-6's 5 is the by-object rule, not a fixture
+    // artefact.
+    let by_layer = emitter("by layer")
+        .emit_gcode_for(&rows, &objects)
+        .expect("by-layer emission");
+    assert_eq!(
+        by_layer.metadata.layer_count, 3,
+        "by-layer keeps the global row count, so the fixture distinguishes the two rules"
+    );
+    assert_eq!(
+        raw_values(&by_layer.commands, ";LAYER_CHANGE").len(),
+        3,
+        "by-layer emits one marker per global row"
+    );
+}
+
+// ============================================================================
+// AC-N1 — by-layer is mode-gated off
+// ============================================================================
+
+/// AC-N1. Canonical gates the object-major path on
+/// `print_sequence == ByObject && !has_wipe_tower` in `GCode::_do_export`
+/// (`src/libslic3r/GCode.cpp`); under the default `"by layer"` the same scene
+/// runs one whole-collection `GCode::process_layers` pass, so the `;Z:`
+/// sequence is non-decreasing across the whole print and no `;OBJECT:` marker
+/// is written.
+///
+/// The positive control is the identical fixture under `"by object"`: it does
+/// partition (the Z sequence restarts and both markers appear), so this test
+/// cannot pass on a fixture that merely has no object-major arrangement to
+/// express — it fails on a mode gate that leaks the object-major path into the
+/// default.
+///
+/// Falsified by: any `;OBJECT:` marker, a `;Z:` decrease, or entities ordered
+/// object-major instead of layer-major.
+#[test]
+fn by_layer_never_partitions() {
+    let rows = vec![
+        row(
+            0,
+            0.2,
+            vec![
+                entity(OBJECT_A, 101, 10.0, 0.2, 0),
+                entity(OBJECT_B, 201, 20.0, 0.2, 0),
+            ],
+        ),
+        row(
+            1,
+            0.4,
+            vec![
+                entity(OBJECT_A, 102, 10.0, 0.4, 0),
+                entity(OBJECT_B, 202, 20.0, 0.4, 0),
+            ],
+        ),
+        row(
+            2,
+            0.6,
+            vec![
+                entity(OBJECT_A, 103, 10.0, 0.6, 0),
+                entity(OBJECT_B, 203, 20.0, 0.6, 0),
+            ],
+        ),
+    ];
+    let objects = vec![object(OBJECT_A), object(OBJECT_B)];
+
+    let by_layer = emitter("by layer")
+        .emit_gcode_for(&rows, &objects)
+        .expect("by-layer emission");
+    let commands = &by_layer.commands;
+
+    assert!(
+        raw_values(commands, ";OBJECT:").is_empty(),
+        "the default mode must never write an ;OBJECT: marker, got {:?}",
+        raw_values(commands, ";OBJECT:")
+    );
+    let z_values = numbers_from_raw(commands, ";Z:");
+    assert_eq!(
+        z_values,
+        vec![0.2, 0.4, 0.6],
+        "one pass over the global rows"
+    );
+    assert!(
+        z_values.windows(2).all(|pair| pair[0] <= pair[1]),
+        "the ;Z: sequence must be non-decreasing under by-layer, got {z_values:?}"
+    );
+    assert_eq!(
+        entity_xs(commands),
+        vec![10.0, 11.0, 20.0, 21.0, 10.0, 11.0, 20.0, 21.0, 10.0, 11.0, 20.0, 21.0],
+        "layer-major order: each global row keeps both objects' entities, A then B"
+    );
+
+    // Positive control: the same fixture is object-major under `"by object"`.
+    let by_object = emitter("by object")
+        .emit_gcode_for(&rows, &objects)
+        .expect("by-object emission");
+    assert_eq!(
+        numbers_from_raw(&by_object.commands, ";Z:"),
+        vec![0.2, 0.4, 0.6, 0.2, 0.4, 0.6],
+        "the same fixture does restart per object when the mode asks for it"
+    );
+    assert_eq!(
+        raw_values(&by_object.commands, ";OBJECT:"),
+        vec!["obj-a", "obj-b"],
+        "and it carries the per-instance markers"
+    );
+}
+
+// ============================================================================
+// AC-N2 — empty and degenerate instances
+// ============================================================================
+
+/// AC-N2. Canonical `GCode::_do_export` skips an instance it cannot print
+/// (`ToolOrdering::first_extruder() == -1`, i.e. nothing for any extruder) and
+/// still counts it in `m_layer_count`. This port's contract is the narrower one
+/// packet 58's AC-N2 records: a degenerate instance contributes no rows, no
+/// `;OBJECT:` marker and no layer count — the row set is the participation.
+///
+/// The fixture's middle object carries `mesh_box`'s vertices with an empty
+/// `indices` vector (zero triangles) and no `LayerCollectionIR` entity names
+/// it, which is the row set a load with no printable surfaces produces. Its
+/// placed bbox centre is (50, 10), so a driver that opened a transition for it,
+/// or that indexed the cached centres by finished-instance count instead of by
+/// object index, would travel to (50, 10) rather than object B's (110, 10).
+///
+/// Falsified by: a third `;OBJECT:` marker, a `;Z:` row at the degenerate
+/// object's position, a layer count that counts it (3 objects or 2 rows, against
+/// the sum 4), a panic, or a transition target of (50, 10).
+#[test]
+fn degenerate_instance_is_skipped() {
+    let rows = vec![
+        row(
+            0,
+            0.2,
+            vec![
+                entity(OBJECT_A, 101, 10.0, 0.2, 0),
+                entity(OBJECT_B, 201, 100.0, 0.2, 0),
+            ],
+        ),
+        row(
+            1,
+            0.4,
+            vec![
+                entity(OBJECT_A, 102, 10.0, 0.4, 0),
+                entity(OBJECT_B, 202, 100.0, 0.4, 0),
+            ],
+        ),
+    ];
+    let degenerate = "obj-no-triangles";
+    let objects = vec![
+        object_with_mesh(
+            OBJECT_A,
+            mesh_box(0.0, 0.0, 20.0, 20.0),
+            Transform3d::default(),
+        ),
+        object_with_mesh(
+            degenerate,
+            mesh_without_triangles(40.0, 0.0, 60.0, 20.0),
+            Transform3d::default(),
+        ),
+        object_with_mesh(
+            OBJECT_B,
+            mesh_box(100.0, 0.0, 120.0, 20.0),
+            Transform3d::default(),
+        ),
+    ];
+
+    let gcode = emitter("by object")
+        .emit_gcode_for(&rows, &objects)
+        .expect("a degenerate instance must not fail the run");
+    let commands = &gcode.commands;
+
+    assert_eq!(
+        raw_values(commands, ";OBJECT:"),
+        vec!["obj-a", "obj-b"],
+        "an instance with no rows writes no marker, and the other objects keep their order"
+    );
+    assert_eq!(
+        gcode.metadata.layer_count, 4,
+        "the degenerate instance adds no layer count: 2 + 0 + 2, not the object count (3) \
+         and not the global row count (2)"
+    );
+    assert_eq!(
+        numbers_from_raw(commands, ";Z:"),
+        vec![0.2, 0.4, 0.2, 0.4],
+        "object B's instance follows object A's directly, with its own Z restart"
+    );
+    assert_eq!(
+        entity_xs(commands),
+        vec![10.0, 11.0, 10.0, 11.0, 100.0, 101.0, 100.0, 101.0],
+        "the remaining objects still emit object-major: both of A's rows, then both of B's"
+    );
+
+    // The one transition in the stream belongs to object B: a skip that
+    // desynchronised the centre cache would target the degenerate object's
+    // (50, 10).
+    let block = block_before(commands, ";OBJECT:obj-b", 3);
+    match &block[2] {
+        GCodeCommand::Move {
+            x: Some(x),
+            y: Some(y),
+            z: None,
+            ..
+        } => assert_eq!(
+            (*x, *y),
+            (110.0, 10.0),
+            "the transition targets object B's bbox centre, not the skipped instance's"
+        ),
+        other => panic!("expected the block's third command to be an XY Move, got {other:?}"),
+    }
 }
