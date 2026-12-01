@@ -156,12 +156,15 @@ that is not on disk.
     2. Per object: project `mesh.vertices` to world space with
        `slicer_core::transform_point3(&object.transform.matrix, vertex)`, then to
        `Point2::from_mm`, hull, `ExPolygon`, inflate with `offset(&[hull], d_mm,
-       OffsetJoinType::Round, 0.1)`; empty offset falls back to the uninflated hull.
-       Take `height` / `z_max` from
-       `slicer_model_io::loader::object_world_z_extent(object)` (falling back to the
-       vertex range). Skip objects with fewer than three distinct points.
-    3. Horizontal: for each pair `i < j`, `intersection` of the inflated hulls;
-       violation for `j` naming `i`.
+       OffsetJoinType::Round, 0.1)`; an empty offset leaves the **empty** polygon
+       canonical keeps in its `STUDIO-2452` workaround (no horizontal contribution, no
+       Y overlap; the object's own height test still runs). Take `height` / `z_max`
+       from `slicer_model_io::loader::object_world_z_extent(object)` (falling back to
+       the vertex range). Skip objects with fewer than three distinct points.
+    3. Horizontal: for each object in order, `intersection` its inflated hull against
+       the previously accumulated inflated hulls and **break at the first hit**, so
+       one object yields at most one `TooClose` naming the first earlier offender;
+       then push its inflated hull onto the accumulated list.
     4. Vertical, in `objects` order: deflated bbox by `0.5 * radius + S`; `limit =
        printable_height` for the last, else lid; if any later object's inflated bbox
        has a strictly positive Y-interval overlap, `limit = rod`; violation when

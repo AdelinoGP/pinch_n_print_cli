@@ -39,8 +39,9 @@ loop; it is filed as
 consumes the result: the consumer here is the pre-slice abort path, not a module.
 A `PrePass::MeshAnalysis` guest receives `objects: list<object-id>` plus a push-only
 output resource (`crates/slicer-schema/wit/deps/prepass-mesh-analysis/prepass-mesh-analysis.wit`);
-its world imports `host-services` but exposes only `object-bounds` (an AABB) and
-`raycast-z-down`, with no projected hull, no object order and no bed. Canonical
+its world imports `host-services`, but its only mesh queries are `object-bounds`
+(an AABB), `raycast-z-down` and `surface-normal-at`, with no projected hull, no
+object order and no bed. Canonical
 places this check in `Print::validate`, host-side, and this port's one existing
 `Print::validate`-class check is the host-side `validate_printable_height` loop in
 `run_slice_shared` (`crates/slicer-runtime/src/run.rs`). Making it a module would
@@ -154,12 +155,15 @@ recorded divergence 8).
 - Inflate with `offset(&[hull_ex], d_mm, OffsetJoinType::Round, 0.1)` — round join,
   Clipper `ArcTolerance = 0.1 mm`, and the helper's default miter limit `2.0`
   (canonical's `0.1` in the oracle call is the arc tolerance, not a miter limit).
-  If the offset returns empty, keep the uninflated hull, mirroring canonical's
-  `STUDIO-2452` fallback.
+  If the offset returns empty, the hull stays the **empty** polygon canonical keeps
+  in its `STUDIO-2452` workaround: that object contributes no horizontal intersection
+  and no Y-interval overlap in the vertical pass, but its own height test still runs.
 - Horizontal margin, all in mm: `d = if short { max(0.5 * 4.0, S) - 0.1 } else { 0.5
   * extruder_clearance_radius + S - 0.1 }`, with `MAX_OUTER_NOZZLE_DIAMETER_MM =
-  4.0` a named constant and `S = 0.0` (divergence 2). Test every pair `i < j` with
-  `intersection`; the later object is the offender. The effective required edge gap
+  4.0` a named constant and `S = 0.0` (divergence 2). Test each object against the
+  previously accumulated inflated hulls in order and **stop at the first
+  intersection**, so one object yields at most one `TooClose` naming the first
+  earlier offender (canonical `break`s there). The effective required edge gap
   is `2 * d` — `39.8` mm at defaults for tall objects, `3.8` mm when all are short.
 - `height` is the world-Z **extent** (`z_max - z_min`) from `world_z_extent`, falling
   back to the vertex range when the cache is `None`; `short` is strict
@@ -256,6 +260,7 @@ the oracle function.
   and `WHOLE_PRINT_ONLY_HOST_KEYS` in `crates/slicer-ir/src/resolved_config.rs`),
   and the census row count is re-derived from disk at edit time (56 if nothing else
   lands first). `cargo test -p slicer-ir --test sequential_print_config_tdd`,
+  `cargo test -p slicer-ir --lib -- scope_eligibility_tests`,
   `cargo test -p slicer-config --test registry_census_tdd -- host_runtime_rows_are_exact`,
   `cargo test -p slicer-config --test scope_eligibility_tdd`
 - **AC-2** Horizontal pass at a non-default value. Two 10 mm cubes with centres at
@@ -267,27 +272,29 @@ the oracle function.
   mode-gated. `cargo test -p slicer-runtime
   --test unit -- sequential_print_clearance_horizontal`
 - **AC-3** Short-object branch. Two 10 mm cubes with centres at `(-10, 0)` and
-  `(10, 0)` (edge gap 10 mm), each 1 mm tall, pass at the default
-  `nozzle_height = 2.5` (`d = 1.9`, inflated gap 6.2 mm); the same scene with 5 mm
-  cubes fails (`d = 19.9`); and the 1 mm scene fails when `nozzle_height = 0.5`
-  flips it from short to tall. `cargo test -p slicer-runtime --test unit --
-  sequential_print_clearance_short_objects`
+  `(10, 0)` (edge gap 10 mm), each **1 mm tall**, pass at the default
+  `nozzle_height = 2.5` (`d = 1.9`, inflated gap 6.2 mm); the same scene with the
+  slabs made **5 mm tall** fails (`d = 19.9`); and the 1 mm scene fails when
+  `nozzle_height = 0.5` flips it from short to tall. `cargo test -p slicer-runtime
+  --test unit -- sequential_print_clearance_short_objects`
 - **AC-4** `extruder_clearance_height_to_lid`. Object A (earlier) is 130 mm tall with
   footprint `[-5, 5]²` at `(0, 0)`; object B is 10 mm tall at `(100, 50)`, so the
-  horizontal edge gap is 60 mm and its Y interval `[45, 55]` does not overlap A's
-  `[-5, 5]`. A's `z_max = 130` exceeds the default lid limit 120 and the validator
-  returns `TooTall` for A; with `extruder_clearance_height_to_lid = 200` the same
-  scene passes. `printable_height_mm` is 250 (the port default) so the earlier
-  runner gate is not involved. `cargo test -p slicer-runtime --test unit --
+  bounding-box gap is 90 mm in X (≈98.5 mm nearest-point) and its Y interval
+  `[45, 55]` does not overlap A's `[-5, 5]`. A's `z_max = 130` exceeds the default lid
+  limit 120 and the validator returns `TooTall` for A; with
+  `extruder_clearance_height_to_lid = 200` the same scene passes.
+  `printable_height_mm` is 250 (the port default) so the earlier runner gate is not
+  involved. `cargo test -p slicer-runtime --test unit --
   sequential_print_clearance_to_lid`
 - **AC-5** `extruder_clearance_height_to_rod`. Object A is 50 mm tall at `(0, 0)` with
-  footprint `[-5, 5]²`; object B is 10 mm tall at `(100, 8)`, so the raw Y intervals
-  `[-5, 5]` and `[3, 13]` overlap by 2 mm and the limit downgrades from lid to rod:
-  A fails at the default 40 mm and passes at
-  `extruder_clearance_height_to_rod = 60`. Control: moving B to `(100, 40)` gives a
-  raw Y gap of 35 mm — above the inflated reach of `0.5 · 40 + 0.1` ≈ 19.9 mm — so
-  the lid limit 120 applies and A passes. `cargo test -p slicer-runtime --test unit
-  -- sequential_print_clearance_to_rod`
+  footprint `[-5, 5]²`; object B is 10 mm tall at `(100, 8)`. A's inflated hull is
+  deflated by `0.5 · 40 + 0 = 20.0` mm, leaving its Y interval at `[-4.9, 4.9]`;
+  B's inflated Y interval is `[3, 13] + 19.9 = [-16.9, 32.9]`, so the intervals
+  overlap by 9.8 mm and the limit downgrades from lid to rod: A fails at the
+  default 40 mm and passes at `extruder_clearance_height_to_rod = 60`. Control:
+  moving B to `(100, 40)` gives a raw Y gap of 30 mm — above the comparison's
+  ≈19.8 mm reach — so the lid limit 120 applies and A passes.
+  `cargo test -p slicer-runtime --test unit -- sequential_print_clearance_to_rod`
 - **AC-6** Last-instance `printable_height` arm. Called directly with two objects
   whose *last* object tops 110 mm and `printable_height = 100`, the validator
   returns `TooTall` for that object; at `printable_height = 120` it passes. The test
@@ -357,6 +364,7 @@ Capture every `cargo test` run with `2>&1 | tee target/test-output.log`
   editing `slicer-ir` and `slicer-core` changes the guest dependency fingerprint,
   so guests go stale by construction and must be rebuilt.
 - `cargo test -p slicer-ir --test sequential_print_config_tdd`
+- `cargo test -p slicer-ir --lib -- scope_eligibility_tests`
 - `cargo test -p slicer-config --test registry_census_tdd -- host_runtime_rows_are_exact`
 - `cargo test -p slicer-config --test scope_eligibility_tdd`
 - `cargo test -p slicer-core --features host-algos --lib -- convex_hull`
