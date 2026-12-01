@@ -276,6 +276,7 @@ fn make_extrusion_entity(
         // exhaustive: helper fixture pins every field of the extrusion path
         path: ExtrusionPath3D {
             points: vec![
+                // exhaustive: helper fixture pins every field of the polyline point
                 Point3WithWidth {
                     x: 0.0,
                     y: 0.0,
@@ -285,8 +286,8 @@ fn make_extrusion_entity(
                     overhang_quartile: None,
                     dist_to_top_mm: 0.0,
                     overhang_distance_mm: None,
-                    ..Default::default()
                 },
+                // exhaustive: helper fixture pins every field of the polyline point
                 Point3WithWidth {
                     x: length_mm,
                     y: 0.0,
@@ -296,7 +297,6 @@ fn make_extrusion_entity(
                     overhang_quartile: None,
                     dist_to_top_mm: 0.0,
                     overhang_distance_mm: None,
-                    ..Default::default()
                 },
             ],
             role: role.clone(),
