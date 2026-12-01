@@ -2,8 +2,8 @@
 
 Type: task
 Status: open
-Assignee: —
-Blocked by: — (after packet `orca-feature-gaps_58_by-object-emission` lands; it ships the block's structural skeleton and files this ticket for its remaining producers)
+Assignee: wayfinder session (ses_dcc092f7dffeHHSGUEy6xVgQsD) — claimed 2026-12-01
+Blocked by: — (packet `orca-feature-gaps_58_by-object-emission` is implemented, 2026-12-01; it ships the block's structural skeleton and files this ticket for its remaining producers)
 Map: ../map.md
 
 ## Question
