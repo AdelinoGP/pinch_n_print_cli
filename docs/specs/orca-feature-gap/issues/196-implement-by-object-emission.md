@@ -1,8 +1,8 @@
 # 196 — Implement by-object emission (the sequential print loop)
 
 Type: task
-Status: claimed
-Assignee: wayfinder session (2026-12-01)
+Status: open
+Assignee: —
 Blocked by: — (gated by packet `orca-feature-gaps_57_sequential-print-clearance-validation`: its validator must land first; the emission work consumes the same typed config and object order)
 Map: ../map.md
 
@@ -80,5 +80,18 @@ Cite by file + function, never line number. Oracle:
   `printing_by_object_gcode` block; the table goes in the closure record.
 - Resolved when the packet is implemented and a two-object slice emits
   object-major toolpaths, or the ticket names the reason it cannot.
+
+## Progress (2026-12-01)
+
+Packet authored: [`orca-feature-gaps_58_by-object-emission`](../../../spec_packets/orca-feature-gaps_58_by-object-emission/packet.spec.md)
+(`status: draft`). Its prerequisite, packet 57, is **implemented** (clearance
+validation + fail-closed gate). Next: `/swarm` packet 58.
+
+Implementation sequencing note (packet 58's plan should be read with this): keep
+packet 57's fail-closed rejection in `run_slice_shared` until the emitter's
+by-object branch and the inter-object block are verified. Removing it in Step 1,
+before the emitter can emit object-major, would let a by-object slice silently
+emit layer-major — the exact state packet 57 exists to prevent. Remove it as the
+last verified step.
 
 ## Answer
