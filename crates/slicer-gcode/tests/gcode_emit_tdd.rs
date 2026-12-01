@@ -22,10 +22,13 @@
 //! Reference: docs/02_ir_schemas.md (IR 11 - GCodeIR), docs/04_host_scheduler.md (lines 778-810)
 //! OrcaSlicer reference: OrcaSlicerDocumented/src/libslic3r/GCodeWriter.cpp, GCodeProcessor.hpp
 
-use slicer_gcode::{DefaultGCodeEmitter, DefaultGCodeSerializer, GCodeEmitter, GCodeSerializer};
+use slicer_gcode::{
+    DefaultGCodeEmitter, DefaultGCodeSerializer, GCodeEmitError, GCodeEmitter, GCodeSerializer,
+};
 use slicer_ir::{
-    ExtrusionPath3D, ExtrusionRole, GCodeCommand, GCodeIR, LayerCollectionIR, ObjectId,
-    Point3WithWidth, PrintEntity, PrintMetadata, RegionKey, RetractMode, ToolChange, ZHop,
+    ConfigValue, ExtrusionPath3D, ExtrusionRole, GCodeCommand, GCodeIR, LayerCollectionIR,
+    ObjectId, ObjectMesh, Point3WithWidth, PrintEntity, PrintMetadata, RegionKey, ResolvedConfig,
+    RetractMode, ToolChange, ZHop,
 };
 use slicer_sdk::test_support::fixtures::extrusion_path3d_base;
 use slicer_sdk::test_support::fixtures::print_entity_base;
@@ -2175,4 +2178,158 @@ fn same_role_entities_emit_one_type_label_including_gap_fill() {
         1,
         "a role change must still emit the new role's label"
     );
+}
+
+// ============================================================================
+// Packet 58 step 2: the per-instance emission seam
+//
+// `emit_gcode_for` / `emit_gcode_owned_for` carry `MeshIR.objects` to the
+// emitter so a by-object print can walk one instance at a time. Step 2 lands
+// only the seam: the object list must be ignored on the default (by-layer)
+// path, every existing emitter must keep working through the trait defaults,
+// and a malformed `print_sequence` must fail closed with a typed error.
+// ============================================================================
+
+/// Packet 58 step 2: the object-aware entry points must leave the default
+/// (by-layer) path untouched. Two objects with the default `print_sequence`
+/// emit exactly the whole-collection stream `emit_gcode` produces.
+#[test]
+fn emit_gcode_for_matches_emit_gcode_for_a_by_layer_print() {
+    let layers = vec![
+        layer_with_entity(
+            0,
+            0.2,
+            print_entity_fixture_with_id(
+                vec![
+                    point3_with_width(10.0, 10.0, 0.2),
+                    point3_with_width(11.0, 10.0, 0.2),
+                ],
+                ExtrusionRole::OuterWall,
+                1,
+            ),
+        ),
+        layer_with_entity(
+            1,
+            0.4,
+            print_entity_fixture_with_id(
+                vec![
+                    point3_with_width(20.0, 10.0, 0.4),
+                    point3_with_width(21.0, 10.0, 0.4),
+                ],
+                ExtrusionRole::InnerWall,
+                2,
+            ),
+        ),
+    ];
+    let objects = vec![ObjectMesh::default(), ObjectMesh::default()];
+    let emitter = DefaultGCodeEmitter::new("by-layer-for-test".to_string());
+
+    let plain = emitter.emit_gcode(&layers).expect("plain emission");
+    let borrowed = emitter
+        .emit_gcode_for(&layers, &objects)
+        .expect("object-aware borrowed emission");
+    let owned = emitter
+        .emit_gcode_owned_for(layers.clone(), &objects)
+        .expect("object-aware owned emission");
+
+    assert_eq!(
+        borrowed, plain,
+        "emit_gcode_for must be IR-identical to emit_gcode on a by-layer print"
+    );
+    assert_eq!(
+        owned, plain,
+        "emit_gcode_owned_for must be IR-identical to emit_gcode on a by-layer print"
+    );
+    let serializer = DefaultGCodeSerializer::new();
+    assert_eq!(
+        serializer
+            .serialize_gcode(&borrowed)
+            .expect("serialize the object-aware stream"),
+        serializer
+            .serialize_gcode(&plain)
+            .expect("serialize the plain stream"),
+        "the object-aware path must serialize byte-identically to emit_gcode"
+    );
+}
+
+/// Packet 58 step 2: `emit_gcode_for` / `emit_gcode_owned_for` are *defaulted*
+/// trait methods. An emitter that implements only `emit_gcode` keeps compiling
+/// and the defaults ignore the object list.
+#[test]
+fn object_aware_emitter_methods_default_to_the_existing_methods() {
+    struct BorrowOnlyEmitter;
+
+    impl GCodeEmitter for BorrowOnlyEmitter {
+        fn emit_gcode(&self, layer_irs: &[LayerCollectionIR]) -> Result<GCodeIR, GCodeEmitError> {
+            Ok(GCodeIR {
+                metadata: PrintMetadata {
+                    layer_count: layer_irs.len() as u32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        }
+    }
+
+    let layers = vec![
+        layer_collection_fixture(0, 0.2),
+        layer_collection_fixture(1, 0.4),
+    ];
+    let objects = vec![ObjectMesh::default(), ObjectMesh::default()];
+    let emitter = BorrowOnlyEmitter;
+
+    let plain = emitter.emit_gcode(&layers).expect("plain emission");
+    assert_eq!(
+        plain.metadata.layer_count, 2,
+        "the mock must report the row count it was given"
+    );
+
+    assert_eq!(
+        emitter
+            .emit_gcode_for(&layers, &objects)
+            .expect("default emit_gcode_for"),
+        plain,
+        "the default emit_gcode_for must delegate to emit_gcode"
+    );
+    assert_eq!(
+        emitter
+            .emit_gcode_owned_for(layers.clone(), &objects)
+            .expect("default emit_gcode_owned_for"),
+        plain,
+        "the default emit_gcode_owned_for must delegate to emit_gcode_owned"
+    );
+}
+
+/// Packet 58 step 2: the emitter reads `print_sequence` once per emission. A
+/// value outside the canonical two-value set must fail closed with the typed
+/// config variant — never a panic, and never a silent by-layer emission of a
+/// print the host asked to sequence by object.
+#[test]
+fn malformed_print_sequence_is_a_config_error() {
+    let mut config = ResolvedConfig::default();
+    config.extensions.insert(
+        "print_sequence".to_string(),
+        ConfigValue::String("by objects".to_string()),
+    );
+    let emitter =
+        DefaultGCodeEmitter::new("config-error-test".to_string()).with_resolved_config(config);
+    let layers = vec![layer_with_entity(
+        0,
+        0.2,
+        print_entity_fixture(
+            vec![
+                point3_with_width(0.0, 0.0, 0.2),
+                point3_with_width(1.0, 0.0, 0.2),
+            ],
+            ExtrusionRole::OuterWall,
+        ),
+    )];
+
+    match emitter.emit_gcode(&layers) {
+        Err(GCodeEmitError::Config(message)) => assert!(
+            message.contains("print_sequence"),
+            "the config error must name the offending key, got {message:?}"
+        ),
+        other => panic!("expected GCodeEmitError::Config, got {other:?}"),
+    }
 }

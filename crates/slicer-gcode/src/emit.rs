@@ -22,8 +22,8 @@ use rayon::prelude::*;
 use slicer_ir::feedrate::resolve_internal_bridge_speed_mm;
 use slicer_ir::FeedrateConfig;
 use slicer_ir::{
-    ExtrusionRole, GCodeCommand, GCodeIR, LayerAnnotationKind, LayerCollectionIR, PrintMetadata,
-    ResolvedConfig, TravelMove,
+    ExtrusionRole, GCodeCommand, GCodeIR, LayerAnnotationKind, LayerCollectionIR, ObjectMesh,
+    PrintMetadata, PrintSequence, ResolvedConfig, TravelMove,
 };
 
 use crate::error::GCodeEmitError;
@@ -222,6 +222,35 @@ pub trait GCodeEmitter {
         layer_irs: Vec<LayerCollectionIR>,
     ) -> Result<GCodeIR, GCodeEmitError> {
         self.emit_gcode(&layer_irs)
+    }
+
+    /// Emit GCode IR from layer collections together with the mesh's objects.
+    ///
+    /// `objects` is `MeshIR.objects` in `MeshIR` order. The default
+    /// implementation ignores it and calls [`Self::emit_gcode`], so every
+    /// emitter that only implements `emit_gcode` keeps compiling and behaving
+    /// identically. `DefaultGCodeEmitter` overrides this to drive object-major
+    /// emission under `print_sequence = "by object"` (packet 58), which needs
+    /// the object list the layer collections do not carry.
+    fn emit_gcode_for(
+        &self,
+        layer_irs: &[LayerCollectionIR],
+        _objects: &[ObjectMesh],
+    ) -> Result<GCodeIR, GCodeEmitError> {
+        self.emit_gcode(layer_irs)
+    }
+
+    /// [`Self::emit_gcode_for`] with the caller's collection handed over.
+    ///
+    /// The default implementation ignores `objects` and calls
+    /// [`Self::emit_gcode_owned`]; `DefaultGCodeEmitter` overrides it with the
+    /// same owning path as [`Self::emit_gcode_owned`].
+    fn emit_gcode_owned_for(
+        &self,
+        layer_irs: Vec<LayerCollectionIR>,
+        _objects: &[ObjectMesh],
+    ) -> Result<GCodeIR, GCodeEmitError> {
+        self.emit_gcode_owned(layer_irs)
     }
 
     /// Resolved travel feedrate in mm/min for finalization-aware travel inserts.
@@ -703,6 +732,102 @@ pub fn orca_type_label(role: &ExtrusionRole) -> &'static str {
     }
 }
 
+/// Print-wide emission state threaded through
+/// [`DefaultGCodeEmitter::emit_instance`].
+///
+/// The fields split into the accumulation that must survive across instances
+/// (`current_tool`, `filament_per_tool`, `filament_used_mm`,
+/// `emitted_layer_count`, `max_printed_z`) and the per-row carry the driver
+/// re-seeds between instances (`e_position`, `prev_layer_z`, `prev_role`,
+/// `last_height_delta`) — packet 58's per-instance state contract.
+#[derive(Debug, Clone)]
+struct EmitState {
+    /// Tool the emitter currently has selected.
+    current_tool: u32,
+    /// Cumulative E position of the last emitted extrusion move.
+    e_position: f32,
+    /// Z of the most recent emitted row, for the next `;HEIGHT:` delta.
+    prev_layer_z: Option<f32>,
+    /// Last non-zero height delta; seeds a first layer's `;HEIGHT:`.
+    last_height_delta: f32,
+    /// Role of the most recently emitted entity, for `;TYPE:` de-duplication.
+    prev_role: Option<ExtrusionRole>,
+    /// Filament consumed per tool (mm), accumulated across instances.
+    filament_per_tool: HashMap<u32, f32>,
+    /// Dense per-tool filament totals, materialised by
+    /// [`Self::build_filament_used_mm`] once the walk finishes.
+    filament_used_mm: Vec<f32>,
+    /// Layer rows emitted so far, across every instance. Drives
+    /// `; total layer number:` and must equal the number of emitted
+    /// `;LAYER_CHANGE` markers: rows that produce no g-code moves are skipped
+    /// so the viewer's layer list stays gap-free.
+    emitted_layer_count: u32,
+    /// Highest Z of any emitted row so far (drives the inter-object lift).
+    max_printed_z: f32,
+}
+
+impl EmitState {
+    /// Fresh state for a print that has emitted nothing yet.
+    fn new(config: &ResolvedConfig) -> Self {
+        Self {
+            // The physical starting tool: `emit_instance`'s layer-boundary
+            // reset emits the initial T<n> when the first extrusion needs
+            // another tool, so this must stay 0.
+            current_tool: 0,
+            e_position: 0.0,
+            prev_layer_z: None,
+            // The seed matters: the first layer's volumetric E is
+            // width × height × length, and a hardcoded 0.2 mm over-extruded
+            // the first layer ~2× whenever initial_layer_print_height was
+            // 0.1 mm.
+            last_height_delta: config.initial_layer_print_height as f32,
+            prev_role: None,
+            filament_per_tool: HashMap::new(),
+            filament_used_mm: Vec::new(),
+            emitted_layer_count: 0,
+            max_printed_z: 0.0,
+        }
+    }
+
+    /// Materialise [`Self::filament_used_mm`] (dense, indexed by tool) from the
+    /// accumulated per-tool totals.
+    fn build_filament_used_mm(&mut self) -> Result<(), GCodeEmitError> {
+        let max_tool = self.filament_per_tool.keys().max().copied().unwrap_or(0);
+        // Defense-in-depth: reject any tool index that would cause a multi-GB
+        // allocation regardless of how the garbage id got here (WI-4 guard).
+        if max_tool >= MAX_PLAUSIBLE_TOOLS {
+            return Err(GCodeEmitError::ToolIndexOutOfRange {
+                tool: max_tool,
+                max: MAX_PLAUSIBLE_TOOLS - 1,
+            });
+        }
+        let mut filament_used_mm = vec![0.0; (max_tool + 1) as usize];
+        for (&tool, &amount) in &self.filament_per_tool {
+            filament_used_mm[tool as usize] = amount;
+        }
+        // Ensure at least one entry
+        if filament_used_mm.is_empty() {
+            filament_used_mm.push(0.0);
+        }
+        self.filament_used_mm = filament_used_mm;
+        Ok(())
+    }
+}
+
+/// What one [`DefaultGCodeEmitter::emit_instance`] pass emitted.
+///
+/// The driver accumulates these across instances (a by-object print's
+/// `PrintMetadata::layer_count` is the sum of the per-instance rows); the
+/// per-instance walk never touches the print-wide counters itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct InstanceSummary {
+    /// Layer rows this instance emitted (one `;LAYER_CHANGE` each).
+    emitted_rows: u32,
+    /// Highest row Z this instance emitted; `None` when it contributed nothing
+    /// (a degenerate instance emits no rows and therefore no lift).
+    max_printed_z: Option<f32>,
+}
+
 impl GCodeEmitter for DefaultGCodeEmitter {
     fn emit_gcode(&self, layer_irs: &[LayerCollectionIR]) -> Result<GCodeIR, GCodeEmitError> {
         self.emit_gcode_owned(layer_irs.to_vec())
@@ -714,10 +839,51 @@ impl GCodeEmitter for DefaultGCodeEmitter {
     /// dropped again by the caller.
     fn emit_gcode_owned(
         &self,
+        layer_irs: Vec<LayerCollectionIR>,
+    ) -> Result<GCodeIR, GCodeEmitError> {
+        self.emit_owned_reconciled(layer_irs, &[])
+    }
+
+    /// Object-aware borrowed emission: the objects drive the by-object branch
+    /// (packet 58); the by-layer path ignores them and is byte-identical to
+    /// [`Self::emit_gcode`].
+    fn emit_gcode_for(
+        &self,
+        layer_irs: &[LayerCollectionIR],
+        objects: &[ObjectMesh],
+    ) -> Result<GCodeIR, GCodeEmitError> {
+        self.emit_gcode_owned_for(layer_irs.to_vec(), objects)
+    }
+
+    /// Object-aware owning emission; the same rotation/drop contract as
+    /// [`Self::emit_gcode_owned`].
+    fn emit_gcode_owned_for(
+        &self,
+        layer_irs: Vec<LayerCollectionIR>,
+        objects: &[ObjectMesh],
+    ) -> Result<GCodeIR, GCodeEmitError> {
+        self.emit_owned_reconciled(layer_irs, objects)
+    }
+
+    /// Resolved travel feedrate in mm/min for finalization-aware travel inserts.
+    fn travel_feedrate_mm_per_min(&self) -> Option<f32> {
+        Some(self.feedrate_config.travel_speed * 60.0)
+    }
+}
+
+impl DefaultGCodeEmitter {
+    /// Owning emission shared by the borrowed and object-aware entry points.
+    ///
+    /// Cross-layer tool rotation runs on the caller's vector, then the
+    /// collection is dropped exactly once; `objects` is forwarded to the
+    /// driver untouched.
+    fn emit_owned_reconciled(
+        &self,
         mut layer_irs: Vec<LayerCollectionIR>,
+        objects: &[ObjectMesh],
     ) -> Result<GCodeIR, GCodeEmitError> {
         apply_cross_layer_tool_rotation(&mut layer_irs);
-        let result = self.emit_from_reconciled_layers(&layer_irs);
+        let result = self.emit_from_reconciled_layers(&layer_irs, objects);
         let total_entities: usize = layer_irs.iter().map(|l| l.ordered_entities.len()).sum();
         if layer_irs.len() >= PARALLEL_DROP_MIN_LAYERS
             && total_entities >= PARALLEL_DROP_MIN_ENTITIES
@@ -732,24 +898,28 @@ impl GCodeEmitter for DefaultGCodeEmitter {
         drop(layer_irs);
         result
     }
-
-    /// Resolved travel feedrate in mm/min for finalization-aware travel inserts.
-    fn travel_feedrate_mm_per_min(&self) -> Option<f32> {
-        Some(self.feedrate_config.travel_speed * 60.0)
-    }
 }
 
 impl DefaultGCodeEmitter {
     /// The emission walk itself, over already-rotated layers.
+    ///
+    /// `objects` is `MeshIR.objects` in order, or empty when the caller has no
+    /// object list (the trait's `emit_gcode` / `emit_gcode_owned` defaults).
+    /// It selects the by-object driver; the by-layer path ignores it and walks
+    /// the whole collection once, exactly as before packet 58.
     fn emit_from_reconciled_layers(
         &self,
         layer_irs: &[LayerCollectionIR],
+        objects: &[ObjectMesh],
     ) -> Result<GCodeIR, GCodeEmitError> {
-        // Count of layers that actually produce g-code moves. This drives
-        // `; total layer number:` in the header and must equal the number of
-        // emitted `;LAYER_CHANGE` markers (see skip below). Layers with no moves
-        // are skipped so the viewer's layer list stays gap-free.
-        let mut emitted_layer_count: u32 = 0;
+        // Print order, read once (packet 58). A malformed `print_sequence` or
+        // clearance value is a typed `GCodeEmitError::Config` here, never a
+        // panic and never a silent fallback to layer-major emission.
+        let print_sequence = self
+            .resolved_config
+            .sequential_print_config()
+            .map_err(|error| GCodeEmitError::Config(error.to_string()))?
+            .print_sequence;
 
         // ExtrusionMode opens the stream, so machine_start_gcode can be
         // prepended ahead of it at `PostPass::GCodePostProcess`.
@@ -777,24 +947,21 @@ impl DefaultGCodeEmitter {
         commands.push(GCodeCommand::ExtrusionMode {
             absolute: !self.relative,
         });
-        let mut dp_keep_buf: Vec<bool> = Vec::new();
-        let mut dp_stack_buf: Vec<(usize, usize)> = Vec::new();
-        let mut kept_indices_buf: Vec<usize> = Vec::new();
-        // Track filament used per tool (tool index -> filament mm)
-        let mut filament_per_tool: HashMap<u32, f32> = HashMap::new();
-        // Current tool (default 0 — the physical starting tool; the
-        // layer-boundary reset below emits the initial T<n> when the first
-        // extrusion needs another tool, so this must stay 0 here).
-        let mut current_tool: u32 = 0;
+
+        // Print-wide emission state. `current_tool` starts at the physical
+        // starting tool (T0): the per-instance layer-boundary reset emits the
+        // initial T<n> when the first extrusion needs another tool.
+        let mut state = EmitState::new(&self.resolved_config);
+
         // P35 (ticket 42): static pressure-advance prefix for the initial tool.
         // Canonical `GCode.cpp` writes one PA line at file start for the
         // initial extruder plus one after every toolchange (gated on
         // `enable_pressure_advance.get_at(id)`); the adaptive
         // `resetPreviousPA` arm rides the unimplemented processor, so there
-        // is no reset here. `current_tool` stays 0 above (the physical start
-        // tool) so the layer-boundary reset still emits the initial T<n>;
-        // when the first extrusion needs another tool the head PA duplicates
-        // the post-change PA with no extrusion between — harmless.
+        // is no reset here. `EmitState::new` keeps `current_tool` at 0 (the
+        // physical start tool) so the layer-boundary reset still emits the
+        // initial T<n>; when the first extrusion needs another tool the head PA
+        // duplicates the post-change PA with no extrusion between — harmless.
         let initial_tool: u32 = layer_irs
             .iter()
             .find_map(|l| l.ordered_entities.first().map(|e| e.tool_index))
@@ -802,9 +969,130 @@ impl DefaultGCodeEmitter {
         if let Some(pa_cmd) = self.pressure_advance_command_for_tool(initial_tool) {
             commands.push(pa_cmd);
         }
-        // Cumulative E position
-        let mut e_position: f32 = 0.0;
 
+        // Driver seam (packet 58). A by-object print with more than one object
+        // walks `objects` in order — one `emit_instance` per object, with the
+        // inter-object block (step 4) between instances — instead of one
+        // whole-print pass. Step 2 lands the seam only: the by-object branch
+        // keeps the whole-print pass until step 3 supplies the per-instance row
+        // partition, so every mode stays byte-identical and packet 57's
+        // host-side fail-closed gate still rejects a by-object slice.
+        let by_object_driver = print_sequence == PrintSequence::ByObject && objects.len() > 1;
+        log::debug!(
+            "gcode_emit: print_sequence={print_sequence:?} objects={} \
+             by_object_driver={by_object_driver}",
+            objects.len(),
+        );
+
+        // step 3 driver body: when `by_object_driver` is true, iterate
+        // `objects`, build each object's row set and call `emit_instance` once
+        // per instance (the inter-object block follows in step 4).
+        let summary = self.emit_instance(layer_irs, &mut commands, &mut state)?;
+        state.emitted_layer_count += summary.emitted_rows;
+        if let Some(instance_max_z) = summary.max_printed_z {
+            state.max_printed_z = state.max_printed_z.max(instance_max_z);
+        }
+
+        // Build the dense per-tool filament vector from the accumulated totals.
+        state.build_filament_used_mm()?;
+
+        // Estimate print time (packet 169 Step 2). Limits come from the
+        // emitter's resolved config (per-field fallback to defaults when the
+        // machine-limit keys are absent); per-tool filament diameters come
+        // from the tool-config overlays (estimator defaults missing tools
+        // to 1.75 mm, the schema default).
+        let limits = crate::estimator::EstimatorLimits::from_config(&self.resolved_config);
+        let tool_diameters: std::collections::BTreeMap<u32, f32> = self
+            .tool_configs
+            .iter()
+            .map(|(&tool, cfg)| (tool, cfg.filament_diameter))
+            .collect();
+        let mut gcode_ir = GCodeIR {
+            commands,
+            metadata: PrintMetadata {
+                estimated_print_time_s: 0, // filled from the estimator below
+                filament_used_mm: std::mem::take(&mut state.filament_used_mm),
+                layer_count: state.emitted_layer_count,
+                slicer_version: self.slicer_version.clone(),
+            },
+            ..Default::default()
+        };
+        // Belt printers (ticket 10, P2.3): rewrite emitted coordinates
+        // through back-transform → remap → machine frame, in upstream's
+        // `BeltKinematics::to_machine` order. The `rev_*` offset uses the
+        // bed max from the full `bed_shape` polygon (bed frame, pre-shear).
+        // `belt_printer = 0` is a no-op. Runs before the estimator, so the
+        // time estimate measures the machine-frame motion the firmware runs.
+        let belt = self
+            .resolved_config
+            .belt_config()
+            .map_err(|e| GCodeEmitError::Emit(e.to_string()))?;
+        if belt.belt_printer {
+            // The belt header (upstream BeltGCode::write_belt_header): the GUI
+            // preview reads `belt_slice_rotation_angle` outside the config
+            // block to switch its belt (designed/raw) view on, and must see it
+            // before any start-G-code G92 Z, so it leads the command stream.
+            let header = [
+                format!("belt_slice_rotation = {}", belt.rotation_axis),
+                format!("belt_slice_rotation_angle = {:.1}", belt.rotation_angle),
+                format!(
+                    "belt_frame_tilt_decouple = {}",
+                    u8::from(belt.frame_tilt_decouple)
+                ),
+                format!("belt_frame_tilt_angle = {:.1}", belt.frame_tilt_angle),
+            ];
+            gcode_ir.commands.splice(
+                0..0,
+                header
+                    .into_iter()
+                    .map(|text| GCodeCommand::Comment { text }),
+            );
+            let [xmax, ymax] = slicer_ir::belt::bed_max_xy(&self.resolved_config.printable_area);
+            slicer_ir::belt::apply_to_gcode(
+                &mut gcode_ir,
+                &belt,
+                [xmax, ymax, f64::from(belt.printable_height)],
+            )
+            .map_err(GCodeEmitError::Emit)?;
+        }
+        // IMEX parallel printing (ticket 09, P1.2): emit explicit primary tool,
+        // copy/mirror secondary passes with zone transforms, and strip inactive
+        // heaters. Runs before the estimator so print time and filament totals
+        // include the active secondary heads. `is_imex = false` is a no-op.
+        if self.imex_plan.active {
+            slicer_ir::imex::apply_imex_to_gcode(&mut gcode_ir, &self.imex_plan);
+        }
+        let (estimate, elapsed) =
+            crate::estimator::estimate_print_with_elapsed(&gcode_ir, &limits, &tool_diameters);
+        if !self.resolved_config.disable_m73 {
+            crate::m73::inject_m73(&mut gcode_ir, &elapsed);
+        }
+        gcode_ir
+            .commands
+            .extend(crate::m73::filament_stats_comment_block(
+                &estimate,
+                &self.resolved_config.filament_density,
+                &self.filament_costs,
+            ));
+        gcode_ir.metadata.estimated_print_time_s = estimate.total_time_s.round() as u32;
+        stash_last_emit_estimate((estimate, limits, tool_diameters));
+        Ok(gcode_ir)
+    }
+
+    /// Run one instance's layer rows through the per-layer walk.
+    ///
+    /// `rows` is one instance's row set: the whole reconciled collection on the
+    /// by-layer path, or (packet 58 step 3) one object's partitioned rows under
+    /// `print_sequence = "by object"`. `commands` receives this instance's
+    /// commands; `state` carries the print-wide tool/filament history the walk
+    /// reads and updates. The returned [`InstanceSummary`] reports this
+    /// instance's contribution; the caller accumulates it across instances.
+    fn emit_instance(
+        &self,
+        rows: &[LayerCollectionIR],
+        commands: &mut Vec<GCodeCommand>,
+        state: &mut EmitState,
+    ) -> Result<InstanceSummary, GCodeEmitError> {
         // Filament cross-sectional area (mm²) for volumetric E. Extruded volume
         // is width × layer-height × path-length (mm³); dividing by the filament
         // cross-section converts it to filament length (mm) — the E value.
@@ -813,18 +1101,16 @@ impl DefaultGCodeEmitter {
         let filament_area =
             (std::f32::consts::PI * filament_radius * filament_radius).max(f32::EPSILON);
 
-        // Previous layer Z for computing ;HEIGHT: delta
-        let mut prev_layer_z: Option<f32> = None;
-        // Track the last non-zero height delta (for first-layer fallback). The
-        // seed matters: the first layer's volumetric E is
-        // width × height × length, and the hardcoded 0.2 mm over-extruded the
-        // first layer ~2× whenever initial_layer_print_height was 0.1 mm.
-        let mut last_height_delta: f32 = self.resolved_config.initial_layer_print_height as f32;
-        // Previous role for ;TYPE: emission
-        let mut prev_role: Option<ExtrusionRole> = None;
+        // Scratch buffers for the simplification pass, reused across this
+        // instance's entities.
+        let mut dp_keep_buf: Vec<bool> = Vec::new();
+        let mut dp_stack_buf: Vec<(usize, usize)> = Vec::new();
+        let mut kept_indices_buf: Vec<usize> = Vec::new();
+
+        let mut summary = InstanceSummary::default();
 
         // Walk layers in order (already Z-sorted by LayerFinalization)
-        for layer in layer_irs {
+        for layer in rows {
             let layer_z = layer.z;
 
             // Skip layers that produce no g-code moves (no extrusion entities,
@@ -844,21 +1130,26 @@ impl DefaultGCodeEmitter {
             if !has_output {
                 continue;
             }
-            emitted_layer_count += 1;
+            summary.emitted_rows += 1;
+            summary.max_printed_z = Some(
+                summary
+                    .max_printed_z
+                    .map_or(layer_z, |max_z| max_z.max(layer_z)),
+            );
 
             // Emit Orca layer-change headers BEFORE the first Move of this layer
             // Insert ;LAYER_CHANGE, ;Z:{z}, ;HEIGHT:{h} before the first command
             // Note: push bare text; serializer adds "; " prefix for regular comments.
             // Orca header lines are output via Raw so they go through verbatim.
-            let height_delta = if let Some(prev_z) = prev_layer_z {
+            let height_delta = if let Some(prev_z) = state.prev_layer_z {
                 layer_z - prev_z
             } else {
-                last_height_delta
+                state.last_height_delta
             };
-            if prev_layer_z.is_some() {
-                last_height_delta = height_delta;
+            if state.prev_layer_z.is_some() {
+                state.last_height_delta = height_delta;
             }
-            prev_layer_z = Some(layer_z);
+            state.prev_layer_z = Some(layer_z);
 
             commands.push(GCodeCommand::Raw {
                 text: ";LAYER_CHANGE".to_string(),
@@ -884,7 +1175,7 @@ impl DefaultGCodeEmitter {
             // before the first entity whenever it differs from `current_tool`.
             if let Some(first_entity) = layer.ordered_entities.first() {
                 let required_tool = first_entity.tool_index;
-                if required_tool != current_tool {
+                if required_tool != state.current_tool {
                     // Synthesize the pre-T<n> retract for layer-boundary tool
                     // changes too (the entity-loop synth at the bottom of this
                     // function only handles intra-layer tool changes recorded
@@ -894,17 +1185,17 @@ impl DefaultGCodeEmitter {
                     if self.resolved_config.enable_prime_tower {
                         commands.push(GCodeCommand::Retract {
                             // Retract the outgoing tool's filament (per-tool override).
-                            length: self.retract_length_for_tool(current_tool),
+                            length: self.retract_length_for_tool(state.current_tool),
                             speed: 2400.0,
                             mode: slicer_ir::RetractMode::Gcode,
                         });
                     }
                     commands.push(GCodeCommand::ToolChange {
                         after_entity_index: u32::MAX,
-                        from: current_tool,
+                        from: state.current_tool,
                         to: required_tool,
                     });
-                    current_tool = required_tool;
+                    state.current_tool = required_tool;
                     if let Some(pa_cmd) = self.pressure_advance_command_for_tool(required_tool) {
                         commands.push(pa_cmd);
                     }
@@ -1023,7 +1314,8 @@ impl DefaultGCodeEmitter {
                 }
 
                 // Emit ;TYPE: comment when role changes from previous entity
-                let role_changed = prev_role
+                let role_changed = state
+                    .prev_role
                     .as_ref()
                     .is_none_or(|prev| !role_equals(prev, role));
                 if role_changed {
@@ -1031,7 +1323,7 @@ impl DefaultGCodeEmitter {
                         text: orca_type_label(role).to_string(),
                     });
                 }
-                prev_role = Some(role.clone());
+                state.prev_role = Some(role.clone());
 
                 // Apply per-role polyline simplification (D-P + min-segment)
                 // directly over `&[Point3WithWidth]` using reusable scratch buffers.
@@ -1076,8 +1368,9 @@ impl DefaultGCodeEmitter {
                         0.0 // First point, no extrusion
                     };
 
-                    e_position += e_delta;
-                    *filament_per_tool.entry(current_tool).or_insert(0.0) += e_delta;
+                    state.e_position += e_delta;
+                    let active_tool = state.current_tool;
+                    *state.filament_per_tool.entry(active_tool).or_insert(0.0) += e_delta;
 
                     commands.push(GCodeCommand::Move {
                         x: Some(point.x),
@@ -1087,7 +1380,7 @@ impl DefaultGCodeEmitter {
                         // previously dropped, which made wipe-tower's `generate_purge_paths`
                         // retract entity invisible in the live gcode stream.
                         e: if e_delta != 0.0 {
-                            Some(e_position)
+                            Some(state.e_position)
                         } else {
                             None
                         },
@@ -1098,7 +1391,7 @@ impl DefaultGCodeEmitter {
                         f: Some(
                             self.resolve_extrusion_feedrate(
                                 role,
-                                current_tool,
+                                state.current_tool,
                                 profile
                                     .and_then(|p| p.get(original_index).copied())
                                     .unwrap_or(entity.path.speed_factor),
@@ -1235,7 +1528,7 @@ impl DefaultGCodeEmitter {
                         from: tc.from_tool,
                         to: tc.to_tool,
                     });
-                    current_tool = tc.to_tool;
+                    state.current_tool = tc.to_tool;
                     if let Some(pa_cmd) = self.pressure_advance_command_for_tool(tc.to_tool) {
                         commands.push(pa_cmd);
                     }
@@ -1248,7 +1541,7 @@ impl DefaultGCodeEmitter {
                     // color's `;TYPE:Outer wall` header — breaking ADR-0013's
                     // one-contiguous-fragment-per-color accounting and any
                     // viewer that segments features by TYPE header.
-                    prev_role = None;
+                    state.prev_role = None;
                 }
 
                 // 5. Emit Comment/Raw annotations attached to this entity index,
@@ -1306,106 +1599,7 @@ impl DefaultGCodeEmitter {
             }
         }
 
-        // Build filament_used_mm vector (indexed by tool)
-        let max_tool = filament_per_tool.keys().max().copied().unwrap_or(0);
-        // Defense-in-depth: reject any tool index that would cause a multi-GB
-        // allocation regardless of how the garbage id got here (WI-4 guard).
-        if max_tool >= MAX_PLAUSIBLE_TOOLS {
-            return Err(GCodeEmitError::ToolIndexOutOfRange {
-                tool: max_tool,
-                max: MAX_PLAUSIBLE_TOOLS - 1,
-            });
-        }
-        let mut filament_used_mm = vec![0.0; (max_tool + 1) as usize];
-        for (tool, amount) in filament_per_tool {
-            filament_used_mm[tool as usize] = amount;
-        }
-        // Ensure at least one entry
-        if filament_used_mm.is_empty() {
-            filament_used_mm.push(0.0);
-        }
-
-        // Estimate print time (packet 169 Step 2). Limits come from the
-        // emitter's resolved config (per-field fallback to defaults when the
-        // machine-limit keys are absent); per-tool filament diameters come
-        // from the tool-config overlays (estimator defaults missing tools
-        // to 1.75 mm, the schema default).
-        let limits = crate::estimator::EstimatorLimits::from_config(&self.resolved_config);
-        let tool_diameters: std::collections::BTreeMap<u32, f32> = self
-            .tool_configs
-            .iter()
-            .map(|(&tool, cfg)| (tool, cfg.filament_diameter))
-            .collect();
-        let mut gcode_ir = GCodeIR {
-            commands,
-            metadata: PrintMetadata {
-                estimated_print_time_s: 0, // filled from the estimator below
-                filament_used_mm,
-                layer_count: emitted_layer_count,
-                slicer_version: self.slicer_version.clone(),
-            },
-            ..Default::default()
-        };
-        // Belt printers (ticket 10, P2.3): rewrite emitted coordinates
-        // through back-transform → remap → machine frame, in upstream's
-        // `BeltKinematics::to_machine` order. The `rev_*` offset uses the
-        // bed max from the full `bed_shape` polygon (bed frame, pre-shear).
-        // `belt_printer = 0` is a no-op. Runs before the estimator, so the
-        // time estimate measures the machine-frame motion the firmware runs.
-        let belt = self
-            .resolved_config
-            .belt_config()
-            .map_err(|e| GCodeEmitError::Emit(e.to_string()))?;
-        if belt.belt_printer {
-            // The belt header (upstream BeltGCode::write_belt_header): the GUI
-            // preview reads `belt_slice_rotation_angle` outside the config
-            // block to switch its belt (designed/raw) view on, and must see it
-            // before any start-G-code G92 Z, so it leads the command stream.
-            let header = [
-                format!("belt_slice_rotation = {}", belt.rotation_axis),
-                format!("belt_slice_rotation_angle = {:.1}", belt.rotation_angle),
-                format!(
-                    "belt_frame_tilt_decouple = {}",
-                    u8::from(belt.frame_tilt_decouple)
-                ),
-                format!("belt_frame_tilt_angle = {:.1}", belt.frame_tilt_angle),
-            ];
-            gcode_ir.commands.splice(
-                0..0,
-                header
-                    .into_iter()
-                    .map(|text| GCodeCommand::Comment { text }),
-            );
-            let [xmax, ymax] = slicer_ir::belt::bed_max_xy(&self.resolved_config.printable_area);
-            slicer_ir::belt::apply_to_gcode(
-                &mut gcode_ir,
-                &belt,
-                [xmax, ymax, f64::from(belt.printable_height)],
-            )
-            .map_err(GCodeEmitError::Emit)?;
-        }
-        // IMEX parallel printing (ticket 09, P1.2): emit explicit primary tool,
-        // copy/mirror secondary passes with zone transforms, and strip inactive
-        // heaters. Runs before the estimator so print time and filament totals
-        // include the active secondary heads. `is_imex = false` is a no-op.
-        if self.imex_plan.active {
-            slicer_ir::imex::apply_imex_to_gcode(&mut gcode_ir, &self.imex_plan);
-        }
-        let (estimate, elapsed) =
-            crate::estimator::estimate_print_with_elapsed(&gcode_ir, &limits, &tool_diameters);
-        if !self.resolved_config.disable_m73 {
-            crate::m73::inject_m73(&mut gcode_ir, &elapsed);
-        }
-        gcode_ir
-            .commands
-            .extend(crate::m73::filament_stats_comment_block(
-                &estimate,
-                &self.resolved_config.filament_density,
-                &self.filament_costs,
-            ));
-        gcode_ir.metadata.estimated_print_time_s = estimate.total_time_s.round() as u32;
-        stash_last_emit_estimate((estimate, limits, tool_diameters));
-        Ok(gcode_ir)
+        Ok(summary)
     }
 }
 
@@ -1638,7 +1832,7 @@ fn apply_cross_layer_tool_rotation(layers: &mut [LayerCollectionIR]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use slicer_sdk::test_support::fixtures::print_entity_base;
+    use slicer_sdk::test_support::fixtures::{extrusion_path3d_base, print_entity_base};
 
     #[test]
     fn default_gcode_emitter_stores_slicer_version() {
@@ -1989,5 +2183,140 @@ mod tests {
                 "mismatch for tol={tol}, min_len={min_len}, is_travel={is_travel}"
             );
         }
+    }
+
+    /// One layer row holding a single two-point outer-wall entity.
+    fn instance_layer(
+        layer_index: u32,
+        z: f32,
+        entity_id: u64,
+        object: &str,
+        x: f32,
+        tool: u32,
+    ) -> slicer_ir::LayerCollectionIR {
+        let point = |px: f32| slicer_ir::Point3WithWidth {
+            x: px,
+            y: 0.0,
+            z,
+            width: 0.4,
+            flow_factor: 1.0,
+            ..Default::default()
+        };
+        let entity = slicer_ir::PrintEntity {
+            entity_id,
+            path: slicer_ir::ExtrusionPath3D {
+                points: vec![point(x), point(x + 1.0)],
+                ..extrusion_path3d_base(slicer_ir::ExtrusionRole::OuterWall)
+            },
+            tool_index: tool,
+            region_key: slicer_ir::RegionKey {
+                global_layer_index: layer_index,
+                object_id: object.to_string(),
+                region_id: tool as u64,
+                variant_chain: Vec::new(),
+            },
+            ..print_entity_base(slicer_ir::ExtrusionRole::OuterWall)
+        };
+        slicer_ir::LayerCollectionIR {
+            global_layer_index: layer_index,
+            z,
+            ordered_entities: vec![entity],
+            ..Default::default()
+        }
+    }
+
+    /// Packet 58 step 2: the per-instance seam is callable with a **filtered**
+    /// row set. `emit_instance` must walk exactly the rows it is handed (so a
+    /// by-object driver can give it one object's partition) and carry the
+    /// print-wide state — active tool, filament totals, E position — across
+    /// calls.
+    #[test]
+    fn emit_instance_walks_only_its_rows_and_carries_state_across_instances() {
+        let emitter = DefaultGCodeEmitter::new("instance-seam-test".to_string());
+        // Object A contributes two rows on T0; object B one row on T1.
+        let rows_a = vec![
+            instance_layer(0, 0.2, 1, "object-a", 10.0, 0),
+            instance_layer(1, 0.4, 2, "object-a", 10.0, 0),
+        ];
+        let rows_b = vec![instance_layer(2, 0.6, 3, "object-b", 30.0, 1)];
+
+        let mut commands: Vec<GCodeCommand> = Vec::new();
+        let mut state = EmitState::new(&ResolvedConfig::default());
+
+        let summary_a = emitter
+            .emit_instance(&rows_a, &mut commands, &mut state)
+            .expect("instance A");
+        assert_eq!(
+            summary_a.emitted_rows, 2,
+            "instance A must report its own two rows"
+        );
+        assert_eq!(
+            summary_a.max_printed_z,
+            Some(0.4),
+            "instance A's peak Z is its own top row"
+        );
+
+        // The second point of each entity is the extruding move (`x + 1.0`).
+        let extruding_xs: Vec<f32> = commands
+            .iter()
+            .filter_map(|command| match command {
+                GCodeCommand::Move {
+                    x: Some(x),
+                    e: Some(_),
+                    ..
+                } => Some(*x),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            extruding_xs,
+            vec![11.0, 11.0],
+            "instance A must emit only its own rows; object B's x = 31.0 must not appear"
+        );
+        let layer_changes = commands
+            .iter()
+            .filter(
+                |command| matches!(command, GCodeCommand::Raw { text } if text == ";LAYER_CHANGE"),
+            )
+            .count();
+        assert_eq!(
+            layer_changes, 2,
+            "two rows must emit two ;LAYER_CHANGE markers"
+        );
+
+        // Object B's tool (T1) differs from the tool the print ended on (T0),
+        // so the layer-boundary reset on the second call commands one tool
+        // change, and both tools land in the same filament map.
+        let summary_b = emitter
+            .emit_instance(&rows_b, &mut commands, &mut state)
+            .expect("instance B");
+        assert_eq!(summary_b.emitted_rows, 1);
+        assert_eq!(summary_b.max_printed_z, Some(0.6));
+        assert_eq!(
+            state.current_tool, 1,
+            "the active tool carries across calls"
+        );
+        assert_eq!(state.prev_layer_z, Some(0.6));
+        assert!(
+            state.filament_per_tool.contains_key(&0) && state.filament_per_tool.contains_key(&1),
+            "both instances' tools must accumulate in one filament map, got {:?}",
+            state.filament_per_tool.keys().collect::<Vec<_>>()
+        );
+        let tool_changes: Vec<(u32, u32)> = commands
+            .iter()
+            .filter_map(|command| match command {
+                GCodeCommand::ToolChange { from, to, .. } => Some((*from, *to)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tool_changes,
+            vec![(0, 1)],
+            "the second instance must switch from the carried tool to its own"
+        );
+        assert!(
+            state.e_position > 0.0,
+            "the E position must accumulate across instances"
+        );
     }
 }

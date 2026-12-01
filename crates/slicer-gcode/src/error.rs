@@ -33,6 +33,16 @@ pub enum GCodeEmitError {
     #[error("gcode emit failed: {0}")]
     Emit(String),
 
+    /// A resolved config value the emitter reads failed to parse.
+    ///
+    /// Emission is behaviour-gated on the resolved print order
+    /// (`print_sequence`, packet 58): a malformed value is reported here
+    /// instead of panicking or silently emitting layer-major geometry for a
+    /// by-object print. Maps to `PostpassError::GCodeEmit { message }` at the
+    /// runtime seam.
+    #[error("gcode emit config error: {0}")]
+    Config(String),
+
     /// G-code serialization failed (e.g. unsupported command, writer error).
     /// Maps to `PostpassError::GCodeSerialization { message }` at the
     /// runtime seam.

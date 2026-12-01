@@ -193,6 +193,7 @@ fn gcode_emit_error_to_postpass(e: GCodeEmitError) -> PostpassError {
             tool_change_index,
         },
         GCodeEmitError::Emit(message) => PostpassError::GCodeEmit { message },
+        GCodeEmitError::Config(message) => PostpassError::GCodeEmit { message },
         GCodeEmitError::Serialization(message) => PostpassError::GCodeSerialization { message },
         GCodeEmitError::ToolIndexOutOfRange { tool, max } => PostpassError::GCodeEmit {
             message: format!("tool index {tool} out of range (max plausible {max})"),
@@ -222,7 +223,7 @@ use crate::{Blackboard, ExecutionPlan, ModuleAccessAudit};
 /// Executes the PostPass pipeline.
 ///
 /// Pipeline stages:
-/// 1. Call `emitter.emit_gcode()` to produce initial GCodeIR from layers
+/// 1. Call `emitter.emit_gcode_for()` to produce initial GCodeIR from layers
 /// 2. For each module in PostPass::GCodePostProcess, call `runner.run_gcode_postprocess()`
 /// 3. Either:
 ///    - If PostPass::TextPostProcess modules exist, serialize GCodeIR and run them
@@ -334,7 +335,7 @@ pub fn execute_postpass_with_instrumentation(
 /// (packet 161, Step 5): the finalized `Vec<LayerCollectionIR>` (after
 /// [`slicer_gcode::reconcile_finalization_travel`], immediately before
 /// G-code emission — tap `PostPass::LayerFinalization`) paired with the
-/// initially emitted `GCodeIR` (right after `emitter.emit_gcode()`, before
+/// initially emitted `GCodeIR` (right after `emitter.emit_gcode_for()`, before
 /// any `GCodePostProcess` module mutates it — tap `PostPass::GCodeEmit`).
 ///
 /// Populated only when a caller passes `Some(&mut PostPassCapture)` to
@@ -345,7 +346,7 @@ pub fn execute_postpass_with_instrumentation(
 /// here for the whole-print tier).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PostPassCapture {
-    /// The finalized, travel-reconciled layers fed into `emit_gcode`.
+    /// The finalized, travel-reconciled layers fed into `emit_gcode_for`.
     pub finalized_layers: Vec<LayerCollectionIR>,
     /// The `GCodeIR` as initially emitted, before any `GCodePostProcess`
     /// module runs.
@@ -433,7 +434,7 @@ pub fn execute_postpass_with_owned_capture(
     // Step 1b: Emit initial GCodeIR from (reconciled) layers.
     //
     // Ownership: the production pipeline hands the collection over and never
-    // reads it again, so the emitter takes it (`emit_gcode_owned`) and the
+    // reads it again, so the emitter takes it (`emit_gcode_owned_for`) and the
     // collection is dropped exactly once, inside this bracket, instead of being
     // deep-cloned here and dropped a second time at postpass teardown (t90;
     // supports-on collections make both operations seconds of host time).
@@ -447,11 +448,11 @@ pub fn execute_postpass_with_owned_capture(
     instrumentation.on_module_start(&emit_stage, None, &emit_module);
     let emit_result = if capture.is_some() {
         emitter
-            .emit_gcode(&reconciled_layers)
+            .emit_gcode_for(&reconciled_layers, &blackboard.mesh().objects)
             .map(|ir| (ir, Some(reconciled_layers)))
     } else {
         emitter
-            .emit_gcode_owned(reconciled_layers)
+            .emit_gcode_owned_for(reconciled_layers, &blackboard.mesh().objects)
             .map(|ir| (ir, None))
     };
     let (mut gcode_ir, captured_layers) = emit_result
