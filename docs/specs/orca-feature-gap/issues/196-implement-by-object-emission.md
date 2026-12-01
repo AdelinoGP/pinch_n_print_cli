@@ -1,8 +1,8 @@
 # 196 — Implement by-object emission (the sequential print loop)
 
 Type: task
-Status: open
-Assignee: —
+Status: claimed
+Assignee: wayfinder session (2026-12-01) — claimed; implementing packet `orca-feature-gaps_58_by-object-emission` via /swarm
 Blocked by: — (gated by packet `orca-feature-gaps_57_sequential-print-clearance-validation`: its validator must land first; the emission work consumes the same typed config and object order)
 Map: ../map.md
 

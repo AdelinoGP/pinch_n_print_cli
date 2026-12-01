@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_58_by-object-emission
-status: draft
+status: active
 ---
 
 # By-object emission (sequential printing)
@@ -74,7 +74,8 @@ structurally absent from that path.
 
 ## Depends on
 
-- `orca-feature-gaps_57_sequential-print-clearance-validation` (`draft`): supplies
+- `orca-feature-gaps_57_sequential-print-clearance-validation` (`implemented`,
+  2026-12-01; the `draft` reading is stale): supplies
   `SequentialPrintConfig`, the `print_sequence` key and the host gate. Its
   fail-closed rejection is removed here.
 - `orca-feature-gaps_05_wipe-tower-bed-exclude-area` (`draft`, sequencing only): if
@@ -149,15 +150,19 @@ anchors (a retract lands after the wrong entity); a test must pin that.
    (the serializer already emits the retract/`T<n>` around it and the pressure
    advance follows); otherwise a `Retract` with the current tool's retract length.
 2. `Move { z: Some(max_printed_z + INTER_OBJECT_LIFT_MM) }` — a named constant
-   `INTER_OBJECT_LIFT_MM = 5.0`, recorded divergence (canonical uses the per-tool
-   `z_hop`; carrier 199).
+   `INTER_OBJECT_LIFT_MM = 5.0`, recorded divergence (canonical lifts to the running
+   `m_max_layer_z` plus the **incoming** filament's per-filament `z_hop`; carrier 199).
 3. `Move { x: next_start.x, y: next_start.y, z: None, f: travel_feedrate }`, where
    `next_start` is the first point of the next instance's first entity. There is no
    plate origin to travel to: `set_origin` is **not** ported, because placement is
    baked into vertices and every coordinate is world mm (canonical's
    `travel_to(Point(0,0))` is a frame-relative target with no counterpart).
 4. `Raw(";OBJECT:<object id>")` — a PnP-only marker, recorded divergence, used by the
-   tests and harmless to OrcaSlicer's reader.
+   tests and harmless to OrcaSlicer's reader. It is emitted at the start of **every
+   non-empty instance, including the first** (clarified 2026-12-01; see
+   § Deviations), so an inter-object transition is immediately followed by the next
+   instance's marker and AC-1's marker-order / AC-N2's per-instance claims are
+   falsifiable. A degenerate instance (no kept rows) emits no marker.
 No temperature commands: the emitter emits none today and the first-layer
 temperatures come from `machine_start_gcode` placeholders in `machine-gcode-emit`;
 carrier 199.
@@ -183,12 +188,28 @@ per-layer progress events.
 **Recorded divergences.**
 
 1. **Object order** is `MeshIR.objects`, not canonical's mutable `arrange_order`.
-   No arranger exists here; recorded, no carrier.
-2. **No `set_origin`.** World coordinates; the inter-object target is the next
-   object's first point, not the plate origin. Recorded.
+   No arranger exists here; recorded, no carrier. (Canonical detail, from the
+   2026-12-01 oracle read: `sort_object_instances_by_model_order` sorts with a
+   non-stable `std::sort` and **no tie-break**, so equal `arrange_order` values are
+   ordered arbitrarily upstream; `MeshIR.objects` order is strictly deterministic,
+   which is the better answer under Rule 4.)
+2. **No `set_origin`.** World coordinates. Canonical's inter-object travel target is
+   literally `GCodeWriter`/`GCode::travel_to(Point(0, 0))` in the *incoming*
+   instance's re-based frame — `set_origin(instance.shift)` runs **before** the
+   transition — so it resolves to that instance's placement origin, not the plate's
+   `(0, 0)`. The port bakes placement into vertices and stores no per-instance
+   shift, so the deliberate target is the next instance's first extrusion point
+   (strictly fewer moves than an origin visit). Recorded.
 3. **Inter-object completeness** (temperatures, `printing_by_object_gcode`,
    per-tool `z_hop`, M624) — carrier
    [199](../../specs/orca-feature-gap/issues/199-inter-object-block-completeness.md).
+   Canonical's lift is `m_max_layer_z + z_hop` where `m_max_layer_z` is the **running
+   max over everything printed so far** (monotone across instances) and `z_hop` is
+   the **incoming** filament's per-filament value — not a per-tool max and not the
+   next object's height. This port substitutes the `INTER_OBJECT_LIFT_MM` constant.
+   Also canonical brackets the transition with `m_enable_cooling_markers = false` and
+   an avoid-crossing-perimeters one-shot toggle; the port's travel planner has no
+   counterpart.
 4. **Part-cooling** was computed whole-plate at `PostPass::LayerFinalization` before
    emission; canonical resets the cooling buffer per instance. The emitted fan
    duty and slowdown are therefore plate-time-based, not instance-time-based.
@@ -203,6 +224,25 @@ per-layer progress events.
    object, which the per-object partition preserves. Recorded.
 7. **No second-layer/PLR sequence** in the port, so nothing to reset. Recorded.
 8. **`;OBJECT:<id>` marker** is a PnP addition for testability. Recorded.
+9. **Nozzle-group publication.** The designated oracle checkout is OrcaSlicer plus
+   engine-local commits; its by-object branch publishes a print-wide nozzle-group
+   result (`Print::process`, fork commit "fix(engine): publish the nozzle group
+   result for sequential prints"), which **upstream canonical does not**. This port
+   has no nozzle-group machinery at all (that is packet
+   `orca-feature-gaps_54_two-tier-extruder-and-tool-config-model` territory), so
+   nothing is published either way. Recorded so a differential against the installed
+   binary does not read it as a miss.
+10. **The by-object gate counts instances, canonical's tower-off counts model
+    objects.** Canonical's export loop is guarded on
+    `print_sequence == ByObject && !has_wipe_tower`
+    (`GCode::_do_export`), and `DynamicPrintConfig::normalize_fdm_2` clears
+    `enable_prime_tower` only for `ByObject && num_objects > 1` where `num_objects`
+    counts **model objects, not instances** — so one model object printed as several
+    copies with multiple filaments keeps its tower and falls through to canonical's
+    by-layer loop. The port keys both the driver and the tower-off rule on
+    `MeshIR.objects` (one per 3MF build item, i.e. per instance) and runs the
+    by-object loop per instance regardless. Recorded (Rule 4: the coupling is
+    canonical's, the behaviour is strictly more faithful to the user's mode choice).
 
 <!-- snippet: wasm-staleness -->
 - Feeds guest WASM: run `cargo xtask build-guests --check` after edits and judge by exit code (0 fresh, 1 stale, 3 infrastructure error) before interpreting any guest test failure (AGENTS.md §Guest WASM Staleness).
@@ -319,3 +359,28 @@ Capture every `cargo test` run with `2>&1 | tee target/test-output.log`
 ## Open questions
 
 - `None.` Both `[FWD]` items in packet 57 remain owned there.
+
+## Deviations
+
+Recorded at swarm planning (2026-12-01), before any implementation dispatch. Both
+are packet-defect fixes; neither changes scope.
+
+1. **Step ordering (plan § Ordering).** The plan's original Step 1 removed packet
+   57's fail-closed rejection first, contradicting ticket
+   [196](../../specs/orca-feature-gap/issues/196-implement-by-object-emission.md)'s
+   later Progress note ("keep packet 57's fail-closed rejection in `run_slice_shared`
+   until the emitter's by-object branch and the inter-object block are verified …
+   Remove it as the last verified step"). Execution order is now 2 → 3 → 4 → 5a →
+   1 → 5b → 6, and the plan's Step 5 is split into 5a (emitter: layer count +
+   `by_object_emission_tdd`) and 5b (e2e + packet-57 fallout, after Step 1).
+2. **`;OBJECT:<id>` marker policy.** The design note put the marker inside the
+   inter-object block, gated on `finished_objects > 0`, which makes AC-1's "the
+   `;OBJECT:<id>` markers appear in `MeshIR.objects` order" and AC-N2's "contributes
+   … no `;OBJECT:` marker" vacuous for the first instance (only one marker could
+   ever exist). Ruled: the marker is emitted at the start of every non-empty
+   instance including the first; the transition block (retract/toolchange, lift,
+   travel) is immediately followed by the next instance's marker, which keeps AC-3's
+   "… and the `;OBJECT:` marker, in that order" reading intact. No scope change.
+
+Also corrected as a stale ledger fact: `Depends on` named packet 57 as `draft`; it is
+`status: implemented` as of 2026-12-01.

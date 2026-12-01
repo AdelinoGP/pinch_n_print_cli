@@ -1,10 +1,17 @@
 # Implementation Plan: by-object emission
 
-Ordering: Step 1 (host config + fail-closed removal) and Step 2 (emitter per-instance
-seam) are independent and each leaves the tree compiling; Step 3 (partition + remap)
-depends on Step 2; Step 4 (inter-object block) depends on Step 3; Step 5 (tests and
-packet-57 fallout) depends on Steps 1–4; Step 6 is docs and gates. Step 2 is the
-largest and is best developed test-first against the hand-built emitter fixtures.
+Ordering (corrected 2026-12-01 at swarm planning; see `packet.spec.md` § Deviations):
+Step 2 (emitter per-instance seam) → Step 3 (partition + remap) → Step 4
+(inter-object block) → Step 5a (layer count + emitter-level tests) → Step 1 (host
+config + fail-closed removal) → Step 5b (e2e tests and packet-57 fallout) → Step 6
+(docs and gates). **Step 1's fail-closed removal runs late on purpose**: ticket
+[196](../../specs/orca-feature-gap/issues/196-implement-by-object-emission.md)'s
+Progress note requires packet 57's fail-closed rejection to stay in
+`run_slice_shared` until the emitter's by-object branch and the inter-object block
+are verified — removing it earlier would let a by-object slice silently emit
+layer-major, the exact state packet 57 exists to prevent. Each step leaves the tree
+compiling; Steps 2–5a are best developed test-first against the hand-built emitter
+fixtures.
 
 **Canonical functions to read before coding (Authoring Rule 8).**
 
@@ -55,6 +62,11 @@ that is not on disk.
    arranger lands.
 
 ## Step 1: Force the tower off and remove the fail-closed rejection
+
+**Executes after Step 5a** (see Ordering): the fail-closed rejection is removed only
+once the emitter's by-object branch and inter-object block are verified by
+`by_object_emission_tdd`. The prime-tower half is unconditional and belongs to this
+step as written.
 
 - **Objective:** make a validated by-object slice proceed, and suppress the prime
   tower exactly as canonical normalization does.
@@ -148,23 +160,38 @@ that is not on disk.
 - **Done when:** the block's order and targets are pinned by test and the by-object
   G-code does not travel to `(0, 0)`.
 
-## Step 5: Layer count, tests and packet-57 fallout
+## Step 5a: Layer count and the emitter-level test matrix
 
-- **Objective:** make progress accounting per-instance and close the test matrix.
+- **Objective:** make progress accounting per-instance and close the emitter-level
+  test matrix. Runs before Step 1 (see Ordering).
 - **Surface:**
   - `emit_from_reconciled_layers` sets `PrintMetadata.layer_count` to the number of
     emitted instance rows (the sum), not the global row count;
-  - remove packet 57's fail-closed assertion from
-    `crates/slicer-runtime/tests/e2e/sequential_print_gate_e2e_tdd.rs` and keep the
-    collision cases;
-  - new `crates/slicer-gcode/tests/by_object_emission_tdd.rs` (AC-1–AC-4, AC-6,
-    AC-N1–AC-N3) and `crates/slicer-runtime/tests/e2e/by_object_emission_e2e_tdd.rs`
-    (AC-5, AC-7, AC-8) registered in `tests/e2e/main.rs`.
+  - complete `crates/slicer-gcode/tests/by_object_emission_tdd.rs` (started in
+    Steps 3–4) with the AC-6, AC-N1 and AC-N2 cases.
 - **Fallout:** any test asserting `PrintMetadata.layer_count` for a by-object run
   (none today; by-layer unchanged). The `; total layer number:` header and `M73`
   follow the metadata.
 - **Verify:** `cargo test -p slicer-gcode --test by_object_emission_tdd`;
-  `cargo test -p slicer-runtime --test e2e -- by_object`;
+  `cargo test -p slicer-runtime --test e2e -- slice_end_to_end`
+- **Done when:** AC-1–AC-4, AC-6 and AC-N1–AC-N3 all pass and the by-layer path is
+  byte-identical.
+
+## Step 5b: End-to-end tests and packet-57 fallout
+
+Runs after Step 1 (its e2e cases need the fail-closed rejection gone).
+
+- **Objective:** close the end-to-end matrix and retire packet 57's interim.
+- **Surface:**
+  - remove packet 57's fail-closed assertion from
+    `crates/slicer-runtime/tests/e2e/sequential_print_gate_e2e_tdd.rs` and keep the
+    collision cases (the valid-arrangement case must now slice instead of erroring);
+  - new `crates/slicer-runtime/tests/e2e/by_object_emission_e2e_tdd.rs` (AC-5,
+    AC-7, AC-8) registered with a `mod` line in
+    `crates/slicer-runtime/tests/e2e/main.rs` (aggregated binary — an unregistered
+    file silently compiles to zero tests).
+- **Verify:** `cargo test -p slicer-runtime --test e2e -- by_object`;
+  `cargo test -p slicer-runtime --test e2e -- sequential_print_gate`;
   `cargo test -p slicer-runtime --test e2e -- slice_end_to_end`
 - **Done when:** every AC in the spec has a passing case and packet 57's suite is
   green with the new behaviour.
