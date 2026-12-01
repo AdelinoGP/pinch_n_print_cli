@@ -1,0 +1,318 @@
+---
+packet: orca-feature-gaps_58_by-object-emission
+status: draft
+---
+
+# By-object emission (sequential printing)
+
+## Goal
+
+With `print_sequence = "by object"` and an arrangement packet 57 validated, the
+slice emits one object instance's full height before the next starts — object-major
+layer order, a per-instance tool/rotation reset, one inter-object transition block,
+the prime tower forced off, and progress counted as the sum of the per-instance
+layer rows — at canonical `GCode::_do_export` parity.
+
+## Why
+
+Packet
+[`orca-feature-gaps_57_sequential-print-clearance-validation`](../orca-feature-gaps_57_sequential-print-clearance-validation/packet.spec.md)
+validates a by-object arrangement and then **fails closed**: this port has no
+object-major emission, so it cannot honour the mode it accepted. Ticket
+[196](../../specs/orca-feature-gap/issues/196-implement-by-object-emission.md) is
+the feature's second half, and the user ruled on 2026-12-01 that emission is
+required, not optional.
+
+Canonical `GCode::_do_export` (`src/libslic3r/GCode.cpp`) is **N independent
+single-object exports concatenated**, not one print with a reordered layer loop:
+per object it plans a `ToolOrdering` seeded with the previous object's last
+extruder, emits through the single-object `process_layers` overload with
+`ordering == nullptr` and `island_level_ordering == false` (whole instances),
+keeps every coordinate in plate/world space via `set_origin(instance.shift)`,
+and separates objects with retract-or-toolchange → `travel_to_z(max_layer_z +
+z_hop)` → `travel_to(next origin)` → first-layer temperatures → the
+`printing_by_object_gcode` template → a cooling-buffer reset. The prime tower,
+print-wide tool ordering, per-layer custom G-code and nozzle-group publication are
+structurally absent from that path.
+
+## Scope
+
+- In:
+  - The emitter's by-object branch, keyed on
+    `ResolvedConfig::sequential_print_config()`.
+  - Per-object partitioning of the finalization rows with the index-anchored side
+    tables remapped (`tool_changes`, `retracts`, `z_hops`, `annotations`) and the
+    entity-anchored ones filtered (`travel_moves`, `speed_profiles`).
+  - A per-instance cross-layer tool-rotation reset.
+  - The inter-object transition block (retract or toolchange, lift, travel to the
+    next object's start, an `;OBJECT:<id>` marker).
+  - Forcing `enable_prime_tower = false` for a by-object print with more than one
+    object, before finalization.
+  - Removing packet 57's fail-closed rejection and its test arm.
+  - `PrintMetadata.layer_count` and `; total layer number:` as the sum of the
+    per-object contributing rows.
+  - Emitter-level and end-to-end tests.
+- Out:
+  - `printing_by_object_gcode`, the inter-object temperature re-apply, and the
+    per-tool `z_hop` used by the lift — carrier
+    [199](../../specs/orca-feature-gap/issues/199-inter-object-block-completeness.md).
+  - Per-instance part-cooling / fan layer-time model — carrier
+    [200](../../specs/orca-feature-gap/issues/200-per-instance-cooling-layer-time.md).
+  - Per-object skirts and `draft_shield` (packet
+    `orca-feature-gaps_08_skirt-type-and-draft-shield-keys`) and packet 57's
+    `S = object_skirt_offset` follow-up
+    [197](../../specs/orca-feature-gap/issues/197-compute-object-skirt-offset-in-sequential-validator.md).
+  - Per-object `extruder` assignment
+    ([198](../../specs/orca-feature-gap/issues/198-implement-per-object-extruder-assignment.md)).
+  - Smooth-timelapse and wrapping-detection rejects (neither exists in the port),
+    and the `support_object_skip_flush` M624 mask (ticket 48 returned the key to
+    the queue).
+  - Second-layer / power-loss-recovery sequencing: the port's emitter does not
+    model either, so by-object changes nothing there. Recorded divergence.
+  - An explicit `arrange_order` carrier: `MeshIR.objects` (3MF `<build>/<item>`
+    order) is the order, matching packet 57's validator.
+
+## Depends on
+
+- `orca-feature-gaps_57_sequential-print-clearance-validation` (`draft`): supplies
+  `SequentialPrintConfig`, the `print_sequence` key and the host gate. Its
+  fail-closed rejection is removed here.
+- `orca-feature-gaps_05_wipe-tower-bed-exclude-area` (`draft`, sequencing only): if
+  it lands first, packet 57's pass gains the exclusion polygon and this packet's
+  tower-off rule is unchanged.
+
+## Design notes
+
+<!-- snippet: parity-evidence -->
+Parity evidence, per key: cite the canonical consumer (file + function) and describe its behaviour. Pin behaviour with invariant or property tests, or with ported `OrcaSlicerDocumented/tests/fff_print/` assertions (porting header per `docs/ORCASLICER_ATTRIBUTION.md`), never golden G-code. A plumbing key needs the canonical default plus a test that the value reaches its consumer. Behaviour that cannot be verified goes to the human first; only with their sign-off file a `docs/DEVIATION_LOG.md` row.
+
+**Object order and instances.** One `ObjectMesh` per 3MF build item; `MeshIR.objects`
+order is the order. There is no `arrange_order` and no arranger, so canonical's
+model-side mutable ordering and its unstable tie-break have no counterpart. Every
+object is printable (the loader rejects nothing silently), so canonical's
+`first_has_extrude_print_object` skip and its `first_extruder() == -1` skip have no
+counterpart either.
+
+**Where the loop lives.** `DefaultGCodeEmitter::emit_from_reconciled_layers`
+(`crates/slicer-gcode/src/emit.rs`) is the whole-print walk. Extract its body into a
+per-instance function
+
+```rust
+fn emit_instance(
+    &self,
+    rows: &[LayerCollectionIR],          // already filtered to one object and remapped
+    commands: &mut Vec<GCodeCommand>,
+    state: &mut EmitState,               // current_tool, e_position, prev_role, filament_per_tool, ...
+) -> Result<InstanceSummary, GCodeEmitError>
+```
+
+and add the driver: when `print_sequence == ByObject && objects.len() > 1`, iterate
+`objects` in order, build that object's filtered rows, call `emit_instance`, and
+insert the inter-object block between instances; otherwise run the existing single
+pass. `emitted_layer_count` and `filament_per_tool` accumulate across instances;
+`prev_layer_z`, `last_height_delta`, `prev_role` and `current_tool` carry or reset
+per the contract below.
+
+**Partitioning, not entity filtering.** Each `LayerCollectionIR` mixes objects.
+For object `o` and layer row `r`:
+- keep `ordered_entities` whose `region_key.object_id == o.id`, preserving their
+  relative order (path optimisation already ordered them; do not re-sort);
+- build an old-index → new-index map and **remap** `tool_changes[*].after_entity_index`,
+  `z_hops[*].after_entity_index`, `retracts[*].after_entity_index`,
+  `annotations[*]` (skip an annotation whose anchor entity was removed);
+- filter `travel_moves` and `speed_profiles` by membership of the kept
+  `entity_id`s;
+- copy the row only when it has at least one kept entity; rows with no entity for
+  `o` are omitted, so the object's Z sequence is its participation, not the global
+  layer count.
+The `apply_cross_layer_tool_rotation` remap is the working precedent for the
+index-anchored tables. A filtered entity vector without the remap silently aliases
+anchors (a retract lands after the wrong entity); a test must pin that.
+
+**Per-instance state contract.**
+- Carry: `filament_per_tool`, `emitted_layer_count`, the running `max_printed_z`, the
+  `filament_used` array, and the tool the previous instance ended on (for the
+  toolchange decision).
+- Reset: `prev_role` (a `;TYPE:` marker at the first entity), `e_position` re-bases
+  from the inter-object block's retract/unretract, `last_height_delta` (the first
+  layer's `;HEIGHT:` uses the config's initial layer height), and the cross-layer
+  tool rotation chain — canonical re-plans per object, so `prev_ending_tool` starts
+  fresh per instance.
+- `current_tool` is not reset; the toolchange decision uses it, exactly as canonical
+  `m_writer.need_toolchange(initial_extruder_id)` does.
+
+**Inter-object block** (emitted when `finished_objects > 0`), in canonical order:
+1. if the next instance's first tool differs from `current_tool`, a `ToolChange`
+   (the serializer already emits the retract/`T<n>` around it and the pressure
+   advance follows); otherwise a `Retract` with the current tool's retract length.
+2. `Move { z: Some(max_printed_z + INTER_OBJECT_LIFT_MM) }` — a named constant
+   `INTER_OBJECT_LIFT_MM = 5.0`, recorded divergence (canonical uses the per-tool
+   `z_hop`; carrier 199).
+3. `Move { x: next_start.x, y: next_start.y, z: None, f: travel_feedrate }`, where
+   `next_start` is the first point of the next instance's first entity. There is no
+   plate origin to travel to: `set_origin` is **not** ported, because placement is
+   baked into vertices and every coordinate is world mm (canonical's
+   `travel_to(Point(0,0))` is a frame-relative target with no counterpart).
+4. `Raw(";OBJECT:<object id>")` — a PnP-only marker, recorded divergence, used by the
+   tests and harmless to OrcaSlicer's reader.
+No temperature commands: the emitter emits none today and the first-layer
+temperatures come from `machine_start_gcode` placeholders in `machine-gcode-emit`;
+carrier 199.
+
+**Prime tower.** Canonical `DynamicPrintConfig::normalize_fdm_2` clears
+`enable_prime_tower` for `print_sequence == by object && num_objects > 1` unless
+smooth timelapse or wrapping detection is on (both rejected by `Print::validate`).
+This port auto-enables the tower for multi-filament prints in `run_slice_shared`
+(`crates/slicer-runtime/src/run.rs`); after that insert, when the mode is by-object
+with more than one object, overwrite it to `false` in both the default resolved
+config and every per-object entry, before `layer_planning_objects` and the
+pipeline. The wipe-tower module reads `enable_prime_tower` and returns early when
+false, so the tower entities and the emitter's `MissingToolchangePurge` /
+pre-`T<n>` retract guard both self-disable.
+
+**Progress and layer count.** `PrintMetadata.layer_count` becomes the number of
+emitted layer rows across all instances (the sum), not the global-layer count.
+`emit_end_of_slice_events` and the `; total layer number:` header follow it. The
+`Phase::PerLayer` progress denominator (`plan.global_layers.len()`) is the slicing
+phase, not emission, and stays as it is; the per-instance emission does not emit
+per-layer progress events.
+
+**Recorded divergences.**
+
+1. **Object order** is `MeshIR.objects`, not canonical's mutable `arrange_order`.
+   No arranger exists here; recorded, no carrier.
+2. **No `set_origin`.** World coordinates; the inter-object target is the next
+   object's first point, not the plate origin. Recorded.
+3. **Inter-object completeness** (temperatures, `printing_by_object_gcode`,
+   per-tool `z_hop`, M624) — carrier
+   [199](../../specs/orca-feature-gap/issues/199-inter-object-block-completeness.md).
+4. **Part-cooling** was computed whole-plate at `PostPass::LayerFinalization` before
+   emission; canonical resets the cooling buffer per instance. The emitted fan
+   duty and slowdown are therefore plate-time-based, not instance-time-based.
+   Carrier [200](../../specs/orca-feature-gap/issues/200-per-instance-cooling-layer-time.md).
+5. **No `ToolOrdering`.** The per-object tool sequence is read from the
+   post-`Layer::PathOptimization` `entity.tool_index` and `tool_changes`; the
+   cross-layer rotation is reset per instance to approximate canonical's per-object
+   re-plan. Recorded.
+6. **Path optimisation runs whole-print** and its output is partitioned per object.
+   Canonical disables island-level ordering under by-object; this port has no
+   island tour, so the only observable difference is the ordering inside one
+   object, which the per-object partition preserves. Recorded.
+7. **No second-layer/PLR sequence** in the port, so nothing to reset. Recorded.
+8. **`;OBJECT:<id>` marker** is a PnP addition for testability. Recorded.
+
+<!-- snippet: wasm-staleness -->
+- Feeds guest WASM: run `cargo xtask build-guests --check` after edits and judge by exit code (0 fresh, 1 stale, 3 infrastructure error) before interpreting any guest test failure (AGENTS.md §Guest WASM Staleness).
+
+<!-- snippet: orca-delegation -->
+## OrcaSlicer references
+
+Read `OrcaSlicerDocumented/` through a subagent. Cite by function name, never line number.
+
+- `src/libslic3r/GCode.cpp` — `GCode::_do_export`'s by-object branch, the
+  single-object `GCode::process_layers` overload, `sort_object_instances_by_model_order`
+  (read-only `arrange_order`), `set_origin`, the inter-object block,
+  `island_level_ordering`.
+- `src/libslic3r/Print.cpp` — `Print::process`'s per-object `ToolOrdering` and
+  `print_object_instances_ordering`, the per-object-skirt hard error;
+  `Print::validate`'s by-object pre-checks.
+- `src/libslic3r/GCode/ToolOrdering.cpp` — `ToolOrdering(object, first_extruder)`,
+  `sort_and_build_data`, `first_extruder`/`last_extruder`.
+- `src/libslic3r/PrintConfig.cpp` — `printing_by_object_gcode` (default empty),
+  `print_sequence`, `DynamicPrintConfig::normalize_fdm_2`'s tower-off rule.
+
+## Acceptance criteria
+
+Emitter-level fixtures live in a new `crates/slicer-gcode/tests/by_object_emission_tdd.rs`
+(hand-built `Vec<LayerCollectionIR>`, no slice). End-to-end fixtures live in a new
+`crates/slicer-runtime/tests/e2e/by_object_emission_e2e_tdd.rs` registered in
+`tests/e2e/main.rs`. Each test comment names the canonical function.
+
+- **AC-1** Object-major order. Two objects, each present in three global rows; the
+  by-object emitter emits all three rows of object A before any row of object B. The
+  `;Z:` sequence therefore contains a **decrease** at the instance boundary, and the
+  `;OBJECT:<id>` markers appear in `MeshIR.objects` order. `cargo test -p
+  slicer-gcode --test by_object_emission_tdd -- object_major_order`
+- **AC-2** Side-table remap. A row with object A's entities at original indices
+  `{0, 2}` and a retract/z-hop anchored at `after_entity_index = 2`, plus a
+  `travel_move` and `speed_profile` keyed by A's `entity_id`: the filtered row has
+  two entities, the retract/z-hop anchor is `1`, the travel/profile survive, and a
+  `tool_change` anchored past the end is dropped rather than clamped. `cargo test -p
+  slicer-gcode --test by_object_emission_tdd -- side_table_remap`
+- **AC-3** Inter-object block. With the previous instance's last tool equal to the
+  next instance's first tool, the block starts with a `Retract`; with different
+  tools it starts with a `ToolChange`; either way it contains a Z move to
+  `max_printed_z + 5.0`, a travel to the next instance's first point (not `(0, 0)`),
+  and the `;OBJECT:` marker, in that order. `cargo test -p slicer-gcode --test
+  by_object_emission_tdd -- inter_object_block`
+- **AC-4** Tool-rotation reset. A two-instance fixture whose cross-layer rotation
+  would chain tool A→B across the boundary must, under by-object, start the second
+  instance with its own first tool and emit no rotation-induced tool change at the
+  boundary; the by-layer run of the same fixture still chains. `cargo test -p
+  slicer-gcode --test by_object_emission_tdd -- tool_rotation_resets_per_instance`
+- **AC-5** Prime tower off. In `run_slice_shared`, a by-object print with two objects
+  resolves `enable_prime_tower = false` in the default and every per-object config,
+  and the emitted G-code contains no `;TYPE:Prime tower` section and no
+  `MissingToolchangePurge` error. `cargo test -p slicer-runtime --test e2e --
+  by_object_disables_prime_tower`
+- **AC-6** Layer count. A two-instance fixture with 3 and 2 contributing rows emits
+  `; total layer number: 5`, `PrintMetadata.layer_count == 5`, and five
+  `;LAYER_CHANGE` markers. `cargo test -p slicer-gcode --test by_object_emission_tdd
+  -- layer_count_is_per_instance_sum`
+- **AC-7** End-to-end by-object slice. Two loader-built `20mm_cube.obj` copies with a
+  100 mm X separation slice successfully with `print_sequence = "by object"` (no
+  fail-closed error), the `;Z:` sequence resets once, and a re-run is byte-identical.
+  `cargo test -p slicer-runtime --test e2e -- by_object_slice_emits_and_is_deterministic`
+- **AC-8** Single-object by-object equals by-layer. One object sliced with `"by
+  object"` and with `"by layer"` produces byte-identical G-code except the
+  `print_sequence` config line. `cargo test -p slicer-runtime --test e2e --
+  single_object_by_object_matches_by_layer`
+- **AC-N1** By-layer is mode-gated off. A two-object scene whose arrangements would
+  be object-major under `"by object"` keeps a strictly non-decreasing `;Z:` sequence
+  and no `;OBJECT:` marker under the default `"by layer"`. `cargo test -p
+  slicer-gcode --test by_object_emission_tdd -- by_layer_never_partitions`
+- **AC-N2** Empty and degenerate instances. An object whose `mesh` has no triangles
+  contributes no rows, no `;OBJECT:` marker and no layer count; the remaining
+  objects still emit object-major and the run does not panic. `cargo test -p
+  slicer-gcode --test by_object_emission_tdd -- degenerate_instance_is_skipped`
+- **AC-N3** No anchor aliasing. A retract anchored at the last original entity of an
+  object that the filter keeps only partially must not fire after an unrelated
+  entity; the emitter's post-emit assertion (or a test-side command-sequence
+  assertion) fails if a `Retract` appears at the wrong position. `cargo test -p
+  slicer-gcode --test by_object_emission_tdd -- no_anchor_aliasing`
+
+## Verification
+
+Capture every `cargo test` run with `2>&1 | tee target/test-output.log`
+(AGENTS.md §Test Discipline).
+
+- `cargo build --workspace`
+- `cargo check --workspace --all-targets`
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `cargo xtask check-literals`
+- `cargo xtask check-fmt`
+- `cargo xtask check-test-quality --report`
+- `cargo xtask build-guests --check` (exit 0; no WIT change is expected)
+- `cargo test -p slicer-gcode --test by_object_emission_tdd`
+- `cargo test -p slicer-runtime --test e2e -- by_object`
+- `cargo test -p slicer-runtime --test e2e -- slice_end_to_end` (by-layer regression)
+- `cargo test -p slicer-runtime --test unit -- sequential_print` (packet 57's gate)
+- The Rule 8 live differential table (plan § Rule 8) is pasted into the closure
+  record.
+
+## Docs impact
+
+- `docs/01_system_architecture.md` § pipeline tiers: one sentence that
+  `PostPass::GCodeEmit` has two orders (layer-major by default, object-major under
+  `print_sequence = "by object"`). Check: `rg -q 'object-major' docs/01_system_architecture.md`.
+- `docs/09_progress_events.md`: `PrintMetadata.layer_count` is the sum of the
+  per-instance layer rows under by-object. Check: `rg -q 'per-instance' docs/09_progress_events.md`.
+- `docs/DEVIATION_LOG.md`: **DEV-103** already records that
+  `printing_by_object_gcode` needs a by-object path; amend its row to name packet 58
+  and ticket 199 as the carrier. Re-derive the highest `DEV-###` at edit time; do not
+  create a new id unless the amendment needs one.
+- `docs/15_config_keys_reference.md`: no change (packet 57 owns the keys).
+
+## Open questions
+
+- `None.` Both `[FWD]` items in packet 57 remain owned there.
