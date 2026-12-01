@@ -109,9 +109,12 @@ fn emit_instance(
 and add the driver: when `print_sequence == ByObject && objects.len() > 1`, iterate
 `objects` in order, build that object's filtered rows, call `emit_instance`, and
 insert the inter-object block between instances; otherwise run the existing single
-pass. `emitted_layer_count` and `filament_per_tool` accumulate across instances;
-`prev_layer_z`, `last_height_delta`, `prev_role` and `current_tool` carry or reset
-per the contract below.
+pass. The driver receives the objects through two defaulted trait methods,
+`emit_gcode_for(layers, objects)` and `emit_gcode_owned_for(layers, objects)`, whose
+defaults ignore `objects` and call the existing methods, so every mock emitter keeps
+compiling; `postpass.rs` passes `blackboard.mesh().objects`. `emitted_layer_count` and
+`filament_per_tool` accumulate across instances; `prev_layer_z`, `last_height_delta`,
+`prev_role` and `current_tool` carry or reset per the contract below.
 
 **Partitioning, not entity filtering.** Each `LayerCollectionIR` mixes objects.
 For object `o` and layer row `r`:

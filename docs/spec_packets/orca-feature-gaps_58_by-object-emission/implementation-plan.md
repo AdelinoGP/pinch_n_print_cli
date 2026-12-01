@@ -92,13 +92,17 @@ that is not on disk.
   - read the mode once from `self.resolved_config.sequential_print_config()` (the
     emitter already holds the resolved config) and make a config error a
     `GCodeEmitError` variant, not a panic;
-  - the by-object driver needs the object list. Pass `&[ObjectMesh]` through the
-    trait (`emit_gcode`/`emit_gcode_owned` gain a parameter, or the emitter receives
-    it at construction); prefer the smallest change that keeps the existing call
-    sites compiling.
-- **Fallout:** the existing `DefaultGCodeEmitter::emit_gcode` callers
-  (`crates/slicer-runtime/src/postpass.rs`, tests) must be updated. Keep the by-layer
-  command sequence byte-identical; `slice_end_to_end` is the guard.
+  - the by-object driver needs the object list. Add two **defaulted** trait methods,
+    `emit_gcode_for(&self, layers: &[LayerCollectionIR], objects: &[ObjectMesh])` and
+    `emit_gcode_owned_for(&self, layers: Vec<LayerCollectionIR>, objects: &[ObjectMesh])`,
+    whose defaults ignore `objects` and call the existing methods, so every mock and
+    test emitter keeps compiling; `DefaultGCodeEmitter` overrides both. `postpass.rs`
+    calls the `_for` variants with `blackboard.mesh().objects` (the blackboard is
+    already a parameter); `pipeline.rs` threads no new state.
+- **Fallout:** the existing `DefaultGCodeEmitter::emit_gcode` implementations and
+  their tests stay valid through the defaults; the runtime call sites switch to the
+  `_for` variants. Keep the by-layer command sequence byte-identical;
+  `slice_end_to_end` is the guard.
 - **Verify:** `cargo test -p slicer-gcode --test gcode_emit_tdd`;
   `cargo test -p slicer-runtime --test e2e -- slice_end_to_end`
 - **Done when:** the default path is byte-identical and the seam is callable with a
