@@ -237,6 +237,7 @@ use slicer_gcode::{
     estimate_print, DefaultGCodeEmitter, DefaultGCodeSerializer, EstimatorLimits, GcodeFlavor,
 };
 use slicer_ir::resolved_config::resolve_support_line_width_mm;
+use slicer_ir::sequential_print::PrintSequence;
 use slicer_wasm_host::build_live_execution_plan;
 use slicer_wasm_host::execution_plan_live::load_live_modules_for_plan_manifest_first;
 use slicer_wasm_host::WasmRuntimeDispatcher;
@@ -2082,6 +2083,24 @@ fn run_slice_shared(
             .printable_height;
         slicer_model_io::loader::validate_printable_height(object, printable_height)
             .map_err(|e| SliceRunError(format!("{e}")))?;
+    }
+
+    // Sequential-print clearance gate (`print_sequence = "by object"`). Canonical
+    // runs `Print::sequential_print_clearance_valid` from `Print::validate`; this
+    // port has no by-object emission (ticket 196), so an arrangement the validator
+    // accepts still fails closed rather than emitting a layer-major toolpath
+    // labelled `by object`. `prepare_prepass_context` deliberately does not run
+    // this gate: it drives prepass capture, not model G-code emission.
+    let sequential = default_resolved_config
+        .sequential_print_config()
+        .map_err(|error| SliceRunError(format!("sequential print config: {error}")))?;
+    crate::sequential_print::validate_sequential_print_clearance(&mesh_ir.objects, &sequential)
+        .map_err(|error| SliceRunError(format!("{error}")))?;
+    if sequential.print_sequence == PrintSequence::ByObject {
+        return Err(SliceRunError(
+            crate::sequential_print::emission_not_implemented_message().to_string(),
+        )
+        .into());
     }
 
     let module_config_source = typed_module_config_source(&config_source, &typed_global_config);

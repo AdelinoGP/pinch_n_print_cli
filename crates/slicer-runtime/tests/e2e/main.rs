@@ -30,6 +30,7 @@ mod printable_height_gate_tdd;
 mod resolved_config_view_no_drop_tdd;
 mod run_slice_api_tdd;
 mod scenario_traces_tdd;
+mod sequential_print_gate_e2e_tdd;
 mod slice_end_to_end_tdd;
 mod slicer_report_html_tdd;
 mod slicing_precision_integration_tdd;
