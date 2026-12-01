@@ -25,6 +25,8 @@ pub mod polygon_predicate;
 pub mod prepared_regions;
 pub mod region_split_registry;
 pub mod resolved_config;
+/// Sequential-print (`print_sequence = "by object"`) configuration (packet 57).
+pub mod sequential_print;
 pub mod slice_ir;
 pub mod stage_io;
 pub mod validation;
@@ -40,6 +42,7 @@ pub use resolved_config::{
     BeltConfigError, ConfigResolutionError, DeclaredKeyKind, ResolvedConfig, DEFAULT_RESOLUTION_MM,
     RESOLUTION_FLOOR_MM,
 };
+pub use sequential_print::{PrintSequence, SequentialPrintConfig, SequentialPrintConfigError};
 pub use slice_ir::{AggregatedRegionSplitEntry, RegionSplitValueType};
 pub use stage_io::{
     BlackboardError, BlackboardPrepassSlot, Diagnostic, DiagnosticSeverity, FinalizationError,

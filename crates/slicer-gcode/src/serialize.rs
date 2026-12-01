@@ -849,7 +849,6 @@ const ORCA_CONFIG_PADDING: &[(&str, &str)] = &[
     ("seam_gap", "10%"),
     ("wipe_on_loops", "0"),
     ("reduce_infill_retraction", "0"),
-    ("print_sequence", "by layer"),
     ("prime_tower_brim_width", "3"),
     ("wipe_tower_rotation_angle", "0"),
     ("interface_shells", "0"),

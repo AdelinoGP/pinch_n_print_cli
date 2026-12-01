@@ -270,11 +270,11 @@ fn make_extrusion_entity(
     length_mm: f32,
 ) -> slicer_ir::PrintEntity {
     use slicer_ir::{ExtrusionPath3D, Point3WithWidth, PrintEntity, RegionKey};
+    // exhaustive: helper fixture pins every field of the toolpath entity
     PrintEntity {
-        // exhaustive: helper fixture pins every field of the toolpath entity
         entity_id: 0,
+        // exhaustive: helper fixture pins every field of the extrusion path
         path: ExtrusionPath3D {
-            // exhaustive: helper fixture pins every field of the extrusion path
             points: vec![
                 Point3WithWidth {
                     x: 0.0,

@@ -87,6 +87,12 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     "imex_mode_names",
     "imex_mode_active_tools",
     "imex_mode_gcodes",
+    // Packet 57 sequential-print clearance keys, also `HOST_RUNTIME_KEYS`.
+    "print_sequence",
+    "nozzle_height",
+    "extruder_clearance_radius",
+    "extruder_clearance_height_to_rod",
+    "extruder_clearance_height_to_lid",
 ];
 
 /// AC-1 tool-capable roster: a per-tool statement is meaningful, so the tool

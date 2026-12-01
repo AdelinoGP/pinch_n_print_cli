@@ -245,7 +245,8 @@ fn assembled_real_registry() -> slicer_config::ConfigSchemaRegistry {
 
 #[test]
 fn host_runtime_rows_are_exact() {
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 51);
+    // 51 pre-existing rows + the five packet-57 sequential-print keys.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 56);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -314,6 +315,99 @@ fn host_runtime_rows_are_exact() {
         ]
         .as_slice()
     );
+
+    // Packet 57 appended the sequential-print clearance keys. `print_sequence`
+    // is canonical `coEnum`; the four hardware keys are `coFloat` with min 0.
+    let print_sequence = &HOST_RUNTIME_KEYS[51];
+    assert_eq!(print_sequence.key, "print_sequence");
+    assert_eq!(print_sequence.field_type, "string");
+    assert_eq!(print_sequence.scope, "print");
+    assert_eq!(print_sequence.default, Some("by layer"));
+    assert_eq!(print_sequence.meta.wire_type, Some("enum"));
+    assert_eq!(
+        print_sequence.meta.values,
+        ["by layer", "by object"].as_slice()
+    );
+    assert_eq!(print_sequence.meta.display, Some("Print Sequence"));
+    assert_eq!(print_sequence.meta.group, Some("Others"));
+    assert!(!print_sequence.selector);
+    assert_eq!(
+        print_sequence.denied_scopes,
+        [
+            "object",
+            "layer_range",
+            "modifier",
+            "paint_semantic",
+            "tool"
+        ]
+        .as_slice()
+    );
+
+    for (offset, (key, default)) in [
+        ("nozzle_height", "2.5"),
+        ("extruder_clearance_radius", "40"),
+        ("extruder_clearance_height_to_rod", "40"),
+        ("extruder_clearance_height_to_lid", "120"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let row = &HOST_RUNTIME_KEYS[52 + offset];
+        assert_eq!(row.key, *key);
+        assert_eq!(row.field_type, "float", "clearance {key} type");
+        assert_eq!(row.scope, "printer", "clearance {key} scope");
+        assert_eq!(row.default, Some(*default), "clearance {key} default");
+        assert_eq!(row.meta.min, Some(0.0), "clearance {key} min");
+        assert!(!row.selector, "clearance {key} is not a selector");
+        assert_eq!(
+            row.denied_scopes,
+            [
+                "object",
+                "layer_range",
+                "modifier",
+                "paint_semantic",
+                "tool"
+            ]
+            .as_slice(),
+            "clearance {key} is a machine-frame key and must deny narrower scopes"
+        );
+    }
+}
+
+/// Packet 57's `print_sequence` is canonical `coEnum`: the host row's
+/// `wire_type`/`values` must survive registry assembly, and the four clearance
+/// floats must carry their canonical `min = 0`.
+#[test]
+fn sequential_print_keys_register_with_canonical_wire_shapes() {
+    let registry = assemble_registry(&[], &HostChannels::from_live())
+        .unwrap()
+        .registry;
+
+    let print_sequence = registry
+        .entry("print_sequence")
+        .expect("print_sequence must be registered from its host row");
+    assert_eq!(print_sequence.field_type, "enum");
+    assert_eq!(print_sequence.default.as_deref(), Some("by layer"));
+    assert_eq!(
+        print_sequence.values,
+        Some(vec!["by layer".to_owned(), "by object".to_owned()])
+    );
+    assert!(!print_sequence.selector);
+
+    for (key, default) in [
+        ("nozzle_height", "2.5"),
+        ("extruder_clearance_radius", "40"),
+        ("extruder_clearance_height_to_rod", "40"),
+        ("extruder_clearance_height_to_lid", "120"),
+    ] {
+        let entry = registry
+            .entry(key)
+            .unwrap_or_else(|| panic!("{key} must be registered from its host row"));
+        assert_eq!(entry.field_type, "float", "{key} type");
+        assert_eq!(entry.default.as_deref(), Some(default), "{key} default");
+        assert_eq!(entry.min, Some(0.0), "{key} min");
+        assert!(!entry.selector, "{key} is not a selector");
+    }
 }
 
 /// Packet 06 Step 2a registered eleven host-consumed keys after the three
@@ -388,6 +482,12 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "imex_mode_names",
             "imex_mode_active_tools",
             "imex_mode_gcodes",
+            // Packet 57: sequential-print clearance keys.
+            "print_sequence",
+            "nozzle_height",
+            "extruder_clearance_radius",
+            "extruder_clearance_height_to_rod",
+            "extruder_clearance_height_to_lid",
         ]
     );
 

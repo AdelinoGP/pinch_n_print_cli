@@ -974,7 +974,7 @@ impl std::error::Error for ConfigResolutionError {}
 
 /// Return a short variant-name string for a [`ConfigValue`] (used in error
 /// messages).
-fn variant_name(v: &ConfigValue) -> String {
+pub(crate) fn variant_name(v: &ConfigValue) -> String {
     match v {
         ConfigValue::Bool(_) => "Bool".to_string(),
         ConfigValue::Int(_) => "Int".to_string(),
@@ -2447,6 +2447,74 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         scope: SCOPE_PRINTER,
         default: Some(""),
         meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    // Packet 57: sequential-print clearance validation. `print_sequence` is
+    // canonical `coEnum` and the four hardware keys are canonical `coFloat`
+    // with `min = 0`; all five ride `extensions` (the frozen Postcard layout
+    // forbids a typed field) and are read by
+    // `ResolvedConfig::sequential_print_config`.
+    HostRuntimeKey {
+        key: "print_sequence",
+        field_type: "string",
+        scope: SCOPE_PRINT,
+        default: Some("by layer"),
+        meta: HostKeyMeta {
+            display: Some("Print Sequence"),
+            group: Some("Others"),
+            values: &["by layer", "by object"],
+            wire_type: Some("enum"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "nozzle_height",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("2.5"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "extruder_clearance_radius",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("40"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "extruder_clearance_height_to_rod",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("40"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "extruder_clearance_height_to_lid",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("120"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
     },
@@ -5207,6 +5275,12 @@ mod scope_eligibility_tests {
         "imex_mode_names",
         "imex_mode_active_tools",
         "imex_mode_gcodes",
+        // Packet 57: sequential-print clearance keys (HOST_RUNTIME_KEYS rows).
+        "print_sequence",
+        "nozzle_height",
+        "extruder_clearance_radius",
+        "extruder_clearance_height_to_rod",
+        "extruder_clearance_height_to_lid",
     ];
 
     /// AC-1 tool-capable host keys (the module-only `nozzle_diameter` is

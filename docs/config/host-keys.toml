@@ -96,3 +96,12 @@ bottom_surface_filament_id = { default = 0, owner = "resolved_config.rs::HOST_RU
 inner_wall_filament_id    = { default = 0, owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInt, 1-based tool for inner-wall roles; 0 = inherit (wayfinder ticket 46 / P39)" }
 outer_wall_filament_id    = { default = 0, owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInt, 1-based tool for outer-wall roles; 0 = inherit (wayfinder ticket 46 / P39)" }
 nozzle_temperature_range_high = { default = 240, owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInts, first entry scalar-subset; fallback for a zero filament_flush_temp" }
+
+# Packet 57: sequential-print clearance validation. `print_sequence` gates the
+# pre-slice validator; the four hardware keys feed its horizontal and vertical
+# arithmetic.
+print_sequence                   = { default = "by layer", type = "enum", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coEnum `print_sequence`, default by layer; by object selects sequential-print clearance validation" }
+nozzle_height                    = { default = 2.5,  owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloat `nozzle_height`, default 2.5 mm, min 0; an object shorter than this uses the short-object clearance margin" }
+extruder_clearance_radius        = { default = 40.0, owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloat `extruder_clearance_radius`, default 40 mm, min 0; per-hull inflation radius" }
+extruder_clearance_height_to_rod = { default = 40.0, owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloat `extruder_clearance_height_to_rod`, default 40 mm, min 0; vertical limit when a later instance overlaps in Y" }
+extruder_clearance_height_to_lid = { default = 120.0, owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloat `extruder_clearance_height_to_lid`, default 120 mm, min 0; vertical limit when no later instance overlaps in Y" }
