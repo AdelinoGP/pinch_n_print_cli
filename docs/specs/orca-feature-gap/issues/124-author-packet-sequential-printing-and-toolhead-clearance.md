@@ -1,9 +1,9 @@
 # 124 — Author packet — sequential printing (print-by-object) and toolhead clearance validation
 
 Type: task
-Status: open
-Assignee: —
-Blocked by: 06, 156, 157 (reconcile packet numbering/format to `orca-feature-gaps_<NN>_<slug>/` before authoring)
+Status: claimed
+Assignee: wayfinder session (2026-11-30)
+Blocked by: 06, 156, 157 (all resolved; 157 unblocked this ticket on 2026-11-30)
 Map: ../map.md
 
 ## Question
