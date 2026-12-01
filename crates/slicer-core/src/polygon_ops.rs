@@ -1271,6 +1271,58 @@ fn rdp(points: &[Point2], start: usize, end: usize, epsilon: f64, keep: &mut [bo
     }
 }
 
+/// Andrew's monotone-chain convex hull of `points`, counter-clockwise.
+///
+/// Duplicate points are collapsed, the rest are sorted lexicographically, and
+/// collinear boundary points are dropped, so a square with interior or repeated
+/// vertices yields exactly its four corners. Coordinates stay in the caller's
+/// integer units (1 unit = 100 nm when the caller projects through
+/// `Point2::from_mm`); the cross product runs in `i128` so plate-scale
+/// coordinates cannot overflow the `i64` field range.
+///
+/// A degenerate input — fewer than three distinct points, or an all-collinear
+/// set — returns a polygon with fewer than three vertices rather than
+/// panicking; callers skip such objects.
+///
+/// Same algorithm as the guest-side `convex_hull` in
+/// `modules/core-modules/tree-support-planner/src/lib.rs`, but that copy takes
+/// a `Vec` and returns points; this host version takes a slice and returns a
+/// `Polygon`.
+pub fn convex_hull(points: &[Point2]) -> Polygon {
+    fn cross(o: &Point2, a: &Point2, b: &Point2) -> i128 {
+        (a.x as i128 - o.x as i128) * (b.y as i128 - o.y as i128)
+            - (a.y as i128 - o.y as i128) * (b.x as i128 - o.x as i128)
+    }
+
+    let mut sorted = points.to_vec();
+    sorted.sort_by(|a, b| a.x.cmp(&b.x).then(a.y.cmp(&b.y)));
+    sorted.dedup();
+    if sorted.len() < 3 {
+        return Polygon { points: sorted };
+    }
+
+    let mut hull: Vec<Point2> = Vec::with_capacity(sorted.len() * 2);
+    for point in &sorted {
+        while hull.len() >= 2 && cross(&hull[hull.len() - 2], &hull[hull.len() - 1], point) <= 0 {
+            hull.pop();
+        }
+        hull.push(*point);
+    }
+    let lower_len = hull.len() + 1;
+    for point in sorted.iter().rev() {
+        while hull.len() >= lower_len
+            && cross(&hull[hull.len() - 2], &hull[hull.len() - 1], point) <= 0
+        {
+            hull.pop();
+        }
+        hull.push(*point);
+    }
+    // The first sorted point was pushed at the start of the lower chain and
+    // again at the end of the upper chain; drop the closing repeat.
+    hull.pop();
+    Polygon { points: hull }
+}
+
 /// Remove consecutive duplicate (identical) points from `points` in-place.
 pub fn remove_duplicates(points: &mut Vec<Point2>) {
     points.dedup();
@@ -1853,5 +1905,106 @@ mod tests {
         let clipped = result.unwrap();
         assert_eq!(clipped.start.x, 0);
         assert_eq!(clipped.end.x, 100);
+    }
+
+    // --- convex_hull ---------------------------------------------------------
+
+    /// Twice the signed area; positive means counter-clockwise.
+    fn signed_area_twice(points: &[Point2]) -> i128 {
+        let mut sum = 0i128;
+        for i in 0..points.len() {
+            let a = points[i];
+            let b = points[(i + 1) % points.len()];
+            sum += a.x as i128 * b.y as i128 - b.x as i128 * a.y as i128;
+        }
+        sum
+    }
+
+    #[test]
+    fn convex_hull_strips_interior_and_duplicate_points_from_a_square() {
+        // Interior (50, 50) and repeated corners must not reach the hull; the
+        // four exact corners come out in CCW order starting at the lexicographic
+        // minimum.
+        let hull = convex_hull(&[
+            Point2 { x: 0, y: 0 },
+            Point2 { x: 100, y: 0 },
+            Point2 { x: 50, y: 50 },
+            Point2 { x: 100, y: 100 },
+            Point2 { x: 100, y: 0 },
+            Point2 { x: 0, y: 100 },
+            Point2 { x: 0, y: 0 },
+            Point2 { x: 0, y: 100 },
+        ]);
+        assert_eq!(
+            hull.points,
+            vec![
+                Point2 { x: 0, y: 0 },
+                Point2 { x: 100, y: 0 },
+                Point2 { x: 100, y: 100 },
+                Point2 { x: 0, y: 100 },
+            ]
+        );
+        assert!(signed_area_twice(&hull.points) > 0, "hull must be CCW");
+    }
+
+    #[test]
+    fn convex_hull_reversing_the_input_order_yields_the_same_hull() {
+        let forward = convex_hull(&[
+            Point2 { x: 0, y: 0 },
+            Point2 { x: 100, y: 0 },
+            Point2 { x: 100, y: 100 },
+            Point2 { x: 0, y: 100 },
+        ]);
+        let reversed = convex_hull(&[
+            Point2 { x: 0, y: 100 },
+            Point2 { x: 100, y: 100 },
+            Point2 { x: 100, y: 0 },
+            Point2 { x: 0, y: 0 },
+        ]);
+        assert_eq!(reversed.points, forward.points);
+        assert_eq!(reversed.points.len(), 4);
+    }
+
+    #[test]
+    fn convex_hull_drops_collinear_points_from_a_degenerate_line() {
+        // All points lie on y = x. No area exists, so the result must be
+        // degenerate rather than a back-and-forth "polygon"; the call must not
+        // panic and must drop every collinear vertex.
+        let hull = convex_hull(&[
+            Point2 { x: 0, y: 0 },
+            Point2 { x: 10, y: 10 },
+            Point2 { x: 20, y: 20 },
+            Point2 { x: 30, y: 30 },
+            Point2 { x: 10, y: 10 },
+        ]);
+        assert!(
+            hull.points.len() < 3,
+            "an all-collinear input has no 2D hull, got {:?}",
+            hull.points
+        );
+    }
+
+    #[test]
+    fn convex_hull_tolerates_fewer_than_three_distinct_points() {
+        // Empty, one distinct, and two distinct points (with repeats) all fall
+        // through without indexing the sort or forming a chain.
+        assert!(convex_hull(&[]).points.is_empty());
+
+        let one = convex_hull(&[
+            Point2 { x: 7, y: 9 },
+            Point2 { x: 7, y: 9 },
+            Point2 { x: 7, y: 9 },
+        ]);
+        assert_eq!(one.points.len(), 1);
+
+        let two = convex_hull(&[
+            Point2 { x: 0, y: 0 },
+            Point2 { x: 100, y: 0 },
+            Point2 { x: 0, y: 0 },
+        ]);
+        assert_eq!(
+            two.points,
+            vec![Point2 { x: 0, y: 0 }, Point2 { x: 100, y: 0 }]
+        );
     }
 }
