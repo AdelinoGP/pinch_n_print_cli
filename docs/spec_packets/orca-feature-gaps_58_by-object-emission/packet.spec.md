@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_58_by-object-emission
-status: active
+status: implemented
 ---
 
 # By-object emission (sequential printing)
@@ -599,6 +599,19 @@ Also corrected as a stale ledger fact: `Depends on` named packet 57 as `draft`; 
     `src/libslic3r/GCode.cpp`). Pinned by
     `layer_change_retract_and_zhop_reach_every_instance`
     (`crates/slicer-gcode/tests/by_object_emission_tdd.rs`).
+    Two known limits (review round 4). (a) The rule matches the producer's anchor,
+    which is a **stale snapshot**: the `LayerStageCommit::PathOptimization` arm of
+    `apply` (`crates/slicer-runtime/src/layer_executor.rs`) stamps `len() - 1` at
+    commit time and later stages add entities to the row (skirt/brim on layer 0), so
+    the anchor ends mid-row and the copy misses those rows — measured: the second
+    instance's row 0 carries 0 retracts / 0 z-hops against 1 for the first. A
+    pre-existing producer defect; ticket
+    [202](../../specs/orca-feature-gap/issues/202-pathopt-end-of-layer-anchor-goes-stale.md)
+    owns the fix. (b) The row-end copy cannot distinguish the layer-change
+    retract/unretract pair from an inter-region one (both stamp `row_last`), so each
+    instance carries every row-end pair — they are paired, so the net E is zero and
+    the cost is one no-op retract/unretract per row per instance (review round 4,
+    finding N3; unmeasured beyond the two-cube scene).
 11. **Cross-boundary fan bumps follow their anchored entity (recorded, carrier
     200).** Review finding F2 (severity low/medium, measured with an emitter probe):
     row `[a:OuterWall, b:BridgeInfill, b:OuterWall]` with

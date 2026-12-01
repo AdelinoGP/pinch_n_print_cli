@@ -1,8 +1,8 @@
 # 196 — Implement by-object emission (the sequential print loop)
 
 Type: task
-Status: claimed
-Assignee: wayfinder session (2026-12-01) — claimed; implementing packet `orca-feature-gaps_58_by-object-emission` via /swarm
+Status: resolved
+Assignee: wayfinder session (2026-12-01) — claimed & resolved 2026-12-01
 Blocked by: — (gated by packet `orca-feature-gaps_57_sequential-print-clearance-validation`: its validator must land first; the emission work consumes the same typed config and object order)
 Map: ../map.md
 
@@ -95,3 +95,63 @@ emit layer-major — the exact state packet 57 exists to prevent. Remove it as t
 last verified step.
 
 ## Answer
+
+**Resolved 2026-12-01.** Packet
+[`orca-feature-gaps_58_by-object-emission`](../../../spec_packets/orca-feature-gaps_58_by-object-emission/packet.spec.md)
+is `status: implemented`, and the resolved-when clause is met: a two-object slice
+emits object-major toolpaths (`by_object_slice_emits_and_is_deterministic`: all of
+object 0's layers before object 1's, one `;Z:` reset after the second `;OBJECT:`
+marker, byte-identical re-run).
+
+What landed (the emitter's by-object branch, `DefaultGCodeEmitter`'s driver in
+`crates/slicer-gcode/src/emit.rs`, plus `run_slice_shared`'s tower-off in
+`crates/slicer-runtime/src/run.rs`):
+
+- object-major emission via `partition_instance_rows` (per-instance rows with
+  `tool_changes`/`z_hops`/`retracts`/`annotations` anchors remapped — never
+  clamped — `travel_moves`/`speed_profiles` filtered by `entity_id`), per-instance
+  tool-rotation reset, `;OBJECT:<id>` marker per non-empty instance, plate-level
+  shared entities (brim/skirt/belt-purge) kept with the first emitting instance;
+- the inter-object transition: `Retract` (same tool) or `ToolChange` (+ pressure
+  advance) → Z to running `max_printed_z + INTER_OBJECT_LIFT_MM` → XY travel to the
+  next instance's placed bounding-box centre (canonical's instance origin as
+  OrcaSlicer loads it; measured `G1 X110 Y10`) → marker;
+- row-level fan duty copied to every instance, row-end retract/z-hop copied and
+  re-seated per instance;
+- `enable_prime_tower = false` for by-object with >1 object in the default and
+  every per-object config; packet 57's fail-closed rejection and
+  `emission_not_implemented_message` removed;
+- `PrintMetadata.layer_count` / `; total layer number:` = the per-instance row sum.
+
+Evidence: `crates/slicer-gcode/tests/by_object_emission_tdd.rs` (16 tests —
+AC-1–AC-4, AC-6, AC-N1–AC-N3, the deviation pins 7/8/10/11 and the AC-5 consumer
+control) and `crates/slicer-runtime/tests/e2e/by_object_emission_e2e_tdd.rs` (AC-5,
+AC-7, AC-8, shared brim/skirt); every review-driven test was mutation-checked. The
+by-layer stream is byte-identical (`slice_end_to_end`, 42 tests).
+
+**Rule 8 live differential** (OrcaSlicer 2.5.1, vendor stamp `2.8.0.16`; full table
+in the packet's closure record): object order, inter-object block shape, prime-tower
+suppression and the per-instance layer count agree; the single-object case
+disagrees (canonical's `{if print_sequence != "by object"}` template conditionals,
+cooling feedrates and `M73` placement) and is recorded with carriers.
+
+**Review history:** four cold full reviews; rounds 1–3 CHANGES REQUESTED (dropped
+brim/skirt entities, cross-instance fan leaks, lost layer-change retracts — each
+found by reviewers running the real binary and each fixed with a mutation-pinned
+test), round 4 **APPROVED WITH NOTES, no closure-blocking findings**.
+
+**Rule 9 follow-ups (statuses re-derived at closure, 2026-12-01 — all `open`):**
+[197](197-compute-object-skirt-offset-in-sequential-validator.md) (`S =
+object_skirt_offset`; per-object skirts also packet `orca-feature-gaps_08_skirt-type-and-draft-shield-keys`),
+[198](198-implement-per-object-extruder-assignment.md) (per-object `extruder`),
+[199](199-inter-object-block-completeness.md) (first-layer temperatures,
+`printing_by_object_gcode` + `current_object_idx`, per-tool `z_hop`, M624),
+[200](200-per-instance-cooling-layer-time.md) (per-instance cooling; its text now
+also carries the cross-boundary fan-bump ownership and per-instance fan-off
+outcomes found in review), [201](201-by-object-template-conditionals.md) (filed
+this session: the `{if print_sequence != "by object"}` template conditionals),
+[202](202-pathopt-end-of-layer-anchor-goes-stale.md) (filed this session: the
+`Layer::PathOptimization` end-of-layer anchor goes stale when later stages add
+entities). Recorded divergences with no carrier (object order = `MeshIR.objects`;
+no `set_origin`; `INTER_OBJECT_LIFT_MM`; the `;OBJECT:` marker) are listed in the
+packet's Design notes.

@@ -2302,9 +2302,11 @@ pub fn partition_instance_rows(
         let remap = |anchor: u32| match old_to_new.get(anchor as usize) {
             Some(Some(new_index)) => AnchorRemap::Kept(*new_index),
             Some(None) => AnchorRemap::Removed,
-            // At or past the row's last entity: a trailing anchor. Re-seating
-            // it just past the kept set keeps `emit_instance`'s
-            // `anchor >= entity_count` trailing classification intact.
+            // Past the row's last entity (anchor >= entity count): a trailing
+            // anchor. Re-seating it just past the kept set keeps
+            // `emit_instance`'s `anchor >= entity_count` trailing
+            // classification intact. (The row's *last* entity itself is
+            // `Some(..)` above — see the row-end motion rule below.)
             None => AnchorRemap::Trailing(kept_count),
         };
 

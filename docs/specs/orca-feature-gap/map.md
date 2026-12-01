@@ -577,10 +577,17 @@ per-key tier table in
   claimed. **Ruled 2026-12-01: by-object emission is required — "validation only"
   is not an accepted scope.** The feature has two halves: packet
   `orca-feature-gaps_57_sequential-print-clearance-validation` (the pre-slice
-  clearance gate, which fails closed on a valid arrangement until the second half
-  lands) and [196](issues/196-implement-by-object-emission.md) (object-major
-  emission, the loop inversion). Packet 05's exclusion test stays separate. Do not
-  treat the fail-closed interim as the destination.
+  clearance gate) and [196](issues/196-implement-by-object-emission.md) (object-major
+  emission, the loop inversion). **Both halves are implemented 2026-12-01** (packets
+  57 and 58; the fail-closed interim is removed). Packet 05's exclusion test stays
+  separate; residual carriers are
+  [197](issues/197-compute-object-skirt-offset-in-sequential-validator.md),
+  [198](issues/198-implement-per-object-extruder-assignment.md),
+  [199](issues/199-inter-object-block-completeness.md),
+  [200](issues/200-per-instance-cooling-layer-time.md) (its text now also carries
+  packet 58's cross-boundary fan-bump and per-instance fan-off outcomes) and, from
+  packet 58's reviews, [201](issues/201-by-object-template-conditionals.md) and
+  [202](issues/202-pathopt-end-of-layer-anchor-goes-stale.md).
 - **The queue is only as complete as its source — ticket 123 measured it
   (2026-11-27).** Ticket 30 found two keys canonical's flush path reads
   (`flush_multiplier_fast`, `prime_volume_mode`) and ticket 33 four more, all
@@ -2356,7 +2363,12 @@ per-key tier table in
   (cold preflight PASS, full review APPROVED WITH NOTES, Rule 8 differential
   11/11 against OrcaSlicer 2.5.0-beta), and
   [196](issues/196-implement-by-object-emission.md) / packet
-  `orca-feature-gaps_58_by-object-emission` for the object-major emission loop. The validator is
+  `orca-feature-gaps_58_by-object-emission` **implemented** (2026-12-01: four
+  review rounds — the cold reviewers ran the real binary and caught dropped
+  skirt/brim entities, cross-instance fan leaks and lost layer-change
+  retracts — final full review APPROVED WITH NOTES with no closure-blocking
+  findings; Rule 8 differential against OrcaSlicer 2.5.1 in the packet's closure
+  record). The validator is
   host-side in `run_slice_shared` beside `validate_printable_height`, not a
   `PrePass::MeshAnalysis` module: the verdict's only consumer is the abort path, a
   mesh-analysis guest gets object ids plus `object-bounds` / `raycast-z-down` /
@@ -2369,9 +2381,11 @@ per-key tier table in
   `d = max(2.0, S) − 0.1` (all objects short) else `0.5·R + S − 0.1`; round-join
   inflation at 0.1 mm arc tolerance; one `TooClose` per object at the first earlier
   overlap; vertical deflation `0.5·R + S`; lid/rod/`printable_height` limits with a
-  strict Y-overlap test. **Valid by-object arrangements fail closed** ("emission not
-  implemented") so no G-code can say `by object` while printing layer-major;
-  emission is [196](issues/196-implement-by-object-emission.md). `S = 0` is exact at
+  strict Y-overlap test. The fail-closed interim is **removed** (2026-12-01): a
+  validated by-object arrangement now emits object-major toolpaths (packet 58's
+  emitter driver — `;OBJECT:` markers, inter-object transition to the next
+  instance's placed XY bbox centre, per-instance layer count, prime tower forced
+  off, row-level fan duty copied per instance). `S = 0` is exact at
   canonical defaults (per-object skirts and `draft_shield` do not exist) and is
   [197](issues/197-compute-object-skirt-offset-in-sequential-validator.md);
   `bed_exclude_area`'s hull test stays with packet

@@ -20,6 +20,26 @@ Packet
 records this as divergence 4: the emitted fan duty and slowdown under by-object are
 plate-time-based, not instance-time-based.
 
+### Required outcomes (amended 2026-12-01 at packet 58's closure; re-derived facts)
+
+A post-finalization recomputation in the emitter alone would **not** close this
+ticket — these two measured defects are part of the per-instance cooling contract:
+
+1. **Cross-boundary bump/restore ownership** (packet 58 § Deviations item 11, pinned
+   by `bridge_bump_owner_follows_the_anchored_entity`
+   (`crates/slicer-gcode/tests/by_object_emission_tdd.rs`)): a fan-state pair whose
+   geometry run straddles an object boundary is split across instances today — the
+   overhang bump is anchored `run_start - 1` so it follows the *previous* entity's
+   owner while its restore follows the run's owner. Per-instance fan state must make
+   each object's stream carry its own complete bump/restore pairs.
+2. **Per-instance fan-off** (packet 58 § Deviations item 5, finding F3, currently
+   **unpinned**): `PartCooling::run_finalization`
+   (`modules/core-modules/part-cooling/src/lib.rs`) pushes its single trailing
+   `u32::MAX` `M107` on the **global** last row, so an instance that does not print
+   that row can end (and a print can end) with the part fan on. Each instance must
+   end its own stream fan-off. When fixing this, add a tripwire test beside item
+   11's pin.
+
 ### Canonical references (re-derive at claim time; cite file + function)
 
 - `GCode::_do_export` (`src/libslic3r/GCode.cpp`): the per-instance
