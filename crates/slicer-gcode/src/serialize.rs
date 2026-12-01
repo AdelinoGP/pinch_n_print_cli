@@ -1564,6 +1564,52 @@ mod tests {
     }
 
     #[test]
+    fn config_block_emits_resolved_print_sequence() {
+        // AC-8 (packet 57): `print_sequence` is a host-runtime key whose value
+        // reaches the block through the resolved map
+        // (`ResolvedConfig::to_config_map`), never through
+        // `ORCA_CONFIG_PADDING`. The deleted padding twin wrote
+        // `print_sequence = by layer` unconditionally, which would shadow a
+        // resolved `"by object"` and fabricate the key when nothing resolved
+        // it. This test drives the writer directly, so it does not depend on
+        // the registry seeding the default.
+        //
+        // The emitted line is `; print_sequence = <value>`; strip the `; `
+        // comment marker the way the writer emits it before comparing the
+        // key/value pair.
+        fn print_sequence_lines(block: &str) -> Vec<&str> {
+            block
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("; "))
+                .filter(|line| line.starts_with("print_sequence ="))
+                .collect()
+        }
+
+        // Case A: the resolved value is rendered exactly once.
+        let resolved: HashMap<String, ConfigValue> = HashMap::from([(
+            "print_sequence".to_string(),
+            ConfigValue::String("by object".to_string()),
+        )]);
+        let block = serialize_config_block(&resolved, &filament_colour_csv(1), GcodeFlavor::Marlin);
+        assert_eq!(
+            print_sequence_lines(&block),
+            ["print_sequence = by object"],
+            "a resolved `by object` must reach CONFIG_BLOCK exactly once; got:\n{block}"
+        );
+
+        // Case B: with no resolved value the writer must not fabricate the key.
+        let empty: HashMap<String, ConfigValue> = HashMap::new();
+        let block = serialize_config_block(&empty, &filament_colour_csv(1), GcodeFlavor::Marlin);
+        let emitted = print_sequence_lines(&block);
+        assert!(
+            emitted.is_empty(),
+            "with no resolved `print_sequence`, CONFIG_BLOCK must carry zero \
+             `print_sequence` lines — a line here is the deleted padding twin \
+             coming back; got {emitted:?} in:\n{block}"
+        );
+    }
+
+    #[test]
     fn config_block_float_precision_is_consistent_across_scalars_and_numeric_lists() {
         let widened = f64::from(0.45_f32);
         let precise = 0.451_234_567_890_123_f64;

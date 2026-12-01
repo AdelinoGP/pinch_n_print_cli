@@ -707,6 +707,24 @@ fn wedge_per_region_config_delivery_structural_canary() {
          already emits its real effective value); shadowing rows: {shadowing:?}"
     );
 
+    // ── Exactly one resolved `print_sequence` line ──────────────────────────
+    // AC-8: the host-runtime registry seeds `print_sequence = "by layer"` and
+    // `ResolvedConfig::to_config_map` emits it, so the production block carries
+    // the resolved default exactly once. The deleted `ORCA_CONFIG_PADDING` twin
+    // used to write the same line unconditionally; a count above one means that
+    // fabrication is back and would shadow a resolved `"by object"`.
+    let print_sequence_lines: Vec<&str> = gcode[config_start..config_end]
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("; "))
+        .filter(|line| *line == "print_sequence = by layer")
+        .collect();
+    assert_eq!(
+        print_sequence_lines.len(),
+        1,
+        "the production CONFIG_BLOCK must carry exactly one \
+         `print_sequence = by layer` line; found {print_sequence_lines:?}"
+    );
+
     // ── Layer count and monotonic Z ─────────────────────────────────────────
     let zs: Vec<f64> = gcode
         .lines()
