@@ -628,6 +628,12 @@ PostPass::TextPostProcess  [last resort only]
            Single-threaded. Use sparingly.
 ```
 
+`PostPass::GCodeEmit` has two orders: layer-major by default, and object-major
+under `print_sequence = "by object"` with more than one object, where
+`DefaultGCodeEmitter::emit_gcode_for` (`crates/slicer-gcode/src/emit.rs`) emits
+each object instance's full height before the next, separated by an inter-object
+transition (packet `orca-feature-gaps_58_by-object-emission`).
+
 #### G-code Flavor Resolution (packet 171)
 
 G-code flavor is resolved from configuration — the `gcode_flavor` config key

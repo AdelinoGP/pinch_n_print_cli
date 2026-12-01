@@ -10,6 +10,7 @@ mod common;
 
 mod acceptance_gate_gaps_tdd;
 mod belt_acceptance_tdd;
+mod by_object_emission_e2e_tdd;
 mod calicat_internal_bridge_arbiter_e2e_tdd;
 mod calicat_internal_bridge_gating_e2e_tdd;
 mod cube_4color_modifier_part_e2e_tdd;

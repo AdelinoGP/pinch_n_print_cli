@@ -2061,8 +2061,8 @@ fn run_slice_shared(
 
     let config_bounds = ConfigBoundsIndex::from_modules(loaded.bindings.iter().map(|b| &b.module));
     let RuntimeResolvedScopes {
-        default_config: default_resolved_config,
-        target_configs: resolved_configs_map,
+        default_config: mut default_resolved_config,
+        target_configs: mut resolved_configs_map,
         tool_configs: per_tool_configs_map,
         object_layer_configs,
         expansion_context,
@@ -2085,22 +2085,39 @@ fn run_slice_shared(
             .map_err(|e| SliceRunError(format!("{e}")))?;
     }
 
-    // Sequential-print clearance gate (`print_sequence = "by object"`). Canonical
-    // runs `Print::sequential_print_clearance_valid` from `Print::validate`; this
-    // port has no by-object emission (ticket 196), so an arrangement the validator
-    // accepts still fails closed rather than emitting a layer-major toolpath
-    // labelled `by object`. `prepare_prepass_context` deliberately does not run
-    // this gate: it drives prepass capture, not model G-code emission.
+    // Sequential-print mode (`print_sequence = "by object"`). Canonical runs
+    // `Print::sequential_print_clearance_valid` from `Print::validate`; the port
+    // equivalent is `crate::sequential_print::validate_sequential_print_clearance`.
+    // A validated arrangement now reaches the emitter's object-major driver
+    // (`emit_gcode_for` in `crates/slicer-gcode/src/emit.rs`, packet 58).
+    // `prepare_prepass_context` deliberately does not run this gate: it drives
+    // prepass capture, not model G-code emission.
     let sequential = default_resolved_config
         .sequential_print_config()
         .map_err(|error| SliceRunError(format!("sequential print config: {error}")))?;
     crate::sequential_print::validate_sequential_print_clearance(&mesh_ir.objects, &sequential)
         .map_err(|error| SliceRunError(format!("{error}")))?;
-    if sequential.print_sequence == PrintSequence::ByObject {
-        return Err(SliceRunError(
-            crate::sequential_print::emission_not_implemented_message().to_string(),
-        )
-        .into());
+
+    // Prime tower off under by-object printing. Canonical
+    // `DynamicPrintConfig::normalize_fdm_2` (`src/libslic3r/PrintConfig.cpp`) clears
+    // `enable_prime_tower` for `print_sequence == by object && num_objects > 1`
+    // (suppressed only by smooth timelapse / wrapping detection, neither of which
+    // this port models), because a tower sits inside the swept area of the
+    // sequential toolhead. The multi-filament auto-enable above mutates the
+    // authored source before resolution, so this override has to run after
+    // `resolve_runtime_scopes` and before `layer_planning_objects` and the
+    // pipeline; the wipe-tower module reads `enable_prime_tower` and returns early
+    // when false, which retires the tower entities and the emitter's
+    // `MissingToolchangePurge` guard together.
+    //
+    // Divergence 10 (packet 58): canonical counts **model objects**, while the port
+    // counts `MeshIR.objects` (one per 3MF build item, i.e. per instance) — the same
+    // quantity its by-object driver keys on.
+    if sequential.print_sequence == PrintSequence::ByObject && mesh_ir.objects.len() > 1 {
+        default_resolved_config.enable_prime_tower = false;
+        for config in resolved_configs_map.values_mut() {
+            config.enable_prime_tower = false;
+        }
     }
 
     let module_config_source = typed_module_config_source(&config_source, &typed_global_config);

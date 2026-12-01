@@ -1,13 +1,14 @@
 //! Packet 57 (AC-7): the sequential-print clearance gate is live in the real
-//! slice path, and a `print_sequence = "by object"` run that passes it fails
-//! closed until by-object emission exists (ticket 196).
+//! slice path.
 //!
 //! The validator's arithmetic is unit tested in
 //! `crates/slicer-runtime/tests/unit/sequential_print_clearance_tdd.rs`. These
 //! tests prove the *wiring*: `run_slice` reads the resolved `print_sequence`,
 //! runs `Print::sequential_print_clearance_valid`'s port (`sequential_print.rs`)
-//! before slicing, and refuses to emit a layer-major toolpath labelled
-//! `by object`.
+//! before slicing, and rejects a colliding arrangement. Packet 58 removed the
+//! interim fail-closed emission rejection, so a case that clears the gate now
+//! slices; the by-object emission assertions live in
+//! `by_object_emission_e2e_tdd.rs`.
 //!
 //! Fixtures are two copies of `resources/20mm_cube.obj` (20 mm on a side) with
 //! the second copy's vertices translated in X, so the raw edge gap is the
@@ -166,30 +167,26 @@ fn by_object_close_pair_is_rejected_by_the_clearance_gate() {
     );
 }
 
-/// AC-7, fail-closed half. An 80 mm edge gap clears the 39.8 mm requirement, so
-/// the validator passes and the runner refuses by-object emission (ticket 196)
-/// rather than emitting a layer-major toolpath labelled `by object`.
+/// AC-7, passing half. An 80 mm edge gap clears the 39.8 mm requirement, so the
+/// validator passes and the slice reaches the emitter (packet 58 removed the
+/// interim fail-closed rejection; the object-major emission assertions live in
+/// `by_object_emission_e2e_tdd.rs`).
 #[test]
-fn by_object_clear_pair_fails_closed_on_emission() {
+fn by_object_clear_pair_slices() {
     let root = workspace_root();
     let dir = tempfile::tempdir().expect("tempdir must be creatable");
     let config_path = config_with_print_sequence(dir.path(), "by object");
 
-    let err = run_slice(slice_options(
+    let outcome = run_slice(slice_options(
         &root,
         two_cube_mesh(&root, 100.0),
         Some(config_path),
     ))
-    .expect_err("a valid by-object arrangement must still fail closed");
+    .expect("a validated by-object arrangement must slice");
 
-    let msg = err.to_string();
     assert!(
-        msg.contains("by-object emission is not implemented"),
-        "error must be the fail-closed emission message, got: {msg}"
-    );
-    assert!(
-        msg.contains("196"),
-        "error must name the follow-up ticket, got: {msg}"
+        !outcome.gcode_text.is_empty(),
+        "a validated by-object slice must emit G-code"
     );
 }
 
@@ -214,59 +211,49 @@ fn by_layer_close_pair_slices() {
     );
 }
 
-/// AC-7, single-object case. `sequential_print_clearance_valid` skips a scene
-/// with one instance, so the validator passes; the run still fails closed
-/// because by-object emission does not exist.
+/// Single-object case. `sequential_print_clearance_valid` skips a scene with one
+/// instance, so the validator passes and the slice runs; a single-object scene
+/// takes the same single-pass emission path as by-layer (packet 58 AC-8).
 #[test]
-fn single_object_by_object_fails_closed() {
+fn single_object_by_object_slices() {
     let root = workspace_root();
     let dir = tempfile::tempdir().expect("tempdir must be creatable");
     let config_path = config_with_print_sequence(dir.path(), "by object");
 
-    let err = run_slice(slice_options(
+    let outcome = run_slice(slice_options(
         &root,
         single_cube_mesh(&root),
         Some(config_path),
     ))
-    .expect_err("a single-object by-object run must fail closed");
+    .expect("a single-object by-object run must slice");
 
-    let msg = err.to_string();
     assert!(
-        msg.contains("by-object emission is not implemented"),
-        "single-object scenes must reach the fail-closed arm, got: {msg}"
-    );
-    assert!(
-        !msg.contains("is too close to others"),
-        "the validator must skip a single-object scene, got: {msg}"
+        !outcome.gcode_text.is_empty(),
+        "a single-object by-object slice must emit G-code"
     );
 }
 
 /// AC-11: a non-default clearance float reaches the validator through the real
 /// resolver. The same +30 mm scene (10 mm edge gap) that the default radius 40
 /// rejects passes at an authored radius 10: `d = 0.5 * 10 - 0.1 = 4.9`, so the
-/// requirement is 9.8 mm and the run reaches the fail-closed emission arm
-/// instead of the collision message. Only the configured radius can produce
-/// that verdict; the canonical default 40 would collide.
+/// requirement is 9.8 mm and the run slices instead of raising the collision
+/// message. Only the configured radius can produce that verdict; the canonical
+/// default 40 would collide.
 #[test]
 fn by_object_authored_clearance_radius_reaches_the_validator() {
     let root = workspace_root();
     let dir = tempfile::tempdir().expect("tempdir must be creatable");
     let config_path = config_with_clearance_radius(dir.path(), 10);
 
-    let err = run_slice(slice_options(
+    let outcome = run_slice(slice_options(
         &root,
         two_cube_mesh(&root, 30.0),
         Some(config_path),
     ))
-    .expect_err("a passing by-object arrangement must still fail closed");
+    .expect("the authored 10 mm radius must let the pair pass clearance");
 
-    let msg = err.to_string();
     assert!(
-        msg.contains("by-object emission is not implemented"),
-        "the authored 10 mm radius must let the pair pass clearance, got: {msg}"
-    );
-    assert!(
-        !msg.contains("is too close to others"),
-        "the canonical default radius must not have driven the verdict, got: {msg}"
+        !outcome.gcode_text.is_empty(),
+        "the pair that cleared at the authored radius must slice"
     );
 }

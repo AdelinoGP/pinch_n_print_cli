@@ -93,6 +93,7 @@ Rules:
 - Fields not listed for an event are optional unless otherwise stated.
 - `degraded` is required on `layer_complete` and `slice_complete`.
 - `error` object is required for `module_error` and `validation_error`.
+- `slice_stats.layer_count` is `PrintMetadata.layer_count` (`crates/slicer-ir/src/slice_ir.rs`), the number of emitted layer rows. Under `print_sequence = "by object"` with more than one object it is the sum of the per-instance layer rows, not the global layer count; `phase_start.layer_count` stays the planned global layer count (packet `orca-feature-gaps_58_by-object-emission`).
 
 ## Required Events
 

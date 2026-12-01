@@ -8,9 +8,12 @@
 //! far; a second pass tests each object's height against the lid, rod, or
 //! printable-height limit for its position in the print order.
 //!
-//! By-object **emission** is out of scope (ticket 196): an arrangement this
-//! validator accepts still fails closed at the runner with
-//! [`emission_not_implemented_message`].
+//! [`validate_sequential_print_clearance`] is the pre-slice arrangement half of
+//! the mode. The object-major **emission** half lands in packet 58: the runner
+//! (`run_slice_shared` in `crates/slicer-runtime/src/run.rs`) forces the prime
+//! tower off for a multi-object by-object print and the emitter's by-object
+//! driver (`emit_gcode_for` in `crates/slicer-gcode/src/emit.rs`) runs one
+//! single-object pass per instance.
 //!
 //! # Divergences from canonical
 //!
@@ -130,18 +133,6 @@ impl fmt::Display for SequentialPrintError {
 }
 
 impl std::error::Error for SequentialPrintError {}
-
-/// Fail-closed message for a by-object run that passed clearance validation.
-///
-/// The validator is the whole decision surface ticket 124 was split around:
-/// this port validates the arrangement but cannot honour the mode yet.
-/// By-object emission is ticket 196.
-#[must_use]
-pub fn emission_not_implemented_message() -> &'static str {
-    "print_sequence = \"by object\": clearance validation passed, but by-object \
-     emission is not implemented in this port; slicing by layer would contradict \
-     the configured mode (see ticket 196)."
-}
 
 /// One object that contributes to both clearance passes.
 ///
