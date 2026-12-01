@@ -538,12 +538,17 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `top_fill_holder` | string | `"rectilinear-infill"` | — (holder of claim:top-fill (packet 37)) | — | `resolved_config.rs::ResolvedConfig` |
 | `top_shell_layers` | int | `3` | [1, 10] (deviates from OrcaSlicer's 4) | — | `resolved_config.rs::ResolvedConfig` |
 | `bottom_surface_filament_id` | int | `0` | — (canonical coInt, 1-based tool for bottom-surface roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `extruder_clearance_height_to_lid` | float | `120.0` | — (canonical coFloat `extruder_clearance_height_to_lid`, default 120 mm, min 0; vertical limit when no later instance overlaps in Y) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `extruder_clearance_height_to_rod` | float | `40.0` | — (canonical coFloat `extruder_clearance_height_to_rod`, default 40 mm, min 0; vertical limit when a later instance overlaps in Y) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `extruder_clearance_radius` | float | `40.0` | — (canonical coFloat `extruder_clearance_radius`, default 40 mm, min 0; per-hull inflation radius) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `gcode_add_line_number` | bool | `false` | — (prefix every exported G-code line with N<line> (canonical PostProcessor.cpp::gcode_add_line_number); false = byte-identical output (wayfinder ticket 91 / P84)) | — | `run.rs::DEFAULT_GCODE_ADD_LINE_NUMBER` |
 | `inner_wall_filament_id` | int | `0` | — (canonical coInt, 1-based tool for inner-wall roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `internal_solid_filament_id` | int | `0` | — (canonical coInt, 1-based tool for internal-solid roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `nozzle_height` | float | `2.5` | — (canonical coFloat `nozzle_height`, default 2.5 mm, min 0; an object shorter than this uses the short-object clearance margin) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `nozzle_temperature_range_high` | int | `240` | — (canonical coInts, first entry scalar-subset; fallback for a zero filament_flush_temp) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `outer_wall_filament_id` | int | `0` | — (canonical coInt, 1-based tool for outer-wall roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `post_process` | list | `[]` | — (commands run against the exported G-code in order (canonical PostProcessor.cpp::run_post_process_scripts); each gets the <output>.pp working-copy path as its final argument; empty = byte-identical output. Slice config only — a value carried by model metadata is refused (DEV-206) (wayfinder ticket 92 / P85)) | — | `run.rs::DEFAULT_POST_PROCESS` |
+| `print_sequence` | enum | `"by layer"` | — (canonical coEnum `print_sequence`, default by layer; by object selects sequential-print clearance validation) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `sparse_infill_filament_id` | int | `0` | — (canonical coInt, 1-based tool for sparse-infill roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `thumbnail_path` | string | `""` | — (absent/empty = no THUMBNAIL_BLOCK; CLI --thumbnail overrides (packet 55)) | — | `pipeline.rs::DEFAULT_THUMBNAIL_PATH` |
 | `top_surface_filament_id` | int | `0` | — (canonical coInt, 1-based tool for top-surface roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
