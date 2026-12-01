@@ -136,7 +136,12 @@ extensions), because the vertical pass's last-instance arm reads it. `print_sequ
 accepts only the canonical wire spellings
 `"by layer"` and `"by object"`; anything else is a structured error (fail-closed;
 canonical silently resets a rejected enum under its forward-compatibility rule —
-recorded divergence 8).
+recorded divergence 8). The four clearance floats are accepted only when **strictly
+positive**: canonical's `Slic3r::validate` (`PrintConfig.cpp`) rejects
+`extruder_clearance_radius`, `_height_to_rod`, `_height_to_lid` and `nozzle_height`
+at `<= 0` ("invalid value"), even though the `ConfigOptionDef` `min` is 0. The
+accessor mirrors that with a structured `OutOfRange` error; the row `meta.min` stays
+`0.0` so the GUI-shaped declaration matches the oracle's `min`.
 
 **Geometry.**
 - Project every `ObjectMesh.mesh` vertex to world space with
@@ -153,7 +158,11 @@ recorded divergence 8).
 - `convex_hull` is a new `polygon_ops` primitive: dedupe, sort, monotone chain,
   drop collinear points. The guest-side `convex_hull` in
   `modules/core-modules/tree-support-planner/src/lib.rs` is the in-tree model
-  (integer cross products); the host version takes `Point2` units.
+  (integer cross products); the host version takes `Point2` units. An object whose
+  hull has fewer than three distinct points keeps an **empty** polygon but still
+  participates in the vertical pass, the short-object test and the last-instance
+  selection — canonical pushes such an instance and only its offset result is empty
+  (`ClipperOffset::AddPath` rejects fewer than two points).
 - Inflate with `offset(&[hull_ex], d_mm, OffsetJoinType::Round, 0.1)` — round join,
   Clipper `ArcTolerance = 0.1 mm`, and the helper's default miter limit `2.0`
   (canonical's `0.1` in the oracle call is the arc tolerance, not a miter limit).
@@ -205,9 +214,11 @@ configured mode (see ticket 196).`
    order and puts too-tall entries in pointer-keyed map order; this port sorts
    deterministically and appends measured values.
 6. **`printable_height` default.** Canonical 100 mm; the port's typed field defaults
-   to 250 mm (pre-existing, unchanged here). Because `validate_printable_height`
-   already rejects an object above `printable_height` before this validator, the
-   last-instance arm is unreachable end to end; it is implemented for parity and
+   to 250 mm (pre-existing, unchanged here). The last-instance arm usually coincides
+   with the runner's `validate_printable_height` rejection, but it is not strictly
+   unreachable: `printable_height` is per-object and the runner reads the per-object
+   value while this validator reads the default resolved config, and the runner
+   returns `Ok` for a non-positive limit. It is implemented for parity and
    unit-tested directly.
 7. **Pre-checks deferred.** Smooth timelapse, wrapping detection and the
    prime-tower-off normalization ride 196.
@@ -334,21 +345,33 @@ formula; each test comment names the oracle function.
   `--check` exits 0. `cargo xtask gen-config-docs --check`
 - **AC-N1** Rejection is structured, not a panic. A `print_sequence` value of
   `"by object "` (trailing space), `"by_object"`, or a non-string value returns
-  `SequentialPrintConfigError`; `printable_height_mm` is read from the typed field,
-  never from `extensions`. The `min = 0` bounds are asserted structurally in AC-1
-  and enforced by the existing `check_extension_scalar` at resolution, not by this
-  packet. `cargo test -p slicer-ir --test sequential_print_config_tdd`
-- **AC-N2** Zero radius and the `-0.1` epsilon. With `extruder_clearance_radius = 0`
-  and two tall 10 mm cubes whose raw hulls are 0.05 mm apart, `d = -0.1` shrinks each
-  hull and the pair passes (gap 0.25 mm); when the same cubes overlap by 0.5 mm the
-  shrunken hulls still overlap (0.3 mm) and the pair fails. The short branch's
+  `SequentialPrintConfigError`; a `nozzle_height`, `extruder_clearance_radius`,
+  `extruder_clearance_height_to_rod` or `extruder_clearance_height_to_lid` of `0` or
+  a negative value returns `SequentialPrintConfigError::OutOfRange` (canonical
+  `Slic3r::validate` rejects `<= 0`); `printable_height_mm` is read from the typed
+  field, never from `extensions`. `cargo test -p slicer-ir --test
+  sequential_print_config_tdd`
+- **AC-N2** The `-0.1` epsilon and the short margin. At the default
+  `extruder_clearance_radius = 40`, two tall 10 mm cubes whose raw hulls are
+  **39.85 mm** apart pass: `d = 19.9` requires 39.8 mm, and without the `-0.1` the
+  requirement would be 40.0 mm and the pair would fail. The short branch's
   `max(2.0, S)` is pinned separately: two 10 × 10 mm footprints 1 mm tall 3 mm apart
-  fail at `d = 1.9` and 4 mm apart pass. `cargo test -p slicer-runtime --test unit --
-  sequential_print_clearance_epsilon`
-- **AC-N3** Degenerate geometry. An object with fewer than three distinct projected
-  points, and an object whose mesh is empty, are skipped without a panic; a
-  two-object scene with one degenerate object validates the remaining pair.
+  fail at `d = 1.9` and 4 mm apart pass.
+  `cargo test -p slicer-runtime --test unit -- sequential_print_clearance_epsilon`
+- **AC-N3** Degenerate geometry. An object whose hull has fewer than three distinct
+  projected points keeps an empty polygon: it contributes no horizontal collision
+  and no Y interval, but it still counts in the short-object test, the
+  last-instance selection and its own height test. A scene with a degenerate object
+  as the **last** instance and the other objects clear validates it for height (a
+  110 mm degenerate object fails `printable_height = 100`); a degenerate object
+  between two valid ones does not hide their pair check.
   `cargo test -p slicer-runtime --test unit -- sequential_print_clearance_degenerate`
+- **AC-11** A non-default clearance float reaches the validator through the real
+  resolver. The two-cube +30 mm scene (10 mm edge gap) with
+  `{"print_sequence":"by object","extruder_clearance_radius":10}` passes clearance
+  (`d = 4.9`, required 9.8 mm) and therefore returns the fail-closed emission error,
+  not the collision error — proving the configured radius, not the canonical default,
+  drove the verdict. `cargo test -p slicer-runtime --test e2e -- sequential_print_gate`
 
 ## Verification
 
@@ -409,3 +432,21 @@ Capture every `cargo test` run with `2>&1 | tee target/test-output.log`
      CONFIG_BLOCK canary (`slice_end_to_end_tdd`) fail on shadowing; the deletion
      is one line and belongs with the declaration. Step 5 keeps the test
      re-recording and the serializer-level AC-8.
+
+## Closure notes (2026-12-01)
+
+- **`prepare_prepass_context` is not gated**, as the first `[FWD]` allowed. The
+  visual-debug path builds an in-memory `GCodeIR` for rendering
+  (`PostpassCaptureShape` in `crates/pnp-cli/src/visual_debug.rs`), not a printable
+  file, and `run_slice_shared` is the only model-G-code entry point.
+- **CONFIG_BLOCK headroom re-derived.** `CONFIG_BLOCK_ACCEPTED_TARGET` is unchanged
+  at 96; the five keys now emit as real registry rows and the one padding row was
+  deleted. `gen-config-docs --check` is current, and the production canary
+  (`wedge_per_region_config_delivery_structural_canary` in
+  `slice_end_to_end_tdd.rs`) plus the 26-case
+  `gcode_header_thumbnail_config_blocks_tdd` are green with the new tail.
+- **Test-only merge fallout.** `23a14387` edits
+  `modules/core-modules/wipe-tower/tests/wipe_tower_tdd.rs`, outside the packet's
+  code scope: it replaces redundant `..Default::default()` rests with `// exhaustive:`
+  waivers so `check-literals` and `clippy::needless_update` agree. No production
+  file is touched.
