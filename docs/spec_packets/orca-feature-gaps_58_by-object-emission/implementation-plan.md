@@ -128,7 +128,8 @@ step as written.
   - keep `ordered_entities` whose `region_key.object_id` matches, preserving order;
   - old→new index map; remap `tool_changes`, `z_hops`, `retracts`, `annotations`;
     drop an anchor that points past the kept set (never clamp); `annotations` whose
-    anchor entity was removed are dropped;
+    anchor entity was removed are dropped (annotation rules amended:
+    `packet.spec.md` § Deviations items 5 and 8);
   - filter `travel_moves` and `speed_profiles` by kept `entity_id`;
   - omit a row with no kept entity;
   - reset the cross-layer tool rotation carry per instance (apply

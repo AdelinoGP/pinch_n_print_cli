@@ -40,6 +40,10 @@
 //! - Review ruling 2 / deviation 5
 //!   `row_level_fan_annotations_reach_every_instance`: the layer-start `M106`
 //!   (anchor 0) and the trailing `M107` reach every instance's rows.
+//! - Review finding N1 `bridge_fan_bump_is_not_copied_across_instances`: only
+//!   the **first** anchor-0 annotation of a row is row-level; a part-cooling
+//!   overhang bump that also lands on anchor 0 stays with the object that owns
+//!   entity 0, and the restore is not shipped to the other instances.
 //! - AC-5 consumer half `two_tool_boundary_purge_guard_is_off`: the tower-off
 //!   rule, not a dead guard, is what keeps a by-object multi-tool run alive.
 //! - Review ruling 3 `opening_pressure_advance_uses_first_instance_tool`: the
@@ -104,6 +108,24 @@ fn entity(object: &str, entity_id: u64, x: f32, z: f32, tool: u32) -> PrintEntit
         },
         ..print_entity_base(ExtrusionRole::OuterWall)
     }
+}
+
+/// [`entity`] carrying an explicit role, so a fixture can build the mixed
+/// wall/bridge row the part-cooling overhang bump anchors on
+/// (`PartCooling::run_finalization`,
+/// `modules/core-modules/part-cooling/src/lib.rs`).
+fn role_entity(
+    object: &str,
+    entity_id: u64,
+    x: f32,
+    z: f32,
+    tool: u32,
+    role: ExtrusionRole,
+) -> PrintEntity {
+    let mut built = entity(object, entity_id, x, z, tool);
+    built.path.role = role.clone();
+    built.role = role;
+    built
 }
 
 fn row(global_layer_index: u32, z: f32, entities: Vec<PrintEntity>) -> LayerCollectionIR {
@@ -1740,6 +1762,139 @@ fn row_level_fan_annotations_reach_every_instance() {
         raw_values(commands, ";OBJECT:"),
         vec!["obj-a", "obj-b"],
         "the annotation plumbing must not disturb the instance order"
+    );
+}
+
+// ============================================================================
+// Review finding N1 — only the first anchor-0 annotation is row-level
+// ============================================================================
+
+/// Review finding N1 (medium). `PartCooling::run_finalization`
+/// (`modules/core-modules/part-cooling/src/lib.rs`) anchors its overhang bump at
+/// `entity_idx - 1`, or `0` when the bridge run *starts* at row index 0 or 1,
+/// and its restore at the last bridge entity's index. A row whose bridge run
+/// starts at index 1 therefore carries **two** anchor-0 annotations — the layer
+/// duty and the bump. The pre-fix partition treated every anchor-0 annotation as
+/// row-level, so the bump was copied into every instance, while the restore
+/// (anchored on object A's last bridge entity) was dropped for object B as
+/// another object's anchor. Object B then ran that whole layer at the
+/// bridge-fan speed.
+///
+/// Fixture, row 0, hand-built (no slice):
+///   entities    `[a:OuterWall(x=10), a:BridgeInfill(x=12), a:BridgeInfill(x=14),
+///                a:OuterWall(x=16), b:OuterWall(x=20)]`
+///   annotations `[M106 S100 @0  (layer duty),
+///                 M106 S255 @0  (bump: the bridge run starts at row index 1),
+///                 M106 S100 @2  (restore: after the last bridge entity)]`
+/// Row 1 carries its own layer duty plus a trailing `M107` (`u32::MAX`), so the
+/// multi-row fixture also pins that deviation 5's trailing re-seat still reaches
+/// both instances.
+///
+/// Ruling: only the **first** anchor-0 annotation of a row is row-level and
+/// copied into every instance; every later anchor-0 annotation remaps like any
+/// other anchor. Object A's copy keeps the bump (its anchor entity 0 is A's),
+/// object B's copy drops it (anchor entity 0 is A's).
+///
+/// Falsified by: copying every anchor-0 annotation again (B's segment gains
+/// `M106 S255` — the measured defect); dropping the bump from A too (A's
+/// sequence loses `M106 S255`); routing the restore to B (row 0 of B's segment
+/// gains a second `M106 S100`); or losing the trailing `M107` from either
+/// instance.
+#[test]
+fn bridge_fan_bump_is_not_copied_across_instances() {
+    let mut bridge_row = row(
+        0,
+        0.2,
+        vec![
+            entity(OBJECT_A, 101, 10.0, 0.2, 0),
+            role_entity(OBJECT_A, 102, 12.0, 0.2, 0, ExtrusionRole::BridgeInfill),
+            role_entity(OBJECT_A, 103, 14.0, 0.2, 0, ExtrusionRole::BridgeInfill),
+            entity(OBJECT_A, 104, 16.0, 0.2, 0),
+            entity(OBJECT_B, 201, 20.0, 0.2, 0),
+        ],
+    );
+    // Producer push order: the layer duty first, then the bump, then the
+    // restore (exactly what `PartCooling::run_finalization` pushes for this row).
+    bridge_row.annotations = vec![
+        LayerAnnotation {
+            after_entity_index: 0,
+            kind: LayerAnnotationKind::Raw("M106 S100".to_string()),
+        },
+        LayerAnnotation {
+            after_entity_index: 0,
+            kind: LayerAnnotationKind::Raw("M106 S255".to_string()),
+        },
+        LayerAnnotation {
+            after_entity_index: 2,
+            kind: LayerAnnotationKind::Raw("M106 S100".to_string()),
+        },
+    ];
+    let mut second_row = row(
+        1,
+        0.4,
+        vec![
+            entity(OBJECT_A, 105, 10.0, 0.4, 0),
+            entity(OBJECT_B, 202, 20.0, 0.4, 0),
+        ],
+    );
+    second_row.annotations = vec![
+        LayerAnnotation {
+            after_entity_index: 0,
+            kind: LayerAnnotationKind::Raw("M106 S100".to_string()),
+        },
+        LayerAnnotation {
+            after_entity_index: u32::MAX,
+            kind: LayerAnnotationKind::Raw("M107".to_string()),
+        },
+    ];
+    let rows = vec![bridge_row, second_row];
+    let objects = vec![object(OBJECT_A), object(OBJECT_B)];
+
+    let gcode = emitter("by object")
+        .emit_gcode_for(&rows, &objects)
+        .expect("by-object emission");
+    let commands = &gcode.commands;
+    let b_marker = index_of_raw(commands, ";OBJECT:obj-b");
+    let (a_segment, b_segment) = (&commands[..b_marker], &commands[b_marker..]);
+
+    // Object A owns entity 0, so it keeps all three row-0 annotations in push
+    // order: the duty and the bump both sit after entity 0, the restore after
+    // entity 2 (the last bridge entity). Row 1 adds its own duty.
+    assert_eq!(
+        raw_values(a_segment, "M106 S"),
+        vec!["100", "255", "100", "100"],
+        "object A must run duty, bump, restore for row 0, then row 1's duty"
+    );
+
+    // Object B's copy of row 0 keeps the row-level duty (`M106 S100`) and
+    // neither the bump nor the restore; row 1 contributes just its duty.
+    assert_eq!(
+        raw_values(b_segment, "M106 S"),
+        vec!["100", "100"],
+        "object B must carry only the two layer duties — one per row — and no \
+         bridge bump and no restore"
+    );
+    assert!(
+        raw_values(b_segment, "M106 S255").is_empty(),
+        "object B must never run at the bridge-fan speed: the bump is anchored on \
+         object A's bridge run, not on B's layer"
+    );
+
+    // Deviation 5 still holds: the trailing `M107` reaches both instances.
+    assert_eq!(
+        raw_indices(a_segment, "M107").len(),
+        1,
+        "object A must carry row 1's trailing fan-off"
+    );
+    assert_eq!(
+        raw_indices(b_segment, "M107").len(),
+        1,
+        "object B must carry row 1's trailing fan-off too (deviation 5)"
+    );
+    assert_eq!(
+        raw_values(commands, ";OBJECT:"),
+        vec!["obj-a", "obj-b"],
+        "the annotation rule must not disturb the instance order"
     );
 }
 

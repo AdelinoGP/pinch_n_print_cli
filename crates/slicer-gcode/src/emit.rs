@@ -2184,16 +2184,46 @@ pub enum SharedEntities {
 /// would move the anchor onto an unrelated entity, which is the same aliasing
 /// defect spelled differently.
 ///
-/// The one exception is a **row-level** annotation: an `after_entity_index` of
-/// `0` means "after this row's first entity" (the production writer is
-/// `FinalizationOutputBuilder::push_fan_speed` in
-/// `crates/slicer-sdk/src/traits.rs`, which anchors every layer's `M106`/
-/// `M107` there). Its anchor names the row, not an object's path, so it is
-/// copied into every instance's copy of the row at anchor `0`; without that,
+/// The one exception is a **row-level** annotation: the **first** annotation of
+/// the row whose `after_entity_index` is `0` means "after this row's first
+/// entity" (the production writer is `FinalizationOutputBuilder::push_fan_speed`
+/// in `crates/slicer-sdk/src/traits.rs`, which anchors every layer's duty
+/// `M106`/`M107` there). Its anchor names the row, not an object's path, so it
+/// is copied into every instance's copy of the row at anchor `0`; without that,
 /// the fan command rides object A's first entity and every later instance
 /// prints its layers fan-off after A's trailing `M107`. The command **text**
 /// keeps its plate-time value — per-instance cooling is packet 58 divergence 4
 /// / ticket 200.
+///
+/// Only the **first** anchor-0 annotation of a row is row-level; every later
+/// anchor-0 annotation remaps through [`AnchorRemap`] like any other anchor.
+/// Anchor 0 is not a unique row-level marker: `PartCooling::run_finalization`
+/// (`modules/core-modules/part-cooling/src/lib.rs`) anchors its overhang bridge
+/// bump at `entity_idx - 1`, or `0` when the bridge run *starts* at row index 0
+/// **or 1**, and its restore at the last bridge entity's index. A row whose
+/// bridge run starts at index 1 therefore carries two anchor-0 annotations —
+/// the layer duty and the bump. Copying every anchor-0 annotation hands object
+/// B's layers the bridge-fan speed that belongs to object A's bridge, while the
+/// restore (anchored on A's last bridge entity) is dropped for B as another
+/// object's anchor, so B never returns to the layer duty (review finding N1).
+/// Treating only the first as row-level keeps the duty on every instance and
+/// routes the bump through the normal remap: kept (or remapped) in the copy
+/// that keeps entity 0 — including the shared owner's copy when entity 0 is a
+/// shared entity — and dropped as [`AnchorRemap::Removed`] in every other
+/// instance's copy.
+///
+/// **Producer push-order dependency.** "First" means first in
+/// `LayerCollectionIR::annotations`, which preserves the producer's push order:
+/// `FinalizationOutputBuilder::apply_to` (`crates/slicer-sdk/src/traits.rs`)
+/// appends the builder's annotations in push order (and the annotation push in
+/// `crates/slicer-wasm-host/src/host.rs` relays each guest call in call order).
+/// `PartCooling::run_finalization` pushes exactly one layer duty via
+/// `push_fan_speed` per row **before** any overhang bump or restore
+/// `push_annotation` for that row — the `fan_max_speed == 0` early return pushes
+/// a single `M107` and no bumps at all — so a row's first anchor-0 annotation is
+/// always the duty. A future module that pushes a non-duty anchor-0 annotation
+/// first, or a producer that reorders a row's annotations, invalidates this
+/// rule: revisit it then, don't widen it.
 ///
 /// `travel_moves`, `speed_profiles` and `support_entity_identities` are keyed by
 /// `PrintEntity::entity_id`, so they are filtered by membership in the kept
@@ -2287,19 +2317,27 @@ pub fn partition_instance_rows(
             })
             .collect();
 
+        // Row-level annotation (packet 58 review ruling 2, narrowed by review
+        // finding N1): only the FIRST anchor-0 annotation of the row is the
+        // layer duty, copied into every instance's copy of the row at anchor 0.
+        // Production's writer is `FinalizationOutputBuilder::push_fan_speed`
+        // (`crates/slicer-sdk/src/traits.rs`), called once per row by
+        // `PartCooling::run_finalization`
+        // (`modules/core-modules/part-cooling/src/lib.rs`) before any overhang
+        // bump/restore `push_annotation` for that row; `annotations` keeps that
+        // push order (see the function doc), so "first" is the producer's order.
+        // Every later anchor-0 annotation is a bump or restore anchored at
+        // `entity_idx - 1` (or 0 when the bridge run starts at row index 0 or 1)
+        // — entity-relative, not row-level — so it remaps like any other anchor.
+        // Copying it too would hand every other instance the bridge-fan speed
+        // while its restore is dropped as another object's anchor.
+        let mut row_level_annotation_taken = false;
         let annotations = layer
             .annotations
             .iter()
             .filter_map(|annotation| {
-                // Row-level annotation (packet 58 review ruling 2): anchor 0
-                // means "after this row's first entity", not "after this
-                // object's first entity". Production's writer is
-                // `FinalizationOutputBuilder::push_fan_speed`
-                // (`crates/slicer-sdk/src/traits.rs`), which anchors every
-                // layer's `M106`/`M107` at 0. Copied into every instance's copy
-                // of the row, anchor unchanged; the command text keeps its
-                // plate-time value (divergence 4 / ticket 200).
-                if annotation.after_entity_index == 0 {
+                if annotation.after_entity_index == 0 && !row_level_annotation_taken {
+                    row_level_annotation_taken = true;
                     return Some(slicer_ir::LayerAnnotation {
                         after_entity_index: 0,
                         kind: annotation.kind.clone(),

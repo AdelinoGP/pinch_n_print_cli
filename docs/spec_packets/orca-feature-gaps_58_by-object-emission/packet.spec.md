@@ -123,7 +123,9 @@ For object `o` and layer row `r`:
   relative order (path optimisation already ordered them; do not re-sort);
 - build an old-index → new-index map and **remap** `tool_changes[*].after_entity_index`,
   `z_hops[*].after_entity_index`, `retracts[*].after_entity_index`,
-  `annotations[*]` (skip an annotation whose anchor entity was removed);
+  `annotations[*]` (amended — see § Deviations items 5 and 8: removed-entity
+  anchors are dropped, trailing anchors re-seated, and the row's first
+  `after_entity_index == 0` annotation is a row-level copy);
 - filter `travel_moves` and `speed_profiles` by membership of the kept
   `entity_id`s;
 - copy the row only when it has at least one kept entity; rows with no entity for
@@ -520,21 +522,44 @@ Also corrected as a stale ledger fact: `Depends on` named packet 57 as `draft`; 
    [197](../../specs/orca-feature-gap/issues/197-compute-object-skirt-offset-in-sequential-validator.md).
    Pinned by `shared_entities_print_with_first_instance` plus the e2e `;TYPE:Brim` /
    `;TYPE:Skirt` presence assertions.
-8. **Row-boundary annotations copy to every instance (ruled and implemented
-   2026-12-01, post-review).** `FinalizationOutputBuilder::push_fan_speed`
-   (`crates/slicer-sdk/src/traits.rs`) anchors each layer's fan command at
-   `after_entity_index: 0`, which the partition attributed to whichever object owned
-   entity 0 — so every instance after the first printed with the fan off (review
-   finding, severity high). Ruled: an annotation at `after_entity_index == 0` is
-   row-level and is copied into every instance's copy of the row, its anchor staying
-   `0` (after that copy's first entity, mirroring the unpartitioned position);
-   trailing (`u32::MAX`) annotations already copy to every instance (item 5);
-   annotations anchored at a specific kept entity still follow that entity; anchors
-   on removed entities are still dropped. The fan **values** stay plate-time-based —
-   divergence 4 is unchanged in substance: each instance receives the same
-   plate-time-derived duty. Pinned by `row_level_fan_annotations_reach_every_instance`.
+   Known topology (review round 2, severity low): a shared row is copied to the
+   first emitting instance even when that object has no geometry in it, so a skirt
+   taller than one layer, a draft-shield-like skirt, or a belt purge tower
+   (`"__belt_purge_tower__"`; belt plus by-object is not rejected by
+   `crates/slicer-runtime/src/sequential_print.rs`) prints inside the first
+   instance up to plate height before the next object starts on the bed.
+   `max_printed_z` includes those rows, so the inter-object lift is still safe.
+   Harmless at the default skirt height of 1 layer; other heights unmeasured.
+8. **The row's first anchor-0 annotation copies to every instance (ruled and
+   implemented 2026-12-01, post-review; narrowed in review round 2).**
+   `FinalizationOutputBuilder::push_fan_speed` (`crates/slicer-sdk/src/traits.rs`)
+   anchors each layer's fan command at `after_entity_index: 0`, which the partition
+   attributed to whichever object owned entity 0 — so every instance after the
+   first printed with the fan off (review finding, severity high). Ruled: **only the
+   first** annotation in a row with `after_entity_index == 0` is row-level and is
+   copied into every instance's copy of the row, its anchor staying `0` (after that
+   copy's first entity, mirroring the unpartitioned position). Any later anchor-0
+   annotation in the same row follows the normal per-entity remap and stays with
+   the object that owns entity 0. Trailing (`u32::MAX`) annotations already copy to
+   every instance (item 5); annotations anchored at a specific kept entity still
+   follow that entity; anchors on removed entities are still dropped.
+   The rule rests on a producer contract: `PartCooling::run_finalization`
+   (`modules/core-modules/part-cooling/src/lib.rs`) pushes exactly one layer-duty
+   annotation per row via `push_fan_speed` **before** any overhang bump/restore. Its
+   overhang-fan bump lands at anchor 0 when the bridge run starts at row index 0 or
+   1, so the round-1 rule ("every anchor-0 annotation is row-level") leaked that
+   bump across objects. Round-2 reproduction: row `[a:OuterWall, a:BridgeInfill,
+   a:BridgeInfill, a:OuterWall, b:OuterWall]` with
+   `[M106 S100@0, M106 S255@0, M106 S100@2]` — before the fix, B received A's
+   `M106 S255` bump. The fan **values** stay plate-time-based — divergence 4 is
+   unchanged in substance: each instance receives the same plate-time-derived duty.
+   Pinned by `row_level_fan_annotations_reach_every_instance` and
+   `bridge_fan_bump_is_not_copied_across_instances`
+   (`crates/slicer-gcode/tests/by_object_emission_tdd.rs`).
 9. **Smaller fixes in the same post-review round (2026-12-01).** The opening
    pressure-advance tool is now derived from the first emitting instance's first
    entity under by-object, and
    `side_table_remap` gained a true `u32::MAX` trailing `tool_change` case alongside
-   AC-2's past-the-end one.
+   AC-2's past-the-end one. Count correction: the fix-wave commit message said
+   "2 new tests + 2 extended"; the file gained 4 new tests with `side_table_remap`
+   extended — 9 → 13 `#[test]` functions in `by_object_emission_tdd`.
