@@ -437,3 +437,13 @@ Also corrected as a stale ledger fact: `Depends on` named packet 57 as `draft`; 
    are dropped (AC-2), which is behaviour-preserving because those tables are looked
    up by live entity index. AC-2's "a tool_change anchored past the end is dropped
    rather than clamped" is unchanged.
+6. **The boundary `Retract` is deliberately not mirrored into `state.e_position`
+   (2026-12-01, Step 4).** `DefaultGSerializer::serialize_commands_chunk`
+   (`crates/slicer-gcode/src/serialize.rs`) subtracts the retract `length` from its
+   own `e_accumulator`, and `emit_instance` never mirrors retracts into
+   `e_position` (an entity's `Retract`/`Unretract` pair cancels; the synthesised
+   pre-`T<n>` retract is recovered by the next extrusion's E). Canonical emits an
+   explicit `GCodeWriter::unretract` before the incoming object's first extrusion;
+   here that restoration is folded into that extrusion's E. Re-basing `e_position`
+   at the boundary would double-count and leave the next instance `length` short —
+   pinned by `inter_object_block`'s serialized-E assertion (mutation-checked).

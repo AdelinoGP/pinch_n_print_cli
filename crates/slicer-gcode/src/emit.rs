@@ -198,6 +198,18 @@ pub(crate) fn simplify_and_prune_indices(
 /// while still rejecting any garbage value.
 const MAX_PLAUSIBLE_TOOLS: u32 = 1_024;
 
+/// Z lift of the by-object inter-object transition block, in mm above the
+/// print's running maximum printed layer Z.
+///
+/// Recorded divergence 3 (packet 58). Canonical `GCode::_do_export`
+/// (`src/libslic3r/GCode.cpp`) lifts to `m_max_layer_z + z_hop`, where
+/// `z_hop` is the **incoming** filament's per-filament value (the A1 preset's
+/// 0.8 mm, measured 2026-12-01 on the installed OrcaSlicer 2.5.1); the port
+/// has no per-tool `z_hop` read yet, so this named constant stands in until
+/// ticket 199 lands. The running maximum itself is canonical's `m_max_layer_z`
+/// (`EmitState::max_printed_z`), not the next object's height.
+const INTER_OBJECT_LIFT_MM: f32 = 5.0;
+
 /// Trait for GCode emission (host-built-in).
 ///
 /// Implementations consume a `&[LayerCollectionIR]` and produce a `GCodeIR`.
@@ -999,9 +1011,9 @@ impl DefaultGCodeEmitter {
 
         // Driver seam (packet 58). A by-object print with more than one object
         // walks `objects` in order — one `emit_instance` per object, each over
-        // its own partitioned rows — instead of one whole-print pass. The
-        // inter-object transition block is step 4; here instances are emitted
-        // back-to-back.
+        // its own partitioned rows — instead of one whole-print pass, and
+        // separates two instances with canonical's inter-object transition
+        // block (`GCode::_do_export`'s `finished_objects > 0` branch).
         //
         // The per-instance carry resets below are canonical's per-object
         // re-plan (`GCode::_do_export` runs one single-object
@@ -1011,7 +1023,7 @@ impl DefaultGCodeEmitter {
         // initial layer height rather than a delta across two objects' Z
         // ranges. `current_tool`, `max_printed_z` and the filament counters
         // deliberately carry: the toolchange decision and the print totals are
-        // print-wide (step 4 consumes `max_printed_z`).
+        // print-wide (the transition block consumes `max_printed_z`).
         let by_object_driver = print_sequence == PrintSequence::ByObject && objects.len() > 1;
         log::debug!(
             "gcode_emit: print_sequence={print_sequence:?} objects={} \
@@ -1021,7 +1033,22 @@ impl DefaultGCodeEmitter {
 
         let summary = if by_object_driver {
             let mut totals = InstanceSummary::default();
-            for object in objects {
+            // The transition's travel target is the incoming instance's
+            // world-space XY bounding-box centre (packet 58 divergence 2:
+            // canonical's `travel_to(Point(0, 0))` runs *after*
+            // `set_origin(instance.shift)`, and OrcaSlicer's 3MF loader
+            // recentres each object onto its bbox, so the move lands on the
+            // placed instance's centre). This port bakes placement into
+            // world-space geometry, so the centre is derived from the placed
+            // mesh — cached once per object instead of rescanned per
+            // transition.
+            let instance_centres: Vec<Option<(f32, f32)>> =
+                objects.iter().map(object_world_xy_centre).collect();
+            // Canonical's `finished_objects` counter: it gates the transition
+            // block, so a degenerate instance (empty partition, skipped below)
+            // must arm neither a block nor a marker.
+            let mut finished_instances = 0usize;
+            for (object_index, object) in objects.iter().enumerate() {
                 let mut rows = partition_instance_rows(layer_irs, object.id.as_str());
                 if rows.is_empty() {
                     // A degenerate instance (no kept rows) emits neither the
@@ -1034,9 +1061,32 @@ impl DefaultGCodeEmitter {
                 // pass for exactly this mode.
                 apply_cross_layer_tool_rotation(&mut rows);
 
+                if finished_instances > 0 {
+                    // The incoming instance's first emitted tool decides
+                    // retract-vs-toolchange (canonical
+                    // `m_writer.need_toolchange(initial_extruder_id)`), and its
+                    // placed bbox centre is the travel target. A hand-built
+                    // instance whose `ObjectMesh` carries no vertices falls
+                    // back to its own row geometry: the partition is non-empty,
+                    // so those rows exist.
+                    let next_first_tool = rows
+                        .first()
+                        .and_then(|row| row.ordered_entities.first())
+                        .map_or(state.current_tool, |entity| entity.tool_index);
+                    let next_start =
+                        instance_centres[object_index].or_else(|| rows_xy_centre(&rows));
+                    self.emit_inter_object_block(
+                        next_first_tool,
+                        next_start,
+                        &mut commands,
+                        &mut state,
+                    );
+                }
+
                 // PnP-only marker (packet 58 divergence 8): emitted at the
                 // start of every non-empty instance, including the first, so
-                // marker order is falsifiable.
+                // marker order is falsifiable. The transition block sits
+                // immediately before the incoming instance's marker.
                 commands.push(GCodeCommand::Raw {
                     text: format!(";OBJECT:{}", object.id),
                 });
@@ -1046,8 +1096,14 @@ impl DefaultGCodeEmitter {
                 state.prev_role = None;
 
                 let instance = self.emit_instance(&rows, &mut commands, &mut state)?;
+                finished_instances += 1;
                 totals.emitted_rows += instance.emitted_rows;
                 if let Some(instance_max_z) = instance.max_printed_z {
+                    // Running, monotone maximum across instances (canonical
+                    // `m_max_layer_z`). The next transition's lift reads it,
+                    // so it must be current *inside* the loop, not only after
+                    // it.
+                    state.max_printed_z = state.max_printed_z.max(instance_max_z);
                     totals.max_printed_z = Some(
                         totals
                             .max_printed_z
@@ -1148,6 +1204,109 @@ impl DefaultGCodeEmitter {
         gcode_ir.metadata.estimated_print_time_s = estimate.total_time_s.round() as u32;
         stash_last_emit_estimate((estimate, limits, tool_diameters));
         Ok(gcode_ir)
+    }
+
+    /// Emit one inter-object transition block (packet 58 step 4).
+    ///
+    /// Canonical `GCode::_do_export` (`src/libslic3r/GCode.cpp`), the
+    /// `finished_objects > 0` branch, in order:
+    ///
+    /// 1. `m_writer.need_toolchange(initial_extruder_id)` → `set_extruder` when
+    ///    the incoming instance starts on another tool, else `GCode::retract`;
+    /// 2. `m_writer.travel_to_z(m_max_layer_z + z_hop)`;
+    /// 3. `travel_to(Point(0, 0))` in the incoming instance's `set_origin`
+    ///    frame, which lands on the placed instance's XY bounding-box centre
+    ///    in this port (packet 58 divergence 2);
+    /// 4. the incoming instance's first-layer temperatures and
+    ///    `printing_by_object_gcode` — the producers deferred to ticket 199,
+    ///    not emitted here.
+    ///
+    /// The `;OBJECT:<id>` marker is *not* part of this block: the driver emits
+    /// it at the start of every non-empty instance (packet 58 deviation 2), so
+    /// the transition is immediately followed by the incoming instance's
+    /// marker.
+    fn emit_inter_object_block(
+        &self,
+        next_first_tool: u32,
+        next_start: Option<(f32, f32)>,
+        commands: &mut Vec<GCodeCommand>,
+        state: &mut EmitState,
+    ) {
+        // `Custom("Travel")` is what the serializer renders as `G0` and what
+        // the role feedrate table maps to `travel_speed`.
+        let travel_role = ExtrusionRole::Custom("Travel".to_string());
+
+        if next_first_tool == state.current_tool {
+            // Same tool: canonical `GCode::retract()` with the live filament's
+            // retraction length.
+            //
+            // `state.e_position` is deliberately *not* rebased by `length`.
+            // The serializer subtracts the length from its own E accumulator
+            // (`DefaultGCodeSerializer::serialize_commands_chunk`'s `Retract`
+            // arm), and `emit_instance` never mirrors retracts into
+            // `e_position` either: its entity retracts are paired with an
+            // `Unretract` on the same entity, so the accumulator returns to
+            // `e_position`, and a lone retract is restored by the next
+            // extrusion's E. This block emits no `Unretract` (canonical puts
+            // the matching `GCodeWriter::unretract` before the incoming
+            // object's first extrusion, inside its `process_layers` pass), so
+            // the incoming instance's first extrusion E restores the retract.
+            // Rebasing here would double-count it and leave the whole next
+            // instance under-fed by `length`.
+            commands.push(GCodeCommand::Retract {
+                length: self.retract_length_for_tool(state.current_tool),
+                // Canonical `GCode::retract` uses the filament's
+                // `retract_speed()`; this port's synthesized pre-`T<n>` retract
+                // uses the same constant. Ticket 199 owns the real read.
+                speed: 2400.0,
+                mode: slicer_ir::RetractMode::Gcode,
+            });
+        } else {
+            // Different tool: canonical `set_extruder(..., by_object = true)`.
+            // The command is a bare `T<n>` here — the serializer emits nothing
+            // else around it — because canonical's
+            // `retract_for_toolchange`/`unretract` pair and the M624 mask are
+            // ticket 199's (`enable_prime_tower` is forced off for by-object
+            // prints, so `emit_instance`'s pre-`T<n>` retract synthesis is
+            // inactive too).
+            commands.push(GCodeCommand::ToolChange {
+                // No entity anchors a boundary change.
+                after_entity_index: u32::MAX,
+                from: state.current_tool,
+                to: next_first_tool,
+            });
+            state.current_tool = next_first_tool;
+            if let Some(pa_cmd) = self.pressure_advance_command_for_tool(next_first_tool) {
+                commands.push(pa_cmd);
+            }
+        }
+
+        // Lift above everything printed so far. Canonical targets
+        // `m_max_layer_z + z_hop` (the incoming filament's per-filament hop);
+        // the hop is deferred to ticket 199, so `INTER_OBJECT_LIFT_MM` stands
+        // in (divergence 3).
+        commands.push(GCodeCommand::Move {
+            x: None,
+            y: None,
+            z: Some(state.max_printed_z + INTER_OBJECT_LIFT_MM),
+            e: None,
+            f: self.resolve_feedrate(&travel_role, 1.0),
+            role: travel_role.clone(),
+        });
+
+        // Travel to the incoming instance's XY centre. `None` (no placed mesh
+        // vertices and no row points) skips the XY move: travelling to
+        // `(0, 0)` would cross every other object on the plate.
+        if let Some((x, y)) = next_start {
+            commands.push(GCodeCommand::Move {
+                x: Some(x),
+                y: Some(y),
+                z: None,
+                e: None,
+                f: self.travel_feedrate_mm_per_min(),
+                role: travel_role,
+            });
+        }
     }
 
     /// Run one instance's layer rows through the per-layer walk.
@@ -1764,6 +1923,87 @@ pub fn reconcile_finalization_travel(
     layer
         .travel_moves
         .sort_by_key(|tm| id_to_idx.get(&tm.entity_id).copied().unwrap_or(usize::MAX));
+}
+
+/// World-space XY centre of an [`ObjectMesh`]'s placed bounding box, in mm.
+///
+/// The quantity is canonical's inter-object travel target: `GCode::_do_export`
+/// (`src/libslic3r/GCode.cpp`) emits `travel_to(Point(0, 0))` *after*
+/// `set_origin(instance.shift)`, and OrcaSlicer's 3MF loader recentres each
+/// object onto its bounding box while carrying the placement in `shift`, so
+/// the move lands on the placed instance's XY bbox centre (measured 2026-12-01
+/// on the installed OrcaSlicer 2.5.1: `G1 X110 Y10` for a cube spanning
+/// x 100–120 / y 0–20; `G1 X120 Y5` for a triangle spanning x 100–140 /
+/// y 0–10). This port bakes placement into world-space geometry, so the same
+/// target is the placed bbox centre.
+///
+/// The placement rule mirrors `object_world_z_extent`
+/// (`crates/slicer-model-io/src/loader.rs`) for X/Y: every vertex is run
+/// through `ObjectMesh::transform`'s 4x4 matrix, and an all-zero matrix is
+/// treated as identity because `Transform3d::default()` is zeros rather than
+/// the identity (see `Transform3d`'s hazard note in
+/// `crates/slicer-ir/src/slice_ir.rs`).
+///
+/// `None` when the mesh has no vertices or the resulting bounds are not
+/// finite; the caller then falls back to the instance's row geometry.
+fn object_world_xy_centre(object: &ObjectMesh) -> Option<(f32, f32)> {
+    let matrix = &object.transform.matrix;
+    let identity = matrix.iter().all(|value| *value == 0.0);
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for vertex in &object.mesh.vertices {
+        let (x, y) = if identity {
+            (vertex.x, vertex.y)
+        } else {
+            let x = vertex.x as f64;
+            let y = vertex.y as f64;
+            let z = vertex.z as f64;
+            (
+                (matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12]) as f32,
+                (matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13]) as f32,
+            )
+        };
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+    if min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite() {
+        Some(((min_x + max_x) * 0.5, (min_y + max_y) * 0.5))
+    } else {
+        None
+    }
+}
+
+/// XY centre of an instance's partitioned row geometry, in mm.
+///
+/// Fallback for the inter-object travel target when the incoming instance's
+/// [`ObjectMesh`] carries no placeable vertices (hand-built emitter fixtures,
+/// or a mesh that produced entities without vertices). The partition only
+/// keeps rows with at least one entity, so this is populated whenever the
+/// driver is about to emit an instance.
+fn rows_xy_centre(rows: &[LayerCollectionIR]) -> Option<(f32, f32)> {
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for row in rows {
+        for entity in &row.ordered_entities {
+            for point in &entity.path.points {
+                min_x = min_x.min(point.x);
+                min_y = min_y.min(point.y);
+                max_x = max_x.max(point.x);
+                max_y = max_y.max(point.y);
+            }
+        }
+    }
+    if min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite() {
+        Some(((min_x + max_x) * 0.5, (min_y + max_y) * 0.5))
+    } else {
+        None
+    }
 }
 
 /// Where one row's original entity anchor lands in an object's partitioned row.

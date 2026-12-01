@@ -15,6 +15,11 @@
 //! - AC-2 `side_table_remap`: the index-anchored tables are remapped onto the
 //!   filtered entity vector, and an anchor on another object's entity is
 //!   dropped rather than clamped.
+//! - AC-3 `inter_object_block`: the transition between two instances is
+//!   retract-or-toolchange → lift to the running max printed Z + 5 mm → travel
+//!   to the incoming instance's placed XY bbox centre → its `;OBJECT:` marker,
+//!   with the boundary retract restored by the incoming instance's first
+//!   extrusion.
 //! - AC-4 `tool_rotation_resets_per_instance`: the cross-layer tool-rotation
 //!   carry restarts at each instance; the by-layer run of the same fixture
 //!   still chains the previous layer's ending tool (negative control).
@@ -27,9 +32,10 @@
 
 use slicer_gcode::{partition_instance_rows, DefaultGCodeEmitter, GCodeEmitter};
 use slicer_ir::{
-    ConfigValue, EntitySpeedProfile, ExtrusionPath3D, ExtrusionRole, GCodeCommand, LayerAnnotation,
-    LayerAnnotationKind, LayerCollectionIR, ObjectMesh, Point3WithWidth, PrintEntity, RegionKey,
-    ResolvedConfig, RetractMode, ToolChange, TravelMove, TravelRetract, ZHop,
+    ConfigValue, EntitySpeedProfile, ExtrusionPath3D, ExtrusionRole, FeedrateConfig, GCodeCommand,
+    IndexedTriangleSet, LayerAnnotation, LayerAnnotationKind, LayerCollectionIR, ObjectMesh,
+    Point3, Point3WithWidth, PrintEntity, RegionKey, ResolvedConfig, RetractMode, ToolChange,
+    Transform3d, TravelMove, TravelRetract, ZHop,
 };
 use slicer_sdk::test_support::fixtures::{extrusion_path3d_base, print_entity_base};
 
@@ -130,11 +136,17 @@ fn numbers_from_raw(commands: &[GCodeCommand], prefix: &str) -> Vec<f32> {
         .collect()
 }
 
-/// X of every emitted `Move` that sets one (travel moves and Z hops carry none).
-fn move_xs(commands: &[GCodeCommand]) -> Vec<f32> {
+/// X of every entity-path move, i.e. every `Move` that sets X **except** the
+/// travel-role moves (Z hops and the inter-object XY travel).
+fn entity_xs(commands: &[GCodeCommand]) -> Vec<f32> {
     commands
         .iter()
         .filter_map(|command| match command {
+            GCodeCommand::Move {
+                x: Some(_),
+                role: ExtrusionRole::Custom(name),
+                ..
+            } if name == "Travel" => None,
             GCodeCommand::Move { x: Some(x), .. } => Some(*x),
             _ => None,
         })
@@ -242,11 +254,19 @@ fn object_major_order() {
         "the ;Z: sequence must restart (decrease) at the instance boundary, got {z_values:?}"
     );
 
-    // Every emitted entity move, in stream order: A's six, then B's six.
+    // Every extruding move, in stream order: A's six, then B's six. The
+    // inter-object transition's travel move (step 4) sets X without E, so it
+    // is excluded here; `;OBJECT:` splits the two halves.
+    let b_marker = index_of_raw(commands, ";OBJECT:obj-b");
     assert_eq!(
-        move_xs(commands),
-        vec![10.0, 11.0, 10.0, 11.0, 10.0, 11.0, 20.0, 21.0, 20.0, 21.0, 20.0, 21.0],
+        entity_xs(&commands[..b_marker]),
+        vec![10.0, 11.0, 10.0, 11.0, 10.0, 11.0],
         "object-contiguous move order: all of A's moves before any of B's"
+    );
+    assert_eq!(
+        entity_xs(&commands[b_marker..]),
+        vec![20.0, 21.0, 20.0, 21.0, 20.0, 21.0],
+        "object B's six extrusion moves follow its marker"
     );
 
     // Per-instance carry reset (packet 58 per-instance state contract).
@@ -448,14 +468,423 @@ fn side_table_remap() {
     let a_instance = &gcode.commands[..index_of_raw(&gcode.commands, ";OBJECT:obj-b")];
     assert_eq!(
         tool_changes(a_instance),
-        vec![(0, 0, 1)],
-        "A's instance must emit only the remapped 0 -> 1 tool change"
+        vec![(0, 0, 1), (u32::MAX, 1, 0)],
+        "A's instance emits only the remapped 0 -> 1 tool change, then the \
+         inter-object block's boundary change into B (which starts on T0)"
     );
     assert_eq!(
         retracts(a_instance),
         vec![(0.8, 40.0)],
         "A's instance must emit the retract anchored on its own last entity"
     );
+}
+
+// ============================================================================
+// AC-3 — inter-object transition block
+// ============================================================================
+
+/// Four corner vertices of a `[x_min, x_max] x [y_min, y_max]` footprint, plus
+/// two at `z = 20` so the set is a plausible box; only the XY extent matters to
+/// the transition target.
+fn mesh_box(x_min: f32, y_min: f32, x_max: f32, y_max: f32) -> IndexedTriangleSet {
+    IndexedTriangleSet {
+        vertices: vec![
+            Point3 {
+                x: x_min,
+                y: y_min,
+                z: 0.0,
+            },
+            Point3 {
+                x: x_max,
+                y: y_min,
+                z: 0.0,
+            },
+            Point3 {
+                x: x_max,
+                y: y_max,
+                z: 0.0,
+            },
+            Point3 {
+                x: x_min,
+                y: y_max,
+                z: 0.0,
+            },
+            Point3 {
+                x: x_min,
+                y: y_min,
+                z: 20.0,
+            },
+            Point3 {
+                x: x_max,
+                y: y_max,
+                z: 20.0,
+            },
+        ],
+        indices: vec![0, 1, 2, 0, 2, 3],
+    }
+}
+
+/// Identity rotation plus an XY translation, column-major (`m[12]` / `m[13]`).
+fn translated(x: f64, y: f64) -> Transform3d {
+    let mut matrix = [0.0_f64; 16];
+    matrix[0] = 1.0;
+    matrix[5] = 1.0;
+    matrix[10] = 1.0;
+    matrix[15] = 1.0;
+    matrix[12] = x;
+    matrix[13] = y;
+    Transform3d { matrix }
+}
+
+fn object_with_mesh(id: &str, mesh: IndexedTriangleSet, transform: Transform3d) -> ObjectMesh {
+    ObjectMesh {
+        id: id.to_string(),
+        mesh,
+        transform,
+        ..Default::default()
+    }
+}
+
+/// Resolved config for the AC-3 fixtures: values are distinctive so the
+/// expectations below are literals rather than re-read defaults.
+fn transition_config(print_sequence: &str) -> ResolvedConfig {
+    let mut config = config(print_sequence);
+    // Retract length 0.6 mm (the schema default is 2.0).
+    config.retract_length = 0.6;
+    // First-layer height 0.2 mm, used for the incoming instance's first
+    // extrusion E delta.
+    config.initial_layer_print_height = 0.2;
+    // Filament diameter 2.0 mm → cross-section π mm², so the E delta below is
+    // readable by hand.
+    config.filament_diameter = 2.0;
+    config
+}
+
+/// Emitter with a distinctive travel speed (90 mm/s → `F5400`).
+fn transition_emitter(print_sequence: &str) -> DefaultGCodeEmitter {
+    DefaultGCodeEmitter::new_with_config(
+        "by-object-step-4-test".to_string(),
+        FeedrateConfig {
+            travel_speed: 90.0,
+            ..Default::default()
+        },
+    )
+    .with_resolved_config(transition_config(print_sequence))
+}
+
+/// The `block_len` commands immediately before `marker_text`.
+fn block_before<'a>(
+    commands: &'a [GCodeCommand],
+    marker_text: &str,
+    block_len: usize,
+) -> &'a [GCodeCommand] {
+    let marker = index_of_raw(commands, marker_text);
+    assert!(
+        marker >= block_len,
+        "the stream needs {block_len} commands before {marker_text:?}, marker is at {marker}"
+    );
+    &commands[marker - block_len..marker]
+}
+
+fn first_extrusion_e(commands: &[GCodeCommand]) -> f32 {
+    commands
+        .iter()
+        .find_map(|command| match command {
+            GCodeCommand::Move { e: Some(e), .. } => Some(*e),
+            _ => None,
+        })
+        .expect("stream must contain an extruding move")
+}
+
+fn last_extrusion_e(commands: &[GCodeCommand]) -> f32 {
+    commands
+        .iter()
+        .rev()
+        .find_map(|command| match command {
+            GCodeCommand::Move { e: Some(e), .. } => Some(*e),
+            _ => None,
+        })
+        .expect("stream must contain an extruding move")
+}
+
+/// The two-instance row fixture both AC-3 cases share.
+///
+/// Object A occupies two global rows (z = 0.2, 0.6) and object B one (z = 0.2),
+/// so the transition's lift can tell the **running** maximum (0.6) apart from
+/// the incoming instance's height (0.2). `object_b_tool` is B's first tool: 0
+/// for the retract arm, 1 for the toolchange arm.
+fn transition_rows(object_b_tool: u32) -> Vec<LayerCollectionIR> {
+    vec![
+        row(
+            0,
+            0.2,
+            vec![
+                entity(OBJECT_A, 101, 15.0, 0.2, 0),
+                entity(OBJECT_B, 201, 100.0, 0.2, object_b_tool),
+            ],
+        ),
+        row(1, 0.6, vec![entity(OBJECT_A, 102, 15.0, 0.6, 0)]),
+    ]
+}
+
+/// AC-3. Canonical `GCode::_do_export`'s `finished_objects > 0` branch emits,
+/// between two instances: `m_writer.need_toolchange(initial_extruder_id)` ?
+/// `set_extruder` : `GCode::retract()`, then
+/// `travel_to_z(m_max_layer_z + z_hop)`, then `travel_to(Point(0, 0))` in the
+/// incoming instance's `set_origin` frame. This test pins the skeleton packet
+/// 58 ships — the retract-or-toolchange choice, the lift target, the XY target,
+/// their order, and the `;OBJECT:` marker immediately after — not the
+/// producers ticket 199 owns (first-layer temperatures,
+/// `printing_by_object_gcode`, the real `z_hop`).
+///
+/// The XY target is the incoming instance's placed bounding-box centre, hand
+/// derived from the fixture: a box spanning x 100–120 / y 0–20 with an all-zero
+/// `Transform3d` (zeros mean identity, the `object_world_z_extent` convention)
+/// has centre (110, 10) — the value measured on the installed OrcaSlicer 2.5.1
+/// for the same cube; a box spanning x 105–125 / y 2–22 after a (+5, +2)
+/// translation has centre (115, 12).
+///
+/// Those values falsify the neighbouring implementations: `(0, 0)` catches a
+/// missing target; the first path point of B's entity is (100, 20); and case 2
+/// separates a transform-applying centre (115, 12) from a transform-ignoring
+/// one (110, 10). Case 1 doubles as the zero-matrix-as-identity check, because
+/// `Transform3d::default()` is an all-zero matrix — multiplying by it would
+/// put the target at (0, 0).
+///
+/// Falsified by: a missing block; Z-before-retract order; a lift from the
+/// incoming instance's height (5.2 instead of 5.6) or from a stale
+/// `max_printed_z`; a travel to `(0, 0)`, to the first path point, or to the
+/// unplaced mesh centre; a tool change that leaves `current_tool` stale (the
+/// incoming instance would emit a second `T<n>`); an unretracted-vs-rebased E
+/// bookkeeping slip (pinned below); and, under `print_sequence = "by layer"`,
+/// any trace of the block.
+#[test]
+fn inter_object_block() {
+    // --- Same tool: canonical `GCode::retract()`. --------------------------
+    let same_tool_objects = vec![
+        object_with_mesh(
+            OBJECT_A,
+            mesh_box(0.0, 0.0, 20.0, 20.0),
+            Transform3d::default(),
+        ),
+        object_with_mesh(
+            OBJECT_B,
+            mesh_box(100.0, 0.0, 120.0, 20.0),
+            Transform3d::default(),
+        ),
+    ];
+    let same_tool_rows = transition_rows(0);
+    let gcode = transition_emitter("by object")
+        .emit_gcode_for(&same_tool_rows, &same_tool_objects)
+        .expect("by-object emission");
+    let commands = &gcode.commands;
+
+    let block = block_before(commands, ";OBJECT:obj-b", 3);
+    match &block[0] {
+        GCodeCommand::Retract { length, mode, .. } => {
+            assert_eq!(
+                *length, 0.6,
+                "the same-tool transition retracts the current tool's retract length"
+            );
+            assert_eq!(*mode, RetractMode::Gcode);
+        }
+        other => panic!("expected the same-tool block to start with a Retract, got {other:?}"),
+    }
+    match &block[1] {
+        GCodeCommand::Move {
+            x: None,
+            y: None,
+            z: Some(z),
+            e: None,
+            ..
+        } => assert_eq!(
+            *z, 5.6,
+            "the lift is the running max printed Z (0.6) + INTER_OBJECT_LIFT_MM (5.0), \
+             not the incoming instance's 0.2 + 5.0"
+        ),
+        other => panic!("expected the block's second command to be a Z-only Move, got {other:?}"),
+    }
+    match &block[2] {
+        GCodeCommand::Move {
+            x: Some(x),
+            y: Some(y),
+            z: None,
+            f,
+            ..
+        } => {
+            assert_eq!(
+                (*x, *y),
+                (110.0, 10.0),
+                "the travel target is the placed XY bbox centre of the incoming instance \
+                 ((100 + 120) / 2, (0 + 20) / 2), not (0, 0) and not a first path point"
+            );
+            assert_eq!(
+                *f,
+                Some(5400.0),
+                "the XY travel uses the travel feedrate (90 mm/s x 60)"
+            );
+        }
+        other => panic!("expected the block's third command to be an XY Move, got {other:?}"),
+    }
+    assert_eq!(
+        raw_values(commands, ";OBJECT:"),
+        vec!["obj-a", "obj-b"],
+        "the transition sits immediately before the incoming instance's marker"
+    );
+    assert_eq!(
+        retracts(&commands[..index_of_raw(commands, ";OBJECT:obj-b")]),
+        vec![(0.6, 2400.0)],
+        "the same-tool transition emits exactly one retract, before the marker"
+    );
+
+    // E bookkeeping across the boundary. The serializer's M83 accumulator
+    // after the block's retract is `e_last_a - 0.6`, so the incoming
+    // instance's first extrusion emits `delta + 0.6` — it restores the retract,
+    // which is canonical's `GCodeWriter::unretract` before that object's first
+    // extrusion, folded into this move. Hand-derived delta: 1.0 mm of path x
+    // 0.4 mm width x 0.2 mm layer height / (pi * 1.0^2 mm^2 filament
+    // cross-section) = 0.08 / pi.
+    let marker = index_of_raw(commands, ";OBJECT:obj-b");
+    let e_last_a = last_extrusion_e(&commands[..marker]);
+    let e_first_b = first_extrusion_e(&commands[marker..]);
+    let filament_area = std::f32::consts::PI * 1.0_f32 * 1.0_f32;
+    let first_extrusion_delta = 1.0 * 0.4 * 0.2 / filament_area;
+    let serialized_delta = e_first_b - (e_last_a - 0.6);
+    assert!(
+        (serialized_delta - (first_extrusion_delta + 0.6)).abs() < 1e-3,
+        "the incoming instance's first extrusion must restore the boundary retract: \
+         serialized delta {serialized_delta}, expected {} \
+         (0.6 means re-based/double-counted E)",
+        first_extrusion_delta + 0.6
+    );
+
+    // --- Different tool: canonical `set_extruder(by_object = true)`. -------
+    let different_tool_objects = vec![
+        object_with_mesh(
+            OBJECT_A,
+            mesh_box(0.0, 0.0, 20.0, 20.0),
+            Transform3d::default(),
+        ),
+        object_with_mesh(
+            OBJECT_B,
+            mesh_box(100.0, 0.0, 120.0, 20.0),
+            translated(5.0, 2.0),
+        ),
+    ];
+    let different_tool_rows = transition_rows(1);
+    let gcode = transition_emitter("by object")
+        .emit_gcode_for(&different_tool_rows, &different_tool_objects)
+        .expect("by-object emission");
+    let commands = &gcode.commands;
+
+    let block = block_before(commands, ";OBJECT:obj-b", 3);
+    match &block[0] {
+        GCodeCommand::ToolChange {
+            after_entity_index,
+            from,
+            to,
+        } => assert_eq!(
+            (*after_entity_index, *from, *to),
+            (u32::MAX, 0, 1),
+            "a differing first tool starts the block with the boundary tool change"
+        ),
+        other => panic!("expected the toolchange block to start with a ToolChange, got {other:?}"),
+    }
+    assert!(
+        retracts(&commands[..index_of_raw(commands, ";OBJECT:obj-b")]).is_empty(),
+        "the toolchange arm must not also retract"
+    );
+    match &block[1] {
+        GCodeCommand::Move {
+            x: None,
+            y: None,
+            z: Some(z),
+            ..
+        } => assert_eq!(*z, 5.6, "the lift is independent of the tool arm"),
+        other => panic!("expected the block's second command to be a Z-only Move, got {other:?}"),
+    }
+    match &block[2] {
+        GCodeCommand::Move {
+            x: Some(x),
+            y: Some(y),
+            z: None,
+            ..
+        } => assert_eq!(
+            (*x, *y),
+            (115.0, 12.0),
+            "the target follows the placement transform: ((105 + 125) / 2, (2 + 22) / 2)"
+        ),
+        other => panic!("expected the block's third command to be an XY Move, got {other:?}"),
+    }
+    assert_eq!(
+        tool_changes(commands),
+        vec![(u32::MAX, 0, 1)],
+        "the boundary tool change must update the live tool, or the incoming \
+         instance emits a second T1 at its first row"
+    );
+
+    // --- Negative control: the same fixture under `by layer`. --------------
+    let by_layer = transition_emitter("by layer")
+        .emit_gcode_for(&same_tool_rows, &same_tool_objects)
+        .expect("by-layer emission");
+    assert!(
+        raw_values(&by_layer.commands, ";OBJECT:").is_empty(),
+        "the boundary marker is by-object only"
+    );
+    let max_move_z = by_layer
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            GCodeCommand::Move { z: Some(z), .. } => Some(*z),
+            _ => None,
+        })
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert_eq!(
+        max_move_z, 0.6,
+        "a by-layer run must not lift above the last printed layer"
+    );
+}
+
+/// AC-3 fallback. A hand-built instance whose `ObjectMesh` carries no vertices
+/// (every AC-1/AC-2/AC-N3 fixture builds `ObjectMesh::default()`) still gets a
+/// transition target: the centre of its own partitioned row geometry, because
+/// the partition keeps only rows with entities. Object B's entities span
+/// x = [10, 31] (two two-point paths at x = 10 and x = 30) and y = 20, so the
+/// hand-derived centre is ((10 + 31) / 2, 20) = (20.5, 20).
+///
+/// Falsified by: `(0, 0)` (the pre-packet target), `None` (a missing XY move),
+/// or the first path point (10, 20).
+#[test]
+fn inter_object_block_falls_back_to_row_bounds() {
+    let rows = vec![row(
+        0,
+        0.2,
+        vec![
+            entity(OBJECT_A, 101, 5.0, 0.2, 0),
+            entity(OBJECT_B, 201, 10.0, 0.2, 0),
+            entity(OBJECT_B, 202, 30.0, 0.2, 0),
+        ],
+    )];
+    let objects = vec![object(OBJECT_A), object(OBJECT_B)];
+    let gcode = transition_emitter("by object")
+        .emit_gcode_for(&rows, &objects)
+        .expect("by-object emission");
+    let commands = &gcode.commands;
+
+    let block = block_before(commands, ";OBJECT:obj-b", 3);
+    match &block[2] {
+        GCodeCommand::Move {
+            x: Some(x),
+            y: Some(y),
+            z: None,
+            ..
+        } => assert_eq!(
+            (*x, *y),
+            (20.5, 20.0),
+            "a mesh-less instance targets its row geometry's bbox centre, not (0, 0)"
+        ),
+        other => panic!("expected the block's third command to be an XY Move, got {other:?}"),
+    }
 }
 
 // ============================================================================
@@ -498,14 +927,14 @@ fn tool_rotation_resets_per_instance() {
         .emit_gcode_for(&rows, &objects)
         .expect("by-object emission");
     assert_eq!(
-        move_xs(&by_object.commands),
+        entity_xs(&by_object.commands),
         vec![10.0, 11.0, 100.0, 101.0, 200.0, 201.0],
         "object B's instance must keep its own authored order (no rotation carry from A)"
     );
     assert_eq!(
         tool_changes(&by_object.commands),
         vec![(u32::MAX, 0, 1), (u32::MAX, 1, 0), (0, 0, 1)],
-        "B starts under its own first tool (a 1 -> 0 boundary change), then its own 0 -> 1 change"
+        "B starts under its own first tool (the inter-object block's 1 -> 0 boundary          change), then its own 0 -> 1 change"
     );
     assert_eq!(
         numbers_from_raw(&by_object.commands, ";HEIGHT:"),
@@ -520,7 +949,7 @@ fn tool_rotation_resets_per_instance() {
         .emit_gcode_for(&rows, &objects)
         .expect("by-layer emission");
     assert_eq!(
-        move_xs(&by_layer.commands),
+        entity_xs(&by_layer.commands),
         vec![10.0, 11.0, 200.0, 201.0, 100.0, 101.0],
         "by-layer keeps the whole-vector rotation: B's row starts with its tool-1 cluster"
     );
@@ -620,11 +1049,13 @@ fn no_anchor_aliasing() {
     }
 
     // Object B's retract is not lost either: it fires after B's own entity.
+    // A's side also carries the packet-58 step-4 transition retract (the
+    // schema-default 2.0 mm), which is emitted immediately before B's marker.
     let b_marker = index_of_raw(commands, ";OBJECT:obj-b");
     assert_eq!(
         retracts(&commands[..b_marker]),
-        vec![(0.8, 40.0)],
-        "object A's instance must contain exactly one retract"
+        vec![(0.8, 40.0), (2.0, 2400.0)],
+        "object A's instance must contain exactly one entity retract before the transition"
     );
     assert_eq!(
         retracts(&commands[b_marker..]),
