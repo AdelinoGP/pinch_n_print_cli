@@ -79,8 +79,18 @@ fn write_box_stl(path: &Path, b: Aabb) {
         [x0, y1, z1],
     ];
     let tris = [
-        [0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4],
-        [2, 3, 7], [2, 7, 6], [0, 4, 7], [0, 7, 3], [1, 2, 6], [1, 6, 5],
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [2, 3, 7],
+        [2, 7, 6],
+        [0, 4, 7],
+        [0, 7, 3],
+        [1, 2, 6],
+        [1, 6, 5],
     ];
     let mut s = String::from("solid box\n");
     for t in tris {
@@ -164,7 +174,9 @@ fn parse_moves(gcode: &str) -> Vec<Move> {
         let mut e = 0.0;
         for token in code.split_whitespace().skip(1) {
             let (axis, value) = token.split_at(1);
-            let Ok(value) = value.parse::<f64>() else { continue };
+            let Ok(value) = value.parse::<f64>() else {
+                continue;
+            };
             match axis {
                 "X" => (pos[0], touched) = (value, true),
                 "Y" => (pos[1], touched) = (value, true),
@@ -217,12 +229,17 @@ fn assert_belt_invariants(label: &str, gcode: &str, parts: &[Aabb]) {
         .filter(|m| m.pos[1].is_finite())
         .map(|m| m.pos[1])
         .fold(f64::INFINITY, f64::min);
-    assert!(lowest >= -0.01, "{label}: a move reaches machine Y {lowest} (below the belt)");
+    assert!(
+        lowest >= -0.01,
+        "{label}: a move reaches machine Y {lowest} (below the belt)"
+    );
 
     // 2. One machine Z per layer.
     let mut per_layer: std::collections::BTreeMap<usize, (f64, f64)> = Default::default();
     for m in moves.iter().filter(|m| m.extrudes) {
-        let e = per_layer.entry(m.layer).or_insert((f64::INFINITY, f64::NEG_INFINITY));
+        let e = per_layer
+            .entry(m.layer)
+            .or_insert((f64::INFINITY, f64::NEG_INFINITY));
         e.0 = e.0.min(m.pos[2]);
         e.1 = e.1.max(m.pos[2]);
     }
@@ -255,7 +272,10 @@ fn assert_belt_invariants(label: &str, gcode: &str, parts: &[Aabb]) {
     for m in moves.iter().filter(|m| m.extrudes) {
         let bed = machine_to_bed(m.pos);
         let Some(i) = parts.iter().position(|p| p.contains(bed, INSIDE_TOL)) else {
-            panic!("{label}: extrusion at machine {:?} maps to bed {bed:?}, outside every part", m.pos);
+            panic!(
+                "{label}: extrusion at machine {:?} maps to bed {bed:?}, outside every part",
+                m.pos
+            );
         };
         for axis in 0..3 {
             cover[i].min[axis] = cover[i].min[axis].min(bed[axis]);
@@ -265,7 +285,8 @@ fn assert_belt_invariants(label: &str, gcode: &str, parts: &[Aabb]) {
     for (part, got) in parts.iter().zip(&cover) {
         for axis in 0..3 {
             assert!(
-                got.min[axis] <= part.min[axis] + COVER_TOL && got.max[axis] >= part.max[axis] - COVER_TOL,
+                got.min[axis] <= part.min[axis] + COVER_TOL
+                    && got.max[axis] >= part.max[axis] - COVER_TOL,
                 "{label}: printed bed extent {got:?} does not cover part {part:?} on axis {axis}"
             );
         }
@@ -277,11 +298,26 @@ fn shape_sweep_prints_every_part_where_the_plate_shows_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     // Placed as the GUI places parts: on the plate, not at the origin.
     let shapes = [
-        ("cube_20", Aabb::new([118.0, 118.0, 0.0], [20.0, 20.0, 20.0])),
-        ("tall_20x20x100", Aabb::new([118.0, 118.0, 0.0], [20.0, 20.0, 100.0])),
-        ("long_20x200x20", Aabb::new([118.0, 28.0, 0.0], [20.0, 200.0, 20.0])),
-        ("wide_200x20x10", Aabb::new([28.0, 118.0, 0.0], [200.0, 20.0, 10.0])),
-        ("flat_40x40x2", Aabb::new([10.0, 200.0, 0.0], [40.0, 40.0, 2.0])),
+        (
+            "cube_20",
+            Aabb::new([118.0, 118.0, 0.0], [20.0, 20.0, 20.0]),
+        ),
+        (
+            "tall_20x20x100",
+            Aabb::new([118.0, 118.0, 0.0], [20.0, 20.0, 100.0]),
+        ),
+        (
+            "long_20x200x20",
+            Aabb::new([118.0, 28.0, 0.0], [20.0, 200.0, 20.0]),
+        ),
+        (
+            "wide_200x20x10",
+            Aabb::new([28.0, 118.0, 0.0], [200.0, 20.0, 10.0]),
+        ),
+        (
+            "flat_40x40x2",
+            Aabb::new([10.0, 200.0, 0.0], [40.0, 40.0, 2.0]),
+        ),
     ];
     for (name, part) in shapes {
         let stl = dir.path().join(format!("{name}.stl"));
@@ -306,7 +342,10 @@ fn infinite_y_prints_a_part_longer_than_the_bed() {
         .filter(|m| m.extrudes)
         .map(|m| m.pos[2])
         .fold(f64::NEG_INFINITY, f64::max);
-    assert!(along_belt > BED, "machine Z (along the belt) {along_belt} must exceed the {BED} mm bed");
+    assert!(
+        along_belt > BED,
+        "machine Z (along the belt) {along_belt} must exceed the {BED} mm bed"
+    );
 }
 
 #[test]
@@ -334,9 +373,11 @@ fn two_parts_along_the_belt_both_print_in_place() {
 fn fixture_matches_expected_bbox() {
     let fixture = fixture_dir();
     let config: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(fixture.join("config.json")).unwrap()).unwrap();
+        serde_json::from_str(&std::fs::read_to_string(fixture.join("config.json")).unwrap())
+            .unwrap();
     let dir = tempfile::tempdir().expect("tempdir");
-    let gcode = slice(&fixture.join("belt_bar_200mm.3mf"), &config, dir.path()).expect("fixture slices");
+    let gcode =
+        slice(&fixture.join("belt_bar_200mm.3mf"), &config, dir.path()).expect("fixture slices");
     assert_belt_invariants(
         "belt_bar_200mm",
         &gcode,
@@ -346,23 +387,33 @@ fn fixture_matches_expected_bbox() {
     let expected = std::fs::read_to_string(fixture.join("belt_bar_200mm.expected_bbox")).unwrap();
     let mut tol = 0.0;
     let mut want = std::collections::HashMap::new();
-    for line in expected.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+    for line in expected
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+    {
         let parts: Vec<&str> = line.split_whitespace().collect();
         match parts.as_slice() {
             ["tolerance", t] => tol = t.parse::<f64>().unwrap(),
             [axis, lo, hi] => {
-                want.insert(*axis, (lo.parse::<f64>().unwrap(), hi.parse::<f64>().unwrap()));
+                want.insert(
+                    *axis,
+                    (lo.parse::<f64>().unwrap(), hi.parse::<f64>().unwrap()),
+                );
             }
             other => panic!("malformed expected_bbox line {other:?}"),
         }
     }
-    assert!(tol > 0.0 && want.len() == 3, "expected_bbox must state a tolerance and X/Y/Z");
+    assert!(
+        tol > 0.0 && want.len() == 3,
+        "expected_bbox must state a tolerance and X/Y/Z"
+    );
     let moves = parse_moves(&gcode);
     for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
         let (lo, hi) = want[axis];
         let values = moves.iter().filter(|m| m.extrudes).map(|m| m.pos[i]);
-        let (got_lo, got_hi) =
-            values.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
+        let (got_lo, got_hi) = values.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+            (a.min(v), b.max(v))
+        });
         assert!(
             (got_lo - lo).abs() <= tol && (got_hi - hi).abs() <= tol,
             "machine {axis} extent {got_lo}..{got_hi}, expected {lo}..{hi} ±{tol}"
@@ -372,13 +423,21 @@ fn fixture_matches_expected_bbox() {
 
 #[test]
 fn fixture_matches_expected_transform() {
-    let text = std::fs::read_to_string(fixture_dir().join("belt_bar_200mm.expected_transform.json")).unwrap();
+    let text =
+        std::fs::read_to_string(fixture_dir().join("belt_bar_200mm.expected_transform.json"))
+            .unwrap();
     let t: serde_json::Value = serde_json::from_str(&text).unwrap();
     let config = slicer_ir::ResolvedConfig::belt_config_from_source(
         &[
             ("belt_printer", slicer_ir::ConfigValue::Bool(true)),
-            ("belt_slice_rotation", slicer_ir::ConfigValue::String("x".into())),
-            ("belt_slice_rotation_angle", slicer_ir::ConfigValue::Float(ANGLE_DEG)),
+            (
+                "belt_slice_rotation",
+                slicer_ir::ConfigValue::String("x".into()),
+            ),
+            (
+                "belt_slice_rotation_angle",
+                slicer_ir::ConfigValue::Float(ANGLE_DEG),
+            ),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
@@ -393,7 +452,10 @@ fn fixture_matches_expected_transform() {
         .map(|v| v.as_f64().unwrap())
         .collect();
     for (got, want) in forward.iter().zip(&want) {
-        assert!((got - want).abs() < 1e-12, "forward matrix {forward:?} vs {want:?}");
+        assert!(
+            (got - want).abs() < 1e-12,
+            "forward matrix {forward:?} vs {want:?}"
+        );
     }
     let a = ANGLE_DEG.to_radians();
     assert!((t["machine_frame"]["shear_cot"].as_f64().unwrap() - a.cos() / a.sin()).abs() < 1e-12);
@@ -435,8 +497,12 @@ fn tilt_mismatch_is_refused_end_to_end() {
     let dir = tempfile::tempdir().expect("tempdir");
     let stl = dir.path().join("tilt.stl");
     write_box_stl(&stl, Aabb::new([118.0, 118.0, 0.0], [20.0, 20.0, 20.0]));
-    let err = slice(&stl, &belt_config(serde_json::json!({ "build_plate_tilt_x": 44 })), dir.path())
-        .expect_err("tilt mismatch must be refused");
+    let err = slice(
+        &stl,
+        &belt_config(serde_json::json!({ "build_plate_tilt_x": 44 })),
+        dir.path(),
+    )
+    .expect_err("tilt mismatch must be refused");
     assert!(
         err.contains("build_plate_tilt_x") && err.contains("belt_slice_rotation_angle"),
         "the refusal must name both keys, got: {err}"
@@ -465,8 +531,12 @@ fn belt_header_leads_the_gcode_for_the_preview() {
         &gcode[..gcode.len().min(first_move + 40)]
     );
     assert!(gcode.contains("; belt_frame_tilt_decouple = 0"));
-    let cartesian = slice(&stl, &belt_config(serde_json::json!({ "belt_printer": false })), dir.path())
-        .expect("cartesian slice");
+    let cartesian = slice(
+        &stl,
+        &belt_config(serde_json::json!({ "belt_printer": false })),
+        dir.path(),
+    )
+    .expect("cartesian slice");
     // The CONFIG_BLOCK lists belt_slice_rotation_angle for every printer; only
     // the belt header carries it outside the block.
     let outside_block = cartesian
@@ -507,8 +577,12 @@ fn raft_is_refused_on_a_belt() {
     let dir = tempfile::tempdir().expect("tempdir");
     let stl = dir.path().join("raft.stl");
     write_box_stl(&stl, Aabb::new([118.0, 118.0, 0.0], [20.0, 20.0, 20.0]));
-    let err = slice(&stl, &belt_config(serde_json::json!({ "support_raft_layers": 2 })), dir.path())
-        .expect_err("a raft cannot stand on a tilted belt");
+    let err = slice(
+        &stl,
+        &belt_config(serde_json::json!({ "support_raft_layers": 2 })),
+        dir.path(),
+    )
+    .expect_err("a raft cannot stand on a tilted belt");
     assert!(err.contains("support_raft_layers"), "{err}");
 }
 

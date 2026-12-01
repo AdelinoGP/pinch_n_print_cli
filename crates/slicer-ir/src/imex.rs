@@ -381,7 +381,9 @@ fn read_bool(val: Option<&ConfigValue>, default: bool) -> bool {
     match val {
         Some(ConfigValue::Bool(b)) => *b,
         Some(ConfigValue::Int(i)) => *i != 0,
-        Some(ConfigValue::String(s)) => matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true"),
+        Some(ConfigValue::String(s)) => {
+            matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true")
+        }
         _ => default,
     }
 }
@@ -535,7 +537,12 @@ pub fn resolve_imex_plan(
 
     let (mode_name, mode_index, mode_gcode, active_tools_str) = match resolved {
         Some(m) => (m.name, m.index, m.gcode, m.active_tools),
-        None => (IMEX_PRIMARY_MODE.to_string(), 0, String::new(), String::new()),
+        None => (
+            IMEX_PRIMARY_MODE.to_string(),
+            0,
+            String::new(),
+            String::new(),
+        ),
     };
 
     let parsed_roles = parse_active_tools(&active_tools_str);
@@ -589,8 +596,16 @@ pub fn resolve_imex_plan(
     let tool_to_phys = |idx: usize| -> (usize, usize) {
         let raw_col = idx % n_cols;
         let raw_row = idx / n_cols;
-        let col = if flip_x { n_cols - 1 - raw_col } else { raw_col };
-        let row = if flip_y { n_rows - 1 - raw_row } else { raw_row };
+        let col = if flip_x {
+            n_cols - 1 - raw_col
+        } else {
+            raw_col
+        };
+        let row = if flip_y {
+            n_rows - 1 - raw_row
+        } else {
+            raw_row
+        };
         (col, row)
     };
 
@@ -744,9 +759,7 @@ pub fn apply_imex_to_gcode(gcode_ir: &mut GCodeIR, plan: &ImexPlan) {
         return;
     }
 
-    let is_layer_change = |cmd: &GCodeCommand| {
-        matches!(cmd, GCodeCommand::Raw { text } if text.trim() == ";LAYER_CHANGE")
-    };
+    let is_layer_change = |cmd: &GCodeCommand| matches!(cmd, GCodeCommand::Raw { text } if text.trim() == ";LAYER_CHANGE");
 
     // Split commands into: preamble (before first ;LAYER_CHANGE), per-layer slices,
     // and epilogue (trailing filament-stats comments after the last move).
@@ -761,9 +774,8 @@ pub fn apply_imex_to_gcode(gcode_ir: &mut GCodeIR, plan: &ImexPlan) {
         return;
     }
 
-    let mut out: Vec<GCodeCommand> = Vec::with_capacity(
-        gcode_ir.commands.len() * (1 + plan.secondary_heads.len()),
-    );
+    let mut out: Vec<GCodeCommand> =
+        Vec::with_capacity(gcode_ir.commands.len() * (1 + plan.secondary_heads.len()));
 
     // Copy preamble, filtering out inactive-tool heaters/toolchanges.
     for cmd in &gcode_ir.commands[..layer_starts[0]] {
@@ -773,9 +785,7 @@ pub fn apply_imex_to_gcode(gcode_ir: &mut GCodeIR, plan: &ImexPlan) {
             {
                 continue;
             }
-            GCodeCommand::ToolChange { to, .. }
-                if !plan.active_physical_tools.contains(to) =>
-            {
+            GCodeCommand::ToolChange { to, .. } if !plan.active_physical_tools.contains(to) => {
                 continue;
             }
             other => out.push(other.clone()),
@@ -850,9 +860,7 @@ pub fn apply_imex_to_gcode(gcode_ir: &mut GCodeIR, plan: &ImexPlan) {
                 {
                     continue;
                 }
-                GCodeCommand::ToolChange { to, .. }
-                    if !plan.active_physical_tools.contains(to) =>
-                {
+                GCodeCommand::ToolChange { to, .. } if !plan.active_physical_tools.contains(to) => {
                     continue;
                 }
                 GCodeCommand::Move { x, y, e, .. } => {
@@ -926,6 +934,7 @@ mod tests {
     use super::*;
 
     fn sample_2x2_config() -> ImexConfig {
+        // exhaustive: complete 2x2 IMEX fixture; every field is the subject of the tests below
         ImexConfig {
             is_imex: true,
             gantry_count: 2,
@@ -1054,7 +1063,10 @@ mod tests {
             }
         );
         // Inactive T2 heater was stripped.
-        assert!(!ir.commands.iter().any(|c| matches!(c, GCodeCommand::Raw { text } if text.contains("T2"))));
+        assert!(!ir
+            .commands
+            .iter()
+            .any(|c| matches!(c, GCodeCommand::Raw { text } if text.contains("T2"))));
         // Tool sequence is T0 then T1.
         let tools: Vec<u32> = ir
             .commands

@@ -65,8 +65,7 @@ fn write_valid_audit(bundle_dir: &Path) {
     let html_hash =
         sha256_file_hex(&bundle_dir.join("pages/status.html")).expect("hash status.html");
     let js_hash = sha256_file_hex(&bundle_dir.join("pages/status.js")).expect("hash status.js");
-    let css_hash =
-        sha256_file_hex(&bundle_dir.join("pages/status.css")).expect("hash status.css");
+    let css_hash = sha256_file_hex(&bundle_dir.join("pages/status.css")).expect("hash status.css");
 
     let audit = serde_json::json!({
         "schema_version": 1,

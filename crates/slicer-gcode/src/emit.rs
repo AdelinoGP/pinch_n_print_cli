@@ -1372,7 +1372,9 @@ impl DefaultGCodeEmitter {
             ];
             gcode_ir.commands.splice(
                 0..0,
-                header.into_iter().map(|text| GCodeCommand::Comment { text }),
+                header
+                    .into_iter()
+                    .map(|text| GCodeCommand::Comment { text }),
             );
             let [xmax, ymax] = slicer_ir::belt::bed_max_xy(&self.resolved_config.printable_area);
             slicer_ir::belt::apply_to_gcode(

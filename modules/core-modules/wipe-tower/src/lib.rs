@@ -322,7 +322,8 @@ impl WipeTower {
             let snapshot_entities = layers[layer_idx].ordered_entities.clone();
             for tc in &tool_changes {
                 let absorbed = self.absorbed_flush_volume(&snapshot_entities, tc, layer_height);
-                let effective_purge = (self.purge_volume_for(tc.from_tool, tc.to_tool) - absorbed).max(0.0);
+                let effective_purge =
+                    (self.purge_volume_for(tc.from_tool, tc.to_tool) - absorbed).max(0.0);
                 let pairs = self.generate_purge_paths(
                     z,
                     layer_height,
@@ -446,9 +447,7 @@ impl WipeTower {
             let eligible = if self.flush_into_objects {
                 !matches!(
                     entity.role,
-                    ExtrusionRole::Skirt
-                        | ExtrusionRole::Brim
-                        | ExtrusionRole::WipeTower
+                    ExtrusionRole::Skirt | ExtrusionRole::Brim | ExtrusionRole::WipeTower
                 )
             } else {
                 (self.flush_into_infill
@@ -818,14 +817,10 @@ impl FinalizationModule for WipeTower {
             for tc in &tool_changes {
                 let absorbed =
                     self.absorbed_flush_volume(view.ordered_entities(), tc, layer_height);
-                let effective_purge = (self.purge_volume_for(tc.from_tool, tc.to_tool) - absorbed).max(0.0);
-                let pairs = self.generate_purge_paths(
-                    z,
-                    layer_height,
-                    layer_index,
-                    tc,
-                    effective_purge,
-                );
+                let effective_purge =
+                    (self.purge_volume_for(tc.from_tool, tc.to_tool) - absorbed).max(0.0);
+                let pairs =
+                    self.generate_purge_paths(z, layer_height, layer_index, tc, effective_purge);
                 // Insert entities starting at tc.after_entity_index + 1, in order.
                 // Each insert shifts later entities right by 1, so offset 0 → position K+1,
                 // offset 1 → K+2, etc. The SDK's apply_to handles remap for other

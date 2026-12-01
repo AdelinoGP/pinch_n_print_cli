@@ -3,9 +3,7 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
 
-use slicer_scheduler::{
-    assemble_search_roots, load_modules_from_roots, ModuleProvenance,
-};
+use slicer_scheduler::{assemble_search_roots, load_modules_from_roots, ModuleProvenance};
 use slicer_wasm_host::{call_plugin_page_data, PLUGIN_PAGE_MAX_REQUEST_BYTES};
 
 /// Execute `pnp_cli plugin page-data`.
@@ -39,8 +37,8 @@ pub fn run_plugin_page_data(
                 PLUGIN_PAGE_MAX_REQUEST_BYTES
             ));
         }
-        owned_request = String::from_utf8(buf)
-            .map_err(|e| format!("stdin request is not valid UTF-8: {e}"))?;
+        owned_request =
+            String::from_utf8(buf).map_err(|e| format!("stdin request is not valid UTF-8: {e}"))?;
         &owned_request
     } else {
         request
@@ -81,13 +79,9 @@ pub fn run_plugin_page_data(
         ));
     }
 
-    let response = call_plugin_page_data(
-        module.id(),
-        module.wasm_path(),
-        page_id,
-        effective_request,
-    )
-    .map_err(|e| e.to_string())?;
+    let response =
+        call_plugin_page_data(module.id(), module.wasm_path(), page_id, effective_request)
+            .map_err(|e| e.to_string())?;
 
     let mut stdout = std::io::stdout().lock();
     stdout
