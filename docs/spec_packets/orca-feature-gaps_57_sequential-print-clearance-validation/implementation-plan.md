@@ -176,7 +176,7 @@ that is not on disk.
   `ObjectMesh` values (follow `mesh_with_two_objects` in
   `tests/unit/multi_object_transform_world_z_tdd.rs`); each test comment names
   `Print::sequential_print_clearance_valid`. Cover AC-2 through AC-6, AC-9's
-  degenerate-object skip, AC-N2 and AC-N3.
+  degenerate-object retention, AC-N2 and AC-N3.
 - **Verify:** `cargo test -p slicer-runtime --test unit -- sequential_print_clearance`
 - **Done when:** every branch has a passing case at a non-default value and the
   epsilon/zero-radius cases are pinned.

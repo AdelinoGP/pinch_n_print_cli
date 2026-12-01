@@ -519,4 +519,25 @@ fn sequential_print_clearance_degenerate() {
     ));
     assert_eq!(object, "valid-b");
     assert_eq!(other, "valid-a");
+
+    // A degenerate instance still counts in the all-short test. Two 1 mm slabs
+    // 10 mm apart pass on their own (`d = 1.9`), but a 110 mm degenerate line in
+    // the same scene makes `all_objects_are_short` false, so the margin becomes
+    // `d = 19.9` and the same pair collides. Leaving degenerate instances out of
+    // the short test would hide this.
+    let degenerate_makes_scene_tall = vec![
+        box_object("slab-a", -10.0, 0.0, 10.0, 10.0, 1.0),
+        box_object("slab-b", 10.0, 0.0, 10.0, 10.0, 1.0),
+        degenerate_line_object("tall-line", 110.0),
+    ];
+    let (object, other, required_mm) = expect_too_close(validate_sequential_print_clearance(
+        &degenerate_makes_scene_tall,
+        &by_object_config(),
+    ));
+    assert_eq!(object, "slab-b");
+    assert_eq!(other, "slab-a");
+    assert!(
+        (required_mm - 39.8).abs() < 1e-3,
+        "the tall degenerate must flip the margin to 2 * 19.9, got {required_mm}"
+    );
 }

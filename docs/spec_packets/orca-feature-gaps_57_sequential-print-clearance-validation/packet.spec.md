@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_57_sequential-print-clearance-validation
-status: draft
+status: implemented
 ---
 
 # Sequential-print clearance validation (`print_sequence = by object`)
