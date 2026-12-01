@@ -2269,35 +2269,52 @@ per-key tier table in
 
 - [186 — Author packet — canonical steep-overhang wall reversal](issues/186-author-packet-canonical-steep-overhang-wall-reversal.md)
   — **packet authored: `orca-feature-gaps_55_steep-overhang-wall-reversal`
-  (`status: draft`, 2026-11-30).** Two-file packet (`packet.spec.md` +
-  `implementation-plan.md`, 6 ordered steps, 12 positive + 2 negative ACs)
-  closing the four-key family ticket 185 returned to the queue: canonical
-  `detect_steep_overhang` / `traverse_loops` / `traverse_extrusions` /
-  `reorient_perimeters` in **both** holders. Key decisions: one shared
-  `slicer-core` threshold/polyline primitive; the whole-loop threshold test
-  plus arachne's `0.5 × nozzle` second arm is **equivalent** to canonical's
-  supported-parts test plus second arm (no path split); reversal is class-wide
-  (`reorient_perimeters` reverses every loop of a steep class, not one loop),
-  and arachne's steep class is the raw `ExtrusionLine::is_contour`, not the
-  `pg_extrusions.size() == 2` winding term; the raft gate
-  (`layer_index > support_raft_layers`) is added to the existing no-detect arm;
-  `overhang_reverse_internal_only` uses canonical's `erExternalPerimeter`
-  presence, proxied by "outer loop with a supported portion" in the detect arm
-  (a fully unsupported outer loop still reverses); **`annotate_overhangs` now
-  carries `prev_layer_boundaries` on every layer with a predecessor** while
-  `overhang_areas` stays sparse — ticket 142's Shape B rejection is revisited
-  because a sub-50% threshold makes `threshold - 0.5 × width` negative and
-  needs the lower footprint on a no-overhang layer; `overhang_distance_mm`
-  flips to `Some(negative)` there under packet 193's carrier contract, consumers
-  gate on `overhang_quartile`, and no schema bump is required. Manifest
-  `overhang_reverse_threshold` is restored as canonical `float_or_percent`
-  `50%`, min 0, literal max 20, percent magnitudes exempt. Rule 9 follow-ups:
+  (`status: draft`, 2026-11-30; revised the same day after a
+  `/spec-review --preflight` against the local OrcaSlicer source).** Two-file
+  packet (`packet.spec.md` + `implementation-plan.md`, 5 ordered steps, 15
+  positive + 3 negative ACs) closing the four-key family ticket 185 returned to
+  the queue: canonical `detect_steep_overhang` / `traverse_loops` /
+  `traverse_extrusions` / `reorient_perimeters` in **both** holders. Key
+  decisions:
+  - **One primitive.** A single shared `slicer-core` primitive does the
+    canonical work, so the two holders can't drift on the formula.
+  - **Width base.** Classic uses the role flow width. Arachne uses the
+    emitted per-segment width, because canonical groups arachne paths by
+    `path.width`.
+  - **Lower footprint.** Canonical's `get_entire_polygons` bbox selection is
+    ported verbatim. The per-object previous boundary is unioned before any
+    offset.
+  - **Arachne second arm.** The whole-wall threshold test plus arachne's
+    `0.5 × nozzle` second arm is equivalent to canonical's two arms, so
+    there is no path split.
+  - **Per-island flags.** Steep flags are per island (canonical's per-`Surface`
+    scope) and class-wide.
+  - **Arachne detection coverage.** Arachne's class is the raw
+    `is_contour_line`. Open lines take part as the hole class and are never
+    reversed. All three `only_one_wall_top` push exits share one island flag
+    set.
+  - **Raft gate.** It joins the no-detect arm, and `g7_reverse` is removed.
+  - **Internal-only.** It uses canonical's `erExternalPerimeter` presence,
+    proxied by "outer loop with a supported portion" in the detect arm.
+  - **Sparse boundary kept (no host change).** `annotate_overhangs`'
+    ungrown `current \ previous` area makes "no overhang area" imply "never
+    steep above `EPSILON`", and `region.overhang_areas()` tells "boundary
+    absent" from "lower layer empty". The first draft's dense-boundary change
+    was withdrawn because it rested on a false premise and would have changed
+    wave-overhangs' anchoring.
+  - **Manifest.** `overhang_reverse_threshold` is restored as canonical
+    `float_or_percent` `50%`, min 0, literal max 20, percent magnitudes
+    exempt.
+
+  Rule 9 follow-ups:
   [187](issues/187-implement-canonical-fuzzy-skin-overhang-reversal.md)
   (fuzzy-skin forced reversal), [188](issues/188-bring-classic-perimeters-wall-direction-parity.md)
-  (classic `wall_direction` base winding), and
+  (classic `wall_direction` base winding),
   [189](issues/189-implement-canonical-overhang-wall-geometric-split.md)
-  (`erOverhangPerimeter` / overhang-flow split). No code has landed; `/swarm`
-  runs off-map.
+  (`erOverhangPerimeter` / overhang-flow split), and
+  [190](issues/190-scope-arachne-two-line-winding-rule-per-island.md)
+  (arachne two-line winding rule counted per region instead of per island).
+  No code has landed; `/swarm` runs off-map.
 
 ## Not yet specified
 

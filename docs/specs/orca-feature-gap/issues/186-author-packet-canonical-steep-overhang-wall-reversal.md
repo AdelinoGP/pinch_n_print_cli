@@ -140,43 +140,64 @@ number was reserved beyond the authored directory; the next step is
 
 ### What the packet decides
 
+(Revised 2026-11-30 after a `/spec-review --preflight` against the local
+OrcaSlicer source. The first draft's dense-boundary host change, its
+role-width arachne base, and its per-region flag scope were wrong and were
+replaced.)
+
 - **Canonical formula, one implementation.** A shared `slicer-core` primitive
-  implements `detect_steep_overhang`: `threshold < EPSILON` is steep;
-  otherwise `off = threshold - 0.5 * extrusion_width` and the loop is steep
-  when any part of its centerline exits `offset(previous_footprint, off)`.
-  The threshold base is the loop's **role flow width**, never the nozzle
-  diameter; the default is canonical `50%`.
-- **Whole-loop test is canonical, not an approximation.** Arachne's canonical
-  threshold test runs on the supported path fragments and is followed by a
-  second arm that marks the loop steep when any `erOverhangPerimeter` fragment
-  exists. Over a whole loop the two arms are equivalent: if an unsupported
-  fragment exists the second arm fires; if none exists the supported fragments
-  are the whole loop. The port therefore tests the whole loop and adds the
-  `0.5 * nozzle_diameter` second arm, with no path split.
-- **Class-wide reversal.** `reorient_perimeters` reverses every loop of a
-  steep class, not only the loop that triggered the test; the packet mandates
-  short-circuiting per class. Arachne's steep class is the raw
-  `ExtrusionLine::is_contour` (`is_closed && clockwise`); the
-  `pg_extrusions.size() == 2` term stays in the winding normalization only.
+  implements `detect_steep_overhang`. `threshold < EPSILON` is steep.
+  Otherwise the selected lower rings are offset by
+  `threshold - 0.5 * width`, and the class is steep when any segment exits
+  the result. The default is canonical `50%`.
+- **Width base per holder.** Classic uses the loop's role flow width. Arachne
+  groups its paths by exact `path.width` and tests each group with that
+  width, so the port tests each segment with its emitted width
+  (`width_profile.widths`). `diff_pl` is segment-local, which makes the
+  per-segment test equal to canonical's per-group test.
+- **Bbox selection and lower footprint.** Canonical's
+  `clip_clipper_polygons_with_subject_bbox(..., true)` keeps each ring whole
+  or drops it, with no padding and no clipping; the port ports that decision
+  verbatim. The object's previous-layer boundary is a non-unioned
+  concatenation of region polygons, so it is unioned before any offset.
+- **Whole-wall test is canonical, not an approximation.** Arachne's threshold
+  arm on the supported parts, plus its second arm (any segment beyond the
+  lower slices grown by `0.5 * nozzle_diameter`), equals the whole-wall
+  threshold test plus that second arm. No path split.
+- **Per-island, class-wide flags.** Canonical declares the steep flags inside
+  the per-`Surface` (per-island) loop, and `reorient_perimeters` reverses
+  every loop of a steep class. A port region or `emit_walls` call can hold
+  several islands, so the flags are per island. A wall's island is found by
+  containment of its first point.
+- **Arachne detection coverage.**
+  - The steep class is the raw `is_contour_line` (`is_closed && input_clockwise`),
+    captured before winding normalization. The `pg_extrusions.size() == 2`
+    term stays in winding only.
+  - Open lines take part with class `false`, so they mark the hole class, as
+    in canonical. They are never reversed.
+  - With `only_one_wall_top`, canonical runs a single `traverse_extrusions`
+    over every perimeter, so the port applies the reversal at each of
+    `emit_only_one_wall_top_second_pass`'s three push exits, over every wall
+    that exit pushes.
 - **Raft/layer gate.** The reversal requires
-  `overhang_reverse && layer_index % 2 == 1 && layer_index > support_raft_layers`;
-  the existing `g7_reverse` no-detect arm omits the raft gate and is corrected.
+  `overhang_reverse && layer_index % 2 == 1 && layer_index > support_raft_layers`.
+  The existing `g7_reverse` no-detect arm omits the raft gate; `g7_reverse`
+  is removed.
 - **`overhang_reverse_internal_only`.** Canonical skips a loop iff it contains
-  an `erExternalPerimeter` path. The port proxies this as "outer loop with a
-  supported portion" in the detect arm (a fully unsupported outer loop has
-  only overhang paths and therefore reverses) and "outer loop" in the
-  no-detect arm.
-- **Dense previous-layer boundary.** `annotate_overhangs` will populate
-  `SurfaceClassificationIR.prev_layer_boundaries` on every layer with a
-  predecessor while `overhang_areas` stays sparse. This revisits ticket 142's
-  Shape B rejection: a threshold below 50% makes
-  `threshold - 0.5 * width` negative, so a loop inside the previous footprint
-  can still be steep and the test needs the footprint on a layer with no
-  overhang area. No schema bump; `overhang_distance_mm` flips from `None` to
-  `Some(negative)` on non-overhang layers under packet 193's existing
-  "boundary present => Some" contract, and consumers gate on
-  `overhang_quartile`, so G-code is unchanged. The cost is measured at
-  closure.
+  an `erExternalPerimeter` path. The port's proxy is "outer loop" in the
+  no-detect arm, and "outer loop with a supported portion" in the detect arm.
+  Supported means a segment inside the lower slices grown by
+  `0.5 * nozzle_diameter`, or no overhang area in the region. A fully
+  unsupported outer loop still reverses.
+- **Sparse previous-layer boundary kept (no host change).**
+  `annotate_overhangs` computes the area as `difference_ex(current, previous)`
+  with no growth. A region with no overhang area therefore lies inside the
+  previous footprint, and no wall can be steep at `threshold >= 0` except
+  through `threshold < EPSILON`. The module uses `region.overhang_areas()` to
+  tell "boundary absent" from "lower layer empty". Ticket 142's Shape B
+  contract, `overhang_distance_mm = None` on non-overhang layers,
+  wave-overhangs' `supported_fill`, and the preparation payload are all
+  unchanged.
 - **Defaults/bounds.** Both manifests get `float_or_percent`,
   `default = "50%"`, `min = 0`, `max = 20` (literal; percent magnitudes exempt
   via ticket 184's `check_extension_percent_magnitude`). The three bools keep
@@ -196,36 +217,48 @@ number was reserved beyond the authored directory; the next step is
   canonical `erOverhangPerimeter` / overhang-flow geometric split. The reversal
   does not need it; the split's whether-and-how is filed with the canonical
   `m_lower_slices_polygons` grounding.
+- [190](190-scope-arachne-two-line-winding-rule-per-island.md) — arachne's
+  winding term `region_line_count == 2` counts per region, while canonical
+  counts per island. It is a pre-existing winding gap, not a steep-class
+  input.
 
 ### Self-preflight
 
-- Symbols/paths: every cited pre-existing symbol resolves by crate-qualified
-  path (`SliceRegionView::prev_layer_boundary`, `annotate_overhangs`,
-  `PerimeterSpatialContext::new`, `offset_with_miter_limit`,
-  `clip_polylines`, `ORCA_DEFAULT_MITER_LIMIT`,
-  `classic_perimeters_baseline`, the reconcile tables, the docs sections); the
-  new names (`SteepOverhangFlags`, `SteepOverhangParams`,
-  `polyline_exits_offset`, `polyline_intersects_offset`,
-  `is_steep_overhang`, `reverse_wall_loop`) do not collide with existing
-  symbols.
-- No WIT/IR field or schema bump; no new module, claim, or ADR; no
+- Symbols/paths. Every cited pre-existing symbol resolves by crate-qualified
+  path:
+  - `SliceRegionView::prev_layer_boundary` / `overhang_areas`
+  - `annotate_overhangs`
+  - `polygon_ops::{offset_with_miter_limit, union_ex, clip_polylines, ORCA_DEFAULT_MITER_LIMIT}`
+  - `slicer_ir::point_in_contour_winding`
+  - `floating_edges_of_gated_area`
+  - arachne `build_walls` / `emit_only_one_wall_top_second_pass` / `g7_reverse`
+  - classic `emit_walls` / `build_ring_wall`
+  - `classic_perimeters_baseline`
+  - the `CLASSIC_FALLBACKS` reconcile rows and the
+    `classic_`/`arachne_manifest_defaults_are_the_code_fallbacks` tests
+  - the docs sections
+
+  The new names (`SteepOverhangParams`, `LowerFootprint`, `SteepWall`,
+  `SteepOverhangFlags`, `is_steep_wall`, `reorient_steep_walls`,
+  `reverse_wall_loop`, `island_of`) do not collide with existing symbols.
+- No WIT/IR field, schema bump, host change, new module, claim, ADR, or
   `DEVIATION_LOG.md` row. ADR-0011 records `overhang_reverse` as
-  geometry-coupled and geometry-time, so the reversal belongs in the perimeter
-  modules.
-- Test targets: the new module test binaries are auto-discovered; the new
-  `tests/integration/classic_overhang_reverse_tdd.rs` has its `mod` line named
-  in the plan; the `manifest_default_reconcile` roster rows, the classic
-  baseline, and the fail-closed test fixtures are named as fallout.
-- Docs impact: `docs/02_ir_schemas.md` §IR 2, `docs/15_config_keys_reference.md`
-  §Overhangs (packet 149) and §Wall count, winding, and simplification
-  tolerances (packet 151), both manifest descriptions, and the
-  `overhang_annotation.rs` module doc; the generated tables are refreshed with
-  `cargo xtask gen-config-docs`.
+  geometry-coupled and geometry-time.
+- Test targets:
+  - `steep_overhang_tdd` and `overhang_reverse_tdd` are auto-discovered
+    binaries.
+  - `classic_overhang_reverse_tdd` has its `mod` line in
+    `tests/integration/main.rs`.
+  - The `host-algos`-gated `overhang_annotation_no_overhang_case` is invoked
+    with `--features host-algos`.
+- Docs impact: `docs/15_config_keys_reference.md` §Overhangs (packet 149) and
+  §Wall count, winding, and simplification tolerances (packet 151), and both
+  manifest descriptions. The generated tables are refreshed with
+  `cargo xtask gen-config-docs`. `docs/02_ir_schemas.md` is unchanged.
 - No placeholders, `TBD`, or `[BLOCK]` entries; Open questions is `None`.
 
 ### Verification
 
 Packet authoring is docs-only; no `cargo` gate applies to this ticket's
 change. The packet's `## Verification` list is the implementation closure gate
-(including the Rule 8 live differential and the dense-boundary measurement).
-
+(including the Rule 8 live differential).
