@@ -424,3 +424,16 @@ Also corrected as a stale ledger fact: `Depends on` named packet 57 as `draft`; 
    [200](../../specs/orca-feature-gap/issues/200-per-instance-cooling-layer-time.md),
    tickets 180/181's cooling family, and ticket 201 (filed for the template
    conditionals). Do not "fix" AC-8 to match Orca without landing those carriers.
+5. **Trailing anchors survive the partition; removed-entity anchors do not
+   (2026-12-01, Step 3 implementation clarification).** The plan's "drop an anchor
+   that points past the kept set (never clamp)" and "annotations whose anchor entity
+   was removed are dropped" are two distinct rules, and the implementation needs
+   both: an anchor on a **removed** entity is dropped (all four index-anchored
+   tables), while a **trailing** anchor (`after_entity_index` at/past the row's last
+   entity — the production part-cooling fan-off annotation uses `u32::MAX`) is
+   re-seated to the kept count so `emit_instance`'s `anchor >= entity_count`
+   trailing classification still fires it; dropping it would leave the part fan on
+   after an object's last entity. `tool_changes`/`z_hops`/`retracts` trailing anchors
+   are dropped (AC-2), which is behaviour-preserving because those tables are looked
+   up by live entity index. AC-2's "a tool_change anchored past the end is dropped
+   rather than clamped" is unchanged.

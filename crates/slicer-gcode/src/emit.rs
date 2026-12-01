@@ -877,12 +877,22 @@ impl DefaultGCodeEmitter {
     /// Cross-layer tool rotation runs on the caller's vector, then the
     /// collection is dropped exactly once; `objects` is forwarded to the
     /// driver untouched.
+    ///
+    /// The whole-vector rotation is skipped when the by-object driver will run
+    /// instead: that mode rotates each instance's partitioned row set on its own
+    /// (`emit_from_reconciled_layers`), which is what resets the rotation carry
+    /// per instance. The gate is [`Self::by_object_driver_active`], the same
+    /// predicate `emit_from_reconciled_layers` uses to select the driver, over
+    /// the same `objects` slice and the same resolved `print_sequence`, so the
+    /// two cannot disagree.
     fn emit_owned_reconciled(
         &self,
         mut layer_irs: Vec<LayerCollectionIR>,
         objects: &[ObjectMesh],
     ) -> Result<GCodeIR, GCodeEmitError> {
-        apply_cross_layer_tool_rotation(&mut layer_irs);
+        if !self.by_object_driver_active(objects)? {
+            apply_cross_layer_tool_rotation(&mut layer_irs);
+        }
         let result = self.emit_from_reconciled_layers(&layer_irs, objects);
         let total_entities: usize = layer_irs.iter().map(|l| l.ordered_entities.len()).sum();
         if layer_irs.len() >= PARALLEL_DROP_MIN_LAYERS
@@ -901,6 +911,29 @@ impl DefaultGCodeEmitter {
 }
 
 impl DefaultGCodeEmitter {
+    /// Print order for this emission, read once from the resolved config.
+    ///
+    /// A malformed `print_sequence` or clearance value is a typed
+    /// [`GCodeEmitError::Config`] here, never a panic and never a silent
+    /// fallback to layer-major emission.
+    fn resolved_print_sequence(&self) -> Result<PrintSequence, GCodeEmitError> {
+        Ok(self
+            .resolved_config
+            .sequential_print_config()
+            .map_err(|error| GCodeEmitError::Config(error.to_string()))?
+            .print_sequence)
+    }
+
+    /// `true` when the object-major driver must run: `print_sequence` is
+    /// `"by object"` **and** the mesh carries more than one object instance.
+    ///
+    /// Single-object by-object prints deliberately take the by-layer path: one
+    /// instance's rows are the whole collection, so the two orders coincide and
+    /// the by-layer stream stays byte-identical (AC-8).
+    fn by_object_driver_active(&self, objects: &[ObjectMesh]) -> Result<bool, GCodeEmitError> {
+        Ok(self.resolved_print_sequence()? == PrintSequence::ByObject && objects.len() > 1)
+    }
+
     /// The emission walk itself, over already-rotated layers.
     ///
     /// `objects` is `MeshIR.objects` in order, or empty when the caller has no
@@ -912,14 +945,8 @@ impl DefaultGCodeEmitter {
         layer_irs: &[LayerCollectionIR],
         objects: &[ObjectMesh],
     ) -> Result<GCodeIR, GCodeEmitError> {
-        // Print order, read once (packet 58). A malformed `print_sequence` or
-        // clearance value is a typed `GCodeEmitError::Config` here, never a
-        // panic and never a silent fallback to layer-major emission.
-        let print_sequence = self
-            .resolved_config
-            .sequential_print_config()
-            .map_err(|error| GCodeEmitError::Config(error.to_string()))?
-            .print_sequence;
+        // Print order, read once (packet 58).
+        let print_sequence = self.resolved_print_sequence()?;
 
         // ExtrusionMode opens the stream, so machine_start_gcode can be
         // prepended ahead of it at `PostPass::GCodePostProcess`.
@@ -971,12 +998,20 @@ impl DefaultGCodeEmitter {
         }
 
         // Driver seam (packet 58). A by-object print with more than one object
-        // walks `objects` in order — one `emit_instance` per object, with the
-        // inter-object block (step 4) between instances — instead of one
-        // whole-print pass. Step 2 lands the seam only: the by-object branch
-        // keeps the whole-print pass until step 3 supplies the per-instance row
-        // partition, so every mode stays byte-identical and packet 57's
-        // host-side fail-closed gate still rejects a by-object slice.
+        // walks `objects` in order — one `emit_instance` per object, each over
+        // its own partitioned rows — instead of one whole-print pass. The
+        // inter-object transition block is step 4; here instances are emitted
+        // back-to-back.
+        //
+        // The per-instance carry resets below are canonical's per-object
+        // re-plan (`GCode::_do_export` runs one single-object
+        // `GCode::process_layers` pass per instance): `prev_role` so the first
+        // entity re-states its `;TYPE:` marker, and `prev_layer_z` /
+        // `last_height_delta` so the first row's `;HEIGHT:` is the configured
+        // initial layer height rather than a delta across two objects' Z
+        // ranges. `current_tool`, `max_printed_z` and the filament counters
+        // deliberately carry: the toolchange decision and the print totals are
+        // print-wide (step 4 consumes `max_printed_z`).
         let by_object_driver = print_sequence == PrintSequence::ByObject && objects.len() > 1;
         log::debug!(
             "gcode_emit: print_sequence={print_sequence:?} objects={} \
@@ -984,10 +1019,46 @@ impl DefaultGCodeEmitter {
             objects.len(),
         );
 
-        // step 3 driver body: when `by_object_driver` is true, iterate
-        // `objects`, build each object's row set and call `emit_instance` once
-        // per instance (the inter-object block follows in step 4).
-        let summary = self.emit_instance(layer_irs, &mut commands, &mut state)?;
+        let summary = if by_object_driver {
+            let mut totals = InstanceSummary::default();
+            for object in objects {
+                let mut rows = partition_instance_rows(layer_irs, object.id.as_str());
+                if rows.is_empty() {
+                    // A degenerate instance (no kept rows) emits neither the
+                    // marker nor a row set.
+                    continue;
+                }
+                // Per-instance rotation: the carry must not reach across the
+                // instance boundary (canonical re-plans `ToolOrdering` per
+                // object). `emit_owned_reconciled` skipped the whole-vector
+                // pass for exactly this mode.
+                apply_cross_layer_tool_rotation(&mut rows);
+
+                // PnP-only marker (packet 58 divergence 8): emitted at the
+                // start of every non-empty instance, including the first, so
+                // marker order is falsifiable.
+                commands.push(GCodeCommand::Raw {
+                    text: format!(";OBJECT:{}", object.id),
+                });
+
+                state.prev_layer_z = None;
+                state.last_height_delta = self.resolved_config.initial_layer_print_height as f32;
+                state.prev_role = None;
+
+                let instance = self.emit_instance(&rows, &mut commands, &mut state)?;
+                totals.emitted_rows += instance.emitted_rows;
+                if let Some(instance_max_z) = instance.max_printed_z {
+                    totals.max_printed_z = Some(
+                        totals
+                            .max_printed_z
+                            .map_or(instance_max_z, |max_z| max_z.max(instance_max_z)),
+                    );
+                }
+            }
+            totals
+        } else {
+            self.emit_instance(layer_irs, &mut commands, &mut state)?
+        };
         state.emitted_layer_count += summary.emitted_rows;
         if let Some(instance_max_z) = summary.max_printed_z {
             state.max_printed_z = state.max_printed_z.max(instance_max_z);
@@ -1695,6 +1766,178 @@ pub fn reconcile_finalization_travel(
         .sort_by_key(|tm| id_to_idx.get(&tm.entity_id).copied().unwrap_or(usize::MAX));
 }
 
+/// Where one row's original entity anchor lands in an object's partitioned row.
+///
+/// Produced by [`partition_instance_rows`]'s remap and consumed by the
+/// index-anchored side tables (`tool_changes`, `z_hops`, `retracts`,
+/// `annotations`) it filters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnchorRemap {
+    /// The anchored entity belongs to this object; emit the anchor here.
+    Kept(u32),
+    /// The anchor sat at or past the row's last entity — production's
+    /// "trailing" position (`after_entity_index = u32::MAX`, e.g. the
+    /// part-cooling module's fan-off annotation). Re-seated just past the kept
+    /// set, which keeps it trailing; it is never clamped onto a kept entity.
+    Trailing(u32),
+    /// The anchored entity belongs to another object: the anchor is dropped.
+    Removed,
+}
+
+/// Split a whole-print row collection into one object instance's rows, with the
+/// index-anchored side tables remapped onto the filtered entity vector.
+///
+/// Canonical `GCode::_do_export` (`src/libslic3r/GCode.cpp`) exports a
+/// `print_sequence = "by object"` job as one single-object
+/// `GCode::process_layers` pass per instance: each object carries only its own
+/// layers and its own side data, and no cross-object layer merge happens
+/// anywhere. This port finalizes one mixed row per global layer, so an
+/// instance's rows are the per-object *partition* of those rows.
+///
+/// The remap is not optional. An entity's position in `ordered_entities` is the
+/// anchor space of `tool_changes`, `z_hops`, `retracts` and `annotations`, so
+/// filtering the entity vector without remapping silently re-anchors every
+/// side-table entry: a retract authored after object B's entity fires after
+/// whatever entity now occupies that index in object A's row. Anchors that land
+/// on an entity this object does not own are dropped, never clamped — a clamp
+/// would move the anchor onto an unrelated entity, which is the same aliasing
+/// defect spelled differently.
+///
+/// `travel_moves`, `speed_profiles` and `support_entity_identities` are keyed by
+/// `PrintEntity::entity_id`, so they are filtered by membership in the kept
+/// entity set. Rows with no kept entity are omitted entirely: an object's Z
+/// sequence is its own participation, not the global layer count.
+///
+/// The cross-layer tool-rotation carry is the caller's job: it must run on the
+/// *partitioned* rows (canonical re-plans `ToolOrdering` per object, so the
+/// carry starts fresh at each instance), never on the whole-print vector.
+pub fn partition_instance_rows(
+    layers: &[LayerCollectionIR],
+    object_id: &str,
+) -> Vec<LayerCollectionIR> {
+    let mut rows = Vec::new();
+    for layer in layers {
+        let kept: Vec<usize> = layer
+            .ordered_entities
+            .iter()
+            .enumerate()
+            .filter(|(_, entity)| entity.region_key.object_id.as_str() == object_id)
+            .map(|(index, _)| index)
+            .collect();
+        if kept.is_empty() {
+            continue;
+        }
+
+        // Old row index -> new position, for the index-anchored side tables.
+        // `None` marks an entity that belongs to another object.
+        let mut old_to_new: Vec<Option<u32>> = vec![None; layer.ordered_entities.len()];
+        let mut entities = Vec::with_capacity(kept.len());
+        for (new_index, &old_index) in kept.iter().enumerate() {
+            old_to_new[old_index] = Some(new_index as u32);
+            entities.push(layer.ordered_entities[old_index].clone());
+        }
+        let kept_count = kept.len() as u32;
+        let remap = |anchor: u32| match old_to_new.get(anchor as usize) {
+            Some(Some(new_index)) => AnchorRemap::Kept(*new_index),
+            Some(None) => AnchorRemap::Removed,
+            // At or past the row's last entity: a trailing anchor. Re-seating
+            // it just past the kept set keeps `emit_instance`'s
+            // `anchor >= entity_count` trailing classification intact.
+            None => AnchorRemap::Trailing(kept_count),
+        };
+
+        let tool_changes = layer
+            .tool_changes
+            .iter()
+            .filter_map(|tc| match remap(tc.after_entity_index) {
+                AnchorRemap::Kept(after_entity_index) => Some(slicer_ir::ToolChange {
+                    after_entity_index,
+                    from_tool: tc.from_tool,
+                    to_tool: tc.to_tool,
+                }),
+                // A trailing/removed tool change can never fire: the entity
+                // loop looks the anchor up by a live entity index.
+                AnchorRemap::Trailing(_) | AnchorRemap::Removed => None,
+            })
+            .collect();
+
+        let z_hops = layer
+            .z_hops
+            .iter()
+            .filter_map(|zh| match remap(zh.after_entity_index) {
+                AnchorRemap::Kept(after_entity_index) => Some(slicer_ir::ZHop {
+                    after_entity_index,
+                    hop_height: zh.hop_height,
+                }),
+                AnchorRemap::Trailing(_) | AnchorRemap::Removed => None,
+            })
+            .collect();
+
+        let retracts = layer
+            .retracts
+            .iter()
+            .filter_map(|retract| match remap(retract.after_entity_index) {
+                AnchorRemap::Kept(after_entity_index) => Some(slicer_ir::TravelRetract {
+                    after_entity_index,
+                    ..retract.clone()
+                }),
+                AnchorRemap::Trailing(_) | AnchorRemap::Removed => None,
+            })
+            .collect();
+
+        let annotations = layer
+            .annotations
+            .iter()
+            .filter_map(|annotation| match remap(annotation.after_entity_index) {
+                AnchorRemap::Kept(after_entity_index)
+                | AnchorRemap::Trailing(after_entity_index) => Some(slicer_ir::LayerAnnotation {
+                    after_entity_index,
+                    kind: annotation.kind.clone(),
+                }),
+                // The anchored entity belongs to another object: the
+                // annotation describes that object's path, so it is dropped.
+                AnchorRemap::Removed => None,
+            })
+            .collect();
+
+        let kept_ids: std::collections::HashSet<u64> =
+            entities.iter().map(|entity| entity.entity_id).collect();
+        let travel_moves = layer
+            .travel_moves
+            .iter()
+            .filter(|travel| kept_ids.contains(&travel.entity_id))
+            .cloned()
+            .collect();
+        let speed_profiles = layer
+            .speed_profiles
+            .iter()
+            .filter(|profile| kept_ids.contains(&profile.entity_id))
+            .cloned()
+            .collect();
+        let support_entity_identities = layer
+            .support_entity_identities
+            .iter()
+            .filter(|identity| kept_ids.contains(&identity.entity_id))
+            .cloned()
+            .collect();
+
+        rows.push(LayerCollectionIR {
+            schema_version: layer.schema_version,
+            global_layer_index: layer.global_layer_index,
+            z: layer.z,
+            ordered_entities: entities,
+            support_entity_identities,
+            tool_changes,
+            z_hops,
+            annotations,
+            retracts,
+            travel_moves,
+            speed_profiles,
+        });
+    }
+    rows
+}
+
 /// Apply cross-layer tool rotation to entity order.
 ///
 /// The WASM path-optimization module always orders entity clusters in ascending
@@ -1706,6 +1949,14 @@ pub fn reconcile_finalization_travel(
 ///
 /// Recomputes `tool_changes` from the new entity order and remaps all
 /// index-anchored data (`z_hops`, `retracts`, `annotations`).
+///
+/// Under `print_sequence = "by object"` this is applied to each instance's own
+/// partitioned row set (`DefaultGCodeEmitter::emit_from_reconciled_layers`), so
+/// the `prev_ending_tool` carry starts fresh at every object — canonical
+/// re-plans `ToolOrdering` per object in `GCode::_do_export`
+/// (`src/libslic3r/GCode.cpp`). It must not also run over the whole-print
+/// vector in that mode: doing so would chain the previous instance's ending
+/// tool into the next instance's first layer and defeat the per-instance reset.
 fn apply_cross_layer_tool_rotation(layers: &mut [LayerCollectionIR]) {
     if layers.is_empty() {
         return;

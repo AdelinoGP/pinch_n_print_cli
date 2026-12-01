@@ -16,8 +16,8 @@ pub mod thumbnail_btt;
 pub mod thumbnail_colpic;
 
 pub use emit::{
-    reconcile_finalization_travel, take_last_emit_estimate, CachedEmitEstimate,
-    DefaultGCodeEmitter, GCodeEmitter,
+    partition_instance_rows, reconcile_finalization_travel, take_last_emit_estimate,
+    CachedEmitEstimate, DefaultGCodeEmitter, GCodeEmitter,
 };
 pub use error::GCodeEmitError;
 pub use estimator::{estimate_print, EstimatorLimits, PrintEstimate};
