@@ -242,11 +242,11 @@ Unless a criterion says otherwise, geometry cases live in
 `crates/slicer-runtime/tests/unit/sequential_print_clearance_tdd.rs` (registered in
 `tests/unit/main.rs`) and call
 `slicer_runtime::sequential_print::validate_sequential_print_clearance` directly.
-Fixtures are synthetic box meshes, following
-`mesh_with_two_objects` in
-`crates/slicer-runtime/tests/unit/multi_object_transform_world_z_tdd.rs`. Expected
-values are hand-derived from the cited canonical formula; each test comment names
-the oracle function.
+Fixtures are synthetic box meshes; `mesh_with_two_objects` in
+`crates/slicer-runtime/tests/unit/multi_object_transform_world_z_tdd.rs` shows the
+`MeshIR` construction pattern, but its own two objects share an XY footprint, so do
+not reuse its geometry. Expected values are hand-derived from the cited canonical
+formula; each test comment names the oracle function.
 
 - **AC-1** Config surface. The five `HOST_RUNTIME_KEYS` rows exist with the
   canonical `field_type`, `default` and `meta.min`, in `SCOPE_PRINT` /
