@@ -28,9 +28,9 @@ value as well as at the default:
 
 1. Two 10 mm cubes, edge gap 30 mm, `--print_sequence "by object"` — Orca accepts at
    `--extruder_clearance_radius 10`, rejects at 40; port matches.
-2. Two 10 mm cubes, edge gap 10 mm, heights 1 mm vs 5 mm — Orca accepts the short
-   pair and rejects the tall pair at the default `--nozzle_height 2.5`; flips at
-   `--nozzle_height 0.5`; port matches.
+2. Two 10×10 mm slabs with a 10 mm edge gap, heights 1 mm vs 5 mm — Orca
+   accepts the short pair and rejects the tall pair at the default
+   `--nozzle_height 2.5`; flips at `--nozzle_height 0.5`; port matches.
 3. 130 mm object with no later Y-overlapping neighbour — Orca rejects at
    `--extruder_clearance_height_to_lid 120`, accepts at 200; port matches.
 4. 50 mm object with a later Y-overlapping neighbour 100 mm away in X — Orca

@@ -68,12 +68,14 @@ implementation (`/swarm`) runs off-map, after; direct implementation does not.
      **Phase 2** (eager SOTA 2-file re-authoring of the 52 draft packets,
      graduated by [160](issues/160-graduate-phase2-sota-packet-reauthoring-batches.md))
      is gated on [159](issues/159-gate-merge-closed-perf-and-proptest-into-branch.md).
-     The branch-sync half of that gate is satisfied (PR #11, `4dcc2e32`; the
-     branch now fast-forwards to `origin/master`), but the upstream half is not:
-     `perf-vs-orca` is closed and merged, while `proptest-openrscad` packets
-     15–17 are still unlanded — 15–16 sit unmerged on
-     `origin/feature/proptest-openrscad` and 17 is unimplemented. See 159's
-     Progress note; the gate stays closed.
+     The branch-sync half of that gate is satisfied (PR #11, `4dcc2e32`), and
+     **as of 2026-11-30 the upstream half is satisfied too**: `origin/master`
+     now carries `proptest-openrscad` packets 15–17 (PR #12 plus the packet-17
+     closure commits) and `docs/testing/proptest-rollout-evidence.md`;
+     `orca-feature-gaps` merged `origin/master` as `823b44f4` (35 commits, check
+     green, 49 guests rebuilt fresh). [159](issues/159-gate-merge-closed-perf-and-proptest-into-branch.md)
+     remains open only for its late-merge delta deliverable (checklist item 4);
+     re-derive the remaining checklist items in its own session.
   2. **Modern packet & quality standard (supersedes ticket 06's bare-number
      rule):** all draft and future packets use sequential prefix naming
      `docs/spec_packets/orca-feature-gaps_<NN>_<slug>/` (eliminating the
@@ -572,10 +574,12 @@ per-key tier table in
   [124 — Author packet — sequential printing (print-by-object) and toolhead
   clearance validation](issues/124-author-packet-sequential-printing-and-toolhead-clearance.md)
   owns the feature; tickets 76 and 86 carry a note to fold their keys in when
-  claimed. **Its first act is a scope ruling from the human** — validation-only
-  (which closes every key) versus real object-by-object emission (which reorders
-  the layer loop) — on the ticket-29 precedent. Do not declare any of these keys
-  in the meantime.
+  claimed. **Ruled 2026-11-30 (ticket 124): validation-only.** The packet is
+  `orca-feature-gaps_57_sequential-print-clearance-validation` — a host-side
+  pre-slice gate, packet 05's exclusion test stays separate, and by-object
+  *emission* is [196](issues/196-implement-by-object-emission.md). Valid arrangements
+  fail closed until 196 lands, so no G-code declares `by object` while printing
+  layer-major. Do not declare these keys outside packet 57's design.
 - **The queue is only as complete as its source — ticket 123 measured it
   (2026-11-27).** Ticket 30 found two keys canonical's flush path reads
   (`flush_multiplier_fast`, `prime_volume_mode`) and ticket 33 four more, all
@@ -2344,6 +2348,35 @@ per-key tier table in
   (finalization order), [195](issues/195-dont-slow-down-outer-wall-overhang-perimeter-mapping.md)
   (overhang-perimeter mapping). No code has landed; `/swarm` runs off-map.
 
+- [124 — Author packet — sequential printing (print-by-object) and toolhead clearance validation](issues/124-author-packet-sequential-printing-and-toolhead-clearance.md)
+  — **scope ruled validation-only (2026-11-30); packet
+  `orca-feature-gaps_57_sequential-print-clearance-validation` authored
+  (`status: draft`), cold preflight PASS after two rounds.** The validator is
+  host-side in `run_slice_shared` beside `validate_printable_height`, not a
+  `PrePass::MeshAnalysis` module: the verdict's only consumer is the abort path, a
+  mesh-analysis guest gets object ids plus `object-bounds` / `raycast-z-down` /
+  `surface-normal-at` and no hull or order, and canonical puts the check in
+  `Print::validate`. Five keys become live as `HOST_RUNTIME_KEYS` rows + a typed
+  `ResolvedConfig::sequential_print_config()` accessor: `print_sequence`
+  (`by layer`/`by object`), `nozzle_height` **2.5**, `extruder_clearance_radius`
+  **40**, `_height_to_rod` **40**, `_height_to_lid` **120**; the Postcard layout is
+  untouched and the `print_sequence` padding twin is deleted. Ported arithmetic:
+  `d = max(2.0, S) − 0.1` (all objects short) else `0.5·R + S − 0.1`; round-join
+  inflation at 0.1 mm arc tolerance; one `TooClose` per object at the first earlier
+  overlap; vertical deflation `0.5·R + S`; lid/rod/`printable_height` limits with a
+  strict Y-overlap test. **Valid by-object arrangements fail closed** ("emission not
+  implemented") so no G-code can say `by object` while printing layer-major;
+  emission is [196](issues/196-implement-by-object-emission.md). `S = 0` is exact at
+  canonical defaults (per-object skirts and `draft_shield` do not exist) and is
+  [197](issues/197-compute-object-skirt-offset-in-sequential-validator.md);
+  `bed_exclude_area`'s hull test stays with packet
+  `orca-feature-gaps_05_wipe-tower-bed-exclude-area`; per-object `extruder` is
+  [198](issues/198-implement-per-object-extruder-assignment.md). Also folded into
+  this session: `origin/master` merged at `823b44f4` (35 commits: belt work, wasm
+  plugin host, proptest 15–17, test-quality), check green, 49 guests rebuilt fresh,
+  `check-literals` (5 merge violations fixed) and `check-fmt` (6/62 packages)
+  repaired, doc 15 regenerated. No code has landed; `/swarm` runs off-map.
+
 ## Not yet specified
 
 - **Part-cooling canonical parity — 180 authored, 181 next
@@ -2488,9 +2521,13 @@ per-key tier table in
   **decided**: `5dabd0ed`/`616ff273`'s re-authored `orca-feature-gaps_05_wipe-tower-bed-exclude-area`
   builds it as a new `print-validator` core module at `PrePass::MeshAnalysis`
   (fatal on object-footprint intrusion), folding `start_end_points` as the
-  travel-path decision point. Remaining coordination (not fog): reconcile 256's
-  validation seam with [124](issues/124-author-packet-sequential-printing-and-toolhead-clearance.md)'s
-  sequential-clearance validator at one of their claim times.
+  travel-path decision point. **Seam split settled 2026-11-30 by
+  [124](issues/124-author-packet-sequential-printing-and-toolhead-clearance.md):**
+  the sequential-clearance validator is host-side in `run_slice_shared` (packet
+  `orca-feature-gaps_57_...`), because the exclusion polygon probe is a
+  host-service-backed module decision while the hull-separation math has no guest
+  surface. If packet 05 lands first, extend packet 57's pass with the exclusion
+  polygon in the same pre-slice gate so the two validators do not drift.
 - **How far the per-tool config axis must reach into geometry — graduated to
   tickets [171](issues/171-author-packet-two-tier-extruder-and-tool-config-model.md)
   and [172](issues/172-triage-tier-d-per-filament-keys-into-packets.md)

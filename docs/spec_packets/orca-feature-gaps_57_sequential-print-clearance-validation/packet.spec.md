@@ -271,8 +271,8 @@ the oracle function.
   "by layer"` returns `Ok` even though the pair would violate, proving the gate is
   mode-gated. `cargo test -p slicer-runtime
   --test unit -- sequential_print_clearance_horizontal`
-- **AC-3** Short-object branch. Two 10 mm cubes with centres at `(-10, 0)` and
-  `(10, 0)` (edge gap 10 mm), each **1 mm tall**, pass at the default
+- **AC-3** Short-object branch. Two objects with 10 × 10 mm footprints and centres at
+  `(-10, 0)` and `(10, 0)` (edge gap 10 mm), each **1 mm tall**, pass at the default
   `nozzle_height = 2.5` (`d = 1.9`, inflated gap 6.2 mm); the same scene with the
   slabs made **5 mm tall** fails (`d = 19.9`); and the 1 mm scene fails when
   `nozzle_height = 0.5` flips it from short to tall. `cargo test -p slicer-runtime
@@ -337,11 +337,11 @@ the oracle function.
   and enforced by the existing `check_extension_scalar` at resolution, not by this
   packet. `cargo test -p slicer-ir --test sequential_print_config_tdd`
 - **AC-N2** Zero radius and the `-0.1` epsilon. With `extruder_clearance_radius = 0`
-  and two tall cubes whose raw hulls are 0.05 mm apart, `d = -0.1` shrinks each hull
-  and the pair passes (gap 0.25 mm); when the same cubes overlap by 0.5 mm the
+  and two tall 10 mm cubes whose raw hulls are 0.05 mm apart, `d = -0.1` shrinks each
+  hull and the pair passes (gap 0.25 mm); when the same cubes overlap by 0.5 mm the
   shrunken hulls still overlap (0.3 mm) and the pair fails. The short branch's
-  `max(2.0, S)` is pinned separately: two 1 mm-tall cubes 3 mm apart fail at `d =
-  1.9` and 4 mm apart pass. `cargo test -p slicer-runtime --test unit --
+  `max(2.0, S)` is pinned separately: two 10 × 10 mm footprints 1 mm tall 3 mm apart
+  fail at `d = 1.9` and 4 mm apart pass. `cargo test -p slicer-runtime --test unit --
   sequential_print_clearance_epsilon`
 - **AC-N3** Degenerate geometry. An object with fewer than three distinct projected
   points, and an object whose mesh is empty, are skipped without a panic; a

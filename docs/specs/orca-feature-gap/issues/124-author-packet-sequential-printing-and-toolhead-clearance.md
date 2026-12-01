@@ -1,7 +1,7 @@
 # 124 — Author packet — sequential printing (print-by-object) and toolhead clearance validation
 
 Type: task
-Status: claimed
+Status: resolved
 Assignee: wayfinder session (2026-11-30)
 Blocked by: 06, 156, 157 (all resolved; 157 unblocked this ticket on 2026-11-30)
 Map: ../map.md
@@ -113,3 +113,81 @@ reconcile the seam at claim time (256's validation vs this ticket's sequential
 clearance validator).
 
 ## Answer
+
+**Scope ruled validation-only (2026-11-30); packet authored and preflight
+PASS.** Packet:
+[`orca-feature-gaps_57_sequential-print-clearance-validation`](../../../spec_packets/orca-feature-gaps_57_sequential-print-clearance-validation/packet.spec.md)
+(`packet.spec.md` + `implementation-plan.md`, `status: draft`), preflight PASS on
+all 11 checklist items at commit `71b44bd1` after two cold review rounds. Number 57
+was derived from disk at authoring time.
+
+### What the packet decides
+
+- **Seam: host-side, not a `PrePass::MeshAnalysis` module.** The verdict's only
+  consumer is the pre-slice abort path, and a mesh-analysis guest receives object
+  ids plus a push-only output; its only mesh queries are `object-bounds` (AABB),
+  `raycast-z-down` and `surface-normal-at`, with no hull, object order or bed. A
+  module would need a new stage, a prepass output variant, a fatal-error variant,
+  registration and a guest tree for one consumer. Canonical places the check in
+  `Print::validate`; the port's existing precedent is the host-side
+  `validate_printable_height` loop in `run_slice_shared`
+  (`crates/slicer-runtime/src/run.rs`).
+- **Five keys become live** as `HOST_RUNTIME_KEYS` rows plus a typed
+  `ResolvedConfig::sequential_print_config()` accessor: `print_sequence`,
+  `nozzle_height` (2.5), `extruder_clearance_radius` (40),
+  `extruder_clearance_height_to_rod` (40), `extruder_clearance_height_to_lid` (120),
+  all canonical bounds. The Postcard-frozen `ResolvedConfig` layout is untouched; the
+  defaults ride `extensions` and are emitted from the resolved value. The
+  `("print_sequence", "by layer")` padding twin is deleted.
+- **Canonical arithmetic ported:** `d = max(2.0, S) - 0.1` when all objects are short,
+  else `0.5·R + S - 0.1`; round-join inflation at 0.1 mm arc tolerance; one
+  `TooClose` per object at the first earlier overlap; vertical deflation
+  `0.5·R + S`; lid / rod / `printable_height` limits with a strictly positive
+  Y-overlap test. `S = 0` at canonical defaults.
+- **Fail-closed interim.** A validated by-object arrangement does not emit: the slice
+  returns "by-object emission is not implemented" naming
+  [196](196-implement-by-object-emission.md). No G-code can claim `by object` while
+  printing layer-major.
+- **`extruder` is not in the packet.** It does not drive the validator and its
+  per-object tool subject is ADR-0075 / packet 54 territory;
+  [198](198-implement-per-object-extruder-assignment.md) carries it.
+
+### Recorded divergences and their carriers
+
+1. No by-object emission → [196](196-implement-by-object-emission.md).
+2. `S = 0` until per-object skirts and `draft_shield` exist (packet
+   `orca-feature-gaps_08_skirt-type-and-draft-shield-keys`) →
+   [197](197-compute-object-skirt-offset-in-sequential-validator.md).
+3. No `bed_exclude_area` hull test (packet
+   `orca-feature-gaps_05_wipe-tower-bed-exclude-area`).
+4. One `ObjectMesh` per 3MF build item; document order stands in for canonical's
+   `ModelObject` sort (whose multi-instance tie-break is unspecified).
+5. Deterministic violation ordering and measured values in the messages.
+6. The last-instance `printable_height` arm is unreachable end to end because
+   `validate_printable_height` runs first; implemented for parity and unit-tested.
+   The port's `printable_height` default stays 250 mm against canonical's 100 mm
+   (pre-existing).
+7. Smooth-timelapse / wrapping-detection rejects and the prime-tower-off
+   normalization ride 196.
+8. Unknown `print_sequence` spellings fail closed; canonical silently resets a
+   rejected enum.
+
+### Branch state folded into this session
+
+The ticket was claimed on the `orca-feature-gaps` branch and the user asked for
+`origin/master` to be merged first. That merge is part of this resolution:
+`823b44f4` merged `origin/master` at `e5da8dca` (35 commits: belt-printer work, wasm
+plugin-host ABI, proptest packets 15–17, test-quality packets), with one conflict in
+`crates/slicer-runtime/src/run.rs` resolved by keeping the `with_filament_costs`,
+`with_flavor` and `with_imex_plan` builder calls. Post-merge hygiene, all measured:
+`cargo check --workspace --all-targets` green (6m49s); 49 guests rebuilt and
+`build-guests --check` exit 0; `check-literals` fixed from 5 violations in 2 files
+(FRU rests / `exhaustive` waivers in `crates/slicer-ir/src/imex.rs` and
+`modules/core-modules/wipe-tower/tests/wipe_tower_tdd.rs`); `cargo xtask fmt` fixed
+6 of 62 unformatted packages; `docs/15_config_keys_reference.md` regenerated (+25
+lines of master's belt/flush-into keys); `check-test-quality --report` 0 findings.
+
+**Not done here:** the packet's implementation. That is `/swarm` work and runs
+off-map, per the map's execution rule. The map's `print_sequence` / clearance keys
+are now carried by a passing packet, not by the queue.
+
