@@ -324,7 +324,8 @@ fn sequential_print_clearance_multiple_violations_are_ordered() {
 /// Oracle: `Print::sequential_print_clearance_valid`'s vertical pass
 /// (`src/libslic3r/Print.cpp`), which uses `printable_height` for
 /// `k == print_instance_count - 1`. The runner's `validate_printable_height`
-/// gate makes this arm unreachable end to end (packet 57 divergence 6), so the
+/// gate usually coincides with this arm but does not make it strictly unreachable
+/// (per-object limits and a non-positive limit; packet 57 divergence 6), so the
 /// validator is exercised directly: the last object tops 110 mm and fails at
 /// `printable_height = 100`, then passes at 120.
 #[test]

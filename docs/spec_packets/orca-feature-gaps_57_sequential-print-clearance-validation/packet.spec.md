@@ -225,6 +225,11 @@ configured mode (see ticket 196).`
 8. **Unknown `print_sequence` fails closed.** Canonical's reader silently resets a
    rejected enum value; this port rejects the slice with a structured error (the
    ticket-113 class of deliberate divergence).
+9. **Empty-mesh objects count as instances.** A loader normally produces none, but a
+   synthetic `ObjectMesh` with no vertices gets height 0, enters the short test and
+   can occupy the last-instance index. Canonical's per-instance list never contains
+   such an entry. The code comment records it; it is benign and outside the loader's
+   contract.
 
 **`prepare_prepass_context`** (`crates/slicer-runtime/src/run.rs`) skips the
 existing `validate_printable_height` gate and drives prepass capture (visual debug,
@@ -311,8 +316,9 @@ formula; each test comment names the oracle function.
 - **AC-6** Last-instance `printable_height` arm. Called directly with two objects
   whose *last* object tops 110 mm and `printable_height = 100`, the validator
   returns `TooTall` for that object; at `printable_height = 120` it passes. The test
-  comment records that the runner's `validate_printable_height` gate makes this arm
-  unreachable end to end (divergence 6).
+  comment records that the runner's `validate_printable_height` gate usually
+  coincides with this arm but does not make it strictly unreachable (per-object
+  limits and a non-positive limit; divergence 6).
   `cargo test -p slicer-runtime --test unit -- sequential_print_clearance_last_instance_height`
 - **AC-7** Fail-closed wiring. Build a two-object `MeshIR` in the e2e binary by
   loading `resources/20mm_cube.obj` twice, giving the copies distinct ids and
@@ -338,8 +344,8 @@ formula; each test comment names the oracle function.
 - **AC-9** Hull primitive. `convex_hull` returns a CCW polygon with duplicate and
   interior points removed and collinear points dropped; inputs with fewer than three
   distinct points return fewer than three points or an empty polygon, and the
-  validator skips such objects. `cargo test -p slicer-core --features host-algos
-  --lib -- convex_hull`
+  validator keeps such objects with an empty hull (AC-N3). `cargo test -p
+  slicer-core --features host-algos --lib -- convex_hull`
 - **AC-10** Manifest-free. `cargo xtask gen-config-docs` regenerates
   `docs/15_config_keys_reference.md` with all five keys and their owners, and
   `--check` exits 0. `cargo xtask gen-config-docs --check`
@@ -487,4 +493,7 @@ one 3MF, each build item translated/scaled as noted).
 | 11 | single object, by object | accept and emit | skips validation, then fails closed on emission (divergence 1) |
 
 All ten multi-object verdicts and case 11's validation skip agree; case 11's port
-outcome is the recorded fail-closed divergence, not a clearance disagreement.
+outcome is the recorded fail-closed divergence, not a clearance disagreement. The
+**Port** column is the analogous unit/e2e fixture (10 mm boxes, centre-placed), not
+the same 3MF sliced through `pnp_cli`; the verdict classes and the hand-derived
+arithmetic are equivalent, but this is not a same-model byte comparison.

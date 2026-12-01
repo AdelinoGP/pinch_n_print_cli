@@ -160,7 +160,9 @@ that is not on disk.
        canonical keeps in its `STUDIO-2452` workaround (no horizontal contribution, no
        Y overlap; the object's own height test still runs). Take `height` / `z_max`
        from `slicer_model_io::loader::object_world_z_extent(object)` (falling back to
-       the vertex range). Skip objects with fewer than three distinct points.
+       the vertex range). Keep objects with fewer than three distinct points as
+       instances with an empty hull; they still take part in the short test, the
+       last-instance index and their own height test.
     3. Horizontal: for each object in order, `intersection` its inflated hull against
        the previously accumulated inflated hulls and **break at the first hit**, so
        one object yields at most one `TooClose` naming the first earlier offender;
