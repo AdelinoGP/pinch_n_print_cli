@@ -122,6 +122,19 @@ fn config_with_print_sequence(dir: &Path, sequence: &str) -> PathBuf {
     path
 }
 
+/// Write `{ "print_sequence": "by object", "extruder_clearance_radius": <radius> }`
+/// to a temp JSON file, so the radius travels through the real resolver instead
+/// of being set on a hand-built `SequentialPrintConfig`.
+fn config_with_clearance_radius(dir: &Path, radius_mm: u32) -> PathBuf {
+    let path = dir.join(format!("print_sequence_by_object_radius_{radius_mm}.json"));
+    std::fs::write(
+        &path,
+        format!(r#"{{ "print_sequence": "by object", "extruder_clearance_radius": {radius_mm} }}"#),
+    )
+    .expect("config file must be writable");
+    path
+}
+
 /// AC-7, collision half. A 10 mm edge gap is far below the default 39.8 mm
 /// requirement, so the gate rejects the run with the canonical
 /// `sequential_print_clearance_valid` message naming the later object.
@@ -225,5 +238,35 @@ fn single_object_by_object_fails_closed() {
     assert!(
         !msg.contains("is too close to others"),
         "the validator must skip a single-object scene, got: {msg}"
+    );
+}
+
+/// AC-11: a non-default clearance float reaches the validator through the real
+/// resolver. The same +30 mm scene (10 mm edge gap) that the default radius 40
+/// rejects passes at an authored radius 10: `d = 0.5 * 10 - 0.1 = 4.9`, so the
+/// requirement is 9.8 mm and the run reaches the fail-closed emission arm
+/// instead of the collision message. Only the configured radius can produce
+/// that verdict; the canonical default 40 would collide.
+#[test]
+fn by_object_authored_clearance_radius_reaches_the_validator() {
+    let root = workspace_root();
+    let dir = tempfile::tempdir().expect("tempdir must be creatable");
+    let config_path = config_with_clearance_radius(dir.path(), 10);
+
+    let err = run_slice(slice_options(
+        &root,
+        two_cube_mesh(&root, 30.0),
+        Some(config_path),
+    ))
+    .expect_err("a passing by-object arrangement must still fail closed");
+
+    let msg = err.to_string();
+    assert!(
+        msg.contains("by-object emission is not implemented"),
+        "the authored 10 mm radius must let the pair pass clearance, got: {msg}"
+    );
+    assert!(
+        !msg.contains("is too close to others"),
+        "the canonical default radius must not have driven the verdict, got: {msg}"
     );
 }

@@ -28,7 +28,7 @@ use std::fmt;
 use slicer_core::polygon_ops::{self, OffsetJoinType};
 use slicer_core::transform_point3;
 use slicer_ir::sequential_print::{PrintSequence, SequentialPrintConfig};
-use slicer_ir::{ExPolygon, ObjectId, ObjectMesh, Point2, Point3, Polygon};
+use slicer_ir::{ExPolygon, ObjectId, ObjectMesh, Point2, Point3};
 
 /// Canonical `MAX_OUTER_NOZZLE_DIAMETER` (`Print.hpp`), in millimetres.
 ///
@@ -143,19 +143,25 @@ pub fn emission_not_implemented_message() -> &'static str {
      the configured mode (see ticket 196)."
 }
 
-/// One object that contributes geometry to both clearance passes.
+/// One object that contributes to both clearance passes.
 ///
-/// Objects with fewer than three distinct projected XY points are not
-/// represented at all (canonical's `convex_hull_2d` yields nothing to test);
-/// an object whose inflated hull is empty keeps `hull: None` to reproduce
-/// canonical's `STUDIO-2452` workaround — no horizontal contribution and no
-/// Y-interval overlap, while its own height test still runs.
-struct Instance<'a> {
-    object: &'a ObjectMesh,
+/// Every object gets an entry, including one whose footprint has fewer than
+/// three distinct projected XY points: canonical pushes such an instance too,
+/// and only its hull is empty (`ClipperOffset::AddPath` rejects fewer than two
+/// points), so it still counts in the short-object test, in the last-instance
+/// selection and in its own height test while contributing no horizontal
+/// collision and no Y interval. `hull: None` therefore also covers canonical's
+/// `STUDIO-2452` workaround — an empty polygon for any object whose inflation
+/// yields nothing.
+struct Instance {
+    id: ObjectId,
     /// Inflated convex hull in workspace units; `None` for the empty polygon.
     hull: Option<ExPolygon>,
-    /// Inflated hull's Y interval in millimetres; `None` when `hull` is empty.
-    y_interval_mm: Option<(f32, f32)>,
+    /// Inflated hull's (`x_min`, `y_min`, `x_max`, `y_max`) in millimetres;
+    /// `None` when `hull` is empty, so the object contributes no Y overlap.
+    bbox: Option<(f32, f32, f32, f32)>,
+    /// World-Z extent in millimetres (`z_max - z_min`).
+    height_mm: f32,
     /// World-space top Z in millimetres.
     z_max_mm: f32,
 }
@@ -165,10 +171,10 @@ struct Instance<'a> {
 ///
 /// Returns `Ok(())` when the mode is not `by object` or the scene has at most
 /// one object, mirroring canonical's gate and single-object skip. Otherwise
-/// every object with a non-degenerate XY hull is inflated by the short-object
-/// or tall-object clearance margin and tested against the hulls accumulated
-/// before it; then every such object's top is tested against the vertical
-/// limit for its position.
+/// every object participates: an object with a non-degenerate XY hull is
+/// inflated by the short-object or tall-object clearance margin and tested
+/// against the hulls accumulated before it, and **every** object's top is
+/// tested against the vertical limit for its position in the print order.
 ///
 /// # Errors
 ///
@@ -179,7 +185,8 @@ struct Instance<'a> {
 /// # Panics
 ///
 /// Does not panic on degenerate geometry: empty meshes, point clouds and
-/// all-collinear footprints are skipped.
+/// all-collinear footprints keep an empty hull, contribute nothing to the
+/// horizontal pass, and still receive the height test.
 pub fn validate_sequential_print_clearance(
     objects: &[ObjectMesh],
     config: &SequentialPrintConfig,
@@ -192,15 +199,9 @@ pub fn validate_sequential_print_clearance(
 
     // First pass: project each object's model mesh to world space, hull it, and
     // read its world-Z extent. Canonical's `is_model_part()` filter means
-    // `modifier_volumes` are excluded; `mesh` is the model part.
-    struct RawInstance<'a> {
-        object: &'a ObjectMesh,
-        hull: Polygon,
-        height_mm: f32,
-        z_max_mm: f32,
-    }
-
-    let mut raw: Vec<RawInstance<'_>> = Vec::with_capacity(objects.len());
+    // `modifier_volumes` are excluded; `mesh` is the model part. A degenerate
+    // footprint keeps `hull: None` rather than dropping the instance.
+    let mut instances: Vec<Instance> = Vec::with_capacity(objects.len());
     for object in objects {
         let projected: Vec<Point3> = object
             .mesh
@@ -213,35 +214,36 @@ pub fn validate_sequential_print_clearance(
             .map(|point| Point2::from_mm(point.x, point.y))
             .collect();
         let hull = polygon_ops::convex_hull(&points);
-        // Canonical has no hull to test when the model volume projects to
-        // fewer than three distinct XY points; it contributes nothing.
-        if hull.points.len() < 3 {
-            continue;
-        }
 
         // `object_world_z_extent` applies the object transform itself (one
         // transform only) and is the same Z the runner's printable-height gate
         // reads. Fall back to the projected vertices when it has no answer
-        // (canonical reads `PrintObject::max_z()`/`height()` directly).
+        // (canonical reads `PrintObject::max_z()`/`height()` directly). An
+        // object with no vertices at all has neither, and canonical has no such
+        // instance; a zero-height object at Z = 0 at least keeps its position in
+        // the order instead of silently shifting the last-instance arm.
         let (z_min_mm, z_max_mm) = match slicer_model_io::loader::object_world_z_extent(object) {
             Some(extent) => extent,
-            None => match projected_z_range_mm(&projected) {
-                Some(extent) => extent,
-                None => continue,
-            },
+            None => projected_z_range_mm(&projected).unwrap_or((0.0, 0.0)),
         };
 
-        raw.push(RawInstance {
-            object,
-            hull,
+        instances.push(Instance {
+            id: object.id.clone(),
+            hull: (hull.points.len() >= 3).then(|| ExPolygon {
+                contour: hull,
+                holes: Vec::new(),
+            }),
+            bbox: None,
             height_mm: z_max_mm - z_min_mm,
             z_max_mm,
         });
     }
 
     // Canonical `Print::is_all_objects_are_short`: every object's height is
-    // strictly below `nozzle_height`.
-    let all_objects_short = raw
+    // strictly below `nozzle_height`. Degenerate footprints are included; a
+    // vertical degenerate object still has a real height, so it can make the
+    // scene tall even though it has no hull.
+    let all_objects_short = instances
         .iter()
         .all(|instance| instance.height_mm < config.nozzle_height_mm);
 
@@ -252,33 +254,22 @@ pub fn validate_sequential_print_clearance(
         0.5 * config.extruder_clearance_radius_mm + OBJECT_SKIRT_OFFSET_MM - CLEARANCE_EPSILON_MM
     };
 
-    // Second pass: inflate each hull and cache the Y interval the vertical
+    // Second pass: inflate each hull and cache the bounding box the vertical
     // pass needs. Canonical keeps only `tmp.front()` and falls back to the
     // empty polygon when the offset yields nothing (STUDIO-2452).
-    let instances: Vec<Instance<'_>> = raw
-        .into_iter()
-        .map(|instance| {
-            let hull_ex = ExPolygon {
-                contour: instance.hull,
-                holes: Vec::new(),
-            };
-            let hull = polygon_ops::offset(
-                std::slice::from_ref(&hull_ex),
+    for instance in &mut instances {
+        instance.hull = instance.hull.take().and_then(|hull| {
+            polygon_ops::offset(
+                std::slice::from_ref(&hull),
                 d_mm,
                 OffsetJoinType::Round,
                 OFFSET_ARC_TOLERANCE_MM,
             )
             .into_iter()
-            .next();
-            let y_interval_mm = hull.as_ref().and_then(y_interval_mm);
-            Instance {
-                object: instance.object,
-                hull,
-                y_interval_mm,
-                z_max_mm: instance.z_max_mm,
-            }
-        })
-        .collect();
+            .next()
+        });
+        instance.bbox = instance.hull.as_ref().and_then(hull_bbox_mm);
+    }
 
     // (object position in `objects`/`instances`, violation kind). Collected
     // separately so the final list is ordered by object, not by pass.
@@ -286,7 +277,8 @@ pub fn validate_sequential_print_clearance(
 
     // Horizontal pass: test each inflated hull against every hull accumulated
     // before it, and break at the first hit so one object yields at most one
-    // `TooClose`, naming the first earlier offender (canonical's `break`).
+    // `TooClose`, naming the first earlier offender (canonical's `break`). An
+    // empty hull is neither tested nor accumulated.
     let mut accumulated: Vec<(usize, ExPolygon)> = Vec::new();
     for (index, instance) in instances.iter().enumerate() {
         let Some(hull) = &instance.hull else {
@@ -302,7 +294,7 @@ pub fn validate_sequential_print_clearance(
                 violations.push((
                     index,
                     ViolationKind::TooClose {
-                        other: instances[*earlier_index].object.id.clone(),
+                        other: instances[*earlier_index].id.clone(),
                         required_mm: 2.0 * d_mm,
                     },
                 ));
@@ -315,7 +307,9 @@ pub fn validate_sequential_print_clearance(
     // Vertical pass: deflate the current inflated hull's bounding box by the
     // nozzle-to-rod offset, then downgrade the lid limit to the rod limit when
     // any later instance's (inflated) Y interval overlaps it. The last instance
-    // printed is limited by `printable_height` instead.
+    // printed — `objects.len() - 1`, whatever its hull — is limited by
+    // `printable_height` instead. Every instance runs the height test; an empty
+    // hull simply has no Y interval to overlap.
     let deflate_mm = 0.5 * config.extruder_clearance_radius_mm + OBJECT_SKIRT_OFFSET_MM;
     for (index, instance) in instances.iter().enumerate() {
         let mut limit_mm = if index + 1 == instances.len() {
@@ -323,11 +317,11 @@ pub fn validate_sequential_print_clearance(
         } else {
             config.extruder_clearance_height_to_lid_mm
         };
-        if let Some((y_min, y_max)) = instance.y_interval_mm {
+        if let Some((_, y_min, _, y_max)) = instance.bbox {
             let deflated_min_y = y_min + deflate_mm;
             let deflated_max_y = y_max - deflate_mm;
             for later in &instances[index + 1..] {
-                let Some((later_min_y, later_max_y)) = later.y_interval_mm else {
+                let Some((_, later_min_y, _, later_max_y)) = later.bbox else {
                     continue;
                 };
                 let overlap = deflated_max_y.min(later_max_y) - deflated_min_y.max(later_min_y);
@@ -359,33 +353,37 @@ pub fn validate_sequential_print_clearance(
         violations
             .into_iter()
             .map(|(index, kind)| SequentialPrintViolation {
-                object: instances[index].object.id.clone(),
+                object: instances[index].id.clone(),
                 kind,
             })
             .collect(),
     ))
 }
 
-/// Y (`min`, `max`) interval of a polygon's contour, in millimetres.
+/// (`x_min`, `y_min`, `x_max`, `y_max`) bounding box of a polygon's contour, in
+/// millimetres.
 ///
 /// Returns `None` for a contour with no points, which the validator only
 /// produces for canonical's empty-polygon fallback.
-fn y_interval_mm(polygon: &ExPolygon) -> Option<(f32, f32)> {
+fn hull_bbox_mm(polygon: &ExPolygon) -> Option<(f32, f32, f32, f32)> {
     let first = polygon.contour.points.first()?;
-    let (_, mut min_y) = first.to_mm();
-    let mut max_y = min_y;
+    let (mut min_x, mut min_y) = first.to_mm();
+    let (mut max_x, mut max_y) = (min_x, min_y);
     for point in &polygon.contour.points[1..] {
-        let (_, y) = point.to_mm();
+        let (x, y) = point.to_mm();
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
         min_y = min_y.min(y);
         max_y = max_y.max(y);
     }
-    Some((min_y, max_y))
+    Some((min_x, min_y, max_x, max_y))
 }
 
 /// Z (`min`, `max`) range of already-transformed vertices, in millimetres.
 ///
 /// Fallback for when [`slicer_model_io::loader::object_world_z_extent`] cannot
-/// answer (a degenerate extent). Returns `None` only for an empty vertex list.
+/// answer (a degenerate extent). Returns `None` only for an empty vertex list,
+/// which the caller treats as a zero-height object at Z = 0.
 fn projected_z_range_mm(points: &[Point3]) -> Option<(f32, f32)> {
     let mut iter = points.iter();
     let first = iter.next()?;

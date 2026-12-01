@@ -113,7 +113,7 @@ impl Default for SequentialPrintConfig {
 }
 
 /// Sequential-print configuration errors naming the offending key.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SequentialPrintConfigError {
     /// A value arrived in the wrong variant.
     TypeMismatch {
@@ -129,6 +129,14 @@ pub enum SequentialPrintConfigError {
         /// The rejected value.
         value: String,
     },
+    /// A clearance float is not strictly positive, which canonical's
+    /// `Slic3r::validate` rejects even though the `ConfigOptionDef` `min` is 0.
+    OutOfRange {
+        /// The config key.
+        key: String,
+        /// The rejected value.
+        value: f32,
+    },
 }
 
 impl fmt::Display for SequentialPrintConfigError {
@@ -143,6 +151,11 @@ impl fmt::Display for SequentialPrintConfigError {
                 f,
                 "config key 'print_sequence': unknown value {value:?}; expected \"by layer\" or \
                  \"by object\""
+            ),
+            Self::OutOfRange { key, value } => write!(
+                f,
+                "config key '{key}': value {value} must be greater than 0 (canonical \
+                 Slic3r::validate rejects <= 0)"
             ),
         }
     }
@@ -168,9 +181,11 @@ impl ResolvedConfig {
     ///
     /// # Errors
     ///
-    /// A value in the wrong variant ([`SequentialPrintConfigError::TypeMismatch`])
-    /// or a `print_sequence` outside the canonical set
-    /// ([`SequentialPrintConfigError::UnknownPrintSequence`]).
+    /// A value in the wrong variant ([`SequentialPrintConfigError::TypeMismatch`]),
+    /// a `print_sequence` outside the canonical set
+    /// ([`SequentialPrintConfigError::UnknownPrintSequence`]), or one of the four
+    /// clearance floats at a non-positive value
+    /// ([`SequentialPrintConfigError::OutOfRange`]).
     pub fn sequential_print_config(
         &self,
     ) -> Result<SequentialPrintConfig, SequentialPrintConfigError> {
@@ -257,20 +272,51 @@ fn parse_sequential_print_config<'a>(
         defaults.print_sequence.as_wire(),
     )?)?;
 
+    // Canonical `Slic3r::validate` (`PrintConfig.cpp`) rejects the four
+    // clearance floats at `<= 0` ("invalid value"), even though each
+    // `ConfigOptionDef` declares `min = 0`; the registry row keeps `min = 0` so
+    // the declaration matches the oracle, and the range check lives here.
+    // `printable_height` is deliberately not checked: canonical's `validate()`
+    // does not reject a non-positive build height.
+    fn positive(key: &str, value: f32) -> Result<f32, SequentialPrintConfigError> {
+        // Accept only a strictly positive value (rather than rejecting `<= 0`
+        // alone) so a NaN also fails closed instead of reaching the hull offset.
+        if value > 0.0 {
+            Ok(value)
+        } else {
+            Err(SequentialPrintConfigError::OutOfRange {
+                key: key.to_string(),
+                value,
+            })
+        }
+    }
+
     Ok(SequentialPrintConfig {
         print_sequence,
-        nozzle_height_mm: float_of("nozzle_height", defaults.nozzle_height_mm)?,
-        extruder_clearance_radius_mm: float_of(
+        nozzle_height_mm: positive(
+            "nozzle_height",
+            float_of("nozzle_height", defaults.nozzle_height_mm)?,
+        )?,
+        extruder_clearance_radius_mm: positive(
             "extruder_clearance_radius",
-            defaults.extruder_clearance_radius_mm,
+            float_of(
+                "extruder_clearance_radius",
+                defaults.extruder_clearance_radius_mm,
+            )?,
         )?,
-        extruder_clearance_height_to_rod_mm: float_of(
+        extruder_clearance_height_to_rod_mm: positive(
             "extruder_clearance_height_to_rod",
-            defaults.extruder_clearance_height_to_rod_mm,
+            float_of(
+                "extruder_clearance_height_to_rod",
+                defaults.extruder_clearance_height_to_rod_mm,
+            )?,
         )?,
-        extruder_clearance_height_to_lid_mm: float_of(
+        extruder_clearance_height_to_lid_mm: positive(
             "extruder_clearance_height_to_lid",
-            defaults.extruder_clearance_height_to_lid_mm,
+            float_of(
+                "extruder_clearance_height_to_lid",
+                defaults.extruder_clearance_height_to_lid_mm,
+            )?,
         )?,
         printable_height_mm,
     })

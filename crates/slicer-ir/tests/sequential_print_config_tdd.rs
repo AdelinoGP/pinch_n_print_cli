@@ -139,6 +139,67 @@ fn printable_height_comes_from_the_typed_field_not_extensions() {
         .sequential_print_config()
         .expect("typed printable_height must resolve");
     assert_eq!(parsed.printable_height_mm, 180.0);
+
+    // Canonical `Slic3r::validate` does not range-check `printable_height`, so
+    // neither does this accessor; the runner's gate returns `Ok` for a
+    // non-positive limit (packet 57 divergence 6).
+    let zero_height = ResolvedConfig {
+        printable_height: 0.0,
+        ..ResolvedConfig::default()
+    };
+    let parsed = zero_height
+        .sequential_print_config()
+        .expect("printable_height is not range-checked");
+    assert_eq!(parsed.printable_height_mm, 0.0);
+}
+
+/// AC-N1: canonical `Slic3r::validate` (`PrintConfig.cpp`) rejects the four
+/// clearance floats at `<= 0` even though every `ConfigOptionDef` declares
+/// `min = 0`. The accessor mirrors that with a structured `OutOfRange` naming
+/// the key, so a zero or negative clearance cannot reach the hull offset.
+#[test]
+fn non_positive_clearance_floats_are_out_of_range() {
+    for key in [
+        "nozzle_height",
+        "extruder_clearance_radius",
+        "extruder_clearance_height_to_rod",
+        "extruder_clearance_height_to_lid",
+    ] {
+        for value in [0.0f32, -2.5] {
+            let error = config_with(&[(key, ConfigValue::Float(f64::from(value)))])
+                .sequential_print_config()
+                .expect_err("a non-positive clearance value must be refused");
+            assert_eq!(
+                error,
+                SequentialPrintConfigError::OutOfRange {
+                    key: key.to_owned(),
+                    value,
+                },
+                "config key {key} at {value} must be OutOfRange"
+            );
+            let rendered = error.to_string();
+            assert!(
+                rendered.contains(key),
+                "the error must name the key, got: {rendered}"
+            );
+            assert!(
+                rendered.contains("must be greater than 0"),
+                "the error must state the bound, got: {rendered}"
+            );
+        }
+    }
+
+    // The integer carrier reaches the same check, not only `ConfigValue::Float`.
+    let error = config_with(&[("extruder_clearance_radius", ConfigValue::Int(0))])
+        .sequential_print_config()
+        .expect_err("an integer zero radius must be refused");
+    assert_eq!(
+        error,
+        SequentialPrintConfigError::OutOfRange {
+            key: "extruder_clearance_radius".to_owned(),
+            value: 0.0,
+        }
+    );
 }
 
 #[test]

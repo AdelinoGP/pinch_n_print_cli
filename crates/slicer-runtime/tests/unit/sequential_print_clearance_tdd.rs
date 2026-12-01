@@ -294,9 +294,9 @@ fn sequential_print_clearance_to_rod() {
 /// accumulates horizontal and vertical findings and joins the canonical
 /// sentences with `\n`. `tall-a` is 130 mm tall with `near-b` overlapping it in
 /// Y, so A gets `TooTall` (rod limit 40) in the vertical pass, while B's
-/// inflated hull overlaps A's footprint horizontally (40 mm gap < 39.8 mm
-/// required) and gets `TooClose` in the horizontal pass. The list must be
-/// ordered by object, not by the order the passes found them.
+/// inflated hull overlaps A's footprint horizontally (a 20 mm edge gap, below
+/// the 39.8 mm requirement) and gets `TooClose` in the horizontal pass. The list
+/// must be ordered by object, not by the order the passes found them.
 #[test]
 fn sequential_print_clearance_multiple_violations_are_ordered() {
     let objects = vec![
@@ -349,36 +349,45 @@ fn sequential_print_clearance_last_instance_height() {
     expect_ok(validate_sequential_print_clearance(&objects, &config));
 }
 
-/// AC-N2: zero radius, the `-0.1` epsilon and the short branch's
+/// AC-N2: the `-0.1` epsilon boundary and the short branch's
 /// `max(0.5 * 4.0, S)` floor.
 ///
 /// Oracle: `Print::sequential_print_clearance_valid`'s `obj_distance`
-/// (`src/libslic3r/Print.cpp`). With radius 0 and tall 10 mm cubes,
-/// `d = 0 - 0.1 = -0.1`: a raw 0.05 mm gap shrinks to 0.25 mm and passes, while
-/// a raw 0.5 mm overlap shrinks to 0.3 mm and still collides. Two 1 mm slabs are
-/// short (`d = 1.9`), so a 3 mm gap collides (0.8 mm overlap) and 4 mm passes
-/// (0.2 mm gap).
+/// (`src/libslic3r/Print.cpp`). Two tall (10 mm) 10 mm cubes centred at
+/// `-24.925` and `24.925` have a raw edge gap of 39.85 mm. At the default
+/// radius 40 the inflation is `d = 0.5 * 40 - 0.1 = 19.9` mm per side, so the
+/// requirement is `2 * d = 39.8` mm and the pair passes by 0.05 mm; without the
+/// `-0.1` the requirement would be 40.0 mm and this same pair would collide,
+/// which is what makes 39.85 mm the epsilon's boundary. The control at 39.7 mm
+/// shows the near side of the same boundary. Two 1 mm slabs are short
+/// (`d = 1.9`), so a 3 mm gap collides (required 3.8 mm) and 4 mm passes.
 #[test]
 fn sequential_print_clearance_epsilon() {
-    let mut zero_radius = by_object_config();
-    zero_radius.extruder_clearance_radius_mm = 0.0;
-
-    let apart = vec![
-        box_object("cube-a", -5.025, 0.0, 10.0, 10.0, 10.0),
-        box_object("cube-b", 5.025, 0.0, 10.0, 10.0, 10.0),
+    let on_the_boundary = vec![
+        box_object("cube-a", -24.925, 0.0, 10.0, 10.0, 10.0),
+        box_object("cube-b", 24.925, 0.0, 10.0, 10.0, 10.0),
     ];
-    expect_ok(validate_sequential_print_clearance(&apart, &zero_radius));
+    expect_ok(validate_sequential_print_clearance(
+        &on_the_boundary,
+        &by_object_config(),
+    ));
 
-    let overlapping = vec![
-        box_object("cube-a", -5.0, 0.0, 10.0, 10.0, 10.0),
-        box_object("cube-b", 4.5, 0.0, 10.0, 10.0, 10.0),
+    // 39.7 mm raw gap: 0.1 mm inside the 39.8 mm requirement, so the same
+    // tall-branch arithmetic rejects it.
+    let just_inside = vec![
+        box_object("cube-a", -24.85, 0.0, 10.0, 10.0, 10.0),
+        box_object("cube-b", 24.85, 0.0, 10.0, 10.0, 10.0),
     ];
-    let (object, other, _) = expect_too_close(validate_sequential_print_clearance(
-        &overlapping,
-        &zero_radius,
+    let (object, other, required_mm) = expect_too_close(validate_sequential_print_clearance(
+        &just_inside,
+        &by_object_config(),
     ));
     assert_eq!(object, "cube-b");
     assert_eq!(other, "cube-a");
+    assert!(
+        (required_mm - 39.8).abs() < 1e-3,
+        "tall branch should require 2 * 19.9 = 39.8 mm, got {required_mm}"
+    );
 
     let short_three_mm_apart = vec![
         box_object("slab-a", -6.5, 0.0, 10.0, 10.0, 1.0),
@@ -404,13 +413,49 @@ fn sequential_print_clearance_epsilon() {
     ));
 }
 
-/// AC-N3: degenerate geometry is skipped, never fatal.
+/// A footprint that projects to one XY line: four vertices, collinear in X at
+/// Z 0 and `z_max_mm`, no triangles. `convex_hull` yields two points, so the
+/// object has an empty hull everywhere and is canonical's "no hull to test"
+/// case with a real height.
+fn degenerate_line_object(id: &str, z_max_mm: f32) -> ObjectMesh {
+    object(
+        id,
+        IndexedTriangleSet {
+            vertices: vec![
+                Point3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                Point3 {
+                    x: 5.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                Point3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: z_max_mm,
+                },
+                Point3 {
+                    x: 5.0,
+                    y: 0.0,
+                    z: z_max_mm,
+                },
+            ],
+            indices: vec![],
+        },
+    )
+}
+
+/// AC-N3: a degenerate footprint keeps its position in the print order.
 ///
 /// Oracle: `Print::sequential_print_clearance_valid`'s `convex_hull_2d` call
-/// (`src/libslic3r/Print.cpp`), which has no hull to test for a footprint with
-/// fewer than three distinct points. An empty mesh, a one-point mesh and a
-/// two-point line are all skipped; a scene that also holds a colliding valid
-/// pair reports only that pair (and only the later object).
+/// and vertical pass (`src/libslic3r/Print.cpp`). A footprint with fewer than
+/// three distinct points has no hull, so it contributes no horizontal collision
+/// and no Y interval — but canonical still pushes the instance, so it counts in
+/// `is_all_objects_are_short`, in the last-instance selection and in its own
+/// height test.
 #[test]
 fn sequential_print_clearance_degenerate() {
     let empty = object("empty", IndexedTriangleSet::default());
@@ -425,52 +470,50 @@ fn sequential_print_clearance_degenerate() {
             indices: vec![],
         },
     );
-    let two_point_line = object(
-        "two-point-line",
-        IndexedTriangleSet {
-            vertices: vec![
-                Point3 {
-                    x: -5.0,
-                    y: 0.0,
-                    z: 0.0,
-                },
-                Point3 {
-                    x: 5.0,
-                    y: 0.0,
-                    z: 0.0,
-                },
-            ],
-            indices: vec![],
-        },
-    );
 
-    let all_degenerate = vec![empty.clone(), one_point.clone(), two_point_line.clone()];
+    // A scene of nothing but degenerate footprints has no pair to collide and
+    // no top above the limits.
+    let all_degenerate = vec![
+        empty.clone(),
+        one_point,
+        degenerate_line_object("two-point-line", 0.0),
+    ];
     expect_ok(validate_sequential_print_clearance(
         &all_degenerate,
         &by_object_config(),
     ));
 
-    let valid_pair_plus_degenerate = vec![
-        empty,
-        box_object("valid-a", -30.0, 0.0, 10.0, 10.0, 10.0),
-        one_point,
-        box_object("valid-b", 30.0, 0.0, 10.0, 10.0, 10.0),
-        two_point_line,
+    // The degenerate object is the LAST instance, so it takes the
+    // `printable_height` arm: it tops 110 mm against a 100 mm printable height,
+    // while the 10 mm cube before it stays under the lid limit. Skipping the
+    // instance would leave `last` pointing at the cube and hide the violation.
+    let degenerate_last = vec![
+        box_object("valid-a", -100.0, 0.0, 10.0, 10.0, 10.0),
+        degenerate_line_object("degenerate-last", 110.0),
     ];
-    expect_ok(validate_sequential_print_clearance(
-        &valid_pair_plus_degenerate,
-        &by_object_config(),
+    let mut config = by_object_config();
+    config.printable_height_mm = 100.0;
+    let (object, limit_mm, z_max_mm) = expect_too_tall(validate_sequential_print_clearance(
+        &degenerate_last,
+        &config,
     ));
+    assert_eq!(object, "degenerate-last");
+    assert!(
+        (limit_mm - 100.0).abs() < 1e-3,
+        "the last instance should use printable_height 100, got {limit_mm}"
+    );
+    assert!((z_max_mm - 110.0).abs() < 1e-3, "z_max {z_max_mm}");
 
-    // The same valid pair at a 30 mm gap collides at the default radius 40;
-    // only the two valid objects participate.
-    let colliding_pair_plus_degenerate = vec![
-        box_object("valid-a", -20.0, 0.0, 10.0, 10.0, 10.0),
-        object("empty", IndexedTriangleSet::default()),
-        box_object("valid-b", 20.0, 0.0, 10.0, 10.0, 10.0),
+    // A degenerate object between two valid ones does not hide their pair
+    // check: two 10 mm cubes with a 10 mm edge gap still collide at the default
+    // radius 40, and the empty mesh contributes nothing on either side.
+    let degenerate_between = vec![
+        box_object("valid-a", -10.0, 0.0, 10.0, 10.0, 10.0),
+        empty,
+        box_object("valid-b", 10.0, 0.0, 10.0, 10.0, 10.0),
     ];
     let (object, other, _) = expect_too_close(validate_sequential_print_clearance(
-        &colliding_pair_plus_degenerate,
+        &degenerate_between,
         &by_object_config(),
     ));
     assert_eq!(object, "valid-b");
