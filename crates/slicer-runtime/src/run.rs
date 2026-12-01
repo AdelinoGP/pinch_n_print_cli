@@ -154,6 +154,17 @@ where
     }
 }
 
+/// Read the belt-printer configuration from the raw config source (ticket 10).
+///
+/// Delegates to [`ResolvedConfig::belt_config_from_source`] in `slicer-ir` —
+/// the pre-resolution counterpart of [`ResolvedConfig::belt_config`], sharing
+/// `parse_belt_config` so the two paths cannot disagree on defaults.
+fn belt_config_from_source(
+    source: &std::collections::HashMap<String, ConfigValue>,
+) -> Result<slicer_ir::BeltConfig, slicer_ir::BeltConfigError> {
+    ResolvedConfig::belt_config_from_source(source)
+}
+
 fn resolved_host_options(
     config: &ResolvedConfig,
 ) -> (bool, crate::layer_executor::SupportToolSelection) {
@@ -1732,6 +1743,169 @@ fn run_slice_shared(
             .or_insert_with(|| value.clone());
     }
 
+    // Seed `<plate>` metadata from a 3MF model when the caller did not already
+    // supply it via `--config` or `config_overrides` (ticket 09, P1.0).
+    let model_path = Path::new(&opts.model_label);
+    if model_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("3mf"))
+        && model_path.is_file()
+    {
+        if let Some(plate_meta) = slicer_model_io::read_3mf_plate_metadata(model_path) {
+            for (key, value) in plate_meta {
+                if key == "imex_parallel_mode" || key == "imex_head_filament_map" {
+                    config_source
+                        .entry(key)
+                        .or_insert_with(|| ConfigValue::String(value));
+                }
+            }
+        }
+    }
+
+    // IMEX / iXex multi-gantry validation & planning (ticket 09, P1.0–P1.2).
+    // Runs before config resolution so non-identity `imex_head_filament_map` or
+    // unsupported `Span` (S) roles fail loudly before slicing starts, and so
+    // `{imex_mode}`, `{imex_mode_index}`, `{imex_mode_gcode}` expand inside
+    // `machine_start_gcode` and other custom G-code templates.
+    let imex_plan = {
+        let imex_cfg = ResolvedConfig::imex_config_from_source(&config_source)
+            .map_err(|e| SliceRunError(format!("{e}")))?;
+        let plate_mode = match config_source.get("imex_parallel_mode") {
+            Some(ConfigValue::String(s)) => s.clone(),
+            _ => String::new(),
+        };
+        let plate_head_map = match config_source.get("imex_head_filament_map") {
+            Some(ConfigValue::String(s)) => s.clone(),
+            _ => String::new(),
+        };
+        let bed_shape: Vec<f64> = match config_source
+            .get("printable_area")
+            .or_else(|| config_source.get("bed_shape"))
+        {
+            Some(ConfigValue::List(items)) => {
+                let mut coords = Vec::with_capacity(items.len() * 2);
+                for v in items {
+                    match v {
+                        ConfigValue::Float(f) => coords.push(*f),
+                        ConfigValue::Int(i) => coords.push(*i as f64),
+                        ConfigValue::String(s) => {
+                            if let Some((x, y)) = slicer_ir::parse_orca_point_string(s) {
+                                coords.push(x);
+                                coords.push(y);
+                            } else if let Ok(f) = s.trim().parse::<f64>() {
+                                coords.push(f);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                coords
+            }
+            _ => Vec::new(),
+        };
+        let plan = slicer_ir::imex::resolve_imex_plan(
+            &imex_cfg,
+            &plate_mode,
+            &plate_head_map,
+            &bed_shape,
+        )
+        .map_err(|e| SliceRunError(format!("{e}")))?;
+        for w in &plan.warnings {
+            eprintln!("warning: {w}");
+        }
+        if plan.active {
+            for tpl_key in [
+                "machine_start_gcode",
+                "machine_end_gcode",
+                "filament_start_gcode",
+                "filament_end_gcode",
+                "change_filament_gcode",
+            ] {
+                if let Some(ConfigValue::String(raw)) = config_source.get(tpl_key).cloned() {
+                    let expanded = slicer_ir::imex::expand_imex_placeholders(&raw, &plan);
+                    config_source.insert(tpl_key.to_string(), ConfigValue::String(expanded));
+                }
+            }
+        }
+        plan
+    };
+
+    // Belt printers (ticket 10, P2.2): rotate the plate into the slicing frame
+    // and lift it so the belt floor starts at Z = 0. This must happen before
+    // config resolution — `resolve_runtime_scopes` bakes per-object heights
+    // and layer Z tops from the mesh extents. The lift is host-computed and
+    // published as `belt_z_shift` (overwriting any stray user value) so the
+    // emitter's back-transform and the belt-floor-aware modules read the same
+    // frame. `belt_printer = 0` is a no-op.
+    let mesh_ir = {
+        let belt = belt_config_from_source(&config_source)
+            .map_err(|e| SliceRunError(format!("{e}")))?;
+        // A raft is a stack of flat layers under the part; on a belt the first
+        // slicing layers are tilted planes that meet the belt only along a
+        // strip, so a raft has nothing to stand on. Upstream refuses it in
+        // Print::validate and the GUI resets it; refuse it here by name.
+        if belt.belt_printer {
+            let raft = match config_source.get("support_raft_layers") {
+                Some(ConfigValue::Int(n)) => *n,
+                Some(ConfigValue::Float(f)) => *f as i64,
+                _ => 0,
+            };
+            if raft > 0 {
+                return Err(SliceRunError(format!(
+                    "support_raft_layers={raft}: rafts are not available on belt printers (belt_printer=1)"
+                ))
+                .into());
+            }
+        }
+        if belt.belt_printer {
+            let mut owned = (*mesh_ir).clone();
+            if belt.purge_tower_enabled {
+                let bed_shape: Vec<f64> = match config_source
+                    .get("printable_area")
+                    .or_else(|| config_source.get("bed_shape"))
+                {
+                    Some(ConfigValue::List(items)) => items
+                        .iter()
+                        .filter_map(|v| match v {
+                            ConfigValue::Float(f) => Some(*f),
+                            ConfigValue::Int(i) => Some(*i as f64),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let purge_vol = match config_source
+                    .get("prime_volume")
+                    .or_else(|| config_source.get("wipe_tower_purge_volume"))
+                {
+                    Some(ConfigValue::Float(f)) => *f as f32,
+                    Some(ConfigValue::Int(i)) => *i as f32,
+                    _ => 10.0,
+                };
+                let lh = match config_source.get("layer_height") {
+                    Some(ConfigValue::Float(f)) => *f as f32,
+                    _ => 0.2,
+                };
+                let _ = slicer_ir::belt::inject_belt_purge_prism(
+                    &mut owned,
+                    &belt,
+                    &bed_shape,
+                    purge_vol,
+                    lh,
+                );
+            }
+            let z_shift = slicer_ir::belt::apply_forward_transform(&mut owned, &belt);
+            config_source.insert(
+                "belt_z_shift".to_string(),
+                ConfigValue::Float(f64::from(z_shift)),
+            );
+            Arc::new(owned)
+        } else {
+            mesh_ir
+        }
+    };
+
     // Insert thumbnail_path into config_source when --thumbnail is supplied.
     if let Some(ref thumb_path) = opts.thumbnail {
         config_source.insert(
@@ -2239,13 +2413,22 @@ fn run_slice_shared(
                 .with_resolved_config(default_resolved_config.clone())
                 .with_tool_configs(per_tool_configs_map.clone())
                 .with_filament_costs(filament_costs)
-                .with_flavor(flavor),
+                .with_flavor(flavor)
+                .with_imex_plan(imex_plan.clone()),
             ),
             serializer: Box::new(
                 DefaultGCodeSerializer::with_extrusion_mode(relative)
                     .with_flavor(flavor)
                     .with_support_line_width(support_line_width_mm)
-                    .with_manual_filament_change(default_resolved_config.manual_filament_change),
+                    .with_manual_filament_change(default_resolved_config.manual_filament_change)
+                    .with_imex_mode_gcode(
+                        (imex_plan.active && !imex_plan.mode_gcode.trim().is_empty()).then(|| {
+                            slicer_ir::imex::expand_imex_placeholders(
+                                &imex_plan.mode_gcode,
+                                &imex_plan,
+                            )
+                        }),
+                    ),
             ),
         },
         support_tools,

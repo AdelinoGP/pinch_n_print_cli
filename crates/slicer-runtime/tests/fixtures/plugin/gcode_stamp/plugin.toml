@@ -1,0 +1,34 @@
+[module]
+id           = "com.pnp.gcode-stamp"
+version      = "0.1.0"
+display-name = "G-code Stamp"
+description  = "Inserts ; PLUGIN-STAMP immediately after the first ;LAYER_CHANGE and exposes a status page."
+author       = "Pinch 'n Print"
+license      = "MIT"
+
+[stage]
+id = "PostPass::GCodePostProcess"
+
+[ir-access]
+reads  = ["GCodeIR"]
+writes = ["GCodeIR"]
+
+[claims]
+holds    = []
+requires = []
+
+[compatibility]
+incompatible-with = []
+requires          = []
+min-host-version  = "0.1.0"
+min-ir-schema     = "1.0.0"
+max-ir-schema     = "5.0.0"
+
+[hints]
+estimated-ms-per-layer = 0
+layer-parallel-safe    = true
+
+[[pages]]
+name  = "status"
+title = "Stamp status"
+entry = "pages/status.html"

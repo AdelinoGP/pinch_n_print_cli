@@ -60,6 +60,33 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     "wall_generator",
     "gcode_add_line_number",
     "post_process",
+    // Ticket 10 (P2.1) belt-printer machine-frame keys, also `HOST_RUNTIME_KEYS`.
+    "belt_printer",
+    "belt_printer_infinite_y",
+    "belt_slice_rotation",
+    "belt_slice_rotation_angle",
+    "build_plate_tilt_x",
+    "gcode_remap_x",
+    "gcode_remap_y",
+    "gcode_remap_z",
+    "printer_extruder_id",
+    "build_plate_tilt_y",
+    "belt_frame_tilt_decouple",
+    "belt_purge_tower_enabled",
+    "belt_purge_tower_width",
+    "belt_purge_tower_object",
+    "belt_support_floor_offset",
+    "belt_frame_tilt_angle",
+    "belt_z_shift",
+    // Ticket 09 (P1.1) IMEX multi-gantry machine-frame keys, also `HOST_RUNTIME_KEYS`.
+    "is_imex",
+    "imex_gantry_count",
+    "imex_tools_per_gantry",
+    "imex_tool_layout",
+    "imex_nozzle_clearance_x",
+    "imex_mode_names",
+    "imex_mode_active_tools",
+    "imex_mode_gcodes",
 ];
 
 /// AC-1 tool-capable roster: a per-tool statement is meaningful, so the tool

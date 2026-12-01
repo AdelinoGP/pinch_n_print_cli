@@ -1,0 +1,15 @@
+# Machine extents of every extrusion move in the emitted G-code for
+# belt_bar_200mm.3mf in belt mode (45°/X, rev_x/pos_z/pos_y, 256x256 bed,
+# config.json). Asserted by belt_acceptance_tdd::fixture_matches_expected_bbox.
+#
+# The bar is 20x200x20 mm placed at bed X 118..138, Y 28..228, Z 0..20.
+# Derived from the belt geometry, not captured from a run:
+#   X = 256 - x_bed               -> 118 .. 138   (rev_x)
+#   Y = z_bed / sin(45°)          ->   0 .. 28.284 (height up the gantry)
+#   Z = y_bed + z_bed * cot(45°)  ->  28 .. 248   (position along the belt)
+# Extrusion centrelines sit inside the outline by up to half a line width and
+# the tilted end layers are slivers, hence the tolerance.
+tolerance 0.8
+X 118.0 138.0
+Y 0.0 28.284
+Z 28.0 248.0

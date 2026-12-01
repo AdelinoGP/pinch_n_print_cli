@@ -54,6 +54,17 @@ pub struct WipeTower {
     /// filament change; the purge volume for that change is reduced by the
     /// corresponding volume (canonical `grab_length`).
     grab_length: f32,
+    /// Belt-printer floor plane in the slicing frame (`None` in Cartesian mode).
+    belt_floor: Option<slicer_sdk::belt_floor::BeltFloor>,
+    /// Absorb tool-change purge volume into sparse/internal infill of `to_tool`.
+    flush_into_infill: bool,
+    /// Absorb tool-change purge volume into support extrusions of `to_tool`.
+    flush_into_support: bool,
+    /// Absorb tool-change purge volume into object extrusions of `to_tool`.
+    flush_into_objects: bool,
+    /// When true on a belt printer, the synthetic belt purge prism replaces the
+    /// classic rectangular wipe tower.
+    belt_purge_tower_enabled: bool,
 }
 
 /// Canonical OrcaSlicer default for `flush_multiplier` (`PrintConfig.cpp`).
@@ -251,6 +262,11 @@ impl WipeTower {
             _ => 0.0,
         };
 
+        let belt_floor = slicer_sdk::belt_floor::BeltFloor::from_config(config)?;
+        let flush_into_infill = config.get_bool("flush_into_infill").unwrap_or(false);
+        let flush_into_support = config.get_bool("flush_into_support").unwrap_or(false);
+        let flush_into_objects = config.get_bool("flush_into_objects").unwrap_or(false);
+        let belt_purge_tower_enabled = config.get_bool("belt_purge_tower_enabled").unwrap_or(false);
         Ok(Self {
             tower_x,
             tower_y,
@@ -263,6 +279,11 @@ impl WipeTower {
             flush_volumes,
             flush_multiplier,
             grab_length,
+            belt_floor,
+            flush_into_infill,
+            flush_into_support,
+            flush_into_objects,
+            belt_purge_tower_enabled,
         })
     }
 
@@ -271,7 +292,7 @@ impl WipeTower {
     /// If the tower is disabled, returns immediately without modification.
     #[allow(clippy::ptr_arg)]
     pub fn process(&self, layers: &mut Vec<LayerCollectionIR>) -> Result<(), ModuleError> {
-        if !self.enabled {
+        if !self.enabled || (self.belt_floor.is_some() && self.belt_purge_tower_enabled) {
             return Ok(());
         }
 
@@ -298,8 +319,17 @@ impl WipeTower {
             let tool_changes = layers[layer_idx].tool_changes.clone();
 
             let global_layer_index = layers[layer_idx].global_layer_index;
+            let snapshot_entities = layers[layer_idx].ordered_entities.clone();
             for tc in &tool_changes {
-                let pairs = self.generate_purge_paths(z, layer_height, global_layer_index, tc);
+                let absorbed = self.absorbed_flush_volume(&snapshot_entities, tc, layer_height);
+                let effective_purge = (self.purge_volume_for(tc.from_tool, tc.to_tool) - absorbed).max(0.0);
+                let pairs = self.generate_purge_paths(
+                    z,
+                    layer_height,
+                    global_layer_index,
+                    tc,
+                    effective_purge,
+                );
                 for (path, region_key) in pairs {
                     let role = path.role.clone();
                     // The purge prints with the DESTINATION filament being changed
@@ -391,20 +421,71 @@ impl WipeTower {
     ///
     /// The purge volume is per filament pair: `tc` selects the
     /// `flush_volumes_matrix` entry for this tool change (see
-    /// [`WipeTower::purge_volume_for`]).
+    /// [`WipeTower::purge_volume_for`]), minus any volume absorbed by
+    /// `flush_into_*` targets.
+    ///
+    /// Compute how much purge volume (mm³) is absorbed by flush-into targets
+    /// (objects, infill, support) following tool change `tc` on this layer.
+    fn absorbed_flush_volume(
+        &self,
+        entities: &[PrintEntity],
+        tc: &slicer_ir::ToolChange,
+        layer_height: f32,
+    ) -> f32 {
+        if !(self.flush_into_infill || self.flush_into_support || self.flush_into_objects)
+            || layer_height <= 0.0
+        {
+            return 0.0;
+        }
+        let start = (tc.after_entity_index as usize).saturating_add(1);
+        let mut absorbed = 0.0_f32;
+        for entity in entities.iter().skip(start) {
+            if entity.tool_index != tc.to_tool {
+                break;
+            }
+            let eligible = if self.flush_into_objects {
+                !matches!(
+                    entity.role,
+                    ExtrusionRole::Skirt
+                        | ExtrusionRole::Brim
+                        | ExtrusionRole::WipeTower
+                )
+            } else {
+                (self.flush_into_infill
+                    && matches!(
+                        entity.role,
+                        ExtrusionRole::SparseInfill | ExtrusionRole::InternalSolidInfill
+                    ))
+                    || (self.flush_into_support
+                        && matches!(
+                            entity.role,
+                            ExtrusionRole::SupportMaterial
+                                | ExtrusionRole::SupportInterface
+                                | ExtrusionRole::SupportBaseInterface
+                        ))
+            };
+            if eligible {
+                absorbed += entity_extrusion_volume_mm3(entity, layer_height);
+            }
+        }
+        absorbed
+    }
+
     fn generate_purge_paths(
         &self,
         z: f32,
         layer_height: f32,
         global_layer_index: u32,
-        tc: &slicer_ir::ToolChange,
+        _tc: &slicer_ir::ToolChange,
+        purge_volume: f32,
     ) -> Vec<(ExtrusionPath3D, RegionKey)> {
+        if purge_volume <= 1e-4 {
+            return Vec::new();
+        }
         let cross_section = self.line_width * layer_height * self.tower_width;
         if cross_section <= 0.0 {
             return Vec::new();
         }
-
-        let purge_volume = self.purge_volume_for(tc.from_tool, tc.to_tool);
 
         let region_key = RegionKey {
             global_layer_index,
@@ -448,7 +529,7 @@ impl WipeTower {
         pairs.push((travel_path, region_key.clone()));
 
         // ── 2. Rectilinear scan-line wall entities ───────────────────────────
-        let purge_depth = self.purge_depth_for(layer_height, tc);
+        let purge_depth = purge_volume / cross_section;
         let x_min = self.tower_x;
         let x_max = self.tower_x + self.tower_width;
         let y_min = self.tower_y;
@@ -541,6 +622,18 @@ impl WipeTower {
             order_lock: None,
         };
         pairs.push((prime_path, region_key.clone()));
+
+        if let Some(belt_floor) = self.belt_floor {
+            let mut clipped = Vec::with_capacity(pairs.len());
+            for (path, key) in pairs {
+                for seg in belt_floor.clip_polyline_above_floor(&path.points, z) {
+                    let mut p = path.clone();
+                    p.points = seg;
+                    clipped.push((p, key.clone()));
+                }
+            }
+            return clipped;
+        }
 
         pairs
     }
@@ -655,7 +748,7 @@ impl FinalizationModule for WipeTower {
         output: &mut FinalizationOutputBuilder,
         config: &ConfigView,
     ) -> Result<(), ModuleError> {
-        if !self.enabled {
+        if !self.enabled || (self.belt_floor.is_some() && self.belt_purge_tower_enabled) {
             return Ok(());
         }
 
@@ -723,7 +816,16 @@ impl FinalizationModule for WipeTower {
             tool_changes.sort_by_key(|tc| std::cmp::Reverse(tc.after_entity_index));
 
             for tc in &tool_changes {
-                let pairs = self.generate_purge_paths(z, layer_height, layer_index, tc);
+                let absorbed =
+                    self.absorbed_flush_volume(view.ordered_entities(), tc, layer_height);
+                let effective_purge = (self.purge_volume_for(tc.from_tool, tc.to_tool) - absorbed).max(0.0);
+                let pairs = self.generate_purge_paths(
+                    z,
+                    layer_height,
+                    layer_index,
+                    tc,
+                    effective_purge,
+                );
                 // Insert entities starting at tc.after_entity_index + 1, in order.
                 // Each insert shifts later entities right by 1, so offset 0 → position K+1,
                 // offset 1 → K+2, etc. The SDK's apply_to handles remap for other
@@ -745,6 +847,38 @@ impl FinalizationModule for WipeTower {
 
         Ok(())
     }
+}
+
+// ── Opt-in property tests (H-WIPE-TOWER) ─────────────────────────────────────
+//
+// Two separately stacked gates: the literal visitor's `cfg_test_module` only
+// recognizes a bare `#[cfg(test)]`, and `collect_enforced_files`
+// (`xtask/src/check_literals.rs`) never collects
+// `modules/core-modules/*/src`. The literal and test-quality reviews for this
+// out-of-line file are manual (see its module docs), not scanner evidence.
+
+#[cfg(test)]
+#[cfg(feature = "property_testing")]
+mod property_tests;
+
+/// Approximate extruded volume (mm³) of a single [`PrintEntity`] at `layer_height`.
+fn entity_extrusion_volume_mm3(entity: &PrintEntity, layer_height: f32) -> f32 {
+    if layer_height <= 0.0 || entity.path.points.len() < 2 {
+        return 0.0;
+    }
+    let mut vol = 0.0_f32;
+    for pair in entity.path.points.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        if b.flow_factor <= 0.0 {
+            continue;
+        }
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let len = (dx * dx + dy * dy).sqrt();
+        let w = 0.5 * (a.width + b.width);
+        vol += len * w * layer_height * b.flow_factor;
+    }
+    vol
 }
 
 // ── Unit tests (packet-58 TDD scaffolding) ───────────────────────────────────
@@ -867,7 +1001,7 @@ mod tests {
         };
 
         // generate_purge_paths returns (ExtrusionPath3D, RegionKey) pairs.
-        let pairs = tower.generate_purge_paths(0.2, 0.2, 0, &tc);
+        let pairs = tower.generate_purge_paths(0.2, 0.2, 0, &tc, tower.purge_volume());
 
         assert!(
             !pairs.is_empty(),
@@ -1036,8 +1170,20 @@ mod tests {
             WipeTower::from_config(&config_with_flush_matrix(1.0, &matrix)).expect("valid config");
 
         let tc = tool_change(0, 1);
-        let low_lines = scan_line_count(&low.generate_purge_paths(0.2, 0.2, 0, &tc));
-        let high_lines = scan_line_count(&high.generate_purge_paths(0.2, 0.2, 0, &tc));
+        let low_lines = scan_line_count(&low.generate_purge_paths(
+            0.2,
+            0.2,
+            0,
+            &tc,
+            low.purge_volume_for(tc.from_tool, tc.to_tool),
+        ));
+        let high_lines = scan_line_count(&high.generate_purge_paths(
+            0.2,
+            0.2,
+            0,
+            &tc,
+            high.purge_volume_for(tc.from_tool, tc.to_tool),
+        ));
 
         // cross_section = line_width * layer_height * tower_width = 0.4*0.2*60 = 4.8 mm^2.
         // depth = volume / cross_section; lines are spaced `line_width` apart
@@ -1072,8 +1218,20 @@ mod tests {
                 .expect("valid config");
 
         let tc = tool_change(0, 1);
-        let baseline_lines = scan_line_count(&baseline.generate_purge_paths(0.2, 0.2, 0, &tc));
-        let matrixed_lines = scan_line_count(&matrixed.generate_purge_paths(0.2, 0.2, 0, &tc));
+        let baseline_lines = scan_line_count(&baseline.generate_purge_paths(
+            0.2,
+            0.2,
+            0,
+            &tc,
+            baseline.purge_volume_for(tc.from_tool, tc.to_tool),
+        ));
+        let matrixed_lines = scan_line_count(&matrixed.generate_purge_paths(
+            0.2,
+            0.2,
+            0,
+            &tc,
+            matrixed.purge_volume_for(tc.from_tool, tc.to_tool),
+        ));
 
         assert!(
             matrixed_lines > baseline_lines,
@@ -1246,8 +1404,20 @@ mod tests {
         let grabbed = WipeTower::from_config(&config_with_grab_length(5.0)).expect("valid config");
 
         let tc = tool_change(0, 1);
-        let baseline_pairs = baseline.generate_purge_paths(0.2, 0.2, 0, &tc);
-        let grabbed_pairs = grabbed.generate_purge_paths(0.2, 0.2, 0, &tc);
+        let baseline_pairs = baseline.generate_purge_paths(
+            0.2,
+            0.2,
+            0,
+            &tc,
+            baseline.purge_volume_for(tc.from_tool, tc.to_tool),
+        );
+        let grabbed_pairs = grabbed.generate_purge_paths(
+            0.2,
+            0.2,
+            0,
+            &tc,
+            grabbed.purge_volume_for(tc.from_tool, tc.to_tool),
+        );
 
         let baseline_lines = scan_line_count(&baseline_pairs);
         let grabbed_lines = scan_line_count(&grabbed_pairs);
@@ -1272,8 +1442,20 @@ mod tests {
             WipeTower::from_config(&config_with_grab_and_prime(0.0, 3.0)).expect("valid config");
         let small_grabbed =
             WipeTower::from_config(&config_with_grab_and_prime(1.0, 3.0)).expect("valid config");
-        let baseline_prime = prime_length(&small_baseline.generate_purge_paths(0.2, 0.2, 0, &tc));
-        let grabbed_prime = prime_length(&small_grabbed.generate_purge_paths(0.2, 0.2, 0, &tc));
+        let baseline_prime = prime_length(&small_baseline.generate_purge_paths(
+            0.2,
+            0.2,
+            0,
+            &tc,
+            small_baseline.purge_volume_for(tc.from_tool, tc.to_tool),
+        ));
+        let grabbed_prime = prime_length(&small_grabbed.generate_purge_paths(
+            0.2,
+            0.2,
+            0,
+            &tc,
+            small_grabbed.purge_volume_for(tc.from_tool, tc.to_tool),
+        ));
         assert!(
             grabbed_prime < baseline_prime,
             "grab_length must shorten the prime entity: {} vs {}",

@@ -492,6 +492,380 @@ impl ResolvedConfig {
             .or_else(|| self.filament_density.first())
             .copied()
     }
+
+    /// Effective belt-printer configuration, read from the
+    /// [`ResolvedConfig::extensions`] carrier (ticket 10, P2.1).
+    ///
+    /// The ten P2.1 keys are declared as [`HOST_RUNTIME_KEYS`] rows rather
+    /// than `cli` DSL rows, because `RegionMapIR` interns `ResolvedConfig`
+    /// and a new typed field would change the Postcard layout (the frozen
+    /// 3.0.0 constraint). Registry defaults are seeded into `extensions` at
+    /// resolution time, so an absent key here means the caller bypassed the
+    /// resolver; the defaults below still apply.
+    ///
+    /// A non-zero `build_plate_tilt_x` differing from the effective tilt by
+    /// more than 0.01° is returned as an error naming both keys (P2.4):
+    /// silently picking one would tilt the wrong frame.
+    pub fn belt_config(&self) -> Result<BeltConfig, BeltConfigError> {
+        let mut cfg = parse_belt_config(&|key| self.extensions.get(key))?;
+        if !self.extensions.contains_key("printable_height") {
+            cfg.printable_height = self.printable_height;
+        }
+        Ok(cfg)
+    }
+
+    /// Build a [`BeltConfig`] from a pre-resolution config source map (ticket 10).
+    ///
+    /// Same keys, same defaults and same written defaults as
+    /// [`ResolvedConfig::belt_config`], but for callers that need the belt
+    /// configuration before the resolver has run — notably the forward
+    /// rotation (P2.2), which must be composed into the mesh before
+    /// `resolve_runtime_scopes` bakes per-object heights. Absent keys read as
+    /// the Orca defaults; malformed values are `TypeMismatch` errors naming
+    /// the key, never silently defaulted.
+    pub fn belt_config_from_source(
+        source: &std::collections::HashMap<String, ConfigValue>,
+    ) -> Result<BeltConfig, BeltConfigError> {
+        parse_belt_config(&|key| source.get(key))
+    }
+
+    /// Build a [`BeltConfig`] from any key lookup — for guest modules, whose
+    /// config view is the only carrier they see (`slicer_sdk::belt_floor`).
+    /// Same defaults and validation as [`ResolvedConfig::belt_config`].
+    pub fn belt_config_from_lookup<'a>(
+        get: &dyn Fn(&str) -> Option<&'a ConfigValue>,
+    ) -> Result<BeltConfig, BeltConfigError> {
+        parse_belt_config(get)
+    }
+
+    /// Build an [`crate::ImexConfig`] from this resolved config's extension carrier (ticket 09).
+    pub fn imex_config(&self) -> Result<crate::ImexConfig, crate::ImexError> {
+        crate::imex::parse_imex_config(|key| self.extensions.get(key))
+    }
+
+    /// Build an [`crate::ImexConfig`] from a pre-resolution config source map (ticket 09).
+    pub fn imex_config_from_source(
+        source: &std::collections::HashMap<String, ConfigValue>,
+    ) -> Result<crate::ImexConfig, crate::ImexError> {
+        crate::imex::parse_imex_config(|key| source.get(key))
+    }
+}
+
+/// Parse the ten P2.1 belt keys from a key lookup (ticket 10).
+///
+/// Shared by [`ResolvedConfig::belt_config`] (post-resolution extensions) and
+/// [`ResolvedConfig::belt_config_from_source`] (pre-resolution source map) so
+/// the two paths cannot disagree on defaults or validation.
+fn parse_belt_config<'a>(
+    get: &dyn Fn(&str) -> Option<&'a ConfigValue>,
+) -> Result<BeltConfig, BeltConfigError> {
+    fn carrier(value: &ConfigValue) -> Option<ConfigValue> {
+        match value {
+            ConfigValue::List(items) => items.first().cloned(),
+            _ => Some(value.clone()),
+        }
+    }
+    let bool_of = |key: &str, default: bool| -> Result<bool, BeltConfigError> {
+        match get(key).and_then(carrier) {
+            None => Ok(default),
+            Some(value) => match &value {
+                ConfigValue::Bool(b) => Ok(*b),
+                ConfigValue::Int(0) => Ok(false),
+                ConfigValue::Int(1) => Ok(true),
+                other => Err(BeltConfigError::TypeMismatch {
+                    key: key.to_string(),
+                    expected: "Bool",
+                    actual: variant_name(other).to_string(),
+                }),
+            },
+        }
+    };
+    let float_of = |key: &str, default: f32| -> Result<f32, BeltConfigError> {
+        match get(key).and_then(carrier) {
+            None => Ok(default),
+            Some(value) => match &value {
+                ConfigValue::Float(f) => Ok(*f as f32),
+                ConfigValue::Int(i) => Ok(*i as f32),
+                ConfigValue::String(s) => {
+                    s.trim().parse::<f32>().map_err(|_| BeltConfigError::TypeMismatch {
+                        key: key.to_string(),
+                        expected: "Float",
+                        actual: "String".to_string(),
+                    })
+                }
+                other => Err(BeltConfigError::TypeMismatch {
+                    key: key.to_string(),
+                    expected: "Float",
+                    actual: variant_name(other).to_string(),
+                }),
+            },
+        }
+    };
+    let string_of = |key: &str, default: &str| -> Result<String, BeltConfigError> {
+        match get(key).and_then(carrier) {
+            None => Ok(default.to_string()),
+            Some(value) => match &value {
+                ConfigValue::String(s) => Ok(s.clone()),
+                other => Err(BeltConfigError::TypeMismatch {
+                    key: key.to_string(),
+                    expected: "String",
+                    actual: variant_name(other).to_string(),
+                }),
+            },
+        }
+    };
+
+    let belt_printer = bool_of("belt_printer", false)?;
+    let infinite_y = bool_of("belt_printer_infinite_y", true)?;
+    let rotation_axis = string_of("belt_slice_rotation", "x")?;
+    let rotation_angle = float_of("belt_slice_rotation_angle", 45.0)?;
+    let tilt = float_of("build_plate_tilt_x", 0.0)?;
+    let tilt_y = float_of("build_plate_tilt_y", 0.0)?;
+    let frame_tilt_decouple = bool_of("belt_frame_tilt_decouple", false)?;
+    let frame_tilt_angle = float_of("belt_frame_tilt_angle", 45.0)?;
+    let support_floor_offset = float_of("belt_support_floor_offset", 0.0)?;
+    let purge_tower_enabled = bool_of("belt_purge_tower_enabled", false)?;
+    let purge_tower_width = float_of("belt_purge_tower_width", 35.0)?;
+    let remap_x = string_of("gcode_remap_x", "pos_x")?;
+    let remap_y = string_of("gcode_remap_y", "pos_y")?;
+    let remap_z = string_of("gcode_remap_z", "pos_z")?;
+    let printable_height = float_of("printable_height", 250.0)?;
+    let z_shift = float_of("belt_z_shift", 0.0)?;
+    let extruder_ids = match get("printer_extruder_id") {
+            None => vec![1],
+            Some(ConfigValue::List(items)) => items
+                .iter()
+                .map(|v| match v {
+                    ConfigValue::Int(i) => Ok(*i),
+                    ConfigValue::String(s) => s.trim().parse::<i64>().map_err(|_| {
+                        BeltConfigError::TypeMismatch {
+                            key: "printer_extruder_id".to_string(),
+                            expected: "Int",
+                            actual: "String".to_string(),
+                        }
+                    }),
+                    other => Err(BeltConfigError::TypeMismatch {
+                        key: "printer_extruder_id".to_string(),
+                        expected: "Int",
+                        actual: variant_name(other).to_string(),
+                    }),
+                })
+                .collect::<Result<Vec<i64>, BeltConfigError>>()?,
+            Some(other) => match other {
+                ConfigValue::Int(i) => vec![*i],
+                ConfigValue::String(s) => vec![
+                    s.trim().parse::<i64>().map_err(|_| BeltConfigError::TypeMismatch {
+                        key: "printer_extruder_id".to_string(),
+                        expected: "Int",
+                        actual: "String".to_string(),
+                    })?,
+                ],
+                _ => {
+                    return Err(BeltConfigError::TypeMismatch {
+                        key: "printer_extruder_id".to_string(),
+                        expected: "Int-list",
+                        actual: variant_name(other).to_string(),
+                    })
+                }
+            },
+        };
+
+    validate_belt_config(&BeltConfig {
+        belt_printer,
+        infinite_y,
+        rotation_axis,
+        rotation_angle,
+        tilt,
+        remap_x,
+        remap_y,
+        remap_z,
+        printable_height,
+        extruder_ids,
+        z_shift,
+        tilt_y,
+        frame_tilt_decouple,
+        frame_tilt_angle,
+        support_floor_offset,
+        purge_tower_enabled,
+        purge_tower_width,
+    })
+}
+
+/// Belt-printer configuration resolved for one slice (ticket 10, P2.1/P2.4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BeltConfig {
+    /// `belt_printer`: conveyor-belt build surface.
+    pub belt_printer: bool,
+    /// `belt_printer_infinite_y`: unbounded belt axis.
+    pub infinite_y: bool,
+    /// `belt_slice_rotation`: `none`/`x`/`y`/`z`.
+    pub rotation_axis: String,
+    /// `belt_slice_rotation_angle`: degrees, −180..180.
+    pub rotation_angle: f32,
+    /// `build_plate_tilt_x`: degrees, −89..89; 0 = unset.
+    pub tilt: f32,
+    /// `gcode_remap_x`.
+    pub remap_x: String,
+    /// `gcode_remap_y`.
+    pub remap_y: String,
+    /// `gcode_remap_z`.
+    pub remap_z: String,
+    /// `printable_height`: usable Z in mm (the `rev_*` offset base).
+    pub printable_height: f32,
+    /// `printer_extruder_id`: physical tool id per nozzle.
+    pub extruder_ids: Vec<i64>,
+    /// `belt_z_shift`: host-computed plate-wide slicing-frame lift (mm),
+    /// added after the forward rotation and removed first by `to_machine`.
+    pub z_shift: f32,
+    /// `build_plate_tilt_y`: degrees; 0 = unset.
+    pub tilt_y: f32,
+    /// `belt_frame_tilt_decouple`: drive the machine frame from
+    /// `belt_frame_tilt_angle` instead of the belt angle (expert override).
+    pub frame_tilt_decouple: bool,
+    /// `belt_frame_tilt_angle`: the decoupled machine-frame tilt, degrees.
+    pub frame_tilt_angle: f32,
+    /// `belt_support_floor_offset`: shifts the belt floor the support
+    /// generators trim against, in mm (negative lowers it).
+    pub support_floor_offset: f32,
+    /// `belt_purge_tower_enabled`: generate a belt purge prism beside the parts.
+    pub purge_tower_enabled: bool,
+    /// `belt_purge_tower_width`: width (bed X, mm) of the belt purge prism.
+    pub purge_tower_width: f32,
+}
+
+impl BeltConfig {
+    /// Whether the belt is tilted at all: an X or Y rotation by a non-zero angle.
+    #[must_use]
+    pub fn has_rotation(&self) -> bool {
+        self.rotation_axis != "none" && self.rotation_angle.abs() > 1e-9
+    }
+
+    /// Physical plate tilt `(about X, about Y)` in degrees implied by the
+    /// rotation — upstream `BeltTransformPipeline::physical_tilt`, and exactly
+    /// what the GUI syncs `build_plate_tilt_{x,y}` to. `|angle|` on the rotation
+    /// axis; a Z or no rotation does not tilt the belt.
+    #[must_use]
+    pub fn physical_tilt(&self) -> (f32, f32) {
+        let mag = self.rotation_angle.abs();
+        match self.rotation_axis.as_str() {
+            "x" => (mag, 0.0),
+            "y" => (0.0, mag),
+            _ => (0.0, 0.0),
+        }
+    }
+
+    /// The tilt the machine-frame shear/scale is derived from: the belt angle,
+    /// or `belt_frame_tilt_angle` when decoupled (upstream
+    /// `MachineFrameTransform::init_from_config`).
+    #[must_use]
+    pub fn frame_tilt(&self) -> f32 {
+        if self.frame_tilt_decouple {
+            self.frame_tilt_angle
+        } else {
+            self.rotation_angle
+        }
+    }
+}
+
+/// Belt configuration errors naming the offending key.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BeltConfigError {
+    /// A value arrived in the wrong variant.
+    TypeMismatch {
+        /// The config key.
+        key: String,
+        /// Expected variant name.
+        expected: &'static str,
+        /// Supplied variant name.
+        actual: String,
+    },
+    /// An enum-valued key carries a value outside its accepted set. Without
+    /// this, an unknown remap would silently read as the identity axis and
+    /// print the part in the wrong machine frame.
+    UnknownValue {
+        /// The config key.
+        key: String,
+        /// The rejected value.
+        value: String,
+    },
+    /// A non-zero `build_plate_tilt_x`/`_y` disagrees with the tilt the belt
+    /// rotation implies.
+    TiltMismatch {
+        /// `build_plate_tilt_x` or `build_plate_tilt_y`.
+        key: &'static str,
+        /// The configured value.
+        tilt: f32,
+        /// The belt angle it must match.
+        angle: f32,
+        /// The physical tilt the angle implies on that axis.
+        expected: f32,
+    },
+}
+
+impl std::fmt::Display for BeltConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TypeMismatch { key, expected, actual } => {
+                write!(f, "config key '{key}': expected {expected}, got {actual}")
+            }
+            Self::UnknownValue { key, value } => {
+                write!(f, "config key '{key}': unknown value '{value}'")
+            }
+            Self::TiltMismatch {
+                key,
+                tilt,
+                angle,
+                expected,
+            } => write!(
+                f,
+                "{key}={tilt} disagrees with belt_slice_rotation_angle={angle} (expected {expected}): \
+                 in belt mode the plate tilt is synced to the belt angle"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for BeltConfigError {}
+
+/// P2.4 tilt check. In belt mode the GUI syncs `build_plate_tilt_{x,y}` to the
+/// physical tilt the rotation implies (`|angle|` on the rotation axis, upstream
+/// `physical_tilt`); a non-zero value that disagrees with it by more than 0.01°
+/// is an error naming both keys, never a silent pick. Zero means "unset". The
+/// machine frame follows `frame_tilt()`, which the expert decouple may set
+/// apart from the rotation, so the plate tilt is checked against the rotation,
+/// not the frame (the asset's P2.4.1 wording predates the decouple port).
+fn validate_belt_config(config: &BeltConfig) -> Result<BeltConfig, BeltConfigError> {
+    let enum_checks: [(&str, &str, &[&str]); 4] = [
+        ("belt_slice_rotation", &config.rotation_axis, BELT_ROTATION_AXIS_VALUES),
+        ("gcode_remap_x", &config.remap_x, BELT_REMAP_VALUES),
+        ("gcode_remap_y", &config.remap_y, BELT_REMAP_VALUES),
+        ("gcode_remap_z", &config.remap_z, BELT_REMAP_VALUES),
+    ];
+    for (key, value, accepted) in enum_checks {
+        if !accepted.contains(&value) {
+            return Err(BeltConfigError::UnknownValue {
+                key: key.to_string(),
+                value: value.to_string(),
+            });
+        }
+    }
+    if config.belt_printer {
+        let (expect_x, expect_y) = config.physical_tilt();
+        for (key, tilt, expected) in [
+            ("build_plate_tilt_x", config.tilt, expect_x),
+            ("build_plate_tilt_y", config.tilt_y, expect_y),
+        ] {
+            if tilt.abs() > f32::EPSILON && (tilt - expected).abs() > 0.01 {
+                return Err(BeltConfigError::TiltMismatch {
+                    key,
+                    tilt,
+                    angle: config.rotation_angle,
+                    expected,
+                });
+            }
+        }
+    }
+    Ok(config.clone())
 }
 
 // ── Error and extractor primitives ─────────────────────────────────────────
@@ -961,6 +1335,48 @@ pub fn extract_float_list(
     }
 }
 
+/// Extract a `Vec<i64>` from a `List` of `ConfigValue` entries.
+///
+/// Needed by `printer_extruder_id` (Orca `coInts`): one physical tool id per
+/// nozzle. Each element must be an `Int` (a numeric `String` is coerced, as
+/// Orca serialises list entries as strings). A bare scalar is accepted as a
+/// one-element list, matching `extract_string_list`'s tolerance.
+#[doc(hidden)]
+pub fn extract_int_list(
+    key: &str,
+    value: &ConfigValue,
+) -> Result<Vec<i64>, ConfigResolutionError> {
+    fn element(key: &str, v: &ConfigValue) -> Result<i64, ConfigResolutionError> {
+        match v {
+            ConfigValue::Int(i) => Ok(*i),
+            ConfigValue::String(s) => {
+                s.trim()
+                    .parse::<i64>()
+                    .map_err(|_| ConfigResolutionError::TypeMismatch {
+                        key: key.to_string(),
+                        expected: "Int",
+                        actual: "String".to_string(),
+                    })
+            }
+            ConfigValue::Bool(b) => Ok(i64::from(*b)),
+            other => Err(ConfigResolutionError::TypeMismatch {
+                key: key.to_string(),
+                expected: "Int",
+                actual: variant_name(other),
+            }),
+        }
+    }
+
+    match value {
+        ConfigValue::List(items) => items
+            .iter()
+            .enumerate()
+            .map(|(i, v)| element(&format!("{key}[{i}]"), v))
+            .collect(),
+        other => element(key, other).map(|v| vec![v]),
+    }
+}
+
 /// Extract a single `f32` from a scalar, or from the first entry of an Orca
 /// `coFloats` list.
 ///
@@ -1404,6 +1820,14 @@ pub const WHOLE_PRINT_ONLY_SCOPES: &[&str] = &[
 /// else below object scope.
 pub const TOOL_CAPABLE_SCOPES: &[&str] = &["object", "layer_range", "modifier", "paint_semantic"];
 
+/// Accepted `gcode_remap_*` values (Orca's `RemapAxis` enum spelling).
+pub const BELT_REMAP_VALUES: &[&str] = &[
+    "pos_x", "pos_y", "pos_z", "neg_x", "neg_y", "neg_z", "rev_x", "rev_y", "rev_z",
+];
+
+/// Accepted `belt_slice_rotation` values (Orca's `BeltRotationAxis` spelling).
+pub const BELT_ROTATION_AXIS_VALUES: &[&str] = &["none", "x", "y", "z"];
+
 /// Static config keys read directly by host runtime code.
 ///
 /// The first three rows predate packet 06; the remaining rows are the
@@ -1733,6 +2157,291 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
     },
+    // Belt-printer keys (ticket 10, P2.1).  Carried in `extensions` rather than
+    // as typed fields for the same frozen-fixture reason as `resolution` and
+    // `filament_max_volumetric_speed`: `RegionMapIR` interns `ResolvedConfig`,
+    // so a new typed field would change the Postcard layout. All are
+    // machine-frame keys, hence WHOLE_PRINT_ONLY_SCOPES.
+    HostRuntimeKey {
+        key: "belt_printer",
+        field_type: "bool",
+        scope: SCOPE_PRINTER,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "belt_printer_infinite_y",
+        field_type: "bool",
+        scope: SCOPE_PRINTER,
+        default: Some("true"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "belt_slice_rotation",
+        field_type: "string",
+        scope: SCOPE_PRINTER,
+        default: Some("x"),
+        meta: HostKeyMeta {
+            values: BELT_ROTATION_AXIS_VALUES,
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "belt_slice_rotation_angle",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("45"),
+        meta: HostKeyMeta {
+            max: Some(180.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "build_plate_tilt_x",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("0"),
+        meta: HostKeyMeta {
+            max: Some(89.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "gcode_remap_x",
+        field_type: "string",
+        scope: SCOPE_PRINTER,
+        default: Some("pos_x"),
+        meta: HostKeyMeta {
+            values: BELT_REMAP_VALUES,
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "gcode_remap_y",
+        field_type: "string",
+        scope: SCOPE_PRINTER,
+        default: Some("pos_y"),
+        meta: HostKeyMeta {
+            values: BELT_REMAP_VALUES,
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "gcode_remap_z",
+        field_type: "string",
+        scope: SCOPE_PRINTER,
+        default: Some("pos_z"),
+        meta: HostKeyMeta {
+            values: BELT_REMAP_VALUES,
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "printer_extruder_id",
+        field_type: "int-list",
+        scope: SCOPE_PRINTER,
+        default: Some("1"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    // Ticket 10 reopen: the belt keys upstream defines beyond the P2.1 table.
+    HostRuntimeKey {
+        key: "build_plate_tilt_y",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("0"),
+        meta: HostKeyMeta {
+            max: Some(89.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "belt_frame_tilt_decouple",
+        field_type: "bool",
+        scope: SCOPE_PRINTER,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "belt_purge_tower_enabled",
+        field_type: "bool",
+        scope: SCOPE_PRINTER,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "belt_purge_tower_width",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("35"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "belt_purge_tower_object",
+        field_type: "bool",
+        scope: SCOPE_PRINTER,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "belt_support_floor_offset",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("0"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "belt_frame_tilt_angle",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("45"),
+        meta: HostKeyMeta {
+            max: Some(89.9),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    // Host-computed, never user-set: the plate-wide lift that puts the lowest
+    // belt-floor point under the rotated scene at slicing Z = 0 (ticket 10).
+    // `run_slice_shared` writes it into the config source after the forward
+    // rotation so every consumer — the emitter's back-transform and the
+    // belt-floor-aware modules — reads the one value. Omitted from the
+    // CONFIG_BLOCK like `thumbnail_path`: it describes this slice, not a setting.
+    HostRuntimeKey {
+        key: "belt_z_shift",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("0"),
+        meta: HostKeyMeta {
+            description: Some(
+                "Host-computed slicing-frame lift for belt printers; not a user setting.",
+            ),
+            omit_from_config_block: true,
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    // IMEX / iXex multi-gantry printer keys (ticket 09, P1.1). Carried in
+    // `extensions` for the same frozen-fixture reason as the belt keys; all
+    // are printer-scoped machine-frame keys. `printer_extruder_id` is shared
+    // with belt and declared above.
+    HostRuntimeKey {
+        key: "is_imex",
+        field_type: "bool",
+        scope: SCOPE_PRINTER,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "imex_gantry_count",
+        field_type: "int",
+        scope: SCOPE_PRINTER,
+        default: Some("1"),
+        meta: HostKeyMeta {
+            min: Some(1.0),
+            max: Some(2.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "imex_tools_per_gantry",
+        field_type: "int",
+        scope: SCOPE_PRINTER,
+        default: Some("2"),
+        meta: HostKeyMeta {
+            min: Some(1.0),
+            max: Some(4.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "imex_tool_layout",
+        field_type: "string",
+        scope: SCOPE_PRINTER,
+        default: Some("front-left"),
+        meta: HostKeyMeta {
+            values: crate::imex::IMEX_TOOL_LAYOUT_VALUES,
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "imex_nozzle_clearance_x",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("30.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "imex_mode_names",
+        field_type: "string-list",
+        scope: SCOPE_PRINTER,
+        default: Some(""),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "imex_mode_active_tools",
+        field_type: "string-list",
+        scope: SCOPE_PRINTER,
+        default: Some(""),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
+    HostRuntimeKey {
+        key: "imex_mode_gcodes",
+        field_type: "string-list",
+        scope: SCOPE_PRINTER,
+        default: Some(""),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+    },
 ];
 
 /// Maps a declared Rust field type onto the config-schema wire vocabulary and
@@ -1781,6 +2490,18 @@ impl HostWireField for Vec<String> {
     const WIRE_TYPE: &'static str = "string-list";
     fn wire_default(&self) -> Option<String> {
         Some(self.join(","))
+    }
+}
+
+impl HostWireField for Vec<i64> {
+    const WIRE_TYPE: &'static str = "int-list";
+    fn wire_default(&self) -> Option<String> {
+        Some(
+            self.iter()
+                .map(|v| v.to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+        )
     }
 }
 
@@ -1926,6 +2647,16 @@ impl HostMapField for Vec<String> {
         Some(ConfigValue::List(
             self.iter()
                 .map(|value| ConfigValue::String(value.clone()))
+                .collect(),
+        ))
+    }
+}
+
+impl HostMapField for Vec<i64> {
+    fn to_config_value(&self) -> Option<ConfigValue> {
+        Some(ConfigValue::List(
+            self.iter()
+                .map(|value| ConfigValue::Int(*value))
                 .collect(),
         ))
     }
@@ -4393,6 +5124,7 @@ mod config_map_parity_tests {
         assert_eq!(
             omitted,
             [
+                "belt_z_shift",
                 "mmu_segmented_region_interlocking_beam",
                 "mmu_segmented_region_interlocking_depth",
                 "mmu_segmented_region_max_width",
@@ -4442,6 +5174,33 @@ mod scope_eligibility_tests {
         "wall_generator",
         "gcode_add_line_number",
         "post_process",
+        // Ticket 10 (P2.1) belt-printer keys (HOST_RUNTIME_KEYS rows).
+        "belt_printer",
+        "belt_printer_infinite_y",
+        "belt_slice_rotation",
+        "belt_slice_rotation_angle",
+        "build_plate_tilt_x",
+        "gcode_remap_x",
+        "gcode_remap_y",
+        "gcode_remap_z",
+        "printer_extruder_id",
+        "build_plate_tilt_y",
+        "belt_frame_tilt_decouple",
+        "belt_purge_tower_enabled",
+        "belt_purge_tower_width",
+        "belt_purge_tower_object",
+        "belt_support_floor_offset",
+        "belt_frame_tilt_angle",
+        "belt_z_shift",
+        // Ticket 09 (P1.1) IMEX multi-gantry keys (HOST_RUNTIME_KEYS rows).
+        "is_imex",
+        "imex_gantry_count",
+        "imex_tools_per_gantry",
+        "imex_tool_layout",
+        "imex_nozzle_clearance_x",
+        "imex_mode_names",
+        "imex_mode_active_tools",
+        "imex_mode_gcodes",
     ];
 
     /// AC-1 tool-capable host keys (the module-only `nozzle_diameter` is
@@ -4538,6 +5297,260 @@ mod scope_eligibility_tests {
             assert_eq!(
                 SPEED_DENIED_SCOPES[index], WHOLE_PRINT_ONLY_SCOPES,
                 "speed {key} must deny object/layer_range/modifier/paint_semantic/tool"
+            );
+        }
+    }
+}
+
+/// P0.2 schema regression (ticket 12) + P2.1 belt-key presence (ticket 10).
+///
+/// `module config-schema`'s `host[]` array is built from three declaration
+/// channels: the DSL rows, the speed table, and [`HOST_RUNTIME_KEYS`]. The
+/// belt keys ride the third channel (frozen-fixture constraint), so this test
+/// queries all three the way `build_host_key_entries` does, and asserts the
+/// presence, wire type, default and scope of every belt key in the P2.1
+/// table. All ten are `printer`-scoped machine-frame keys.
+#[cfg(test)]
+mod belt_schema_tests {
+    use super::*;
+
+    /// (key, field_type, default) per the P2.1 table.
+    const BELT_KEYS: &[(&str, &str, Option<&str>)] = &[
+        ("belt_printer", "bool", Some("false")),
+        ("belt_printer_infinite_y", "bool", Some("true")),
+        ("belt_slice_rotation", "string", Some("x")),
+        ("belt_slice_rotation_angle", "float", Some("45")),
+        ("build_plate_tilt_x", "float", Some("0")),
+        ("gcode_remap_x", "string", Some("pos_x")),
+        ("gcode_remap_y", "string", Some("pos_y")),
+        ("gcode_remap_z", "string", Some("pos_z")),
+        ("printable_height", "float", Some("250")),
+        ("printer_extruder_id", "int-list", Some("1")),
+        ("build_plate_tilt_y", "float", Some("0")),
+        ("belt_frame_tilt_decouple", "bool", Some("false")),
+        ("belt_purge_tower_enabled", "bool", Some("false")),
+        ("belt_purge_tower_width", "float", Some("35")),
+        ("belt_purge_tower_object", "bool", Some("false")),
+        ("belt_support_floor_offset", "float", Some("0")),
+        ("belt_frame_tilt_angle", "float", Some("45")),
+        ("belt_z_shift", "float", Some("0")),
+    ];
+
+    fn belt_row(key: &str) -> (String, String, Option<String>, String, &'static [&'static str]) {
+        // Channel order matches build_host_key_entries: DSL rows first, then
+        // runtime rows; first declaration wins.
+        for row in ResolvedConfig::host_config_keys() {
+            if row.key == key {
+                return (
+                    row.field_type.to_string(),
+                    row.scope.to_string(),
+                    row.default,
+                    row.key.to_string(),
+                    row.denied_scopes,
+                );
+            }
+        }
+        for row in HOST_RUNTIME_KEYS {
+            if row.key == key {
+                return (
+                    row.field_type.to_string(),
+                    row.scope.to_string(),
+                    row.default.map(str::to_string),
+                    row.key.to_string(),
+                    row.denied_scopes,
+                );
+            }
+        }
+        panic!("{key} is not declared on any host channel");
+    }
+
+    #[test]
+    fn host_schema_declares_every_belt_key_with_type_default_and_scope() {
+        for (key, field_type, default) in BELT_KEYS {
+            let (ty, scope, dflt, name, denied) = belt_row(key);
+            assert_eq!(ty, *field_type, "{key} wire type must match the P2.1 table");
+            assert_eq!(
+                dflt.as_deref(),
+                *default,
+                "{key} default must match the P2.1 table"
+            );
+            let expected_scope = if *key == "printable_height" {
+                SCOPE_PRINT
+            } else {
+                SCOPE_PRINTER
+            };
+            assert_eq!(scope, expected_scope, "{name} scope mismatch");
+            if *key != "printable_height" {
+                assert_eq!(
+                    denied, WHOLE_PRINT_ONLY_SCOPES,
+                    "{name} is a machine-frame key and must deny the narrower scopes"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn belt_defaults_read_through_belt_config() {
+        let cfg = ResolvedConfig::default();
+        let belt = cfg.belt_config().expect("defaults must resolve");
+        assert!(!belt.belt_printer, "belt_printer defaults to false");
+        assert!(belt.infinite_y, "belt_printer_infinite_y defaults to true");
+        assert_eq!(belt.rotation_axis, "x");
+        assert_eq!(belt.rotation_angle, 45.0);
+        assert_eq!(belt.tilt, 0.0);
+        assert_eq!(belt.remap_x, "pos_x");
+        assert_eq!(belt.remap_y, "pos_y");
+        assert_eq!(belt.remap_z, "pos_z");
+        assert_eq!(belt.printable_height, 250.0);
+        assert_eq!(belt.extruder_ids, vec![1]);
+    }
+
+    #[test]
+    fn belt_values_read_through_extension_carrier() {
+        let mut cfg = ResolvedConfig::default();
+        cfg.extensions.insert("belt_printer".into(), ConfigValue::Bool(true));
+        cfg.extensions
+            .insert("belt_slice_rotation".into(), ConfigValue::String("x".into()));
+        cfg.extensions
+            .insert("gcode_remap_x".into(), ConfigValue::String("rev_x".into()));
+        cfg.extensions.insert(
+            "printer_extruder_id".into(),
+            ConfigValue::List(vec![ConfigValue::Int(1), ConfigValue::String("2".into())]),
+        );
+        let belt = cfg.belt_config().expect("authored values must resolve");
+        assert!(belt.belt_printer);
+        assert_eq!(belt.rotation_axis, "x");
+        assert_eq!(belt.remap_x, "rev_x");
+        assert_eq!(belt.extruder_ids, vec![1, 2]);
+    }
+
+    #[test]
+    fn tilt_mismatch_is_an_error_naming_both_keys() {
+        let mut cfg = ResolvedConfig::default();
+        cfg.extensions.insert("belt_printer".into(), ConfigValue::Bool(true));
+        cfg.extensions.insert("build_plate_tilt_x".into(), ConfigValue::Float(44.0));
+        let err = cfg
+            .belt_config()
+            .expect_err("tilt 44 with angle 45 must be refused");
+        assert_eq!(
+            err,
+            BeltConfigError::TiltMismatch {
+                key: "build_plate_tilt_x",
+                tilt: 44.0,
+                angle: 45.0,
+                expected: 45.0,
+            }
+        );
+        let message = err.to_string();
+        assert!(
+            message.contains("build_plate_tilt_x") && message.contains("belt_slice_rotation_angle"),
+            "the error must name both keys, got: {message}"
+        );
+    }
+
+    #[test]
+    fn unknown_remap_or_axis_is_refused_by_name() {
+        for (key, value) in [("gcode_remap_y", "pos_w"), ("belt_slice_rotation", "xy")] {
+            let mut cfg = ResolvedConfig::default();
+            cfg.extensions.insert(key.into(), ConfigValue::String(value.into()));
+            let err = cfg.belt_config().expect_err("an unknown enum value must not read as identity");
+            assert_eq!(
+                err,
+                BeltConfigError::UnknownValue {
+                    key: key.into(),
+                    value: value.into()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn plate_tilt_is_checked_against_the_physical_tilt() {
+        let cfg_with = |pairs: &[(&str, ConfigValue)]| {
+            let mut cfg = ResolvedConfig::default();
+            cfg.extensions.insert("belt_printer".into(), ConfigValue::Bool(true));
+            for (k, v) in pairs {
+                cfg.extensions.insert((*k).into(), v.clone());
+            }
+            cfg.belt_config()
+        };
+        // A negative belt angle: the GUI syncs the tilt to |angle|.
+        assert!(cfg_with(&[
+            ("belt_slice_rotation_angle", ConfigValue::Float(-45.0)),
+            ("build_plate_tilt_x", ConfigValue::Float(45.0)),
+        ])
+        .is_ok());
+        // A Y-axis belt: tilt_y carries the tilt, tilt_x must stay unset.
+        assert!(cfg_with(&[
+            ("belt_slice_rotation", ConfigValue::String("y".into())),
+            ("build_plate_tilt_y", ConfigValue::Float(45.0)),
+        ])
+        .is_ok());
+        let err = cfg_with(&[
+            ("belt_slice_rotation", ConfigValue::String("y".into())),
+            ("build_plate_tilt_x", ConfigValue::Float(45.0)),
+        ])
+        .expect_err("an X tilt on a Y-axis belt is stale");
+        assert!(err.to_string().contains("build_plate_tilt_x"), "{err}");
+        // The decouple moves the machine frame, not the plate tilt.
+        let cfg = cfg_with(&[
+            ("belt_frame_tilt_decouple", ConfigValue::Bool(true)),
+            ("belt_frame_tilt_angle", ConfigValue::Float(40.0)),
+            ("build_plate_tilt_x", ConfigValue::Float(45.0)),
+        ])
+        .expect("plate tilt follows the rotation");
+        assert_eq!(cfg.frame_tilt(), 40.0);
+    }
+
+    #[test]
+    fn belt_z_shift_reads_from_the_host_carrier() {
+        let mut cfg = ResolvedConfig::default();
+        cfg.extensions.insert("belt_z_shift".into(), ConfigValue::Float(12.5));
+        assert_eq!(cfg.belt_config().expect("valid").z_shift, 12.5);
+        assert_eq!(ResolvedConfig::default().belt_config().expect("valid").z_shift, 0.0);
+    }
+
+    #[test]
+    fn zero_tilt_follows_the_belt_angle() {
+        let mut cfg = ResolvedConfig::default();
+        cfg.extensions.insert("belt_printer".into(), ConfigValue::Bool(true));
+        let belt = cfg.belt_config().expect("unset tilt follows the belt angle");
+        assert_eq!(belt.tilt, 0.0);
+    }
+}
+
+/// Ticket 09 (P0.2 / P1.1): every IMEX host key plus `printer_extruder_id` is
+/// declared on the host channel with its P1.1 wire type, default, and `printer`
+/// scope.
+#[cfg(test)]
+mod imex_schema_tests {
+    use super::*;
+
+    const IMEX_KEYS: &[(&str, &str, Option<&str>)] = &[
+        ("is_imex", "bool", Some("false")),
+        ("imex_gantry_count", "int", Some("1")),
+        ("imex_tools_per_gantry", "int", Some("2")),
+        ("imex_tool_layout", "string", Some("front-left")),
+        ("imex_nozzle_clearance_x", "float", Some("30.0")),
+        ("imex_mode_names", "string-list", Some("")),
+        ("imex_mode_active_tools", "string-list", Some("")),
+        ("imex_mode_gcodes", "string-list", Some("")),
+        ("printer_extruder_id", "int-list", Some("1")),
+    ];
+
+    #[test]
+    fn host_schema_declares_every_imex_key_with_type_default_and_scope() {
+        for (key, field_type, default) in IMEX_KEYS {
+            let row = HOST_RUNTIME_KEYS
+                .iter()
+                .find(|r| r.key == *key)
+                .unwrap_or_else(|| panic!("{key} is not declared in HOST_RUNTIME_KEYS"));
+            assert_eq!(row.field_type, *field_type, "{key} wire type mismatch");
+            assert_eq!(row.default, *default, "{key} default mismatch");
+            assert_eq!(row.scope, SCOPE_PRINTER, "{key} scope must be printer");
+            assert_eq!(
+                row.denied_scopes, WHOLE_PRINT_ONLY_SCOPES,
+                "{key} must deny narrower scopes"
             );
         }
     }

@@ -90,6 +90,9 @@ pub struct DefaultGCodeSerializer {
     manual_filament_change: bool,
     /// Decimal places for XYZ coordinate values in serialized GCode (default 3).
     gcode_xy_decimals: u32,
+    /// Optional IMEX mode activation G-code emitted once before
+    /// `machine_start_gcode` and the first `T<n>` (ticket 09, P1.2).
+    imex_mode_gcode: Option<String>,
 }
 
 impl DefaultGCodeSerializer {
@@ -118,7 +121,15 @@ impl DefaultGCodeSerializer {
             support_line_width: 0.4,
             manual_filament_change: false,
             gcode_xy_decimals: 3,
+            imex_mode_gcode: None,
         }
+    }
+
+    /// Sets the IMEX mode activation G-code emitted once before
+    /// `machine_start_gcode` and the first `T<n>` (ticket 09, P1.2).
+    pub fn with_imex_mode_gcode(mut self, gcode: Option<String>) -> Self {
+        self.imex_mode_gcode = gcode.filter(|s| !s.trim().is_empty());
+        self
     }
 
     /// Sets the G-code dialect used for flavor-specific commands.
@@ -1064,10 +1075,13 @@ impl DefaultGCodeSerializer {
     /// Coarse chunk size (commands/chunk) to amortize Rayon wakeup and keep CPU overhead negligible.
     const PARALLEL_CHUNK_SIZE: usize = 32_768;
 
-    /// Compute the exact `e_accumulator` value at `commands[start]` in relative-E mode
-    /// by scanning backward to the nearest absolute-E anchor (`Move { e: Some(_) }` or
-    /// `Raw` `G92 E<val>`) and replaying any subsequent `Retract`/`Unretract` deltas in
-    /// original forward order so floating-point rounding is 0-ULP bit-identical to serial.
+    /// Compute the exact `e_accumulator` value at `commands[start]` in either
+    /// extrusion mode by scanning backward to the nearest absolute-E anchor
+    /// (`Move { e: Some(_) }` or `Raw` `G92 E<val>`) and replaying any subsequent
+    /// `Retract`/`Unretract` deltas in original forward order so floating-point
+    /// rounding is 0-ULP bit-identical to serial. Absolute mode needs this too:
+    /// a retract/unretract emits the updated absolute position, which depends on
+    /// everything before the chunk.
     fn seed_e_accumulator(commands: &[GCodeCommand], start: usize) -> f64 {
         let mut trailing_deltas: Vec<f64> = Vec::new();
         let mut base = 0.0_f64;
@@ -1146,7 +1160,10 @@ impl DefaultGCodeSerializer {
                             push_fixed_e5(output, delta);
                             e_accumulator = abs_e;
                         } else {
+                            // Absolute mode emits absolute positions, so the
+                            // accumulator tracks the last emitted absolute E.
                             push_fixed_e5_f32(output, *e_val);
+                            e_accumulator = *e_val as f64;
                         }
                     }
                     if let Some(f_val) = f {
@@ -1161,15 +1178,20 @@ impl DefaultGCodeSerializer {
                     mode,
                 } => match mode {
                     slicer_ir::RetractMode::Gcode => {
-                        output.push_str("G1 E-");
                         if self.relative {
+                            output.push_str("G1 E-");
                             push_fixed_e5_f32(output, *length);
                             output.push_str(" F");
                             push_fixed_trimmed(output, *speed, 4);
                             output.push('\n');
                             e_accumulator -= *length as f64;
                         } else {
-                            push_fixed_trimmed(output, *length, 4);
+                            // Absolute mode: the documented contract is an
+                            // absolute E position, never a bare delta. Update
+                            // the accumulator first, then emit its new value.
+                            e_accumulator -= *length as f64;
+                            output.push_str("G1 E");
+                            push_fixed_e5_f32(output, e_accumulator as f32);
                             output.push_str(" F");
                             push_fixed_trimmed(output, *speed, 4);
                             output.push('\n');
@@ -1185,15 +1207,17 @@ impl DefaultGCodeSerializer {
                     mode,
                 } => match mode {
                     slicer_ir::RetractMode::Gcode => {
-                        output.push_str("G1 E");
                         if self.relative {
+                            output.push_str("G1 E");
                             push_fixed_e5_f32(output, *length);
                             output.push_str(" F");
                             push_fixed_trimmed(output, *speed, 4);
                             output.push('\n');
                             e_accumulator += *length as f64;
                         } else {
-                            push_fixed_trimmed(output, *length, 4);
+                            e_accumulator += *length as f64;
+                            output.push_str("G1 E");
+                            push_fixed_e5_f32(output, e_accumulator as f32);
                             output.push_str(" F");
                             push_fixed_trimmed(output, *speed, 4);
                             output.push('\n');
@@ -1204,10 +1228,11 @@ impl DefaultGCodeSerializer {
                     }
                 },
                 GCodeCommand::Raw { text } => {
-                    if self.relative {
-                        if let Some(val) = parse_g92_e(text) {
-                            e_accumulator = val;
-                        }
+                    // `G92 E<value>` redefines the absolute E position, so it
+                    // resets the accumulator in both extrusion modes. The
+                    // accumulator is unchanged when no E token parses.
+                    if let Some(val) = parse_g92_e(text) {
+                        e_accumulator = val;
                     }
                     output.push_str(text);
                     output.push('\n');
@@ -1289,12 +1314,30 @@ impl GCodeSerializer for DefaultGCodeSerializer {
             self.support_line_width,
         );
 
+        let imex_prefix = self
+            .imex_mode_gcode
+            .as_deref()
+            .map(|s| {
+                let mut block = String::with_capacity(s.len() + 2);
+                for line in s.lines() {
+                    let trimmed = line.trim_end();
+                    if !trimmed.is_empty() {
+                        block.push_str(trimmed);
+                        block.push('\n');
+                    }
+                }
+                block
+            })
+            .unwrap_or_default();
+
         let commands = &gcode_ir.commands;
         if commands.len() < Self::PARALLEL_THRESHOLD {
-            let mut output =
-                String::with_capacity(header.len() + widths.len() + commands.len() * 44);
+            let mut output = String::with_capacity(
+                header.len() + widths.len() + imex_prefix.len() + commands.len() * 44,
+            );
             output.push_str(&header);
             output.push_str(&widths);
+            output.push_str(&imex_prefix);
             self.serialize_commands_chunk(commands, 0.0, &mut output);
             return Ok(output);
         }
@@ -1306,7 +1349,11 @@ impl GCodeSerializer for DefaultGCodeSerializer {
             .par_iter()
             .map(|&start| {
                 let end = (start + Self::PARALLEL_CHUNK_SIZE).min(commands.len());
-                let seed = if self.relative && start > 0 {
+                // Both modes carry a running E position: relative mode needs
+                // the last absolute anchor to emit deltas, and absolute mode
+                // needs it because a retract/unretract emits the updated
+                // absolute position.
+                let seed = if start > 0 {
                     Self::seed_e_accumulator(commands, start)
                 } else {
                     0.0
@@ -1317,11 +1364,14 @@ impl GCodeSerializer for DefaultGCodeSerializer {
             })
             .collect();
 
-        let total_len: usize =
-            header.len() + widths.len() + chunk_strings.iter().map(String::len).sum::<usize>();
+        let total_len: usize = header.len()
+            + widths.len()
+            + imex_prefix.len()
+            + chunk_strings.iter().map(String::len).sum::<usize>();
         let mut output = String::with_capacity(total_len);
         output.push_str(&header);
         output.push_str(&widths);
+        output.push_str(&imex_prefix);
         for chunk in chunk_strings {
             output.push_str(&chunk);
         }

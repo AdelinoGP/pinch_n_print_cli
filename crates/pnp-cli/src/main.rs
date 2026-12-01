@@ -26,6 +26,7 @@ static ALLOC: slicer_runtime::report::AccountingAllocator<mimalloc::MiMalloc> =
     slicer_runtime::report::AccountingAllocator::new(mimalloc::MiMalloc);
 
 mod helpers_cmd;
+mod plugin_cmd;
 mod support_preview;
 mod visual_debug;
 
@@ -173,6 +174,37 @@ enum Cmd {
     Dag {
         #[command(subcommand)]
         action: DagCmd,
+    },
+    /// Wasm plugin commands (page-data bridge)
+    Plugin {
+        #[command(subcommand)]
+        action: PluginCmd,
+    },
+}
+
+// ---------------------------------------------------------------------------
+// Plugin subcommands
+// ---------------------------------------------------------------------------
+
+#[derive(Subcommand)]
+enum PluginCmd {
+    /// Invoke a plugin's `slicer:plugin-pages/pages.page-data` export and print its JSON to stdout.
+    PageData {
+        /// Directory to search for plugin modules. May be repeated.
+        #[arg(long = "module-dir", value_name = "PATH")]
+        module_dir: Vec<PathBuf>,
+        /// Disable the platform default module search paths.
+        #[arg(long = "no-default-module-paths")]
+        no_default_module_paths: bool,
+        /// Reverse-domain module ID (e.g. `com.example.gcode-stamp`).
+        #[arg(long = "module", value_name = "MODULE_ID")]
+        module: String,
+        /// Page ID declared in the plugin's `[[pages]]`.
+        #[arg(long = "page", value_name = "PAGE_ID")]
+        page: String,
+        /// JSON request payload (default `{}`; max 64 KiB).
+        #[arg(long = "request", value_name = "JSON", default_value = "{}")]
+        request: String,
     },
 }
 
@@ -722,6 +754,16 @@ fn main() {
                     config_overrides.insert(key, value);
                 }
             }
+            // Seed `<plate>` metadata from `Metadata/model_settings.config` (ticket 09, P1.0).
+            // Plate metadata overrides project-level defaults, while explicit `--config` wins over both.
+            if let Some(plate_meta) = slicer_model_io::read_3mf_plate_metadata(&model) {
+                for (key, value) in plate_meta {
+                    if key == "thumbnail_path" {
+                        continue;
+                    }
+                    config_overrides.insert(key, slicer_ir::ConfigValue::String(value));
+                }
+            }
             let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let signal_cancel_flag = cancel_flag.clone();
             if let Err(e) = ctrlc::set_handler(move || {
@@ -1040,6 +1082,27 @@ fn main() {
                 print_json(&run_dag_claims(&producers));
             }
         },
+        // ── plugin ─────────────────────────────────────────────────────────
+        Cmd::Plugin { action } => match action {
+            PluginCmd::PageData {
+                module_dir,
+                no_default_module_paths,
+                module,
+                page,
+                request,
+            } => {
+                if let Err(err) = plugin_cmd::run_plugin_page_data(
+                    &module_dir,
+                    no_default_module_paths,
+                    &module,
+                    &page,
+                    &request,
+                ) {
+                    eprintln!("error: {err}");
+                    std::process::exit(1);
+                }
+            }
+        },
     }
 }
 
@@ -1094,7 +1157,7 @@ fn place_model_on_bed(
             object.world_z_extent = extent;
         }
     }
-    warn_if_off_bed(&mesh, &bed_shape);
+    warn_if_off_bed(&mesh, &bed_shape, belt_infinite_y(config_path));
     mesh
 }
 
@@ -1105,8 +1168,15 @@ fn place_model_on_bed(
 /// silently and prints off the bed. Warn rather than fail: `bed_shape` falls
 /// back to a 250 x 250 default when unconfigured, and refusing to slice on an
 /// unconfigured bed would be worse than printing a warning.
-fn warn_if_off_bed(mesh: &slicer_ir::MeshIR, bed_shape: &[f64]) {
+///
+/// On a belt printer with `belt_printer_infinite_y` the belt direction (bed Y)
+/// is unbounded, so only an X overflow is reported.
+fn warn_if_off_bed(mesh: &slicer_ir::MeshIR, bed_shape: &[f64], infinite_y: bool) {
     if let Some((over_x, over_y)) = slicer_model_io::bed_overflow_mm(mesh, bed_shape) {
+        let over_y = if infinite_y { 0.0 } else { over_y };
+        if over_x <= 0.0 && over_y <= 0.0 {
+            return;
+        }
         eprintln!(
             "warning: model extends past the print bed by {over_x:.2} mm in X and              {over_y:.2} mm in Y; slicing anyway, but the print will not fit"
         );
@@ -1134,6 +1204,25 @@ fn parse_printable_area(value: &serde_json::Value) -> Option<Vec<f64>> {
         }
     }
     Some(out)
+}
+
+/// Whether the `--config` JSON selects a belt printer with an unbounded belt
+/// axis (`belt_printer` and `belt_printer_infinite_y`, the latter defaulting
+/// to `true` as in Orca).
+fn belt_infinite_y(config_path: Option<&std::path::Path>) -> bool {
+    let Some(value) = config_path
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+    else {
+        return false;
+    };
+    let flag = |key: &str, default: bool| match value.get(key) {
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(serde_json::Value::Number(n)) => n.as_f64().is_some_and(|v| v != 0.0),
+        Some(serde_json::Value::String(s)) => s == "1" || s == "true",
+        _ => default,
+    };
+    flag("belt_printer", false) && flag("belt_printer_infinite_y", true)
 }
 
 /// `printable_area` from the `--config` JSON, falling back to the resolved default.
@@ -1419,6 +1508,46 @@ mod scad_placement_tests {
         assert!(
             (extent.0 - 0.0).abs() <= EPS_MM && (extent.1 - 8.0).abs() <= EPS_MM,
             "cached world_z_extent must follow placement: expected (0, 8), got {extent:?}"
+        );
+    }
+
+    #[test]
+    fn scad_placement_refreshes_build_volume_to_world_union() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let scad = write_fixture(dir.path(), "two_body.scad", TWO_BODY);
+        let unplaced = load_scad(&scad);
+        let unplaced_box = unplaced.build_volume;
+
+        let placed = place_model_on_bed(unplaced, &scad, None);
+        let (min, max) = mesh_aabb(&placed);
+        let bv_min = [
+            placed.build_volume.min.x,
+            placed.build_volume.min.y,
+            placed.build_volume.min.z,
+        ];
+        let bv_max = [
+            placed.build_volume.max.x,
+            placed.build_volume.max.y,
+            placed.build_volume.max.z,
+        ];
+
+        for axis in 0..3 {
+            assert!(
+                (bv_min[axis] - min[axis]).abs() <= EPS_MM,
+                "placed build_volume.min[{axis}] must follow the world geometry: expected {} got {}",
+                min[axis],
+                bv_min[axis]
+            );
+            assert!(
+                (bv_max[axis] - max[axis]).abs() <= EPS_MM,
+                "placed build_volume.max[{axis}] must follow the world geometry: expected {} got {}",
+                max[axis],
+                bv_max[axis]
+            );
+        }
+        assert_ne!(
+            placed.build_volume, unplaced_box,
+            "the consumer path must refresh build_volume after placement, not keep the loaded box"
         );
     }
 

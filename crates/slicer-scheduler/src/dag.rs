@@ -303,6 +303,9 @@ pub fn build_intra_stage_dag(
         .map(|module_id| (module_id, BTreeMap::new()))
         .collect();
 
+    let is_postpass_filter_stage =
+        stage == "PostPass::GCodePostProcess" || stage == "PostPass::TextPostProcess";
+
     for writer in &stage_producers {
         for reader in &stage_producers {
             if writer.id() == reader.id() {
@@ -310,6 +313,26 @@ pub fn build_intra_stage_dag(
             }
             for written_path in writer.ir_writes() {
                 if reader.ir_reads().contains(written_path) {
+                    // Sequential post-process filter stages (PostPass::GCodePostProcess /
+                    // PostPass::TextPostProcess) allow multiple modules to read and write
+                    // the same stream IR (e.g. `com.core.machine-gcode-emit` followed by
+                    // external Wasm plugins). Emit a single directed chain edge (core
+                    // modules first, then lexical by module ID) instead of a mutual 2-cycle.
+                    if is_postpass_filter_stage
+                        && reader.ir_writes().contains(written_path)
+                        && writer.ir_reads().contains(written_path)
+                    {
+                        let writer_is_core = writer.id().starts_with("com.core.");
+                        let reader_is_core = reader.id().starts_with("com.core.");
+                        let writer_first = match (writer_is_core, reader_is_core) {
+                            (true, false) => true,
+                            (false, true) => false,
+                            _ => writer.id() < reader.id(),
+                        };
+                        if !writer_first {
+                            continue;
+                        }
+                    }
                     let reason = EdgeReason::IrWriteRead {
                         writer_path: written_path.clone(),
                     };

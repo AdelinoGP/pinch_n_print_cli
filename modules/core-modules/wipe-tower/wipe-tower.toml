@@ -113,6 +113,64 @@ description = "Retract length in mm before tool change"
 # ADR-0069: retraction is per tool, so tool scope stays statable.
 denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
 
+[config.schema.flush_into_infill]
+type    = "bool"
+default = false
+display = "Flush Into Infill"
+group   = "Wipe Tower"
+description = "Absorb tool-change purge volume into sparse/internal infill of the incoming tool."
+
+[config.schema.flush_into_support]
+type    = "bool"
+default = false
+display = "Flush Into Support"
+group   = "Wipe Tower"
+description = "Absorb tool-change purge volume into support extrusions of the incoming tool."
+
+[config.schema.flush_into_objects]
+type    = "bool"
+default = false
+display = "Flush Into Objects"
+group   = "Wipe Tower"
+description = "Absorb tool-change purge volume into object extrusions of the incoming tool."
+
+[config.schema.belt_printer]
+type          = "bool"
+display       = "Belt Printer"
+group         = "Printer"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+
+[config.schema.belt_slice_rotation]
+type          = "string"
+values        = ["none", "x", "y", "z"]
+display       = "Belt Slice Rotation"
+group         = "Printer"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+
+[config.schema.belt_slice_rotation_angle]
+type          = "float"
+display       = "Belt Slice Rotation Angle"
+group         = "Printer"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+
+[config.schema.belt_z_shift]
+type          = "float"
+display       = "Belt Z Shift"
+group         = "Printer"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+
+[config.schema.belt_support_floor_offset]
+type          = "float"
+display       = "Belt Support Floor Offset"
+group         = "Printer"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+
+[config.schema.belt_purge_tower_enabled]
+type          = "bool"
+display       = "Belt Purge Tower Enabled"
+group         = "Printer"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+
 [hints]
 estimated-ms-per-layer = 10
 layer-parallel-safe    = false

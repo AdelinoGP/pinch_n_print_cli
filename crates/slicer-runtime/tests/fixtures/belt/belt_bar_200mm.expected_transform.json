@@ -1,0 +1,20 @@
+{
+  "forward": {
+    "axis": "x",
+    "angle_deg": 45,
+    "matrix_column_major": [
+      1.0, 0.0, 0.0, 0.0,
+      0.0, 0.7071067811865476, 0.7071067811865476, 0.0,
+      0.0, -0.7071067811865476, 0.7071067811865476, 0.0,
+      0.0, 0.0, 0.0, 1.0
+    ]
+  },
+  "to_machine_order": ["back_transform_inverse_rotation", "gcode_remap", "machine_frame_shear_scale"],
+  "remap": {"x": "rev_x", "y": "pos_z", "z": "pos_y"},
+  "machine_frame": {
+    "shear_cot": 1.0,
+    "scale_inv_sin": 1.4142135623730951,
+    "x_tilt": "shear(2,1)=cot, scale(1,1)=1/sin"
+  },
+  "round_trip_tolerance_mm": 0.05
+}

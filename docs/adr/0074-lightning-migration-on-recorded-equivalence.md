@@ -69,7 +69,7 @@ the migration could not start until a new scientific result existed. In this
 tree that conjunction is unsatisfiable, and the record is re-derivable rather
 than asserted:
 
-- **Gate A is recorded `fail`.** `docs/07_implementation_status.md` carries `TASK-576 Gate A outcome: fail`, and `docs/specs/layer-module-preparation-plan.md`'s `## Lightning geometry/portability gate outcomes` section records the same verdict with the per-case findings (cross-region seam-contributor multiplicity and a truncated boundary summary) and `migration_eligible: false`. Re-derive the outcome there; do not quote this ADR for it.
+- **Gate A is recorded `fail`.** `docs/07_implementation_status.md` carries `TASK-576 Gate A outcome: fail`, and `docs/specs/_OLD/layer-module-preparation-plan.md`'s `## Lightning geometry/portability gate outcomes` section records the same verdict with the per-case findings (cross-region seam-contributor multiplicity and a truncated boundary summary) and `migration_eligible: false`. Re-derive the outcome there; do not quote this ADR for it.
 - Row 09's `feasibility-kernel` (`modules/core-modules/lightning-infill/feasibility-kernel/`)
   has empty `planner.rs`/`tree.rs` stubs, so Gate B never had a planner to run.
 
@@ -186,7 +186,7 @@ Consequences:
   historical. It does not authorize reverting the canonical behaviour.
 - Canonical parity remains the governing goal; Gate B's measured counts and
   remaining divergence are recorded in
-  `docs/specs/layer-module-preparation-plan.md`.
+  `docs/specs/_OLD/layer-module-preparation-plan.md`.
 - This amendment is a **strategy change**, not a relocation. The relocation
   decision itself (module ownership, no host fallback, no shim) is unchanged.
 
@@ -205,7 +205,7 @@ which is committed and re-runnable.
 - The migration's authorization is unchanged: module ownership, no host
   fallback, no shim (ADR-0066 / ADR-0029 as amended 2026-10-20). Canonical parity
   remains Gate B, still recorded `fail` in
-  `docs/specs/layer-module-preparation-plan.md`; this re-record makes no
+  `docs/specs/_OLD/layer-module-preparation-plan.md`; this re-record makes no
   canonical-parity claim.
 - The baseline's case material keeps the recorder's historical 100x mesh scale;
   `derivation.mesh` states it so the artifact cannot be read as canonical-scale
@@ -223,7 +223,7 @@ which is committed and re-runnable.
   — full-source identity and versioned specialist query packages.
 - [ADR-0025](./0025-infill-linker-as-raw-emit-post-pass.md) — raw emit and
   linker-owned clipping.
-- `docs/specs/layer-module-preparation-plan.md` — queue rows 01–08, the row-08
+- `docs/specs/_OLD/layer-module-preparation-plan.md` — queue rows 01–08, the row-08
   re-scope note and the Gate A/B records.
 - `docs/spec_packets/_OLD/layer-module-preparation_08_lightning-migration.md` —
   the design digest for the packet that implements this decision. Its original

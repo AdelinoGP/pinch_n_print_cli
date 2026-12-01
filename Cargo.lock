@@ -2200,6 +2200,7 @@ dependencies = [
 name = "layer-planner-default"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "slicer-ir",
  "slicer-schema",
  "slicer-sdk",
@@ -2377,6 +2378,7 @@ checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 name = "machine-gcode-emit"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "slicer-ir",
  "slicer-schema",
  "slicer-sdk",
@@ -2863,6 +2865,7 @@ dependencies = [
 name = "overhang-classifier-default"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "slicer-ir",
  "slicer-schema",
  "slicer-sdk",
@@ -2896,6 +2899,7 @@ dependencies = [
 name = "part-cooling"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "slicer-ir",
  "slicer-schema",
  "slicer-sdk",
@@ -2913,6 +2917,7 @@ checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 name = "path-optimization-default"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "slicer-core",
  "slicer-ir",
  "slicer-schema",
@@ -3024,6 +3029,7 @@ dependencies = [
  "slicer-scheduler",
  "slicer-schema",
  "slicer-sdk",
+ "slicer-wasm-host",
  "stl_io",
  "tempfile",
  "toml 0.8.23",
@@ -3827,6 +3833,7 @@ dependencies = [
 name = "seam-placer"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "slicer-ir",
  "slicer-schema",
  "slicer-sdk",
@@ -3838,6 +3845,7 @@ name = "seam-planner-default"
 version = "0.1.0"
 dependencies = [
  "faer",
+ "proptest",
  "slicer-ir",
  "slicer-schema",
  "slicer-sdk",
@@ -3967,6 +3975,7 @@ checksum = "703d5c7ef118737c72f1af64ad2f6f8c5e1921f818cdcb97b8fe6fc69bf66214"
 name = "skirt-brim"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "slicer-ir",
  "slicer-schema",
  "slicer-sdk",
@@ -4015,6 +4024,7 @@ version = "0.1.0"
 dependencies = [
  "image",
  "log",
+ "proptest",
  "rayon",
  "slicer-helpers",
  "slicer-ir",
@@ -4104,10 +4114,12 @@ name = "slicer-model-io"
 version = "0.1.0"
 dependencies = [
  "log",
+ "proptest",
  "quick-xml 0.39.2",
  "serde_json",
  "slicer-ir",
  "slicer-scad",
+ "slicer-sdk",
  "stl_io",
  "tempfile",
  "tobj",
@@ -4217,6 +4229,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "sha2",
  "slicer-config",
  "slicer-ir",
  "slicer-schema",
@@ -5952,6 +5965,7 @@ dependencies = [
 name = "wipe-tower"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "slicer-ir",
  "slicer-schema",
  "slicer-sdk",

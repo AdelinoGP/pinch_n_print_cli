@@ -16,6 +16,7 @@ pub mod host;
 pub mod instance;
 /// IR-to-WIT and WIT-to-IR marshalling helpers for the WASM stage boundary.
 pub mod marshal;
+pub mod plugin_pages;
 pub mod pool;
 pub mod preparation;
 mod preparation_denied;
@@ -48,6 +49,11 @@ pub use profiling::{fold_marks, register_scope, scope_name, MarkEdge, ProfileMar
 pub use pool::{
     build_wasm_instance_pool, InstancePoolError, InstancePoolMode, WasmArtifactMetadata,
     WasmInstanceLease, WasmInstancePool,
+};
+
+pub use plugin_pages::{
+    call_plugin_page_data, PluginPageError, PLUGIN_PAGE_MAX_REQUEST_BYTES,
+    PLUGIN_PAGE_MAX_RESPONSE_BYTES,
 };
 
 pub use traits::{

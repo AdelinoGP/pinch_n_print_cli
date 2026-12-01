@@ -193,6 +193,8 @@ pub struct SupportPlanner {
     /// canonical's contact-point `point_spread`, not a clearance at all.
     support_object_xy_distance: f32,
     max_bridge_length_mm: f32,
+    /// Belt-printer floor plane in the slicing frame (`None` in Cartesian mode).
+    belt_floor: Option<slicer_sdk::belt_floor::BeltFloor>,
 }
 
 /// Canonical `SupportNode::type`. `ePolygon` nodes draw their stored overhang
@@ -3225,6 +3227,7 @@ impl PrepassModule for SupportPlanner {
             Some(ConfigValue::Int(length)) if *length > 0 => *length as f32,
             _ => DEFAULT_MAX_BRIDGE_LENGTH_MM,
         };
+        let belt_floor = slicer_sdk::belt_floor::BeltFloor::from_config(config)?;
         Ok(Self {
             enabled,
             support_family,
@@ -3252,6 +3255,7 @@ impl PrepassModule for SupportPlanner {
             independent_support_layer_height,
             support_object_xy_distance,
             max_bridge_length_mm,
+            belt_floor,
         })
     }
 
@@ -5907,7 +5911,17 @@ impl SupportPlanner {
         // across all objects, not one per (object, layer) pair.)
 
         // Emit entries in top-to-bottom order.
-        for entry in entries_in_order {
+        for mut entry in entries_in_order {
+            if let Some(belt_floor) = self.belt_floor {
+                let z_mm = slicer_ir::units_to_mm(entry.anchor_z);
+                for role in &mut entry.roles {
+                    role.regions = belt_floor.clip_polygons_above_floor(&role.regions, z_mm);
+                }
+                entry.roles.retain(|role| !role.regions.is_empty());
+                if entry.roles.is_empty() {
+                    continue;
+                }
+            }
             output
                 .push_support_plan_entry(entry)
                 .map_err(|e| ModuleError::fatal(1, format!("push_support_plan failed: {e}")))?;
@@ -8837,6 +8851,7 @@ mod tests {
             independent_support_layer_height: true,
             support_object_xy_distance: DEFAULT_SUPPORT_OBJECT_XY_DISTANCE_MM,
             max_bridge_length_mm: DEFAULT_MAX_BRIDGE_LENGTH_MM,
+            belt_floor: None,
         }
     }
 

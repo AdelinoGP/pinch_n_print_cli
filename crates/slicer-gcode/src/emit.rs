@@ -264,6 +264,9 @@ pub struct DefaultGCodeEmitter {
     /// `true` = relative-E mode (M83); `false` = absolute-E mode (M82).
     /// Must match the `DefaultGCodeSerializer`'s extrusion-mode setting.
     relative: bool,
+    /// Resolved IMEX parallel-printing execution plan (ticket 09, P1.2).
+    /// Inactive (`ImexPlan::disabled()`) for non-IMEX printers.
+    imex_plan: slicer_ir::ImexPlan,
 }
 
 impl DefaultGCodeEmitter {
@@ -280,6 +283,7 @@ impl DefaultGCodeEmitter {
             filament_costs: Vec::new(),
             flavor: GcodeFlavor::Marlin,
             relative: true,
+            imex_plan: slicer_ir::ImexPlan::disabled(),
         }
     }
 
@@ -294,7 +298,14 @@ impl DefaultGCodeEmitter {
             filament_costs: Vec::new(),
             flavor: GcodeFlavor::Marlin,
             relative: true,
+            imex_plan: slicer_ir::ImexPlan::disabled(),
         }
+    }
+
+    /// Attaches a resolved IMEX parallel-printing plan (ticket 09, P1.2).
+    pub fn with_imex_plan(mut self, plan: slicer_ir::ImexPlan) -> Self {
+        self.imex_plan = plan;
+        self
     }
 
     /// Attaches per-tool/extruder config overlays (`tool_config:<idx>:<key>`),
@@ -642,6 +653,14 @@ fn role_equals(a: &ExtrusionRole, b: &ExtrusionRole) -> bool {
         (ExtrusionRole::WipeTower, ExtrusionRole::WipeTower) => true,
         (ExtrusionRole::PrimeTower, ExtrusionRole::PrimeTower) => true,
         (ExtrusionRole::Ironing, ExtrusionRole::Ironing) => true,
+        // These three arms were missing: two consecutive entities of any of
+        // these roles fell through to `_ => false` and re-emitted an identical
+        // `;TYPE:` label even though the role did not change. Pinned by
+        // `same_role_entities_emit_one_type_label_including_gap_fill`
+        // (`crates/slicer-gcode/tests/gcode_emit_tdd.rs`).
+        (ExtrusionRole::GapFill, ExtrusionRole::GapFill) => true,
+        (ExtrusionRole::SupportBaseInterface, ExtrusionRole::SupportBaseInterface) => true,
+        (ExtrusionRole::RaftInfill, ExtrusionRole::RaftInfill) => true,
         (ExtrusionRole::Custom(a_str), ExtrusionRole::Custom(b_str)) => a_str == b_str,
         _ => false,
     }
@@ -1168,7 +1187,26 @@ impl DefaultGCodeEmitter {
                             .iter()
                             .any(|e| matches!(e.role, ExtrusionRole::WipeTower));
 
-                        if !has_wipe_in_layer {
+                        let flush_into_active = [
+                            "flush_into_infill",
+                            "flush_into_support",
+                            "flush_into_objects",
+                            "belt_purge_tower_enabled",
+                        ]
+                        .iter()
+                        .any(|k| {
+                            matches!(
+                                self.resolved_config.extensions.get(*k),
+                                Some(slicer_ir::ConfigValue::Bool(true))
+                            )
+                        });
+                        let has_flush_target = flush_into_active
+                            && layer
+                                .ordered_entities
+                                .iter()
+                                .any(|e| e.tool_index == tc.to_tool);
+
+                        if !has_wipe_in_layer && !has_flush_target {
                             return Err(GCodeEmitError::MissingToolchangePurge {
                                 layer_index: layer.global_layer_index,
                                 tool_change_index: *tc_index,
@@ -1308,6 +1346,49 @@ impl DefaultGCodeEmitter {
             },
             ..Default::default()
         };
+        // Belt printers (ticket 10, P2.3): rewrite emitted coordinates
+        // through back-transform → remap → machine frame, in upstream's
+        // `BeltKinematics::to_machine` order. The `rev_*` offset uses the
+        // bed max from the full `bed_shape` polygon (bed frame, pre-shear).
+        // `belt_printer = 0` is a no-op. Runs before the estimator, so the
+        // time estimate measures the machine-frame motion the firmware runs.
+        let belt = self
+            .resolved_config
+            .belt_config()
+            .map_err(|e| GCodeEmitError::Emit(e.to_string()))?;
+        if belt.belt_printer {
+            // The belt header (upstream BeltGCode::write_belt_header): the GUI
+            // preview reads `belt_slice_rotation_angle` outside the config
+            // block to switch its belt (designed/raw) view on, and must see it
+            // before any start-G-code G92 Z, so it leads the command stream.
+            let header = [
+                format!("belt_slice_rotation = {}", belt.rotation_axis),
+                format!("belt_slice_rotation_angle = {:.1}", belt.rotation_angle),
+                format!(
+                    "belt_frame_tilt_decouple = {}",
+                    u8::from(belt.frame_tilt_decouple)
+                ),
+                format!("belt_frame_tilt_angle = {:.1}", belt.frame_tilt_angle),
+            ];
+            gcode_ir.commands.splice(
+                0..0,
+                header.into_iter().map(|text| GCodeCommand::Comment { text }),
+            );
+            let [xmax, ymax] = slicer_ir::belt::bed_max_xy(&self.resolved_config.printable_area);
+            slicer_ir::belt::apply_to_gcode(
+                &mut gcode_ir,
+                &belt,
+                [xmax, ymax, f64::from(belt.printable_height)],
+            )
+            .map_err(GCodeEmitError::Emit)?;
+        }
+        // IMEX parallel printing (ticket 09, P1.2): emit explicit primary tool,
+        // copy/mirror secondary passes with zone transforms, and strip inactive
+        // heaters. Runs before the estimator so print time and filament totals
+        // include the active secondary heads. `is_imex = false` is a no-op.
+        if self.imex_plan.active {
+            slicer_ir::imex::apply_imex_to_gcode(&mut gcode_ir, &self.imex_plan);
+        }
         let (estimate, elapsed) =
             crate::estimator::estimate_print_with_elapsed(&gcode_ir, &limits, &tool_diameters);
         if !self.resolved_config.disable_m73 {
