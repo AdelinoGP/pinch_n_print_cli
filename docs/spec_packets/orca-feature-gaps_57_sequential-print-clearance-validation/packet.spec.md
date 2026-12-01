@@ -178,13 +178,13 @@ recorded divergence 8).
 - Violations accumulate (canonical joins messages with `\n`); this port sorts them
   by object order then kind for determinism (divergence 5).
 
-**Messages.** Canonical text, with the measured numbers appended for
+**Messages.** Canonical text, with the required clearance appended for
 actionability: `"{object} is too close to others, and collisions may be caused.
-(required clearance {required:.2} mm, measured {measured:.2} mm)"` and
-`"{object} is too tall, and collisions will be caused. (limit {limit:.2} mm, top
-{z_max:.2} mm)"`. The fail-closed error reads `print_sequence = "by object":
-clearance validation passed, but by-object emission is not implemented in this
-port; slicing by layer would contradict the configured mode (see ticket 196).`
+(required clearance {required:.2} mm)"` and `"{object} is too tall, and collisions
+will be caused. (limit {limit:.2} mm, top {z_max:.2} mm)"`. The fail-closed error
+reads `print_sequence = "by object": clearance validation passed, but by-object
+emission is not implemented in this port; slicing by layer would contradict the
+configured mode (see ticket 196).`
 
 **Recorded divergences.**
 
@@ -397,3 +397,15 @@ Capture every `cargo test` run with `2>&1 | tee target/test-output.log`
   changes the residual padding tail for every print; re-derive
   `CONFIG_BLOCK_ACCEPTED_TARGET`'s headroom (ticket 132) and re-record any test that
   pins the tail's exact keys. This is baseline fallout, not scope.
+
+## Deviations
+
+- **2026-12-01, found while planning the implementation (no scope change).**
+  1. The `TooClose` message reports the **required** clearance only. The earlier
+     wording carried a "measured" distance that no criterion defined and that
+     would require a hull-to-hull distance computation the validator never uses.
+  2. Step 2 also deletes the `print_sequence` padding row. Adding the key to
+     `HOST_RUNTIME_KEYS` while the padding twin remains makes the production
+     CONFIG_BLOCK canary (`slice_end_to_end_tdd`) fail on shadowing; the deletion
+     is one line and belongs with the declaration. Step 5 keeps the test
+     re-recording and the serializer-level AC-8.
