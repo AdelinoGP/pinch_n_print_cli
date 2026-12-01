@@ -2352,10 +2352,11 @@ per-key tier table in
 - [124 — Author packet — sequential printing (print-by-object) and toolhead clearance validation](issues/124-author-packet-sequential-printing-and-toolhead-clearance.md)
   — **feature scope includes by-object emission (ruled 2026-12-01); the earlier
   "validation only" framing is retired.** Two halves: packet
-  `orca-feature-gaps_57_sequential-print-clearance-validation` authored
-  (`status: draft`), cold preflight PASS after two rounds, and
-  [196](issues/196-implement-by-object-emission.md) for the object-major emission
-  loop. The validator is
+  `orca-feature-gaps_57_sequential-print-clearance-validation` **implemented**
+  (cold preflight PASS, full review APPROVED WITH NOTES, Rule 8 differential
+  11/11 against OrcaSlicer 2.5.0-beta), and
+  [196](issues/196-implement-by-object-emission.md) / packet
+  `orca-feature-gaps_58_by-object-emission` for the object-major emission loop. The validator is
   host-side in `run_slice_shared` beside `validate_printable_height`, not a
   `PrePass::MeshAnalysis` module: the verdict's only consumer is the abort path, a
   mesh-analysis guest gets object ids plus `object-bounds` / `raycast-z-down` /
