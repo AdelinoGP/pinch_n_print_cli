@@ -74,8 +74,8 @@ implementation (`/swarm`) runs off-map, after; direct implementation does not.
      closure commits) and `docs/testing/proptest-rollout-evidence.md`;
      `orca-feature-gaps` merged `origin/master` as `823b44f4` (35 commits, check
      green, 49 guests rebuilt fresh). [159](issues/159-gate-merge-closed-perf-and-proptest-into-branch.md)
-     remains open only for its late-merge delta deliverable (checklist item 4);
-     re-derive the remaining checklist items in its own session.
+     was **resolved 2026-12-02**, so the gate is satisfied and Phase 2
+     tickets 209–224 are unblocked on it.
   2. **Modern packet & quality standard (supersedes ticket 06's bare-number
      rule):** all draft and future packets use sequential prefix naming
      `docs/spec_packets/orca-feature-gaps_<NN>_<slug>/` (eliminating the
@@ -450,6 +450,12 @@ per-key tier table in
        holder against the full loaded module set and emits a fatal structured
        error; a matching module that does not declare the selected claim has
        its own error variant.
+       **Extended 2026-12-02 by [ADR-0076](../../adr/0076-pattern-selection-is-holder-only-via-extension-keys.md)
+       (160 ruling X3):** holder-only applies to *every* pattern axis,
+       `support_base_pattern` and `fuzzy_skin_noise_type` included. New
+       holder keys are `HOST_RUNTIME_KEYS` extensions, not typed
+       `ResolvedConfig` fields. 153's "`support_base_pattern` stays declared"
+       clause is superseded.
      - New decision points go where the architecture puts them (prepass IR,
        `SliceRegionView` metadata, `PostPass` claims, manifests + SDK) — not
        as host-side special cases or hardcoded module constants.
@@ -2435,6 +2441,62 @@ per-key tier table in
   `by_object_transition_tdd` 9, `by_object_emission_tdd` 18, e2e by-object 9,
   `slice_end_to_end` 42, integrated parity 1. Docs/03/15/01, `DEV-103`
   (five unreachable → four) and ADR-0050/0051 amended.
+- [158 — Triage all 52 draft packets for architectural drift, SOTA quality gaps, and Phase 2 batching](issues/158-triage-draft-packets-for-drift-and-phase2-batching.md)
+  — **no draft packet is activatable as written.** Severity: 14
+  `architectural-redesign`, 28 `seam-update`, 6 mechanical, and 4
+  dissolve/direct. 01, 39 and 40 dissolve wholly or partly. Eight demote to
+  direct implementation, and six fold or merge. 14 systemic drift findings
+  (S1–S14) and an 18-batch Phase 2 plan are in the
+  [asset](issues/158-asset-packet-drift-triage.md). New hazard: bridge
+  classification now runs in `PrePass::Slice`, so later slice mutators leave
+  `bridge_areas` stale. 148 must cover this. New rulings are needed: X3
+  (holder-only versus 153), X4 (organic substitute) and X5
+  (`small_perimeter_threshold`). Filed
+  [208](issues/208-wire-first-layer-speeds-into-emitter.md): the first-layer
+  speeds are declared but never read.
+- [160 — Graduate Phase 2 SOTA packet re-authoring batches](issues/160-graduate-phase2-sota-packet-reauthoring-batches.md)
+  — **158's dispositions are approved wholesale, and Phase 2 is graduated
+  into 16 tickets, all blocked by 159.**
+  - **Authoring tickets:**
+    [209](issues/209-reauthor-prime-tower-stack.md) prime tower ·
+    [210](issues/210-reauthor-skirt-brim-and-placement-validation.md) skirt/brim + placement ·
+    [211](issues/211-reauthor-fuzzy-skin.md) fuzzy skin ·
+    [212](issues/212-reauthor-infill-holders.md) infill holders ·
+    [213](issues/213-reauthor-support-and-tree-brim.md) support + tree brim ·
+    [214](issues/214-reauthor-retraction-and-scarf-seam.md) retraction + scarf seam ·
+    [215](issues/215-reauthor-motion-envelope-and-flow-ratios.md) motion + flow ·
+    [216](issues/216-reauthor-gcode-output-and-postprocessing.md) output + post-processing ·
+    [217](issues/217-reauthor-shell-prepass-and-slice-compensation.md) shell prepass + slice compensation (148) ·
+    [218](issues/218-reauthor-interlocking-beams.md) interlocking (148) ·
+    [219](issues/219-reauthor-first-layer-and-slow-down-speeds.md) first-layer speeds (absorbs 208).
+  - **Direct-implementation tickets:**
+    [220](issues/220-direct-emitter-speed-and-stats.md),
+    [221](issues/221-direct-config-and-surface-keys.md),
+    [222](issues/222-direct-wipe-tower-purge-and-tool-order.md),
+    [223](issues/223-direct-bed-mesh-placeholders-and-slicing-mode.md),
+    [224](issues/224-restore-canonical-narrow-island-classification.md).
+  - **Rulings:**
+    - **X3:** holder-only everywhere
+      ([ADR-0076](../../adr/0076-pattern-selection-is-holder-only-via-extension-keys.md)).
+      `support_base_pattern` is undeclared, and 153's clause is superseded.
+    - **X4:** draft packet 44 is deleted. The organic keys belong to
+      `support-generation-remediation_07`; the brim pair goes to 213.
+    - **X5:** restore canonical narrow-island classification (224).
+      `small_perimeter_threshold` returns to its canonical meaning as a speed
+      radius (220).
+  - **Routing:** 01's residual → 173; X2 `infill_shift_step` → 182.
+  - **165/166 keys** stay out until their own tickets assign them.
+- [159 — Gate: merge closed `perf-vs-orca` and `proptest-openrscad` into `orca-feature-gaps`](issues/159-gate-merge-closed-perf-and-proptest-into-branch.md)
+  — **gate satisfied.** `origin/master` is an ancestor of HEAD.
+  `cargo check --all-targets`, `build-guests --check`, `check-literals` and
+  `check-fmt` all exit 0.
+  The late-merge delta adds no ADRs and no stage changes. It does add:
+  - `prepass-support-geometry@2.1.0`, with `print-plane-occupancy`;
+  - `overhang-band-width-mm()`;
+  - the plugin `gcode-postprocess-plugin` world;
+  - the upstream belt-printer, IMEX multi-gantry and general flush-into keys.
+
+  Pointers were added to 209, 210, 211, 213, 214, 215, 216 and 222.
 
 ## Not yet specified
 
@@ -2456,24 +2518,9 @@ per-key tier table in
 - **`is_thin_wall` flag drift under master-era config ([163](issues/163-explain-thin-wall-flag-drift-under-master-config.md)).**
   With `detect_thin_wall = true` and `small_perimeter_threshold = 0.8`, the
   merged branch differs from master's old perimeter-spatial baseline by 12
-  point flags, although `classify_narrow_island` is unchanged. This doesn't
-  affect the defaults. The cause is not yet explained.
-
-- **Phase 2 SOTA re-alignment batches for the 52 draft packets (`orca-feature-gaps_01`..`_52`).**
-  Every existing draft packet must be re-aligned to the modern two-file layout
-  (`packet.spec.md` + `implementation-plan.md`), `docs/22_test_quality.md`,
-  Authoring Rules 1–6, and post-Sept `origin/master` architecture
-  (`config-scope-resolution`, `layer-module-preparation`, ADR-0072 feedrates,
-  `perf-vs-orca`, `proptest-openrscad`), with freedom to redesign seams,
-  fold/split, dissolve already-live/dead packets, or demote small items to
-  direct implementation. Exact batch tickets are deliberately un-sliced until
-  [158 — Triage all 52 draft packets for architectural drift, SOTA quality gaps, and Phase 2 batching](issues/158-triage-draft-packets-for-drift-and-phase2-batching.md)
-  and [159 — Gate: merge closed `perf-vs-orca` and `proptest-openrscad` into `orca-feature-gaps`](issues/159-gate-merge-closed-perf-and-proptest-into-branch.md)
-  complete, and [160 — Graduate Phase 2 SOTA packet re-authoring batches](issues/160-graduate-phase2-sota-packet-reauthoring-batches.md)
-  graduates them. [123](issues/123-audit-gap-source-key-set-completeness.md)
-  is resolved (2026-11-27); its post-snapshot follow-on
-  [165](issues/165-audit-post-snapshot-upstream-additions.md) is a separate
-  queue-completeness audit and does not gate the draft-packet batches.
+  point flags, although `classify_narrow_island` is unchanged. Now routed to
+  [224](issues/224-restore-canonical-narrow-island-classification.md), which
+  ports the canonical narrow-island test (160 ruling X5).
 
 - **Post-audit code remediation of questionable "canonicity" and
   master-superseded commits on `orca-feature-gaps` — done 2026-11-26.**

@@ -110,6 +110,15 @@ All three are live in canonical (Authoring rule 3 passes):
 - Apply ticket 02's parity-evidence standard — canonical function-read plus
   invariant tests; `OrcaSlicerDocumented/` is readable, not runnable.
 
+- **Absorbs draft packet 01's residual (2026-12-02,
+  [160](./160-graduate-phase2-sota-packet-reauthoring-batches.md)):** the
+  exhaust/air-filtration header/footer keys `activate_air_filtration`
+  (per-filament under ADR-0075), `during_print_exhaust_fan_speed`,
+  `complete_print_exhaust_fan_speed` and `support_air_filtration`. They share
+  the canonical `GCode::_do_export` site. Draft
+  `orca-feature-gaps_01_part-cooling-fan-scale-and-cooling-keys` is
+  dissolved; `git rm` it in this packet's authoring commit.
+
 Resolved when the packet (or split pair) is authored, preflighted, and its
 directory linked here.
 

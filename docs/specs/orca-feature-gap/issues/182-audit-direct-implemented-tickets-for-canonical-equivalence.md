@@ -38,3 +38,8 @@ implemented directly; 39 matched a text search on 2026-11-28 — a ledger fact).
   Overrides go on the CLI (`--slow-down-layer-time 5`, booleans with `=`).
 - Orca emits the part-cooling fan for layer N *before* that layer's
   `; CHANGE_LAYER` marker; attribute `M106` accordingly.
+- **Added 2026-12-02 (X2 from [158's asset](./158-asset-packet-drift-triage.md),
+  routed by [160](./160-graduate-phase2-sota-packet-reauthoring-batches.md)):**
+  `infill_shift_step` is live on `rectilinear-infill` with default 0.0.
+  Canonical `Layer::make_fills` (`Fill.cpp`) applies it only to
+  CrossZag/LockedZag, with default 0.4. Include it in the roster.

@@ -51,3 +51,9 @@ It was not re-recorded away. Find the cause and rule on it.
 ## Notes
 
 Surfaced 2026-11-26 during the PR #11 (`orca-feature-gaps` → `master`) CI fix.
+
+**2026-12-02 ([160](./160-graduate-phase2-sota-packet-reauthoring-batches.md), ruling X5):**
+`classify_narrow_island` repurposes `small_perimeter_threshold`, which is a
+speed key in canonical, and diverges from canonical `PerimeterGenerator`'s
+narrow-island test. [224](./224-restore-canonical-narrow-island-classification.md)
+ports it verbatim and must answer this ticket in the same session.

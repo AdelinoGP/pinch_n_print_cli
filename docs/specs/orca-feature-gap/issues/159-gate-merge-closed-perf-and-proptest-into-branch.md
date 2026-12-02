@@ -1,8 +1,8 @@
 # 159 — Gate: merge closed `perf-vs-orca` and `proptest-openrscad` into `orca-feature-gaps`
 
 Type: task
-Status: open
-Assignee: —
+Status: resolved
+Assignee: wayfinder session (2026-12-02) — claimed and resolved
 Blocked by: —
 Map: ../map.md
 
@@ -63,3 +63,83 @@ Closed when the final merge commit SHA on `orca-feature-gaps`, the settled `orig
    packets 15–17, and the PR #11 merge itself.
 
 ## Answer
+
+**Resolved 2026-12-02. The gate is satisfied.** SHAs below were read after
+`git fetch` on 2026-12-02; they are ledger facts, so re-derive them before
+relying on them.
+
+1. **Upstream workstreams closed and merged.**
+   - `perf-vs-orca` merged earlier via PR #10.
+   - `proptest-openrscad` packets 15–17 are on `origin/master`: PR #12
+     (`fd9d5463`) plus the packet-17 closure commits (`85f0d9c4` …
+     `e213f3c7`). `docs/testing/proptest-rollout-evidence.md` exists.
+2. **Branch sync.** `origin/master` (`e5da8dca`) is an ancestor of
+   `orca-feature-gaps` HEAD (`088bfed6`), via merge `823b44f4`. No further
+   merge is needed.
+3. **Branch health at `088bfed6`:**
+   - `cargo check --workspace --all-targets`: exit 0
+   - `cargo xtask build-guests --check`: exit 0
+   - `cargo xtask check-literals`: exit 0
+   - `cargo xtask check-fmt`: exit 0
+
+   Logs are `target/gate-{check,guests,literals,fmt}.log`. I did not re-run
+   test suites: the last merge was already verified in the map's 159 note
+   (check green, 49 guests rebuilt fresh), and no code changed since.
+4. **Late-merge delta `f899cdf2..origin/master`.** 176 commits, 32 of them
+   on the first-parent line. The diff spans PR #11's branch work and the
+   upstream tail. Provenance is per `git log -S`.
+
+   **ADRs:** none added. 0066 and 0074 changed only in link repoints
+   (`990a83fd` archived completed plans under `docs/specs/_OLD`).
+
+   **WIT:**
+   - `prepass-support-geometry` 2.0.0 → **2.1.0**, which adds
+     `print-plane-occupancy: list<support-analysis-plane-entry>` (`7006e5f0`,
+     t148 print-plane carve).
+   - `ir-types.wit` adds `overhang-band-width-mm()` (`59be878f`, t142
+     overhang quartile from signed distance).
+   - New package `slicer:plugin-pages@1.0.0` and world
+     `gcode-postprocess-plugin`, i.e. GCodePostProcess plus `page-data`
+     (`e5da8dca`, upstream ticket 11 Wasm plugin host ABI).
+
+   **Config keys:**
+   - **Belt printer** (upstream ticket 10, `d5c68633` … `7ab83c5a`):
+     - `belt_printer`, `belt_slice_rotation(_angle)`, `belt_z_shift` and
+       `belt_support_floor_offset` are declared on skirt-brim, wipe-tower and
+       both support planners;
+     - `belt_purge_tower_*`, `belt_frame_tilt_*`, `belt_printer_infinite_y`,
+       `build_plate_tilt_x/y` and `gcode_remap_x/y/z` are host keys;
+     - belt brim, support floor and purge prism are in the modules.
+   - **IMEX multi-gantry** (upstream ticket 09, `a72bf524`): `is_imex`,
+     `imex_gantry_count`, `imex_tools_per_gantry`, `imex_tool_layout`,
+     `imex_nozzle_clearance_x`, `imex_mode_*`, `printer_extruder_id`.
+   - **General flush-into** (`a501b234`, upstream ticket 10 piece 5):
+     `flush_into_infill/support/objects` on wipe-tower. This is where draft
+     packet 40's "already live" keys came from.
+   - **Branch work in PR #11:**
+     - the six `*_filament_id` selectors (`795f98a3`);
+     - `nozzle_temperature_range_high` plus the flush fallbacks (`5f0a8501`);
+     - skirt-brim `brim_object_gap`, `min_skirt_length` and
+       `initial_layer_print_height` (`00ab459c`, t135);
+     - the `fan_min_speed` re-typing (`95489769`);
+     - `skirt_speed`, `wipe_speed` and `wipe_tower_max_purge_speed` ranges
+       aligned to canonical minimums.
+
+   **Deleted:** the production-dead overlay engine (`8821b30f`, ticket 162).
+
+   **New spec packets:** `support-generation-remediation_07_organic-tree-engine`
+   and `test-quality-remediation_15` … `_28`.
+
+   **No** new crates (other than the `gcode_stamp` plugin test fixture) and
+   **no** stage-enum or `STAGE_ORDER` changes.
+
+   **Phase 2 impact.** 158 audited HEAD, which already contains all of the
+   above, so its rows stand. The new surfaces each Phase 2 brief must
+   account for are:
+   - belt keys and modules → 209, 210, 213;
+   - IMEX tool/gantry layout → 214, 215, 222;
+   - the plugin `gcode-postprocess-plugin` world → 216;
+   - `print-plane-occupancy` → 213;
+   - `overhang-band-width-mm` → 211, 215.
+
+   Pointers have been added to those tickets.

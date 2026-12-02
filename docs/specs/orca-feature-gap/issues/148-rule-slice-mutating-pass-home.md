@@ -96,3 +96,20 @@ and the map's Notes record the standing rule for the next slice-mutating pass.
   decision test (155 asset § A3): private `prepare_print` → public prepass IR →
   host built-in prepass → `Layer::SlicePostProcess` (narrow writes for a second
   mutator). This ticket's ruling is which of those each of the four passes takes.
+
+### Premise update (ticket 158, 2026-12-01; source: [158 asset §1 S13](./158-asset-packet-drift-triage.md))
+
+- **New finding 4 — the partition goes stale after a slice mutation.**
+  Unsupported-bottom bridge classification now runs **inside** `PrePass::Slice`
+  (`classify_unsupported_bridge_areas`, `crates/slicer-core/src/algos/prepass_slice.rs`).
+  Any of the four passes that mutates slices after `PrePass::Slice` leaves
+  `bridge_areas`/`infill_areas` computed from the un-mutated polygons. That
+  covers a host built-in placed later and a `Layer::SlicePostProcess` module,
+  whose merge arm in `crates/slicer-runtime/src/layer_executor.rs` replaces
+  only `regions[..].polygons`. The ruling must therefore also name **who
+  recomputes the partition** after each pass. Canonical
+  `PrintObject::slice_volumes` also couples EFC with `_shrink_contour_holes`
+  (XY compensation) in one block. 158 therefore proposes merging packets 49
+  and 51 into a single compensation pass (asset batch B13).
+- 158 also notes that `slicing_mode` (packet 42) changes the
+  `PrepassSliceCache.raw_polygons` that feed the same bridge classification.

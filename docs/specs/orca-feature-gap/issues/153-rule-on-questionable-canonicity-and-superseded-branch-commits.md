@@ -32,7 +32,7 @@ three defects were fixed under the branch's "fix the code first" rule.
 | `a21e70ee` flush placeholders | implement the canonical fallbacks | `5f0a8501` |
 | `f16c9ca5` speed floor | allow 0 on the three ADR-0072 AUTO keys | `70f00731` |
 | `202f812d` overlay engine | delete/unify immediately after the merge | [162](./162-delete-production-dead-overlay-engine.md) |
-| `e7404ff1` `support_base_pattern` | master wins; reconcile 135 to holder-only | `af5e79b0` |
+| `e7404ff1` `support_base_pattern` | master wins; reconcile 135 to holder-only | `af5e79b0` — **"stays declared" superseded 2026-12-02** by [ADR-0076](../../../adr/0076-pattern-selection-is-holder-only-via-extension-keys.md) (ruling X3 in [160](./160-graduate-phase2-sota-packet-reauthoring-batches.md)). `support_base_pattern` is undeclared; [213](./213-reauthor-support-and-tree-brim.md) re-authors packet 53 onto a holder key. |
 | `4cdf5692` `fatal=false` | honour on all dispatch paths | `5948de87` |
 | `b33f25f6` legacy bridge flag | delete; select per polygon | `43feefea` |
 | `2d8d71c1` six `*_filament_id` | declare and test through the live registry | `795f98a3` |

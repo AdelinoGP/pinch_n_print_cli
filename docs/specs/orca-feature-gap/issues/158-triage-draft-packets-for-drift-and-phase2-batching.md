@@ -1,8 +1,8 @@
 # 158 — Triage all 52 draft packets for architectural drift, SOTA quality gaps, and Phase 2 batching
 
 Type: research
-Status: open
-Assignee: —
+Status: resolved
+Assignee: wayfinder session (2026-12-01) — claimed and resolved 2026-12-01
 Blocked by: 149, 154, 155, 157
 Map: ../map.md
 
@@ -41,3 +41,38 @@ This research ticket prepares the full evidence base for [160 — Graduate Phase
 - Cite in-tree code by symbol name + crate-qualified path; OrcaSlicer citations by file + function.
 
 ## Answer
+
+**Resolved 2026-12-01.** Full evidence: [158-asset-packet-drift-triage.md](./158-asset-packet-drift-triage.md)
+(one row per packet, 14 systemic findings, 10 cross-cutting items, 18-batch
+Phase 2 plan). This was a static read of the tree with no test runs, because
+Bash was unavailable; items the asset marks *unverified* were not checked.
+
+- **No draft packet can be activated as written.** All 52 still use the
+  legacy 5–6 file layout, and none has a Rule 8 plan. Most also have retired
+  bounds-AC paths (S3), padding-twin conflicts with the disjointness canary
+  (S4), deviation IDs that are now taken (S5), and false-green verification
+  commands (S6).
+- **Severity:** 14 `architectural-redesign`, 28 `seam-update`,
+  6 `mechanical-2file-plus-quality`, 4 `dissolve-or-direct-impl`.
+- **Re-sizing:**
+  - Dissolve wholly or partly: 01 (landed via 161, or now owned by 56, 173
+    and 181), 39 (`internal_solid_infill_speed` is live via 133), 40
+    (`flush_into_*` is live; four canonical divergences remain as a direct
+    parity fix).
+  - Demote to direct implementation: 18, 26, 28, 29, 41, 42, 46, 47.
+  - Fold or merge: 02→20, 07→06, 19→27, 32→31, 34→33, 49+51.
+  - Split: 05, 10, 11, 12, 14, 30, 44, 45, 48.
+- **New system-wide hazard (S13):** bridge classification now runs inside
+  `PrePass::Slice`. Any later slice mutator therefore leaves
+  `bridge_areas`/`infill_areas` stale. Ticket 148's ruling must also say who
+  recomputes them.
+- **Phase 2 batches (asset §4):** B1–B18 plus two small host and travel items.
+  B13 (slice compensation) and B14 (interlocking) are blocked on 148. Many
+  emitter batches depend on packet 54 / ADR-0075 `vector_scope`.
+- **New HITL rulings needed before some batches are authored:**
+  - X3: Rule 4 Q3 holder-only versus 153's `support_base_pattern` precedent.
+  - X4: the organic-tree substitute keys.
+  - X5: the meaning of `small_perimeter_threshold`.
+- **Filed:** [208 — Wire the first-layer speeds into the emitter](./208-wire-first-layer-speeds-into-emitter.md).
+  The three `initial_layer_*speed` keys are declared but have no reader, which
+  grep confirmed.
