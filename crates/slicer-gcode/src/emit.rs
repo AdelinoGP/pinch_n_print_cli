@@ -1369,8 +1369,10 @@ impl DefaultGCodeEmitter {
             // Different tool: canonical `set_extruder(..., by_object = true)`.
             // The command is a bare `T<n>` here — the serializer emits nothing
             // else around it. Canonical's `retract_for_toolchange`/`unretract`
-            // pair around the boundary change is F4, and the M624
-            // `support_object_skip_flush` mask is F1 (`enable_prime_tower` is
+            // pair around the boundary change is ticket 206
+            // (`206-by-object-boundary-toolchange-retract-pair`), and the M624
+            // `support_object_skip_flush` mask is ticket 203
+            // (`203-by-object-m624-skip-flush-mask`) (`enable_prime_tower` is
             // forced off for by-object prints, so `emit_instance`'s pre-`T<n>`
             // retract synthesis is inactive too).
             commands.push(GCodeCommand::ToolChange {
@@ -1388,7 +1390,9 @@ impl DefaultGCodeEmitter {
         // Lift above everything printed so far. Canonical targets
         // `m_max_layer_z + z_hop.get_at(incoming filament)`; the hop belongs to
         // the **incoming** tool (`next_first_tool`), matching
-        // `get_filament_config_index(initial_extruder_id)`.
+        // `get_filament_config_index(initial_extruder_id)`. Canonical's second
+        // lift from `GCode::travel_to`'s retract-lift path is ticket 205
+        // (`205-by-object-boundary-second-lift`).
         commands.push(GCodeCommand::Move {
             x: None,
             y: None,

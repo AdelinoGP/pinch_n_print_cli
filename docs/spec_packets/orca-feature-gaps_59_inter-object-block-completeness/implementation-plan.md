@@ -154,7 +154,8 @@ tree.
    - (c) a filament-flush toolchange carrier.
 
    Re-derived fact to include: `rg support_object_skip_flush crates modules`
-   returns nothing.
+   returns only the `emit_inter_object_block` comment (no read site); ticket 203
+   records the literal result.
 2. **F2: multi-extruder by-object temperature fan-out.** Canonical
    `_print_first_layer_extruder_temperatures` (non-SEMM) writes `M104 S<t> T<n>`
    for every used extruder at that filament's own `nozzle_temperature_initial_layer`.

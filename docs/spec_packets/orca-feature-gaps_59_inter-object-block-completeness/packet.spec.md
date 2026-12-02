@@ -359,14 +359,16 @@ ADR-0051 obligation 2, the ADR's consumer table gains a row in the same commit a
 the consumer. The producer stays `DefaultGCodeEmitter::emit_gcode_for`'s by-object
 driver. The module does not emit the marker; it splices before it.
 
-**Toolchange arm ordering (F4, not built).** Canonical brackets the boundary
-`set_extruder` with `retract_for_toolchange` and a later `unretract`. The port's
-boundary `ToolChange` is bare, and the module splices `filament_end_gcode` and
-`change_filament_gcode` immediately before every `ToolChange`. An emitter-side
-`Retract` pushed before the boundary `ToolChange` would therefore land *before*
-`filament_end_gcode`. This packet did not read `GCode::set_extruder`'s
-interleaving of the retract and those templates, so it cannot claim either order
-is canonical. F4 owns that read.
+**Toolchange arm ordering (F4, not built).** The port's boundary `ToolChange` is
+bare, and the module splices `filament_end_gcode` and `change_filament_gcode`
+immediately before every `ToolChange`. The filing read for ticket
+[206](../../specs/orca-feature-gap/issues/206-by-object-boundary-toolchange-retract-pair.md)
+finds canonical `GCode::set_extruder` emitting `retract(true, false)` before the
+object-change labels and the `filament_end_gcode` block, so an emitter-side
+`Retract` pushed before the boundary `ToolChange` lands on the observed canonical
+side of the interleaving. The matching unretract is **not** inside
+`set_extruder`; ticket 206 re-derives its site before choosing an order. This
+packet does not build the pair.
 
 **Recorded divergences (packet-local; no new DEV row).**
 
@@ -661,7 +663,7 @@ per AGENTS.md § Test Discipline.
   Check: `! rg -q 'eleven registered' modules/core-modules/machine-gcode-emit`
 - The follow-up tickets F1–F4 are filed under `docs/specs/orca-feature-gap/issues/`
   (plan § Rule 9). The `emit_inter_object_block` doc comment and inline comments
-  stop naming ticket 199 and name F1 / F4 / packet 22 instead.
+  stop naming ticket 199 and name ticket 203 / ticket 206 / packet 22 instead.
   Check: `! rg -q 'ticket 199' crates/slicer-gcode/src/emit.rs`
 
 ## Open questions
@@ -669,3 +671,15 @@ per AGENTS.md § Test Discipline.
 None. Two items are resolved in the design: the brief's start-G-code bed parse
 (rejected per the oracle's `#if 0`) and the second lift (measured, Step 6
 disposition with carrier F3).
+
+## Deviations
+
+1. **Packet correction (2026-12-01, implementation).** Plan § Rule 9 F1 claimed
+   `rg support_object_skip_flush crates modules` returns nothing; it returns the
+   single `emit_inter_object_block` comment, with no read site. Ticket 203 records
+   the literal result. The plan text is corrected.
+2. **Packet correction (2026-12-01, implementation).** The F4 note asserted a
+   "later unretract" inside `GCode::set_extruder`; the filing read finds
+   `retract(true, false)` before the object-change labels and the
+   `filament_end_gcode` block, and no unretract inside `set_extruder`. The note is
+   corrected; ticket 206 re-derives the unretract site before choosing an order.
