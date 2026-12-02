@@ -22,8 +22,8 @@ use rayon::prelude::*;
 use slicer_ir::feedrate::resolve_internal_bridge_speed_mm;
 use slicer_ir::FeedrateConfig;
 use slicer_ir::{
-    ExtrusionRole, GCodeCommand, GCodeIR, LayerAnnotationKind, LayerCollectionIR, ObjectMesh,
-    PrintMetadata, PrintSequence, ResolvedConfig, TravelMove,
+    ConfigValue, ExtrusionRole, GCodeCommand, GCodeIR, LayerAnnotationKind, LayerCollectionIR,
+    ObjectMesh, PrintMetadata, PrintSequence, ResolvedConfig, TravelMove,
 };
 
 use crate::error::GCodeEmitError;
@@ -198,18 +198,6 @@ pub(crate) fn simplify_and_prune_indices(
 /// while still rejecting any garbage value.
 const MAX_PLAUSIBLE_TOOLS: u32 = 1_024;
 
-/// Z lift of the by-object inter-object transition block, in mm above the
-/// print's running maximum printed layer Z.
-///
-/// Recorded divergence 3 (packet 58). Canonical `GCode::_do_export`
-/// (`src/libslic3r/GCode.cpp`) lifts to `m_max_layer_z + z_hop`, where
-/// `z_hop` is the **incoming** filament's per-filament value (the A1 preset's
-/// 0.8 mm, measured 2026-12-01 on the installed OrcaSlicer 2.5.1); the port
-/// has no per-tool `z_hop` read yet, so this named constant stands in until
-/// ticket 199 lands. The running maximum itself is canonical's `m_max_layer_z`
-/// (`EmitState::max_printed_z`), not the next object's height.
-const INTER_OBJECT_LIFT_MM: f32 = 5.0;
-
 /// Trait for GCode emission (host-built-in).
 ///
 /// Implementations consume a `&[LayerCollectionIR]` and produce a `GCodeIR`.
@@ -374,6 +362,68 @@ impl DefaultGCodeEmitter {
             .get(&tool)
             .map(|c| c.retract_length)
             .unwrap_or(self.resolved_config.retract_length)
+    }
+
+    /// Resolves a `path-optimization-default` config key for `tool`: the
+    /// per-tool overlay's `extensions[key]`, else the global
+    /// `resolved_config.extensions[key]`, else `default`.
+    ///
+    /// Only [`ConfigValue::Float`] is read in each bucket, mirroring
+    /// `path-optimization-default`'s `Module::from_config` (a non-float entry
+    /// falls through to the next source rather than being coerced). The
+    /// per-tool values reach `tool_configs` from `run_slice_shared`'s
+    /// `per_tool_configs_map` (`crates/slicer-runtime/src/run.rs`,
+    /// `ConfigScope::Tool`); the global `extensions` carrier is the same one
+    /// the emitter's `flush_into_*` read uses.
+    fn tool_extension_f32(&self, tool: u32, key: &str, default: f32) -> f32 {
+        let per_tool =
+            self.tool_configs
+                .get(&tool)
+                .and_then(|config| match config.extensions.get(key) {
+                    Some(ConfigValue::Float(value)) => Some(*value as f32),
+                    _ => None,
+                });
+        per_tool.unwrap_or_else(|| match self.resolved_config.extensions.get(key) {
+            Some(ConfigValue::Float(value)) => *value as f32,
+            _ => default,
+        })
+    }
+
+    /// `z_hop` for `tool`, in mm: the per-tool value, else the global value,
+    /// else canonical's 0.4 mm default.
+    ///
+    /// Canonical `GCode::_do_export` (`src/libslic3r/GCode.cpp`) lifts the
+    /// inter-object travel to `m_max_layer_z + z_hop.get_at(incoming filament)`
+    /// — the hop belongs to the **incoming** tool, not the live one. `z_hop` is
+    /// declared only by `path-optimization-default`
+    /// (`modules/core-modules/path-optimization-default/path-optimization-default.toml`:
+    /// float, default 0.4, range 0–5), matching canonical's
+    /// `ConfigOptionFloats` `{0.4}` and range.
+    fn z_hop_for_tool(&self, tool: u32) -> f32 {
+        self.tool_extension_f32(tool, "z_hop", 0.4)
+    }
+
+    /// `retraction_length` for `tool`, in mm: the per-tool value, else the
+    /// global value, else canonical's 0.8 mm default.
+    ///
+    /// Canonical `GCode::retract` (`src/libslic3r/GCode.cpp`) uses the live
+    /// filament's retraction length. This is **not** the same key as
+    /// [`Self::retract_length_for_tool`]: the typed
+    /// `ResolvedConfig::retract_length` is wipe-tower's toolchange-length twin
+    /// (default 2.0), which packet 22's toolchange sites still read.
+    fn retraction_length_for_tool(&self, tool: u32) -> f32 {
+        self.tool_extension_f32(tool, "retraction_length", 0.8)
+    }
+
+    /// `retraction_speed` for `tool`, in **mm/s**: the per-tool value, else the
+    /// global value, else canonical's 30.0 mm/s default.
+    ///
+    /// Canonical `GCode::retract` (`src/libslic3r/GCode.cpp`) uses the live
+    /// filament's retraction speed, declared in mm/s
+    /// (`path-optimization-default`, default 30.0). The serialized `F` word is
+    /// mm/min, so callers multiply by 60 (`30 mm/s → F1800`).
+    fn retraction_speed_for_tool(&self, tool: u32) -> f32 {
+        self.tool_extension_f32(tool, "retraction_speed", 30.0)
     }
 
     /// Sets the G-code dialect used for flavor-specific setup commands.
@@ -1260,13 +1310,14 @@ impl DefaultGCodeEmitter {
     ///
     /// 1. `m_writer.need_toolchange(initial_extruder_id)` → `set_extruder` when
     ///    the incoming instance starts on another tool, else `GCode::retract`;
-    /// 2. `m_writer.travel_to_z(m_max_layer_z + z_hop)`;
+    /// 2. `m_writer.travel_to_z(m_max_layer_z + z_hop)` — the hop of the
+    ///    **incoming** filament;
     /// 3. `travel_to(Point(0, 0))` in the incoming instance's `set_origin`
     ///    frame, which lands on the placed instance's XY bounding-box centre
     ///    in this port (packet 58 divergence 2);
-    /// 4. the incoming instance's first-layer temperatures and
-    ///    `printing_by_object_gcode` — the producers deferred to ticket 199,
-    ///    not emitted here.
+    /// 4. the incoming instance's first-layer bed and nozzle temperatures and
+    ///    the resolved `printing_by_object_gcode` — spliced by
+    ///    `machine-gcode-emit` at the `;OBJECT:<id>` marker, not emitted here.
     ///
     /// The `;OBJECT:<id>` marker is *not* part of this block: the driver emits
     /// it at the start of every non-empty instance (packet 58 deviation 2), so
@@ -1301,21 +1352,27 @@ impl DefaultGCodeEmitter {
             // Rebasing here would double-count it and leave the whole next
             // instance under-fed by `length`.
             commands.push(GCodeCommand::Retract {
-                length: self.retract_length_for_tool(state.current_tool),
-                // Canonical `GCode::retract` uses the filament's
-                // `retract_speed()`; this port's synthesized pre-`T<n>` retract
-                // uses the same constant. Ticket 199 owns the real read.
-                speed: 2400.0,
+                length: self.retraction_length_for_tool(state.current_tool),
+                // Canonical `GCode::retract`'s feedrate is the live filament's
+                // `retraction_speed` in mm/s. `GCodeCommand::Retract.speed` is
+                // written verbatim as the `F` word (`DefaultGCodeSerializer`'s
+                // `serialize_commands_chunk` `Retract` arm, mm/min), so the
+                // `× 60` here is the same convention the synthesized
+                // prime-tower retracts use (`30 mm/s → F1800`, the measured
+                // canonical value). Ticket 191 moves the IR unit to mm/min and
+                // must migrate this site with the two prime-tower sites; AC-7
+                // pins the serialized `F1800` so a forgetful 191 goes red.
+                speed: self.retraction_speed_for_tool(state.current_tool) * 60.0,
                 mode: slicer_ir::RetractMode::Gcode,
             });
         } else {
             // Different tool: canonical `set_extruder(..., by_object = true)`.
             // The command is a bare `T<n>` here — the serializer emits nothing
-            // else around it — because canonical's
-            // `retract_for_toolchange`/`unretract` pair and the M624 mask are
-            // ticket 199's (`enable_prime_tower` is forced off for by-object
-            // prints, so `emit_instance`'s pre-`T<n>` retract synthesis is
-            // inactive too).
+            // else around it. Canonical's `retract_for_toolchange`/`unretract`
+            // pair around the boundary change is F4, and the M624
+            // `support_object_skip_flush` mask is F1 (`enable_prime_tower` is
+            // forced off for by-object prints, so `emit_instance`'s pre-`T<n>`
+            // retract synthesis is inactive too).
             commands.push(GCodeCommand::ToolChange {
                 // No entity anchors a boundary change.
                 after_entity_index: u32::MAX,
@@ -1329,13 +1386,13 @@ impl DefaultGCodeEmitter {
         }
 
         // Lift above everything printed so far. Canonical targets
-        // `m_max_layer_z + z_hop` (the incoming filament's per-filament hop);
-        // the hop is deferred to ticket 199, so `INTER_OBJECT_LIFT_MM` stands
-        // in (divergence 3).
+        // `m_max_layer_z + z_hop.get_at(incoming filament)`; the hop belongs to
+        // the **incoming** tool (`next_first_tool`), matching
+        // `get_filament_config_index(initial_extruder_id)`.
         commands.push(GCodeCommand::Move {
             x: None,
             y: None,
-            z: Some(state.max_printed_z + INTER_OBJECT_LIFT_MM),
+            z: Some(state.max_printed_z + self.z_hop_for_tool(next_first_tool)),
             e: None,
             f: self.resolve_feedrate(&travel_role, 1.0),
             role: travel_role.clone(),

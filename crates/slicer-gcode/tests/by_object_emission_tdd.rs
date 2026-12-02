@@ -17,10 +17,15 @@
 //!   filtered entity vector, and an anchor on another object's entity is
 //!   dropped rather than clamped.
 //! - AC-3 `inter_object_block`: the transition between two instances is
-//!   retract-or-toolchange → lift to the running max printed Z + 5 mm → travel
-//!   to the incoming instance's placed XY bbox centre → its `;OBJECT:` marker,
-//!   with the boundary retract restored by the incoming instance's first
-//!   extrusion.
+//!   retract-or-toolchange → lift to the running max printed Z plus the
+//!   incoming tool's `z_hop` → travel to the incoming instance's placed XY bbox
+//!   centre → its `;OBJECT:` marker, with the boundary retract restored by the
+//!   incoming instance's first extrusion.
+//! - Packet 59 AC-6 `inter_object_lift_uses_incoming_tool_z_hop`: the lift reads
+//!   the **incoming** tool's `z_hop` (per-tool → global → canonical 0.4).
+//! - Packet 59 AC-7 `boundary_retract_uses_retraction_keys`: the same-tool
+//!   boundary retract reads `retraction_length` and `retraction_speed × 60`
+//!   through the same resolution order.
 //! - AC-4 `tool_rotation_resets_per_instance`: the cross-layer tool-rotation
 //!   carry restarts at each instance; the by-layer run of the same fixture
 //!   still chains the previous layer's ending tool (negative control).
@@ -259,6 +264,22 @@ fn retracts(commands: &[GCodeCommand]) -> Vec<(f32, f32)> {
         .iter()
         .filter_map(|command| match command {
             GCodeCommand::Retract { length, speed, .. } => Some((*length, *speed)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Z of every Z-only move (no X and no Y), in stream order.
+fn z_only_travels(commands: &[GCodeCommand]) -> Vec<f32> {
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            GCodeCommand::Move {
+                x: None,
+                y: None,
+                z: Some(z),
+                ..
+            } => Some(*z),
             _ => None,
         })
         .collect()
@@ -682,10 +703,18 @@ fn object_with_mesh(id: &str, mesh: IndexedTriangleSet, transform: Transform3d) 
 
 /// Resolved config for the AC-3 fixtures: values are distinctive so the
 /// expectations below are literals rather than re-read defaults.
+///
+/// No `z_hop` here: the AC-3 block pins the canonical 0.4 mm fallback (packet
+/// 59 AC-6 covers the global and per-tool reads).
 fn transition_config(print_sequence: &str) -> ResolvedConfig {
     let mut config = config(print_sequence);
-    // Retract length 0.6 mm (the schema default is 2.0).
-    config.retract_length = 0.6;
+    // Boundary retract length 0.6 mm through `path-optimization-default`'s
+    // `retraction_length` (canonical `GCode::retract`; the module default is
+    // 0.8). The typed `ResolvedConfig::retract_length` is the toolchange-length
+    // twin (default 2.0) and no longer drives the inter-object block.
+    config
+        .extensions
+        .insert("retraction_length".to_string(), ConfigValue::Float(0.6));
     // First-layer height 0.2 mm, used for the incoming instance's first
     // extrusion E delta.
     config.initial_layer_print_height = 0.2;
@@ -695,8 +724,8 @@ fn transition_config(print_sequence: &str) -> ResolvedConfig {
     config
 }
 
-/// Emitter with a distinctive travel speed (90 mm/s → `F5400`).
-fn transition_emitter(print_sequence: &str) -> DefaultGCodeEmitter {
+/// Emitter over `config` with a distinctive travel speed (90 mm/s → `F5400`).
+fn emitter_with_config(config: ResolvedConfig) -> DefaultGCodeEmitter {
     DefaultGCodeEmitter::new_with_config(
         "by-object-step-4-test".to_string(),
         FeedrateConfig {
@@ -704,7 +733,12 @@ fn transition_emitter(print_sequence: &str) -> DefaultGCodeEmitter {
             ..Default::default()
         },
     )
-    .with_resolved_config(transition_config(print_sequence))
+    .with_resolved_config(config)
+}
+
+/// Emitter for the AC-3 fixtures.
+fn transition_emitter(print_sequence: &str) -> DefaultGCodeEmitter {
+    emitter_with_config(transition_config(print_sequence))
 }
 
 /// The `block_len` commands immediately before `marker_text`.
@@ -766,11 +800,11 @@ fn transition_rows(object_b_tool: u32) -> Vec<LayerCollectionIR> {
 /// between two instances: `m_writer.need_toolchange(initial_extruder_id)` ?
 /// `set_extruder` : `GCode::retract()`, then
 /// `travel_to_z(m_max_layer_z + z_hop)`, then `travel_to(Point(0, 0))` in the
-/// incoming instance's `set_origin` frame. This test pins the skeleton packet
-/// 58 ships — the retract-or-toolchange choice, the lift target, the XY target,
-/// their order, and the `;OBJECT:` marker immediately after — not the
-/// producers ticket 199 owns (first-layer temperatures,
-/// `printing_by_object_gcode`, the real `z_hop`).
+/// incoming instance's `set_origin` frame. This test pins the motion half the
+/// emitter owns today — the retract-or-toolchange choice, the lift target, the
+/// XY target, their order, and the `;OBJECT:` marker immediately after. The
+/// temperatures and `printing_by_object_gcode` are spliced into the module's
+/// `;OBJECT:` splice site (`orca-feature-gaps_59`), not emitted here.
 ///
 /// The XY target is the incoming instance's placed bounding-box centre, hand
 /// derived from the fixture: a box spanning x 100–120 / y 0–20 with an all-zero
@@ -786,13 +820,16 @@ fn transition_rows(object_b_tool: u32) -> Vec<LayerCollectionIR> {
 /// `Transform3d::default()` is an all-zero matrix — multiplying by it would
 /// put the target at (0, 0).
 ///
+/// `transition_config` carries no `z_hop`, so the lift is the canonical fallback
+/// `0.6 + 0.4 = 1.0` (packet 59 AC-6 pins the per-tool and global reads).
+///
 /// Falsified by: a missing block; Z-before-retract order; a lift from the
-/// incoming instance's height (5.2 instead of 5.6) or from a stale
-/// `max_printed_z`; a travel to `(0, 0)`, to the first path point, or to the
-/// unplaced mesh centre; a tool change that leaves `current_tool` stale (the
-/// incoming instance would emit a second `T<n>`); an unretracted-vs-rebased E
-/// bookkeeping slip (pinned below); and, under `print_sequence = "by layer"`,
-/// any trace of the block.
+/// incoming instance's height (0.2 + 0.4 = 0.6 instead of 0.6 + 0.4 = 1.0) or
+/// from a stale `max_printed_z`; a travel to `(0, 0)`, to the first path point,
+/// or to the unplaced mesh centre; a tool change that leaves `current_tool`
+/// stale (the incoming instance would emit a second `T<n>`); an
+/// unretracted-vs-rebased E bookkeeping slip (pinned below); and, under
+/// `print_sequence = "by layer"`, any trace of the block.
 #[test]
 fn inter_object_block() {
     // --- Same tool: canonical `GCode::retract()`. --------------------------
@@ -819,7 +856,8 @@ fn inter_object_block() {
         GCodeCommand::Retract { length, mode, .. } => {
             assert_eq!(
                 *length, 0.6,
-                "the same-tool transition retracts the current tool's retract length"
+                "the same-tool transition retracts the live tool's `retraction_length` \
+                 extension (0.6), not the toolchange twin `retract_length` (2.0)"
             );
             assert_eq!(*mode, RetractMode::Gcode);
         }
@@ -833,9 +871,10 @@ fn inter_object_block() {
             e: None,
             ..
         } => assert_eq!(
-            *z, 5.6,
-            "the lift is the running max printed Z (0.6) + INTER_OBJECT_LIFT_MM (5.0), \
-             not the incoming instance's 0.2 + 5.0"
+            *z,
+            0.6 + 0.4,
+            "the lift is the running max printed Z (0.6) + the canonical 0.4 fallback \
+             `z_hop`, not the incoming instance's 0.2 + 0.4"
         ),
         other => panic!("expected the block's second command to be a Z-only Move, got {other:?}"),
     }
@@ -868,8 +907,9 @@ fn inter_object_block() {
     );
     assert_eq!(
         retracts(&commands[..index_of_raw(commands, ";OBJECT:obj-b")]),
-        vec![(0.6, 2400.0)],
-        "the same-tool transition emits exactly one retract, before the marker"
+        vec![(0.6, 1800.0)],
+        "the same-tool transition emits exactly one retract, before the marker, at \
+         `retraction_speed` 30 mm/s x 60 = F1800"
     );
 
     // E bookkeeping across the boundary. The serializer's M83 accumulator
@@ -935,7 +975,12 @@ fn inter_object_block() {
             y: None,
             z: Some(z),
             ..
-        } => assert_eq!(*z, 5.6, "the lift is independent of the tool arm"),
+        } => assert_eq!(
+            *z,
+            0.6 + 0.4,
+            "the lift is independent of the tool arm: max printed Z (0.6) + the \
+             incoming tool's `z_hop` (unset here, so the canonical 0.4)"
+        ),
         other => panic!("expected the block's second command to be a Z-only Move, got {other:?}"),
     }
     match &block[2] {
@@ -1020,6 +1065,204 @@ fn inter_object_block_falls_back_to_row_bounds() {
         ),
         other => panic!("expected the block's third command to be an XY Move, got {other:?}"),
     }
+}
+
+// ============================================================================
+// Packet 59 AC-6 — the lift reads the incoming tool's z_hop
+// ============================================================================
+
+/// Packet 59 AC-6. Canonical `GCode::_do_export` (`src/libslic3r/GCode.cpp`)
+/// lifts the by-object transition to
+/// `m_max_layer_z + z_hop.get_at(incoming filament)` — the running maximum,
+/// plus the **incoming** tool's hop.
+///
+/// `transition_rows` prints object A up to z = 0.6, so the running max is 0.6
+/// while the incoming instance's own height is 0.2. The global `z_hop` is 0.8
+/// and tool 1's is 1.5, so:
+///
+/// - the same-tool (T0) lift is `0.6 + 0.8 = 1.4`;
+/// - a boundary change into T1 lifts `0.6 + 1.5 = 2.1`, not `0.6 + 0.8`, which
+///   is what proves the hop follows the incoming tool;
+/// - with no `z_hop` anywhere the canonical fallback gives `0.6 + 0.4 = 1.0`.
+///
+/// Falsified by: the deleted 5.0 constant (a lift of 5.6), the incoming
+/// instance's height (`0.2 + 0.8 = 1.0` on the same-tool arm), the live tool's
+/// hop at a boundary (`0.6 + 0.8 = 1.4` into T1), or a missing fallback.
+#[test]
+fn inter_object_lift_uses_incoming_tool_z_hop() {
+    let objects = vec![
+        object_with_mesh(
+            OBJECT_A,
+            mesh_box(0.0, 0.0, 20.0, 20.0),
+            Transform3d::default(),
+        ),
+        object_with_mesh(
+            OBJECT_B,
+            mesh_box(100.0, 0.0, 120.0, 20.0),
+            Transform3d::default(),
+        ),
+    ];
+
+    let mut global = transition_config("by object");
+    global
+        .extensions
+        .insert("z_hop".to_string(), ConfigValue::Float(0.8));
+    let tool_1 = ResolvedConfig {
+        extensions: std::collections::BTreeMap::from([(
+            "z_hop".to_string(),
+            ConfigValue::Float(1.5),
+        )]),
+        ..ResolvedConfig::default()
+    };
+    let emitter_with_hops = || {
+        emitter_with_config(global.clone())
+            .with_tool_configs(std::collections::BTreeMap::from([(1u32, tool_1.clone())]))
+    };
+
+    let lift_of = |emitter: DefaultGCodeEmitter, object_b_tool: u32| -> f32 {
+        let gcode = emitter
+            .emit_gcode_for(&transition_rows(object_b_tool), &objects)
+            .expect("by-object emission");
+        match &block_before(&gcode.commands, ";OBJECT:obj-b", 3)[1] {
+            GCodeCommand::Move {
+                x: None,
+                y: None,
+                z: Some(z),
+                ..
+            } => *z,
+            other => {
+                panic!("expected the block's second command to be a Z-only Move, got {other:?}")
+            }
+        }
+    };
+
+    let same_tool_lift = lift_of(emitter_with_hops(), 0);
+    assert!(
+        (same_tool_lift - (0.6 + 0.8)).abs() < 1e-6,
+        "the same-tool lift must be max printed Z (0.6) + the global z_hop (0.8) = 1.4, \
+         got {same_tool_lift}"
+    );
+
+    let toolchange_lift = lift_of(emitter_with_hops(), 1);
+    assert!(
+        (toolchange_lift - (0.6 + 1.5)).abs() < 1e-6,
+        "the boundary lift must read the incoming tool's z_hop (1.5), giving \
+         0.6 + 1.5 = 2.1, not the live tool's 0.8; got {toolchange_lift}"
+    );
+
+    let fallback_lift = lift_of(transition_emitter("by object"), 0);
+    assert!(
+        (fallback_lift - (0.6 + 0.4)).abs() < 1e-6,
+        "with no z_hop in either bucket the lift is the canonical 0.4 fallback, \
+         0.6 + 0.4 = 1.0, got {fallback_lift}"
+    );
+
+    // The deleted constant's target must not survive anywhere in the stream.
+    let gcode = emitter_with_hops()
+        .emit_gcode_for(&transition_rows(0), &objects)
+        .expect("by-object emission");
+    let z_only = z_only_travels(&gcode.commands);
+    assert!(
+        z_only.iter().all(|z| *z != 5.6),
+        "no Z-only move may reach 5.6 (the deleted 5.0 constant); got {z_only:?}"
+    );
+}
+
+// ============================================================================
+// Packet 59 AC-7 — the boundary retract reads retraction_length / _speed
+// ============================================================================
+
+/// Packet 59 AC-7. Canonical `GCode::retract` (`src/libslic3r/GCode.cpp`) uses
+/// the live filament's `retraction_length` and `retraction_speed`, so the
+/// same-tool boundary retract is:
+///
+/// - global `retraction_length = 0.6`, `retraction_speed = 45.0` →
+///   `{ length: 0.6, speed: 2700.0 }` (mm/s → mm/min);
+/// - tool 0's `retraction_speed = 20.0` overriding the global 45.0 →
+///   `{ length: 0.6, speed: 1200.0 }`;
+/// - neither key set → `{ 0.8, 1800.0 }`, `path-optimization-default`'s
+///   defaults, which `DefaultGCodeSerializer` renders as
+///   `G1 E-0.80000 F1800`.
+///
+/// Falsified by: the toolchange twin `retract_length` (2.0), the old 2400
+/// mm/min constant, a `retraction_speed` read that forgets the `× 60` (F45), or
+/// a per-tool value that loses to the global one.
+#[test]
+fn boundary_retract_uses_retraction_keys() {
+    let objects = vec![
+        object_with_mesh(
+            OBJECT_A,
+            mesh_box(0.0, 0.0, 20.0, 20.0),
+            Transform3d::default(),
+        ),
+        object_with_mesh(
+            OBJECT_B,
+            mesh_box(100.0, 0.0, 120.0, 20.0),
+            Transform3d::default(),
+        ),
+    ];
+
+    // The fixture carries no entity retracts, so the single retract before the
+    // incoming marker is the boundary one.
+    let boundary_retract = |emitter: DefaultGCodeEmitter| -> (f32, f32) {
+        let gcode = emitter
+            .emit_gcode_for(&transition_rows(0), &objects)
+            .expect("by-object emission");
+        let emitted = retracts(&gcode.commands[..index_of_raw(&gcode.commands, ";OBJECT:obj-b")]);
+        assert_eq!(
+            emitted.len(),
+            1,
+            "the same-tool block emits exactly one retract, got {emitted:?}"
+        );
+        emitted[0]
+    };
+
+    let mut global = config("by object");
+    global
+        .extensions
+        .insert("retraction_length".to_string(), ConfigValue::Float(0.6));
+    global
+        .extensions
+        .insert("retraction_speed".to_string(), ConfigValue::Float(45.0));
+    assert_eq!(
+        boundary_retract(emitter_with_config(global.clone())),
+        (0.6, 2700.0),
+        "the global `retraction_length` 0.6 and `retraction_speed` 45 mm/s x 60 = F2700"
+    );
+
+    let tool_0 = ResolvedConfig {
+        extensions: std::collections::BTreeMap::from([(
+            "retraction_speed".to_string(),
+            ConfigValue::Float(20.0),
+        )]),
+        ..ResolvedConfig::default()
+    };
+    assert_eq!(
+        boundary_retract(
+            emitter_with_config(global)
+                .with_tool_configs(std::collections::BTreeMap::from([(0u32, tool_0)]))
+        ),
+        (0.6, 1200.0),
+        "tool 0's `retraction_speed` 20 mm/s must beat the global 45: 20 x 60 = F1200"
+    );
+
+    // Neither key set: the canonical defaults, i.e. the `F1800` the installed
+    // OrcaSlicer emits at the boundary.
+    let gcode = emitter_with_config(config("by object"))
+        .emit_gcode_for(&transition_rows(0), &objects)
+        .expect("by-object emission");
+    assert_eq!(
+        retracts(&gcode.commands[..index_of_raw(&gcode.commands, ";OBJECT:obj-b")]),
+        vec![(0.8, 1800.0)],
+        "with neither key set the retract is `path-optimization-default`'s 0.8 mm at 30 mm/s"
+    );
+    let text = DefaultGCodeSerializer::new()
+        .serialize_gcode(&gcode)
+        .expect("serialization");
+    assert!(
+        text.contains("G1 E-0.80000 F1800"),
+        "the serialized fallback retract must be `G1 E-0.80000 F1800`, got:\n{text}"
+    );
 }
 
 // ============================================================================
@@ -1190,13 +1433,16 @@ fn no_anchor_aliasing() {
     }
 
     // Object B's retract is not lost either: it fires after B's own entity.
-    // A's side also carries the packet-58 step-4 transition retract (the
-    // schema-default 2.0 mm), which is emitted immediately before B's marker.
+    // A's side also carries the packet-58 step-4 transition retract — the
+    // `path-optimization-default` defaults (`retraction_length` 0.8,
+    // `retraction_speed` 30 mm/s → F1800) — emitted immediately before B's
+    // marker.
     let b_marker = index_of_raw(commands, ";OBJECT:obj-b");
     assert_eq!(
         retracts(&commands[..b_marker]),
-        vec![(0.8, 40.0), (2.0, 2400.0)],
-        "object A's instance must contain exactly one entity retract before the transition"
+        vec![(0.8, 40.0), (0.8, 1800.0)],
+        "object A's instance must contain exactly one entity retract before the \
+         transition, then the boundary retract at the canonical defaults"
     );
     assert_eq!(
         retracts(&commands[b_marker..]),
@@ -2180,8 +2426,8 @@ fn layer_change_retract_and_zhop_reach_every_instance() {
 
     // Emitter level: both instances actually emit the deferred motion. The
     // fixture's retract is the only one with speed 40 (the inter-object block's
-    // boundary retract uses the config's 2.0 mm / 2400 mm/s), so the filter
-    // isolates the row-end event.
+    // boundary retract now reads `retraction_speed`'s 30 mm/s → 1800 mm/s), so
+    // the filter isolates the row-end event.
     let gcode = emitter("by object")
         .emit_gcode_for(&rows, &[object(OBJECT_A), object(OBJECT_B)])
         .expect("by-object emission");
@@ -2208,7 +2454,9 @@ fn layer_change_retract_and_zhop_reach_every_instance() {
 
     // Z-only moves: the z-hop is a pair (up to `row z + hop` = 0.6, back down to
     // the row's Z after the tool change), and object A's segment adds the
-    // inter-object lift (pinned by `inter_object_block`).
+    // inter-object lift `max printed Z (0.4) + z_hop (0.4) = 0.8` — never 0.6,
+    // so `hop_z` below still isolates the row-end hop (packet 59: the lift reads
+    // the incoming tool's `z_hop`; `inter_object_block` pins the value).
     let z_only_moves = |segment: &[GCodeCommand]| -> Vec<f32> {
         segment
             .iter()
