@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_59_inter-object-block-completeness
-status: draft
+status: implemented
 ---
 
 # Complete the by-object inter-object block
@@ -232,9 +232,10 @@ in order:
 3. Pushes the resolved template, unless it is blank (the existing
    empty/whitespace rule).
 
-It then re-emits the marker. By-layer streams carry no marker, so the site never
-fires. A single-object by-object stream carries one marker, so it never fires
-either.
+It then re-emits the marker. By-layer streams carry no marker, and a
+single-object print takes the by-layer driver (`by_object_driver_active`
+requires `objects.len() > 1`), so it carries zero markers and the site never
+fires either.
 
 **`current_object_idx`.** Canonical sets it to `0` once at export start
 (`GCode::_do_export`) and to `int(finished_objects)` at each transition. It is
@@ -581,8 +582,10 @@ from. No golden G-code.
     state);
   - Klipper with single-layer instances and a by-object template `M190 S70`.
 
-  In the template case, `M190 S70` itself is emitted, and the third instance's
-  transition also has no `M140` (state synced to 60, not 70).
+  In the template case, `M190 S70` itself is emitted and the automatic `M140`
+  is suppressed at every transition. The state-sync value is not observable from
+  a static template without conditionals (ticket 201), so this AC does not claim
+  a 60-vs-70 distinction.
   `cargo test -p machine-gcode-emit --test by_object_transition_tdd -- bed_dedupe_and_suppression`
 - **AC-N3** No transition outside by-object boundaries. Two streams are run with
   `printing_by_object_gcode = "M117 obj [current_object_idx]"`: one with no
@@ -685,7 +688,19 @@ disposition with carrier F3).
    corrected; ticket 206 re-derives the unretract site before choosing an order.
 3. **Differential finding (2026-12-01).** The two-cube by-object slice emits 118
    `ERR_MALFORMED_LAYER_MARKER (code 12)` warnings from `machine-gcode-emit`
-   while the final G-code's 200 `;LAYER_CHANGE` triples are all well-formed. This
-   is a pre-existing layer-context bug (not introduced by this packet); it is
-   filed as ticket
+   while the final G-code's 200 `;LAYER_CHANGE` triples are all well-formed. The
+   layer-window logic is unchanged by this packet (its diff adds the per-instance
+   layer counter only; a base-tree run was not performed). Filed as ticket
    [207](../../specs/orca-feature-gap/issues/207-machine-gcode-emit-layer-marker-by-object.md).
+4. **Closure-review correction (2026-12-01, L1).** AC-N2's "state synced to 60,
+   not 70" clause is not observable from a static template without conditionals
+   (ticket 201): every boundary suppresses the automatic `M140` whenever the
+   template sets one. The AC now states the suppression only.
+5. **Closure-review correction (2026-12-01, L4).** A single-object print takes the
+   by-layer driver (`by_object_driver_active` requires `objects.len() > 1`), so it
+   carries **zero** `;OBJECT:` markers, not one. The packet and docs/03 wording
+   are corrected; the conclusion (the site never fires) is unchanged.
+6. **Closure-review comment/unit fixes (2026-12-01, L2/L3).** The production e2e
+   comment/message now says the non-Klipper start sync seeds the bed state (the
+   module does not parse the start template), and the emitter test comment says
+   `1800 mm/min`, not `mm/s`.

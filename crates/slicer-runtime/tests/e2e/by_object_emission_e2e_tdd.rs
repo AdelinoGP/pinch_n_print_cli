@@ -777,8 +777,9 @@ fn by_object_transition_completes_the_block() {
          authored); got {retract_length}"
     );
 
-    // (3) The port's start template emits `M190` and the boundary bed is
-    // de-duped, so no `M140` may appear anywhere.
+    // (3) The non-Klipper start sync seeds the bed writer state with the same
+    // value, so the boundary bed is de-duped and no `M140` may appear anywhere.
+    // The module does not parse the start template.
     let m140: Vec<usize> = lines
         .iter()
         .enumerate()
@@ -787,8 +788,8 @@ fn by_object_transition_completes_the_block() {
         .collect();
     assert!(
         m140.is_empty(),
-        "the port's start template emits M190 and the boundary bed is de-duped, so no M140 may \
-         appear; found at {:?}",
+        "the non-Klipper start sync seeds the bed state and the boundary bed is de-duped, so no \
+         M140 may appear; found at {:?}",
         m140
     );
 

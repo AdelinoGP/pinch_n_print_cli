@@ -1886,8 +1886,9 @@ emitter pushes at the start of every non-empty instance (marker contract: ADR-00
   then the resolved template, matching canonical. The template is resolved first
   because the temperature writers scan the resolved text. A blank template emits
   nothing, but the temperature lines still apply. By-layer streams carry no
-  marker, and a single-instance stream carries one, so the site never fires in
-  either.
+  marker, and a single-object print takes the by-layer driver
+  (`by_object_driver_active` requires `objects.len() > 1`), so it carries zero
+  markers and the site never fires in either.
 - **`current_object_idx`.** This is canonical persistent parser state, set to `0`
   at export start and to `finished_objects` at each transition. The module binds
   it at **every** site: `0` before the second marker (including

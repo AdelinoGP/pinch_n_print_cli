@@ -2426,7 +2426,7 @@ fn layer_change_retract_and_zhop_reach_every_instance() {
 
     // Emitter level: both instances actually emit the deferred motion. The
     // fixture's retract is the only one with speed 40 (the inter-object block's
-    // boundary retract now reads `retraction_speed`'s 30 mm/s → 1800 mm/s), so
+    // boundary retract now reads `retraction_speed`'s 30 mm/s → 1800 mm/min), so
     // the filter isolates the row-end event.
     let gcode = emitter("by object")
         .emit_gcode_for(&rows, &[object(OBJECT_A), object(OBJECT_B)])

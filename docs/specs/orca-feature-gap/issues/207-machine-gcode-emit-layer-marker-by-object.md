@@ -3,9 +3,10 @@
 Type: task
 Status: open
 Assignee: —
-Blocked by: — (pre-existing by-object/module interaction, surfaced by packet
-`orca-feature-gaps_59_inter-object-block-completeness`'s Rule 8 differential; not
-a regression from that packet)
+Blocked by: — (the packet's diff only adds the per-instance layer counter and
+leaves the layer-window logic unchanged; not introduced by packet 59 by
+inspection, though a base-tree run was not performed. Surfaced by packet
+`orca-feature-gaps_59_inter-object-block-completeness`'s Rule 8 differential.)
 Map: ../map.md
 
 ## Filed (Rule 9, 2026-12-01)
