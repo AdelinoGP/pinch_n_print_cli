@@ -683,3 +683,9 @@ disposition with carrier F3).
    `retract(true, false)` before the object-change labels and the
    `filament_end_gcode` block, and no unretract inside `set_extruder`. The note is
    corrected; ticket 206 re-derives the unretract site before choosing an order.
+3. **Differential finding (2026-12-01).** The two-cube by-object slice emits 118
+   `ERR_MALFORMED_LAYER_MARKER (code 12)` warnings from `machine-gcode-emit`
+   while the final G-code's 200 `;LAYER_CHANGE` triples are all well-formed. This
+   is a pre-existing layer-context bug (not introduced by this packet); it is
+   filed as ticket
+   [207](../../specs/orca-feature-gap/issues/207-machine-gcode-emit-layer-marker-by-object.md).

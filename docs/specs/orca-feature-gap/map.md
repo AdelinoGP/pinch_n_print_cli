@@ -579,15 +579,24 @@ per-key tier table in
   `orca-feature-gaps_57_sequential-print-clearance-validation` (the pre-slice
   clearance gate) and [196](issues/196-implement-by-object-emission.md) (object-major
   emission, the loop inversion). **Both halves are implemented 2026-12-01** (packets
-  57 and 58; the fail-closed interim is removed). Packet 05's exclusion test stays
-  separate; residual carriers are
+  57 and 58; the fail-closed interim is removed), and packet
+  `orca-feature-gaps_59_inter-object-block-completeness` completed the
+  inter-object block on 2026-12-01 (temperatures, `printing_by_object_gcode` with
+  `current_object_idx`, per-tool `z_hop`, `retraction_length`/`retraction_speed`;
+  ticket 199). Packet 05's exclusion test stays separate; residual carriers are
   [197](issues/197-compute-object-skirt-offset-in-sequential-validator.md),
   [198](issues/198-implement-per-object-extruder-assignment.md),
-  [199](issues/199-inter-object-block-completeness.md),
   [200](issues/200-per-instance-cooling-layer-time.md) (its text now also carries
   packet 58's cross-boundary fan-bump and per-instance fan-off outcomes) and, from
   packet 58's reviews, [201](issues/201-by-object-template-conditionals.md) and
-  [202](issues/202-pathopt-end-of-layer-anchor-goes-stale.md).
+  [202](issues/202-pathopt-end-of-layer-anchor-goes-stale.md); packet 59 added
+  [203](issues/203-by-object-m624-skip-flush-mask.md) (M624 mask),
+  [204](issues/204-by-object-multi-extruder-temperature-fan-out.md) (fan-out),
+  [205](issues/205-by-object-boundary-second-lift.md) (second lift),
+  [206](issues/206-by-object-boundary-toolchange-retract-pair.md) (toolchange
+  retract pair) and
+  [207](issues/207-machine-gcode-emit-layer-marker-by-object.md) (layer-marker
+  warning).
 - **The queue is only as complete as its source — ticket 123 measured it
   (2026-11-27).** Ticket 30 found two keys canonical's flush path reads
   (`flush_multiplier_fast`, `prime_volume_mode`) and ticket 33 four more, all
@@ -2395,6 +2404,37 @@ per-key tier table in
   plugin host, proptest 15–17, test-quality), check green, 49 guests rebuilt fresh,
   `check-literals` (5 merge violations fixed) and `check-fmt` (6/62 packages)
   repaired, doc 15 regenerated. No code has landed; `/swarm` runs off-map.
+
+- [199 — Complete the by-object inter-object block](issues/199-inter-object-block-completeness.md)
+  — **implemented 2026-12-01 by packet
+  `orca-feature-gaps_59_inter-object-block-completeness`.** The transition now
+  emits canonical's full `finished_objects > 0` block: lift to
+  `max_printed_z + z_hop(incoming tool)` (per-tool, via
+  `tool_configs[*].extensions`), boundary retract at `retraction_length` 0.8 /
+  `retraction_speed × 60`, first-layer bed and nozzle temperatures with
+  `wait=false`, `custom_gcode_sets_temperature` suppression, bed writer-state
+  de-dupe (Klipper starts at 0), and `printing_by_object_gcode` with
+  `current_object_idx` (bound at every site as canonical persistent state).
+  `machine-gcode-emit` owns the template half at the new
+  `InjectionSite::ByObjectTransition` (splices before every `;OBJECT:` after the
+  first); the emitter keeps the motion half. **M624 is consciously deferred**
+  (no Bambu flavor, exclude-object/label-id model, or flush carrier) to
+  [203](issues/203-by-object-m624-skip-flush-mask.md); the live differential
+  also filed [205](issues/205-by-object-boundary-second-lift.md) (the second
+  retract lift), [206](issues/206-by-object-boundary-toolchange-retract-pair.md)
+  (toolchange retract pair), [207](issues/207-machine-gcode-emit-layer-marker-by-object.md)
+  (118 pre-existing `ERR_MALFORMED_LAYER_MARKER` warnings; final G-code
+  well-formed), and [204](issues/204-by-object-multi-extruder-temperature-fan-out.md)
+  (multi-extruder fan-out is out of scope without ticket 198). Rule 8 live
+  differential (OrcaSlicer 2.5.1): cases 1, 2, 3 and 5 agree on F/total retract,
+  first lift, XY target, nozzle line, template, bed absence and Klipper bed sync;
+  the recorded deltas are the wipe split (packet 23), second lift (205),
+  `M625`/label block (203) and fan reset (200). Gates: workspace
+  build/check/clippy, literals 0, fmt 62, test-quality 0, gen-config-docs and
+  check-deviations `--check` exit 0, `build-guests --check` exit 0;
+  `by_object_transition_tdd` 9, `by_object_emission_tdd` 18, e2e by-object 9,
+  `slice_end_to_end` 42, integrated parity 1. Docs/03/15/01, `DEV-103`
+  (five unreachable → four) and ADR-0050/0051 amended.
 
 ## Not yet specified
 
