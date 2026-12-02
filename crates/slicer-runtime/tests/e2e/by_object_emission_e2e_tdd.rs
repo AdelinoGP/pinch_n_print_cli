@@ -605,3 +605,223 @@ fn strip_print_sequence(gcode: &str) -> (Vec<String>, Vec<String>) {
     }
     (kept, modes)
 }
+
+// ============================================================================
+// AC-9: the inter-object block completes on the production path
+// ============================================================================
+
+/// The `Z` of a `G0 Z<z> ...` / `G1 Z<z> ...` line whose only axis word is
+/// `Z`. The transition block's lift carries the `Custom("Travel")` role, so the
+/// serializer writes it as `G0`.
+fn z_only_move(line: &str) -> Option<f32> {
+    let line = line.trim();
+    let rest = line
+        .strip_prefix("G0 Z")
+        .or_else(|| line.strip_prefix("G1 Z"))?;
+    let token = rest.split_whitespace().next()?;
+    token.parse::<f32>().ok()
+}
+
+/// AC-9. On the production path (`run_slice` → the WASM `machine-gcode-emit`
+/// guest → `DefaultGCodeEmitter` → serializer), the two-cube by-object slice
+/// completes the inter-object block that AC-2/AC-4/AC-6/AC-7 pin at unit
+/// level: a nozzle line and the configured `printing_by_object_gcode` splice
+/// after the boundary retract/lift/travel and immediately before the incoming
+/// `;OBJECT:cube#1` marker.
+///
+/// Canonical: `GCode::_do_export`'s `finished_objects > 0` branch
+/// (`src/libslic3r/GCode.cpp`) runs `_print_first_layer_bed_temperature`,
+/// `_print_first_layer_extruder_temperatures` and `printing_by_object_gcode`
+/// after the travel to the incoming object, and `GCodeWriter::set_temperature`
+/// spells a single-extruder nozzle command without a tool word.
+///
+/// The expected lift is derived from the emitted `;Z:` ladder (max `;Z:` before
+/// the marker plus `z_hop`), never from a constant, so a change to the layer
+/// ladder cannot make the assertion vacuous.
+///
+/// Falsified by: a missing/duplicated `M117 obj 1`, a different preceding line,
+/// an `M140` anywhere, a lift that is not `max ;Z: + z_hop`, a boundary retract
+/// without `F1800`, or an `M117 obj` line in the by-layer control.
+#[test]
+fn by_object_transition_completes_the_block() {
+    let root = workspace_root();
+    let dir = tempfile::tempdir().expect("tempdir must be creatable");
+    let by_object_config = write_config(
+        dir.path(),
+        "by_object_transition.json",
+        &[
+            ("print_sequence", "\"by object\""),
+            (
+                "printing_by_object_gcode",
+                "\"M117 obj [current_object_idx]\"",
+            ),
+            ("z_hop", "0.8"),
+        ],
+    );
+    let by_layer_config = write_config(
+        dir.path(),
+        "by_layer_transition_control.json",
+        &[
+            ("print_sequence", "\"by layer\""),
+            (
+                "printing_by_object_gcode",
+                "\"M117 obj [current_object_idx]\"",
+            ),
+            ("z_hop", "0.8"),
+        ],
+    );
+
+    let by_object = run_slice(slice_options(
+        &root,
+        two_cube_mesh(&root, 100.0),
+        by_object_config,
+    ))
+    .expect("a validated two-object by-object slice must reach the emitter");
+    let gcode = by_object.gcode_text.as_str();
+    let lines: Vec<&str> = gcode.lines().collect();
+    let marker = first_line_containing(gcode, ";OBJECT:cube#1")
+        .expect("the second instance must carry its ;OBJECT:cube#1 marker");
+
+    // (1) Exactly one `M117 obj 1`, before the incoming marker.
+    let m117_lines: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.trim() == "M117 obj 1")
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(
+        m117_lines.len(),
+        1,
+        "the by-object transition must render `printing_by_object_gcode` exactly once with \
+         current_object_idx = 1; got {:?} in:\n{}",
+        m117_lines,
+        section_lines(gcode, "M117")
+    );
+    let m117 = m117_lines[0];
+    assert!(
+        m117 >= 4,
+        "the by-object splice must have a retract, lift and travel before it; got index \
+         {m117}; context:\n{}",
+        window(&lines, m117, 4)
+    );
+    assert!(
+        m117 < marker,
+        "`M117 obj 1` must splice before the incoming ;OBJECT:cube#1 marker ({m117} vs {marker})"
+    );
+
+    // (2) The line directly before it is the single-extruder nozzle line.
+    assert_eq!(
+        lines[m117 - 1].trim(),
+        "M104 S215 ; set nozzle temperature",
+        "the nozzle line must directly precede `M117 obj 1`; context:\n{}",
+        window(&lines, m117, 4)
+    );
+
+    // The boundary travel precedes the splice, and the Z-only lift precedes it.
+    let travel = m117 - 2;
+    assert!(
+        lines[travel].starts_with("G0 X110 Y10"),
+        "the boundary XY travel to the two-cube bbox centre (110, 10) must directly precede the \
+         splice; context:\n{}",
+        window(&lines, m117, 4)
+    );
+    let lift = travel - 1;
+    let lift_z = z_only_move(lines[lift]).unwrap_or_else(|| {
+        panic!(
+            "the boundary lift must be a Z-only travel move (`G0 Z` / `G1 Z`); got {:?}; \
+             context:\n{}",
+            lines[lift],
+            window(&lines, m117, 4)
+        )
+    });
+    // (4) The lift is the running max layer Z plus `z_hop` (0.8 here).
+    let max_z_before_marker = z_markers(gcode)
+        .into_iter()
+        .filter(|(index, _)| *index < marker)
+        .map(|(_, z)| z)
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        (lift_z - (max_z_before_marker + 0.8)).abs() <= 1e-3,
+        "the boundary lift must be max ;Z: before the marker ({max_z_before_marker}) + z_hop 0.8, \
+         got {lift_z}; context:\n{}",
+        window(&lines, m117, 4)
+    );
+
+    // (5) The boundary retract is the fallback `F1800` retract.
+    let retract = lift - 1;
+    assert!(
+        lines[retract].starts_with("G1 E-"),
+        "the boundary retract must directly precede the lift; got {:?}; context:\n{}",
+        lines[retract],
+        window(&lines, m117, 4)
+    );
+    assert!(
+        lines[retract].ends_with(" F1800"),
+        "the boundary retract must carry F1800; got {:?}",
+        lines[retract]
+    );
+    let retract_length = lines[retract]
+        .trim()
+        .strip_prefix("G1 E-")
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|token| token.parse::<f32>().ok())
+        .unwrap_or_else(|| {
+            panic!(
+                "boundary retract must carry an E delta: {:?}",
+                lines[retract]
+            )
+        });
+    assert!(
+        (retract_length - 0.8).abs() <= 1e-5,
+        "the boundary retract must use canonical's 0.8 mm fallback (no retraction_length key is \
+         authored); got {retract_length}"
+    );
+
+    // (3) The port's start template emits `M190` and the boundary bed is
+    // de-duped, so no `M140` may appear anywhere.
+    let m140: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.trim_start().starts_with("M140"))
+        .map(|(index, _)| index)
+        .collect();
+    assert!(
+        m140.is_empty(),
+        "the port's start template emits M190 and the boundary bed is de-duped, so no M140 may \
+         appear; found at {:?}",
+        m140
+    );
+
+    // (6) The by-layer control: same scene and config, no by-object splice. The
+    // absence of `;OBJECT:` markers keeps the template structurally unreachable.
+    let by_layer = run_slice(slice_options(
+        &root,
+        two_cube_mesh(&root, 100.0),
+        by_layer_config,
+    ))
+    .expect("the by-layer control slice must run");
+    assert!(
+        !by_layer.gcode_text.contains(";OBJECT:"),
+        "the by-layer control must carry no ;OBJECT: markers, so the by-object splice is \
+         structurally unreachable; found:\n{}",
+        section_lines(&by_layer.gcode_text, ";OBJECT:")
+    );
+    assert!(
+        !by_layer
+            .gcode_text
+            .lines()
+            .any(|line| line.trim_start().starts_with("M117 obj")),
+        "the by-layer control must emit no by-object template; found:\n{}",
+        section_lines(&by_layer.gcode_text, "M117 obj")
+    );
+}
+
+/// The `line` context around `index`, for assertion messages.
+fn window(lines: &[&str], index: usize, radius: usize) -> String {
+    let start = index.saturating_sub(radius);
+    let end = (index + radius + 1).min(lines.len());
+    (start..end)
+        .map(|i| format!("{i}: {}", lines[i]))
+        .collect::<Vec<_>>()
+        .join("\n")
+}

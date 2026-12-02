@@ -34,6 +34,14 @@ fn integrated_parity_machine_gcode_emit() {
                 "nozzle_temperature_initial_layer".into(),
                 ConfigValue::Int(215),
             ),
+            // Packet 59 (AC-10): the by-object transition site is exercised in
+            // both editions. The module derives `current_object_idx` and the
+            // nozzle/bed writers from the stream, so the template alone is
+            // enough; the two markers below arm the splice.
+            (
+                "printing_by_object_gcode".into(),
+                ConfigValue::String("M117 obj [current_object_idx]".into()),
+            ),
         ]
         .into_iter()
         .collect(),
@@ -49,8 +57,20 @@ fn integrated_parity_machine_gcode_emit() {
         _phantom: std::marker::PhantomData,
     };
     let stage: StageId = "PostPass::GCodePostProcess".to_string();
-    let mut wasm_commands: Vec<GCodeCommand> = vec![GCodeCommand::FanSpeed { value: 255 }];
-    let mut native_commands: Vec<GCodeCommand> = vec![GCodeCommand::FanSpeed { value: 255 }];
+    // Packet 59 (AC-10): two `;OBJECT:` markers arm `ByObjectTransition`, so
+    // the guest and the integrated native module both run the inter-object
+    // splice (`M104`/`M140` writers + `printing_by_object_gcode`).
+    let initial_commands: Vec<GCodeCommand> = vec![
+        GCodeCommand::FanSpeed { value: 255 },
+        GCodeCommand::Raw {
+            text: ";OBJECT:cube#0".into(),
+        },
+        GCodeCommand::Raw {
+            text: ";OBJECT:cube#1".into(),
+        },
+    ];
+    let mut wasm_commands: Vec<GCodeCommand> = initial_commands.clone();
+    let mut native_commands: Vec<GCodeCommand> = initial_commands;
     let (native, wasm) = run_integrated_parity(
         IntegratedParitySpec {
             module_id: "com.core.machine-gcode-emit".into(),
@@ -103,6 +123,29 @@ fn integrated_parity_machine_gcode_emit() {
         !wasm_commands.is_empty() && !native_commands.is_empty(),
         "the gcode transport must be exercised (nonempty output)"
     );
+    // Non-vacuity: the two markers must arm the transition splice in **both**
+    // editions, so structural parity below covers the new branch rather than
+    // an untouched stream.
+    for (label, commands) in [("native", &native_commands), ("wasm", &wasm_commands)] {
+        let raws: Vec<&str> = commands
+            .iter()
+            .filter_map(|command| match command {
+                GCodeCommand::Raw { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            raws.iter().filter(|text| **text == "M117 obj 1").count(),
+            1,
+            "the {label} edition must render printing_by_object_gcode once at the transition; \
+             raw commands were {raws:?}"
+        );
+        assert!(
+            raws.contains(&"M104 S215 ; set nozzle temperature"),
+            "the {label} edition must emit the single-extruder nozzle line at the transition; \
+             raw commands were {raws:?}"
+        );
+    }
     parity_invariants::assert_gcode_sequence_parity_structural(
         &native_commands,
         &wasm_commands,
