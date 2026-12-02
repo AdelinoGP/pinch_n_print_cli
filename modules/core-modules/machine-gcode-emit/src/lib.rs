@@ -18,13 +18,13 @@
 //! substitution against the effective ConfigView plus per-site layer
 //! variables. Substitution lives in the WASM guest; the host serializer just
 //! renders the command list.
-//! The eleven registered points are machine_start_gcode,
+//! The twelve registered points are machine_start_gcode,
 //! before_layer_change_gcode, time_lapse_gcode, layer_change_gcode,
 //! filament_end_gcode, change_filament_gcode, filament_start_gcode,
 //! change_extrusion_role_gcode, filament_change_extrusion_role_gcode,
-//! process_change_extrusion_role_gcode, and machine_end_gcode. The five
-//! unreachable points are file_start_gcode, wrapping_detection_gcode,
-//! machine_pause_gcode, template_custom_gcode, and printing_by_object_gcode;
+//! process_change_extrusion_role_gcode, printing_by_object_gcode, and
+//! machine_end_gcode. The four unreachable points are file_start_gcode,
+//! wrapping_detection_gcode, machine_pause_gcode, and template_custom_gcode;
 //! they remain intentionally unimplemented.
 //!
 //! Per `docs/adr/0051-gcode-marker-contract-ownership.md` (amendment recorded
@@ -87,6 +87,10 @@ enum InjectionSite {
     FilamentChange,
     /// Immediately after a toolchange.
     FilamentStart,
+    /// Immediately before each by-object `;OBJECT:` marker after the first,
+    /// after the automatic bed and nozzle temperature lines (canonical
+    /// `GCode::_do_export`'s `finished_objects > 0` block).
+    ByObjectTransition,
     /// Immediately before each `;TYPE:` extrusion-role marker.
     ExtrusionRoleChange,
     /// After the last command (ahead of the host's CONFIG_BLOCK, which is not
@@ -106,6 +110,7 @@ impl InjectionSite {
             Self::FilamentChange => "FilamentChange",
             Self::FilamentStart => "FilamentStart",
             Self::ExtrusionRoleChange => "ExtrusionRoleChange",
+            Self::ByObjectTransition => "ByObjectTransition",
             Self::PrintEnd => "PrintEnd",
         }
     }
@@ -123,7 +128,8 @@ struct InjectionPoint {
 /// Declaration order is the emission precedence: `machine_start_gcode`
 /// prepends, the three layer-scoped points splice after each layer's marker
 /// triple in the order listed here, the filament points bracket each
-/// `ToolChange`, and `machine_end_gcode` appends.
+/// `ToolChange`, `printing_by_object_gcode` splices before every by-object
+/// `;OBJECT:` marker after the first, and `machine_end_gcode` appends.
 const INJECTION_POINTS: &[InjectionPoint] = &[
     InjectionPoint {
         config_key: "machine_start_gcode",
@@ -164,6 +170,10 @@ const INJECTION_POINTS: &[InjectionPoint] = &[
     InjectionPoint {
         config_key: "process_change_extrusion_role_gcode",
         site: InjectionSite::ExtrusionRoleChange,
+    },
+    InjectionPoint {
+        config_key: "printing_by_object_gcode",
+        site: InjectionSite::ByObjectTransition,
     },
     InjectionPoint {
         config_key: "machine_end_gcode",
@@ -359,12 +369,55 @@ impl PostpassModule for MachineGcodeEmit {
             .map(injection_point_label)
             .expect("the injection registry must contain LayerChange");
 
+        // By-object transition state (canonical `GCode::_do_export`'s
+        // `finished_objects > 0` block, packet
+        // orca-feature-gaps_59_inter-object-block-completeness).
+        //
+        // `multi_extruder` is the port's analogue of canonical
+        // `GCodeWriter::set_extruders`' `multiple_extruders` (max used
+        // extruder id > 0): any toolchange touching a tool other than 0.
+        let multi_extruder = commands.iter().any(
+            |cmd| matches!(cmd, GCodeCommand::ToolChange { from, to, .. } if *from > 0 || *to > 0),
+        );
+        // `gcode_flavor` is host-owned with no module default; an absent value
+        // means Marlin, matching `run_slice_shared`'s fallback. Only Klipper
+        // (bed start-sync gate) and RepRapFirmware (`G10` spelling and
+        // `include_g10`) change behaviour here.
+        let flavor = match config.get("gcode_flavor") {
+            Some(ConfigValue::String(s)) => match s.as_str() {
+                "klipper" => FlavorClass::Klipper,
+                "reprapfirmware" => FlavorClass::RepRapFirmware,
+                _ => FlavorClass::Other,
+            },
+            _ => FlavorClass::Other,
+        };
+        let is_rrf = matches!(flavor, FlavorClass::RepRapFirmware);
+        // Bed writer state. Canonical `GCode::_do_export` syncs it through the
+        // start-time `_print_first_layer_bed_temperature` call only when
+        // `gcode_flavor != gcfKlipper`; under Klipper it stays at the
+        // `GCodeWriter` constructor value 0. The start template is not parsed
+        // (canonical's template-`S` adoption is inside `#if 0`).
+        let mut last_bed_temperature: i64 = if matches!(flavor, FlavorClass::Klipper) {
+            0
+        } else {
+            bed_temp
+        };
+        // Number of `;OBJECT:` markers walked so far. `current_object_idx` is
+        // canonical persistent parser state: 0 from export start, then
+        // `finished_objects` from each transition onward.
+        let mut object_markers = 0u32;
+        // `;LAYER_CHANGE`s walked since the latest `;OBJECT:` marker.
+        let mut instance_layer_changes = 0u32;
+        // The tool live at the current command: the `to` of the last
+        // `ToolChange` walked, initially 0.
+        let mut current_tool = 0u32;
+
         // Step 4: PrintStart prepends ahead of every command. It has no layer
         // context, so layer variables stay verbatim here.
         for (idx, point) in INJECTION_POINTS.iter().enumerate() {
             if matches!(&point.site, &InjectionSite::PrintStart) {
                 if let Some(template) = &templates[idx] {
-                    let lookup = site_lookup(&base_lookup, &point.site, None, None, None);
+                    let lookup = site_lookup(&base_lookup, &point.site, None, None, None, 0);
                     let (resolved, unresolved) = substitute_placeholders(template, &lookup);
                     unresolved_per_site[idx].extend(unresolved);
                     if !resolved.trim().is_empty() {
@@ -391,9 +444,101 @@ impl PostpassModule for MachineGcodeEmit {
         let mut last_extrusion_role = String::new();
         let mut i = 0usize;
         while i < commands.len() {
+            // By-object transition: every `;OBJECT:` marker after the first
+            // gets canonical's bed, nozzle and `printing_by_object_gcode`
+            // spliced immediately before it, then the marker is re-emitted by
+            // the shared `reemit_command` below.
+            if matches!(&commands[i], GCodeCommand::Raw { text } if text.starts_with(";OBJECT:")) {
+                object_markers += 1;
+                instance_layer_changes = 0;
+                if object_markers >= 2 {
+                    let current_object_idx = object_markers - 1;
+                    for (idx, point) in INJECTION_POINTS.iter().enumerate() {
+                        if !matches!(&point.site, &InjectionSite::ByObjectTransition) {
+                            continue;
+                        }
+                        // Canonical resolves the template before the
+                        // temperature writers, which scan the resolved text.
+                        let resolved = match &templates[idx] {
+                            Some(template) => {
+                                let lookup = site_lookup(
+                                    &base_lookup,
+                                    &point.site,
+                                    Some(&ctx),
+                                    None,
+                                    None,
+                                    current_object_idx,
+                                );
+                                let (resolved, unresolved) =
+                                    substitute_placeholders(template, &lookup);
+                                unresolved_per_site[idx].extend(unresolved);
+                                resolved
+                            }
+                            None => String::new(),
+                        };
+                        // `GCode::_print_first_layer_bed_temperature(..., wait =
+                        // false)`: writer state always syncs; the line is written
+                        // only when the template sets no bed temperature and
+                        // `GCodeWriter::set_bed_temperature`'s equality de-dupe
+                        // does not suppress it.
+                        let template_sets_bed =
+                            custom_gcode_sets_temperature(&resolved, 140, 190, false);
+                        if !template_sets_bed && last_bed_temperature != bed_temp {
+                            output
+                                .push_raw(format!("M140 S{bed_temp} ; set bed temperature"))
+                                .map_err(|e| {
+                                    ModuleError::fatal(
+                                        13,
+                                        format!("push_raw {} bed: {e}", point.config_key),
+                                    )
+                                })?;
+                        }
+                        last_bed_temperature = bed_temp;
+                        // `GCode::_print_first_layer_extruder_temperatures(...,
+                        // wait = false)` + `GCodeWriter::set_temperature`: no
+                        // de-dupe; the tool is printed only when the stream
+                        // uses more than one extruder.
+                        let template_sets_nozzle =
+                            custom_gcode_sets_temperature(&resolved, 104, 109, is_rrf);
+                        if !template_sets_nozzle && nozzle_temp > 0 {
+                            let line = match (is_rrf, multi_extruder) {
+                                (false, false) => {
+                                    format!("M104 S{nozzle_temp} ; set nozzle temperature")
+                                }
+                                (false, true) => format!(
+                                    "M104 S{nozzle_temp} T{current_tool} ; set nozzle temperature"
+                                ),
+                                (true, false) => {
+                                    format!("G10 S{nozzle_temp} ; set nozzle temperature")
+                                }
+                                (true, true) => format!(
+                                    "G10 S{nozzle_temp} P{current_tool} ; set nozzle temperature"
+                                ),
+                            };
+                            output.push_raw(line).map_err(|e| {
+                                ModuleError::fatal(
+                                    13,
+                                    format!("push_raw {} nozzle: {e}", point.config_key),
+                                )
+                            })?;
+                        }
+                        if !resolved.trim().is_empty() {
+                            output.push_raw(resolved).map_err(|e| {
+                                ModuleError::fatal(
+                                    13,
+                                    format!("push_raw {}: {e}", point.config_key),
+                                )
+                            })?;
+                        }
+                    }
+                }
+            }
+            let current_object_idx = object_markers.saturating_sub(1);
+
             let toolchange = match &commands[i] {
                 GCodeCommand::ToolChange { from, to, .. } => {
                     toolchange_count += 1;
+                    current_tool = *to;
                     Some(ToolChangeContext {
                         previous_extruder: from.to_string(),
                         next_extruder: to.to_string(),
@@ -426,6 +571,7 @@ impl PostpassModule for MachineGcodeEmit {
                                 Some(&ctx),
                                 Some(toolchange),
                                 None,
+                                current_object_idx,
                             );
                             let (resolved, unresolved) = substitute_placeholders(template, &lookup);
                             unresolved_per_site[idx].extend(unresolved);
@@ -463,6 +609,7 @@ impl PostpassModule for MachineGcodeEmit {
                                 Some(&ctx),
                                 None,
                                 Some(extrusion_role),
+                                current_object_idx,
                             );
                             let (resolved, unresolved) = substitute_placeholders(template, &lookup);
                             unresolved_per_site[idx].extend(unresolved);
@@ -495,6 +642,7 @@ impl PostpassModule for MachineGcodeEmit {
                                 Some(&ctx),
                                 Some(toolchange),
                                 None,
+                                current_object_idx,
                             );
                             let (resolved, unresolved) = substitute_placeholders(template, &lookup);
                             unresolved_per_site[idx].extend(unresolved);
@@ -513,6 +661,17 @@ impl PostpassModule for MachineGcodeEmit {
 
             if matches!(&commands[i], GCodeCommand::Raw { text } if text == ";LAYER_CHANGE") {
                 ctx.layer_num += 1;
+                // Stand-in for canonical `GCode::process_layer`'s per-object
+                // second-layer temperature transition, which sets the
+                // other-layers bed temperature in writer state. Under the
+                // single-key model other-layers equals initial-layer (ticket
+                // 138).
+                if object_markers > 0 {
+                    instance_layer_changes += 1;
+                    if instance_layer_changes == 2 {
+                        last_bed_temperature = bed_temp;
+                    }
+                }
                 // The emitter always writes `;Z:` and `;HEIGHT:` as the two
                 // commands right after `;LAYER_CHANGE`; tolerate one
                 // intervening command before declaring the marker malformed.
@@ -569,8 +728,14 @@ impl PostpassModule for MachineGcodeEmit {
                             | &InjectionSite::LayerChange
                     ) {
                         if let Some(template) = &templates[idx] {
-                            let lookup =
-                                site_lookup(&base_lookup, &point.site, Some(&ctx), None, None);
+                            let lookup = site_lookup(
+                                &base_lookup,
+                                &point.site,
+                                Some(&ctx),
+                                None,
+                                None,
+                                current_object_idx,
+                            );
                             let (resolved, unresolved) = substitute_placeholders(template, &lookup);
                             unresolved_per_site[idx].extend(unresolved);
                             if !resolved.trim().is_empty() {
@@ -593,7 +758,14 @@ impl PostpassModule for MachineGcodeEmit {
         for (idx, point) in INJECTION_POINTS.iter().enumerate() {
             if matches!(&point.site, &InjectionSite::PrintEnd) {
                 if let Some(template) = &templates[idx] {
-                    let lookup = site_lookup(&base_lookup, &point.site, Some(&ctx), None, None);
+                    let lookup = site_lookup(
+                        &base_lookup,
+                        &point.site,
+                        Some(&ctx),
+                        None,
+                        None,
+                        object_markers.saturating_sub(1),
+                    );
                     let (resolved, unresolved) = substitute_placeholders(template, &lookup);
                     unresolved_per_site[idx].extend(unresolved);
                     if !resolved.trim().is_empty() {
@@ -759,12 +931,17 @@ const SITE_VARIABLES: &[&str] = &[
     "toolchange_count",
     "extrusion_role",
     "last_extrusion_role",
+    "current_object_idx",
 ];
 
 /// Returns the dynamic variables permitted at one injection site.
 fn site_variables(site: &InjectionSite) -> &'static [&'static str] {
     match site {
-        InjectionSite::PrintStart => &[],
+        // `layer_num` / `layer_z` are bound in canonical only through per-call
+        // `DynamicConfig` overrides (`GCode::process_layer`, the toolchange
+        // builders), never the persistent `placeholder_parser().set`, so
+        // they are unbound at `printing_by_object_gcode`.
+        InjectionSite::PrintStart | InjectionSite::ByObjectTransition => &[],
         InjectionSite::BeforeLayerChange
         | InjectionSite::TimeLapse
         | InjectionSite::LayerChange
@@ -778,17 +955,28 @@ fn site_variables(site: &InjectionSite) -> &'static [&'static str] {
 
 /// Build the per-site substitution lookup from the base config plus only the
 /// dynamic variables registered for that site.
+///
+/// `current_object_idx` is bound at every site: canonical `GCode::_do_export`
+/// sets it as persistent parser state (0 at export start, then
+/// `finished_objects` at each by-object transition), so every later template
+/// sees the latest value. It is inserted after the `SITE_VARIABLES` strip, so
+/// a config key of that name can never shadow it.
 fn site_lookup(
     base: &HashMap<String, String>,
     site: &InjectionSite,
     layer: Option<&LayerContext>,
     toolchange: Option<&ToolChangeContext>,
     role_context: Option<&ExtrusionRoleContext>,
+    current_object_idx: u32,
 ) -> HashMap<String, String> {
     let mut lookup = base.clone();
     for variable in SITE_VARIABLES {
         lookup.remove(*variable);
     }
+    lookup.insert(
+        "current_object_idx".to_string(),
+        current_object_idx.to_string(),
+    );
     for variable in site_variables(site) {
         let value = if *variable == "layer_num" {
             layer.map(|ctx| {
@@ -820,6 +1008,7 @@ fn site_lookup(
                 | InjectionSite::LayerChange
                 | InjectionSite::FilamentChange
                 | InjectionSite::ExtrusionRoleChange
+                | InjectionSite::ByObjectTransition
                 | InjectionSite::PrintEnd => None,
             }
         } else if *variable == "previous_extruder" {
@@ -836,6 +1025,112 @@ fn site_lookup(
         }
     }
     lookup
+}
+
+/// The `gcode_flavor` distinctions this module acts on.
+enum FlavorClass {
+    /// `klipper`: canonical skips the start-time bed writer-state sync.
+    Klipper,
+    /// `reprapfirmware`: nozzle temperature is spelled `G10 S.. P..`, and a
+    /// template `G10 S..` counts as setting the nozzle temperature.
+    RepRapFirmware,
+    /// Every other flavour, and an absent value (Marlin).
+    Other,
+}
+
+/// Whether a resolved custom G-code sets a temperature.
+///
+/// Ported from canonical `custom_gcode_sets_temperature` (anonymous namespace
+/// in `GCode.cpp`). Every line is scanned after skipping leading spaces and
+/// tabs: a line starting `M<int>` with `<int>` equal to `set` or `wait` counts
+/// whether or not an `S` follows; a line starting `G10` counts only when
+/// `include_g10` is set and an `S<int>` parses before any `;`. Comment-led
+/// lines, lowercase codes and other numbers (`M1040`) do not count. The
+/// parsed `S` value is not returned: canonical's bed consumer ignores it
+/// (`#if 0` in `GCode::_print_first_layer_bed_temperature`) and the port has
+/// no nozzle writer state to feed it to.
+fn custom_gcode_sets_temperature(gcode: &str, set: u32, wait: u32, include_g10: bool) -> bool {
+    gcode
+        .split(['\r', '\n'])
+        .any(|line| line_sets_temperature(line.as_bytes(), set, wait, include_g10))
+}
+
+/// One line of [`custom_gcode_sets_temperature`]'s scan.
+fn line_sets_temperature(line: &[u8], set: u32, wait: u32, include_g10: bool) -> bool {
+    let mut p = 0;
+    while p < line.len() && matches!(line[p], b' ' | b'\t') {
+        p += 1;
+    }
+    let is_g = match line.get(p) {
+        Some(b'M') => false,
+        Some(b'G') if include_g10 => true,
+        _ => return false,
+    };
+    p += 1;
+    let Some((code, used)) = parse_c_long(&line[p..]) else {
+        return false;
+    };
+    if !is_g {
+        return code == i64::from(set) || code == i64::from(wait);
+    }
+    if code != 10 {
+        return false;
+    }
+    p += used;
+    // G10 counts only once an `S<int>` parses on the same line, before any
+    // comment, because G10 has other uses.
+    while p < line.len() && line[p] != b';' {
+        while p < line.len() && matches!(line[p], b' ' | b'\t') {
+            p += 1;
+        }
+        if line.get(p) == Some(&b'S') {
+            p += 1;
+            while p < line.len() && matches!(line[p], b' ' | b'\t') {
+                p += 1;
+            }
+            if parse_c_long(&line[p..]).is_some() {
+                return true;
+            }
+        } else {
+            while p < line.len() && !matches!(line[p], b' ' | b'\t' | b';') {
+                p += 1;
+            }
+        }
+    }
+    false
+}
+
+/// `strtol(.., 10)` on a byte slice: skips leading blanks, accepts one sign,
+/// and returns the value plus the bytes consumed, or `None` when no digit
+/// follows.
+fn parse_c_long(bytes: &[u8]) -> Option<(i64, usize)> {
+    let mut p = 0;
+    while p < bytes.len() && matches!(bytes[p], b' ' | b'\t' | 0x0b | 0x0c) {
+        p += 1;
+    }
+    let negative = match bytes.get(p) {
+        Some(b'-') => {
+            p += 1;
+            true
+        }
+        Some(b'+') => {
+            p += 1;
+            false
+        }
+        _ => false,
+    };
+    let digits_start = p;
+    let mut value: i64 = 0;
+    while let Some(digit) = bytes.get(p).filter(|b| b.is_ascii_digit()) {
+        value = value
+            .saturating_mul(10)
+            .saturating_add(i64::from(digit - b'0'));
+        p += 1;
+    }
+    if p == digits_start {
+        return None;
+    }
+    Some((if negative { -value } else { value }, p))
 }
 
 /// Renders one `ConfigValue` as the text a `[key]` placeholder substitutes to,

@@ -2,7 +2,7 @@
 id           = "com.core.machine-gcode-emit"
 version      = "0.1.0"
 display-name = "Machine G-code Emit"
-description  = "Emits the eleven registered injection points machine_start_gcode, before_layer_change_gcode, time_lapse_gcode, layer_change_gcode, filament_end_gcode, change_filament_gcode, filament_start_gcode, change_extrusion_role_gcode, filament_change_extrusion_role_gcode, process_change_extrusion_role_gcode, and machine_end_gcode by inserting Raw commands into the GCodePostProcess stream after running [key] substitution against the effective ConfigView."
+description  = "Emits the twelve registered injection points machine_start_gcode, before_layer_change_gcode, time_lapse_gcode, layer_change_gcode, filament_end_gcode, change_filament_gcode, filament_start_gcode, change_extrusion_role_gcode, filament_change_extrusion_role_gcode, process_change_extrusion_role_gcode, printing_by_object_gcode, and machine_end_gcode by inserting Raw commands into the GCodePostProcess stream after running [key] substitution against the effective ConfigView."
 author       = "modular-slicer"
 license      = "MIT"
 
@@ -84,6 +84,30 @@ group   = "Machine G-code"
 type    = "string"
 default = ""
 group   = "Machine G-code"
+
+# Canonical `printing_by_object_gcode` (`PrintConfig.cpp`: `coString`, empty
+# default, `multiline`, `comAdvanced`, label "Between Object G-code"). Resolved
+# at every inter-object transition — canonical `GCode::_do_export`'s by-object
+# `finished_objects > 0` block — with `current_object_idx` bound. `multiline`
+# has no manifest attribute, and the sibling template keys omit it.
+[config.schema.printing_by_object_gcode]
+type     = "string"
+default  = ""
+advanced = true
+display  = "Between Object G-code"
+group    = "Machine G-code"
+
+# Host-consumed `gcode_flavor`: a `HOST_RUNTIME_KEYS` row in
+# `crates/slicer-ir/src/resolved_config.rs` (`string`, `default: None`,
+# `SCOPE_PRINTER`). Co-declared here because the by-object transition reads it:
+# only `"klipper"` gates the start bed-temperature sync, and only
+# `"reprapfirmware"` changes the nozzle spelling / `include_g10`. Deliberately
+# no `default` — a module default for a host key raises
+# `RegistryWarning::ModuleDefaultForHostKey` and never wins anyway
+# (`printable_area` in `wipe-tower.toml` is the same no-default precedent).
+[config.schema.gcode_flavor]
+type  = "string"
+group = "Machine G-code"
 
 # Canonical `GCode::process_layer` gates time-lapse injection on the printer's
 # physical structure: `need_insert_timelapse_gcode_for_traditional` is
