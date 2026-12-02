@@ -229,6 +229,42 @@ residual, this clause states the constraint.
   postpass module happens to be able to reach is a fake, not a partial
   implementation; an absent point is better than one that lands somewhere else.
 
+## Amendment — 2026-12-01 (packet `orca-feature-gaps_59_inter-object-block-completeness`)
+
+Packet `orca-feature-gaps_58_by-object-emission` gave PnP a by-object path. On
+that path, `DefaultGCodeEmitter::emit_gcode_for` emits object-major and pushes a
+PnP-only `;OBJECT:<id>` marker at the start of each non-empty instance. Packet
+`orca-feature-gaps_59` admits `printing_by_object_gcode` to the registry. This
+amends decision 4 and the "Five canonical custom-G-code points stay unreachable"
+consequence. All other text stands.
+
+- **The closed table has twelve entries.** `INJECTION_POINTS` gains a twelfth
+  entry, `printing_by_object_gcode`, at the new site
+  `InjectionSite::ByObjectTransition`. It is added to the existing table in
+  `machine-gcode-emit` per "Extend, never fork". There is no second table and no
+  host-side dispatch. The set stays closed to the host and other modules.
+- **Admitted because it lands at canonical's site, not somewhere else.** Canonical
+  `GCode::_do_export` emits the template in the `finished_objects > 0` block,
+  after the retract-or-toolchange, lift and travel, and before the incoming
+  object's first command. The module splices it immediately before every
+  `;OBJECT:` marker after the first. The emitter has already placed the motion
+  half before that marker, so the template lands in canonical's position. The
+  bed and nozzle writes it carries (`_print_first_layer_bed_temperature`,
+  `_print_first_layer_extruder_temperatures`, suppressed by
+  `custom_gcode_sets_temperature`) also stay inside the module. The template is
+  not resolved host-side in the emitter: that would fork the placeholder engine
+  that decision 3 keeps private. The marker it splices on is governed by
+  ADR-0051 (amended the same day).
+- **`current_object_idx` is bound at every site.** It is canonical persistent
+  parser state, so binding it only at the new site would leave
+  `[current_object_idx]` verbatim in templates where canonical renders it. This is
+  a dynamic variable, not a manifest key, and decision 2's domain is unchanged.
+- **The unreachable-points consequence now names four.** `file_start_gcode`,
+  `wrapping_detection_gcode`, `machine_pause_gcode` and `template_custom_gcode`
+  stay unreachable and undeclared, for the reasons given above. `DEV-103` is
+  amended to match. The BBL label-object block and the `M624` mask are not
+  injection points; ticket 203 carries them.
+
 ## Alternatives considered
 
 - **Warn and pass through**, via `slicer_sdk::host::log_warn`. Chosen: it

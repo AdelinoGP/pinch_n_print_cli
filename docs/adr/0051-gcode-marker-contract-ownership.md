@@ -177,6 +177,40 @@ changed to "landed". The format and all four obligations are unchanged.
 - **This ADR is the only thing governing the format.** If it is deleted or
   allowed to go stale, the coupling reverts to invisible.
 
+## Amendment — 2026-12-01 (packet `orca-feature-gaps_59_inter-object-block-completeness`)
+
+Packet `orca-feature-gaps_59` adds a second governed marker, `;OBJECT:<id>`.
+It gains its first consumer outside `slicer-gcode`, so obligation 2 applies:
+the registry row is recorded here, in the same change as the consumer.
+
+**Governed marker: `;OBJECT:<id>`.**
+
+- **Producer.** `DefaultGCodeEmitter::emit_gcode_for`'s by-object driver
+  (`crates/slicer-gcode/src/emit.rs`). It was introduced by packet
+  `orca-feature-gaps_58_by-object-emission` as a PnP-only marker (that packet's
+  divergence 8). It is one `GCodeCommand::Raw` with the text `;OBJECT:` followed
+  by the object id.
+- **Emission condition.** It is emitted only under `print_sequence = "by object"`
+  with more than one object, at the start of every **non-empty** instance,
+  including the first. A degenerate instance emits no marker. Every inter-object
+  transition (`emit_inter_object_block`: retract or toolchange, lift, travel)
+  sits immediately before the incoming instance's marker. By-layer streams
+  carry none.
+- **Canonical status.** Canonical OrcaSlicer has no such tag. The marker is PnP's
+  wire for the instance boundary, not a ported spelling.
+
+| Consumer | Crate | What it reads |
+| --- | --- | --- |
+| `modules/core-modules/machine-gcode-emit`, `InjectionSite::ByObjectTransition` (packet `orca-feature-gaps_59`, implemented) | a WASM guest | counts `GCodeCommand::Raw { text }` where `text.starts_with(";OBJECT:")`. On the second and every later marker, it splices the bed temperature, the nozzle temperature and `printing_by_object_gcode` immediately before the marker, then re-emits the marker unchanged. The count also drives `[current_object_idx]` and resets the per-instance layer count used for the bed second-layer sync. The `<id>` payload is not parsed. |
+
+Obligations 1, 2 and 4 apply to `;OBJECT:<id>` as written. A spelling, payload
+or emission-condition change must update the producer, this row and the consumer
+in one commit. The module splices before the marker and does not add markers;
+the emitter stays the sole producer. Obligation 3 has no malformed case to
+surface here. The consumer uses only the marker count, so a stream without
+markers is a valid by-layer or single-instance stream, and the site does not fire.
+The layer-marker triple and its consumer table above are unchanged.
+
 ## Alternatives considered
 
 - **Give the module its own structured channel instead of comment text** — a WIT

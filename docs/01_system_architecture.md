@@ -632,7 +632,12 @@ PostPass::TextPostProcess  [last resort only]
 under `print_sequence = "by object"` with more than one object, where
 `DefaultGCodeEmitter::emit_gcode_for` (`crates/slicer-gcode/src/emit.rs`) emits
 each object instance's full height before the next, separated by an inter-object
-transition (packet `orca-feature-gaps_58_by-object-emission`).
+transition (packet `orca-feature-gaps_58_by-object-emission`). The emitter owns
+the transition's motion: the retract or toolchange, the lift and the travel. At
+`PostPass::GCodePostProcess`, `machine-gcode-emit` completes the transition at
+the incoming `;OBJECT:<id>` marker by splicing the bed and nozzle temperatures
+and `printing_by_object_gcode` before it (packet
+`orca-feature-gaps_59_inter-object-block-completeness`).
 
 #### G-code Flavor Resolution (packet 171)
 

@@ -1818,7 +1818,7 @@ Per-object overrides use the namespace `object_config:<id>:<key>`. These flow th
 
 Module-owned machine start/end G-code is emitted by a designated module running at `PostPass::GCodePostProcess`. The bundled implementation is `machine-gcode-emit` (`modules/core-modules/machine-gcode-emit/`); the audit boundary is the contract, not the module ID. The stage is `GCodePostProcess` (not `LayerFinalization`) because the module operates on the typed `GCodeIR` command stream before serialization — it prepends a Raw start block before the first command and appends a Raw end block after the last, so ordering is natural and type-safe.
 
-The module declares eleven registered G-code injection-point string keys and
+The module declares twelve registered G-code injection-point string keys and
 three additional value keys. The five keys below are the ones used by the
 default start/end templates:
 
@@ -1870,6 +1870,72 @@ replaced with the effective value of that config key resolved from the
 config before the Raw commands are emitted.
 
 The module emits the start block before the first `GCodeIR` command and the end block after the last.
+
+#### By-object transition site (packet `orca-feature-gaps_59`)
+
+The twelfth point, `printing_by_object_gcode`, lives at
+`InjectionSite::ByObjectTransition`. It completes canonical's by-object
+inter-object block (`GCode::_do_export`, the `finished_objects > 0` branch). The
+emitter (`DefaultGCodeEmitter::emit_gcode_for`) keeps the motion half: the
+boundary retract or toolchange, the lift and the travel. The module keeps the
+template half. The two meet at the PnP-only `;OBJECT:<id>` marker, which the
+emitter pushes at the start of every non-empty instance (marker contract: ADR-0051).
+
+- **Placement.** The site splices immediately **before every `;OBJECT:` marker
+  after the first**, then re-emits the marker. The splice order is bed, nozzle,
+  then the resolved template, matching canonical. The template is resolved first
+  because the temperature writers scan the resolved text. A blank template emits
+  nothing, but the temperature lines still apply. By-layer streams carry no
+  marker, and a single-instance stream carries one, so the site never fires in
+  either.
+- **`current_object_idx`.** This is canonical persistent parser state, set to `0`
+  at export start and to `finished_objects` at each transition. The module binds
+  it at **every** site: `0` before the second marker (including
+  `machine_start_gcode`), then `k` from the marker of the (k+1)-th emitted
+  instance onward. That covers the instance's layer and toolchange sites and
+  `machine_end_gcode`. Degenerate instances emit no marker and are not counted.
+  `layer_num` / `layer_z` are not bound at this site; canonical binds them only
+  through per-call overrides.
+- **Bed (`_print_first_layer_bed_temperature` + `GCodeWriter::set_bed_temperature`).**
+  The module tracks the bed writer state as `last_bed_temperature`:
+  - **Start sync.** After the start block the state is
+    `bed_temperature_initial_layer_single`. Under `gcode_flavor = "klipper"` it
+    is `0`, because canonical skips the start sync for Klipper. The start
+    template is not parsed; canonical's template-`S` adoption is inside `#if 0`.
+  - **Second-layer sync.** The state is set to that value again at the second
+    `;LAYER_CHANGE` after any `;OBJECT:` marker. This stands in for canonical's
+    per-object second-layer transition under the single-bed-key model (ticket 138).
+  - **At a boundary.** If the resolved template has a line-leading `M140`/`M190`,
+    only the state syncs. Otherwise `M140 S<bed> ; set bed temperature` is written
+    when it differs from the state (equality de-dupe).
+- **Nozzle (`_print_first_layer_extruder_temperatures` + `GCodeWriter::set_temperature`).**
+  The module writes `nozzle_temperature_initial_layer` when it is > 0. There is
+  no de-dupe. The line is spelled:
+  - `M104 S<t> ; set nozzle temperature` for a single extruder;
+  - `M104 S<t> T<n> ; set nozzle temperature` when the stream has any
+    `ToolChange` with `from > 0 || to > 0`;
+  - `G10 S<t>` / `G10 S<t> P<n>` under RepRapFirmware.
+
+  `n` is the incoming tool, which is the `to` of the last `ToolChange` walked. The
+  module emits these as `GCodeCommand::Raw`, not through
+  `GcodeFlavor::set_temperature`. Per-filament fan-out and the SEMM arm are
+  ticket 204.
+- **Suppression (`custom_gcode_sets_temperature`).** The port is a module-private
+  fn. A resolved-template line counts if, after leading spaces and tabs, it starts
+  with `M<set>` / `M<wait>` (with or without `S`). `G10` counts only when
+  `include_g10` is set and an `S<int>` parses. The match is case-sensitive and
+  line-leading only: `;`-led lines and `M1040` do not count. The bed scan uses
+  `140`/`190` with no `G10`. The nozzle scan uses `104`/`109`, with `G10` under
+  RepRapFirmware.
+- **`gcode_flavor`.** The module co-declares this host-runtime key as
+  `type = "string"` with no `default`. An absent value means Marlin. Only two
+  values change behaviour:
+  - `"klipper"` skips the start-time bed state sync;
+  - `"reprapfirmware"` selects the `G10` spelling and `include_g10`.
+- **Deferred.** The BBL label-object block (`; stop printing object`, `M625`) and
+  the `M624` skip/flush mask are not emitted; ticket 203
+  (`docs/specs/orca-feature-gap/issues/203-by-object-m624-skip-flush-mask.md`)
+  carries them. `M624` is not an injection point.
 
 #### Placeholder engine (packet 186)
 

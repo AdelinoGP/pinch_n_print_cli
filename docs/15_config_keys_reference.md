@@ -191,6 +191,7 @@ is the authoritative catalog of their defaults and ranges.
 | `filament_flush_volumetric_speed` | float | `0.0` | [0.0, 200.0] | — | `machine-gcode-emit` |
 | `filament_max_volumetric_speed` | float | `0.0` | >= 0.0 | — | `machine-gcode-emit` |
 | `filament_start_gcode` | string | `""` | — | — | `machine-gcode-emit` |
+| `gcode_flavor` | string | `—` | — | — | `machine-gcode-emit` |
 | `layer_change_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `machine_end_gcode` | string | `"PRINT_END"` | — | — | `machine-gcode-emit` |
 | `machine_start_gcode` | string | `"M190 S[bed_temperature_initial_layer_single]\nM…"` | — | — | `machine-gcode-emit` |
@@ -200,6 +201,7 @@ is the authoritative catalog of their defaults and ranges.
 | `nozzle_temperature_range_high` | int | `240` | [0.0, 1500.0] | — | `machine-gcode-emit` |
 | `pressure_advance` | float | `0.02` | [0.0, 2.0] | — | `machine-gcode-emit` |
 | `printer_structure` | enum | `"undefine"` | — (values: undefine|corexy|i3|hbot|delta) | — | `machine-gcode-emit` |
+| `printing_by_object_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `process_change_extrusion_role_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `time_lapse_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `bridge_speed` | float | `25.0` | — | — | `overhang-classifier-default` |
@@ -757,13 +759,13 @@ See `docs/02_ir_schemas.md` "G-code envelope blocks" for the full envelope forma
 ## Custom G-code injection points
 <!-- anchor: custom-gcode-injection-points -->
 
-The `machine-gcode-emit` module registers eleven custom-G-code injection points:
+The `machine-gcode-emit` module registers twelve custom-G-code injection points:
 `machine_start_gcode`, `before_layer_change_gcode`, `time_lapse_gcode`,
 `layer_change_gcode`, `machine_end_gcode`, `filament_end_gcode`,
 `change_filament_gcode`, `filament_start_gcode`,
-`change_extrusion_role_gcode`, `filament_change_extrusion_role_gcode`, and
-`process_change_extrusion_role_gcode`. Their defaults and types are in the
-generated **Module-owned config keys** table above. Each value is a single-pass
+`change_extrusion_role_gcode`, `filament_change_extrusion_role_gcode`,
+`process_change_extrusion_role_gcode`, and `printing_by_object_gcode`. Their
+defaults and types are in the generated **Module-owned config keys** table above. Each value is a single-pass
 template using square-bracket placeholders such as `[key]`.
 
 At a layer boundary, the canonical emission order is the reserved tags
@@ -783,6 +785,19 @@ For an extrusion-role change, the order is
 `process_change_extrusion_role_gcode` -> `;TYPE:<label>`. All three role
 injection points are emitted before the `;TYPE:` raw marker.
 
+Under `print_sequence = "by object"` (packet `orca-feature-gaps_59`),
+`printing_by_object_gcode` is emitted at every transition between object
+instances. That is immediately before each `;OBJECT:<id>` marker after the
+first, after the emitter's boundary retract, lift and travel, matching canonical
+`GCode::_do_export`. The block order is the automatic bed temperature
+(`M140 S<bed> ; set bed temperature`, de-duplicated against the bed writer state),
+then the automatic nozzle temperature (`M104 S<t> ; set nozzle temperature`, with
+`T<n>` when several extruders are used, and `G10` under RepRapFirmware), then the
+resolved template. A template line that sets the bed (`M140`/`M190`) or the
+nozzle (`M104`/`M109`, plus `G10 S..` under RepRapFirmware) suppresses the
+matching automatic line (canonical `custom_gcode_sets_temperature`). The point
+never fires under `"by layer"` or with a single instance.
+
 The template semantics are pinned by `H-GCODE-TEMPLATE`
 (`docs/testing/properties.md#h-gcode-template`): single-pass left-to-right
 substitution, no rescan of substituted values, unresolved keys left verbatim and
@@ -796,7 +811,15 @@ Placeholder availability is site-specific. The common layer context is
 available as `[layer_num]`, `[layer_z]`, and `[max_layer_z]` at
 `before_layer_change_gcode`, `time_lapse_gcode`, `layer_change_gcode`, and
 `machine_end_gcode`. It is also available at each toolchange and role site as
-specified below; it is not available at `machine_start_gcode`.
+specified below; it is not available at `machine_start_gcode` or
+`printing_by_object_gcode`.
+
+`[current_object_idx]` is bound at **every** site, so the rows below omit it. It
+is canonical persistent parser state (`GCode::_do_export`): `0` from export start
+(including `machine_start_gcode`), then the zero-based index of the instance
+being entered, from each by-object transition onward. That covers the instance's
+layer and toolchange sites and `machine_end_gcode`. It stays `0` throughout a
+by-layer print.
 
 | Injection point | Available placeholders |
 | --- | --- |
@@ -811,6 +834,7 @@ specified below; it is not available at `machine_start_gcode`.
 | `change_extrusion_role_gcode` | `[layer_num]`, `[layer_z]`, `[extrusion_role]`, `[last_extrusion_role]` |
 | `filament_change_extrusion_role_gcode` | `[layer_num]`, `[layer_z]`, `[extrusion_role]`, `[last_extrusion_role]` |
 | `process_change_extrusion_role_gcode` | `[layer_num]`, `[layer_z]`, `[extrusion_role]`, `[last_extrusion_role]` |
+| `printing_by_object_gcode` | `[current_object_idx]` (the instance being entered: `1`, `2`, …) |
 
 At the three role sites, `[layer_num]` is N+1, where N is the current layer
 index. At every other site, including all toolchange sites, `[layer_num]` is N.
@@ -845,7 +869,6 @@ These canonical injection points are not reachable through the PnP pipeline:
 - `wrapping_detection_gcode` — it is gated by canonical `enable_wrapping_detection`, which has no PnP configuration or emission path.
 - `machine_pause_gcode` — it is tied to per-print-Z `CustomGCode::PausePrint`, which PnP does not model.
 - `template_custom_gcode` — it is tied to per-print-Z `CustomGCode::Template`, which PnP does not model.
-- `printing_by_object_gcode` — it requires a by-object print sequence, and PnP has no by-object path.
 
 Per `docs/adr/0051-gcode-marker-contract-ownership.md` (amendment recorded as
 `D-285-ADR-0051-AMENDED` in `docs/DEVIATION_LOG.md`), the same warn-and-pass
