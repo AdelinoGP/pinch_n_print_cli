@@ -247,8 +247,8 @@ fn colpic_magic_prefix_gimage() {
     let img = solid_rgba(4, 4, 200, 100, 50);
     let s = encode_colpic(&img).unwrap();
     assert!(
-        s.starts_with(";gimage:"),
-        "colpic output must start with ;gimage:, got: {s:?}"
+        s.starts_with("\n\n;gimage:") && s.ends_with("\n\n"),
+        "canonical ColPic framing, got: {s:?}"
     );
 }
 
@@ -265,7 +265,7 @@ fn colpic_512_cap_aspect_preserved() {
         "1024x256 must cap to 512x128 (aspect ratio preserved)"
     );
     assert!(
-        capped.starts_with(";gimage:"),
+        capped.starts_with("\n\n;gimage:"),
         "capped colpic must still start with ;gimage:"
     );
 
@@ -280,41 +280,108 @@ fn colpic_512_cap_aspect_preserved() {
         capped, small_enc,
         "512-capped wide image should encode differently from a 256x64 image"
     );
+
+    // Canonical `compress_thumbnail_colpic` (`Thumbnails.cpp`) truncates the
+    // shorter side: 512 / (600 / 301) = 256.85.
+    let (_, w, h) = encode_colpic_with_capped_dims(&solid_rgba(600, 301, 1, 2, 3)).unwrap();
+    assert_eq!((w, h), (512, 256));
+    let (_, w, h) = encode_colpic_with_capped_dims(&solid_rgba(301, 600, 1, 2, 3)).unwrap();
+    assert_eq!((w, h), (256, 512));
 }
 
-/// Payload bytes of a ColPic comment string: the `;gimage:`/`;simage:` payloads
-/// concatenated and unpacked as the inverse of canonical `ColPic_EncodeStr`
-/// (`Thumbnails.cpp`: each char is a 6-bit group offset by 48, with `\` written
-/// as `~`), with the zero padding stripped.
+/// Payload bytes of one ColPic comment: the inverse of canonical
+/// `ColPic_EncodeStr` (`Thumbnails.cpp`: each char is a 6-bit group offset by
+/// 48, with `\` written as `~`). Zero padding is kept.
 fn colpic_payload_bytes(encoded: &str) -> Vec<u8> {
-    let sextets: Vec<u32> = encoded
+    let payloads: Vec<&str> = encoded
         .lines()
         .filter_map(|line| {
             line.strip_prefix(";gimage:")
                 .or_else(|| line.strip_prefix(";simage:"))
         })
-        .flat_map(str::bytes)
+        .collect();
+    assert_eq!(payloads.len(), 1, "one image is one comment line");
+    let sextets: Vec<u32> = payloads[0]
+        .bytes()
         .map(|c| u32::from(if c == b'~' { b'\\' } else { c } - 48))
         .collect();
     let (groups, rest) = sextets.as_chunks::<4>();
     assert!(rest.is_empty(), "ColPic payload must be 4-char groups");
-    let mut bytes = Vec::new();
-    for group in groups {
-        let word = group.iter().fold(0_u32, |acc, &s| (acc << 6) | s);
-        bytes.extend_from_slice(&word.to_be_bytes()[1..]);
+    groups
+        .iter()
+        .flat_map(|group| {
+            let word = group.iter().fold(0_u32, |acc, &s| (acc << 6) | s);
+            [(word >> 16) as u8, (word >> 8) as u8, word as u8]
+        })
+        .collect()
+}
+
+struct DecodedColPic {
+    width: u32,
+    height: u32,
+    /// RGB565 colours, most frequent first.
+    palette: Vec<u16>,
+    /// Palette index of every pixel, row-major.
+    indices: Vec<usize>,
+}
+
+impl DecodedColPic {
+    fn colors(&self) -> Vec<u16> {
+        self.indices.iter().map(|&i| self.palette[i]).collect()
     }
-    while bytes.last() == Some(&0) {
-        bytes.pop();
+}
+
+/// Decodes the layout canonical `ColPicEncode` and `Byte8bitEncode`
+/// (`Thumbnails.cpp`) write: a 32-byte little-endian `ColPicHead3`, the u16
+/// palette, then the runs. A run of up to 6 is `(len << 5) | tid`, a longer one
+/// is `tid, len`, and `(7 << 5) | sid` switches the 32-colour palette page.
+fn decode_colpic(encoded: &str) -> DecodedColPic {
+    let bytes = colpic_payload_bytes(encoded);
+    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    assert_eq!(bytes[..4], [3, 0, 0, 0], "encodever 3, no once-list");
+    assert_eq!(word(12), 0x05DD_C33C, "header mark");
+    assert_eq!((word(24), word(28)), (0, 0), "reserved words");
+    let list_end = 32 + word(16) as usize;
+    let data_end = list_end + word(20) as usize;
+    let padding = &bytes[data_end..];
+    assert!(
+        (1..=3).contains(&padding.len()) && padding.iter().all(|&b| b == 0),
+        "canonical pads with 1 to 3 zeros, got {padding:?}"
+    );
+    let palette: Vec<u16> = bytes[32..list_end]
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    let mut indices = Vec::new();
+    let mut page = 0;
+    let mut runs = bytes[list_end..data_end].iter();
+    while let Some(&byte) = runs.next() {
+        let (high, low) = (byte >> 5, usize::from(byte & 31));
+        if high == 7 {
+            page = low;
+            continue;
+        }
+        let len = match high {
+            0 => *runs.next().expect("long run carries its length"),
+            n => n,
+        };
+        indices.extend(std::iter::repeat_n(page * 32 + low, usize::from(len)));
     }
-    bytes
+    DecodedColPic {
+        width: word(4),
+        height: word(8),
+        palette,
+        indices,
+    }
+}
+
+fn rgb565(r: u8, g: u8, b: u8) -> u16 {
+    (u16::from(r >> 3) << 11) | (u16::from(g >> 2) << 5) | u16::from(b >> 3)
 }
 
 /// AC-4 pure-output proof: a 1024x256 image and a 512x128 image with the same
 /// uniform color must produce byte-identical ColPic output, because the cap
-/// resizes the 1024x256 source down to 512x128 before encoding. The pixel count
-/// is checked against the canonical run-length format (`Byte8bitEncode`,
-/// `Thumbnails.cpp`): 512 * 128 = 65536 = 257 runs of 255 (`00 FF`) plus one
-/// run of 1 (`20`), all of palette index 0.
+/// resizes the 1024x256 source down to 512x128 before encoding.
 #[test]
 fn colpic_512_cap_dims() {
     let wide = solid_rgba(1024, 256, 10, 20, 30);
@@ -329,38 +396,127 @@ fn colpic_512_cap_dims() {
         "1024x256 (capped) and 512x128 (same color) must encode identically"
     );
 
-    // The run stream is the tail of the payload.
-    let mut runs = [0x00, 0xFF].repeat(257);
-    runs.push(0x20);
-    let bytes = colpic_payload_bytes(&wide_enc);
-    let before = bytes
-        .strip_suffix(runs.as_slice())
-        .expect("payload must end with the 65536-pixel run stream");
-    assert!(
-        !before.ends_with(&[0x00, 0xFF]),
-        "payload encodes more than 65536 pixels"
+    let decoded = decode_colpic(&wide_enc);
+    assert_eq!((decoded.width, decoded.height), (512, 128));
+    assert_eq!(decoded.palette, [rgb565(10, 20, 30)]);
+    assert_eq!(decoded.indices.len(), 512 * 128);
+}
+
+/// Every byte of a two-pixel image, derived by hand from canonical
+/// `ColPicEncode`: equal counts put the later colour first, and the run stream
+/// opens without a page marker.
+#[test]
+fn colpic_payload_matches_canonical_layout() {
+    let img = image::RgbaImage::from_fn(2, 1, |x, _| {
+        image::Rgba(if x == 0 {
+            [255, 0, 0, 255]
+        } else {
+            [0, 255, 0, 255]
+        })
+    });
+    #[rustfmt::skip]
+    let expected: &[u8] = &[
+        3, 0, 0, 0,             // encodever, res0, oncelistqty
+        2, 0, 0, 0,             // PicW
+        1, 0, 0, 0,             // PicH
+        0x3C, 0xC3, 0xDD, 0x05, // mark
+        4, 0, 0, 0,             // ListDataSize
+        2, 0, 0, 0,             // ColorDataSize
+        0, 0, 0, 0, 0, 0, 0, 0, // res1, res2
+        0xE0, 0x07, 0x00, 0xF8, // palette: green, red
+        0x21, 0x20,             // one red, one green
+        0,                      // padding
+    ];
+    assert_eq!(
+        colpic_payload_bytes(&encode_colpic(&img).unwrap()),
+        expected
     );
 }
 
+/// An already 3-aligned stream gets three padding zeros, not none.
 #[test]
-fn colpic_subsequent_chunk_uses_simage() {
-    // 256x256 with diverse colors yields data > one 256-char chunk, so a
-    // ;simage: continuation chunk must appear.
-    let mut img = image::RgbaImage::new(256, 256);
-    for y in 0..256u32 {
-        for x in 0..256u32 {
-            let c = ((x ^ y) % 256) as u8;
-            img.put_pixel(
-                x,
-                y,
-                image::Rgba([c, c.wrapping_mul(3), c.wrapping_mul(7), 255]),
-            );
-        }
-    }
-    let s = encode_colpic(&img).unwrap();
+fn colpic_aligned_stream_pads_three_zeros() {
+    // 32 header + 2 palette + 2 run bytes = 36.
+    let encoded = encode_colpic(&solid_rgba(8, 1, 10, 20, 30)).unwrap();
+    assert_eq!(colpic_payload_bytes(&encoded).len(), 39);
+}
+
+/// Forty colours span two palette pages; every pixel must decode back.
+#[test]
+fn colpic_round_trips_pixels_across_palette_pages() {
+    // Column `x` appears `40 - x` times, so palette order equals column order.
+    let color = |x: u32| [((x % 32) * 8) as u8, ((x / 32) * 4) as u8, 0, 255];
+    let img = image::RgbaImage::from_fn(40, 40, |x, y| {
+        image::Rgba(if y < 40 - x { color(x) } else { color(0) })
+    });
+    let decoded = decode_colpic(&encode_colpic(&img).unwrap());
+    let expected: Vec<u16> = img.pixels().map(|p| rgb565(p[0], p[1], p[2])).collect();
+    assert_eq!(decoded.colors(), expected);
     assert!(
-        s.contains(";simage:"),
-        "large colpic must emit at least one ;simage: continuation chunk: {s:?}"
+        decoded.palette.len() > 32 && decoded.indices.iter().any(|&i| i >= 32),
+        "fixture must reach the second palette page"
+    );
+}
+
+/// Canonical `ADList0` stops at 1024 colours and `Byte8bitEncode` writes any
+/// colour outside the palette as index 0.
+#[test]
+fn colpic_palette_is_capped_at_1024_colours() {
+    let img = image::RgbaImage::from_fn(40, 30, |x, y| {
+        let n = y * 40 + x;
+        image::Rgba([((n >> 6) << 3) as u8, ((n & 63) << 2) as u8, 0, 255])
+    });
+    let decoded = decode_colpic(&encode_colpic(&img).unwrap());
+    assert_eq!(decoded.palette.len(), 1024);
+    assert_eq!(decoded.indices.len(), 1200);
+    assert!(decoded.indices[1024..].iter().all(|&i| i == 0));
+}
+
+/// Canonical `compress_thumbnail_colpic` paints alpha-0 pixels (46, 51, 72).
+#[test]
+fn colpic_transparent_pixels_take_the_background_colour() {
+    let img = image::RgbaImage::from_pixel(3, 1, image::Rgba([255, 255, 255, 0]));
+    let decoded = decode_colpic(&encode_colpic(&img).unwrap());
+    assert_eq!(decoded.colors(), [rgb565(46, 51, 72); 3]);
+}
+
+/// Canonical `export_thumbnails_to_file` (`Thumbnails.hpp`) writes each image on
+/// one line, `;gimage:` for the first ColPic thumbnail and `;simage:` after it.
+#[test]
+fn colpic_later_thumbnails_use_simage() {
+    // Neighbouring pixels differ, so the run stream cannot collapse.
+    let noisy = image::RgbaImage::from_fn(64, 64, |x, y| {
+        image::Rgba([((x ^ y) * 8) as u8, (y * 4) as u8, (x * 8) as u8, 255])
+    });
+    let source = png_bytes(&noisy);
+    let entries = render_thumbnail_entries(
+        &source,
+        &[
+            ThumbnailSpec::new(64, 64, ThumbnailFormat::ColPic),
+            ThumbnailSpec::new(16, 16, ThumbnailFormat::Png),
+            ThumbnailSpec::new(64, 64, ThumbnailFormat::ColPic),
+            ThumbnailSpec::new(32, 32, ThumbnailFormat::ColPic),
+        ],
+    )
+    .unwrap();
+    let comments: Vec<(&str, usize)> = entries
+        .iter()
+        .filter_map(|entry| match &entry.body {
+            ThumbnailBody::Raw(text) => Some(text),
+            ThumbnailBody::Base64(_) => None,
+        })
+        .map(|text| {
+            let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
+            assert_eq!(lines.len(), 1, "one line per image: {text:?}");
+            let (tag, payload) = lines[0].split_once(':').unwrap();
+            (tag, payload.len())
+        })
+        .collect();
+    let tags: Vec<&str> = comments.iter().map(|c| c.0).collect();
+    assert_eq!(tags, [";gimage", ";simage", ";simage"]);
+    assert!(
+        comments[0].1 > 256,
+        "fixture must exceed the old 256-char chunk"
     );
 }
 
@@ -460,15 +616,10 @@ fn no_reflip_qoi() {
     );
 }
 
-/// AC-6: ColPic must not vertically flip.
-///
-/// The oracle reads row order from the run-length stream of canonical
-/// `Byte8bitEncode` (`Thumbnails.cpp`): pixels run row-major from the first
-/// source row; a run of up to 6 is one byte `(len << 5) | index`, a longer run
-/// is `index, len`. Palette indices are ordered by pixel count, and the three
-/// counts differ (red 12, green 8, blue 4), so red = 0, green = 1, blue = 2.
+/// AC-6: ColPic must not vertically flip: the decoded pixels run row-major from
+/// the first source row.
 // test-quality: determinism pin — the repeated `encode_colpic(&top_down)` claims
-// stability only; orientation is checked against the hand-derived run streams.
+// stability only; orientation is checked against the source pixels.
 #[test]
 fn no_reflip_colpic() {
     const R: [u8; 4] = [255, 0, 0, 255];
@@ -484,22 +635,11 @@ fn no_reflip_colpic() {
     rows_bottom_up.reverse();
 
     let td_enc = encode_colpic(&top_down).unwrap();
-    let bu_enc = encode_colpic(&image_of(&rows_bottom_up)).unwrap();
-
-    // Top-down: red x12, green x8, blue x4.
-    let td_runs: &[u8] = &[0x00, 12, 0x01, 8, 0x82];
-    // Flipped rows: green x4, blue x4, red x4, green x4, red x8.
-    let bu_runs: &[u8] = &[0x81, 0x82, 0x80, 0x81, 0x00, 8];
-    let td_bytes = colpic_payload_bytes(&td_enc);
-    assert!(
-        td_bytes.ends_with(td_runs),
-        "first source row must be encoded first: {td_bytes:02X?}"
-    );
-    let bu_bytes = colpic_payload_bytes(&bu_enc);
-    assert!(
-        bu_bytes.ends_with(bu_runs),
-        "first source row must be encoded first: {bu_bytes:02X?}"
-    );
+    for img in [&top_down, &image_of(&rows_bottom_up)] {
+        let expected: Vec<u16> = img.pixels().map(|p| rgb565(p[0], p[1], p[2])).collect();
+        let decoded = decode_colpic(&encode_colpic(img).unwrap());
+        assert_eq!(decoded.colors(), expected);
+    }
 
     assert_eq!(
         td_enc,

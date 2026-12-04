@@ -2354,7 +2354,7 @@ emits. Per entry:
   - JPG  → `thumbnail_JPG`
   - QOI  → `thumbnail_QOI`
   - BTT_TFT (Biqu/BIQU RGB565 hex, `;<WWWW><HHHH>\r\n` header, per-row `;` prefix + `\r\n`)  → `thumbnail_BIQU` (Raw body, spliced verbatim)
-  - ColPic (QIDI `;gimage:`/`;simage:` chunked, 512px aspect-preserved cap)  → `thumbnail_QIDI` (Raw body, spliced verbatim)
+  - ColPic (QIDI header + RGB565 palette + run-length payload, one line per image: `;gimage:` for the first ColPic entry, `;simage:` for later ones; 512px aspect-preserved cap)  → `thumbnail_QIDI` (Raw body, spliced verbatim)
 
 `<len>` is the total base64 character count for the entry (Base64 bodies only;
 Raw bodies have no `<len>` header). Base64 lines are wrapped at 78 characters

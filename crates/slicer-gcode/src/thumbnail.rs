@@ -244,7 +244,7 @@ pub fn render_thumbnail_entries(
     use std::io::Cursor;
 
     use crate::thumbnail_btt::encode_btt_tft;
-    use crate::thumbnail_colpic::encode_colpic;
+    use crate::thumbnail_colpic::encode_colpic_framed;
 
     let src = image::load_from_memory_with_format(source_png, image::ImageFormat::Png)
         .map_err(|e| ThumbnailError::Decode(e.to_string()))?;
@@ -253,6 +253,7 @@ pub fn render_thumbnail_entries(
     let src_h = rgba.height();
 
     let mut out = Vec::with_capacity(specs.len());
+    let mut first_colpic = true;
     for spec in specs {
         let body = match spec.format {
             ThumbnailFormat::Png if spec.width == src_w && spec.height == src_h => {
@@ -324,7 +325,9 @@ pub fn render_thumbnail_entries(
                     spec.height,
                     image::imageops::FilterType::CatmullRom,
                 );
-                ThumbnailBody::Raw(encode_colpic(&resized)?)
+                let text = encode_colpic_framed(&resized, first_colpic)?;
+                first_colpic = false;
+                ThumbnailBody::Raw(text)
             }
         };
         out.push(RenderedThumbnail {
