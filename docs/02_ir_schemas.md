@@ -201,6 +201,11 @@ The attribute string is decoded as a whole-facet state value:
   containing `"exceeds maximum depth"` (prevents stack overflow on
   pathological input).
 
+Leaf states 0-2 are stored in the leaf nibble. `0b11` there means one more
+nibble holding `state - 3`, and `0xF` in that nibble means a second one holding
+`state - 18`, matching canonical `TriangleSelector::deserialize`
+(`TriangleSelector.cpp`).
+
 #### Channel decode contracts
 
 | 3MF attribute | Valid states | `PaintSemantic` mapping |
@@ -208,14 +213,14 @@ The attribute string is decoded as a whole-facet state value:
 | `paint_fuzzy_skin` | 1 only | state 1 → `PaintValue::Flag(true)` (`PaintSemantic::FuzzySkin`) |
 | `paint_supports` | 1, 2 | state 1 → `PaintSemantic::SupportEnforcer`; state 2 → `PaintSemantic::SupportBlocker` |
 | `paint_seam` | 1, 2 | state 1 → `PaintSemantic::Custom("seam_enforcer")`; state 2 → `PaintSemantic::Custom("seam_blocker")` |
-| `paint_color` | 1–16 | state N → `PaintValue::ToolIndex(N-1)` (`PaintSemantic::Material`) |
+| `paint_color` | 1–32 | state N → `PaintValue::ToolIndex(N-1)` (`PaintSemantic::Material`) |
 
 Channel-specific constraints:
 
 - `paint_fuzzy_skin`: only state 1 is valid; any other state is rejected with `ModelLoadError::PaintMetadata`.
 - `paint_supports`: only states 1 and 2 are valid; any other state is rejected.
 - `paint_seam`: only states 1 and 2 are valid; any other state is rejected.
-- `paint_color`: states 1–16 are valid (extruder indices). States greater than 16 are rejected. Subdivision strings (longer than two characters) are **parsed, not rejected**: `decode_paint_hex_state` walks the TriangleSelector tree and returns the dominant leaf state, which is then subject to the same 1–16 range check. **ToolIndex encoding (Packet 50b):** OrcaSlicer encodes 1-based nibble states in 3MF; the loader adjusts to 0-based on commit, so the IR is uniformly 0-indexed (`ToolIndex(0..=15)`).
+- `paint_color`: states 1–32 are valid (extruder indices), matching canonical `EnforcerBlockerType::ExtruderMax` (`TriangleSelector.hpp`). A facet, or any leaf of a subdivided facet, above 32 is rejected. Subdivision strings (longer than two characters) are **parsed, not rejected**: `decode_paint_hex_state` walks the TriangleSelector tree and returns the dominant leaf state, with equally common states resolving to the lowest. **ToolIndex encoding (Packet 50b):** OrcaSlicer encodes 1-based nibble states in 3MF; the loader adjusts to 0-based on commit, so the IR is uniformly 0-indexed (`ToolIndex(0..=31)`).
 
 #### Multiple layers
 

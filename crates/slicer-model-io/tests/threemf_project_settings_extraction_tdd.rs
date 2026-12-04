@@ -277,26 +277,35 @@ fn cube_4color_fixture_extracts_full_palette_thumbnails_and_extruder_colour() {
                     other => panic!("expected String, got {other:?}"),
                 })
                 .collect();
-            assert_eq!(values, vec!["#FF9B00", "#02BF06", "#1800F2", "#EC0006"]);
+            assert_eq!(
+                values,
+                vec!["#FF9B00", "#02BF06", "#1800F2", "#EC0006"],
+                "filament colours must be in the authored order (orange first, red last)"
+            );
         }
         other => panic!("filament_colour: expected List, got {other:?}"),
     }
 
-    // extruder_colour: independently present, List of 1 string.
-    match sidecar.get("extruder_colour") {
-        Some(slicer_ir::ConfigValue::List(items)) => {
-            assert_eq!(items.len(), 1, "extruder_colour should be 1 entry");
-        }
-        other => panic!("extruder_colour: expected List, got {other:?}"),
-    }
+    // extruder_colour: read from the 3MF itself, not synthesised from
+    // filament_colour.
+    assert_eq!(
+        sidecar.get("extruder_colour"),
+        Some(&slicer_ir::ConfigValue::List(vec![
+            slicer_ir::ConfigValue::String("#018001".into())
+        ]))
+    );
 
-    // thumbnails: scalar string with WxH/EXT spec.
+    // thumbnails: scalar string with WxH/EXT spec, plus its format key.
     match sidecar.get("thumbnails") {
         Some(slicer_ir::ConfigValue::String(s)) => {
-            assert!(s.contains("x"), "thumbnails should contain a WxH spec");
+            assert_eq!(s, "160x120/PNG");
         }
         other => panic!("thumbnails: expected String, got {other:?}"),
     }
+    assert_eq!(
+        sidecar.get("thumbnails_format"),
+        Some(&slicer_ir::ConfigValue::String("PNG".into()))
+    );
 }
 
 #[test]

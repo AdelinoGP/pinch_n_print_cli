@@ -159,10 +159,11 @@ fn config_isolation_across_sequential_calls() {
 #[test]
 fn path_optimization_emit_layer_markers_false_suppresses_output() {
     let path = Path::new(PATH_OPT_DEFAULT_PATH);
-    if !path.exists() {
-        eprintln!("SKIP: path-optimization-default.wasm missing");
-        return;
-    }
+    assert!(
+        path.exists(),
+        "path-optimization-default.wasm missing, run `cargo xtask build-guests`: {}",
+        path.display()
+    );
     let engine = wasm_cache::shared_engine();
     let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&engine));
     let component = wasm_cache::compiled_component_at(path);

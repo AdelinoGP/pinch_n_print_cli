@@ -432,13 +432,8 @@ fn layer_planner_config(
 fn layer_planner_default_macro_path_emits_real_proposals() {
     use slicer_runtime::PrepassStageOutput;
 
-    let component = match load_layer_planner_default() {
-        Some(c) => c,
-        None => {
-            eprintln!("SKIP: layer-planner-default.wasm not found — rebuild core modules");
-            return;
-        }
-    };
+    let component = load_layer_planner_default()
+        .expect("layer-planner-default.wasm not found, run `cargo xtask build-guests`");
     let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&wasm_cache::shared_engine()))
         .with_layer_planning_objects(layer_planning_objects_for(&[("obj-1", 2.0, 0.2, 0.2)]));
     let config = layer_planner_config(0.2, 0.2, &[("obj-1", 2.0)]);
@@ -516,13 +511,8 @@ fn layer_planner_default_macro_path_emits_real_proposals() {
 fn layer_planner_default_macro_path_is_deterministic() {
     use slicer_runtime::PrepassStageOutput;
 
-    let component = match load_layer_planner_default() {
-        Some(c) => c,
-        None => {
-            eprintln!("SKIP: layer-planner-default.wasm not found — rebuild core modules");
-            return;
-        }
-    };
+    let component = load_layer_planner_default()
+        .expect("layer-planner-default.wasm not found, run `cargo xtask build-guests`");
     let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&wasm_cache::shared_engine()))
         .with_layer_planning_objects(layer_planning_objects_for(&[("obj-1", 2.0, 0.2, 0.2)]));
 
@@ -901,10 +891,11 @@ fn prepass_seam_planning_commits_seam_plan_ir() {
             "/../../modules/core-modules/seam-planner-default/seam-planner-default.wasm"
         );
         let path = std::path::Path::new(PATH);
-        if !path.exists() {
-            eprintln!("SKIP: seam-planner-default.wasm missing — rebuild core modules");
-            return;
-        }
+        assert!(
+            path.exists(),
+            "seam-planner-default.wasm missing, run `cargo xtask build-guests`: {}",
+            path.display()
+        );
         wasm_cache::compiled_component_at(path)
     };
 

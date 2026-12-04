@@ -704,6 +704,10 @@
       "required": []
     },
     {
+      "target": "layer_config_ranges_tdd",
+      "required": []
+    },
+    {
       "target": "mod_cilindrical_modifier_infill_density_tdd",
       "required": []
     },
@@ -728,6 +732,26 @@
       "required": []
     },
     {
+      "target": "printable_height_tdd",
+      "required": []
+    },
+    {
+      "target": "property_io",
+      "required": [
+        "property_testing"
+      ]
+    },
+    {
+      "target": "scad_ingest_feature_contract",
+      "required": []
+    },
+    {
+      "target": "scad_model_ingest",
+      "required": [
+        "scad"
+      ]
+    },
+    {
       "target": "selector_output_decodes",
       "required": []
     },
@@ -741,10 +765,6 @@
     },
     {
       "target": "threemf_sidecar_classification_tdd",
-      "required": []
-    },
-    {
-      "target": "threemf_writer_roundtrip_tdd",
       "required": []
     },
     {

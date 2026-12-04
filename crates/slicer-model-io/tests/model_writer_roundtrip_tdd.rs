@@ -74,6 +74,40 @@ fn single_tetra_mesh() -> MeshIR {
     }
 }
 
+/// A single flat triangle (10 mm legs) with a zero-height Z extent.
+fn single_flat_triangle_mesh() -> MeshIR {
+    let mesh = IndexedTriangleSet {
+        vertices: vec![
+            Point3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            Point3 {
+                x: 10.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            Point3 {
+                x: 0.0,
+                y: 10.0,
+                z: 0.0,
+            },
+        ],
+        indices: vec![0, 1, 2],
+    };
+    let obj = ObjectMesh {
+        id: "tri".to_string(),
+        mesh,
+        world_z_extent: Some((0.0, 0.0)),
+        ..common::object_mesh_base()
+    };
+    MeshIR {
+        objects: vec![obj],
+        ..Default::default()
+    }
+}
+
 /// Two cubes (as triangulated boxes) as separate objects.
 fn two_cube_mesh() -> MeshIR {
     fn cube_its(offset_x: f32) -> IndexedTriangleSet {
@@ -147,68 +181,87 @@ fn two_cube_mesh() -> MeshIR {
 
 #[test]
 fn roundtrip_single_solid_exact() {
-    let source = single_tetra_mesh();
+    let rows = [
+        ("tetrahedron", single_tetra_mesh()),
+        ("flat_triangle", single_flat_triangle_mesh()),
+    ];
 
-    // Write to a tempfile (load_model needs a Path)
-    let mut tmp = tempfile::Builder::new()
-        .suffix(".3mf")
-        .tempfile()
-        .expect("tempfile creation");
+    for (label, source) in rows {
+        // Write to a tempfile (load_model needs a Path)
+        let mut tmp = tempfile::Builder::new()
+            .suffix(".3mf")
+            .tempfile()
+            .expect("tempfile creation");
 
-    write_3mf(&source, tmp.as_file_mut()).expect("write_3mf failed");
+        write_3mf(&source, tmp.as_file_mut())
+            .unwrap_or_else(|e| panic!("{label}: write_3mf failed: {e:?}"));
 
-    // Flush and reload via the crate's public loader
-    let path = tmp.path().to_path_buf();
-    let reloaded = load_model(&path).expect("load_model failed");
+        // Flush and reload via the crate's public loader
+        let path = tmp.path().to_path_buf();
+        let reloaded =
+            load_model(&path).unwrap_or_else(|e| panic!("{label}: load_model failed: {e:?}"));
 
-    // Object count
-    assert_eq!(
-        reloaded.objects.len(),
-        source.objects.len(),
-        "object count mismatch"
-    );
+        // Object count
+        assert_eq!(
+            reloaded.objects.len(),
+            source.objects.len(),
+            "{label}: object count mismatch"
+        );
 
-    // Bit-identical vertices and indices
-    let src_obj = &source.objects[0];
-    let rel_obj = &reloaded.objects[0];
-    assert_eq!(
-        rel_obj.mesh.vertices.len(),
-        src_obj.mesh.vertices.len(),
-        "vertex count mismatch"
-    );
-    assert_eq!(
-        rel_obj.mesh.indices.len(),
-        src_obj.mesh.indices.len(),
-        "index count mismatch"
-    );
+        // Bit-identical vertices and indices
+        let src_obj = &source.objects[0];
+        let rel_obj = &reloaded.objects[0];
+        assert_eq!(
+            rel_obj.mesh.vertices.len(),
+            src_obj.mesh.vertices.len(),
+            "{label}: vertex count mismatch"
+        );
+        assert_eq!(
+            rel_obj.mesh.indices.len(),
+            src_obj.mesh.indices.len(),
+            "{label}: index count mismatch"
+        );
 
-    for (i, (sv, rv)) in src_obj
-        .mesh
-        .vertices
-        .iter()
-        .zip(rel_obj.mesh.vertices.iter())
-        .enumerate()
-    {
-        assert_eq!(sv.x, rv.x, "vertex[{i}].x mismatch: {} vs {}", sv.x, rv.x);
-        assert_eq!(sv.y, rv.y, "vertex[{i}].y mismatch: {} vs {}", sv.y, rv.y);
-        assert_eq!(sv.z, rv.z, "vertex[{i}].z mismatch: {} vs {}", sv.z, rv.z);
+        for (i, (sv, rv)) in src_obj
+            .mesh
+            .vertices
+            .iter()
+            .zip(rel_obj.mesh.vertices.iter())
+            .enumerate()
+        {
+            assert_eq!(
+                sv.x, rv.x,
+                "{label}: vertex[{i}].x mismatch: {} vs {}",
+                sv.x, rv.x
+            );
+            assert_eq!(
+                sv.y, rv.y,
+                "{label}: vertex[{i}].y mismatch: {} vs {}",
+                sv.y, rv.y
+            );
+            assert_eq!(
+                sv.z, rv.z,
+                "{label}: vertex[{i}].z mismatch: {} vs {}",
+                sv.z, rv.z
+            );
+        }
+
+        for (i, (si, ri)) in src_obj
+            .mesh
+            .indices
+            .iter()
+            .zip(rel_obj.mesh.indices.iter())
+            .enumerate()
+        {
+            assert_eq!(si, ri, "{label}: index[{i}] mismatch: {si} vs {ri}");
+        }
+
+        // AABB equality
+        let src_aabb = aabb(&src_obj.mesh);
+        let rel_aabb = aabb(&rel_obj.mesh);
+        assert_eq!(src_aabb.0, rel_aabb.0, "{label}: AABB min mismatch");
+        assert_eq!(src_aabb.1, rel_aabb.1, "{label}: AABB max mismatch");
     }
-
-    for (i, (si, ri)) in src_obj
-        .mesh
-        .indices
-        .iter()
-        .zip(rel_obj.mesh.indices.iter())
-        .enumerate()
-    {
-        assert_eq!(si, ri, "index[{i}] mismatch: {si} vs {ri}");
-    }
-
-    // AABB equality
-    let src_aabb = aabb(&src_obj.mesh);
-    let rel_aabb = aabb(&rel_obj.mesh);
-    assert_eq!(src_aabb.0, rel_aabb.0, "AABB min mismatch");
-    assert_eq!(src_aabb.1, rel_aabb.1, "AABB max mismatch");
 }
 
 fn aabb(its: &IndexedTriangleSet) -> (Point3, Point3) {

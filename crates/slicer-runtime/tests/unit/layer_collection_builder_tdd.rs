@@ -628,14 +628,11 @@ fn macro_drain_invokes_host_get_ordered_entities_exactly_once() {
     let _ordered_entities_guard = crate::common::ordered_entities_counter_lock();
 
     let component_path = PathBuf::from(MULTI_READ_GUEST_COMPONENT);
-    if !component_path.exists() {
-        eprintln!(
-            "skipping macro_drain_invokes_host_get_ordered_entities_exactly_once: \
-             multi-read guest component missing at {}",
-            component_path.display()
-        );
-        return;
-    }
+    assert!(
+        component_path.exists(),
+        "multi-read guest component missing, run `cargo xtask build-guests`: {}",
+        component_path.display()
+    );
 
     let engine = Arc::new(WasmEngine::new());
     let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&engine));

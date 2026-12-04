@@ -10,7 +10,7 @@
 //! If any code path silently returns object-local Z (skipping the transform),
 //! the translated-object tests will fail with the wrong numeric bounds.
 //!
-//! Acceptance criterion: `cargo test -p slicer-runtime --test world_z_canonical_surface_tdd`
+//! Acceptance criterion: `cargo test -p slicer-model-io --test world_z_canonical_surface_tdd`
 
 #![allow(missing_docs)]
 
@@ -253,5 +253,82 @@ fn xy_translation_does_not_change_world_z() {
     assert!(
         (z_max - 8.0).abs() < 1e-5,
         "XY-translate: world z_max should still be 8.0, got {z_max}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Rotation, scale and empty-mesh cases
+// ---------------------------------------------------------------------------
+
+/// A 90 degree rotation about X maps (x, y, z) to (x, -z, y), so a vertical rod
+/// along +Z lies along -Y and its world Z span collapses to {0}: no extent.
+#[test]
+fn rotation_about_x_collapses_world_z_extent_to_none() {
+    // Column-major storage: m[col * 4 + row].
+    let mut m = [0.0f64; 16];
+    m[0] = 1.0; // col 0 row 0: X stays X
+    m[6] = 1.0; // col 1 row 2: +Y becomes +Z
+    m[9] = -1.0; // col 2 row 1: +Z becomes -Y
+    m[15] = 1.0;
+    let vertices = vec![
+        Point3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        Point3 {
+            x: 0.0,
+            y: 0.0,
+            z: 10.0,
+        },
+    ];
+    let obj = make_object(vertices, m);
+    let extent = object_world_z_extent(&obj);
+
+    assert!(
+        extent.is_none(),
+        "rotated rod has zero world Z span, got {extent:?}"
+    );
+}
+
+/// A Z scale of 2 must double the world-space extent.
+#[test]
+fn z_scale_doubles_world_z_extent() {
+    let mut m = identity_matrix();
+    m[10] = 2.0;
+    let vertices = vec![
+        Point3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        Point3 {
+            x: 0.0,
+            y: 0.0,
+            z: 20.0,
+        },
+    ];
+    let obj = make_object(vertices, m);
+    let (z_min, z_max) = object_world_z_extent(&obj).expect("scaled object must yield an extent");
+
+    assert!(
+        (z_min - 0.0).abs() < 1e-5,
+        "scaled: z_min should be 0.0, got {z_min}"
+    );
+    assert!(
+        (z_max - 40.0).abs() < 1e-5,
+        "scaled: z_max should be 40.0, got {z_max}"
+    );
+}
+
+/// A mesh without vertices has no world-space Z extent.
+#[test]
+fn empty_mesh_has_no_world_z_extent() {
+    let obj = make_object(vec![], identity_matrix());
+    let extent = object_world_z_extent(&obj);
+
+    assert!(
+        extent.is_none(),
+        "empty mesh must yield None, got {extent:?}"
     );
 }

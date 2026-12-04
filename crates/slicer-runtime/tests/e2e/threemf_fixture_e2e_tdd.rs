@@ -45,12 +45,8 @@ fn fixture(name: &str) -> PathBuf {
     repo_root().join("resources").join(name)
 }
 
-fn skip_if_missing(path: &std::path::Path) -> bool {
-    if !path.exists() {
-        eprintln!("SKIP: {} not found", path.display());
-        return true;
-    }
-    false
+fn require_fixture(path: &std::path::Path) {
+    assert!(path.is_file(), "fixture missing: {}", path.display());
 }
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -166,11 +162,9 @@ fn plan_stage_invocations(
         .collect()
 }
 
-fn region_map_for_fixture(name: &str) -> Option<RegionMapIR> {
+fn region_map_for_fixture(name: &str) -> RegionMapIR {
     let path = fixture(name);
-    if skip_if_missing(&path) {
-        return None;
-    }
+    require_fixture(&path);
     let mesh_ir = crate::common::model_cache::cached_load_model(&path);
     let lp = layer_plan_for_mesh(&mesh_ir, 15, 0.2);
     // Clone the objects slice before moving `mesh_ir` into an Arc; we need
@@ -182,7 +176,7 @@ fn region_map_for_fixture(name: &str) -> Option<RegionMapIR> {
         stage_invocations: &si,
     };
     let empty_semantic_configs: BTreeMap<PaintSemantic, ResolvedConfig> = BTreeMap::new();
-    let result = execute_region_mapping_with_cap(
+    execute_region_mapping_with_cap(
         &lp,
         &projection,
         &empty_semantic_configs,
@@ -190,8 +184,7 @@ fn region_map_for_fixture(name: &str) -> Option<RegionMapIR> {
         &objects,
         1024,
     )
-    .expect("execute_region_mapping_with_cap must succeed");
-    Some(result)
+    .expect("execute_region_mapping_with_cap must succeed")
 }
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -201,9 +194,7 @@ fn region_map_for_fixture(name: &str) -> Option<RegionMapIR> {
 #[test]
 fn negative_part_subtracts_via_full_pipeline() {
     let path = fixture("cube_positive_n_negative.3mf");
-    if skip_if_missing(&path) {
-        return;
-    }
+    require_fixture(&path);
 
     let mesh_ir = crate::common::model_cache::cached_load_model(&path);
 
@@ -271,9 +262,7 @@ fn negative_part_subtracts_via_full_pipeline() {
 #[test]
 fn negative_part_transform_baked_correctly() {
     let path = fixture("cube_positive_n_negative.3mf");
-    if skip_if_missing(&path) {
-        return;
-    }
+    require_fixture(&path);
 
     let mesh_ir = crate::common::model_cache::cached_load_model(&path);
 
@@ -359,9 +348,7 @@ fn negative_part_transform_baked_correctly() {
 #[test]
 fn modifier_volumes_populated_with_correct_metadata() {
     let path = fixture("cube_positive_n_negative.3mf");
-    if skip_if_missing(&path) {
-        return;
-    }
+    require_fixture(&path);
 
     let mesh_ir = crate::common::model_cache::cached_load_model(&path);
 
@@ -406,9 +393,7 @@ fn support_enforcer_emits_paint_regions_from_disk() {
     use slicer_ir::{RegionKey, RegionMapIR, RegionPlan};
 
     let path = fixture("bridge_support_enforcers.3mf");
-    if skip_if_missing(&path) {
-        return;
-    }
+    require_fixture(&path);
 
     let mesh_ir = crate::common::model_cache::cached_load_model(&path);
     let has_enforcer = mesh_ir
@@ -416,10 +401,10 @@ fn support_enforcer_emits_paint_regions_from_disk() {
         .iter()
         .flat_map(|obj| &obj.modifier_volumes)
         .any(|mv| mv.kind() == ModifierKind::SupportEnforcer);
-    if !has_enforcer {
-        eprintln!("SKIP: fixture has no support_enforcer modifier volumes");
-        return;
-    }
+    assert!(
+        has_enforcer,
+        "bridge_support_enforcers.3mf must carry a support_enforcer modifier volume"
+    );
 
     // Build a coarse SliceIR spanning the build volume's Z range.
     let z_min = mesh_ir.build_volume.min.z;
@@ -530,7 +515,7 @@ fn support_enforcer_emits_paint_regions_from_disk() {
 
 /// D14 fixture coverage: symmetric to the enforcer test above, but for
 /// SupportBlocker.  The current `resources/` set has no dedicated blocker
-/// fixture; the test SKIPs in that case rather than gaming the assertion.
+/// fixture, so the first listed file carrying a blocker volume is used.
 /// Synthetic blocker coverage lives in
 /// `threemf_subtypes_synthetic_e2e_tdd::support_blocker_emits_paint_region`.
 #[test]
@@ -563,13 +548,7 @@ fn support_blocker_emits_paint_regions_from_disk() {
             break;
         }
     }
-    let Some(mesh_ir) = chosen else {
-        eprintln!(
-            "SKIP: no resources/*.3mf carries a support_blocker modifier volume; \
-             synthetic coverage is in threemf_subtypes_synthetic_e2e_tdd"
-        );
-        return;
-    };
+    let mesh_ir = chosen.expect("a resources/*.3mf with a support_blocker modifier volume");
 
     let z_min = mesh_ir.build_volume.min.z;
     let z_max = mesh_ir.build_volume.max.z.min(z_min + 50.0);
@@ -671,9 +650,7 @@ fn support_blocker_emits_paint_regions_from_disk() {
 #[test]
 fn modifier_part_benchy_regression() {
     let path = fixture("cube_positive_n_negative.3mf");
-    if skip_if_missing(&path) {
-        return;
-    }
+    require_fixture(&path);
 
     let mesh_ir = crate::common::model_cache::cached_load_model(&path);
     let has_modifier = mesh_ir
@@ -734,9 +711,7 @@ fn model_without_negative_skips_subtract() {
     // Fixture: cube_4color.3mf (paint-only, no modifier_volumes at all, hence
     // no negative_part).
     let path = fixture("cube_4color.3mf");
-    if skip_if_missing(&path) {
-        return;
-    }
+    require_fixture(&path);
 
     let mesh_ir = crate::common::model_cache::cached_load_model(&path);
 
@@ -803,9 +778,7 @@ fn model_without_negative_skips_subtract() {
 #[test]
 fn two_objects_produce_separate_modifier_volumes() {
     let path = fixture("bridge_support_enforcers.3mf");
-    if skip_if_missing(&path) {
-        return;
-    }
+    require_fixture(&path);
 
     let mesh_ir = crate::common::model_cache::cached_load_model(&path);
 
@@ -844,9 +817,7 @@ fn two_objects_produce_separate_modifier_volumes() {
 #[test]
 fn duplicate_part_id_handled_gracefully() {
     let path = fixture("bridge_support_enforcers.3mf");
-    if skip_if_missing(&path) {
-        return;
-    }
+    require_fixture(&path);
 
     let mesh_ir = crate::common::model_cache::cached_load_model(&path);
 
@@ -933,9 +904,7 @@ fn load_model_populates_object_config_data() {
     ];
     for name in fixtures {
         let path = fixture(name);
-        if skip_if_missing(&path) {
-            continue;
-        }
+        require_fixture(&path);
         let mesh_ir = crate::common::model_cache::cached_load_model(&path);
         assert!(
             !mesh_ir.objects.is_empty(),
@@ -955,9 +924,7 @@ fn load_model_populates_object_config_data() {
     // Bridge obj5 (second object in build order) additionally carries
     // enable_support=1 and support_type=tree(auto).
     let bridge_path = fixture("bridge_support_enforcers.3mf");
-    if skip_if_missing(&bridge_path) {
-        return;
-    }
+    require_fixture(&bridge_path);
     let bridge_mesh = crate::common::model_cache::cached_load_model(&bridge_path);
     assert!(
         bridge_mesh.objects.len() >= 2,
@@ -989,9 +956,7 @@ fn load_model_populates_object_config_data() {
 
 #[test]
 fn negative_part_stamps_extruder_into_extensions() {
-    let Some(region_map) = region_map_for_fixture("cube_positive_n_negative.3mf") else {
-        return;
-    };
+    let region_map = region_map_for_fixture("cube_positive_n_negative.3mf");
 
     let stamped = region_map.entries.keys().any(|key| {
         matches!(
@@ -1107,9 +1072,7 @@ fn modifier_part_stamps_extruder_into_extensions() {
 
 #[test]
 fn support_enforcer_config_delta_not_stamped() {
-    let Some(region_map) = region_map_for_fixture("bridge_support_enforcers.3mf") else {
-        return;
-    };
+    let region_map = region_map_for_fixture("bridge_support_enforcers.3mf");
 
     let leaked = region_map.entries.keys().any(|key| {
         region_map
@@ -1138,9 +1101,7 @@ fn support_enforcer_config_delta_not_stamped() {
 
 #[test]
 fn support_blocker_config_delta_not_stamped() {
-    let Some(region_map) = region_map_for_fixture("bridge_support_enforcers.3mf") else {
-        return;
-    };
+    let region_map = region_map_for_fixture("bridge_support_enforcers.3mf");
 
     let leaked = region_map.entries.keys().any(|key| {
         region_map
@@ -1620,9 +1581,7 @@ fn region_map_for_synthetic_objects(objects: Vec<ObjectMesh>, object_id: &str) -
 #[test]
 fn config_delta_extruder_stamped_into_extensions() {
     let path = fixture("cube_positive_n_negative.3mf");
-    if skip_if_missing(&path) {
-        return;
-    }
+    require_fixture(&path);
     let mesh_ir = crate::common::model_cache::cached_load_model(&path);
 
     // Find a parent object that hosts a non-enforcer/non-blocker modifier
@@ -1653,9 +1612,7 @@ fn config_delta_extruder_stamped_into_extensions() {
          modifier volume with extruder=Int(0) for AC-1 to be meaningful"
     );
 
-    let Some(region_map) = region_map_for_fixture("cube_positive_n_negative.3mf") else {
-        return;
-    };
+    let region_map = region_map_for_fixture("cube_positive_n_negative.3mf");
 
     let stamped = region_map.entries.keys().any(|key| {
         stamped_parent_ids.contains(&key.object_id)
@@ -1737,9 +1694,7 @@ fn config_delta_non_extruder_key_survives() {
 #[test]
 fn negative_part_extruder_does_not_affect_subtract() {
     let path = fixture("cube_positive_n_negative.3mf");
-    if skip_if_missing(&path) {
-        return;
-    }
+    require_fixture(&path);
 
     let mesh_ir = crate::common::model_cache::cached_load_model(&path);
 

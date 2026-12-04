@@ -164,7 +164,7 @@ test scopes). Rules and implementation status:
 |---|---|---|---|
 | R1 | `assert!(true)`; `x == x` self-comparison | none — retire instead | yes (macro-path + token scan) |
 | R2 | `#[test] fn` with an empty body | none — retire instead | planned (first crate waves) |
-| R3 | bare-return guard on a fixture-lookup condition inside a `#[test]` fn | intentional env-gated skip (name the gate) | yes (guard conditions matching `exists`/`is_file`/`fixture`/`metadata`/`try_open`/`read_to_string`) |
+| R3 | `if` arm on a fixture-lookup condition inside a `#[test]` fn that ends in a bare `return` after at most print/log macros, or in a `continue` after at least one | intentional env-gated skip (name the gate) | yes (guard conditions matching `exists`/`is_file`/`fixture`/`metadata`/`try_open`/`read_to_string`) |
 | R4 | body ends in a bare `is_ok()`/`is_some()`/`let _ =` with no value assertion | compile witness (name the surface) | planned (review-guided until then) |
 | R5 | count literal compared against a same-test enumerated roster | documented wire-format pin (name the format) | planned (review-guided until then) |
 | R6 | same test-fn name twice in one file | none — one registration wins; keep the intentional one | yes (target-level duplicate registration is a wave review item) |
@@ -176,7 +176,9 @@ a right-hand ident preceded by `.` is a field access, not a self-comparison
 (`.object_id == object_id` compares a field to a local of the same name);
 absence-of-output guards in non-test helpers
 (`assert_no_bundle_written`'s `if !output.exists() { return; }`) are
-negative-path control flow — R3 fires only inside `#[test]` fns; and
+negative-path control flow — R3 fires only inside `#[test]` fns; a `continue`
+with no log is a directory-walk filter, not a skip; `let ... else`
+and `return Ok(())` skips are not detected and stay review-guided; and
 `std::thread::sleep` is an associated-function call (`Expr::Call` with a
 `...::sleep` path), never a method call.
 

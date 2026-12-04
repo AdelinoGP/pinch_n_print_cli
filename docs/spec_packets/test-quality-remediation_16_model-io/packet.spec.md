@@ -1,6 +1,6 @@
 ---
 packet: test-quality-remediation_16_model-io
-status: draft
+status: implemented
 backlog_source: docs/specs/test-quality-remediation-plan.md (§5.3; queue row #16; model-io/DUP-MODEL, model-io/PAINT, model-io/RETIRE; WORLD-Z resolved)
 ---
 
@@ -162,3 +162,23 @@ All commands run from the workspace root after `set -o pipefail; mkdir -p target
 - [FWD] If an AC-N mutation does not fail its target test, the oracle is wrong. Redesign the assertion; never weaken the mutation.
 - [FWD] Follow-up outside this packet: the silent skip on a missing `bridge_support_enforcers.3mf` in `crates/slicer-model-io/tests/threemf_sidecar_classification_tdd.rs` (the `eprintln!("SKIP: ...")` + `return` branch) is a silent-fixture-skip pattern. Hand it to a later model-io pass or to #28's census reconciliation.
 - [FWD] If the team wants a GitHub issue rather than the in-file `// GAP:` block plus the §7 row as the tracker for the real multi-layer fixture, filing it is a user action outside this packet.
+
+## Deviations
+
+Additions from implementation and closure review:
+
+- The `// GAP:` block and the §7 `model-io` row also record that no real-file test reaches the SupportBlocker arm, which the retired stub's intent included.
+- `support_enforcer_paint_from_real_3mf_fixture` also asserts that every facet other than the two enforced ones is `None`.
+
+User-directed gap fixes after closure. These widen the Scope section, including one production deletion:
+
+- `paint_string_accepts_studio_output` now pins every leaf position of the six strings, and the new `paint_split_children_follow_canonical_layout` pins each split shape. Expected values come from canonical `TriangleSelector::deserialize` and `perform_split` (`TriangleSelector.cpp`). They replace the containment check. `paint_studio_output_tdd` now reports 3 tests, not the 2 in AC-4 and the census table.
+- Silent fixture skips are now hard asserts: four in `crates/slicer-model-io/tests/threemf_sidecar_classification_tdd.rs` and two in `crates/slicer-model-io/tests/mod_cilindrical_modifier_infill_density_tdd.rs`. This resolves the silent-skip item under Open questions, which named only one of the six.
+- Deleted the uncalled production function `object_world_z_extent_from_mesh_and_transform` (`crates/slicer-model-io/src/loader.rs`), so AC-9's clause that every `loader.rs` hunk lies inside `mod tests` no longer holds for that one hunk.
+- Leaf states 18 and above now read the second extension nibble in both TriangleSelector walkers (`read_leaf_state`, `crates/slicer-model-io/src/loader.rs`), matching canonical `TriangleSelector::deserialize` (`TriangleSelector.cpp`). Covered by `paint_extended_states_read_the_second_nibble` and the inline `decode_paint_hex_state_reads_second_extension_nibble`. `paint_studio_output_tdd` now reports 4 tests and the lib target 7.
+- Gate rule R3 (`xtask/src/check_test_quality.rs`) now also flags a log-then-`return` or log-then-`continue` fixture skip.
+- `paint_color` accepts states 1-32 (canonical `EnforcerBlockerType::ExtruderMax`) in place of 1-16, and rejects any subdivision leaf above 32 (`decode_paint_color_state`). `docs/02_ir_schemas.md` is updated.
+- Stroke emission for `paint_color` now keys on the root node being split (`is_subdivided`) instead of the value being longer than two characters, so a whole facet in state 18+ emits no stroke.
+- `dominant_paint_state` resolves equally common states to the lowest; it previously followed `HashMap` iteration order.
+- Outside this crate: `wipe-tower`'s feature-gated `property_tests.rs` compiles again, and the six R3 findings plus the neighbouring skips in those `slicer-runtime` test files are hard asserts.
+- User-directed `wipe-tower` change: every tool change now visits the tower with `max(filament_minimal_purge_on_wipe_tower, planned - flush-into)` (`WipeTower::effective_purge_volume`), matching canonical `Print::_make_wipe_tower` and `WipeTower2`. The zero-volume early return from commit `a501b234` is gone, and so is that commit's flush-into exemption in the emitter's `MissingToolchangePurge` guard (`crates/slicer-gcode/src/emit.rs`). The default minimum of 15 mm^3 also raises purges that were smaller without flush-into.

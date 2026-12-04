@@ -2702,10 +2702,11 @@ fn wedge_top_surface_precedes_ironing() {
 #[test]
 fn path_optimization_markers_appear_in_wedge_gcode() {
     let model = fixture_stl();
-    if !model.exists() {
-        eprintln!("SKIP: benchy fixture missing");
-        return;
-    }
+    assert!(
+        model.exists(),
+        "benchy fixture missing: {}",
+        model.display()
+    );
 
     let cached = crate::common::slicer_cache::cached_run(
         &model,

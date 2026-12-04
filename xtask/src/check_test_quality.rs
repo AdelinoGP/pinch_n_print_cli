@@ -45,15 +45,15 @@ struct TestVisitor<'a> {
     fn_stack: Vec<FnContext>,
 }
 
-/// Per-`fn` state for the R3 fixture-skip rule: a bare-return guard is only a
+/// Per-`fn` state for the R3 fixture-skip rule: a silent-exit guard is only a
 /// *silent skip* when the fn it belongs to reaches no assertion afterwards.
 #[derive(Default)]
 struct FnContext {
     is_test: bool,
     has_assert: bool,
-    /// `(line, condition-mentions-fixture)` for bare-return if-arms, resolved
+    /// `(line, condition-mentions-fixture)` for silent-exit if-arms, resolved
     /// when the fn closes.
-    bare_returns: Vec<(usize, bool)>,
+    silent_exits: Vec<(usize, bool)>,
 }
 impl<'a> TestVisitor<'a> {
     fn push(&mut self, line: usize, rule: &'static str, detail: String) {
@@ -153,7 +153,7 @@ impl<'ast> Visit<'ast> for TestVisitor<'_> {
         self.fn_stack.push(FnContext {
             is_test,
             has_assert: false,
-            bare_returns: Vec::new(),
+            silent_exits: Vec::new(),
         });
         syn::visit::visit_item_fn(self, item);
         if let Some(ctx) = self.fn_stack.pop() {
@@ -163,14 +163,14 @@ impl<'ast> Visit<'ast> for TestVisitor<'_> {
 
     fn visit_stmt(&mut self, stmt: &'ast Stmt) {
         match stmt {
-            // R3: bare-return `if` arm inside a test-reaching fn; resolved at
+            // R3: silent-exit `if` arm inside a test-reaching fn; resolved at
             // fn close against whether any assertion follows (docs/22 §2.6).
             Stmt::Expr(Expr::If(iff), None) => {
-                if bare_return_arm(&iff.then_branch) {
+                if silent_exit_arm(&iff.then_branch) {
                     let line = iff.span().start().line;
                     let mentions = self.cond_mentions_fixture(iff);
                     if let Some(ctx) = self.fn_stack.last_mut() {
-                        ctx.bare_returns.push((line, mentions));
+                        ctx.silent_exits.push((line, mentions));
                     }
                 }
             }
@@ -248,19 +248,39 @@ impl<'ast> Visit<'ast> for TestVisitor<'_> {
     }
 }
 
-fn bare_return_arm(block: &syn::Block) -> bool {
-    let stmts: Vec<&Stmt> = block.stmts.iter().collect();
-    match stmts.as_slice() {
-        [Stmt::Expr(Expr::Return(ret), None)] | [Stmt::Expr(Expr::Return(ret), Some(_))] => {
-            ret.expr.is_none()
-        }
+/// An `if` arm that skips without saying anything a runner would see as
+/// failure: a bare `return` preceded by nothing but print/log macros, or a
+/// `continue` that logs first. A `continue` with no log is not matched: that is
+/// the ordinary loop filter of a directory walk.
+fn silent_exit_arm(block: &syn::Block) -> bool {
+    let Some((last, before)) = block.stmts.split_last() else {
+        return false;
+    };
+    let exits = match last {
+        Stmt::Expr(Expr::Return(ret), _) => ret.expr.is_none(),
+        Stmt::Expr(Expr::Continue(_), _) => !before.is_empty(),
         _ => false,
-    }
+    };
+    exits && before.iter().all(is_log_stmt)
+}
+
+fn is_log_stmt(stmt: &Stmt) -> bool {
+    let path = match stmt {
+        Stmt::Macro(mac) => &mac.mac.path,
+        Stmt::Expr(Expr::Macro(mac), _) => &mac.mac.path,
+        _ => return false,
+    };
+    path.segments.last().is_some_and(|segment| {
+        matches!(
+            segment.ident.to_string().as_str(),
+            "eprintln" | "eprint" | "println" | "print" | "warn" | "info" | "debug" | "trace"
+        )
+    })
 }
 
 impl TestVisitor<'_> {
-    /// Resolve R3 bare-return guards when the enclosing fn closes: any
-    /// bare-return guard on a fixture-lookup condition inside a `#[test]` fn
+    /// Resolve R3 silent-exit guards when the enclosing fn closes: any
+    /// silent-exit guard on a fixture-lookup condition inside a `#[test]` fn
     /// is a silent skip — the guard decides, before any coverage, whether the
     /// test runs, so a missing fixture reports green forever (docs/22 §2.6,
     /// CONTEXT.md **Loud skip**). A helper fn with the same guard is outside
@@ -271,12 +291,13 @@ impl TestVisitor<'_> {
         if !ctx.is_test {
             return;
         }
-        for (line, mentions) in ctx.bare_returns {
+        for (line, mentions) in ctx.silent_exits {
             if mentions && !has_waiver(&self.lines, line) {
                 self.push(
                     line,
                     "R3",
-                    "silent fixture-skip early return (bare `return` in an if-arm)".to_owned(),
+                    "silent fixture skip (if-arm ending in bare `return`, or log then `continue`)"
+                        .to_owned(),
                 );
             }
         }
@@ -653,6 +674,79 @@ mod tests {
             violations.iter().any(|v| v.rule == "R3"),
             "got {violations:?}"
         );
+    }
+
+    fn r3_lines(src: &str) -> Vec<usize> {
+        scan_source("fixture.rs", src)
+            .iter()
+            .filter(|v| v.rule == "R3")
+            .map(|v| v.line)
+            .collect()
+    }
+
+    #[test]
+    fn flags_logged_fixture_skip_return() {
+        let src = r#"#[test]
+fn t() {
+    if !path.exists() {
+        eprintln!("SKIP: {} not found", path.display());
+        return;
+    }
+    assert_eq!(run(path), 1);
+}
+"#;
+        assert_eq!(r3_lines(src), vec![3]);
+    }
+
+    #[test]
+    fn flags_fixture_skip_continue() {
+        let src = r#"#[test]
+fn t() {
+    for path in fixtures {
+        if !path.exists() {
+            eprintln!("SKIP: {} not found", path.display());
+            continue;
+        }
+        assert_eq!(run(path), 1);
+    }
+}
+"#;
+        assert_eq!(r3_lines(src), vec![4]);
+    }
+
+    #[test]
+    fn does_not_flag_loud_or_unrelated_early_exits() {
+        // A loud arm, an arm doing real work, and a loop filter that has
+        // nothing to do with a fixture are all ordinary control flow.
+        let src = r#"#[test]
+fn t() {
+    if !path.exists() {
+        panic!("fixture missing");
+    }
+    if !path.exists() {
+        assert!(fallback_allowed());
+        return;
+    }
+    if !path.exists() {
+        generate(&path);
+        return;
+    }
+    for tag in tags {
+        if tag.is_empty() {
+            println!("blank tag");
+            continue;
+        }
+        assert!(tag.is_ascii());
+    }
+    for entry in entries {
+        if !entry.join("Cargo.toml").exists() {
+            continue;
+        }
+        assert!(has_manifest(entry));
+    }
+}
+"#;
+        assert_eq!(r3_lines(src), Vec::<usize>::new());
     }
 
     #[test]
