@@ -522,6 +522,122 @@ impl std::fmt::Display for ScadError {
 
 impl std::error::Error for ScadError {}
 
+/// Adapter-owned default value for a Customizer parameter.
+///
+/// Serializes with tagged `type` and `default` fields so [`ScadParamSpec`]
+/// exposes `"type": "number" | "bool" | "text" | "vector"` alongside `"default"`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "default", rename_all = "snake_case")]
+pub enum ScadParamValue {
+    /// Numeric literal.
+    Number(f64),
+    /// Boolean literal.
+    Bool(bool),
+    /// String literal.
+    Text(String),
+    /// Numeric vector literal.
+    Vector(Vec<f64>),
+}
+
+/// Raw JSON value carried by one Customizer dropdown choice.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ScadChoiceValue {
+    /// Numeric choice value.
+    Number(f64),
+    /// Boolean choice value.
+    Bool(bool),
+    /// Text choice value.
+    Text(String),
+    /// Numeric vector choice value.
+    Vector(Vec<f64>),
+}
+
+/// One selectable option in a Customizer dropdown control.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScadParamChoice {
+    /// Underlying parameter value applied when this option is selected.
+    pub value: ScadChoiceValue,
+    /// Human-readable display label for the option.
+    pub label: String,
+}
+
+/// UI control inferred for a Customizer parameter.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ScadParamControl {
+    /// Free numeric entry.
+    Number,
+    /// Bounded numeric slider (`[min:max]` or `[min:step:max]`).
+    Slider {
+        /// Minimum value.
+        min: f64,
+        /// Optional step increment.
+        step: Option<f64>,
+        /// Maximum value.
+        max: f64,
+    },
+    /// Boolean checkbox.
+    Checkbox,
+    /// Free text entry, optionally length-limited.
+    Text {
+        /// Optional maximum character length.
+        max_length: Option<u32>,
+    },
+    /// Fixed list of choices.
+    Dropdown {
+        /// Selectable options in source order.
+        choices: Vec<ScadParamChoice>,
+    },
+    /// Fixed-length vector of numbers.
+    Vector {
+        /// Number of numeric components.
+        length: usize,
+    },
+}
+
+/// One top-level Customizer parameter extracted from a SCAD script.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScadParamSpec {
+    /// Case-sensitive SCAD identifier name.
+    pub name: String,
+    /// Customizer group name, or `None` for `[Global]` / ungrouped parameters.
+    pub group: Option<String>,
+    /// Optional human-readable description from a preceding or trailing comment.
+    pub description: Option<String>,
+    /// Default literal value and wire type (`type` + `default`).
+    #[serde(flatten)]
+    pub value: ScadParamValue,
+    /// UI control specification inferred from the literal and annotation.
+    pub control: ScadParamControl,
+}
+
+/// Engine identity summary returned by [`inspect_parameters`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScadInspectionEngine {
+    /// Engine family name (`"openrscad"`).
+    pub name: String,
+    /// Vendored engine version (`"0.14.2"`).
+    pub version: String,
+    /// Pinned upstream revision commit hash.
+    pub revision: String,
+    /// Lowercase SHA-256 of the applied patch set, when one was applied.
+    pub patch_digest: Option<String>,
+    /// Native geometry backend (`"manifold_cpp"`).
+    pub backend: String,
+}
+
+/// Result of inspecting a SCAD script's top-level Customizer parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScadInspection {
+    /// Engine identity compiled into this build.
+    pub engine: ScadInspectionEngine,
+    /// Top-level Customizer parameters in source order (`[Hidden]` excluded).
+    pub params: Vec<ScadParamSpec>,
+    /// Diagnostics emitted during parsing / inspection.
+    pub diagnostics: Vec<ScadDiagnostic>,
+}
+
 /// Identity of the engine compiled into this build, or `None` when the
 /// `openrscad` feature is off.
 ///
@@ -535,6 +651,34 @@ pub fn engine_info() -> Option<ScadEngineInfo> {
     #[cfg(not(feature = "openrscad"))]
     {
         None
+    }
+}
+
+/// Inspect a self-contained SCAD script for top-level Customizer parameters.
+///
+/// Enforces `limits.max_source_bytes`, `limits.max_ast_nodes`, and
+/// `limits.max_ast_depth`, parses the script to locate top-level `Stmt::Assign`
+/// statements (so assignments inside `module`/`if`/`for`/block bodies never leak
+/// into the Customizer UI), and extracts OpenSCAD Customizer metadata.
+///
+/// With the `openrscad` feature off this always returns
+/// [`ScadErrorKind::BackendDisabled`] without parsing the source.
+pub fn inspect_parameters(
+    source: &ScadSource,
+    limits: &ScadLimits,
+) -> Result<ScadInspection, ScadError> {
+    #[cfg(feature = "openrscad")]
+    {
+        engine::inspect_parameters(source, limits)
+    }
+    #[cfg(not(feature = "openrscad"))]
+    {
+        let _ = limits;
+        Err(ScadError::new(
+            ScadErrorKind::BackendDisabled,
+            &source.label,
+            "this build has the `openrscad` feature disabled, so no SCAD engine is available",
+        ))
     }
 }
 
@@ -563,5 +707,21 @@ pub fn evaluate(
             &source.label,
             "this build has the `openrscad` feature disabled, so no SCAD engine is available",
         ))
+    }
+}
+
+#[cfg(all(test, not(feature = "openrscad")))]
+mod feature_off_tests {
+    use super::*;
+
+    #[test]
+    fn inspect_parameters_reports_backend_disabled_when_feature_off() {
+        let source = ScadSource {
+            label: "off.scad".to_string(),
+            text: "x = 1;\ncube(x);\n".to_string(),
+        };
+        let err = inspect_parameters(&source, &ScadLimits::default())
+            .expect_err("feature-off inspect must fail with BackendDisabled");
+        assert_eq!(err.kind, ScadErrorKind::BackendDisabled);
     }
 }

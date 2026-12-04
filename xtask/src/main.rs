@@ -65,6 +65,9 @@ SUBCOMMANDS:
     dist --accelerated    Build with the controlled compiler policy and stage under
                           target/dist-accelerated/<edition>/.
     dist --edition <NAME> Stage the named edition from dist/editions.toml.
+    dist --scad           Enable the optional `scad` feature on `pnp-cli` (opt-in; `--no-scad` disables).
+    dist --extra-feature <NAME>
+                          Enable an additional non-`integrated-*` `pnp-cli` feature (repeatable).
     dist --plan           Print the resolved plan (TSV) without building.
     dist --debug          Same as `dist`, but stages the debug-profile binary.
     compact-specs         Collapse each docs/spec_packets/_OLD packet into a single

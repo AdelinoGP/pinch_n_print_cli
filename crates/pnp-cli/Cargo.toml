@@ -23,6 +23,9 @@ required-features = ["integrated-classic-perimeters"]
 name = "scad_cli_feature_contract"
 
 [[test]]
+name = "scad_cli_subcommands"
+
+[[test]]
 name = "scad_cli_ingest"
 required-features = ["scad"]
 

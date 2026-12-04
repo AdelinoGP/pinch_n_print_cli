@@ -28,9 +28,10 @@ use crate::diagnostics::{
     echo_diagnostic, error_diagnostic, make_diagnostic, primary_error_kind, Channel,
 };
 use crate::{
-    ScadDiagnostic, ScadDiagnosticClass, ScadDiagnosticStage, ScadEngineInfo, ScadError,
-    ScadErrorKind, ScadEvalOptions, ScadEvalOutput, ScadGeometry, ScadLimits, ScadProvenance,
-    ScadSource,
+    ScadChoiceValue, ScadDiagnostic, ScadDiagnosticClass, ScadDiagnosticStage, ScadEngineInfo,
+    ScadError, ScadErrorKind, ScadEvalOptions, ScadEvalOutput, ScadGeometry, ScadInspection,
+    ScadInspectionEngine, ScadLimits, ScadParamChoice, ScadParamControl, ScadParamSpec,
+    ScadParamValue, ScadProvenance, ScadSource,
 };
 
 /// Lowercase SHA-256 hex of `bytes`.
@@ -57,6 +58,12 @@ pub(crate) const ENGINE_REVISION: &str = "1a45bd33f2886c32bda32fe6e8358a67ab03f5
 pub(crate) const ENGINE_PATCH_DIGEST: &str =
     "c029707967be77f41f5bab502f0a1b1bbad24990c02fa91096a203548baa4024";
 
+/// Engine family name echoed in [`ScadInspectionEngine`].
+pub(crate) const ENGINE_NAME: &str = "openrscad";
+
+/// Vendored upstream OpenRSCAD version echoed in [`ScadInspectionEngine`].
+pub(crate) const ENGINE_VERSION: &str = "0.14.2";
+
 /// The native backend selected for this target.
 pub(crate) const ENGINE_BACKEND: &str = "manifold_cpp";
 
@@ -66,6 +73,219 @@ pub(crate) fn engine_info() -> ScadEngineInfo {
         revision: ENGINE_REVISION.to_string(),
         patch_digest: Some(ENGINE_PATCH_DIGEST.to_string()),
         backend: ENGINE_BACKEND.to_string(),
+    }
+}
+
+/// Engine identity summary for [`inspect_parameters`].
+pub(crate) fn inspection_engine_info() -> ScadInspectionEngine {
+    ScadInspectionEngine {
+        name: ENGINE_NAME.to_string(),
+        version: ENGINE_VERSION.to_string(),
+        revision: ENGINE_REVISION.to_string(),
+        patch_digest: Some(ENGINE_PATCH_DIGEST.to_string()),
+        backend: ENGINE_BACKEND.to_string(),
+    }
+}
+
+/// Inspect top-level Customizer parameters from `source` under `limits`.
+pub(crate) fn inspect_parameters(
+    source: &ScadSource,
+    limits: &ScadLimits,
+) -> Result<ScadInspection, ScadError> {
+    let label = source.label.as_str();
+    if let Some(why) = limits.first_violation() {
+        return Err(ScadError::new(ScadErrorKind::InvalidOptions, label, why));
+    }
+
+    if source.text.len() > limits.max_source_bytes {
+        return Err(ScadError::new(
+            ScadErrorKind::ComplexityLimit,
+            label,
+            format!(
+                "source is {} bytes, above max_source_bytes ({})",
+                source.text.len(),
+                limits.max_source_bytes
+            ),
+        ));
+    }
+
+    let program = match openrscad_syntax::parse(&source.text) {
+        Ok(program) => program,
+        Err(error) => {
+            let diagnostic = error_diagnostic(
+                ScadDiagnosticStage::Parse,
+                "parse_error",
+                error.message.clone(),
+                Some(error.span),
+            );
+            return Err(ScadError::new(ScadErrorKind::Parse, label, error.message)
+                .with_diagnostics(vec![diagnostic]));
+        }
+    };
+
+    let mut ast_meter = AstMeter::new(limits);
+    if let Err(limit) = ast_meter.statements(&program, 1) {
+        return Err(ScadError::new(ScadErrorKind::ComplexityLimit, label, limit));
+    }
+
+    // Cross-check the line-scanning Customizer extractor against top-level
+    // `Stmt::Assign` spans by blanking out every non-`Assign` top-level
+    // statement (module/if/for/let/block/function/call), every multi-line
+    // assignment, and every multi-line `/* ... */` block comment. Preserving
+    // line breaks keeps all top-level `/* [Group] */`, `// description`, and
+    // trailing `// [...]` annotations intact while ensuring nested statements
+    // inside blocks can never leak into the Customizer schema.
+    let masked = mask_to_top_level_assigns(&source.text, &program);
+    let extracted = openrscad_syntax::customizer::extract(&masked);
+
+    let params = extracted
+        .params
+        .into_iter()
+        .map(convert_customizer_param)
+        .collect();
+
+    Ok(ScadInspection {
+        engine: inspection_engine_info(),
+        params,
+        diagnostics: Vec::new(),
+    })
+}
+
+fn blank_preserving_newlines(bytes: &mut [u8], range: Range<usize>) {
+    let start = range.start.min(bytes.len());
+    let end = range.end.min(bytes.len());
+    if start >= end {
+        return;
+    }
+    for byte in &mut bytes[start..end] {
+        if *byte != b'\n' && *byte != b'\r' {
+            *byte = b' ';
+        }
+    }
+}
+
+/// Blank out multi-line `/* ... */` block comments (respecting strings and
+/// `//` comments) while leaving single-line `/* [Group] */` markers intact.
+fn mask_multiline_block_comments(bytes: &mut [u8]) {
+    let len = bytes.len();
+    let mut i = 0;
+    let mut in_string = false;
+    while i < len {
+        let b = bytes[i];
+        if in_string {
+            if b == b'\\' && i + 1 < len {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_string = true;
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            // Skip to end of line.
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            let start = i;
+            i += 2;
+            let mut has_newline = false;
+            while i + 1 < len {
+                if bytes[i] == b'\n' {
+                    has_newline = true;
+                }
+                if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+            if has_newline {
+                blank_preserving_newlines(bytes, start..i);
+            }
+            continue;
+        }
+        i += 1;
+    }
+}
+
+fn mask_to_top_level_assigns(source: &str, program: &[Spanned<Stmt>]) -> String {
+    let mut bytes = source.as_bytes().to_vec();
+    mask_multiline_block_comments(&mut bytes);
+    for stmt in program {
+        let keep = matches!(&stmt.node, Stmt::Assign { .. })
+            && !source
+                .get(stmt.span.clone())
+                .is_some_and(|slice| slice.contains('\n'));
+        if !keep {
+            blank_preserving_newlines(&mut bytes, stmt.span.clone());
+        }
+    }
+    String::from_utf8(bytes).expect("blanking ASCII ranges in UTF-8 source preserves UTF-8")
+}
+
+fn convert_param_value(value: openrscad_syntax::customizer::ParamValue) -> ScadParamValue {
+    match value {
+        openrscad_syntax::customizer::ParamValue::Number(n) => ScadParamValue::Number(n),
+        openrscad_syntax::customizer::ParamValue::Bool(b) => ScadParamValue::Bool(b),
+        openrscad_syntax::customizer::ParamValue::Text(s) => ScadParamValue::Text(s),
+        openrscad_syntax::customizer::ParamValue::Vector(v) => ScadParamValue::Vector(v),
+    }
+}
+
+fn convert_choice_value(value: openrscad_syntax::customizer::ParamValue) -> ScadChoiceValue {
+    match value {
+        openrscad_syntax::customizer::ParamValue::Number(n) => ScadChoiceValue::Number(n),
+        openrscad_syntax::customizer::ParamValue::Bool(b) => ScadChoiceValue::Bool(b),
+        openrscad_syntax::customizer::ParamValue::Text(s) => ScadChoiceValue::Text(s),
+        openrscad_syntax::customizer::ParamValue::Vector(v) => ScadChoiceValue::Vector(v),
+    }
+}
+
+fn convert_customizer_param(param: openrscad_syntax::customizer::Param) -> ScadParamSpec {
+    let group = if param.group.is_empty() {
+        None
+    } else {
+        Some(param.group)
+    };
+    let control = match param.control {
+        openrscad_syntax::customizer::Control::Number => ScadParamControl::Number,
+        openrscad_syntax::customizer::Control::Slider { min, step, max } => {
+            ScadParamControl::Slider { min, step, max }
+        }
+        openrscad_syntax::customizer::Control::Checkbox => ScadParamControl::Checkbox,
+        openrscad_syntax::customizer::Control::Text { max_length } => {
+            ScadParamControl::Text { max_length }
+        }
+        openrscad_syntax::customizer::Control::Dropdown(choices) => ScadParamControl::Dropdown {
+            choices: choices
+                .into_iter()
+                .map(|c| ScadParamChoice {
+                    value: convert_choice_value(c.value),
+                    label: c.label,
+                })
+                .collect(),
+        },
+        openrscad_syntax::customizer::Control::Vector { length } => {
+            ScadParamControl::Vector { length }
+        }
+    };
+    ScadParamSpec {
+        name: param.name,
+        group,
+        description: param.description,
+        value: convert_param_value(param.value),
+        control,
     }
 }
 
@@ -1309,5 +1529,159 @@ mod tests {
                 .expect("valid union"),
             3
         );
+    }
+
+    #[test]
+    fn scad_inspect_extracts_controls_groups_and_ignores_nested_and_hidden() {
+        let script = r#"
+/* [Dimensions] */
+// Outer wall thickness in mm
+wall_thickness = 2.4; // [1.0:0.2:10.0]
+box_size = [40, 30, 20];
+
+/* [Options] */
+corner_style = 1; // [0:Square, 1:Chamfer, 2:Round]
+include_lid = true;
+label_text = "PNP"; // 16
+
+/* [Hidden] */
+internal_tol = 0.2;
+
+/* [Global] */
+// Global scale factor
+global_scale = 1.0;
+
+/*
+fake_in_block_comment = 99;
+*/
+
+module make_box() {
+    /* [FakeNestedGroup] */
+    wall_thickness = 99.0;
+    nested_only = 42;
+    if (include_lid) {
+        inside_if = 7;
+    }
+    for (i = [0:2]) {
+        inside_for = 3;
+    }
+    cube(box_size);
+}
+
+make_box();
+"#;
+        let source = ScadSource {
+            label: "parametric_box.scad".to_string(),
+            text: script.to_string(),
+        };
+        let inspected =
+            inspect_parameters(&source, &ScadLimits::default()).expect("inspect succeeds");
+        assert_eq!(inspected.engine.name, "openrscad");
+        assert_eq!(inspected.engine.version, "0.14.2");
+        assert_eq!(inspected.engine.backend, "manifold_cpp");
+        assert!(inspected.diagnostics.is_empty());
+
+        let names: Vec<&str> = inspected.params.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "wall_thickness",
+                "box_size",
+                "corner_style",
+                "include_lid",
+                "label_text",
+                "global_scale"
+            ],
+            "must exclude [Hidden], block comments, and assignments inside module/if/for"
+        );
+
+        let wall = &inspected.params[0];
+        assert_eq!(wall.group.as_deref(), Some("Dimensions"));
+        assert_eq!(
+            wall.description.as_deref(),
+            Some("Outer wall thickness in mm")
+        );
+        assert_eq!(wall.value, ScadParamValue::Number(2.4));
+        assert_eq!(
+            wall.control,
+            ScadParamControl::Slider {
+                min: 1.0,
+                step: Some(0.2),
+                max: 10.0
+            }
+        );
+
+        // Verify wire JSON shape matches S3 contract.
+        let json = serde_json::to_value(wall).expect("serialize ScadParamSpec");
+        assert_eq!(json["type"], "number");
+        assert_eq!(json["default"], 2.4);
+        assert_eq!(json["control"]["kind"], "slider");
+        assert_eq!(json["control"]["step"], 0.2);
+
+        let box_size = &inspected.params[1];
+        assert_eq!(
+            box_size.value,
+            ScadParamValue::Vector(vec![40.0, 30.0, 20.0])
+        );
+        assert_eq!(box_size.control, ScadParamControl::Vector { length: 3 });
+
+        let style = &inspected.params[2];
+        assert_eq!(style.group.as_deref(), Some("Options"));
+        match &style.control {
+            ScadParamControl::Dropdown { choices } => {
+                assert_eq!(choices.len(), 3);
+                assert_eq!(choices[0].value, ScadChoiceValue::Number(0.0));
+                assert_eq!(choices[0].label, "Square");
+                assert_eq!(choices[2].value, ScadChoiceValue::Number(2.0));
+                assert_eq!(choices[2].label, "Round");
+            }
+            other => panic!("expected dropdown, got {other:?}"),
+        }
+
+        let lid = &inspected.params[3];
+        assert_eq!(lid.value, ScadParamValue::Bool(true));
+        assert_eq!(lid.control, ScadParamControl::Checkbox);
+
+        let label = &inspected.params[4];
+        assert_eq!(label.value, ScadParamValue::Text("PNP".to_string()));
+        assert_eq!(
+            label.control,
+            ScadParamControl::Text {
+                max_length: Some(16)
+            }
+        );
+
+        let global = &inspected.params[5];
+        assert_eq!(global.group, None);
+        assert_eq!(global.description.as_deref(), Some("Global scale factor"));
+    }
+
+    #[test]
+    fn scad_inspect_surfaces_parse_error_with_span_and_enforces_limits() {
+        let bad = ScadSource {
+            label: "bad.scad".to_string(),
+            text: "width = 10;\ncube([10, 10, );\n".to_string(),
+        };
+        let err = inspect_parameters(&bad, &ScadLimits::default())
+            .expect_err("syntax error must fail inspect");
+        assert_eq!(err.kind, ScadErrorKind::Parse);
+        assert_eq!(err.diagnostics.len(), 1);
+        assert_eq!(err.diagnostics[0].stage, ScadDiagnosticStage::Parse);
+        assert!(
+            err.diagnostics[0].span.is_some(),
+            "parse diagnostic must carry a byte span"
+        );
+
+        let oversized = ScadSource {
+            label: "big.scad".to_string(),
+            text: "x = 1;\n".repeat(100),
+        };
+        let tiny = ScadLimits {
+            max_source_bytes: 32,
+            ..ScadLimits::default()
+        };
+        let limit_err =
+            inspect_parameters(&oversized, &tiny).expect_err("oversized source must fail");
+        assert_eq!(limit_err.kind, ScadErrorKind::ComplexityLimit);
     }
 }

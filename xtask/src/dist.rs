@@ -22,6 +22,21 @@ pub(crate) struct DistArgs {
     /// `--force-guests`: rebuild every guest instead of only the stale ones.
     pub force_guests: bool,
     pub accelerated: bool,
+    /// `--scad` / `--no-scad`: toggle the optional `scad` feature on `pnp-cli`.
+    pub scad: bool,
+    /// Repeatable `--extra-feature <NAME>`: non-`integrated-*` `pnp-cli` features
+    /// to pass to `cargo build -p pnp-cli --features ...`.
+    pub extra_features: Vec<String>,
+}
+
+impl DistArgs {
+    pub(crate) fn resolved_extra_features(&self) -> Vec<String> {
+        let mut features: BTreeSet<String> = self.extra_features.iter().cloned().collect();
+        if self.scad {
+            features.insert("scad".to_string());
+        }
+        features.into_iter().collect()
+    }
 }
 
 pub(crate) fn parse_dist_args(args: &[String]) -> Result<DistArgs, String> {
@@ -31,6 +46,8 @@ pub(crate) fn parse_dist_args(args: &[String]) -> Result<DistArgs, String> {
         plan_only: false,
         force_guests: false,
         accelerated: false,
+        scad: false,
+        extra_features: Vec::new(),
     };
     let mut i = 0;
     while i < args.len() {
@@ -57,6 +74,22 @@ pub(crate) fn parse_dist_args(args: &[String]) -> Result<DistArgs, String> {
             "--accelerated" => {
                 parsed.accelerated = true;
                 i += 1;
+            }
+            "--scad" => {
+                parsed.scad = true;
+                i += 1;
+            }
+            "--no-scad" => {
+                parsed.scad = false;
+                parsed.extra_features.retain(|f| f != "scad");
+                i += 1;
+            }
+            "--extra-feature" => {
+                let value = args.get(i + 1).ok_or_else(|| {
+                    "--extra-feature requires a following <NAME> value".to_string()
+                })?;
+                parsed.extra_features.push(value.clone());
+                i += 2;
             }
             other => return Err(format!("unknown flag '{other}' for dist")),
         }
@@ -88,14 +121,25 @@ fn stem_of(spec: &GuestSpec) -> Option<String> {
         .map(str::to_owned)
 }
 
+#[cfg(test)]
 pub(crate) fn plan_edition(ws_root: &Path, edition: &str) -> Result<DistPlan, String> {
-    plan_edition_for_mode(ws_root, edition, false)
+    plan_edition_for_mode_with_features(ws_root, edition, false, &[])
 }
 
+#[cfg(test)]
 fn plan_edition_for_mode(
     ws_root: &Path,
     edition: &str,
     accelerated: bool,
+) -> Result<DistPlan, String> {
+    plan_edition_for_mode_with_features(ws_root, edition, accelerated, &[])
+}
+
+fn plan_edition_for_mode_with_features(
+    ws_root: &Path,
+    edition: &str,
+    accelerated: bool,
+    extra_features: &[String],
 ) -> Result<DistPlan, String> {
     let editions = editions::load_editions(ws_root)?;
     let spec = editions.get(edition).ok_or_else(|| {
@@ -129,10 +173,16 @@ fn plan_edition_for_mode(
         .filter(|g| stem_of(g).is_some_and(|s| !integrated.contains(&s)))
         .collect();
 
-    let cargo_features: Vec<String> = integrated
+    let mut cargo_features: Vec<String> = integrated
         .iter()
         .map(|name| format!("integrated-{name}"))
         .collect();
+    let dedup_extras: BTreeSet<&str> = extra_features.iter().map(String::as_str).collect();
+    for feat in dedup_extras {
+        if !cargo_features.iter().any(|existing| existing == feat) {
+            cargo_features.push(feat.to_owned());
+        }
+    }
 
     Ok(DistPlan {
         edition: edition.to_owned(),
@@ -169,7 +219,7 @@ pub(crate) fn assert_staging_disjoint(
     Ok(())
 }
 
-pub(crate) fn pnp_cli_integrated_features(ws_root: &Path) -> Result<BTreeSet<String>, String> {
+pub(crate) fn pnp_cli_all_features(ws_root: &Path) -> Result<BTreeSet<String>, String> {
     let manifest_path = ws_root.join("crates").join("pnp-cli").join("Cargo.toml");
     let content = fs::read_to_string(&manifest_path)
         .map_err(|e| format!("crates/pnp-cli/Cargo.toml: unable to read manifest: {e}"))?;
@@ -179,11 +229,35 @@ pub(crate) fn pnp_cli_integrated_features(ws_root: &Path) -> Result<BTreeSet<Str
         .get("features")
         .and_then(toml::Value::as_table)
         .ok_or_else(|| "crates/pnp-cli/Cargo.toml: missing [features] table".to_string())?;
-    Ok(features
-        .keys()
-        .filter(|key| key.starts_with("integrated-"))
-        .cloned()
-        .collect())
+    Ok(features.keys().cloned().collect())
+}
+
+pub(crate) fn verify_extra_features(
+    edition: &str,
+    extra_features: &[String],
+    all_features: &BTreeSet<String>,
+) -> Result<(), String> {
+    for feature in extra_features {
+        if feature == TEST_SUPPORT_FEATURE {
+            return Err(format!(
+                "edition '{edition}': dist output must not enable {TEST_SUPPORT_FEATURE}"
+            ));
+        }
+        if feature.starts_with("integrated-") {
+            return Err(format!(
+                "edition '{edition}': '{feature}' is an integrated-module feature; configure it \
+                 via {} instead of --extra-feature",
+                editions::EDITIONS_CONFIG_PATH
+            ));
+        }
+        if !all_features.contains(feature) {
+            return Err(format!(
+                "edition '{edition}': unknown pnp-cli feature '{feature}' \
+                 (not declared in crates/pnp-cli/Cargo.toml)"
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn verify_integrated_feature_coverage(
@@ -206,21 +280,28 @@ pub(crate) fn verify_integrated_feature_coverage(
     ))
 }
 
-pub(crate) fn preflight_edition(ws_root: &Path, edition: &str) -> Result<DistPlan, String> {
-    preflight_edition_for_mode(ws_root, edition, false)
-}
-
+#[cfg(test)]
 fn preflight_edition_for_mode(
     ws_root: &Path,
     edition: &str,
     accelerated: bool,
 ) -> Result<DistPlan, String> {
-    let plan = if accelerated {
-        plan_edition_for_mode(ws_root, edition, true)?
-    } else {
-        plan_edition(ws_root, edition)?
-    };
-    let available = pnp_cli_integrated_features(ws_root)?;
+    preflight_edition_for_mode_with_features(ws_root, edition, accelerated, &[])
+}
+
+fn preflight_edition_for_mode_with_features(
+    ws_root: &Path,
+    edition: &str,
+    accelerated: bool,
+    extra_features: &[String],
+) -> Result<DistPlan, String> {
+    let all_features = pnp_cli_all_features(ws_root)?;
+    verify_extra_features(edition, extra_features, &all_features)?;
+    let plan = plan_edition_for_mode_with_features(ws_root, edition, accelerated, extra_features)?;
+    let available: BTreeSet<String> = all_features
+        .into_iter()
+        .filter(|key| key.starts_with("integrated-"))
+        .collect();
     verify_integrated_feature_coverage(&plan.edition, &plan.integrated, &available)?;
     assert_staging_disjoint(&plan.edition, &plan.integrated, &plan.external_stems())?;
     if plan
@@ -249,11 +330,13 @@ pub(crate) fn print_plan(plan: &DistPlan) {
 
 pub(crate) fn dist_command(ws_root: &Path, args: &DistArgs) -> i32 {
     let edition = args.edition.as_deref().unwrap_or("developer");
-    let plan = match if args.accelerated {
-        preflight_edition_for_mode(ws_root, edition, true)
-    } else {
-        preflight_edition(ws_root, edition)
-    } {
+    let extra_features = args.resolved_extra_features();
+    let plan = match preflight_edition_for_mode_with_features(
+        ws_root,
+        edition,
+        args.accelerated,
+        &extra_features,
+    ) {
         Ok(plan) => plan,
         Err(e) => {
             eprintln!("xtask dist: {e}");
@@ -701,5 +784,89 @@ mod tests {
         assert!(err.contains('y'));
         assert!(err.contains("hybrid"));
         assert!(err.contains("crates/pnp-cli/Cargo.toml"));
+    }
+
+    #[test]
+    fn dist_args_parse_scad_and_extra_features() {
+        let defaults = parse_dist_args(&strings(&[])).expect("defaults parse");
+        assert!(!defaults.scad);
+        assert!(defaults.resolved_extra_features().is_empty());
+
+        let with_scad =
+            parse_dist_args(&strings(&["--edition", "hybrid", "--scad"])).expect("--scad parses");
+        assert!(with_scad.scad);
+        assert_eq!(with_scad.resolved_extra_features(), vec!["scad"]);
+
+        let toggled_off =
+            parse_dist_args(&strings(&["--scad", "--no-scad"])).expect("--no-scad overrides");
+        assert!(!toggled_off.scad);
+        assert!(toggled_off.resolved_extra_features().is_empty());
+
+        let with_extra = parse_dist_args(&strings(&[
+            "--extra-feature",
+            "scad",
+            "--extra-feature",
+            "report",
+            "--scad",
+        ]))
+        .expect("--extra-feature parses and deduplicates");
+        assert_eq!(with_extra.resolved_extra_features(), vec!["report", "scad"]);
+
+        let err = parse_dist_args(&strings(&["--extra-feature"]))
+            .expect_err("--extra-feature without value must fail");
+        assert!(err.contains("--extra-feature"));
+    }
+
+    #[test]
+    fn dist_plan_with_scad_combines_with_edition_features_and_validates() {
+        let ws_root = build_guests::workspace_root();
+        let dev_plan = preflight_edition_for_mode_with_features(
+            &ws_root,
+            "developer",
+            false,
+            &["scad".to_string()],
+        )
+        .expect("developer + scad preflight succeeds");
+        assert_eq!(dev_plan.cargo_features, vec!["scad"]);
+
+        let hybrid_plan = preflight_edition_for_mode_with_features(
+            &ws_root,
+            "hybrid",
+            false,
+            &["scad".to_string()],
+        )
+        .expect("hybrid + scad preflight succeeds");
+        assert!(hybrid_plan.cargo_features.iter().any(|f| f == "scad"));
+        assert!(hybrid_plan
+            .cargo_features
+            .iter()
+            .any(|f| f == "integrated-classic-perimeters"));
+
+        let err_unknown = preflight_edition_for_mode_with_features(
+            &ws_root,
+            "developer",
+            false,
+            &["not-a-real-feature".to_string()],
+        )
+        .expect_err("unknown extra feature must fail");
+        assert!(err_unknown.contains("not-a-real-feature"));
+
+        let err_integrated = preflight_edition_for_mode_with_features(
+            &ws_root,
+            "developer",
+            false,
+            &["integrated-classic-perimeters".to_string()],
+        )
+        .expect_err("integrated-* via --extra-feature must fail");
+        assert!(err_integrated.contains("editions.toml"));
+
+        let err_test_support = preflight_edition_for_mode_with_features(
+            &ws_root,
+            "developer",
+            false,
+            &[TEST_SUPPORT_FEATURE.to_string()],
+        )
+        .expect_err("test-support feature must fail");
+        assert!(err_test_support.contains(TEST_SUPPORT_FEATURE));
     }
 }

@@ -78,7 +78,38 @@ num-rational = { version = "0.4.2", features = ["num-bigint"] }
 # every guest→host transition, which is how fuel is sampled at a `profile-mark`
 # (ADR-0055): bindgen-generated host methods receive only `&mut T`, never the
 # `Store`, so `get_fuel` is unreachable from inside them.
-wasmtime = { version = "47.0.3", features = ["call-hook", "cache"] }
+# `profiling` (VTune / `ittapi-sys`) is deliberately omitted from wasmtime's
+# default feature set: `manifold-csg-sys` (oneTBB, via `pnp-cli/scad`) bundles
+# its own `itt_notify.obj` defining the same `__itt_*` symbols, causing MSVC
+# LNK2005 collisions when both link into the same binary.
+wasmtime = { version = "47.0.3", default-features = false, features = [
+    "addr2line",
+    "anyhow",
+    "async",
+    "backtrace",
+    "cache",
+    "call-hook",
+    "compile-time-builtins",
+    "component-model",
+    "component-model-async",
+    "coredump",
+    "cranelift",
+    "debug",
+    "debug-builtins",
+    "demangle",
+    "gc",
+    "gc-copying",
+    "gc-drc",
+    "gc-null",
+    "parallel-compilation",
+    "pooling-allocator",
+    "runtime",
+    "stack-switching",
+    "std",
+    "threads",
+    "wat",
+    "wit-parser",
+] }
 wasmtime-wasi = { version = "47.0.3" }
 wit-bindgen = "0.60.0"
 rayon = "1.80"
