@@ -270,37 +270,26 @@ fn make_extrusion_entity(
     length_mm: f32,
 ) -> slicer_ir::PrintEntity {
     use slicer_ir::{ExtrusionPath3D, Point3WithWidth, PrintEntity, RegionKey};
+    let base = slicer_sdk::test_support::fixtures::print_entity_base(role);
     PrintEntity {
-        entity_id: 0,
         path: ExtrusionPath3D {
             points: vec![
                 Point3WithWidth {
-                    x: 0.0,
-                    y: 0.0,
                     z: 0.2,
                     width: 0.4,
-                    flow_factor: 0.0,
-                    overhang_quartile: None,
-                    dist_to_top_mm: 0.0,
-                    overhang_distance_mm: None,
+                    ..Default::default()
                 },
                 Point3WithWidth {
                     x: length_mm,
-                    y: 0.0,
                     z: 0.2,
                     width: 0.4,
                     flow_factor: 1.0,
-                    overhang_quartile: None,
-                    dist_to_top_mm: 0.0,
-                    overhang_distance_mm: None,
+                    ..Default::default()
                 },
             ],
-            role: role.clone(),
-            speed_factor: 1.0,
             tool_index: Some(tool_index),
-            order_lock: None,
+            ..base.path
         },
-        role,
         tool_index,
         region_key: RegionKey {
             global_layer_index: 0,
@@ -308,7 +297,7 @@ fn make_extrusion_entity(
             region_id: 0,
             variant_chain: Vec::new(),
         },
-        topo_order: 0,
+        ..base
     }
 }
 
