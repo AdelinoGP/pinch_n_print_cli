@@ -368,7 +368,7 @@ STEP import is implemented using the `truck` crate ecosystem (pure Rust CAD kern
 - Maintained actively as of 2026
 - No LGPL entanglement
 
-**Limitation:** AP242 (the newer STEP standard used by Siemens NX and CATIA for assemblies with PMI) is not a supported input. The importer does no schema detection: `StepWarning::UnsupportedSchema` is declared and reserved, but no code path emits it today. What the importer does with AP242 input is untested.
+**Limitation:** AP242 (the newer STEP standard used by Siemens NX and CATIA for assemblies with PMI) is not a supported input. When a `FILE_SCHEMA` header entry contains `AP242` or the object identifier `10303 442`, the importer emits `StepWarning::UnsupportedSchema { schema }` and still imports whatever B-Rep geometry the parser understands. A file with no such geometry fails with `StepImportError::NoGeometry`. No real AP242 export is in the test fixtures; the tests rewrite the header of an AP214-style cube.
 
 ### Pipeline
 
@@ -396,6 +396,24 @@ repair pass                    — the full `repair()` pipeline (all three
 Vec<MeshIR>                   — one MeshIR per solid in the STEP file
 ```
 
+### Order and Names
+
+Meshes are ordered by the ascending STEP entity id of their shell, so the
+`<stem>_<i>` output files are the same on every run.
+
+`NamedMesh::name` follows canonical `getNamedSolids` (`STEP.cpp`):
+
+1. The `PRODUCT` name owning the shape representation that holds the solid. A
+   representation joined to it by a plain `SHAPE_REPRESENTATION_RELATIONSHIP`
+   counts. When one product holds several imported shells they are named
+   `<name>-SOLID-1`, `<name>-SOLID-2`, and so on.
+2. Otherwise the solid's or surface model's own label, then the shell's label.
+3. Otherwise `None`. Canonical assigns a running number here.
+
+ISO 10303-21 escapes (`''`, `\\`, `\S\`, `\X\`, `\X2\`, `\X4\`) are decoded.
+Names are returned to library callers only: `pnp_cli mesh import` does not write
+them into its output files. `merge_step_meshes` drops them.
+
 ### Tessellation Tolerance
 
 Tessellation uses a two-pass tolerance scheme in `crates/slicer-helpers/src/import/step.rs`:
@@ -418,7 +436,7 @@ pub struct StepImportResult {
 }
 
 pub struct NamedMesh {
-    pub name: Option<String>,   // STEP entity label if present; always `None` today (verified: every construction site sets `name: None`)
+    pub name: Option<String>,   // see "Order and Names"
     pub mesh: MeshIR,
 }
 
@@ -431,7 +449,7 @@ pub enum StepLengthUnit {
 }
 
 pub enum StepWarning {
-    UnsupportedSchema { schema: String }, // reserved: declared but never emitted today
+    UnsupportedSchema { schema: String }, // AP242 header (see "Limitation")
     UnknownUnit,
     RepairApplied { component_index: usize, stats: RepairStats },
     MultipleComponents { count: usize },
@@ -753,7 +771,18 @@ for the builder, and by `decimate_conflicting_targets_clap_error`
 | `import_step_single_solid_emits_no_multiple_components` | `tests/resources/cube.step` | No `StepWarning::MultipleComponents` |
 | `import_step_unit_inch_scales_by_25_4` | `cube.step` with its length unit rewritten to inch | `StepLengthUnit::Inch`, coordinates scaled × 25.4 |
 | `import_step_unit_micrometre_scales_by_0_001` | `cube.step` with its length unit rewritten to micrometre | `StepLengthUnit::Micrometre`, coordinates scaled × 0.001 |
-| `import_step_mesh_names_are_none` | `cube.step`, `assembly.step` | Every `NamedMesh::name` is `None` |
+| `import_step_unlabelled_solids_have_no_name` | `cube.step`, `assembly.step` | Every `NamedMesh::name` is `None` |
+| `import_step_mesh_order_follows_entity_ids` | `assembly.step`, imported repeatedly | First-declared solid is always first |
+| `import_step_name_comes_from_product` | `cube.step` with a product name and a solid label | The product name |
+| `import_step_shared_product_name_numbers_solids` | `assembly.step` with a product name | `<name>-SOLID-1`, `<name>-SOLID-2` |
+| `import_step_name_falls_back_to_solid_label` | `assembly.step` with solid labels only | The solid labels |
+| `import_step_name_follows_representation_relationship` | Product linked through a related representation | The product name |
+| `import_step_name_follows_oriented_shell` | `BREP_WITH_VOIDS` over `ORIENTED_CLOSED_SHELL` | The solid label |
+| `import_step_name_from_surface_model_then_shell_label` | Labelled surface model; labelled shell | Those labels |
+| `import_step_name_decodes_step_escapes` | Escaped product name | Decoded Unicode |
+| `import_step_accepts_doubled_apostrophes` | `''` in a name, an apostrophe in a comment | Parses; single apostrophes in the name |
+| `import_step_ap242_schema_warns_and_imports` | AP242 header, by name and by object identifier | `StepWarning::UnsupportedSchema`, mesh imported |
+| `import_step_supported_schemas_do_not_warn` | Truck, AP203 and AP214 headers | No `UnsupportedSchema` |
 
 Test fixture files required in `tests/resources/`:
 

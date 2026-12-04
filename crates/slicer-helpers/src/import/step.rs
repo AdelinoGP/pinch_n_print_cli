@@ -14,8 +14,10 @@ use std::path::{Path, PathBuf};
 
 use slicer_ir::{IndexedTriangleSet, MeshIR, ObjectConfig, ObjectMesh, Point3, Transform3d};
 use truck_meshalgo::prelude::*;
+use truck_stepio::r#in::ruststep;
 use truck_stepio::r#in::*;
 
+use crate::import::step_meta;
 use crate::repair::{self, RepairStats};
 
 /// Tessellation tolerance in the STEP file's native coordinate space.
@@ -36,10 +38,12 @@ pub struct StepImportResult {
     pub warnings: Vec<StepWarning>,
 }
 
-/// A mesh with an optional STEP entity label.
+/// A mesh with an optional STEP entity name.
 #[derive(Debug, Clone, Default)]
 pub struct NamedMesh {
-    /// STEP entity label if present.
+    /// The product name owning the solid, suffixed `-SOLID-<i>` when the
+    /// product holds several; else the solid's or shell's own label; else
+    /// `None`.
     pub name: Option<String>,
     /// The triangulated mesh.
     pub mesh: MeshIR,
@@ -64,8 +68,8 @@ pub enum StepLengthUnit {
 /// Non-fatal warnings from the STEP import process.
 #[derive(Debug, Clone)]
 pub enum StepWarning {
-    /// Reserved for a STEP file with an unsupported schema (e.g. AP242).
-    /// The importer does no schema detection and never emits this today.
+    /// The STEP header declares an unsupported schema (AP242). The geometry
+    /// the parser understands is still imported.
     UnsupportedSchema {
         /// The schema identifier string.
         schema: String,
@@ -147,12 +151,19 @@ pub fn import_step_with_options(
         Err(e) => return Err(StepImportError::IoError(e)),
     };
 
-    // 2. Parse STEP into Table.
-    let table = Table::from_step(&step_string)
-        .ok_or_else(|| StepImportError::ParseError("failed to parse STEP data".to_string()))?;
+    // 2. Parse the exchange structure, then its geometry into a Table.
+    let parse_error = || StepImportError::ParseError("failed to parse STEP data".to_string());
+    let exchange = ruststep::parser::parse(&step_meta::escape_apostrophes(&step_string))
+        .map_err(|_| parse_error())?;
+    let data = exchange.data.first().ok_or_else(parse_error)?;
+    let table = Table::from_data_section(data);
 
-    // 3. Detect length unit from the raw STEP text.
-    let mut warnings: Vec<StepWarning> = Vec::new();
+    // 3. Report an unsupported schema, then detect the length unit from the
+    //    raw STEP text.
+    let mut warnings: Vec<StepWarning> = step_meta::unsupported_schemas(&exchange.header)
+        .into_iter()
+        .map(|schema| StepWarning::UnsupportedSchema { schema })
+        .collect();
     let source_unit = detect_unit(&step_string);
     if source_unit == StepLengthUnit::Unknown {
         warnings.push(StepWarning::UnknownUnit);
@@ -179,7 +190,14 @@ pub fn import_step_with_options(
 
     let mut meshes: Vec<NamedMesh> = Vec::with_capacity(shell_count);
 
-    for step_shell in table.shell.values() {
+    // `table.shell` is a HashMap; order by entity id so that output order, and
+    // with it the `<stem>_<i>` file names, is the same on every run.
+    let mut shells: Vec<_> = table.shell.iter().collect();
+    shells.sort_unstable_by_key(|(id, _)| **id);
+    let shell_ids: Vec<u64> = shells.iter().map(|(id, _)| **id).collect();
+    let names = step_meta::shell_names(&data.entities, &shell_ids);
+
+    for ((_, step_shell), name) in shells.into_iter().zip(names) {
         let compressed = match table.to_compressed_shell(step_shell) {
             Ok(c) => c,
             Err(e) => {
@@ -207,7 +225,7 @@ pub fn import_step_with_options(
         let mesh_ir = polygon_to_mesh_ir(&poly, unit_to_mm);
 
         meshes.push(NamedMesh {
-            name: None,
+            name,
             mesh: mesh_ir,
         });
     }
