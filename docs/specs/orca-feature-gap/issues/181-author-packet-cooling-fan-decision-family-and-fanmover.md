@@ -39,3 +39,5 @@ oracle (`CoolingBuffer.cpp`, `FanMover.cpp`) **and** in the installed OrcaSlicer
   support-interface, and ironing models are the minimum), and files a ticket for
   every deferral (Rule 9).
 - Re-derive the next free `orca-feature-gaps_<NN>_` number at claim time.
+
+- **Notes from [165](./165-audit-post-snapshot-upstream-additions.md) & [166](./166-queue-pre-snapshot-source-omissions.md) (2026-12-04):** `initial_layer_fan_speed` is now formally reconciled in `04`/`05` under this ticket; additionally, FanMover (`GCode/FanMover.cpp`) must forward `part_cooling_fan_min_pwm` (already live from [161](./161-canonical-part-cooling-model.md)) to `set_fan` so moved/kickstarted fan commands honour the PWM floor.

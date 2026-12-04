@@ -32,4 +32,6 @@ rows 05–08. Delete the superseded draft directories in the authoring commit.
 
 **Late-merge delta ([159](./159-gate-merge-closed-perf-and-proptest-into-branch.md)):** skirt-brim now declares the belt keys, the belt brim and the first-layer belt-contact band (`9817f897`), and ignores `min_skirt_length` on tilted belts (`70778bda`).
 
+- **Folded from [165](./165-audit-post-snapshot-upstream-additions.md) & [166](./166-queue-pre-snapshot-source-omissions.md) (2026-12-04):** add `combine_brims` (`06+07`, `coBool` `false`, `Brim::make_brim` / `Print::_make_brim`) and `brim_ears_outer_only` (`06+07`, `coBool` `false`, `Brim::outer_inner_brim_area` — closes this ticket's Rule 9 note). (`brim_flow_ratio` lives in [215](./215-reauthor-motion-envelope-and-flow-ratios.md), not here.)
+
 ## Answer

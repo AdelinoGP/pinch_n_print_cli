@@ -30,4 +30,6 @@ Drift: [158 asset](./158-asset-packet-drift-triage.md), rows 22, 23, 31 and 32.
 
 **Late-merge delta ([159](./159-gate-merge-closed-perf-and-proptest-into-branch.md)):** IMEX multi-gantry (`a72bf524`: `imex_*`, `printer_extruder_id`) changes toolchange semantics; account for gantry switches in the retraction/toolchange design.
 
+- **Folded from [165](./165-audit-post-snapshot-upstream-additions.md) (2026-12-04):** add `retract_after_wipe` (`vector_scope = tool`), `wipe_inward`, and `wipe_inward_distance`.
+
 ## Answer

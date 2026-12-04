@@ -28,4 +28,6 @@ Drift: [158 asset](./158-asset-packet-drift-triage.md), rows 09–10.
 
 **Late-merge delta ([159](./159-gate-merge-closed-perf-and-proptest-into-branch.md)):** `ir-types.wit` now exposes `overhang-band-width-mm()` (t142); reuse it rather than re-deriving overhang width.
 
+- **Carried from [166](./166-queue-pre-snapshot-source-omissions.md) (2026-12-04):** `_10` explicitly carries `fuzzy_skin_ripples_per_layer` (`coInt` `15`), `fuzzy_skin_ripple_offset` (`coPercent` `50%`), and `fuzzy_skin_layers_between_ripple_offset` (`coInt` `1`) on ADR-0076 holder `ripple-fuzzy-skin` (`FuzzySkin.cpp::group_region_by_fuzzify`, P07 `7 → 10`).
+
 ## Answer

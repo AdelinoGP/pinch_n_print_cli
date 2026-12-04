@@ -29,4 +29,6 @@ with a Rule 8 live differential.
 
 Drift: [158 asset](./158-asset-packet-drift-triage.md), rows 28, 29 and 39.
 
+- **Folded from [165](./165-audit-post-snapshot-upstream-additions.md) (2026-12-04):** add `small_support_perimeter_speed` and `small_support_perimeter_threshold`.
+
 ## Answer

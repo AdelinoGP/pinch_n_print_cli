@@ -32,4 +32,6 @@ No `*_pattern` → holder mapping and no reject lists. New holder keys are
 
 Drift: [158 asset](./158-asset-packet-drift-triage.md), rows 11–14 and 21.
 
+- **Folded from [165](./165-audit-post-snapshot-upstream-additions.md) (2026-12-04):** add `center_of_surface_pattern` (`_14(b)`/`_21` plane-path holders), `separated_infills`, and `sparse_infill_smooth_factor`; `top_surface_fill_order` & `bottom_surface_fill_order` reconciled in `04`/`05`.
+
 ## Answer

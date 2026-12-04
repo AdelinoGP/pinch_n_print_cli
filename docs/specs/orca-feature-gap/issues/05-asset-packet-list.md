@@ -13,7 +13,19 @@ amended by ticket 99: P01 +`fan_max_speed`/`fan_min_speed` [B]. P01 and P14
 become mixed A/B packets — packet counts are now 18 A, 67 B, 6 C. Amended by
 ticket 25: P18 becomes mixed A/B and sheds `silent_mode` (returned to the
 queue) — packet counts are now 17 A, 68 B, 6 C. Amended by ticket 172: P21
-+16 Tier D keys, P38 +12, P42 +1, new P92 +3.)
++16 Tier D keys, P38 +12, P42 +1, new P92 +3.
+**Amended 2026-12-04 by tickets [167](./167-rule-on-input-shaping-divergence.md),
+[166](./166-queue-pre-snapshot-source-omissions.md), and
+[165](./165-audit-post-snapshot-upstream-additions.md):** **97 packets**
+(+5 new packets: **P93** Z Anti-Aliasing [`#228`, 4 C], **P94** top-surface
+expansion [`#231`, 3 B], **P95** fast-purge `prime_volume_mode` [`#233`, 3 B],
+**P96** virtual mixed-color `FilamentMixer` [`#234`, 8 C], **P97** 3-tier
+multi-nozzle / hotend-changer engine [`#235`, 20 C/B]) + **11 direct graduates**
+(`174`–`179`, `226`, `227`, `229`, `230`, `232`) + folds into existing packets/batches
+(`142`, `147`, `173`, `181`, `209`, `210`, `211`, `212`, `214`, `215`, `216`, `217`,
+`220`, `221`, `222`). Total scoped queue target: **493 keys** — full per-packet
+deltas recorded in [166-asset-pre-snapshot-queue-plan.md](./166-asset-pre-snapshot-queue-plan.md) §6
+and [165-asset-post-snapshot-upstream-additions.md](./165-asset-post-snapshot-upstream-additions.md).)
 
 ## The grouping rule (all rulings confirmed with the human, ticket 05 session)
 

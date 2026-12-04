@@ -30,4 +30,6 @@ Drift: [158 asset](./158-asset-packet-drift-triage.md), rows 24, 25, 30 and 36.
 
 **Late-merge delta ([159](./159-gate-merge-closed-perf-and-proptest-into-branch.md)):** upstream ticket 11 added the `gcode-postprocess-plugin` world plus `slicer:plugin-pages@1.0.0` (`e5da8dca`). PressureEqualizer (36) should target this module seam.
 
+- **Folded from [165](./165-audit-post-snapshot-upstream-additions.md) (2026-12-04):** add `gcode_skip_config_block` (`coBool` `false`, Tier A, `GCode::_do_export` — eligible for direct impl).
+
 ## Answer

@@ -64,3 +64,15 @@ _Avoid_: tool (a filament slot), filament
 **Filament map**:
 The assignment mapping each logical tool (filament slot) to the physical extruder that prints it; single-extruder printers map every tool to extruder 0, while multi-extruder printers default 1:1 or follow an explicit mapping.
 _Avoid_: tool map (ambiguous with physical G-code T-number remapping)
+
+**Slice transform**:
+A whole-print geometric modification applied to sliced cross-sections immediately after slicing and before overhang, bridge, shell, paint, and support analysis (such as conical overhangs, XY/elephant-foot compensation, and polyholes).
+_Avoid_: prepass slice builtin, early slice post-process
+
+**Slice post-process**:
+A whole-print geometric modification applied to annotated and segmented slices as the final step before per-layer perimeter generation (such as interlocking beams and non-planar Z deformation).
+_Avoid_: final slice post-process, late slice post-process, Tier-2 slice post-process
+
+**Uncompensated reference footprint**:
+The layer cross-section preserved without elephant-foot inward shrink (while retaining conical-overhang, XY-compensation, and polyhole geometry) so overhang, bridge, shell, and support analyses on the layer above do not misclassify an elephant-foot lip as an unsupported overhang.
+_Avoid_: raw slice, original footprint

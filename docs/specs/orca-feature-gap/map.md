@@ -38,8 +38,8 @@ implementation (`/swarm`) runs off-map, after; direct implementation does not.
   [156](issues/156-reconcile-map-notes-stale-warnings-and-remaining-open-tickets.md))
   — the Map Notes are now re-grounded (154/155 verdicts applied) and the open
   tickets' premises start from truth; what remains in flight is the set of open
-  HITL rulings (128, 148, …; 125 resolved 2026-11-27 as ADR-0075; 127 ruled
-  2026-11-30) and Phase 2 re-alignment of the 52
+  HITL rulings (125 resolved 2026-11-27 as ADR-0075; 127 and 128 ruled
+  2026-11-30; 148 resolved 2026-12-02 as ADR-0077) and Phase 2 re-alignment of the 52
   pre-2026-11 draft packets — treat those draft packets as unverified until
   re-authored.** Original 2026-11-23 warning, now historical: treat pre-2026-11
   Notes, open
@@ -271,18 +271,47 @@ implementation (`/swarm`) runs off-map, after; direct implementation does not.
      IR** and must finish before any consumer. Examples: `PrePass::Slice`, `OverhangAnnotation`,
      `ShellClassification` (`commit_shell_classification_builtin`, the clone-mutate-
      `replace_slice_ir` precedent), `SupportAnalysis`, `RegionMapping`.
-  4. **`Layer::SlicePostProcess`** (`LayerStageCommit::SlicePostProcess`,
-     `crates/slicer-ir/src/stage_io.rs`) — a per-layer rewrite of a region's own footprint,
-     after all whole-print work. **At most one coarse `SliceIR` mutator**:
-     `EdgeReason::IrWriteRead` (`crates/slicer-scheduler/src/dag.rs`) fires on exact
-     `ir_reads()` containment, so a second occupant must declare narrow writes
-     (`writes = ["SliceIR.regions.polygons"]`) on the `seam-placer` / `part-cooling`
-     precedent. **Zero production occupants today.**
+  4. **PrePass slice-mutating module seams ([ADR-0077](../../adr/0077-prepass-slice-postprocess-seams-and-multi-mutator-ordering.md),
+     ruled 2026-12-02 by [148](issues/148-rule-slice-mutating-pass-home.md);
+     platform implementation queued in
+     [225](issues/225-author-packet-prepass-slice-postprocess-seams-and-scheduler-ordering.md))**
+     — Tier-2 `Layer::SlicePostProcess` is retired and replaced by **two
+     whole-print PrePass module seams** sharing `slicer:prepass-slice-postprocess@1.0.0`
+     (committing module-by-module via `Blackboard::replace_slice_ir`, with
+     scheduler `IrWriteRead` self-cycle exemption for `SliceIR.regions.polygons`
+     and manifest `after`/`before` soft ordering + `priority` tie-break matching
+     `COMMUNITY_PRIORITY_FLOOR = 1000`):
+     - **`PrePass::SliceTransform`** (immediately after `PrePass::Slice`, before
+       `PrePass::OverhangAnnotation`, `PrePass::ShellClassification`,
+       `PrePass::PaintSegmentation`, and `Support*`): core and community modules
+       whose geometry edits must feed overhangs, bridges, shells, paint, and
+       supports (`com.core.conical-overhang` → `com.core.slice-compensation`
+       [coupled XY + EFC writing the optional un-EFC reference footprint
+       `lslices_elfoot_uncompensated`] → `com.core.polyhole`). Syncs
+       `region.infill_areas = region.polygons`; `classify_unsupported_bridge_areas`
+       moves to `PrePass::ShellClassification` so bridges compute once after all
+       `SliceTransform` modules.
+     - **`PrePass::SlicePostProcess`** (final step of PrePass, after
+       `PrePass::PaintSegmentation`, `Support*`, and `SeamPlanning`, before
+       Tier-2 `Layer::Perimeters`): post-segmentation / pre-perimeter slice
+       modifiers (`com.core.interlocking-beams` — whole-print directly, no
+       `prepare_print` split — plus `path_z_updates` and post-analysis community
+       modules). On commit, syncs `infill_areas = polygons` and automatically
+       re-clips each object's layer-union `top_solid_fill`, `bottom_solid_fill`,
+       `bridge_areas`, and `internal_solid_fill` onto updated sibling regions.
+     - **Standing rule for the next slice-mutating pass:** ship it as a WASM
+       module on `PrePass::SliceTransform` (if overhangs/bridges/shells/supports
+       must observe the change) or `PrePass::SlicePostProcess` (if it runs after
+       paint segmentation/supports) — never as a hardcoded host built-in, and
+       never as a Tier-2 `Layer::SlicePostProcess` module.
 
   `LightningTreeIR` is **deleted** (ADR-0066 as amended 2026-10-20, ADR-0074;
   `TASK-577`); it is not an example of anything and must not be cited as one.
-  `prepare_print` **plans**, it never mutates IR — the application half of any
-  slice-mutating pass still lands on seam 3 or seam 4. **Watch the
+  `prepare_print` **plans**, it never mutates IR — slice-mutating features
+  land on seam 4 (`PrePass::SliceTransform` or `PrePass::SlicePostProcess`),
+  not on seam 3 host built-ins (seam 3 remains for structural host prepasses
+  like `PrePass::Slice`, `OverhangAnnotation`, `ShellClassification`,
+  `PaintSegmentation`, `SupportAnalysis`, and `RegionMapping`). **Watch the
   aggregate, not just each packet.** Tickets 94, 95 and 96 each proposed moving a queue key's
   owner from a module to the host, each with a plausible-looking case. 94's and 95's rest on
   different arguments and stand; 96's did not survive contact with the tree. The modular
@@ -309,12 +338,13 @@ gap set; the 407→410 step is ticket 46's three source-missing
 per-key tier table in
   [`04-asset-tier-assignment.md`](issues/04-asset-tier-assignment.md), packet
   list in [`05-asset-packet-list.md`](issues/05-asset-packet-list.md). Size
-  packets off those, never off the reference's ❌ column. **The 407 is stale
-  since 2026-11-27 (ticket 123):** the source's row set omits 134 canonical FFF
-  keys, of which 21 confirmed pre-snapshot keys (16 clear + 5 carried) are not
-  in the 407 and 6 input-shaping keys wait on ticket 167; the 95 post-snapshot
-  additions are a separate population under ticket 165. Re-derive the target
-  from 04/05 after 165/166; do not quote 407.
+  packets off those, never off the reference's ❌ column. **Updated 2026-12-04
+  after [167](issues/167-rule-on-input-shaping-divergence.md) (+6),
+  [166](issues/166-queue-pre-snapshot-source-omissions.md) (+21), and
+  [165](issues/165-audit-post-snapshot-upstream-additions.md) (+59 = 57 new gaps
+  + 2 newly carried reconciliations):** the re-derived scoped queue target is
+  **493 keys** (`A=121, B=322, C=50, D=0, X=40`; 97 packets + 11 direct
+  graduates). All 134 keys surfaced by ticket 123 are now dispositioned.
 - **Execution override:** this map deliberately carries execution — packet
   *authoring* happens inside the map, not after it, and under the rule below so
   does the *implementation* of small config-key work. Only packeted
@@ -2497,6 +2527,17 @@ per-key tier table in
   - the upstream belt-printer, IMEX multi-gantry and general flush-into keys.
 
   Pointers were added to 209, 210, 211, 213, 214, 215, 216 and 222.
+- [148 — Rule the home of the slice-mutating passes](issues/148-rule-slice-mutating-pass-home.md)
+  — **slice-mutating features (including core built-ins) are WASM modules on two PrePass seams; Tier-2 `Layer::SlicePostProcess` is retired ([ADR-0077](../../adr/0077-prepass-slice-postprocess-seams-and-multi-mutator-ordering.md)).**
+  `PrePass::SliceTransform` (immediately after `PrePass::Slice`, before `OverhangAnnotation` / `ShellClassification` / `PaintSegmentation` / `Support*`) hosts `com.core.conical-overhang` → `com.core.slice-compensation` (coupled XY + EFC) → `com.core.polyhole` and pre-analysis community modules; `PrePass::SlicePostProcess` (last step of PrePass, before Tier-2 `Layer::Perimeters`) hosts `com.core.interlocking-beams` (whole-print directly, no `prepare_print` split), `path_z_updates`, and post-segmentation community modules. Both share whole-print `slicer:prepass-slice-postprocess@1.0.0`, commit module-by-module via `Blackboard::replace_slice_ir`, exempt same-stage `SliceIR.regions.polygons` pipelines from `IrWriteRead` self-cycles, and order via soft `after`/`before` hints + `priority` (`COMMUNITY_PRIORITY_FLOOR = 1000`). Canonical's `lslices_elfoot_uncompensated` is preserved via an optional un-EFC reference footprint on `SliceIR`; `classify_unsupported_bridge_areas` moves from `PrePass::Slice` into `PrePass::ShellClassification`; `PrePass::SlicePostProcess` re-clips sibling fill buckets (`top_solid_fill`, `bottom_solid_fill`, `bridge_areas`, `internal_solid_fill`) on commit; and `STAGE_ORDER` reconciles to `run_prepass`. Platform work is queued in [225 — Author packet: PrePass slice-postprocess seams, multi-mutator soft ordering, bridge relocation, and `STAGE_ORDER` reconciliation](issues/225-author-packet-prepass-slice-postprocess-seams-and-scheduler-ordering.md), gating [217](issues/217-reauthor-shell-prepass-and-slice-compensation.md) and [218](issues/218-reauthor-interlocking-beams.md). Added `Slice transform`, `Slice post-process`, and `Uncompensated reference footprint` to `GLOSSARY.md`.
+- [167 — Rule on the input-shaping divergence (`DIV-267-4`) and its six keys](issues/167-rule-on-input-shaping-divergence.md)
+  — **Implement & fold into [215](issues/215-reauthor-motion-envelope-and-flow-ratios.md) (`_19→_27`).** Retire draft `DIV-267-4`; add the six scalar-global `input_shaping_*` keys + canonical `GCodeWriter::set_input_shaping` (`GCodeWriter.cpp`) inside `GCode::print_machine_envelope` (`GCode.cpp`, outer gate `emit_machine_limits_to_gcode && (MarlinLegacy | Marlin2 | RRF)`, inner gate `input_shaping_emit && flavor != MarlinLegacy`), unblocking `215`.
+- [166 — Queue the pre-snapshot source omissions surfaced by ticket 123](issues/166-queue-pre-snapshot-source-omissions.md)
+  — **21 pre-snapshot keys dispositioned** ([asset](issues/166-asset-pre-snapshot-queue-plan.md)): 8 folded into existing tickets (`210` +`combine_brims`, `215` +`brim_flow_ratio` [owner corrected to `crates/slicer-gcode`] / `initial_layer_travel_acceleration` / `initial_layer_travel_jerk`, `209` +`filament_prime_volume` / `filament_cooling_before_tower` / `tool_change_on_wipe_tower`, `147` +`enable_filament_dynamic_map`), 8 filed across 3 new tickets ([226](issues/226-implement-additional-fan-template-placeholders.md) additional-fan placeholders, [227](issues/227-implement-elefant-foot-layers-density.md) `elefant_foot_layers_density`, [228](issues/228-author-packet-p93-z-anti-aliasing.md) `P93` Z Anti-Aliasing), and 5 carried keys reconciled (`211` ripple ×3, `161`/`181` `part_cooling_fan_min_pwm`, `142` `has_filament_switcher`).
+- [165 — Audit upstream FFF additions after the 2026-05-19 gap-source snapshot](issues/165-audit-post-snapshot-upstream-additions.md)
+  — **95 / 95 Table B keys dispositioned** ([asset](issues/165-asset-post-snapshot-upstream-additions.md), Oracle HEAD `3e1daccd`): 7 live, 4 carried (`212`, `217`, `181`), 24 Rule-3 dead (incl. 3 GIGA parallel-printhead keys), 3 clear-cut OOS (`plugins`, `slicing_pipeline_plugin`, `farthest_point_timelapse`), and **57 surviving in-scope gaps** (16 folded into `173`/`209`/`210`/`212`/`214`/`216`/`220`/`221`/`222`; 41 filed across 7 new tickets: [229](issues/229-implement-lightning-infill-angle-keys.md), [230](issues/230-implement-gyroid-optimized.md), [231](issues/231-author-packet-p94-top-surface-expansion.md) `P94`, [232](issues/232-implement-bedslinger-mass-load-accel-and-weight-limit.md), plus 2026-12-04 HITL cluster rulings: [233](issues/233-author-packet-p95-fast-purge-prime-volume-mode.md) `P95` fast-purge ×3, [234](issues/234-author-packet-p96-virtual-mixed-color-filament-mixer.md) `P96` virtual mixed-color ×8, and [235](issues/235-author-adr-and-packet-p97-multi-nozzle-hotend-changer-engine.md) `P97` 3-tier multi-nozzle engine ×20). Recommends replacing `docs/ORCA_CONFIG_REFERENCE.md` as `gen_config_docs` input with a generated `docs/config/orca-defaults.toml`. Scoped queue target re-derived to **493 keys**.
+- [182 — Audit direct-implemented tickets for canonical equivalence (Rule 8)](issues/182-audit-direct-implemented-tickets-for-canonical-equivalence.md)
+  — **41-item roster (40 direct-impl tickets + X2 `infill_shift_step`) risk-ranked and top tier live-diffed against installed OrcaSlicer 2.5.1** ([asset](issues/182-asset-direct-impl-canonical-equivalence-audit.md)). Parity confirmed on `#26`, `#42` (canonical itself hardcodes `M572 D0 S`), `#50`, and `#91` (canonical `PostProcessor.cpp` prefixes every line). **6 confirmed divergences filed under Rule 9:** [236](issues/236-fix-infill-shift-step-default-and-pattern-gate.md) (X2 `infill_shift_step`), [237](issues/237-fix-support-line-width-zero-expansion-bypass.md) (`#36` `expand_key` bypass), [238](issues/238-fix-wipe-speed-and-initial-layer-travel-speed-percent-ingestion.md) (`#128` `%` stripped on `wipe_speed`), [239](issues/239-fix-rectilinear-infill-hardcoded-nozzle-diameter.md) (`#34` hardcoded `0.4` nozzle), [240](issues/240-retire-residual-base-speed-in-support-surface-ironing.md) (`#22`/`#168` residual `BASE_SPEED = 50.0` → `F720`), [241](issues/241-fix-minimum-sparse-infill-area-post-wall-inset.md) (`#35` pre-wall-inset area).
 
 ## Not yet specified
 
@@ -2558,29 +2599,6 @@ per-key tier table in
   ordinary-layer contact geometry or tree-support roof placement; not before,
   since no queue key reads it and freezing the constant ON is canonical's own
   state.
-
-- **`STAGE_ORDER` does not describe the order host built-ins actually execute in, and one
-  stage's declared slot is simply wrong.** Surfaced by ticket 96 while placing
-  `PrePass::InterlockingBeams`. `STAGE_ORDER`
-  (`crates/slicer-scheduler/src/execution_plan.rs`) lists `PrePass::PaintSegmentation`
-  **fourth**, ahead of `PrePass::RegionMapping` and `PrePass::Slice`; `run_prepass`
-  (`crates/slicer-runtime/src/prepass.rs`) actually runs it **seventh**, after
-  `PrePass::ShellClassification`. Both are "true" in their own domain — `STAGE_ORDER` governs
-  guest prepass-module dispatch and visual-debug tap ordering, host built-ins execute in
-  `run_prepass`'s hardcoded call order — but the list reads as a single fixed order and
-  `docs/04_host_scheduler.md` presents it as one. Packet 306 sidestepped it by choosing a slot
-  where both agree. (Re-verified 2026-11-26: 155 § A1.2's `STAGE_ORDER` listing matches this
-  description and `run_prepass`'s hardcoded call order is unchanged.) The open question is
-  whether the two orders should be reconciled (one
-  ordering source of truth) or the distinction documented, and it is entangled with
-  [148](issues/148-rule-slice-mutating-pass-home.md): if every slice-mutating pass becomes a
-  host built-in, the declared list stops describing where the work happens for a whole class
-  of stage. Not ticketable until 148 rules.
-
-- **Graduated to a ticket.** The elephant-foot / polyhole seam patch filed by ticket 94 is
-  now [148 — Rule the home of the slice-mutating passes](issues/148-rule-slice-mutating-pass-home.md),
-  sharpened by ticket 95's finding that `Layer::SlicePostProcess` can host at most **one**
-  coarse `SliceIR` mutator before the stage DAG cycles. Removed from the fog.
 
 - **The time-lapse gate has two open clauses waiting on other work.** Surfaced by
   ticket 27, recorded as `DEV-168`. `machine-gcode-emit` now gates
@@ -2757,6 +2775,18 @@ per-key tier table in
 
 ## Out of scope
 
+- **27 post-snapshot keys ruled out of scope by
+  [165](issues/165-audit-post-snapshot-upstream-additions.md) (2026-12-04).**
+  24 fail Authoring Rule 3 (zero slicing-pipeline read sites: 8 AMS drying metadata,
+  3 GIGA parallel-printhead GUI tab helpers, 2 cooling-filter GUI flags, 1 auto-orient
+  `fan_direction`, 1 `flashforge_serial_number`, 2 dead multi-nozzle stubs, 2 dead timing
+  keys, plus 5 `banned_keys`/inert/GUI-only keys: `deretract_speed_extruder_change`,
+  `filament_extruder_compatibility`, `filament_max_temperature_drop_when_ec`,
+  `support_fast_purge_mode`, `use_3mf`); 2 plugin-infrastructure keys (`plugins`,
+  `slicing_pipeline_plugin` — superseded by PnP's WASM module architecture, Rule 4);
+  and 1 Bambu-proprietary camera timelapse key (`farthest_point_timelapse`, ticket 03/27
+  precedent). Full per-key proof in
+  [165-asset-post-snapshot-upstream-additions.md](issues/165-asset-post-snapshot-upstream-additions.md).
 - **Seven source-omitted keys ruled non-work by
   [123](issues/123-audit-gap-source-key-set-completeness.md) (2026-11-27).**
   `ironing_expansion`, `enable_long_retraction_when_cut`, `preset_name` and

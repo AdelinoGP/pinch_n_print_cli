@@ -97,14 +97,16 @@ source-missing `*_filament_id` siblings − ticket 89's preset-management
 
 ## Tier counts
 
+*(Reconciled 2026-12-04 after tickets [167](./167-rule-on-input-shaping-divergence.md) [+6], [166](./166-queue-pre-snapshot-source-omissions.md) [+21], and [165](./165-audit-post-snapshot-upstream-additions.md) [+59 = 57 new gaps + 2 newly carried reconciliations `hole_to_polyhole_max_edges` & `initial_layer_fan_speed`]; also reconciles pre-existing `04` header drift on `brim_ears` `A→X` [ticket 12] and `mmu_segmented_region_*` [−2, ticket 98]. Full per-key additions live in [166-asset-pre-snapshot-queue-plan.md](./166-asset-pre-snapshot-queue-plan.md) §5 and [165-asset-post-snapshot-upstream-additions.md](./165-asset-post-snapshot-upstream-additions.md).)*
+
 | Tier | keys | meaning |
 |---:|---:|---|
-| A | 121 | plumbing into an existing decision point (incl. `support_ironing` +1 from 07; `filament_max_volumetric_speed` +1 and `filament_cost` +1 from ticket 172) |
-| B | 273 | new logic in an existing owner (incl. `ironing_type` +1 from 07; `fan_max_speed`/`fan_min_speed` +2 from 99; `top/bottom_surface_filament_id` + `inner_wall_filament_id` +3 from 46; the 45 Tier D keys re-tiered by ticket 172; − ticket 89's `default_nozzle_volume_type` to X) |
-| C | 15 | new granular modules (Precision 8, interlocking 6, mmu-segmented-region 2, minus precise_z_height folded into layer-planner) |
-| D | 0 | deferred — emptied 2026-11-27 by ticket 172 (was 47, per-filament config model fog) |
-| X | 12 | out of scope (dead-in-canonical 6+2, preset-management 4 — 11 at 04's closure + ticket 89's `default_nozzle_volume_type`) |
-| **in scope** | **409** (410 at 04's closure − ticket 89) | |
+| A | 121 | plumbing into an existing decision point (`114` reconciled pre-166 baseline + `3` from 166 [`#226`] + `4` from 165 [`#229` lightning ×3, `gcode_skip_config_block`]) |
+| B | 322 | new logic in an existing owner (`279` reconciled pre-166 baseline + `6` from 167 [`input_shaping_*` → `#215`] + `11` from 166 + `26` from 165 [incl. `initial_layer_fan_speed` carried in `#181`, 15 clear-cut folds/new, 3 fast-purge `#233`, 7 H2C/Type1 B-tier]) |
+| C | 50 | new granular modules (`14` reconciled pre-166 baseline + `7` from 166 [`#228` ZAA ×4 + P07 ripple ×3] + `29` from 165 [`hole_to_polyhole_max_edges` carried in `#217`, `#234` mixed-color ×8, `#235` multi-nozzle engine ×20]) |
+| D | 0 | deferred — emptied 2026-11-27 by ticket 172 |
+| X | 40 | out of scope (`13` pre-165 [incl. `brim_ears` `A→X` ticket 12] + `27` from 165 [24 Rule-3 dead + 2 plugin machinery + 1 Bambu `farthest_point_timelapse`]) |
+| **in scope** | **493** | `407` reconciled pre-166 baseline + `6` (`#167`) + `21` (`#166`) + `59` (`#165`) = **493** |
 
 ## Owner map (verified + five times adversarially reviewed)
 

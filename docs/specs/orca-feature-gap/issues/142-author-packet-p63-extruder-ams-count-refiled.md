@@ -81,4 +81,6 @@ Authoring obligations:
 Resolved when the packet is authored, preflighted, and its directory linked
 here — or when a later ruling rules the family out of scope.
 
+- **Folded from [166](./166-queue-pre-snapshot-source-omissions.md) (2026-12-04):** carry `has_filament_switcher` (`coBool`, `false`, Tier B; canonical `ToolOrdering::build_filament_group_context`, `FilamentGroup.cpp`, `GCode::append_tcr2` PETG branch cross-linked to [177](./177-implement-multi-filament-compatibility-validation.md), `bbs_3mf.cpp`). Key list `1 → 2` (P63).
+
 ## Answer

@@ -29,4 +29,6 @@ Drift: [158 asset](./158-asset-packet-drift-triage.md), rows 40 and 41.
 
 **Late-merge delta ([159](./159-gate-merge-closed-perf-and-proptest-into-branch.md)):** `flush_into_*` came from upstream belt work (`a501b234`); the parity fix must keep the belt purge prism (`64ce24c2`) working. IMEX tool layout (`a72bf524`) bears on first-layer tool ordering.
 
+- **Folded from [165](./165-audit-post-snapshot-upstream-additions.md) (2026-12-04):** add `toolchange_ordering` (`Default`/`Cyclic`).
+
 ## Answer

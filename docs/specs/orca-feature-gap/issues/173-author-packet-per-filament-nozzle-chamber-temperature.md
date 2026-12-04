@@ -122,4 +122,6 @@ All three are live in canonical (Authoring rule 3 passes):
 Resolved when the packet (or split pair) is authored, preflighted, and its
 directory linked here.
 
+- **Folded from [165](./165-audit-post-snapshot-upstream-additions.md) (2026-12-04):** add `chamber_minimal_temperature` (`coInts`, `{0}`, `vector_scope = tool`; canonical `GCode::_do_export` placeholder). Also note [226](./226-implement-additional-fan-template-placeholders.md) owns the 3 additional-fan placeholders (may share vector-indexed `[key[i]]` seam), and confirm whether `DIV-A` stays or revisits `activate_air_filtration_during_print` / `_on_completion` when porting dissolved packet `01`.
+
 ## Answer

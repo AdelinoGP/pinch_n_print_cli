@@ -32,4 +32,6 @@ the dissolved draft directories 18/46/47 in the landing commit.
 
 Drift: [158 asset](./158-asset-packet-drift-triage.md).
 
+- **Folded from [165](./165-audit-post-snapshot-upstream-additions.md) (2026-12-04):** add `top_layer_direction`, `bottom_layer_direction`, and `relative_bridge_angle` (retires `DEV-193(a)`).
+
 ## Answer

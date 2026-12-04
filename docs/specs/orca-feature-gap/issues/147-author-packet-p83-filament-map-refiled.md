@@ -86,4 +86,6 @@ Adjacent, not folded: [124](124-author-packet-sequential-printing-and-toolhead-c
 consumes the grouping result on its sequential path but does not own the
 grouping subject.
 
+- **Folded from [166](./166-queue-pre-snapshot-source-omissions.md) (2026-12-04):** add `enable_filament_dynamic_map` (`coBool`, `false`, Tier B; canonical `Print::is_dynamic_group_reorder`, `bbs_3mf.cpp`). Key list `2 → 3` (P83).
+
 ## Answer

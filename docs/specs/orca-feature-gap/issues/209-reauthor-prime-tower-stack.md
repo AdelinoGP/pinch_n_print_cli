@@ -34,4 +34,6 @@ Delete the superseded draft directories (`git rm`) in the authoring commit.
 
 **Late-merge delta ([159](./159-gate-merge-closed-perf-and-proptest-into-branch.md)):** upstream belt printing added `belt_purge_tower_*` and the belt purge prism on top of flush-into (`64ce24c2`); the tower body must compose with it.
 
+- **Folded from [165](./165-audit-post-snapshot-upstream-additions.md) & [166](./166-queue-pre-snapshot-source-omissions.md) (2026-12-04):** add `filament_prime_volume` (`_20`, `coFloats` `45.0`, `vector_scope = tool`), `filament_cooling_before_tower` (`_03`, `coFloats` `10.0`, `vector_scope = tool`, dual read in `WipeTower::set_extruder` + `GCode::update_placeholder_parser_with_variant_params`), `tool_change_on_wipe_tower` (`_20`, `coBool` `false`), and `wait_for_temp_on_wipe_tower` (Type2 tower park wait + pre-toolchange `M104`).
+
 ## Answer
