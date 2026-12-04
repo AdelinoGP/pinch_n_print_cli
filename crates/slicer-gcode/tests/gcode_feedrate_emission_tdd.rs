@@ -2,7 +2,7 @@
 
 //! TDD tests for packet 52 (TASK-153): per-role feedrate emission on the live G-code path.
 
-use slicer_gcode::{DefaultGCodeEmitter, GCodeEmitter};
+use slicer_gcode::{DefaultGCodeEmitter, DefaultGCodeSerializer, GCodeEmitter, GCodeSerializer};
 use slicer_ir::*;
 use slicer_sdk::test_support::fixtures::extrusion_path3d_base;
 use slicer_sdk::test_support::fixtures::print_entity_base;
@@ -429,8 +429,8 @@ fn retraction_speeds(ir: &GCodeIR) -> (Vec<f32>, Vec<f32>) {
 /// distinct-feedrate predicate.
 #[test]
 fn rejects_only_retract_speed() {
-    // A retract/unretract pair after each entity. Each command kind carries both
-    // 2400 and 1800, so a predicate that also counted either kind alone would
+    // A retract/unretract pair after each entity. Each command kind carries two
+    // distinct speeds (40 and 30 mm/s), so a predicate that also counted either kind alone would
     // still see two distinct high speeds on the corrupted IR.
     let retraction = |after_entity_index: u32, speed: f32, is_unretract: bool| TravelRetract {
         after_entity_index,
@@ -441,16 +441,16 @@ fn rejects_only_retract_speed() {
     };
     let mut layer = distinct_feedrates_layer();
     layer.retracts = vec![
-        retraction(0, 2400.0, false),
-        retraction(0, 1800.0, true),
-        retraction(1, 1800.0, false),
-        retraction(1, 2400.0, true),
+        retraction(0, 40.0, false),
+        retraction(0, 30.0, true),
+        retraction(1, 30.0, false),
+        retraction(1, 40.0, true),
     ];
 
     let emitter = DefaultGCodeEmitter::new("1.0".to_string());
     let gcode_ir = emitter.emit_gcode(&[layer]).unwrap();
-    // Pins the shape the control needs, not the values: how `TravelRetract.speed`
-    // is converted to G-code F is not this test's contract.
+    // Pins the shape the control needs, not the values: the conversion belongs to
+    // `entity_retract_speed_is_converted_to_mm_per_minute`.
     let emitted_speeds = retraction_speeds(&gcode_ir);
     for speeds in [&emitted_speeds.0, &emitted_speeds.1] {
         assert!(
@@ -1149,4 +1149,40 @@ fn first_layer_volumetric_e_uses_configured_initial_layer_print_height() {
         2.0 * expected_e
     );
     assert_eq!(height_comment.as_deref(), Some(";HEIGHT:0.1"));
+}
+
+/// `TravelRetract.speed` is mm/s and G-code `F` is mm/min. Canonical
+/// `Extruder::retract_speed` rounds to whole mm/s (`Extruder.cpp`), and
+/// `GCodeWriter::_retract` / `GCodeWriter::unretract` (`GCodeWriter.cpp`)
+/// multiply by 60.
+#[test]
+fn entity_retract_speed_is_converted_to_mm_per_minute() {
+    let retraction = |after_entity_index: u32, speed: f32, is_unretract: bool| TravelRetract {
+        after_entity_index,
+        length: 0.8,
+        speed,
+        is_unretract,
+        ..Default::default()
+    };
+    let mut layer = distinct_feedrates_layer();
+    layer.retracts = vec![
+        retraction(0, 30.0, false),
+        retraction(0, 30.0, true),
+        retraction(1, 40.6, false),
+        retraction(1, 25.4, true),
+    ];
+
+    let emitter = DefaultGCodeEmitter::new("1.0".to_string());
+    let gcode_ir = emitter.emit_gcode(&[layer]).unwrap();
+
+    assert_eq!(
+        retraction_speeds(&gcode_ir),
+        (vec![1800.0f32, 2460.0], vec![1800.0f32, 1500.0]),
+    );
+    let text = DefaultGCodeSerializer::new()
+        .serialize_gcode(&gcode_ir)
+        .unwrap();
+    for line in ["G1 E-0.80000 F1800", "G1 E0.80000 F1800"] {
+        assert!(text.lines().any(|l| l == line), "missing {line:?}:\n{text}");
+    }
 }

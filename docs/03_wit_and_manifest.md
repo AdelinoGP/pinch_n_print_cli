@@ -1513,7 +1513,9 @@ Retraction mode is chosen **per retract**, not by a config key. A module calls
 honours it per command. `RetractMode::Gcode` (the default) emits standard
 `G1 E<n> F<speed>` retract/unretract moves; `RetractMode::Firmware` emits `G10`
 (retract) / `G11` (unretract). M207/M208 are intentionally never emitted
-regardless of mode. The enum is `RetractMode` in
+regardless of mode. The `speed` argument is mm/s at `Layer::PathOptimization`,
+where the emitter converts it to mm/min, and mm/min (the `F` value itself) at
+`PostPass::GCodePostProcess`. The enum is `RetractMode` in
 `crates/slicer-ir/src/slice_ir.rs`; emission is in
 `crates/slicer-gcode/src/serialize.rs`.
 

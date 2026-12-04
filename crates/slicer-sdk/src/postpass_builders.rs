@@ -95,6 +95,10 @@ impl GcodeOutputBuilder {
 
     /// Push a retract command.
     ///
+    /// `speed` units depend on the stage that receives the builder:
+    /// `Layer::PathOptimization` takes mm/s (it becomes a `TravelRetract`),
+    /// `PostPass::GCodePostProcess` takes mm/min (the G-code `F` value).
+    ///
     /// `mode` selects whether the downstream emitter should serialise this as
     /// G-code-driven retraction (`RetractMode::Gcode`) or firmware-driven
     /// retraction (`RetractMode::Firmware`). Callers that pre-date packet-34
@@ -115,6 +119,8 @@ impl GcodeOutputBuilder {
     }
 
     /// Push an unretract command.
+    ///
+    /// `speed` units follow [`Self::push_retract`].
     ///
     /// `mode` selects whether the downstream emitter should serialise this as
     /// G-code-driven retraction (`RetractMode::Gcode`) or firmware-driven

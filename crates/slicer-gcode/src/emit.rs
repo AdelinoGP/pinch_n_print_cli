@@ -264,6 +264,14 @@ pub struct DefaultGCodeEmitter {
     imex_plan: slicer_ir::ImexPlan,
 }
 
+/// G-code `F` (mm/min) for a [`slicer_ir::TravelRetract::speed`] (mm/s).
+///
+/// Canonical `Extruder::retract_speed` rounds to whole mm/s (`Extruder.cpp`)
+/// and `GCodeWriter` multiplies by 60 (`GCodeWriter.cpp`).
+fn retract_feedrate(speed_mm_s: f32) -> f32 {
+    speed_mm_s.round() * 60.0
+}
+
 impl DefaultGCodeEmitter {
     /// Creates a new `DefaultGCodeEmitter` with the given slicer version.
     ///
@@ -1103,7 +1111,7 @@ impl DefaultGCodeEmitter {
                     for r in retracts.iter().filter(|r| !r.is_unretract) {
                         commands.push(GCodeCommand::Retract {
                             length: r.length,
-                            speed: r.speed,
+                            speed: retract_feedrate(r.speed),
                             mode: r.mode,
                         });
                     }
@@ -1255,7 +1263,7 @@ impl DefaultGCodeEmitter {
                     for r in retracts.iter().filter(|r| r.is_unretract) {
                         commands.push(GCodeCommand::Unretract {
                             length: r.length,
-                            speed: r.speed,
+                            speed: retract_feedrate(r.speed),
                             mode: r.mode,
                         });
                     }

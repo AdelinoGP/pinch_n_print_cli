@@ -3496,7 +3496,8 @@ pub enum GCodeCommand {
     Retract {
         /// Retraction length
         length: f32,
-        /// Retraction speed
+        /// Feed rate in mm/min, written as the G-code `F` value. Not the mm/s
+        /// of [`TravelRetract::speed`]; the emitter converts.
         speed: f32,
         /// Retract emission mode (G-code vs. firmware)
         mode: RetractMode,
@@ -3505,7 +3506,7 @@ pub enum GCodeCommand {
     Unretract {
         /// Unretraction length
         length: f32,
-        /// Unretraction speed
+        /// Feed rate in mm/min, written as the G-code `F` value.
         speed: f32,
         /// Retract emission mode (G-code vs. firmware)
         mode: RetractMode,
