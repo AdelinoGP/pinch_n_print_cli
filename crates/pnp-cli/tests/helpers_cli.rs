@@ -160,7 +160,7 @@ fn decimate_conflicting_targets_clap_error() {
     let output = dir.path().join("out.stl");
     write_tiny_stl(&input);
 
-    Command::cargo_bin("pnp_cli")
+    let assert = Command::cargo_bin("pnp_cli")
         .expect("binary built")
         .args(["mesh", "decimate", "--input"])
         .arg(&input)
@@ -168,7 +168,20 @@ fn decimate_conflicting_targets_clap_error() {
         .arg(&output)
         .args(["--target-count", "100", "--target-ratio", "0.5"])
         .assert()
-        .failure(); // clap rejects before any work runs
+        .code(2);
+
+    // Exit code 2 alone is also used for a missing target and unreadable input,
+    // so pin clap's argument-conflict rejection itself.
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
+    let conflict = concat!(
+        "the argument '--target-count <TARGET_COUNT>' ",
+        "cannot be used with '--target-ratio <TARGET_RATIO>'"
+    );
+    assert!(
+        stderr.contains(conflict),
+        "expected the clap target conflict, got: {stderr}"
+    );
+    assert!(!output.exists(), "clap must reject before any work runs");
 }
 
 // ────────────────────────────── import ──────────────────────────────

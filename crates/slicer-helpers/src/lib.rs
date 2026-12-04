@@ -47,16 +47,6 @@ mod tests {
 
     #[test]
     fn smoke_all_types_accessible() {
-        // Verify RepairWarning variants can be constructed.
-        let w = RepairWarning::LargeCapLoop { vertex_count: 300 };
-        assert!(matches!(
-            w,
-            RepairWarning::LargeCapLoop { vertex_count: 300 }
-        ));
-
-        let w2 = RepairWarning::MultipleComponents { count: 3 };
-        assert!(matches!(w2, RepairWarning::MultipleComponents { count: 3 }));
-
         // Verify RepairStats default.
         let stats = RepairStats::default();
         assert_eq!(stats.degenerate_removed, 0);
@@ -74,13 +64,6 @@ mod tests {
         assert_eq!(cfg.target_ratio, Some(0.5));
         assert!((cfg.max_error - 0.01).abs() < f32::EPSILON);
         assert!(!cfg.aggressive);
-
-        // Verify StepLengthUnit variants.
-        assert_eq!(StepLengthUnit::Millimetre, StepLengthUnit::Millimetre);
-        assert_eq!(StepLengthUnit::Metre, StepLengthUnit::Metre);
-        assert_eq!(StepLengthUnit::Inch, StepLengthUnit::Inch);
-        assert_eq!(StepLengthUnit::Micrometre, StepLengthUnit::Micrometre);
-        assert_eq!(StepLengthUnit::Unknown, StepLengthUnit::Unknown);
 
         // Verify MAX_REPAIR_CAP_VERTICES constant.
         assert_eq!(MAX_REPAIR_CAP_VERTICES, 256);
@@ -106,41 +89,5 @@ mod tests {
 
         let e = StepImportError::NoGeometry;
         assert_eq!(format!("{e}"), "no geometry found in STEP file");
-    }
-
-    #[test]
-    fn smoke_named_mesh_construction() {
-        use slicer_ir::MeshIR;
-
-        let mesh = MeshIR::default();
-
-        let named = NamedMesh {
-            name: Some("test_solid".to_string()),
-            mesh: mesh.clone(),
-        };
-        assert_eq!(named.name.as_deref(), Some("test_solid"));
-
-        let unnamed = NamedMesh { name: None, mesh };
-        assert!(unnamed.name.is_none());
-    }
-
-    #[test]
-    fn smoke_step_warning_variants() {
-        let w = StepWarning::UnsupportedSchema {
-            schema: "AP242".to_string(),
-        };
-        assert!(matches!(w, StepWarning::UnsupportedSchema { .. }));
-
-        let w = StepWarning::UnknownUnit;
-        assert!(matches!(w, StepWarning::UnknownUnit));
-
-        let w = StepWarning::RepairApplied {
-            component_index: 0,
-            stats: RepairStats::default(),
-        };
-        assert!(matches!(w, StepWarning::RepairApplied { .. }));
-
-        let w = StepWarning::MultipleComponents { count: 5 };
-        assert!(matches!(w, StepWarning::MultipleComponents { count: 5 }));
     }
 }

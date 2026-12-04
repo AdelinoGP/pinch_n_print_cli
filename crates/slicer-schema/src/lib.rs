@@ -59,7 +59,7 @@ pub struct StageSpec {
     /// Canonical scheduler stage id, e.g. `"Layer::Infill"`.
     pub stage_id: &'static str,
     /// WIT export name. `"run"` for every stage on a per-stage versioned
-    /// package (all 15 since packet 164); `""` for host-built-in stages.
+    /// package; `""` for host-built-in stages.
     /// Not unique on its own — use [`qualified_export_for_stage_id`].
     pub wit_export: &'static str,
     /// Tier this stage belongs to (e.g. [`TIER_POSTPASS`]). Vocabulary: a
@@ -73,19 +73,21 @@ pub struct StageSpec {
     /// this is `""`.
     pub wit_dir: &'static str,
     /// Per-stage WIT package identifier, e.g.
-    /// `"slicer:postpass-gcode-postprocess@1.0.0"`. `""` for stages that
-    /// have not been migrated to a per-stage package yet.
+    /// `"slicer:postpass-gcode-postprocess@1.0.0"`. `""` for
+    /// host-built-in stages.
     pub wit_package: &'static str,
     /// Per-stage WIT exported-interface name, e.g. `"gcode-postprocess"`.
-    /// `""` for unmigrated stages.
+    /// `""` for host-built-in stages.
     pub wit_interface: &'static str,
     /// Per-stage WIT world name, e.g. `"gcode-postprocess-module"`.
-    /// `""` for unmigrated stages.
+    /// `""` for host-built-in stages.
     pub wit_world: &'static str,
 }
 
-/// Every supported stage, in canonical STAGE_ORDER-compatible order
-/// (docs/04). One row per stage; 15 carry a per-stage WIT package.
+/// Every supported module stage, one row per stage, grouped by tier. Every row
+/// carries a per-stage WIT package except the host-built-in
+/// `PrePass::PaintSegmentation`. Row order is not execution order; the
+/// scheduler's `STAGE_ORDER` (docs/04) owns that.
 pub const STAGES: &[StageSpec] = &[
     // ── Layer tier (TIER_LAYER) ───────────────────────────────────────
     StageSpec {
@@ -453,9 +455,7 @@ pub fn export_for_stage_id(stage_id: &str) -> Option<&'static str> {
 /// Returns `None` for unknown stage ids and the host-built-in
 /// `PrePass::PaintSegmentation`.
 ///
-/// Packet 163 pilot: `PostPass::GCodePostProcess` → `"postpass-gcode-postprocess"`,
-/// `PostPass::TextPostProcess` → `"postpass-text-postprocess"`,
-/// `PostPass::LayerFinalization` → `"finalization-layer-finalization"`.
+/// For example, `PostPass::GCodePostProcess` → `"postpass-gcode-postprocess"`.
 #[must_use]
 pub fn wit_dir_for_stage_id(stage_id: &str) -> Option<&'static str> {
     STAGES
@@ -467,11 +467,8 @@ pub fn wit_dir_for_stage_id(stage_id: &str) -> Option<&'static str> {
 
 /// Look up the per-stage WIT package identifier (e.g.
 /// `"slicer:postpass-gcode-postprocess@1.0.0"`) for a stage id. Returns
-/// `None` for unknown stage ids and for stages that have not yet been
-/// migrated to a per-stage package.
-///
-/// Packet 163 pilot: only the three pilot stages return `Some`; the 13
-/// unmigrated layer/prepass stages return `None`.
+/// `None` for unknown stage ids and for host-built-in stages, which carry no
+/// per-stage package.
 #[must_use]
 pub fn package_for_stage_id(stage_id: &str) -> Option<&'static str> {
     STAGES
@@ -483,7 +480,7 @@ pub fn package_for_stage_id(stage_id: &str) -> Option<&'static str> {
 
 /// Look up the per-stage WIT exported-interface name (e.g.
 /// `"gcode-postprocess"`) for a stage id. Returns `None` for unknown or
-/// unmigrated stages.
+/// host-built-in stages.
 #[must_use]
 pub fn interface_for_stage_id(stage_id: &str) -> Option<&'static str> {
     STAGES
@@ -494,7 +491,7 @@ pub fn interface_for_stage_id(stage_id: &str) -> Option<&'static str> {
 }
 
 /// Look up the per-stage WIT world name (e.g. `"gcode-postprocess-module"`)
-/// for a stage id. Returns `None` for unknown or unmigrated stages.
+/// for a stage id. Returns `None` for unknown or host-built-in stages.
 #[must_use]
 pub fn wit_world_for_stage_id(stage_id: &str) -> Option<&'static str> {
     STAGES
@@ -506,11 +503,11 @@ pub fn wit_world_for_stage_id(stage_id: &str) -> Option<&'static str> {
 
 /// Return the fully-qualified component-model export identity for a stage
 /// id, e.g. `"slicer:postpass-gcode-postprocess/gcode-postprocess@1.0.0#run"`.
-/// This is the **only** lookup that fully identifies a migrated stage's
+/// This is the **only** lookup that fully identifies a stage's
 /// contract — `export_for_stage_id` no longer does, because the func name is
-/// `"run"` for every migrated stage and is not unique on its own.
+/// `"run"` for every stage with a per-stage package and is not unique on its own.
 ///
-/// Returns `None` for unknown **and** unmigrated stage ids.
+/// Returns `None` for unknown **and** host-built-in stage ids.
 #[must_use]
 pub fn qualified_export_for_stage_id(stage_id: &str) -> Option<String> {
     let s = STAGES.iter().find(|s| s.stage_id == stage_id)?;
@@ -537,7 +534,8 @@ pub fn qualified_export_for_stage_id(stage_id: &str) -> Option<String> {
 
 /// All valid pipeline stage ids a module manifest may declare.
 ///
-/// Mirrors the `stage_id` column of [`STAGES`] in canonical order.
+/// Holds the same set as the `stage_id` column of [`STAGES`]. The two lists
+/// are ordered differently, so compare them as sets.
 /// See docs/04 STAGE_ORDER.
 pub const VALID_STAGES: &[&str] = &[
     "PrePass::MeshAnalysis",
@@ -595,20 +593,143 @@ pub const RECOGNIZED_CLAIMS: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    /// Assert that `values` is nonempty and pairwise distinct.
+    fn assert_distinct<T: Ord + std::fmt::Debug>(column: &str, values: &[T]) {
+        assert!(!values.is_empty(), "no values to check for `{column}`");
+        let mut seen = BTreeSet::new();
+        let repeated: Vec<&T> = values.iter().filter(|v| !seen.insert(*v)).collect();
+        assert_eq!(
+            seen.len(),
+            values.len(),
+            "`{column}` repeats across STAGES rows: {repeated:?}"
+        );
+    }
 
     #[test]
     fn stage_table_has_one_entry_per_routed_export() {
-        // Matches the total stage exports the host dispatcher and macro
-        // route end-to-end. Currently:
-        //   Layer world: 9 (slice-postprocess, perimeters, wall-postprocess,
-        //                   infill, infill-postprocess, support,
-        //                   support-postprocess, path-optimization,
-        //                   anchored-events)
-        //   Prepass world: 5 (mesh-analysis, layer-planning,
-        //                     paint-segmentation, seam-planning, support-generation)
-        //   Finalization world: 1
-        //   Postpass world: 2
-        assert_eq!(STAGES.len(), 17);
+        // Rows are selected below by `wit_package` and by `wit_dir`; a row must
+        // set both or neither, or one of those checks would silently skip it.
+        for s in STAGES {
+            assert_eq!(
+                s.wit_dir.is_empty(),
+                s.wit_package.is_empty(),
+                "{}: wit_dir and wit_package must both be set or both be empty",
+                s.stage_id
+            );
+        }
+        let wit_backed: Vec<&StageSpec> = STAGES
+            .iter()
+            .filter(|s| !s.wit_package.is_empty())
+            .collect();
+        assert!(!wit_backed.is_empty(), "no WIT-backed rows in STAGES");
+        let column = |get: fn(&StageSpec) -> &'static str| -> Vec<&'static str> {
+            wit_backed.iter().map(|s| get(s)).collect()
+        };
+
+        // Uniqueness.
+        let stage_ids: Vec<&str> = STAGES.iter().map(|s| s.stage_id).collect();
+        assert_distinct("stage_id", &stage_ids);
+        let methods: Vec<&str> = STAGES.iter().map(|s| s.method).collect();
+        assert_distinct("method", &methods);
+        assert_distinct("wit_dir", &column(|s| s.wit_dir));
+        assert_distinct("wit_package", &column(|s| s.wit_package));
+        assert_distinct("wit_world", &column(|s| s.wit_world));
+        let qualified: Vec<String> = wit_backed
+            .iter()
+            .map(|s| {
+                qualified_export_for_stage_id(s.stage_id)
+                    .unwrap_or_else(|| panic!("no qualified export for {}", s.stage_id))
+            })
+            .collect();
+        assert_distinct("qualified export", &qualified);
+
+        // Every tier is covered, and no row names a tier outside the four.
+        let tiers = [TIER_LAYER, TIER_PREPASS, TIER_FINALIZATION, TIER_POSTPASS];
+        for tier in tiers {
+            assert!(
+                wit_backed.iter().any(|s| s.tier_id == tier),
+                "no WIT-backed row for tier `{tier}`"
+            );
+        }
+        for s in STAGES {
+            assert!(
+                tiers.contains(&s.tier_id),
+                "{} names unknown tier `{}`",
+                s.stage_id,
+                s.tier_id
+            );
+        }
+
+        // Coverage: the per-stage packages on disk are the authority.
+        let deps = Path::new(env!("CARGO_MANIFEST_DIR")).join("wit/deps");
+        let mut packages: BTreeSet<String> = std::fs::read_dir(&deps)
+            .unwrap_or_else(|e| panic!("read {}: {e}", deps.display()))
+            .map(|entry| entry.unwrap_or_else(|e| panic!("entry in {}: {e}", deps.display())))
+            .filter(|entry| entry.path().is_dir())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(!packages.is_empty(), "no packages in {}", deps.display());
+
+        let preparation = PREPARATION_PACKAGE
+            .strip_prefix("slicer:")
+            .and_then(|rest| rest.split('@').next())
+            .expect("PREPARATION_PACKAGE is `slicer:<name>@<version>`");
+        // Shared host query interface, no stage row.
+        let support_queries = "support-queries";
+        // Host-invoked plugin capability export, not a pipeline stage.
+        let plugin_pages = "plugin-pages";
+        for excluded in [preparation, support_queries, plugin_pages] {
+            assert!(
+                packages.remove(excluded),
+                "stale exclusion: `{excluded}` is not a directory in {}",
+                deps.display()
+            );
+        }
+
+        let routed: BTreeSet<String> = STAGES
+            .iter()
+            .filter(|s| !s.wit_dir.is_empty())
+            .map(|s| s.wit_dir.to_string())
+            .collect();
+        let unrouted: Vec<&String> = packages.difference(&routed).collect();
+        let missing: Vec<&String> = routed.difference(&packages).collect();
+        assert!(
+            unrouted.is_empty() && missing.is_empty(),
+            "STAGES and wit/deps disagree: packages with no STAGES row {unrouted:?}; \
+             STAGES wit_dir with no package {missing:?}"
+        );
+
+        // ABI/export contract: each row names the version its package declares.
+        for s in &wit_backed {
+            let path = deps.join(s.wit_dir).join(format!("{}.wit", s.wit_dir));
+            let wit = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("{}: read {}: {e}", s.stage_id, path.display()));
+            let declared = wit
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("package "))
+                .and_then(|rest| rest.strip_suffix(';'))
+                .unwrap_or_else(|| panic!("{}: no package line in {}", s.stage_id, s.wit_dir));
+            assert_eq!(
+                declared, s.wit_package,
+                "{}: wit_package differs from the declaration in {}.wit",
+                s.stage_id, s.wit_dir
+            );
+        }
+
+        // The validator list mirrors the stage_id column (as a set).
+        assert_eq!(
+            VALID_STAGES.len(),
+            stage_ids.len(),
+            "VALID_STAGES and STAGES differ in length: {VALID_STAGES:?} vs {stage_ids:?}"
+        );
+        assert_eq!(
+            VALID_STAGES.iter().copied().collect::<BTreeSet<_>>(),
+            stage_ids.iter().copied().collect::<BTreeSet<_>>(),
+            "VALID_STAGES does not mirror the STAGES stage_id column"
+        );
     }
 
     #[test]
@@ -616,8 +737,8 @@ mod tests {
         for s in STAGES {
             // `PrePass::PaintSegmentation` is the sole host-built-in stage
             // (packet 97; crates/slicer-runtime/src/prepass.rs); its five WIT
-            // columns are intentionally empty. The other 15 stages all declare
-            // per-stage packages.
+            // columns are intentionally empty. Every other stage declares a
+            // per-stage package.
             if s.stage_id == "PrePass::PaintSegmentation" {
                 assert!(s.wit_dir.is_empty());
                 assert!(s.wit_package.is_empty());
@@ -633,7 +754,7 @@ mod tests {
             // Every non-built-in row must declare a non-empty per-stage package dir.
             assert!(!s.wit_dir.is_empty(), "wit_dir is empty for {}", s.stage_id);
             // A non-empty wit_package implies non-empty wit_interface and
-            // wit_world, and vice versa: per-stage package migration is
+            // wit_world, and vice versa: the per-stage package columns are
             // all-or-nothing per row.
             assert_eq!(
                 !s.wit_package.is_empty(),
@@ -647,11 +768,11 @@ mod tests {
                 "wit_package / wit_world mismatch for {}",
                 s.stage_id
             );
-            // wit_export on a migrated stage is "run" by design (ADR-0045).
+            // wit_export on a packaged stage is "run" by design (ADR-0045).
             if !s.wit_package.is_empty() {
                 assert_eq!(
                     s.wit_export, "run",
-                    "migrated stage {} should have wit_export = \"run\"",
+                    "packaged stage {} should have wit_export = \"run\"",
                     s.stage_id
                 );
             }
@@ -660,7 +781,7 @@ mod tests {
 
     #[test]
     fn package_lookups_match_per_stage_table() {
-        // Migrated stages: every per-stage lookup returns the column value.
+        // Packaged stages: every per-stage lookup returns the column value.
         let gcode = "PostPass::GCodePostProcess";
         assert_eq!(
             package_for_stage_id(gcode),

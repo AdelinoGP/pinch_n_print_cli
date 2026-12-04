@@ -1,6 +1,6 @@
 ---
 packet: test-quality-remediation_18_helpers-schema
-status: draft
+status: implemented
 backlog_source: docs/specs/test-quality-remediation-plan.md (§5.5, §5.6; queue row #18; helpers/RETIRE, helpers/DUP, schema/BRITTLE)
 ---
 
@@ -172,3 +172,17 @@ All commands run from the workspace root after `set -o pipefail; mkdir -p target
 - [FWD] Gate calibration, for row #28: `cargo xtask check-test-quality --report` reports 0 findings for `crates/slicer-helpers/src/lib.rs` on HEAD, even though it contains five `assert_eq!(StepLengthUnit::X, StepLengthUnit::X)` lines (measured 2026-11-27). The R1 token scan does not catch path-expression self-comparison.
 - [FWD] Follow-up, not this packet: the `stage_and_world_lookups_are_consistent` comment "The other 15 stages" is stale (16 rows are WIT-backed); a comment-only fix is allowed in this packet's step that edits that file.
 - [FWD] If AC-N1's scratch directory does not make the test fail, the coverage derivation is wrong. Redesign it; never weaken the negative control.
+
+## Deviations
+
+Recorded at implementation. Where an item conflicts with the sections above, this section describes what was done.
+
+- **Amendment 1 (ledger drift).** `wit/deps/plugin-pages/` landed after authoring (commit `e5da8dca`). It is a host-invoked plugin capability export, not a pipeline stage. `stage_table_has_one_entry_per_routed_export` names it as a third exclusion, asserted to exist like the other two. The directory count in "Stage-table derivation" is stale by this one package.
+- **Amendment 2.** The `STAGES` and `VALID_STAGES` doc comments and the `stage_and_world_lookups_are_consistent` comment were corrected (comment-only), which narrows the "Out: every production item" scope line. Neither list follows `STAGE_ORDER` exactly: both place `PrePass::PaintSegmentation` before `PrePass::SeamPlanning`, and `STAGES` is grouped by tier. The new comments therefore make no ordering claim for them.
+- **G1.** `macro_stage_package_names_are_canonical`, `host_bindgen_uses_canonical_stage_package_names` and `canonical_stage_package_files_exist_on_disk` (`crates/slicer-runtime/tests/contract/wit_drift_detection_tdd.rs`) derive their rosters from `slicer_schema::STAGES` and assert a nonempty population. The host bindgen roster had the same omission and was not named in Open questions. This overrides the scope line that left that file to the runtime rows.
+- **G2.** Five tests added to `crates/slicer-helpers/tests/import_step_tdd.rs` drive `import_step` for the `MultipleComponents` count and its absence, `Inch` and `Micrometre` detection and scaling, and `NamedMesh::name`. Each was observed failing against a perturbed expectation.
+- **G3.** `StepWarning::UnsupportedSchema` is never constructed by production. `docs/13_slicer_helpers_crate.md` and the variant doc comment now say it is reserved. AP242 detection was not implemented. The `docs/13` decimate test table row naming the retired `decimate_conflict_config_error` was also replaced with the surviving coverage.
+- **G4.** `decimate_conflicting_targets_clap_error` (`crates/pnp-cli/tests/helpers_cli.rs`) now requires exit code 2 and clap's argument-conflict message. The row #27 packet does not cover that file, so this overrides the scope line that assigned it there.
+- **Open questions.** Resolved: the `wit_drift_detection_tdd` rosters (G1); the `VALID_STAGES` and `STAGES` doc comments and the "other 15 stages" comment (amendment 2); the `MultipleComponents`, `Inch` / `Micrometre` and `NamedMesh::name` test gaps (G2). Still open: `UnsupportedSchema` is never emitted and `NamedMesh::name` is never populated (feature decisions); the R1 path-expression gate calibration (row #28). The AC-N1 redesign condition did not arise.
+- **Found during implementation, and fixed.** `repair_disjoint_cubes_warns_multiple_components` (`crates/slicer-helpers/tests/repair_tdd.rs`) now covers `RepairWarning::MultipleComponents`, which no test asserted. The stale per-stage migration wording in the `StageSpec` field docs, the per-stage lookup docs and the `stage_and_world_lookups_are_consistent` comments and message (`crates/slicer-schema/src/lib.rs`) was corrected (no behaviour change).
+- **Closure review.** `stage_table_has_one_entry_per_routed_export` additionally requires `wit_dir` and `wit_package` to be both set or both empty, since a blank `wit_package` escaped the derived checks. `import_step_tdd` names the crate-root `NamedMesh` re-export, whose only compile witness was the retired `smoke_named_mesh_construction`. The `docs/13` test tables list the six added tests.

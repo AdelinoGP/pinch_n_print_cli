@@ -4,7 +4,8 @@
 //! generated from truck-modeling primitives.
 
 use slicer_helpers::{
-    import_step, merge_step_meshes, StepImportError, StepLengthUnit, StepWarning,
+    import_step, merge_step_meshes, NamedMesh, StepImportError, StepImportResult, StepLengthUnit,
+    StepWarning,
 };
 use std::path::{Path, PathBuf};
 
@@ -189,8 +190,165 @@ fn import_step_invalid_file_error() {
 }
 
 // ---------------------------------------------------------------------------
+// Test 9: MultipleComponents carries the solid count
+// ---------------------------------------------------------------------------
+#[test]
+fn import_step_multiple_components_warning_counts_solids() {
+    ensure_fixtures();
+    let result = import_step(&resources_dir().join("assembly.step")).expect("assembly import");
+
+    // `step_fixtures::write_assembly` writes exactly two cube solids.
+    assert_eq!(result.meshes.len(), 2);
+    assert_eq!(
+        multiple_component_counts(&result),
+        vec![2],
+        "expected exactly one MultipleComponents warning for the two solids, got {:?}",
+        result.warnings
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Test 10: a single solid emits no MultipleComponents
+// ---------------------------------------------------------------------------
+#[test]
+fn import_step_single_solid_emits_no_multiple_components() {
+    ensure_fixtures();
+    let result = import_step(&resources_dir().join("cube.step")).expect("cube import");
+
+    assert_eq!(result.meshes.len(), 1);
+    assert_eq!(
+        multiple_component_counts(&result),
+        Vec::<usize>::new(),
+        "a single solid must not warn about multiple components: {:?}",
+        result.warnings
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Test 11: inch detection and scaling
+// ---------------------------------------------------------------------------
+#[test]
+fn import_step_unit_inch_scales_by_25_4() {
+    // An inch declaration is a CONVERSION_BASED_UNIT defined in terms of a
+    // millimetre unit; that nested `.MILLI.` unit must not win over it.
+    let result = import_cube_with_length_unit(
+        "inch",
+        "( CONVERSION_BASED_UNIT('INCH', #900001) LENGTH_UNIT() NAMED_UNIT(#900002) );\n\
+         #900001 = LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4), #900003);\n\
+         #900002 = DIMENSIONAL_EXPONENTS(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);\n\
+         #900003 = ( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );",
+    );
+
+    assert_eq!(result.source_unit, StepLengthUnit::Inch);
+    // The cube spans -5..5 native units: 5 in x 25.4 mm/in = 127 mm.
+    assert_cube_imported_with_half_extent(&result, 127.0);
+}
+
+// ---------------------------------------------------------------------------
+// Test 12: micrometre detection and scaling
+// ---------------------------------------------------------------------------
+#[test]
+fn import_step_unit_micrometre_scales_by_0_001() {
+    let result = import_cube_with_length_unit(
+        "micrometre",
+        "( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MICRO.,.METRE.) );",
+    );
+
+    assert_eq!(result.source_unit, StepLengthUnit::Micrometre);
+    // The cube spans -5..5 native units: 5 um = 0.005 mm.
+    assert_cube_imported_with_half_extent(&result, 0.005);
+}
+
+// ---------------------------------------------------------------------------
+// Test 13: mesh names are not populated (current behaviour, docs/13)
+// ---------------------------------------------------------------------------
+#[test]
+fn import_step_mesh_names_are_none() {
+    ensure_fixtures();
+    for (fixture, solids) in [("cube.step", 1), ("assembly.step", 2)] {
+        let result = import_step(&resources_dir().join(fixture)).expect(fixture);
+        assert_eq!(result.meshes.len(), solids, "{fixture}");
+        for (index, named) in result.meshes.iter().enumerate() {
+            let named: &NamedMesh = named;
+            assert_eq!(named.name, None, "{fixture}: mesh {index}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+fn multiple_component_counts(result: &StepImportResult) -> Vec<usize> {
+    result
+        .warnings
+        .iter()
+        .filter_map(|w| match w {
+            StepWarning::MultipleComponents { count } => Some(*count),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Import a copy of `cube.step` whose millimetre length-unit entity is replaced
+/// by `replacement`. The copy lives in cargo's per-target temp directory.
+fn import_cube_with_length_unit(label: &str, replacement: &str) -> StepImportResult {
+    ensure_fixtures();
+    let original =
+        std::fs::read_to_string(resources_dir().join("cube.step")).expect("read cube.step");
+    let millimetre = "( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );";
+    assert_eq!(
+        original.matches(millimetre).count(),
+        1,
+        "cube.step must declare exactly one millimetre length unit"
+    );
+    let edited = original.replace(millimetre, replacement);
+    assert_ne!(edited, original, "the length unit was not replaced");
+
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("cube_{label}_{}.step", std::process::id()));
+    std::fs::write(&path, edited).expect("write edited cube");
+    let result = import_step(&path);
+    std::fs::remove_file(&path).expect("remove edited cube");
+    result.expect("import edited cube")
+}
+
+/// Assert the import is the whole cube, spanning `-half_mm..half_mm` on every
+/// axis, with the same triangle count as the millimetre original.
+fn assert_cube_imported_with_half_extent(result: &StepImportResult, half_mm: f32) {
+    assert!(
+        !result
+            .warnings
+            .iter()
+            .any(|w| matches!(w, StepWarning::UnknownUnit)),
+        "a declared unit must not warn UnknownUnit: {:?}",
+        result.warnings
+    );
+    assert_eq!(result.meshes.len(), 1);
+    let mesh = &result.meshes[0].mesh.objects[0].mesh;
+    let millimetre = import_step(&resources_dir().join("cube.step")).expect("mm cube");
+    let millimetre_indices = millimetre.meshes[0].mesh.objects[0].mesh.indices.len();
+    assert!(millimetre_indices > 0);
+    assert_eq!(
+        mesh.indices.len(),
+        millimetre_indices,
+        "unit scaling must not change the triangle count"
+    );
+
+    let tolerance = half_mm * 1e-5;
+    for (axis, coords) in [
+        ("x", mesh.vertices.iter().map(|v| v.x).collect::<Vec<f32>>()),
+        ("y", mesh.vertices.iter().map(|v| v.y).collect()),
+        ("z", mesh.vertices.iter().map(|v| v.z).collect()),
+    ] {
+        let min = coords.iter().copied().fold(f32::INFINITY, f32::min);
+        let max = coords.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            (min + half_mm).abs() <= tolerance && (max - half_mm).abs() <= tolerance,
+            "{axis}: expected -{half_mm}..{half_mm} mm, got {min}..{max}"
+        );
+    }
+}
 
 fn vertex_span_x(obj: &slicer_ir::ObjectMesh) -> f32 {
     let xs: Vec<f32> = obj.mesh.vertices.iter().map(|v| v.x).collect();

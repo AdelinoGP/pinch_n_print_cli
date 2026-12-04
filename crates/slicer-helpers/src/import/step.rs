@@ -64,7 +64,8 @@ pub enum StepLengthUnit {
 /// Non-fatal warnings from the STEP import process.
 #[derive(Debug, Clone)]
 pub enum StepWarning {
-    /// The STEP file uses an unsupported schema (e.g. AP242).
+    /// Reserved for a STEP file with an unsupported schema (e.g. AP242).
+    /// The importer does no schema detection and never emits this today.
     UnsupportedSchema {
         /// The schema identifier string.
         schema: String,

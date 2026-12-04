@@ -105,6 +105,22 @@
       "required": []
     },
     {
+      "target": "mesh_ops_bench_fixtures_tdd",
+      "required": []
+    },
+    {
+      "target": "property_helper_controls",
+      "required": [
+        "property_testing"
+      ]
+    },
+    {
+      "target": "property_helpers",
+      "required": [
+        "property_testing"
+      ]
+    },
+    {
       "target": "repair_tdd",
       "required": []
     },
@@ -693,6 +709,10 @@
     }
   ],
   "slicer-schema": [
+    {
+      "target": "dragon_curve_wit_snapshot_tdd",
+      "required": []
+    },
     {
       "target": "export_for_stage_id_tdd",
       "required": []

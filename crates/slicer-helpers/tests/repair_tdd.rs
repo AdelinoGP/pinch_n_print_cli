@@ -352,3 +352,30 @@ fn repair_large_cap_loop_warning() {
         result.stats.warnings
     );
 }
+
+// ---------------------------------------------------------------------------
+// Test 6: Multiple components warning
+// ---------------------------------------------------------------------------
+
+/// Two disjoint closed cubes in one object: repair reports exactly one
+/// `RepairWarning::MultipleComponents` carrying the component count.
+#[test]
+fn repair_disjoint_cubes_warns_multiple_components() {
+    let mut its = valid_cube();
+    let second = valid_cube();
+    let base = its.vertices.len() as u32;
+    its.vertices.extend(second.vertices.iter().map(|v| Point3 {
+        x: v.x + 20.0,
+        y: v.y,
+        z: v.z,
+    }));
+    its.indices.extend(second.indices.iter().map(|i| i + base));
+
+    let result: RepairResult = repair(single_object_mesh(its)).expect("repair should not error");
+
+    assert_eq!(result.stats.components, 2);
+    assert_eq!(
+        result.stats.warnings,
+        vec![RepairWarning::MultipleComponents { count: 2 }]
+    );
+}

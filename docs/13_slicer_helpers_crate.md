@@ -368,7 +368,7 @@ STEP import is implemented using the `truck` crate ecosystem (pure Rust CAD kern
 - Maintained actively as of 2026
 - No LGPL entanglement
 
-**Limitation:** `truck-stepio` does not support AP242 (the newer STEP standard used by Siemens NX and CATIA for assemblies with PMI). If an AP242-specific construct is encountered, the importer emits a non-fatal `StepWarning::UnsupportedSchema` and attempts to parse the geometry portions anyway.
+**Limitation:** AP242 (the newer STEP standard used by Siemens NX and CATIA for assemblies with PMI) is not a supported input. The importer does no schema detection: `StepWarning::UnsupportedSchema` is declared and reserved, but no code path emits it today. What the importer does with AP242 input is untested.
 
 ### Pipeline
 
@@ -431,7 +431,7 @@ pub enum StepLengthUnit {
 }
 
 pub enum StepWarning {
-    UnsupportedSchema { schema: String },
+    UnsupportedSchema { schema: String }, // reserved: declared but never emitted today
     UnknownUnit,
     RepairApplied { component_index: usize, stats: RepairStats },
     MultipleComponents { count: usize },
@@ -720,6 +720,7 @@ Tests must be written and confirmed failing before any implementation begins. Ea
 | `repair_closes_open_edge`             | Cube with one face removed          | `stats.open_edges_closed > 0`, output is closed                         |
 | `repair_noop_on_clean_mesh`           | Valid cube mesh                     | All stats == 0, output identical to input                               |
 | `repair_large_cap_loop_warning`       | Mesh with 300-vertex open boundary  | `RepairWarning::LargeCapLoop` present in `stats.warnings` (the warning vector is the sole indicator of an incompletely-repaired mesh; there is no per-component boolean) |
+| `repair_disjoint_cubes_warns_multiple_components` | Two disjoint closed cubes | `stats.components == 2`, the only warning is `RepairWarning::MultipleComponents { count: 2 }` |
 
 ### `tests/decimate_tdd.rs`
 
@@ -730,7 +731,11 @@ Tests must be written and confirmed failing before any implementation begins. Ea
 | `decimate_respects_error_budget` | Sphere, tight `max_error = 0.001`                  | `achieved_error ≤ 0.001`               |
 | `decimate_stops_early`           | Sphere, `target_ratio = 0.01`, `max_error = 0.001` | Exit code 1 (budget hit before target) |
 | `decimate_empty_mesh_error`      | Empty `MeshIR`                                     | `Err(DecimateError::EmptyMesh)`        |
-| `decimate_conflict_config_error` | Both `target_count` and `target_ratio` set         | `Err(DecimateError::InvalidConfig(_))` |
+
+Rejection of a config that sets both `target_count` and `target_ratio` is pinned
+by `build_errors_when_both_targets_set` (`crates/slicer-helpers/src/decimate.rs`)
+for the builder, and by `decimate_conflicting_targets_clap_error`
+(`crates/pnp-cli/tests/helpers_cli.rs`) for the CLI.
 
 ### `tests/import_step_tdd.rs`
 
@@ -744,6 +749,11 @@ Tests must be written and confirmed failing before any implementation begins. Ea
 | `import_step_unknown_unit_warning` | STEP file with no unit declaration              | `StepWarning::UnknownUnit` present, defaults to mm |
 | `import_step_not_found_error`      | Non-existent path                               | `Err(StepImportError::FileNotFound(_))`            |
 | `import_step_invalid_file_error`   | Binary garbage file                             | `Err(StepImportError::ParseError(_))`              |
+| `import_step_multiple_components_warning_counts_solids` | `tests/resources/assembly.step` (2 solids) | One `StepWarning::MultipleComponents { count: 2 }` |
+| `import_step_single_solid_emits_no_multiple_components` | `tests/resources/cube.step` | No `StepWarning::MultipleComponents` |
+| `import_step_unit_inch_scales_by_25_4` | `cube.step` with its length unit rewritten to inch | `StepLengthUnit::Inch`, coordinates scaled × 25.4 |
+| `import_step_unit_micrometre_scales_by_0_001` | `cube.step` with its length unit rewritten to micrometre | `StepLengthUnit::Micrometre`, coordinates scaled × 0.001 |
+| `import_step_mesh_names_are_none` | `cube.step`, `assembly.step` | Every `NamedMesh::name` is `None` |
 
 Test fixture files required in `tests/resources/`:
 
