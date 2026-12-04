@@ -886,6 +886,7 @@ fn generate(case: &WipeCase, tower: &WipeTower) -> Vec<(ExtrusionPath3D, RegionK
         case.layer_height,
         case.global_layer_index,
         &case.tool_change,
+        tower.purge_volume_for(case.tool_change.from_tool, case.tool_change.to_tool),
     )
 }
 

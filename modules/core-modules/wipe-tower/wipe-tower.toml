@@ -84,6 +84,13 @@ display = "Grab Length"
 group   = "Wipe Tower"
 description = "Length of filament (mm) the extruder extrudes for detection during a filament change; the purge volume for that change is reduced by the corresponding volume (canonical `grab_length`, `GCode.cpp` toolchange path). Scalar here where canonical is a per-extruder `coFloats` (see DEV-170)."
 
+[config.schema.filament_minimal_purge_on_wipe_tower]
+type    = "float-list"
+min     = 0.0
+display = "Minimal Purge On Wipe Tower"
+group   = "Wipe Tower"
+description = "Smallest purge volume in mm^3 each filament leaves on the wipe tower after a tool change, indexed by the incoming tool; a shorter list falls back to its first entry. Flush-into cannot absorb it. Canonical default 15 (OrcaSlicer `filament_minimal_purge_on_wipe_tower`), applied by the module when the key is absent."
+
 [config.schema.line_width]
 type    = "float"
 default = 0.4

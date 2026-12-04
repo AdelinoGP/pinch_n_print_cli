@@ -301,42 +301,112 @@ fn make_extrusion_entity(
     }
 }
 
+/// One tool change (0 -> 1) at z 0.2 on a 20 mm wide tower with 0.4 mm lines,
+/// followed by 200 mm of incoming-tool extrusion (16 mm^3) in `role`. Returns
+/// the number of tower entities: one travel, the scan rows, one prime.
+fn tower_entities_after_one_change(
+    role: ExtrusionRole,
+    flag: Option<&str>,
+    prime_volume: f64,
+    minimal_purge: Option<&[f64]>,
+) -> usize {
+    let mut map = HashMap::new();
+    map.insert("enable_prime_tower".to_string(), ConfigValue::Bool(true));
+    map.insert("wipe_tower_x".to_string(), ConfigValue::Float(100.0));
+    map.insert("wipe_tower_y".to_string(), ConfigValue::Float(100.0));
+    map.insert("prime_tower_width".to_string(), ConfigValue::Float(20.0));
+    map.insert("prime_volume".to_string(), ConfigValue::Float(prime_volume));
+    map.insert("line_width".to_string(), ConfigValue::Float(0.4));
+    map.insert("retract_length".to_string(), ConfigValue::Float(2.0));
+    if let Some(flag) = flag {
+        map.insert(flag.to_string(), ConfigValue::Bool(true));
+    }
+    if let Some(values) = minimal_purge {
+        map.insert(
+            "filament_minimal_purge_on_wipe_tower".to_string(),
+            ConfigValue::List(values.iter().map(|v| ConfigValue::Float(*v)).collect()),
+        );
+    }
+    let cfg = ConfigView::from_declared(&map, map.keys().map(|k| k.as_str()));
+    let wt = WipeTower::from_config(&cfg).unwrap();
+
+    let mut layer = make_layer(0, 0.2, vec![tool_change(0, 0, 1)]);
+    layer.ordered_entities = vec![
+        make_extrusion_entity(0, ExtrusionRole::OuterWall, 10.0),
+        make_extrusion_entity(1, role, 200.0),
+    ];
+    let mut layers = vec![layer];
+    wt.process(&mut layers).unwrap();
+
+    layers[0]
+        .ordered_entities
+        .iter()
+        .filter(|e| e.role == ExtrusionRole::WipeTower)
+        .count()
+}
+
+// The scan box is `volume / (0.4 * 0.2 * 20)` deep, i.e. `volume / 1.6` mm,
+// with rows every 0.4 mm starting 0.2 mm in: 15 mm^3 gives 23 rows, 4 mm^3
+// gives 6, 54 mm^3 gives 84. Each total below adds the travel and the prime.
+
+/// Flush-into never absorbs the minimum purge: the tool change still visits the
+/// tower with `filament_minimal_purge_on_wipe_tower` (canonical default 15).
 #[test]
-fn flush_into_infill_support_and_objects_absorb_purge_volume() {
-    // 200 mm of 0.4 mm x 0.2 mm extrusion = 16 mm³ > 10 mm³ default purge volume.
+fn flush_into_leaves_the_minimal_purge_on_the_tower() {
     for (flag, role) in [
         ("flush_into_infill", ExtrusionRole::SparseInfill),
         ("flush_into_support", ExtrusionRole::SupportMaterial),
         ("flush_into_objects", ExtrusionRole::OuterWall),
     ] {
-        let mut map = HashMap::new();
-        map.insert("enable_prime_tower".to_string(), ConfigValue::Bool(true));
-        map.insert("wipe_tower_x".to_string(), ConfigValue::Float(100.0));
-        map.insert("wipe_tower_y".to_string(), ConfigValue::Float(100.0));
-        map.insert("prime_tower_width".to_string(), ConfigValue::Float(20.0));
-        map.insert("prime_volume".to_string(), ConfigValue::Float(10.0));
-        map.insert("line_width".to_string(), ConfigValue::Float(0.4));
-        map.insert("retract_length".to_string(), ConfigValue::Float(2.0));
-        map.insert(flag.to_string(), ConfigValue::Bool(true));
-        let cfg = ConfigView::from_declared(&map, map.keys().map(|k| k.as_str()));
-        let wt = WipeTower::from_config(&cfg).unwrap();
-
-        let mut layer = make_layer(0, 0.2, vec![tool_change(0, 0, 1)]);
-        layer.ordered_entities = vec![
-            make_extrusion_entity(0, ExtrusionRole::OuterWall, 10.0),
-            make_extrusion_entity(1, role.clone(), 200.0),
-        ];
-        let mut layers = vec![layer];
-        wt.process(&mut layers).unwrap();
-
-        let wipe_count = layers[0]
-            .ordered_entities
-            .iter()
-            .filter(|e| e.role == ExtrusionRole::WipeTower)
-            .count();
         assert_eq!(
-            wipe_count, 0,
-            "{flag}: 16 mm³ of {role:?} should fully absorb 10 mm³ purge"
+            tower_entities_after_one_change(role, Some(flag), 10.0, None),
+            25,
+            "{flag}: 16 mm^3 absorbs the 10 mm^3 purge down to the 15 mm^3 minimum"
         );
     }
+}
+
+/// Flush-into subtracts from the planned purge, then the minimum applies:
+/// `max(15, 70 - 16) = 54`.
+#[test]
+fn flush_into_subtracts_before_the_minimum_applies() {
+    assert_eq!(
+        tower_entities_after_one_change(
+            ExtrusionRole::SparseInfill,
+            Some("flush_into_infill"),
+            70.0,
+            None
+        ),
+        86
+    );
+}
+
+/// The minimum is per filament, indexed by the incoming tool, and a short list
+/// falls back to its first entry (canonical `ConfigOptionVector::get_at`). It
+/// applies with or without flush-into, and a zero minimum still visits the
+/// tower with a travel and a zero-length prime.
+#[test]
+fn minimal_purge_is_read_for_the_incoming_tool() {
+    let infill = || ExtrusionRole::SparseInfill;
+    let flush = Some("flush_into_infill");
+    assert_eq!(
+        tower_entities_after_one_change(infill(), flush, 10.0, Some(&[100.0, 4.0])),
+        8,
+        "tool 1 reads the second entry"
+    );
+    assert_eq!(
+        tower_entities_after_one_change(infill(), flush, 10.0, Some(&[4.0])),
+        8,
+        "a one-entry list covers every tool"
+    );
+    assert_eq!(
+        tower_entities_after_one_change(infill(), None, 10.0, None),
+        25,
+        "the default minimum raises a 10 mm^3 purge without flush-into"
+    );
+    assert_eq!(
+        tower_entities_after_one_change(infill(), flush, 10.0, Some(&[0.0])),
+        2,
+        "a zero minimum still visits the tower"
+    );
 }

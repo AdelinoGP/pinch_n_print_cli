@@ -251,6 +251,11 @@ is the authoritative catalog of their defaults and ranges.
 | `seam_position` | enum | `"aligned"` | — (values: nearest|rear|random|aligned|aligned_back) | — | `seam-placer` |
 | `staggered_inner_seams` | bool | `false` | — | — | `seam-placer` |
 | `seam_position` | enum | `"aligned"` | — (values: nearest|rear|random|aligned|aligned_back) | — | `seam-planner-default` |
+| `belt_printer` | bool | `—` | — | — | `skirt-brim` |
+| `belt_slice_rotation` | string | `—` | — (values: none|x|y|z) | — | `skirt-brim` |
+| `belt_slice_rotation_angle` | float | `—` | — | — | `skirt-brim` |
+| `belt_support_floor_offset` | float | `—` | — | — | `skirt-brim` |
+| `belt_z_shift` | float | `—` | — | — | `skirt-brim` |
 | `brim_object_gap` | float | `0.1` | [0.0, 2.0] | — | `skirt-brim` |
 | `brim_width` | float | `8.0` | [0.0, 30.0] | — | `skirt-brim` |
 | `initial_layer_print_height` | float | `0.2` | [0.01, 1.0] | — | `skirt-brim` |
@@ -282,6 +287,11 @@ is the authoritative catalog of their defaults and ranges.
 | `support_line_width` | float_or_percent | `0.0` | [0.0, 1000.0] | base `nozzle_diameter` | `traditional-support` |
 | `support_speed` | float | `50.0` | >= 1.0 | — | `traditional-support` |
 | `support_style` | enum | `"default"` | — (values: default|grid|snug|organic|tree_slim|tree_strong|tree_hybrid) | — | `traditional-support` |
+| `belt_printer` | bool | `—` | — | — | `traditional-support-planner` |
+| `belt_slice_rotation` | string | `—` | — (values: none|x|y|z) | — | `traditional-support-planner` |
+| `belt_slice_rotation_angle` | float | `—` | — | — | `traditional-support-planner` |
+| `belt_support_floor_offset` | float | `—` | — | — | `traditional-support-planner` |
+| `belt_z_shift` | float | `—` | — | — | `traditional-support-planner` |
 | `enable_support` | bool | `false` | — | — | `traditional-support-planner` |
 | `independent_support_layer_height` | bool | `true` | — | — | `traditional-support-planner` |
 | `line_width` | float | `0.4` | [0.0, 2.0] | — | `traditional-support-planner` |
@@ -307,6 +317,11 @@ is the authoritative catalog of their defaults and ranges.
 | `support_speed` | float | `50.0` | >= 1.0 | — | `tree-support` |
 | `tree_support_wall_count` | int | `1` | [0.0, 10.0] | — | `tree-support` |
 | `base_raft_layers` | int | `1` | [0.0, 20.0] | — | `tree-support-planner` |
+| `belt_printer` | bool | `—` | — | — | `tree-support-planner` |
+| `belt_slice_rotation` | string | `—` | — (values: none|x|y|z) | — | `tree-support-planner` |
+| `belt_slice_rotation_angle` | float | `—` | — | — | `tree-support-planner` |
+| `belt_support_floor_offset` | float | `—` | — | — | `tree-support-planner` |
+| `belt_z_shift` | float | `—` | — | — | `tree-support-planner` |
 | `enable_support` | bool | `false` | — | — | `tree-support-planner` |
 | `independent_support_layer_height` | bool | `true` | — | — | `tree-support-planner` |
 | `interface_raft_layers` | int | `0` | [0.0, 20.0] | — | `tree-support-planner` |
@@ -352,7 +367,17 @@ is the authoritative catalog of their defaults and ranges.
 | `wave_overhang_pattern` | string | `"smart"` | — | — | `wave-overhangs` |
 | `wave_overhang_perimeter_overlap` | float | `0.1` | [0.0, 5.0] | — | `wave-overhangs` |
 | `wave_overhang_print_speed` | float | `2.0` | [0.1, 300.0] | — | `wave-overhangs` |
+| `belt_printer` | bool | `—` | — | — | `wipe-tower` |
+| `belt_purge_tower_enabled` | bool | `—` | — | — | `wipe-tower` |
+| `belt_slice_rotation` | string | `—` | — (values: none|x|y|z) | — | `wipe-tower` |
+| `belt_slice_rotation_angle` | float | `—` | — | — | `wipe-tower` |
+| `belt_support_floor_offset` | float | `—` | — | — | `wipe-tower` |
+| `belt_z_shift` | float | `—` | — | — | `wipe-tower` |
 | `enable_prime_tower` | bool | `false` | — | — | `wipe-tower` |
+| `filament_minimal_purge_on_wipe_tower` | float-list | `—` | >= 0.0 | — | `wipe-tower` |
+| `flush_into_infill` | bool | `false` | — | — | `wipe-tower` |
+| `flush_into_objects` | bool | `false` | — | — | `wipe-tower` |
+| `flush_into_support` | bool | `false` | — | — | `wipe-tower` |
 | `flush_multiplier` | float | `0.3` | >= 0.0 | — | `wipe-tower` |
 | `flush_volumes_matrix` | float-list | `—` | — | — | `wipe-tower` |
 | `grab_length` | float | `0.0` | >= 0.0 | — | `wipe-tower` |
@@ -564,6 +589,7 @@ upstream or has no upstream equivalent.
 | `filament_max_volumetric_speed` | `machine-gcode-emit` | `0.0` | `2.0` |
 | `filament_max_volumetric_speed` | `resolved_config.rs::ResolvedConfig` | `0.0` | `2.0` |
 | `filter_out_gap_fill` | `classic-perimeters` | `0.5` | `0.0` |
+| `flush_into_support` | `wipe-tower` | `false` | `1.0` |
 | `infill_shift_step` | `rectilinear-infill` | `0.0` | `0.4` |
 | `inner_wall_speed` | `classic-perimeters` | `45.0` | `60.0` |
 | `internal_solid_infill_speed` | `rectilinear-infill` | `60.0` | `100.0` |

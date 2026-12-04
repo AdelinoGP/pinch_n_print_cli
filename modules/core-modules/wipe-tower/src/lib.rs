@@ -54,6 +54,9 @@ pub struct WipeTower {
     /// filament change; the purge volume for that change is reduced by the
     /// corresponding volume (canonical `grab_length`).
     grab_length: f32,
+    /// Per-filament floor on the tower purge, indexed by the incoming tool.
+    /// Never empty.
+    minimal_purge: Vec<f32>,
     /// Belt-printer floor plane in the slicing frame (`None` in Cartesian mode).
     belt_floor: Option<slicer_sdk::belt_floor::BeltFloor>,
     /// Absorb tool-change purge volume into sparse/internal infill of `to_tool`.
@@ -66,6 +69,10 @@ pub struct WipeTower {
     /// classic rectangular wipe tower.
     belt_purge_tower_enabled: bool,
 }
+
+/// Canonical OrcaSlicer default for `filament_minimal_purge_on_wipe_tower`
+/// (`PrintConfig.cpp`), in mm^3.
+const DEFAULT_MINIMAL_PURGE: f32 = 15.0;
 
 /// Canonical OrcaSlicer default for `flush_multiplier` (`PrintConfig.cpp`).
 const DEFAULT_FLUSH_MULTIPLIER: f32 = 0.3;
@@ -262,6 +269,12 @@ impl WipeTower {
             _ => 0.0,
         };
 
+        let minimal_purge: Vec<f32> =
+            match float_list_from_config(config, "filament_minimal_purge_on_wipe_tower") {
+                Some(raw) if !raw.is_empty() => raw.iter().map(|v| *v as f32).collect(),
+                _ => vec![DEFAULT_MINIMAL_PURGE],
+            };
+
         let belt_floor = slicer_sdk::belt_floor::BeltFloor::from_config(config)?;
         let flush_into_infill = config.get_bool("flush_into_infill").unwrap_or(false);
         let flush_into_support = config.get_bool("flush_into_support").unwrap_or(false);
@@ -279,6 +292,7 @@ impl WipeTower {
             flush_volumes,
             flush_multiplier,
             grab_length,
+            minimal_purge,
             belt_floor,
             flush_into_infill,
             flush_into_support,
@@ -322,7 +336,8 @@ impl WipeTower {
             let snapshot_entities = layers[layer_idx].ordered_entities.clone();
             for tc in &tool_changes {
                 let absorbed = self.absorbed_flush_volume(&snapshot_entities, tc, layer_height);
-                let effective_purge = (self.purge_volume_for(tc.from_tool, tc.to_tool) - absorbed).max(0.0);
+                let effective_purge =
+                    self.effective_purge_volume(tc.from_tool, tc.to_tool, absorbed);
                 let pairs = self.generate_purge_paths(
                     z,
                     layer_height,
@@ -370,7 +385,7 @@ impl WipeTower {
         if cross_section <= 0.0 {
             return 0.0;
         }
-        self.purge_volume_for(tc.from_tool, tc.to_tool) / cross_section
+        self.effective_purge_volume(tc.from_tool, tc.to_tool, 0.0) / cross_section
     }
 
     /// Largest [`purge_depth_for`](Self::purge_depth_for) any purge box in
@@ -479,9 +494,6 @@ impl WipeTower {
         _tc: &slicer_ir::ToolChange,
         purge_volume: f32,
     ) -> Vec<(ExtrusionPath3D, RegionKey)> {
-        if purge_volume <= 1e-4 {
-            return Vec::new();
-        }
         let cross_section = self.line_width * layer_height * self.tower_width;
         if cross_section <= 0.0 {
             return Vec::new();
@@ -687,9 +699,9 @@ impl WipeTower {
     ///   reads `get_at(0)` and `ToolOrdering::prepare_flush_matrices` indexes it
     ///   per nozzle. Per-tool config scoping is inventoried by ticket 118 and
     ///   is not available here; this matches the `WipeTower2` reading.
-    /// - **`filament_minimal_purge_on_wipe_tower`** (canonical's per-filament
-    ///   lower clamp on each entry) is Tier D per-filament config and is not in
-    ///   this tree; no clamp is applied.
+    /// - **`filament_minimal_purge_on_wipe_tower`** is not applied here but by
+    ///   [`effective_purge_volume`](Self::effective_purge_volume), after any
+    ///   flush-into volume has been taken off.
     /// - **`grab_length` is a scalar, not canonical's per-extruder `coFloats`**
     ///   (DEV-170). Canonical reads `grab_length.get_at(new_extruder_id)` at
     ///   both read sites; per-tool config scoping is inventoried by ticket 118
@@ -708,6 +720,25 @@ impl WipeTower {
         // reduce this length (canonical `GCode.cpp` toolchange path:
         // `wipe_volume = std::max(0.f, wipe_volume - grab_purge_volume)`).
         (base - self.grab_length * GRAB_CROSS_SECTION).max(0.0)
+    }
+
+    /// Smallest purge `tool` leaves on the tower: its entry in
+    /// `filament_minimal_purge_on_wipe_tower`, or the first entry when the list
+    /// is shorter (canonical `ConfigOptionVector::get_at`).
+    pub fn minimal_purge_for(&self, tool: u32) -> f32 {
+        self.minimal_purge
+            .get(tool as usize)
+            .or_else(|| self.minimal_purge.first())
+            .copied()
+            .unwrap_or(DEFAULT_MINIMAL_PURGE)
+    }
+
+    /// Volume the tower prints for a tool change once `absorbed` mm^3 went into
+    /// flush-into targets: `max(minimum, planned - absorbed)`. Canonical
+    /// `Print::_make_wipe_tower` (`Print.cpp`) holds the minimum back from
+    /// flush-into, and `WipeTower2` floors every tool change at it.
+    pub fn effective_purge_volume(&self, from_tool: u32, to_tool: u32, absorbed: f32) -> f32 {
+        (self.purge_volume_for(from_tool, to_tool) - absorbed).max(self.minimal_purge_for(to_tool))
     }
 
     /// Scale applied to `flush_volumes_matrix` entries.
@@ -818,7 +849,8 @@ impl FinalizationModule for WipeTower {
             for tc in &tool_changes {
                 let absorbed =
                     self.absorbed_flush_volume(view.ordered_entities(), tc, layer_height);
-                let effective_purge = (self.purge_volume_for(tc.from_tool, tc.to_tool) - absorbed).max(0.0);
+                let effective_purge =
+                    self.effective_purge_volume(tc.from_tool, tc.to_tool, absorbed);
                 let pairs = self.generate_purge_paths(
                     z,
                     layer_height,

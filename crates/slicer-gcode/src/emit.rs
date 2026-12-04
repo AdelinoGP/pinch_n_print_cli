@@ -1170,26 +1170,20 @@ impl DefaultGCodeEmitter {
                             .iter()
                             .any(|e| matches!(e.role, ExtrusionRole::WipeTower));
 
-                        let flush_into_active = [
-                            "flush_into_infill",
-                            "flush_into_support",
-                            "flush_into_objects",
-                            "belt_purge_tower_enabled",
-                        ]
-                        .iter()
-                        .any(|k| {
-                            matches!(
-                                self.resolved_config.extensions.get(*k),
-                                Some(slicer_ir::ConfigValue::Bool(true))
-                            )
-                        });
-                        let has_flush_target = flush_into_active
-                            && layer
-                                .ordered_entities
-                                .iter()
-                                .any(|e| e.tool_index == tc.to_tool);
+                        // The belt purge prism replaces the tower. Flush-into
+                        // does not: the module still visits the tower with at
+                        // least the minimal purge.
+                        let has_belt_purge_target = matches!(
+                            self.resolved_config
+                                .extensions
+                                .get("belt_purge_tower_enabled"),
+                            Some(slicer_ir::ConfigValue::Bool(true))
+                        ) && layer
+                            .ordered_entities
+                            .iter()
+                            .any(|e| e.tool_index == tc.to_tool);
 
-                        if !has_wipe_in_layer && !has_flush_target {
+                        if !has_wipe_in_layer && !has_belt_purge_target {
                             return Err(GCodeEmitError::MissingToolchangePurge {
                                 layer_index: layer.global_layer_index,
                                 tool_change_index: *tc_index,
