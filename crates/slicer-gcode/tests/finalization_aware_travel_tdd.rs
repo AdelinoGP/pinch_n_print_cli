@@ -7,14 +7,14 @@
 //! and WipeTower geometry, without modifying `ordered_entities`.
 //!
 //! Acceptance criteria:
-//! - AC1: Brim geometry changes first model travel transition
+//! - AC1: Skirt geometry changes first model travel transition
 //! - AC2: Wipe tower geometry included in travel reconciliation
 //! - AC3: No finalization geometry is a reconciliation no-op
 
 use slicer_gcode::reconcile_finalization_travel;
 use slicer_ir::{
     ExtrusionPath3D, ExtrusionRole, LayerCollectionIR, ObjectId, Point3WithWidth, PrintEntity,
-    RegionKey, SemVer, ToolChange, TravelRetract,
+    RegionKey, SemVer, ToolChange, TravelMove, TravelRetract,
 };
 use slicer_sdk::test_support::fixtures::extrusion_path3d_base;
 use slicer_sdk::test_support::fixtures::print_entity_base;
@@ -52,13 +52,14 @@ fn region_key(layer_index: u32, object_id: &str) -> RegionKey {
 }
 
 fn make_entity(
+    entity_id: u64,
     points: Vec<Point3WithWidth>,
     role: ExtrusionRole,
     layer_index: u32,
     object_id: &str,
 ) -> PrintEntity {
     PrintEntity {
-        entity_id: 1,
+        entity_id,
         path: ExtrusionPath3D {
             points,
             ..extrusion_path3d_base(role.clone())
@@ -85,15 +86,15 @@ fn empty_layer(index: u32, z: f32) -> LayerCollectionIR {
 }
 
 // ============================================================================
-// AC1: Brim geometry changes first model travel transition
+// AC1: Skirt geometry changes first model travel transition
 // ============================================================================
 
 #[test]
-fn brim_geometry_changes_first_model_travel_transition() {
+fn skirt_geometry_changes_first_model_travel_transition() {
     // Given a layer with [Skirt entity, Model entity] and no travel_moves,
     // when reconcile_finalization_travel runs,
     // then a TravelMove is added that routes from the skirt endpoint to the
-    // model entity's start point, keyed to the skirt entity's index.
+    // model entity's start point, anchored to the skirt entity's id.
 
     let skirt_end_x = 10.0_f32;
     let skirt_end_y = 10.0_f32;
@@ -102,12 +103,14 @@ fn brim_geometry_changes_first_model_travel_transition() {
     let z = 0.2_f32;
 
     let skirt = make_entity(
+        11,
         vec![point3(5.0, 5.0, z), point3(skirt_end_x, skirt_end_y, z)],
         ExtrusionRole::Skirt,
         0,
         "skirt-obj",
     );
     let model = make_entity(
+        12,
         vec![
             point3(model_start_x, model_start_y, z),
             point3(60.0, 60.0, z),
@@ -128,43 +131,16 @@ fn brim_geometry_changes_first_model_travel_transition() {
 
     reconcile_finalization_travel(&mut layer, None);
 
-    // After reconciliation: at least one travel_move routing from skirt to model
-    assert!(
-        !layer.travel_moves.is_empty(),
-        "reconciliation must add at least one travel_move when skirt entities precede model entities"
-    );
-
-    // The travel move must be anchored after the skirt entity (entity_id=1)
-    let skirt_travel: Vec<_> = layer
-        .travel_moves
-        .iter()
-        .filter(|tm| tm.entity_id == 1u64)
-        .collect();
-    assert!(
-        !skirt_travel.is_empty(),
-        "a travel_move must be anchored after the skirt entity (entity_id=1)"
-    );
-
-    // The travel move must target the model entity's start position
-    let target_move = skirt_travel
-        .iter()
-        .find(|tm| tm.x.is_some() && tm.y.is_some());
-    assert!(
-        target_move.is_some(),
-        "travel_move must have x and y targeting model start"
-    );
-    let tm = target_move.unwrap();
-    assert!(
-        (tm.x.unwrap() - model_start_x).abs() < 0.01,
-        "travel_move x must target model start x={}, got {:?}",
-        model_start_x,
-        tm.x
-    );
-    assert!(
-        (tm.y.unwrap() - model_start_y).abs() < 0.01,
-        "travel_move y must target model start y={}, got {:?}",
-        model_start_y,
-        tm.y
+    // Exactly one travel: anchored after the skirt entity (id 11), targeting
+    // the model entity's start.
+    assert_eq!(
+        layer.travel_moves,
+        vec![TravelMove {
+            entity_id: 11,
+            x: Some(model_start_x),
+            y: Some(model_start_y),
+            ..Default::default()
+        }],
     );
 
     // ordered_entities must be unchanged
@@ -201,18 +177,21 @@ fn wipe_tower_geometry_is_included_in_travel_reconciliation() {
     let z = 0.2_f32;
 
     let model1 = make_entity(
+        11,
         vec![point3(10.0, 10.0, z), point3(20.0, 20.0, z)],
         ExtrusionRole::OuterWall,
         0,
         "obj1",
     );
     let wipe_tower = make_entity(
+        12,
         vec![point3(wipe_x, wipe_y, z), point3(110.0, 100.0, z)],
         ExtrusionRole::WipeTower,
         0,
         "wipe",
     );
     let model2 = make_entity(
+        13,
         vec![point3(30.0, 30.0, z), point3(40.0, 40.0, z)],
         ExtrusionRole::OuterWall,
         0,
@@ -256,36 +235,16 @@ fn wipe_tower_geometry_is_included_in_travel_reconciliation() {
 
     reconcile_finalization_travel(&mut layer, None);
 
-    // After reconciliation: travel_moves must exist routing to/from wipe tower
-    assert!(
-        !layer.travel_moves.is_empty(),
-        "reconciliation must add travel_moves when wipe tower entities exist"
-    );
-
-    // At least one travel move must target the wipe tower start position
-    let wipe_travel: Vec<_> = layer
-        .travel_moves
-        .iter()
-        .filter(|tm| {
-            tm.x.is_some_and(|x| (x - wipe_x).abs() < 0.01)
-                && tm.y.is_some_and(|y| (y - wipe_y).abs() < 0.01)
-        })
-        .collect();
-    assert!(
-        !wipe_travel.is_empty(),
-        "at least one travel_move must target the wipe tower start ({}, {}), travel_moves: {:?}",
-        wipe_x,
-        wipe_y,
-        layer.travel_moves
-    );
-
-    // The wipe-tower travel move must be anchored between the entity before
-    // the wipe tower (entity_id=1, which is model1 at index 0).
-    let wipe_detour = wipe_travel[0];
-    assert!(
-        wipe_detour.entity_id == 1u64,
-        "wipe-tower detour must be anchored after model1 (entity_id=1, before wipe tower), got entity_id={}",
-        wipe_detour.entity_id
+    // Exactly one travel: the wipe-tower detour, targeting the tower start and
+    // anchored after the entity preceding the tower (model1, id 11).
+    assert_eq!(
+        layer.travel_moves,
+        vec![TravelMove {
+            entity_id: 11,
+            x: Some(wipe_x),
+            y: Some(wipe_y),
+            ..Default::default()
+        }],
     );
 
     // Retract/unretract pairing from packet 15 must be preserved unchanged.
@@ -331,12 +290,14 @@ fn no_finalization_geometry_is_a_reconciliation_no_op() {
     // then travel_moves and retracts are identical to before.
 
     let model = make_entity(
+        11,
         vec![point3(10.0, 10.0, 0.2), point3(20.0, 20.0, 0.2)],
         ExtrusionRole::OuterWall,
         0,
         "obj1",
     );
     let model2 = make_entity(
+        12,
         vec![point3(30.0, 30.0, 0.2), point3(40.0, 40.0, 0.2)],
         ExtrusionRole::InnerWall,
         0,
@@ -362,71 +323,20 @@ fn no_finalization_geometry_is_a_reconciliation_no_op() {
         pre_retract_count,
         "retracts must be unchanged when no finalization geometry exists"
     );
-    assert!(
-        layer.travel_moves.is_empty(),
-        "travel_moves must remain empty for no-op case"
-    );
-    assert!(
-        layer.retracts.is_empty(),
-        "retracts must remain empty for no-op case"
-    );
 }
 
 // ============================================================================
 // Negative regression: reconciliation preserves entity order
 // ============================================================================
 
-#[test]
-fn reconciliation_preserves_model_extrusion_entity_order() {
-    // Given a layer with [Skirt, ModelWall1, WipeTower, ModelWall2, InnerWall],
-    // when reconcile_finalization_travel runs,
-    // then ordered_entities is identical in length, roles, topo_orders, and
-    // first-point content.  This proves the reconciliation pass never reorders
-    // model extrusion entities.
-
-    let z = 0.2_f32;
-
-    let skirt = make_entity(
-        vec![point3(0.0, 0.0, z), point3(5.0, 5.0, z)],
-        ExtrusionRole::Skirt,
-        0,
-        "skirt-obj",
-    );
-    let mut model_wall1 = make_entity(
-        vec![point3(10.0, 10.0, z), point3(20.0, 20.0, z)],
-        ExtrusionRole::OuterWall,
-        0,
-        "model-obj",
-    );
-    model_wall1.topo_order = 1;
-
-    let mut wipe_tower = make_entity(
-        vec![point3(100.0, 100.0, z), point3(110.0, 100.0, z)],
-        ExtrusionRole::WipeTower,
-        0,
-        "wipe",
-    );
-    wipe_tower.topo_order = 2;
-
-    let mut model_wall2 = make_entity(
-        vec![point3(30.0, 30.0, z), point3(40.0, 40.0, z)],
-        ExtrusionRole::OuterWall,
-        0,
-        "model-obj",
-    );
-    model_wall2.topo_order = 3;
-
-    let mut inner_wall = make_entity(
-        vec![point3(50.0, 50.0, z), point3(60.0, 60.0, z)],
-        ExtrusionRole::InnerWall,
-        0,
-        "model-obj",
-    );
-    inner_wall.topo_order = 4;
-
-    let mut layer = empty_layer(0, z);
-    layer.ordered_entities = vec![skirt, model_wall1, wipe_tower, model_wall2, inner_wall];
-
+/// Run reconciliation over `layer`; assert that it appended exactly
+/// `expected_travels` (`(anchor entity_id, x, y)`, in anchor order) and that
+/// `ordered_entities` keeps its length, roles, `topo_order`s and first points.
+fn assert_reconciliation_preserves_entity_order(
+    mut layer: LayerCollectionIR,
+    expected_travels: &[(u64, f32, f32)],
+    fixture: &str,
+) {
     // Snapshot pre-reconciliation state
     let pre_roles: Vec<_> = layer
         .ordered_entities
@@ -447,11 +357,26 @@ fn reconciliation_preserves_model_extrusion_entity_order() {
 
     reconcile_finalization_travel(&mut layer, None);
 
+    // Witness that the pass acted on this fixture.
+    let travels: Vec<_> = layer
+        .travel_moves
+        .iter()
+        .map(|tm| (tm.entity_id, tm.x, tm.y))
+        .collect();
+    let expected: Vec<_> = expected_travels
+        .iter()
+        .map(|&(id, x, y)| (id, Some(x), Some(y)))
+        .collect();
+    assert_eq!(
+        travels, expected,
+        "{fixture}: reconciliation must add these travel moves"
+    );
+
     // Length must be unchanged
     assert_eq!(
         layer.ordered_entities.len(),
         pre_len,
-        "ordered_entities length must not change after reconciliation"
+        "{fixture}: ordered_entities length must not change after reconciliation"
     );
 
     // Roles must be in the same order
@@ -462,7 +387,7 @@ fn reconciliation_preserves_model_extrusion_entity_order() {
         .collect();
     assert_eq!(
         post_roles, pre_roles,
-        "entity roles must remain in the same order after reconciliation"
+        "{fixture}: entity roles must remain in the same order after reconciliation"
     );
 
     // Topo_orders must be in the same order
@@ -473,7 +398,7 @@ fn reconciliation_preserves_model_extrusion_entity_order() {
         .collect();
     assert_eq!(
         post_topo, pre_topo,
-        "entity topo_orders must remain in the same order after reconciliation"
+        "{fixture}: entity topo_orders must remain in the same order after reconciliation"
     );
 
     // First points must match (proves content wasn't swapped)
@@ -484,26 +409,86 @@ fn reconciliation_preserves_model_extrusion_entity_order() {
         .collect();
     assert_eq!(
         post_first_points, pre_first_points,
-        "entity first-point content must remain unchanged after reconciliation"
+        "{fixture}: entity first-point content must remain unchanged after reconciliation"
     );
 }
 
 #[test]
-fn reconciliation_preserves_model_extrusion_entity_order_with_wipe_tower() {
-    // Specifically verifies that the presence of a WipeTower entity does NOT
-    // cause model extrusion entities to be reordered.  The wipe tower sits
-    // between two model entities; reconciliation must leave the ordering
-    // untouched while adding travel_moves that route through the tower.
+fn reconciliation_preserves_model_extrusion_entity_order() {
+    // Given a layer with [Skirt, ModelWall1, WipeTower, ModelWall2, InnerWall]
+    // (and a second [OuterWall, WipeTower, OuterWall] fixture below),
+    // when reconcile_finalization_travel runs,
+    // then ordered_entities is identical in length, roles, topo_orders, and
+    // first-point content.  This proves the reconciliation pass never reorders
+    // model extrusion entities.
 
     let z = 0.2_f32;
 
+    let skirt = make_entity(
+        11,
+        vec![point3(0.0, 0.0, z), point3(5.0, 5.0, z)],
+        ExtrusionRole::Skirt,
+        0,
+        "skirt-obj",
+    );
+    let mut model_wall1 = make_entity(
+        12,
+        vec![point3(10.0, 10.0, z), point3(20.0, 20.0, z)],
+        ExtrusionRole::OuterWall,
+        0,
+        "model-obj",
+    );
+    model_wall1.topo_order = 1;
+
+    let mut wipe_tower = make_entity(
+        13,
+        vec![point3(100.0, 100.0, z), point3(110.0, 100.0, z)],
+        ExtrusionRole::WipeTower,
+        0,
+        "wipe",
+    );
+    wipe_tower.topo_order = 2;
+
+    let mut model_wall2 = make_entity(
+        14,
+        vec![point3(30.0, 30.0, z), point3(40.0, 40.0, z)],
+        ExtrusionRole::OuterWall,
+        0,
+        "model-obj",
+    );
+    model_wall2.topo_order = 3;
+
+    let mut inner_wall = make_entity(
+        15,
+        vec![point3(50.0, 50.0, z), point3(60.0, 60.0, z)],
+        ExtrusionRole::InnerWall,
+        0,
+        "model-obj",
+    );
+    inner_wall.topo_order = 4;
+
+    let mut layer = empty_layer(0, z);
+    layer.ordered_entities = vec![skirt, model_wall1, wipe_tower, model_wall2, inner_wall];
+
+    // Skirt (id 11) -> first model start, then wall1 (id 12, preceding the
+    // tower) -> tower start.
+    assert_reconciliation_preserves_entity_order(
+        layer,
+        &[(11, 10.0, 10.0), (12, 100.0, 100.0)],
+        "skirt + tower + inner wall",
+    );
+
+    // Second fixture: a WipeTower entity sitting directly between two model
+    // walls must not cause the model extrusion entities to be reordered.
     let model1 = make_entity(
+        21,
         vec![point3(10.0, 10.0, z), point3(20.0, 20.0, z)],
         ExtrusionRole::OuterWall,
         0,
         "model-obj",
     );
     let mut wipe_tower = make_entity(
+        22,
         vec![point3(100.0, 100.0, z), point3(110.0, 100.0, z)],
         ExtrusionRole::WipeTower,
         0,
@@ -512,6 +497,7 @@ fn reconciliation_preserves_model_extrusion_entity_order_with_wipe_tower() {
     wipe_tower.topo_order = 1;
 
     let mut model2 = make_entity(
+        23,
         vec![point3(30.0, 30.0, z), point3(40.0, 40.0, z)],
         ExtrusionRole::OuterWall,
         0,
@@ -522,63 +508,10 @@ fn reconciliation_preserves_model_extrusion_entity_order_with_wipe_tower() {
     let mut layer = empty_layer(0, z);
     layer.ordered_entities = vec![model1, wipe_tower, model2];
 
-    // Snapshot
-    let pre_len = layer.ordered_entities.len();
-    let pre_roles: Vec<_> = layer
-        .ordered_entities
-        .iter()
-        .map(|e| e.role.clone())
-        .collect();
-    let pre_topo: Vec<_> = layer
-        .ordered_entities
-        .iter()
-        .map(|e| e.topo_order)
-        .collect();
-    let pre_first_points: Vec<_> = layer
-        .ordered_entities
-        .iter()
-        .map(|e| (e.path.points[0].x, e.path.points[0].y))
-        .collect();
-
-    reconcile_finalization_travel(&mut layer, None);
-
-    // Length unchanged
-    assert_eq!(
-        layer.ordered_entities.len(),
-        pre_len,
-        "ordered_entities length must not change with wipe tower present"
-    );
-
-    // Roles unchanged
-    let post_roles: Vec<_> = layer
-        .ordered_entities
-        .iter()
-        .map(|e| e.role.clone())
-        .collect();
-    assert_eq!(
-        post_roles, pre_roles,
-        "entity roles must not change when wipe tower is present"
-    );
-
-    // Topo_orders unchanged
-    let post_topo: Vec<_> = layer
-        .ordered_entities
-        .iter()
-        .map(|e| e.topo_order)
-        .collect();
-    assert_eq!(
-        post_topo, pre_topo,
-        "entity topo_orders must not change when wipe tower is present"
-    );
-
-    // First points unchanged
-    let post_first_points: Vec<_> = layer
-        .ordered_entities
-        .iter()
-        .map(|e| (e.path.points[0].x, e.path.points[0].y))
-        .collect();
-    assert_eq!(
-        post_first_points, pre_first_points,
-        "entity content must not change when wipe tower is present"
+    // No skirt: only the detour from the wall preceding the tower (id 21).
+    assert_reconciliation_preserves_entity_order(
+        layer,
+        &[(21, 100.0, 100.0)],
+        "tower between two walls",
     );
 }

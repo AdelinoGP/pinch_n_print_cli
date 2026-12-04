@@ -610,11 +610,6 @@ impl DefaultGCodeEmitter {
         }
         Ok(f_value)
     }
-
-    /// Returns the slicer version string.
-    pub fn slicer_version(&self) -> &str {
-        &self.slicer_version
-    }
 }
 
 /// Returns true if two extrusion roles are functionally equal for ;TYPE: labeling.
@@ -1349,7 +1344,9 @@ impl DefaultGCodeEmitter {
             ];
             gcode_ir.commands.splice(
                 0..0,
-                header.into_iter().map(|text| GCodeCommand::Comment { text }),
+                header
+                    .into_iter()
+                    .map(|text| GCodeCommand::Comment { text }),
             );
             let [xmax, ymax] = slicer_ir::belt::bed_max_xy(&self.resolved_config.printable_area);
             slicer_ir::belt::apply_to_gcode(
@@ -1614,21 +1611,6 @@ mod tests {
     use super::*;
     use slicer_sdk::test_support::fixtures::print_entity_base;
 
-    #[test]
-    fn default_gcode_emitter_stores_slicer_version() {
-        let emitter = DefaultGCodeEmitter::new("1.0.0-test".to_string());
-        assert_eq!(emitter.slicer_version(), "1.0.0-test");
-    }
-
-    #[test]
-    fn base_interface_role_maps_to_support_interface_marker() {
-        assert_eq!(
-            orca_type_label(&ExtrusionRole::SupportBaseInterface),
-            ";TYPE:Support interface"
-        );
-        assert_eq!(ExtrusionRole::SupportBaseInterface.default_priority(), 5250);
-    }
-
     // ── apply_cross_layer_tool_rotation regression tests (packet 58 tool-rotation scheduling contract (iii)) ──
     //
     // The function rotates each layer's first cluster to match the previous
@@ -1692,36 +1674,27 @@ mod tests {
         }
     }
 
+    /// A locked block spanning two tools moves as one: when the tool-1 cluster
+    /// rotates to the front, the tool-2 entity locked to it comes along, giving
+    /// [1, 2, 0] rather than the cluster-only [1, 0, 2].
     #[test]
     fn order_lock_tool_rotation_preserves_block() {
-        let layer0 = layer_with_tools(0, &[0, 1]);
-        let mut layer1 = layer_with_tools(1, &[0, 1, 1, 2]);
+        let layer0 = layer_with_tools(0, &[0, 1]); // ends on tool 1
+        let mut layer1 = layer_with_tools(1, &[0, 1, 2]);
         layer1.ordered_entities[1].path.order_lock = Some(9);
         layer1.ordered_entities[2].path.order_lock = Some(9);
-        let locked_ids = [
-            layer1.ordered_entities[1].entity_id,
-            layer1.ordered_entities[2].entity_id,
-        ];
+        // ADR-0062: a lock tag binds paths within one (layer, object, region).
+        layer1.ordered_entities[2].region_key = layer1.ordered_entities[1].region_key.clone();
         let mut layers = vec![layer0, layer1];
 
         apply_cross_layer_tool_rotation(&mut layers);
 
-        let positions: Vec<_> = layers[1]
+        let order: Vec<(u32, u64)> = layers[1]
             .ordered_entities
             .iter()
-            .enumerate()
-            .filter_map(|(index, entity)| locked_ids.contains(&entity.entity_id).then_some(index))
+            .map(|e| (e.tool_index, e.entity_id))
             .collect();
-        assert_eq!(positions.len(), 2);
-        assert_eq!(positions[1], positions[0] + 1);
-        assert_eq!(
-            layers[1].ordered_entities[positions[0]].entity_id,
-            locked_ids[0]
-        );
-        assert_eq!(
-            layers[1].ordered_entities[positions[1]].entity_id,
-            locked_ids[1]
-        );
+        assert_eq!(order, vec![(1, 2), (2, 3), (0, 1)]);
     }
 
     /// Part C: a `tool_config:<idx>:retract_length` override is applied at emit
@@ -1758,10 +1731,9 @@ mod tests {
     /// Empty layer list and single-layer input must not panic or rotate.
     #[test]
     fn apply_cross_layer_tool_rotation_handles_empty_and_singleton() {
-        // Empty: no-op.
+        // Empty: must return without panicking.
         let mut empty: Vec<slicer_ir::LayerCollectionIR> = Vec::new();
         apply_cross_layer_tool_rotation(&mut empty);
-        assert!(empty.is_empty());
 
         // Singleton: nothing to rotate against; layer left intact.
         let original = layer_with_tools(0, &[0, 0, 1, 1]);

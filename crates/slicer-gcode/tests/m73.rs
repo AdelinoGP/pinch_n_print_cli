@@ -87,6 +87,10 @@ fn stealth_q_s_mirrors_p_r() {
     inject_m73(&mut ir, &[0.0, 20.0, 45.0, 120.0, 210.0, 300.0, 600.0]);
 
     let lines = m73_lines(&ir);
+    // Total 600 s over `;LAYER_CHANGE` markers at elapsed 0, 120 and 300 s: the
+    // start pair, one pair for each of the 120 s and 300 s boundaries (the 0 s
+    // boundary repeats the start values), and the end pair.
+    assert_eq!(lines.len(), 8, "expected four M73 P/Q pairs: {lines:?}");
     for pair in lines.as_chunks::<2>().0 {
         let p = pair[0].strip_prefix("M73 P").unwrap();
         let q = pair[1].strip_prefix("M73 Q").unwrap();
@@ -131,19 +135,9 @@ fn filament_stats_block_prices_each_tool_with_its_own_density() {
     );
 }
 
-/// A shorter list than the tool count falls back to the first entry, so a
+/// Pins the whole comment block for two tools priced from a one-entry density
+/// list. A shorter list than the tool count falls back to the first entry, so a
 /// single-filament config still prices every tool instead of dropping it.
-#[test]
-fn filament_stats_block_falls_back_to_first_density_for_missing_tools() {
-    let estimate = two_tool_estimate();
-    let commands = filament_stats_comment_block(&estimate, &[1.24]);
-    let lines = raw_texts(&commands);
-    assert!(
-        lines.contains(&"; filament used [g] = 2.98, 1.49"),
-        "tool 1 must fall back to filament 0's density: {lines:?}"
-    );
-}
-
 #[test]
 fn filament_stats_block_two_tools_with_density() {
     let estimate = two_tool_estimate();
@@ -175,5 +169,4 @@ fn filament_g_line_omitted_without_density() {
             "; estimated printing time (normal mode) = 1h 2m 5s",
         ]
     );
-    assert!(!lines.iter().any(|line| line.contains("filament used [g]")));
 }

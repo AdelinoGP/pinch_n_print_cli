@@ -111,8 +111,15 @@ fn parse_thumbnails_key_trims_whitespace() {
 
 // ---- packet 173 Step 2: Orca-parseable per-entry wire framing ----
 
+/// Pins the base64 encoder behind the framed bodies, then the framing itself.
 #[test]
 fn serialize_thumbnail_block_single_png_entry_framing() {
+    // RFC 4648 §10 vectors through the public re-export that produces the
+    // framed bodies: unpadded, two-pad and one-pad.
+    assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+    assert_eq!(encode_base64(b"foob"), "Zm9vYg==");
+    assert_eq!(encode_base64(b"fooba"), "Zm9vYmE=");
+
     let body = "A".repeat(78);
     let len = body.len();
     let entry = RenderedThumbnail {
@@ -177,9 +184,6 @@ fn serialize_thumbnail_block_78_col_wrap() {
         b64_lines,
         vec!["A".repeat(78), "A".repeat(78), "A".repeat(44)]
     );
-    for l in &b64_lines {
-        assert!(l.len() <= 78, "line exceeds 78: len {}", l.len());
-    }
 }
 
 #[test]
@@ -235,21 +239,6 @@ fn serialize_thumbnail_block_empty_entries_emits_just_sentinels() {
     );
 }
 
-#[test]
-fn rendered_thumbnail_format_tag_png() {
-    let entry = RenderedThumbnail {
-        format: ThumbnailFormat::Png,
-        width: 48,
-        height: 48,
-        body: ThumbnailBody::Base64(encode_base64(&[0u8; 3])),
-    };
-    let out = serialize_thumbnail_block(&[entry]);
-    assert!(
-        out.contains("; thumbnail begin 48x48 "),
-        "begin line must use Png tag: {out:?}"
-    );
-}
-
 // ---- packet 173 Step 3: multi-format renderer + ColPic codec ----
 
 #[test]
@@ -291,16 +280,41 @@ fn colpic_512_cap_aspect_preserved() {
         capped, small_enc,
         "512-capped wide image should encode differently from a 256x64 image"
     );
-    assert!(
-        !capped.is_empty(),
-        "colpic output must be non-empty after cap"
-    );
+}
+
+/// Payload bytes of a ColPic comment string: the `;gimage:`/`;simage:` payloads
+/// concatenated and unpacked as the inverse of canonical `ColPic_EncodeStr`
+/// (`Thumbnails.cpp`: each char is a 6-bit group offset by 48, with `\` written
+/// as `~`), with the zero padding stripped.
+fn colpic_payload_bytes(encoded: &str) -> Vec<u8> {
+    let sextets: Vec<u32> = encoded
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix(";gimage:")
+                .or_else(|| line.strip_prefix(";simage:"))
+        })
+        .flat_map(str::bytes)
+        .map(|c| u32::from(if c == b'~' { b'\\' } else { c } - 48))
+        .collect();
+    let (groups, rest) = sextets.as_chunks::<4>();
+    assert!(rest.is_empty(), "ColPic payload must be 4-char groups");
+    let mut bytes = Vec::new();
+    for group in groups {
+        let word = group.iter().fold(0_u32, |acc, &s| (acc << 6) | s);
+        bytes.extend_from_slice(&word.to_be_bytes()[1..]);
+    }
+    while bytes.last() == Some(&0) {
+        bytes.pop();
+    }
+    bytes
 }
 
 /// AC-4 pure-output proof: a 1024x256 image and a 512x128 image with the same
 /// uniform color must produce byte-identical ColPic output, because the cap
-/// resizes the 1024x256 source down to 512x128 before encoding. If they differ,
-/// the cap didn't fire.
+/// resizes the 1024x256 source down to 512x128 before encoding. The pixel count
+/// is checked against the canonical run-length format (`Byte8bitEncode`,
+/// `Thumbnails.cpp`): 512 * 128 = 65536 = 257 runs of 255 (`00 FF`) plus one
+/// run of 1 (`20`), all of palette index 0.
 #[test]
 fn colpic_512_cap_dims() {
     let wide = solid_rgba(1024, 256, 10, 20, 30);
@@ -313,6 +327,18 @@ fn colpic_512_cap_dims() {
     assert_eq!(
         wide_enc, capped_enc,
         "1024x256 (capped) and 512x128 (same color) must encode identically"
+    );
+
+    // The run stream is the tail of the payload.
+    let mut runs = [0x00, 0xFF].repeat(257);
+    runs.push(0x20);
+    let bytes = colpic_payload_bytes(&wide_enc);
+    let before = bytes
+        .strip_suffix(runs.as_slice())
+        .expect("payload must end with the 65536-pixel run stream");
+    assert!(
+        !before.ends_with(&[0x00, 0xFF]),
+        "payload encodes more than 65536 pixels"
     );
 }
 
@@ -436,64 +462,45 @@ fn no_reflip_qoi() {
 
 /// AC-6: ColPic must not vertically flip.
 ///
-/// The ColPic codec derives its palette per-image, sorts it by quantity
-/// descending, and RLE-emits palette indices. An exact reverse of rows where
-/// every color has the SAME quantity re-encodes to the SAME bytes (the codec
-/// is symmetric for that case), so a naive flip test would pass even under a
-/// flip. To make orientation observable we use a top-down gradient whose TOP
-/// color (red) recurs in the first two rows, while green/blue/yellow each
-/// appear once below it. The double red makes the run sequence non-palindromic
-/// under the quantity-sort, so a vertical flip changes both the palette
-/// first-occurrence order and the run sequence — a non-flipping encoder MUST
-/// emit a different string than the flipped version.
+/// The oracle reads row order from the run-length stream of canonical
+/// `Byte8bitEncode` (`Thumbnails.cpp`): pixels run row-major from the first
+/// source row; a run of up to 6 is one byte `(len << 5) | index`, a longer run
+/// is `index, len`. Palette indices are ordered by pixel count, and the three
+/// counts differ (red 12, green 8, blue 4), so red = 0, green = 1, blue = 2.
+// test-quality: determinism pin — the repeated `encode_colpic(&top_down)` claims
+// stability only; orientation is checked against the hand-derived run streams.
 #[test]
 fn no_reflip_colpic() {
-    let w = 4u32;
-    let h = 5u32;
+    const R: [u8; 4] = [255, 0, 0, 255];
+    const G: [u8; 4] = [0, 255, 0, 255];
+    const B: [u8; 4] = [0, 0, 255, 255];
+    let rows_top_down: [[[u8; 4]; 8]; 3] =
+        [[R; 8], [R, R, R, R, G, G, G, G], [G, G, G, G, B, B, B, B]];
+    let image_of = |rows: &[[[u8; 4]; 8]; 3]| {
+        image::RgbaImage::from_fn(8, 3, |x, y| image::Rgba(rows[y as usize][x as usize]))
+    };
+    let top_down = image_of(&rows_top_down);
+    let mut rows_bottom_up = rows_top_down;
+    rows_bottom_up.reverse();
 
-    // Top-down gradient: red at the top (two rows), then green, blue, yellow.
-    // Four distinct colors; red is the most-quantized (top) color.
-    let rows_top_down = [
-        (255, 0, 0, 255),   // red (top, row 0)
-        (255, 0, 0, 255),   // red (row 1)
-        (0, 255, 0, 255),   // green
-        (0, 0, 255, 255),   // blue
-        (255, 255, 0, 255), // yellow
-    ];
-    let mut top_down = image::RgbaImage::new(w, h);
-    for y in 0..h {
-        for x in 0..w {
-            let (r, g, b, a) = rows_top_down[y as usize];
-            top_down.put_pixel(x, y, image::Rgba([r, g, b, a]));
-        }
-    }
     let td_enc = encode_colpic(&top_down).unwrap();
+    let bu_enc = encode_colpic(&image_of(&rows_bottom_up)).unwrap();
 
-    // Bottom-up = exact vertical flip of the top-down gradient (reverse rows):
-    // yellow, blue, green, red, red.
-    let mut bottom_up = image::RgbaImage::new(w, h);
-    for y in 0..h {
-        for x in 0..w {
-            let (r, g, b, a) = rows_top_down[(h - 1 - y) as usize];
-            bottom_up.put_pixel(x, y, image::Rgba([r, g, b, a]));
-        }
-    }
-    let bu_enc = encode_colpic(&bottom_up).unwrap();
-
+    // Top-down: red x12, green x8, blue x4.
+    let td_runs: &[u8] = &[0x00, 12, 0x01, 8, 0x82];
+    // Flipped rows: green x4, blue x4, red x4, green x4, red x8.
+    let bu_runs: &[u8] = &[0x81, 0x82, 0x80, 0x81, 0x00, 8];
+    let td_bytes = colpic_payload_bytes(&td_enc);
     assert!(
-        !td_enc.is_empty(),
-        "ColPic output must be non-empty for a gradient"
+        td_bytes.ends_with(td_runs),
+        "first source row must be encoded first: {td_bytes:02X?}"
     );
-    // Orientation-sensitive: the double-red top row makes the flip change the
-    // encoded run sequence, so a non-flipping encoder MUST emit a different
-    // string than the flipped version. Identical output would mean the encoder
-    // is orientation-blind (flipped).
-    assert_ne!(
-        td_enc, bu_enc,
-        "ColPic encoding is NOT orientation-sensitive — a flip would collapse \
-         the top-down gradient and its vertical flip to identical output"
+    let bu_bytes = colpic_payload_bytes(&bu_enc);
+    assert!(
+        bu_bytes.ends_with(bu_runs),
+        "first source row must be encoded first: {bu_bytes:02X?}"
     );
-    // Deterministic, order-sensitive: re-encoding the same image is stable.
+
     assert_eq!(
         td_enc,
         encode_colpic(&top_down).unwrap(),
@@ -620,14 +627,5 @@ fn btt_tft_no_vertical_flip() {
     assert_eq!(
         out, ";00020002\r\n;F800F800\r\n;001F001F\r\n",
         "no-flip BTT_TFT frame mismatch: {out:?}"
-    );
-    // Red row must appear before the blue row (source order, not flipped).
-    let red = ";F800F800\r\n";
-    let blue = ";001F001F\r\n";
-    let red_pos = out.find(red).expect("red row missing");
-    let blue_pos = out.find(blue).expect("blue row missing");
-    assert!(
-        red_pos < blue_pos,
-        "red (top) row must precede blue (bottom) row; order flipped: {out:?}"
     );
 }

@@ -1,6 +1,6 @@
 ---
 packet: test-quality-remediation_17_gcode
-status: draft
+status: implemented
 backlog_source: docs/specs/test-quality-remediation-plan.md (§5.4; queue row #17; gcode/DUP-GCODE, gcode/EMISSION, gcode/§2 twin)
 ---
 
@@ -178,3 +178,25 @@ All commands run from the workspace root after `set -o pipefail; mkdir -p target
 - [FWD] Gap, recorded and not fixed: `DefaultGCodeEmitter::slicer_version` has no non-test caller. After this packet no test calls it directly, and its value is covered only through `GCodeIR` metadata. Whether to keep the public getter is a production API decision, not this packet's.
 - [FWD] If the 260-point zigzag in `rejects_stale_f_window` emits 200 `Move`s or fewer under `p189_no_simplification_config()`, increase the point count. Never lower the `> 200` threshold.
 - [FWD] Gate calibration, for row #28: `check-test-quality --report` reports 0 findings on HEAD for the two scaffolding negatives in `gcode_feedrate_emission_tdd.rs`. The mechanical rules do not detect a predicate run over test-built input.
+- [FWD] Production defect, confirmed and not fixed: `colpic_encode` (`crates/slicer-gcode/src/thumbnail_colpic.rs`) emits only the run-length stream, with no `ColPicHead3` header and no palette. Canonical `ColPicEncode` (`Thumbnails.cpp`) writes both. A real `pnp_cli slice` showed payloads without the header mark. That firmware cannot decode them is an inference; no decoder was tested. Related divergences: a leading `0xE0` run, ignored alpha, 256-character chunk lines, and `;gimage:` / `;simage:` chosen per chunk, where canonical `export_thumbnails_to_file` chooses per thumbnail.
+- [FWD] Production defect, confirmed and not fixed: `reconcile_finalization_travel` matches `Skirt` and `WipeTower` only, although its docs say Skirt/Brim. With a brim and no skirt no travel is added, and the brim-to-model move runs at the destination entity's print feedrate. Adding `Brim` to both filters alone would drop the current skirt-to-brim travel.
+- [FWD] Production defect, confirmed and not fixed: `retraction_speed` (mm/s) reaches `GCodeCommand::Retract` / `Unretract` unchanged through `emit_from_reconciled_layers` (`crates/slicer-gcode/src/emit.rs`), and the serializer prints it as `F` (mm/min). A default slice emits `F30`; canonical `GCodeWriter::_retract` and `GCodeWriter::unretract` (`GCodeWriter.cpp`) multiply by 60, giving `F1800`.
+- [FWD] Seen in slice logs and not investigated: `machine-gcode-emit` logged `ERR_MALFORMED_LAYER_MARKER`. M73 lines between `;LAYER_CHANGE` and `;Z:` are the suspected cause.
+
+## Deviations
+
+User-directed ("leave no gaps"). These widen the Scope section:
+
+- Deleted the uncalled production getter `DefaultGCodeEmitter::slicer_version` (`crates/slicer-gcode/src/emit.rs`), resolving the first Open-questions item. The field and the `GCodeIR` metadata value are unchanged.
+- `crates/slicer-gcode/src/emit.rs` also carries one rustfmt-only hunk at the belt-header `splice`.
+- Strengthened older weak tests in the in-scope files, adding and removing no `#[test]`:
+  - `rejects_only_retract_speed` now has retract/unretract commands in its input.
+  - `module_supplied_f_wins` supplies a non-default F.
+  - `f_token_within_200_lines` runs over more than 200 moves. This supersedes the two-entity fixture that Feedrate predicates assumed; its per-`Move` check is unchanged.
+  - The travel tests use distinct entity ids and pin exact travel moves. `brim_geometry_changes_first_model_travel_transition` is renamed to `skirt_geometry_changes_first_model_travel_transition`.
+  - `order_lock_tool_rotation_preserves_block` locks a block spanning two tools.
+  - `no_reflip_colpic` and `colpic_512_cap_dims` check the run stream against canonical encoding. They do not cover the missing header above.
+  - `stealth_q_s_mirrors_p_r` and `xyzf_unchanged_across_modes` pin exact line counts.
+  - `config_str_roundtrip` checks both directions.
+  - `serialize_thumbnail_block_single_png_entry_framing` also pins `encode_base64` vectors.
+  - Strictly implied asserts are removed.

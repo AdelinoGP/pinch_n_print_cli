@@ -1464,6 +1464,10 @@
       "required": []
     },
     {
+      "target": "gcode_emit_owned_parity_tdd",
+      "required": []
+    },
+    {
       "target": "gcode_emit_per_role_tolerance_tdd",
       "required": []
     },
@@ -1500,7 +1504,21 @@
       "required": []
     },
     {
+      "target": "pressure_advance_emission_tdd",
+      "required": []
+    },
+    {
+      "target": "property_gcode",
+      "required": [
+        "property_testing"
+      ]
+    },
+    {
       "target": "thumbnail_formats_tdd",
+      "required": []
+    },
+    {
+      "target": "volumetric_auto_speed_tdd",
       "required": []
     }
   ]

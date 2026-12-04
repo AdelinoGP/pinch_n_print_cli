@@ -116,72 +116,83 @@ fn default_is_relative_m83() {
 
 #[test]
 fn absolute_mode_when_flag_false() {
-    let e_vals: Vec<f32> = vec![0.12345, 0.24690, 0.37035];
-    let ir = make_gcode_ir_with_mode(&e_vals, true);
-    let serializer = DefaultGCodeSerializer::with_extrusion_mode(false);
-    let output = serializer
-        .serialize_gcode(&ir)
-        .expect("serialization must succeed");
+    let inputs: [Vec<f32>; 2] = [vec![0.12345, 0.24690, 0.37035], vec![0.1, 0.2, 0.35]];
+    for e_vals in &inputs {
+        // Pair the IR's ExtrusionMode with the serializer's mode to model how
+        // the emitter prepares input for the serializer: emitter writes
+        // `ExtrusionMode { absolute: !relative }` matching the serializer flag.
+        let ir = make_gcode_ir_with_mode(e_vals, true);
+        let serializer = DefaultGCodeSerializer::with_extrusion_mode(false);
+        let output = serializer
+            .serialize_gcode(&ir)
+            .expect("serialization must succeed");
 
-    // M82 must appear exactly once
-    let m82_count = output.lines().filter(|l| l.trim() == "M82").count();
-    assert_eq!(
-        m82_count, 1,
-        "M82 must appear exactly once in absolute mode; found {m82_count}"
-    );
-
-    // M83 must be absent
-    assert!(
-        !output.lines().any(|l| l.trim() == "M83"),
-        "M83 must not appear in absolute mode"
-    );
-
-    // E values must match the original IR values (absolute, 5 decimal places)
-    let emitted_e = extract_e_values(&output);
-    assert_eq!(
-        emitted_e.len(),
-        e_vals.len(),
-        "must have same number of E tokens as moves with E"
-    );
-    for (emitted, &original) in emitted_e.iter().zip(e_vals.iter()) {
-        let diff = (emitted - original as f64).abs();
-        assert!(
-            diff < 1e-4,
-            "absolute E value {emitted} does not match IR value {original} (diff={diff})"
+        // M82 must appear exactly once
+        let m82_count = output.lines().filter(|l| l.trim() == "M82").count();
+        assert_eq!(
+            m82_count, 1,
+            "M82 must appear exactly once in absolute mode; found {m82_count} for {e_vals:?}"
         );
+
+        // M83 must be absent
+        assert!(
+            !output.lines().any(|l| l.trim() == "M83"),
+            "M83 must not appear in absolute mode for {e_vals:?}"
+        );
+
+        // E values must match the original IR values (absolute, 5 decimal places)
+        let emitted_e = extract_e_values(&output);
+        assert_eq!(
+            emitted_e.len(),
+            e_vals.len(),
+            "must have same number of E tokens as moves with E"
+        );
+        for (emitted, &original) in emitted_e.iter().zip(e_vals.iter()) {
+            let diff = (emitted - original as f64).abs();
+            assert!(
+                diff < 1e-4,
+                "absolute E value {emitted} does not match IR value {original} (diff={diff})"
+            );
+        }
     }
 }
 
 // ---------------------------------------------------------------------------
-// AC-4: E values are per-move deltas (< 5 mm each) in relative mode
+// AC-4: relative-mode E values are the successive differences of the absolute
+// inputs
 // ---------------------------------------------------------------------------
 
 #[test]
 fn e_values_are_per_move_deltas() {
-    // Absolute E values that grow realistically (< 5 mm each step in a typical print)
-    let e_vals: Vec<f32> = vec![0.05, 0.12, 0.22, 0.35, 0.50];
-    let ir = make_gcode_ir(&e_vals);
-    let serializer = DefaultGCodeSerializer::new(); // relative mode
+    let inputs: [Vec<f32>; 2] = [
+        vec![0.05, 0.12, 0.22, 0.35, 0.50],
+        (1..=8).map(|i| i as f32 * 0.15).collect(),
+    ];
+    for e_vals in &inputs {
+        let ir = make_gcode_ir(e_vals);
+        let serializer = DefaultGCodeSerializer::new(); // relative mode
+        let output = serializer
+            .serialize_gcode(&ir)
+            .expect("serialization must succeed");
 
-    let output = serializer
-        .serialize_gcode(&ir)
-        .expect("serialization must succeed");
-    let emitted_e = extract_e_values(&output);
-
-    assert!(
-        !emitted_e.is_empty(),
-        "relative mode must emit at least one E token"
-    );
-
-    for &delta in &emitted_e {
-        assert!(
-            delta.abs() < 5.0,
-            "relative-mode E delta {delta} must be < 5 mm; got large value suggesting absolute emission"
+        let emitted_e = extract_e_values(&output);
+        assert_eq!(
+            emitted_e.len(),
+            e_vals.len(),
+            "must have same number of E tokens as moves with E"
         );
-        assert!(
-            delta > 0.0,
-            "relative-mode E delta {delta} must be positive for forward extrusion"
-        );
+
+        // The serializer prints E with five decimals, hence the 1e-5 bound.
+        let mut previous = 0.0_f64;
+        for (&emitted, &absolute) in emitted_e.iter().zip(e_vals.iter()) {
+            let expected = absolute as f64 - previous;
+            assert!(
+                (emitted - expected).abs() < 1e-5,
+                "relative-mode E {emitted} must equal the delta {expected} for {e_vals:?}; \
+                 emitted={emitted_e:?}"
+            );
+            previous = absolute as f64;
+        }
     }
 }
 
@@ -191,7 +202,8 @@ fn e_values_are_per_move_deltas() {
 
 #[test]
 fn xyzf_unchanged_across_modes() {
-    let ir = make_gcode_ir(&[0.1, 0.2, 0.35, 0.52]);
+    let e_values = [0.1, 0.2, 0.35, 0.52];
+    let ir = make_gcode_ir(&e_values);
     let rel_output = DefaultGCodeSerializer::with_extrusion_mode(true)
         .serialize_gcode(&ir)
         .expect("relative serialization must succeed");
@@ -202,6 +214,11 @@ fn xyzf_unchanged_across_modes() {
     let rel_lines = extract_move_lines(&rel_output);
     let abs_lines = extract_move_lines(&abs_output);
 
+    assert_eq!(
+        rel_lines.len(),
+        e_values.len(),
+        "one move line per input move: {rel_output}"
+    );
     assert_eq!(
         rel_lines.len(),
         abs_lines.len(),
@@ -315,107 +332,6 @@ fn delta_sum_matches_absolute_per_g92_block() {
         (second_sum - 0.40_f64).abs() < 1e-3,
         "second block: sum of deltas {second_sum:.5} must equal final absolute E 0.40 within 1e-3"
     );
-}
-
-// ---------------------------------------------------------------------------
-// Negative-1: M82 must NOT appear in relative-mode output
-// ---------------------------------------------------------------------------
-
-#[test]
-fn rejects_m82_in_relative_mode() {
-    let ir = make_gcode_ir(&[0.1, 0.2, 0.35]);
-    let serializer = DefaultGCodeSerializer::new(); // relative
-    let output = serializer
-        .serialize_gcode(&ir)
-        .expect("serialization must succeed");
-
-    assert!(
-        !output.lines().any(|l| l.trim() == "M82"),
-        "M82 must NOT appear in relative-mode output"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Negative-2: M83 must NOT appear in absolute-mode output
-// ---------------------------------------------------------------------------
-
-#[test]
-fn rejects_m83_or_deltas_in_absolute_mode() {
-    // Pair the IR's ExtrusionMode with the serializer's mode to model how the
-    // emitter prepares input for the serializer: emitter writes
-    // `ExtrusionMode { absolute: !relative }` matching the serializer flag.
-    let ir = make_gcode_ir_with_mode(&[0.1, 0.2, 0.35], true);
-    let serializer = DefaultGCodeSerializer::with_extrusion_mode(false);
-    let output = serializer
-        .serialize_gcode(&ir)
-        .expect("serialization must succeed");
-
-    assert!(
-        !output.lines().any(|l| l.trim() == "M83"),
-        "M83 must NOT appear in absolute-mode output"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Negative-3: E values must NOT be monotonically increasing in relative mode
-// ---------------------------------------------------------------------------
-
-#[test]
-fn rejects_monotonic_e_run() {
-    // Use many moves so that relative deltas are clearly < absolute values
-    let e_vals: Vec<f32> = (1..=8).map(|i| i as f32 * 0.15).collect();
-    let ir = make_gcode_ir(&e_vals);
-    let serializer = DefaultGCodeSerializer::new(); // relative mode
-    let output = serializer
-        .serialize_gcode(&ir)
-        .expect("serialization must succeed");
-
-    let emitted_e = extract_e_values(&output);
-    assert!(
-        emitted_e.len() >= 2,
-        "need at least 2 E tokens to check monotonicity"
-    );
-
-    // In relative mode, each delta should be roughly equal (not growing).
-    // The final absolute value 8*0.15 = 1.2 must NOT appear as an E value.
-    let final_abs = *e_vals.last().unwrap() as f64;
-    let monotonically_growing = emitted_e.windows(2).all(|w| w[1] >= w[0])
-        && emitted_e.last().copied().unwrap_or(0.0) >= final_abs * 0.9;
-
-    assert!(
-        !monotonically_growing,
-        "relative-mode E values must NOT be monotonically increasing up to the final absolute value \
-        (that would indicate absolute emission); emitted={emitted_e:?}, final_abs={final_abs}"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Negative-4: X/Y/Z/F must NOT drift between relative and absolute modes
-// ---------------------------------------------------------------------------
-
-#[test]
-fn rejects_xyzf_drift_across_modes() {
-    // Same as xyzf_unchanged_across_modes â€” the negative framing verifies
-    // there is zero drift in X/Y/Z/F between the two modes.
-    let ir = make_gcode_ir(&[0.1, 0.2, 0.35, 0.52]);
-    let rel_output = DefaultGCodeSerializer::with_extrusion_mode(true)
-        .serialize_gcode(&ir)
-        .expect("relative serialization must succeed");
-    let abs_output = DefaultGCodeSerializer::with_extrusion_mode(false)
-        .serialize_gcode(&ir)
-        .expect("absolute serialization must succeed");
-
-    let rel_lines = extract_move_lines(&rel_output);
-    let abs_lines = extract_move_lines(&abs_output);
-
-    for (rel_line, abs_line) in rel_lines.iter().zip(abs_lines.iter()) {
-        let rel_xyzf: Vec<&str> = xyzf_tokens(rel_line);
-        let abs_xyzf: Vec<&str> = xyzf_tokens(abs_line);
-        assert_eq!(
-            rel_xyzf, abs_xyzf,
-            "X/Y/Z/F MUST be identical â€” drift detected.\n  relative: {rel_line}\n  absolute: {abs_line}"
-        );
-    }
 }
 
 // ---------------------------------------------------------------------------
