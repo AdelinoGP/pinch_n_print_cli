@@ -7,7 +7,8 @@
 //! with `TravelMove.entity_id: u64`, and exports `LayerEntityIdGen`).
 //!
 //! Acceptance criteria exercised:
-//!   - AC-1: unique entity IDs and resolvable travel anchors within a layer
+//!   - AC-1: generator-issued entity IDs are unique within a layer, and
+//!     `validate_travel_anchors` accepts anchors to them and rejects a dangling one
 //!   - AC-4: entity_id round-trips through serde/postcard
 //!   - AC-5: LayerEntityIdGen is strictly monotonic
 //!   - Negative: LayerEntityIdGen is !Send + !Sync (static_assertions form)
@@ -15,8 +16,8 @@
 use std::collections::HashSet;
 
 use slicer_ir::{
-    ExtrusionPath3D, ExtrusionRole, LayerCollectionIR, LayerEntityIdGen, ObjectId, Point3WithWidth,
-    PrintEntity, RegionKey, SemVer, TravelMove,
+    validate_travel_anchors, ExtrusionPath3D, ExtrusionRole, LayerCollectionIR, LayerEntityIdGen,
+    ObjectId, Point3WithWidth, PrintEntity, RegionKey, SemVer, TravelMove,
 };
 
 // ============================================================================
@@ -86,46 +87,51 @@ fn make_layer(entities: Vec<PrintEntity>, travel_moves: Vec<TravelMove>) -> Laye
 
 #[test]
 fn unique_per_layer_and_resolvable() {
-    // Construct a LayerCollectionIR with N=3 PrintEntity entries (entity_ids 1, 2, 3)
-    // and 2 TravelMoves anchored by entity_id to entities present in the layer.
-    let entity_a = make_entity(1, 0.0, 10.0, 0.0, 0.2);
-    let entity_b = make_entity(2, 20.0, 30.0, 5.0, 0.2);
-    let entity_c = make_entity(3, 40.0, 50.0, 10.0, 0.2);
+    // Three entities take their IDs from one generator; two travels anchor to them.
+    let gen = LayerEntityIdGen::new();
+    let issued = [gen.next(), gen.next(), gen.next()];
+
+    let unique: HashSet<u64> = issued.iter().cloned().collect();
+    assert_eq!(
+        unique.len(),
+        issued.len(),
+        "issued entity_ids must be pairwise distinct, got {:?}",
+        issued
+    );
+
+    let entity_a = make_entity(issued[0], 0.0, 10.0, 0.0, 0.2);
+    let entity_b = make_entity(issued[1], 20.0, 30.0, 5.0, 0.2);
+    let entity_c = make_entity(issued[2], 40.0, 50.0, 10.0, 0.2);
 
     let travel1 = TravelMove {
-        entity_id: 1,
+        entity_id: issued[0],
         x: Some(20.0),
         y: Some(5.0),
         ..Default::default()
     };
     let travel2 = TravelMove {
-        entity_id: 2,
+        entity_id: issued[1],
         x: Some(40.0),
         y: Some(10.0),
         ..Default::default()
     };
 
-    let layer = make_layer(vec![entity_a, entity_b, entity_c], vec![travel1, travel2]);
+    let mut layer = make_layer(vec![entity_a, entity_b, entity_c], vec![travel1, travel2]);
+    assert_eq!(validate_travel_anchors(&layer), Ok(()));
 
-    // Assert: every entity_id in ordered_entities is unique within the layer
-    let ids: Vec<u64> = layer.ordered_entities.iter().map(|e| e.entity_id).collect();
-    let unique_ids: HashSet<u64> = ids.iter().cloned().collect();
-    assert_eq!(
-        ids.len(),
-        unique_ids.len(),
-        "entity_ids must be unique within a layer, found duplicates in {:?}",
-        ids
+    // Contrast: an issued ID that no entity holds must be rejected.
+    layer.travel_moves.push(TravelMove {
+        entity_id: gen.next(),
+        x: Some(0.0),
+        y: Some(0.0),
+        ..Default::default()
+    });
+    let dangling = validate_travel_anchors(&layer);
+    assert!(
+        dangling.is_err(),
+        "a travel anchored to an unassigned ID must be rejected, got {:?}",
+        dangling
     );
-
-    // Assert: every TravelMove.entity_id is contained in the set of entity IDs
-    for tm in &layer.travel_moves {
-        assert!(
-            unique_ids.contains(&tm.entity_id),
-            "TravelMove.entity_id={} is not present in layer entity IDs {:?}",
-            tm.entity_id,
-            unique_ids
-        );
-    }
 }
 
 // ============================================================================
@@ -201,11 +207,11 @@ fn entity_id_round_trips_through_serde() {
 
 #[test]
 fn id_gen_is_strictly_monotonic() {
-    // Construct a fresh LayerEntityIdGen, call .next() 5 times.
-    // Assert: first ID is 1, each subsequent ID is strictly greater, all 5 distinct.
+    // Construct a fresh LayerEntityIdGen, call .next() 10 times.
+    // Assert: first ID is 1, each subsequent ID is strictly greater, all 10 distinct.
     let gen = LayerEntityIdGen::new();
 
-    let ids: Vec<u64> = (0..5).map(|_| gen.next()).collect();
+    let ids: Vec<u64> = (0..10).map(|_| gen.next()).collect();
 
     assert_eq!(
         ids[0], 1,
@@ -232,29 +238,11 @@ fn id_gen_is_strictly_monotonic() {
 }
 
 // ============================================================================
-// Test 4: id_gen_no_collision_under_contention
+// Compile-time invariant: LayerEntityIdGen thread affinity
 // ============================================================================
 //
-// Design: LayerEntityIdGen uses Cell<u64> and is intentionally !Send + !Sync.
-// We use static_assertions to lock this invariant at compile time.
-// If Step 2 deviates to AtomicU64 (making it Send+Sync), this test will fail
-// to compile, signalling Step 2's worker to switch to the threaded form.
-
-#[test]
-fn id_gen_no_collision_under_contention() {
-    // The real guard is the static assertion below.
-    // This runtime body verifies sequential uniqueness as a sanity check.
-    let gen = LayerEntityIdGen::new();
-    let ids: Vec<u64> = (0..10).map(|_| gen.next()).collect();
-    let unique: HashSet<u64> = ids.iter().cloned().collect();
-    assert_eq!(
-        unique.len(),
-        ids.len(),
-        "sequential next() calls must all produce distinct IDs, got {:?}",
-        ids
-    );
-}
-
-// Compile-time assertion: LayerEntityIdGen must be !Send AND !Sync.
-// If Step 2 uses AtomicU64 instead of Cell<u64>, this will be a compile error.
+// LayerEntityIdGen uses Cell<u64> and is intentionally !Send + !Sync, so no two
+// threads can contend for one generator. The file-scope assertion below locks
+// this at compile time: switching to AtomicU64 (making it Send + Sync) turns it
+// into a compile error.
 static_assertions::assert_not_impl_any!(slicer_ir::LayerEntityIdGen: Send, Sync);

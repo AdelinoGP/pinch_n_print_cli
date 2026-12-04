@@ -1,9 +1,11 @@
-//! TDD tests verifying that `PaintValue` hashes consistently.
+//! TDD tests for the `PaintValue` `Eq` / `Hash` consistency contract.
 //!
-//! These tests exist because `PaintValue::Scalar` wraps `f32` which cannot
-//! use `#[derive(Hash)]` — a manual impl hashes via `f.to_bits()`.  The
-//! test acts as a regression gate ensuring no one accidentally reverts to a
-//! float-equality-based impl.
+//! `PaintValue::Scalar` wraps `f32`, so `PartialEq` and `Hash` are manual and
+//! bitwise (`f32::to_bits`): values that compare equal must hash equal,
+//! equality must be reflexive (including NaN, as `Eq` requires), and `0.0` and
+//! `-0.0` are distinct values. These tests are the regression gate against
+//! reverting `PartialEq` to float equality. The hash assertions compare
+//! identically built values, so they check determinism for equal values only.
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -16,47 +18,46 @@ fn hash_of(v: &PaintValue) -> u64 {
 }
 
 #[test]
-fn paint_value_hash_scalar_consistent() {
-    let a = PaintValue::Scalar(1.5);
-    let b = PaintValue::Scalar(1.5);
-    assert_eq!(
-        hash_of(&a),
-        hash_of(&b),
-        "two equal Scalar(1.5) values must produce the same hash"
-    );
-}
+fn paint_value_eq_is_bitwise_and_hash_agrees() {
+    let scalar = PaintValue::Scalar(2.5);
+    let equal_pairs = [
+        (
+            "Scalar(1.5)",
+            PaintValue::Scalar(1.5),
+            PaintValue::Scalar(1.5),
+        ),
+        ("Scalar(2.5) clone", scalar.clone(), scalar),
+        (
+            "Custom(x)",
+            PaintValue::Custom("x".into()),
+            PaintValue::Custom("x".into()),
+        ),
+        (
+            "Scalar(NAN)",
+            PaintValue::Scalar(f32::NAN),
+            PaintValue::Scalar(f32::NAN),
+        ),
+    ];
+    for (label, a, b) in equal_pairs {
+        assert_eq!(a, b, "row {label}: values must be equal");
+        // test-quality: determinism pin — identical inputs must hash alike.
+        assert_eq!(
+            hash_of(&a),
+            hash_of(&b),
+            "row {label}: equal values must hash equal"
+        );
+    }
 
-#[test]
-fn paint_value_hash_custom_consistent() {
-    let a = PaintValue::Custom("x".into());
-    let b = PaintValue::Custom("x".into());
-    assert_eq!(
-        hash_of(&a),
-        hash_of(&b),
-        "two equal Custom(\"x\") values must produce the same hash"
-    );
-}
-
-#[test]
-fn paint_value_hash_scalar_equals_self() {
-    let v = PaintValue::Scalar(2.5);
-    assert_eq!(v, v.clone(), "Scalar must equal itself via PartialEq");
-    assert_eq!(
-        hash_of(&v),
-        hash_of(&v.clone()),
-        "hash must match equal values"
-    );
-}
-
-#[test]
-fn paint_value_hash_different_variants_differ() {
-    let scalar = PaintValue::Scalar(1.0);
-    let flag = PaintValue::Flag(true);
-    // Hashes of different variants should differ (not guaranteed by contract,
-    // but true for DefaultHasher on discriminant-first hashing).
     assert_ne!(
-        hash_of(&scalar),
-        hash_of(&flag),
-        "distinct variants should produce distinct hashes"
+        PaintValue::Scalar(0.0),
+        PaintValue::Scalar(-0.0),
+        "equality is bitwise, so 0.0 and -0.0 are distinct"
     );
+}
+
+#[test]
+fn paint_value_distinct_variants_are_unequal() {
+    assert_ne!(PaintValue::Scalar(1.0), PaintValue::Flag(true));
+    assert_ne!(PaintValue::Flag(true), PaintValue::ToolIndex(1));
+    assert_ne!(PaintValue::ToolIndex(0), PaintValue::Custom("0".into()));
 }

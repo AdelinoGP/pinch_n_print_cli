@@ -1,6 +1,6 @@
 ---
 packet: test-quality-remediation_15_ir
-status: draft
+status: implemented
 backlog_source: docs/specs/test-quality-remediation-plan.md (§5.2; queue row #15; ir/RETIRE, ir/SCHED-IR, ir/SCHED)
 ---
 
@@ -184,3 +184,8 @@ All commands run from the workspace root after `set -o pipefail; mkdir -p target
 
 - [FWD] If renaming `bridge_detector_schema_versions_are_constant_sourced` to a version-authority name is wanted, it is a cosmetic follow-up. This packet keeps the name to avoid roster churn.
 - [FWD] If AC-N1's scratch mutation does not fail, the replacement oracle is wrong. Redesign the test; never weaken the mutation.
+
+## Deviations
+
+- **Two files outside Scope were edited to clear `cargo xtask check-literals` (Verification).** The gate failed on violations that predated this packet: `sample_2x2_config` in the test module of `crates/slicer-ir/src/imex.rs` (commit a72bf524) and `make_extrusion_entity` in `modules/core-modules/wipe-tower/tests/wipe_tower_tdd.rs` (commit a501b234). The user approved fixing them as a separate change. Both now use a `..` rest; no field value changed.
+- **`Hash` is not independently gated.** The Design notes say `paint_value_eq_is_bitwise_and_hash_agrees` catches a revert of either impl. Its hash assertions compare identically built values, so only a `PartialEq` revert is caught. The test comments say so.

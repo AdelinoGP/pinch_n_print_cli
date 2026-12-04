@@ -171,7 +171,23 @@
       "required": []
     },
     {
+      "target": "property_ir",
+      "required": [
+        "property_testing"
+      ]
+    },
+    {
+      "target": "property_ir_contracts",
+      "required": [
+        "property_testing"
+      ]
+    },
+    {
       "target": "raft_band_ir_tdd",
+      "required": []
+    },
+    {
+      "target": "region_map_versioned_decode_tdd",
       "required": []
     },
     {

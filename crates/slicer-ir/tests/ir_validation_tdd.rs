@@ -184,11 +184,3 @@ fn anchored_contracts_construct_round_trip_and_order() {
         collection
     );
 }
-
-#[test]
-fn flat_layer_contract_remains_unchanged() {
-    let layer = make_layer(vec![make_entity(1, 0.0, 0.0, 0.2)], Vec::new());
-    assert_eq!(layer.global_layer_index, 0);
-    assert_eq!(layer.z, 0.2);
-    assert_eq!(layer.ordered_entities.len(), 1);
-}
