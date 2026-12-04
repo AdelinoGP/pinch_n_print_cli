@@ -162,7 +162,7 @@ test scopes). Rules and implementation status:
 
 | Rule | Detects | Legitimate form (waive) | Implemented |
 |---|---|---|---|
-| R1 | `assert!(true)`; `x == x` self-comparison | none — retire instead | yes (macro-path + token scan) |
+| R1 | `assert!(true)`; `x == x` self-comparison; `assert_eq!(P, P)` / `debug_assert_eq!` of one plain path | none — retire instead | yes (macro-path + token scan; argument parse for `assert_eq!`) |
 | R2 | `#[test] fn` with an empty body | none — retire instead | planned (first crate waves) |
 | R3 | `if` arm on a fixture-lookup condition inside a `#[test]` fn that ends in a bare `return` after at most print/log macros, or in a `continue` after at least one | intentional env-gated skip (name the gate) | yes (guard conditions matching `exists`/`is_file`/`fixture`/`metadata`/`try_open`/`read_to_string`) |
 | R4 | body ends in a bare `is_ok()`/`is_some()`/`let _ =` with no value assertion | compile witness (name the surface) | planned (review-guided until then) |

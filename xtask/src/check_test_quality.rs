@@ -13,9 +13,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use proc_macro2::TokenTree;
+use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
-use syn::{Expr, ExprField, ExprIf, ItemFn, Member, Stmt};
+use syn::{Expr, ExprField, ExprIf, ItemFn, Member, PathArguments, Stmt, Token};
 use walkdir::WalkDir;
 
 #[derive(Debug)]
@@ -130,6 +131,33 @@ fn token_text_is_true_lit(lit: &proc_macro2::Literal) -> bool {
     lit.to_string() == "true"
 }
 
+/// The path compared with itself when both operands of an `assert_eq!` are the
+/// same plain path. Calls, method calls, fields, literals and generic paths are
+/// deliberately not matched: `assert_eq!(run_once(), run_once())` is a
+/// determinism pin. Unparseable argument lists are ignored.
+fn self_compared_path(mac: &syn::Macro) -> Option<String> {
+    let args = mac
+        .parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated)
+        .ok()?;
+    let mut args = args.iter();
+    let plain = |expr: &Expr| -> Option<Vec<String>> {
+        let Expr::Path(path) = expr else {
+            return None;
+        };
+        if path.qself.is_some() {
+            return None;
+        }
+        path.path
+            .segments
+            .iter()
+            .map(|s| matches!(s.arguments, PathArguments::None).then(|| s.ident.to_string()))
+            .collect()
+    };
+    let left = plain(args.next()?)?;
+    let right = plain(args.next()?)?;
+    (left == right).then(|| left.join("::"))
+}
+
 /// Same as checking a macro's raw argument tokens for a single `true`
 /// (`assert!(true)` → tokens = `true`).
 fn group_is_single_true_stream(tokens: &proc_macro2::TokenStream) -> bool {
@@ -213,6 +241,16 @@ impl<'ast> Visit<'ast> for TestVisitor<'_> {
             // guard inside a fn that later asserts is ordinary control flow).
             if let Some(ctx) = self.fn_stack.last_mut() {
                 ctx.has_assert = true;
+            }
+        }
+        // R1: `assert_eq!(X, X)` has no `==` token for the scan below to see.
+        if name == "assert_eq" || name == "debug_assert_eq" {
+            if let Some(path) = self_compared_path(mac) {
+                self.flag_if_unwaived(
+                    mac.span().start().line,
+                    "R1",
+                    format!("self-comparison `{path}` in {name}!"),
+                );
             }
         }
         // Nested macros (e.g. a macro that itself expands to assertions) get
@@ -815,6 +853,40 @@ fn t() {
         // The bare-expression body still triggers R4-free scan: no assert-like
         // statement exists but this waiver covers the witness form; R4 is a
         // per-fn rule and the witness marker line is the waiver carrier.
+    }
+
+    #[test]
+    fn flags_assert_eq_path_self_comparison() {
+        for body in [
+            "assert_eq!(StepLengthUnit::Inch, StepLengthUnit::Inch);",
+            "assert_eq!(x, x);",
+            "debug_assert_eq!(x, x, \"with a message {}\", 1);",
+        ] {
+            let src = format!("#[test]\nfn t() {{ {body} }}");
+            let violations = scan_source("fixture.rs", &src);
+            assert!(
+                violations.iter().any(|v| v.rule == "R1"),
+                "{body}: got {violations:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn does_not_flag_assert_eq_calls_or_distinct_paths() {
+        for body in [
+            "assert_eq!(StepLengthUnit::Inch, StepLengthUnit::Metre);",
+            "assert_eq!(run_once(), run_once());",
+            "assert_eq!(a.x, b.x);",
+            "assert_eq!(Vec::<u8>::EMPTY, Vec::<u16>::EMPTY);",
+            "assert_ne!(x, x);",
+        ] {
+            let src = format!("#[test]\nfn t() {{ {body} }}");
+            let violations = scan_source("fixture.rs", &src);
+            assert!(
+                violations.iter().all(|v| v.rule != "R1"),
+                "{body}: got {violations:?}"
+            );
+        }
     }
 
     #[test]

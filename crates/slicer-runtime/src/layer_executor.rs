@@ -4519,20 +4519,6 @@ mod tests {
             vec![1, 1]
         );
     }
-    use slicer_ir::LayerStageOutput;
-
-    #[test]
-    fn test_layer_stage_output_equality() {
-        assert_eq!(LayerStageOutput::Success, LayerStageOutput::Success);
-        assert_eq!(
-            LayerStageOutput::NonFatalError {
-                message: "test".into()
-            },
-            LayerStageOutput::NonFatalError {
-                message: "test".into()
-            }
-        );
-    }
 
     /// AC-1 — P125 WI-2 / B: a region whose four tool resolvers all return
     /// `None` must produce a `RegionKey.region_id` of `DEFAULT_TOOL` (0), never

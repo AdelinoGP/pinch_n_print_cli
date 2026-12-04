@@ -170,3 +170,7 @@ All commands run from the workspace root after `set -o pipefail; mkdir -p target
   - #16 the multi-statement `SKIP` guard;
   - #26's content-conditional skips, `GUESTS` roster and serialized-pool overlap;
   - CI wiring.
+
+## Deviations
+
+- **Done early (2026-12-04).** Step 4 (the R1 `assert_eq!` pure-path extension and its two self-tests) and AC-4 landed with the `test-quality-remediation_18_helpers-schema` follow-up, together with both residual-hit removals. Verify AC-4; do not re-implement it.

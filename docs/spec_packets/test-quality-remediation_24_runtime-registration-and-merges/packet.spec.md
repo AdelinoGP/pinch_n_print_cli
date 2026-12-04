@@ -135,3 +135,4 @@ none: the edits are test-only and change no IR, WIT, scheduler, manifest, host-s
 - [FWD] In `no_linker_module_degraded_raw_output`, the stricter `parse_sparse_infill_path_g1_moves` result (`paths`) is only checked for `len() >= 2`. Pinning its 2026-09-24 measurement (every path one move) would need a fresh measured run. Left for a later strengthening row.
 
 ## Deviations
+- **Done early (2026-12-04).** The `layer_executor.rs` self-equality retirement (`test_layer_stage_output_equality` and its `use`) landed with the `test-quality-remediation_18_helpers-schema` follow-up. Step 0 baselines taken afterwards will not list it.
