@@ -1388,7 +1388,7 @@ impl DefaultGCodeEmitter {
     }
 }
 
-/// Reconcile travel moves to route through finalization geometry (Skirt/Brim,
+/// Reconcile travel moves to route through finalization geometry (Skirt, Brim,
 /// WipeTower) without modifying `ordered_entities`.
 ///
 /// This pass runs on each `LayerCollectionIR` *before* `emit_gcode` so that
@@ -1397,20 +1397,17 @@ impl DefaultGCodeEmitter {
 /// Invariants:
 /// - `ordered_entities` is never modified.
 /// - Only `travel_moves` is mutated (new entries appended).
-/// - If no Skirt or WipeTower entities exist, the layer is unchanged (no-op).
+/// - If no Skirt, Brim or WipeTower entities exist, the layer is unchanged
+///   (no-op).
 pub fn reconcile_finalization_travel(
     layer: &mut LayerCollectionIR,
     travel_f_mm_per_min: Option<f32>,
 ) {
     let entities = &layer.ordered_entities;
+    let is_adhesion =
+        |role: &ExtrusionRole| matches!(role, ExtrusionRole::Skirt | ExtrusionRole::Brim);
 
-    // Collect indices of finalization entities
-    let skirt_indices: Vec<usize> = entities
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| e.role == ExtrusionRole::Skirt)
-        .map(|(i, _)| i)
-        .collect();
+    // Collect indices of wipe tower entities
     let wipe_indices: Vec<usize> = entities
         .iter()
         .enumerate()
@@ -1418,37 +1415,25 @@ pub fn reconcile_finalization_travel(
         .map(|(i, _)| i)
         .collect();
 
-    if skirt_indices.is_empty() && wipe_indices.is_empty() {
+    if wipe_indices.is_empty() && !entities.iter().any(|e| is_adhesion(&e.role)) {
         return; // no-op
     }
 
-    // Find the first model (non-finalization) entity index
-    let first_model = entities.iter().enumerate().find_map(|(i, e)| {
-        if e.role != ExtrusionRole::Skirt && e.role != ExtrusionRole::WipeTower {
-            Some(i)
-        } else {
-            None
+    // AC1: Where a run of skirt or brim loops ends, add a travel move to the
+    // start of whatever prints next. A following wipe tower is left to AC2.
+    for pair in entities.windows(2) {
+        let (from, to) = (&pair[0], &pair[1]);
+        if !is_adhesion(&from.role) || to.role == from.role || to.role == ExtrusionRole::WipeTower {
+            continue;
         }
-    });
-
-    // AC1: If skirt entities exist before model entities, add a travel move
-    // from the last skirt entity's endpoint to the first model entity's start.
-    if let (Some(&last_skirt_idx), Some(model_idx)) = (skirt_indices.last(), first_model) {
-        if last_skirt_idx < model_idx {
-            let skirt_entity = &entities[last_skirt_idx];
-            let model_entity = &entities[model_idx];
-            if let (Some(_skirt_end), Some(model_start)) = (
-                skirt_entity.path.points.last(),
-                model_entity.path.points.first(),
-            ) {
-                layer.travel_moves.push(TravelMove {
-                    entity_id: entities[last_skirt_idx].entity_id,
-                    x: Some(model_start.x),
-                    y: Some(model_start.y),
-                    z: None,
-                    f: travel_f_mm_per_min,
-                });
-            }
+        if let Some(start) = to.path.points.first() {
+            layer.travel_moves.push(TravelMove {
+                entity_id: from.entity_id,
+                x: Some(start.x),
+                y: Some(start.y),
+                z: None,
+                f: travel_f_mm_per_min,
+            });
         }
     }
 

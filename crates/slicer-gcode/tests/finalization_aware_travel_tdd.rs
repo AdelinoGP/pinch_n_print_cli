@@ -3,7 +3,7 @@
 //! TDD: finalization-aware travel coordination.
 //!
 //! Verifies that the `reconcile_finalization_travel` host-side pass correctly
-//! adjusts `travel_moves` on `LayerCollectionIR` to route through Skirt/Brim
+//! adjusts `travel_moves` on `LayerCollectionIR` to route through Skirt, Brim
 //! and WipeTower geometry, without modifying `ordered_entities`.
 //!
 //! Acceptance criteria:
@@ -161,6 +161,78 @@ fn skirt_geometry_changes_first_model_travel_transition() {
     );
 }
 
+/// A one-segment entity from `start`, for the brim transition tests.
+fn segment_entity(entity_id: u64, start: (f32, f32), role: ExtrusionRole) -> PrintEntity {
+    make_entity(
+        entity_id,
+        vec![
+            point3(start.0, start.1, 0.2),
+            point3(start.0 + 5.0, start.1, 0.2),
+        ],
+        role,
+        0,
+        "obj",
+    )
+}
+
+fn travel_to(entity_id: u64, target: (f32, f32)) -> TravelMove {
+    TravelMove {
+        entity_id,
+        x: Some(target.0),
+        y: Some(target.1),
+        ..Default::default()
+    }
+}
+
+/// `skirt-brim` emits `ExtrusionRole::Brim`: with no skirt, the brim-to-model
+/// transition still needs its travel, and brim loops get none between them.
+#[test]
+fn brim_to_model_transition_gets_a_travel() {
+    let mut layer = empty_layer(0, 0.2);
+    layer.ordered_entities = vec![
+        segment_entity(21, (1.0, 1.0), ExtrusionRole::Brim),
+        segment_entity(22, (2.0, 2.0), ExtrusionRole::Brim),
+        segment_entity(23, (50.0, 50.0), ExtrusionRole::OuterWall),
+    ];
+
+    reconcile_finalization_travel(&mut layer, None);
+
+    assert_eq!(layer.travel_moves, vec![travel_to(22, (50.0, 50.0))]);
+}
+
+#[test]
+fn skirt_to_brim_and_brim_to_model_transitions_both_get_a_travel() {
+    let mut layer = empty_layer(0, 0.2);
+    layer.ordered_entities = vec![
+        segment_entity(31, (1.0, 1.0), ExtrusionRole::Skirt),
+        segment_entity(32, (10.0, 10.0), ExtrusionRole::Brim),
+        segment_entity(33, (50.0, 50.0), ExtrusionRole::OuterWall),
+    ];
+
+    reconcile_finalization_travel(&mut layer, None);
+
+    assert_eq!(
+        layer.travel_moves,
+        vec![travel_to(31, (10.0, 10.0)), travel_to(32, (50.0, 50.0))],
+    );
+}
+
+/// The tower is the next stop after the skirt, so no travel heads to the model
+/// first.
+#[test]
+fn skirt_before_wipe_tower_travels_only_to_the_tower() {
+    let mut layer = empty_layer(0, 0.2);
+    layer.ordered_entities = vec![
+        segment_entity(41, (1.0, 1.0), ExtrusionRole::Skirt),
+        segment_entity(42, (100.0, 100.0), ExtrusionRole::WipeTower),
+        segment_entity(43, (50.0, 50.0), ExtrusionRole::OuterWall),
+    ];
+
+    reconcile_finalization_travel(&mut layer, None);
+
+    assert_eq!(layer.travel_moves, vec![travel_to(41, (100.0, 100.0))]);
+}
+
 // ============================================================================
 // AC2: Wipe tower geometry included in travel reconciliation
 // ============================================================================
@@ -285,7 +357,7 @@ fn wipe_tower_geometry_is_included_in_travel_reconciliation() {
 
 #[test]
 fn no_finalization_geometry_is_a_reconciliation_no_op() {
-    // Given a layer with only model entities (no Skirt, no WipeTower),
+    // Given a layer with only model entities (no Skirt, Brim or WipeTower),
     // when reconcile_finalization_travel runs,
     // then travel_moves and retracts are identical to before.
 
