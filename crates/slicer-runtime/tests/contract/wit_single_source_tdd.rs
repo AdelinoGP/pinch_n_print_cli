@@ -342,13 +342,32 @@ fn host_bindgen_paths_target_shared_root() {
         }
     }
 
+    // Every invocation carries its own literal; a macro that dropped its
+    // `path:` (or gained a second one) breaks the pairing.
+    let invocations = content
+        .lines()
+        .filter(|line| line.trim().starts_with("wasmtime::component::bindgen!("))
+        .count();
     assert_eq!(
         paths.len(),
-        16,
-        "Expected exactly 16 `path:` literals in host.rs bindgen! invocations (one per stage), \
-         found {}: {paths:?}",
-        paths.len()
+        invocations,
+        "every host.rs bindgen! invocation needs exactly one `path:` literal: {paths:?}"
     );
+
+    // The roster comes from the schema, so a stage world cannot go unbound.
+    let stage_worlds: Vec<String> = slicer_schema::STAGES
+        .iter()
+        .filter(|stage| !stage.wit_package.is_empty())
+        .map(|stage| format!("world: \"slicer:{}/{}\",", stage.wit_dir, stage.wit_world))
+        .collect();
+    assert!(!stage_worlds.is_empty(), "no WIT-backed stage in STAGES");
+    for world in &stage_worlds {
+        assert_eq!(
+            content.lines().filter(|line| line.trim() == world).count(),
+            1,
+            "host.rs must bind each stage world exactly once: {world}"
+        );
+    }
 
     for path in &paths {
         assert_eq!(

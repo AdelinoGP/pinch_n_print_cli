@@ -1031,7 +1031,7 @@ pub fn literal_support(
     analysis.baseline_feasible_envelope = vec![rectangle(-2.0, -2.0, 14.0, 5.0)];
     let mut geometry = SupportGeometryIR::default();
     geometry.support_layer_height_mm = 0.2;
-    geometry.support_top_z_distance_mm = 0.1;
+    geometry.support_top_z_distance = 0.1;
     geometry.entries.extend(geometry_rows);
 
     let mut plan = SupportPlanIR::default();
