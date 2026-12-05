@@ -1202,6 +1202,47 @@ fn paint_fuzzy_skin_subfacet_strokes_decoded() {
     );
 }
 
+/// Regression: `paint_supports`, `paint_seam`, and `paint_fuzzy_skin` must check
+/// root-node subdivision (`is_subdivided`), not raw string length `hex.len() > 2`.
+/// A padded unsplit facet value like `"  4  "` has `len() == 5 > 2` yet its root
+/// nibble `0x4` has low two bits `0` (not split), so it must produce a facet-level
+/// paint layer with zero sub-facet strokes.
+#[test]
+fn non_color_paint_uses_root_subdivision_check_not_length() {
+    let vertices_xml = r#"          <vertex x="0" y="0" z="0" />
+          <vertex x="10" y="0" z="0" />
+          <vertex x="0" y="10" z="0" />"#;
+    let triangle_xml = r#"          <triangle v1="0" v2="1" v3="2" paint_supports="  4  " paint_seam="  4  " paint_fuzzy_skin="  4  " />"#;
+    let f = threemf_custom_paint_file(vertices_xml, triangle_xml);
+    let mesh = load_model(f.path()).expect("padded unsplit non-color paint must load");
+    let pd = mesh.objects[0]
+        .paint_data
+        .as_ref()
+        .expect("paint_data must be present");
+
+    for semantic in [
+        PaintSemantic::SupportEnforcer,
+        PaintSemantic::Custom("seam_enforcer".to_string()),
+        PaintSemantic::FuzzySkin,
+    ] {
+        let layer = pd
+            .layers
+            .iter()
+            .find(|l| l.semantic == semantic)
+            .unwrap_or_else(|| panic!("expected paint layer for {semantic:?}"));
+        assert_eq!(
+            layer.facet_values.len(),
+            1,
+            "unsplit facet should record facet-level paint for {semantic:?}"
+        );
+        assert!(
+            layer.strokes.is_empty(),
+            "unsplit padded hex must not emit sub-facet strokes for {semantic:?}, got {:?}",
+            layer.strokes
+        );
+    }
+}
+
 /// AC: a malformed paint_seam hex returns ModelLoadError (not a panic).
 ///
 /// "ZZZZ" contains invalid hex digits; parse_nibbles propagates PaintMetadata immediately

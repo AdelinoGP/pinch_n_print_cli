@@ -1638,7 +1638,7 @@ fn parse_sub_model_objects(
                                 }
                             }
                             if let Some(hex) = &support_hex {
-                                if hex.len() > 2 && support_state.is_some_and(|s| s != 0) {
+                                if is_subdivided(hex) && support_state.is_some_and(|s| s != 0) {
                                     let v1_idx = v1.unwrap_or(0) as usize;
                                     let v2_idx = v2.unwrap_or(0) as usize;
                                     let v3_idx = v3.unwrap_or(0) as usize;
@@ -1678,7 +1678,7 @@ fn parse_sub_model_objects(
                                 }
                             }
                             if let Some(hex) = &seam_hex {
-                                if hex.len() > 2 && seam_state.is_some_and(|s| s != 0) {
+                                if is_subdivided(hex) && seam_state.is_some_and(|s| s != 0) {
                                     let v1_idx = v1.unwrap_or(0) as usize;
                                     let v2_idx = v2.unwrap_or(0) as usize;
                                     let v3_idx = v3.unwrap_or(0) as usize;
@@ -1725,7 +1725,7 @@ fn parse_sub_model_objects(
                                 }
                             }
                             if let Some(hex) = &fuzzy_hex {
-                                if hex.len() > 2 && fuzzy_state.is_some_and(|s| s != 0) {
+                                if is_subdivided(hex) && fuzzy_state.is_some_and(|s| s != 0) {
                                     let v1_idx = v1.unwrap_or(0) as usize;
                                     let v2_idx = v2.unwrap_or(0) as usize;
                                     let v3_idx = v3.unwrap_or(0) as usize;
@@ -2109,7 +2109,7 @@ fn parse_3mf_model_xml(
                                 }
                             }
                             if let Some(hex) = &support_hex {
-                                if hex.len() > 2 && support_state.is_some_and(|s| s != 0) {
+                                if is_subdivided(hex) && support_state.is_some_and(|s| s != 0) {
                                     let v1_idx = v1.unwrap_or(0) as usize;
                                     let v2_idx = v2.unwrap_or(0) as usize;
                                     let v3_idx = v3.unwrap_or(0) as usize;
@@ -2144,7 +2144,7 @@ fn parse_3mf_model_xml(
                                 }
                             }
                             if let Some(hex) = &seam_hex {
-                                if hex.len() > 2 && seam_state.is_some_and(|s| s != 0) {
+                                if is_subdivided(hex) && seam_state.is_some_and(|s| s != 0) {
                                     let v1_idx = v1.unwrap_or(0) as usize;
                                     let v2_idx = v2.unwrap_or(0) as usize;
                                     let v3_idx = v3.unwrap_or(0) as usize;
@@ -2182,7 +2182,7 @@ fn parse_3mf_model_xml(
                                 }
                             }
                             if let Some(hex) = &fuzzy_hex {
-                                if hex.len() > 2 && fuzzy_state.is_some_and(|s| s != 0) {
+                                if is_subdivided(hex) && fuzzy_state.is_some_and(|s| s != 0) {
                                     let v1_idx = v1.unwrap_or(0) as usize;
                                     let v2_idx = v2.unwrap_or(0) as usize;
                                     let v3_idx = v3.unwrap_or(0) as usize;
