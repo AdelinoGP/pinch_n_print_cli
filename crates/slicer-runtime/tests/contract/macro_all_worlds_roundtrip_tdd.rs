@@ -902,18 +902,18 @@ fn extrusion_role_builtin_tags_roundtrip() {
     }
 }
 
-/// Round-trip test for PaintSemantic::Custom(String).
+/// Round-trip of `PaintSemantic::Custom(String)` through the WIT type.
 ///
-/// Tests that a custom paint semantic payload survives the WIT boundary.
-/// Uses inline conversion logic for IRâ†’WIT since the host's ir_to_wit_paint_semantic
-/// is private. The WITâ†’IR direction uses the public convert_wall_feature_flag
-/// indirectly via WallFeatureFlag round-trip.
+/// Both directions are `match` copies local to this test. No production
+/// converter is called, so this does not check the host encoder
+/// (`slicer_wasm_host::marshal::leaf::ir_to_wit_paint_semantic`) or any
+/// macro-generated decoder.
 #[test]
 fn paint_semantic_custom_payload_roundtrip() {
     // Create IR PaintSemantic::Custom
     let ir_semantic = slicer_ir::PaintSemantic::Custom("com.example/texture@1".to_string());
 
-    // Convert IR â†’ WIT using inline logic
+    // Convert IR to WIT with a test-local match
     let wit_semantic = match &ir_semantic {
         slicer_ir::PaintSemantic::Custom(s) => WitPaintSemantic::Custom(s.clone()),
         slicer_ir::PaintSemantic::Material => WitPaintSemantic::Material,
@@ -933,7 +933,7 @@ fn paint_semantic_custom_payload_roundtrip() {
         other => panic!("expected WitPaintSemantic::Custom, got {:?}", other),
     }
 
-    // Convert back to IR using inline logic (mirrors the private ir_to_wit_paint_semantic inverse)
+    // Convert back to IR with a test-local match
     let ir_result = match wit_semantic {
         WitPaintSemantic::Custom(s) => slicer_ir::PaintSemantic::Custom(s),
         WitPaintSemantic::Material => slicer_ir::PaintSemantic::Material,
@@ -954,6 +954,26 @@ fn paint_semantic_custom_payload_roundtrip() {
     }
 }
 
+/// The IR-to-WIT mapping of `WallFeatureFlags::custom`: the production rule
+/// (`slicer_sdk::paint_wire`) mapped onto this test's WIT enum.
+fn wire_custom_flags(
+    custom: &std::collections::HashMap<String, slicer_ir::PaintValue>,
+) -> Vec<(String, WitPaintValue)> {
+    use slicer_sdk::paint_wire::WirePaintValue;
+    slicer_sdk::paint_wire::wire_wall_feature_flags_custom(custom)
+        .expect("fixture flags are representable")
+        .into_iter()
+        .map(|(key, value)| {
+            let value = match value {
+                WirePaintValue::Flag(v) => WitPaintValue::Flag(v),
+                WirePaintValue::Scalar(v) => WitPaintValue::Scalar(v),
+                WirePaintValue::ToolIndex(v) => WitPaintValue::ToolIndex(v),
+            };
+            (key, value)
+        })
+        .collect()
+}
+
 /// Round-trip test for WallFeatureFlags with a single custom entry.
 ///
 /// Tests that a custom paint value survives the WIT boundary when encoded
@@ -970,30 +990,14 @@ fn wall_feature_flags_custom_payload_roundtrip() {
         ..Default::default()
     };
 
-    // Convert IR â†’ WIT using inline logic (mirrors macro's __slicer_ir_feature_to_wit)
+    // Convert IR to WIT through the rule the macro's __slicer_ir_feature_to_wit uses
     let wit_flags = WitWallFeatureFlag {
         tool_index: ir_flags.tool_index,
         fuzzy_skin: ir_flags.fuzzy_skin,
         is_bridge: ir_flags.is_bridge,
         is_thin_wall: ir_flags.is_thin_wall,
         skip_ironing: ir_flags.skip_ironing,
-        custom: {
-            let mut entries: Vec<_> = ir_flags
-                .custom
-                .iter()
-                .map(|(k, v)| {
-                    let wit_v = match v {
-                        slicer_ir::PaintValue::Flag(b) => WitPaintValue::Flag(*b),
-                        slicer_ir::PaintValue::Scalar(s) => WitPaintValue::Scalar(*s),
-                        slicer_ir::PaintValue::ToolIndex(t) => WitPaintValue::ToolIndex(*t),
-                        slicer_ir::PaintValue::Custom(_) => WitPaintValue::ToolIndex(0),
-                    };
-                    (k.clone(), wit_v)
-                })
-                .collect();
-            entries.sort_by(|a, b| a.0.cmp(&b.0));
-            entries
-        },
+        custom: wire_custom_flags(&ir_flags.custom),
     };
 
     // Convert WIT â†’ IR using public convert_wall_feature_flag
@@ -1037,30 +1041,14 @@ fn wall_feature_flags_custom_multiple_entries_roundtrip() {
         ..Default::default()
     };
 
-    // Convert IR â†’ WIT using inline logic
+    // Convert IR to WIT through the rule the macro's __slicer_ir_feature_to_wit uses
     let wit_flags = WitWallFeatureFlag {
         tool_index: ir_flags.tool_index,
         fuzzy_skin: ir_flags.fuzzy_skin,
         is_bridge: ir_flags.is_bridge,
         is_thin_wall: ir_flags.is_thin_wall,
         skip_ironing: ir_flags.skip_ironing,
-        custom: {
-            let mut entries: Vec<_> = ir_flags
-                .custom
-                .iter()
-                .map(|(k, v)| {
-                    let wit_v = match v {
-                        slicer_ir::PaintValue::Flag(b) => WitPaintValue::Flag(*b),
-                        slicer_ir::PaintValue::Scalar(s) => WitPaintValue::Scalar(*s),
-                        slicer_ir::PaintValue::ToolIndex(t) => WitPaintValue::ToolIndex(*t),
-                        slicer_ir::PaintValue::Custom(_) => WitPaintValue::ToolIndex(0),
-                    };
-                    (k.clone(), wit_v)
-                })
-                .collect();
-            entries.sort_by(|a, b| a.0.cmp(&b.0));
-            entries
-        },
+        custom: wire_custom_flags(&ir_flags.custom),
     };
 
     // Convert WIT â†’ IR using public convert_wall_feature_flag
@@ -1101,16 +1089,16 @@ fn wall_feature_flags_custom_multiple_entries_roundtrip() {
     assert!(ir_result.skip_ironing);
 }
 
-/// Round-trip test for PaintSemantic::Custom with empty string.
+/// `PaintSemantic::Custom` with an empty string through the WIT type.
 ///
-/// Tests that an empty custom semantic string survives the WIT boundary
-/// (not converted to None or dropped).
+/// As in `paint_semantic_custom_payload_roundtrip`, both directions are local
+/// to this test and no production converter is called.
 #[test]
 fn paint_semantic_custom_empty_string_roundtrip() {
     // Create IR PaintSemantic::Custom with empty string
     let ir_semantic = slicer_ir::PaintSemantic::Custom(String::new());
 
-    // Convert IR â†’ WIT using inline logic
+    // Convert IR to WIT with a test-local match
     let wit_semantic = match &ir_semantic {
         slicer_ir::PaintSemantic::Custom(s) => WitPaintSemantic::Custom(s.clone()),
         slicer_ir::PaintSemantic::Material => WitPaintSemantic::Material,
@@ -1127,7 +1115,7 @@ fn paint_semantic_custom_empty_string_roundtrip() {
         other => panic!("expected WitPaintSemantic::Custom(\"\"), got {:?}", other),
     }
 
-    // Convert back to IR using inline logic
+    // Convert back to IR with a test-local match
     let ir_result = match wit_semantic {
         WitPaintSemantic::Custom(s) => slicer_ir::PaintSemantic::Custom(s),
         WitPaintSemantic::Material => slicer_ir::PaintSemantic::Material,

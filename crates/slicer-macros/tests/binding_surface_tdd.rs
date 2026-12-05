@@ -354,12 +354,10 @@ fn legacy_marker_surface_still_available() {
     );
 }
 
-// ── Negative / compile-fail fixtures covered via trybuild-style assertions ──
-// The cross-world guardrail (prepass trait + layer stage method) and the
-// multi-stage rejection are tested by inspection: a module declaring
-// conflicting stages/traits must produce a compile error. Those are
-// covered by the existing `#[slicer_module]` internal checks plus the
-// coverage below — they compile only because the stage matches the world.
+// ── Accepted side of the cross-world guardrail ─────────────────────────────
+// The rejections (every `compile_error!` of `#[slicer_module]`) are unit tests
+// in `src/slicer_module_expansion_tests.rs`. This fixture is the compiled
+// control: it builds only because its stage matches its trait's world.
 
 pub struct ValidCrossWorldPrepass;
 #[slicer_module]
@@ -423,24 +421,82 @@ fn typed_schema_const_for_lifecycle_only_impl_has_no_stage_export() {
     assert_eq!(s.exports.len(), 0);
 }
 
+// KEEP-review (macros): an accessor emitted as a separate, drifting struct literal
 #[test]
 fn typed_schema_associated_const_is_identical_to_accessor() {
-    // The accessor returns a reference to the same const storage so host
-    // dispatch paths that can only name the function form stay in sync
-    // with compile-time reflection over `SLICER_MODULE_SCHEMA`.
+    // The accessor must return a value equal to the const so host paths that name
+    // only the function stay in sync with `SLICER_MODULE_SCHEMA`. Address identity
+    // of a const reference is not guaranteed (Rust Reference, Constant items).
     let via_const = &LayerInfillFixture::SLICER_MODULE_SCHEMA;
     let via_fn = LayerInfillFixture::__slicer_module_schema();
     assert_eq!(via_const, via_fn);
-    assert!(std::ptr::eq(
-        via_const as *const SlicerModuleSchema,
-        via_fn as *const SlicerModuleSchema
-    ));
 }
+
+/// One inherent-impl module per WIT-backed stage; only the method name selects
+/// the world, so no trait or signature is mirrored.
+macro_rules! world_roster {
+    ($($module:ident => $method:ident),+ $(,)?) => {
+        $(
+            pub struct $module;
+
+            #[slicer_module]
+            impl $module {
+                #[allow(dead_code)]
+                pub fn $method(&self) {}
+            }
+        )+
+
+        fn world_schemas() -> Vec<&'static SlicerModuleSchema> {
+            vec![$($module::__slicer_module_schema()),+]
+        }
+    };
+}
+
+world_roster!(
+    WorldSlicePostprocess => run_slice_postprocess,
+    WorldPerimeters => run_perimeters,
+    WorldWallPostprocess => run_wall_postprocess,
+    WorldInfill => run_infill,
+    WorldInfillPostprocess => run_infill_postprocess,
+    WorldSupport => run_support,
+    WorldSupportPostprocess => run_support_postprocess,
+    WorldAnchoredEvents => run_anchored_events,
+    WorldPathOptimization => run_path_optimization,
+    WorldMeshAnalysis => run_mesh_analysis,
+    WorldLayerPlanning => run_layer_planning,
+    WorldSeamPlanning => run_seam_planning,
+    WorldSupportGeometry => run_support_geometry,
+    WorldFinalization => run_finalization,
+    WorldGcodePostprocess => run_gcode_postprocess,
+    WorldTextPostprocess => run_text_postprocess,
+);
 
 #[test]
 fn typed_schema_covers_every_world() {
-    // One assertion per world ensures the macro wires lifecycle/stage
-    // correctly across all four WIT worlds documented under docs/03.
+    // Roster: every per-stage WIT world in STAGES has a typed schema naming it.
+    let schemas = world_schemas();
+    let wit_backed: Vec<_> = slicer_schema::STAGES
+        .iter()
+        .filter(|stage| !stage.wit_package.is_empty())
+        .collect();
+    assert!(!wit_backed.is_empty(), "no WIT-backed stage in STAGES");
+    assert_eq!(schemas.len(), wit_backed.len(), "one fixture per world");
+    for stage in wit_backed {
+        let id = stage.stage_id;
+        let schema = schemas
+            .iter()
+            .find(|schema| schema.stage_id == id)
+            .unwrap_or_else(|| panic!("{id}: no fixture schema"));
+        let export = slicer_schema::qualified_export_for_stage_id(id)
+            .unwrap_or_else(|| panic!("{id}: no qualified export"));
+        assert_eq!(schema.tier_id, stage.tier_id, "{id}: tier");
+        assert_eq!(schema.stage_method, stage.method, "{id}: method");
+        assert_eq!(schema.stage_export, export, "{id}: export");
+        assert_eq!(schema.exports.len(), 1, "{id}: export count");
+        assert_eq!(schema.exports[0].name, export, "{id}: export binding");
+    }
+
+    // Literal pins for trait-impl fixtures, independent of the schema helpers.
     assert_eq!(
         PrepassMeshAnalysisFixture::__slicer_module_schema().tier_id,
         slicer_schema::TIER_PREPASS
@@ -467,19 +523,6 @@ fn typed_schema_covers_every_world() {
         PostpassTextFixture::__slicer_module_schema().stage_export,
         "slicer:postpass-text-postprocess/text-postprocess@1.0.0#run"
     );
-}
-
-#[test]
-fn typed_schema_exports_are_deterministic_across_invocations() {
-    // Reflecting over the typed surface must be byte-stable: host
-    // validate/build tooling compares schemas across runs to detect drift.
-    let a = LayerInfillFixture::__slicer_module_schema();
-    let b = LayerInfillFixture::__slicer_module_schema();
-    assert_eq!(a, b);
-    let names_a: Vec<&str> = a.exports.iter().map(|e| e.name).collect();
-    let names_b: Vec<&str> = b.exports.iter().map(|e| e.name).collect();
-    assert_eq!(names_a, names_b);
-    assert_eq!(names_a, vec!["slicer:layer-infill/infill@2.0.0#run"]);
 }
 
 // These same authored fixtures are compiled here natively and by the tests below

@@ -10,16 +10,10 @@
 //! mesh source clearing, etc.) rather than tracking flags on local stub
 //! functions.
 
-#![allow(
-    clippy::assertions_on_constants,
-    clippy::nonminimal_bool,
-    clippy::overly_complex_bool_expr
-)]
-
 use slicer_ir::{BoundingBox3, Point3};
 use slicer_macros::module_test;
 use slicer_sdk::host::{self, test_support as host_test_support, LogLevel, MeshSource};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::cell::Cell;
 
 // ============================================================================
 // Test fixtures: a dummy MeshSource used to assert that the macro's
@@ -87,27 +81,29 @@ fn test_01_macro_applies_to_function() {
 // Test 2: Macro preserves the original function body
 // ============================================================================
 
-static TEST_02_BODY_EXECUTED: AtomicBool = AtomicBool::new(false);
+// The observation flags below are thread-local: the harness also runs each fixture
+// standalone on another thread, and that run must not answer for the meta-test's call.
+thread_local! {
+    static TEST_02_BODY_EXECUTED: Cell<bool> = const { Cell::new(false) };
+}
 
 #[module_test]
 fn test_fn_body_preservation() {
     // This body should be preserved and executed
-    TEST_02_BODY_EXECUTED.store(true, Ordering::SeqCst);
-    let x = 1 + 1;
-    assert_eq!(x, 2);
+    TEST_02_BODY_EXECUTED.set(true);
 }
 
 #[test]
 fn test_02_macro_preserves_function_body() {
     // Reset the flag
-    TEST_02_BODY_EXECUTED.store(false, Ordering::SeqCst);
+    TEST_02_BODY_EXECUTED.set(false);
 
     // Call the test function directly
     test_fn_body_preservation();
 
     // Verify the body was executed
     assert!(
-        TEST_02_BODY_EXECUTED.load(Ordering::SeqCst),
+        TEST_02_BODY_EXECUTED.get(),
         "Function body should be preserved and executed"
     );
 }
@@ -154,22 +150,24 @@ fn test_03_macro_generates_test_attribute() {
 // than stderr. Inside the macro-expanded body the buffer is therefore
 // installed; emitting a marker and draining it confirms setup ran.
 
-static TEST_04_CAPTURED: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    static TEST_04_CAPTURED: Cell<bool> = const { Cell::new(false) };
+}
 
 #[module_test]
 fn test_04_fn_mock_host_setup() {
     host::log_warn("test_04_marker");
     let captured = host_test_support::take_log_messages();
     let saw_marker = captured.iter().any(|(_, msg)| msg == "test_04_marker");
-    TEST_04_CAPTURED.store(saw_marker, Ordering::SeqCst);
+    TEST_04_CAPTURED.set(saw_marker);
 }
 
 #[test]
 fn test_04_macro_generates_mock_host_setup() {
-    TEST_04_CAPTURED.store(false, Ordering::SeqCst);
+    TEST_04_CAPTURED.set(false);
     test_04_fn_mock_host_setup();
     assert!(
-        TEST_04_CAPTURED.load(Ordering::SeqCst),
+        TEST_04_CAPTURED.get(),
         "mock_host_setup() must install the per-thread log capture sink so log_warn is captured rather than going to stderr"
     );
 }
@@ -227,21 +225,42 @@ fn test_05_macro_generates_mock_host_teardown() {
 // Test 6: Macro generates panic handler installation
 // ============================================================================
 
+// Only the hook installed by `install_panic_handler()` prints the `[captured <level>]`
+// prefix: an uncaptured log prints `[<level>]`, and teardown drops captured logs silently.
+
 #[module_test]
+#[should_panic(expected = "test_06 deliberate panic")]
 fn test_06_fn_panic_handler() {
-    // The panic handler is installed at the start of the body by
-    // `install_panic_handler()`. We cannot trigger it without
-    // panicking (which would fail the test), so the observable
-    // assertion here is simply that the body runs to completion —
-    // which it can only do if `install_panic_handler()` returns
-    // normally rather than panicking or aborting.
+    host::log_warn("test_06_panic_marker");
+    panic!("test_06 deliberate panic");
 }
 
 #[test]
 fn test_06_macro_generates_panic_handler() {
-    // Running the generated test without it itself panicking
-    // demonstrates `install_panic_handler` was called and returned.
-    test_06_fn_panic_handler();
+    // A child process keeps other fixtures' process-global panic hooks out of the observation.
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "test_06_fn_panic_handler",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .output()
+        .expect("run the panic-handler fixture in a child harness");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "child harness failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("1 passed"),
+        "child harness must run exactly the fixture\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("[captured warn] test_06_panic_marker"),
+        "the macro-installed panic hook must drain captured logs to stderr\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
 }
 
 // ============================================================================
@@ -253,13 +272,17 @@ fn test_06_macro_generates_panic_handler() {
 // invoking the generated test; if the macro's reset call ran, the body
 // must observe no mesh source.
 
-static TEST_07_BODY_SAW_NO_MESH_SOURCE: AtomicBool = AtomicBool::new(false);
+// Thread-local is load-bearing here: the standalone run has no source installed on
+// its thread, so a shared flag would let it mask a missing reset.
+thread_local! {
+    static TEST_07_BODY_SAW_NO_MESH_SOURCE: Cell<bool> = const { Cell::new(false) };
+}
 
 #[module_test]
 fn test_07_fn_global_state_reset() {
     // If reset_global_state ran before the body, the mesh source we
     // installed pre-invocation has been cleared and this is false.
-    TEST_07_BODY_SAW_NO_MESH_SOURCE.store(!mesh_source_installed(), Ordering::SeqCst);
+    TEST_07_BODY_SAW_NO_MESH_SOURCE.set(!mesh_source_installed());
 }
 
 #[test]
@@ -269,149 +292,24 @@ fn test_07_macro_generates_global_state_reset() {
     host_test_support::install_mesh_source(DummyMeshSource);
     assert!(mesh_source_installed(), "pre-condition: source installed");
 
-    TEST_07_BODY_SAW_NO_MESH_SOURCE.store(false, Ordering::SeqCst);
+    TEST_07_BODY_SAW_NO_MESH_SOURCE.set(false);
     test_07_fn_global_state_reset();
 
     assert!(
-        TEST_07_BODY_SAW_NO_MESH_SOURCE.load(Ordering::SeqCst),
+        TEST_07_BODY_SAW_NO_MESH_SOURCE.get(),
         "reset_global_state() must clear the per-thread mesh source before the body runs"
     );
 }
 
 // ============================================================================
-// Test 8: Generated test function compiles and runs correctly
-// ============================================================================
-
-static TEST_08_RESULT: AtomicU32 = AtomicU32::new(0);
-
-#[module_test]
-fn test_08_fn_compile_and_run() {
-    // Complex logic that should work correctly
-    let a = 5;
-    let b = 7;
-    let sum = a + b;
-    TEST_08_RESULT.store(sum, Ordering::SeqCst);
-    assert_eq!(sum, 12);
-}
-
-#[test]
-fn test_08_generated_test_compiles_and_runs() {
-    TEST_08_RESULT.store(0, Ordering::SeqCst);
-
-    // Run the generated test
-    test_08_fn_compile_and_run();
-
-    // Verify it executed correctly
-    assert_eq!(
-        TEST_08_RESULT.load(Ordering::SeqCst),
-        12,
-        "Test should compute correct result"
-    );
-}
-
-// ============================================================================
-// Test 9: Multiple #[module_test] functions can coexist
-// ============================================================================
-
-static TEST_09_A_RAN: AtomicBool = AtomicBool::new(false);
-static TEST_09_B_RAN: AtomicBool = AtomicBool::new(false);
-static TEST_09_C_RAN: AtomicBool = AtomicBool::new(false);
-
-#[module_test]
-fn test_09_fn_a() {
-    TEST_09_A_RAN.store(true, Ordering::SeqCst);
-}
-
-#[module_test]
-fn test_09_fn_b() {
-    TEST_09_B_RAN.store(true, Ordering::SeqCst);
-}
-
-#[module_test]
-fn test_09_fn_c() {
-    TEST_09_C_RAN.store(true, Ordering::SeqCst);
-}
-
-#[test]
-fn test_09_multiple_tests_coexist() {
-    // Reset flags
-    TEST_09_A_RAN.store(false, Ordering::SeqCst);
-    TEST_09_B_RAN.store(false, Ordering::SeqCst);
-    TEST_09_C_RAN.store(false, Ordering::SeqCst);
-
-    // Run all three tests
-    test_09_fn_a();
-    test_09_fn_b();
-    test_09_fn_c();
-
-    // Verify all ran
-    assert!(TEST_09_A_RAN.load(Ordering::SeqCst), "Test A should run");
-    assert!(TEST_09_B_RAN.load(Ordering::SeqCst), "Test B should run");
-    assert!(TEST_09_C_RAN.load(Ordering::SeqCst), "Test C should run");
-}
-
-// ============================================================================
-// Test 10: Macro rejects async functions or provides clear error
-// ============================================================================
-
-// Note: This test documents the macro's async policy: parameterless,
-// non-async test fns only (mirroring `#[test]` semantics). Verification
-// is compile-time: any attempt to apply `#[module_test]` to an `async
-// fn` would fail in a separate trybuild-style fixture. Here we just
-// assert that the documented policy is the one we shipped.
-
-#[test]
-fn test_10_async_function_handling() {
-    // Documented policy: `#[module_test]` does NOT support `async fn`.
-    // (If support is added later, this assertion must be updated and the
-    // macro's behavior verified with a compile-fail fixture.)
-    let async_supported = false;
-    assert!(
-        !async_supported,
-        "#[module_test] does not support async fn (mirrors #[test] semantics)"
-    );
-}
-
-// ============================================================================
-// Test 11: Setup/teardown order is correct (setup before body, teardown after)
-// ============================================================================
-//
-// Observable behavior: setup runs before the body (Test 4 already
-// proved log capture is installed by the time the body runs). Teardown
-// runs after the body (Test 5 already proved the mesh source the body
-// installed is cleared by the time the meta-test resumes). Test 11
-// asserts the body-execution leg of that ordering directly.
-
-static TEST_11_ORDER: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
-
-#[module_test]
-fn test_11_fn_order_verification() {
-    TEST_11_ORDER.lock().unwrap().push("body");
-}
-
-#[test]
-fn test_11_setup_teardown_order() {
-    // Clear the order tracker
-    TEST_11_ORDER.lock().unwrap().clear();
-
-    // Run the test
-    test_11_fn_order_verification();
-
-    // Check that body ran. (Setup-before-body and teardown-after-body
-    // are covered by tests 4 and 5 respectively via their own
-    // observable-behavior assertions.)
-    let order = TEST_11_ORDER.lock().unwrap();
-    assert!(order.contains(&"body"), "Body should execute");
-}
-
-// ============================================================================
-// Test 12: Test functions with parameters are handled (or rejected)
+// Test 12: A parameterless function stays callable (parameters are a compile error,
+// pinned by `module_test_expansion_tests` in `crates/slicer-macros/src/lib.rs`)
 // ============================================================================
 
 // test-quality: compile witness — #[module_test] emits a callable parameterless test function
 #[test]
 fn test_12_parameterless_function_is_callable() {
-    // This pins the positive callable surface, not rejection of parameters.
+    // This pins the positive callable surface only.
     let expanded: fn() = test_03_fn_for_test_attribute_generation;
     expanded();
 }
@@ -429,10 +327,12 @@ fn test_13_fn_result_return() -> Result<(), TestError> {
     Ok(())
 }
 
+// test-quality: compile witness — sole check that #[module_test] preserves a Result return type (has_return_type branch of generate_module_test_impl)
 #[test]
 fn test_13_result_return_type_supported() {
     // Run the test and verify it returns Ok
-    let result = test_13_fn_result_return();
+    let expanded: fn() -> Result<(), TestError> = test_13_fn_result_return;
+    let result = expanded();
     assert!(result.is_ok(), "Test with Result return should succeed");
 }
 
@@ -440,37 +340,34 @@ fn test_13_result_return_type_supported() {
 // Test 14: Module state isolation between tests
 // ============================================================================
 
-static TEST_14_STATE: AtomicU32 = AtomicU32::new(0);
-
-#[module_test]
-fn test_14_fn_a_modifies_state() {
-    TEST_14_STATE.fetch_add(1, Ordering::SeqCst);
+// Thread-local: the harness also runs the fixture standalone on another thread, and
+// that run must not satisfy the meta-test's population check.
+thread_local! {
+    static TEST_14_A_SAW_SOURCE: Cell<bool> = const { Cell::new(false) };
 }
 
 #[module_test]
-fn test_14_fn_b_reads_state() {
-    // If state is properly reset, this should see 0 or 1
-    // (depending on test order), not cumulative values
-    let _ = TEST_14_STATE.load(Ordering::SeqCst);
+#[should_panic(expected = "test_14 deliberate panic")]
+fn test_14_fn_a_modifies_state() {
+    host_test_support::install_mesh_source(DummyMeshSource);
+    TEST_14_A_SAW_SOURCE.set(mesh_source_installed());
+    panic!("test_14 deliberate panic");
 }
 
 #[test]
 fn test_14_state_isolation() {
-    // Reset state
-    TEST_14_STATE.store(0, Ordering::SeqCst);
+    TEST_14_A_SAW_SOURCE.set(false);
 
-    // Run first test
-    test_14_fn_a_modifies_state();
-    let after_a = TEST_14_STATE.load(Ordering::SeqCst);
-    assert_eq!(after_a, 1, "State should be 1 after first test");
-
-    // The macro should reset state before second test
-    // For now, manually reset to verify concept
-    // TASK-041: When implemented, the macro will handle this
-    TEST_14_STATE.store(0, Ordering::SeqCst);
-
-    test_14_fn_b_reads_state();
-
-    // State should be isolated (0, not carrying over from a)
-    // This depends on macro implementation
+    assert!(
+        std::panic::catch_unwind(test_14_fn_a_modifies_state).is_err(),
+        "panic seam: the fixture must unwind through the expanded #[module_test] body"
+    );
+    assert!(
+        TEST_14_A_SAW_SOURCE.get(),
+        "mesh-source seam: this call's fixture body must have installed a source"
+    );
+    assert!(
+        !mesh_source_installed(),
+        "teardown-guard seam: __SlicerTestGuard's Drop must clear the mesh source during unwinding"
+    );
 }

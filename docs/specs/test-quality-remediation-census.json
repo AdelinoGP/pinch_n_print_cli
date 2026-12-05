@@ -968,14 +968,6 @@
     {
       "target": "slicer_module_tdd",
       "required": []
-    },
-    {
-      "target": "smoke",
-      "required": []
-    },
-    {
-      "target": "variant_chain_boundary_tdd",
-      "required": []
     }
   ],
   "classic-perimeters": [
