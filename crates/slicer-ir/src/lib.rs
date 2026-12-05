@@ -14,12 +14,12 @@
 
 /// Belt-printer kinematics (ticket 10, P2.2/P2.3).
 pub mod belt;
-/// IMEX / iXex multi-gantry parallel printing (ticket 09, P1.0–P1.3).
-pub mod imex;
 pub mod config_schema;
 pub mod entity_id;
 /// Feedrate computation and configuration.
 pub mod feedrate;
+/// IMEX / iXex multi-gantry parallel printing (ticket 09, P1.0–P1.3).
+pub mod imex;
 pub mod paint_policy;
 pub mod polygon_predicate;
 pub mod prepared_regions;
@@ -36,9 +36,8 @@ pub use imex::{ImexConfig, ImexError, ImexMode, ImexPlan, ImexRole, ImexToolLayo
 pub use polygon_predicate::{point_in_contour_winding, point_in_polygon_winding};
 pub use prepared_regions::PreparedRegionData;
 pub use resolved_config::{
-    classify_declared_key, is_declared_float_or_percent_key, parse_orca_point_string,
-    BeltConfig, BeltConfigError,
-    ConfigResolutionError, DeclaredKeyKind, ResolvedConfig, DEFAULT_RESOLUTION_MM,
+    classify_declared_key, is_declared_float_or_percent_key, parse_orca_point_string, BeltConfig,
+    BeltConfigError, ConfigResolutionError, DeclaredKeyKind, ResolvedConfig, DEFAULT_RESOLUTION_MM,
     RESOLUTION_FLOOR_MM,
 };
 pub use slice_ir::{AggregatedRegionSplitEntry, RegionSplitValueType};

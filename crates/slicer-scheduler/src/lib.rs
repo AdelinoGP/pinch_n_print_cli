@@ -49,9 +49,9 @@ pub use execution_plan::{
 pub use instrumentation::{compute_serial_edges_for_stage, EdgeReason, SerialEdge};
 pub use manifest::{
     build_config_schema_json, load_module_from_paths, load_modules_from_roots,
-    load_modules_from_roots_with_integrated, sha256_file_hex, verify_bundle_audit,
-    DiagnosticLevel, IntegratedModuleRegistration, LoadDiagnostic, LoadError, LoadErrorKind,
-    LoadModulesReport, LoadedModule, LoadedModuleBuilder, ModuleProvenance, PluginPageDeclaration,
+    load_modules_from_roots_with_integrated, sha256_file_hex, verify_bundle_audit, DiagnosticLevel,
+    IntegratedModuleRegistration, LoadDiagnostic, LoadError, LoadErrorKind, LoadModulesReport,
+    LoadedModule, LoadedModuleBuilder, ModuleProvenance, PluginPageDeclaration,
     RegionSplitDeclaration, PLUGIN_AUDIT_FILENAME,
 };
 pub use manifest::{ConfigFieldEntry, ConfigSchema, RegionSplitValueType};

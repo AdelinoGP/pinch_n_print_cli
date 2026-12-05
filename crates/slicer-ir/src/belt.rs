@@ -260,7 +260,13 @@ impl BeltFloorContext {
     /// - `FloorHalfPlane::Clipped(lo, hi)` when the floor cuts through the
     ///   span; the valid region is `u in [lo, hi]`.
     #[must_use]
-    pub fn half_plane_span(&self, z: f64, span_min: f64, span_max: f64, pad: f64) -> FloorHalfPlane {
+    pub fn half_plane_span(
+        &self,
+        z: f64,
+        span_min: f64,
+        span_max: f64,
+        pad: f64,
+    ) -> FloorHalfPlane {
         let u_cut = self.u_floor_at_z(z);
         if self.floor.shear > 0.0 {
             if span_max <= u_cut + 1e-6 {
@@ -286,7 +292,11 @@ impl BeltFloorContext {
     pub fn contact_band_u(&self, z: f64, dz: f64) -> (f64, f64) {
         let a = self.u_floor_at_z(z - dz);
         let b = self.u_floor_at_z(z);
-        if a <= b { (a, b) } else { (b, a) }
+        if a <= b {
+            (a, b)
+        } else {
+            (b, a)
+        }
     }
 }
 
@@ -373,29 +383,62 @@ pub fn inject_belt_purge_prism(
     let y0 = min_y;
     let y1 = max_y.max(min_y + 10.0);
 
-    let sin_a = f64::from(config.rotation_angle).to_radians().sin().abs().max(0.1);
+    let sin_a = f64::from(config.rotation_angle)
+        .to_radians()
+        .sin()
+        .abs()
+        .max(0.1);
     let lh = f64::from(layer_height.max(0.1));
     let vol = f64::from(purge_volume_mm3.max(1.0));
     // Layer cross-section along the belt is width * (lh / sin_a); scale height
     // inversely with width so wider prisms are shorter.
-    let height = (vol / (width * (lh / sin_a))).clamp(4.0, f64::from(config.printable_height.max(10.0)));
+    let height =
+        (vol / (width * (lh / sin_a))).clamp(4.0, f64::from(config.printable_height.max(10.0)));
 
     let verts = vec![
-        Point3 { x: x0 as f32, y: y0 as f32, z: 0.0 },
-        Point3 { x: x1 as f32, y: y0 as f32, z: 0.0 },
-        Point3 { x: x1 as f32, y: y1 as f32, z: 0.0 },
-        Point3 { x: x0 as f32, y: y1 as f32, z: 0.0 },
-        Point3 { x: x0 as f32, y: y0 as f32, z: height as f32 },
-        Point3 { x: x1 as f32, y: y0 as f32, z: height as f32 },
-        Point3 { x: x1 as f32, y: y1 as f32, z: height as f32 },
-        Point3 { x: x0 as f32, y: y1 as f32, z: height as f32 },
+        Point3 {
+            x: x0 as f32,
+            y: y0 as f32,
+            z: 0.0,
+        },
+        Point3 {
+            x: x1 as f32,
+            y: y0 as f32,
+            z: 0.0,
+        },
+        Point3 {
+            x: x1 as f32,
+            y: y1 as f32,
+            z: 0.0,
+        },
+        Point3 {
+            x: x0 as f32,
+            y: y1 as f32,
+            z: 0.0,
+        },
+        Point3 {
+            x: x0 as f32,
+            y: y0 as f32,
+            z: height as f32,
+        },
+        Point3 {
+            x: x1 as f32,
+            y: y0 as f32,
+            z: height as f32,
+        },
+        Point3 {
+            x: x1 as f32,
+            y: y1 as f32,
+            z: height as f32,
+        },
+        Point3 {
+            x: x0 as f32,
+            y: y1 as f32,
+            z: height as f32,
+        },
     ];
     let indices: Vec<u32> = vec![
-        0, 2, 1, 0, 3, 2,
-        4, 5, 6, 4, 6, 7,
-        0, 1, 5, 0, 5, 4,
-        2, 3, 7, 2, 7, 6,
-        0, 4, 7, 0, 7, 3,
+        0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6, 0, 4, 7, 0, 7, 3,
         1, 2, 6, 1, 6, 5,
     ];
     mesh.objects.push(ObjectMesh {
@@ -449,7 +492,10 @@ pub fn apply_forward_transform(mesh: &mut MeshIR, config: &BeltConfig) -> f32 {
             matrix: mul(&r, &effective_matrix(&object.transform)),
         };
         for v in &object.mesh.vertices {
-            let w = apply(&object.transform.matrix, [f64::from(v.x), f64::from(v.y), f64::from(v.z)]);
+            let w = apply(
+                &object.transform.matrix,
+                [f64::from(v.x), f64::from(v.y), f64::from(v.z)],
+            );
             min_z = min_z.min(w[2]);
             if let Some(floor) = floor {
                 min_z = min_z.min(floor.z_at(w));
@@ -522,7 +568,10 @@ pub fn bed_max_xy(bed_shape: &[f64]) -> [f64; 2] {
 /// Slicing → bed frame: undo the lift, then the rotation.
 fn back_transform_matrix(config: &BeltConfig) -> [f64; 16] {
     let inverse_rotation = rotation_matrix(&config.rotation_axis, -config.rotation_angle);
-    mul(&inverse_rotation, &translation_z(-f64::from(config.z_shift)))
+    mul(
+        &inverse_rotation,
+        &translation_z(-f64::from(config.z_shift)),
+    )
 }
 
 /// `(input axis, sign, reversed)` for one `gcode_remap_*` value. Values are
@@ -546,7 +595,10 @@ fn remap_entry(value: &str) -> (usize, f64, bool) {
 fn remap_matrix(config: &BeltConfig, vmax: [f64; 3]) -> [f64; 16] {
     let mut m = [0.0; 16];
     m[15] = 1.0;
-    for (i, value) in [&config.remap_x, &config.remap_y, &config.remap_z].into_iter().enumerate() {
+    for (i, value) in [&config.remap_x, &config.remap_y, &config.remap_z]
+        .into_iter()
+        .enumerate()
+    {
         let (axis, sign, rev) = remap_entry(value);
         m[axis * 4 + i] = sign;
         if rev {
@@ -619,7 +671,11 @@ pub fn to_machine(config: &BeltConfig, vmax: [f64; 3], p: &Point3) -> Point3 {
 ///
 /// Returns the index of the first move issued before the position is fully
 /// known.
-pub fn apply_to_gcode(gcode: &mut GCodeIR, config: &BeltConfig, vmax: [f64; 3]) -> Result<(), String> {
+pub fn apply_to_gcode(
+    gcode: &mut GCodeIR,
+    config: &BeltConfig,
+    vmax: [f64; 3],
+) -> Result<(), String> {
     if !config.belt_printer {
         return Ok(());
     }
@@ -643,7 +699,14 @@ pub fn apply_to_gcode(gcode: &mut GCodeIR, config: &BeltConfig, vmax: [f64; 3]) 
                  the machine-frame transform needs the full position"
             ));
         };
-        let out = apply_point(&m, &Point3 { x: px, y: py, z: pz });
+        let out = apply_point(
+            &m,
+            &Point3 {
+                x: px,
+                y: py,
+                z: pz,
+            },
+        );
         *x = Some(out.x);
         *y = Some(out.y);
         *z = Some(out.z);

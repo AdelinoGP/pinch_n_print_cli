@@ -1804,13 +1804,9 @@ fn run_slice_shared(
             }
             _ => Vec::new(),
         };
-        let plan = slicer_ir::imex::resolve_imex_plan(
-            &imex_cfg,
-            &plate_mode,
-            &plate_head_map,
-            &bed_shape,
-        )
-        .map_err(|e| SliceRunError(format!("{e}")))?;
+        let plan =
+            slicer_ir::imex::resolve_imex_plan(&imex_cfg, &plate_mode, &plate_head_map, &bed_shape)
+                .map_err(|e| SliceRunError(format!("{e}")))?;
         for w in &plan.warnings {
             eprintln!("warning: {w}");
         }
@@ -1839,8 +1835,8 @@ fn run_slice_shared(
     // emitter's back-transform and the belt-floor-aware modules read the same
     // frame. `belt_printer = 0` is a no-op.
     let mesh_ir = {
-        let belt = belt_config_from_source(&config_source)
-            .map_err(|e| SliceRunError(format!("{e}")))?;
+        let belt =
+            belt_config_from_source(&config_source).map_err(|e| SliceRunError(format!("{e}")))?;
         // A raft is a stack of flat layers under the part; on a belt the first
         // slicing layers are tilted planes that meet the belt only along a
         // strip, so a raft has nothing to stand on. Upstream refuses it in
@@ -1888,11 +1884,7 @@ fn run_slice_shared(
                     _ => 0.2,
                 };
                 let _ = slicer_ir::belt::inject_belt_purge_prism(
-                    &mut owned,
-                    &belt,
-                    &bed_shape,
-                    purge_vol,
-                    lh,
+                    &mut owned, &belt, &bed_shape, purge_vol, lh,
                 );
             }
             let z_shift = slicer_ir::belt::apply_forward_transform(&mut owned, &belt);

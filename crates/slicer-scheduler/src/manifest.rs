@@ -10,9 +10,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
 use slicer_ir::resolved_config::HostConfigKey;
 use slicer_ir::{ConfigValue, ModuleId, SemVer, StageId};
-use sha2::{Digest, Sha256};
 use toml::Value;
 
 /// Filename of the per-bundle SHA-256 install audit record (UpstreamSyncMap ticket 11, P3.7).
@@ -1232,9 +1232,7 @@ fn parse_and_validate_pages(
                         path: manifest_path.to_path_buf(),
                         field: Some(format!("pages[{idx}].entry")),
                         kind: LoadErrorKind::Validation,
-                        message: format!(
-                            "plugin page entry '{entry}' must not traverse symlinks"
-                        ),
+                        message: format!("plugin page entry '{entry}' must not traverse symlinks"),
                     });
                 }
                 let full_entry = bundle_dir.join(&normalized_entry);
@@ -1243,9 +1241,7 @@ fn parse_and_validate_pages(
                         path: manifest_path.to_path_buf(),
                         field: Some(format!("pages[{idx}].entry")),
                         kind: LoadErrorKind::Validation,
-                        message: format!(
-                            "plugin page entry '{entry}' does not exist in bundle"
-                        ),
+                        message: format!("plugin page entry '{entry}' does not exist in bundle"),
                     });
                 }
             }

@@ -26,7 +26,11 @@ fn config_at(angle: f32) -> BeltConfig {
 /// (`rev_x`/`pos_z`/`pos_y`).
 fn expected_machine(bed: [f64; 3], angle_deg: f64, bed_max_x: f64) -> [f64; 3] {
     let a = angle_deg.to_radians();
-    [bed_max_x - bed[0], bed[2] / a.sin(), bed[1] + bed[2] * a.cos() / a.sin()]
+    [
+        bed_max_x - bed[0],
+        bed[2] / a.sin(),
+        bed[1] + bed[2] * a.cos() / a.sin(),
+    ]
 }
 
 fn box_object(id: &str, min: [f32; 3], size: [f32; 3]) -> ObjectMesh {
@@ -50,8 +54,8 @@ fn box_object(id: &str, min: [f32; 3], size: [f32; 3]) -> ObjectMesh {
         mesh: IndexedTriangleSet {
             vertices,
             indices: vec![
-                0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6, 0, 4, 7,
-                0, 7, 3, 1, 2, 6, 1, 6, 5,
+                0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6, 0, 4, 7, 0,
+                7, 3, 1, 2, 6, 1, 6, 5,
             ],
         },
         transform: Transform3d { matrix: IDENTITY },
@@ -92,7 +96,8 @@ fn disabled_belt_is_identity_throughout() {
         ..fixture_config()
     };
     let mut mesh = MeshIR::default();
-    mesh.objects.push(box_object("a", [100.0, 100.0, 0.0], [20.0, 20.0, 20.0]));
+    mesh.objects
+        .push(box_object("a", [100.0, 100.0, 0.0], [20.0, 20.0, 20.0]));
     let before = mesh.clone();
     assert_eq!(apply_forward_transform(&mut mesh, &config), 0.0);
     assert_eq!(mesh, before, "belt_printer=0 must not touch the mesh");
@@ -100,7 +105,11 @@ fn disabled_belt_is_identity_throughout() {
     let mut gcode = GCodeIR::default();
     gcode.commands.push(move_to(Some(1.0), None, Some(3.0)));
     apply_to_gcode(&mut gcode, &config, [256.0, 256.0, 260.0]).expect("identity never fails");
-    assert_eq!(gcode.commands[0], move_to(Some(1.0), None, Some(3.0)), "partial moves stay partial");
+    assert_eq!(
+        gcode.commands[0],
+        move_to(Some(1.0), None, Some(3.0)),
+        "partial moves stay partial"
+    );
 }
 
 #[test]
@@ -157,7 +166,10 @@ fn canonical_45_degree_frame_matches_upstream_comment() {
     let frame = machine_frame_matrix(&fixture_config());
     let p = apply(&frame, [5.0, 20.0, 30.0]);
     let s = 45.0_f64.to_radians().sin();
-    assert!(close(p[0], 5.0, 1e-9) && close(p[1], 20.0 / s, 1e-9) && close(p[2], 50.0, 1e-9), "{p:?}");
+    assert!(
+        close(p[0], 5.0, 1e-9) && close(p[1], 20.0 / s, 1e-9) && close(p[2], 50.0, 1e-9),
+        "{p:?}"
+    );
 }
 
 #[test]
@@ -171,9 +183,15 @@ fn decoupled_frame_tilt_drives_the_machine_frame_only() {
     };
     let a = 30.0_f64.to_radians();
     let p = apply(&machine_frame_matrix(&config), [5.0, 20.0, 30.0]);
-    assert!(close(p[1], 20.0 / a.sin(), 1e-9) && close(p[2], 30.0 + 20.0 * a.cos() / a.sin(), 1e-9), "{p:?}");
+    assert!(
+        close(p[1], 20.0 / a.sin(), 1e-9) && close(p[2], 30.0 + 20.0 * a.cos() / a.sin(), 1e-9),
+        "{p:?}"
+    );
     // The forward rotation is untouched by the decouple.
-    assert_eq!(build_forward_transform(&config).matrix, build_forward_transform(&fixture_config()).matrix);
+    assert_eq!(
+        build_forward_transform(&config).matrix,
+        build_forward_transform(&fixture_config()).matrix
+    );
 }
 
 #[test]
@@ -196,7 +214,10 @@ fn rev_offsets_read_the_full_bed_polygon() {
     // (x_max, y_max) would give y_max = 0 here.
     let bed = [0.0, 0.0, 300.0, 0.0, 300.0, 250.0, 0.0, 250.0];
     assert_eq!(bed_max_xy(&bed), [300.0, 250.0]);
-    assert_eq!(bed_max_xy(&[-110.0, -110.0, 110.0, -110.0, 110.0, 110.0, -110.0, 110.0]), [110.0, 110.0]);
+    assert_eq!(
+        bed_max_xy(&[-110.0, -110.0, 110.0, -110.0, 110.0, 110.0, -110.0, 110.0]),
+        [110.0, 110.0]
+    );
 
     let config = BeltConfig {
         belt_printer: true,
@@ -219,7 +240,10 @@ fn neg_and_pos_remaps_select_and_sign_axes() {
         remap_z: "neg_z".to_string(),
         ..fixture_config()
     };
-    let p = apply(&remap_matrix(&config, [256.0, 256.0, 260.0]), [1.0, 2.0, 3.0]);
+    let p = apply(
+        &remap_matrix(&config, [256.0, 256.0, 260.0]),
+        [1.0, 2.0, 3.0],
+    );
     assert_eq!(p, [-2.0, 1.0, -3.0]);
 }
 
@@ -230,7 +254,8 @@ fn forward_transform_lifts_the_scene_to_the_belt_floor() {
     // point under it (minus the frame margin) to slicing Z = 0.
     let config = fixture_config();
     let mut mesh = MeshIR::default();
-    mesh.objects.push(box_object("cube", [118.0, 118.0, 0.0], [20.0, 20.0, 20.0]));
+    mesh.objects
+        .push(box_object("cube", [118.0, 118.0, 0.0], [20.0, 20.0, 20.0]));
     // A second object stored with the host's all-zero "identity" matrix.
     let mut zero = box_object("zero", [60.0, 150.0, 0.0], [10.0, 10.0, 10.0]);
     zero.transform = Transform3d { matrix: [0.0; 16] };
@@ -243,23 +268,40 @@ fn forward_transform_lifts_the_scene_to_the_belt_floor() {
     let mut lowest_floor = f64::INFINITY;
     for object in &mesh.objects {
         let (z_min, z_max) = object.world_z_extent.expect("extent recomputed");
-        assert_eq!(z_min, 0.0, "{}: the slicing frame starts at the belt floor", object.id);
+        assert_eq!(
+            z_min, 0.0,
+            "{}: the slicing frame starts at the belt floor",
+            object.id
+        );
         let mut top = f64::NEG_INFINITY;
         for v in &object.mesh.vertices {
-            let w = apply(&object.transform.matrix, [f64::from(v.x), f64::from(v.y), f64::from(v.z)]);
+            let w = apply(
+                &object.transform.matrix,
+                [f64::from(v.x), f64::from(v.y), f64::from(v.z)],
+            );
             let unlifted = [w[0], w[1], w[2] - z_shift];
             lowest_floor = lowest_floor.min(floor.z_at(unlifted).min(unlifted[2]) + z_shift);
             top = top.max(w[2]);
         }
-        assert!(close(f64::from(z_max), top, 1e-3), "{}: z_max {z_max} vs {top}", object.id);
+        assert!(
+            close(f64::from(z_max), top, 1e-3),
+            "{}: z_max {z_max} vs {top}",
+            object.id
+        );
         // The zero-matrix object was rotated, not left flat: its height grew
         // from 10 to 10·(sin + cos).
         if object.id == "zero" {
             let span = top - lowest_floor.max(0.0);
-            assert!(span > 10.0, "zero-matrix object kept its rotation (span {span})");
+            assert!(
+                span > 10.0,
+                "zero-matrix object kept its rotation (span {span})"
+            );
         }
     }
-    assert!(close(lowest_floor, margin, 1e-3), "lowest floor {lowest_floor} must sit at the {margin} mm margin");
+    assert!(
+        close(lowest_floor, margin, 1e-3),
+        "lowest floor {lowest_floor} must sit at the {margin} mm margin"
+    );
 
     // Bed-frame vertices survive the full forward → machine chain.
     let lifted = BeltConfig {
@@ -272,7 +314,10 @@ fn forward_transform_lifts_the_scene_to_the_belt_floor() {
     let machine = apply(&m, w);
     let want = expected_machine([118.0, 118.0, 20.0], 45.0, 256.0);
     for axis in 0..3 {
-        assert!(close(machine[axis], want[axis], 1e-3), "{machine:?} vs {want:?}");
+        assert!(
+            close(machine[axis], want[axis], 1e-3),
+            "{machine:?} vs {want:?}"
+        );
     }
 }
 
@@ -282,7 +327,9 @@ fn gcode_rewrite_tracks_position_and_emits_every_axis() {
     let vmax = [256.0, 256.0, 260.0];
     let m = to_machine_matrix(&config, vmax);
     let mut gcode = GCodeIR::default();
-    gcode.commands.push(move_to(Some(10.0), Some(20.0), Some(5.0)));
+    gcode
+        .commands
+        .push(move_to(Some(10.0), Some(20.0), Some(5.0)));
     // Same layer, Z omitted: machine Y and Z still change with slicing Y.
     gcode.commands.push(move_to(Some(15.0), Some(40.0), None));
     gcode.commands.push(GCodeCommand::Comment {
@@ -302,14 +349,32 @@ fn gcode_rewrite_tracks_position_and_emits_every_axis() {
     let want1 = apply(&m, [15.0, 40.0, 5.0]);
     let got1 = xyz(&gcode.commands[1]);
     for axis in 0..3 {
-        assert!(close(f64::from(got1[axis]), want1[axis], 1e-3), "{got1:?} vs {want1:?}");
+        assert!(
+            close(f64::from(got1[axis]), want1[axis], 1e-3),
+            "{got1:?} vs {want1:?}"
+        );
     }
     match &gcode.commands[1] {
-        GCodeCommand::Move { e, f, .. } => assert_eq!((*e, *f), (Some(0.5), Some(1200.0)), "E/F untouched"),
+        GCodeCommand::Move { e, f, .. } => {
+            assert_eq!((*e, *f), (Some(0.5), Some(1200.0)), "E/F untouched")
+        }
         _ => unreachable!(),
     }
-    assert_eq!(gcode.commands[2], GCodeCommand::Comment { text: "unchanged".into() });
-    assert!(matches!(gcode.commands[3], GCodeCommand::Move { x: None, y: None, z: None, .. }));
+    assert_eq!(
+        gcode.commands[2],
+        GCodeCommand::Comment {
+            text: "unchanged".into()
+        }
+    );
+    assert!(matches!(
+        gcode.commands[3],
+        GCodeCommand::Move {
+            x: None,
+            y: None,
+            z: None,
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -335,8 +400,14 @@ fn belt_floor_context_matches_bed_plane_and_support_offset() {
     assert!(!ctx.is_above_floor(50.0, 5.0, 14.5));
     // u_floor_at_z(20.0) = (20.0 - 10.0) / 1.0 = 10.0
     assert!(close(ctx.u_floor_at_z(20.0), 10.0, 1e-6));
-    assert_eq!(ctx.half_plane_span(20.0, 0.0, 8.0, 10.0), FloorHalfPlane::AllAbove);
-    assert_eq!(ctx.half_plane_span(20.0, 12.0, 20.0, 10.0), FloorHalfPlane::AllBelow);
+    assert_eq!(
+        ctx.half_plane_span(20.0, 0.0, 8.0, 10.0),
+        FloorHalfPlane::AllAbove
+    );
+    assert_eq!(
+        ctx.half_plane_span(20.0, 12.0, 20.0, 10.0),
+        FloorHalfPlane::AllBelow
+    );
     assert_eq!(
         ctx.half_plane_span(20.0, 0.0, 20.0, 10.0),
         FloorHalfPlane::Clipped(-10.0, 10.0)
@@ -351,8 +422,14 @@ fn belt_floor_context_matches_bed_plane_and_support_offset() {
     let yctx = BeltFloorContext::from_config(&ycfg).expect("Y belt has floor");
     // z_floor(x) = -x + 10.0; at z = 15.0, u_cut = -5.0, valid is x >= -5.0.
     assert!(close(yctx.u_floor_at_z(15.0), -5.0, 1e-6));
-    assert_eq!(yctx.half_plane_span(15.0, -4.0, 10.0, 10.0), FloorHalfPlane::AllAbove);
-    assert_eq!(yctx.half_plane_span(15.0, -20.0, -6.0, 10.0), FloorHalfPlane::AllBelow);
+    assert_eq!(
+        yctx.half_plane_span(15.0, -4.0, 10.0, 10.0),
+        FloorHalfPlane::AllAbove
+    );
+    assert_eq!(
+        yctx.half_plane_span(15.0, -20.0, -6.0, 10.0),
+        FloorHalfPlane::AllBelow
+    );
     assert_eq!(
         yctx.half_plane_span(15.0, -20.0, 10.0, 10.0),
         FloorHalfPlane::Clipped(-5.0, 20.0)
@@ -368,8 +445,16 @@ fn belt_purge_prism_places_beside_parts_and_scales_height_with_width() {
             id: "part".into(),
             mesh: IndexedTriangleSet {
                 vertices: vec![
-                    Point3 { x: 100.0, y: 80.0, z: 0.0 },
-                    Point3 { x: 120.0, y: 120.0, z: 20.0 },
+                    Point3 {
+                        x: 100.0,
+                        y: 80.0,
+                        z: 0.0,
+                    },
+                    Point3 {
+                        x: 120.0,
+                        y: 120.0,
+                        z: 20.0,
+                    },
                 ],
                 indices: Vec::new(),
             },

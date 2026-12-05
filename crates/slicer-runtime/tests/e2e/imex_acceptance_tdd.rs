@@ -187,8 +187,9 @@ fn imex_copy_2tool_acceptance_p13() {
     );
 
     // 2. Emitted tool sequence equals expected_tools (T0, then T1; no T2/T3).
-    let expected_raw = std::fs::read_to_string(fixture_dir().join("imex_copy_2tool.expected_tools"))
-        .expect("expected_tools reads");
+    let expected_raw =
+        std::fs::read_to_string(fixture_dir().join("imex_copy_2tool.expected_tools"))
+            .expect("expected_tools reads");
     let expected: Vec<String> = expected_raw
         .lines()
         .map(str::trim)

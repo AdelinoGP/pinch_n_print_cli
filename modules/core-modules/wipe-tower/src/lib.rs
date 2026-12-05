@@ -461,9 +461,7 @@ impl WipeTower {
             let eligible = if self.flush_into_objects {
                 !matches!(
                     entity.role,
-                    ExtrusionRole::Skirt
-                        | ExtrusionRole::Brim
-                        | ExtrusionRole::WipeTower
+                    ExtrusionRole::Skirt | ExtrusionRole::Brim | ExtrusionRole::WipeTower
                 )
             } else {
                 (self.flush_into_infill
@@ -851,13 +849,8 @@ impl FinalizationModule for WipeTower {
                     self.absorbed_flush_volume(view.ordered_entities(), tc, layer_height);
                 let effective_purge =
                     self.effective_purge_volume(tc.from_tool, tc.to_tool, absorbed);
-                let pairs = self.generate_purge_paths(
-                    z,
-                    layer_height,
-                    layer_index,
-                    tc,
-                    effective_purge,
-                );
+                let pairs =
+                    self.generate_purge_paths(z, layer_height, layer_index, tc, effective_purge);
                 // Insert entities starting at tc.after_entity_index + 1, in order.
                 // Each insert shifts later entities right by 1, so offset 0 → position K+1,
                 // offset 1 → K+2, etc. The SDK's apply_to handles remap for other

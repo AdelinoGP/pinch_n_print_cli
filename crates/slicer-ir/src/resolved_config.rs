@@ -587,11 +587,13 @@ fn parse_belt_config<'a>(
                 ConfigValue::Float(f) => Ok(*f as f32),
                 ConfigValue::Int(i) => Ok(*i as f32),
                 ConfigValue::String(s) => {
-                    s.trim().parse::<f32>().map_err(|_| BeltConfigError::TypeMismatch {
-                        key: key.to_string(),
-                        expected: "Float",
-                        actual: "String".to_string(),
-                    })
+                    s.trim()
+                        .parse::<f32>()
+                        .map_err(|_| BeltConfigError::TypeMismatch {
+                            key: key.to_string(),
+                            expected: "Float",
+                            actual: "String".to_string(),
+                        })
                 }
                 other => Err(BeltConfigError::TypeMismatch {
                     key: key.to_string(),
@@ -632,43 +634,48 @@ fn parse_belt_config<'a>(
     let printable_height = float_of("printable_height", 250.0)?;
     let z_shift = float_of("belt_z_shift", 0.0)?;
     let extruder_ids = match get("printer_extruder_id") {
-            None => vec![1],
-            Some(ConfigValue::List(items)) => items
-                .iter()
-                .map(|v| match v {
-                    ConfigValue::Int(i) => Ok(*i),
-                    ConfigValue::String(s) => s.trim().parse::<i64>().map_err(|_| {
-                        BeltConfigError::TypeMismatch {
+        None => vec![1],
+        Some(ConfigValue::List(items)) => items
+            .iter()
+            .map(|v| match v {
+                ConfigValue::Int(i) => Ok(*i),
+                ConfigValue::String(s) => {
+                    s.trim()
+                        .parse::<i64>()
+                        .map_err(|_| BeltConfigError::TypeMismatch {
                             key: "printer_extruder_id".to_string(),
                             expected: "Int",
                             actual: "String".to_string(),
-                        }
-                    }),
-                    other => Err(BeltConfigError::TypeMismatch {
-                        key: "printer_extruder_id".to_string(),
-                        expected: "Int",
-                        actual: variant_name(other).to_string(),
-                    }),
-                })
-                .collect::<Result<Vec<i64>, BeltConfigError>>()?,
-            Some(other) => match other {
-                ConfigValue::Int(i) => vec![*i],
-                ConfigValue::String(s) => vec![
-                    s.trim().parse::<i64>().map_err(|_| BeltConfigError::TypeMismatch {
+                        })
+                }
+                other => Err(BeltConfigError::TypeMismatch {
+                    key: "printer_extruder_id".to_string(),
+                    expected: "Int",
+                    actual: variant_name(other).to_string(),
+                }),
+            })
+            .collect::<Result<Vec<i64>, BeltConfigError>>()?,
+        Some(other) => match other {
+            ConfigValue::Int(i) => vec![*i],
+            ConfigValue::String(s) => {
+                vec![s
+                    .trim()
+                    .parse::<i64>()
+                    .map_err(|_| BeltConfigError::TypeMismatch {
                         key: "printer_extruder_id".to_string(),
                         expected: "Int",
                         actual: "String".to_string(),
-                    })?,
-                ],
-                _ => {
-                    return Err(BeltConfigError::TypeMismatch {
-                        key: "printer_extruder_id".to_string(),
-                        expected: "Int-list",
-                        actual: variant_name(other).to_string(),
-                    })
-                }
-            },
-        };
+                    })?]
+            }
+            _ => {
+                return Err(BeltConfigError::TypeMismatch {
+                    key: "printer_extruder_id".to_string(),
+                    expected: "Int-list",
+                    actual: variant_name(other).to_string(),
+                })
+            }
+        },
+    };
 
     validate_belt_config(&BeltConfig {
         belt_printer,
@@ -836,7 +843,11 @@ impl std::error::Error for BeltConfigError {}
 /// not the frame (the asset's P2.4.1 wording predates the decouple port).
 fn validate_belt_config(config: &BeltConfig) -> Result<BeltConfig, BeltConfigError> {
     let enum_checks: [(&str, &str, &[&str]); 4] = [
-        ("belt_slice_rotation", &config.rotation_axis, BELT_ROTATION_AXIS_VALUES),
+        (
+            "belt_slice_rotation",
+            &config.rotation_axis,
+            BELT_ROTATION_AXIS_VALUES,
+        ),
         ("gcode_remap_x", &config.remap_x, BELT_REMAP_VALUES),
         ("gcode_remap_y", &config.remap_y, BELT_REMAP_VALUES),
         ("gcode_remap_z", &config.remap_z, BELT_REMAP_VALUES),
@@ -1345,10 +1356,7 @@ pub fn extract_float_list(
 /// Orca serialises list entries as strings). A bare scalar is accepted as a
 /// one-element list, matching `extract_string_list`'s tolerance.
 #[doc(hidden)]
-pub fn extract_int_list(
-    key: &str,
-    value: &ConfigValue,
-) -> Result<Vec<i64>, ConfigResolutionError> {
+pub fn extract_int_list(key: &str, value: &ConfigValue) -> Result<Vec<i64>, ConfigResolutionError> {
     fn element(key: &str, v: &ConfigValue) -> Result<i64, ConfigResolutionError> {
         match v {
             ConfigValue::Int(i) => Ok(*i),
@@ -2653,9 +2661,7 @@ impl HostMapField for Vec<String> {
 impl HostMapField for Vec<i64> {
     fn to_config_value(&self) -> Option<ConfigValue> {
         Some(ConfigValue::List(
-            self.iter()
-                .map(|value| ConfigValue::Int(*value))
-                .collect(),
+            self.iter().map(|value| ConfigValue::Int(*value)).collect(),
         ))
     }
 }
@@ -5309,7 +5315,15 @@ mod belt_schema_tests {
         ("belt_z_shift", "float", Some("0")),
     ];
 
-    fn belt_row(key: &str) -> (String, String, Option<String>, String, &'static [&'static str]) {
+    fn belt_row(
+        key: &str,
+    ) -> (
+        String,
+        String,
+        Option<String>,
+        String,
+        &'static [&'static str],
+    ) {
         // Channel order matches build_host_key_entries: DSL rows first, then
         // runtime rows; first declaration wins.
         for row in ResolvedConfig::host_config_keys() {
@@ -5381,9 +5395,12 @@ mod belt_schema_tests {
     #[test]
     fn belt_values_read_through_extension_carrier() {
         let mut cfg = ResolvedConfig::default();
-        cfg.extensions.insert("belt_printer".into(), ConfigValue::Bool(true));
         cfg.extensions
-            .insert("belt_slice_rotation".into(), ConfigValue::String("x".into()));
+            .insert("belt_printer".into(), ConfigValue::Bool(true));
+        cfg.extensions.insert(
+            "belt_slice_rotation".into(),
+            ConfigValue::String("x".into()),
+        );
         cfg.extensions
             .insert("gcode_remap_x".into(), ConfigValue::String("rev_x".into()));
         cfg.extensions.insert(
@@ -5400,8 +5417,10 @@ mod belt_schema_tests {
     #[test]
     fn tilt_mismatch_is_an_error_naming_both_keys() {
         let mut cfg = ResolvedConfig::default();
-        cfg.extensions.insert("belt_printer".into(), ConfigValue::Bool(true));
-        cfg.extensions.insert("build_plate_tilt_x".into(), ConfigValue::Float(44.0));
+        cfg.extensions
+            .insert("belt_printer".into(), ConfigValue::Bool(true));
+        cfg.extensions
+            .insert("build_plate_tilt_x".into(), ConfigValue::Float(44.0));
         let err = cfg
             .belt_config()
             .expect_err("tilt 44 with angle 45 must be refused");
@@ -5425,8 +5444,11 @@ mod belt_schema_tests {
     fn unknown_remap_or_axis_is_refused_by_name() {
         for (key, value) in [("gcode_remap_y", "pos_w"), ("belt_slice_rotation", "xy")] {
             let mut cfg = ResolvedConfig::default();
-            cfg.extensions.insert(key.into(), ConfigValue::String(value.into()));
-            let err = cfg.belt_config().expect_err("an unknown enum value must not read as identity");
+            cfg.extensions
+                .insert(key.into(), ConfigValue::String(value.into()));
+            let err = cfg
+                .belt_config()
+                .expect_err("an unknown enum value must not read as identity");
             assert_eq!(
                 err,
                 BeltConfigError::UnknownValue {
@@ -5441,7 +5463,8 @@ mod belt_schema_tests {
     fn plate_tilt_is_checked_against_the_physical_tilt() {
         let cfg_with = |pairs: &[(&str, ConfigValue)]| {
             let mut cfg = ResolvedConfig::default();
-            cfg.extensions.insert("belt_printer".into(), ConfigValue::Bool(true));
+            cfg.extensions
+                .insert("belt_printer".into(), ConfigValue::Bool(true));
             for (k, v) in pairs {
                 cfg.extensions.insert((*k).into(), v.clone());
             }
@@ -5478,16 +5501,26 @@ mod belt_schema_tests {
     #[test]
     fn belt_z_shift_reads_from_the_host_carrier() {
         let mut cfg = ResolvedConfig::default();
-        cfg.extensions.insert("belt_z_shift".into(), ConfigValue::Float(12.5));
+        cfg.extensions
+            .insert("belt_z_shift".into(), ConfigValue::Float(12.5));
         assert_eq!(cfg.belt_config().expect("valid").z_shift, 12.5);
-        assert_eq!(ResolvedConfig::default().belt_config().expect("valid").z_shift, 0.0);
+        assert_eq!(
+            ResolvedConfig::default()
+                .belt_config()
+                .expect("valid")
+                .z_shift,
+            0.0
+        );
     }
 
     #[test]
     fn zero_tilt_follows_the_belt_angle() {
         let mut cfg = ResolvedConfig::default();
-        cfg.extensions.insert("belt_printer".into(), ConfigValue::Bool(true));
-        let belt = cfg.belt_config().expect("unset tilt follows the belt angle");
+        cfg.extensions
+            .insert("belt_printer".into(), ConfigValue::Bool(true));
+        let belt = cfg
+            .belt_config()
+            .expect("unset tilt follows the belt angle");
         assert_eq!(belt.tilt, 0.0);
     }
 }
