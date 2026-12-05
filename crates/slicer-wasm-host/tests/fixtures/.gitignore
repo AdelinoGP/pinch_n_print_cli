@@ -8,3 +8,10 @@
 # into compatibility — a clean checkout must run the rejection witness from
 # committed inputs, so re-include it.
 !pre-split-layer-infill.component.wasm
+# Frozen plain (ordinary-world) Layer::Perimeters component with no
+# layer-preparation imports or exports. The preparation transport contract
+# tests (`preparation_transport_tdd`) load it to prove an ordinary artifact
+# instantiates and freezes without the capability. It is a frozen snapshot of
+# the `dispatch-layer-perimeters-guest` build, never rebuilt into
+# compatibility; see plain-layer-perimeters.receipt.md.
+!plain-layer-perimeters.component.wasm

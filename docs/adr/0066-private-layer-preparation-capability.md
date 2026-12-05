@@ -99,6 +99,16 @@ loaded through the typed ordinary path with preparation imports registered
 alongside the ordinary linker, without a preparation export or parameter.
 The archive is a pre-edit snapshot, never replaced by a newly compiled fixture.
 
+**Amendment (2026-12-04).** The gitignored archive cannot exist on a clean
+checkout and its recorded SHA cannot be reproduced, so the remaining
+`preparation-test-fixtures` contract tests (`preparation_transport_tdd`) load a
+committed frozen plain-world component instead:
+`crates/slicer-wasm-host/tests/fixtures/plain-layer-perimeters.component.wasm`
+(SHA-256 `d2088da81d881973f7a35cf9a80bf12bc616feff5f3276d3a277d6c047b023e2`,
+receipt `plain-layer-perimeters.receipt.md` beside it). It is likewise never
+rebuilt into compatibility; `plain_artifact_and_stage_bindings` checks its
+digest.
+
 Measured AC-5 accounting witness (observations, not acceptance bounds):
 
 Durations are single-run observations on the implementation environment;

@@ -1633,10 +1633,21 @@ fn declaration_export_rejections() {
 #[test]
 fn plain_artifact_and_stage_bindings() {
     let path = driver::old_artifact_path();
-    assert!(path.ends_with("target/preparation-pilot/plain-before.component.wasm"));
-    // The archive's provenance digest is re-hashed from the bytes by the
-    // `archived_plain` test; a sidecar-vs-literal comparison here would not
-    // detect same-length tampering and would duplicate that stronger check.
+    assert!(path.ends_with("tests/fixtures/plain-layer-perimeters.component.wasm"));
+    // Frozen snapshot: rebuilding it into compatibility would hide a breaking
+    // change to the ordinary world. The digest is the receipt's.
+    {
+        use sha2::{Digest, Sha256};
+        let bytes = std::fs::read(&path).expect("read frozen plain fixture");
+        let digest: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            digest, "d2088da81d881973f7a35cf9a80bf12bc616feff5f3276d3a277d6c047b023e2",
+            "plain-layer-perimeters.component.wasm was replaced; see its receipt"
+        );
+    }
     let engine = driver::engine();
     let component = driver::old_component(&engine);
     assert_eq!(
