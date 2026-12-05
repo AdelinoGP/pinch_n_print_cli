@@ -2,7 +2,7 @@
 //! chosen by the `custom_paint_case` config key (`control` | `wall_origin` |
 //! `infill_areas_origin` | `seam_candidate_origin` | `rotated_origin` |
 //! `wall_flag` | `rotated_wall_flag` | `resolved_seam_origin` |
-//! `resolved_seam_control`). A case suffixed `+error` also returns a code-77
+//! `resolved_seam_control` | `rotated_only`). A case suffixed `+error` also returns a code-77
 //! module error.
 
 use std::collections::HashMap;
@@ -188,6 +188,14 @@ impl LayerModule for CustomPaintPerimetersGuest {
                     ..rotated_at
                 };
                 output.set_resolved_seam(at, 0).map_err(fail)?;
+            }
+            "rotated_only" => {
+                // Only a reordered wall loop: still perimeter output on both
+                // legs, never an empty commit.
+                output.begin_region(object_id, region_id, &control_chain());
+                output
+                    .push_reordered_wall_loop(rotated_at, 0, wall(z, control_flags()))
+                    .map_err(fail)?;
             }
             "resolved_seam_origin" => {
                 output.begin_region(object_id, region_id, &custom_chain());

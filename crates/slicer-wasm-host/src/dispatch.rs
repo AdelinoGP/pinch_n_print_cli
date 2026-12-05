@@ -4400,7 +4400,10 @@ pub fn deconstruct_layer_ctx(
         }
         "Layer::Perimeters" => {
             let perimeter = &ctx.perimeter_output;
+            // Same emptiness rule as the native commit
+            // (`commit_native_layer_response`): rotated loops are output.
             let has_any_output = !perimeter.wall_loops.is_empty()
+                || !perimeter.rotated_wall_loops.is_empty()
                 || !perimeter.infill_areas.is_empty()
                 || !perimeter.seam_candidates.is_empty();
             if !has_any_output {

@@ -427,6 +427,28 @@ fn resolved_seam_reaches_commit_on_both_legs() {
     }
 }
 
+/// Output holding only a reordered wall loop commits on both legs. The WASM
+/// `Layer::Perimeters` emptiness check once ignored rotated loops, so this
+/// output committed natively and was dropped on WASM.
+#[test]
+fn rotated_only_perimeter_output_commits_on_both_legs() {
+    for (leg, native) in LEGS {
+        match run_perimeters("rotated_only", native) {
+            Ok(Some(LayerStageCommit::Perimeters(ir))) => {
+                assert_eq!(ir.regions.len(), 1, "{leg}");
+                assert_eq!(ir.regions[0].variant_chain, control_chain(), "{leg}");
+                assert_eq!(ir.regions[0].walls.len(), 1, "{leg}");
+                assert_eq!(
+                    ir.regions[0].walls[0].feature_flags[0].custom,
+                    control_chain().into_iter().collect::<HashMap<_, _>>(),
+                    "{leg}"
+                );
+            }
+            other => panic!("{leg}: expected perimeters, got {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn wall_feature_flags() {
     for (leg, native) in LEGS {
