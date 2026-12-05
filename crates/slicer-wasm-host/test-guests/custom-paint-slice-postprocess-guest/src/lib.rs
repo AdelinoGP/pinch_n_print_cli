@@ -1,9 +1,12 @@
 //! Test guest: emits slice-postprocess updates whose `RegionKey.variant_chain`
-//! is chosen by the `custom_paint_case` config key
-//! (`control` | `polygons` | `path_z`). A case suffixed `+error` also returns
-//! a code-77 module error.
+//! or segment-annotation values are chosen by the `custom_paint_case` config
+//! key (`control` | `polygons` | `path_z` | `annotation_key` |
+//! `annotation_value`). A case suffixed `+error` also returns a code-77
+//! module error.
 
-use slicer_ir::{ConfigView, ExPolygon, PaintValue, Point2, Polygon, RegionKey};
+use std::collections::HashMap;
+
+use slicer_ir::{ConfigView, ExPolygon, PaintSemantic, PaintValue, Point2, Polygon, RegionKey};
 use slicer_sdk::builders::SlicePostprocessBuilder;
 use slicer_sdk::error::ModuleError;
 use slicer_sdk::slicer_module;
@@ -56,6 +59,20 @@ fn key(layer_index: u32, variant_chain: Vec<(String, PaintValue)>) -> RegionKey 
     }
 }
 
+/// One annotation per triangle vertex under a module-defined semantic. The
+/// middle value is replaced by `PaintValue::Custom` when `custom_value`.
+fn annotations(custom_value: bool) -> HashMap<PaintSemantic, Vec<Vec<Option<PaintValue>>>> {
+    let middle = if custom_value {
+        PaintValue::Custom("x".to_string())
+    } else {
+        PaintValue::ToolIndex(2)
+    };
+    HashMap::from([(
+        PaintSemantic::Custom("probe".to_string()),
+        vec![vec![Some(PaintValue::Flag(true)), Some(middle), None]],
+    )])
+}
+
 fn triangle() -> Vec<ExPolygon> {
     vec![ExPolygon {
         contour: Polygon {
@@ -84,10 +101,16 @@ impl LayerModule for CustomPaintSlicePostprocessGuest {
         config: &ConfigView,
     ) -> Result<(), ModuleError> {
         let (case, then_error) = case(config);
-        let (polygon_chain, path_z_chain) = match case {
-            "control" => (Some(control_chain()), Some(control_chain())),
-            "polygons" => (Some(custom_chain()), None),
-            "path_z" => (None, Some(custom_chain())),
+        let (polygon_chain, path_z_chain, annotation) = match case {
+            "control" => (
+                Some(control_chain()),
+                Some(control_chain()),
+                Some((control_chain(), false)),
+            ),
+            "polygons" => (Some(custom_chain()), None, None),
+            "path_z" => (None, Some(custom_chain()), None),
+            "annotation_key" => (None, None, Some((custom_chain(), false))),
+            "annotation_value" => (None, None, Some((control_chain(), true))),
             other => return Err(unknown_case(other)),
         };
         if let Some(chain) = polygon_chain {
@@ -99,6 +122,11 @@ impl LayerModule for CustomPaintSlicePostprocessGuest {
             output
                 .set_path_z(key(layer_index, chain), 0, 0, 0.2)
                 .map_err(|e| ModuleError::fatal(3, e))?;
+        }
+        if let Some((chain, custom_value)) = annotation {
+            output
+                .set_segment_annotations(key(layer_index, chain), annotations(custom_value))
+                .map_err(|e| ModuleError::fatal(4, e))?;
         }
         finish(then_error)
     }

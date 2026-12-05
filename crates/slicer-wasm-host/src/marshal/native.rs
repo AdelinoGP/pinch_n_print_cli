@@ -372,6 +372,48 @@ fn native_region_origin(
     }
 }
 
+fn normalize_host_paint_value(value: &slicer_ir::PaintValue) -> slicer_ir::PaintValue {
+    match value {
+        slicer_ir::PaintValue::Flag(v) => slicer_ir::PaintValue::Flag(*v),
+        slicer_ir::PaintValue::Scalar(v) => slicer_ir::PaintValue::Scalar(*v),
+        slicer_ir::PaintValue::ToolIndex(v) => slicer_ir::PaintValue::ToolIndex(*v),
+        slicer_ir::PaintValue::Custom(_) => slicer_ir::PaintValue::ToolIndex(0),
+    }
+}
+
+fn normalize_host_variant_chain(
+    chain: &[(String, slicer_ir::PaintValue)],
+) -> Vec<(String, slicer_ir::PaintValue)> {
+    chain
+        .iter()
+        .map(|(name, value)| (name.clone(), normalize_host_paint_value(value)))
+        .collect()
+}
+
+fn normalize_host_segment_annotations(
+    annotations: &std::collections::HashMap<
+        slicer_ir::PaintSemantic,
+        Vec<Vec<Option<slicer_ir::PaintValue>>>,
+    >,
+) -> std::collections::HashMap<slicer_ir::PaintSemantic, Vec<Vec<Option<slicer_ir::PaintValue>>>> {
+    annotations
+        .iter()
+        .map(|(semantic, polygons)| {
+            (
+                semantic.clone(),
+                polygons
+                    .iter()
+                    .map(|poly| {
+                        poly.iter()
+                            .map(|opt| opt.as_ref().map(normalize_host_paint_value))
+                            .collect()
+                    })
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
 fn native_slice_region_view(
     region: &slicer_ir::SlicedRegion,
     z: f32,
@@ -382,6 +424,12 @@ fn native_slice_region_view(
     prepared: Option<&slicer_ir::PreparedRegionData>,
 ) -> SliceRegionView {
     let mut view = SliceRegionView::from_ir(region, z, held_claims);
+    // Mirror the wasm host-to-guest boundary (`ir_to_wit_paint_value`):
+    // `PaintValue::Custom` has no WIT counterpart and becomes `ToolIndex(0)`.
+    view.set_variant_chain(normalize_host_variant_chain(&region.variant_chain));
+    view.set_segment_annotations(normalize_host_segment_annotations(
+        &region.segment_annotations,
+    ));
     view.set_needs_support(prepared.map_or_else(
         || view.derive_needs_support(input.surface_classification),
         |data| data.needs_support,
@@ -667,23 +715,7 @@ fn native_transport_infill_postprocess_regions(
             // The view's identity is the slice region's, never the donor's.
             rendered.set_object_id(region.object_id.clone());
             rendered.set_region_id(region.region_id);
-            rendered.set_variant_chain(
-                region
-                    .variant_chain
-                    .iter()
-                    .map(|(name, value)| {
-                        let value = match value {
-                            slicer_ir::PaintValue::Flag(v) => slicer_ir::PaintValue::Flag(*v),
-                            slicer_ir::PaintValue::Scalar(v) => slicer_ir::PaintValue::Scalar(*v),
-                            slicer_ir::PaintValue::ToolIndex(v) => {
-                                slicer_ir::PaintValue::ToolIndex(*v)
-                            }
-                            slicer_ir::PaintValue::Custom(_) => slicer_ir::PaintValue::ToolIndex(0),
-                        };
-                        (name.clone(), value)
-                    })
-                    .collect(),
-            );
+            rendered.set_variant_chain(normalize_host_variant_chain(&region.variant_chain));
             rendered.set_sparse_infill_area(region.sparse_infill_area.clone());
             rendered.set_top_solid_fill(region.top_solid_fill.clone());
             rendered.set_bottom_solid_fill(region.bottom_solid_fill.clone());
@@ -731,21 +763,7 @@ fn native_perimeter_view(region: &slicer_ir::PerimeterRegion) -> PerimeterRegion
         }
     }
     view.set_wall_loops(walls);
-    view.set_variant_chain(
-        region
-            .variant_chain
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.clone(),
-                    match value {
-                        slicer_ir::PaintValue::Custom(_) => slicer_ir::PaintValue::ToolIndex(0),
-                        value => value.clone(),
-                    },
-                )
-            })
-            .collect(),
-    );
+    view.set_variant_chain(normalize_host_variant_chain(&region.variant_chain));
     view.set_seam_candidates(
         region
             .seam_candidates
@@ -1088,13 +1106,18 @@ fn finish_native_layer_request(
     // tree-support-family, since packet 222 removed their plan-less fallback)
     // emitted nothing and `commit_native_layer_response` returned `Ok(None)`.
     if matches!(stage_export, "Layer::Infill" | "Layer::Support") {
-        paint = paint.with_support_plan(
-            input
-                .support_plan
-                .as_ref()
-                .map(std::sync::Arc::clone)
-                .unwrap_or_default(),
-        );
+        let plan = input
+            .support_plan
+            .as_ref()
+            .map(|plan| {
+                let mut normalized = (**plan).clone();
+                for entry in &mut normalized.entries {
+                    entry.variant_chain = normalize_host_variant_chain(&entry.variant_chain);
+                }
+                std::sync::Arc::new(normalized)
+            })
+            .unwrap_or_default();
+        paint = paint.with_support_plan(plan);
     }
     // `build_layer_support_glue` (crates/slicer-macros) attaches a SliceIR
     // rebuilt from the region views on the support stage only, so that
@@ -1103,7 +1126,13 @@ fn finish_native_layer_request(
     // wasm leg does not have.
     if stage_export == "Layer::Support" {
         if let Some(slice) = input.slice {
-            paint = paint.with_slice_ir(std::sync::Arc::new(slice.clone()));
+            let mut normalized = slice.clone();
+            for region in &mut normalized.regions {
+                region.variant_chain = normalize_host_variant_chain(&region.variant_chain);
+                region.segment_annotations =
+                    normalize_host_segment_annotations(&region.segment_annotations);
+            }
+            paint = paint.with_slice_ir(std::sync::Arc::new(normalized));
         }
     }
 
@@ -1130,7 +1159,17 @@ fn finish_native_layer_request(
         regions,
         perimeter_regions,
         paint: Some(paint),
-        prior_infill: input.infill.map(|infill| infill.regions.clone()),
+        prior_infill: input.infill.map(|infill| {
+            infill
+                .regions
+                .iter()
+                .map(|region| {
+                    let mut normalized = region.clone();
+                    normalized.variant_chain = normalize_host_variant_chain(&region.variant_chain);
+                    normalized
+                })
+                .collect()
+        }),
         config: config.clone(),
         stage_export,
         ordered_entities,
@@ -1212,21 +1251,7 @@ fn native_infill_postprocess_regions(
         // `Custom` paint value, so a WASM module observes `ToolIndex(0)`
         // (`ir_to_wit_paint_value` + the glue's reverse adapter); a native
         // module must not observe more.
-        view.set_variant_chain(
-            region
-                .variant_chain
-                .iter()
-                .map(|(name, value)| {
-                    let value = match value {
-                        slicer_ir::PaintValue::Flag(v) => slicer_ir::PaintValue::Flag(*v),
-                        slicer_ir::PaintValue::Scalar(v) => slicer_ir::PaintValue::Scalar(*v),
-                        slicer_ir::PaintValue::ToolIndex(v) => slicer_ir::PaintValue::ToolIndex(*v),
-                        slicer_ir::PaintValue::Custom(_) => slicer_ir::PaintValue::ToolIndex(0),
-                    };
-                    (name.clone(), value)
-                })
-                .collect(),
-        );
+        view.set_variant_chain(normalize_host_variant_chain(&region.variant_chain));
         view.set_sparse_infill_area(region.sparse_infill_area.clone());
         view.set_top_solid_fill(region.top_solid_fill.clone());
         view.set_bottom_solid_fill(region.bottom_solid_fill.clone());
@@ -1403,8 +1428,8 @@ pub fn support_analysis_view_from_ir(
                 global_layer_index: candidate.source.global_layer_index,
                 z_units: candidate.source.z_units,
                 // Full SOURCE origin: the exact ordered chain crosses the SDK
-                // boundary verbatim, never a pair-only sibling.
-                variant_chain: candidate.source.variant_chain.clone(),
+                // boundary with `Custom` normalized to `ToolIndex(0)` to match WASM.
+                variant_chain: normalize_host_variant_chain(&candidate.source.variant_chain),
                 enforced: candidate.enforced,
                 blocked: candidate.blocked,
             },
@@ -1441,7 +1466,7 @@ pub fn support_analysis_view_from_ir(
                     region_id: key.region_id.to_string(),
                     // The chain distinguishes sibling origins even though the
                     // polygons remain object-wide.
-                    variant_chain: key.variant_chain.clone(),
+                    variant_chain: normalize_host_variant_chain(&key.variant_chain),
                     polygons: polygons.clone(),
                 },
             )
@@ -1483,7 +1508,7 @@ pub fn support_analysis_view_from_ir(
                     region_id: key.region_id.to_string(),
                     // Keyed by `SupportSourceKey`: chain-differing regions get
                     // independent assignments, never a pair-only match.
-                    variant_chain: key.variant_chain.clone(),
+                    variant_chain: normalize_host_variant_chain(&key.variant_chain),
                     family_id: family_id.clone(),
                 }
             })
@@ -1602,7 +1627,7 @@ pub fn build_native_prepass_request(
                         .iter()
                         .map(|region| slicer_sdk::prepass_types::RegionSourceOrigin {
                             region_id: region.region_id.to_string(),
-                            variant_chain: region.variant_chain.clone(),
+                            variant_chain: normalize_host_variant_chain(&region.variant_chain),
                         })
                         .collect(),
                 }
@@ -1631,7 +1656,7 @@ pub fn build_native_prepass_request(
                     object_id: region.object_id.clone(),
                     layer_index: slice.global_layer_index,
                     region_id: region.region_id.to_string(),
-                    variant_chain: region.variant_chain.clone(),
+                    variant_chain: normalize_host_variant_chain(&region.variant_chain),
                     support_family,
                     support_type,
                 });
@@ -1662,7 +1687,7 @@ pub fn build_native_prepass_request(
                         global_support_layer_index: key.global_support_layer_index,
                         object_id: key.object_id.clone(),
                         region_id: key.region_id.to_string(),
-                        variant_chain: key.variant_chain.clone(),
+                        variant_chain: normalize_host_variant_chain(&key.variant_chain),
                         outlines: polygons.clone(),
                     },
                 )
@@ -1686,17 +1711,15 @@ pub fn build_native_prepass_request(
                                 global_layer_index: slice.global_layer_index,
                                 object_id: region.object_id.clone(),
                                 region_id: region.region_id.to_string(),
-                                variant_chain: region.variant_chain.clone(),
+                                variant_chain: normalize_host_variant_chain(&region.variant_chain),
                                 z: slice.z,
                                 height: region.effective_layer_height,
                                 ex_polygons: region.polygons.clone(),
-                                segment_annotations: region
-                                    .segment_annotations
-                                    .iter()
-                                    .map(|(semantic, polygons)| {
-                                        (semantic.clone(), polygons.clone())
-                                    })
-                                    .collect(),
+                                segment_annotations: normalize_host_segment_annotations(
+                                    &region.segment_annotations,
+                                )
+                                .into_iter()
+                                .collect(),
                                 scoring_width: 0.4,
                             }
                         })
@@ -2135,10 +2158,18 @@ pub fn build_native_finalization_request(
 ) -> NativeFinalizationRequest {
     let _ = input;
     NativeFinalizationRequest {
+        // Region keys are shown as the WASM leg shows them: `Custom` paint
+        // values degrade to `ToolIndex(0)` (`finalization_region_key_ir_to_wit`).
         layers: layers
             .iter()
             .cloned()
-            .map(LayerCollectionView::new)
+            .map(|mut layer| {
+                for entity in &mut layer.ordered_entities {
+                    entity.region_key.variant_chain =
+                        normalize_host_variant_chain(&entity.region_key.variant_chain);
+                }
+                LayerCollectionView::new(layer)
+            })
             .collect(),
         config: (*module.config_view).clone(),
         stage_export,
@@ -2459,7 +2490,10 @@ pub fn commit_native_layer_response_with_authored(
             let Some(builder) = response.slice_postprocess.as_ref() else {
                 return Ok(None);
             };
-            if builder.polygon_updates().is_empty() && builder.path_z_updates().is_empty() {
+            if builder.polygon_updates().is_empty()
+                && builder.path_z_updates().is_empty()
+                && builder.segment_annotations_updates().is_empty()
+            {
                 return Ok(None);
             }
             let polygon_updates = builder
@@ -2496,9 +2530,25 @@ pub fn commit_native_layer_response_with_authored(
                     ))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
+            let segment_annotations_updates = builder
+                .segment_annotations_updates()
+                .iter()
+                .map(|(key, annotations)| {
+                    (
+                        slicer_ir::RegionKey {
+                            global_layer_index: layer_index,
+                            object_id: key.object_id.clone(),
+                            region_id: key.region_id,
+                            variant_chain: key.variant_chain.clone(),
+                        },
+                        annotations.clone(),
+                    )
+                })
+                .collect();
             Ok(Some(LayerStageCommit::SlicePostProcess {
                 polygon_updates,
                 path_z_updates,
+                segment_annotations_updates,
             }))
         }
         "Layer::PathOptimization" => {

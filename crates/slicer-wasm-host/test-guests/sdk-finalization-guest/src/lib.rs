@@ -23,6 +23,49 @@ impl FinalizationModule for SdkFinalizationModule {
         output: &mut FinalizationOutputBuilder,
         config: &ConfigView,
     ) -> Result<(), ModuleError> {
+        // Region-key chain witness: push one entity on layer 0 keyed by the
+        // first input entity's region key (`1`, echo), or by a key holding a
+        // `PaintValue::Custom` (`2`, must be a fatal code-12 error).
+        if let Some(case) = config.get_int("region_chain_case") {
+            let echoed = layers
+                .first()
+                .and_then(|layer| {
+                    layer
+                        .ordered_entities()
+                        .first()
+                        .map(|e| e.region_key.clone())
+                })
+                .ok_or_else(|| ModuleError::fatal(5, "region_chain_case needs an input entity"))?;
+            let key = if case == 2 {
+                RegionKey {
+                    variant_chain: vec![(
+                        "route".into(),
+                        slicer_ir::PaintValue::Custom("x".into()),
+                    )],
+                    ..echoed
+                }
+            } else {
+                echoed
+            };
+            output
+                .push_entity_to_layer(
+                    0,
+                    ExtrusionPath3D {
+                        points: Vec::new(),
+                        role: ExtrusionRole::OuterWall,
+                        speed_factor: 1.0,
+                        tool_index: None,
+                        order_lock: None,
+                    },
+                    0,
+                    RegionKey {
+                        object_id: "region-chain-witness".into(),
+                        ..key
+                    },
+                )
+                .map_err(|e| ModuleError::fatal(5, e))?;
+            return Ok(());
+        }
         if let Some(target) = config.get_int("annotation_target") {
             output
                 .push_fan_speed(0, 255)

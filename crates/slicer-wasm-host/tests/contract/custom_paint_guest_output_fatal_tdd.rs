@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use slicer_ir::{
     ConfigValue, ConfigView, ExPolygon, GlobalLayer, LayerPlanIR, LayerStageCommit, MeshIR,
-    PaintValue, Point2, Polygon, RegionKey, RegionMapIR, RegionPlan, SliceIR, SlicedRegion,
-    SupportAnalysisIR, SupportGeometryIR,
+    PaintSemantic, PaintValue, Point2, Polygon, RegionKey, RegionMapIR, RegionPlan, SliceIR,
+    SlicedRegion, SupportAnalysisIR, SupportGeometryIR,
 };
 use slicer_ir::{
     ExtrusionPath3D, ExtrusionRole, LoopType, PerimeterIR, PerimeterRegion, Point3WithWidth,
@@ -40,6 +40,7 @@ const CHAIN_FATAL: &str = "module error (code=12, fatal=true): \
      custom paint values cannot cross the WIT boundary as variant-chain identity";
 const WALL_FLAG_FATAL: &str = "module error (code=12, fatal=true): \
      custom paint values cannot cross the WIT boundary as wall feature flags";
+const ANNOTATION_FATAL: &str = "module error (code=12, fatal=true): custom paint values cannot cross the WIT boundary as segment annotations";
 
 const OWN_ERROR: &str = "module error (code=77, fatal=true): custom-paint guest failure";
 
@@ -324,17 +325,39 @@ fn slice_postprocess_polygons_and_path_z_keys() {
             Ok(Some(LayerStageCommit::SlicePostProcess {
                 polygon_updates,
                 path_z_updates,
+                segment_annotations_updates,
             })) => {
                 assert_eq!(polygon_updates.len(), 1, "{leg}");
                 assert_eq!(polygon_updates[0].0.variant_chain, control_chain(), "{leg}");
                 assert_eq!(path_z_updates.len(), 1, "{leg}");
                 assert_eq!(path_z_updates[0].0.variant_chain, control_chain(), "{leg}");
+                // Segment-annotation updates reach the commit on both legs.
+                assert_eq!(segment_annotations_updates.len(), 1, "{leg}");
+                let (key, annotations) = &segment_annotations_updates[0];
+                assert_eq!(key.variant_chain, control_chain(), "{leg}");
+                assert_eq!(
+                    annotations,
+                    &HashMap::from([(
+                        PaintSemantic::Custom("probe".into()),
+                        vec![vec![
+                            Some(PaintValue::Flag(true)),
+                            Some(PaintValue::ToolIndex(2)),
+                            None,
+                        ]],
+                    )]),
+                    "{leg}"
+                );
             }
             other => panic!("{leg}: expected slice updates, got {other:?}"),
         }
-        for case in ["polygons", "path_z"] {
+        for case in ["polygons", "path_z", "annotation_key"] {
             assert_fatal(run(case), CHAIN_FATAL, &format!("{leg}/{case}"));
         }
+        assert_fatal(
+            run("annotation_value"),
+            ANNOTATION_FATAL,
+            &format!("{leg}/annotation_value"),
+        );
     }
 }
 
@@ -373,6 +396,33 @@ fn perimeter_region_origins() {
                 CHAIN_FATAL,
                 &format!("{leg}/{case}"),
             );
+        }
+    }
+}
+
+/// A module-emitted resolved seam reaches the committed perimeter on both
+/// legs. The WASM glue once converted only the seam's origin chain and never
+/// called `push-resolved-seam`, so the seam existed natively and vanished on
+/// WASM.
+#[test]
+fn resolved_seam_reaches_commit_on_both_legs() {
+    for (leg, native) in LEGS {
+        match run_perimeters("resolved_seam_control", native) {
+            Ok(Some(LayerStageCommit::Perimeters(ir))) => {
+                assert_eq!(ir.regions.len(), 1, "{leg}");
+                assert_eq!(ir.regions[0].variant_chain, control_chain(), "{leg}");
+                let seam = ir.regions[0]
+                    .resolved_seam
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{leg}: resolved seam dropped"));
+                assert_eq!(seam.wall_index, 0, "{leg}");
+                assert_eq!(
+                    (seam.point.x, seam.point.y, seam.point.z),
+                    (1.0, 0.0, 0.2),
+                    "{leg}"
+                );
+            }
+            other => panic!("{leg}: expected perimeters, got {other:?}"),
         }
     }
 }

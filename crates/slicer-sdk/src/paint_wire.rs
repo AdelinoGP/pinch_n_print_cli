@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 
-use slicer_ir::{PaintValue, WallLoop};
+use slicer_ir::{PaintSemantic, PaintValue, WallLoop};
 
 use crate::builders::{
     InfillOutputBuilder, PerimeterOutputBuilder, RegionOrigin, SlicePostprocessBuilder,
@@ -36,6 +36,10 @@ pub const CUSTOM_VARIANT_CHAIN_MESSAGE: &str =
 /// Message for a `Custom` value inside `WallFeatureFlags::custom`.
 pub const CUSTOM_WALL_FEATURE_FLAG_MESSAGE: &str =
     "custom paint values cannot cross the WIT boundary as wall feature flags";
+
+/// Message for a `Custom` value inside a segment-annotation update.
+pub const CUSTOM_SEGMENT_ANNOTATION_MESSAGE: &str =
+    "custom paint values cannot cross the WIT boundary as segment annotations";
 
 /// A paint value the WIT `paint-value` variant can carry. Each world's glue
 /// maps it onto its own generated enum.
@@ -89,6 +93,53 @@ pub fn wire_wall_feature_flags_custom(
     Ok(entries)
 }
 
+/// One semantic's per-polygon, per-vertex values in wire form.
+pub type WireSegmentAnnotation = (PaintSemantic, Vec<Vec<Option<WirePaintValue>>>);
+
+/// Convert a segment-annotation map to its wire form. `PaintSemantic::Custom`
+/// tags cross (the WIT semantic has a `custom` case); `PaintValue::Custom`
+/// values do not.
+pub fn wire_segment_annotations(
+    annotations: &HashMap<PaintSemantic, Vec<Vec<Option<PaintValue>>>>,
+) -> Result<Vec<WireSegmentAnnotation>, ModuleError> {
+    annotations
+        .iter()
+        .map(|(semantic, polygons)| {
+            let polygons = polygons
+                .iter()
+                .map(|values| {
+                    values
+                        .iter()
+                        .map(|value| {
+                            value
+                                .as_ref()
+                                .map(|v| wire_paint_value(v, CUSTOM_SEGMENT_ANNOTATION_MESSAGE))
+                                .transpose()
+                        })
+                        .collect::<Result<Vec<_>, ModuleError>>()
+                })
+                .collect::<Result<Vec<_>, ModuleError>>()?;
+            Ok((semantic.clone(), polygons))
+        })
+        .collect()
+}
+
+/// Check every region-key chain a finalization output sends to the host, in
+/// the WASM drain's order: entity pushes, then `InsertEntityAt` merge ops.
+pub fn check_finalization_output(
+    output: &crate::traits::FinalizationOutputBuilder,
+) -> Result<(), ModuleError> {
+    for (_, _, _, key, _) in output.priority_pushes() {
+        check_chain(&key.variant_chain)?;
+    }
+    for op in output.merge_ops() {
+        if let crate::traits::MergeOp::InsertEntityAt { region_key, .. } = op {
+            check_chain(&region_key.variant_chain)?;
+        }
+    }
+    Ok(())
+}
+
 /// Check every variant chain a seam-planning output sends to the host.
 pub fn check_seam_planning_output(output: &SeamPlanningOutput) -> Result<(), ModuleError> {
     output
@@ -105,8 +156,8 @@ pub fn check_support_geometry_output(output: &SupportGeometryOutput) -> Result<(
         .try_for_each(|entry| check_chain(&entry.variant_chain))
 }
 
-/// Check every region key a slice-postprocess output sends to the host.
-/// Segment-annotation updates are not drained by either leg.
+/// Check every region key and segment-annotation value a slice-postprocess
+/// output sends to the host, in the WASM drain's order.
 pub fn check_slice_postprocess_output(output: &SlicePostprocessBuilder) -> Result<(), ModuleError> {
     for (key, _) in output.polygon_updates() {
         check_chain(&key.variant_chain)?;
@@ -114,14 +165,18 @@ pub fn check_slice_postprocess_output(output: &SlicePostprocessBuilder) -> Resul
     for (key, ..) in output.path_z_updates() {
         check_chain(&key.variant_chain)?;
     }
+    for (key, annotations) in output.segment_annotations_updates() {
+        check_chain(&key.variant_chain)?;
+        wire_segment_annotations(annotations)?;
+    }
     Ok(())
 }
 
 /// Check every origin and wall feature flag a perimeter output sends to the
 /// host.
 ///
-/// The resolved-seam origin is included: the native commit sends a resolved
-/// seam, and the WASM drain converts its origin chain without sending it.
+/// The resolved-seam origin is included: both legs send the resolved seam
+/// under that origin.
 pub fn check_perimeter_output(output: &PerimeterOutputBuilder) -> Result<(), ModuleError> {
     for (wall, origin) in output.wall_loops().iter().zip(output.wall_loop_origins()) {
         check_origin(origin)?;

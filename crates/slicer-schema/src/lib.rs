@@ -254,7 +254,7 @@ pub const STAGES: &[StageSpec] = &[
         tier_id: TIER_FINALIZATION,
         trait_name: "FinalizationModule",
         wit_dir: "finalization-layer-finalization",
-        wit_package: "slicer:finalization-layer-finalization@1.1.0",
+        wit_package: "slicer:finalization-layer-finalization@1.2.0",
         wit_interface: "layer-finalization",
         wit_world: "layer-finalization-module",
     },
@@ -825,7 +825,7 @@ mod tests {
         let finalization = "PostPass::LayerFinalization";
         assert_eq!(
             package_for_stage_id(finalization),
-            Some("slicer:finalization-layer-finalization@1.1.0")
+            Some("slicer:finalization-layer-finalization@1.2.0")
         );
         assert_eq!(
             interface_for_stage_id(finalization),
@@ -842,7 +842,7 @@ mod tests {
         assert_eq!(export_for_stage_id(finalization), Some("run"));
         assert_eq!(
             qualified_export_for_stage_id(finalization).as_deref(),
-            Some("slicer:finalization-layer-finalization/layer-finalization@1.1.0#run"),
+            Some("slicer:finalization-layer-finalization/layer-finalization@1.2.0#run"),
         );
 
         let perimeters = "Layer::Perimeters";

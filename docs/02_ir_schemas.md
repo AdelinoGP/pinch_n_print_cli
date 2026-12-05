@@ -275,7 +275,9 @@ of the rule.
 | Output | Where the value sits | Message |
 |---|---|---|
 | seam plan, support plan | entry `variant_chain` | `custom paint values cannot cross the WIT boundary as variant-chain identity` |
-| slice postprocess (`set_polygons`, `set_path_z`) | `RegionKey.variant_chain` | same |
+| slice postprocess (`set_polygons`, `set_path_z`, `set_segment_annotations`) | `RegionKey.variant_chain` | same |
+| slice postprocess (`set_segment_annotations`) | annotation values | `custom paint values cannot cross the WIT boundary as segment annotations` |
+| finalization entity pushes (`push_entity_to_layer`, `push_entity_with_priority`, `insert_entity_at`) | `RegionKey.variant_chain` | `custom paint values cannot cross the WIT boundary as variant-chain identity` |
 | perimeter, infill and support output | region origin (`begin_region`) of an emitted item | same |
 | wall loops, including reordered ones | `WallFeatureFlags::custom` | `custom paint values cannot cross the WIT boundary as wall feature flags` |
 
@@ -285,19 +287,26 @@ error. The error takes precedence over the module's own `Result`, except for
 `ToolIndex` cross unchanged. The preparation capability transport
 (`preparation-paint-value`) has a `custom` case and is lossless.
 
-**Open follow-up (host-to-guest).** The rule does not cover views the host
-hands to a module. WASM views replace `Custom` with `ToolIndex(0)`
-(`ir_to_wit_paint_value`, `crates/slicer-wasm-host/src/marshal/leaf.rs`), and so
-do some native views (perimeter regions, paint layers). Other native views pass
-`Custom` through: `SliceRegionView`, the seam-planning, region-segmentation,
-support-geometry and support-analysis views. A module that echoes such a chain
-back therefore emits `ToolIndex(0)` and succeeds on WASM, but fails with code 12
-on native.
+**Host-to-guest views.** The rule does not cover views the host hands to a
+module; those degrade `Custom` to `ToolIndex(0)` on both legs. WASM does it in
+`ir_to_wit_paint_value` (`crates/slicer-wasm-host/src/marshal/leaf.rs`); native
+does it in `normalize_host_paint_value`
+(`crates/slicer-wasm-host/src/marshal/native.rs`) for every host-to-guest view:
+slice and perimeter regions (variant chain, segment annotations, wall feature
+flags), the attached support plan and `SliceIR`, prior infill, finalization
+layer entities, and the prepass seam-planning, region-segmentation, support-geometry and
+support-analysis views. A module that echoes a view's chain back therefore
+emits `ToolIndex(0)` on both legs. Pinned by
+`crates/slicer-wasm-host/tests/contract/native_host_view_custom_paint_tdd.rs`.
 
-Two outputs are outside the rule because no chain value is converted: the
-finalization WIT `region-key` has no `variant-chain` field (the WASM glue drops
-the whole chain, the native builder keeps its `RegionKey`), and
-`SlicePostprocessBuilder` segment-annotation updates are drained by neither leg.
+`SlicePostprocessBuilder::set_segment_annotations` crosses both legs
+(`slice-postprocess-builder.set-segment-annotations`). The host applies each
+update after the polygon updates: every semantic present replaces that
+semantic's entry in the region's `segment_annotations`, and its shape must
+match the region's final polygons (one entry per polygon, one value per
+outer-contour vertex) or the commit fails. The finalization `region-key`
+carries the full `variant-chain` since
+`slicer:finalization-layer-finalization@1.2.0`, in both directions.
 
 `ModifierVolume`, `ModifierKind`, and `ConfigDelta` are defined in
 `crates/slicer-ir/src/slice_ir.rs`. A modifier volume carries its ID, mesh,

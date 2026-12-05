@@ -136,6 +136,7 @@ fn order_lock_survives_finalization_marshal() {
                 layer_index: 0,
                 object_id: OBJECT_ID.to_string(),
                 region_id: "3".to_string(),
+                variant_chain: Vec::new(),
             },
         )
         .expect("wasmtime call must not trap");

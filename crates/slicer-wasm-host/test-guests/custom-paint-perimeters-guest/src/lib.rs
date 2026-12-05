@@ -1,8 +1,9 @@
 //! Test guest: emits perimeter output carrying a `PaintValue` in the place
 //! chosen by the `custom_paint_case` config key (`control` | `wall_origin` |
 //! `infill_areas_origin` | `seam_candidate_origin` | `rotated_origin` |
-//! `wall_flag` | `rotated_wall_flag` | `resolved_seam_origin`). A case
-//! suffixed `+error` also returns a code-77 module error.
+//! `wall_flag` | `rotated_wall_flag` | `resolved_seam_origin` |
+//! `resolved_seam_control`). A case suffixed `+error` also returns a code-77
+//! module error.
 
 use std::collections::HashMap;
 
@@ -173,6 +174,20 @@ impl LayerModule for CustomPaintPerimetersGuest {
                 output
                     .push_reordered_wall_loop(rotated_at, 0, wall(z, custom_flags()))
                     .map_err(fail)?;
+            }
+            "resolved_seam_control" => {
+                // A representable chain: the resolved seam must reach the
+                // committed perimeter on both legs, not only natively.
+                output.begin_region(object_id, region_id, &control_chain());
+                output
+                    .push_wall_loop(wall(z, control_flags()))
+                    .map_err(fail)?;
+                let at = Point3WithWidth {
+                    x: 1.0,
+                    y: 0.0,
+                    ..rotated_at
+                };
+                output.set_resolved_seam(at, 0).map_err(fail)?;
             }
             "resolved_seam_origin" => {
                 output.begin_region(object_id, region_id, &custom_chain());

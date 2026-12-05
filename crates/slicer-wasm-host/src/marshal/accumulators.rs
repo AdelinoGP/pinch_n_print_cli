@@ -171,4 +171,6 @@ pub struct SlicePostprocessCollected {
     pub polygon_updates: Vec<(RegionKey, Vec<ExPolygon>)>,
     /// Path Z updates: (region_key, path_idx, vertex_idx, z).
     pub path_z_updates: Vec<(RegionKey, u32, u32, f32)>,
+    /// Segment-annotation updates: (region_key, annotations).
+    pub segment_annotations_updates: Vec<(RegionKey, Vec<crate::host::SegmentAnnotationsEntry>)>,
 }

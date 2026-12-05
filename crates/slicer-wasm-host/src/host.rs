@@ -1054,7 +1054,8 @@ pub mod finalization_types {
     pub use super::finalization_layer::slicer::finalization_layer_finalization::layer_finalization_types::{
         AnnotationKind, AnnotationView, EntityMutation, FinalizationOutputBuilder,
         HostFinalizationOutputBuilder, HostLayerCollectionView, LayerCollectionView,
-        PrintEntityView, RegionKey, SortKey, SyntheticLayerData, ToolChangeView, ZHopView,
+        PaintValue, PrintEntityView, RegionKey, SortKey, SyntheticLayerData, ToolChangeView,
+        ZHopView,
     };
     // The world-imports `Host` trait is generated inside the imported
     // `layer-finalization-types` interface (per packet 163, the world
@@ -4120,6 +4121,17 @@ impl ir::HostSlicePostprocessBuilder for HostExecutionContext {
             .push((region, path_idx, vertex_idx, z));
         Ok(Ok(()))
     }
+    fn set_segment_annotations(
+        &mut self,
+        _self_: Resource<SlicePostprocessBuilderData>,
+        region: RegionKey,
+        annotations: Vec<SegmentAnnotationsEntry>,
+    ) -> wasmtime::Result<Result<(), String>> {
+        self.slice_postprocess_output
+            .segment_annotations_updates
+            .push((region, annotations));
+        Ok(Ok(()))
+    }
     fn drop(&mut self, rep: Resource<SlicePostprocessBuilderData>) -> wasmtime::Result<()> {
         self.table.delete(rep)?;
         Ok(())
@@ -5013,6 +5025,46 @@ mod finalization_impls {
     // `fct` config-types `Host`/`HostConfigView` impls are the layer
     // world's (Phase 3 remap); reused via `use super::*`, not regenerated.
 
+    /// Host-to-guest finalization region key. `PaintValue::Custom` has no
+    /// WIT case and is shown as `ToolIndex(0)`, as on every other view.
+    fn finalization_region_key_ir_to_wit(key: &slicer_ir::RegionKey) -> fm::RegionKey {
+        fm::RegionKey {
+            layer_index: key.global_layer_index,
+            object_id: key.object_id.clone(),
+            region_id: key.region_id.to_string(),
+            variant_chain: key
+                .variant_chain
+                .iter()
+                .map(|(name, value)| {
+                    let value = match value {
+                        slicer_ir::PaintValue::Flag(v) => fm::PaintValue::Flag(*v),
+                        slicer_ir::PaintValue::Scalar(v) => fm::PaintValue::Scalar(*v),
+                        slicer_ir::PaintValue::ToolIndex(v) => fm::PaintValue::ToolIndex(*v),
+                        slicer_ir::PaintValue::Custom(_) => fm::PaintValue::ToolIndex(0),
+                    };
+                    (name.clone(), value)
+                })
+                .collect(),
+        }
+    }
+
+    /// Guest-to-host finalization variant chain, order preserved.
+    fn finalization_chain_wit_to_ir(
+        chain: &[(String, fm::PaintValue)],
+    ) -> Vec<(String, slicer_ir::PaintValue)> {
+        chain
+            .iter()
+            .map(|(name, value)| {
+                let value = match value {
+                    fm::PaintValue::Flag(v) => slicer_ir::PaintValue::Flag(*v),
+                    fm::PaintValue::Scalar(v) => slicer_ir::PaintValue::Scalar(*v),
+                    fm::PaintValue::ToolIndex(v) => slicer_ir::PaintValue::ToolIndex(*v),
+                };
+                (name.clone(), value)
+            })
+            .collect()
+    }
+
     /// Convert a wit-bindgen finalization-world `ExtrusionPath3d` record
     /// into the documented `slicer_ir::ExtrusionPath3D`.
     fn finalization_path_wit_to_ir(p: &fgeo::ExtrusionPath3d) -> slicer_ir::ExtrusionPath3D {
@@ -5099,11 +5151,7 @@ mod finalization_impls {
                     path: ir_to_wit_extrusion_path(&entity.path),
                     role: ir_to_wit_extrusion_role(&entity.role),
                     tool_index: entity.tool_index,
-                    region_key: fm::RegionKey {
-                        layer_index: entity.region_key.global_layer_index,
-                        object_id: entity.region_key.object_id.clone(),
-                        region_id: entity.region_key.region_id.to_string(),
-                    },
+                    region_key: finalization_region_key_ir_to_wit(&entity.region_key),
                     topo_order: entity.topo_order,
                 })
                 .collect())
@@ -5195,7 +5243,7 @@ mod finalization_impls {
                 global_layer_index: region_key.layer_index,
                 object_id: region_key.object_id,
                 region_id,
-                variant_chain: Vec::new(),
+                variant_chain: finalization_chain_wit_to_ir(&region_key.variant_chain),
             };
             data.pushes.push(FinalizationBuilderPush::EntityToLayer {
                 layer_index,
@@ -5229,7 +5277,7 @@ mod finalization_impls {
                 global_layer_index: region_key.layer_index,
                 object_id: region_key.object_id,
                 region_id,
-                variant_chain: Vec::new(),
+                variant_chain: finalization_chain_wit_to_ir(&region_key.variant_chain),
             };
             data.pushes
                 .push(FinalizationBuilderPush::EntityToLayerWithPriority {
@@ -5342,7 +5390,7 @@ mod finalization_impls {
                 global_layer_index: region_key.layer_index,
                 object_id: region_key.object_id,
                 region_id,
-                variant_chain: Vec::new(),
+                variant_chain: finalization_chain_wit_to_ir(&region_key.variant_chain),
             };
             data.pushes.push(FinalizationBuilderPush::InsertEntityAt {
                 layer_index,
@@ -5483,11 +5531,7 @@ mod finalization_impls {
                         path: path_wit,
                         role: role_wit,
                         tool_index: e.tool_index,
-                        region_key: fm::RegionKey {
-                            layer_index: e.region_key.global_layer_index,
-                            object_id: e.region_key.object_id.clone(),
-                            region_id: e.region_key.region_id.to_string(),
-                        },
+                        region_key: finalization_region_key_ir_to_wit(&e.region_key),
                         topo_order: e.topo_order,
                     }
                 })
@@ -5544,6 +5588,7 @@ mod finalization_impls {
                         layer_index: 0,
                         object_id: "obj-1".to_string(),
                         region_id: "01".to_string(),
+                        variant_chain: Vec::new(),
                     },
                 )
                 .expect("host call must succeed");

@@ -471,6 +471,42 @@ pub fn convert_paint_value(v: &PaintValue) -> slicer_ir::PaintValue {
     }
 }
 
+/// Convert a WIT `PaintSemantic` to the slicer-ir `PaintSemantic`.
+pub fn convert_paint_semantic(s: &PaintSemantic) -> slicer_ir::PaintSemantic {
+    match s {
+        PaintSemantic::Material => slicer_ir::PaintSemantic::Material,
+        PaintSemantic::FuzzySkin => slicer_ir::PaintSemantic::FuzzySkin,
+        PaintSemantic::SupportEnforcer => slicer_ir::PaintSemantic::SupportEnforcer,
+        PaintSemantic::SupportBlocker => slicer_ir::PaintSemantic::SupportBlocker,
+        PaintSemantic::Custom(tag) => slicer_ir::PaintSemantic::Custom(tag.clone()),
+    }
+}
+
+/// Convert WIT segment-annotation entries (guest output) to the slicer-ir map.
+pub fn convert_segment_annotations(
+    entries: &[crate::host::SegmentAnnotationsEntry],
+) -> std::collections::HashMap<slicer_ir::PaintSemantic, Vec<Vec<Option<slicer_ir::PaintValue>>>> {
+    entries
+        .iter()
+        .map(|entry| {
+            (
+                convert_paint_semantic(&entry.semantic),
+                entry
+                    .polygons
+                    .iter()
+                    .map(|polygon| {
+                        polygon
+                            .values
+                            .iter()
+                            .map(|value| value.as_ref().map(convert_paint_value))
+                            .collect()
+                    })
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
 /// Convert a WIT `WallFeatureFlag` to a slicer-ir `WallFeatureFlags`.
 pub fn convert_wall_feature_flag(flag: &WallFeatureFlag) -> slicer_ir::WallFeatureFlags {
     use std::collections::HashMap;

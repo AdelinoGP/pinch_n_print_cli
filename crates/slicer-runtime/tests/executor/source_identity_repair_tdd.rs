@@ -1075,6 +1075,7 @@ fn drive_slice_postprocess_scripted(
                 rect(1.0, 1.0, 9.0, 9.0),
             )],
             path_z_updates: Vec::new(),
+            segment_annotations_updates: Vec::new(),
         },
     );
     let runner = MixedRunner {
@@ -1167,6 +1168,7 @@ fn leg_r6_slice_update_missing_chain_rejected() -> Result<(), String> {
                 rect(1.0, 1.0, 9.0, 9.0),
             )],
             path_z_updates: Vec::new(),
+            segment_annotations_updates: Vec::new(),
         },
     );
     match execute_per_layer(&plan, &board, &runner, &Handles::new()) {

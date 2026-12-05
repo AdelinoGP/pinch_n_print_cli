@@ -497,7 +497,9 @@ fn generate_slicer_module_impl(
             fn __slicer_native_finalization_entry(req: &::slicer_sdk::native::NativeFinalizationRequest) -> ::std::result::Result<::slicer_sdk::native::NativeFinalizationResponse, ::slicer_sdk::error::ModuleError> {
                 let module = <#self_ty as ::slicer_sdk::traits::FinalizationModule>::from_config(&req.config)?;
                 let mut output = ::slicer_sdk::traits::FinalizationOutputBuilder::new();
-                <#self_ty as ::slicer_sdk::traits::FinalizationModule>::run_finalization(&module, &req.layers, &mut output, &req.config)?;
+                let result = <#self_ty as ::slicer_sdk::traits::FinalizationModule>::run_finalization(&module, &req.layers, &mut output, &req.config);
+                ::slicer_sdk::paint_wire::check_finalization_output(&output)?;
+                result?;
                 Ok(::slicer_sdk::native::NativeFinalizationResponse { output })
             }
         }
@@ -2035,9 +2037,50 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
             // monomorphic `world-finalization` glue) still resolves.
             use slicer::finalization_layer_finalization::layer_finalization_types::{
                 AnnotationKind, AnnotationView, EntityMutation, FinalizationOutputBuilder,
-                LayerCollectionView, PrintEntityView, RegionKey, SortKey, SyntheticLayerData,
-                ToolChangeView, ZHopView,
+                LayerCollectionView, PaintValue as __SlicerFinPaintValue, PrintEntityView,
+                RegionKey, SortKey, SyntheticLayerData, ToolChangeView, ZHopView,
             };
+
+            /// IR→WIT finalization region key. The chain goes through
+            /// `slicer_sdk::paint_wire`, so a `Custom` value is a fatal
+            /// code-12 error exactly as on the native leg.
+            fn __slicer_fin_region_key_to_wit(
+                key: &::slicer_ir::RegionKey,
+            ) -> ::std::result::Result<RegionKey, ::slicer_sdk::error::ModuleError> {
+                Ok(RegionKey {
+                    layer_index: key.global_layer_index,
+                    object_id: key.object_id.clone(),
+                    region_id: key.region_id.to_string(),
+                    variant_chain: ::slicer_sdk::paint_wire::wire_variant_chain(&key.variant_chain)?
+                        .into_iter()
+                        .map(|(semantic, value)| {
+                            let value = match value {
+                                ::slicer_sdk::paint_wire::WirePaintValue::Flag(v) => __SlicerFinPaintValue::Flag(v),
+                                ::slicer_sdk::paint_wire::WirePaintValue::Scalar(v) => __SlicerFinPaintValue::Scalar(v),
+                                ::slicer_sdk::paint_wire::WirePaintValue::ToolIndex(v) => __SlicerFinPaintValue::ToolIndex(v),
+                            };
+                            (semantic, value)
+                        })
+                        .collect(),
+                })
+            }
+
+            /// WIT→IR finalization variant chain, order preserved.
+            fn __slicer_fin_chain_to_ir(
+                chain: ::std::vec::Vec<(::std::string::String, __SlicerFinPaintValue)>,
+            ) -> ::std::vec::Vec<(::std::string::String, ::slicer_ir::PaintValue)> {
+                chain
+                    .into_iter()
+                    .map(|(semantic, value)| {
+                        let value = match value {
+                            __SlicerFinPaintValue::Flag(v) => ::slicer_ir::PaintValue::Flag(v),
+                            __SlicerFinPaintValue::Scalar(v) => ::slicer_ir::PaintValue::Scalar(v),
+                            __SlicerFinPaintValue::ToolIndex(v) => ::slicer_ir::PaintValue::ToolIndex(v),
+                        };
+                        (semantic, value)
+                    })
+                    .collect()
+            }
             // Per packet 163: the `Guest` trait moved from the world root
             // to `exports::slicer::finalization_layer_finalization::layer_finalization::Guest`
             // (interface-grouped exports). Re-import the short name here
@@ -2288,7 +2331,7 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
                                             global_layer_index: entity.region_key.layer_index,
                                             object_id: entity.region_key.object_id,
                                             region_id,
-                                            variant_chain: Vec::new(),
+                                            variant_chain: __slicer_fin_chain_to_ir(entity.region_key.variant_chain),
                                         },
                                         topo_order: entity.topo_order,
                                     });
@@ -2322,10 +2365,9 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
                     // in priority_pushes()).
                     for (layer_index, path, tool_index, region_key, priority) in sdk_output.priority_pushes() {
                         let wit_path = __slicer_path_ir_to_wit(path);
-                        let wit_region_key = RegionKey {
-                            layer_index: region_key.global_layer_index,
-                            object_id: region_key.object_id.clone(),
-                            region_id: region_key.region_id.to_string(),
+                        let wit_region_key = match __slicer_fin_region_key_to_wit(region_key) {
+                            Ok(key) => key,
+                            Err(e) => return Err(__slicer_error_out(e)),
                         };
                         let _ = output.push_entity_with_priority(layer_index, &wit_path, tool_index, &wit_region_key, priority);
                     }
@@ -2373,10 +2415,9 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
                             }
                             ::slicer_sdk::traits::MergeOp::InsertEntityAt { layer, position, path, tool_index, region_key } => {
                                 let wit_path = __slicer_path_ir_to_wit(path);
-                                let wit_region_key = RegionKey {
-                                    layer_index: region_key.global_layer_index,
-                                    object_id: region_key.object_id.clone(),
-                                    region_id: region_key.region_id.to_string(),
+                                let wit_region_key = match __slicer_fin_region_key_to_wit(region_key) {
+                                    Ok(key) => key,
+                                    Err(e) => return Err(__slicer_error_out(e)),
                                 };
                                 let _ = output.insert_entity_at(*layer, *position, &wit_path, *tool_index, &wit_region_key);
                             }
@@ -4041,6 +4082,32 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
                 let wit_key = __slicer_ir_region_key_to_wit(key)?;
                 let _ = wit.set_path_z(&wit_key, *path_idx, *vertex_idx, *z);
             }
+            for (key, annotations) in sdk.segment_annotations_updates() {
+                let wit_key = __slicer_ir_region_key_to_wit(key)?;
+                let entries: ::std::vec::Vec<__SlicerWitAnnotationEntry> =
+                    ::slicer_sdk::paint_wire::wire_segment_annotations(annotations)?
+                        .into_iter()
+                        .map(|(semantic, polygons)| __SlicerWitAnnotationEntry {
+                            semantic: match semantic {
+                                ::slicer_ir::PaintSemantic::Material => __SlicerWitAnnotationSemantic::Material,
+                                ::slicer_ir::PaintSemantic::FuzzySkin => __SlicerWitAnnotationSemantic::FuzzySkin,
+                                ::slicer_ir::PaintSemantic::SupportEnforcer => __SlicerWitAnnotationSemantic::SupportEnforcer,
+                                ::slicer_ir::PaintSemantic::SupportBlocker => __SlicerWitAnnotationSemantic::SupportBlocker,
+                                ::slicer_ir::PaintSemantic::Custom(tag) => __SlicerWitAnnotationSemantic::Custom(tag),
+                            },
+                            polygons: polygons
+                                .into_iter()
+                                .map(|values| __SlicerWitAnnotationPolygon {
+                                    values: values
+                                        .into_iter()
+                                        .map(|value| value.map(__slicer_wire_paint_value))
+                                        .collect(),
+                                })
+                                .collect(),
+                        })
+                        .collect();
+                let _ = wit.set_segment_annotations(&wit_key, &entries);
+            }
             Ok(())
         }
     };
@@ -4115,9 +4182,27 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
                     &__slicer_ir_wallloop_to_wit(loop_)?,
                 );
             }
-            // The resolved seam is not sent; its origin chain is still
-            // converted so a `Custom` value fails here as it does natively.
-            if let Some(origin) = sdk.resolved_seam_origin() {
+            // Forward the resolved seam under its own origin, as the native
+            // leg's `collect_perimeter` does. Converting the origin chain
+            // first makes a `Custom` value fatal here exactly as natively.
+            if let Some(seam) = sdk.resolved_seam() {
+                if let Some(origin) = sdk.resolved_seam_origin() {
+                    let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain)?;
+                    let _ = wit.set_current_origin(&origin.object_id, &origin.region_id.to_string(), &chain);
+                }
+                if wit
+                    .push_resolved_seam(
+                        WitPoint3 { x: seam.point.x, y: seam.point.y, z: seam.point.z },
+                        seam.wall_index,
+                    )
+                    .is_err()
+                {
+                    ::slicer_sdk::host::log_warn(&::std::format!(
+                        "resolved seam at ({}, {}, {}) rejected by host and dropped",
+                        seam.point.x, seam.point.y, seam.point.z
+                    ));
+                }
+            } else if let Some(origin) = sdk.resolved_seam_origin() {
                 __slicer_ir_variant_chain_to_wit(&origin.variant_chain)?;
             }
             Ok(())
@@ -4299,7 +4384,9 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
     match stage {
         "layer_slice_postprocess" => quote! {
             use self::slicer::ir_handles::ir_handles::{
-                RegionKey as WitRegionKey,
+                PaintSemantic as __SlicerWitAnnotationSemantic, RegionKey as WitRegionKey,
+                SegmentAnnotationsEntry as __SlicerWitAnnotationEntry,
+                SegmentAnnotationsPolygon as __SlicerWitAnnotationPolygon,
             };
             #slice_postprocess_helpers
             #drain_slice_postprocess

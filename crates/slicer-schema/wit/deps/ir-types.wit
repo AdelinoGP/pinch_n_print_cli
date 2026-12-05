@@ -255,6 +255,10 @@ interface ir-handles {
     resource slice-postprocess-builder {
         set-polygons: func(region: region-key, polys: list<ex-polygon>) -> result<_, string>;
         set-path-z:   func(region: region-key, path-idx: u32, vertex-idx: u32, z: f32) -> result<_, string>;
+        // Replace the region's boundary paint for each semantic present: one
+        // polygon entry per region polygon, one value per outer-contour vertex,
+        // validated against the region's polygons after `set-polygons`.
+        set-segment-annotations: func(region: region-key, annotations: list<segment-annotations-entry>) -> result<_, string>;
     }
 
     record gcode-move-cmd { x: option<f32>, y: option<f32>, z: option<f32>, e: option<f32>, f: option<f32>, role: extrusion-role }

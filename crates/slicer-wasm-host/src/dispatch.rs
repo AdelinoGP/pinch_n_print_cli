@@ -4430,7 +4430,10 @@ pub fn deconstruct_layer_ctx(
         }
         "Layer::SlicePostProcess" => {
             let sp = &ctx.slice_postprocess_output;
-            if sp.polygon_updates.is_empty() && sp.path_z_updates.is_empty() {
+            if sp.polygon_updates.is_empty()
+                && sp.path_z_updates.is_empty()
+                && sp.segment_annotations_updates.is_empty()
+            {
                 return Ok(None);
             }
             // Flatten WIT RegionKey → slicer_ir::RegionKey for polygon updates.
@@ -4505,9 +4508,37 @@ pub fn deconstruct_layer_ctx(
                     Some((ir_key, *path_idx, *vertex_idx, *z))
                 })
                 .collect();
+            // Same key flattening for segment-annotation updates.
+            let segment_annotations_updates = sp
+                .segment_annotations_updates
+                .iter()
+                .filter_map(|(wit_key, entries)| {
+                    let region_id = wit_key.region_id.parse::<u64>().ok()?;
+                    let ir_key = slicer_ir::RegionKey {
+                        global_layer_index: layer_index,
+                        object_id: wit_key.object_id.clone(),
+                        region_id,
+                        variant_chain: wit_key
+                            .variant_chain
+                            .iter()
+                            .map(|(name, value)| {
+                                (
+                                    name.clone(),
+                                    crate::marshal::leaf::convert_paint_value(value),
+                                )
+                            })
+                            .collect(),
+                    };
+                    Some((
+                        ir_key,
+                        crate::marshal::leaf::convert_segment_annotations(entries),
+                    ))
+                })
+                .collect();
             Ok(Some(LayerStageCommit::SlicePostProcess {
                 polygon_updates,
                 path_z_updates,
+                segment_annotations_updates,
             }))
         }
         "Layer::PathOptimization" => {
