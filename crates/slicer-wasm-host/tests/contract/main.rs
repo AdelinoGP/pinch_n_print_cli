@@ -8,6 +8,7 @@ mod common;
 
 mod anchored_events_both_legs_tdd;
 mod authored_coloring_grant_and_strip_tdd;
+mod custom_paint_guest_output_fatal_tdd;
 mod effective_perimeter_origin_integration_tdd;
 mod exact_z_support_query;
 mod finalization_annotation_access_tdd;

@@ -9,7 +9,7 @@
 //! can observe whether real content reached the trait body *and*
 //! whether the drain-back path applied the SDK builder's output.
 
-use slicer_ir::{ConfigView, ExtrusionPath3D, ExtrusionRole};
+use slicer_ir::{ConfigView, ExtrusionPath3D, ExtrusionRole, PaintValue};
 use slicer_sdk::builders::InfillOutputBuilder;
 use slicer_sdk::error::ModuleError;
 use slicer_sdk::slicer_module;
@@ -18,6 +18,58 @@ use slicer_sdk::views::SliceRegionView;
 use witness::{SdkInfillWitness, SliceRegionFieldsWitness};
 
 pub struct SdkLayerInfillModule;
+
+fn emit_origin_case(
+    case: &str,
+    regions: &[SliceRegionView],
+    output: &mut InfillOutputBuilder,
+) -> Result<(), ModuleError> {
+    let region = regions
+        .first()
+        .ok_or_else(|| ModuleError::fatal(1, "no region"))?;
+    // A case ending in `+error` emits that case's output and then returns the
+    // module's own code-77 error.
+    let (case, then_error) = match case.strip_suffix("+error") {
+        Some(case) => (case, true),
+        None => (case, false),
+    };
+    let chain = if case == "control" {
+        vec![
+            ("density".to_string(), PaintValue::Scalar(0.5)),
+            ("fuzzy_skin".to_string(), PaintValue::Flag(true)),
+            ("material".to_string(), PaintValue::ToolIndex(2)),
+        ]
+    } else {
+        vec![("material".to_string(), PaintValue::Custom("x".to_string()))]
+    };
+    let point = |x: f32| slicer_ir::Point3WithWidth {
+        x,
+        z: region.z(),
+        width: 0.4,
+        flow_factor: 1.0,
+        ..Default::default()
+    };
+    let path = ExtrusionPath3D {
+        points: vec![point(0.0), point(1.0)],
+        role: ExtrusionRole::SparseInfill,
+        speed_factor: 1.0,
+        tool_index: None,
+        order_lock: None,
+    };
+    output.begin_region(region.object_id(), *region.region_id(), &chain);
+    match case {
+        "control" | "sparse" => output.push_sparse_path(path),
+        "solid" => output.push_solid_path(path),
+        "ironing" => output.push_ironing_path(path),
+        "raft_fill" => output.push_raft_fill(Vec::new()),
+        other => return Err(ModuleError::fatal(1, format!("unknown case: {other}"))),
+    }
+    .map_err(|e| ModuleError::fatal(4, e))?;
+    if then_error {
+        return Err(ModuleError::fatal(77, "custom-paint guest failure"));
+    }
+    Ok(())
+}
 
 #[slicer_module]
 impl LayerModule for SdkLayerInfillModule {
@@ -46,6 +98,13 @@ impl LayerModule for SdkLayerInfillModule {
                  (regions={region_count}, total_polygons={total_polys})"
             );
             return Err(ModuleError::fatal(code as u32, msg));
+        }
+
+        // Region-origin witness for `custom_paint_guest_output_fatal_tdd`:
+        // one path in the list `custom_paint_case` names, tagged with an origin
+        // whose chain is representable (`control`) or carries a `Custom` value.
+        if let Some(case) = config.get_string("custom_paint_case") {
+            return emit_origin_case(case, regions, output);
         }
 
         // Deep-copy input witness: encode real per-region content via

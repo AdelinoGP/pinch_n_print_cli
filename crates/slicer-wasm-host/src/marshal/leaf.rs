@@ -82,10 +82,11 @@ pub fn ir_to_wit_expolygons(eps: &[slicer_ir::ExPolygon]) -> Vec<ExPolygon> {
 // ── Paint leaf maps ────────────────────────────────────────────────────
 
 /// Convert slicer-ir PaintValue to WIT PaintValue.
-/// Note: `PaintValue::Custom` has no WIT counterpart in the output type
-/// (`PaintValue` in ir-types.wit has only flag/scalar/tool-index).
-/// Custom values are represented as ToolIndex(0) on the WIT output side;
-/// the lossless form is only available via PaintValueInput on the input path.
+/// This is the host-to-guest direction. `PaintValue::Custom` has no WIT
+/// counterpart (`paint-value` in ir-types.wit has only flag/scalar/tool-index)
+/// and is replaced with ToolIndex(0): an open follow-up, see
+/// `docs/02_ir_schemas.md`. Guest outputs are not converted here; a `Custom`
+/// value on one is a fatal error (`slicer_sdk::paint_wire`).
 pub fn ir_to_wit_paint_value(v: &slicer_ir::PaintValue) -> PaintValue {
     match v {
         slicer_ir::PaintValue::Flag(b) => PaintValue::Flag(*b),

@@ -889,6 +889,86 @@ dependencies = [
 ]
 
 [[package]]
+name = "custom-paint-infill-postprocess-guest"
+version = "0.1.0"
+dependencies = [
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
+name = "custom-paint-perimeters-guest"
+version = "0.1.0"
+dependencies = [
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
+name = "custom-paint-perimeters-postprocess-guest"
+version = "0.1.0"
+dependencies = [
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
+name = "custom-paint-seam-guest"
+version = "0.1.0"
+dependencies = [
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
+name = "custom-paint-slice-postprocess-guest"
+version = "0.1.0"
+dependencies = [
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
+name = "custom-paint-support-guest"
+version = "0.1.0"
+dependencies = [
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
+name = "custom-paint-support-plan-guest"
+version = "0.1.0"
+dependencies = [
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
+name = "custom-paint-support-postprocess-guest"
+version = "0.1.0"
+dependencies = [
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
 name = "dashu-base"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4265,6 +4345,14 @@ dependencies = [
 name = "slicer-wasm-host"
 version = "0.1.0"
 dependencies = [
+ "custom-paint-infill-postprocess-guest",
+ "custom-paint-perimeters-guest",
+ "custom-paint-perimeters-postprocess-guest",
+ "custom-paint-seam-guest",
+ "custom-paint-slice-postprocess-guest",
+ "custom-paint-support-guest",
+ "custom-paint-support-plan-guest",
+ "custom-paint-support-postprocess-guest",
  "lightning-feasibility-kernel",
  "lightning-portability-guest",
  "log",
@@ -4276,6 +4364,7 @@ dependencies = [
  "rayon",
  "sdk-finalization-guest",
  "sdk-infill-postprocess-view-guest",
+ "sdk-layer-infill-guest",
  "sdk-layer-pathopt-guest",
  "serde_json",
  "sha2",

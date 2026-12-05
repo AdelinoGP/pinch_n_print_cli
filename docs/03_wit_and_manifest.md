@@ -704,6 +704,20 @@ Notable records/methods worth surfacing (not obvious from the resource names):
   raft-plan read is threaded to consuming stages through the
   `support-query-view` resource instead.
 
+### Paint values on guest outputs (Normative)
+
+`variant paint-value` has no `custom` case, and is not widened. Every
+guest-to-host conversion of a `PaintValue::Custom` (`set-current-origin`,
+`region-key.variant-chain`, seam-plan and support-plan `variant-chain`,
+`wall-feature-flag.custom`) makes the stage export return
+`module-error { code: 12, fatal: true }`. Native (integrated) modules return the
+same error. `region-key` in that list is the `ir-handles` record. Two outputs are
+exceptions: the finalization world's local `region-key` has no `variant-chain`
+field, so the WASM glue silently drops the chain without an error (the native
+builder keeps it), and slice-postprocess segment-annotation updates are drained
+by neither leg. The rule, its two messages, and the open host-to-guest follow-up are
+in `docs/02_ir_schemas.md` § "`PaintValue::Custom` on module outputs".
+
 ### Infill output builder raft fill (Normative — packet 240b)
 
 `infill-output-builder` exposes the additive

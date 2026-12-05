@@ -264,6 +264,41 @@ obsolete — code keying `HashMap<PaintValue, _>` directly is the
 canonical pattern post-Packet 91. The same `to_bits()` portability
 caveat as `ResolvedConfig` applies.
 
+#### `PaintValue::Custom` on module outputs (Normative)
+
+The WIT `paint-value` variant carries `flag`, `scalar` and `tool-index` only.
+A module output holding `PaintValue::Custom` is a fatal
+`ModuleError { code: 12, fatal: true }`, identically for WASM and native
+(integrated) modules. `crates/slicer-sdk/src/paint_wire.rs` is the single owner
+of the rule.
+
+| Output | Where the value sits | Message |
+|---|---|---|
+| seam plan, support plan | entry `variant_chain` | `custom paint values cannot cross the WIT boundary as variant-chain identity` |
+| slice postprocess (`set_polygons`, `set_path_z`) | `RegionKey.variant_chain` | same |
+| perimeter, infill and support output | region origin (`begin_region`) of an emitted item | same |
+| wall loops, including reordered ones | `WallFeatureFlags::custom` | `custom paint values cannot cross the WIT boundary as wall feature flags` |
+
+A `begin_region` call that no emitted item uses converts nothing and is not an
+error. The error takes precedence over the module's own `Result`, except for
+`Layer::Support`, whose output is drained only after `Ok`. `Flag`, `Scalar` and
+`ToolIndex` cross unchanged. The preparation capability transport
+(`preparation-paint-value`) has a `custom` case and is lossless.
+
+**Open follow-up (host-to-guest).** The rule does not cover views the host
+hands to a module. WASM views replace `Custom` with `ToolIndex(0)`
+(`ir_to_wit_paint_value`, `crates/slicer-wasm-host/src/marshal/leaf.rs`), and so
+do some native views (perimeter regions, paint layers). Other native views pass
+`Custom` through: `SliceRegionView`, the seam-planning, region-segmentation,
+support-geometry and support-analysis views. A module that echoes such a chain
+back therefore emits `ToolIndex(0)` and succeeds on WASM, but fails with code 12
+on native.
+
+Two outputs are outside the rule because no chain value is converted: the
+finalization WIT `region-key` has no `variant-chain` field (the WASM glue drops
+the whole chain, the native builder keeps its `RegionKey`), and
+`SlicePostprocessBuilder` segment-annotation updates are drained by neither leg.
+
 `ModifierVolume`, `ModifierKind`, and `ConfigDelta` are defined in
 `crates/slicer-ir/src/slice_ir.rs`. A modifier volume carries its ID, mesh,
 sparse config delta, priority, and typed `ModifierKind` classification —
@@ -1938,7 +1973,7 @@ operates on a pre-resolved seam without rescoring.
 **Identity validation (Normative — packet 178):** seam-plan harvest validates
 every `RegionKey` component — `global_layer_index`, `object_id`, `region_id`,
 and `variant_chain`. Unsupported or malformed variant-chain values (including
-Custom paint values not representable at the WIT boundary) produce a fatal
+Custom paint values, see § "`PaintValue::Custom` on module outputs") produce a fatal
 structured contract error and prevent `SeamPlanIR` commit; identity failure is
 a contract error, never a best-effort drop.
 
