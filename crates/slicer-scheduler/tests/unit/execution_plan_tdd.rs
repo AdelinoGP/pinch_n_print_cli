@@ -372,11 +372,13 @@ fn region_request(region_plans: Arc<HashMap<RegionKey, RegionPlan>>) -> Executio
     }
 }
 
-/// Asserts one over-cap row is rejected with the exact computed entry count and
-/// config cap, then hands the same allocation back so the caller can extend it.
+/// Asserts one over-cap row is rejected with the exact computed entry count,
+/// config cap and contributor list, then hands the same allocation back so the
+/// caller can extend it.
 fn assert_region_cap_rejected(
     entries: HashMap<RegionKey, RegionPlan>,
     expected_count: usize,
+    expected_contributors: &[(&str, usize, usize)],
 ) -> HashMap<RegionKey, RegionPlan> {
     use slicer_scheduler::{ExecutionPlanError, DEFAULT_REGION_MAP_CAP};
 
@@ -391,7 +393,11 @@ fn assert_region_cap_rejected(
         &mut Vec::<LoadDiagnostic>::new(),
     );
     match outcome {
-        Err(ExecutionPlanError::RegionMapCapExceeded { entry_count, cap }) => {
+        Err(ExecutionPlanError::RegionMapCapExceeded {
+            entry_count,
+            cap,
+            top_contributors,
+        }) => {
             assert_eq!(
                 entry_count, expected_count,
                 "region map row with {expected_count} entries must report the exact computed entry count"
@@ -399,6 +405,21 @@ fn assert_region_cap_rejected(
             assert_eq!(
                 cap, DEFAULT_REGION_MAP_CAP,
                 "region map row with {expected_count} entries must report the configured cap"
+            );
+            let actual: Vec<(&str, usize, usize)> = top_contributors
+                .iter()
+                .map(|contributor| {
+                    (
+                        contributor.object_id.as_str(),
+                        contributor.region_count,
+                        contributor.layer_count,
+                    )
+                })
+                .collect();
+            assert_eq!(
+                actual, expected_contributors,
+                "region map row with {expected_count} entries must name the top \
+                 (object_id, region_count, layer_count) contributors in deterministic order"
             );
         }
         other => panic!(
@@ -456,7 +477,22 @@ fn region_map_cap_boundaries() {
         region_key(0, format!("overflow-obj-{extra}"), extra as u64),
         region_plan(),
     );
-    let mut entries = assert_region_cap_rejected(entries, DEFAULT_REGION_MAP_CAP + 1);
+    // The base fixture spreads `cap` entries evenly over three objects and
+    // `cap / 10` layers; each overflow object adds exactly one entry on layer 0.
+    let per_object_regions = DEFAULT_REGION_MAP_CAP / 3;
+    let per_object_layers = DEFAULT_REGION_MAP_CAP / 10;
+    let overflow_zero = format!("overflow-obj-{DEFAULT_REGION_MAP_CAP}");
+    let overflow_one = format!("overflow-obj-{}", DEFAULT_REGION_MAP_CAP + 1);
+    let mut entries = assert_region_cap_rejected(
+        entries,
+        DEFAULT_REGION_MAP_CAP + 1,
+        &[
+            ("obj-0", per_object_regions, per_object_layers),
+            ("obj-1", per_object_regions, per_object_layers),
+            ("obj-2", per_object_regions, per_object_layers),
+            (overflow_zero.as_str(), 1, 1),
+        ],
+    );
 
     // Row: cap + 7 — the same map extended by six more new region ids.
     while entries.len() < DEFAULT_REGION_MAP_CAP + 7 {
@@ -466,20 +502,56 @@ fn region_map_cap_boundaries() {
             region_plan(),
         );
     }
-    assert_region_cap_rejected(entries, DEFAULT_REGION_MAP_CAP + 7);
+    assert_region_cap_rejected(
+        entries,
+        DEFAULT_REGION_MAP_CAP + 7,
+        &[
+            ("obj-0", per_object_regions, per_object_layers),
+            ("obj-1", per_object_regions, per_object_layers),
+            ("obj-2", per_object_regions, per_object_layers),
+            // Seven overflow objects tie at (1, 1), so the object-id tie-break
+            // keeps the two lexicographically smallest and truncates the rest.
+            (overflow_zero.as_str(), 1, 1),
+            (overflow_one.as_str(), 1, 1),
+        ],
+    );
 }
 
 #[test]
 fn error_display_includes_region_map_remediation() {
-    use slicer_scheduler::ExecutionPlanError;
+    use slicer_scheduler::{ExecutionPlanError, RegionMapContributor};
 
     let err = ExecutionPlanError::RegionMapCapExceeded {
         entry_count: 2000,
         cap: 1000,
+        top_contributors: vec![
+            RegionMapContributor {
+                object_id: "cube".to_string(),
+                region_count: 1500,
+                layer_count: 20,
+            },
+            RegionMapContributor {
+                object_id: "sphere".to_string(),
+                region_count: 500,
+                layer_count: 10,
+            },
+        ],
     };
     let msg = err.to_string();
     assert!(msg.contains("2000"), "should include entry count: {msg}");
     assert!(msg.contains("1000"), "should include cap: {msg}");
+    assert!(
+        msg.contains("top contributing (object_id, region_count, layer_count) tuples"),
+        "should label the contributor list: {msg}"
+    );
+    assert!(
+        msg.contains("(cube, 1500, 20)"),
+        "should render each contributor as an (object_id, region_count, layer_count) tuple: {msg}"
+    );
+    assert!(
+        msg.contains("(sphere, 500, 10)"),
+        "should render every contributor tuple, not just the first: {msg}"
+    );
     assert!(
         msg.contains("reduce region granularity"),
         "should include the region granularity hint: {msg}"

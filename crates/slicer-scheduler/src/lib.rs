@@ -42,9 +42,9 @@ pub use execution_plan::{
     dedup_same_claim_modules_with_wall_generator, parse_cli_config_source, select_support_family,
     validate_support_family_pairing, CompiledModuleBuilder, CompiledModuleStatic, CompiledStage,
     ConfigSourceParseError, ExecutionModuleBinding, ExecutionPlan, ExecutionPlanError,
-    ExecutionPlanRequest, IrAccessMask, SortedStageModules, SupportFamilyPairingError,
-    DEFAULT_REGION_MAP_CAP, DEFAULT_WALL_GENERATOR, MAX_LAYER_INDEX, STAGE_ORDER,
-    SUPPORT_FAMILY_CONFIG_KEY, WALL_GENERATOR_CONFIG_KEY,
+    ExecutionPlanRequest, IrAccessMask, RegionMapContributor, SortedStageModules,
+    SupportFamilyPairingError, DEFAULT_REGION_MAP_CAP, DEFAULT_WALL_GENERATOR, MAX_LAYER_INDEX,
+    REGION_MAP_TOP_CONTRIBUTORS, STAGE_ORDER, SUPPORT_FAMILY_CONFIG_KEY, WALL_GENERATOR_CONFIG_KEY,
 };
 pub use instrumentation::{compute_serial_edges_for_stage, EdgeReason, SerialEdge};
 pub use manifest::{

@@ -187,13 +187,15 @@ All commands run from the workspace root with `set -o pipefail; mkdir -p target`
 
 ## Docs impact
 
-None. The change is test-only. No IR, WIT, scheduler, claim, manifest, host-service or SDK contract changes. The only non-test artifacts touched are the program's own census key and §7 ledger row, both checked by AC-12.
+Original wave: none — the change was test-only, with no IR, WIT, scheduler, claim, manifest, host-service or SDK contract changes. The only non-test artifacts it touched are the program's own census key and §7 ledger row, both checked by AC-12.
+
+Post-closure FWD wave (below): `docs/04_host_scheduler.md` §RegionMapIR Memory Budget Contract gains the explicit five-contributor bound on the overflow diagnostic. The `ExecutionPlanError::RegionMapCapExceeded` shape changed (a Rust planning-error API, not an IR/WIT/manifest/host-service/SDK contract); no other doc describes that variant.
 
 ## Open questions
 
-- [FWD] `docs/04_host_scheduler.md` §RegionMapIR Memory Budget Contract requires the overflow diagnostic to name the "top contributing `(object_id, region_count, layer_count)` tuples". `ExecutionPlanError::RegionMapCapExceeded` (`crates/slicer-scheduler/src/execution_plan.rs`) carries only `entry_count` and `cap`, and its `Display` prints no tuples. This production/doc gap is a follow-up and is not fixed here. AC-4 pins only what exists.
+- [RESOLVED post-closure] `docs/04_host_scheduler.md` §RegionMapIR Memory Budget Contract requires the overflow diagnostic to name the "top contributing `(object_id, region_count, layer_count)` tuples". `ExecutionPlanError::RegionMapCapExceeded` (`crates/slicer-scheduler/src/execution_plan.rs`) now carries `top_contributors: Vec<RegionMapContributor>` (new public type, plus `REGION_MAP_TOP_CONTRIBUTORS = 5`), and its `Display` prints every tuple as `(object_id, region_count, layer_count)`. `docs/04` records the five-contributor bound. See `## Deviations` → "Post-closure FWD wave".
 - [RESOLVED at Step 6] The `dag stage Layer::Infill` serial-edge shape was unmeasured at authoring (no `pnp_cli` binary was present). Step 6 measured it **nonempty** — `com.core.raft-default` writes `SliceIR`, which its five `Layer::Infill` peers read — and `dag_stage_layer_infill_returns_serial_edges_with_flat_reasons` pins the measured `ir_write_read: SliceIR` edge from `com.core.raft-default` to `com.core.gyroid-infill`. The empty-list fallback (drop the loop and rename the test to `dag_stage_layer_infill_reports_its_core_modules`) did not apply. See `## Deviations` → "Step 6 measurements". The vacuous loop must not come back.
-- [FWD] The `support_family_selection` wrapper in `crates/slicer-scheduler/tests/integration/main.rs` runs three `pub fn`s under one `#[test]`, so a failure names only the wrapper. This is not a duplicate registration and not a §5.9 item; it is left for the runtime/wasm-host REG-style review.
+- [RESOLVED post-closure] The `support_family_selection` wrapper in `crates/slicer-scheduler/tests/integration/main.rs` ran three `pub fn`s under one `#[test]`, so a failure named only the wrapper. It is now three `#[test]` wrappers (`support_family_selection`, `support_family_candidates_are_retained`, `support_family_selection_two_planners_coexist`), so a failure names the scenario. Not a duplicate registration and not a §5.9 item; the REG-style review item is closed the same way.
 
 ## Deviations
 
@@ -222,14 +224,44 @@ None. The change is test-only. No IR, WIT, scheduler, claim, manifest, host-serv
 - Roster after the edits, from the AC-11 `--list` run: lib 52, `scheduler_unit` 36, `scheduler_integration` 91, `scheduler_contract` 27, `stage_order_tdd` 2 — exactly the planned deltas applied to the re-derived baseline, so no adjustment was needed.
 - AC-N1: all 18 retired/renamed names grep `0` in the `--list` log; the five merged/renamed survivors (`support_type_family_table_retains_both_holders_and_selects_family`, `layer_index_budget_boundaries`, `region_map_cap_boundaries`, `previously_dropped_stages_pass_stage_id_validation`, `core_modules_ship_real_component_wasm`) grep `1` each.
 - Census: the `slicer-scheduler` key now lists the 12 `kind == ["test"]` targets from `cargo metadata --no-deps`; the four `property_*` targets carry `required: ["property_testing"]`. This closes the pre-existing 7-vs-12 drift; the packet added and removed no target.
-- §7 `scheduler` row set to `done`, with the survivor map, the validation command and the two Open-questions follow-ups as the remaining gap.
+- §7 `scheduler` row set to `done`, with the survivor map, the validation command and the two Open-questions follow-ups as the remaining gap at closure; the post-closure wave below closes both, so the row's remaining-gap cell now reads `none`, and its validation cell records 53 / 36 / 93 / 27 / 2.
 - Gates, all run on the final tree: `cargo build --workspace` PASS; `cargo xtask build-guests --check` exit 0; the five-binary test run PASS with 0 failed; `cargo check --workspace --all-targets` PASS; `cargo clippy --workspace --all-targets -- -D warnings` PASS (exit 0; the only `warning:` line is cargo's third-party future-incompat notice for `nom`/`quick-xml`, which is present on an unmodified build too); `cargo xtask check-literals` 0 violations; `cargo xtask check-test-quality --report` over the ten touched paths 0 findings.
 - Path scope: `git diff --stat` against the base SHA lists exactly the ten Rust files plus `docs/specs/test-quality-remediation-census.json`. The plan's §7 `scheduler` row and this packet's own file are outside AC-N2's path filter; AC-12 checks the row.
 - No production file changed: the `git diff` over `crates/slicer-scheduler/src` touches only `mod tests` (`manifest.rs`, `validation.rs`) and `mod dedup_tests` (`execution_plan.rs`).
-- No deviation opened a production defect, so the two `[FWD]` items remain forward-looking only.
+- No deviation opened a production defect at closure; both `[FWD]` items were subsequently closed by the post-closure FWD wave below.
 
 ### Review notes (2026-12-06)
 
 - Full packet-scope `spec-review` verdict: **APPROVED WITH NOTES**, zero Critical and zero High findings. Two Medium notes were fixed in this packet's own text and re-reviewed: M1 (the measured `dag stage Layer::Infill` serial-edge bullet was still tagged `[FWD]`) is retagged `[RESOLVED at Step 6]` with a pointer to `## Deviations`; M2 (two sentences described a dirty working tree that no longer exists) are reworded, including AC-N2's justification sentence, without changing the criterion's substance.
 - The Low note L1 (the `claim:sparse-fill` holder set is a literal) is left as designed: the Design notes lock the exact measured set and forbid the `>=` fallback, so an added holder must be a reviewed decision — the pin failing on an addition is the intent, not the docs/22 §2.4 stays-green pattern.
 - The follow-up full review's Low note L2 (AC-N2's new parenthetical claimed `docs/specs/` was excluded wholesale) is fixed with the reviewer's suggested wording in AC-N2 and in the Step 8 "Path scope" line: the filter names the census file but not the plan file, and this packet's own file is likewise outside it.
+
+### Post-closure FWD wave (2026-12-06, user-requested)
+
+Both remaining `[FWD]` items are closed. This is the first change in this packet that touches production code; the precedent is the post-closure FWD waves in packets 17, 19 and 20.
+
+**1. `RegionMapCapExceeded` now names its top contributors (production + docs + tests).**
+
+- `crates/slicer-scheduler/src/execution_plan.rs`:
+  - new `pub const REGION_MAP_TOP_CONTRIBUTORS: usize = 5`;
+  - new `pub struct RegionMapContributor { object_id, region_count, layer_count }` whose `Display` renders `(object_id, region_count, layer_count)`;
+  - `ExecutionPlanError::RegionMapCapExceeded` gains `top_contributors: Vec<RegionMapContributor>`;
+  - `region_map_top_contributors` groups the map's keys by object, counts entries and distinct `global_layer_index` values, orders by region count descending, then layer count descending, then object id ascending, and truncates to the bound;
+  - `Display` prints `top contributing (object_id, region_count, layer_count) tuples: [...]` before the unchanged remediation clause.
+- `crates/slicer-scheduler/src/lib.rs` re-exports both new names.
+- `docs/04_host_scheduler.md` §RegionMapIR Memory Budget Contract records the five-contributor bound and the ordering.
+- Why a scheduler-local type rather than reusing `slicer-core`'s `TopContributor`: `slicer-scheduler` does not depend on `slicer-core` (core sits below it in the dependency graph), and `RegionMappingError::CapExceeded` already carries the equivalent data on the core path. The scheduler-side rendering uses the doc's literal tuple form.
+- Tests:
+  - `execution_plan_tdd::region_map_cap_boundaries` pins the exact contributor lists at cap+1 (three base objects at `CAP / 3` regions over `CAP / 10` layers, plus one overflow object) and at cap+7 (top five of ten objects: proves region-count ordering, the object-id tie-break and the five-row truncation).
+  - new lib test `region_map_cap_tests::top_contributors_order_deterministically_and_truncate` pins region-count order, the layer-count tie-break (`beta` 3/2 before `alpha` 3/1), the object-id tie-break (`delta` before `epsilon`) and truncation (`zeta` dropped) on a six-object map.
+  - `execution_plan_tdd::error_display_includes_region_map_remediation` pins the label, both rendered tuples and the three remediation clauses.
+
+**2. The `support_family_selection` wrapper is split.**
+
+- `crates/slicer-scheduler/tests/integration/main.rs` runs the three `pub fn`s under three separate `#[test]` wrappers (`support_family_selection`, `support_family_candidates_are_retained`, `support_family_selection_two_planners_coexist`), so a failure names the scenario. `support_family_pairing_rejected` (1:1) is unchanged.
+
+**Rosters after the wave** (AC-11 command): lib 53, `scheduler_unit` 36, `scheduler_integration` 93, `scheduler_contract` 27, `stage_order_tdd` 2. The lib delta is the new contributor test; the integration delta is the wrapper split (+2). The census key is unchanged (no target added or removed).
+
+**Gates on the wave's tree:** `cargo build --workspace`, `cargo check --workspace --all-targets`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo xtask check-literals` (0 violations), `cargo xtask check-test-quality --report` over the four touched Rust files (0 findings) and `cargo xtask build-guests --check` (exit 0). The §7 validation cell now records 53 / 36 / 93 / 27 / 2 and its remaining-gap cell reads "none".
+
+**§7 row repair.** The row's retired-symbols cell spelled the `||` disjunction with two literal pipes, which split the Markdown table into extra columns. While updating the row for this wave the text became `logical-OR`, and every row of the §7 table now parses as six columns.
