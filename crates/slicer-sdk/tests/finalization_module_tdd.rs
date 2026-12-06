@@ -4,7 +4,7 @@
 //! Tests lock down trait signatures, view types, and output builders.
 
 use slicer_sdk::prelude::*;
-use slicer_sdk::test_support::fixtures::extrusion_path3d_base;
+use slicer_sdk::test_support::fixtures::{extrusion_path3d_base, print_entity_base, tool_change};
 use std::collections::HashMap;
 
 // =============================================================================
@@ -54,6 +54,7 @@ impl FinalizationModule for FinalizationTestModule {
     }
 }
 
+// test-quality: compile witness — sole compile check that FinalizationModule::run_finalization (WIT export layer-finalization.run) is implementable and callable with SDK-constructible arguments
 #[test]
 fn test_02_run_finalization_signature_matches_wit() {
     let config = ConfigView::from_map(HashMap::new());
@@ -71,7 +72,7 @@ fn test_02_run_finalization_signature_matches_wit() {
 
 #[test]
 fn test_03_layer_collection_view_accessors() {
-    use slicer_ir::LayerCollectionIR;
+    use slicer_ir::{LayerCollectionIR, PrintEntity, ZHop};
 
     let layer_ir = LayerCollectionIR {
         global_layer_index: 42,
@@ -84,6 +85,36 @@ fn test_03_layer_collection_view_accessors() {
     assert!((view.z() - 8.4).abs() < 1e-6);
     assert_eq!(view.entity_count(), 0);
     assert!(view.tool_changes().is_empty());
+
+    let e1 = PrintEntity {
+        entity_id: 1,
+        ..print_entity_base(ExtrusionRole::OuterWall)
+    };
+    let e2 = PrintEntity {
+        entity_id: 2,
+        ..print_entity_base(ExtrusionRole::SparseInfill)
+    };
+    let tc = tool_change(3, 0, 2);
+    let hop = ZHop {
+        after_entity_index: 1,
+        hop_height: 0.4,
+    };
+    let populated_ir = LayerCollectionIR {
+        global_layer_index: 7,
+        z: 1.4,
+        ordered_entities: vec![e1.clone(), e2.clone()],
+        tool_changes: vec![tc.clone()],
+        z_hops: vec![hop.clone()],
+        ..Default::default()
+    };
+
+    let populated = LayerCollectionView::new(populated_ir);
+    assert_eq!(populated.layer_index(), 7);
+    assert!((populated.z() - 1.4).abs() < 1e-6);
+    assert_eq!(populated.entity_count(), 2);
+    assert_eq!(populated.ordered_entities(), [e1, e2].as_slice());
+    assert_eq!(populated.tool_changes(), [tc].as_slice());
+    assert_eq!(populated.z_hops(), [hop].as_slice());
 }
 
 // =============================================================================
@@ -104,9 +135,26 @@ fn test_04_finalization_output_builder_push_entity() {
         variant_chain: Vec::new(),
     };
 
-    let result = builder.push_entity_to_layer(0, path, 0, region_key);
-    assert!(result.is_ok());
-    assert_eq!(builder.entity_pushes().len(), 1);
+    let path2 = ExtrusionPath3D {
+        points: vec![],
+        ..extrusion_path3d_base(ExtrusionRole::Skirt)
+    };
+    let region_key2 = RegionKey {
+        global_layer_index: 3,
+        object_id: "obj-2".to_string(),
+        region_id: 5,
+        variant_chain: Vec::new(),
+    };
+
+    let expected = vec![
+        (0, path.clone(), region_key.clone()),
+        (3, path2.clone(), region_key2.clone()),
+    ];
+    assert!(builder.push_entity_to_layer(0, path, 0, region_key).is_ok());
+    assert!(builder
+        .push_entity_to_layer(3, path2, 1, region_key2)
+        .is_ok());
+    assert_eq!(builder.entity_pushes(), expected.as_slice());
 }
 
 // =============================================================================
@@ -121,10 +169,10 @@ fn test_05_finalization_output_builder_insert_synthetic() {
         ..extrusion_path3d_base(ExtrusionRole::WipeTower)
     };
 
+    let expected = vec![(5.0, vec![path.clone()])];
     let result = builder.insert_synthetic_layer(5.0, vec![path]);
     assert!(result.is_ok());
-    assert_eq!(builder.synthetic_layers().len(), 1);
-    assert!((builder.synthetic_layers()[0].0 - 5.0).abs() < 1e-6);
+    assert_eq!(builder.synthetic_layers(), expected.as_slice());
 }
 
 // =============================================================================
@@ -154,6 +202,8 @@ fn test_06_default_run_finalization_does_not_panic() {
 // Test 7: All finalization types accessible via prelude
 // =============================================================================
 
+// KEEP-review (sdk-module-contracts): a dropped or renamed prelude re-export of the FinalizationModule trait or finalization view/output types would surface only as downstream module compile errors; this test is the SDK-local witness
+// test-quality: compile witness — sole compile check that slicer_sdk::prelude re-exports the FinalizationModule trait and the finalization view/output types
 #[test]
 fn test_07_prelude_exports_all_finalization_types() {
     fn _check_types() {

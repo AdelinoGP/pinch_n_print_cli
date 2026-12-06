@@ -21,10 +21,9 @@ fn prelude_reexports_are_available() {
     assert!((x_mm - 1.0).abs() < 1e-6);
     assert!((y_mm - 2.0).abs() < 1e-6);
 
-    let role = ExtrusionRole::SparseInfill;
-    assert!(matches!(role, ExtrusionRole::SparseInfill));
-
+    // test-quality: compile witness — host::now_us signature returns u64
     let _: u64 = host::now_us();
+    // KEEP-review (sdk-module-contracts): sole ungated pin of slicer_sdk::coords::SCALING_FACTOR (the derived as-i64 cast of slicer_ir::UNITS_PER_MM; property_ir/property_ir_contracts pin it only under property_testing) = 10_000 units/mm (1 unit = 100 nm, docs/08_coordinate_system.md); a broken cast or re-derivation would otherwise pass every default-feature run
     assert_eq!(SCALING_FACTOR, 10_000);
 }
 

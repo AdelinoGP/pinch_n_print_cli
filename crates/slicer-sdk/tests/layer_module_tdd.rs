@@ -593,381 +593,229 @@ fn test_05_module_error_fields() {
 }
 
 // =============================================================================
-// Test 4: run_infill signature matches WIT
+// LayerModule stage signatures: one waived compile witness per world
 // =============================================================================
 
-/// Per docs/03_wit_and_manifest.md:
-/// ```wit
-/// export run-infill: func(
-///     layer-index: layer-idx,
-///     regions: list<slice-region-view>,
-///     output: infill-output-builder,
-///     config: config-view,
-/// ) -> result<_, module-error>;
-/// ```
-struct InfillTestModule;
+struct AllStagesLayerModule;
 
-impl LayerModule for InfillTestModule {
+impl LayerModule for AllStagesLayerModule {
     fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
         Ok(Self)
     }
 
     fn run_infill(
         &self,
-        layer_index: u32,
-        regions: &[SliceRegionView],
+        _layer_index: u32,
+        _regions: &[SliceRegionView],
         _paint: &PaintRegionLayerView,
-        output: &mut InfillOutputBuilder,
-        config: &ConfigView,
+        _output: &mut InfillOutputBuilder,
+        _config: &ConfigView,
     ) -> Result<(), ModuleError> {
-        // This tests that the signature compiles correctly
-        let _ = layer_index;
-        let _ = regions.len();
-        let _ = output;
-        let _ = config.len();
         Ok(())
-    }
-}
-
-#[test]
-fn test_06_run_infill_signature_matches_wit() {
-    let config = ConfigView::from_map(HashMap::new());
-    let module = InfillTestModule::from_config(&config).unwrap();
-    let regions: Vec<SliceRegionView> = vec![];
-    let mut output = InfillOutputBuilder::new();
-
-    let result = module.run_infill(
-        0,
-        &regions,
-        &PaintRegionLayerView::new(0),
-        &mut output,
-        &config,
-    );
-    assert!(result.is_ok());
-}
-
-// =============================================================================
-// Test 5: run_perimeters signature matches WIT
-// =============================================================================
-
-struct PerimeterTestModule;
-
-impl LayerModule for PerimeterTestModule {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
-        Ok(Self)
     }
 
     fn run_perimeters(
         &self,
-        layer_index: u32,
-        regions: &[SliceRegionView],
-        paint: &PaintRegionLayerView,
-        output: &mut PerimeterOutputBuilder,
-        config: &ConfigView,
+        _layer_index: u32,
+        _regions: &[SliceRegionView],
+        _paint: &PaintRegionLayerView,
+        _output: &mut PerimeterOutputBuilder,
+        _config: &ConfigView,
     ) -> Result<(), ModuleError> {
-        let _ = layer_index;
-        let _ = regions.len();
-        let _ = paint.layer_index();
-        let _ = output;
-        let _ = config.len();
         Ok(())
-    }
-}
-
-#[test]
-fn test_07_run_perimeters_signature_matches_wit() {
-    let config = ConfigView::from_map(HashMap::new());
-    let module = PerimeterTestModule::from_config(&config).unwrap();
-    let regions: Vec<SliceRegionView> = vec![];
-    let paint = PaintRegionLayerView::new(0);
-    let mut output = PerimeterOutputBuilder::new();
-
-    let result = module.run_perimeters(0, &regions, &paint, &mut output, &config);
-    assert!(result.is_ok());
-}
-
-// =============================================================================
-// Test 6: run_wall_postprocess signature matches WIT
-// =============================================================================
-
-struct PerimetersPostProcessTestModule;
-
-impl LayerModule for PerimetersPostProcessTestModule {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
-        Ok(Self)
     }
 
     fn run_wall_postprocess(
         &self,
-        layer_index: u32,
-        regions: &[PerimeterRegionView],
-        output: &mut PerimeterOutputBuilder,
-        config: &ConfigView,
+        _layer_index: u32,
+        _regions: &[PerimeterRegionView],
+        _output: &mut PerimeterOutputBuilder,
+        _config: &ConfigView,
     ) -> Result<(), ModuleError> {
-        let _ = layer_index;
-        let _ = regions.len();
-        let _ = output;
-        let _ = config.len();
         Ok(())
-    }
-}
-
-#[test]
-fn test_08_run_wall_postprocess_signature_matches_wit() {
-    let config = ConfigView::from_map(HashMap::new());
-    let module = PerimetersPostProcessTestModule::from_config(&config).unwrap();
-    let regions: Vec<PerimeterRegionView> = vec![];
-    let mut output = PerimeterOutputBuilder::new();
-
-    let result = module.run_wall_postprocess(0, &regions, &mut output, &config);
-    assert!(result.is_ok());
-}
-
-// =============================================================================
-// Test 7: run_infill_postprocess signature matches WIT
-// =============================================================================
-
-struct InfillPostprocessTestModule;
-
-impl LayerModule for InfillPostprocessTestModule {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
-        Ok(Self)
     }
 
     fn run_infill_postprocess(
         &self,
-        layer_index: u32,
-        regions: &[PerimeterRegionView],
-        prior_infill: &[slicer_ir::InfillRegion],
-        output: &mut InfillOutputBuilder,
-        config: &ConfigView,
+        _layer_index: u32,
+        _regions: &[PerimeterRegionView],
+        _prior_infill: &[slicer_ir::InfillRegion],
+        _output: &mut InfillOutputBuilder,
+        _config: &ConfigView,
     ) -> Result<(), ModuleError> {
-        let _ = layer_index;
-        let _ = regions.len();
-        let _ = prior_infill.len();
-        let _ = output;
-        let _ = config.len();
         Ok(())
-    }
-}
-
-#[test]
-fn test_09_run_infill_postprocess_signature_matches_wit() {
-    let config = ConfigView::from_map(HashMap::new());
-    let module = InfillPostprocessTestModule::from_config(&config).unwrap();
-    let regions: Vec<PerimeterRegionView> = vec![];
-    let mut output = InfillOutputBuilder::new();
-
-    let result = module.run_infill_postprocess(0, &regions, &[], &mut output, &config);
-    assert!(result.is_ok());
-}
-
-// =============================================================================
-// Test 8: run_slice_postprocess signature matches WIT
-// =============================================================================
-
-struct SlicePostprocessTestModule;
-
-impl LayerModule for SlicePostprocessTestModule {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
-        Ok(Self)
     }
 
     fn run_slice_postprocess(
         &self,
-        layer_index: u32,
-        regions: &[SliceRegionView],
-        paint: &PaintRegionLayerView,
-        output: &mut SlicePostprocessBuilder,
-        config: &ConfigView,
+        _layer_index: u32,
+        _regions: &[SliceRegionView],
+        _paint: &PaintRegionLayerView,
+        _output: &mut SlicePostprocessBuilder,
+        _config: &ConfigView,
     ) -> Result<(), ModuleError> {
-        let _ = layer_index;
-        let _ = regions.len();
-        let _ = paint.layer_index();
-        let _ = output;
-        let _ = config.len();
         Ok(())
-    }
-}
-
-#[test]
-fn test_10_run_slice_postprocess_signature_matches_wit() {
-    let config = ConfigView::from_map(HashMap::new());
-    let module = SlicePostprocessTestModule::from_config(&config).unwrap();
-    let regions: Vec<SliceRegionView> = vec![];
-    let paint = PaintRegionLayerView::new(0);
-    let mut output = SlicePostprocessBuilder::new();
-
-    let result = module.run_slice_postprocess(0, &regions, &paint, &mut output, &config);
-    assert!(result.is_ok());
-}
-
-// =============================================================================
-// Test 9: run_support signature matches WIT
-// =============================================================================
-
-struct SupportTestModule;
-
-impl LayerModule for SupportTestModule {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
-        Ok(Self)
     }
 
     fn run_support(
         &self,
-        layer_index: u32,
-        regions: &[SliceRegionView],
-        paint: &PaintRegionLayerView,
-        output: &mut SupportOutputBuilder,
+        _layer_index: u32,
+        _regions: &[SliceRegionView],
+        _paint: &PaintRegionLayerView,
+        _output: &mut SupportOutputBuilder,
         _collection: &mut LayerCollectionBuilder,
-        config: &ConfigView,
+        _config: &ConfigView,
     ) -> Result<(), ModuleError> {
-        let _ = layer_index;
-        let _ = regions.len();
-        let _ = paint.layer_index();
-        let _ = output;
-        let _ = config.len();
+        Ok(())
+    }
+
+    fn run_support_postprocess(
+        &self,
+        _layer_index: u32,
+        _regions: &[SliceRegionView],
+        _output: &mut SupportOutputBuilder,
+        _config: &ConfigView,
+    ) -> Result<(), ModuleError> {
+        Ok(())
+    }
+
+    fn run_path_optimization(
+        &self,
+        _layer_index: u32,
+        _regions: &[PerimeterRegionView],
+        _output: &mut GcodeOutputBuilder,
+        _collection: &mut LayerCollectionBuilder,
+        _config: &ConfigView,
+    ) -> Result<(), ModuleError> {
+        Ok(())
+    }
+
+    fn run_anchored_events(
+        &self,
+        _layer_index: u32,
+        _regions: &[SliceRegionView],
+        _collection: &mut LayerCollectionBuilder,
+        _config: &ConfigView,
+    ) -> Result<(), ModuleError> {
         Ok(())
     }
 }
 
+// test-quality: compile witness — SDK-local check that all nine LayerModule stage methods (WIT exports infill.run, perimeters.run, perimeters-postprocess.run, infill-postprocess.run, slice-postprocess.run, support.run, support-postprocess.run, path-optimization.run, anchored-events.run) are implementable and callable with SDK-constructible arguments; no production code sits between call and impl, so argument observation would be scaffolding
 #[test]
-fn test_11_run_support_signature_matches_wit() {
+fn layer_module_stage_signatures_match_wit() {
     let config = ConfigView::from_map(HashMap::new());
-    let module = SupportTestModule::from_config(&config).unwrap();
-    let regions: Vec<SliceRegionView> = vec![];
+    let module = AllStagesLayerModule::from_config(&config).unwrap();
+    let slice_regions: Vec<SliceRegionView> = vec![];
+    let perimeter_regions: Vec<PerimeterRegionView> = vec![];
     let paint = PaintRegionLayerView::new(0);
-    let mut output = SupportOutputBuilder::new();
 
-    let result = module.run_support(
-        0,
-        &regions,
-        &paint,
-        &mut output,
-        &mut slicer_sdk::LayerCollectionBuilder::new(),
-        &config,
-    );
-    assert!(result.is_ok());
+    assert!(module
+        .run_infill(
+            0,
+            &slice_regions,
+            &paint,
+            &mut InfillOutputBuilder::new(),
+            &config
+        )
+        .is_ok());
+    assert!(module
+        .run_perimeters(
+            0,
+            &slice_regions,
+            &paint,
+            &mut PerimeterOutputBuilder::new(),
+            &config
+        )
+        .is_ok());
+    assert!(module
+        .run_wall_postprocess(
+            0,
+            &perimeter_regions,
+            &mut PerimeterOutputBuilder::new(),
+            &config
+        )
+        .is_ok());
+    assert!(module
+        .run_infill_postprocess(
+            0,
+            &perimeter_regions,
+            &[],
+            &mut InfillOutputBuilder::new(),
+            &config
+        )
+        .is_ok());
+    assert!(module
+        .run_slice_postprocess(
+            0,
+            &slice_regions,
+            &paint,
+            &mut SlicePostprocessBuilder::new(),
+            &config
+        )
+        .is_ok());
+    assert!(module
+        .run_support(
+            0,
+            &slice_regions,
+            &paint,
+            &mut SupportOutputBuilder::new(),
+            &mut LayerCollectionBuilder::new(),
+            &config
+        )
+        .is_ok());
+    assert!(module
+        .run_support_postprocess(0, &slice_regions, &mut SupportOutputBuilder::new(), &config)
+        .is_ok());
+    assert!(module
+        .run_path_optimization(
+            0,
+            &perimeter_regions,
+            &mut GcodeOutputBuilder::new(),
+            &mut LayerCollectionBuilder::new(),
+            &config
+        )
+        .is_ok());
+    assert!(module
+        .run_anchored_events(
+            0,
+            &slice_regions,
+            &mut LayerCollectionBuilder::new(),
+            &config
+        )
+        .is_ok());
 }
 
 // =============================================================================
-// Test 10: SliceRegionView methods per docs/03_wit_and_manifest.md
+// SliceRegionView accessors: one exact readback per set field
 // =============================================================================
 
 #[test]
-fn test_12_slice_region_view_object_id() {
-    let mut view = SliceRegionView::default();
-    view.set_object_id("obj-1".to_string());
-    view.set_region_id(0);
-    view.set_polygons(vec![]);
-    view.set_infill_areas(vec![]);
-    view.set_effective_layer_height(0.2);
-    view.set_z(1.0);
-    view.set_has_nonplanar(false);
-    assert_eq!(view.object_id(), "obj-1");
-}
-
-#[test]
-fn test_13_slice_region_view_region_id() {
+fn slice_region_view_accessors_return_each_set_field() {
+    let polygons = vec![support_test_square(0.0, 0.0, 1.0)];
+    let infill_areas = vec![
+        support_test_square(2.0, 0.0, 1.0),
+        support_test_square(4.0, 0.0, 1.0),
+    ];
     let mut view = SliceRegionView::default();
     view.set_object_id("obj-1".to_string());
     view.set_region_id(42);
-    view.set_polygons(vec![]);
-    view.set_infill_areas(vec![]);
-    view.set_effective_layer_height(0.2);
-    view.set_z(1.0);
-    view.set_has_nonplanar(false);
-    assert_eq!(*view.region_id(), 42);
-}
-
-#[test]
-fn test_14_slice_region_view_polygons() {
-    let poly = ExPolygon {
-        contour: Polygon {
-            points: vec![Point2::from_mm(0.0, 0.0), Point2::from_mm(1.0, 0.0)],
-        },
-        holes: vec![],
-    };
-    let mut view = SliceRegionView::default();
-    view.set_object_id("obj-1".to_string());
-    view.set_region_id(0);
-    view.set_polygons(vec![poly.clone()]);
-    view.set_infill_areas(vec![]);
-    view.set_effective_layer_height(0.2);
-    view.set_z(1.0);
-    view.set_has_nonplanar(false);
-    assert_eq!(view.polygons().len(), 1);
-}
-
-#[test]
-fn test_15_slice_region_view_infill_areas() {
-    let poly = ExPolygon {
-        contour: Polygon {
-            points: vec![Point2::from_mm(0.0, 0.0), Point2::from_mm(1.0, 0.0)],
-        },
-        holes: vec![],
-    };
-    let mut view = SliceRegionView::default();
-    view.set_object_id("obj-1".to_string());
-    view.set_region_id(0);
-    view.set_polygons(vec![]);
-    view.set_infill_areas(vec![poly.clone()]);
-    view.set_effective_layer_height(0.2);
-    view.set_z(1.0);
-    view.set_has_nonplanar(false);
-    assert_eq!(view.infill_areas().len(), 1);
-}
-
-#[test]
-fn test_16_slice_region_view_z() {
-    let mut view = SliceRegionView::default();
-    view.set_object_id("obj-1".to_string());
-    view.set_region_id(0);
-    view.set_polygons(vec![]);
-    view.set_infill_areas(vec![]);
-    view.set_effective_layer_height(0.2);
-    view.set_z(1.5);
-    view.set_has_nonplanar(false);
-    assert!((view.z() - 1.5).abs() < 1e-6);
-}
-
-#[test]
-fn test_17_slice_region_view_effective_layer_height() {
-    let mut view = SliceRegionView::default();
-    view.set_object_id("obj-1".to_string());
-    view.set_region_id(0);
-    view.set_polygons(vec![]);
-    view.set_infill_areas(vec![]);
+    view.set_polygons(polygons.clone());
+    view.set_infill_areas(infill_areas.clone());
     view.set_effective_layer_height(0.25);
-    view.set_z(1.0);
-    view.set_has_nonplanar(false);
+    view.set_z(1.5);
+    view.set_has_nonplanar(true);
+
+    assert_eq!(view.object_id(), "obj-1");
+    assert_eq!(*view.region_id(), 42);
+    assert_eq!(view.polygons(), polygons.as_slice());
+    assert_eq!(view.infill_areas(), infill_areas.as_slice());
+    assert!((view.z() - 1.5).abs() < 1e-6);
     assert!((view.effective_layer_height() - 0.25).abs() < 1e-6);
-}
+    assert!(view.has_nonplanar());
 
-#[test]
-fn test_18_slice_region_view_has_nonplanar() {
-    let mut view_planar = SliceRegionView::default();
-    view_planar.set_object_id("obj-1".to_string());
-    view_planar.set_region_id(0);
-    view_planar.set_polygons(vec![]);
-    view_planar.set_infill_areas(vec![]);
-    view_planar.set_effective_layer_height(0.2);
-    view_planar.set_z(1.0);
-    view_planar.set_has_nonplanar(false);
-    assert!(!view_planar.has_nonplanar());
-
-    let view_nonplanar = {
-        let mut tmp = SliceRegionView::default();
-        tmp.set_object_id("obj-1".to_string());
-        tmp.set_region_id(0);
-        tmp.set_polygons(vec![]);
-        tmp.set_infill_areas(vec![]);
-        tmp.set_effective_layer_height(0.2);
-        tmp.set_z(1.0);
-        tmp.set_has_nonplanar(true);
-        tmp
-    };
-    assert!(view_nonplanar.has_nonplanar());
+    view.set_has_nonplanar(false);
+    assert!(!view.has_nonplanar());
 }
 
 // =============================================================================
@@ -1246,36 +1094,12 @@ fn slice_region_view_derive_needs_support_crossing_bars_without_interior_vertice
 }
 
 // =============================================================================
-// Test 11: PerimeterRegionView methods per docs/03_wit_and_manifest.md
+// PerimeterRegionView accessors: one exact readback per set field
 // =============================================================================
 
 #[test]
-fn test_19_perimeter_region_view_object_id() {
-    let mut view = PerimeterRegionView::default();
-    view.set_object_id("obj-2".to_string());
-    view.set_region_id(0);
-    view.set_wall_loops(vec![]);
-    view.set_infill_areas(vec![]);
-    view.set_seam_candidates(vec![]);
-    view.set_resolved_seam(None);
-    assert_eq!(view.object_id(), "obj-2");
-}
-
-#[test]
-fn test_20_perimeter_region_view_region_id() {
-    let mut view = PerimeterRegionView::default();
-    view.set_object_id("obj-2".to_string());
-    view.set_region_id(99);
-    view.set_wall_loops(vec![]);
-    view.set_infill_areas(vec![]);
-    view.set_seam_candidates(vec![]);
-    view.set_resolved_seam(None);
-    assert_eq!(*view.region_id(), 99);
-}
-
-#[test]
-fn test_21_perimeter_region_view_wall_loops() {
-    let wall = WallLoop {
+fn perimeter_region_view_accessors_return_each_set_field() {
+    let wall_loops = vec![WallLoop {
         path: ExtrusionPath3D {
             points: vec![],
             ..extrusion_path3d_base(ExtrusionRole::OuterWall)
@@ -1285,31 +1109,20 @@ fn test_21_perimeter_region_view_wall_loops() {
             slicer_ir::LoopType::Outer,
             slicer_ir::WallBoundaryType::ExteriorSurface,
         )
-    };
+    }];
+    let infill_areas = vec![support_test_square(1.0, 1.0, 1.0)];
     let mut view = PerimeterRegionView::default();
     view.set_object_id("obj-2".to_string());
-    view.set_region_id(0);
-    view.set_wall_loops(vec![wall]);
-    view.set_infill_areas(vec![]);
+    view.set_region_id(99);
+    view.set_wall_loops(wall_loops.clone());
+    view.set_infill_areas(infill_areas.clone());
     view.set_seam_candidates(vec![]);
     view.set_resolved_seam(None);
-    assert_eq!(view.wall_loops().len(), 1);
-}
 
-#[test]
-fn test_22_perimeter_region_view_infill_areas() {
-    let poly = ExPolygon {
-        contour: Polygon { points: vec![] },
-        holes: vec![],
-    };
-    let mut view = PerimeterRegionView::default();
-    view.set_object_id("obj-2".to_string());
-    view.set_region_id(0);
-    view.set_wall_loops(vec![]);
-    view.set_infill_areas(vec![poly]);
-    view.set_seam_candidates(vec![]);
-    view.set_resolved_seam(None);
-    assert_eq!(view.infill_areas().len(), 1);
+    assert_eq!(view.object_id(), "obj-2");
+    assert_eq!(*view.region_id(), 99);
+    assert_eq!(view.wall_loops(), wall_loops.as_slice());
+    assert_eq!(view.infill_areas(), infill_areas.as_slice());
 }
 
 // =============================================================================
@@ -1449,6 +1262,8 @@ fn test_29_custom_module_implementation() {
 // Test 15: All types are accessible via slicer_sdk::prelude::*
 // =============================================================================
 
+// KEEP-review (sdk-module-contracts): a dropped or renamed prelude re-export of the LayerModule view/builder types would surface only as downstream module compile errors; this test is the SDK-local witness
+// test-quality: compile witness — sole compile check that slicer_sdk::prelude re-exports the LayerModule view/builder types
 #[test]
 fn test_30_prelude_exports_all_types() {
     // Verify all types are accessible via prelude
@@ -1463,83 +1278,6 @@ fn test_30_prelude_exports_all_types() {
         let _: SupportOutputBuilder;
         let _: PaintRegionLayerView;
     }
-}
-
-// =============================================================================
-// Test 17: run_support_postprocess signature matches WIT
-// =============================================================================
-
-struct SupportPostprocessTestModule;
-
-impl LayerModule for SupportPostprocessTestModule {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
-        Ok(Self)
-    }
-
-    fn run_support_postprocess(
-        &self,
-        layer_index: u32,
-        regions: &[SliceRegionView],
-        output: &mut SupportOutputBuilder,
-        config: &ConfigView,
-    ) -> Result<(), ModuleError> {
-        let _ = layer_index;
-        let _ = regions.len();
-        let _ = output;
-        let _ = config.len();
-        Ok(())
-    }
-}
-
-#[test]
-fn test_33_run_support_postprocess_signature_matches_wit() {
-    let config = ConfigView::from_map(HashMap::new());
-    let module = SupportPostprocessTestModule::from_config(&config).unwrap();
-    let regions: Vec<SliceRegionView> = vec![];
-    let mut output = SupportOutputBuilder::new();
-
-    let result = module.run_support_postprocess(0, &regions, &mut output, &config);
-    assert!(result.is_ok());
-}
-
-// =============================================================================
-// Test 18: run_path_optimization signature matches WIT
-// =============================================================================
-
-struct PathOptimizationTestModule;
-
-impl LayerModule for PathOptimizationTestModule {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
-        Ok(Self)
-    }
-
-    fn run_path_optimization(
-        &self,
-        layer_index: u32,
-        regions: &[PerimeterRegionView],
-        output: &mut GcodeOutputBuilder,
-        collection: &mut LayerCollectionBuilder,
-        config: &ConfigView,
-    ) -> Result<(), ModuleError> {
-        let _ = layer_index;
-        let _ = regions.len();
-        let _ = output;
-        let _ = collection;
-        let _ = config.len();
-        Ok(())
-    }
-}
-
-#[test]
-fn test_34_run_path_optimization_signature_matches_wit() {
-    let config = ConfigView::from_map(HashMap::new());
-    let module = PathOptimizationTestModule::from_config(&config).unwrap();
-    let regions: Vec<PerimeterRegionView> = vec![];
-    let mut output = GcodeOutputBuilder::new();
-    let mut collection = LayerCollectionBuilder::new();
-
-    let result = module.run_path_optimization(0, &regions, &mut output, &mut collection, &config);
-    assert!(result.is_ok());
 }
 
 // =============================================================================
@@ -1658,33 +1396,6 @@ fn test_35_layer_module_defaults_do_not_panic() {
             &config,
         )
         .is_ok());
-}
-
-// =============================================================================
-// Test 20: Multiple LayerModule implementations can coexist
-// =============================================================================
-
-struct ModuleA;
-struct ModuleB;
-
-impl LayerModule for ModuleA {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
-        Ok(Self)
-    }
-}
-
-impl LayerModule for ModuleB {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
-        Ok(Self)
-    }
-}
-
-#[test]
-fn test_32_multiple_implementations_coexist() {
-    let config = ConfigView::from_map(HashMap::new());
-
-    let _a = ModuleA::from_config(&config).unwrap();
-    let _b = ModuleB::from_config(&config).unwrap();
 }
 
 // =============================================================================

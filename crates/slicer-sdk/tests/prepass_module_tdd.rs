@@ -63,303 +63,212 @@ fn test_02_facet_class_enum_has_all_variants() {
 }
 
 // =============================================================================
-// Test 3: FacetAnnotation has facet_index, slope_angle_deg, classification
+// MeshAnalysisOutput: exact ordered readback of every pushed record
 // =============================================================================
 
 #[test]
-fn test_03_facet_annotation_has_required_fields() {
-    // Per docs/03_wit_and_manifest.md (world-prepass.wit):
-    // record facet-annotation { facet-index: u32, slope-angle-deg: f32, classification: facet-class }
-
-    let annotation = FacetAnnotation {
-        facet_index: 42,
-        slope_angle_deg: 45.0,
-        classification: FacetClass::Overhang,
-    };
-
-    assert_eq!(annotation.facet_index, 42);
-    assert!((annotation.slope_angle_deg - 45.0).abs() < 1e-6);
-    assert_eq!(annotation.classification, FacetClass::Overhang);
-}
-
-#[test]
-fn test_03b_facet_annotation_constructor() {
-    let annotation = FacetAnnotation {
-        facet_index: 100,
-        slope_angle_deg: 30.0,
-        classification: FacetClass::Bridge,
-    };
-
-    assert_eq!(annotation.facet_index, 100);
-    assert!((annotation.slope_angle_deg - 30.0).abs() < 1e-6);
-    assert_eq!(annotation.classification, FacetClass::Bridge);
-}
-
-// =============================================================================
-// Test 4: SurfaceGroupProposal has facet_indices, z_min, z_max, shell_count
-// =============================================================================
-
-#[test]
-fn test_04_surface_group_proposal_has_required_fields() {
-    // Per docs/03_wit_and_manifest.md (world-prepass.wit):
-    // record surface-group-proposal { facet-indices: list<u32>, z-min: f32, z-max: f32, shell-count: u32 }
-
-    let group = SurfaceGroupProposal {
-        facet_indices: vec![1, 2, 3, 4],
-        z_min: 0.0,
-        z_max: 10.5,
-        shell_count: 2,
-    };
-
-    assert_eq!(group.facet_indices, vec![1, 2, 3, 4]);
-    assert!((group.z_min - 0.0).abs() < 1e-6);
-    assert!((group.z_max - 10.5).abs() < 1e-6);
-    assert_eq!(group.shell_count, 2);
-}
-
-#[test]
-fn test_04b_surface_group_proposal_constructor() {
-    let group = SurfaceGroupProposal {
-        facet_indices: vec![5, 6, 7],
-        z_min: 1.0,
-        z_max: 5.0,
-        shell_count: 3,
-    };
-
-    assert_eq!(group.facet_indices, vec![5, 6, 7]);
-    assert!((group.z_min - 1.0).abs() < 1e-6);
-    assert!((group.z_max - 5.0).abs() < 1e-6);
-    assert_eq!(group.shell_count, 3);
-}
-
-// =============================================================================
-// Test 5: MeshAnalysisOutput::push_facet_annotation
-// =============================================================================
-
-#[test]
-fn test_05_mesh_analysis_output_push_facet_annotation() {
+fn mesh_analysis_output_preserves_pushed_facet_annotations() {
     let mut output = MeshAnalysisOutput::new();
-    let annotation = FacetAnnotation {
-        facet_index: 0,
-        slope_angle_deg: 45.0,
-        classification: FacetClass::Normal,
-    };
+    let annotations = vec![
+        (
+            "obj-1".to_string(),
+            FacetAnnotation {
+                facet_index: 42,
+                slope_angle_deg: 45.0,
+                classification: FacetClass::Overhang,
+            },
+        ),
+        (
+            "obj-2".to_string(),
+            FacetAnnotation {
+                facet_index: 100,
+                slope_angle_deg: 30.0,
+                classification: FacetClass::Bridge,
+            },
+        ),
+        (
+            "obj-1".to_string(),
+            FacetAnnotation {
+                facet_index: 0,
+                slope_angle_deg: 45.0,
+                classification: FacetClass::Normal,
+            },
+        ),
+    ];
 
-    let result = output.push_facet_annotation("obj-1".to_string(), annotation);
-    assert!(result.is_ok());
-    assert_eq!(output.facet_annotations().len(), 1);
+    for (object_id, annotation) in &annotations {
+        assert_eq!(
+            output.push_facet_annotation(object_id.clone(), annotation.clone()),
+            Ok(())
+        );
+    }
+    assert_eq!(output.facet_annotations(), annotations.as_slice());
 }
 
-// =============================================================================
-// Test 6: MeshAnalysisOutput::push_surface_group
-// =============================================================================
-
 #[test]
-fn test_06_mesh_analysis_output_push_surface_group() {
+fn mesh_analysis_output_preserves_pushed_surface_groups() {
     let mut output = MeshAnalysisOutput::new();
-    let group = SurfaceGroupProposal {
-        facet_indices: vec![0, 1, 2],
-        z_min: 0.0,
-        z_max: 5.0,
-        shell_count: 2,
-    };
+    let groups = vec![
+        (
+            "obj-1".to_string(),
+            SurfaceGroupProposal {
+                facet_indices: vec![1, 2, 3, 4],
+                z_min: 0.0,
+                z_max: 10.5,
+                shell_count: 2,
+            },
+        ),
+        (
+            "obj-2".to_string(),
+            SurfaceGroupProposal {
+                facet_indices: vec![5, 6, 7],
+                z_min: 1.0,
+                z_max: 5.0,
+                shell_count: 3,
+            },
+        ),
+        (
+            "obj-1".to_string(),
+            SurfaceGroupProposal {
+                facet_indices: vec![0, 1, 2],
+                z_min: 0.0,
+                z_max: 5.0,
+                shell_count: 2,
+            },
+        ),
+    ];
 
-    let result = output.push_surface_group("obj-1".to_string(), group);
-    assert!(result.is_ok());
-    assert_eq!(output.surface_groups().len(), 1);
+    for (object_id, group) in &groups {
+        assert_eq!(
+            output.push_surface_group(object_id.clone(), group.clone()),
+            Ok(())
+        );
+    }
+    assert_eq!(output.surface_groups(), groups.as_slice());
 }
 
 // =============================================================================
-// Test 7: RegionLayerProposal has all required fields
+// LayerPlanOutput: exact ordered readback of every pushed proposal
 // =============================================================================
 
 #[test]
-fn test_07_region_layer_proposal_has_required_fields() {
-    // Per docs/03_wit_and_manifest.md (world-prepass.wit):
-    // record region-layer-proposal {
-    //     object-id: object-id, region-id: region-id,
-    //     effective-layer-height: f32,
-    //     is-catchup: bool, catchup-z-bottom: f32,
-    // }
-
-    // exhaustive: WIT record test pins every RegionLayerProposal field
-    let proposal = RegionLayerProposal {
-        object_id: "obj-1".to_string(),
-        region_id: "region-42".to_string(),
-        effective_layer_height: 0.2,
-        is_catchup: false,
-        catchup_z_bottom: 0.0,
-    };
-
-    assert_eq!(proposal.object_id, "obj-1");
-    assert_eq!(proposal.region_id, "region-42");
-    assert!((proposal.effective_layer_height - 0.2).abs() < 1e-6);
-    assert!(!proposal.is_catchup);
-    assert!((proposal.catchup_z_bottom - 0.0).abs() < 1e-6);
-}
-
-#[test]
-fn test_07b_region_layer_proposal_catchup() {
-    // exhaustive: catchup record test pins every RegionLayerProposal field
-    let proposal = RegionLayerProposal {
-        object_id: "obj-2".to_string(),
-        region_id: "region-99".to_string(),
-        effective_layer_height: 0.15,
-        is_catchup: true,
-        catchup_z_bottom: 1.5,
-    };
-
-    assert_eq!(proposal.object_id, "obj-2");
-    assert_eq!(proposal.region_id, "region-99");
-    assert!((proposal.effective_layer_height - 0.15).abs() < 1e-6);
-    assert!(proposal.is_catchup);
-    assert!((proposal.catchup_z_bottom - 1.5).abs() < 1e-6);
-}
-
-// =============================================================================
-// Test 8: LayerProposal has z and active_regions
-// =============================================================================
-
-#[test]
-fn test_08_layer_proposal_has_required_fields() {
-    // Per docs/03_wit_and_manifest.md (world-prepass.wit):
-    // record layer-proposal { z: f32, active-regions: list<region-layer-proposal> }
-
-    // exhaustive: nested WIT record test pins every RegionLayerProposal field
-    let region = RegionLayerProposal {
-        object_id: "obj-1".to_string(),
-        region_id: "region-1".to_string(),
-        effective_layer_height: 0.2,
-        is_catchup: false,
-        catchup_z_bottom: 0.0,
-    };
-
-    let proposal = LayerProposal {
-        z: 0.2,
-        active_regions: vec![region],
-        is_raft: false,
-    };
-
-    assert!((proposal.z - 0.2).abs() < 1e-6);
-    assert_eq!(proposal.active_regions.len(), 1);
-}
-
-#[test]
-fn test_08b_layer_proposal_constructor() {
-    let regions = vec![
-        // exhaustive: constructor test pins every RegionLayerProposal field
-        RegionLayerProposal {
-            object_id: "obj-1".to_string(),
-            region_id: "r1".to_string(),
-            effective_layer_height: 0.2,
-            is_catchup: false,
-            catchup_z_bottom: 0.0,
+fn layer_plan_output_preserves_pushed_layer_proposals() {
+    let mut output = LayerPlanOutput::new();
+    let proposals = vec![
+        LayerProposal {
+            z: 0.2,
+            active_regions: vec![
+                // exhaustive: WIT record test pins every RegionLayerProposal field
+                RegionLayerProposal {
+                    object_id: "obj-1".to_string(),
+                    region_id: "region-1".to_string(),
+                    effective_layer_height: 0.2,
+                    is_catchup: false,
+                    catchup_z_bottom: 0.0,
+                },
+            ],
+            is_raft: false,
         },
-        // exhaustive: constructor test pins every RegionLayerProposal field
-        RegionLayerProposal {
-            object_id: "obj-2".to_string(),
-            region_id: "r2".to_string(),
-            effective_layer_height: 0.2,
-            is_catchup: false,
-            catchup_z_bottom: 0.0,
+        LayerProposal {
+            z: 0.4,
+            active_regions: vec![
+                // exhaustive: constructor test pins every RegionLayerProposal field
+                RegionLayerProposal {
+                    object_id: "obj-1".to_string(),
+                    region_id: "r1".to_string(),
+                    effective_layer_height: 0.2,
+                    is_catchup: false,
+                    catchup_z_bottom: 0.0,
+                },
+                // exhaustive: constructor test pins every RegionLayerProposal field
+                RegionLayerProposal {
+                    object_id: "obj-2".to_string(),
+                    region_id: "r2".to_string(),
+                    effective_layer_height: 0.2,
+                    is_catchup: false,
+                    catchup_z_bottom: 0.0,
+                },
+            ],
+            is_raft: false,
+        },
+        LayerProposal {
+            z: 0.2,
+            active_regions: vec![],
+            is_raft: false,
+        },
+        LayerProposal {
+            z: 0.6,
+            active_regions: vec![
+                // exhaustive: WIT record test pins every RegionLayerProposal field
+                RegionLayerProposal {
+                    object_id: "obj-1".to_string(),
+                    region_id: "region-42".to_string(),
+                    effective_layer_height: 0.2,
+                    is_catchup: false,
+                    catchup_z_bottom: 0.0,
+                },
+                // exhaustive: catchup record test pins every RegionLayerProposal field
+                RegionLayerProposal {
+                    object_id: "obj-2".to_string(),
+                    region_id: "region-99".to_string(),
+                    effective_layer_height: 0.15,
+                    is_catchup: true,
+                    catchup_z_bottom: 1.5,
+                },
+            ],
+            is_raft: false,
         },
     ];
 
-    let proposal = LayerProposal {
-        z: 0.4,
-        active_regions: regions,
-        is_raft: false,
-    };
-
-    assert!((proposal.z - 0.4).abs() < 1e-6);
-    assert_eq!(proposal.active_regions.len(), 2);
+    for proposal in &proposals {
+        assert_eq!(output.push_layer(proposal.clone()), Ok(()));
+    }
+    assert_eq!(output.layers(), proposals.as_slice());
 }
 
 // =============================================================================
-// Test 9: LayerPlanOutput::push_layer
+// PrepassModule stage signatures: one waived compile witness per world
 // =============================================================================
 
-#[test]
-fn test_09_layer_plan_output_push_layer() {
-    let mut output = LayerPlanOutput::new();
-    let proposal = LayerProposal {
-        z: 0.2,
-        active_regions: vec![],
-        is_raft: false,
-    };
+struct AllStagesPrepassModule;
 
-    let result = output.push_layer(proposal);
-    assert!(result.is_ok());
-    assert_eq!(output.layers().len(), 1);
-}
-
-// =============================================================================
-// Test 10: run_mesh_analysis signature matches WIT
-// =============================================================================
-
-struct MeshAnalysisTestModule;
-
-impl PrepassModule for MeshAnalysisTestModule {
+impl PrepassModule for AllStagesPrepassModule {
     fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
         Ok(Self)
     }
 
     fn run_mesh_analysis(
         &self,
-        objects: &[ObjectId],
-        output: &mut MeshAnalysisOutput,
-        config: &ConfigView,
+        _objects: &[ObjectId],
+        _output: &mut MeshAnalysisOutput,
+        _config: &ConfigView,
     ) -> Result<(), ModuleError> {
-        // This tests that the signature compiles correctly
-        let _ = objects.len();
-        let _ = output;
-        let _ = config.len();
         Ok(())
-    }
-}
-
-#[test]
-fn test_10_run_mesh_analysis_signature_matches_wit() {
-    let config = ConfigView::from_map(HashMap::new());
-    let module = MeshAnalysisTestModule::from_config(&config).unwrap();
-    let objects: Vec<ObjectId> = vec!["obj-1".to_string()];
-    let mut output = MeshAnalysisOutput::new();
-
-    let result = module.run_mesh_analysis(&objects, &mut output, &config);
-    assert!(result.is_ok());
-}
-
-// =============================================================================
-// Test 11: run_layer_planning signature matches WIT
-// =============================================================================
-
-struct LayerPlanningTestModule;
-
-impl PrepassModule for LayerPlanningTestModule {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
-        Ok(Self)
     }
 
     fn run_layer_planning(
         &self,
-        objects: &[LayerPlanningObject],
-        output: &mut LayerPlanOutput,
-        config: &ConfigView,
+        _objects: &[LayerPlanningObject],
+        _output: &mut LayerPlanOutput,
+        _config: &ConfigView,
     ) -> Result<(), ModuleError> {
-        // This tests that the signature compiles correctly
-        let _ = objects.len();
-        let _ = output;
-        let _ = config.len();
         Ok(())
     }
 }
 
+// test-quality: compile witness — SDK-local check that PrepassModule::run_mesh_analysis and PrepassModule::run_layer_planning (WIT exports mesh-analysis.run, layer-planning.run) are implementable and callable with SDK-constructible arguments
 #[test]
-fn test_11_run_layer_planning_signature_matches_wit() {
+fn prepass_module_stage_signatures_match_wit() {
     let config = ConfigView::from_map(HashMap::new());
-    let module = LayerPlanningTestModule::from_config(&config).unwrap();
+    let module = AllStagesPrepassModule::from_config(&config).unwrap();
+    let objects: Vec<ObjectId> = vec!["obj-1".to_string()];
+    let mut mesh_output = MeshAnalysisOutput::new();
+    assert!(module
+        .run_mesh_analysis(&objects, &mut mesh_output, &config)
+        .is_ok());
+
     // exhaustive: all fields exercise the typed layer-planning signature.
-    let objects = vec![LayerPlanningObject {
+    let layer_objects = vec![LayerPlanningObject {
         object_id: "obj-1".to_string(),
         object_height: 10.0,
         layer_height: 0.2,
@@ -367,10 +276,10 @@ fn test_11_run_layer_planning_signature_matches_wit() {
         support_raft_layers: 2,
         layer_zs: Vec::new(),
     }];
-    let mut output = LayerPlanOutput::new();
-
-    let result = module.run_layer_planning(&objects, &mut output, &config);
-    assert!(result.is_ok());
+    let mut layer_output = LayerPlanOutput::new();
+    assert!(module
+        .run_layer_planning(&layer_objects, &mut layer_output, &config)
+        .is_ok());
 }
 
 // =============================================================================
@@ -459,6 +368,8 @@ fn test_13_custom_module_implementation() {
 // Test 14: All types are accessible via slicer_sdk::prelude::*
 // =============================================================================
 
+// KEEP-review (sdk-module-contracts): a dropped or renamed prelude re-export of the PrepassModule trait or prepass record/output types would surface only as downstream module compile errors; this test is the SDK-local witness
+// test-quality: compile witness — sole compile check that slicer_sdk::prelude re-exports the PrepassModule trait and the prepass record/output types
 #[test]
 fn test_14_prelude_exports_all_prepass_types() {
     // Verify all prepass types are accessible via prelude
@@ -477,6 +388,8 @@ fn test_14_prelude_exports_all_prepass_types() {
     }
 }
 
+// KEEP-review (sdk-module-contracts): a prelude re-export that resolves but is no longer constructible from outside the crate (private field, changed type) would surface only as downstream module compile errors; this test is the SDK-local witness
+// test-quality: compile witness — sole compile check that the slicer_sdk::prelude prepass record/output types are constructible from their re-exported paths
 #[test]
 fn test_14b_prelude_types_are_constructible() {
     // Verify types can be constructed via prelude imports

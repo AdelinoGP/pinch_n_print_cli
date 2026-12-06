@@ -836,6 +836,36 @@
       "required": []
     },
     {
+      "target": "property_domain_contracts",
+      "required": [
+        "property_testing"
+      ]
+    },
+    {
+      "target": "property_domains",
+      "required": [
+        "property_testing"
+      ]
+    },
+    {
+      "target": "property_harness",
+      "required": [
+        "property_testing"
+      ]
+    },
+    {
+      "target": "property_scripted",
+      "required": [
+        "property_testing_scad"
+      ]
+    },
+    {
+      "target": "property_scripted_contracts",
+      "required": [
+        "property_testing_scad"
+      ]
+    },
+    {
       "target": "should_emit_raft_fill_claim_tdd",
       "required": []
     },
