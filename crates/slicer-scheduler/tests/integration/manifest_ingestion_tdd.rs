@@ -545,35 +545,82 @@ fn discovery_mixes_flat_and_subdirectory_manifests() {
     assert!(ids.contains(&"com.core.subdir"));
 }
 
-#[test]
-fn core_modules_directory_is_discoverable_and_all_load() {
-    let core_modules_root =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modules/core-modules");
+// Core-module tree (real, committed manifests)
 
-    if !core_modules_root.is_dir() {
-        // Skip if running from a different context
-        return;
+/// The committed `modules/core-modules` tree. It is tracked in git, so a
+/// missing directory is a broken checkout, not a context this test may skip.
+fn core_modules_root() -> PathBuf {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modules/core-modules");
+    assert!(
+        root.is_dir(),
+        "committed core-module tree is missing at {}; a missing directory is a broken checkout",
+        root.display()
+    );
+    root
+}
+
+/// Independent filesystem scan mirroring `discover_manifest_paths` in
+/// `crates/slicer-scheduler/src/manifest.rs`: root-level `*.toml` plus every
+/// immediate subdirectory's `*.toml`, never a file named `Cargo.toml`. It calls
+/// no `slicer_scheduler` function, so a discovery regression cannot hide here.
+fn core_module_manifest_paths(root: &Path) -> Vec<PathBuf> {
+    let is_module_manifest = |path: &Path| {
+        path.extension().and_then(|value| value.to_str()) == Some("toml")
+            && path.file_name().and_then(|name| name.to_str()) != Some("Cargo.toml")
+    };
+
+    let mut manifests = Vec::new();
+    let entries = fs::read_dir(root)
+        .unwrap_or_else(|error| panic!("failed to read {}: {error}", root.display()));
+    for entry in entries {
+        let path = entry
+            .unwrap_or_else(|error| panic!("failed to enumerate {}: {error}", root.display()))
+            .path();
+        if is_module_manifest(&path) {
+            manifests.push(path.clone());
+        }
+        // A non-directory makes `read_dir` fail; production discovery uses the
+        // same `if let Ok(..)` shape for its one-level subdirectory walk.
+        if let Ok(sub_entries) = fs::read_dir(&path) {
+            for sub_entry in sub_entries {
+                let sub_path = sub_entry
+                    .unwrap_or_else(|error| {
+                        panic!("failed to enumerate {}: {error}", path.display())
+                    })
+                    .path();
+                if is_module_manifest(&sub_path) {
+                    manifests.push(sub_path);
+                }
+            }
+        }
     }
 
-    let report = load_modules_from_roots(&[core_modules_root])
+    manifests.sort();
+    manifests
+}
+
+#[test]
+fn core_modules_directory_is_discoverable_and_all_load() {
+    let root = core_modules_root();
+    let scanned = core_module_manifest_paths(&root);
+    assert!(
+        !scanned.is_empty(),
+        "independent scan of {} found no core module manifests",
+        root.display()
+    );
+
+    let report = load_modules_from_roots(&[root])
         .expect("all core module manifests should load without errors");
 
-    // We expect exactly 24 core modules as of 2026-09-06: packet 97 deleted the dead
-    // mesh-segmentation WASM-guest module (21 -> 20), packet 108 deleted the fake
-    // iterative-inset `arachne-perimeters` module (20 -> 19; the former
-    // `classic-perimeters` was the sole perimeter generator until real Arachne landed),
-    // packet 112 re-added `arachne-perimeters` as a real module backed by the true Arachne
-    // BeadingStrategy pipeline via the host-service bridge (19 -> 20), packet 133 added
-    // the real `infill-linker` guest (20 -> 21), packet 222 added the
-    // `traditional-support-planner` guest (21 -> 22), packet 246 added the
-    // real `wave-overhangs` bridge-fill module (22 -> 23), and packet 240b added the
-    // real `raft-default` guest (23 -> 24).
+    let mut loaded: Vec<PathBuf> = report
+        .modules
+        .iter()
+        .map(|module| module.wasm_path().with_extension("toml"))
+        .collect();
+    loaded.sort();
     assert_eq!(
-        report.modules.len(),
-        24,
-        "expected 24 core modules, got {}: {:?}",
-        report.modules.len(),
-        report.modules.iter().map(|m| m.id()).collect::<Vec<_>>()
+        loaded, scanned,
+        "loaded modules must match the independent filesystem scan"
     );
 
     // Verify no errors in diagnostics (warnings are ok)
@@ -622,14 +669,53 @@ fn core_modules_directory_is_discoverable_and_all_load() {
 
 #[test]
 fn core_module_ids_are_unique() {
-    let core_modules_root =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modules/core-modules");
+    let root = core_modules_root();
+    let scanned = core_module_manifest_paths(&root);
+    assert!(
+        !scanned.is_empty(),
+        "independent scan of {} found no core module manifests",
+        root.display()
+    );
 
-    if !core_modules_root.is_dir() {
-        return;
-    }
+    // The loader drops duplicate ids with a warning, so a dedup-length check on
+    // `report.modules` could never fail. Derive the declared ids independently.
+    let mut scanned_ids: Vec<String> = scanned
+        .iter()
+        .map(|path| {
+            let text = fs::read_to_string(path)
+                .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
+            let manifest: toml::Value = toml::from_str(&text)
+                .unwrap_or_else(|error| panic!("failed to parse {}: {error}", path.display()));
+            manifest
+                .get("module")
+                .and_then(|module| module.get("id"))
+                .and_then(toml::Value::as_str)
+                .unwrap_or_else(|| panic!("manifest {} has no string [module].id", path.display()))
+                .to_string()
+        })
+        .collect();
+    scanned_ids.sort();
 
-    let report = load_modules_from_roots(&[core_modules_root]).expect("core modules should load");
+    let mut unique_ids = scanned_ids.clone();
+    unique_ids.dedup();
+    assert_eq!(
+        unique_ids.len(),
+        scanned_ids.len(),
+        "core module manifests declare duplicate ids: {scanned_ids:?}"
+    );
+
+    let report = load_modules_from_roots(&[root]).expect("core modules should load");
+
+    let mut loaded_ids: Vec<String> = report
+        .modules
+        .iter()
+        .map(|module| module.id().to_string())
+        .collect();
+    loaded_ids.sort();
+    assert_eq!(
+        loaded_ids, scanned_ids,
+        "loaded module ids must equal the ids declared by the independent scan"
+    );
 
     // No duplicate warnings should appear (all IDs are unique)
     let dup_warnings: Vec<_> = report
@@ -645,23 +731,25 @@ fn core_module_ids_are_unique() {
 
 #[test]
 fn core_finalization_modules_have_parallel_safe_false() {
-    let core_modules_root =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modules/core-modules");
+    let root = core_modules_root();
+    let report = load_modules_from_roots(&[root]).expect("core modules should load");
 
-    if !core_modules_root.is_dir() {
-        return;
-    }
+    let finalizers: Vec<&LoadedModule> = report
+        .modules
+        .iter()
+        .filter(|module| module.stage() == "PostPass::LayerFinalization")
+        .collect();
+    assert!(
+        !finalizers.is_empty(),
+        "no core module declares PostPass::LayerFinalization, so the parallel-safety check would be vacuous"
+    );
 
-    let report = load_modules_from_roots(&[core_modules_root]).expect("core modules should load");
-
-    for module in &report.modules {
-        if module.stage() == "PostPass::LayerFinalization" {
-            assert!(
-                !module.layer_parallel_safe(),
-                "finalization module {} must have layer_parallel_safe=false",
-                module.id()
-            );
-        }
+    for module in finalizers {
+        assert!(
+            !module.layer_parallel_safe(),
+            "finalization module {} must have layer_parallel_safe=false",
+            module.id()
+        );
     }
 }
 
@@ -733,112 +821,57 @@ fn real_wasm_is_not_flagged_as_placeholder() {
     );
 }
 
+/// First eight bytes of a WebAssembly *component* binary: the `\0asm` magic and
+/// version `0x0d`, layer `0x01`. This expectation comes from the binary format,
+/// not from `placeholder_wasm`'s classification rule.
+const COMPONENT_MODEL_PREAMBLE: [u8; 8] = [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00];
+
 #[test]
-fn core_modules_all_have_placeholder_wasm_flag_set() {
-    let core_modules_root =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modules/core-modules");
-
-    if !core_modules_root.is_dir() {
-        return;
-    }
-
-    let report = load_modules_from_roots(&[core_modules_root]).unwrap();
-
-    // Modules with a real component-model .wasm produced by
-    // `cargo xtask build-guests`. They must not be
-    // flagged as placeholders; every other core module still is.
-    // Modules with a real component-model .wasm produced by
-    // `cargo xtask build-guests`. They must not be
-    // flagged as placeholders; every other core module still is.
-    // `paint-segmentation` and `paint-region-annotator` .wasm still
-    // exist on disk (deletion is Step 7), so they remain non-placeholder
-    // until that step removes the build artifacts.
-    // `arachne-perimeters` became a real module in packet 112 (true
-    // Arachne BeadingStrategy stack wired through the host-service
-    // bridge, no longer a skeleton stub), so it now builds a real
-    // component-model .wasm and is non-placeholder too.
-    const NON_PLACEHOLDER: &[&str] = &[
-        "com.core.layer-planner-default",
-        "com.core.paint-segmentation",
-        "com.core.path-optimization-default",
-        "com.core.classic-perimeters",
-        "com.core.arachne-perimeters",
-        "com.core.rectilinear-infill",
-        "com.core.gyroid-infill",
-        "com.core.lightning-infill",
-        "com.core.traditional-support",
-        "com.core.tree-support",
-        "com.core.paint-region-annotator",
-        "com.core.part-cooling",
-        "com.core.seam-placer",
-        "com.core.seam-planner-default",
-        "com.core.tree-support-planner",
-        "com.core.traditional-support-planner",
-        "com.core.fuzzy-skin",
-        "com.core.machine-gcode-emit",
-        "com.core.support-surface-ironing",
-        "com.core.skirt-brim",
-        "com.core.top-surface-ironing",
-        "com.core.infill-linker",
-        "com.core.wipe-tower",
-        "com.core.overhang-classifier-default",
-        // packet 244b wave-overhang bridge fill shipped a real component-model
-        // .wasm (see modules/core-modules/wave-overhangs/), so it is
-        // non-placeholder like the other bridge modules above.
-        "com.core.wave-overhangs",
-        // packet 240b raft-default ships a real component-model .wasm
-        // (see modules/core-modules/raft-default/), rebuilt by
-        // `cargo xtask build-guests`.
-        "com.core.raft-default",
-    ];
+fn core_modules_ship_real_component_wasm() {
+    let root = core_modules_root();
+    let report = load_modules_from_roots(&[root]).unwrap();
+    assert!(
+        !report.modules.is_empty(),
+        "core module discovery returned no modules, so the artifact check would be vacuous"
+    );
 
     for module in &report.modules {
-        let expected_placeholder = !NON_PLACEHOLDER.contains(&module.id());
-        assert_eq!(
-            module.placeholder_wasm(),
-            expected_placeholder,
-            "core module {} placeholder_wasm mismatch (expected {}, got {})",
+        let artifact = fs::read(module.wasm_path()).unwrap_or_else(|error| {
+            panic!(
+                "core module {} artifact {} is unreadable: {error}",
+                module.id(),
+                module.wasm_path().display()
+            )
+        });
+        assert!(
+            artifact.len() > 8,
+            "core module {} artifact {} is {} bytes, too short to be a real component",
             module.id(),
-            expected_placeholder,
-            module.placeholder_wasm()
+            module.wasm_path().display(),
+            artifact.len()
+        );
+        assert!(
+            artifact.starts_with(&COMPONENT_MODEL_PREAMBLE),
+            "core module {} artifact {} does not start with the component-model preamble: first 8 bytes {:02x?}",
+            module.id(),
+            module.wasm_path().display(),
+            &artifact[..8]
+        );
+        assert!(
+            !module.placeholder_wasm(),
+            "core module {} ships a real component artifact and must not be flagged as a placeholder",
+            module.id()
         );
     }
-}
-
-#[test]
-fn core_module_placeholder_warnings_include_module_ids() {
-    let core_modules_root =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modules/core-modules");
-
-    if !core_modules_root.is_dir() {
-        return;
-    }
-
-    let report = load_modules_from_roots(&[core_modules_root]).unwrap();
 
     let placeholder_warnings: Vec<_> = report
         .diagnostics
         .iter()
         .filter(|d| d.level == DiagnosticLevel::Warning && d.message.contains("placeholder"))
         .collect();
-
-    // One placeholder warning per core module whose companion .wasm is
-    // still an 8-byte stub. Modules built by
-    // `cargo xtask build-guests` do not produce a
-    // placeholder warning. The count is derived dynamically.
-    let total_modules = report.modules.len();
-    let real_count = report
-        .modules
-        .iter()
-        .filter(|m| !m.placeholder_wasm())
-        .count();
-    let expected_placeholder_warnings = total_modules - real_count;
-    assert_eq!(
-        placeholder_warnings.len(),
-        expected_placeholder_warnings,
-        "each placeholder core module should emit one placeholder warning \
-         (total_modules={total_modules}, real={real_count}, got {})",
-        placeholder_warnings.len()
+    assert!(
+        placeholder_warnings.is_empty(),
+        "core modules ship real component artifacts, so no placeholder warning should fire: {placeholder_warnings:?}"
     );
 }
 
@@ -846,21 +879,16 @@ fn core_module_placeholder_warnings_include_module_ids() {
 
 #[test]
 fn discovery_order_is_deterministic_across_repeated_scans() {
-    let core_modules_root =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modules/core-modules");
+    let root = core_modules_root();
 
-    if !core_modules_root.is_dir() {
-        return;
-    }
-
-    let ids_a: Vec<String> = load_modules_from_roots(&[core_modules_root.clone()])
+    let ids_a: Vec<String> = load_modules_from_roots(&[root.clone()])
         .unwrap()
         .modules
         .iter()
         .map(|m| m.id().to_string())
         .collect();
 
-    let ids_b: Vec<String> = load_modules_from_roots(&[core_modules_root])
+    let ids_b: Vec<String> = load_modules_from_roots(&[root])
         .unwrap()
         .modules
         .iter()

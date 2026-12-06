@@ -158,18 +158,46 @@ fn percent_profile_value_overrides_schema_default() {
 /// are absent (callers fall back to the global value).
 #[test]
 fn resolver_per_tool_overrides_global() {
+    let bounds = ConfigBoundsIndex::empty();
+
+    // Baseline-differs control: a source with no `retract_length` resolves to
+    // the `ResolvedConfig` default (2.0), so a global equal to that default
+    // would make every inheritance assertion below unobservable.
+    let baseline = resolve(&HashMap::new(), &bounds, &ResolutionTarget::default())
+        .expect("baseline resolution");
+    assert_ne!(
+        baseline.retract_length, 1.25,
+        "an empty source must not resolve to the configured global (default is 2.0)"
+    );
+
     let mut source: HashMap<String, ConfigValue> = HashMap::new();
-    source.insert("retract_length".to_string(), ConfigValue::Float(2.0));
+    source.insert("retract_length".to_string(), ConfigValue::Float(1.25));
     // Tool 1 overrides retract_length; tool 0 has no override.
     source.insert(
         "tool_config:1:retract_length".to_string(),
         ConfigValue::Float(5.5),
     );
 
-    let bounds = ConfigBoundsIndex::empty();
     let global =
         resolve(&source, &bounds, &ResolutionTarget::default()).expect("global resolution");
-    assert_eq!(global.retract_length, 2.0);
+    assert_eq!(
+        global.retract_length, 1.25,
+        "global retract_length must come from the configured source, not the default"
+    );
+
+    let tool_0 = resolve(
+        &source,
+        &bounds,
+        &ResolutionTarget {
+            tool_index: Some(0),
+            ..ResolutionTarget::default()
+        },
+    )
+    .expect("per-tool resolution");
+    assert_eq!(
+        tool_0.retract_length, 1.25,
+        "tool 0 has no override, so it must inherit the configured global, not the default"
+    );
 
     let tool_1 = resolve(
         &source,
@@ -223,17 +251,31 @@ fn resolver_per_tool_rejects_non_numeric_index() {
 /// inherit the global value.
 #[test]
 fn resolver_per_object_overrides_global() {
+    let bounds = ConfigBoundsIndex::empty();
+
+    // Baseline-differs control: a source with no `top_shell_layers` resolves to
+    // the `ResolvedConfig` default (3), so a global equal to that default would
+    // make the inheritance assertion below unobservable.
+    let baseline = resolve(&HashMap::new(), &bounds, &ResolutionTarget::default())
+        .expect("baseline resolution");
+    assert_ne!(
+        baseline.top_shell_layers, 6,
+        "an empty source must not resolve to the configured global (default is 3)"
+    );
+
     let mut source: HashMap<String, ConfigValue> = HashMap::new();
-    source.insert("top_shell_layers".to_string(), ConfigValue::Int(3));
+    source.insert("top_shell_layers".to_string(), ConfigValue::Int(6));
     source.insert(
         "object_config:obj-A:top_shell_layers".to_string(),
         ConfigValue::Int(5),
     );
 
-    let bounds = ConfigBoundsIndex::empty();
     let global = resolve(&source, &bounds, &ResolutionTarget::default())
         .expect("global resolution should succeed");
-    assert_eq!(global.top_shell_layers, 3);
+    assert_eq!(
+        global.top_shell_layers, 6,
+        "global top_shell_layers must come from the configured source, not the default"
+    );
 
     let per_object = ["obj-A", "obj-B"]
         .into_iter()
@@ -260,8 +302,8 @@ fn resolver_per_object_overrides_global() {
         "obj-A override should be applied"
     );
     assert_eq!(
-        obj_b.top_shell_layers, 3,
-        "obj-B should inherit global value"
+        obj_b.top_shell_layers, 6,
+        "obj-B should inherit the configured global value"
     );
 
     // Verify deterministic BTreeMap ordering.
@@ -301,13 +343,28 @@ fn resolver_rejects_string_for_top_shell_layers() {
 
 #[test]
 fn legacy_first_layer_line_width_alias_resolves() {
+    let bounds = ConfigBoundsIndex::empty();
+
+    // Baseline-differs control: the empty-source default
+    // `{ value: 0.0, is_percent: false }` must not coincide with the aliased
+    // input, or the resolved value below could come from the default.
+    let baseline = resolve(&HashMap::new(), &bounds, &ResolutionTarget::default())
+        .expect("baseline resolution");
+    assert_ne!(
+        baseline.initial_layer_line_width,
+        ResolvedFloatOrPercent {
+            value: 0.4,
+            is_percent: false,
+        },
+        "an empty source must not already resolve to the aliased input"
+    );
+
     let mut source: HashMap<String, ConfigValue> = HashMap::new();
     source.insert(
         "first_layer_line_width".to_string(),
         ConfigValue::Float(0.4),
     );
 
-    let bounds = ConfigBoundsIndex::empty();
     let resolved = resolve(&source, &bounds, &ResolutionTarget::default())
         .expect("legacy alias should resolve");
 
@@ -345,13 +402,23 @@ fn support_threshold_angle_lands_on_typed_field_not_extensions() {
 /// The pre-rename in-tree spelling stays accepted through `canonical_config_key`.
 #[test]
 fn legacy_support_overhang_angle_alias_resolves() {
+    let bounds = ConfigBoundsIndex::empty();
+
+    // Baseline-differs control: the empty-source default is 30.0, so it must
+    // not coincide with the aliased input or the assertion below proves nothing.
+    let baseline = resolve(&HashMap::new(), &bounds, &ResolutionTarget::default())
+        .expect("baseline resolution");
+    assert_ne!(
+        baseline.support_threshold_angle, 55.0,
+        "an empty source must not already resolve to the aliased input"
+    );
+
     let mut source: HashMap<String, ConfigValue> = HashMap::new();
     source.insert(
         "support_overhang_angle".to_string(),
         ConfigValue::Float(55.0),
     );
 
-    let bounds = ConfigBoundsIndex::empty();
     let resolved = resolve(&source, &bounds, &ResolutionTarget::default())
         .expect("legacy alias should resolve");
 

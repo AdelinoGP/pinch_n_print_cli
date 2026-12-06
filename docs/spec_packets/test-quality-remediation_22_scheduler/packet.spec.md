@@ -1,6 +1,6 @@
 ---
 packet: test-quality-remediation_22_scheduler
-status: draft
+status: implemented
 backlog_source: docs/specs/test-quality-remediation-plan.md (Packet Queue row #22; task ids scheduler/SCHED, scheduler/BRITTLE)
 ---
 
@@ -173,7 +173,7 @@ All commands run from the workspace root with `set -o pipefail; mkdir -p target`
   - the cap+1 and cap+7 rows (AC-3);
   - the `Some(1)` exit codes (AC-9).
 
-  The tree carries unrelated dirty files, so the diff is path-limited. `git diff --stat "$(cat target/tqr22-base.sha)" -- crates/slicer-scheduler docs/specs/test-quality-remediation-census.json` lists only files named under Scope; the SHA is recorded at Step 1. The plan file is excluded because it already carries other packets' uncommitted queue edits; its single row is checked by AC-12. In each `crates/slicer-scheduler/src` file, every hunk of `git diff "$(cat target/tqr22-base.sha)" -- crates/slicer-scheduler/src` lies inside `mod tests` / `mod dedup_tests`, which the reviewer confirms by reading it.
+  The diff is path-limited to the base SHA recorded at Step 1. `git diff --stat "$(cat target/tqr22-base.sha)" -- crates/slicer-scheduler docs/specs/test-quality-remediation-census.json` lists only files named under Scope. The plan's §7 row and this packet's own `packet.spec.md` bookkeeping are outside that path filter (the filter names the census file but not `docs/specs/test-quality-remediation-plan.md`); AC-12 checks the row. In each `crates/slicer-scheduler/src` file, every hunk of `git diff "$(cat target/tqr22-base.sha)" -- crates/slicer-scheduler/src` lies inside `mod tests` / `mod dedup_tests`, which the reviewer confirms by reading it.
 
 ## Verification
 
@@ -192,5 +192,44 @@ None. The change is test-only. No IR, WIT, scheduler, claim, manifest, host-serv
 ## Open questions
 
 - [FWD] `docs/04_host_scheduler.md` §RegionMapIR Memory Budget Contract requires the overflow diagnostic to name the "top contributing `(object_id, region_count, layer_count)` tuples". `ExecutionPlanError::RegionMapCapExceeded` (`crates/slicer-scheduler/src/execution_plan.rs`) carries only `entry_count` and `cap`, and its `Display` prints no tuples. This production/doc gap is a follow-up and is not fixed here. AC-4 pins only what exists.
-- [FWD] The `dag stage Layer::Infill` serial-edge shape has not been measured; no `pnp_cli` binary was present at authoring. From the manifests, `com.core.raft-default` writes `SliceIR`, which its five `Layer::Infill` peers read. `instrumentation.rs` `compute_serial_edges_for_stage` and `dag_cli.rs` `run_dag_stage` therefore predict nonempty `ir_write_read: SliceIR` edges from it. Step 6 measures this and pins the measured edge. If the list is empty, the implementer drops the loop, renames the test to `dag_stage_layer_infill_reports_its_core_modules`, and records the inline `stage_returns_serial_edges_with_flat_reasons` as the flattening survivor. The vacuous loop must not come back.
+- [RESOLVED at Step 6] The `dag stage Layer::Infill` serial-edge shape was unmeasured at authoring (no `pnp_cli` binary was present). Step 6 measured it **nonempty** — `com.core.raft-default` writes `SliceIR`, which its five `Layer::Infill` peers read — and `dag_stage_layer_infill_returns_serial_edges_with_flat_reasons` pins the measured `ir_write_read: SliceIR` edge from `com.core.raft-default` to `com.core.gyroid-infill`. The empty-list fallback (drop the loop and rename the test to `dag_stage_layer_infill_reports_its_core_modules`) did not apply. See `## Deviations` → "Step 6 measurements". The vacuous loop must not come back.
 - [FWD] The `support_family_selection` wrapper in `crates/slicer-scheduler/tests/integration/main.rs` runs three `pub fn`s under one `#[test]`, so a failure names only the wrapper. This is not a duplicate registration and not a §5.9 item; it is left for the runtime/wasm-host REG-style review.
+
+## Deviations
+
+### Step 1 baseline (re-derived 2026-12-06)
+
+- `git rev-parse HEAD` = `20413c357894a04ab372f0e17a141cd63e6cc6af`, recorded at `target/tqr22-base.sha`. `git status --porcelain -- crates/slicer-scheduler docs/specs/test-quality-remediation-census.json` was empty, so no pre-existing dirty path needs discounting under AC-N2.
+- `cargo xtask build-guests --check` exit `0` (guests fresh; no rebuild).
+- The `-- --list` roster reproduces the packet's 2026-11-27 baseline exactly: lib 57, `scheduler_unit` 43, `scheduler_integration` 92, `scheduler_contract` 27, `stage_order_tdd` 2. No delta adjustment is needed; AC-11's planned "after" values (52 / 36 / 91 / 27 / 2) stand.
+- Per-file `#[test]` counts also match the packet: `manifest.rs` 14, `execution_plan.rs` 15, `validation.rs` 1, `stage_canon_seam_support_tdd.rs` 7, `execution_plan_tdd.rs` 17, `manifest_ingestion_tdd.rs` 23, `config_resolution_tdd.rs` 13, `dag_cli_integration.rs` 10, `config_bounds_enforcement_tdd.rs` 32, `module_manifest_tdd.rs` 5.
+- Because the baseline matched, no Step-1 packet defect was found.
+
+### Step 6 measurements (taken from `target/debug/pnp_cli.exe` before the edits)
+
+- `dag stage Layer::Infill` returns a **nonempty** `serial_edges` list, so the packet's nonempty branch applies. The measured pin is `from = "com.core.raft-default"`, `to = "com.core.gyroid-infill"`, `reason = "ir_write_read: SliceIR"`; the test is not renamed to `dag_stage_layer_infill_reports_its_core_modules`.
+- `dag depends com.core.gyroid-infill` reports downstream edge `com.core.gyroid-infill -> com.core.infill-linker`, matching the packet's pin.
+- `dag claims` reports `claim:sparse-fill` holders exactly `["com.core.gyroid-infill", "com.core.lightning-infill", "com.core.rectilinear-infill"]`; the default `pnp-cli` build registers no integrated modules (`slicer_integrated_modules::integrated_registrations()` is feature-gated and the default features are off), so no measured superset is needed.
+- `dag stages` pins `Layer::Infill` -> `per_layer`, `PrePass::LayerPlanning` -> `prepass`, `PostPass::LayerFinalization` -> `postpass`, and every reported tier is in `{"prepass", "per_layer", "postpass"}`.
+- `ResolvedConfig` defaults that AC-8's baseline-differs controls rely on: `retract_length` 2.0, `top_shell_layers` 3, `support_threshold_angle` 30.0, `initial_layer_line_width` `ResolvedFloatOrPercent { value: 0.0, is_percent: false }`. The packet's chosen inputs (1.25, 6, 55.0, 0.4) therefore all differ from an empty-source resolve, so no substitute value was needed.
+
+### Step 5 scan scope
+
+`core_module_manifest_paths` scans root-level `*.toml` as well as every immediate subdirectory's, mirroring `discover_manifest_paths` in `crates/slicer-scheduler/src/manifest.rs`. On this tree that resolves to the 24 subdirectory manifests and zero root-level ones, so AC-7's `modules/core-modules/*/*.toml` set is byte-identical; the extra root-level arm only keeps the derivation honest if a manifest ever moves up one level, and it adds no test input today.
+
+### Step 8 reconciliation (2026-12-06)
+
+- Roster after the edits, from the AC-11 `--list` run: lib 52, `scheduler_unit` 36, `scheduler_integration` 91, `scheduler_contract` 27, `stage_order_tdd` 2 — exactly the planned deltas applied to the re-derived baseline, so no adjustment was needed.
+- AC-N1: all 18 retired/renamed names grep `0` in the `--list` log; the five merged/renamed survivors (`support_type_family_table_retains_both_holders_and_selects_family`, `layer_index_budget_boundaries`, `region_map_cap_boundaries`, `previously_dropped_stages_pass_stage_id_validation`, `core_modules_ship_real_component_wasm`) grep `1` each.
+- Census: the `slicer-scheduler` key now lists the 12 `kind == ["test"]` targets from `cargo metadata --no-deps`; the four `property_*` targets carry `required: ["property_testing"]`. This closes the pre-existing 7-vs-12 drift; the packet added and removed no target.
+- §7 `scheduler` row set to `done`, with the survivor map, the validation command and the two Open-questions follow-ups as the remaining gap.
+- Gates, all run on the final tree: `cargo build --workspace` PASS; `cargo xtask build-guests --check` exit 0; the five-binary test run PASS with 0 failed; `cargo check --workspace --all-targets` PASS; `cargo clippy --workspace --all-targets -- -D warnings` PASS (exit 0; the only `warning:` line is cargo's third-party future-incompat notice for `nom`/`quick-xml`, which is present on an unmodified build too); `cargo xtask check-literals` 0 violations; `cargo xtask check-test-quality --report` over the ten touched paths 0 findings.
+- Path scope: `git diff --stat` against the base SHA lists exactly the ten Rust files plus `docs/specs/test-quality-remediation-census.json`. The plan's §7 `scheduler` row and this packet's own file are outside AC-N2's path filter; AC-12 checks the row.
+- No production file changed: the `git diff` over `crates/slicer-scheduler/src` touches only `mod tests` (`manifest.rs`, `validation.rs`) and `mod dedup_tests` (`execution_plan.rs`).
+- No deviation opened a production defect, so the two `[FWD]` items remain forward-looking only.
+
+### Review notes (2026-12-06)
+
+- Full packet-scope `spec-review` verdict: **APPROVED WITH NOTES**, zero Critical and zero High findings. Two Medium notes were fixed in this packet's own text and re-reviewed: M1 (the measured `dag stage Layer::Infill` serial-edge bullet was still tagged `[FWD]`) is retagged `[RESOLVED at Step 6]` with a pointer to `## Deviations`; M2 (two sentences described a dirty working tree that no longer exists) are reworded, including AC-N2's justification sentence, without changing the criterion's substance.
+- The Low note L1 (the `claim:sparse-fill` holder set is a literal) is left as designed: the Design notes lock the exact measured set and forbid the `>=` fallback, so an added holder must be a reviewed decision — the pin failing on an addition is the intent, not the docs/22 §2.4 stays-green pattern.
+- The follow-up full review's Low note L2 (AC-N2's new parenthetical claimed `docs/specs/` was excluded wholesale) is fixed with the reviewer's suggested wording in AC-N2 and in the Step 8 "Path scope" line: the filter names the census file but not the plan file, and this packet's own file is likewise outside it.

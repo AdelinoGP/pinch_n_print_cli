@@ -680,6 +680,30 @@
   ],
   "slicer-scheduler": [
     {
+      "target": "property_config",
+      "required": [
+        "property_testing"
+      ]
+    },
+    {
+      "target": "property_config_contracts",
+      "required": [
+        "property_testing"
+      ]
+    },
+    {
+      "target": "property_scheduler",
+      "required": [
+        "property_testing"
+      ]
+    },
+    {
+      "target": "property_scheduler_contracts",
+      "required": [
+        "property_testing"
+      ]
+    },
+    {
       "target": "raft_claim_conflict_tdd",
       "required": []
     },
@@ -689,6 +713,10 @@
     },
     {
       "target": "region_split_manifest_tdd",
+      "required": []
+    },
+    {
+      "target": "region_split_plan_tdd",
       "required": []
     },
     {

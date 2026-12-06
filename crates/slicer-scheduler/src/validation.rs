@@ -1388,21 +1388,41 @@ fn sorted_stage_dags<'a>(
 #[cfg(test)]
 mod tests {
     use super::{DagValidationPass, DagValidationReport, SchedulerError};
+    use crate::manifest::DiagnosticLevel;
 
     #[test]
     fn report_groups_errors_and_warnings_by_severity() {
+        // Warnings-only contrast first: a report that carries only warnings
+        // must still be valid. Without this leg the test cannot catch
+        // `is_valid` treating warnings as fatal.
         let mut report = DagValidationReport::default();
-        report.push_error(
-            DagValidationPass::CycleDetection,
-            SchedulerError::NotImplemented,
-        );
         report.push_warning(
             DagValidationPass::DeadWrites,
             SchedulerError::NotImplemented,
         );
 
+        assert!(
+            report.is_valid(),
+            "a warnings-only report must not block execution"
+        );
+        assert!(report.errors.is_empty());
+        assert_eq!(report.warnings.len(), 1);
+
+        // One error flips the report invalid.
+        report.push_error(
+            DagValidationPass::CycleDetection,
+            SchedulerError::NotImplemented,
+        );
+
+        assert!(
+            !report.is_valid(),
+            "a report carrying an error must block execution"
+        );
         assert_eq!(report.errors.len(), 1);
         assert_eq!(report.warnings.len(), 1);
-        assert!(!report.is_valid());
+        assert_eq!(report.errors[0].pass, DagValidationPass::CycleDetection);
+        assert_eq!(report.errors[0].level, DiagnosticLevel::Error);
+        assert_eq!(report.warnings[0].pass, DagValidationPass::DeadWrites);
+        assert_eq!(report.warnings[0].level, DiagnosticLevel::Warning);
     }
 }

@@ -2116,6 +2116,23 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
+    /// Identity block shared by every `manifest::tests` fixture: version 1.0.0
+    /// at the layer tier. Each call site supplies only the fields that make it
+    /// distinct.
+    fn builder(id: &str, stage: &str, wasm: &str) -> LoadedModuleBuilder {
+        LoadedModuleBuilder::new(
+            id,
+            SemVer {
+                major: 1,
+                minor: 0,
+                patch: 0,
+            },
+            stage,
+            slicer_schema::TIER_LAYER,
+            PathBuf::from(wasm),
+        )
+    }
+
     #[test]
     fn parse_semver_accepts_three_part_versions() {
         let version = parse_semver("1.2.3").expect("valid semver should parse");
@@ -2141,16 +2158,10 @@ mod tests {
 
     #[test]
     fn loaded_module_builder_round_trips_minimal_fields() {
-        let module = LoadedModuleBuilder::new(
+        let module = builder(
             "com.test.module",
-            SemVer {
-                major: 1,
-                minor: 0,
-                patch: 0,
-            },
             "Layer::SlicePostProcess",
-            slicer_schema::TIER_LAYER,
-            PathBuf::from("fixtures/test.wasm"),
+            "fixtures/test.wasm",
         )
         .build();
 
@@ -2169,30 +2180,21 @@ mod tests {
 
     #[test]
     fn loaded_module_builder_carries_optional_fields() {
-        let module = LoadedModuleBuilder::new(
-            "com.test.full",
-            SemVer {
-                major: 1,
-                minor: 0,
-                patch: 0,
-            },
-            "Layer::Perimeters",
-            slicer_schema::TIER_LAYER,
-            PathBuf::from("fixtures/full.wasm"),
-        )
-        .ir_reads(vec!["SliceIR".to_string()])
-        .ir_writes(vec!["PerimeterIR".to_string()])
-        .claims(vec!["perimeter-generator".to_string()])
-        .requires_modules(vec!["com.test.helper".to_string()])
-        .layer_parallel_safe(true)
-        .placeholder_wasm(false)
-        .build();
+        let module = builder("com.test.full", "Layer::Perimeters", "fixtures/full.wasm")
+            .ir_reads(vec!["SliceIR".to_string()])
+            .ir_writes(vec!["PerimeterIR".to_string()])
+            .claims(vec!["perimeter-generator".to_string()])
+            .requires_modules(vec!["com.test.helper".to_string()])
+            .layer_parallel_safe(true)
+            .placeholder_wasm(true)
+            .build();
 
         assert_eq!(module.ir_reads, vec!["SliceIR".to_string()]);
         assert_eq!(module.ir_writes, vec!["PerimeterIR".to_string()]);
         assert_eq!(module.claims, vec!["perimeter-generator".to_string()]);
         assert_eq!(module.requires_modules, vec!["com.test.helper".to_string()]);
         assert!(module.layer_parallel_safe);
+        assert!(module.placeholder_wasm);
     }
 
     #[test]
@@ -2248,19 +2250,9 @@ denied_scopes = ["object", "layer_range"]
     }
 
     fn synthetic_module(id: &str, schema: ConfigSchema) -> super::LoadedModule {
-        LoadedModuleBuilder::new(
-            id,
-            SemVer {
-                major: 1,
-                minor: 0,
-                patch: 0,
-            },
-            "Layer::Infill",
-            slicer_schema::TIER_LAYER,
-            PathBuf::from("fixtures/synth.wasm"),
-        )
-        .config_schema(schema)
-        .build()
+        builder(id, "Layer::Infill", "fixtures/synth.wasm")
+            .config_schema(schema)
+            .build()
     }
 
     /// SchemaBridgeMap ticket 11 (fork side): a TOML string default reached the
@@ -2402,16 +2394,10 @@ denied_scopes = ["object", "layer_range"]
             },
         );
 
-        let module = LoadedModuleBuilder::new(
+        let module = builder(
             "com.test.scoped",
-            SemVer {
-                major: 1,
-                minor: 0,
-                patch: 0,
-            },
             "Layer::Perimeters",
-            slicer_schema::TIER_LAYER,
-            PathBuf::from("fixtures/scoped.wasm"),
+            "fixtures/scoped.wasm",
         )
         .config_schema(ConfigSchema { entries })
         .build();

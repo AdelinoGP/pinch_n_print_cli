@@ -203,60 +203,40 @@ fn genuine_write_conflict_still_rejected_after_aggregation_recognition() {
 }
 
 #[test]
-fn prepass_seam_planning_module_is_not_unknown_stage() {
-    let m = module(
-        "com.example.seam-planner",
-        "PrePass::SeamPlanning",
-        &["SeamPlanIR.entries"],
-    );
-    let request = DagValidationRequest {
-        modules: vec![m],
-        ..dag_validation_request_base()
-    };
-    let report = validate_startup_dag(&request);
-    assert!(
-        unknown_stage_errors(&report).is_empty(),
-        "PrePass::SeamPlanning must be an accepted module stage, got: {:?}",
-        unknown_stage_errors(&report)
-    );
-}
+fn previously_dropped_stages_pass_stage_id_validation() {
+    // Every row carries one of the stages the validator's allowlist once
+    // dropped, with the module id and IR write that made the rejection
+    // observable at startup.
+    let rows: [(&str, &str, &[&str]); 3] = [
+        (
+            "com.example.seam-planner",
+            "PrePass::SeamPlanning",
+            &["SeamPlanIR.entries"],
+        ),
+        (
+            "com.example.support-planner",
+            "PrePass::SupportGeometry",
+            &["SupportGeometryIR.regions"],
+        ),
+        (
+            "com.example.paint-region-annotator",
+            "Layer::PaintRegionAnnotation",
+            &["PaintRegionIR.per_layer"],
+        ),
+    ];
 
-#[test]
-fn prepass_support_geometry_module_is_not_unknown_stage() {
-    let m = module(
-        "com.example.support-planner",
-        "PrePass::SupportGeometry",
-        &["SupportGeometryIR.regions"],
-    );
-    let request = DagValidationRequest {
-        modules: vec![m],
-        ..dag_validation_request_base()
-    };
-    let report = validate_startup_dag(&request);
-    assert!(
-        unknown_stage_errors(&report).is_empty(),
-        "PrePass::SupportGeometry must be an accepted module stage, got: {:?}",
-        unknown_stage_errors(&report)
-    );
-}
-
-#[test]
-fn layer_paint_region_annotation_module_is_not_unknown_stage() {
-    let m = module(
-        "com.example.paint-region-annotator",
-        "Layer::PaintRegionAnnotation",
-        &["PaintRegionIR.per_layer"],
-    );
-    let request = DagValidationRequest {
-        modules: vec![m],
-        ..dag_validation_request_base()
-    };
-    let report = validate_startup_dag(&request);
-    assert!(
-        unknown_stage_errors(&report).is_empty(),
-        "Layer::PaintRegionAnnotation must be an accepted module stage, got: {:?}",
-        unknown_stage_errors(&report)
-    );
+    for (module_id, stage, writes) in rows {
+        let request = DagValidationRequest {
+            modules: vec![module(module_id, stage, writes)],
+            ..dag_validation_request_base()
+        };
+        let report = validate_startup_dag(&request);
+        let unknown = unknown_stage_errors(&report);
+        assert!(
+            unknown.is_empty(),
+            "row ({module_id}, {stage}, {writes:?}) must name an accepted module stage, got: {unknown:?}"
+        );
+    }
 }
 
 #[test]
@@ -271,10 +251,22 @@ fn genuinely_unknown_stage_is_still_rejected() {
         ..dag_validation_request_base()
     };
     let report = validate_startup_dag(&request);
-    assert!(
-        unknown_stage_errors(&report)
-            .iter()
-            .any(|e| matches!(e, SchedulerError::UnknownStage { .. })),
-        "a misspelled stage must still raise UnknownStage"
+    let (module, declared_stage) = unknown_stage_errors(&report)
+        .into_iter()
+        .find_map(|error| match error {
+            SchedulerError::UnknownStage {
+                module,
+                declared_stage,
+            } => Some((module.as_str(), declared_stage.as_str())),
+            _ => None,
+        })
+        .expect("a misspelled stage must still raise UnknownStage for com.example.bogus");
+    assert_eq!(
+        module, "com.example.bogus",
+        "UnknownStage must name the offending module; found {module:?}"
+    );
+    assert_eq!(
+        declared_stage, "PrePass::NotARealStage",
+        "UnknownStage must name the declared stage; found {declared_stage:?}"
     );
 }

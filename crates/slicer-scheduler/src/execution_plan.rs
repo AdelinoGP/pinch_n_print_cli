@@ -1531,205 +1531,60 @@ mod dedup_tests {
     }
 
     #[test]
-    fn support_type_tree_selects_tree_support_holder() {
-        // OrcaSlicer's `support_type` spelling `tree(auto)` — the raw value
-        // the GUI's 3MF sidecar carries — must resolve the `tree` support
-        // family. Support renderers are selected per region by family claim,
-        // so dedup retains BOTH family holders rather than collapsing to one.
-        let mut modules = vec![
-            loaded(
-                "com.core.traditional-support",
-                "Layer::Support",
-                &["support-generator", "support-family:traditional"],
-            ),
-            loaded(
-                "com.core.tree-support",
-                "Layer::Support",
-                &["support-generator", "support-family:tree"],
-            ),
+    fn support_type_family_table_retains_both_holders_and_selects_family() {
+        // Survivor of the six one-input `support_type_*` tests: support
+        // renderers are selected per region by family claim, so dedup retains
+        // BOTH family holders for every spelling, while `select_support_family`
+        // maps each spelling (and the canonical `support_family`) onto the
+        // canonical vocabulary. Rows: (support_family, support_type, expected).
+        let rows: &[(Option<&str>, Option<&str>, &str)] = &[
+            (None, None, "traditional"),
+            (None, Some("tree(auto)"), "tree"),
+            (None, Some("tree(manual)"), "tree"),
+            (None, Some("hybrid(auto)"), "tree"),
+            (None, Some("normal(auto)"), "traditional"),
+            (None, Some("bogus"), "traditional"),
+            (Some("tree"), None, "tree"),
+            // `support_type` overrides the canonical value, per
+            // `select_support_family`'s doc comment.
+            (Some("tree"), Some("normal(auto)"), "traditional"),
         ];
-        let mut diagnostics: Vec<LoadDiagnostic> = Vec::new();
-        let kept = dedup_same_claim_modules(
-            &mut modules,
-            &mut diagnostics,
-            None,
-            false,
-            Some("tree(auto)"),
-        );
 
-        assert_eq!(kept.len(), 2, "both family holders survive per claim");
-        assert!(diagnostics.is_empty());
-        assert_eq!(
-            super::select_support_family(None, Some("tree(auto)")),
-            "tree",
-            "tree(auto) resolves the tree family"
-        );
-    }
+        for &(support_family, support_type, expected_family) in rows {
+            let row = (support_family, support_type, expected_family);
+            let mut modules = vec![
+                loaded(
+                    "com.core.traditional-support",
+                    "Layer::Support",
+                    &["support-generator", "support-family:traditional"],
+                ),
+                loaded(
+                    "com.core.tree-support",
+                    "Layer::Support",
+                    &["support-generator", "support-family:tree"],
+                ),
+            ];
+            let mut diagnostics: Vec<LoadDiagnostic> = Vec::new();
+            let kept =
+                dedup_same_claim_modules(&mut modules, &mut diagnostics, None, false, support_type);
 
-    #[test]
-    fn support_type_absent_defaults_to_traditional_support_holder() {
-        // No `support_type` config: the traditional family is the documented
-        // default. Both family holders survive dedup; the absent config
-        // resolves the traditional family for a region.
-        let mut modules = vec![
-            loaded(
-                "com.core.traditional-support",
-                "Layer::Support",
-                &["support-generator", "support-family:traditional"],
-            ),
-            loaded(
-                "com.core.tree-support",
-                "Layer::Support",
-                &["support-generator", "support-family:tree"],
-            ),
-        ];
-        let mut diagnostics: Vec<LoadDiagnostic> = Vec::new();
-        let kept = dedup_same_claim_modules(&mut modules, &mut diagnostics, None, false, None);
-
-        assert_eq!(kept.len(), 2, "both family holders survive per claim");
-        assert!(diagnostics.is_empty());
-        assert_eq!(
-            super::select_support_family(None, None),
-            "traditional",
-            "absent support_type resolves the traditional family"
-        );
-    }
-
-    #[test]
-    fn support_type_normal_falls_back_to_traditional_support_holder() {
-        // `normal(auto)` — and by extension `normal(manual)` — resolves the
-        // traditional family explicitly. Both family holders survive dedup.
-        let mut modules = vec![
-            loaded(
-                "com.core.traditional-support",
-                "Layer::Support",
-                &["support-generator", "support-family:traditional"],
-            ),
-            loaded(
-                "com.core.tree-support",
-                "Layer::Support",
-                &["support-generator", "support-family:tree"],
-            ),
-        ];
-        let mut diagnostics: Vec<LoadDiagnostic> = Vec::new();
-        let kept = dedup_same_claim_modules(
-            &mut modules,
-            &mut diagnostics,
-            None,
-            false,
-            Some("normal(auto)"),
-        );
-
-        assert_eq!(kept.len(), 2, "both family holders survive per claim");
-        assert!(diagnostics.is_empty());
-        assert_eq!(
-            super::select_support_family(None, Some("normal(auto)")),
-            "traditional",
-            "normal(auto) resolves the traditional family"
-        );
-    }
-
-    #[test]
-    fn support_type_tree_manual_selects_tree_support_holder() {
-        // Orca's manual variant (enforcer-only mode) carries the same
-        // tree/normal geometry prefix; pnp has no enforcer-only concept, so
-        // it resolves the same tree family as `tree(auto)`. Both family
-        // holders survive dedup.
-        let mut modules = vec![
-            loaded(
-                "com.core.traditional-support",
-                "Layer::Support",
-                &["support-generator", "support-family:traditional"],
-            ),
-            loaded(
-                "com.core.tree-support",
-                "Layer::Support",
-                &["support-generator", "support-family:tree"],
-            ),
-        ];
-        let mut diagnostics: Vec<LoadDiagnostic> = Vec::new();
-        let kept = dedup_same_claim_modules(
-            &mut modules,
-            &mut diagnostics,
-            None,
-            false,
-            Some("tree(manual)"),
-        );
-
-        assert_eq!(kept.len(), 2, "both family holders survive per claim");
-        assert!(diagnostics.is_empty());
-        assert_eq!(
-            super::select_support_family(None, Some("tree(manual)")),
-            "tree",
-            "tree(manual) resolves the tree family"
-        );
-    }
-
-    #[test]
-    fn support_type_hybrid_legacy_selects_tree_support_holder() {
-        // Legacy `hybrid(auto)` spellings (old OrcaSlicer files) are
-        // migrated by Orca itself to `tree(auto)` at config load; a raw 3MF
-        // sidecar may still carry the old spelling, so the resolver honours
-        // Orca's own migration and resolves the tree family. Both family
-        // holders survive dedup.
-        let mut modules = vec![
-            loaded(
-                "com.core.traditional-support",
-                "Layer::Support",
-                &["support-generator", "support-family:traditional"],
-            ),
-            loaded(
-                "com.core.tree-support",
-                "Layer::Support",
-                &["support-generator", "support-family:tree"],
-            ),
-        ];
-        let mut diagnostics: Vec<LoadDiagnostic> = Vec::new();
-        let kept = dedup_same_claim_modules(
-            &mut modules,
-            &mut diagnostics,
-            None,
-            false,
-            Some("hybrid(auto)"),
-        );
-
-        assert_eq!(kept.len(), 2, "both family holders survive per claim");
-        assert!(diagnostics.is_empty());
-        assert_eq!(
-            super::select_support_family(None, Some("hybrid(auto)")),
-            "tree",
-            "hybrid(auto) resolves the tree family"
-        );
-    }
-
-    #[test]
-    fn support_type_unrecognized_value_falls_back_to_traditional_support_holder() {
-        // An unrecognized `support_type` string (typo, unsupported value)
-        // must not panic or drop both candidates — it falls back to the
-        // traditional family. Both family holders survive dedup.
-        let mut modules = vec![
-            loaded(
-                "com.core.traditional-support",
-                "Layer::Support",
-                &["support-generator", "support-family:traditional"],
-            ),
-            loaded(
-                "com.core.tree-support",
-                "Layer::Support",
-                &["support-generator", "support-family:tree"],
-            ),
-        ];
-        let mut diagnostics: Vec<LoadDiagnostic> = Vec::new();
-        let kept =
-            dedup_same_claim_modules(&mut modules, &mut diagnostics, None, false, Some("bogus"));
-
-        assert_eq!(kept.len(), 2, "both family holders survive per claim");
-        assert!(diagnostics.is_empty());
-        assert_eq!(
-            super::select_support_family(None, Some("bogus")),
-            "traditional",
-            "unrecognized support_type resolves the traditional family"
-        );
+            let mut kept_ids: Vec<&str> = kept.iter().map(|module| module.id.as_str()).collect();
+            kept_ids.sort_unstable();
+            assert_eq!(
+                kept_ids,
+                vec!["com.core.traditional-support", "com.core.tree-support"],
+                "both family holders must survive dedup for row {row:?}"
+            );
+            assert!(
+                diagnostics.is_empty(),
+                "no dedup diagnostics expected for row {row:?}, got {diagnostics:?}"
+            );
+            assert_eq!(
+                super::select_support_family(support_family, support_type),
+                expected_family,
+                "family selection mismatch for row {row:?}"
+            );
+        }
     }
 
     #[test]
