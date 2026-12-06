@@ -731,6 +731,97 @@ fn region_map_cap_exceeded_returns_error() {
     }
 }
 
+/// docs/04 §RegionMapIR Memory Budget Contract: the overflow diagnostic names
+/// the top contributing `(object_id, region_count, layer_count)` tuples.
+///
+/// `layer_count` is each object's own layer span (not the map-wide layer
+/// count), equal counts tie-break by object id, and the list keeps only the
+/// five highest contributors. The call is repeated so a `HashMap`-iteration
+/// order leak in the ordering fails deterministically.
+#[test]
+fn region_map_cap_exceeded_names_top_contributors_deterministically() {
+    let mut plan = LayerPlanIR {
+        schema_version: sv(1, 0, 0),
+        global_layers: Vec::new(),
+        object_participation: Default::default(),
+    };
+    // 9 entries over 3 layers:
+    //   obj_a {0,1}, obj_b {0}, obj_c {1,2}, obj_d {0,1}, obj_e {0}, obj_f {0}
+    for (layer_idx, object_ids) in [
+        (0u32, &["obj_a", "obj_b", "obj_d", "obj_e", "obj_f"][..]),
+        (1, &["obj_a", "obj_c", "obj_d"][..]),
+        (2, &["obj_c"][..]),
+    ] {
+        let active_regions = object_ids
+            .iter()
+            .enumerate()
+            .map(|(region_id, object_id)| ActiveRegion {
+                object_id: (*object_id).to_string(),
+                region_id: region_id as u64,
+                resolved_config: ResolvedConfig::default(),
+                effective_layer_height: 0.2,
+                catchup_z_bottom: 0.0,
+                tool_index: 0,
+                ..Default::default()
+            })
+            .collect();
+        plan.global_layers.push(GlobalLayer {
+            index: layer_idx,
+            z: layer_idx as f32 * 0.2,
+            active_regions,
+            has_nonplanar: false,
+            ..Default::default()
+        });
+    }
+
+    let stage_invocations: Vec<(slicer_ir::StageId, Vec<slicer_ir::ModuleInvocation>)> = vec![];
+    let projection = RegionMappingPlanProjection {
+        stage_invocations: &stage_invocations,
+    };
+    let configs = no_paint_configs();
+    let agg = empty_aggregated();
+    let objects = no_objects();
+
+    // Map-wide layer count is 3; per-object spans are 2/1/2/2/1/1, so asserting
+    // `layer_count == 2` (never 3) pins the per-object meaning.
+    for _ in 0..5 {
+        match execute_region_mapping_with_cap(&plan, &projection, &configs, &agg, &objects, 4) {
+            Err(RegionMappingError::CapExceeded {
+                entry_count,
+                cap,
+                top_contributors,
+                ..
+            }) => {
+                assert_eq!(entry_count, 9);
+                assert_eq!(cap, 4);
+                let actual: Vec<(&str, usize, usize)> = top_contributors
+                    .iter()
+                    .map(|contributor| {
+                        (
+                            contributor.object_id.as_str(),
+                            contributor.region_count,
+                            contributor.layer_count,
+                        )
+                    })
+                    .collect();
+                assert_eq!(
+                    actual,
+                    vec![
+                        ("obj_a", 2, 2),
+                        ("obj_c", 2, 2),
+                        ("obj_d", 2, 2),
+                        ("obj_b", 1, 1),
+                        ("obj_e", 1, 1),
+                    ],
+                    "the diagnostic must name the top five contributors in \
+                     (region_count, layer_count, object_id) order and truncate obj_f"
+                );
+            }
+            other => panic!("expected CapExceeded, got {:?}", other),
+        }
+    }
+}
+
 /// AC-8: empty layer plan produces empty entries map
 #[test]
 fn empty_layer_plan_produces_empty_map() {
