@@ -14,7 +14,10 @@ use slicer_sdk::preparation::{
 };
 use slicer_sdk::preparation::{with_prepared_plan_view, PreparedPieceRead, PreparedPlanRead};
 use slicer_sdk::test_support::fixtures::extrusion_path3d_base;
+use slicer_sdk::test_support::fixtures::rect_path;
+use slicer_sdk::test_support::fixtures::square_polygon;
 use slicer_sdk::test_support::fixtures::wall_loop_base;
+use slicer_sdk::test_support::fixtures::{PerimeterRegionViewBuilder, SliceRegionViewBuilder};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -1325,77 +1328,169 @@ impl LayerModule for MinimalModule {
 fn test_35_layer_module_defaults_do_not_panic() {
     let config = ConfigView::from_map(HashMap::new());
     let module = MinimalModule::from_config(&config).unwrap();
-    let slice_regions: Vec<SliceRegionView> = vec![];
-    let perim_regions: Vec<PerimeterRegionView> = vec![];
+    let slice_regions = vec![SliceRegionViewBuilder::new()
+        .object_id("obj-1")
+        .add_polygon(square_polygon(0.0, 0.0, 10.0))
+        .build()];
+    let perim_regions = vec![PerimeterRegionViewBuilder::new()
+        .object_id("obj-1")
+        .add_outer_wall(rect_path(0.0, 0.0, 10.0, 0.4))
+        .add_infill_area(square_polygon(0.0, 0.0, 8.0))
+        .build()];
     let paint = PaintRegionLayerView::new(0);
 
-    // All default methods should return Ok(()) without panicking
+    // The population must be real: a default implementation that copied input
+    // geometry into its output builder would otherwise be indistinguishable
+    // from one that wrote nothing.
+    assert!(!slice_regions[0].polygons().is_empty());
+    assert!(!perim_regions[0].wall_loops().is_empty());
+    assert!(!perim_regions[0].infill_areas().is_empty());
+
+    // All default methods should return Ok(()) without panicking, and must
+    // leave every output builder untouched.
+    let mut infill_output = InfillOutputBuilder::new();
     assert!(module
-        .run_infill(
-            0,
-            &slice_regions,
-            &paint,
-            &mut InfillOutputBuilder::new(),
-            &config
-        )
+        .run_infill(0, &slice_regions, &paint, &mut infill_output, &config)
         .is_ok());
+    assert!(infill_output.sparse_paths().is_empty());
+    assert!(infill_output.solid_paths().is_empty());
+    assert!(infill_output.ironing_paths().is_empty());
+    assert!(infill_output.raft_fill().is_empty());
+    assert!(infill_output.sparse_path_origins().is_empty());
+    assert!(infill_output.solid_path_origins().is_empty());
+    assert!(infill_output.ironing_path_origins().is_empty());
+    assert!(infill_output.raft_fill_origins().is_empty());
+
+    let mut perimeter_output = PerimeterOutputBuilder::new();
     assert!(module
-        .run_perimeters(
-            0,
-            &slice_regions,
-            &paint,
-            &mut PerimeterOutputBuilder::new(),
-            &config
-        )
+        .run_perimeters(0, &slice_regions, &paint, &mut perimeter_output, &config)
         .is_ok());
+    assert!(perimeter_output.wall_loops().is_empty());
+    assert!(perimeter_output.infill_areas().is_empty());
+    assert!(perimeter_output.seam_candidates().is_empty());
+    assert!(perimeter_output.rotated_wall_loops().is_empty());
+    assert!(perimeter_output.resolved_seam().is_none());
+    assert!(perimeter_output.resolved_seam_origin().is_none());
+    assert!(perimeter_output.wall_loop_origins().is_empty());
+    assert!(perimeter_output.infill_areas_origins().is_empty());
+    assert!(perimeter_output.seam_candidate_origins().is_empty());
+    assert!(perimeter_output.rotated_wall_loop_origins().is_empty());
+
+    let mut wall_output = PerimeterOutputBuilder::new();
     assert!(module
-        .run_wall_postprocess(
-            0,
-            &perim_regions,
-            &mut PerimeterOutputBuilder::new(),
-            &config
-        )
+        .run_wall_postprocess(0, &perim_regions, &mut wall_output, &config)
         .is_ok());
+    assert!(wall_output.wall_loops().is_empty());
+    assert!(wall_output.infill_areas().is_empty());
+    assert!(wall_output.seam_candidates().is_empty());
+    assert!(wall_output.rotated_wall_loops().is_empty());
+    assert!(wall_output.resolved_seam().is_none());
+    assert!(wall_output.resolved_seam_origin().is_none());
+    assert!(wall_output.wall_loop_origins().is_empty());
+    assert!(wall_output.infill_areas_origins().is_empty());
+    assert!(wall_output.seam_candidate_origins().is_empty());
+    assert!(wall_output.rotated_wall_loop_origins().is_empty());
+
+    let mut infill_postprocess_output = InfillOutputBuilder::new();
     assert!(module
         .run_infill_postprocess(
             0,
             &perim_regions,
             &[],
-            &mut InfillOutputBuilder::new(),
+            &mut infill_postprocess_output,
             &config
         )
         .is_ok());
+    assert!(infill_postprocess_output.sparse_paths().is_empty());
+    assert!(infill_postprocess_output.solid_paths().is_empty());
+    assert!(infill_postprocess_output.ironing_paths().is_empty());
+    assert!(infill_postprocess_output.raft_fill().is_empty());
+    assert!(infill_postprocess_output.sparse_path_origins().is_empty());
+    assert!(infill_postprocess_output.solid_path_origins().is_empty());
+    assert!(infill_postprocess_output.ironing_path_origins().is_empty());
+    assert!(infill_postprocess_output.raft_fill_origins().is_empty());
+
+    let mut slice_postprocess_output = SlicePostprocessBuilder::new();
     assert!(module
         .run_slice_postprocess(
             0,
             &slice_regions,
             &paint,
-            &mut SlicePostprocessBuilder::new(),
+            &mut slice_postprocess_output,
             &config
         )
         .is_ok());
+    assert!(slice_postprocess_output
+        .segment_annotations_updates()
+        .is_empty());
+    assert!(slice_postprocess_output.polygon_updates().is_empty());
+    assert!(slice_postprocess_output.path_z_updates().is_empty());
+
+    let mut support_output = SupportOutputBuilder::new();
+    let mut support_collection = slicer_sdk::LayerCollectionBuilder::new();
     assert!(module
         .run_support(
             0,
             &slice_regions,
             &paint,
-            &mut SupportOutputBuilder::new(),
-            &mut slicer_sdk::LayerCollectionBuilder::new(),
+            &mut support_output,
+            &mut support_collection,
             &config
         )
         .is_ok());
+    assert!(support_output.support_paths().is_empty());
+    assert!(support_output.interface_paths().is_empty());
+    assert!(support_output.raft_paths().is_empty());
+    assert!(support_output.support_path_origins().is_empty());
+    assert!(support_output.interface_path_origins().is_empty());
+    assert!(support_output.raft_path_origins().is_empty());
+    assert!(support_collection.get_ordered_entities().is_empty());
+    assert!(support_collection.proposal().is_none());
+    assert!(support_collection.anchored_proposal().is_none());
+    assert!(support_collection.get_anchored_event_collection().is_none());
+
+    let mut support_postprocess_output = SupportOutputBuilder::new();
     assert!(module
-        .run_support_postprocess(0, &slice_regions, &mut SupportOutputBuilder::new(), &config)
+        .run_support_postprocess(0, &slice_regions, &mut support_postprocess_output, &config)
         .is_ok());
+    assert!(support_postprocess_output.support_paths().is_empty());
+    assert!(support_postprocess_output.interface_paths().is_empty());
+    assert!(support_postprocess_output.raft_paths().is_empty());
+    assert!(support_postprocess_output.support_path_origins().is_empty());
+    assert!(support_postprocess_output
+        .interface_path_origins()
+        .is_empty());
+    assert!(support_postprocess_output.raft_path_origins().is_empty());
+
+    let mut gcode_output = GcodeOutputBuilder::new();
+    let mut path_collection = LayerCollectionBuilder::new();
     assert!(module
         .run_path_optimization(
             0,
             &perim_regions,
-            &mut GcodeOutputBuilder::new(),
-            &mut LayerCollectionBuilder::new(),
+            &mut gcode_output,
+            &mut path_collection,
             &config,
         )
         .is_ok());
+    assert!(gcode_output.commands().is_empty());
+    assert!(path_collection.get_ordered_entities().is_empty());
+    assert!(path_collection.proposal().is_none());
+    assert!(path_collection.anchored_proposal().is_none());
+    assert!(path_collection.get_anchored_event_collection().is_none());
+
+    // The ninth default: anchored events is the one layer method that writes
+    // an anchored proposal, so it gets its own empty-builder check.
+    let mut anchored_collection = LayerCollectionBuilder::new();
+    assert!(module
+        .run_anchored_events(0, &slice_regions, &mut anchored_collection, &config)
+        .is_ok());
+    assert!(anchored_collection.get_ordered_entities().is_empty());
+    assert!(anchored_collection.proposal().is_none());
+    assert!(anchored_collection.anchored_proposal().is_none());
+    assert!(anchored_collection
+        .get_anchored_event_collection()
+        .is_none());
 }
 
 // =============================================================================

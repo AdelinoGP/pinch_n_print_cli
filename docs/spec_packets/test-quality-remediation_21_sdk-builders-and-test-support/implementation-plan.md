@@ -129,3 +129,46 @@ Each step leaves the tree compiling. Run every cargo test command as `set -o pip
   - `cargo xtask check-test-quality --report` over the thirteen paths, expecting `0 finding(s)`
   - the thirteen-target test run
 - Done when: every AC and every Verification command passes.
+
+## FWD closure wave (post-closure, user-requested)
+
+The original Out lines for the row-#20 module files and for `crates/*/src` are superseded here. Each step leaves the tree compiling and runs its cargo commands as `set -o pipefail; mkdir -p target; <cmd> 2>&1 | tee target/test-output.log`, reading results from the log.
+
+## Step 9: Builder readbacks and production-driven paint entry
+
+- Objective: close AC-10 and AC-12.
+- Surface:
+  - `crates/slicer-sdk/tests/test_support_slice_region_view_builder_setters_tdd.rs`: add `remaining_setters_round_trip_exact_values`. Build one view with `internal_bridge_angles_deg(vec![0.0, 90.0, 45.0])`, `sparse_infill_area([rect_polygon(1.0, 0.0, 2.0, 2.0)])`, `raft_fill([rect_polygon(2.0, 0.0, 3.0, 3.0)])`, `surface_group(SurfaceGroup { id: 9, facet_indices: vec![1, 2], z_min: 0.2, z_max: 0.4, area_mm2: 5.5, printable: true, shell_count: 2 })`, `overhang_areas([rect_polygon(3.0, 0.0, 4.0, 4.0)])`, `overhang_quartile_polygons(vec![QuartileBand { quartile: 1, polygons: vec![rect_polygon(4.0, 0.0, 1.0, 1.0)] }, QuartileBand { quartile: 4, polygons: vec![] }])`, `overhang_band_width_mm(2.5)`, `previous_layer_boundary([rect_polygon(5.0, 0.0, 2.0, 2.0)])`. Assert each with exact equality (`&[f32]`/slice as listed in AC-10, `surface_group() == Some(&group)`, band width within `f32::EPSILON`). Add a default probe on `SliceRegionViewBuilder::new().build()` asserting the same eight are empty/`None`/`0.0`. Import `SurfaceGroup` and `slicer_ir::slice_ir::QuartileBand`.
+  - `crates/slicer-sdk/tests/test_support_perimeter_region_view_builder_tdd.rs`: add `remaining_setters_round_trip_exact_values` building `.raft_fill(vec![square_polygon(1.0, 1.0, 4.0)])` and `.add_seam_candidate(seam_candidate(Point3WithWidth { x: 1.0, y: 2.0, z: 0.3, width: 0.45, ..Default::default() }, 0.75, SeamReason::Sharp))`; assert `raft_fill() == raft.as_slice()` and `seam_candidates() == [candidate]`.
+  - `crates/slicer-sdk/tests/paint_region_transport_widening_tdd.rs`: rewrite `sdk_paint_region_entry_carries_expolygon_view` to build the entry through `PaintSegmentationOutput::push_paint_region(3, "material", "o1", 7, PaintValueInput::ToolIndex(1), vec![poly.clone()])` and assert `regions()[0]`'s `layer_index`, `semantic`, `object_id`, `paint_order`, `value`, and `polygons == vec![poly]`. Delete the literal `PaintRegionEntry` construction.
+- Verify: `cargo test -p slicer-sdk --features test --test test_support_slice_region_view_builder_setters_tdd --test test_support_perimeter_region_view_builder_tdd --test paint_region_transport_widening_tdd` (expect `5`, `19`, `3` passed) and `grep -c 'PaintRegionEntry {' crates/slicer-sdk/tests/paint_region_transport_widening_tdd.rs` = `0`.
+- Done when: all three counts hold and the grep is 0.
+
+## Step 10: FacetClass pin, prepass stage witnesses, default-method emptiness
+
+- Objective: close AC-13, AC-14 and AC-15.
+- Surface:
+  - `crates/slicer-sdk/tests/prepass_module_tdd.rs`:
+    - Rewrite `test_02_facet_class_enum_has_all_variants` to parse `../slicer-schema/wit/deps/prepass-mesh-analysis/prepass-mesh-analysis.wit` relative to `env!("CARGO_MANIFEST_DIR")`, extract the `enum facet-class` body, and compare the sorted variant names with the sorted names produced by an exhaustive `match` over `FacetClass` (six arms, kebab-case WIT names). Assert six variants and pairwise distinct names. Remove every `assert_eq!(<variant>, FacetClass::<variant>)`.
+    - Add `prepass_stage_overrides_write_outputs`: a module overriding all four stage methods. `run_paint_segmentation` pushes one region carrying the first object id; `run_seam_planning` pushes a `SeamPlanEntry` (FRU from `Default`); `run_support_geometry` pushes a `SupportPlanEntry` (FRU from `Default`); `run_support_geometry_with_analysis` pushes a distinct `SupportPlanEntry` and increments its own counter. Call all four with non-empty inputs (`PaintSegmentationObjectView { object_id, ..Default::default() }`, `MeshObjectView`, `LayerPlanView`, `RegionSegmentationView`, `SupportGeometryView`, `SupportAnalysisView`) and assert each output plus each counter.
+    - Add `support_geometry_defaults_error_and_analysis_delegates`: a minimal module's `run_support_geometry` and `run_support_geometry_with_analysis` both return `Err` whose message contains `not implemented`; a module overriding only `run_support_geometry` gets its override called by the default `run_support_geometry_with_analysis` (counter = 1).
+    - Strengthen `test_12_default_implementations_exist`: pass one `ObjectId` and one `LayerPlanningObject` (all six fields, with an `// exhaustive:` waiver); assert `mesh_output.facet_annotations()`/`surface_groups()` and `layer_output.layers()` are empty after the default calls.
+  - `crates/slicer-sdk/tests/layer_module_tdd.rs` `test_35_layer_module_defaults_do_not_panic`: pass one non-empty `SliceRegionView` and one `PerimeterRegionView` (built with the `test_support::fixtures` builders); keep `PaintRegionLayerView::new(0)`. After each default call assert the output builder is empty: infill sparse/solid/ironing/raft-fill, perimeter wall-loops/infill-areas/seam-candidates, slice-postprocess update accessors, support support/interface/raft paths, `LayerCollectionBuilder::get_ordered_entities()`/`proposal()`, and `GcodeOutputBuilder::commands()`.
+  - `crates/slicer-sdk/tests/postpass_module_tdd.rs` `test_14_default_implementations_exist`: after the default gcode call with the existing one-command input, assert `gcode_output.commands().is_empty()`; keep the text passthrough assertion.
+  - `crates/slicer-sdk/tests/finalization_module_tdd.rs` `test_06_default_run_finalization_does_not_panic`: pass one `LayerCollectionView::new(LayerCollectionIR { global_layer_index: 0, z: 0.2, ..Default::default() })`; after the default call assert `entity_pushes()`, `synthetic_layers()` and `annotations()` are empty, then `output.apply_to(&mut vec![original_ir])` is `Ok` and leaves the vector unchanged.
+- Verify: `cargo test -p slicer-sdk --features test --test prepass_module_tdd --test layer_module_tdd --test postpass_module_tdd --test finalization_module_tdd` (expect `12`, `55`, `7`, `7` passed), then `cargo clippy -p slicer-sdk --features test --all-targets -- -D warnings`.
+- Done when: all four counts hold and clippy is clean.
+
+## Step 11: Cross-crate simplify pin
+
+- Objective: close AC-11.
+- Surface: `crates/slicer-wasm-host/src/host.rs`, inside the existing `#[cfg(test)] mod tests` at the end of the file. Add `sdk_native_simplify_polygon_matches_wasm_host_collinear_drop`. For five inputs (square with one collinear midpoint, square with two adjacent collinear points, collinear reversal spike, two-point input, already-minimal triangle), assert `slicer_sdk::host::simplify_polygon(&Polygon { points }, 0.0).points == simplify_polygon_collinear(Polygon { points }).points`; for the collinear-midpoint case also assert the literal four surviving `Point2` values. No visibility or behaviour change.
+- Verify: `cargo test -p slicer-wasm-host --lib sdk_native_simplify_polygon_matches_wasm_host_collinear_drop` (expect `1 passed`).
+- Done when: the test passes.
+
+## Step 12: Ledger and gates
+
+- Objective: close AC-16 and AC-N2 and re-run the closure gates.
+- Surface: `docs/specs/test-quality-remediation-plan.md` §7 `| sdk |` row: append the closure wave to Retired/changed symbols and Surviving/new coverage, append the new validation commands, and replace the Remaining gap cell so it no longer lists the six closed items. Store no frozen counts.
+- Verify: AC-16 greps, AC-N2 listing counts, then the full Verification list from `packet.spec.md` (original plus closure wave).
+- Done when: every AC and every Verification command passes.

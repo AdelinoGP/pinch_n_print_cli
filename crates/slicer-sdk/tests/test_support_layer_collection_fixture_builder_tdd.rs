@@ -114,7 +114,8 @@ fn add_tool_change_preserves_insertion_order() {
         .add_tool_change(tool_change(0, 0, 1))
         .add_tool_change(tool_change(3, 0, 2))
         .build();
-    assert_eq!(ir.tool_changes.len(), 2);
-    assert_eq!(ir.tool_changes[0].after_entity_index, 0);
-    assert_eq!(ir.tool_changes[1].after_entity_index, 3);
+    assert_eq!(
+        ir.tool_changes,
+        vec![tool_change(0, 0, 1), tool_change(3, 0, 2)]
+    );
 }

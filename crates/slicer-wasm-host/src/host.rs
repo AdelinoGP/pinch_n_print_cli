@@ -5965,4 +5965,91 @@ mod tests {
         assert_eq!(restored.len(), 1);
         assert_eq!(restored[0].entity_id, 99);
     }
+
+    /// Cross-crate pin: the native `slicer_sdk::host::simplify_polygon` copy
+    /// and this host's `simplify_polygon_collinear` must agree exactly,
+    /// including surviving vertex order. Each crate's own tests can stay green
+    /// while the two copies drift apart; a native-path regression (collinear
+    /// vertex retained, or a short input altered) fails here instead.
+    #[test]
+    fn sdk_native_simplify_polygon_matches_wasm_host_collinear_drop() {
+        fn sdk_points(points: &[(i64, i64)]) -> Vec<(i64, i64)> {
+            let polygon = slicer_sdk::host::simplify_polygon(
+                &slicer_ir::Polygon {
+                    points: points
+                        .iter()
+                        .map(|&(x, y)| slicer_ir::Point2 { x, y })
+                        .collect(),
+                },
+                0.0,
+            );
+            polygon.points.iter().map(|p| (p.x, p.y)).collect()
+        }
+
+        fn host_points(points: &[(i64, i64)]) -> Vec<(i64, i64)> {
+            let polygon = simplify_polygon_collinear(Polygon {
+                points: points.iter().map(|&(x, y)| Point2 { x, y }).collect(),
+            });
+            polygon.points.iter().map(|p| (p.x, p.y)).collect()
+        }
+
+        let cases: Vec<(&str, Vec<(i64, i64)>)> = vec![
+            (
+                "collinear midpoint dropped",
+                vec![
+                    (0, 0),
+                    (50_000, 0),
+                    (100_000, 0),
+                    (100_000, 100_000),
+                    (0, 100_000),
+                ],
+            ),
+            (
+                "two adjacent collinear points dropped",
+                vec![
+                    (0, 0),
+                    (50_000, 0),
+                    (100_000, 0),
+                    (150_000, 0),
+                    (150_000, 150_000),
+                    (0, 150_000),
+                ],
+            ),
+            (
+                "collinear reversal spike middle dropped",
+                vec![(0, 0), (100_000, 0), (50_000, 0), (50_000, 100_000)],
+            ),
+            (
+                "length below three preserved",
+                vec![(0, 0), (10_000, 10_000)],
+            ),
+            (
+                "already minimal triangle preserved",
+                vec![(0, 0), (100_000, 0), (0, 100_000)],
+            ),
+        ];
+
+        for (label, points) in cases {
+            assert_eq!(
+                sdk_points(&points),
+                host_points(&points),
+                "case {label}: native SDK and wasm-host simplified polygons diverged"
+            );
+        }
+
+        // Literal expected output for the primary case, so the pin is not only
+        // an agreement of two implementations that could drift together.
+        let primary = [
+            (0, 0),
+            (50_000, 0),
+            (100_000, 0),
+            (100_000, 100_000),
+            (0, 100_000),
+        ];
+        assert_eq!(
+            sdk_points(&primary),
+            vec![(0, 0), (100_000, 0), (100_000, 100_000), (0, 100_000)]
+        );
+        assert_eq!(host_points(&primary), sdk_points(&primary));
+    }
 }

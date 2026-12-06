@@ -277,9 +277,10 @@ fn test_14_default_implementations_exist() {
     }];
     let mut gcode_output = GcodeOutputBuilder::new();
 
-    // Default gcode postprocess should succeed (no-op)
+    // Default gcode postprocess should succeed (no-op) and write nothing
     let gcode_result = module.run_gcode_postprocess(&commands, &mut gcode_output, &config);
     assert!(gcode_result.is_ok());
+    assert!(gcode_output.commands().is_empty());
 
     // Default text postprocess should return input unchanged
     let text_result = module.run_text_postprocess("G28\n", &config);

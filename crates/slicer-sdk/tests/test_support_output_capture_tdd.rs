@@ -99,13 +99,6 @@ fn infill_capture_category_isolation() {
     assert_eq!(cap.ironing_paths().len(), 1);
 }
 
-#[test]
-fn infill_capture_debug_impl() {
-    let cap = InfillOutputCapture::new();
-    let dbg = format!("{cap:?}");
-    assert!(dbg.contains("InfillOutputCapture"));
-}
-
 // ===========================================================================
 // PerimeterOutputCapture
 // ===========================================================================
@@ -153,13 +146,6 @@ fn perimeter_capture_push_seam_candidate() {
     assert_eq!(cap.seam_candidates().len(), 1);
     assert_eq!(cap.seam_candidates()[0].0, pt);
     assert!((cap.seam_candidates()[0].1 - 0.75).abs() < f32::EPSILON);
-}
-
-#[test]
-fn perimeter_capture_debug_impl() {
-    let cap = PerimeterOutputCapture::new();
-    let dbg = format!("{cap:?}");
-    assert!(dbg.contains("PerimeterOutputCapture"));
 }
 
 // ===========================================================================
@@ -213,17 +199,11 @@ fn support_capture_category_isolation() {
     assert_eq!(cap.raft_paths().len(), 1);
 }
 
-#[test]
-fn support_capture_debug_impl() {
-    let cap = SupportOutputCapture::new();
-    let dbg = format!("{cap:?}");
-    assert!(dbg.contains("SupportOutputCapture"));
-}
-
 // ===========================================================================
 // Default trait
 // ===========================================================================
 
+// test-quality: compile witness — sole compile check that InfillOutputCapture, PerimeterOutputCapture and SupportOutputCapture implement Default (crates/slicer-sdk/src/test_support/capture.rs)
 #[test]
 fn all_captures_implement_default() {
     let _i: InfillOutputCapture = Default::default();

@@ -191,11 +191,27 @@ impl FinalizationModule for MinimalFinalizationModule {
 fn test_06_default_run_finalization_does_not_panic() {
     let config = ConfigView::from_map(HashMap::new());
     let module = MinimalFinalizationModule::from_config(&config).unwrap();
-    let layers: Vec<LayerCollectionView> = vec![];
+    let ir = slicer_ir::LayerCollectionIR {
+        global_layer_index: 0,
+        z: 0.2,
+        ..Default::default()
+    };
+    let layers = vec![LayerCollectionView::new(ir.clone())];
     let mut output = FinalizationOutputBuilder::new();
 
     let result = module.run_finalization(&layers, &mut output, &config);
     assert!(result.is_ok());
+    assert!(output.entity_pushes().is_empty());
+    assert!(output.synthetic_layers().is_empty());
+    assert!(output.annotations().is_empty());
+
+    // An empty builder applies cleanly and leaves the non-empty layer list
+    // byte-for-byte unchanged.
+    let mut ir_layers = vec![ir.clone()];
+    output
+        .apply_to(&mut ir_layers)
+        .expect("empty builder must apply cleanly");
+    assert_eq!(ir_layers, vec![ir]);
 }
 
 // =============================================================================

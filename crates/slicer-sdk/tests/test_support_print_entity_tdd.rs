@@ -1,6 +1,6 @@
 //! TDD tests for the `print_entity` freestanding fixture helper.
 
-use slicer_ir::{ExtrusionRole, LoopType, Point3WithWidth, RegionKey};
+use slicer_ir::{ExtrusionRole, Point3WithWidth, RegionKey};
 use slicer_sdk::test_prelude::*;
 
 fn sample_point(x: f32, y: f32, z: f32, width: f32) -> Point3WithWidth {
@@ -76,11 +76,4 @@ fn print_entity_empty_points_still_constructs() {
     );
     assert!(entity.path.points.is_empty());
     assert_eq!(entity.topo_order, 12);
-}
-
-// Avoid unused-warning on LoopType import; we re-use slicer_ir's namespace
-// only to confirm the SDK re-exports stay distinct.
-#[test]
-fn loop_type_namespace_distinct_from_extrusion_role() {
-    let _ = LoopType::Outer;
 }

@@ -16,54 +16,44 @@ fn default_builder_produces_valid_view() {
 }
 
 #[test]
-fn builder_sets_object_id() {
-    let view = SliceRegionViewBuilder::new().object_id("test-obj").build();
-    assert_eq!(view.object_id(), "test-obj");
-}
-
-#[test]
-fn builder_sets_region_id() {
-    let view = SliceRegionViewBuilder::new().region_id(42).build();
-    assert_eq!(*view.region_id(), 42);
-}
-
-#[test]
-fn builder_sets_z() {
-    let view = SliceRegionViewBuilder::new().z(1.2).build();
-    assert!((view.z() - 1.2).abs() < f32::EPSILON);
-}
-
-#[test]
-fn builder_sets_effective_layer_height() {
+fn builder_threads_every_scalar_setter() {
+    // Every value differs from the builder default, so a setter wired to the
+    // wrong field cannot pass.
     let view = SliceRegionViewBuilder::new()
+        .object_id("test-obj")
+        .region_id(42)
+        .z(1.2)
         .effective_layer_height(0.3)
+        .has_nonplanar(true)
         .build();
+    assert_eq!(view.object_id(), "test-obj");
+    assert_eq!(*view.region_id(), 42);
+    assert!((view.z() - 1.2).abs() < f32::EPSILON);
     assert!((view.effective_layer_height() - 0.3).abs() < f32::EPSILON);
+    assert!(view.has_nonplanar());
 }
 
 #[test]
 fn builder_add_polygon_adds_to_polygons() {
+    let sq_a = square_polygon(0.0, 0.0, 10.0);
+    let sq_b = square_polygon(5.0, 5.0, 5.0);
     let view = SliceRegionViewBuilder::new()
-        .add_polygon(square_polygon(0.0, 0.0, 10.0))
-        .add_polygon(square_polygon(5.0, 5.0, 5.0))
+        .add_polygon(sq_a.clone())
+        .add_polygon(sq_b.clone())
         .build();
-    assert_eq!(view.polygons().len(), 2);
+    assert_eq!(view.polygons(), [sq_a, sq_b]);
 }
 
 #[test]
 fn builder_add_infill_area_adds_independently() {
+    let outer = square_polygon(0.0, 0.0, 20.0);
+    let inner = square_polygon(5.0, 5.0, 10.0);
     let view = SliceRegionViewBuilder::new()
-        .add_polygon(square_polygon(0.0, 0.0, 20.0))
-        .add_infill_area(square_polygon(5.0, 5.0, 10.0))
+        .add_polygon(outer.clone())
+        .add_infill_area(inner.clone())
         .build();
-    assert_eq!(view.polygons().len(), 1);
-    assert_eq!(view.infill_areas().len(), 1);
-}
-
-#[test]
-fn builder_sets_has_nonplanar() {
-    let view = SliceRegionViewBuilder::new().has_nonplanar(true).build();
-    assert!(view.has_nonplanar());
+    assert_eq!(view.polygons(), [outer]);
+    assert_eq!(view.infill_areas(), [inner]);
 }
 
 #[test]
@@ -83,6 +73,7 @@ fn infill_areas_default_to_polygons_when_none_added() {
     let view = SliceRegionViewBuilder::new()
         .add_polygon(square_polygon(0.0, 0.0, 10.0))
         .build();
+    assert_eq!(view.infill_areas(), view.polygons());
     assert_eq!(view.infill_areas().len(), 1);
 }
 
