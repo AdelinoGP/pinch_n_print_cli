@@ -71,7 +71,7 @@ All edits are test-only. Every test command runs under `set -o pipefail` and tee
 
 - Actions:
   - Repeat Step 0's `-- --list` capture into `target/tqr25-*-after.list` and diff each pair. Expected: `integration` loses the 4 retired names and swaps the 2 renamed ones. `unit`, `e2e` and `executor` show only the renames from the spec. No other differences.
-  - Regenerate the `slicer-runtime` census array from `cargo metadata --no-deps --format-version 1` (format and ordering exactly as #24 wrote it). Expect no diff. Record the before and after target counts (21 / 21) and the per-file `#[test]` counts.
+  - Regenerate the `slicer-runtime` census array from `cargo metadata --no-deps --format-version 1` (format and ordering exactly as #24 wrote it). Expect no diff. Record the before and after target counts (22 / 22) and the per-file `#[test]` counts.
   - Edit only the `| runtime |` row of §7 in `docs/specs/test-quality-remediation-plan.md`, in place, keeping #24's content. The row records:
     - state: `#24 runtime-registration-and-merges done; #25 runtime-planner-fidelity done; #26 open`
     - changed and renamed symbols, and the 4 retirements with survivors

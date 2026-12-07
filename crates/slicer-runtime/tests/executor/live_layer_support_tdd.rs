@@ -11,18 +11,22 @@
 //! Key invariants verified:
 //!   - Tree-support dispatch commits non-empty SupportIR with SupportMaterial roles
 //!   - Traditional-support dispatch commits non-empty SupportIR with SupportMaterial roles
-//!   - SupportBlocker overrides needs_support=true â†’ zero paths
-//!   - SupportEnforcer forces support even when needs_support=false
+//!   - SupportBlocker paint suppresses the planned tree-support paths
+//!   - SupportEnforcer paint classifies `Enforced` and renders the planned paths
 //!   - Repeated identical runs produce byte-deterministic output
 //!   - Disabled/ineligible support produces empty SupportIR
 
 #![allow(missing_docs)]
 
+use std::collections::HashMap;
+
 use slicer_ir::{
-    ExtrusionPath3D, ExtrusionRole as IrExtrusionRole, LayerStageCommit, Point3WithWidth, SemVer,
-    SupportEntry, SupportIR, SupportRole, CURRENT_SUPPORT_IR_SCHEMA_VERSION,
+    ExtrusionPath3D, ExtrusionRole as IrExtrusionRole, LayerStageCommit, PaintSemantic, PaintValue,
+    Point3WithWidth, SemVer, SupportEntry, SupportIR, SupportPlanIR, SupportRole,
+    CURRENT_SUPPORT_IR_SCHEMA_VERSION,
 };
 use slicer_runtime::{apply_for_test, StageApplyContext};
+use slicer_sdk::traits::{PaintRegionLayerView, SupportPaintPolicy};
 
 use crate::common::wasm_cache;
 
@@ -87,8 +91,9 @@ fn support_commit(paths: Vec<ExtrusionPath3D>) -> Option<LayerStageCommit> {
 }
 
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-// SECTION A â€” commit-path tier
-// (commit_helper-based tests that simulate module output at commit level)
+// SECTION A â€” support-decision tier
+// (disabled / blocker / enforcer decisions exercised at their real decision
+//  sites; the remaining commit-helper tests simulate module output at commit level)
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
 /// Test that `commit_layer_outputs` for "Layer::Support" commits non-empty
@@ -205,83 +210,140 @@ fn traditional_support_dispatch_commits_support_material_paths() {
     }
 }
 
-/// Test that SupportEnforcer can force support commitment even when
-/// needs_support=false (paint precedence).
-#[test]
-fn enforcer_forces_live_support_commit_even_when_needs_support_is_false() {
-    let module_id = "com.test.enforcer-override";
-    let layer_index = 0u32;
-
-    // Simulate enforcer override: module was called with needs_support=false
-    // but SupportEnforcer paint forced it to emit paths anyway.
-    let commit = support_commit(vec![make_support_path(0.2, 0.0, 0.0, 10.0, 0.0, 0.4)]);
-
-    let mut arena = slicer_runtime::LayerArena::new();
-    if let Some(c) = commit {
-        apply_for_test(
-            &mut arena,
-            c,
-            // exhaustive: support fixture explicitly pins all apply context metadata.
-            &StageApplyContext {
-                stage_id: "Layer::Support",
-                module_id,
-                layer_index,
-                seam_plan: None,
-                config_view: None,
-                committed_slices: None,
-            },
-        )
-        .expect("commit must succeed");
-    }
-
-    let support_ir = arena.support().expect(
-        "SupportIR must be set even when needs_support=false if SupportEnforcer was present",
-    );
-
-    assert!(
-        support_ir
-            .entries
+/// Paint `semantic` onto every contour edge of every region in `slice`.
+///
+/// `segment_annotations` is `HashMap<PaintSemantic, Vec<Vec<Option<PaintValue>>>>`:
+/// one inner `Vec` per polygon, one `Some(PaintValue::Flag(true))` per contour
+/// edge — the same shape `annotations_with` builds in
+/// `crates/slicer-core/tests/paint_policy.rs`. `has_support_paint` only looks
+/// for a `Some(_)` entry, so the flag's boolean value itself is not read.
+fn paint_slice(mut slice: SliceIR, semantic: PaintSemantic) -> SliceIR {
+    for region in &mut slice.regions {
+        let per_polygon: Vec<Vec<Option<PaintValue>>> = region
+            .polygons
             .iter()
-            .any(|entry| !entry.paths.is_empty()),
-        "enforcer override must commit non-empty SupportIR even with needs_support=false"
-    );
+            .map(|polygon| {
+                polygon
+                    .contour
+                    .points
+                    .iter()
+                    .map(|_| Some(PaintValue::Flag(true)))
+                    .collect()
+            })
+            .collect();
+        let annotations: HashMap<PaintSemantic, Vec<Vec<Option<PaintValue>>>> =
+            HashMap::from([(semantic.clone(), per_polygon)]);
+        region.segment_annotations.extend(annotations);
+    }
+    slice
 }
 
-/// Test that disabled/ineligible support stage produces empty SupportIR
-/// (all three path collections empty).
+/// Enforcer paint: `PaintRegionLayerView::paint_policy_for` classifies the
+/// painted region `Enforced` (the unpainted control stays `DefaultEligible`),
+/// and tree-support's `Enforced | DefaultEligible => {}` arm renders the
+/// planned tree-support paths for the painted slice.
+///
+/// No `needs_support` flag is set on the region: the module ignores it in both
+/// arms, so a variant that set it could not fail.
 #[test]
-fn disabled_or_ineligible_support_stage_commits_empty_support_ir() {
-    let module_id = "com.test.disabled-support";
+fn enforcer_paint_is_classified_enforced_and_renders_planned_paths() {
+    let layer_z = 0.2f32;
     let layer_index = 0u32;
 
-    // All path collections are empty — support disabled or no eligible regions.
-    let commit = support_commit(vec![]);
-
-    let mut arena = slicer_runtime::LayerArena::new();
-    // Empty commit (None) means no apply_for_test call needed; arena stays empty.
-    if let Some(c) = commit {
-        apply_for_test(
-            &mut arena,
-            c,
-            // exhaustive: support fixture explicitly pins all apply context metadata.
-            &StageApplyContext {
-                stage_id: "Layer::Support",
-                module_id,
-                layer_index,
-                seam_plan: None,
-                config_view: None,
-                committed_slices: None,
-            },
-        )
-        .expect("commit must succeed (empty commit is not an error)");
-    }
-
-    let support_ir = arena.support(); // arena.support() returns Option
-    assert!(
-        support_ir.is_none(),
-        "disabled/ineligible support must produce None in arena, got {:?}",
-        support_ir
+    let painted_slice = paint_slice(
+        make_slice_ir(layer_index, layer_z, 1),
+        PaintSemantic::SupportEnforcer,
     );
+    let painted_view =
+        PaintRegionLayerView::new(layer_index).with_slice_ir(Arc::new(painted_slice.clone()));
+    assert_eq!(
+        painted_view.paint_policy_for(&body_region_expoly()),
+        SupportPaintPolicy::Enforced,
+        "a region painted SupportEnforcer on every contour edge must classify Enforced"
+    );
+
+    let unpainted_view = PaintRegionLayerView::new(layer_index)
+        .with_slice_ir(Arc::new(make_slice_ir(layer_index, layer_z, 1)));
+    assert_eq!(
+        unpainted_view.paint_policy_for(&body_region_expoly()),
+        SupportPaintPolicy::DefaultEligible,
+        "the unpainted control region must classify DefaultEligible"
+    );
+
+    let paths = planner_consuming_tier::render_plan_directly(
+        plan_for_obj0("tree", layer_index, layer_z),
+        layer_index,
+        layer_z,
+        painted_slice,
+    );
+    assert!(
+        !paths.is_empty(),
+        "enforcer-painted planned region must render at least one tree-support path, got 0"
+    );
+    for path in &paths {
+        assert_eq!(
+            path.role,
+            IrExtrusionRole::SupportMaterial,
+            "every enforcer-painted path must carry ExtrusionRole::SupportMaterial, got {:?}",
+            path.role
+        );
+    }
+}
+
+/// Disabled/ineligible support: the planner commits an explicit **empty**
+/// `SupportPlanIR` when `enable_support = false` (pinned by
+/// `support_disabled_produces_explicit_empty_plan`), and live dispatch of that
+/// empty plan commits no `SupportIR` at all.
+///
+/// Contrast in the same test: the same dispatch over a plan carrying a planned
+/// body region commits non-empty path lists.
+#[test]
+fn disabled_or_ineligible_support_stage_commits_empty_support_ir() {
+    let reads = vec![
+        "SliceIR",
+        "SurfaceClassificationIR",
+        "PaintRegionIR",
+        "SupportPlanIR",
+    ];
+
+    let disabled = planner_consuming_tier::dispatch_support_opt(
+        planner_consuming_tier::traditional_support_wasm(),
+        "com.core.traditional-support",
+        reads.clone(),
+        Some(Arc::new(SupportPlanIR::default())),
+    );
+    assert!(
+        disabled.is_none(),
+        "an empty SupportPlanIR (what the planner commits when enable_support=false) \
+         must commit no SupportIR"
+    );
+
+    let enabled = planner_consuming_tier::dispatch_support_opt(
+        planner_consuming_tier::traditional_support_wasm(),
+        "com.core.traditional-support",
+        reads,
+        Some(plan_for_obj0("traditional", 0, 0.2)),
+    )
+    .expect("a plan with a planned body region must commit SupportIR");
+    let nonempty_path_lists = enabled
+        .entries
+        .iter()
+        .filter(|entry| !entry.paths.is_empty())
+        .count();
+    assert!(
+        nonempty_path_lists >= 1,
+        "the same dispatch with a planned body region must commit at least one \
+         non-empty path list, got 0 across {} entries",
+        enabled.entries.len()
+    );
+    for path in enabled.entries.iter().flat_map(|entry| &entry.paths) {
+        assert_eq!(
+            path.role,
+            IrExtrusionRole::SupportMaterial,
+            "all rendered paths must carry ExtrusionRole::SupportMaterial, got {:?}",
+            path.role
+        );
+    }
 }
 
 /// Test determinism: running the same support stage twice with identical input
@@ -379,42 +441,44 @@ fn live_support_dispatch_is_deterministic_across_repeated_runs() {
     }
 }
 
-/// Test that SupportBlocker overrides needs_support=true â†’ arena.support() is None.
-/// This verifies the paint precedence at the host commit level (not the module level).
-/// The module would emit zero paths when blocker is present; the commit must NOT
-/// error on empty input.
+/// Blocker paint: `SupportBlocker` on every contour edge of region 0 drives
+/// `PaintRegionLayerView::paint_policy_for` to `Blocked`, which hits the
+/// `SupportPaintPolicy::Blocked => continue` arm in
+/// `modules/core-modules/tree-support/src/lib.rs` `run_support`, so the planned
+/// tree-support region renders **zero** paths.
+///
+/// Unpainted control in the same test: the identical plan renders at least one
+/// path. The decision therefore comes from the paint, not from the plan.
 #[test]
-fn blocker_overrides_needs_support_true_at_commit_level() {
-    let module_id = "com.test.blocker-commit";
+fn blocker_paint_suppresses_planned_tree_support_paths() {
+    let layer_z = 0.2f32;
     let layer_index = 0u32;
 
-    // Module with SupportBlocker would emit zero paths — simulate at commit level.
-    let commit = support_commit(vec![]);
-
-    let mut arena = slicer_runtime::LayerArena::new();
-    // Empty commit (None) — no apply_for_test needed; blocker leaves arena empty.
-    if let Some(c) = commit {
-        apply_for_test(
-            &mut arena,
-            c,
-            // exhaustive: support fixture explicitly pins all apply context metadata.
-            &StageApplyContext {
-                stage_id: "Layer::Support",
-                module_id,
-                layer_index,
-                seam_plan: None,
-                config_view: None,
-                committed_slices: None,
-            },
-        )
-        .expect("commit must succeed for blocker case (empty is valid)");
-    }
-
-    let support_ir = arena.support();
+    let painted_slice = paint_slice(
+        make_slice_ir(layer_index, layer_z, 1),
+        PaintSemantic::SupportBlocker,
+    );
+    let blocked = planner_consuming_tier::render_plan_directly(
+        plan_for_obj0("tree", layer_index, layer_z),
+        layer_index,
+        layer_z,
+        painted_slice,
+    );
     assert!(
-        support_ir.is_none(),
-        "blocker case must result in None support in arena, got {:?}",
-        support_ir
+        blocked.is_empty(),
+        "SupportBlocker paint must suppress every planned tree-support path, got {}",
+        blocked.len()
+    );
+
+    let unpainted = planner_consuming_tier::render_plan_directly(
+        plan_for_obj0("tree", layer_index, layer_z),
+        layer_index,
+        layer_z,
+        make_slice_ir(layer_index, layer_z, 1),
+    );
+    assert!(
+        !unpainted.is_empty(),
+        "the unpainted control must render the planned SupportBody role region, got 0 paths"
     );
 }
 
@@ -1127,7 +1191,7 @@ mod planner_consuming_tier {
             .join("modules/core-modules/tree-support/tree-support.wasm")
     }
 
-    fn traditional_support_wasm() -> std::path::PathBuf {
+    pub(super) fn traditional_support_wasm() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
@@ -1312,7 +1376,7 @@ mod planner_consuming_tier {
 
     /// Like `dispatch_support` but returns `None` when the module commits no
     /// `SupportIR` (e.g. tree-support with no planned entries for the demand).
-    fn dispatch_support_opt(
+    pub(super) fn dispatch_support_opt(
         wasm_path: std::path::PathBuf,
         manifest_id: &str,
         manifest_reads: Vec<&str>,
@@ -1365,7 +1429,7 @@ mod planner_consuming_tier {
     /// plan-attached paint view. The structural plan does not cross the wasm
     /// layer-paint boundary, so the plan-consuming contract is exercised here
     /// rather than through a live wasm dispatch.
-    fn render_plan_directly(
+    pub(super) fn render_plan_directly(
         plan: Arc<SupportPlanIR>,
         layer_index: u32,
         layer_z: f32,

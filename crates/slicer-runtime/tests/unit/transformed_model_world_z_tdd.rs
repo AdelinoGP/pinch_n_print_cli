@@ -1,421 +1,240 @@
-//! TDD tests for TASK-157: world-space Z correctness for non-identity transforms.
+//! WORLD-Z: non-identity transforms are planned from the world-space height.
 //!
-//! Validates AC `transformed_model_world_z`: when an ObjectMesh carries a
-//! non-identity transform, LayerPlanIR.global_layers[*].z must be expressed
-//! in world-space (i.e., after the transform has been applied to object
-//! geometry), not in object-local space.
+//! `resolve_runtime_scopes` (`crates/slicer-runtime/src/run.rs`) hands
+//! `layer-planner-default` the object height `world_z_extent.1 -
+//! world_z_extent.0`, so the plan is bed-relative whatever the transform does
+//! to the object's local geometry:
 //!
-//! Architecture: prepass_executor_tdd.rs pattern â€” ScriptedRunner stubs the
-//! PrePass::LayerPlanning module and returns a LayerPlanIR with known
-//! world-space Z values.  After execute_prepass_with_builtins the blackboard
-//! is queried to confirm the committed IR has the expected world Z values.
+//! - a 1 x 2 x 1 mm box rotated 90° about X has world Z [-2, 0] (height 2) and
+//!   schedules ten 0.2 mm tops,
+//! - the identity unit cube schedules five,
+//! - translating that cube +5 mm in Z schedules exactly the identity tops.
+//!
+//! Regression inputs: a height read from the object's local vertices (1.0 mm
+//! for the rotated box, i.e. 5 tops instead of 10) and a plan offset by the
+//! translation amount instead of bed-relative.
+//!
+//! Verification: `cargo test -p slicer-runtime --test unit -- transformed_model_world_z_tdd::`
 
 #![allow(missing_docs)]
 
-use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use slicer_ir::{
-    ActiveRegion, BoundingBox3, ConfigValue, ConfigView, GlobalLayer, IndexedTriangleSet,
-    LayerPlanIR, MeshIR, ObjectConfig, ObjectLayerRef, ObjectMesh, Point3, ResolvedConfig, SemVer,
-    Transform3d,
+    BoundingBox3, ConfigValue, IndexedTriangleSet, MeshIR, ObjectMesh, Point3, Transform3d,
 };
-use slicer_runtime::{
-    execute_prepass_with_builtins, Blackboard, CompiledModule, CompiledModuleBuilder,
-    CompiledModuleLive, CompiledStage, ExecutionModuleBinding, ExecutionPlan, IrAccessMask,
-    LoadedModuleBuilder, PrepassRunnerError, PrepassStageInput, PrepassStageOutput,
-    PrepassStageRunner, WasmArtifactMetadata,
-};
+use slicer_model_io::loader::object_world_z_extent;
+use slicer_runtime::run::prepare_prepass_context;
 
-// ============================================================================
-// Test: non-identity transform produces world-space global_layers Z
-// ============================================================================
+const ROTATED_ID: &str = "rotated-box";
+const IDENTITY_ID: &str = "identity-cube";
+const TRANSLATED_ID: &str = "translated-cube";
+const TRANSLATION_Z: f64 = 5.0;
 
-/// A unit cube (vertices at 0/1 on each axis) rotated 90Â° around the X axis.
-///
-/// Object-local Z = [0, 1].  After a 90Â° X rotation (column-major matrix):
-///   world_z = -object_y
-/// so the cube's world Z = [-1, 0].
-///
-/// global_layers Z values below must all fall within [-1, 0].
+/// Ten tops for the rotated box: world Z height 2.0 at
+/// `first_layer_height = layer_height = 0.2`.
+const ROTATED_TOPS: [f32; 10] = [0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0];
+/// Five tops for a 1 mm object at the same layer heights.
+const UNIT_CUBE_TOPS: [f32; 5] = [0.2, 0.4, 0.6, 0.8, 1.0];
+
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .canonicalize()
+        .expect("workspace root must resolve")
+}
+
+fn core_modules_dir() -> PathBuf {
+    workspace_root().join("modules").join("core-modules")
+}
+
+fn global_config() -> HashMap<String, ConfigValue> {
+    HashMap::from([
+        ("layer_height".to_string(), ConfigValue::Float(0.2)),
+        (
+            "initial_layer_print_height".to_string(),
+            ConfigValue::Float(0.2),
+        ),
+        ("nozzle_diameter".to_string(), ConfigValue::Float(0.4)),
+        ("line_width".to_string(), ConfigValue::Float(0.4)),
+        (
+            "wall_generator".to_string(),
+            ConfigValue::String("classic".to_string()),
+        ),
+        ("enable_support".to_string(), ConfigValue::Bool(false)),
+        ("sparse_infill_density".to_string(), ConfigValue::Float(0.2)),
+    ])
+}
+
+/// Builds a one-object `MeshIR` whose `world_z_extent` is computed the way the
+/// loader computes it, and asserts the literal extent as a precondition.
+fn transformed_mesh(
+    id: &str,
+    mesh: IndexedTriangleSet,
+    matrix: [f64; 16],
+    expected_extent: Option<(f32, f32)>,
+) -> Arc<MeshIR> {
+    let object = ObjectMesh {
+        id: id.to_string(),
+        mesh,
+        transform: Transform3d { matrix },
+        ..Default::default()
+    };
+    let extent = object_world_z_extent(&object);
+    assert_eq!(
+        extent, expected_extent,
+        "precondition: {id} must have the literal world Z extent"
+    );
+
+    Arc::new(MeshIR {
+        objects: vec![ObjectMesh {
+            world_z_extent: extent,
+            ..object
+        }],
+        build_volume: BoundingBox3 {
+            min: Point3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            max: Point3 {
+                x: 200.0,
+                y: 200.0,
+                z: 200.0,
+            },
+        },
+        ..Default::default()
+    })
+}
+
+/// The production planner's global layer tops for `mesh`, in Z order.
+fn planned_tops(mesh: Arc<MeshIR>) -> Vec<f32> {
+    let context = prepare_prepass_context(
+        mesh,
+        global_config(),
+        Vec::new(),
+        &[core_modules_dir()],
+        true,
+        false,
+    )
+    .expect("prepare_prepass_context must plan the transformed object");
+    context
+        .plan
+        .global_layers
+        .iter()
+        .map(|layer| layer.z)
+        .collect()
+}
+
+fn assert_literal_schedule(actual: &[f32], expected: &[f32], path: &str) {
+    assert_eq!(
+        actual.len(),
+        expected.len(),
+        "{path}: schedule length must match the literal fixture schedule; \
+         got {actual:?}, expected {expected:?}"
+    );
+    let observed = actual;
+    for (index, (value, expected)) in actual.iter().zip(expected).enumerate() {
+        assert!(
+            (value - expected).abs() < 1.0e-5,
+            "{path}: layer {index} top must be {expected}, got {value} \
+             (full schedule {observed:?})"
+        );
+    }
+}
+
+/// 90° X rotation turns the box's 2 mm local Y extent into the world Z extent
+/// [-2, 0], so the plan must carry ten 0.2 mm tops ending at 2.0.
 #[test]
 fn transformed_model_world_z_through_layer_plan() {
-    let mesh = Arc::new(mesh_with_90deg_x_rotation());
-    let mut blackboard = Blackboard::new(Arc::clone(&mesh), 0);
+    let tops = planned_tops(rotated_box_mesh());
 
-    // Plan: run MeshAnalysis (builtin) + LayerPlanning (scripted stub).
-    let plan = execution_plan_fixture();
-
-    // ScriptedRunner returns a LayerPlanIR whose global_layers Z values are
-    // already in world-space (matching what a real layer-planning module would
-    // compute after reading the transformed mesh).
-    let runner = ScriptedLayerPlanningRunner::new(
-        vec![String::from("com.example.layer-planning")],
-        Ok(PrepassStageOutput::LayerPlan(Arc::new(
-            layer_plan_in_world_space(),
-        ))),
-        Arc::as_ptr(&mesh) as usize,
-    );
-
-    let _audits =
-        execute_prepass_with_builtins(&plan, &mut blackboard, &runner, &Default::default())
-            .expect("prepass should complete without error");
-
-    let layer_plan = blackboard
-        .layer_plan()
-        .expect("LayerPlanIR must be committed after PrePass::LayerPlanning");
-
-    // Verify world-space Z: all layer Z values must fall within the
-    // world-space Z extent of the transformed cube ([-1, 0]).
-    for (i, layer) in layer_plan.global_layers.iter().enumerate() {
-        assert!(
-            layer.z >= -1.0 && layer.z <= 0.0,
-            "global_layers[{i}].z = {} should be in world Z âˆˆ [-1, 0] for 90Â°-rotated cube",
-            layer.z
-        );
-    }
-
-    // Verify the layer plan covers the expected world Z range.
-    let (world_z_min, world_z_max) = layer_plan_world_z_extent(layer_plan.as_ref());
-    assert!(
-        (world_z_min - (-1.0)).abs() < 1e-5,
-        "world Z min should be â‰ˆ -1.0 (got {})",
-        world_z_min
-    );
-    assert!(
-        (world_z_max - 0.0).abs() < 1e-5,
-        "world Z max should be â‰ˆ 0.0 (got {})",
-        world_z_max
-    );
+    assert_literal_schedule(&tops, &ROTATED_TOPS, "rotated box plan");
 }
 
-// ============================================================================
-// Test: identity transform baseline â€” world Z equals object-local Z
-// ============================================================================
-
-/// Regression baseline: when the transform is identity the world Z of the cube
-/// equals its object-local Z = [0, 1].
+/// Baseline: an identity transform plans the cube's own 1 mm height.
 #[test]
 fn identity_transform_world_z_matches_object_local() {
-    let mesh = Arc::new(mesh_with_identity_transform());
-    let mut blackboard = Blackboard::new(Arc::clone(&mesh), 0);
+    let tops = planned_tops(identity_cube_mesh());
 
-    let plan = execution_plan_fixture();
-
-    // LayerPlanIR: world Z = object-local Z = [0, 1] at 0.2 mm quantisation.
-    let world_z_layer_plan = layer_plan_identity_world_z();
-    let runner = ScriptedLayerPlanningRunner::new(
-        vec![String::from("com.example.layer-planning")],
-        Ok(PrepassStageOutput::LayerPlan(Arc::new(world_z_layer_plan))),
-        Arc::as_ptr(&mesh) as usize,
-    );
-
-    let _audits =
-        execute_prepass_with_builtins(&plan, &mut blackboard, &runner, &Default::default())
-            .expect("prepass should complete without error");
-
-    let layer_plan = blackboard
-        .layer_plan()
-        .expect("LayerPlanIR must be committed");
-
-    for (i, layer) in layer_plan.global_layers.iter().enumerate() {
-        assert!(
-            layer.z >= 0.0 && layer.z <= 1.0,
-            "global_layers[{i}].z = {} should be in object-local Z âˆˆ [0, 1] for identity transform",
-            layer.z
-        );
-    }
+    assert_literal_schedule(&tops, &UNIT_CUBE_TOPS, "identity cube plan");
 }
 
-// ============================================================================
-// Test: translation-only transform shifts world Z by translation amount
-// ============================================================================
-
-/// A cube translated by +5.0 mm in Z.  World Z = [5, 6].
+/// A +5 mm Z translation does not move any planned top: both fixtures are
+/// 1 mm tall, so the plans are identical.
 #[test]
-fn translated_model_world_z_offset_correctly() {
-    let mesh = Arc::new(mesh_with_z_translation(5.0));
-    let mut blackboard = Blackboard::new(Arc::clone(&mesh), 0);
+fn translated_model_plan_is_translation_invariant() {
+    let identity_tops = planned_tops(identity_cube_mesh());
+    let translated_tops = planned_tops(translated_cube_mesh());
 
-    let plan = execution_plan_fixture();
-
-    let world_z_layer_plan = layer_plan_for_translated_mesh(5.0);
-    let runner = ScriptedLayerPlanningRunner::new(
-        vec![String::from("com.example.layer-planning")],
-        Ok(PrepassStageOutput::LayerPlan(Arc::new(world_z_layer_plan))),
-        Arc::as_ptr(&mesh) as usize,
+    assert_literal_schedule(&translated_tops, &UNIT_CUBE_TOPS, "translated cube plan");
+    assert_eq!(
+        translated_tops, identity_tops,
+        "a pure Z translation must not change the bed-relative schedule"
     );
-
-    let _audits =
-        execute_prepass_with_builtins(&plan, &mut blackboard, &runner, &Default::default())
-            .expect("prepass should complete without error");
-
-    let layer_plan = blackboard
-        .layer_plan()
-        .expect("LayerPlanIR must be committed");
-
-    for (i, layer) in layer_plan.global_layers.iter().enumerate() {
-        assert!(
-            layer.z >= 5.0 && layer.z <= 6.0,
-            "global_layers[{i}].z = {} should be in world Z âˆˆ [5, 6] for Z-translated cube",
-            layer.z
-        );
-    }
-}
-
-// ============================================================================
-// Scripted runner â€” stubs PrePass::LayerPlanning module
-// ============================================================================
-
-struct ScriptedLayerPlanningRunner {
-    expected_mesh_ptr: usize,
-    scripted: HashMap<String, Result<PrepassStageOutput, PrepassRunnerError>>,
-    observed: RefCell<Vec<String>>,
-    expected_order: Vec<String>,
-}
-
-impl ScriptedLayerPlanningRunner {
-    fn new(
-        expected_order: Vec<String>,
-        outcome: Result<PrepassStageOutput, PrepassRunnerError>,
-        expected_mesh_ptr: usize,
-    ) -> Self {
-        let mut scripted = HashMap::new();
-        scripted.insert(String::from("com.example.layer-planning"), outcome);
-        Self {
-            expected_mesh_ptr,
-            scripted,
-            observed: RefCell::new(Vec::new()),
-            expected_order,
-        }
-    }
-}
-
-impl PrepassStageRunner for ScriptedLayerPlanningRunner {
-    fn run_stage(
-        &self,
-        _stage_id: &String,
-        module: &CompiledModuleLive<'_>,
-        input: PrepassStageInput<'_>,
-    ) -> Result<PrepassStageOutput, PrepassRunnerError> {
-        let observed_mesh_ptr = Arc::as_ptr(&input.mesh) as usize;
-        if self.expected_mesh_ptr != 0 {
-            assert_eq!(
-                observed_mesh_ptr, self.expected_mesh_ptr,
-                "ScriptedRunner should receive the same mesh pointer"
-            );
-        }
-
-        let mut observed = self.observed.borrow_mut();
-        let next_index = observed.len();
-        if let Some(expected_module_id) = self.expected_order.get(next_index) {
-            assert_eq!(module.module_id.as_str(), expected_module_id.as_str());
-        }
-        observed.push(module.module_id.to_string());
-        drop(observed);
-
-        self.scripted
-            .get(module.module_id.as_str())
-            .cloned()
-            .expect("ScriptedLayerPlanningRunner must define outcome for every module")
-    }
-}
-
-// ============================================================================
-// Execution plan fixture
-// ============================================================================
-
-fn execution_plan_fixture() -> ExecutionPlan {
-    // exhaustive: ExecutionPlan transform fixture defines all execution-plan fields.
-    ExecutionPlan {
-        prepass_stages: vec![CompiledStage {
-            stage_id: String::from("PrePass::LayerPlanning"),
-            modules: vec![compiled_layer_planning_module()],
-        }],
-        per_layer_stages: Vec::new(),
-        layer_finalization_stage: None,
-        postpass_stages: Vec::new(),
-        global_layers: Arc::new(vec![]),
-        region_plans: Arc::new(HashMap::new()),
-        module_region_index: HashMap::new(),
-        aggregated_region_split: BTreeMap::new(),
-    }
-}
-
-fn compiled_layer_planning_module() -> CompiledModule {
-    let loaded = loaded_layer_planning_module();
-    let _instance_pool = Arc::new(
-        slicer_runtime::build_wasm_instance_pool(
-            loaded.id(),
-            loaded.stage(),
-            loaded.layer_parallel_safe(),
-            1,
-            WasmArtifactMetadata {
-                uses_shared_memory: false,
-            },
-        )
-        .expect("fixture module should build a pool"),
+    assert!(
+        translated_tops.iter().all(|z| *z < TRANSLATION_Z as f32),
+        "no planned top may sit at the translated object's world Z (>= {TRANSLATION_Z}); \
+         got {translated_tops:?}"
     );
-
-    let binding = ExecutionModuleBinding {
-        module: loaded,
-        config_view: Arc::new(ConfigView::from_map(HashMap::from([(
-            String::from("fixture.enabled"),
-            ConfigValue::Bool(true),
-        )]))),
-    };
-
-    CompiledModuleBuilder::new(binding.module.id().to_string())
-        .ir_read_mask(IrAccessMask {
-            paths: binding.module.ir_reads().to_vec(),
-        })
-        .ir_write_mask(IrAccessMask {
-            paths: binding.module.ir_writes().to_vec(),
-        })
-        .config_view(Arc::clone(&binding.config_view))
-        .build()
 }
 
-fn loaded_layer_planning_module() -> slicer_runtime::LoadedModule {
-    LoadedModuleBuilder::new(
-        "com.example.layer-planning",
-        semver(1, 0, 0),
-        "PrePass::LayerPlanning",
-        slicer_schema::TIER_PREPASS,
-        std::path::PathBuf::from("fixtures/com.example.layer-planning.wasm"),
-    )
-    .ir_reads(vec![
-        String::from("MeshIR.objects"),
-        String::from("SurfaceClassificationIR.per_object"),
-    ])
-    .ir_writes(vec![String::from("LayerPlanIR.global_layers")])
-    .min_host_version(semver(0, 1, 0))
-    .min_ir_schema(semver(1, 0, 0))
-    .max_ir_schema(semver(2, 0, 0))
-    .build()
+fn identity_matrix() -> [f64; 16] {
+    [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]
 }
 
-// ============================================================================
-// Mesh fixtures
-// ============================================================================
-
-/// A unit cube with a 90-degree rotation around the X axis.
-///
-/// Object-local vertices: (0,0,0)..(1,1,1)
-/// Transform: 90Â° around X axis (column-major).
-///   world_z = -object_y  (so z=[0,1] â†’ z=[-1,0])
-/// Build volume is expanded to accommodate the world-space extent.
-fn mesh_with_90deg_x_rotation() -> MeshIR {
-    // 90Â° around X: column-major 4x4 matrix:
-    //   [1,  0,  0, 0]
-    //   [0,  0, -1, 0]   â† Y column becomes -Z output
-    //   [0,  1,  0, 0]   â† Z column becomes +Y output
-    //   [0,  0,  0, 1]
-    let rot90_x = [
-        1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
-    ];
-
-    MeshIR {
-        schema_version: semver(1, 0, 0),
-        objects: vec![{
-            // exhaustive: ObjectMesh transform fixture defines all mesh fields.
-            ObjectMesh {
-                id: String::from("rotated-cube"),
-                mesh: unit_cube_its(),
-                transform: Transform3d { matrix: rot90_x },
-                config: ObjectConfig {
-                    data: HashMap::new(),
-                },
-                modifier_volumes: Vec::new(),
-                paint_data: None,
-                world_z_extent: Some((-1.0, 0.0)),
-            }
-        }],
-        build_volume: BoundingBox3 {
-            // After 90Â° X rotation: world X=[0,1], Y=[0,1], Z=[-1,0]
-            min: Point3 {
-                x: 0.0,
-                y: 0.0,
-                z: -1.0,
-            },
-            max: Point3 {
-                x: 1.0,
-                y: 1.0,
-                z: 0.0,
-            },
-        },
-    }
-}
-
-fn mesh_with_identity_transform() -> MeshIR {
-    MeshIR {
-        schema_version: semver(1, 0, 0),
-        objects: vec![{
-            // exhaustive: ObjectMesh transform fixture defines all mesh fields.
-            ObjectMesh {
-                id: String::from("identity-cube"),
-                mesh: unit_cube_its(),
-                transform: identity_transform(),
-                config: ObjectConfig {
-                    data: HashMap::new(),
-                },
-                modifier_volumes: Vec::new(),
-                paint_data: None,
-                world_z_extent: Some((0.0, 1.0)),
-            }
-        }],
-        build_volume: BoundingBox3 {
-            min: Point3 {
-                x: 0.0,
-                y: 0.0,
-                z: 0.0,
-            },
-            max: Point3 {
-                x: 1.0,
-                y: 1.0,
-                z: 1.0,
-            },
-        },
-    }
-}
-
-fn mesh_with_z_translation(tz: f64) -> MeshIR {
-    let mut matrix = identity_transform().matrix;
+fn z_translation_matrix(tz: f64) -> [f64; 16] {
+    let mut matrix = identity_matrix();
+    // Column-major: index 14 is the Z translation (col 3, row 2).
     matrix[14] = tz;
-    MeshIR {
-        schema_version: semver(1, 0, 0),
-        objects: vec![{
-            // exhaustive: ObjectMesh transform fixture defines all mesh fields.
-            ObjectMesh {
-                id: String::from("translated-cube"),
-                mesh: unit_cube_its(),
-                transform: Transform3d { matrix },
-                config: ObjectConfig {
-                    data: HashMap::new(),
-                },
-                modifier_volumes: Vec::new(),
-                paint_data: None,
-                world_z_extent: Some((tz as f32, (tz + 1.0) as f32)),
-            }
-        }],
-        build_volume: BoundingBox3 {
-            min: Point3 {
-                x: 0.0,
-                y: 0.0,
-                z: tz as f32,
-            },
-            max: Point3 {
-                x: 1.0,
-                y: 1.0,
-                z: (1.0 + tz) as f32,
-            },
-        },
-    }
+    matrix
 }
 
-/// Standard unit-cube IndexedTriangleSet (12 triangles, 8 vertices).
-fn unit_cube_its() -> IndexedTriangleSet {
+/// 90° about X, column-major: local Y maps to world -Z and local Z to world +Y.
+fn rot90_x_matrix() -> [f64; 16] {
+    [
+        1.0, 0.0, 0.0, 0.0, // X column
+        0.0, 0.0, -1.0, 0.0, // Y column becomes -Z
+        0.0, 1.0, 0.0, 0.0, // Z column becomes +Y
+        0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+fn rotated_box_mesh() -> Arc<MeshIR> {
+    transformed_mesh(
+        ROTATED_ID,
+        box_its(1.0, 2.0, 1.0),
+        rot90_x_matrix(),
+        Some((-2.0, 0.0)),
+    )
+}
+
+fn identity_cube_mesh() -> Arc<MeshIR> {
+    transformed_mesh(
+        IDENTITY_ID,
+        unit_cube_its(),
+        identity_matrix(),
+        Some((0.0, 1.0)),
+    )
+}
+
+fn translated_cube_mesh() -> Arc<MeshIR> {
+    transformed_mesh(
+        TRANSLATED_ID,
+        unit_cube_its(),
+        z_translation_matrix(TRANSLATION_Z),
+        Some((5.0, 6.0)),
+    )
+}
+
+/// Axis-aligned closed box with one corner at the origin and extents
+/// `(x, y, z)`: 8 vertices, 12 triangles.
+fn box_its(x: f32, y: f32, z: f32) -> IndexedTriangleSet {
     IndexedTriangleSet {
         vertices: vec![
             Point3 {
@@ -423,266 +242,25 @@ fn unit_cube_its() -> IndexedTriangleSet {
                 y: 0.0,
                 z: 0.0,
             },
-            Point3 {
-                x: 1.0,
-                y: 0.0,
-                z: 0.0,
-            },
-            Point3 {
-                x: 1.0,
-                y: 1.0,
-                z: 0.0,
-            },
-            Point3 {
-                x: 0.0,
-                y: 1.0,
-                z: 0.0,
-            },
-            Point3 {
-                x: 0.0,
-                y: 0.0,
-                z: 1.0,
-            },
-            Point3 {
-                x: 1.0,
-                y: 0.0,
-                z: 1.0,
-            },
-            Point3 {
-                x: 1.0,
-                y: 1.0,
-                z: 1.0,
-            },
-            Point3 {
-                x: 0.0,
-                y: 1.0,
-                z: 1.0,
-            },
+            Point3 { x, y: 0.0, z: 0.0 },
+            Point3 { x, y, z: 0.0 },
+            Point3 { x: 0.0, y, z: 0.0 },
+            Point3 { x: 0.0, y: 0.0, z },
+            Point3 { x, y: 0.0, z },
+            Point3 { x, y, z },
+            Point3 { x: 0.0, y, z },
         ],
         indices: vec![
             0, 2, 1, 0, 3, 2, // -Z
             4, 5, 6, 4, 6, 7, // +Z
             0, 1, 5, 0, 5, 4, // -Y
-            2, 6, 5, 2, 5, 3, // +Y
+            2, 3, 7, 2, 7, 6, // +Y
             0, 4, 7, 0, 7, 3, // -X
             1, 2, 6, 1, 6, 5, // +X
         ],
     }
 }
 
-// ============================================================================
-// LayerPlanIR fixtures â€” all Z values are world-space
-// ============================================================================
-
-/// LayerPlanIR for the 90Â°-rotated cube with world Z âˆˆ [-1, 0].
-/// Layer height 0.2 mm â†’ 5 sync layers.
-fn layer_plan_in_world_space() -> LayerPlanIR {
-    let layer_height = 0.2;
-    let world_z_min = -1.0_f32;
-    let world_z_max = 0.0_f32;
-
-    // Quantise from world_z_min to world_z_max in 0.2 mm steps.
-    let mut z = world_z_min;
-    let mut global_layers = Vec::new();
-    let mut idx = 0u32;
-    while z <= world_z_max + 1e-6 {
-        // exhaustive: GlobalLayer transform fixture explicitly defines every field.
-        global_layers.push(GlobalLayer {
-            index: idx,
-            z,
-            active_regions: vec![{
-                // exhaustive: ActiveRegion transform fixture explicitly defines every field.
-                ActiveRegion {
-                    object_id: String::from("rotated-cube"),
-                    region_id: 0,
-                    resolved_config: default_resolved(layer_height),
-                    effective_layer_height: layer_height,
-                    nonplanar_shell: None,
-                    is_catchup_layer: false,
-                    catchup_z_bottom: z - layer_height,
-                    tool_index: 0,
-                }
-            }],
-            has_nonplanar: false,
-            is_sync_layer: true,
-            is_raft: false,
-        });
-        z += layer_height;
-        idx += 1;
-    }
-
-    let object_participation: HashMap<String, Vec<ObjectLayerRef>> = HashMap::from([(
-        String::from("rotated-cube"),
-        (0..global_layers.len() as u32)
-            .map(|i| ObjectLayerRef {
-                local_layer_index: i,
-                global_layer_index: i,
-                effective_layer_height: layer_height,
-            })
-            .collect(),
-    )]);
-
-    LayerPlanIR {
-        schema_version: semver(1, 0, 0),
-        global_layers,
-        object_participation,
-    }
-}
-
-/// LayerPlanIR for identity-transform cube with world Z âˆˆ [0, 1].
-fn layer_plan_identity_world_z() -> LayerPlanIR {
-    let layer_height = 0.2;
-    let world_z_min = 0.0_f32;
-    let world_z_max = 1.0_f32;
-
-    let mut z = world_z_min;
-    let mut global_layers = Vec::new();
-    let mut idx = 0u32;
-    while z <= world_z_max + 1e-6 {
-        // exhaustive: GlobalLayer transform fixture explicitly defines every field.
-        global_layers.push(GlobalLayer {
-            index: idx,
-            z,
-            active_regions: vec![{
-                // exhaustive: ActiveRegion transform fixture explicitly defines every field.
-                ActiveRegion {
-                    object_id: String::from("identity-cube"),
-                    region_id: 0,
-                    resolved_config: default_resolved(layer_height),
-                    effective_layer_height: layer_height,
-                    nonplanar_shell: None,
-                    is_catchup_layer: false,
-                    catchup_z_bottom: z - layer_height,
-                    tool_index: 0,
-                }
-            }],
-            has_nonplanar: false,
-            is_sync_layer: true,
-            is_raft: false,
-        });
-        z += layer_height;
-        idx += 1;
-    }
-
-    let object_participation: HashMap<String, Vec<ObjectLayerRef>> = HashMap::from([(
-        String::from("identity-cube"),
-        (0..global_layers.len() as u32)
-            .map(|i| ObjectLayerRef {
-                local_layer_index: i,
-                global_layer_index: i,
-                effective_layer_height: layer_height,
-            })
-            .collect(),
-    )]);
-
-    LayerPlanIR {
-        schema_version: semver(1, 0, 0),
-        global_layers,
-        object_participation,
-    }
-}
-
-/// LayerPlanIR for a cube translated by `tz` world units.
-/// World Z = [tz, tz+1], layer height 0.2 mm.
-fn layer_plan_for_translated_mesh(tz: f64) -> LayerPlanIR {
-    let layer_height = 0.2;
-    let world_z_min = tz as f32;
-    let world_z_max = (tz + 1.0) as f32;
-
-    let mut z = world_z_min;
-    let mut global_layers = Vec::new();
-    let mut idx = 0u32;
-    while z <= world_z_max + 1e-6 {
-        // exhaustive: GlobalLayer transform fixture explicitly defines every field.
-        global_layers.push(GlobalLayer {
-            index: idx,
-            z,
-            active_regions: vec![{
-                // exhaustive: ActiveRegion transform fixture explicitly defines every field.
-                ActiveRegion {
-                    object_id: String::from("translated-cube"),
-                    region_id: 0,
-                    resolved_config: default_resolved(layer_height),
-                    effective_layer_height: layer_height,
-                    nonplanar_shell: None,
-                    is_catchup_layer: false,
-                    catchup_z_bottom: z - layer_height,
-                    tool_index: 0,
-                }
-            }],
-            has_nonplanar: false,
-            is_sync_layer: true,
-            is_raft: false,
-        });
-        z += layer_height;
-        idx += 1;
-    }
-
-    let object_participation: HashMap<String, Vec<ObjectLayerRef>> = HashMap::from([(
-        String::from("translated-cube"),
-        (0..global_layers.len() as u32)
-            .map(|i| ObjectLayerRef {
-                local_layer_index: i,
-                global_layer_index: i,
-                effective_layer_height: layer_height,
-            })
-            .collect(),
-    )]);
-
-    LayerPlanIR {
-        schema_version: semver(1, 0, 0),
-        global_layers,
-        object_participation,
-    }
-}
-
-// ============================================================================
-// ResolvedConfig helper
-// ============================================================================
-
-fn default_resolved(layer_height: f32) -> ResolvedConfig {
-    ResolvedConfig {
-        layer_height: layer_height as f64,
-        initial_layer_print_height: layer_height as f64,
-        ..ResolvedConfig::default()
-    }
-}
-
-// ============================================================================
-// LayerPlanIR helpers (standalone â€” impl block outside crate not allowed)
-// ============================================================================
-
-/// Returns the (world_z_min, world_z_max) across all global layers.
-fn layer_plan_world_z_extent(layer_plan: &LayerPlanIR) -> (f32, f32) {
-    let z_min = layer_plan
-        .global_layers
-        .iter()
-        .map(|l| l.z)
-        .fold(f32::INFINITY, f32::min);
-    let z_max = layer_plan
-        .global_layers
-        .iter()
-        .map(|l| l.z)
-        .fold(f32::NEG_INFINITY, f32::max);
-    (z_min, z_max)
-}
-
-// ============================================================================
-// Shared helpers
-// ============================================================================
-
-fn identity_transform() -> Transform3d {
-    Transform3d {
-        matrix: [
-            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
-        ],
-    }
-}
-
-fn semver(major: u32, minor: u32, patch: u32) -> SemVer {
-    SemVer {
-        major,
-        minor,
-        patch,
-    }
+fn unit_cube_its() -> IndexedTriangleSet {
+    box_its(1.0, 1.0, 1.0)
 }

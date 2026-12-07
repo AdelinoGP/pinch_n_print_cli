@@ -47,37 +47,59 @@ fn structural_points(entry: &SupportPlanEntry) -> impl Iterator<Item = &slicer_i
 
 #[test]
 fn support_plan_has_finite_branch_paths() {
-    let ctx = prepare_ctx();
+    let ctx = prepare_tree_ctx();
     let entries = plan_entries(&ctx);
-    assert!(!entries.is_empty());
+    let point_count = entries.iter().flat_map(structural_points).count();
+    assert!(
+        point_count > 0,
+        "tree wedge must plan at least one structural skeleton point"
+    );
     for entry in entries {
         assert!(!entry.family_id.is_empty());
-        for point in structural_points(&entry) {
+        if let Some(skeleton) = entry.skeleton.as_ref() {
+            assert_eq!(
+                skeleton.wall_counts.len(),
+                skeleton.points.len(),
+                "SupportPlanSkeleton requires one wall count per point"
+            );
+        }
+        for point in structural_points(entry) {
             assert!(point.x.is_finite() && point.y.is_finite() && point.z.is_finite());
         }
     }
 }
 
 #[test]
-fn branch_endpoints_are_outside_support_collision_outlines() {
-    let ctx = prepare_tree_ctx();
-    let entries = plan_entries(&ctx);
-    let structural = entries
-        .iter()
-        .filter(|entry| entry.decline_reason.is_none());
-    assert!(structural.clone().next().is_some());
-    for entry in structural {
-        assert!(entry
-            .skeleton
-            .as_ref()
-            .is_some_and(|skeleton| skeleton.points.len() > 1));
-    }
-}
-
-#[test]
 fn branch_points_match_entry_layer_z() {
-    for entry in owned_plan_entries() {
-        assert!(entry.anchor_z.is_positive() || entry.anchor_z == 0);
+    let ctx = prepare_ctx();
+    let entries = plan_entries(&ctx);
+    assert!(
+        !entries.is_empty(),
+        "traditional wedge must plan support entries"
+    );
+    let layer_plan = ctx
+        .blackboard
+        .layer_plan()
+        .expect("layer_plan must be committed");
+    for entry in entries {
+        let layer = layer_plan
+            .global_layers
+            .get(entry.anchor_layer_index as usize)
+            .unwrap_or_else(|| {
+                panic!(
+                    "anchor_layer_index {} is outside the {} global layers",
+                    entry.anchor_layer_index,
+                    layer_plan.global_layers.len()
+                )
+            });
+        assert_eq!(
+            entry.anchor_z,
+            slicer_ir::mm_to_units(layer.z),
+            "entry anchor_z must equal its grid layer z exactly \
+             (anchor_layer_index {}, layer z {} mm)",
+            entry.anchor_layer_index,
+            layer.z
+        );
     }
 }
 
@@ -85,30 +107,47 @@ fn branch_points_match_entry_layer_z() {
 fn overhang_facets_have_wedge_layer_contacts() {
     let ctx = prepare_ctx();
     let entries = plan_entries(&ctx);
-    assert!(entries.iter().any(|entry| {
-        entry
-            .roles
-            .iter()
-            .any(|role| role.role == SupportPlanRole::SupportBody)
-    }));
-}
-
-#[test]
-fn branch_radii_stay_within_current_bounds() {
-    for entry in owned_plan_entries() {
-        for point in structural_points(&entry) {
-            assert!(point.x.is_finite() && point.y.is_finite() && point.z.is_finite());
-        }
-    }
+    assert!(
+        !entries.is_empty(),
+        "traditional wedge must plan support entries"
+    );
+    assert!(
+        entries.iter().any(|entry| !entry.roles.is_empty()),
+        "no planned entry carries any role region"
+    );
+    assert!(
+        entries.iter().any(|entry| entry.roles.iter().any(|role| {
+            role.role == SupportPlanRole::SupportBody
+                && !role.regions.is_empty()
+                && role
+                    .regions
+                    .iter()
+                    .any(|region| region.contour.points.len() >= 3)
+        })),
+        "at least one SupportBody role region must carry a 3+ point contour"
+    );
 }
 
 #[test]
 fn disabled_raft_has_no_negative_entries() {
-    assert!(owned_plan_entries()
-        .iter()
-        .all(|entry| entry.global_layer_index >= 0));
+    let ctx = prepare_ctx();
+    let entries = plan_entries(&ctx);
+    assert!(
+        !entries.is_empty(),
+        "traditional wedge must plan support entries"
+    );
+    assert!(entries.iter().all(|entry| entry.global_layer_index >= 0));
+    assert!(
+        ctx.blackboard
+            .support_plan()
+            .expect("support_plan must be committed")
+            .raft_plan
+            .is_none(),
+        "raft_plan must be absent under the default raft-disabled config"
+    );
 }
 
+// KEEP-review (runtime-planner-fidelity): enable_support=false must commit an explicit empty SupportPlanIR, not a missing plan
 #[test]
 fn support_disabled_produces_explicit_empty_plan() {
     let ctx = support_wedge::prepare_wedge_context(false);
@@ -120,13 +159,7 @@ fn support_disabled_produces_explicit_empty_plan() {
         .is_empty());
 }
 
-#[test]
-fn branch_points_carry_finite_nonnegative_dist_to_top_mm() {
-    let ctx = prepare_ctx();
-    let entries = plan_entries(&ctx);
-    assert!(entries.iter().all(|entry| entry.anchor_z >= 0));
-}
-
+// KEEP-review (runtime-planner-fidelity): support_raft_layers=2 with the density/interface overrides must emit exactly that RaftPlan
 #[test]
 fn enabled_raft_config_is_emitted_as_raft_plan() {
     // The live positive band deliberately overlaps raft/model Z values. This
@@ -154,6 +187,7 @@ fn enabled_raft_config_is_emitted_as_raft_plan() {
     );
 }
 
+// KEEP-review (runtime-planner-fidelity): support_raft_layers=0 must commit a plan with raft_plan == None
 #[test]
 fn disabled_raft_config_has_no_raft_plan() {
     let ctx = support_wedge::prepare_wedge_context_with_overrides(
@@ -164,7 +198,7 @@ fn disabled_raft_config_has_no_raft_plan() {
 }
 
 #[test]
-fn branch_curvature_below_threshold() {
+fn structural_tree_entries_carry_paired_multi_point_skeletons() {
     let entries = owned_tree_plan_entries();
     let structural: Vec<_> = entries
         .iter()
@@ -176,17 +210,31 @@ fn branch_curvature_below_threshold() {
     );
     // Was `map_or(true, ..)`, which passes for every `skeleton: None` entry the
     // traditional planner emits — i.e. it was vacuously green on the old
-    // fixture. Every structural tree entry must actually carry a skeleton.
-    assert!(structural
-        .iter()
-        .all(|entry| entry.skeleton.as_ref().is_some_and(|s| s.points.len() >= 2)));
+    // fixture. Every structural tree entry must actually carry a multi-point
+    // skeleton, and `SupportPlanSkeleton` requires one wall count per point.
+    assert!(structural.iter().all(|entry| entry
+        .skeleton
+        .as_ref()
+        .is_some_and(|s| s.points.len() >= 2 && s.wall_counts.len() == s.points.len())));
 }
 
 #[test]
-fn merge_geometry_symmetric_for_n_branches() {
-    assert!(owned_plan_entries()
-        .iter()
-        .all(|entry| entry.body_ids.iter().all(|id| !id.is_empty())));
+fn every_planned_entry_carries_nonempty_body_ids() {
+    let ctx = prepare_ctx();
+    let entries = plan_entries(&ctx);
+    assert!(
+        !entries.is_empty(),
+        "traditional wedge must plan support entries"
+    );
+    for entry in entries {
+        assert!(
+            !entry.body_ids.is_empty(),
+            "planned entry for object {} region {} layer {} carries no body id",
+            entry.object_id,
+            entry.region_id,
+            entry.global_layer_index
+        );
+    }
 }
 
 #[test]
@@ -195,11 +243,17 @@ fn build_plate_only_emits_no_to_model_branches() {
         true,
         &[("support_on_build_plate_only", ConfigValue::Bool(true))],
     );
-    assert!(plan_entries(&ctx)
+    let entries = plan_entries(&ctx);
+    assert!(
+        !entries.is_empty(),
+        "support_on_build_plate_only must still plan support entries"
+    );
+    assert!(entries
         .iter()
         .all(|entry| entry.decline_reason != Some(SupportPlanDeclineReason::Blocked)));
 }
 
+// KEEP-review (runtime-planner-fidelity): every (object, region, body) support column stays contiguous with single-layer steps and in-lockstep anchors
 #[test]
 fn support_columns_are_contiguous_and_step_down_through_every_layer() {
     let ctx = prepare_ctx();
@@ -245,21 +299,6 @@ fn support_columns_are_contiguous_and_step_down_through_every_layer() {
             );
         }
     }
-}
-
-#[test]
-fn support_branch_widths_widen_monotonically_toward_the_plate() {
-    let entries = owned_tree_plan_entries();
-    let mut structural = entries
-        .iter()
-        .filter(|entry| entry.decline_reason.is_none());
-    assert!(structural.clone().next().is_some());
-    assert!(structural.all(|entry| {
-        entry
-            .skeleton
-            .as_ref()
-            .is_some_and(|skeleton| skeleton.points.len() > 1)
-    }));
 }
 
 /// The model cross-sections the tree planner uses as its collision source,
@@ -423,6 +462,7 @@ fn bed_extent_mm(config: &slicer_ir::ResolvedConfig) -> (f64, f64) {
 ///    with no plate placement, so a canonical standoff necessarily reads as
 ///    negative y. Extent-fit is the tightest bound that is invariant to that
 ///    fixture artefact; it still fails any branch that flies off the plate.
+// KEEP-review (runtime-planner-fidelity): no tree skeleton point may penetrate its own layer's model cross-section, and model+support must fit the bed
 #[test]
 fn support_segments_stay_outside_the_model_and_within_the_build_volume() {
     let ctx = prepare_tree_ctx();
@@ -504,6 +544,7 @@ fn support_segments_stay_outside_the_model_and_within_the_build_volume() {
 /// the layer-0 contour centroid `(27.500, 30.000)` reads a penetration depth of
 /// 2.0 mm, the ladder cap, against a tolerance of 0.0), and one
 /// placed off the plate.
+// KEEP-review (runtime-planner-fidelity): injected in-model and off-bed points must still be flagged by the containment predicates
 #[test]
 fn amended_containment_invariant_still_catches_a_routed_into_model_defect() {
     let ctx = prepare_tree_ctx();
@@ -552,6 +593,7 @@ fn amended_containment_invariant_still_catches_a_routed_into_model_defect() {
     );
 }
 
+// KEEP-review (runtime-planner-fidelity): two runs of the same wedge must produce a byte-identical SupportPlanIR
 #[test]
 fn wedge_support_plan_is_byte_deterministic_across_repeated_runs() {
     let a = owned_plan_entries();

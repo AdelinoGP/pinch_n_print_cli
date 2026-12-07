@@ -306,8 +306,6 @@ pub fn tree_support_family() {
         .paths
         .iter()
         .all(|path| { path.points.len() > 1 && path.role == ExtrusionRole::SupportMaterial }));
-
-    crate::support_disabled_no_output::support_disabled_no_output();
 }
 
 struct CapturingLayerRunner {
