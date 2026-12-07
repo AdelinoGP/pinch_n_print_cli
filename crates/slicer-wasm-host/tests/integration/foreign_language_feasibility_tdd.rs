@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use slicer_wasm_host::host;
 
 #[test]
+// test-quality: opt-in probe — #[ignore] + PNP_FOREIGN_COMPONENT gate; foreign-language feasibility tooling, not correctness coverage
 #[ignore]
 fn foreign_language_text_postprocess_component() {
     let path = std::env::var_os("PNP_FOREIGN_COMPONENT")
@@ -60,6 +61,7 @@ fn foreign_language_text_postprocess_component() {
 }
 
 #[test]
+// test-quality: opt-in probe — #[ignore] + PNP_FOREIGN_COMPONENT gate; foreign-language feasibility tooling, not correctness coverage
 #[ignore]
 fn foreign_language_text_postprocess_perf() {
     let path = std::env::var_os("PNP_FOREIGN_COMPONENT")

@@ -3089,27 +3089,6 @@ pub use crate::marshal::in_::{sliced_region_to_data, sliced_region_to_data_with_
 // Re-exported above via pub(crate) use crate::marshal::leaf::*.
 
 #[cfg(test)]
-mod layer_role_tests {
-    use super::*;
-
-    #[test]
-    fn ir_to_wit_extrusion_role_preserves_reserved_builtin_roles() {
-        assert!(matches!(
-            ir_to_wit_extrusion_role(&slicer_ir::ExtrusionRole::PrimeTower),
-            ExtrusionRole::Custom(tag) if tag == BUILTIN_EXTRUSION_ROLE_PRIME_TOWER_TAG
-        ));
-        assert!(matches!(
-            ir_to_wit_extrusion_role(&slicer_ir::ExtrusionRole::Skirt),
-            ExtrusionRole::Custom(tag) if tag == BUILTIN_EXTRUSION_ROLE_SKIRT_TAG
-        ));
-        assert!(matches!(
-            ir_to_wit_extrusion_role(&slicer_ir::ExtrusionRole::Brim),
-            ExtrusionRole::Custom(tag) if tag == BUILTIN_EXTRUSION_ROLE_BRIM_TAG
-        ));
-    }
-}
-
-#[cfg(test)]
 mod region_origin_tests {
     use super::*;
 

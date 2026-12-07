@@ -1,6 +1,6 @@
 ---
 packet: test-quality-remediation_23_wasm-host
-status: draft
+status: implemented
 backlog_source: docs/specs/test-quality-remediation-plan.md (queue row #23; task ids wasm-host/REG, wasm-host/§2, wasm-host/BRITTLE, wasm-host/CROSS, runtime/RAY relocated)
 ---
 
@@ -128,3 +128,11 @@ none. The edits are test-only and change no IR, WIT, scheduler, manifest, host-s
 
 - [FWD] AC-6 fixture: if `call_run` on the `host::LayerModule` alias needs config keys, follow the grounded classic-perimeters read set in `tests/contract/shared_selection_dispatch_tdd.rs` (`resolved` / `config`); exposing those two helpers `pub(crate)` is in scope. If the guest cannot produce walls from the public `HostExecutionContext` API alone (`push_config_view`, `set_default_config_fields(config_view_to_data(&cfg).fields)`, `push_slice_region` with `sliced_region_to_data` at a z inside the builder envelope (0.0, 1.0), `push_paint_region_layer_view` with `PaintRegionLayerData::default()`, `push_perimeter_output_builder`), record the missing host state as a deviation. Do not weaken AC-6 to `is_ok()`.
 - [FWD] Follow-up, not this packet: after AC-5, `slicer_wasm_host::host::ir_clip_polygons` keeps two test-only callers (`clip_with_empty_clip_set_returns_subject` and `clip_result_changes_when_clip_polygon_moves`) and no production caller. Whether to delete that production pub fn is a production change outside this test-only packet.
+
+## Deviations
+
+- **Baseline re-capture (Step 1).** Authored at `8821b30f`; implemented at `6d100417` with a clean tree and fresh guests (`cargo xtask build-guests --check` exit 0). Re-captured rosters: `contract` 222 (not 197), `integration` 22, `unit` 33, `lib` 104 (not 103). The planned deltas held exactly: contract −10 → 212, integration −2 → 20, unit −6 → 27, lib −1 → 103. `src/host.rs` carried 10 `#[test]` at baseline (not 9); deleting `layer_role_tests` still removed exactly one. Provenance: `target/tqr23-baseline-meta.txt` and `target/tqr23-before-*.log`.
+- **AC-N1 negative control (executed).** Replacing `ctx_with_mesh(..)` in `raycast_z_down_sloped_surface_interpolates_z` with a mesh-less `HostExecutionContextBuilder::new(..).build()` made the test FAIL at `sloped raycast should hit the triangle` (exit 101). Reverting to `ctx_with_mesh` restored `3 passed`. Evidence: `target/test-output-ac-n1.log`.
+- **AC-N2 negative control (executed).** Swapping the `Intersection` and `Difference` expected bounds made `clip_polygons_host_service_maps_each_operation_to_exact_area_and_bounds` FAIL on `Intersection: contour bounds` (actual `(50000, 0, 100000, 100000)` vs swapped `(0, 0, 50000, 100000)`, exit 101). Reverting restored `2 passed`. Evidence: `target/test-output-ac-n2.log`.
+- **AC-6 fixture.** The public host API supplied all state the production guest needed (`push_config_view`, `set_default_config_fields`, `push_slice_region`, `push_paint_region_layer_view`, `push_perimeter_output_builder`); no missing host state and no weakening to `is_ok()`. The guest returned `Ok(Ok(_))` and emitted wall points inside the 10 mm square.
+- **Ledger/docs.** `docs/07_implementation_status.md` has no row for this packet, so there is no docs/07 delta. The plan §7 `wasm-host` row and the `slicer-wasm-host` census key are the program records (AC-9, AC-10).

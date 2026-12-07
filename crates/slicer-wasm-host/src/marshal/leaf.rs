@@ -572,22 +572,40 @@ pub fn convert_postpass_retract_mode(mode: &ppm::RetractMode) -> slicer_ir::Retr
 mod tests {
     use super::*;
 
-    /// Round-trip: IR→WIT→IR must recover PrimeTower and Skirt from their
-    /// Custom builtin tags.  This exercises `ir_to_wit_extrusion_role` (the
-    /// outbound converter) composed with `convert_extrusion_role` (the
-    /// inbound recovering converter).  Expected to PASS even before packet-115
-    /// fixes, because `convert_extrusion_role` already recovers these tags.
+    /// Round-trip: IR→WIT→IR must recover PrimeTower, Skirt, Brim and
+    /// InternalSolidInfill from their Custom builtin tags.  This exercises
+    /// `ir_to_wit_extrusion_role` (the outbound converter) composed with
+    /// `convert_extrusion_role` (the inbound recovering converter).
     #[test]
     fn extrusion_role_round_trip_recovers_builtin_roles() {
-        for role in [
-            slicer_ir::ExtrusionRole::PrimeTower,
-            slicer_ir::ExtrusionRole::Skirt,
+        for (role, tag) in [
+            (
+                slicer_ir::ExtrusionRole::PrimeTower,
+                BUILTIN_EXTRUSION_ROLE_PRIME_TOWER_TAG,
+            ),
+            (
+                slicer_ir::ExtrusionRole::Skirt,
+                BUILTIN_EXTRUSION_ROLE_SKIRT_TAG,
+            ),
+            (
+                slicer_ir::ExtrusionRole::Brim,
+                BUILTIN_EXTRUSION_ROLE_BRIM_TAG,
+            ),
             // RC4/G4: InternalSolidInfill has no dedicated WIT variant; it must
             // survive the boundary via its builtin Custom tag. A regression here
             // would silently turn internal solid shells into outer walls.
-            slicer_ir::ExtrusionRole::InternalSolidInfill,
+            (
+                slicer_ir::ExtrusionRole::InternalSolidInfill,
+                BUILTIN_EXTRUSION_ROLE_INTERNAL_SOLID_TAG,
+            ),
         ] {
             let wit = ir_to_wit_extrusion_role(&role);
+            assert!(
+                matches!(ir_to_wit_extrusion_role(&role), ExtrusionRole::Custom(ref t) if t == tag),
+                "IR role {:?} must map to Custom({:?})",
+                role,
+                tag
+            );
             let recovered = convert_extrusion_role(&wit);
             assert_eq!(
                 recovered, role,

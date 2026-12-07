@@ -1348,6 +1348,10 @@
       "required": []
     },
     {
+      "target": "property_prepass",
+      "required": ["property_testing"]
+    },
+    {
       "target": "raft_plan_read_accessor_tdd",
       "required": []
     },
