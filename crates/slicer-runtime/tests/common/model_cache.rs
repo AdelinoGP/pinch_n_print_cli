@@ -7,9 +7,8 @@
 //! are otherwise parsed once per test that touches them. Sharing the parsed
 //! `MeshIR` across tests in the same process removes that redundant work.
 //!
-//! Failure-asserting tests (e.g. `missing_fixture_returns_error`) MUST NOT
-//! route through this cache — they exercise the loader's error path and need
-//! the real `load_model` invocation.
+//! Failure-asserting tests MUST NOT route through this cache — they exercise
+//! the loader's error path and need the real `load_model` invocation.
 
 #![allow(dead_code)]
 

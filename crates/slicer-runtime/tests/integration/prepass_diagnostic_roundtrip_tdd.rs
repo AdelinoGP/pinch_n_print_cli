@@ -264,6 +264,10 @@ fn base_config() -> HashMap<String, ConfigValue> {
 /// AC-3: The diagnostic guest emits code=99, severity=Warn, layer=Some(-1),
 /// object_id=Some("cube"), message="round-trip". The audit must contain
 /// exactly one record with those five field values.
+///
+/// Its `code == 99` assertion also covers AC-N2: the host enforces no
+/// diagnostic code range, so a code outside the support-planner allocation
+/// convention survives into the audit unchanged.
 #[test]
 fn support_geometry_diagnostic_round_trips() {
     let engine = wasm_cache::shared_engine();
@@ -318,42 +322,5 @@ fn support_geometry_diagnostic_round_trips() {
         d.message, "round-trip",
         "expected message=\"round-trip\"; got {:?}",
         d.message
-    );
-}
-
-/// AC-N2: The same guest emits code=99 outside the support-planner
-/// allocation convention; the host must not enforce a code range.
-#[test]
-fn out_of_range_code_is_captured() {
-    let engine = wasm_cache::shared_engine();
-    let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&engine));
-
-    let config = base_config();
-    let bundle = compile_diagnostic_guest(&engine, config);
-    let (module, wasm_handles) = bundle.into_module_and_handles();
-    let plan = execution_plan_with_support_geometry(module);
-    let mut blackboard = blackboard_with_layer_plan(cube_mesh());
-
-    let audits = execute_prepass_with_builtins(&plan, &mut blackboard, &dispatcher, &wasm_handles)
-        .expect("execute_prepass_with_builtins must succeed");
-
-    assert!(
-        !audits.is_empty(),
-        "expected at least one ModuleAccessAudit; got empty"
-    );
-
-    let audit = &audits[0];
-    let diags = &audit.diagnostics;
-
-    assert!(
-        !diags.is_empty(),
-        "expected at least one diagnostic; got empty"
-    );
-
-    // AC-N2: code=99 must survive (no host range enforcement).
-    assert_eq!(
-        diags[0].code, 99,
-        "expected code=99 to survive; got {}",
-        diags[0].code
     );
 }

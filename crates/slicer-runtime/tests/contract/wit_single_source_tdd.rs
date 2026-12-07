@@ -146,6 +146,7 @@ fn canonical_wit_resolves() {
 /// `extrusion-path-3d` is actually legal; the old phantom used `extrusion-path-3d`
 /// which PASSES validation — the canonical source correctly uses `extrusion-path3d`
 /// (a single segment) to avoid any ambiguity.
+// KEEP-review (runtime-reg-merges): negative control for canonical_wit_resolves; without it wit_parser rejecting `3d-extrusion-path` is unobserved.
 #[test]
 fn illegal_label_rejected() {
     // A label whose FIRST segment starts with a digit — definitively illegal WIT.

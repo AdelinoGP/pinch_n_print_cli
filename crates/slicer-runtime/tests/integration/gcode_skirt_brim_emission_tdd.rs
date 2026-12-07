@@ -281,20 +281,3 @@ fn skirt_then_brim_emits_both_labels() {
         gcode
     );
 }
-
-/// Negative: a raw model layer (no skirt entity injected) must contain zero
-/// ";TYPE:Skirt" blocks — validates the negative detection logic.
-#[test]
-fn rejects_no_skirt_when_required() {
-    let layers = vec![make_layer(vec![outer_wall_entity()])];
-    let gcode = emit_gcode(layers);
-
-    let count = gcode.matches(";TYPE:Skirt").count();
-    assert!(
-        count == 0,
-        "a raw model G-code (no skirt entity) must contain zero ';TYPE:Skirt' blocks; \
-         found {} — the negative detection logic would be broken\nG-code:\n{}",
-        count,
-        gcode
-    );
-}

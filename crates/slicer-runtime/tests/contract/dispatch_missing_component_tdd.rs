@@ -19,7 +19,11 @@ fn missing_component_is_fatal_for_all_five_stages() {
     );
 
     let mut fixture = for_stage("Layer::Infill").no_wasm().build();
-    let layer = slicer_ir::GlobalLayer::default();
+    let layer = slicer_ir::GlobalLayer {
+        index: 0,
+        z: 0.2,
+        ..Default::default()
+    };
     let result = fixture.run_layer(&layer);
     let Err(slicer_ir::LayerStageError::FatalModule { message, .. }) = result else {
         panic!("missing layer component was not fatal: {result:?}");

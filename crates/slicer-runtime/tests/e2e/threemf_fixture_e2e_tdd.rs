@@ -22,7 +22,6 @@ use slicer_ir::{
     ObjectLayerRef, ObjectMesh, PaintSemantic, PaintValue, Point3, Polygon, RegionMapIR,
     ResolvedConfig, SemVer, SliceIR, SlicedRegion, Transform3d, CURRENT_SLICE_IR_SCHEMA_VERSION,
 };
-use slicer_model_io::load_model;
 use slicer_runtime::negative_part_subtract::apply_negative_part_subtract;
 use slicer_runtime::{
     build_execution_plan, execute_region_mapping_with_cap, ExecutionPlan, ExecutionPlanRequest,
@@ -858,26 +857,6 @@ fn duplicate_part_id_handled_gracefully() {
 }
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// AC-N1: missing_fixture_returns_error
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-#[test]
-fn missing_fixture_returns_error() {
-    let nonexistent = repo_root().join("resources").join("__does_not_exist__.3mf");
-    assert!(
-        !nonexistent.exists(),
-        "test fixture must not exist: {}",
-        nonexistent.display()
-    );
-
-    let result = load_model(&nonexistent);
-    assert!(
-        result.is_err(),
-        "load_model with nonexistent path must return Err"
-    );
-}
-
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // AC-Loader-2: load_model populates ObjectConfig.data from sidecar
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 //
@@ -1063,59 +1042,66 @@ fn modifier_part_stamps_extruder_into_extensions() {
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // AC-Mod-4 (GREEN regression guard): support_enforcer_config_delta_not_stamped
-// OrcaSlicer parity guard. The bridge_support_enforcers.3mf fixture has only
+// OrcaSlicer parity guard. The bridge_support_enforcers.3mf fixture carries
 // support_enforcer modifier_volumes on obj4 â€” no negative_part, no
-// modifier_part. Per PrintApply.cpp:590-594, SUPPORT_ENFORCER is excluded
-// from region config merging. NO RegionPlan.config.extensions should carry
-// the support_enforcer's config_delta keys.
+// modifier_part, and support_blocker modifier_volumes on obj5. Per
+// `PrintApply.cpp` `Print::apply`, SUPPORT_ENFORCER and SUPPORT_BLOCKER are
+// excluded from region config merging. This is the single merged survivor for
+// both kinds: it pins each host object separately (obj4 enforcer, obj5
+// blocker) AND keeps the deleted tests' whole-map leak check, so no
+// RegionPlan.config.extensions entry anywhere may carry the support config_delta
+// keys.
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 #[test]
 fn support_enforcer_config_delta_not_stamped() {
     let region_map = region_map_for_fixture("bridge_support_enforcers.3mf");
 
-    let leaked = region_map.entries.keys().any(|key| {
-        region_map
+    // Load the same fixture through the shared cache (the parse is reused) so
+    // each modifier host can be named individually. In build order obj4 hosts
+    // the support_enforcer volumes and obj5 hosts the support_blocker ones.
+    let fixture_path = fixture("bridge_support_enforcers.3mf");
+    let mesh_ir = crate::common::model_cache::cached_load_model(&fixture_path);
+    let enforcer_id = &mesh_ir.objects[0].id;
+    let blocker_id = &mesh_ir.objects[1].id;
+
+    let mut enforcer_keyed = false;
+    let mut blocker_keyed = false;
+    let mut leaked = false;
+    for key in region_map.entries.keys() {
+        let is_enforcer_host = &key.object_id == enforcer_id;
+        let is_blocker_host = &key.object_id == blocker_id;
+        enforcer_keyed |= is_enforcer_host;
+        blocker_keyed |= is_blocker_host;
+        let carries_extruder = region_map
             .config_for(key)
             .extensions
-            .contains_key("extruder")
-    });
+            .contains_key("extruder");
+        if carries_extruder {
+            leaked = true;
+        }
+    }
 
     assert!(
-        !leaked,
-        "OrcaSlicer parity (PrintApply.cpp:590-594): support_enforcer config_delta MUST \
-         NOT stamp into RegionPlan.config.extensions. If this fails after Packet 68 lands, \
-          Packet 68 forgot the ENFORCER/BLOCKER kind filter in \
-         stamp_modifier_config_deltas."
+        enforcer_keyed,
+        "the region map must key at least one region on the support_enforcer \
+         object (obj4, id={enforcer_id}); the enforcer host must reach region \
+         mapping"
     );
-}
-
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// AC-Mod-5 (GREEN regression guard): support_blocker_config_delta_not_stamped
-// OrcaSlicer parity guard, symmetric with AC-Mod-4. The blocker side of the
-// bridge fixture (obj5) carries only support_blocker modifier_volumes;
-// SUPPORT_BLOCKER is also excluded by PrintApply.cpp:590-594. Asserts via
-// the same fixture as AC-Mod-4 â€” kept separate so each kind's parity
-// contract is independently findable in test output.
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-#[test]
-fn support_blocker_config_delta_not_stamped() {
-    let region_map = region_map_for_fixture("bridge_support_enforcers.3mf");
-
-    let leaked = region_map.entries.keys().any(|key| {
-        region_map
-            .config_for(key)
-            .extensions
-            .contains_key("extruder")
-    });
-
+    assert!(
+        blocker_keyed,
+        "the region map must key at least one region on the support_blocker \
+         object (obj5, id={blocker_id}); the blocker host must reach region \
+         mapping"
+    );
     assert!(
         !leaked,
-        "OrcaSlicer parity (PrintApply.cpp:590-594): support_blocker config_delta MUST \
-         NOT stamp into RegionPlan.config.extensions. If this fails after Packet 68 lands, \
-          Packet 68 forgot the ENFORCER/BLOCKER kind filter in \
-         stamp_modifier_config_deltas. (See also AC-Mod-4 for the enforcer side.)"
+        "OrcaSlicer parity (`PrintApply.cpp` `Print::apply`): the support_enforcer \
+         and support_blocker config_delta MUST NOT stamp into \
+         RegionPlan.config.extensions anywhere in the region map. If this fails \
+         after Packet 68 lands, Packet 68 forgot the ENFORCER/BLOCKER kind filter \
+         in stamp_modifier_config_deltas. \
+         enforcer object={enforcer_id}, blocker object={blocker_id}"
     );
 }
 

@@ -527,6 +527,7 @@ fn same_family_union() {
     assert_eq!(routing[0].demand_id, "tree-demand");
 }
 
+// KEEP-review (runtime-reg-merges): pins same-object, same-layer scope; the two-object case is owned by support_cross_family_scope_tdd::different_objects_choosing_different_families_both_survive_xy_overlap (crates/slicer-wasm-host/tests/unit/support_cross_family_scope_tdd.rs).
 #[test]
 fn cross_family_body_overlap() {
     let (overlap, diagnostics) = aggregate(vec![

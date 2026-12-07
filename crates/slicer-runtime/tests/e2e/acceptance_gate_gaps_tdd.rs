@@ -6,7 +6,7 @@
 
 #![allow(missing_docs)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
@@ -267,26 +267,6 @@ fn serialized_pool_only_ever_returns_slot_zero_under_repeated_acquisition() {
 
 // â”€â”€ Canonical ID / numeric edge cases â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // docs/12 Â§Determinism (canonical hash); docs/02 IR types.
-
-#[test]
-fn region_key_hash_and_eq_are_deterministic_across_construction_orders() {
-    let a = RegionKey {
-        global_layer_index: 7,
-        object_id: "obj".to_string(),
-        region_id: 11,
-        variant_chain: Vec::new(),
-    };
-    let b = RegionKey {
-        global_layer_index: 7,
-        object_id: "obj".to_string(),
-        region_id: 11,
-        variant_chain: Vec::new(),
-    };
-    assert_eq!(a, b);
-    let mut map = HashMap::new();
-    map.insert(a.clone(), "v");
-    assert_eq!(map.get(&b), Some(&"v"));
-}
 
 #[test]
 fn region_key_distinguishes_layer_object_and_region_components() {

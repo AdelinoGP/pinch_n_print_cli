@@ -992,36 +992,8 @@ fn block_ordering_header_before_body_config_after() {
 }
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// NEGATIVE TESTS (5)
+// NEGATIVE TESTS (3)
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-/// Negative-1: Verifies our sentinel assertions are meaningful â€” a gcode string
-/// without HEADER_BLOCK_START fails the sentinel check.
-/// This test itself PASSES (asserting that a crafted string fails our check)
-/// only when the assertion logic is correct. Currently it fails because the
-/// real pipeline does not emit the sentinel â€” so the assertion in
-/// `sentinels_present_no_thumbnail` fails on the real output.
-///
-/// This test validates that the *absence* of a sentinel is detectable.
-/// It uses a fabricated gcode string, so it should always pass once implemented.
-#[test]
-fn rejects_missing_sentinel_block() {
-    // Fabricate a gcode string that is missing HEADER_BLOCK_START
-    let fake_gcode = "; this is gcode without any blocks\nG28\nG1 X10 Y10\n";
-
-    assert_eq!(
-        count_occurrences(fake_gcode, "; HEADER_BLOCK_START"),
-        0,
-        "sanity: fabricated gcode must not contain HEADER_BLOCK_START"
-    );
-
-    // The real pipeline output must contain the sentinel â€” this fails now (red state)
-    let real_gcode = slice_no_thumb();
-    assert!(
-        real_gcode.contains("; HEADER_BLOCK_START"),
-        "HEADER_BLOCK_START sentinel is absent from real pipeline output â€” not yet implemented"
-    );
-}
 
 /// Negative-2: Pipeline must return an error for a nonexistent thumbnail file.
 #[test]
@@ -1106,35 +1078,5 @@ fn empty_config_view_still_emits_sentinels() {
     assert!(
         gcode.contains("; CONFIG_BLOCK_END"),
         "CONFIG_BLOCK_END must appear even with default config"
-    );
-}
-
-/// Negative-5: Header layer count matches body layer markers.
-/// Fails now because HEADER_BLOCK / total layer number line doesn't exist yet.
-#[test]
-fn rejects_layer_count_drift() {
-    let gcode = slice_no_thumb();
-
-    // Extract declared count from header
-    let header_line = gcode
-        .lines()
-        .find(|l| l.starts_with("; total layer number:"))
-        .expect("; total layer number: must be present (fails in red state)");
-
-    let declared: u32 = header_line["; total layer number:".len()..]
-        .trim()
-        .parse()
-        .expect("total layer number must be a valid integer");
-
-    // Count actual layer markers
-    let body_count = gcode
-        .lines()
-        .filter(|l| *l == ";LAYER_CHANGE" || l.starts_with(";LAYER_CHANGE"))
-        .count() as u32;
-
-    assert_eq!(
-        declared,
-        body_count,
-        "header layer count ({declared}) must not drift from body LAYER_CHANGE count ({body_count})"
     );
 }

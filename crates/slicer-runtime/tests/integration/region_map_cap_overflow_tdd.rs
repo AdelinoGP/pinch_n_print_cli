@@ -22,6 +22,7 @@ use slicer_ir::{
 use slicer_scheduler::region_split::AggregatedRegionSplitEntry;
 use slicer_scheduler::RegionSplitValueType;
 
+// KEEP-review (runtime-reg-merges): pins RegionMappingError::CapExceeded with cap == 5 and a non-empty contributor list naming obj_alpha; obj_alpha sorts first, so ranking by contribution count is not distinguished from insertion order (FWD).
 #[test]
 fn region_map_cap_exceeded_named_contributor() {
     // Two objects: `obj_alpha` paints 4 distinct Material values across 3

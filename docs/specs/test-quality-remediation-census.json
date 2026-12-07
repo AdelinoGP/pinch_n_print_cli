@@ -1488,7 +1488,27 @@
       "required": []
     },
     {
-      "target": "support_family_routing",
+      "target": "plugin_acceptance_tdd",
+      "required": []
+    },
+    {
+      "target": "property_prepass",
+      "required": ["property_testing"]
+    },
+    {
+      "target": "property_prepass_controls",
+      "required": ["property_testing"]
+    },
+    {
+      "target": "property_runtime",
+      "required": ["property_testing"]
+    },
+    {
+      "target": "property_runtime_contracts",
+      "required": ["property_testing"]
+    },
+    {
+      "target": "runtime_inherited_config_regression",
       "required": []
     },
     {

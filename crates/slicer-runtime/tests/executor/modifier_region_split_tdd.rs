@@ -42,16 +42,11 @@
 use slicer_ir::{
     ConfigDelta, ExPolygon, IndexedTriangleSet, MeshIR, ModifierKind, ModifierVolume, ObjectMesh,
     PaintValue, PerimeterIR, PerimeterRegion, Point2, Point3, Polygon, SliceIR, SlicedRegion,
-    CURRENT_SLICE_IR_SCHEMA_VERSION,
+    CURRENT_SLICE_IR_SCHEMA_VERSION, MODIFIER_FOOTPRINT_REGION_ID,
 };
 use slicer_runtime::blackboard::LayerArena;
 use slicer_runtime::region_partition::sync_perimeter_infill_areas_into_slice;
 use slicer_wasm_host::dispatch::wall_source_region_id;
-
-/// Reserved `region_id` used to flag a `SlicedRegion` as a modifier footprint to
-/// be consumed by the split. The implementation removes this sentinel and mints
-/// a proper sub-region in the modifier `region_id` namespace.
-const MODIFIER_FOOTPRINT_REGION_ID: u64 = u64::MAX;
 
 fn square(x0: f32, y0: f32, x1: f32, y1: f32) -> ExPolygon {
     ExPolygon {
@@ -150,6 +145,10 @@ fn base_region(object_id: &str, footprint: ExPolygon) -> SlicedRegion {
     }
 }
 
+// `MODIFIER_FOOTPRINT_REGION_ID` (slicer-ir) flags a `SlicedRegion` as a
+// modifier footprint to be consumed by the split; the implementation removes
+// this sentinel and mints a proper sub-region in the modifier `region_id`
+// namespace.
 fn modifier_footprint_region(object_id: &str, footprint: ExPolygon) -> SlicedRegion {
     SlicedRegion {
         object_id: object_id.to_string(),

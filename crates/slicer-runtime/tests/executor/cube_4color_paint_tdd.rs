@@ -285,33 +285,6 @@ fn run_v2(mesh: Arc<MeshIR>, layer_plan: &LayerPlanIR) -> Arc<Vec<SliceIR>> {
 // GREEN: whole-facet paint survives the pipeline
 // ---------------------------------------------------------------------------
 
-/// Smoke: full v2 pipeline does not panic.
-#[test]
-fn cube_4color_full_pipeline_no_panic() {
-    let mesh = load_cube_4color();
-    let object_id = mesh.objects[0].id.clone();
-    let object_mesh = mesh.objects[0].mesh.clone();
-    let lp = build_50_layer_plan(&object_id);
-
-    let new_slice_ir = run_v2(Arc::new(mesh), &lp);
-
-    let test_z = 12.5;
-    let sliced_polys = slice_mesh_ex(&object_mesh, &[test_z])
-        .into_iter()
-        .next()
-        .unwrap_or_default();
-    assert!(
-        !sliced_polys.is_empty(),
-        "must have sliced polygons at Z={test_z}"
-    );
-    // Pipeline ran without panic; new_slice_ir must have 50 layers.
-    assert_eq!(
-        new_slice_ir.len() as u32,
-        LAYER_COUNT,
-        "v2 output must have {LAYER_COUNT} layers"
-    );
-}
-
 /// Paint segmentation v2 produces at least 4 distinct Material ToolIndex regions
 /// across the 50 layers via variant_chain entries (v2 contract).
 ///
@@ -367,9 +340,21 @@ fn cube_4color_all_50_layers_have_layer_map_entries() {
     let mesh = load_cube_4color();
     let object = &mesh.objects[0];
     let object_id = &object.id;
+    let object_mesh = mesh.objects[0].mesh.clone();
     let lp = build_50_layer_plan(object_id);
 
     let new_slice_ir = run_v2(Arc::new(mesh), &lp);
+
+    // The full pipeline ran far enough to slice the source mesh itself.
+    let test_z = 12.5;
+    let sliced_polys = slice_mesh_ex(&object_mesh, &[test_z])
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    assert!(
+        !sliced_polys.is_empty(),
+        "must have sliced polygons at Z={test_z}"
+    );
 
     assert_eq!(
         new_slice_ir.len() as u32,

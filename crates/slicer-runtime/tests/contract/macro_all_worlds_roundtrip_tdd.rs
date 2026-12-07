@@ -780,37 +780,17 @@ fn layer_world_macro_guest_deep_copy_is_deterministic() {
 /// Tests that a custom extrusion role payload survives the WIT boundary:
 /// IR (ExtrusionRole::Custom) â†’ WIT (ExtrusionRole::Custom) â†’ IR (ExtrusionRole::Custom)
 ///
-/// Note: The IRâ†’WIT direction uses inline conversion logic that mirrors the
-/// macro's private __slicer_ir_role_to_wit function, since that function is
-/// not accessible from tests. The WITâ†’IR direction uses the public
-/// convert_extrusion_role function.
+/// Note: The IRâ†’WIT direction uses the public host encoder
+/// `slicer_wasm_host::marshal::leaf::ir_to_wit_extrusion_role`, not a private
+/// macro copy. The WITâ†’IR direction uses the public
+/// `convert_extrusion_role` function.
 #[test]
 fn extrusion_role_custom_payload_roundtrip() {
     // Step 1: Create IR ExtrusionRole::Custom
     let ir_role = slicer_ir::ExtrusionRole::Custom("test-role@1".to_string());
 
-    // Step 2: Convert IR â†’ WIT using inline logic (mirrors macro's __slicer_ir_role_to_wit)
-    let wit_role = match &ir_role {
-        slicer_ir::ExtrusionRole::Custom(s) => WitExtrusionRole::Custom(s.clone()),
-        slicer_ir::ExtrusionRole::OuterWall => WitExtrusionRole::OuterWall,
-        slicer_ir::ExtrusionRole::InnerWall => WitExtrusionRole::InnerWall,
-        slicer_ir::ExtrusionRole::ThinWall => WitExtrusionRole::ThinWall,
-        slicer_ir::ExtrusionRole::TopSolidInfill => WitExtrusionRole::TopSolidInfill,
-        slicer_ir::ExtrusionRole::BottomSolidInfill => WitExtrusionRole::BottomSolidInfill,
-        slicer_ir::ExtrusionRole::SparseInfill => WitExtrusionRole::SparseInfill,
-        slicer_ir::ExtrusionRole::SupportMaterial => WitExtrusionRole::SupportMaterial,
-        slicer_ir::ExtrusionRole::SupportInterface => WitExtrusionRole::SupportInterface,
-        slicer_ir::ExtrusionRole::Ironing => WitExtrusionRole::Ironing,
-        slicer_ir::ExtrusionRole::BridgeInfill => WitExtrusionRole::BridgeInfill,
-        slicer_ir::ExtrusionRole::WipeTower => WitExtrusionRole::WipeTower,
-        slicer_ir::ExtrusionRole::PrimeTower => {
-            WitExtrusionRole::Custom(BUILTIN_EXTRUSION_ROLE_PRIME_TOWER_TAG.to_string())
-        }
-        slicer_ir::ExtrusionRole::Skirt => {
-            WitExtrusionRole::Custom(BUILTIN_EXTRUSION_ROLE_SKIRT_TAG.to_string())
-        }
-        _ => WitExtrusionRole::OuterWall,
-    };
+    // Step 2: Convert IR â†’ WIT using the public host encoder
+    let wit_role = slicer_wasm_host::marshal::leaf::ir_to_wit_extrusion_role(&ir_role);
 
     // Step 3: Convert WIT â†’ IR using public convert_extrusion_role
     let ir_result = convert_extrusion_role(&wit_role);
@@ -902,55 +882,24 @@ fn extrusion_role_builtin_tags_roundtrip() {
     }
 }
 
-/// Round-trip of `PaintSemantic::Custom(String)` through the WIT type.
+/// Encoding of `PaintSemantic::Custom(String)` into the WIT type.
 ///
-/// Both directions are `match` copies local to this test. No production
-/// converter is called, so this does not check the host encoder
-/// (`slicer_wasm_host::marshal::leaf::ir_to_wit_paint_semantic`) or any
-/// macro-generated decoder.
+/// Both payloads (a normal tag and the empty string) go through the public
+/// host encoder `slicer_wasm_host::marshal::leaf::ir_to_wit_paint_semantic`.
+/// There is no public WIT-to-IR paint-semantic decoder, so the WIT-to-IR
+/// direction of the old inline copy is gone and only the encoded WIT payload
+/// is asserted here.
 #[test]
 fn paint_semantic_custom_payload_roundtrip() {
-    // Create IR PaintSemantic::Custom
-    let ir_semantic = slicer_ir::PaintSemantic::Custom("com.example/texture@1".to_string());
-
-    // Convert IR to WIT with a test-local match
-    let wit_semantic = match &ir_semantic {
-        slicer_ir::PaintSemantic::Custom(s) => WitPaintSemantic::Custom(s.clone()),
-        slicer_ir::PaintSemantic::Material => WitPaintSemantic::Material,
-        slicer_ir::PaintSemantic::FuzzySkin => WitPaintSemantic::FuzzySkin,
-        slicer_ir::PaintSemantic::SupportEnforcer => WitPaintSemantic::SupportEnforcer,
-        slicer_ir::PaintSemantic::SupportBlocker => WitPaintSemantic::SupportBlocker,
-    };
-
-    // Verify the WIT variant carries the correct payload
-    match wit_semantic {
-        WitPaintSemantic::Custom(ref s) => {
-            assert_eq!(
-                s, "com.example/texture@1",
-                "WIT custom semantic must carry payload"
-            );
+    for payload in ["com.example/texture@1", ""] {
+        let ir_semantic = slicer_ir::PaintSemantic::Custom(payload.to_string());
+        let wit_semantic = slicer_wasm_host::marshal::leaf::ir_to_wit_paint_semantic(&ir_semantic);
+        match wit_semantic {
+            WitPaintSemantic::Custom(s) => {
+                assert_eq!(s, payload, "encoded WIT payload must equal {payload:?}");
+            }
+            other => panic!("expected WitPaintSemantic::Custom for {payload:?}, got {other:?}"),
         }
-        other => panic!("expected WitPaintSemantic::Custom, got {:?}", other),
-    }
-
-    // Convert back to IR with a test-local match
-    let ir_result = match wit_semantic {
-        WitPaintSemantic::Custom(s) => slicer_ir::PaintSemantic::Custom(s),
-        WitPaintSemantic::Material => slicer_ir::PaintSemantic::Material,
-        WitPaintSemantic::FuzzySkin => slicer_ir::PaintSemantic::FuzzySkin,
-        WitPaintSemantic::SupportEnforcer => slicer_ir::PaintSemantic::SupportEnforcer,
-        WitPaintSemantic::SupportBlocker => slicer_ir::PaintSemantic::SupportBlocker,
-    };
-
-    // Assert payload is preserved
-    match ir_result {
-        slicer_ir::PaintSemantic::Custom(s) => {
-            assert_eq!(
-                s, "com.example/texture@1",
-                "custom payload must survive round-trip"
-            );
-        }
-        other => panic!("expected PaintSemantic::Custom, got {:?}", other),
     }
 }
 
@@ -1087,48 +1036,4 @@ fn wall_feature_flags_custom_multiple_entries_roundtrip() {
     assert!(ir_result.is_bridge);
     assert!(!ir_result.is_thin_wall);
     assert!(ir_result.skip_ironing);
-}
-
-/// `PaintSemantic::Custom` with an empty string through the WIT type.
-///
-/// As in `paint_semantic_custom_payload_roundtrip`, both directions are local
-/// to this test and no production converter is called.
-#[test]
-fn paint_semantic_custom_empty_string_roundtrip() {
-    // Create IR PaintSemantic::Custom with empty string
-    let ir_semantic = slicer_ir::PaintSemantic::Custom(String::new());
-
-    // Convert IR to WIT with a test-local match
-    let wit_semantic = match &ir_semantic {
-        slicer_ir::PaintSemantic::Custom(s) => WitPaintSemantic::Custom(s.clone()),
-        slicer_ir::PaintSemantic::Material => WitPaintSemantic::Material,
-        slicer_ir::PaintSemantic::FuzzySkin => WitPaintSemantic::FuzzySkin,
-        slicer_ir::PaintSemantic::SupportEnforcer => WitPaintSemantic::SupportEnforcer,
-        slicer_ir::PaintSemantic::SupportBlocker => WitPaintSemantic::SupportBlocker,
-    };
-
-    // Verify WIT variant is Custom (not None or dropped)
-    match wit_semantic {
-        WitPaintSemantic::Custom(ref s) => {
-            assert_eq!(s, "", "empty string must be preserved in WIT custom");
-        }
-        other => panic!("expected WitPaintSemantic::Custom(\"\"), got {:?}", other),
-    }
-
-    // Convert back to IR with a test-local match
-    let ir_result = match wit_semantic {
-        WitPaintSemantic::Custom(s) => slicer_ir::PaintSemantic::Custom(s),
-        WitPaintSemantic::Material => slicer_ir::PaintSemantic::Material,
-        WitPaintSemantic::FuzzySkin => slicer_ir::PaintSemantic::FuzzySkin,
-        WitPaintSemantic::SupportEnforcer => slicer_ir::PaintSemantic::SupportEnforcer,
-        WitPaintSemantic::SupportBlocker => slicer_ir::PaintSemantic::SupportBlocker,
-    };
-
-    // Assert empty string is preserved (not None or dropped)
-    match ir_result {
-        slicer_ir::PaintSemantic::Custom(s) => {
-            assert_eq!(s, "", "empty custom payload must survive round-trip");
-        }
-        other => panic!("expected PaintSemantic::Custom(\"\"), got {:?}", other),
-    }
 }

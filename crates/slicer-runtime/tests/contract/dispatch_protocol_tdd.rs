@@ -166,6 +166,7 @@ fn unknown_stage_returns_none() {
 
 // ── B. Success-path per-runner tests ──────────────────────────────────────────
 
+// KEEP-review (runtime-reg-merges): PrePass typed-instantiation witness; a world/package drift that breaks only PrePass instantiation must fail here.
 #[test]
 fn prepass_runner_invokes_wasm_export() {
     let engine = wasm_cache::shared_engine();
@@ -188,6 +189,7 @@ fn prepass_runner_invokes_wasm_export() {
     );
 }
 
+// KEEP-review (runtime-reg-merges): Layer typed-instantiation witness; a world/package drift that breaks only Layer instantiation must fail here.
 #[test]
 fn layer_runner_invokes_typed_wasm_export() {
     let mut fx = dispatch_fixture::for_stage("Layer::Infill").build();
@@ -204,6 +206,7 @@ fn layer_runner_invokes_typed_wasm_export() {
         .expect("Layer::Infill dispatch+commit should succeed");
 }
 
+// KEEP-review (runtime-reg-merges): Finalization typed-instantiation witness; a world/package drift that breaks only Finalization instantiation must fail here.
 #[test]
 fn finalization_runner_invokes_wasm_export() {
     let engine = wasm_cache::shared_engine();
@@ -233,6 +236,7 @@ fn finalization_runner_invokes_wasm_export() {
     );
 }
 
+// KEEP-review (runtime-reg-merges): PostPass G-code typed-instantiation witness; a world/package drift that breaks only PostPass G-code instantiation must fail here.
 #[test]
 fn postpass_gcode_runner_invokes_wasm_export() {
     let engine = wasm_cache::shared_engine();
@@ -261,6 +265,7 @@ fn postpass_gcode_runner_invokes_wasm_export() {
     );
 }
 
+// KEEP-review (runtime-reg-merges): PostPass text typed-instantiation witness; a world/package drift that breaks only PostPass text instantiation must fail here.
 #[test]
 fn postpass_text_runner_invokes_wasm_export() {
     let engine = wasm_cache::shared_engine();
@@ -336,34 +341,6 @@ fn typed_instantiation_failure_produces_structured_error() {
     assert!(
         msg.contains("TypedInstantiation") || msg.contains("Layer::Infill"),
         "error should reference typed instantiation or stage: {msg}"
-    );
-}
-
-#[test]
-fn missing_component_is_fatal() {
-    let mut fx = dispatch_fixture::for_stage("Layer::Infill")
-        .no_wasm()
-        .build();
-
-    // exhaustive: dispatch fixture specifies all layer metadata fields
-    let layer = GlobalLayer {
-        index: 0,
-        z: 0.2,
-        ..Default::default()
-    };
-
-    let result = fx.run_layer(&layer);
-
-    let Err(slicer_ir::LayerStageError::FatalModule { message, .. }) = result else {
-        panic!("missing component must produce a fatal module error: {result:?}");
-    };
-    assert!(
-        message.contains("MissingComponent"),
-        "error should identify the missing component: {message}"
-    );
-    assert!(
-        message.contains("com.test.fixture"),
-        "error should name the module: {message}"
     );
 }
 

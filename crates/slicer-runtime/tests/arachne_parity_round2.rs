@@ -1,15 +1,16 @@
-//! # Arachne parity audit round 3 — red TDD tests against `parity/arachne`.
+//! # Arachne parity audit round 3 — green parity regression locks.
 //!
-//! Three RED parity-gap tests (G12, G15, G20) for the `parity/arachne` branch.
-//! Every test in this file fails on purpose on the current tree, panicking
-//! with a message of the form:
+//! Four GREEN parity regression locks covering the three parity gaps audited
+//! against `parity/arachne` (G12, G15, G20). All four pass on the current
+//! tree; each one pins a named OrcaSlicer behavior and panics with a message
+//! of the form:
 //!
 //! `PARITY GAP: <feature> | expected: <orcaslicer behavior> | got: <current
 //! behavior> | ref: <OrcaSlicer path:line>`
 //!
-//! The failure message *is* the deliverable. Do not `#[ignore]`, weaken, or
-//! delete these tests to get a green build — each one is closed by
-//! implementing the named OrcaSlicer behavior.
+//! if that behavior regresses. Do not `#[ignore]`, weaken, or delete these
+//! tests to keep the build green — each one is the regression lock for the
+//! OrcaSlicer behavior it names.
 //!
 //! Coordinate convention (`docs/08_coordinate_system.md`): 1 unit = 100 nm =
 //! 10⁻⁴ mm. All config keys are snake_case.
@@ -45,6 +46,7 @@ use std::sync::Arc;
 ///
 /// The direct-core fixture establishes only finalized-line ordering. Separate
 /// guest-host and end-to-end tests cover three-state wall-sequence propagation.
+// KEEP-review (runtime-reg-merges): G12 regression lock — an inner (odd) wall region must follow its enclosing even region; originally red against parity/arachne.
 #[test]
 fn arachne_parity_wall_region_order_odd_after_enclosing() {
     let params = ArachneParams {
@@ -137,6 +139,7 @@ fn arachne_parity_wall_region_order_odd_after_enclosing() {
 /// sequence at the host boundary for every mode on both the first and a later
 /// layer.  The config is deliberately changed per invocation; a boolean or a
 /// host-side default would make at least one of these exact sequences fail.
+// KEEP-review (runtime-reg-merges): wasm-boundary regression lock (doc pins AC-5) — the resolved wall sequence must survive the production Arachne guest boundary for every mode and layer.
 #[test]
 fn arachne_wall_sequence_survives_wasm_boundary() {
     for &(layer_index, mode) in &[
@@ -394,6 +397,7 @@ fn run_real_arachne_guest(layer_index: u32, wall_sequence: &str) {
 /// against `WallToolPaths.cpp`'s formulas, cross-checked by
 /// `crates/slicer-core/tests/beading/factory.rs`'s
 /// `beading_factory_divides_by_extrusion_widths_not_spacings`.
+// KEEP-review (runtime-reg-merges): G15 regression lock — factory split-middle thresholds stay observable and consumed on the Limited top strategy.
 #[test]
 fn arachne_parity_beading_split_middle_threshold_exposed() {
     // AC-2: G15. The factory-computed thresholds must be observable on the
@@ -439,6 +443,7 @@ fn arachne_parity_beading_split_middle_threshold_exposed() {
 /// junctions are PRESERVED (4 junctions remain).
 ///
 /// OrcaSlicer ref: `Arachne/utils/ExtrusionLine.cpp:163-175`.
+// KEEP-review (runtime-reg-merges): G20 regression lock — simplify's intersection-distance gate preserves all four near-colinear junctions in order.
 #[test]
 fn arachne_parity_simplify_intersection_distance_gate_present() {
     let line = ExtrusionLine {

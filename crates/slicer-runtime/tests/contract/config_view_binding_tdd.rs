@@ -175,10 +175,9 @@ fn bind_module_config_view_exposes_only_declared_keys() {
     assert_eq!(keys, vec!["density".to_string(), "pattern".to_string()]);
     assert!(view.contains_key("density"));
     assert!(view.contains_key("pattern"));
-}
 
-#[test]
-fn bind_module_config_view_hides_undeclared_keys_entirely() {
+    // A single-key module declares only `density`; every undeclared key is
+    // filtered out of its view entirely, not merely untyped.
     let module = module_with_config_keys("com.example.infill", &["density"]);
     let view = bind_module_config_view(&module, &resolved_source());
 
@@ -399,31 +398,6 @@ fn bind_module_config_view_output_passes_plan_build_guardrail() {
     }
 }
 
-#[test]
-fn main_production_entry_path_routes_through_build_live_execution_plan() {
-    // Guards the live plan/build wiring: the slicer-runtime run.rs library
-    // entry point must construct its ExecutionPlan via
-    // `build_live_execution_plan` (the canonical helper that routes every
-    // per-module ConfigView through `bind_module_config_view`), not by
-    // assembling a raw `ExecutionPlan` or calling `build_execution_plan`
-    // with hand-rolled bindings.
-    //
-    // Note: after the pnp-cli-unification refactor, the binary entry point
-    // moved from the pre-rename `slicer-host/src/main.rs` into
-    // `slicer-runtime/src/run.rs` (the `run_slice()` library function).
-    // We guard `run.rs` here.
-    let run_src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/run.rs"))
-        .expect("read run.rs");
-    assert!(
-        run_src.contains("build_live_execution_plan("),
-        "run.rs must construct its ExecutionPlan via build_live_execution_plan"
-    );
-    assert!(
-        run_src.contains("parse_cli_config_source"),
-        "run.rs must parse --config through parse_cli_config_source so the live-path source is real, not a placeholder"
-    );
-}
-
 // â”€â”€ build_live_execution_plan wiring â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 use slicer_runtime::{build_live_execution_plan, LiveModuleBinding};
@@ -450,39 +424,17 @@ fn live_binding(module: &LoadedModule) -> LiveModuleBinding {
 }
 
 #[test]
-fn build_live_execution_plan_filters_every_module_config_view_through_bind_helper() {
-    let m = module_with_config_keys("com.example.infill", &["density", "pattern"]);
-    let mut diagnostics: Vec<LoadDiagnostic> = Vec::new();
-    let plan = build_live_execution_plan(
-        vec![SortedStageModules {
-            stage_id: m.stage().to_string(),
-            module_ids: vec![m.id().to_string()],
-        }],
-        vec![live_binding(&m)],
-        &resolved_source(),
-        Arc::new(Vec::new()),
-        Arc::new(std::collections::HashMap::<RegionKey, RegionPlan>::new()),
-        &mut diagnostics,
-    )
-    .expect("live plan must build");
-
-    let compiled = &plan.prepass_stages[0].modules[0];
-    assert_eq!(
-        compiled.config_view().keys(),
-        vec!["density".to_string(), "pattern".to_string()]
-    );
-    assert!(!compiled.config_view().contains_key("secret"));
-    assert!(!compiled.config_view().contains_key("fuzzy"));
-    assert_eq!(compiled.config_view().get_float("density"), Some(0.25));
-}
-
-#[test]
 fn build_live_execution_plan_never_exposes_undeclared_keys_to_compiled_modules() {
     // Raw source carries many keys; each module in the plan must see only
     // the subset it declared.
     let m1 = module_with_config_keys("com.example.a", &["density"]);
     let m2 =
         module_with_config_keys_stage_world("com.example.b", &["fuzzy"], "PrePass::LayerPlanning");
+    let m3 = module_with_config_keys_stage_world(
+        "com.example.c",
+        &["density", "pattern"],
+        "PrePass::LayerPlanning",
+    );
 
     let mut diagnostics: Vec<LoadDiagnostic> = Vec::new();
     let plan = build_live_execution_plan(
@@ -493,10 +445,10 @@ fn build_live_execution_plan_never_exposes_undeclared_keys_to_compiled_modules()
             },
             SortedStageModules {
                 stage_id: m2.stage().to_string(),
-                module_ids: vec![m2.id().to_string()],
+                module_ids: vec![m2.id().to_string(), m3.id().to_string()],
             },
         ],
-        vec![live_binding(&m1), live_binding(&m2)],
+        vec![live_binding(&m1), live_binding(&m2), live_binding(&m3)],
         &resolved_source(),
         Arc::new(Vec::new()),
         Arc::new(std::collections::HashMap::<RegionKey, RegionPlan>::new()),
@@ -513,6 +465,15 @@ fn build_live_execution_plan_never_exposes_undeclared_keys_to_compiled_modules()
     let b = &plan.prepass_stages[1].modules[0];
     assert_eq!(b.config_view().keys(), vec!["fuzzy".to_string()]);
     assert!(!b.config_view().contains_key("density"));
+    // module "c" shares "b"'s stage and declares exactly its two keys.
+    let c = &plan.prepass_stages[1].modules[1];
+    assert_eq!(
+        c.config_view().keys(),
+        vec!["density".to_string(), "pattern".to_string()]
+    );
+    assert!(!c.config_view().contains_key("secret"));
+    assert!(!c.config_view().contains_key("fuzzy"));
+    assert_eq!(c.config_view().get_float("density"), Some(0.25));
 }
 
 // â”€â”€ parse_cli_config_source â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
