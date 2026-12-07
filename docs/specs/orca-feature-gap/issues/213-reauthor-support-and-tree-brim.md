@@ -21,6 +21,14 @@ Graduated by [160](./160-graduate-phase2-sota-packet-reauthoring-batches.md)
   - multi-writer `Layer::Support` (accumulating `OrderedEventCollection`s);
   - the ADR-0059 Ruling 5 need;
   - the shared scan-fill kernel.
+  - **2026-12-07 delta (packet 61 rewrite, [170](./170-author-packet-honeycomb-support-body-holder.md)):**
+    draft packet `orca-feature-gaps_61_honeycomb-support-body-holder` now defines
+    the ADR-0076 `claim:support-base-fill` / `support_base_fill_holder` seam,
+    undeclares `support_base_pattern`, extracts `slicer_core::support_fill` +
+    `traditional-support-body`, accumulates `AnchoredEvents`, and adds ADR-0059
+    Ruling 5. When authoring 213, coordinate with packet 61: if packet 61 lands
+    first, packet 53 shrinks to `traditional-support-body-grid` (or folds onto
+    the same seam) and retires draft packet 53's obsolete selector design.
 - **`_16`.** Interface fill holders on the same seam, holder-only.
 - **`_15`.** Contact-loop generator. The spacing default 0.4→0.5 is X8,
   handled in ticket 221.

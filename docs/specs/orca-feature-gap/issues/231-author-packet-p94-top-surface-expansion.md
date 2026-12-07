@@ -3,7 +3,7 @@
 Type: task
 Status: open
 Assignee: —
-Blocked by: 217, 225 (`PrePass::ShellClassification` and ADR-0077 slice-transform/shell ordering)
+Blocked by: 217, 225 (225 resolved 2026-12-06: packet `orca-feature-gaps_60_prepass-slice-postprocess-seams` authored — awaits `/swarm` implementation; `PrePass::ShellClassification` and ADR-0077 slice-transform/shell ordering)
 Packet standard: two-file `docs/spec_packets/orca-feature-gaps_<NN>_<slug>/` (`packet.spec.md` + `implementation-plan.md`), Authoring Rules 1–6, 8, 9 + `docs/22_test_quality.md`.
 Map: ../map.md
 

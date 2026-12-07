@@ -3,7 +3,7 @@
 Type: task
 Status: open
 Assignee: —
-Blocked by: 225 (ADR-0077 platform seams: `PrePass::SliceTransform`, multi-mutator soft ordering, bridge relocation to `PrePass::ShellClassification`, and un-EFC reference footprint — 148 and 159 resolved)
+Blocked by: 225 (resolved 2026-12-06: packet `orca-feature-gaps_60_prepass-slice-postprocess-seams` authored — awaits `/swarm` implementation) (ADR-0077 platform seams: `PrePass::SliceTransform`, multi-mutator soft ordering, bridge relocation to `PrePass::ShellClassification`, and un-EFC reference footprint — 148 and 159 resolved)
 Packet standard: two-file `docs/spec_packets/orca-feature-gaps_<NN>_<slug>/` (`packet.spec.md` + `implementation-plan.md`), Authoring Rules 1–6, 8, 9 + `docs/22_test_quality.md`.
 Map: ../map.md
 

@@ -1,8 +1,8 @@
 # 225 — Author packet: PrePass slice-postprocess seams, multi-mutator soft ordering, bridge relocation, and `STAGE_ORDER` reconciliation
 
 Type: task
-Status: open
-Assignee: —
+Status: resolved
+Assignee: wayfinder session — claimed and resolved 2026-12-06
 Blocked by: —
 Packet standard: two-file `docs/spec_packets/orca-feature-gaps_<NN>_<slug>/` (`packet.spec.md` + `implementation-plan.md`), Authoring Rules 1–6, 8, 9 + `docs/22_test_quality.md`.
 Map: ../map.md
@@ -35,3 +35,23 @@ Author one cohesive platform-seam two-file spec packet covering all five ADR-007
 Note: because this is a platform-seam packet (zero new OrcaSlicer config keys), Rule 8's live differential applies to default-slice invariance (zero regression against existing slices when no slice-mutating modules are active) and unit/contract tests verifying multi-mutator ordering, un-EFC reference footprint isolation, bridge recomputation after mutation, and fill-bucket re-clipping on `PrePass::SlicePostProcess`.
 
 ## Answer
+
+**Packet authored: `orca-feature-gaps_60_prepass-slice-postprocess-seams` (`status: draft`, 2026-12-06).**
+
+Two-file packet at `docs/spec_packets/orca-feature-gaps_60_prepass-slice-postprocess-seams/` (`packet.spec.md` + `implementation-plan.md`; 9 ordered steps, 0–8; 15 positive and 4 negative ACs). It implements all five ADR-0077 deliverables. Zero config keys are declared. The packet number was the next free `orca-feature-gaps_<NN>` at authoring time (re-derive before citing it as free).
+
+Claim-time grounding against the tree corrected this ticket's wording in five places. Each changes what the implementer touches.
+
+- **`run_prepass` is not a function.** The prepass is driven by `execute_prepass_with_builtins_configured_instr_collecting` (built-ins inline via `run_builtin_stage`) plus `execute_prepass_with_instrumentation_collecting` (module stages), split into *early* and *late* batches by `stage_requires_region_map`. `PrePass::SliceTransform` must run *inside* the built-in sequence (after the `PrePass::Slice` built-in), so neither batch can host it. The packet extracts a single-stage runner and excludes both new stages from the partition (D1).
+- **The real disagreement with `STAGE_ORDER` is `SeamPlanning` and `PaintSegmentation` only**, and `stage_order_index` feeds cross-stage legality, unfulfilled-reads and dead-write validation, so the stale order is a validation hazard and not only a docs one (D7).
+- **The un-EFC footprint goes on `SlicedRegion`, not `SliceIR`.** `SliceIR` has 323 struct literals across 123 files with no `..`; `SlicedRegion` is already a watched type with `..` in test literals. Semantics are unchanged: `None` except on compensated layers. The packet appends a one-line amendment to ADR-0077 Decision 4 at closure (D2).
+- **Bridge relocation is not a pure move.** `classify_unsupported_bridge_areas` reads the object's *raw, pre-closing* cross-sections through `PrepassSliceCache`, and the committed `SliceIR` holds post-closing polygons. Canonical `PrintObject::detect_surfaces_type` diffs `layerm->slices` against `lower_layer->lslices`, both post-closing. The packet makes Step 4 *measure* the default-fixture delta first and sets the rule: invariant means merge; a delta must be shown to move toward installed Orca (Rule 8 table) and baselines update to canonical-correct output, never weakening the relocated classifier (D3).
+- **Retirement is wide** (72 files outside `docs/` match `SlicePostProcess|slice-postprocess|slice_postprocess`, measured at authoring, tests included; they span schema, IR, SDK, macros, wasm-host, runtime, pnp-cli, a test guest and a bench), and the "nine `world-layer` stages" meta-test and layer-preparation enumerations pin counts that drop by one (D5). `crates/slicer-runtime/src/slice_postprocess.rs` is the retained paint-annotation shim and must not be deleted on the strength of its name.
+
+Two facts are deliberately measured at implementation time because they require running the pipeline/validation against the edited tree: the default-fixture bridge delta (Step 4) and the cross-stage legality fallout of the new `STAGE_ORDER` (Step 5). Each has a stated decision rule, so neither is a deferral. (`path_z_updates` was verified directly against `crates/slicer-runtime/src/layer_executor.rs`: it validates region/polygon/vertex indices and discards `_z`.)
+
+Deferrals named in the packet all carry filed tickets: [217](./217-reauthor-shell-prepass-and-slice-compensation.md), [218](./218-reauthor-interlocking-beams.md), [223](./223-direct-bed-mesh-placeholders-and-slicing-mode.md), [228](./228-author-packet-p93-z-anti-aliasing.md), [231](./231-author-packet-p94-top-surface-expansion.md).
+
+**Verification of the authoring.** Cold preflight audit passed (2026-12-06) after patching 4 design gaps (`uncompensated_polygons` survival through `PrePass::PaintSegmentation`, transitive soft-ordering cycle hazard in the `IrWriteRead` exemption, `classify_unsupported_bridge_areas` placement at the start of `commit_shell_classification_builtin` before `convert_small_sparse_islands`, and `OverhangAnnotation` vs `ShellClassification` un-EFC reader alignment), fixing 2 wrong test paths, AC-1's `package_for_stage_id` vs `qualified_export_for_stage_id` assertion, AC-N4's filter syntax, missing `--features property_testing`, and the full `SlicedRegion` / `bridge_detector_tdd` / `slice_postprocess.rs` / `STAGES.len()` fallout lists. No test, build, or guest check was run (authoring only). Test file names in the ACs are proposals for new tests; the existing ones cited (`stage_order_tdd`, `stage_list_consistency_tdd`, `algo_prepass_slice_tdd`, `bridge_false_site_gating_tdd`, `bridge_detector_tdd`, `slicing_precision_integration_tdd`, `material_boundary_widening_tdd`, `native_dispatch_parity_seam_tdd`) exist on disk.
+
+*Downstream note:* [217](./217-reauthor-shell-prepass-and-slice-compensation.md), [218](./218-reauthor-interlocking-beams.md) and [231](./231-author-packet-p94-top-surface-expansion.md) are unblocked for *authoring*, but the seams they author against exist only once packet `orca-feature-gaps_60_prepass-slice-postprocess-seams` reaches `status: implemented` (off-map `/swarm`), per the ticket 171 precedent.
