@@ -124,4 +124,6 @@ directory linked here.
 
 - **Folded from [165](./165-audit-post-snapshot-upstream-additions.md) (2026-12-04):** add `chamber_minimal_temperature` (`coInts`, `{0}`, `vector_scope = tool`; canonical `GCode::_do_export` placeholder). Also note [226](./226-implement-additional-fan-template-placeholders.md) owns the 3 additional-fan placeholders (may share vector-indexed `[key[i]]` seam), and confirm whether `DIV-A` stays or revisits `activate_air_filtration_during_print` / `_on_completion` when porting dissolved packet `01`.
 
+- **Folded from [181](./181-author-packet-cooling-fan-decision-family-and-fanmover.md) (2026-12-07, Rule 9):** canonical `GCodeWriter::set_chamber_temperature` (wait form, `M191`) brackets the wait with `M106 P2 S255` … `M106 P2 S0` when `auxiliary_fan` is on. Packet `orca-feature-gaps_62_part-cooling-fan-family-and-fan-mover` declares `auxiliary_fan` in `part-cooling.toml`; the chamber writer that lands here must read the same declaration (identical shared manifest entry) and emit the bracket.
+
 ## Answer

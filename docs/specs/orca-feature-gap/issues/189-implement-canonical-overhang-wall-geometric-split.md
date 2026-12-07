@@ -62,6 +62,8 @@ reversal decision.
   conservation/coverage assertion on top of the difference assertion (map
   Notes, ticket 98's rule).
 
+- **Consumers added by [181](./181-author-packet-cooling-fan-decision-family-and-fanmover.md) (2026-12-07):** packet `orca-feature-gaps_62_part-cooling-fan-family-and-fan-mover` ports two canonical reads of `erOverhangPerimeter`. In `check_overhang_fan` (`GCode::_extrude`) the role is always fan-on. In `FanMover::_process_gcode_line`, `fan_speedup_overhangs` moves only commands under `;TYPE:Overhang wall`. Until this ticket adds the role, part-cooling has no always-on arm for it, and the FanMover overhangs-only mode moves nothing. If this ticket adds the role, it must also add the part-cooling always-on arm and the `;TYPE:Overhang wall` label.
+
 ## Answer
 
 _(unresolved — decide and implement, or record the superseding divergence.)_
