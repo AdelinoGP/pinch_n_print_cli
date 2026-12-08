@@ -124,6 +124,30 @@ fn module_id() -> slicer_ir::ModuleId {
     "com.test.sdk-layer-infill-parity".to_string()
 }
 
+/// Config for both legs of the parity pair. `custom_paint_case = "control"`
+/// makes the guest call `output.begin_region(..)` before pushing, so the pushed
+/// path carries an explicit origin on both legs. That is the parity surface the
+/// custom-paint contract suite already pins across the wasm and native legs
+/// (`crates/slicer-wasm-host/tests/contract/custom_paint_guest_output_fatal_tdd.rs`,
+/// `LEGS`), and every core module that emits per-region output tags the same way
+/// (all four infill modules call `begin_region`), so this is the representative
+/// production shape.
+///
+/// An *untagged* push is a separate contract: the wasm host tags it from
+/// `HostExecutionContext::current_slice_region`, while the native
+/// `InfillOutputBuilder` has no equivalent fallback, so an untagged push lands
+/// in the empty synthetic region (`OriginBucket::new` in
+/// `crates/slicer-wasm-host/src/marshal/out.rs`) plus a synthetic empty
+/// `InfillRaftRegion`. No production module relies on that fallback; the gap is
+/// tracked as `[FWD]` in the packet's Open questions rather than hidden by a
+/// weaker equality here.
+fn parity_config() -> ConfigView {
+    ConfigView::from_map(std::collections::HashMap::from([(
+        "custom_paint_case".to_string(),
+        slicer_ir::ConfigValue::String("control".to_string()),
+    )]))
+}
+
 fn commit_fixture_region_map(blackboard: &mut Blackboard, slice: &SliceIR, config: &ConfigView) {
     use slicer_ir::{RegionKey, RegionMapIR, RegionPlan, ResolvedConfig};
     let mut map = RegionMapIR::default();
@@ -207,34 +231,14 @@ fn wasm_live<'a>(
     (live, component)
 }
 
-fn commit_shape(commit: &LayerStageCommit) -> Vec<(usize, Vec<(usize, slicer_ir::ExtrusionRole)>)> {
-    let LayerStageCommit::Infill(infill) = commit else {
-        panic!("expected infill commit")
-    };
-    infill
-        .regions
-        .iter()
-        .map(|region| {
-            (
-                region.sparse_infill.len(),
-                region
-                    .sparse_infill
-                    .iter()
-                    .map(|path| (path.points.len(), path.role.clone()))
-                    .collect(),
-            )
-        })
-        .collect()
-}
-
 fn run_pair() -> (LayerStageCommit, LayerStageCommit) {
     let engine = wasm_cache::shared_engine();
     let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&engine));
     let wasm_module = CompiledModuleBuilder::new(module_id())
-        .config_view(Arc::new(ConfigView::new()))
+        .config_view(Arc::new(parity_config()))
         .build();
     let native_module = CompiledModuleBuilder::new(module_id())
-        .config_view(Arc::new(ConfigView::new()))
+        .config_view(Arc::new(parity_config()))
         .build();
     let (wasm_live, _component) = wasm_live(&wasm_module);
     let native_live = CompiledModuleLive::new(
@@ -309,7 +313,7 @@ fn run_native_only() -> LayerStageCommit {
     let engine = wasm_cache::shared_engine();
     let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&engine));
     let native_module = CompiledModuleBuilder::new(module_id())
-        .config_view(Arc::new(ConfigView::new()))
+        .config_view(Arc::new(parity_config()))
         .build();
     let native_live = CompiledModuleLive::new(
         native_module.module_id(),
@@ -354,14 +358,61 @@ fn run_native_only() -> LayerStageCommit {
 }
 
 #[test]
-fn native_dispatch_matches_wasm_structurally() {
+fn native_dispatch_matches_wasm_content() {
     let (wasm, native) = run_pair();
-    assert_eq!(commit_shape(&wasm), commit_shape(&native));
+    let LayerStageCommit::Infill(infill) = &wasm else {
+        panic!("expected an infill commit from the wasm leg, got {wasm:?}");
+    };
+    assert!(
+        infill
+            .regions
+            .iter()
+            .any(|region| !region.sparse_infill.is_empty()),
+        "parity precondition: the fixture must commit at least one region with at \
+         least one sparse-infill path"
+    );
+    // Pin what the tagged-origin fixture actually commits, so the full-commit
+    // equality below is a comparison of real content rather than two
+    // coincidentally-empty payloads.
+    assert_eq!(infill.regions.len(), 1, "one tagged region expected");
+    let region = &infill.regions[0];
+    assert_eq!(region.object_id, "parity-object");
+    assert_eq!(region.region_id, 0);
+    assert!(
+        !region.variant_chain.is_empty(),
+        "the control case pushes a tagged chain, so the committed region must carry one"
+    );
+    assert_eq!(
+        region.sparse_infill.len(),
+        1,
+        "one sparse-infill path expected"
+    );
+    let path = &region.sparse_infill[0];
+    assert_eq!(
+        path.points.len(),
+        2,
+        "the control case pushes a two-point path"
+    );
+    assert_eq!(path.role, ExtrusionRole::SparseInfill);
+    assert_eq!(
+        path.points[0].z, 1.0,
+        "the pushed path must keep the region's z"
+    );
+    assert_eq!(
+        wasm, native,
+        "native and wasm legs must commit identical infill content for the same \
+         tagged module output (region identity, variant chain, path geometry)"
+    );
 }
 
 #[test]
 fn native_dispatch_without_component() {
-    assert!(matches!(run_native_only(), LayerStageCommit::Infill(_)));
+    let (wasm, _native) = run_pair();
+    assert_eq!(
+        run_native_only(),
+        wasm,
+        "the component-less native leg must commit the same content as the paired wasm leg"
+    );
 }
 
 #[test]

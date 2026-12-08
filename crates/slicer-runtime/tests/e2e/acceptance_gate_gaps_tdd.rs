@@ -8,14 +8,17 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
-use slicer_ir::{RegionKey, SemVer};
+use slicer_ir::{
+    BoundingBox3, IndexedTriangleSet, MeshIR, ObjectMesh, Point3, RegionKey, SemVer, Transform3d,
+};
 use slicer_runtime::progress_events::{
     JsonLinesEmitter, ProgressError, ProgressEvent, ProgressEventType, ProgressPhase,
     ProgressStatus, SliceEventCollector,
 };
+use slicer_runtime::run::{run_slice_with_collector, SliceRunOptions};
 use slicer_runtime::{
     build_intra_stage_dag, build_wasm_instance_pool, validate_startup_dag, AccessKind,
     DagValidationPass, DagValidationRequest, InstancePoolMode, LoadedModule, LoadedModuleBuilder,
@@ -261,10 +264,6 @@ fn serialized_pool_only_ever_returns_slot_zero_under_repeated_acquisition() {
     }
 }
 
-// â”€â”€ Modifier resolution precedence + determinism â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// docs/12 Â§Determinism row (claim holder map identical for every (...));
-// docs/02 Â§IR 2 ModifierVolume.priority.
-
 // â”€â”€ Canonical ID / numeric edge cases â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // docs/12 Â§Determinism (canonical hash); docs/02 IR types.
 
@@ -309,9 +308,152 @@ fn sid() -> String {
     "slice-1".to_string()
 }
 
+/// The production module tree, resolved from the workspace root.
+fn core_modules_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .canonicalize()
+        .expect("workspace root must resolve")
+        .join("modules")
+        .join("core-modules")
+}
+
+/// A closed `xy_extent` x `xy_extent` x `z_extent` mm box at `origin`, the same
+/// fixture shape `tests/integration/layer_range_scope_tdd.rs::cube` slices. The
+/// two extents are separate so the mesh's real height can match the
+/// `world_z_extent` the planner reads (a 10 mm-tall mesh pinned to a 1 mm
+/// world-Z extent would make the layer-count derivation meaningless).
+fn block(origin: f32, xy_extent: f32, z_extent: f32) -> IndexedTriangleSet {
+    let lo = origin;
+    let hi = origin + xy_extent;
+    let z_hi = origin + z_extent;
+    IndexedTriangleSet {
+        vertices: vec![
+            Point3 {
+                x: lo,
+                y: lo,
+                z: lo,
+            },
+            Point3 {
+                x: hi,
+                y: lo,
+                z: lo,
+            },
+            Point3 {
+                x: hi,
+                y: hi,
+                z: lo,
+            },
+            Point3 {
+                x: lo,
+                y: hi,
+                z: lo,
+            },
+            Point3 {
+                x: lo,
+                y: lo,
+                z: z_hi,
+            },
+            Point3 {
+                x: hi,
+                y: lo,
+                z: z_hi,
+            },
+            Point3 {
+                x: hi,
+                y: hi,
+                z: z_hi,
+            },
+            Point3 {
+                x: lo,
+                y: hi,
+                z: z_hi,
+            },
+        ],
+        indices: vec![
+            0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7,
+            6, 3, 0, 4, 3, 4, 7,
+        ],
+    }
+}
+
+/// A closed 10 x 10 x 1.0 mm block with its world-Z extent pinned to `[0, 1]`,
+/// so the layer count is the object's own, not an inferred one.
+fn cube_mesh() -> Arc<MeshIR> {
+    Arc::new(MeshIR {
+        // exhaustive: object geometry and its world-Z extent define the fixture.
+        objects: vec![ObjectMesh {
+            id: "acceptance-gate-cube".to_string(),
+            mesh: block(0.0, 10.0, 1.0),
+            transform: Transform3d {
+                matrix: [
+                    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+                ],
+            },
+            world_z_extent: Some((0.0, 1.0)),
+            ..Default::default()
+        }],
+        build_volume: BoundingBox3 {
+            min: Point3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            max: Point3 {
+                x: 200.0,
+                y: 200.0,
+                z: 200.0,
+            },
+        },
+        ..Default::default()
+    })
+}
+
+/// `event[/phase]` counts in recorded order, for assertion messages.
+fn event_histogram(events: &[ProgressEvent]) -> String {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for event in events {
+        let label = format!("{:?}/{:?}", event.event, event.phase);
+        match counts.iter_mut().find(|(seen, _)| *seen == label) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((label, 1)),
+        }
+    }
+    counts
+        .into_iter()
+        .map(|(label, count)| format!("{label}={count}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// docs/12 §Operability "Required event set present for each run": every
+/// documented event must be recorded by the pipeline that ran. The collector is
+/// handed to `run_slice_with_collector`, so each assertion reads a value
+/// production produced — this test constructs no `ProgressEvent`.
 #[test]
 fn required_event_set_is_present_for_a_minimal_run() {
-    let mut c = SliceEventCollector::new();
+    let collector = Arc::new(Mutex::new(SliceEventCollector::new()));
+    let outcome = run_slice_with_collector(
+        SliceRunOptions {
+            mesh: cube_mesh(),
+            model_label: "acceptance-gate-cube".to_string(),
+            module_dirs: vec![core_modules_dir()],
+            no_default_module_paths: true,
+            // The `pnp_cli slice` default (docs/09). This is the switch that
+            // attaches the per-phase/per-layer progress adapter; without it the
+            // run takes the raw-config pipeline path and only the
+            // validation/slice-end events reach the collector.
+            progress_events: true,
+            ..SliceRunOptions::default()
+        },
+        Some(Arc::clone(&collector)),
+    )
+    .expect("the minimal cube slice must succeed");
+
+    let guard = collector.lock().expect("slice event collector mutex");
+    let events = guard.events();
+    let histogram = event_histogram(events);
 
     for phase in [
         ProgressPhase::Validation,
@@ -319,63 +461,106 @@ fn required_event_set_is_present_for_a_minimal_run() {
         ProgressPhase::PerLayer,
         ProgressPhase::Postpass,
     ] {
-        c.record(ProgressEvent::phase_start(sid(), phase, ts()));
-        c.record(ProgressEvent::phase_complete(
-            sid(),
-            phase,
-            ts(),
-            5,
-            ProgressStatus::Ok,
-        ));
-    }
-    c.record(ProgressEvent::layer_start(
-        sid(),
-        ProgressPhase::PerLayer,
-        0,
-        ts(),
-    ));
-    c.record(ProgressEvent::layer_complete(
-        sid(),
-        ProgressPhase::PerLayer,
-        0,
-        ts(),
-        1,
-        ProgressStatus::Ok,
-        false,
-    ));
-    c.record(ProgressEvent::slice_complete(
-        sid(),
-        ts(),
-        10,
-        ProgressStatus::Ok,
-        false,
-        0,
-        0,
-    ));
-
-    let events = c.events();
-    let kinds: Vec<&ProgressEventType> = events.iter().map(|e| &e.event).collect();
-
-    for required in [
-        ProgressEventType::PhaseStart,
-        ProgressEventType::PhaseComplete,
-        ProgressEventType::LayerStart,
-        ProgressEventType::LayerComplete,
-        ProgressEventType::SliceComplete,
-    ] {
-        assert!(
-            kinds.iter().any(|k| **k == required),
-            "required event {:?} missing from run",
-            required
+        let starts = events
+            .iter()
+            .filter(|event| {
+                event.event == ProgressEventType::PhaseStart && event.phase == Some(phase)
+            })
+            .count();
+        assert_eq!(
+            starts, 1,
+            "expected exactly one phase_start for {phase:?}, got {starts}; events: {histogram}"
+        );
+        let completes = events
+            .iter()
+            .filter(|event| {
+                event.event == ProgressEventType::PhaseComplete && event.phase == Some(phase)
+            })
+            .count();
+        assert_eq!(
+            completes, 1,
+            "expected exactly one phase_complete for {phase:?}, got {completes}; events: {histogram}"
         );
     }
+
+    // docs/09 §Required Events requires `layer_start`/`layer_complete` "for
+    // every global layer". The pipeline announces that count on its `per_layer`
+    // `phase_start` (`ProgressPipelineInstrumentation::on_phase_start_with_layer_count`
+    // is called with `plan.global_layers.len()`), so the bound below is a value
+    // this run produced.
+    //
+    // `SliceOutcome.layer_count` is deliberately NOT the bound: it is a
+    // best-effort G-code marker proxy (`count_layer_change_markers`), and its
+    // `"; layer"` prefix match also counts the CONFIG_BLOCK header's own
+    // `; layer_change_gcode` and `; layer_height` comment lines. Measured on
+    // this fixture: 7 for a 5-layer slice.
+    let announced_layers = events
+        .iter()
+        .find(|event| {
+            event.event == ProgressEventType::PhaseStart
+                && event.phase == Some(ProgressPhase::PerLayer)
+        })
+        .and_then(|event| event.layer_count)
+        .expect("the per_layer phase_start must announce the global layer count");
+
+    // Independent pin, so the coverage assertions below cannot pass vacuously:
+    // if the pipeline announced 0 layers and emitted no layer events, the
+    // sorted-equality checks against an empty `0..0` range would succeed. The
+    // fixture is 1.0 mm tall with the default 0.2 mm first-layer/layer height,
+    // so this run must announce exactly 5 global layers.
     assert_eq!(
-        kinds
+        announced_layers, 5,
+        "the 1.0 mm fixture at 0.2 mm layers must announce 5 global layers; \
+         event histogram: {histogram}"
+    );
+
+    let layer_indices = |kind: ProgressEventType| -> Vec<u32> {
+        let mut indices: Vec<u32> = events
             .iter()
-            .filter(|k| ***k == ProgressEventType::SliceComplete)
-            .count(),
-        1,
-        "slice_complete must appear exactly once"
+            .filter(|event| event.event == kind)
+            .map(|event| {
+                event.layer_index.unwrap_or_else(|| {
+                    panic!("{kind:?} must carry layer_index; events: {histogram}")
+                })
+            })
+            .collect();
+        indices.sort_unstable();
+        indices
+    };
+    let expected_indices: Vec<u32> = (0..announced_layers).collect();
+    assert_eq!(
+        layer_indices(ProgressEventType::LayerStart),
+        expected_indices,
+        "expected exactly one layer_start for each of the {announced_layers} \
+         announced layers, in index order; event histogram: {histogram}"
+    );
+    assert_eq!(
+        layer_indices(ProgressEventType::LayerComplete),
+        expected_indices,
+        "expected exactly one layer_complete for each of the {announced_layers} \
+         announced layers, in index order; event histogram: {histogram}"
+    );
+    // The marker proxy counts every sliced layer's `;LAYER_CHANGE` plus the
+    // CONFIG_BLOCK comment lines, so it can overshoot but never undershoot.
+    assert!(
+        outcome.layer_count >= announced_layers,
+        "SliceOutcome.layer_count ({}) must be at least the announced global \
+         layer count ({announced_layers}); event histogram: {histogram}",
+        outcome.layer_count
+    );
+
+    let slice_completes = events
+        .iter()
+        .filter(|event| event.event == ProgressEventType::SliceComplete)
+        .count();
+    assert_eq!(
+        slice_completes, 1,
+        "slice_complete must appear exactly once, got {slice_completes}; events: {histogram}"
+    );
+    assert_eq!(
+        events.last().map(|event| event.event),
+        Some(ProgressEventType::SliceComplete),
+        "slice_complete must be the last event; events: {histogram}"
     );
 }
 

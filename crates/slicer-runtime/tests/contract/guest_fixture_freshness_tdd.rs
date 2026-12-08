@@ -1,10 +1,15 @@
-//! TDD tests for test guest fixture freshness and reproducibility.
+//! TDD tests for test guest fixture reproducibility.
 //!
 //! These tests verify that:
-//! - All expected test guest components exist on disk
-//! - Guest source files are not newer than their .component.wasm
-//! - Components are valid WASM (compile with wasmtime)
-//! - The `cargo xtask build-guests` command can regenerate components from source
+//! - Every roster guest's `.component.wasm` artifact exists on disk
+//! - Every roster guest's component is a valid WASM component (compiles with wasmtime)
+//! - `cargo xtask build-guests --check` reports every guest fresh (exit code 0)
+//!
+//! Stale-artifact detection (a source or manifest file newer than its artifact)
+//! is owned by `xtask_check_mode_reports_freshness`: its code-input fingerprint
+//! replaces the former mtime comparison, and `cargo xtask test` runs the same
+//! gate in its preflight. Regenerate any stale guest with
+//! `cargo xtask build-guests`.
 
 use std::path::PathBuf;
 
@@ -38,6 +43,7 @@ fn test_guests_dir() -> PathBuf {
         .join("test-guests")
 }
 
+// KEEP-review (runtime-emission-dispatch-accounting): missing-artifact detection — every roster guest's .component.wasm must exist and be non-trivial
 #[test]
 fn all_guest_component_files_exist() {
     let dir = test_guests_dir();
@@ -46,7 +52,7 @@ fn all_guest_component_files_exist() {
         assert!(
             wasm_path.exists(),
             "Missing test guest component: {wasm_name}. \
-             Run: ./test-guests/build-test-guests.sh"
+             Run: cargo xtask build-guests"
         );
 
         // Verify it's not empty
@@ -67,34 +73,7 @@ fn all_guest_component_files_exist() {
     }
 }
 
-#[test]
-fn guest_components_are_not_stale() {
-    let dir = test_guests_dir();
-    for (guest_name, wasm_name) in GUESTS {
-        let src = dir.join(guest_name).join("src").join("lib.rs");
-        let toml = dir.join(guest_name).join("Cargo.toml");
-        let wasm = dir.join(wasm_name);
-
-        let wasm_mtime = std::fs::metadata(&wasm).unwrap().modified().unwrap();
-        let src_mtime = std::fs::metadata(&src).unwrap().modified().unwrap();
-
-        assert!(
-            src_mtime <= wasm_mtime,
-            "Test guest {wasm_name} is stale: source {guest_name}/src/lib.rs is newer. \
-             Run: ./test-guests/build-test-guests.sh"
-        );
-
-        {
-            let toml_mtime = std::fs::metadata(&toml).unwrap().modified().unwrap();
-            assert!(
-                toml_mtime <= wasm_mtime,
-                "Test guest {wasm_name} is stale: {guest_name}/Cargo.toml is newer. \
-                 Run: ./test-guests/build-test-guests.sh"
-            );
-        }
-    }
-}
-
+// KEEP-review (runtime-emission-dispatch-accounting): component compile validity across all 8 roster guests — a stale or corrupt artifact fails wasmtime component compilation
 #[test]
 fn guest_components_are_valid_wasm_components() {
     // Engine is shared (cheap) but `compile_component` stays raw — this test

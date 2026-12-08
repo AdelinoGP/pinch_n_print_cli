@@ -33,7 +33,7 @@ fn load_guest(engine: &WasmEngine) -> Arc<slicer_runtime::WasmComponent> {
     let path = PathBuf::from(ANCHORED_GUEST);
     assert!(
         path.exists(),
-        "anchored-events-roundtrip-guest missing at {}; run build-test-guests.sh first",
+        "anchored-events-roundtrip-guest missing at {}; run `cargo xtask build-guests` first",
         path.display()
     );
     let bytes = std::fs::read(&path).expect("read anchored-events-roundtrip-guest");

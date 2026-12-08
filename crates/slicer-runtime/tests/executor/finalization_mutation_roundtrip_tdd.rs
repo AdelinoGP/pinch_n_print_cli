@@ -1,4 +1,4 @@
-//! TDD scaffold for packet 41 â€" AC-5, NEG-3, AC-7.
+//! TDD coverage for packet 41 — AC-5, NEG-3, AC-7.
 //!
 //! AC-5: A guest calling `modify_entity(layer_index, 1, SetSpeedFactor(0.5))`
 //!       round-trips through WIT and mutates the host-side IR `speed_factor`
@@ -8,11 +8,14 @@
 //!        a diagnostic containing both the literal strings "entity_id" and "99",
 //!        and the layer's entities remain unmodified.
 //!
-//! AC-7: Code-shape assertion â€" the macro drain-back iterates `merge_ops` at
-//!       least once in `crates/slicer-macros/src/lib.rs`.
+//! AC-7: Behavioural drain-back coverage — the guest is authored with
+//!       `#[slicer_module]`, so its per-layer `modify_entity` calls reach the
+//!       host IR only through the macro's `for op in sdk_output.merge_ops()`
+//!       drain-back. A drain-back that forwards only the first merge op, or
+//!       none, leaves the second layer (or both) unmutated.
 //!
-//! All three tests are EXPECTED TO FAIL until Steps 2/4/5 land the real
-//! `EntityMutation` types, WIT plumbing, and drain-back wiring.
+//! All three tests pass since packet 41 landed the `EntityMutation` WIT types,
+//! the host drain-back wiring and the SDK trait method `modify_entity`.
 
 #![allow(missing_docs)]
 
@@ -132,7 +135,7 @@ fn load_guest(engine: &WasmEngine) -> Arc<slicer_runtime::WasmComponent> {
     let path = PathBuf::from(MUTATION_GUEST);
     assert!(
         path.exists(),
-        "finalization-mutation-roundtrip-guest missing at {}; run build-test-guests.sh first",
+        "finalization-mutation-roundtrip-guest missing at {}; run cargo xtask build-guests first",
         path.display()
     );
     let bytes = std::fs::read(&path).expect("read finalization-mutation-roundtrip-guest");
@@ -298,62 +301,96 @@ fn modify_entity_unknown_id_round_trips_error() {
     }
 }
 
-/// AC-7: Code-shape assertion.
+/// AC-7: behavioural drain-back assertion.
 ///
-/// The macro drain-back in `crates/slicer-macros/src/lib.rs` MUST contain an
-/// iteration site over `merge_ops`. This test reads the file from disk and
-/// applies a regex-like string pattern check.
-///
-/// Also asserts the file does NOT contain the legacy no-op markers
-/// (`silently no-op`, `DEV-041`, or `merge_ops` appearing only in a TODO
-/// comment without an actual iteration).
+/// `finalization-mutation-roundtrip-guest` is authored with `#[slicer_module]`,
+/// so its `output.modify_entity(..)` calls reach the host IR only through the
+/// macro-emitted drain-back, `for op in sdk_output.merge_ops()`. The guest calls
+/// `modify_entity` once per layer, so two layers produce two merge ops: a
+/// drain-back that forwards only the first op (or none) leaves the second layer
+/// (or both) at `speed_factor == 1.0`.
 #[test]
 fn drain_back_forwards_merge_ops() {
-    // Navigate from CARGO_MANIFEST_DIR (crates/slicer-runtime) up two levels to
-    // the workspace root, then into crates/slicer-macros/src/lib.rs.
-    let manifest_dir = env!("CARGO_MANIFEST_DIR");
-    let macros_lib = PathBuf::from(manifest_dir)
-        .join("..") // workspace/crates
-        .join("..") // workspace root
-        .join("crates")
-        .join("slicer-macros")
-        .join("src")
-        .join("lib.rs");
+    let engine = wasm_cache::shared_engine();
+    let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&engine));
+    let component = load_guest(&engine);
+    let bundle = make_module("com.test.finalization-mutation-roundtrip", component);
+    let blackboard = Blackboard::new(empty_mesh_ir(), 0);
+    let stage = "PostPass::LayerFinalization".to_string();
 
-    let source = std::fs::read_to_string(&macros_lib)
-        .unwrap_or_else(|e| panic!("AC-7: could not read {}: {e}", macros_lib.display()));
+    // Two layers. Entity 1 is the mutation target on both; entity 2 is the
+    // control, which must stay at 1.0 (a drain-back that mis-targets a layer
+    // shows up here).
+    let mut layers = vec![
+        make_layer(
+            0,
+            0.2,
+            vec![
+                entity_with_id(1, 0, 0.2, 1.0),
+                entity_with_id(2, 0, 0.2, 1.0),
+            ],
+        ),
+        make_layer(
+            1,
+            0.4,
+            vec![
+                entity_with_id(1, 1, 0.4, 1.0),
+                entity_with_id(2, 1, 0.4, 1.0),
+            ],
+        ),
+    ];
 
-    // AC-7: require at least one iteration site over merge_ops.
-    // Acceptable patterns (any one suffices):
-    //   for <ident> in <expr involving merge_ops>
-    //   merge_ops().iter()
-    //   .merge_ops().into_iter()
-    let has_merge_ops_iteration =
-        source.contains("merge_ops().iter()") || source.contains(".merge_ops().into_iter()") || {
-            // Simple linear scan for "for " ... "in " ... "merge_ops" on the same logical line.
-            source.lines().any(|line| {
-                let trimmed = line.trim();
-                trimmed.starts_with("for ")
-                    && trimmed.contains(" in ")
-                    && trimmed.contains("merge_ops")
-            })
-        };
+    dispatcher
+        .run_stage(
+            &stage,
+            &CompiledModuleLive::new(
+                bundle.module.module_id(),
+                Arc::clone(&bundle.pool),
+                bundle.component.clone(),
+                bundle.module.claims(),
+                Arc::clone(bundle.module.config_view()),
+            ),
+            finalization_input(&blackboard),
+            &mut layers,
+        )
+        .expect("finalization dispatch must succeed");
 
-    assert!(
-        has_merge_ops_iteration,
-        "AC-7 FAIL: crates/slicer-macros/src/lib.rs must contain an iteration \
-         site over merge_ops (for <x> in <...merge_ops...>, merge_ops().iter(), \
-         or .merge_ops().into_iter()), but none was found. \
-         This means the macro drain-back has NOT been wired yet (Step 5 pending)."
+    // The drain-back must not drop entities either.
+    assert_eq!(
+        layers
+            .iter()
+            .map(|layer| layer.ordered_entities.len())
+            .sum::<usize>(),
+        4,
+        "AC-7: both entities must survive on both layers after the merge"
     );
 
-    // AC-7: file must NOT contain legacy no-op markers.
-    assert!(
-        !source.contains("silently no-op"),
-        "AC-7 FAIL: slicer-macros/src/lib.rs must not contain 'silently no-op'"
-    );
-    assert!(
-        !source.contains("DEV-041"),
-        "AC-7 FAIL: slicer-macros/src/lib.rs must not contain 'DEV-041' (placeholder reference)"
-    );
+    for layer in &layers {
+        let layer_index = layer.global_layer_index;
+
+        let target = layer
+            .ordered_entities
+            .iter()
+            .find(|entity| entity.entity_id == 1)
+            .unwrap_or_else(|| {
+                panic!("AC-7: layer {layer_index}: entity_id=1 must still be present")
+            });
+        assert_eq!(
+            target.path.speed_factor, 0.5,
+            "AC-7: layer {layer_index} kept speed_factor 1.0 — the macro drain-back must forward \
+             every MergeOp the guest recorded (one ModifyEntity per layer), not just the first"
+        );
+
+        let control = layer
+            .ordered_entities
+            .iter()
+            .find(|entity| entity.entity_id == 2)
+            .unwrap_or_else(|| {
+                panic!("AC-7: layer {layer_index}: control entity_id=2 must still be present")
+            });
+        assert_eq!(
+            control.path.speed_factor, 1.0,
+            "AC-7: control entity 2 on layer {layer_index} must stay at speed_factor 1.0"
+        );
+    }
 }

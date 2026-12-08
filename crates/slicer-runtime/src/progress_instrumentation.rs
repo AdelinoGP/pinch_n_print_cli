@@ -498,32 +498,54 @@ mod tests {
         let stage = StageId::from("Layer::Perimeters");
         let module = ModuleId::from("com.example.perimeters");
 
+        // Outer stopwatch: brackets the production instrumentation so the
+        // emitted `elapsed_ms` must lie inside wall time this test measured.
+        let outer_start = Instant::now();
         pi.on_module_start(&stage, Some(7), &module);
-        // Join real worker work inside the public instrumentation bracket.
-        // The elapsed floor remains a check of the production timer, not a
-        // fabricated timestamp or a sleep-based scheduling assumption.
+        // Join real worker work inside the public instrumentation bracket and
+        // return the worker's own measured interval. Both bounds are measured
+        // production work, never a fabricated timestamp or a sleep.
         let worker = std::thread::spawn(|| {
             let start = std::time::Instant::now();
             let mut values: Vec<u64> = (0..100_000u64)
                 .map(|i| i.wrapping_mul(6364136223846793005))
                 .collect();
-            // Measure the work interval instead of assuming a fixed workload
-            // takes a millisecond on every machine (including release builds).
+            // Spin real work until the measured interval clears 2 ms instead of
+            // assuming a fixed workload takes a millisecond on every machine
+            // (including release builds).
             while start.elapsed() < std::time::Duration::from_millis(2) {
                 values.reverse();
                 values.sort_unstable();
                 std::hint::black_box(&values);
             }
-            std::hint::black_box(values)
+            let inner = start.elapsed();
+            (values, inner)
         });
-        let values = worker.join().expect("timed worker must finish");
+        let (values, inner) = worker.join().expect("timed worker must finish");
         assert_eq!(values.len(), 100_000);
         pi.on_module_end(&stage, Some(7), &module, 0, 1025);
+        let outer = outer_start.elapsed();
 
         let events = sink.events.lock().unwrap();
         assert_eq!(events.len(), 2);
         assert_eq!(events[1].event, ProgressEventType::ModuleComplete);
-        assert!(events[1].elapsed_ms.unwrap_or(0) >= 1);
+        let elapsed_ms = events[1]
+            .elapsed_ms
+            .expect("ModuleComplete must carry elapsed_ms");
+        // The production timer starts before the worker spawns and stops after
+        // it joins, so it brackets the worker's measured interval exactly.
+        assert!(
+            inner >= std::time::Duration::from_millis(2),
+            "worker interval must clear the 2 ms floor by construction; measured {inner:?}"
+        );
+        assert!(
+            inner.as_millis() <= u128::from(elapsed_ms)
+                && u128::from(elapsed_ms) <= outer.as_millis(),
+            "production elapsed_ms must be bracketed by the measured worker interval and \
+             the outer stopwatch: inner={}ms, elapsed_ms={elapsed_ms}ms, outer={}ms",
+            inner.as_millis(),
+            outer.as_millis()
+        );
         assert_eq!(events[1].wasm_peak_kb, Some(2));
         assert_eq!(events[1].layer_index, Some(7));
     }

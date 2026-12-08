@@ -6,7 +6,7 @@
 #![allow(missing_docs)]
 
 use crate::common;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -621,75 +621,210 @@ fn config_schema_json_matches_documented_shape() {
 fn core_modules_build_a_multi_tier_execution_plan() {
     let core_modules_root =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modules/core-modules");
+    assert!(
+        core_modules_root.is_dir(),
+        "core-modules directory is required at {}",
+        core_modules_root.display()
+    );
 
-    if !core_modules_root.is_dir() {
-        return;
+    // ---- Expected shape, read straight from the manifests (TOML parse) ----
+    // Independent of `load_modules_from_roots`: every
+    // `modules/core-modules/<name>/<name>.toml` declares its `stage.id`, and
+    // the tier bucket follows the same stage-prefix dispatch
+    // `build_execution_plan` performs (`crates/slicer-scheduler/src/execution_plan.rs`).
+    fn tier_of(stage_id: &str) -> Option<&'static str> {
+        if stage_id.starts_with("PrePass::") {
+            Some("prepass")
+        } else if stage_id.starts_with("Layer::") {
+            Some("per_layer")
+        } else if stage_id == "PostPass::LayerFinalization" {
+            Some("finalization")
+        } else if stage_id.starts_with("PostPass::") {
+            Some("postpass")
+        } else {
+            None
+        }
     }
 
-    let report = load_modules_from_roots(&[core_modules_root]).unwrap();
+    let mut expected: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
+    let mut expected_all: Vec<String> = Vec::new();
+    for entry in fs::read_dir(&core_modules_root).expect("read core-modules dir") {
+        let entry = entry.expect("read core-modules directory entry");
+        let module_dir = entry.path();
+        if !module_dir.is_dir() {
+            continue;
+        }
+        let dir_name = entry.file_name().to_string_lossy().into_owned();
+        let manifest_path = module_dir.join(format!("{dir_name}.toml"));
+        assert!(
+            manifest_path.is_file(),
+            "core module manifest missing at {}",
+            manifest_path.display()
+        );
+        let text = fs::read_to_string(&manifest_path).expect("read core module manifest");
+        let manifest: toml::Value = text.parse().expect("parse core module manifest TOML");
+        let module_id = manifest["module"]["id"]
+            .as_str()
+            .expect("module.id in core module manifest")
+            .to_string();
+        let stage_id = manifest["stage"]["id"]
+            .as_str()
+            .expect("stage.id in core module manifest")
+            .to_string();
+        let tier = tier_of(&stage_id).unwrap_or_else(|| {
+            panic!(
+                "core module {module_id} declares stage '{stage_id}', which belongs to no \
+                 execution-plan tier"
+            )
+        });
+        expected.entry(tier).or_default().push(module_id.clone());
+        expected_all.push(module_id);
+    }
+    assert!(
+        !expected_all.is_empty(),
+        "no core module manifests found under {}",
+        core_modules_root.display()
+    );
+    expected_all.sort();
+    for module_ids in expected.values_mut() {
+        module_ids.sort();
+    }
 
-    // Group by stage prefix to verify tier coverage
-    let prepass_count = report
-        .modules
-        .iter()
-        .filter(|m| m.stage().starts_with("PrePass::"))
-        .count();
-    let layer_count = report
-        .modules
-        .iter()
-        .filter(|m| m.stage().starts_with("Layer::"))
-        .count();
-    let finalization_count = report
-        .modules
-        .iter()
-        .filter(|m| m.stage() == "PostPass::LayerFinalization")
-        .count();
-    let postpass_count = report
-        .modules
-        .iter()
-        .filter(|m| {
-            m.stage().starts_with("PostPass::") && m.stage() != "PostPass::LayerFinalization"
+    // ---- Plan assembled through the production builder ----
+    // Measured at `e864a1c8` (24 manifests): 4 prepass, 15 per-layer (excluding
+    // the host-injected `Layer::PaintRegionAnnotation`), 4 finalization,
+    // 1 postpass. The expected sets below are derived from the manifests on
+    // every run rather than pinned to those totals, so a manifest change is
+    // judged by what it declares.
+    let report =
+        load_modules_from_roots(&[core_modules_root.clone()]).expect("core modules should load");
+    assert_eq!(
+        report.modules.len(),
+        expected_all.len(),
+        "the loader must surface every manifest this test counted"
+    );
+
+    let mut stages: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for module in &report.modules {
+        stages
+            .entry(module.stage().to_string())
+            .or_default()
+            .push(module.id().to_string());
+    }
+    let sorted_stages: Vec<SortedStageModules> = stages
+        .into_iter()
+        .map(|(stage_id, module_ids)| SortedStageModules {
+            stage_id,
+            module_ids,
         })
-        .count();
-
-    assert!(
-        prepass_count >= 2,
-        "should have prepass modules, got {prepass_count}"
-    );
-    assert!(
-        layer_count >= 5,
-        "should have layer modules, got {layer_count}"
-    );
-    assert!(
-        finalization_count >= 1,
-        "should have finalization modules, got {finalization_count}"
-    );
-    // postpass modules are optional in core set
-    let _ = postpass_count;
-
-    // Verify we can build execution bindings for all of them
-    let bindings: Vec<ExecutionModuleBinding> = report
+        .collect();
+    let module_bindings: Vec<ExecutionModuleBinding> = report
         .modules
         .iter()
-        .map(|m| {
-            let _pool = Arc::new(
-                build_wasm_instance_pool(
-                    m.id(),
-                    m.stage(),
-                    m.layer_parallel_safe(),
-                    if m.layer_parallel_safe() { 4 } else { 1 },
-                    WasmArtifactMetadata {
-                        uses_shared_memory: false,
-                    },
-                )
-                .unwrap(),
-            );
-            ExecutionModuleBinding {
-                module: m.clone(),
-                config_view: Arc::new(ConfigView::from_map(HashMap::new())),
-            }
+        .map(|module| ExecutionModuleBinding {
+            module: module.clone(),
+            config_view: Arc::new(ConfigView::from_map(HashMap::new())),
         })
         .collect();
 
-    assert_eq!(bindings.len(), report.modules.len());
+    // exhaustive: ExecutionPlanRequest carries no fixture default; every field is the real planning input
+    let request = ExecutionPlanRequest {
+        sorted_stages,
+        module_bindings,
+        global_layers: Arc::new(Vec::new()),
+        region_plans: Arc::new(HashMap::new()),
+    };
+    let mut diagnostics: Vec<LoadDiagnostic> = Vec::new();
+    let plan = build_execution_plan(&request, &mut diagnostics)
+        .expect("the full core-module set must assemble into an execution plan");
+
+    // ---- Tier membership matches the manifests ----
+    let mut prepass_ids: Vec<String> = plan
+        .prepass_stages
+        .iter()
+        .flat_map(|stage| stage.modules.iter().map(|m| m.module_id().to_string()))
+        .collect();
+    // `build_execution_plan` injects the host built-in
+    // `Layer::PaintRegionAnnotation` stage. It is not a manifest module and
+    // carries no modules, so it is excluded from the manifest-derived
+    // comparison; its presence is asserted separately so the exclusion can
+    // never quietly become "no annotation stage at all".
+    let paint_annotation_stages = plan
+        .per_layer_stages
+        .iter()
+        .filter(|stage| stage.stage_id == "Layer::PaintRegionAnnotation")
+        .count();
+    assert_eq!(
+        paint_annotation_stages, 1,
+        "the plan builder must inject exactly one Layer::PaintRegionAnnotation stage"
+    );
+    let mut per_layer_ids: Vec<String> = plan
+        .per_layer_stages
+        .iter()
+        .filter(|stage| stage.stage_id != "Layer::PaintRegionAnnotation")
+        .flat_map(|stage| stage.modules.iter().map(|m| m.module_id().to_string()))
+        .collect();
+    let mut finalization_ids: Vec<String> = plan
+        .layer_finalization_stage
+        .as_ref()
+        .expect("the core set declares PostPass::LayerFinalization modules")
+        .modules
+        .iter()
+        .map(|m| m.module_id().to_string())
+        .collect();
+    let mut postpass_ids: Vec<String> = plan
+        .postpass_stages
+        .iter()
+        .flat_map(|stage| stage.modules.iter().map(|m| m.module_id().to_string()))
+        .collect();
+    for ids in [
+        &mut prepass_ids,
+        &mut per_layer_ids,
+        &mut finalization_ids,
+        &mut postpass_ids,
+    ] {
+        ids.sort();
+    }
+
+    // Equal sorted id vectors mean equal module counts, with each module id
+    // appearing exactly once in its tier.
+    let tier = |name: &str| expected.get(name).cloned().unwrap_or_default();
+    assert_eq!(
+        prepass_ids,
+        tier("prepass"),
+        "prepass_stages must hold exactly the manifest-declared PrePass:: modules"
+    );
+    assert_eq!(
+        per_layer_ids,
+        tier("per_layer"),
+        "per_layer_stages (minus Layer::PaintRegionAnnotation) must hold exactly the \
+         manifest-declared Layer:: modules"
+    );
+    assert_eq!(
+        finalization_ids,
+        tier("finalization"),
+        "layer_finalization_stage must hold exactly the manifest-declared \
+         PostPass::LayerFinalization modules"
+    );
+    assert_eq!(
+        postpass_ids,
+        tier("postpass"),
+        "postpass_stages must hold exactly the manifest-declared non-finalization \
+         PostPass:: modules"
+    );
+
+    // Every manifest module is planned into exactly one tier. This also fails
+    // if a stage prefix matches no bucket, which the builder drops silently.
+    let mut all_planned: Vec<String> = prepass_ids
+        .iter()
+        .chain(per_layer_ids.iter())
+        .chain(finalization_ids.iter())
+        .chain(postpass_ids.iter())
+        .cloned()
+        .collect();
+    all_planned.sort();
+    assert_eq!(
+        all_planned, expected_all,
+        "every core module must be planned into exactly one tier"
+    );
 }

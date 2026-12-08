@@ -214,10 +214,35 @@ pub fn pop_scope(key: u32) -> MemStats {
 
 #[cfg(test)]
 mod tests {
+    use std::alloc::System;
+
     use super::*;
+
+    /// Serializes every test that reads or toggles the process-global
+    /// `ENABLED` flag (`is_enabled`, `enable`, `disable`). Poisoning is
+    /// deliberately tolerated: a panicking test's own assertion is the failure
+    /// to report, and a poison-panic in the next test would hide it.
+    static ENABLED_LOCK: Mutex<()> = Mutex::new(());
+
+    fn enabled_guard() -> std::sync::MutexGuard<'static, ()> {
+        ENABLED_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Restores the process-global `ENABLED` flag on every exit path, including
+    /// a panic between `enable()` and the end of a test. Without it a failed
+    /// assertion would leave accounting enabled for the rest of the binary and
+    /// turn later tests into misleading failures.
+    struct DisableOnDrop;
+
+    impl Drop for DisableOnDrop {
+        fn drop(&mut self) {
+            disable();
+        }
+    }
 
     #[test]
     fn enable_disable_round_trip() {
+        let _guard = enabled_guard();
         assert!(!is_enabled());
         enable();
         assert!(is_enabled());
@@ -227,21 +252,74 @@ mod tests {
 
     #[test]
     fn push_pop_returns_default_when_disabled() {
-        // ENABLED is false by default — even with a scope open, no deltas
-        // are recorded.
+        // `ENABLED` is process-global, so hold the lock for the whole body:
+        // the disabled window below must not be opened by a concurrent
+        // `enable()`. Allocations go through an `AccountingAllocator` wrapping
+        // `System` directly, so no other test's global allocator is involved.
+        let _guard = enabled_guard();
+        let allocator = AccountingAllocator::new(System);
+        let layout = Layout::from_size_align(64, 8).expect("valid 64-byte layout");
+        assert!(!is_enabled(), "disabled path starts from the default flag");
+
+        // Disabled: with a scope open, `alloc`/`dealloc` forward without
+        // calling `account`, so nothing is attributed to the scope.
         let key = push_scope();
-        let s = pop_scope(key);
-        assert_eq!(s.current, 0);
-        assert_eq!(s.peak, 0);
-        assert_eq!(s.total_alloc, 0);
+        // SAFETY: `layout` has non-zero size; the pointer is checked before
+        // use and released with the identical layout before the scope closes.
+        let ptr = unsafe { GlobalAlloc::alloc(&allocator, layout) };
+        assert!(!ptr.is_null(), "64-byte System allocation must succeed");
+        // SAFETY: `ptr` came from this allocator with this layout.
+        unsafe { GlobalAlloc::dealloc(&allocator, ptr, layout) };
+        let disabled = pop_scope(key);
+        assert_eq!(disabled.current, 0);
+        assert_eq!(disabled.peak, 0);
+        assert_eq!(disabled.total_alloc, 0);
+
+        // Contrast: the same 64-byte request is recorded once accounting is on.
+        enable();
+        // Any panic from here on still restores the flag for the rest of the binary.
+        let disable_on_drop = DisableOnDrop;
+        let key = push_scope();
+        // SAFETY: `layout` has non-zero size; the pointer is checked before
+        // use and released with the identical layout before the scope closes.
+        let ptr = unsafe { GlobalAlloc::alloc(&allocator, layout) };
+        assert!(!ptr.is_null(), "64-byte System allocation must succeed");
+        // SAFETY: `ptr` came from this allocator with this layout.
+        unsafe { GlobalAlloc::dealloc(&allocator, ptr, layout) };
+        let enabled = pop_scope(key);
+        drop(disable_on_drop);
+
+        assert_eq!(enabled.total_alloc, 64);
+        assert_eq!(enabled.current, 0, "dealloc inside the scope nets to zero");
+        assert_eq!(enabled.peak, 64, "the 64-byte alloc is the scope peak");
     }
 
     #[test]
     fn nested_scopes_pop_in_lifo_order() {
+        // `account` is private to the parent module; `use super::*` reaches it.
+        // Each scope carries its own accumulator, so the inner pop returns only
+        // the inner deltas and the outer accumulator resumes afterwards.
+        // No `ENABLED_LOCK` here: `account` never consults `ENABLED`, and both
+        // the scope stack and the per-key stats are private to this thread/key.
         let a = push_scope();
+        account(100);
         let b = push_scope();
-        // Pop in reverse order.
-        let _ = pop_scope(b);
-        let _ = pop_scope(a);
+        account(30);
+
+        let b_stats = pop_scope(b);
+        assert_eq!(
+            (b_stats.current, b_stats.peak, b_stats.total_alloc),
+            (30, 30, 30),
+            "inner scope must carry only its own deltas"
+        );
+
+        account(-50);
+        let a_stats = pop_scope(a);
+        assert_eq!(
+            (a_stats.current, a_stats.peak, a_stats.total_alloc),
+            (50, 100, 100),
+            "outer scope resumes after the inner pop; a negative delta lowers \
+             `current` but not `peak` or `total_alloc`"
+        );
     }
 }

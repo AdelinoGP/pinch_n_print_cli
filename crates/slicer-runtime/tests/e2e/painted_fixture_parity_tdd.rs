@@ -6,8 +6,11 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use slicer_ir::ConfigValue;
+use slicer_ir::{ConfigValue, MeshIR};
+use slicer_runtime::run::prepare_prepass_context;
 use slicer_runtime::{run_slice, SliceRunOptions};
+
+const SEAM_MODEL: &str = "resources/painted_seams.3mf";
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -17,20 +20,33 @@ fn workspace_root() -> PathBuf {
         .expect("workspace root")
 }
 
-fn slice_fixture(model: &str, config: HashMap<String, ConfigValue>) -> String {
-    let root = workspace_root();
-    let model_path = root.join(model);
-    let mesh = Arc::new(slicer_model_io::load_model(&model_path).expect("model load"));
+fn core_modules_dir() -> PathBuf {
+    workspace_root().join("modules/core-modules")
+}
+
+/// Load a fixture model once so a test can feed the same `Arc<MeshIR>` to the
+/// ordinary slice and to the prepass entry point.
+fn fixture_mesh(model: &str) -> Arc<MeshIR> {
+    let model_path = workspace_root().join(model);
+    Arc::new(slicer_model_io::load_model(&model_path).expect("model load"))
+}
+
+fn slice_mesh(model: &str, mesh: Arc<MeshIR>, config: HashMap<String, ConfigValue>) -> String {
     run_slice(SliceRunOptions {
         mesh,
         model_label: model.to_string(),
-        module_dirs: vec![root.join("modules/core-modules")],
+        module_dirs: vec![core_modules_dir()],
         no_default_module_paths: true,
         config_overrides: config,
         ..Default::default()
     })
     .expect("fixture slice must succeed")
     .gcode_text
+}
+
+fn slice_fixture(model: &str, config: HashMap<String, ConfigValue>) -> String {
+    let mesh = fixture_mesh(model);
+    slice_mesh(model, mesh, config)
 }
 
 fn first_outer_wall_start(gcode: &str) -> (f32, f32) {
@@ -61,7 +77,8 @@ fn painted_seam_fixture_reaches_emitted_outer_wall() {
         "seam_position".to_string(),
         ConfigValue::String("aligned".to_string()),
     );
-    let gcode = slice_fixture("resources/painted_seams.3mf", config);
+    let mesh = fixture_mesh(SEAM_MODEL);
+    let gcode = slice_mesh(SEAM_MODEL, Arc::clone(&mesh), config.clone());
     let (x, y) = first_outer_wall_start(&gcode);
 
     // Packet layer-module-preparation_01_shared-selection-prerequisite's
@@ -71,6 +88,58 @@ fn painted_seam_fixture_reaches_emitted_outer_wall() {
     // only the emitted object order changed.
     assert!((x - 102.496).abs() < 0.5, "unexpected seam X: {x}");
     assert!((y - 88.628).abs() < 0.5, "unexpected seam Y: {y}");
+
+    // The same mesh and config through the prepass entry point: the emitted
+    // outer-wall start must be the seam the production planner chose on the
+    // first model layer, not a coordinate that merely looks plausible.
+    let context =
+        prepare_prepass_context(mesh, config, Vec::new(), &[core_modules_dir()], true, false)
+            .expect("prepare_prepass_context must accept the same mesh and config");
+
+    let first_model_layer = context
+        .plan
+        .global_layers
+        .iter()
+        .filter(|layer| !layer.is_raft)
+        .map(|layer| layer.index)
+        .min()
+        .expect("fixture plan must hold at least one model layer");
+
+    let seam_plan = context
+        .blackboard
+        .seam_plan()
+        .expect("prepass must commit a seam plan for the painted-seam fixture");
+    let layer_entries: Vec<_> = seam_plan
+        .entries
+        .iter()
+        .filter(|entry| entry.region_key.global_layer_index == first_model_layer)
+        .collect();
+    assert!(
+        !layer_entries.is_empty(),
+        "seam plan must hold at least one entry on the first model layer \
+         (layer {first_model_layer}); plan entries={}, plan layers={:?}",
+        seam_plan.entries.len(),
+        seam_plan
+            .entries
+            .iter()
+            .map(|entry| entry.region_key.global_layer_index)
+            .collect::<Vec<_>>()
+    );
+
+    let min_distance = layer_entries
+        .iter()
+        .map(|entry| {
+            let point = &entry.chosen_candidate.point;
+            ((point.x - x).powi(2) + (point.y - y).powi(2)).sqrt()
+        })
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        min_distance < 0.5,
+        "emitted first outer-wall start ({x}, {y}) must lie within 0.5 mm in XY \
+         of a planned seam candidate on the first model layer {first_model_layer}; \
+         nearest planned candidate is {min_distance} mm away over {} entry/entries",
+        layer_entries.len()
+    );
 }
 
 #[test]

@@ -74,7 +74,7 @@ fn load_guest(engine: &WasmEngine, name: &str) -> Arc<slicer_runtime::WasmCompon
     let path = guest_component_path(name);
     assert!(
         path.exists(),
-        "guest component {name} missing; run test-guests/build-test-guests.sh"
+        "guest component {name} missing; run `cargo xtask build-guests`"
     );
     let bytes = std::fs::read(&path).expect("read .component.wasm");
     Arc::new(engine.compile_component(&bytes).expect("compile component"))

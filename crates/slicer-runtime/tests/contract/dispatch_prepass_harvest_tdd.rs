@@ -43,26 +43,35 @@ fn load_layer_planning_guest() -> Arc<slicer_runtime::WasmComponent> {
     )))
 }
 
-fn load_layer_planner_default() -> Option<Arc<slicer_runtime::WasmComponent>> {
+/// Load the real `layer-planner-default` core-module guest. A missing artifact
+/// is a build defect, never a reason to skip the dispatch this file exists to
+/// exercise.
+fn load_layer_planner_default() -> Arc<slicer_runtime::WasmComponent> {
     let path = std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../modules/core-modules/layer-planner-default/layer-planner-default.wasm"
     ));
-    if !path.exists() {
-        return None;
-    }
-    Some(wasm_cache::compiled_component_at(path))
+    assert!(
+        path.is_file(),
+        "layer-planner-default.wasm missing at {}, run `cargo xtask build-guests`",
+        path.display()
+    );
+    wasm_cache::compiled_component_at(path)
 }
 
-fn load_sdk_prepass_guest() -> Option<Arc<slicer_runtime::WasmComponent>> {
+/// Load the SDK macro-path prepass test guest. A missing artifact is a build
+/// defect, never a reason to skip the dispatch.
+fn load_sdk_prepass_guest() -> Arc<slicer_runtime::WasmComponent> {
     let path = std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../slicer-wasm-host/test-guests/sdk-prepass-guest.component.wasm"
     ));
-    if !path.exists() {
-        return None;
-    }
-    Some(wasm_cache::compiled_component_at(path))
+    assert!(
+        path.is_file(),
+        "sdk-prepass-guest.component.wasm missing at {}, run `cargo xtask build-guests`",
+        path.display()
+    );
+    wasm_cache::compiled_component_at(path)
 }
 
 fn mesh_analysis_emit_config(n: i64) -> ConfigView {
@@ -228,10 +237,7 @@ fn layer_plan_harvest_deterministic_across_repeated_calls() {
 
 #[test]
 fn layer_planning_module_error_propagates_as_fatal_prepass_error() {
-    let component = match load_layer_planner_default() {
-        Some(c) => c,
-        None => return,
-    };
+    let component = load_layer_planner_default();
     let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&wasm_cache::shared_engine()));
 
     let mut m = HashMap::new();
@@ -266,10 +272,7 @@ fn layer_planning_module_error_propagates_as_fatal_prepass_error() {
 fn mesh_analysis_macro_path_forwards_objects_and_drains_output() {
     use slicer_runtime::PrepassStageOutput;
 
-    let component = match load_sdk_prepass_guest() {
-        Some(c) => c,
-        None => return,
-    };
+    let component = load_sdk_prepass_guest();
     let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&wasm_cache::shared_engine()));
     let module = CompiledModuleBuilder::new("com.test.sdk-prepass-emit")
         .config_view(Arc::new(mesh_analysis_emit_config(3)))
@@ -310,10 +313,7 @@ fn mesh_analysis_macro_path_forwards_objects_and_drains_output() {
 fn mesh_analysis_macro_path_drain_is_deterministic() {
     use slicer_runtime::PrepassStageOutput;
 
-    let component = match load_sdk_prepass_guest() {
-        Some(c) => c,
-        None => return,
-    };
+    let component = load_sdk_prepass_guest();
     let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&wasm_cache::shared_engine()));
 
     let run_once = || {
@@ -345,10 +345,7 @@ fn mesh_analysis_macro_path_drain_is_deterministic() {
 fn mesh_analysis_macro_path_empty_drain_returns_none() {
     use slicer_runtime::PrepassStageOutput;
 
-    let component = match load_sdk_prepass_guest() {
-        Some(c) => c,
-        None => return,
-    };
+    let component = load_sdk_prepass_guest();
     let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&wasm_cache::shared_engine()));
     let module = CompiledModuleBuilder::new("com.test.sdk-prepass-empty")
         .config_view(Arc::new(ConfigView::from_map(HashMap::new())))
@@ -432,8 +429,7 @@ fn layer_planner_config(
 fn layer_planner_default_macro_path_emits_real_proposals() {
     use slicer_runtime::PrepassStageOutput;
 
-    let component = load_layer_planner_default()
-        .expect("layer-planner-default.wasm not found, run `cargo xtask build-guests`");
+    let component = load_layer_planner_default();
     let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&wasm_cache::shared_engine()))
         .with_layer_planning_objects(layer_planning_objects_for(&[("obj-1", 2.0, 0.2, 0.2)]));
     let config = layer_planner_config(0.2, 0.2, &[("obj-1", 2.0)]);
@@ -511,8 +507,7 @@ fn layer_planner_default_macro_path_emits_real_proposals() {
 fn layer_planner_default_macro_path_is_deterministic() {
     use slicer_runtime::PrepassStageOutput;
 
-    let component = load_layer_planner_default()
-        .expect("layer-planner-default.wasm not found, run `cargo xtask build-guests`");
+    let component = load_layer_planner_default();
     let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&wasm_cache::shared_engine()))
         .with_layer_planning_objects(layer_planning_objects_for(&[("obj-1", 2.0, 0.2, 0.2)]));
 
@@ -553,9 +548,10 @@ fn layer_planner_default_macro_path_is_deterministic() {
 
 #[test]
 fn seam_plan_ir_rejects_duplicate_region_keys() {
-    // SeamPlanIR must reject commits that contain duplicate region keys
-    // (same global_layer_index + object_id + region_id triple).
-    // The validation happens at commit time in the blackboard.
+    // `SeamPlanIR` must reject duplicate full region keys (same
+    // global_layer_index + object_id + region_id + variant_chain) at commit
+    // time in the blackboard. The duplicate-key validator runs BEFORE the
+    // slot-once rule, so a single committing IR reaches it.
     use slicer_ir::{RegionKey, SeamPlanEntry, SeamPlanIR, SeamPosition};
     use slicer_runtime::{Blackboard, BlackboardError, BlackboardPrepassSlot};
 
@@ -577,18 +573,52 @@ fn seam_plan_ir_rejects_duplicate_region_keys() {
         point: dummy_position,
         wall_index: 0,
     };
+    let region_key = RegionKey {
+        global_layer_index: 0,
+        object_id: "obj-A".to_string(),
+        region_id: 1,
+        variant_chain: Vec::new(),
+    };
 
-    // First commit with valid unique entries.
+    // First commit, to a fresh blackboard: ONE `SeamPlanIR` whose two entries
+    // share the empty-chain key `(0, "obj-A", 1)`. The slot-once rule cannot
+    // reject this (nothing is committed yet), so the duplicate-key validator
+    // must.
+    let duplicate_within_one_ir = SeamPlanIR {
+        entries: vec![
+            SeamPlanEntry {
+                // exhaustive: boundary fixture preserves explicit test data
+                region_key: region_key.clone(),
+                chosen_candidate: seam_position.clone(),
+                ..Default::default()
+            },
+            SeamPlanEntry {
+                // exhaustive: boundary fixture preserves explicit test data
+                region_key: region_key.clone(),
+                chosen_candidate: seam_position.clone(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let err = blackboard
+        .commit_seam_plan(Arc::new(duplicate_within_one_ir))
+        .expect_err("one IR with duplicate region keys must be rejected");
+    assert_eq!(
+        err,
+        BlackboardError::DuplicateSeamPlanEntry {
+            region_key: region_key.clone()
+        }
+    );
+
+    // Second commit — a successful commit followed by another commit carrying
+    // the same key hits the slot-once rule (`SeamPlan` is written exactly
+    // once), not the duplicate-key validator.
     let seam_plan = SeamPlanIR {
         entries: vec![
             SeamPlanEntry {
                 // exhaustive: boundary fixture preserves explicit test data
-                region_key: RegionKey {
-                    global_layer_index: 0,
-                    object_id: "obj-A".to_string(),
-                    region_id: 1,
-                    variant_chain: Vec::new(),
-                },
+                region_key: region_key.clone(),
                 chosen_candidate: seam_position.clone(),
                 ..Default::default()
             },
@@ -606,41 +636,29 @@ fn seam_plan_ir_rejects_duplicate_region_keys() {
         ],
         ..Default::default()
     };
+    blackboard
+        .commit_seam_plan(Arc::new(seam_plan))
+        .expect("first commit with unique keys succeeds");
 
-    // Commit once — should succeed.
-    let result = blackboard.commit_seam_plan(std::sync::Arc::new(seam_plan));
-    assert!(
-        result.is_ok(),
-        "first commit with unique keys should succeed"
-    );
-
-    // Second commit — same region key (global_layer_index=0, obj-A, region_id=1)
-    // is a duplicate and must be rejected.
-    let duplicate_seam_plan = SeamPlanIR {
+    let second_commit = SeamPlanIR {
         entries: vec![SeamPlanEntry {
             // exhaustive: boundary fixture preserves explicit test data
-            region_key: RegionKey {
-                global_layer_index: 0,
-                object_id: "obj-A".to_string(),
-                region_id: 1, // duplicate of above
-                variant_chain: Vec::new(),
-            },
+            region_key,
             chosen_candidate: seam_position,
             ..Default::default()
         }],
         ..Default::default()
     };
-    let result2 = blackboard.commit_seam_plan(std::sync::Arc::new(duplicate_seam_plan));
-    assert!(
-        result2.is_err(),
-        "commit with duplicate region key must be rejected"
-    );
-    let err = result2.unwrap_err();
+    let err = blackboard
+        .commit_seam_plan(Arc::new(second_commit))
+        .expect_err("SeamPlan is written exactly once");
     match err {
         BlackboardError::DuplicatePrepassCommit { slot } => {
             assert_eq!(slot, BlackboardPrepassSlot::SeamPlan);
         }
-        other => panic!("expected DuplicatePrepassCommit for SeamPlan slot, got {other:?}"),
+        other => panic!(
+            "expected DuplicatePrepassCommit for the SeamPlan slot (slot-once rule), got {other:?}"
+        ),
     }
 }
 
@@ -674,7 +692,7 @@ fn seam_plan_ir_rejects_duplicate_region_keys_within_one_ir() {
             },
             SeamPlanEntry {
                 // exhaustive: boundary fixture preserves explicit test data
-                region_key,
+                region_key: region_key.clone(),
                 chosen_candidate: seam_position,
                 ..Default::default()
             },
@@ -685,11 +703,12 @@ fn seam_plan_ir_rejects_duplicate_region_keys_within_one_ir() {
     let error = blackboard
         .commit_seam_plan(Arc::new(plan))
         .expect_err("one IR with duplicate region keys must be rejected");
-    assert!(
-        format!("{error:?}")
-            .to_ascii_lowercase()
-            .contains("duplicate"),
-        "expected duplicate-key validation error, got {error:?}"
+    assert_eq!(
+        error,
+        slicer_runtime::BlackboardError::DuplicateSeamPlanEntry {
+            region_key: region_key.clone()
+        },
+        "the error must carry the exact duplicate key, variant chain included"
     );
 }
 
@@ -892,8 +911,8 @@ fn prepass_seam_planning_commits_seam_plan_ir() {
         );
         let path = std::path::Path::new(PATH);
         assert!(
-            path.exists(),
-            "seam-planner-default.wasm missing, run `cargo xtask build-guests`: {}",
+            path.is_file(),
+            "seam-planner-default.wasm missing at {}, run `cargo xtask build-guests`",
             path.display()
         );
         wasm_cache::compiled_component_at(path)
@@ -910,9 +929,11 @@ fn prepass_seam_planning_commits_seam_plan_ir() {
     };
 
     // Build a blackboard with a committed LayerPlanIR (SeamPlanning's required slot).
-    // The seam-planner-default module may or may not produce entries depending
-    // on geometry (it skips empty meshes), so we assert the result is non-empty
-    // only when geometry is present — AC-2 is verified via the live seam path test.
+    // The blackboard mesh is empty (`MeshIR::default()`), which is the seam-
+    // planner-default MVP's no-op case: it emits no seam entries, and the
+    // harvest must still yield a well-formed, schema-versioned `SeamPlanIR`.
+    // The populated case is owned by
+    // `prepass_seam_planning_commits_populated_seam_plan_ir_from_slice_ir`.
     let mut blackboard = Blackboard::new(Arc::new(MeshIR::default()), 0);
     blackboard
         .commit_layer_plan(Arc::new(LayerPlanIR::default()))
@@ -941,33 +962,12 @@ fn prepass_seam_planning_commits_seam_plan_ir() {
                 },
                 "SeamPlanIR schema_version must be 1.1.0"
             );
-            // seam-planner-default emits seam entries for objects with mesh geometry.
-            // Entries may be empty if the blackboard mesh has no objects.
-            for entry in &ir.entries {
-                assert!(
-                    !entry.region_key.object_id.is_empty(),
-                    "region_key.object_id must be non-empty"
-                );
-                assert!(
-                    entry.region_key.global_layer_index < 1000,
-                    "global_layer_index must be reasonable"
-                );
-                // Verify the chosen position is valid.
-                assert!(entry.chosen_candidate.point.x.is_finite());
-                assert!(entry.chosen_candidate.point.y.is_finite());
-                assert!(entry.chosen_candidate.point.z.is_finite());
-                assert!(entry.chosen_candidate.point.width > 0.0);
-                eprintln!(
-                    "DEBUG: seam_candidate point=({:.4}, {:.4}, {:.4}) wall_index={} width={:.4}",
-                    entry.chosen_candidate.point.x,
-                    entry.chosen_candidate.point.y,
-                    entry.chosen_candidate.point.z,
-                    entry.chosen_candidate.wall_index,
-                    entry.chosen_candidate.point.width
-                );
-            }
-            eprintln!(
-                "DEBUG: prepass_seam_planning_commits_seam_plan_ir — SeamPlanIR entry count = {}",
+            // seam-planner-default is a no-op on empty-input geometry: no
+            // entries, so an empty plan is the correct production result here.
+            assert!(
+                ir.entries.is_empty(),
+                "seam-planner-default MVP must emit no entries for an empty-input \
+                 mesh, got {} entries",
                 ir.entries.len()
             );
         }
