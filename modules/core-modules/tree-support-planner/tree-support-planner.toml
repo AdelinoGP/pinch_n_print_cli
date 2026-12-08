@@ -267,6 +267,77 @@ values  = ["default", "grid", "snug", "organic", "tree_slim", "tree_strong", "tr
 display = "Support Style"
 group   = "Support"
 
+[config.schema.tree_support_branch_angle_organic]
+type    = "float"
+default = 40.0
+min     = 0.0
+max     = 60.0
+display = "Organic Branch Angle"
+group   = "Support"
+
+[config.schema.tree_support_angle_slow]
+type    = "float"
+default = 25.0
+min     = 10.0
+max     = 85.0
+display = "Preferred Branch Angle"
+group   = "Support"
+
+[config.schema.tree_support_branch_diameter_organic]
+type    = "float"
+default = 2.0
+min     = 1.0
+max     = 10.0
+display = "Organic Branch Diameter"
+group   = "Support"
+
+[config.schema.tree_support_branch_distance_organic]
+type    = "float"
+default = 1.0
+min     = 1.0
+max     = 10.0
+display = "Organic Branch Distance"
+group   = "Support"
+
+[config.schema.tree_support_tip_diameter]
+type    = "float"
+default = 0.8
+min     = 0.1
+max     = 100.0
+display = "Tip Diameter"
+group   = "Support"
+
+[config.schema.tree_support_top_rate]
+type    = "percent"
+default = "30%"
+min     = 5.0
+max     = 100.0
+display = "Branch Density"
+group   = "Support"
+
+[config.schema.support_bottom_z_distance]
+type    = "float"
+default = 0.2
+min     = 0.0
+display = "Bottom Z Distance"
+group   = "Support"
+
+[config.schema.support_interface_spacing]
+type    = "float"
+default = 0.4
+min     = 0.0
+max     = 2.0
+display = "Support Interface Spacing"
+group   = "Support"
+
+[config.schema.support_bottom_interface_spacing]
+# Canonical PrintConfig.cpp declares def->min = 0 with no max (and ported organic test AC-5(d) passes 4.0).
+type    = "float"
+default = 0.5
+min     = -1.0
+display = "Support Bottom Interface Spacing"
+group   = "Support"
+
 [config.schema.belt_printer]
 type          = "bool"
 display       = "Belt Printer"

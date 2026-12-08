@@ -42,6 +42,13 @@ fn planner_config() -> ConfigView {
 }
 
 fn planner_config_with_diameter(branch_diameter: f64) -> ConfigView {
+    planner_config_with_diameter_and_style(branch_diameter, None)
+}
+
+fn planner_config_with_diameter_and_style(
+    branch_diameter: f64,
+    support_style: Option<&str>,
+) -> ConfigView {
     let mut values: HashMap<ConfigKey, ConfigValue> = HashMap::new();
     // Packet 06 (AC-3): `nozzle_diameter` is a contract-required read
     // (`require_float`); a bound view always holds it at the manifest
@@ -62,6 +69,12 @@ fn planner_config_with_diameter(branch_diameter: f64) -> ConfigView {
         ConfigKey::from("tree_support_branch_diameter"),
         ConfigValue::Float(branch_diameter),
     );
+    if let Some(style) = support_style {
+        values.insert(
+            ConfigKey::from("support_style"),
+            ConfigValue::String(style.into()),
+        );
+    }
     ConfigView::from_map(values)
 }
 
@@ -338,8 +351,16 @@ fn avoidance_clearance_is_keyed_by_each_nodes_stored_radius() {
     for occupancy in &mut analysis.model_occupancy {
         occupancy.polygons = vec![rect(6.0, -3.0, 9.0, 7.0)];
     }
-    let small = run_with_config(&analysis, &geometry, &planner_config_with_diameter(2.0));
-    let large = run_with_config(&analysis, &geometry, &planner_config_with_diameter(4.0));
+    let small = run_with_config(
+        &analysis,
+        &geometry,
+        &planner_config_with_diameter_and_style(2.0, Some("tree_strong")),
+    );
+    let large = run_with_config(
+        &analysis,
+        &geometry,
+        &planner_config_with_diameter_and_style(4.0, Some("tree_strong")),
+    );
     let nearest_node = |output: &SupportGeometryOutput| {
         output
             .entries()

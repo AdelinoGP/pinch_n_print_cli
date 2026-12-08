@@ -66,6 +66,7 @@
 #![warn(unused_imports)]
 
 mod collision_tile_index;
+pub mod organic;
 
 use collision_tile_index::{
     count_expolygon_points, CollisionTileIndex, WindowedCollision, DEFAULT_COLLISION_TILE_UNITS,
@@ -82,7 +83,7 @@ const DEFAULT_LINE_WIDTH_MM: f32 = 0.4;
 /// Overhang detection threshold: triangles whose normal z-component is below
 /// `-sin(OVERHANG_THRESHOLD_DEG)` are flagged as overhang facets. Matches
 /// OrcaSlicer's default `support_threshold_angle = 45°`.
-const OVERHANG_THRESHOLD_DEG: f32 = 45.0;
+pub(crate) const OVERHANG_THRESHOLD_DEG: f32 = 45.0;
 /// Hard upper clamp on branch radius in mm. Matches OrcaSlicer's
 /// `TreeSupportData::max_radius` hard upper bound (10.0 mm).
 const MAX_BRANCH_RADIUS_MM: f32 = 10.0;
@@ -148,9 +149,6 @@ pub struct SupportPlanner {
     /// `5` mm otherwise.
     tree_support_is_slim: bool,
     tree_support_style: TreeSupportStyle,
-    /// Config explicitly asked for the unimplemented organic engine; emit a
-    /// once-per-slice code-1005 Warn about the Strong substitution.
-    organic_substitution_requested: bool,
     /// Number of raft layers to describe.
     support_raft_layers: i32,
     /// Density of the first raft layer.
@@ -195,6 +193,8 @@ pub struct SupportPlanner {
     max_bridge_length_mm: f32,
     /// Belt-printer floor plane in the slicing frame (`None` in Cartesian mode).
     belt_floor: Option<slicer_sdk::belt_floor::BeltFloor>,
+    /// Organic tree engine settings (`TreeSupportMeshGroupSettings` / `TreeSupportSettings` inputs).
+    organic_config: organic::settings::OrganicConfig,
 }
 
 /// Canonical `SupportNode::type`. `ePolygon` nodes draw their stored overhang
@@ -214,23 +214,20 @@ enum TreeSupportStyle {
     Slim,
     Strong,
     Hybrid,
+    Organic,
 }
 
 impl TreeSupportStyle {
-    /// Canonical `SupportParameters.hpp` substitution chain, with this
-    /// port's organic-engine alias:
+    /// Canonical `SupportParameters.hpp` style routing:
     ///
     /// - non-tree support type: every style degrades to `smsDefault`
     ///   (canonical then routes it to the grid engine, which is not this
     ///   planner) — mapped `Default` here.
     /// - tree support type: explicit `tree_slim`/`tree_strong`/`tree_hybrid`
-    ///   keep themselves; `grid`/`snug` degrade to `smsDefault`; and
-    ///   `smsDefault` selects `smsTreeOrganic` in canonical. The organic
-    ///   engine (`TreeSupport3D.cpp`) is not implemented in this port, so
-    ///   every canonically-organic input runs the **Strong** style of the
-    ///   old engine instead (deviation row in docs/DEVIATION_LOG.md; the
-    ///   organic port is queued in
-    ///   docs/specs/support-generation-remediation-plan.md).
+    ///   keep themselves on the classic `TreeSupport.cpp` engine; `grid`,
+    ///   `snug`, `default`, `organic`, or absent `support_style` all route to
+    ///   `Self::Organic` (`TreeSupport3D.cpp` + `TreeModelVolumes.cpp`),
+    ///   retiring the former Strong alias (`DEV-156`).
     fn from_config(config: &ConfigView) -> Self {
         if !config_family_is_tree(config) {
             return Self::Default;
@@ -239,9 +236,9 @@ impl TreeSupportStyle {
             Some(ConfigValue::String(style)) if style == "tree_slim" => Self::Slim,
             Some(ConfigValue::String(style)) if style == "tree_strong" => Self::Strong,
             Some(ConfigValue::String(style)) if style == "tree_hybrid" => Self::Hybrid,
-            // default / organic / grid / snug on a tree family all land on
-            // smsTreeOrganic in canonical — aliased to Strong here.
-            _ => Self::Strong,
+            // default / organic / grid / snug on a tree family (or omitted
+            // support_style) all land on smsTreeOrganic in canonical.
+            _ => Self::Organic,
         }
     }
 }
@@ -251,19 +248,6 @@ impl TreeSupportStyle {
 /// matching `canonical_support_family`.
 fn config_family_is_tree(config: &ConfigView) -> bool {
     canonical_support_family(config).starts_with("tree")
-}
-
-/// True when the config *explicitly* requests the organic engine on a tree
-/// family. The engine is not implemented; `TreeSupportStyle::from_config`
-/// substitutes Strong, and `run_support_geometry` emits a once-per-slice
-/// code-1005 Warn for this case (the plain `default` alias is silent — a
-/// product decision, documented in docs/DEVIATION_LOG.md).
-pub fn organic_substitution_requested(config: &ConfigView) -> bool {
-    config_family_is_tree(config)
-        && matches!(
-            config.get("support_style"),
-            Some(ConfigValue::String(style)) if style == "organic"
-        )
 }
 
 /// Handle into [`NodeArena`]. Canonical holds raw `SupportNode*`; the arena
@@ -847,7 +831,7 @@ fn inflate_model_occupancy(polys: &[ExPolygon], xy_distance_mm: f32) -> Vec<ExPo
 /// The payload is retained beside its result so a hash collision degrades to a
 /// recomputation instead of a wrong answer: the memo is exact, not
 /// probabilistically exact.
-struct OccupancyMemoEntry {
+pub(crate) struct OccupancyMemoEntry {
     payload: Vec<ExPolygon>,
     inflated: Vec<ExPolygon>,
 }
@@ -896,7 +880,7 @@ fn occupancy_offset_key(polys: &[ExPolygon], xy_distance_mm: f32) -> u64 {
 /// output-identical by construction. The memo is created per emit-loop
 /// iteration, which bounds retained geometry to one layer and keeps the scope
 /// inside the slice (no cross-slice reuse).
-fn inflate_model_occupancy_memoized(
+pub(crate) fn inflate_model_occupancy_memoized(
     memo: &mut std::collections::HashMap<u64, OccupancyMemoEntry>,
     polys: Vec<ExPolygon>,
     xy_distance_mm: f32,
@@ -1444,7 +1428,7 @@ fn role_regions_owned(input: &mut RoleBuildInput, role: usize) -> Vec<ExPolygon>
 }
 
 /// Issue a clip batch in bounded slices, preserving input order across slices.
-fn run_clip_batches(requests: &[ClipRequest]) -> Vec<Vec<ExPolygon>> {
+pub(crate) fn run_clip_batches(requests: &[ClipRequest]) -> Vec<Vec<ExPolygon>> {
     let mut results = Vec::with_capacity(requests.len());
     for slice in requests.chunks(CLIP_BATCH_MAX_REQUESTS) {
         results.extend(clip_polygons_batch(slice));
@@ -1453,7 +1437,7 @@ fn run_clip_batches(requests: &[ClipRequest]) -> Vec<Vec<ExPolygon>> {
 }
 
 /// Issue an offset batch in bounded slices, preserving input order across slices.
-fn run_offset_batches(requests: &[OffsetRequest]) -> Vec<Vec<ExPolygon>> {
+pub(crate) fn run_offset_batches(requests: &[OffsetRequest]) -> Vec<Vec<ExPolygon>> {
     let mut results = Vec::with_capacity(requests.len());
     for slice in requests.chunks(CLIP_BATCH_MAX_REQUESTS) {
         results.extend(slicer_sdk::host_batch::offset_polygons_batch(slice));
@@ -1470,7 +1454,9 @@ const BATCH_UNION_EXACT_POLY_LIMIT: usize = 8;
 
 /// Execute independent `Union` operations with exact single-op Clipper2
 /// semantics, preserving request order.
-fn run_exact_union_batch(requests: Vec<(Vec<ExPolygon>, Vec<ExPolygon>)>) -> Vec<Vec<ExPolygon>> {
+pub(crate) fn run_exact_union_batch(
+    requests: Vec<(Vec<ExPolygon>, Vec<ExPolygon>)>,
+) -> Vec<Vec<ExPolygon>> {
     if requests.is_empty() {
         return Vec::new();
     }
@@ -2170,7 +2156,7 @@ fn simplify_ring(ring: &Polygon, tolerance_units: f64) -> Polygon {
 }
 
 /// Canonical `expolygons_simplify`.
-fn expolygons_simplify(polys: &[ExPolygon], tolerance_units: f64) -> Vec<ExPolygon> {
+pub(crate) fn expolygons_simplify(polys: &[ExPolygon], tolerance_units: f64) -> Vec<ExPolygon> {
     polys
         .iter()
         .filter_map(|ex| {
@@ -3131,7 +3117,6 @@ impl PrepassModule for SupportPlanner {
             _ => 1.0,
         };
         let tree_support_style = TreeSupportStyle::from_config(config);
-        let organic_substitution = organic_substitution_requested(config);
         // Canonical `is_slim = support_style == smsTreeSlim`.
         let tree_support_is_slim = tree_support_style == TreeSupportStyle::Slim;
         let tree_support_wall_count = match config.get("tree_support_wall_count") {
@@ -3228,6 +3213,7 @@ impl PrepassModule for SupportPlanner {
             _ => DEFAULT_MAX_BRIDGE_LENGTH_MM,
         };
         let belt_floor = slicer_sdk::belt_floor::BeltFloor::from_config(config)?;
+        let organic_config = organic::settings::OrganicConfig::from_config(config);
         Ok(Self {
             enabled,
             support_family,
@@ -3241,7 +3227,6 @@ impl PrepassModule for SupportPlanner {
             tree_support_wall_count,
             tree_support_is_slim,
             tree_support_style,
-            organic_substitution_requested: organic_substitution,
             support_raft_layers,
             raft_first_layer_density,
             base_raft_layers,
@@ -3256,6 +3241,7 @@ impl PrepassModule for SupportPlanner {
             support_object_xy_distance,
             max_bridge_length_mm,
             belt_floor,
+            organic_config,
         })
     }
 
@@ -3287,7 +3273,7 @@ impl PrepassModule for SupportPlanner {
         support_analysis: &SupportAnalysisView,
         support_geometry: &SupportGeometryView,
         output: &mut SupportGeometryOutput,
-        _config: &ConfigView,
+        config: &ConfigView,
     ) -> Result<(), ModuleError> {
         if !self.enabled {
             return Ok(());
@@ -3295,28 +3281,6 @@ impl PrepassModule for SupportPlanner {
 
         if layer_plan.layers.is_empty() {
             return Err(ModuleError::fatal(1, "empty layer-plan-view"));
-        }
-
-        if self.organic_substitution_requested {
-            // The typed diagnostic lands in host audits; the log line is what
-            // reaches the console (see machine-gcode-emit's code-12 pattern).
-            slicer_sdk::host::log_warn(concat!(
-                "support_style=organic requested but the organic tree engine ",
-                "(canonical TreeSupport3D) is not implemented; running the ",
-                "classic tree engine, strong style (code 1005)"
-            ));
-            let _ = output.push_diagnostic(Diagnostic {
-                severity: DiagnosticSeverity::Warn,
-                code: 1005,
-                layer: None,
-                object_id: None,
-                message: concat!(
-                    "support_style=organic requested but the organic tree engine ",
-                    "(canonical TreeSupport3D) is not implemented; running the ",
-                    "classic tree engine, strong style"
-                )
-                .into(),
-            });
         }
 
         if self.support_raft_layers > 0 {
@@ -3328,6 +3292,19 @@ impl PrepassModule for SupportPlanner {
                     interface_raft_layers: self.interface_raft_layers,
                 })
                 .map_err(|e| ModuleError::fatal(1, format!("push_raft_plan failed: {e}")))?;
+        }
+
+        if self.tree_support_style == TreeSupportStyle::Organic {
+            return organic::plan_organic_tree(
+                self,
+                objects,
+                layer_plan,
+                region_segmentation,
+                support_analysis,
+                support_geometry,
+                output,
+                config,
+            );
         }
 
         // ── Build the canonical tree-support volumes (TreeSupportData) ────
@@ -5455,6 +5432,43 @@ impl SupportPlanner {
         // and the disabled branch (and every default profile, via the 0.0
         // sentinel) stays byte-identical to pre-239c:
         // `sync_gap_with_object_layer`.
+        self.apply_independent_support_layer_height(layer_plan, &mut entries_in_order)?;
+
+        // Smoothing happens *before* the emit pass (canonical `smooth_nodes`,
+        // above), never here: the entry-level `smooth_branches` translates
+        // already-validated role polygons, which can move a previously legal
+        // body back into concave model occupancy without another validation
+        // pass.
+
+        // ── Packet 118 B4: cap drops are merged into the shared map ──────
+        // (Emission happens in run_support_geometry after all objects are
+        // processed, so the diagnostic is one per affected global layer
+        // across all objects, not one per (object, layer) pair.)
+
+        // Emit entries in top-to-bottom order.
+        for mut entry in entries_in_order {
+            if let Some(belt_floor) = self.belt_floor {
+                let z_mm = slicer_ir::units_to_mm(entry.anchor_z);
+                for role in &mut entry.roles {
+                    role.regions = belt_floor.clip_polygons_above_floor(&role.regions, z_mm);
+                }
+                entry.roles.retain(|role| !role.regions.is_empty());
+                if entry.roles.is_empty() {
+                    continue;
+                }
+            }
+            output
+                .push_support_plan_entry(entry)
+                .map_err(|e| ModuleError::fatal(1, format!("push_support_plan failed: {e}")))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn apply_independent_support_layer_height(
+        &self,
+        layer_plan: &LayerPlanView,
+        entries_in_order: &mut Vec<SupportPlanEntry>,
+    ) -> Result<(), ModuleError> {
         let support_pitch_mm = if self.support_layer_height_mm > 0.0 {
             self.support_layer_height_mm as f64
         } else {
@@ -5897,34 +5911,6 @@ impl SupportPlanner {
                     ))
                 });
             }
-        }
-
-        // Smoothing happens *before* the emit pass (canonical `smooth_nodes`,
-        // above), never here: the entry-level `smooth_branches` translates
-        // already-validated role polygons, which can move a previously legal
-        // body back into concave model occupancy without another validation
-        // pass.
-
-        // ── Packet 118 B4: cap drops are merged into the shared map ──────
-        // (Emission happens in run_support_geometry after all objects are
-        // processed, so the diagnostic is one per affected global layer
-        // across all objects, not one per (object, layer) pair.)
-
-        // Emit entries in top-to-bottom order.
-        for mut entry in entries_in_order {
-            if let Some(belt_floor) = self.belt_floor {
-                let z_mm = slicer_ir::units_to_mm(entry.anchor_z);
-                for role in &mut entry.roles {
-                    role.regions = belt_floor.clip_polygons_above_floor(&role.regions, z_mm);
-                }
-                entry.roles.retain(|role| !role.regions.is_empty());
-                if entry.roles.is_empty() {
-                    continue;
-                }
-            }
-            output
-                .push_support_plan_entry(entry)
-                .map_err(|e| ModuleError::fatal(1, format!("push_support_plan failed: {e}")))?;
         }
         Ok(())
     }
@@ -6509,7 +6495,7 @@ fn canonical_support_family(config: &ConfigView) -> String {
         .unwrap_or_else(|| "tree-support".to_string())
 }
 
-fn canonical_support_family_alias(value: Option<&str>) -> String {
+pub(crate) fn canonical_support_family_alias(value: Option<&str>) -> String {
     slicer_ir::canonical_support_family(value).to_string()
 }
 
@@ -6524,7 +6510,7 @@ fn canonical_support_family_alias(value: Option<&str>) -> String {
 /// The lookup is exact over the full source origin `(object_id, region_id,
 /// ordered variant_chain)`: a missing-chain or chain-shifted sibling's
 /// assignment is never a fallback.
-fn candidate_family(
+pub(crate) fn candidate_family(
     candidate: &SupportAnalysisCandidate,
     analysis: &SupportAnalysisView,
 ) -> Option<String> {
@@ -6691,7 +6677,7 @@ pub fn smooth_branches(
     }
 }
 
-fn compute_bounds(vertices: &[[f32; 3]]) -> Option<([f32; 3], [f32; 3])> {
+pub(crate) fn compute_bounds(vertices: &[[f32; 3]]) -> Option<([f32; 3], [f32; 3])> {
     if vertices.is_empty() {
         return None;
     }
@@ -6708,7 +6694,7 @@ fn compute_bounds(vertices: &[[f32; 3]]) -> Option<([f32; 3], [f32; 3])> {
     Some((mn, mx))
 }
 
-fn detect_overhang_facets(
+pub(crate) fn detect_overhang_facets(
     obj: &MeshObjectView,
     threshold_deg: f32,
 ) -> Vec<([f32; 3], [f32; 3], [f32; 3])> {
@@ -6771,7 +6757,7 @@ fn collect_paint_enforcer_contacts(obj: &MeshObjectView) -> Vec<(u32, f32, f32)>
     result
 }
 
-fn collect_paint_blocker_polygons(obj: &MeshObjectView) -> Vec<Vec<[f32; 2]>> {
+pub(crate) fn collect_paint_blocker_polygons(obj: &MeshObjectView) -> Vec<Vec<[f32; 2]>> {
     // The support-planner sees paint values per facet on per-layer `PaintLayerView`s.
     // Support-blocker semantics mask out facets whose flag is true; we collect their
     // triangle centroids as a 1-point "polygon" so `point_in_any_polygon` can reject
@@ -6815,7 +6801,7 @@ fn f32_eq_key(v: f32) -> u32 {
 /// scaled integer vertices, reproducing [`point_in_polygon`]'s `f32` arithmetic
 /// bit for bit (`t190` `P2`).
 #[inline]
-fn point_in_ring_pts(points: &[Point2], x: f32, y: f32) -> bool {
+pub(crate) fn point_in_ring_pts(points: &[Point2], x: f32, y: f32) -> bool {
     let n = points.len();
     if n < 3 {
         return false;
@@ -7086,6 +7072,7 @@ pub fn resolve_tree_style(config: &ConfigView) -> &'static str {
         TreeSupportStyle::Slim => "tree_slim",
         TreeSupportStyle::Strong => "tree_strong",
         TreeSupportStyle::Hybrid => "tree_hybrid",
+        TreeSupportStyle::Organic => "organic",
     }
 }
 
@@ -7123,6 +7110,7 @@ fn tree_style_from_str(style: &str) -> TreeSupportStyle {
         "tree_slim" => TreeSupportStyle::Slim,
         "tree_strong" => TreeSupportStyle::Strong,
         "tree_hybrid" => TreeSupportStyle::Hybrid,
+        "organic" | "tree_organic" => TreeSupportStyle::Organic,
         _ => TreeSupportStyle::Default,
     }
 }
@@ -8837,7 +8825,6 @@ mod tests {
             tree_support_wall_count: 1,
             tree_support_is_slim: false,
             tree_support_style: TreeSupportStyle::Default,
-            organic_substitution_requested: false,
             support_raft_layers: 0,
             raft_first_layer_density: 0.4,
             base_raft_layers: 1,
@@ -8852,6 +8839,7 @@ mod tests {
             support_object_xy_distance: DEFAULT_SUPPORT_OBJECT_XY_DISTANCE_MM,
             max_bridge_length_mm: DEFAULT_MAX_BRIDGE_LENGTH_MM,
             belt_floor: None,
+            organic_config: organic::settings::OrganicConfig::default(),
         }
     }
 

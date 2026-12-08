@@ -4688,7 +4688,9 @@ dependencies = [
 name = "tree-support-planner"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "proptest",
+ "slicer-core",
  "slicer-ir",
  "slicer-schema",
  "slicer-sdk",

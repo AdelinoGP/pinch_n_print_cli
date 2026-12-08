@@ -251,6 +251,11 @@ is the authoritative catalog of their defaults and ranges.
 | `seam_position` | enum | `"aligned"` | — (values: nearest|rear|random|aligned|aligned_back) | — | `seam-placer` |
 | `staggered_inner_seams` | bool | `false` | — | — | `seam-placer` |
 | `seam_position` | enum | `"aligned"` | — (values: nearest|rear|random|aligned|aligned_back) | — | `seam-planner-default` |
+| `belt_printer` | bool | `—` | — | — | `skirt-brim` |
+| `belt_slice_rotation` | string | `—` | — (values: none|x|y|z) | — | `skirt-brim` |
+| `belt_slice_rotation_angle` | float | `—` | — | — | `skirt-brim` |
+| `belt_support_floor_offset` | float | `—` | — | — | `skirt-brim` |
+| `belt_z_shift` | float | `—` | — | — | `skirt-brim` |
 | `brim_object_gap` | float | `0.1` | [0.0, 2.0] | — | `skirt-brim` |
 | `brim_width` | float | `8.0` | [0.0, 30.0] | — | `skirt-brim` |
 | `initial_layer_print_height` | float | `0.2` | [0.01, 1.0] | — | `skirt-brim` |
@@ -276,12 +281,17 @@ is the authoritative catalog of their defaults and ranges.
 | `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `traditional-support` |
 | `support_angle` | float | `60.0` | [0.0, 90.0] | — | `traditional-support` |
 | `support_base_pattern_spacing` | float | `2.5` | [0.0, 100.0] | — | `traditional-support` |
-| `support_bottom_interface_spacing` | float | `0.5` | [-1.0, 2.0] | — | `traditional-support` |
+| `support_bottom_interface_spacing` | float | `0.5` | >= -1.0 | — | `traditional-support` |
 | `support_interface_flow` | percent | `"100%"` | >= 0.0 | — | `traditional-support` |
 | `support_interface_spacing` | float | `0.4` | [0.0, 2.0] | — | `traditional-support` |
 | `support_line_width` | float_or_percent | `0.0` | [0.0, 1000.0] | base `nozzle_diameter` | `traditional-support` |
 | `support_speed` | float | `50.0` | >= 1.0 | — | `traditional-support` |
 | `support_style` | enum | `"default"` | — (values: default|grid|snug|organic|tree_slim|tree_strong|tree_hybrid) | — | `traditional-support` |
+| `belt_printer` | bool | `—` | — | — | `traditional-support-planner` |
+| `belt_slice_rotation` | string | `—` | — (values: none|x|y|z) | — | `traditional-support-planner` |
+| `belt_slice_rotation_angle` | float | `—` | — | — | `traditional-support-planner` |
+| `belt_support_floor_offset` | float | `—` | — | — | `traditional-support-planner` |
+| `belt_z_shift` | float | `—` | — | — | `traditional-support-planner` |
 | `enable_support` | bool | `false` | — | — | `traditional-support-planner` |
 | `independent_support_layer_height` | bool | `true` | — | — | `traditional-support-planner` |
 | `line_width` | float | `0.4` | [0.0, 2.0] | — | `traditional-support-planner` |
@@ -300,13 +310,18 @@ is the authoritative catalog of their defaults and ranges.
 | `line_width` | float | `0.4` | [0.0, 2.0] | — | `tree-support` |
 | `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `tree-support` |
 | `support_base_pattern_spacing` | float | `2.5` | [0.0, 100.0] | — | `tree-support` |
-| `support_bottom_interface_spacing` | float | `0.5` | [-1.0, 2.0] | — | `tree-support` |
+| `support_bottom_interface_spacing` | float | `0.5` | >= -1.0 | — | `tree-support` |
 | `support_interface_flow` | percent | `"100%"` | >= 0.0 | — | `tree-support` |
 | `support_interface_spacing` | float | `0.4` | [0.0, 2.0] | — | `tree-support` |
 | `support_line_width` | float_or_percent | `0.0` | [0.0, 1000.0] | base `nozzle_diameter` | `tree-support` |
 | `support_speed` | float | `50.0` | >= 1.0 | — | `tree-support` |
 | `tree_support_wall_count` | int | `1` | [0.0, 10.0] | — | `tree-support` |
 | `base_raft_layers` | int | `1` | [0.0, 20.0] | — | `tree-support-planner` |
+| `belt_printer` | bool | `—` | — | — | `tree-support-planner` |
+| `belt_slice_rotation` | string | `—` | — (values: none|x|y|z) | — | `tree-support-planner` |
+| `belt_slice_rotation_angle` | float | `—` | — | — | `tree-support-planner` |
+| `belt_support_floor_offset` | float | `—` | — | — | `tree-support-planner` |
+| `belt_z_shift` | float | `—` | — | — | `tree-support-planner` |
 | `enable_support` | bool | `false` | — | — | `tree-support-planner` |
 | `independent_support_layer_height` | bool | `true` | — | — | `tree-support-planner` |
 | `interface_raft_layers` | int | `0` | [0.0, 20.0] | — | `tree-support-planner` |
@@ -315,8 +330,11 @@ is the authoritative catalog of their defaults and ranges.
 | `nozzle_diameter` | float | `0.4` | >= 0.0 | — | `tree-support-planner` |
 | `num_top_base_interface_layers` | int | `0` | [0.0, 10.0] | — | `tree-support-planner` |
 | `raft_first_layer_density` | float | `90.0` | [10.0, 100.0] | — | `tree-support-planner` |
+| `support_bottom_interface_spacing` | float | `0.5` | >= -1.0 | — | `tree-support-planner` |
+| `support_bottom_z_distance` | float | `0.2` | >= 0.0 | — | `tree-support-planner` |
 | `support_branch_merge_distance_mm` | float | `0.8` | >= 0.0 | — | `tree-support-planner` |
 | `support_interface_bottom_layers` | int | `-1` | [-1.0, 10.0] | — | `tree-support-planner` |
+| `support_interface_spacing` | float | `0.4` | [0.0, 2.0] | — | `tree-support-planner` |
 | `support_interface_top_layers` | int | `2` | [0.0, 10.0] | — | `tree-support-planner` |
 | `support_layer_height_mm` | float | `0.0` | [0.0, 1.0] | — | `tree-support-planner` |
 | `support_line_width` | float_or_percent | `0.0` | [0.0, 1000.0] | base `nozzle_diameter` | `tree-support-planner` |
@@ -326,10 +344,16 @@ is the authoritative catalog of their defaults and ranges.
 | `support_raft_layers` | int | `0` | [0.0, 20.0] | — | `tree-support-planner` |
 | `support_style` | enum | `"default"` | — (values: default|grid|snug|organic|tree_slim|tree_strong|tree_hybrid) | — | `tree-support-planner` |
 | `support_top_z_distance` | float | `0.2` | [0.0, 5.0] | — | `tree-support-planner` |
+| `tree_support_angle_slow` | float | `25.0` | [10.0, 85.0] | — | `tree-support-planner` |
 | `tree_support_branch_angle` | float | `45.0` | [0.0, 75.0] | — | `tree-support-planner` |
+| `tree_support_branch_angle_organic` | float | `40.0` | [0.0, 60.0] | — | `tree-support-planner` |
 | `tree_support_branch_diameter` | float | `5.0` | [0.5, 20.0] | — | `tree-support-planner` |
 | `tree_support_branch_diameter_angle` | float | `5.0` | [0.0, 90.0] | — | `tree-support-planner` |
+| `tree_support_branch_diameter_organic` | float | `2.0` | [1.0, 10.0] | — | `tree-support-planner` |
 | `tree_support_branch_distance` | float | `1.0` | [0.1, 10.0] | — | `tree-support-planner` |
+| `tree_support_branch_distance_organic` | float | `1.0` | [1.0, 10.0] | — | `tree-support-planner` |
+| `tree_support_tip_diameter` | float | `0.8` | [0.1, 100.0] | — | `tree-support-planner` |
+| `tree_support_top_rate` | percent | `"30%"` | [5.0, 100.0] | — | `tree-support-planner` |
 | `tree_support_wall_count` | int | `1` | [0.0, 10.0] | — | `tree-support-planner` |
 | `bridge_density` | float_or_percent | `"100%"` | [10.0, 125.0] | — | `wave-overhangs` |
 | `bridge_flow` | float | `1.0` | >= 0.0 | — | `wave-overhangs` |
@@ -352,7 +376,16 @@ is the authoritative catalog of their defaults and ranges.
 | `wave_overhang_pattern` | string | `"smart"` | — | — | `wave-overhangs` |
 | `wave_overhang_perimeter_overlap` | float | `0.1` | [0.0, 5.0] | — | `wave-overhangs` |
 | `wave_overhang_print_speed` | float | `2.0` | [0.1, 300.0] | — | `wave-overhangs` |
+| `belt_printer` | bool | `—` | — | — | `wipe-tower` |
+| `belt_purge_tower_enabled` | bool | `—` | — | — | `wipe-tower` |
+| `belt_slice_rotation` | string | `—` | — (values: none|x|y|z) | — | `wipe-tower` |
+| `belt_slice_rotation_angle` | float | `—` | — | — | `wipe-tower` |
+| `belt_support_floor_offset` | float | `—` | — | — | `wipe-tower` |
+| `belt_z_shift` | float | `—` | — | — | `wipe-tower` |
 | `enable_prime_tower` | bool | `false` | — | — | `wipe-tower` |
+| `flush_into_infill` | bool | `false` | — | — | `wipe-tower` |
+| `flush_into_objects` | bool | `false` | — | — | `wipe-tower` |
+| `flush_into_support` | bool | `false` | — | — | `wipe-tower` |
 | `flush_multiplier` | float | `0.3` | >= 0.0 | — | `wipe-tower` |
 | `flush_volumes_matrix` | float-list | `—` | — | — | `wipe-tower` |
 | `grab_length` | float | `0.0` | >= 0.0 | — | `wipe-tower` |
@@ -564,6 +597,7 @@ upstream or has no upstream equivalent.
 | `filament_max_volumetric_speed` | `machine-gcode-emit` | `0.0` | `2.0` |
 | `filament_max_volumetric_speed` | `resolved_config.rs::ResolvedConfig` | `0.0` | `2.0` |
 | `filter_out_gap_fill` | `classic-perimeters` | `0.5` | `0.0` |
+| `flush_into_support` | `wipe-tower` | `false` | `1.0` |
 | `infill_shift_step` | `rectilinear-infill` | `0.0` | `0.4` |
 | `inner_wall_speed` | `classic-perimeters` | `45.0` | `60.0` |
 | `internal_solid_infill_speed` | `rectilinear-infill` | `60.0` | `100.0` |
@@ -578,6 +612,7 @@ upstream or has no upstream equivalent.
 | `support_angle` | `traditional-support` | `60.0` | `0.0` |
 | `support_interface_spacing` | `traditional-support` | `0.4` | `0.5` |
 | `support_interface_spacing` | `tree-support` | `0.4` | `0.5` |
+| `support_interface_spacing` | `tree-support-planner` | `0.4` | `0.5` |
 | `support_interface_top_layers` | `traditional-support-planner` | `2` | `3.0` |
 | `support_interface_top_layers` | `tree-support-planner` | `2` | `3.0` |
 | `support_speed` | `traditional-support` | `50.0` | `80.0` |

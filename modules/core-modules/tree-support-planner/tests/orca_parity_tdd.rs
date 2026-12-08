@@ -511,7 +511,18 @@ fn plate_occupancy(obj: &MeshObjectView) -> ExPolygon {
 /// former tripwire used. Returns the plan output alongside the occupancy view
 /// the fixture fed in, so collision and attachment invariants can reuse it.
 fn plan_overhang_fixture(object_id: &str) -> (SupportGeometryOutput, SupportGeometryView) {
-    let config = make_planner_config(&[
+    plan_overhang_fixture_with_style(object_id, None)
+}
+
+fn plan_overhang_fixture_classic(object_id: &str) -> (SupportGeometryOutput, SupportGeometryView) {
+    plan_overhang_fixture_with_style(object_id, Some("tree_strong"))
+}
+
+fn plan_overhang_fixture_with_style(
+    object_id: &str,
+    support_style: Option<&str>,
+) -> (SupportGeometryOutput, SupportGeometryView) {
+    let mut entries = vec![
         ("enable_support", ConfigValue::Bool(true)),
         ("support_raft_layers", ConfigValue::Int(2)),
         (
@@ -536,7 +547,11 @@ fn plan_overhang_fixture(object_id: &str) -> (SupportGeometryOutput, SupportGeom
             "tree_support_branch_angle",
             ConfigValue::Float(FIXTURE_BRANCH_ANGLE_DEG as f64),
         ),
-    ]);
+    ];
+    if let Some(style) = support_style {
+        entries.push(("support_style", ConfigValue::String(style.into())));
+    }
+    let config = make_planner_config(&entries);
     let planner = SupportPlanner::from_config(&config).expect("from_config");
 
     let obj = overhang_plate_fixture(object_id);
@@ -990,7 +1005,7 @@ fn branch_tips_attach_to_the_contact_region() {
 /// whole build height — and must shrink monotonically toward the tips.
 #[test]
 fn branch_radius_respects_bounds_and_tapers_toward_tips() {
-    let (output, _sg) = plan_overhang_fixture("radius");
+    let (output, _sg) = plan_overhang_fixture_classic("radius");
     let nodes = layer_nodes(&output);
     let regions = layer_regions(&output);
     assert!(
@@ -1072,7 +1087,7 @@ fn branch_radius_respects_bounds_and_tapers_toward_tips() {
 /// resulting graph is acyclic, and the node population never grows going down.
 #[test]
 fn merge_graph_is_an_acyclic_single_parent_forest() {
-    let (output, _sg) = plan_overhang_fixture("merge-graph");
+    let (output, _sg) = plan_overhang_fixture_classic("merge-graph");
     let nodes = layer_nodes(&output);
     let parents = parent_map(&nodes);
     let reach = parent_reach_mm();
@@ -1152,7 +1167,7 @@ fn merge_graph_is_an_acyclic_single_parent_forest() {
 /// smoother against.
 #[test]
 fn branch_curvature_stays_within_the_turn_angle_bound() {
-    let (output, _sg) = plan_overhang_fixture("curvature");
+    let (output, _sg) = plan_overhang_fixture_classic("curvature");
     let nodes = layer_nodes(&output);
     let parents = parent_map(&nodes);
 
@@ -1241,7 +1256,7 @@ fn planner_output_is_deterministic_across_runs() {
 /// grounded node-layer segments.
 #[test]
 fn branch_count_meets_the_analytic_floor() {
-    let (output, _sg) = plan_overhang_fixture("floor");
+    let (output, _sg) = plan_overhang_fixture_classic("floor");
     let nodes = layer_nodes(&output);
 
     // plate layer 8, minus one for "support is always one layer below the
@@ -1460,6 +1475,7 @@ fn contact_count_follows_overhang_area_not_triangle_count() {
     let config = make_planner_config(&[
         ("enable_support", ConfigValue::Bool(true)),
         ("support_raft_layers", ConfigValue::Int(0)),
+        ("support_style", ConfigValue::String("tree_strong".into())),
         ("tree_support_branch_diameter", ConfigValue::Float(1.0)),
         ("tree_support_branch_distance", ConfigValue::Float(1.0)),
         ("tree_support_wall_count", ConfigValue::Int(1)),
