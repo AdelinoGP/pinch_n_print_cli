@@ -233,37 +233,6 @@ fn parallel_safe_module_returns_distinct_slot_indices_across_threads() {
     }
 }
 
-#[test]
-fn serialized_pool_only_ever_returns_slot_zero_under_repeated_acquisition() {
-    let m = LoadedModuleBuilder::new(
-        "com.test.serial",
-        semver(1, 0, 0),
-        "Layer::Support",
-        slicer_schema::TIER_LAYER,
-        std::path::PathBuf::from("fixtures/com.test.serial.wasm"),
-    )
-    .ir_writes(vec!["A".to_string()])
-    .min_host_version(semver(0, 1, 0))
-    .min_ir_schema(semver(1, 0, 0))
-    .max_ir_schema(semver(2, 0, 0))
-    .layer_parallel_safe(false)
-    .build();
-    let pool = build_wasm_instance_pool(
-        m.id(),
-        m.stage(),
-        m.layer_parallel_safe(),
-        8,
-        artifact_meta(false),
-    )
-    .expect("serialized pool should build");
-    assert_eq!(pool.mode(), InstancePoolMode::Serialized);
-    for _ in 0..16 {
-        let lease = pool.acquire();
-        assert_eq!(lease.slot_index(), 0);
-        drop(lease);
-    }
-}
-
 // â”€â”€ Canonical ID / numeric edge cases â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // docs/12 Â§Determinism (canonical hash); docs/02 IR types.
 

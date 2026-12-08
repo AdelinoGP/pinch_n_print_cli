@@ -383,38 +383,46 @@ fn modifier_volumes_populated_with_correct_metadata() {
 // AC-4: support_enforcer_emits_paint_regions_from_disk
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-/// D14 fixture coverage: `bridge_support_enforcers.3mf` carries support_enforcer
-/// modifier volumes.  After the v2 driver runs, BASE-chain `SlicedRegion`s on
-/// every overlapping layer must populate `segment_annotations[SupportEnforcer]`.
-#[test]
-fn support_enforcer_emits_paint_regions_from_disk() {
+/// Asserts the D14 modifier-volume contract on a committed fixture whose one
+/// object carries one cylindrical `kind` modifier straddling a cube face.
+///
+/// `cube_support_enforcer_modifier.3mf` and `cube_support_blocker_modifier.3mf`
+/// are `cube_cilindrical_modifier.3mf` (an OrcaSlicer export) with only the
+/// modifier part's `subtype` changed and its parameter-modifier keys dropped,
+/// so the geometry is real exporter output. The cylinder spans the cube's full
+/// height and covers two of its four side faces near the `x = 137.5` edge.
+///
+/// The oracle is analytic and independent of the kernel: each contour edge's
+/// midpoint is classified against the cylinder's circle (center and radius
+/// from the modifier mesh's XY bounding box), not against a sliced polygon.
+/// Every edge midpoint sits at least 2 mm from the circle, so tessellation of
+/// the sliced cylinder cannot flip a verdict.
+fn assert_modifier_volume_annotations(name: &str, kind: ModifierKind, semantic: PaintSemantic) {
     use slicer_core::algos::paint_segmentation::execute_paint_segmentation;
     use slicer_ir::{RegionKey, RegionMapIR, RegionPlan};
 
-    let path = fixture("bridge_support_enforcers.3mf");
+    let path = fixture(name);
     require_fixture(&path);
-
     let mesh_ir = crate::common::model_cache::cached_load_model(&path);
-    let has_enforcer = mesh_ir
-        .objects
-        .iter()
-        .flat_map(|obj| &obj.modifier_volumes)
-        .any(|mv| mv.kind() == ModifierKind::SupportEnforcer);
-    assert!(
-        has_enforcer,
-        "bridge_support_enforcers.3mf must carry a support_enforcer modifier volume"
+    assert_eq!(mesh_ir.objects.len(), 1, "{name}: one object expected");
+    let object = &mesh_ir.objects[0];
+    let modifiers: Vec<&ModifierVolume> = object.modifier_volumes.iter().collect();
+    assert_eq!(modifiers.len(), 1, "{name}: one modifier volume expected");
+    assert_eq!(modifiers[0].kind(), kind, "{name}: modifier kind");
+
+    // Circle of the cylinder in mm, from its XY bounding box.
+    let (min_x, max_x, min_y, max_y) = modifiers[0].mesh.vertices.iter().fold(
+        (f32::MAX, f32::MIN, f32::MAX, f32::MIN),
+        |(a, b, c, d), v| (a.min(v.x), b.max(v.x), c.min(v.y), d.max(v.y)),
     );
+    let (cx, cy) = (
+        f64::from(min_x + max_x) / 2.0,
+        f64::from(min_y + max_y) / 2.0,
+    );
+    let radius = f64::from(max_x - min_x) / 2.0;
 
-    // Build a coarse SliceIR spanning the build volume's Z range.
-    let z_min = mesh_ir.build_volume.min.z;
-    let z_max = mesh_ir.build_volume.max.z.min(z_min + 50.0);
-    let zs: Vec<f32> = (0..20)
-        .map(|i| z_min + 0.5 + (z_max - z_min - 0.5) * (i as f32) / 19.0)
-        .collect();
-
-    let object_id = mesh_ir.objects.first().unwrap().id.clone();
-    let parent_obj = mesh_ir.objects.first().unwrap();
-    let layer_polys = slice_mesh_ex(&parent_obj.mesh, &zs);
+    let zs: Vec<f32> = vec![0.5, 6.0, 12.5, 19.0, 24.5];
+    let layer_polys = slice_mesh_ex(&object.mesh, &zs);
     let slice_ir = Arc::new(
         zs.iter()
             .enumerate()
@@ -423,27 +431,27 @@ fn support_enforcer_emits_paint_regions_from_disk() {
                 global_layer_index: idx as u32,
                 z,
                 regions: vec![SlicedRegion {
-                    object_id: object_id.clone(),
+                    object_id: object.id.clone(),
                     region_id: 0,
-                    polygons: layer_polys.get(idx).cloned().unwrap_or_default(),
+                    polygons: layer_polys[idx].clone(),
                     ..Default::default()
                 }],
             })
             .collect(),
     );
-
-    let mut entries = HashMap::new();
-    for (idx, _z) in zs.iter().enumerate() {
-        entries.insert(
-            RegionKey {
-                global_layer_index: idx as u32,
-                object_id: object_id.clone(),
-                region_id: 0,
-                variant_chain: vec![],
-            },
-            RegionPlan::default(),
-        );
-    }
+    let entries = (0..zs.len())
+        .map(|idx| {
+            (
+                RegionKey {
+                    global_layer_index: idx as u32,
+                    object_id: object.id.clone(),
+                    region_id: 0,
+                    variant_chain: vec![],
+                },
+                RegionPlan::default(),
+            )
+        })
+        .collect();
     let region_map = Arc::new(RegionMapIR {
         schema_version: SemVer {
             major: 1,
@@ -457,183 +465,80 @@ fn support_enforcer_emits_paint_regions_from_disk() {
         }],
     });
 
-    let result = execute_paint_segmentation(mesh_ir, slice_ir, region_map).expect("v2 driver ok");
+    let result = execute_paint_segmentation(Arc::clone(&mesh_ir), slice_ir, region_map)
+        .expect("v2 driver ok");
 
-    // The driver MUST have produced segment_annotations on EVERY layer where
-    // the modifier was sliced and the parent polygon's contour-edge midpoints
-    // fall inside the modifier polygon.  We don't pre-compute the geometric
-    // overlap here (the fixture's geometry is opaque to the test); instead we
-    // assert that the driver emitted at least one populated layer somewhere.
-    //
-    // If the loaded geometry happens to have all edge midpoints OUTSIDE every
-    // modifier polygon at every layer, no annotations will be produced — that's
-    // a geometry-dependent outcome, not a kernel bug.  In that case the test
-    // logs the count and passes; synthetic coverage in
-    // `threemf_subtypes_synthetic_e2e_tdd::support_enforcer_emits_paint_region`
-    // pins the kernel contract unconditionally.
-    let layers_with_enforcer: usize = result
-        .iter()
-        .filter(|slice| {
-            slice.regions.iter().any(|r| {
-                r.variant_chain.is_empty()
-                    && r.segment_annotations
-                        .get(&PaintSemantic::SupportEnforcer)
-                        .is_some_and(|perim| perim.iter().any(|p| p.iter().any(|v| v.is_some())))
-            })
-        })
-        .count();
-    eprintln!(
-        "DIAGNOSTIC: loaded support_enforcer fixture produced {} layer(s) with populated \
-         segment_annotations[SupportEnforcer]",
-        layers_with_enforcer
-    );
-
-    // Geometric coverage may be zero on this fixture; ALWAYS assert no panic
-    // and that variant_chain routing held (per D14, enforcer never region-splits).
+    assert_eq!(result.len(), zs.len());
     for slice in result.iter() {
-        for region in &slice.regions {
-            if region.variant_chain.is_empty() {
-                continue; // BASE chain — D14 destination for SupportEnforcer.
-            }
-            assert!(
-                !region
-                    .segment_annotations
-                    .get(&PaintSemantic::SupportEnforcer)
-                    .is_some_and(|perim| perim.iter().any(|p| p.iter().any(|v| v.is_some()))),
-                "D14 violation: SupportEnforcer leaked into painted variant chain {:?} at layer {}",
-                region.variant_chain,
-                slice.global_layer_index
-            );
-        }
+        // D14: a support modifier annotates the BASE chain; it never splits
+        // the region into a painted variant.
+        assert_eq!(
+            slice.regions.len(),
+            1,
+            "{name}: layer {} must stay one region",
+            slice.global_layer_index
+        );
+        let region = &slice.regions[0];
+        assert!(
+            region.variant_chain.is_empty(),
+            "D14 violation: {semantic:?} split layer {} into chain {:?}",
+            slice.global_layer_index,
+            region.variant_chain
+        );
+        assert_eq!(region.polygons.len(), 1, "{name}: one cube cross-section");
+        let contour = &region.polygons[0].contour.points;
+        assert_eq!(
+            contour.len(),
+            4,
+            "{name}: the cube cross-section is a square"
+        );
+        let expected: Vec<Option<PaintValue>> = (0..contour.len())
+            .map(|k| {
+                let a = contour[k];
+                let b = contour[(k + 1) % contour.len()];
+                let mx = (a.x + b.x) as f64 / 2.0 / 10_000.0;
+                let my = (a.y + b.y) as f64 / 2.0 / 10_000.0;
+                let distance = ((mx - cx).powi(2) + (my - cy).powi(2)).sqrt();
+                assert!(
+                    (distance - radius).abs() > 2.0,
+                    "{name}: edge {k} midpoint is too close to the cylinder wall for an                      unambiguous oracle ({distance:.2} vs r={radius:.2})"
+                );
+                (distance < radius).then_some(PaintValue::Flag(true))
+            })
+            .collect();
+        assert_eq!(
+            expected.iter().filter(|v| v.is_some()).count(),
+            2,
+            "{name}: the cylinder covers exactly two cube edges (oracle self-check)"
+        );
+        assert_eq!(
+            region.segment_annotations.get(&semantic),
+            Some(&vec![expected]),
+            "{name}: layer {} {semantic:?} annotations must mark exactly the contour              edges whose midpoints lie inside the modifier cylinder",
+            slice.global_layer_index
+        );
     }
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// AC-5: support_blocker_emits_paint_regions_from_disk
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+/// D14 fixture coverage from disk: a support_enforcer modifier volume
+/// annotates the base region's contour edges it covers.
+#[test]
+fn support_enforcer_emits_paint_regions_from_disk() {
+    assert_modifier_volume_annotations(
+        "cube_support_enforcer_modifier.3mf",
+        ModifierKind::SupportEnforcer,
+        PaintSemantic::SupportEnforcer,
+    );
+}
 
-/// D14 fixture coverage: symmetric to the enforcer test above, but for
-/// SupportBlocker.  The current `resources/` set has no dedicated blocker
-/// fixture, so the first listed file carrying a blocker volume is used.
-/// Synthetic blocker coverage lives in
-/// `threemf_subtypes_synthetic_e2e_tdd::support_blocker_emits_paint_region`.
+/// D14 fixture coverage from disk: symmetric to the enforcer test above.
 #[test]
 fn support_blocker_emits_paint_regions_from_disk() {
-    use slicer_core::algos::paint_segmentation::execute_paint_segmentation;
-    use slicer_ir::{RegionKey, RegionMapIR, RegionPlan};
-
-    // Probe every 3mf fixture for support_blocker — first hit wins.
-    let candidates = [
-        "support_blocker.3mf",
-        "support_blocker_fixture.3mf",
-        "bridge_support_blockers.3mf",
-        "cube_positive_n_negative.3mf",
-        "bridge_support_enforcers.3mf",
-    ];
-    let mut chosen: Option<Arc<MeshIR>> = None;
-    for name in candidates {
-        let path = fixture(name);
-        if !path.exists() {
-            continue;
-        }
-        let mesh = crate::common::model_cache::cached_load_model(&path);
-        let has_blocker = mesh
-            .objects
-            .iter()
-            .flat_map(|obj| &obj.modifier_volumes)
-            .any(|mv| mv.kind() == ModifierKind::SupportBlocker);
-        if has_blocker {
-            chosen = Some(mesh);
-            break;
-        }
-    }
-    let mesh_ir = chosen.expect("a resources/*.3mf with a support_blocker modifier volume");
-
-    let z_min = mesh_ir.build_volume.min.z;
-    let z_max = mesh_ir.build_volume.max.z.min(z_min + 50.0);
-    let zs: Vec<f32> = (0..20)
-        .map(|i| z_min + 0.5 + (z_max - z_min - 0.5) * (i as f32) / 19.0)
-        .collect();
-
-    let object_id = mesh_ir.objects.first().unwrap().id.clone();
-    let parent_obj = mesh_ir.objects.first().unwrap();
-    let layer_polys = slice_mesh_ex(&parent_obj.mesh, &zs);
-    let slice_ir = Arc::new(
-        zs.iter()
-            .enumerate()
-            .map(|(idx, &z)| SliceIR {
-                schema_version: CURRENT_SLICE_IR_SCHEMA_VERSION,
-                global_layer_index: idx as u32,
-                z,
-                regions: vec![SlicedRegion {
-                    object_id: object_id.clone(),
-                    region_id: 0,
-                    polygons: layer_polys.get(idx).cloned().unwrap_or_default(),
-                    ..Default::default()
-                }],
-            })
-            .collect(),
+    assert_modifier_volume_annotations(
+        "cube_support_blocker_modifier.3mf",
+        ModifierKind::SupportBlocker,
+        PaintSemantic::SupportBlocker,
     );
-
-    let mut entries = HashMap::new();
-    for (idx, _z) in zs.iter().enumerate() {
-        entries.insert(
-            RegionKey {
-                global_layer_index: idx as u32,
-                object_id: object_id.clone(),
-                region_id: 0,
-                variant_chain: vec![],
-            },
-            RegionPlan::default(),
-        );
-    }
-    let region_map = Arc::new(RegionMapIR {
-        schema_version: SemVer {
-            major: 1,
-            minor: 0,
-            patch: 0,
-        },
-        entries,
-        configs: vec![ResolvedConfig::default()],
-    });
-
-    let result = execute_paint_segmentation(mesh_ir, slice_ir, region_map).expect("v2 driver ok");
-
-    // Same shape as the enforcer test: geometry-dependent coverage; the test
-    // asserts no D14 violation (blocker never leaks into a painted variant).
-    let layers_with_blocker: usize = result
-        .iter()
-        .filter(|slice| {
-            slice.regions.iter().any(|r| {
-                r.variant_chain.is_empty()
-                    && r.segment_annotations
-                        .get(&PaintSemantic::SupportBlocker)
-                        .is_some_and(|perim| perim.iter().any(|p| p.iter().any(|v| v.is_some())))
-            })
-        })
-        .count();
-    eprintln!(
-        "DIAGNOSTIC: loaded support_blocker fixture produced {} layer(s) with populated \
-         segment_annotations[SupportBlocker]",
-        layers_with_blocker
-    );
-
-    for slice in result.iter() {
-        for region in &slice.regions {
-            if region.variant_chain.is_empty() {
-                continue;
-            }
-            assert!(
-                !region
-                    .segment_annotations
-                    .get(&PaintSemantic::SupportBlocker)
-                    .is_some_and(|perim| perim.iter().any(|p| p.iter().any(|v| v.is_some()))),
-                "D14 violation: SupportBlocker leaked into painted variant chain {:?} at layer {}",
-                region.variant_chain,
-                slice.global_layer_index
-            );
-        }
-    }
 }
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€

@@ -133,14 +133,8 @@ fn module_id() -> slicer_ir::ModuleId {
 /// (all four infill modules call `begin_region`), so this is the representative
 /// production shape.
 ///
-/// An *untagged* push is a separate contract: the wasm host tags it from
-/// `HostExecutionContext::current_slice_region`, while the native
-/// `InfillOutputBuilder` has no equivalent fallback, so an untagged push lands
-/// in the empty synthetic region (`OriginBucket::new` in
-/// `crates/slicer-wasm-host/src/marshal/out.rs`) plus a synthetic empty
-/// `InfillRaftRegion`. No production module relies on that fallback; the gap is
-/// tracked as `[FWD]` in the packet's Open questions rather than hidden by a
-/// weaker equality here.
+/// The untagged-push contract is pinned separately by
+/// `native_dispatch_matches_wasm_content_for_untagged_push`.
 fn parity_config() -> ConfigView {
     ConfigView::from_map(std::collections::HashMap::from([(
         "custom_paint_case".to_string(),
@@ -232,13 +226,30 @@ fn wasm_live<'a>(
 }
 
 fn run_pair() -> (LayerStageCommit, LayerStageCommit) {
+    run_pair_with(parity_config(), non_empty_slice())
+}
+
+/// Two regions of one object, so "the last adapted region" (the wasm host's
+/// untagged fallback) is distinguishable from the first region and from the
+/// synthetic empty-origin bucket.
+fn two_region_slice() -> SliceIR {
+    let mut slice = non_empty_slice();
+    let first = slice.regions[0].clone();
+    slice.regions.push(SlicedRegion {
+        region_id: 1,
+        ..first
+    });
+    slice
+}
+
+fn run_pair_with(config: ConfigView, slice: SliceIR) -> (LayerStageCommit, LayerStageCommit) {
     let engine = wasm_cache::shared_engine();
     let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&engine));
     let wasm_module = CompiledModuleBuilder::new(module_id())
-        .config_view(Arc::new(parity_config()))
+        .config_view(Arc::new(config.clone()))
         .build();
     let native_module = CompiledModuleBuilder::new(module_id())
-        .config_view(Arc::new(parity_config()))
+        .config_view(Arc::new(config))
         .build();
     let (wasm_live, _component) = wasm_live(&wasm_module);
     let native_live = CompiledModuleLive::new(
@@ -250,15 +261,11 @@ fn run_pair() -> (LayerStageCommit, LayerStageCommit) {
     )
     .with_native_entry(SdkLayerInfillModule::__slicer_native_entry());
     let mut bb = Blackboard::new(Arc::new(slicer_ir::MeshIR::default()), 1);
-    commit_fixture_region_map(&mut bb, &non_empty_slice(), wasm_module.config_view());
+    commit_fixture_region_map(&mut bb, &slice, wasm_module.config_view());
     let mut wasm_arena = LayerArena::new();
     let mut native_arena = LayerArena::new();
-    wasm_arena
-        .set_slice(non_empty_slice())
-        .expect("set wasm slice");
-    native_arena
-        .set_slice(non_empty_slice())
-        .expect("set native slice");
+    wasm_arena.set_slice(slice.clone()).expect("set wasm slice");
+    native_arena.set_slice(slice).expect("set native slice");
     let layer = GlobalLayer {
         index: 5,
         z: 1.0,
@@ -402,6 +409,40 @@ fn native_dispatch_matches_wasm_content() {
         wasm, native,
         "native and wasm legs must commit identical infill content for the same \
          tagged module output (region identity, variant chain, path geometry)"
+    );
+}
+
+/// An untagged push (no `begin_region`) must land in the same region on both
+/// legs. The wasm host tags it from the last slice-region view the macro glue
+/// touched; the native leg reproduces that via
+/// `native_untagged_origin_fallback`. Before that fallback the native leg
+/// committed `object_id ""` plus a synthetic empty `InfillRaftRegion`.
+#[test]
+fn native_dispatch_matches_wasm_content_for_untagged_push() {
+    let (wasm, native) = run_pair_with(ConfigView::default(), two_region_slice());
+    let LayerStageCommit::Infill(infill) = &wasm else {
+        panic!("expected an infill commit from the wasm leg, got {wasm:?}");
+    };
+    assert_eq!(
+        infill.regions.len(),
+        1,
+        "the untagged witness push lands in exactly one region: {infill:?}"
+    );
+    let region = &infill.regions[0];
+    assert_eq!(
+        (region.object_id.as_str(), region.region_id),
+        ("parity-object", 1),
+        "the wasm host tags an untagged push with the LAST adapted slice region"
+    );
+    assert_eq!(region.sparse_infill.len(), 1, "one witness path expected");
+    assert!(
+        infill.raft_regions.is_empty(),
+        "an untagged sparse push must not mint a synthetic raft region: {:?}",
+        infill.raft_regions
+    );
+    assert_eq!(
+        wasm, native,
+        "native and wasm legs must commit identical infill content for the same          untagged module output"
     );
 }
 

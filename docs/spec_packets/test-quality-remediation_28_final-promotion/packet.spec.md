@@ -56,7 +56,7 @@ ADR-0065 (`docs/adr/0065-test-quality-gate-with-delayed-enforce-mode.md`) makes 
 | #20 [FWD] `test_02_facet_class_enum_has_all_variants` | OUT | It binds a variant to a local and then compares the local with the same path (`crates/slicer-sdk/tests/prepass_module_tdd.rs`). A syntactic rule cannot see this without dataflow. It stays review-guided and is recorded in the final §7 row's gap. |
 | #17 [FWD] the gate reports 0 on feedrate negatives that run a predicate on hand-built input | OUT | This is §2.1/§2.7 scaffolding, R7 (review-guided) in `docs/22_test_quality.md` §5. No token or AST signature tells "predicate over a test-built value" apart from a legitimate unit test of that predicate, so a rule would either false-positive on ordinary unit tests or be a name heuristic. #17 fixes the instance. The gap goes into the docs/22 §5 calibration note and the final §7 row. |
 | #16 [FWD] `eprintln!("SKIP: ...")` + `return` in `threemf_sidecar_classification_tdd.rs` | OUT | R3 matches only a single bare-`return` arm (`bare_return_arm`). Widening R3 to multi-statement arms needs its own false-positive calibration, and fixing the skip is a model-io test edit. Recorded as a remaining gap. |
-| #26 [FWD] content-conditional skips, the hand-maintained `GUESTS` roster, the serialized-pool overlap | OUT | These are test or fixture edits in slicer-runtime, outside this packet's tooling surface. Each is recorded in the final §7 row's gap. |
+| #26 [FWD] content-conditional skips, the hand-maintained `GUESTS` roster, the serialized-pool overlap | RESOLVED | Closed by the #26 FWD-closure wave (see #26 `## Deviations`, "FWD closure"); nothing carries into the final §7 row. |
 | #25/#26 [FWD] docs/22 §2.3 / §2.4 example refresh | IN (docs) | Step 6 rewords an example only if its named symbol no longer shows the pattern on the post-#27 tree. |
 
 ### Scan-scope decision (measured 2026-11-28, HEAD `e213f3c7`, dirty tree)
@@ -168,7 +168,6 @@ All commands run from the workspace root after `set -o pipefail; mkdir -p target
   - #20 `test_02_facet_class_enum_has_all_variants`;
   - #17 scaffolding negatives (R7 review-guided);
   - #16 the multi-statement `SKIP` guard;
-  - #26's content-conditional skips, `GUESTS` roster and serialized-pool overlap;
   - CI wiring.
 
 ## Deviations

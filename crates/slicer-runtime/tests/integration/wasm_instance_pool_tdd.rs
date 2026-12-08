@@ -129,14 +129,15 @@ fn serialized_pools_only_ever_hand_out_slot_zero() {
         artifact(false),
     )
     .expect("serialized modules should still build a pool");
-    let first = pool.acquire();
-
-    assert_eq!(first.slot_index(), 0);
-
-    drop(first);
-
-    let second = pool.acquire();
-    assert_eq!(second.slot_index(), 0);
+    // The requested host parallelism (8) must not leak into a serialized pool.
+    assert_eq!(pool.mode(), InstancePoolMode::Serialized);
+    // Repeated acquire/release cycles: a pool that rotated slots or grew
+    // toward the requested size would hand out a non-zero slot here.
+    for cycle in 0..16 {
+        let lease = pool.acquire();
+        assert_eq!(lease.slot_index(), 0, "cycle {cycle}");
+        drop(lease);
+    }
 }
 
 #[test]

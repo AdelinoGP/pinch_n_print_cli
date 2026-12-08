@@ -68,6 +68,112 @@ fn origin(value: &Option<slicer_sdk::builders::RegionOrigin>) -> Option<OriginId
     })
 }
 
+/// The origin the wasm leg assigns to an untagged push made before any
+/// explicit origin, derived from the native request.
+///
+/// On the wasm leg the macro glue materializes every region view up front
+/// (`__slicer_adapt_slice_regions` / `__slicer_adapt_perimeter_regions` in
+/// `slicer-macros`), and every accessor it calls `touch_*`es the host's
+/// `current_slice_region` / `current_perimeter_region`. Each layer world
+/// adapts exactly one view list, so once the guest body runs, the host's
+/// fallback is the LAST region of that list (`effective_perimeter_origin`
+/// and the support builders' `explicit → current_slice_region` chain in
+/// `crates/slicer-wasm-host/src/host.rs`). The native leg has no transport
+/// to touch, so it reproduces that result from the request instead.
+///
+/// Stages whose world adapts `PerimeterRegionView`s resolve against
+/// `perimeter_regions`; every other layer stage adapts `SliceRegionView`s.
+pub fn native_untagged_origin_fallback(request: &NativeLayerRequest) -> Option<OriginId> {
+    match request.stage_export {
+        "Layer::PerimetersPostProcess" | "Layer::InfillPostProcess" | "Layer::PathOptimization" => {
+            request
+                .perimeter_regions
+                .as_ref()
+                .and_then(|regions| regions.last())
+                .map(|view| OriginId {
+                    object_id: view.object_id().clone(),
+                    region_id: *view.region_id(),
+                    variant_chain: view.variant_chain().to_vec(),
+                })
+        }
+        _ => request.regions.last().map(|view| OriginId {
+            object_id: view.object_id().clone(),
+            region_id: *view.region_id(),
+            variant_chain: view.variant_chain().to_vec(),
+        }),
+    }
+}
+
+/// Resolves untagged pushes exactly as the wasm leg's drain does.
+///
+/// The macro drain (`__slicer_drain_infill` / `_perimeter` / `_support`)
+/// replays pushes category by category and calls `set-current-origin` before
+/// every tagged one; the host keeps that explicit origin until the next call,
+/// so an untagged push inherits the most recent explicit origin in DRAIN order
+/// and falls back to the touched view (`fallback`) only before the first one.
+struct DrainOrigin {
+    explicit: Option<OriginId>,
+    fallback: Option<OriginId>,
+}
+
+impl DrainOrigin {
+    fn new(fallback: Option<OriginId>) -> Self {
+        Self {
+            explicit: None,
+            fallback,
+        }
+    }
+
+    fn resolve(&mut self, tag: &mut Option<OriginId>) {
+        match tag {
+            Some(origin) => self.explicit = Some(origin.clone()),
+            None => *tag = self.explicit.clone().or_else(|| self.fallback.clone()),
+        }
+    }
+
+    fn resolve_all(&mut self, tags: &mut [Option<OriginId>]) {
+        for tag in tags {
+            self.resolve(tag);
+        }
+    }
+}
+
+fn resolve_infill_origins(collected: &mut InfillOutputCollected, fallback: Option<OriginId>) {
+    let mut drain = DrainOrigin::new(fallback);
+    drain.resolve_all(&mut collected.sparse_path_origins);
+    drain.resolve_all(&mut collected.solid_path_origins);
+    drain.resolve_all(&mut collected.ironing_path_origins);
+    drain.resolve_all(&mut collected.raft_fill_origins);
+}
+
+fn resolve_perimeter_origins(collected: &mut PerimeterOutputCollected, fallback: Option<OriginId>) {
+    let mut drain = DrainOrigin::new(fallback);
+    drain.resolve_all(&mut collected.wall_loop_origins);
+    // The drain skips an empty `set_infill_areas` call entirely (no
+    // `set-current-origin`, no push), so it neither sets nor reads the origin.
+    for (areas, tag) in collected
+        .infill_areas
+        .iter()
+        .zip(collected.infill_areas_origins.iter_mut())
+    {
+        if !areas.is_empty() {
+            drain.resolve(tag);
+        }
+    }
+    drain.resolve_all(&mut collected.seam_candidate_origins);
+    drain.resolve_all(&mut collected.rotated_wall_loop_origins);
+    if collected.resolved_seam.is_some() {
+        drain.resolve(&mut collected.resolved_seam_origin);
+    }
+}
+
+fn resolve_support_origins(collected: &mut SupportOutputCollected, fallback: Option<OriginId>) {
+    let mut drain = DrainOrigin::new(fallback);
+    drain.resolve_all(&mut collected.support_path_origins);
+    drain.resolve_all(&mut collected.interface_path_origins);
+    drain.resolve_all(&mut collected.raft_path_origins);
+}
+
 fn native_paint_layers(
     paint_data: &slicer_ir::FacetPaintData,
 ) -> Vec<slicer_sdk::prepass_types::PaintLayerView> {
@@ -2338,17 +2444,25 @@ pub fn commit_native_layer_response(
         layer_index,
         support_plan,
         None,
+        None,
     )
 }
 
 /// Commit with explicit call-local authored-coloring authority. The direct
 /// transport wrapper supplies no context and remains deny-by-default.
+///
+/// `untagged_fallback` is the origin the wasm leg would give an untagged push
+/// made before any explicit origin ([`native_untagged_origin_fallback`]).
+/// The dispatcher derives it from the request it just ran; the direct wrapper
+/// has no request and passes `None`, which leaves untagged pushes in the
+/// synthetic bucket exactly as a wasm call with no region views would.
 pub fn commit_native_layer_response_with_authored(
     response: &NativeLayerResponse,
     stage_export: &str,
     layer_index: u32,
     support_plan: Option<&SupportPlanIR>,
     authored: Option<&AuthoredColoringContext>,
+    untagged_fallback: Option<OriginId>,
 ) -> Result<Option<slicer_ir::LayerStageCommit>, String> {
     use slicer_ir::LayerStageCommit;
     match stage_export {
@@ -2356,7 +2470,8 @@ pub fn commit_native_layer_response_with_authored(
             let Some(builder) = response.infill.as_ref() else {
                 return Ok(None);
             };
-            let collected = collect_infill(builder);
+            let mut collected = collect_infill(builder);
+            resolve_infill_origins(&mut collected, untagged_fallback);
             // Keep this predicate identical to the wasm leg's (`raft_fill`
             // included): a raft-only output is NOT the empty case, so it must
             // fall through and commit its raft regions rather than be collapsed
@@ -2393,7 +2508,8 @@ pub fn commit_native_layer_response_with_authored(
             let Some(support) = response.support.as_ref() else {
                 return Ok(None);
             };
-            let collected = collect_support(&support.output);
+            let mut collected = collect_support(&support.output);
+            resolve_support_origins(&mut collected, untagged_fallback);
             let anchored_events = if let Some(collection) = support.collection.anchored_proposal() {
                 for entity in &collection.events {
                     crate::marshal::validate_anchored_entity_geometry(entity)?;
@@ -2425,7 +2541,8 @@ pub fn commit_native_layer_response_with_authored(
             let Some(support) = response.support.as_ref() else {
                 return Ok(None);
             };
-            let collected = collect_support(&support.output);
+            let mut collected = collect_support(&support.output);
+            resolve_support_origins(&mut collected, untagged_fallback);
             let anchored_events = if let Some(collection) = support.collection.anchored_proposal() {
                 for entity in &collection.events {
                     crate::marshal::validate_anchored_entity_geometry(entity)?;
@@ -2471,7 +2588,8 @@ pub fn commit_native_layer_response_with_authored(
             let Some(builder) = response.perimeters.as_ref() else {
                 return Ok(None);
             };
-            let collected = collect_perimeter(builder);
+            let mut collected = collect_perimeter(builder);
+            resolve_perimeter_origins(&mut collected, untagged_fallback);
             let any = !collected.wall_loops.is_empty()
                 || !collected.rotated_wall_loops.is_empty()
                 || !collected.infill_areas.is_empty()
@@ -2614,5 +2732,169 @@ pub fn commit_native_layer_response_with_authored(
         _ => Err(format!(
             "native layer response has no output commit for stage {stage_export}"
         )),
+    }
+}
+
+#[cfg(test)]
+mod untagged_origin_tests {
+    //! The native leg's mirror of the wasm drain's untagged-origin rules.
+    //! Expected origins are written out literally from the wasm-side rules
+    //! (`__slicer_drain_*` in `slicer-macros`, `effective_perimeter_origin` in
+    //! `crates/slicer-wasm-host/src/host.rs`), not recomputed by the helpers.
+    use super::*;
+
+    fn o(object_id: &str, region_id: u64) -> OriginId {
+        OriginId {
+            object_id: object_id.to_string(),
+            region_id,
+            variant_chain: Vec::new(),
+        }
+    }
+
+    fn slice_view(object_id: &str, region_id: u64) -> SliceRegionView {
+        let mut view = SliceRegionView::default();
+        view.set_object_id(object_id);
+        view.set_region_id(region_id);
+        view
+    }
+
+    fn perimeter_view(object_id: &str, region_id: u64) -> PerimeterRegionView {
+        let mut view = PerimeterRegionView::default();
+        view.set_object_id(object_id);
+        view.set_region_id(region_id);
+        view
+    }
+
+    fn request(stage_export: &'static str) -> NativeLayerRequest {
+        // exhaustive: every request slot is named so the stage-to-view mapping is explicit
+        NativeLayerRequest {
+            layer_index: 0,
+            regions: vec![slice_view("obj", 1), slice_view("obj", 2)],
+            perimeter_regions: Some(vec![perimeter_view("obj", 7), perimeter_view("obj", 8)]),
+            paint: None,
+            prior_infill: None,
+            config: slicer_ir::ConfigView::default(),
+            stage_export,
+            ordered_entities: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn fallback_is_the_last_view_of_the_list_the_stage_world_adapts() {
+        for stage in [
+            "Layer::SlicePostProcess",
+            "Layer::Perimeters",
+            "Layer::Infill",
+            "Layer::Support",
+            "Layer::SupportPostProcess",
+            "Layer::AnchoredEvents",
+        ] {
+            assert_eq!(
+                native_untagged_origin_fallback(&request(stage)),
+                Some(o("obj", 2)),
+                "{stage} adapts SliceRegionViews"
+            );
+        }
+        for stage in [
+            "Layer::PerimetersPostProcess",
+            "Layer::InfillPostProcess",
+            "Layer::PathOptimization",
+        ] {
+            assert_eq!(
+                native_untagged_origin_fallback(&request(stage)),
+                Some(o("obj", 8)),
+                "{stage} adapts PerimeterRegionViews"
+            );
+        }
+        let mut empty = request("Layer::Infill");
+        empty.regions.clear();
+        assert_eq!(native_untagged_origin_fallback(&empty), None);
+    }
+
+    #[test]
+    fn untagged_infill_push_inherits_the_last_explicit_origin_in_drain_order() {
+        // SDK push order: solid (untagged) then sparse (tagged). The wasm drain
+        // replays sparse BEFORE solid, so the untagged solid path inherits the
+        // sparse path's explicit origin, not the view fallback.
+        let mut collected = InfillOutputCollected {
+            sparse_path_origins: vec![Some(o("obj", 5))],
+            solid_path_origins: vec![None],
+            ironing_path_origins: vec![Some(o("obj", 6)), None],
+            raft_fill_origins: vec![None],
+            ..Default::default()
+        };
+        resolve_infill_origins(&mut collected, Some(o("obj", 9)));
+        assert_eq!(collected.sparse_path_origins, vec![Some(o("obj", 5))]);
+        assert_eq!(collected.solid_path_origins, vec![Some(o("obj", 5))]);
+        assert_eq!(
+            collected.ironing_path_origins,
+            vec![Some(o("obj", 6)), Some(o("obj", 6))]
+        );
+        assert_eq!(collected.raft_fill_origins, vec![Some(o("obj", 6))]);
+    }
+
+    #[test]
+    fn untagged_push_before_any_explicit_origin_takes_the_fallback() {
+        let mut collected = InfillOutputCollected {
+            sparse_path_origins: vec![None, Some(o("obj", 5)), None],
+            ..Default::default()
+        };
+        resolve_infill_origins(&mut collected, Some(o("obj", 9)));
+        assert_eq!(
+            collected.sparse_path_origins,
+            vec![Some(o("obj", 9)), Some(o("obj", 5)), Some(o("obj", 5))]
+        );
+
+        let mut no_views = InfillOutputCollected {
+            sparse_path_origins: vec![None],
+            ..Default::default()
+        };
+        resolve_infill_origins(&mut no_views, None);
+        assert_eq!(no_views.sparse_path_origins, vec![None]);
+    }
+
+    #[test]
+    fn perimeter_drain_skips_empty_infill_areas_and_orders_categories() {
+        let area = ir_to_wit_expolygons(&[slicer_ir::ExPolygon::default()]);
+        let mut collected = PerimeterOutputCollected {
+            wall_loop_origins: vec![None],
+            // An empty call is not drained: its tag is neither read nor set.
+            infill_areas: vec![Vec::new(), area.clone(), area],
+            infill_areas_origins: vec![Some(o("obj", 3)), None, Some(o("obj", 4))],
+            seam_candidate_origins: vec![None],
+            rotated_wall_loop_origins: vec![None],
+            resolved_seam: Some((
+                crate::host::Point3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                0,
+            )),
+            resolved_seam_origin: None,
+            ..Default::default()
+        };
+        resolve_perimeter_origins(&mut collected, Some(o("obj", 9)));
+        assert_eq!(collected.wall_loop_origins, vec![Some(o("obj", 9))]);
+        assert_eq!(
+            collected.infill_areas_origins,
+            vec![Some(o("obj", 3)), Some(o("obj", 9)), Some(o("obj", 4))]
+        );
+        assert_eq!(collected.seam_candidate_origins, vec![Some(o("obj", 4))]);
+        assert_eq!(collected.rotated_wall_loop_origins, vec![Some(o("obj", 4))]);
+        assert_eq!(collected.resolved_seam_origin, Some(o("obj", 4)));
+    }
+
+    #[test]
+    fn support_drain_orders_support_then_interface_then_raft() {
+        let mut collected = SupportOutputCollected {
+            support_path_origins: vec![None],
+            interface_path_origins: vec![Some(o("obj", 2))],
+            raft_path_origins: vec![None],
+            ..Default::default()
+        };
+        resolve_support_origins(&mut collected, Some(o("obj", 9)));
+        assert_eq!(collected.support_path_origins, vec![Some(o("obj", 9))]);
+        assert_eq!(collected.raft_path_origins, vec![Some(o("obj", 2))]);
     }
 }
