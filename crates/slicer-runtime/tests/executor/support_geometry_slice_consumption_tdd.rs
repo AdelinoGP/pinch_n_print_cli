@@ -155,8 +155,9 @@ fn support_geometry_consumes_slice_ir_polygons_per_layer() {
 /// a plan layer's own `z` (from its emit loop and from
 /// `add_intermediate_model_layers`), so every emitted entry must carry the
 /// slice polygons committed at exactly that layer. The unaligned `Err(i)`
-/// upper-bracket path exists only inside the helper and is unreachable from
-/// this public entry. A neighbouring-layer lookup would swap `small` and
+/// upper-bracket path is unreachable from this public entry; slicer-core's
+/// inline `algos::support_geometry::tests` pin it directly. A
+/// neighbouring-layer lookup would swap `small` and
 /// `big`, so the exact-value equality below fails on any bracket drift.
 #[test]
 fn support_geometry_entries_carry_their_own_layer_slice() {

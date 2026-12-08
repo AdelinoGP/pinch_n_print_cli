@@ -242,10 +242,12 @@ fn test_multi_object_same_height() {
 // Test 4: Multi-object LCM sync
 // =============================================================================
 
+/// A (0.2 mm) and B (0.3 mm) share a 0.2 mm first layer, so the sync grid
+/// starts at 0.2 with LCM 0.6: both objects are native on the 0.2 and 0.8 sync
+/// planes and need no catch-up. Between syncs each object is present only on
+/// its own planes.
 #[test]
 fn test_multi_object_lcm_sync() {
-    // Object A at 0.2mm, Object B at 0.3mm → LCM sync at 0.6mm multiples
-    // Both objects 1.2mm tall to get clean layer counts
     let config = make_config(0.2, 0.2);
     let module = DefaultLayerPlanner::from_config(&config).unwrap();
 
@@ -276,32 +278,39 @@ fn test_multi_object_lcm_sync() {
         .expect("should succeed");
 
     let layers = output.layers();
-
-    // Both objects should have layers
-    assert!(!layers.is_empty());
-
-    // There should be sync points at 0.6mm multiples where both participate
-    let sync_layers: Vec<_> = layers
+    let table: Vec<(f32, bool, Vec<&str>)> = layers
         .iter()
-        .filter(|l| {
-            let z_after_first = l.z - 0.2;
-            z_after_first >= -1e-4 && (z_after_first % 0.6).abs() < 0.05
+        .map(|layer| {
+            (
+                layer.z,
+                layer.is_sync_layer,
+                layer
+                    .active_regions
+                    .iter()
+                    .map(|region| region.object_id.as_str())
+                    .collect(),
+            )
         })
         .collect();
-
-    assert!(
-        !sync_layers.is_empty(),
-        "should have sync layers at LCM=0.6mm intervals"
-    );
-
-    // There should be at least one catch-up layer somewhere
-    let has_catchup = layers
-        .iter()
-        .any(|l| l.active_regions.iter().any(|r| r.is_catchup));
-    assert!(has_catchup, "LCM sync should produce catch-up layers");
+    let expected: Vec<(f32, bool, Vec<&str>)> = vec![
+        (0.2, true, vec!["obj-A", "obj-B"]),
+        (0.4, false, vec!["obj-A"]),
+        (0.5, false, vec!["obj-B"]),
+        (0.6, false, vec!["obj-A"]),
+        (0.8, true, vec!["obj-A", "obj-B"]),
+        (1.0, false, vec!["obj-A"]),
+        (1.1, false, vec!["obj-B"]),
+        (1.2, false, vec!["obj-A"]),
+    ];
+    assert_eq!(table.len(), expected.len(), "planes {table:?}");
+    for (got, want) in table.iter().zip(&expected) {
+        assert!((got.0 - want.0).abs() < 1e-5, "plane z {got:?} vs {want:?}");
+        assert_eq!((got.1, &got.2), (want.1, &want.2), "plane at z {}", want.0);
+    }
 
     for layer in layers {
         for region in &layer.active_regions {
+            assert!(!region.is_catchup, "aligned grids need no catch-up");
             assert_eq!(
                 region.region_id, "0",
                 "layer planner must emit canonical decimal region ids on mixed-height paths"
@@ -314,9 +323,10 @@ fn test_multi_object_lcm_sync() {
 // Test 5: Catch-up layer fields
 // =============================================================================
 
+/// docs/01's example: B's 0.3 mm first layer puts the sync origin at 0.3, which
+/// A (0.2 mm) misses, so A takes exactly one catch-up row 0.2..0.3 there.
 #[test]
 fn test_catch_up_layer_fields() {
-    // Object A at 0.2mm, Object B at 0.3mm — catch-up layers need correct fields
     let config = make_config(0.2, 0.2);
     let module = DefaultLayerPlanner::from_config(&config).unwrap();
 
@@ -335,7 +345,7 @@ fn test_catch_up_layer_fields() {
             object_id: "obj-B".to_string(),
             object_height: 1.2,
             layer_height: 0.3,
-            first_layer_height: 0.2,
+            first_layer_height: 0.3,
             support_raft_layers: 0,
             layer_zs: Vec::new(),
         },
@@ -347,43 +357,51 @@ fn test_catch_up_layer_fields() {
         .expect("should succeed");
 
     let layers = output.layers();
-
-    // Find a catch-up layer
-    let catchup_region = layers
+    let catchups: Vec<(f32, bool, &RegionLayerProposal)> = layers
         .iter()
         .flat_map(|l| {
             l.active_regions
                 .iter()
                 .filter(|r| r.is_catchup)
-                .map(move |r| (l.z, r))
+                .map(move |r| (l.z, l.is_sync_layer, r))
         })
-        .next();
+        .collect();
 
+    assert_eq!(catchups.len(), 1, "one catch-up at the sync origin");
+    let (layer_z, on_sync, region) = catchups[0];
+    assert_eq!(region.object_id, "obj-A");
+    assert!((layer_z - 0.3).abs() < 1e-6, "catch-up at the 0.3 origin");
+    assert!(on_sync, "the catch-up plane is a sync plane");
     assert!(
-        catchup_region.is_some(),
-        "should have at least one catch-up region"
+        (region.catchup_z_bottom - 0.2).abs() < 1e-6,
+        "catch-up starts at A's previous top"
     );
-
-    let (layer_z, region) = catchup_region.unwrap();
-
-    // is_catchup must be true
-    assert!(region.is_catchup);
-
-    // catchup_z_bottom must be less than current layer Z
     assert!(
-        region.catchup_z_bottom < layer_z,
-        "catchup_z_bottom ({}) must be < layer z ({})",
-        region.catchup_z_bottom,
-        layer_z,
-    );
-
-    // effective_layer_height should equal z - catchup_z_bottom
-    let expected_height = layer_z - region.catchup_z_bottom;
-    assert!(
-        (region.effective_layer_height - expected_height).abs() < 1e-4,
-        "effective_layer_height ({}) should equal z - catchup_z_bottom ({})",
+        (region.effective_layer_height - (layer_z - region.catchup_z_bottom)).abs() < 1e-6,
+        "effective_layer_height ({}) must span catchup_z_bottom..z",
         region.effective_layer_height,
-        expected_height,
+    );
+    // A restarts its grid at the sync plane: its next plane is 0.5, credited
+    // one full step.
+    let next_a = layers
+        .iter()
+        .filter(|l| l.z > layer_z + 1e-6)
+        .find_map(|l| {
+            l.active_regions
+                .iter()
+                .find(|r| r.object_id == "obj-A")
+                .map(|r| (l.z, r.effective_layer_height))
+        })
+        .expect("A continues after its catch-up");
+    assert!(
+        (next_a.0 - 0.5).abs() < 1e-6,
+        "A re-bases to 0.5, got {}",
+        next_a.0
+    );
+    assert!(
+        (next_a.1 - 0.2).abs() < 1e-6,
+        "credited one step, got {}",
+        next_a.1
     );
 }
 
@@ -490,7 +508,7 @@ fn test_object_participation_map() {
 // =============================================================================
 
 #[test]
-fn explicit_layer_zs_drive_variable_schedule_and_catch_up() {
+fn explicit_layer_zs_drive_a_verbatim_variable_schedule() {
     let config = make_config(0.2, 0.2);
     let module = DefaultLayerPlanner::from_config(&config).unwrap();
 
@@ -537,13 +555,16 @@ fn explicit_layer_zs_drive_variable_schedule_and_catch_up() {
     }
 }
 
+/// A variable explicit schedule has no single step, so it is exempt from sync;
+/// with B as the only syncing step there is no grid, and each object is present
+/// only on its own planes.
 #[test]
-fn explicit_schedule_mixed_with_uniform_object_catches_up() {
+fn explicit_variable_schedule_is_exempt_from_sync() {
     let config = make_config(0.2, 0.2);
     let module = DefaultLayerPlanner::from_config(&config).unwrap();
 
-    // Object A carries the explicit schedule; object B uses the uniform scalar
-    // fallback (`layer_zs` empty).
+    // Object A carries the variable explicit schedule; object B uses the
+    // uniform scalar fallback (`layer_zs` empty).
     let objects = vec![
         // exhaustive: all fields define object A's explicit-schedule fixture.
         LayerPlanningObject {
@@ -574,50 +595,49 @@ fn explicit_schedule_mixed_with_uniform_object_catches_up() {
     let zs: Vec<f32> = layers.iter().map(|layer| layer.z).collect();
     assert_eq!(zs, vec![0.2f32, 0.4, 0.5, 0.6, 0.7, 0.8, 1.0]);
 
-    let mut a_effective = Vec::new();
-    let mut b_native = Vec::new();
-    let mut b_catchups = Vec::new();
-    for layer in layers {
-        let a = layer
-            .active_regions
+    let rows = |object_id: &str| -> Vec<(f32, f32)> {
+        layers
             .iter()
-            .find(|region| region.object_id == "obj-A")
-            .expect("A participates at every union plane");
-        assert!(!a.is_catchup, "A's schedule is native at z={}", layer.z);
-        assert_eq!(a.catchup_z_bottom, 0.0);
-        a_effective.push(a.effective_layer_height);
-
-        let b = layer
-            .active_regions
-            .iter()
-            .find(|region| region.object_id == "obj-B")
-            .expect("B participates at every union plane");
-        if b.is_catchup {
-            b_catchups.push((layer.z, b.catchup_z_bottom, b.effective_layer_height));
-        } else {
-            b_native.push(layer.z);
-        }
-    }
-
+            .filter_map(|layer| {
+                layer
+                    .active_regions
+                    .iter()
+                    .find(|region| region.object_id == object_id)
+                    .map(|region| (layer.z, region.effective_layer_height))
+            })
+            .collect()
+    };
     assert_eq!(
-        a_effective,
-        vec![0.2f32, 0.2, 0.1, 0.1, 0.1, 0.1, 0.2],
+        rows("obj-A"),
+        vec![
+            (0.2f32, 0.2f32),
+            (0.4, 0.2),
+            (0.5, 0.1),
+            (0.6, 0.1),
+            (0.7, 0.1),
+            (0.8, 0.1),
+            (1.0, 0.2),
+        ],
         "A's schedule steps are independent of B's planes"
     );
-
-    // B's uniform native planes are 0.2, 0.4, 0.6, 0.8, 1.0 (the scalar
-    // formula's bound admits `0.2 + 4 * 0.2`), so B catches up only at 0.5 and
-    // 0.7; a plane is never both native and catch-up.
-    assert_eq!(b_native, vec![0.2f32, 0.4, 0.6, 0.8, 1.0]);
-    assert_eq!(b_catchups.len(), 2);
-    assert_eq!(b_catchups[0].0, 0.5f32);
-    assert_eq!(b_catchups[0].1, 0.4f32);
-    assert_eq!(b_catchups[0].2, 0.5f32 - 0.4f32);
-    assert!((b_catchups[0].2 - 0.1).abs() < 1e-6);
-    assert_eq!(b_catchups[1].0, 0.7f32);
-    assert_eq!(b_catchups[1].1, 0.6f32);
-    assert_eq!(b_catchups[1].2, 0.7f32 - 0.6f32);
-    assert!((b_catchups[1].2 - 0.1).abs() < 1e-6);
+    assert_eq!(
+        rows("obj-B"),
+        vec![
+            (0.2f32, 0.2f32),
+            (0.4, 0.2),
+            (0.6, 0.2),
+            (0.8, 0.2),
+            (1.0, 0.2)
+        ],
+        "B is absent from A-only planes; no catch-up fills them"
+    );
+    for layer in layers {
+        assert!(!layer.is_sync_layer, "no grid without two syncing steps");
+        for region in &layer.active_regions {
+            assert!(!region.is_catchup, "no catch-up at z={}", layer.z);
+            assert_eq!(region.catchup_z_bottom, 0.0);
+        }
+    }
 }
 
 #[test]
@@ -751,10 +771,10 @@ fn invalid_layer_zs_is_fatal_error() {
 }
 
 #[test]
-fn explicit_first_layer_credit_survives_a_preceding_catch_up() {
-    // Object A's schedule starts at 0.4, so the union plane at 0.3 is a
-    // catch-up region for A and would move a `last_z == 0.0` sentinel off zero.
-    // A's first *native* plane at 0.4 must still be credited
+fn explicit_first_layer_credit_applies_to_the_first_scheduled_plane() {
+    // Object A's schedule starts at 0.4, above its 0.3 first-layer height, so
+    // it is not the uniform schedule and is exempt from sync. A is absent from
+    // B's 0.3 plane, and its first scheduled plane at 0.4 is credited
     // `first_layer_height` (0.3), not `layer_height` (0.1).
     let config = make_config(0.1, 0.3);
     let module = DefaultLayerPlanner::from_config(&config).unwrap();
@@ -791,25 +811,23 @@ fn explicit_first_layer_credit_survives_a_preceding_catch_up() {
 
     let a_regions: Vec<(f32, bool, f32)> = layers
         .iter()
-        .map(|layer| {
-            let region = layer
+        .filter_map(|layer| {
+            layer
                 .active_regions
                 .iter()
                 .find(|region| region.object_id == "obj-A")
-                .expect("A participates at every union plane");
-            (layer.z, region.is_catchup, region.effective_layer_height)
+                .map(|region| (layer.z, region.is_catchup, region.effective_layer_height))
         })
         .collect();
 
     assert_eq!(
         a_regions,
         vec![
-            (0.3f32, true, 0.3f32),
             (0.4f32, false, 0.3f32),
             (0.5f32, false, 0.1f32),
             (0.6f32, false, 0.1f32),
         ],
-        "A's first native plane keeps the first_layer_height credit despite the 0.3 catch-up"
+        "A is absent at 0.3 and its first scheduled plane keeps the first_layer_height credit"
     );
 }
 

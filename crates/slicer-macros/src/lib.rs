@@ -2773,6 +2773,7 @@ fn build_prepass_layer_planning_glue(self_ty: &syn::Type) -> TokenStream2 {
                 z: __slicer_layer.z,
                 active_regions: __slicer_wit_regions,
                 is_raft_prefix: __slicer_layer.is_raft,
+                is_sync_layer: __slicer_layer.is_sync_layer,
             }) {
                 return Err(ModuleError { code: 5, message: e, fatal: true });
             }

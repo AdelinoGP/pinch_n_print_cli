@@ -1,16 +1,18 @@
-//! WORLD-Z: a Z-translated object is planned bed-relative, not at its world Z.
+//! WORLD-Z: a Z-translated object is planned and sliced in one world frame.
 //!
-//! The runtime derives each object's planning height from
-//! `world_z_extent.1 - world_z_extent.0` (`resolve_runtime_scopes`,
-//! `crates/slicer-runtime/src/run.rs`), and `layer-planner-default` emits tops
-//! `f, f + h, …` while the layer's midpoint stays below that height. A closed
-//! 1 mm cube floating at world Z [10, 11] therefore plans the same five tops it
-//! would get on the bed: `[0.2, 0.4, 0.6, 0.8, 1.0]`. No print top is anywhere
-//! near 10, so the old "layer floor is anchored to the object's world Z
-//! minimum" premise is false in production.
+//! The runtime hands `layer-planner-default` each object's world top
+//! `world_z_extent.1` as its height (`resolve_runtime_scopes`,
+//! `crates/slicer-runtime/src/run.rs`), matching canonical: `PrintObject`
+//! keeps the instance Z translation in its slicing transform (`PrintApply.cpp`
+//! resets only XY) and sizes the stack from `ModelObject::max_z()`. A closed
+//! 1 mm cube floating at world Z [10, 11] (a project 3MF keeps its authored
+//! Z) is therefore planned from the bed up to 11.0, and `PrePass::Slice`, which
+//! cuts world-space geometry, finds the cube on exactly the five planes whose
+//! sample Z lies inside [10, 11].
 //!
-//! Regression input: an object height taken from `z_max` (11.0) instead of
-//! `z_max - z_min` (1.0) schedules 55 tops.
+//! Regression input: the old extent-based height (`z_max - z_min` = 1.0)
+//! schedules five tops at 0.2..1.0, where the floating cube has no geometry,
+//! so every slice is empty.
 //!
 //! Verification: `cargo test -p slicer-runtime --test unit -- translated_object_z_floor_tdd::`
 
@@ -27,9 +29,11 @@ use slicer_model_io::loader::object_world_z_extent;
 use slicer_runtime::run::prepare_prepass_context;
 
 const OBJECT_ID: &str = "translated-cube";
-/// Analytic schedule for a 1 mm object with `first_layer_height = layer_height =
-/// 0.2`: tops `f, f + h, …` kept while `top - 0.5 * step < 1.0`.
-const EXPECTED_TOPS: [f32; 5] = [0.2, 0.4, 0.6, 0.8, 1.0];
+/// Analytic schedule up to the world top 11.0 with `first_layer_height =
+/// layer_height = 0.2`: tops `0.2 * k` kept while `top - 0.1 < 11.0`.
+const EXPECTED_TOP_COUNT: usize = 55;
+/// The tops whose sample plane (`top - 0.1`) lies inside the cube's [10, 11].
+const EXPECTED_GEOMETRY_TOPS: [f32; 5] = [10.2, 10.4, 10.6, 10.8, 11.0];
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -107,8 +111,9 @@ fn translated_cube_mesh() -> Arc<MeshIR> {
     })
 }
 
-/// The production planner's global layer tops for `mesh`, in Z order.
-fn planned_tops(mesh: Arc<MeshIR>) -> Vec<f32> {
+/// The production planner's global layer tops for `mesh`, in Z order, and the
+/// tops of the committed slices that carry the object's polygons.
+fn planned_and_sliced_tops(mesh: Arc<MeshIR>) -> (Vec<f32>, Vec<f32>) {
     let context = prepare_prepass_context(
         mesh,
         global_config(),
@@ -118,49 +123,73 @@ fn planned_tops(mesh: Arc<MeshIR>) -> Vec<f32> {
         false,
     )
     .expect("prepare_prepass_context must plan the translated object");
-    context
+    let tops: Vec<f32> = context
         .plan
         .global_layers
         .iter()
         .map(|layer| layer.z)
-        .collect()
+        .collect();
+    let slices = context
+        .blackboard
+        .slice_ir()
+        .expect("PrePass::Slice commits a SliceIR per planned layer");
+    assert_eq!(
+        slices.len(),
+        tops.len(),
+        "precondition: one committed slice per planned layer"
+    );
+    let with_geometry = slices
+        .iter()
+        .filter(|slice| {
+            slice
+                .regions
+                .iter()
+                .any(|region| region.object_id == OBJECT_ID && !region.polygons.is_empty())
+        })
+        .map(|slice| slice.z)
+        .collect();
+    (tops, with_geometry)
 }
 
-fn assert_literal_schedule(actual: &[f32], expected: &[f32], path: &str) {
+fn assert_tops_close(actual: &[f32], expected: &[f32], path: &str) {
     assert_eq!(
         actual.len(),
         expected.len(),
-        "{path}: schedule length must match the literal fixture schedule; \
-         got {actual:?}, expected {expected:?}"
+        "{path}: got {actual:?}, expected {expected:?}"
     );
-    let observed = actual;
-    for (index, (value, expected)) in actual.iter().zip(expected).enumerate() {
+    for (index, (value, want)) in actual.iter().zip(expected).enumerate() {
         assert!(
-            (value - expected).abs() < 1.0e-5,
-            "{path}: layer {index} top must be {expected}, got {value} \
-             (full schedule {observed:?})"
+            (value - want).abs() < 1.0e-4,
+            "{path}: entry {index} must be {want}, got {value} (full {actual:?})"
         );
     }
 }
 
-/// AC: the plan for a floating object is bed-relative.
+/// AC: a floating object is planned up to its world top and sliced where its
+/// geometry is.
 ///
-/// The 1 mm cube sits at world Z 10..11, yet the real planner schedules five
-/// 0.2 mm tops starting at the first layer height. Reading the object height
-/// from its world `z_max` would produce 55 tops and fail the length assertion.
+/// The plan spans 0.2..11.0 in 0.2 mm steps, and only the five planes inside
+/// the cube's world range carry polygons. The old extent-based height plans
+/// five tops at 0.2..1.0, all of which slice to nothing.
 #[test]
-fn translated_object_plan_is_bed_relative() {
-    let tops = planned_tops(translated_cube_mesh());
+fn translated_object_plan_and_slices_share_the_world_frame() {
+    let (tops, with_geometry) = planned_and_sliced_tops(translated_cube_mesh());
 
-    assert_literal_schedule(&tops, &EXPECTED_TOPS, "translated object plan");
-    assert!(
-        (tops[0] - 0.2).abs() < 1.0e-5,
-        "global_layers[0].z must be the first layer height 0.2, got {}",
-        tops[0]
+    assert_eq!(
+        tops.len(),
+        EXPECTED_TOP_COUNT,
+        "the stack runs from the bed to the world top 11.0; got {tops:?}"
     );
+    assert!((tops[0] - 0.2).abs() < 1.0e-5, "first top {}", tops[0]);
     assert!(
-        tops.iter().all(|z| *z < 10.0),
-        "no planned top may sit at the object's world Z (>= 10.0); got {tops:?}"
+        (tops[EXPECTED_TOP_COUNT - 1] - 11.0).abs() < 1.0e-4,
+        "last top must be the world top 11.0, got {}",
+        tops[EXPECTED_TOP_COUNT - 1]
+    );
+    assert_tops_close(
+        &with_geometry,
+        &EXPECTED_GEOMETRY_TOPS,
+        "slices carrying the floating cube",
     );
 }
 

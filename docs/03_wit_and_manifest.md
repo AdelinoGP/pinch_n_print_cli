@@ -992,6 +992,18 @@ emits the band from its declared `support_raft_layers` config key
 (`type = "int"`, default `0`). Full semantics: the "Raft substrate" section of
 `docs/02_ir_schemas.md`.
 
+### `PrePass::LayerPlanning` sync marker (Normative)
+
+`layer-proposal` also carries `is-sync-layer: bool`, harvested into
+`GlobalLayer.is_sync_layer` on **both** harvest legs (`harvest_layer_plan_ir_from`
+in `crates/slicer-wasm-host/src/marshal/in_.rs` and
+`commit_native_prepass_response_with_inputs` in
+`crates/slicer-wasm-host/src/marshal/native.rs`). The planner owns the flag:
+`com.core.layer-planner-default` sets it on mixed-height sync planes and never
+on raft-band layers. Semantics: docs/01 "Catch-Up Layer Semantics". The field
+was added without a package version bump, following the `is-raft-prefix`
+precedent; every guest rebuilds because the world changed.
+
 ### Support-plan output seam (Normative — Packet 119)
 
 The support-geometry stage package carries branch entries and one optional

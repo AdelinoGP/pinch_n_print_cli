@@ -213,6 +213,7 @@ fn layer_plan_output_preserves_pushed_layer_proposals() {
                 },
             ],
             is_raft: false,
+            is_sync_layer: false,
         },
         LayerProposal {
             z: 0.4,
@@ -235,11 +236,13 @@ fn layer_plan_output_preserves_pushed_layer_proposals() {
                 },
             ],
             is_raft: false,
+            is_sync_layer: false,
         },
         LayerProposal {
             z: 0.2,
             active_regions: vec![],
             is_raft: false,
+            is_sync_layer: false,
         },
         LayerProposal {
             z: 0.6,
@@ -262,6 +265,7 @@ fn layer_plan_output_preserves_pushed_layer_proposals() {
                 },
             ],
             is_raft: false,
+            is_sync_layer: false,
         },
     ];
 
@@ -828,6 +832,7 @@ fn test_14b_prelude_types_are_constructible() {
         z: 0.0,
         active_regions: vec![],
         is_raft: false,
+        is_sync_layer: false,
     };
     let _mesh_output = MeshAnalysisOutput::new();
     let _layer_output = LayerPlanOutput::new();

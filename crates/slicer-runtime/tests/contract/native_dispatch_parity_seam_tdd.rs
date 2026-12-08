@@ -558,6 +558,7 @@ fn native_prepass_commit_preserves_layer_support_and_mesh_outputs() {
                 ..Default::default()
             }],
             is_raft: false,
+            is_sync_layer: false,
         })
         .unwrap();
     let mut mesh = MeshAnalysisOutput::new();

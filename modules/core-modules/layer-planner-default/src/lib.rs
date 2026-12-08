@@ -22,8 +22,13 @@
 //!    uniform `first_layer_height + n * layer_height` formula is used
 //! 4. Merge the sequences: same-height uniform objects use the fast path; any
 //!    explicit schedule routes the whole merge through the general union path
-//! 5. Insert catch-up layers for objects that skip intermediate global layers
-//! 6. Push each layer proposal to output
+//! 5. Mixed uniform steps: sync planes sit at the highest first-layer top plus
+//!    multiples of the steps' LCM (100 nm units). Between sync planes each
+//!    object prints only at its own planes; an object that misses a sync plane
+//!    gets one catch-up row up to it and restarts its grid there. Objects
+//!    whose schedule is not uniform (layer ranges, variable layer height) are
+//!    exempt (docs/01 "Catch-Up Layer Semantics")
+//! 6. Push each layer proposal to output, sync planes marked `is_sync_layer`
 
 use slicer_sdk::prelude::*;
 use slicer_sdk::traits::LayerPlanningObject;
@@ -37,8 +42,8 @@ const ERR_INVALID_LAYER_ZS: u32 = 6;
 /// Default layer planner that produces uniform layer heights.
 ///
 /// Consumes resolved per-object values from `LayerPlanningObject`. For
-/// multi-object prints with different layer heights, it synchronizes via LCM
-/// intervals and inserts catch-up layers.
+/// multi-object prints with different layer heights, it aligns objects on LCM
+/// sync planes and inserts a catch-up row only where an object misses one.
 pub struct DefaultLayerPlanner;
 
 #[slicer_module]
@@ -104,6 +109,7 @@ impl PrepassModule for DefaultLayerPlanner {
                     z: layer.z,
                     active_regions: layer.regions,
                     is_raft: true,
+                    is_sync_layer: false,
                 })
                 .map_err(|e| ModuleError::fatal(5, e))?;
         }
@@ -118,6 +124,7 @@ impl PrepassModule for DefaultLayerPlanner {
                     z: layer.z,
                     active_regions: layer.regions,
                     is_raft: false,
+                    is_sync_layer: layer.is_sync,
                 })
                 .map_err(|e| ModuleError::fatal(5, e))?;
         }
@@ -153,6 +160,26 @@ impl ObjectPlan {
     fn has_explicit_schedule(&self) -> bool {
         !self.layer_zs.is_empty()
     }
+
+    /// True when this object takes part in sync (docs/01 "Catch-Up Layer
+    /// Semantics"): it has no explicit schedule, or its schedule is the uniform
+    /// one, i.e. the first top is `first_layer_height` and every later step is
+    /// `layer_height` (within [`Z_EPS`]).
+    ///
+    /// The host derives a schedule for every object (`query_z_grid` fills
+    /// `layer_z_tops` from the height profile), so a plain object arrives with
+    /// a uniform schedule. Only layer-range or variable-height schedules are
+    /// non-uniform; those have no single step and are exempt from sync.
+    fn syncs_as_uniform(&self) -> bool {
+        let Some(first) = self.layer_zs.first() else {
+            return true;
+        };
+        (first - self.first_layer_height).abs() < Z_EPS
+            && self
+                .layer_zs
+                .windows(2)
+                .all(|pair| (pair[1] - pair[0] - self.layer_height).abs() < Z_EPS)
+    }
 }
 
 /// A merged global layer with per-object participation info.
@@ -162,6 +189,8 @@ struct MergedLayer {
     z: f32,
     /// Regions active at this layer.
     regions: Vec<RegionLayerProposal>,
+    /// True on a planner sync plane (`merge_different_heights`).
+    is_sync: bool,
 }
 
 fn raft_top(plans: &[ObjectPlan]) -> f64 {
@@ -212,7 +241,11 @@ fn merge_raft_sequences(plans: &[ObjectPlan]) -> Vec<MergedLayer> {
                         })
                 })
                 .collect();
-            MergedLayer { z, regions }
+            MergedLayer {
+                z,
+                regions,
+                is_sync: false,
+            }
         })
         .collect()
 }
@@ -253,26 +286,6 @@ fn generate_object_layers_f64(plan: &ObjectPlan) -> Vec<f64> {
     layers
 }
 
-/// Generate object-local native Z-planes with the raft offset applied.
-///
-/// Z values are computed in `f64` (direct formula for the uniform fallback) and
-/// converted to `f32` at this boundary. `ObjectPlan` fields are `f64` (sourced
-/// from `ResolvedConfig`'s `f64` `layer_height`/`first_layer_height`), so the
-/// formula runs in untainted `f64` — the `f32` bit pattern of `0.2` is
-/// `0.20000000298...`, which (if narrowed to `f32` and re-widened) would drift
-/// `93 * 0.20000000298... = 18.80000028...` onto the adjacent `f32`
-/// `18.80000114...` instead of the STL's `f32(18.8) = 18.79999924`, missing the
-/// vertex in `classify_vertex` and breaking the topology walk (the benchy z=18.8
-/// regression). OrcaSlicer computes layer Z in `coordf_t` (= `double`) — see
-/// `generate_object_layers` (`Slicing.cpp`); this function mirrors that, casting
-/// to `f32` only here.
-fn generate_object_layers(plan: &ObjectPlan, raft_top: f64) -> Vec<f32> {
-    generate_object_layers_f64(plan)
-        .into_iter()
-        .map(|z| (raft_top + z) as f32)
-        .collect()
-}
-
 /// Effective layer height of an explicit schedule's native plane at `index`.
 ///
 /// The step comes from adjacent `f64` schedule entries, not from the `f32`
@@ -290,8 +303,8 @@ fn explicit_schedule_step(plan: &ObjectPlan, index: usize) -> f32 {
 
 /// Merge layer sequences from multiple objects into a global Z-plane sequence.
 ///
-/// For objects with different layer heights, this inserts sync layers at LCM intervals
-/// and catch-up layers where needed.
+/// For objects with different layer heights this aligns them on LCM sync
+/// planes (`merge_different_heights`).
 fn merge_layer_sequences(plans: &[ObjectPlan], raft_top: f64) -> Vec<MergedLayer> {
     if plans.is_empty() {
         return Vec::new();
@@ -369,98 +382,276 @@ fn merge_same_height(plans: &[ObjectPlan], raft_top: f64) -> Vec<MergedLayer> {
             .collect();
 
         if !regions.is_empty() {
-            layers.push(MergedLayer { z, regions });
+            layers.push(MergedLayer {
+                z,
+                regions,
+                is_sync: false,
+            });
         }
         n += 1;
     }
     layers
 }
 
-/// Merge layers for objects with different layer heights using LCM sync.
+/// Plane-matching tolerance in millimetres, shared by the sync grid and the
+/// global-Z dedup.
+const Z_EPS: f64 = 1e-6;
+
+/// Millimetres per internal coordinate unit (1 unit = 100 nm,
+/// `docs/08_coordinate_system.md`). Layer steps are reduced to whole units
+/// before the LCM so the sync interval is always defined.
+const UNITS_PER_MM: f64 = 10_000.0;
+
+/// The sync planes of a mixed-height print, object-local (no raft offset):
+/// `origin + k * interval` for `k >= 0`.
 ///
-/// At every global Z plane (union of all objects' native layers), every active
-/// object participates. Objects without a native layer at that Z get a catch-up
-/// layer bridging from their last participated Z to the current one.
-fn merge_different_heights(plans: &[ObjectPlan], raft_top: f64) -> Vec<MergedLayer> {
-    // Generate per-object Z sequences (object-local tops, raft offset applied)
-    let object_zs: Vec<Vec<f32>> = plans
-        .iter()
-        .map(|plan| generate_object_layers(plan, raft_top))
-        .collect();
+/// `origin` is the highest first-layer top among the uniform objects and
+/// `interval` is the LCM of their layer steps in 100 nm units
+/// (docs/01 "Catch-Up Layer Semantics").
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SyncGrid {
+    origin: f64,
+    interval: f64,
+}
 
-    // Collect all unique Z values, sorted
-    let mut all_zs: Vec<f32> = object_zs.iter().flatten().copied().collect();
-    all_zs.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    all_zs.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+impl SyncGrid {
+    /// The grid for `plans`, or `None` when fewer than two distinct uniform
+    /// layer steps exist (no object pair needs re-aligning).
+    ///
+    /// Objects with a non-uniform schedule never take part: they have no
+    /// single step (`ObjectPlan::syncs_as_uniform`).
+    fn for_plans(plans: &[ObjectPlan]) -> Option<Self> {
+        let uniform: Vec<&ObjectPlan> = plans
+            .iter()
+            .filter(|plan| plan.syncs_as_uniform())
+            .collect();
+        let mut steps: Vec<u64> = uniform
+            .iter()
+            .map(|plan| step_units(plan.layer_height))
+            .collect();
+        steps.sort_unstable();
+        steps.dedup();
+        if steps.len() < 2 {
+            return None;
+        }
+        let origin = uniform
+            .iter()
+            .map(|plan| plan.first_layer_height)
+            .fold(0.0_f64, f64::max);
+        // A saturated LCM is larger than any printable object: only the
+        // origin plane remains a sync plane.
+        let interval_units = steps
+            .iter()
+            .try_fold(1_u64, |acc, &step| lcm(acc, step))
+            .unwrap_or(u64::MAX);
+        Some(Self {
+            origin,
+            interval: interval_units as f64 / UNITS_PER_MM,
+        })
+    }
 
-    let mut layers = Vec::new();
-    // Track the last Z at which each object participated (native or catch-up).
-    let mut last_z: Vec<f32> = vec![0.0; plans.len()];
+    /// The first sync plane strictly above `z` (object-local).
+    fn next_after(&self, z: f64) -> f64 {
+        if z < self.origin - Z_EPS {
+            return self.origin;
+        }
+        let mut k = ((z - self.origin) / self.interval).floor().max(0.0);
+        let mut plane = self.origin + k * self.interval;
+        while plane <= z + Z_EPS {
+            k += 1.0;
+            plane = self.origin + k * self.interval;
+        }
+        plane
+    }
 
-    for &z in &all_zs {
-        let mut regions = Vec::new();
-        let z_f64 = z as f64;
-        let base_z_f64 = z_f64 - raft_top;
+    /// True when `z` (object-local) is a sync plane.
+    fn contains(&self, z: f64) -> bool {
+        if z < self.origin - Z_EPS {
+            return false;
+        }
+        let k = ((z - self.origin) / self.interval).round();
+        (self.origin + k * self.interval - z).abs() < Z_EPS
+    }
+}
 
-        for (i, plan) in plans.iter().enumerate() {
-            // Check if this object has a native layer at this Z. Explicit
-            // schedules are matched on their own `f64` entries so the matched
-            // index also gives the variable step below.
-            let native_index = object_zs[i].iter().position(|oz| (*oz - z).abs() < 1e-6);
+/// A layer step in whole 100 nm units (at least 1).
+fn step_units(layer_height_mm: f64) -> u64 {
+    ((layer_height_mm * UNITS_PER_MM).round() as u64).max(1)
+}
 
-            if let Some(native_index) = native_index {
-                // Regular layer for this object.
-                //
-                // A native plane is never filtered by `height`: the schedule's
-                // own midpoint termination already decided it belongs to the
-                // object, and its print top may legitimately overshoot the
-                // object height by up to half a layer (canonical's 496th base
-                // layer at 99.2 on a 99.1598 mm object).
-                //
-                // Explicit schedules step between their own `f64` entry pairs
-                // (variable step); the first native plane is credited
-                // `first_layer_height`. Uniform objects keep the historical
-                // sentinel-based credit.
-                let effective_lh = if plan.has_explicit_schedule() {
-                    explicit_schedule_step(plan, native_index)
-                } else if (last_z[i] - 0.0).abs() < 1e-6 {
-                    plan.first_layer_height as f32
-                } else {
-                    plan.layer_height as f32
-                };
-                regions.push(RegionLayerProposal {
+fn gcd(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+/// `None` on overflow.
+fn lcm(a: u64, b: u64) -> Option<u64> {
+    (a / gcd(a, b)).checked_mul(b)
+}
+
+/// One object's row on one global plane, before the global merge.
+#[derive(Debug, Clone)]
+struct ObjectRow {
+    /// Object-local plane Z (no raft offset), used for sync-grid matching.
+    local_z: f64,
+    region: RegionLayerProposal,
+}
+
+/// Credit of an object's own schedule plane `index`: the explicit schedule's
+/// own step, or `first_layer_height` then `layer_height` for the formula.
+fn native_credit(plan: &ObjectPlan, index: usize) -> f32 {
+    if plan.has_explicit_schedule() {
+        explicit_schedule_step(plan, index)
+    } else if index == 0 {
+        plan.first_layer_height as f32
+    } else {
+        plan.layer_height as f32
+    }
+}
+
+fn native_row(plan: &ObjectPlan, local_z: f64, credit: f32) -> ObjectRow {
+    ObjectRow {
+        local_z,
+        region: RegionLayerProposal {
+            object_id: plan.object_id.clone(),
+            region_id: "0".to_string(),
+            effective_layer_height: credit,
+            is_catchup: false,
+            catchup_z_bottom: 0.0,
+        },
+    }
+}
+
+/// An object's own schedule (`generate_object_layers_f64`) verbatim: the rows
+/// of an object that does not sync, or of any object when no grid exists.
+fn native_rows(plan: &ObjectPlan) -> Vec<ObjectRow> {
+    generate_object_layers_f64(plan)
+        .into_iter()
+        .enumerate()
+        .map(|(index, local_z)| native_row(plan, local_z, native_credit(plan, index)))
+        .collect()
+}
+
+/// Rows of a syncing object under the sync model.
+///
+/// Between sync planes the object prints only at its own planes: its schedule
+/// (`generate_object_layers_f64`) verbatim until its first catch-up. When a
+/// sync plane falls strictly between its previous row and its next plane, it
+/// emits one catch-up row from the previous row's top up to the sync plane and
+/// restarts its grid there, so its following planes are
+/// `sync + m * layer_height`. A plane is therefore always credited its own
+/// step, never a band a catch-up already covered.
+///
+/// Schedule planes are taken as the schedule lists them. Catch-up and
+/// re-based rows end on the canonical midpoint rule (`generate_object_layers`,
+/// `Slicing.cpp`): a row exists while the middle of its band is below the
+/// object height.
+fn synced_rows(plan: &ObjectPlan, raft_top: f64, grid: SyncGrid) -> Vec<ObjectRow> {
+    let schedule = generate_object_layers_f64(plan);
+    let mut rows = Vec::new();
+    let mut last = 0.0_f64;
+    // `None` while following the schedule; `Some(anchor)` after a re-base.
+    let mut rebased: Option<f64> = None;
+    let mut m: usize = 0;
+    loop {
+        // The object's next own plane, if it has one left.
+        let next = match rebased {
+            None => schedule.get(m).map(|&z| (z, native_credit(plan, m))),
+            Some(anchor) => {
+                let z = anchor + m as f64 * plan.layer_height;
+                (z - 0.5 * plan.layer_height < plan.height).then_some((z, plan.layer_height as f32))
+            }
+        };
+        let sync = grid.next_after(last);
+        // A sync plane below the next own plane (or past the object's last
+        // one) is a catch-up candidate; it still ends on the midpoint rule.
+        if sync < next.map_or(f64::INFINITY, |(z, _)| z) - Z_EPS {
+            if 0.5 * (last + sync) >= plan.height {
+                break;
+            }
+            rows.push(ObjectRow {
+                local_z: sync,
+                region: RegionLayerProposal {
                     object_id: plan.object_id.clone(),
                     region_id: "0".to_string(),
-                    effective_layer_height: effective_lh,
-                    is_catchup: false,
-                    catchup_z_bottom: 0.0,
-                });
-                last_z[i] = z;
-            } else {
-                // Catch-up layer: this object doesn't have a native layer here.
-                // A plane above the object's print top carries no material, so
-                // the object stops participating there.
-                if base_z_f64 > plan.height + 1e-6 {
-                    continue;
-                }
-                let bottom_z = last_z[i];
-                let catchup_height = z - bottom_z;
-                if catchup_height > 1e-6 {
-                    regions.push(RegionLayerProposal {
-                        object_id: plan.object_id.clone(),
-                        region_id: "0".to_string(),
-                        effective_layer_height: catchup_height,
-                        is_catchup: true,
-                        catchup_z_bottom: bottom_z,
-                    });
-                    last_z[i] = z;
-                }
-            }
+                    effective_layer_height: (sync - last) as f32,
+                    is_catchup: true,
+                    catchup_z_bottom: (raft_top + last) as f32,
+                },
+            });
+            last = sync;
+            rebased = Some(sync + plan.layer_height);
+            m = 0;
+            continue;
         }
+        let Some((native, credit)) = next else {
+            break;
+        };
+        rows.push(native_row(plan, native, credit));
+        last = native;
+        m += 1;
+    }
+    rows
+}
 
-        if !regions.is_empty() {
-            layers.push(MergedLayer { z, regions });
+/// Merge layers for objects with different layer heights (docs/01
+/// "Catch-Up Layer Semantics").
+///
+/// Each object contributes rows only at its own planes, plus one catch-up row
+/// per sync plane it would otherwise miss (`synced_rows`). A global
+/// layer exists at every Z some object has a row at; objects without a row
+/// there are absent from it. A global layer is a sync layer when it sits on
+/// the sync grid and carries uniform rows of at least two distinct steps.
+fn merge_different_heights(plans: &[ObjectPlan], raft_top: f64) -> Vec<MergedLayer> {
+    let grid = SyncGrid::for_plans(plans);
+    let per_object: Vec<Vec<ObjectRow>> = plans
+        .iter()
+        .map(|plan| match grid {
+            Some(grid) if plan.syncs_as_uniform() => synced_rows(plan, raft_top, grid),
+            _ => native_rows(plan),
+        })
+        .collect();
+
+    // Every plane Z is computed in `f64` and narrowed to `f32` only here.
+    // Narrowing earlier drifts: the `f32` bit pattern of `0.2` is
+    // `0.20000000298...`, so `93 * 0.2` re-widened lands on `18.80000114...`
+    // instead of the STL's `f32(18.8) = 18.79999924`, which misses the vertex
+    // in `classify_vertex` (the benchy z=18.8 regression). Canonical
+    // `generate_object_layers` (`Slicing.cpp`) computes layer Z in `coordf_t`.
+    let print_z = |row: &ObjectRow| (raft_top + row.local_z) as f32;
+    let mut all_zs: Vec<f32> = per_object.iter().flatten().map(print_z).collect();
+    all_zs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    all_zs.dedup_by(|a, b| (*a - *b).abs() < Z_EPS as f32);
+
+    let mut cursors = vec![0_usize; plans.len()];
+    let mut layers = Vec::with_capacity(all_zs.len());
+    for z in all_zs {
+        let mut regions = Vec::new();
+        let mut uniform_steps: Vec<u64> = Vec::new();
+        let mut on_grid = false;
+        for (i, plan) in plans.iter().enumerate() {
+            let Some(row) = per_object[i].get(cursors[i]) else {
+                continue;
+            };
+            if (print_z(row) - z).abs() >= Z_EPS as f32 {
+                continue;
+            }
+            cursors[i] += 1;
+            if plan.syncs_as_uniform() {
+                uniform_steps.push(step_units(plan.layer_height));
+                on_grid |= grid.is_some_and(|grid| grid.contains(row.local_z));
+            }
+            regions.push(row.region.clone());
         }
+        uniform_steps.sort_unstable();
+        uniform_steps.dedup();
+        layers.push(MergedLayer {
+            z,
+            regions,
+            is_sync: on_grid && uniform_steps.len() >= 2,
+        });
     }
     layers
 }

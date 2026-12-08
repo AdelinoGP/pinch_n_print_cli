@@ -566,13 +566,20 @@ fn resolve_runtime_scopes(
         );
     }
 
+    // The layer stack spans `0..z_max` in world Z, the frame `PrePass::Slice`
+    // cuts in. Canonical sizes it the same way: `PrintObject` keeps the
+    // instance Z translation in its slicing transform (`PrintApply.cpp` resets
+    // only XY) and `update_slicing_parameters` passes `ModelObject::max_z()`.
+    // An object left above the plate (a project 3MF keeps its authored Z) is
+    // therefore planned from the bed up, not from its own bottom; a sinking
+    // object loses the part below the bed.
     let object_heights = mesh
         .objects
         .iter()
         .filter_map(|object| {
             object
                 .world_z_extent
-                .map(|(z_min, z_max)| (object.id.clone(), (z_max - z_min) as f64))
+                .map(|(_z_min, z_max)| (object.id.clone(), f64::from(z_max)))
         })
         .collect();
     let object_layer_configs = query_z_grid(registry, scoped, &object_heights, &expansion_context)

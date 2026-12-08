@@ -210,7 +210,7 @@ impl PaintSegmentationObjectView {
 ///
 /// Per docs/03_wit_and_manifest.md (world-prepass.wit):
 /// ```wit
-/// record layer-proposal { z: f32, active-regions: list<region-layer-proposal>, is-raft-prefix: bool }
+/// record layer-proposal { z: f32, active-regions: list<region-layer-proposal>, is-raft-prefix: bool, is-sync-layer: bool }
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LayerProposal {
@@ -222,6 +222,10 @@ pub struct LayerProposal {
     /// Raft-marked layers must form a contiguous prefix of the push sequence.
     #[serde(default)]
     pub is_raft: bool,
+    /// True if this layer is a planner sync plane (WIT `is-sync-layer`),
+    /// harvested into `GlobalLayer.is_sync_layer`.
+    #[serde(default)]
+    pub is_sync_layer: bool,
 }
 
 /// Reason tag for seam scoring (mirrors WIT `seam-reason`).

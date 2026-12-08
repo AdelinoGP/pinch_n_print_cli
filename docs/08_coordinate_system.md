@@ -166,8 +166,8 @@ transform, and the prepass slices those vertices as-is.
 OrcaSlicer's two placement primitives together:
 
 - `ModelObject::ensure_on_bed` (`Model.cpp`) with `allow_negative_z = false`,
-  i.e. `z_offset = -min_z`. Canonical's CLI applies this unconditionally to
-  every object loaded from an STL or 3MF (`OrcaSlicer.cpp`).
+  i.e. `z_offset = -min_z`. Canonical's CLI applies this to every object
+  loaded from an STL or a non-project 3MF (`OrcaSlicer.cpp`).
 - `Model::center_instances_around_point` (`Model.cpp`), shifting the model's XY
   bounding-box centre onto the bed centre. Canonical gates this behind its
   `center` option because its GUI carries authored placement; a bare mesh has
@@ -178,7 +178,7 @@ Rules:
 - **Applies to STL, OBJ and explicitly loaded SCAD — on `slice` only.** An
   explicit SCAD load (`load_scad_model`) is placed by `pnp_cli slice` against
   the same bed; `pnp_cli mesh import` writes source coordinates and never
-  places. A 3MF's authored placement is preserved untouched.
+  places. A 3MF keeps its authored XY; see the 3MF rule below.
 - **Rigid-body.** All objects receive the same translation, so multi-object
   scenes keep their relative arrangement. A SCAD script's disconnected bodies
   live in one object's single indexed mesh and move together by construction.
@@ -197,6 +197,24 @@ Rules:
   SUT defect pinned by
   `bed_placement_tdd::identity_matrix_placement_updates_build_volume_to_the_world_union`;
   `H-IO-PLACEMENT` asserts the world union for every generated scene.
+- **3MF: project files keep Z, other 3MF drop per object.** A Bambu Studio /
+  OrcaSlicer project 3MF (`is_project_3mf`: model metadata `Application`
+  starting `BambuStudio-` / `OrcaSlicer-`, or a version-shaped `OrcaSlicer`
+  tag, mirroring canonical `_BBS_3MF_Importer::_handle_end_metadata`) keeps
+  its authored placement, as canonical's CLI does without `--ensure-on-bed`.
+  Any other 3MF gets `ensure_objects_on_bed`: each object (model parts only)
+  drops by its own `-min_z`, its modifier volumes ride with it, and XY is
+  untouched. Canonical also XY-arranges such files (`need_arrange`); pnp does
+  not.
+- **The layer stack spans the bed to the world top.** The planner's object
+  height is `world_z_extent.1` (`resolve_runtime_scopes`,
+  `crates/slicer-runtime/src/run.rs`), the frame `PrePass::Slice` cuts in.
+  Canonical does the same: `PrintObject` keeps the instance Z translation in
+  its slicing transform (`PrintApply.cpp` resets only XY) and sizes the stack
+  from `ModelObject::max_z()`. An object left above the plate is planned from
+  the bed up and slices empty below its geometry; a sinking object loses the
+  part below the bed; an object wholly below the bed has no layers and is
+  rejected as an invalid object height.
 - **Bed geometry comes from `printable_area`** (`ResolvedConfig`), an interleaved
   `[x0, y0, x1, y1, ...]` mm polygon defaulting to a 250 x 250 square. When it
   cannot describe a plate, placement is skipped with a warning rather than

@@ -1112,12 +1112,19 @@ fn main() {
 /// whatever the authoring tool emitted — so they are dropped onto the bed and
 /// centred on it. That covers STL and OBJ, plus a SCAD script that was
 /// *explicitly* loaded through `load_scad_model` (source coordinates, exactly
-/// like an STL). A 3MF carries authored plate placement and is returned
-/// untouched.
+/// like an STL).
 ///
-/// Mirrors OrcaSlicer's `ModelObject::ensure_on_bed` and
-/// `Model::center_instances_around_point` (`Model.cpp`); canonical's CLI
-/// applies the former unconditionally on load (`OrcaSlicer.cpp`).
+/// A 3MF keeps its authored XY. A Bambu Studio / OrcaSlicer project 3MF
+/// (`slicer_model_io::is_project_3mf`) also keeps its authored Z; any other
+/// 3MF has each object dropped onto the bed in Z
+/// (`slicer_model_io::ensure_objects_on_bed`).
+///
+/// Mirrors OrcaSlicer's CLI load (`OrcaSlicer.cpp`): every object loaded from
+/// an STL or a non-project 3MF gets `ModelObject::ensure_on_bed`
+/// (`Model.cpp`), while a project 3MF is exempt unless `--ensure-on-bed` is
+/// given. Canonical also arranges non-project 3MF objects in XY
+/// (`need_arrange`); pnp does not (recorded as a [FWD] gap). Centring a bare
+/// mesh is `Model::center_instances_around_point` (`Model.cpp`).
 fn place_model_on_bed(
     mut mesh: slicer_ir::MeshIR,
     model_path: &std::path::Path,
@@ -1129,9 +1136,19 @@ fn place_model_on_bed(
             | slicer_model_io::ModelFormat::Obj
             | slicer_model_io::ModelFormat::Scad,
         ) => {}
-        // 3MF placement is authored; leave it alone. An undetectable format
-        // has already failed in `load_model`, so treat it as pass-through.
-        _ => return mesh,
+        Ok(slicer_model_io::ModelFormat::ThreeMf) => {
+            if slicer_model_io::is_project_3mf(model_path) {
+                // Project placement is authored in both XY and Z.
+                return mesh;
+            }
+            for (object_id, dz) in slicer_model_io::ensure_objects_on_bed(&mut mesh) {
+                eprintln!("note: dropped 3MF object {object_id} onto the bed (dz={dz:.2} mm)");
+            }
+            return mesh;
+        }
+        // An undetectable format has already failed in `load_model`, so treat
+        // it as pass-through.
+        Err(_) => return mesh,
     }
 
     let bed_shape = read_bed_shape(config_path);
@@ -1683,8 +1700,32 @@ mod scad_placement_tests {
         );
     }
 
+    /// A minimal 3MF whose root model document carries `metadata`. Placement
+    /// reads only that metadata; the mesh itself is passed in separately.
+    fn write_3mf_marker(dir: &Path, name: &str, metadata: &str) -> PathBuf {
+        use std::io::Write as _;
+        let path = dir.join(name);
+        let file = std::fs::File::create(&path).expect("create 3mf");
+        let mut zip = zip::ZipWriter::new(file);
+        zip.start_file("3D/3dmodel.model", zip::write::SimpleFileOptions::default())
+            .expect("start model");
+        write!(
+            zip,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<model unit=\"millimeter\">
+             {metadata}
+<resources/>
+<build/>
+</model>
+"
+        )
+        .expect("write model");
+        zip.finish().expect("finish 3mf");
+        path
+    }
+
     #[test]
-    fn scad_placement_leaves_3mf_untouched() {
+    fn scad_placement_leaves_project_3mf_untouched() {
         let dir = tempfile::tempdir().expect("tempdir");
         let scad = write_fixture(dir.path(), "two_body.scad", TWO_BODY);
         let unplaced = load_scad(&scad);
@@ -1692,22 +1733,41 @@ mod scad_placement_tests {
             &unplaced,
             [-30.0, 5.0, -4.0],
             [-18.0, 11.0, 4.0],
-            "3MF pass-through input (deliberately off-centre and below Z=0)",
+            "project 3MF input (deliberately off-centre and below Z=0)",
+        );
+        let project = write_3mf_marker(
+            dir.path(),
+            "project.3mf",
+            r#"<metadata name="Application">OrcaSlicer-2.3.0</metadata>"#,
         );
 
-        // The helper branches on the detected extension alone, and
-        // `detect_format` reads only the extension, so this path never has to
-        // exist: if placement ever tried to open the model, the test would fail
-        // loudly instead of silently passing.
-        let authored_path = dir.path().join("authored.3mf");
-        assert!(
-            !authored_path.exists(),
-            "the 3MF pass-through path is intentionally absent"
+        let placed = place_model_on_bed(unplaced.clone(), &project, None);
+        assert_vertices_untouched(&placed, &unplaced, "project 3MF pass-through");
+        assert_eq!(
+            placed, unplaced,
+            "a project 3MF keeps its authored placement"
+        );
+    }
+
+    #[test]
+    fn scad_placement_drops_non_project_3mf_in_z_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let scad = write_fixture(dir.path(), "two_body.scad", TWO_BODY);
+        let unplaced = load_scad(&scad);
+        let generic = write_3mf_marker(
+            dir.path(),
+            "generic.3mf",
+            r#"<metadata name="Application">PrusaSlicer-2.7.1</metadata>"#,
         );
 
-        let placed = place_model_on_bed(unplaced.clone(), &authored_path, None);
-        assert_vertices_untouched(&placed, &unplaced, "3MF pass-through");
-        assert_eq!(placed, unplaced, "a 3MF model must be returned unchanged");
+        let placed = place_model_on_bed(unplaced, &generic, None);
+        // z[-4,4]+4 = [0,8]; XY keeps the authored x[-30,-18] y[5,11].
+        assert_aabb(
+            &placed,
+            [-30.0, 5.0, 0.0],
+            [-18.0, 11.0, 8.0],
+            "non-project 3MF dropped onto the bed in Z only",
+        );
     }
 
     #[test]

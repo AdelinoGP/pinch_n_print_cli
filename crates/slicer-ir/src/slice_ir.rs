@@ -1411,7 +1411,9 @@ pub struct GlobalLayer {
     pub active_regions: Vec<ActiveRegion>,
     /// True if the layer contains non-planar features
     pub has_nonplanar: bool,
-    /// True if multiple objects with different layer heights align at this Z
+    /// True on a planner sync plane: objects with different layer heights
+    /// align at this Z (docs/01 "Catch-Up Layer Semantics"; WIT
+    /// `layer-proposal.is-sync-layer`)
     pub is_sync_layer: bool,
     /// True if this global layer belongs to the raft band.
     ///

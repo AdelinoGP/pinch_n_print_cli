@@ -206,3 +206,23 @@ AC-2 requires each named test to pass under `--exact`. All six were run individu
 - `support_disabled_no_output`'s enabled-run anchored-event emptiness is an incidental fixture property (both runs are structurally 0); the in-code comment states that, and the enabled/disabled distinction is carried by the `SupportMaterial` entity counts (2158 vs 0).
 - The two extra assertions in `translated_object_plan_is_bed_relative` (`tops[0] == 0.2`, every top `< 10.0`) are implied by the exact schedule; they are spec-mandated and retained.
 - The four `[FWD]` items in Open questions are outside this packet's In-scope file list: the floating-object slicing gap and the docs/10 Scenario Trace 1 drift are production/docs work that Scope excludes by name; the slicer-core `collect_source_geometry_at_z` item offers "a slicer-core inline test or removal", so one option is test-only but `slicer-core` is not in scope here; the `merge_different_heights` double-credit needs a production decision. The §7 `| runtime |` row records all four for the owning packets; none is an acceptance criterion here.
+
+### Post-closure FWD wave
+
+The four `[FWD]` items under Open questions are closed by the FWD-closure wave
+that followed this packet (production and docs; recorded in the §7 `| runtime |`
+row of `docs/specs/test-quality-remediation-plan.md`):
+
+1. **Floating-object slicing gap.** The planner height is now the world top
+   (`world_z_extent.1`), so plan and `PrePass::Slice` share one world frame;
+   non-project 3MF objects drop onto the bed per object. This packet's WORLD-Z
+   tests were rewritten to that contract
+   (`translated_object_plan_and_slices_share_the_world_frame`,
+   `translated_model_plan_reaches_the_world_top`).
+2. **docs/10 Scenario Trace 1 drift** and 3. **`merge_different_heights`
+   double-credit.** The planner implements the docs/01 LCM sync model and sets
+   `is_sync_layer` (new WIT field); docs/01 and docs/10 describe it. The
+   Scenario 1 and multi-object tests now pin every row, including native
+   effective heights, plus a tiling check that no band is credited twice.
+4. **Unreachable upper-bracket branch.** Kept and pinned by slicer-core inline
+   `algos::support_geometry::tests`.

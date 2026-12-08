@@ -138,28 +138,38 @@ fn ir_version_inside_range_emits_no_compat_errors() {
 }
 
 // â”€â”€ Scenario 1 â€” Mixed Layer Heights + Catch-Up â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// docs/10 Â§31-53. The trace's sync-marker expectation is not part of the
-// production contract (`slicer-wasm-host`'s `marshal::in_` always writes the
-// sync flag as `false`), so this test pins the plan the real planner emits and
-// asserts nothing about sync markers.
+// docs/10 Scenario Trace 1. Object A steps 0.2 mm; object B steps 0.3 mm with a
+// 0.3 mm first layer. Sync planes sit at the highest first-layer top (0.3)
+// plus multiples of LCM(0.2, 0.3) = 0.6, i.e. 0.3 and 0.9 inside the 1 mm
+// cubes (docs/01 "Catch-Up Layer Semantics").
 
 const SCENARIO_A_ID: &str = "scenario-a";
 const SCENARIO_B_ID: &str = "scenario-b";
 
-/// The global schedule: the sorted union of both objects' native tops. Object
-/// A steps 0.2 mm, object B steps 0.3 mm, and both share a 0.2 mm first layer.
-const SCENARIO_ZS: [f32; 7] = [0.2, 0.4, 0.5, 0.6, 0.8, 1.0, 1.1];
-/// Object A's native (non-catch-up) planes.
-const SCENARIO_A_NATIVE_ZS: [f32; 5] = [0.2, 0.4, 0.6, 0.8, 1.0];
-/// Object B's native (non-catch-up) planes.
-const SCENARIO_B_NATIVE_ZS: [f32; 4] = [0.2, 0.5, 0.8, 1.1];
-/// `(object_id, z, catchup_z_bottom, effective_layer_height)` for every
-/// catch-up row, in `(object_id, z)` order.
-const SCENARIO_CATCHUPS: [(&str, f32, f32, f32); 4] = [
-    (SCENARIO_A_ID, 0.5, 0.4, 0.1),
-    (SCENARIO_B_ID, 0.4, 0.2, 0.2),
-    (SCENARIO_B_ID, 0.6, 0.5, 0.1),
-    (SCENARIO_B_ID, 1.0, 0.8, 0.2),
+/// `(z, is_sync_layer)` of every global layer: each object's own planes, plus
+/// A's catch-up at the 0.3 origin, with the two sync planes marked.
+const SCENARIO_PLANES: [(f32, bool); 6] = [
+    (0.2, false),
+    (0.3, true),
+    (0.5, false),
+    (0.6, false),
+    (0.7, false),
+    (0.9, true),
+];
+/// `(z, is_catchup, catchup_z_bottom, effective_layer_height)` of A's rows: it
+/// misses the 0.3 origin, catches up 0.2..0.3, and restarts its grid at 0.5.
+const SCENARIO_A_ROWS: [(f32, bool, f32, f32); 5] = [
+    (0.2, false, 0.0, 0.2),
+    (0.3, true, 0.2, 0.1),
+    (0.5, false, 0.0, 0.2),
+    (0.7, false, 0.0, 0.2),
+    (0.9, false, 0.0, 0.2),
+];
+/// B's rows: its own 0.3 mm planes, on both sync planes natively.
+const SCENARIO_B_ROWS: [(f32, bool, f32, f32); 3] = [
+    (0.3, false, 0.0, 0.3),
+    (0.6, false, 0.0, 0.3),
+    (0.9, false, 0.0, 0.3),
 ];
 
 fn workspace_root() -> PathBuf {
@@ -230,7 +240,19 @@ fn closed_unit_cube(x_offset: f32) -> IndexedTriangleSet {
     }
 }
 
-fn scenario_object(id: &str, x_offset: f32, layer_height: f64) -> ObjectMesh {
+fn scenario_object(
+    id: &str,
+    x_offset: f32,
+    layer_height: f64,
+    first_layer_height: Option<f64>,
+) -> ObjectMesh {
+    let mut data = HashMap::from([("layer_height".to_string(), ConfigValue::Float(layer_height))]);
+    if let Some(first) = first_layer_height {
+        data.insert(
+            "initial_layer_print_height".to_string(),
+            ConfigValue::Float(first),
+        );
+    }
     ObjectMesh {
         id: id.to_string(),
         mesh: closed_unit_cube(x_offset),
@@ -242,10 +264,8 @@ fn scenario_object(id: &str, x_offset: f32, layer_height: f64) -> ObjectMesh {
             ],
         },
         // The per-object scope `merge_model_scopes` ingests as
-        // `ConfigScope::Object`; B plans on a 0.3 mm step.
-        config: ObjectConfig {
-            data: HashMap::from([("layer_height".to_string(), ConfigValue::Float(layer_height))]),
-        },
+        // `ConfigScope::Object`; B plans on a 0.3 mm step and first layer.
+        config: ObjectConfig { data },
         // The extent the loader caches for a 1 mm tall cube on the bed.
         world_z_extent: Some((0.0, 1.0)),
         ..Default::default()
@@ -255,8 +275,8 @@ fn scenario_object(id: &str, x_offset: f32, layer_height: f64) -> ObjectMesh {
 fn scenario_mesh() -> Arc<MeshIR> {
     Arc::new(MeshIR {
         objects: vec![
-            scenario_object(SCENARIO_A_ID, 0.0, 0.2),
-            scenario_object(SCENARIO_B_ID, 5.0, 0.3),
+            scenario_object(SCENARIO_A_ID, 0.0, 0.2, None),
+            scenario_object(SCENARIO_B_ID, 5.0, 0.3, Some(0.3)),
         ],
         build_volume: BoundingBox3 {
             min: Point3 {
@@ -314,10 +334,11 @@ fn assert_z_list(actual: &[f32], expected: &[f32], label: &str) {
     }
 }
 
-/// The real layer planner and region mapper produce the two-object schedule,
-/// its catch-up rows, and a region map that is stable across layers.
+/// The real layer planner and region mapper produce docs/10 Scenario Trace 1:
+/// the sync planes, A's single origin catch-up, and a region map that is stable
+/// across layers.
 #[test]
-fn scenario_1_mixed_heights_real_plan_has_exact_union_and_catchups() {
+fn scenario_1_mixed_heights_real_plan_syncs_with_one_origin_catchup() {
     let context = prepare_prepass_context(
         scenario_mesh(),
         scenario_config(),
@@ -339,90 +360,55 @@ fn scenario_1_mixed_heights_real_plan_has_exact_union_and_catchups() {
         "global layer indices must be their position in the plan"
     );
 
-    // (2) Z strictly increases and equals the union of both native schedules.
+    // (2) Z strictly increases; the planes and sync markers are the trace's.
     let zs: Vec<f32> = layers.iter().map(|layer| layer.z).collect();
     for pair in zs.windows(2) {
         assert!(pair[0] < pair[1], "plan Z must strictly increase: {zs:?}");
     }
-    assert_z_list(&zs, &SCENARIO_ZS, "global plan");
+    let expected_zs: Vec<f32> = SCENARIO_PLANES.iter().map(|(z, _)| *z).collect();
+    assert_z_list(&zs, &expected_zs, "global plan");
+    let sync: Vec<bool> = layers.iter().map(|layer| layer.is_sync_layer).collect();
+    let expected_sync: Vec<bool> = SCENARIO_PLANES.iter().map(|(_, sync)| *sync).collect();
+    assert_eq!(sync, expected_sync, "sync markers at 0.3 and 0.9 only");
 
-    // (3) Each object's native (non-catch-up) planes.
-    let native_zs = |object_id: &str| -> Vec<f32> {
+    // (3) Each object's rows: present only on its own planes plus catch-ups.
+    let rows = |object_id: &str| -> Vec<(f32, bool, f32, f32)> {
         layers
             .iter()
-            .filter(|layer| {
+            .filter_map(|layer| {
                 layer
                     .active_regions
                     .iter()
-                    .any(|region| region.object_id == object_id && !region.is_catchup_layer)
+                    .find(|region| region.object_id == object_id)
+                    .map(|region| {
+                        (
+                            layer.z,
+                            region.is_catchup_layer,
+                            region.catchup_z_bottom,
+                            region.effective_layer_height,
+                        )
+                    })
             })
-            .map(|layer| layer.z)
             .collect()
     };
-    assert_z_list(
-        &native_zs(SCENARIO_A_ID),
-        &SCENARIO_A_NATIVE_ZS,
-        "object A native",
-    );
-    assert_z_list(
-        &native_zs(SCENARIO_B_ID),
-        &SCENARIO_B_NATIVE_ZS,
-        "object B native",
-    );
-
-    // The global first layer credits both objects the first-layer height.
-    let first_layer = &layers[0];
-    assert_eq!(
-        first_layer.active_regions.len(),
-        2,
-        "the first layer must carry both objects"
-    );
-    for region in &first_layer.active_regions {
-        assert!(!region.is_catchup_layer, "the first layer is native");
-        assert_close(
-            region.effective_layer_height,
-            0.2,
-            "first-layer effective height",
-        );
-    }
-
-    // (4) Catch-ups are exactly A{0.5} and B{0.4, 0.6, 1.0}.
-    let mut catchups: Vec<(String, f32, f32, f32)> = layers
-        .iter()
-        .flat_map(|layer| {
-            layer
-                .active_regions
-                .iter()
-                .filter(|region| region.is_catchup_layer)
-                .map(move |region| {
-                    (
-                        region.object_id.clone(),
-                        layer.z,
-                        region.catchup_z_bottom,
-                        region.effective_layer_height,
-                    )
-                })
-        })
-        .collect();
-    catchups.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then(a.1.partial_cmp(&b.1).expect("catch-up Z must be finite"))
-    });
-    assert_eq!(catchups.len(), SCENARIO_CATCHUPS.len(), "got {catchups:?}");
-    for (observed, expected) in catchups.iter().zip(SCENARIO_CATCHUPS) {
-        assert_eq!(observed.0, expected.0, "catch-up object: {observed:?}");
-        assert_close(observed.1, expected.1, "catch-up layer Z");
-        assert_close(observed.2, expected.2, "catch-up bottom Z");
-        assert_close(observed.3, expected.3, "catch-up effective layer height");
-        assert!(
-            observed.2 < observed.1,
-            "catchup_z_bottom must be below the layer Z: {observed:?}"
-        );
-        assert_close(
-            observed.3,
-            observed.1 - observed.2,
-            "catch-up effective height must span bottom..Z",
-        );
+    for (object_id, expected) in [
+        (SCENARIO_A_ID, &SCENARIO_A_ROWS[..]),
+        (SCENARIO_B_ID, &SCENARIO_B_ROWS[..]),
+    ] {
+        let observed = rows(object_id);
+        assert_eq!(observed.len(), expected.len(), "{object_id}: {observed:?}");
+        for (got, want) in observed.iter().zip(expected) {
+            assert_close(got.0, want.0, &format!("{object_id} row Z"));
+            assert_eq!(got.1, want.1, "{object_id} catch-up flag at z {}", got.0);
+            assert_close(got.2, want.2, &format!("{object_id} catch-up bottom"));
+            assert_close(got.3, want.3, &format!("{object_id} effective height"));
+        }
+        // (4) The rows tile the object's band exactly once: no band is
+        // credited twice (the old merge over-credited a native plane after a
+        // catch-up).
+        let credited: f32 = observed.iter().map(|row| row.3).sum();
+        let top = observed.last().map_or(0.0, |row| row.0);
+        assert_close(credited, top, &format!("{object_id} credited heights"));
     }
 
     // (5) Region mapping: every active (layer, object) pair has a key, and a

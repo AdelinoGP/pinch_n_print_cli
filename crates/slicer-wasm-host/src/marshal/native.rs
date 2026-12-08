@@ -1851,6 +1851,7 @@ pub fn commit_native_prepass_response_with_inputs(
                     z: proposal.z,
                     active_regions,
                     is_raft: proposal.is_raft,
+                    is_sync_layer: proposal.is_sync_layer,
                     ..Default::default()
                 });
             }

@@ -416,3 +416,162 @@ fn fitting_model_reports_no_overflow() {
 
     assert_eq!(bed_overflow_mm(&mesh, &square), None);
 }
+
+// ---------------------------------------------------------------------------
+// Non-project 3MF placement: canonical `ModelObject::ensure_on_bed` per object
+// ---------------------------------------------------------------------------
+
+/// Write a minimal 3MF whose root model document carries `metadata`.
+fn write_3mf_with_metadata(
+    dir: &std::path::Path,
+    name: &str,
+    metadata: &str,
+) -> std::path::PathBuf {
+    use std::io::Write as _;
+    let path = dir.join(name);
+    let file = std::fs::File::create(&path).expect("create 3mf");
+    let mut zip = zip::ZipWriter::new(file);
+    zip.start_file("3D/3dmodel.model", zip::write::SimpleFileOptions::default())
+        .expect("start model");
+    write!(
+        zip,
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <model unit=\"millimeter\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\n\
+         {metadata}\n<resources/>\n<build/>\n</model>\n"
+    )
+    .expect("write model");
+    zip.finish().expect("finish 3mf");
+    path
+}
+
+#[test]
+fn project_3mf_is_detected_by_application_or_orca_version_tag() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cases = [
+        (
+            "orca.3mf",
+            r#"<metadata name="Application">OrcaSlicer-2.3.0</metadata>"#,
+            true,
+        ),
+        (
+            "bambu.3mf",
+            r#"<metadata name="Application">BambuStudio-01.10.00.89</metadata>"#,
+            true,
+        ),
+        (
+            "orca_tag.3mf",
+            r#"<metadata name="OrcaSlicer">2.3.2</metadata>"#,
+            true,
+        ),
+        (
+            "prusa.3mf",
+            r#"<metadata name="Application">PrusaSlicer-2.7.1</metadata>"#,
+            false,
+        ),
+        (
+            "bad_tag.3mf",
+            r#"<metadata name="OrcaSlicer">nightly</metadata>"#,
+            false,
+        ),
+        (
+            "plain.3mf",
+            r#"<metadata name="Title">cube</metadata>"#,
+            false,
+        ),
+    ];
+    for (name, metadata, project) in cases {
+        let path = write_3mf_with_metadata(dir.path(), name, metadata);
+        assert_eq!(
+            slicer_model_io::is_project_3mf(&path),
+            project,
+            "{name} ({metadata})"
+        );
+    }
+    assert!(
+        !slicer_model_io::is_project_3mf(&dir.path().join("missing.3mf")),
+        "an unreadable file is not a project"
+    );
+}
+
+/// A loader-shaped object (`assemble_object` writes a real identity matrix)
+/// with one parameter modifier riding inside it.
+fn assembled_with_modifier(id: &str, z_min: f32, z_max: f32) -> ObjectMesh {
+    let body = IndexedTriangleSet {
+        vertices: vec![
+            p3(10.0, 20.0, z_min),
+            p3(12.0, 20.0, z_min),
+            p3(10.0, 22.0, z_max),
+        ],
+        indices: vec![0, 1, 2],
+    };
+    let modifier = slicer_ir::ModifierVolume::new(
+        format!("{id}-mod"),
+        IndexedTriangleSet {
+            vertices: vec![
+                p3(10.5, 20.5, z_min + 1.0),
+                p3(11.0, 20.5, z_min + 1.0),
+                p3(10.5, 21.0, z_min + 2.0),
+            ],
+            indices: vec![0, 1, 2],
+        },
+        slicer_ir::ConfigDelta::default(),
+        0,
+        slicer_ir::ModifierKind::ParameterModifier,
+    );
+    slicer_model_io::assemble_object(
+        id.to_string(),
+        body,
+        ObjectConfig {
+            data: HashMap::new(),
+        },
+        vec![modifier],
+        None,
+    )
+}
+
+#[test]
+fn ensure_objects_on_bed_drops_each_object_independently_in_z_only() {
+    let mut mesh = mesh_of(vec![
+        assembled_with_modifier("floating", 5.0, 9.0),
+        assembled_with_modifier("sinking", -3.0, 2.0),
+        assembled_with_modifier("resting", 0.0, 4.0),
+    ]);
+    let before = mesh.clone();
+
+    let moved = slicer_model_io::ensure_objects_on_bed(&mut mesh);
+
+    assert_eq!(
+        moved,
+        vec![("floating".to_string(), -5.0), ("sinking".to_string(), 3.0)],
+        "each object moves by its own -min_z; the resting one is untouched"
+    );
+    let extents: Vec<Option<(f32, f32)>> = mesh.objects.iter().map(|o| o.world_z_extent).collect();
+    assert_eq!(
+        extents,
+        vec![Some((0.0, 4.0)), Some((0.0, 5.0)), Some((0.0, 4.0))],
+        "cached world extents follow the drop"
+    );
+    for (after, original) in mesh.objects.iter().zip(&before.objects) {
+        let dz = after.mesh.vertices[0].z - original.mesh.vertices[0].z;
+        for (a, o) in after.mesh.vertices.iter().zip(&original.mesh.vertices) {
+            assert_eq!((a.x, a.y), (o.x, o.y), "{}: XY is untouched", after.id);
+            assert_eq!(a.z - o.z, dz, "{}: rigid Z shift", after.id);
+        }
+        for (a, o) in after.modifier_volumes[0]
+            .mesh
+            .vertices
+            .iter()
+            .zip(&original.modifier_volumes[0].mesh.vertices)
+        {
+            assert_eq!((a.x, a.y), (o.x, o.y));
+            assert_eq!(
+                a.z - o.z,
+                dz,
+                "{}: the modifier rides with its object",
+                after.id
+            );
+        }
+    }
+    assert_eq!(mesh.build_volume.min.z, 0.0);
+    assert_eq!(mesh.build_volume.max.z, 5.0);
+}

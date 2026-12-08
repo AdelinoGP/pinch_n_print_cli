@@ -3278,8 +3278,8 @@ pub struct BedPlacement {
 ///
 /// - `ModelObject::ensure_on_bed` (`Model.cpp`) with `allow_negative_z =
 ///   false`, i.e. `z_offset = -min_z`, dropping the model so it rests on the
-///   plate. Canonical's CLI applies this unconditionally to every object
-///   loaded from an STL or 3MF (`OrcaSlicer.cpp`).
+///   plate. Canonical's CLI applies this to every object loaded from an STL
+///   or a non-project 3MF (`OrcaSlicer.cpp`); see [`ensure_objects_on_bed`].
 /// - `Model::center_instances_around_point` (`Model.cpp`), shifting the
 ///   model's XY bounding-box centre onto `bed_center`.
 ///
@@ -3287,7 +3287,8 @@ pub struct BedPlacement {
 /// carries authored plate placement. A bare STL or OBJ has no plate
 /// coordinate system at all — its coordinates are whatever the authoring tool
 /// happened to emit — so placement is the only sane default here. **3MF is
-/// excluded by the caller**: it carries authored placement that must survive.
+/// excluded by the caller**: it keeps its authored XY, and only a non-project
+/// 3MF is dropped in Z, per object ([`ensure_objects_on_bed`]).
 ///
 /// The model is translated as a rigid body: relative positions between
 /// objects are preserved, so multi-object scenes keep their arrangement.
@@ -3408,6 +3409,149 @@ pub fn place_bare_mesh_on_bed(mesh: &mut MeshIR, bed_center: (f32, f32)) -> Opti
         };
     }
     Some(placement)
+}
+
+/// True when a 3MF was written by Bambu Studio or OrcaSlicer, i.e. it is a
+/// project whose authored object placement survives loading.
+///
+/// Mirrors canonical `_BBS_3MF_Importer::_handle_end_metadata`
+/// (`Format/bbs_3mf.cpp`): the model's `Application` metadata starting with
+/// `BambuStudio-` or `OrcaSlicer-`, or a parseable `OrcaSlicer` version tag,
+/// marks the file a BBL project (`is_bbl_3mf`). Canonical's CLI exempts such
+/// projects from `ensure_on_bed` unless asked (`OrcaSlicer.cpp`), and drops
+/// every other loaded object onto the bed.
+///
+/// Returns `false` for a file that is not a readable 3MF.
+#[must_use]
+pub fn is_project_3mf(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(BufReader::new(file)) else {
+        return false;
+    };
+    let Ok(model_path) = find_model_path(&archive) else {
+        return false;
+    };
+    let mut xml = Vec::new();
+    let Ok(mut model_file) = archive.by_name(&model_path) else {
+        return false;
+    };
+    if model_file.read_to_end(&mut xml).is_err() {
+        return false;
+    }
+    model_metadata_marks_project(&xml)
+}
+
+/// The `is_bbl_3mf` decision over one model document's `<metadata>` entries.
+fn model_metadata_marks_project(xml: &[u8]) -> bool {
+    use quick_xml::events::Event;
+    use quick_xml::Reader;
+
+    let mut reader = Reader::from_reader(xml);
+    reader.config_mut().trim_text(true);
+    let mut buf = Vec::new();
+    let mut open_name: Option<Vec<u8>> = None;
+    let mut text = String::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) if local_name(e.name().as_ref()) == b"metadata" => {
+                open_name = e
+                    .attributes()
+                    .flatten()
+                    .find(|attr| attr.key.as_ref() == b"name")
+                    .map(|attr| attr.value.into_owned());
+                text.clear();
+            }
+            Ok(Event::Text(ref t)) if open_name.is_some() => {
+                if let Ok(value) = t.decode() {
+                    text.push_str(&value);
+                }
+            }
+            Ok(Event::End(ref e)) if local_name(e.name().as_ref()) == b"metadata" => {
+                let value = text.trim();
+                let marks = match open_name.take().as_deref() {
+                    Some(b"Application") => {
+                        value.starts_with("BambuStudio-") || value.starts_with("OrcaSlicer-")
+                    }
+                    // Canonical accepts the tag when `Semver::parse` succeeds.
+                    Some(b"OrcaSlicer") => is_semver_like(value),
+                    _ => false,
+                };
+                if marks {
+                    return true;
+                }
+            }
+            // Object and build data follow the document metadata; nothing
+            // past the first `<resources>` can mark the file.
+            Ok(Event::Start(ref e)) if local_name(e.name().as_ref()) == b"resources" => {
+                return false;
+            }
+            Ok(Event::Eof) | Err(_) => return false,
+            _ => {}
+        }
+        buf.clear();
+    }
+}
+
+/// `MAJOR.MINOR.PATCH` with numeric components and an optional `-`/`+` suffix:
+/// the subset of `Semver::parse` an OrcaSlicer version tag uses.
+fn is_semver_like(value: &str) -> bool {
+    let core = value.split(['-', '+']).next().unwrap_or_default();
+    let parts: Vec<&str> = core.split('.').collect();
+    (2..=4).contains(&parts.len())
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Drop every object whose model parts sit above or below the plate so its
+/// lowest point rests on Z = 0. Each object moves on its own, and XY is untouched.
+///
+/// This is canonical `ModelObject::ensure_on_bed` (`Model.cpp`) with
+/// `allow_negative_z = false`: `z_offset = -min_z`, where `min_z` covers model
+/// parts only. Modifier volumes are world-space meshes riding with their
+/// object, so they take the same shift. The cached `world_z_extent` and the
+/// model-wide `build_volume` are refreshed.
+///
+/// Returns each moved object's id with its applied Z shift in millimetres.
+/// Objects already on the bed, or without a finite Z extent, are left untouched.
+pub fn ensure_objects_on_bed(mesh: &mut MeshIR) -> Vec<(ObjectId, f32)> {
+    let mut moved = Vec::new();
+    for object in &mut mesh.objects {
+        let Some((z_min, _)) = object_world_z_extent(object) else {
+            continue;
+        };
+        let dz = -z_min;
+        if dz == 0.0 || !dz.is_finite() {
+            continue;
+        }
+        let m = &mut object.transform.matrix;
+        let zero_identity = m.iter().all(|v| *v == 0.0);
+        let real_identity = *m == identity_transform().matrix;
+        if zero_identity || real_identity {
+            // The loader bakes authored transforms into the vertices, so the
+            // shift stays in the vertices too.
+            for v in &mut object.mesh.vertices {
+                v.z += dz;
+            }
+        } else {
+            m[14] += f64::from(dz);
+        }
+        for modifier in &mut object.modifier_volumes {
+            for v in &mut modifier.mesh.vertices {
+                v.z += dz;
+            }
+        }
+        object.world_z_extent = object_world_z_extent(object);
+        moved.push((object.id.clone(), dz));
+    }
+    if !moved.is_empty() {
+        if let Some(union) = compute_world_bounding_box_union(&mesh.objects) {
+            mesh.build_volume = union;
+        }
+    }
+    moved
 }
 
 #[cfg(test)]

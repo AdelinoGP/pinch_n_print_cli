@@ -1,18 +1,21 @@
-//! WORLD-Z: non-identity transforms are planned from the world-space height.
+//! WORLD-Z: non-identity transforms are planned from the world-space top.
 //!
 //! `resolve_runtime_scopes` (`crates/slicer-runtime/src/run.rs`) hands
-//! `layer-planner-default` the object height `world_z_extent.1 -
-//! world_z_extent.0`, so the plan is bed-relative whatever the transform does
-//! to the object's local geometry:
+//! `layer-planner-default` the object height `world_z_extent.1`, the world
+//! top, so the plan is measured from the bed in the world frame
+//! `PrePass::Slice` cuts in, whatever the transform does to the local geometry:
 //!
-//! - a 1 x 2 x 1 mm box rotated 90° about X has world Z [-2, 0] (height 2) and
-//!   schedules ten 0.2 mm tops,
+//! - a 1 x 2 x 1 mm box rotated 90° about X and lifted 2 mm has world Z
+//!   [0, 2] and schedules ten 0.2 mm tops,
 //! - the identity unit cube schedules five,
-//! - translating that cube +5 mm in Z schedules exactly the identity tops.
+//! - translating that cube +5 mm in Z schedules thirty tops up to 6.0
+//!   (canonical sizes the stack from `ModelObject::max_z()` and keeps the Z
+//!   translation in its slicing transform).
 //!
 //! Regression inputs: a height read from the object's local vertices (1.0 mm
-//! for the rotated box, i.e. 5 tops instead of 10) and a plan offset by the
-//! translation amount instead of bed-relative.
+//! for the rotated box, i.e. 5 tops instead of 10) and the old extent height
+//! (`z_max - z_min`) that plans the translated cube at 0.2..1.0, below its
+//! geometry.
 //!
 //! Verification: `cargo test -p slicer-runtime --test unit -- transformed_model_world_z_tdd::`
 
@@ -33,11 +36,13 @@ const IDENTITY_ID: &str = "identity-cube";
 const TRANSLATED_ID: &str = "translated-cube";
 const TRANSLATION_Z: f64 = 5.0;
 
-/// Ten tops for the rotated box: world Z height 2.0 at
+/// Ten tops for the rotated, lifted box: world top 2.0 at
 /// `first_layer_height = layer_height = 0.2`.
 const ROTATED_TOPS: [f32; 10] = [0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0];
 /// Five tops for a 1 mm object at the same layer heights.
 const UNIT_CUBE_TOPS: [f32; 5] = [0.2, 0.4, 0.6, 0.8, 1.0];
+/// Thirty tops `0.2 * k` up to the translated cube's world top 6.0.
+const TRANSLATED_TOP_COUNT: usize = 30;
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -146,8 +151,9 @@ fn assert_literal_schedule(actual: &[f32], expected: &[f32], path: &str) {
     }
 }
 
-/// 90° X rotation turns the box's 2 mm local Y extent into the world Z extent
-/// [-2, 0], so the plan must carry ten 0.2 mm tops ending at 2.0.
+/// 90° X rotation turns the box's 2 mm local Y extent into a 2 mm world Z
+/// extent; lifted 2 mm it spans [0, 2], so the plan carries ten 0.2 mm tops
+/// ending at 2.0.
 #[test]
 fn transformed_model_world_z_through_layer_plan() {
     let tops = planned_tops(rotated_box_mesh());
@@ -163,22 +169,28 @@ fn identity_transform_world_z_matches_object_local() {
     assert_literal_schedule(&tops, &UNIT_CUBE_TOPS, "identity cube plan");
 }
 
-/// A +5 mm Z translation does not move any planned top: both fixtures are
-/// 1 mm tall, so the plans are identical.
+/// A +5 mm Z translation moves the world top to 6.0, and the plan follows it
+/// from the bed up: thirty tops, ending at 6.0, a strict extension of the
+/// identity cube's plan.
 #[test]
-fn translated_model_plan_is_translation_invariant() {
+fn translated_model_plan_reaches_the_world_top() {
     let identity_tops = planned_tops(identity_cube_mesh());
     let translated_tops = planned_tops(translated_cube_mesh());
 
-    assert_literal_schedule(&translated_tops, &UNIT_CUBE_TOPS, "translated cube plan");
     assert_eq!(
-        translated_tops, identity_tops,
-        "a pure Z translation must not change the bed-relative schedule"
+        translated_tops.len(),
+        TRANSLATED_TOP_COUNT,
+        "the translated cube plans from the bed to its world top 6.0; got {translated_tops:?}"
     );
     assert!(
-        translated_tops.iter().all(|z| *z < TRANSLATION_Z as f32),
-        "no planned top may sit at the translated object's world Z (>= {TRANSLATION_Z}); \
-         got {translated_tops:?}"
+        (translated_tops[TRANSLATED_TOP_COUNT - 1] - (TRANSLATION_Z as f32 + 1.0)).abs() < 1.0e-4,
+        "last top must be the world top, got {}",
+        translated_tops[TRANSLATED_TOP_COUNT - 1]
+    );
+    assert_literal_schedule(
+        &translated_tops[..UNIT_CUBE_TOPS.len()],
+        &identity_tops,
+        "the translated plan starts with the identity plan",
     );
 }
 
@@ -195,13 +207,14 @@ fn z_translation_matrix(tz: f64) -> [f64; 16] {
     matrix
 }
 
-/// 90° about X, column-major: local Y maps to world -Z and local Z to world +Y.
-fn rot90_x_matrix() -> [f64; 16] {
+/// 90° about X, column-major: local Y maps to world -Z and local Z to world
+/// +Y; the translation column lifts the result by `lift_z`.
+fn rot90_x_matrix(lift_z: f64) -> [f64; 16] {
     [
         1.0, 0.0, 0.0, 0.0, // X column
         0.0, 0.0, -1.0, 0.0, // Y column becomes -Z
         0.0, 1.0, 0.0, 0.0, // Z column becomes +Y
-        0.0, 0.0, 0.0, 1.0,
+        0.0, 0.0, lift_z, 1.0,
     ]
 }
 
@@ -209,8 +222,8 @@ fn rotated_box_mesh() -> Arc<MeshIR> {
     transformed_mesh(
         ROTATED_ID,
         box_its(1.0, 2.0, 1.0),
-        rot90_x_matrix(),
-        Some((-2.0, 0.0)),
+        rot90_x_matrix(2.0),
+        Some((0.0, 2.0)),
     )
 }
 

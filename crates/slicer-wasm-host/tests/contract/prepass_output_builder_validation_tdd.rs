@@ -104,6 +104,7 @@ fn valid_layer_proposal() -> LayerProposal {
             ..region_layer_proposal_base()
         }],
         is_raft_prefix: false,
+        is_sync_layer: false,
     }
 }
 
@@ -305,6 +306,7 @@ fn layer_plan_push_layer_z_is_nan() {
         z: f32::NAN,
         active_regions: vec![],
         is_raft_prefix: false,
+        is_sync_layer: false,
     };
     let result = prepass_layer_planning::HostLayerPlanOutput::push_layer(&mut ctx, handle, bad);
     let inner = result.unwrap();
@@ -327,6 +329,7 @@ fn layer_plan_push_layer_z_is_negative() {
         z: -0.1,
         active_regions: vec![],
         is_raft_prefix: false,
+        is_sync_layer: false,
     };
     let result = prepass_layer_planning::HostLayerPlanOutput::push_layer(&mut ctx, handle, bad);
     let inner = result.unwrap();
@@ -352,6 +355,7 @@ fn layer_plan_push_layer_region_effective_layer_height_nan() {
             ..region_layer_proposal_base()
         }],
         is_raft_prefix: false,
+        is_sync_layer: false,
     };
     let result = prepass_layer_planning::HostLayerPlanOutput::push_layer(&mut ctx, handle, bad);
     let inner = result.unwrap();
@@ -377,6 +381,7 @@ fn layer_plan_push_layer_region_effective_layer_height_zero() {
             ..region_layer_proposal_base()
         }],
         is_raft_prefix: false,
+        is_sync_layer: false,
     };
     let result = prepass_layer_planning::HostLayerPlanOutput::push_layer(&mut ctx, handle, bad);
     let inner = result.unwrap();
