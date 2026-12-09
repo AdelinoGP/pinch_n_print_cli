@@ -39,6 +39,7 @@ fn json_stdout(output: &std::process::Output) -> Value {
     serde_json::from_slice(&output.stdout).expect("stdout should be JSON")
 }
 
+// KEEP-review (pnp-cli): `--no-integrated-modules` ignored by `slice`.
 #[test]
 fn slice_flag_disables_integrated_tier() {
     let first = cli()
@@ -64,6 +65,8 @@ fn slice_flag_disables_integrated_tier() {
     assert!(!String::from_utf8_lossy(&second.stderr).contains("shadows integrated module"));
 }
 
+// KEEP-review (pnp-cli): provenance mislabelled, or the integrated tier not
+// loaded at all.
 #[test]
 fn diagnose_lists_integrated_provenance() {
     let output = cli()
@@ -71,13 +74,36 @@ fn diagnose_lists_integrated_provenance() {
         .output()
         .expect("run module diagnose");
     let json = json_stdout(&output);
-    assert_eq!(json["modules_loaded"], 1);
+    let modules = json["modules"]
+        .as_array()
+        .expect("modules must be an array");
+    // Serialization-consistency check: the producer derives `modules_loaded`
+    // from this same array (`crates/slicer-runtime/src/diagnose.rs`), so this
+    // can only fail if the count is dropped or mismatched in transport. The
+    // two assertions below carry the real oracle.
     assert_eq!(
-        json["modules"],
-        serde_json::json!([{"id": "com.core.classic-perimeters", "provenance": "integrated"}])
+        json["modules_loaded"].as_u64(),
+        Some(modules.len() as u64),
+        "modules_loaded must count every entry in `modules`: {modules:#?}"
+    );
+    assert_eq!(
+        modules
+            .iter()
+            .filter(|module| module["id"] == "com.core.classic-perimeters")
+            .count(),
+        1,
+        "exactly one classic-perimeters integrated module: {modules:#?}"
+    );
+    assert!(
+        modules
+            .iter()
+            .all(|module| module["provenance"] == "integrated"),
+        "no external module dir was supplied, so every loaded module must be integrated: {modules:#?}"
     );
 }
 
+// KEEP-review (pnp-cli): `dag stages` ignoring the integrated tier, or
+// ignoring `--no-integrated-modules`.
 #[test]
 fn dag_stages_sees_integrated_tier() {
     let first = cli()
@@ -100,6 +126,8 @@ fn dag_stages_sees_integrated_tier() {
     assert!(!String::from_utf8_lossy(&second.stdout).contains("Layer::Perimeters"));
 }
 
+// KEEP-review (pnp-cli): `config-schema` dropping integrated schemas, or
+// ignoring `--no-integrated-modules`.
 #[test]
 fn config_schema_includes_integrated_module() {
     let first = cli()
@@ -126,6 +154,7 @@ fn config_schema_includes_integrated_module() {
     assert!(!String::from_utf8_lossy(&second.stdout).contains("classic-perimeters"));
 }
 
+// KEEP-review (pnp-cli): the flag leaving integrated modules loaded.
 #[test]
 fn no_integrated_modules_empties_diagnose() {
     let output = cli()
@@ -146,6 +175,8 @@ fn no_integrated_modules_empties_diagnose() {
         .any(|window| window == b"com.core.classic-perimeters"));
 }
 
+// KEEP-review (pnp-cli): external-shadows-integrated precedence, or its
+// warning, lost.
 #[test]
 fn diagnose_shows_external_shadowing_integrated() {
     let output = cli()

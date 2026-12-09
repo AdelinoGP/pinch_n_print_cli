@@ -706,6 +706,8 @@ G1 X30 Y10 E0.5
 // ───────────────────────────────── AC-8 ─────────────────────────────────────
 
 /// AC-8: two independent renders of the same request are byte-identical.
+// test-quality: determinism pin — the gcode-source silhouette renderer, its
+// warnings and its framing across two renders.
 #[test]
 fn gcode_silhouette_is_deterministic() {
     let gcode = "\
@@ -1294,6 +1296,8 @@ fn gcode_silhouette_framing_is_selection_independent() {
 /// AC-8 (bundle level): two full bundle renders of the same request produce
 /// identical PNG bytes, identical manifests, and element-for-element equal
 /// warning lists.
+// test-quality: determinism pin — the gcode-source silhouette bundle: manifest
+// and PNG bytes across two runs.
 #[test]
 fn gcode_silhouette_bundle_is_deterministic() {
     let tmp = TempDir::new().expect("tempdir");

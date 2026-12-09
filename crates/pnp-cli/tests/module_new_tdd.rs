@@ -2,6 +2,10 @@
 //!
 //! These tests exercise the full scaffolding pipeline by running `execute_in()`
 //! in a temporary directory and verifying the generated file structure.
+//!
+//! Template-vs-compiled distinction: these tests check the text and structure
+//! the scaffold writes. No test compiles a scaffold, so a green run does not
+//! prove the emitted crate builds.
 
 use std::fs;
 use tempfile::TempDir;

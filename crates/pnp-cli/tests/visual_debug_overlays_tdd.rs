@@ -462,6 +462,8 @@ mod typed_ir {
     }
 }
 
+// test-quality: determinism pin — overlay bundle manifests and every
+// `images/` PNG across two independent runs.
 #[test]
 fn overlay_bundles_are_deterministic_across_runs() {
     let (_dir, gcode) = write_fixture("det.gcode");
@@ -474,6 +476,7 @@ fn overlay_bundles_are_deterministic_across_runs() {
         fs::read_to_string(manifest_b).expect("read B"),
         "manifests must be byte-identical"
     );
+    let mut compared_pngs = 0usize;
     for entry in fs::read_dir(out_a.path().join("images")).expect("images dir") {
         let path_a = entry.expect("entry").path();
         let path_b = out_b
@@ -485,5 +488,10 @@ fn overlay_bundles_are_deterministic_across_runs() {
             fs::read(&path_b).expect("read B png"),
             "PNG {path_a:?} must be byte-identical across runs"
         );
+        compared_pngs += 1;
     }
+    assert!(
+        compared_pngs > 0,
+        "the determinism comparison must cover at least one PNG"
+    );
 }

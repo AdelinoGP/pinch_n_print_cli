@@ -5,6 +5,14 @@
       "required": []
     },
     {
+      "target": "config_resolution_regression_tdd",
+      "required": []
+    },
+    {
+      "target": "config_scope_ingestion_visual_debug_tdd",
+      "required": []
+    },
+    {
       "target": "e2e_integration_tdd",
       "required": []
     },
@@ -19,6 +27,10 @@
       ]
     },
     {
+      "target": "layer_range_scope_visual_debug_tdd",
+      "required": []
+    },
+    {
       "target": "m73_progress_tdd",
       "required": []
     },
@@ -29,6 +41,20 @@
     {
       "target": "module_search_path_tdd",
       "required": []
+    },
+    {
+      "target": "preparation_visual_bundle_tdd",
+      "required": []
+    },
+    {
+      "target": "scad_cli_feature_contract",
+      "required": []
+    },
+    {
+      "target": "scad_cli_ingest",
+      "required": [
+        "scad"
+      ]
     },
     {
       "target": "slice_cancel_tdd",
@@ -44,6 +70,10 @@
     },
     {
       "target": "support_preview_tdd",
+      "required": []
+    },
+    {
+      "target": "typed_modifier_kind_visual_debug_tdd",
       "required": []
     },
     {
@@ -92,6 +122,10 @@
     },
     {
       "target": "visual_debug_validation_tdd",
+      "required": []
+    },
+    {
+      "target": "visual_debug_volumetric_auto_tdd",
       "required": []
     }
   ],

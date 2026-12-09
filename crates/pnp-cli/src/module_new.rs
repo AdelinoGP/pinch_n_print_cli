@@ -438,6 +438,10 @@ fn generate_fixture_json() -> String {
 
 #[cfg(test)]
 mod tests {
+    //! Template-vs-compiled distinction: the tests below that touch a generated
+    //! file check the *text* the `generate_*` helpers emit. No test compiles a
+    //! scaffold, so a green run proves the templates say what this file
+    //! expects — not that the emitted crate builds.
     use super::*;
 
     #[test]
@@ -490,6 +494,7 @@ mod tests {
         assert_eq!(struct_name_from_kebab("tpms"), "Tpms");
     }
 
+    // test-quality: generated-source template check — template text is the product; does not prove the scaffold compiles
     #[test]
     fn cargo_toml_generation() {
         let toml = generate_cargo_toml("my-infill");
@@ -501,6 +506,7 @@ mod tests {
             .contains(r#"slicer-sdk = { path = "../../crates/slicer-sdk", features = ["test"] }"#));
     }
 
+    // test-quality: generated-source template check — template text is the product; does not prove the scaffold compiles
     #[test]
     fn manifest_generation() {
         let manifest = generate_manifest("my-infill", "Layer::Infill");
@@ -511,52 +517,40 @@ mod tests {
         assert!(parsed.is_ok(), "generated manifest must be valid TOML");
     }
 
+    // test-quality: generated-source template check — template text is the product; does not prove the scaffold compiles
     #[test]
-    fn manifest_prepass_stage() {
-        let manifest = generate_manifest("mesh-tool", "PrePass::MeshAnalysis");
-        assert!(manifest.contains(r#"id = "PrePass::MeshAnalysis""#));
+    fn lib_rs_names_struct_and_stage_method() {
+        for (name, stage, struct_name, method) in [
+            ("my-infill", "Layer::Infill", "MyInfill", "run_infill"),
+            ("wall-gen", "Layer::Perimeters", "WallGen", "run_perimeters"),
+            (
+                "mesh-tool",
+                "PrePass::MeshAnalysis",
+                "MeshTool",
+                "run_mesh_analysis",
+            ),
+            (
+                "gcode-fix",
+                "PostPass::TextPostProcess",
+                "GcodeFix",
+                "run_text_postprocess",
+            ),
+        ] {
+            let lib = generate_lib_rs(name, stage);
+            let expected_struct = format!("pub struct {struct_name}");
+            assert!(
+                lib.contains(&expected_struct),
+                "{name} ({stage}) must declare `{expected_struct}`, got:\n{lib}"
+            );
+            let expected_method = format!("fn {method}(");
+            assert!(
+                lib.contains(&expected_method),
+                "{name} ({stage}) must declare `{expected_method}`, got:\n{lib}"
+            );
+        }
     }
 
-    #[test]
-    fn manifest_postpass_stage() {
-        let manifest = generate_manifest("gcode-fix", "PostPass::GCodePostProcess");
-        assert!(manifest.contains(r#"id = "PostPass::GCodePostProcess""#));
-    }
-
-    #[test]
-    fn manifest_finalization_stage() {
-        let manifest = generate_manifest("layer-fin", "PostPass::LayerFinalization");
-        assert!(manifest.contains(r#"id = "PostPass::LayerFinalization""#));
-    }
-
-    #[test]
-    fn lib_rs_default_stage() {
-        let lib = generate_lib_rs("my-infill", "Layer::Infill");
-        assert!(lib.contains("pub struct MyInfill"));
-        assert!(lib.contains("run_infill"));
-    }
-
-    #[test]
-    fn lib_rs_perimeter_stage() {
-        let lib = generate_lib_rs("wall-gen", "Layer::Perimeters");
-        assert!(lib.contains("pub struct WallGen"));
-        assert!(lib.contains("run_perimeters"));
-    }
-
-    #[test]
-    fn lib_rs_prepass_stage() {
-        let lib = generate_lib_rs("mesh-tool", "PrePass::MeshAnalysis");
-        assert!(lib.contains("pub struct MeshTool"));
-        assert!(lib.contains("run_mesh_analysis"));
-    }
-
-    #[test]
-    fn lib_rs_postpass_stage() {
-        let lib = generate_lib_rs("gcode-fix", "PostPass::TextPostProcess");
-        assert!(lib.contains("pub struct GcodeFix"));
-        assert!(lib.contains("run_text_postprocess"));
-    }
-
+    // test-quality: generated-source template check — template text is the product; does not prove the scaffold compiles
     #[test]
     fn fixture_json_is_valid() {
         let json = generate_fixture_json();
@@ -567,6 +561,7 @@ mod tests {
         assert_eq!(val["z"], 0.2);
     }
 
+    // test-quality: generated-source template check — template text is the product; does not prove the scaffold compiles
     #[test]
     fn basic_test_generation() {
         let test = generate_basic_test("my-infill");
@@ -576,6 +571,7 @@ mod tests {
 
     // ── Generated skeleton correctness ──────────────────────────────────
 
+    // test-quality: generated-source template check — template text is the product; does not prove the scaffold compiles
     #[test]
     fn lib_rs_uses_slicer_module_macro() {
         let lib = generate_lib_rs("my-infill", "Layer::Infill");
@@ -589,6 +585,7 @@ mod tests {
         );
     }
 
+    // test-quality: generated-source template check — template text is the product; does not prove the scaffold compiles
     #[test]
     fn lib_rs_uses_prelude_import() {
         let lib = generate_lib_rs("my-infill", "Layer::Infill");
@@ -598,61 +595,37 @@ mod tests {
         );
     }
 
+    // test-quality: generated-source template check — template text is the product; does not prove the scaffold compiles
     #[test]
-    fn lib_rs_layer_stage_uses_layer_module_trait() {
-        for stage in &[
-            "Layer::Infill",
-            "Layer::Perimeters",
-            "Layer::PerimetersPostProcess",
-            "Layer::InfillPostProcess",
-            "Layer::SlicePostProcess",
-            "Layer::Support",
-            "Layer::SupportPostProcess",
-            "Layer::PathOptimization",
+    fn lib_rs_stage_families_use_their_sdk_trait() {
+        // Literal (stage, trait) oracle kept independent of `STAGES`: a
+        // schema-table edit must not silently rewrite what the template emits.
+        for (stage, trait_name) in [
+            ("Layer::Infill", "LayerModule"),
+            ("Layer::Perimeters", "LayerModule"),
+            ("Layer::PerimetersPostProcess", "LayerModule"),
+            ("Layer::InfillPostProcess", "LayerModule"),
+            ("Layer::SlicePostProcess", "LayerModule"),
+            ("Layer::Support", "LayerModule"),
+            ("Layer::SupportPostProcess", "LayerModule"),
+            ("Layer::PathOptimization", "LayerModule"),
+            ("PrePass::MeshAnalysis", "PrepassModule"),
+            ("PrePass::LayerPlanning", "PrepassModule"),
+            ("PrePass::PaintSegmentation", "PrepassModule"),
+            ("PostPass::LayerFinalization", "FinalizationModule"),
+            ("PostPass::GCodePostProcess", "PostpassModule"),
+            ("PostPass::TextPostProcess", "PostpassModule"),
         ] {
             let lib = generate_lib_rs("test-mod", stage);
+            let expected_impl = format!("impl {trait_name} for TestMod");
             assert!(
-                lib.contains("impl LayerModule for TestMod"),
-                "Layer stage {stage} must use LayerModule trait"
+                lib.contains(&expected_impl),
+                "{stage} must emit `{expected_impl}`, got:\n{lib}"
             );
         }
     }
 
-    #[test]
-    fn lib_rs_prepass_stage_uses_prepass_module_trait() {
-        for stage in &[
-            "PrePass::MeshAnalysis",
-            "PrePass::LayerPlanning",
-            "PrePass::PaintSegmentation",
-        ] {
-            let lib = generate_lib_rs("test-mod", stage);
-            assert!(
-                lib.contains("impl PrepassModule for TestMod"),
-                "PrePass stage {stage} must use PrepassModule trait"
-            );
-        }
-    }
-
-    #[test]
-    fn lib_rs_finalization_stage_uses_finalization_module_trait() {
-        let lib = generate_lib_rs("test-mod", "PostPass::LayerFinalization");
-        assert!(
-            lib.contains("impl FinalizationModule for TestMod"),
-            "LayerFinalization must use FinalizationModule trait"
-        );
-    }
-
-    #[test]
-    fn lib_rs_postpass_stage_uses_postpass_module_trait() {
-        for stage in &["PostPass::GCodePostProcess", "PostPass::TextPostProcess"] {
-            let lib = generate_lib_rs("test-mod", stage);
-            assert!(
-                lib.contains("impl PostpassModule for TestMod"),
-                "PostPass stage {stage} must use PostpassModule trait"
-            );
-        }
-    }
-
+    // test-quality: generated-source template check — template text is the product; does not prove the scaffold compiles
     #[test]
     fn lib_rs_has_from_config_constructor() {
         let lib = generate_lib_rs("my-infill", "Layer::Infill");
@@ -662,6 +635,7 @@ mod tests {
         );
     }
 
+    // test-quality: generated-source template check — template text is the product; does not prove the scaffold compiles
     #[test]
     fn lib_rs_text_postprocess_returns_string() {
         let lib = generate_lib_rs("text-pp", "PostPass::TextPostProcess");
@@ -671,6 +645,7 @@ mod tests {
         );
     }
 
+    // test-quality: generated-source template check — template text is the product; does not prove the scaffold compiles
     #[test]
     fn manifest_finalization_forces_parallel_safe_false() {
         let manifest = generate_manifest("layer-fin", "PostPass::LayerFinalization");
@@ -680,6 +655,7 @@ mod tests {
         );
     }
 
+    // test-quality: generated-source template check — template text is the product; does not prove the scaffold compiles
     #[test]
     fn manifest_layer_stage_defaults_parallel_safe_true() {
         let manifest = generate_manifest("my-infill", "Layer::Infill");
@@ -689,6 +665,7 @@ mod tests {
         );
     }
 
+    // test-quality: generated-source template check — template text is the product; does not prove the scaffold compiles
     #[test]
     fn every_stage_produces_valid_manifest_toml() {
         for stage in supported_stage_ids() {
@@ -704,6 +681,7 @@ mod tests {
 
     // ── Schema-driven drift prevention ────────────────────────────────
 
+    // test-quality: generated-source template check — template text is the product; does not prove the scaffold compiles
     #[test]
     fn every_generated_manifest_omits_the_legacy_world_key() {
         let legacy_key = format!("{}-{}", "wit", "world");
@@ -721,6 +699,7 @@ mod tests {
         }
     }
 
+    // test-quality: generated-source template check — template text is the product; does not prove the scaffold compiles
     #[test]
     fn every_generated_manifest_stage_id_matches_the_shared_schema() {
         for spec in STAGES {
@@ -735,6 +714,7 @@ mod tests {
         }
     }
 
+    // test-quality: generated-source template check — template text is the product; does not prove the scaffold compiles
     #[test]
     fn generated_manifest_comments_advertise_schema_derived_exports() {
         // Asserting `contains(spec.wit_export)` was near-vacuous after packet
@@ -765,6 +745,7 @@ mod tests {
         );
     }
 
+    // test-quality: generated-source template check — template text is the product; does not prove the scaffold compiles
     #[test]
     fn generated_lib_rs_trait_name_matches_shared_schema() {
         for spec in STAGES {
@@ -779,17 +760,52 @@ mod tests {
         }
     }
 
+    /// Stage ids that `stage_fn_signature` does not arm, so `generate_lib_rs`
+    /// falls through to `fn run(&self)`. This is a scaffold defect witnessed
+    /// (not fixed) by `scaffold_fallthrough_stages_defect_witness`; shrink the
+    /// set when the fix lands.
+    const SCAFFOLD_FALLTHROUGH_STAGES: [&str; 3] = [
+        "Layer::AnchoredEvents",
+        "PrePass::SeamPlanning",
+        "PrePass::SupportGeometry",
+    ];
+
+    // test-quality: generated-source template check — template text is the product; does not prove the scaffold compiles
     #[test]
     fn generated_lib_rs_stage_method_matches_shared_schema() {
         for spec in STAGES {
+            if SCAFFOLD_FALLTHROUGH_STAGES.contains(&spec.stage_id) {
+                continue;
+            }
             let lib = generate_lib_rs("test-mod", spec.stage_id);
+            let expected_method = format!("fn {}(", spec.method);
             assert!(
-                lib.contains(spec.method),
-                "generated lib.rs for {} must define `{}` (schema says so)",
+                lib.contains(&expected_method),
+                "generated lib.rs for {} must define `{expected_method}` (schema says so), got:\n{lib}",
                 spec.stage_id,
-                spec.method
             );
         }
+    }
+
+    // test-quality: defect witness — stage_fn_signature fall-through to fn run(&self) (crates/pnp-cli/src/module_new.rs)
+    #[test]
+    fn scaffold_fallthrough_stages_defect_witness() {
+        let mut missing: Vec<&str> = Vec::new();
+        for spec in STAGES {
+            let lib = generate_lib_rs("test-mod", spec.stage_id);
+            if !lib.contains(&format!("fn {}(", spec.method)) {
+                missing.push(spec.stage_id);
+            }
+        }
+        missing.sort_unstable();
+        let mut expected = SCAFFOLD_FALLTHROUGH_STAGES;
+        expected.sort_unstable();
+        assert_eq!(
+            missing.as_slice(),
+            expected.as_slice(),
+            "defect fixed — shrink set, update §7 gap; or the fall-through set changed: \
+             expected {SCAFFOLD_FALLTHROUGH_STAGES:?}, got {missing:?}"
+        );
     }
 
     #[test]

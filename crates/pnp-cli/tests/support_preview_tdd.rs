@@ -130,6 +130,18 @@ fn prepared_context(support_enabled: bool) -> slicer_runtime::PrepassContext {
     .expect("prepare support preview context")
 }
 
+/// Global layer count `prepare_prepass_context` plans for
+/// `resources/bridge_support_enforcers.3mf` under its sidecar config.
+///
+/// The support-visibility tests cross-check the emitted `layer_count` against
+/// this named value, so a fixture or planner change fails loudly instead of
+/// leaving a bare magic number that can drift.
+const FIXTURE_LAYER_COUNT: u64 = 40;
+
+/// Internal units are 10⁴ × mm, so a raw-unit coordinate for this fixture
+/// would be ≥ 10⁴ and must fail this bound.
+const MAX_PLAUSIBLE_MM: f64 = 1000.0;
+
 fn assert_finite_point(point: &Value, context: &str) {
     let pair = point
         .as_array()
@@ -208,7 +220,7 @@ fn preview_json_schema_and_nonempty_support() {
     let doc = read_doc(&output);
     assert_eq!(doc["schema_version"], "1.2.0");
     assert_eq!(doc["units"], "mm");
-    assert!(doc["layer_count"].as_u64().is_some_and(|count| count > 0));
+    assert_eq!(doc["layer_count"], FIXTURE_LAYER_COUNT);
 
     let layers = doc["layers"].as_array().expect("layers must be an array");
     assert!(!layers.is_empty());
@@ -301,6 +313,7 @@ fn coordinates_are_mm_not_internal_units() {
     }
 
     let layers = doc["layers"].as_array().expect("layers must be an array");
+    let mut matched_points = 0usize;
     for layer in layers {
         let layer_index = layer["layer_index"].as_u64().expect("layer index") as usize;
         assert!(layer_index < global_layers.len());
@@ -317,7 +330,7 @@ fn coordinates_are_mm_not_internal_units() {
                 let x = pair[0].as_f64().expect("x");
                 let y = pair[1].as_f64().expect("y");
                 assert!(
-                    x.abs() < 1_000.0 && y.abs() < 1_000.0,
+                    x.abs() < MAX_PLAUSIBLE_MM && y.abs() < MAX_PLAUSIBLE_MM,
                     "coordinates must be in mm, got ({x}, {y})"
                 );
                 let candidates = expected
@@ -332,9 +345,15 @@ fn coordinates_are_mm_not_internal_units() {
                     candidates.first()
                 );
                 candidates.remove(match_index.expect("matched point"));
+                matched_points += 1;
             }
         }
     }
+    assert!(
+        matched_points > 0,
+        "the match loop must consume at least one emitted point, otherwise the \
+         mm-vs-unit check and the all-points-emitted check both pass vacuously"
+    );
     assert!(
         expected.values().all(Vec::is_empty),
         "all raw points must be emitted"
@@ -787,7 +806,13 @@ fn support_disabled_yields_empty_layers_exit_zero() {
     }
     let doc = read_doc(&output);
     assert_eq!(doc["schema_version"], "1.2.0");
-    assert_eq!(doc["layer_count"], 40);
+    assert_eq!(doc["layer_count"], FIXTURE_LAYER_COUNT);
+    let planned = prepared_context(false);
+    assert_eq!(
+        planned.plan.global_layers.len() as u64,
+        FIXTURE_LAYER_COUNT,
+        "the fixture's planned global layer count must match the emitted layer_count"
+    );
     assert_eq!(doc["layers"].as_array().expect("layers").len(), 0);
     assert_eq!(doc["skipped_intermediate_entries"], 0);
 }
@@ -819,7 +844,7 @@ fn sidecar_disables_support_without_config_file() {
 
     assert!(run_support_preview(&input, &output, None, &[module_dir()], true).is_ok());
     let doc = read_doc(&output);
-    assert_eq!(doc["layer_count"], 40);
+    assert_eq!(doc["layer_count"], FIXTURE_LAYER_COUNT);
     assert_eq!(doc["layers"].as_array().expect("layers").len(), 0);
 }
 
@@ -840,9 +865,12 @@ fn explicit_config_file_wins_over_sidecar() {
 #[test]
 fn missing_input_errors_without_output() {
     let tmp = TempDir::new().expect("tempdir");
-    let input = workspace_root()
-        .join("target")
-        .join("does-not-exist-12345.3mf");
+    let input = tmp.path().join("does-not-exist.3mf");
+    assert!(
+        !input.exists(),
+        "the missing-input precondition must hold: {}",
+        input.display()
+    );
     let output = tmp.path().join("support-preview.json");
 
     let result = run_support_preview(&input, &output, None, &[module_dir()], true);

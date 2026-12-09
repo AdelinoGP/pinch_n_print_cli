@@ -562,6 +562,8 @@ fn ac5_records_unsupported_construct_line_warning() {
 
 // ─────────────────────────────── AC-6 ────────────────────────────────────────
 
+// test-quality: determinism pin — the `final_gcode` `filament_lines` render,
+// including warning and image-entry ordering.
 #[test]
 fn ac6_final_gcode_render_is_deterministic() {
     let tmp = TempDir::new().expect("tempdir");
