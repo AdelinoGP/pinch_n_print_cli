@@ -173,3 +173,178 @@ All commands run from the workspace root after `set -o pipefail; mkdir -p target
 ## Deviations
 
 - **Done early (2026-12-04).** Step 4 (the R1 `assert_eq!` pure-path extension and its two self-tests) and AC-4 landed with the `test-quality-remediation_18_helpers-schema` follow-up, together with both residual-hit removals. Verify AC-4; do not re-implement it.
+
+## Closure evidence
+
+### Step 0 baselines (2026-12-08)
+
+- Rows #15–#27 all carry `status: implemented`; the AC-1 loop prints nothing, and no §7 crate row is `open`.
+- Base SHA `e213f3c7` is an ancestor of HEAD (`git merge-base --is-ancestor` exit 0).
+- HEAD `c7cead9b753c6e08e054f7afc5daaa63021223a8`; full `git status --short` empty, so the diffed trees are committed.
+- Pre-packet xtask roster: `242 tests, 0 benchmarks` (`target/tqr28-xtask-roster-before.log`). The two AC-4 self-tests are already in this roster: Step 4 landed early with packet #18 (Deviations), so the post-flip reconciliation is +4 tests, not +6.
+- `// test-quality:` waiver baseline: `xtask/src/properties/executor.rs` 2, `xtask/src/test.rs` 0.
+- `cargo xtask build-guests --check` exit 0 (fresh).
+- `cargo xtask check-test-quality --report` on HEAD: `0 finding(s) in 0 file(s) [report mode]` (exit 0).
+
+### Step 1 parity non-weakening
+
+Command set from `implementation-plan.md` Step 1. Non-vacuity: `target/tqr28-parity-fns-base.txt` has 278 rows, the authoring-time count. The globs matched 49 parity-family removed lines and 126 token-bearing removed lines; after subtracting the re-added lines (`target/tqr28-parity-added.txt`, 14,223 lines), 143 residual lines and 1 residual fn remain, each carrying one verdict below. Verdict tally: 53 strengthened, 67 moved, 17 retired-with-survivor, 6 non-TQR, 0 weakened.
+
+### Parity line verdicts
+
+`target/tqr28-parity-unmatched.txt` has 143 rows; this table has one row per line.
+
+| removed line | commit | verdict | evidence |
+|---|---|---|---|
+| `"A's first native plane keeps the first_layer_height credit despite the 0.3 catch-up"` | `e864a1c8` | strengthened | message now "A is absent at 0.3 and its first scheduled plane keeps the first_layer_height credit" (`tests/layer_planning_tdd.rs`) |
+| `"B's 0.375 native plane keeps the first-layer credit after its catch-up"` | `e864a1c8` | strengthened | per-object presence rows `objects_at ... "each explicit object is present only on its own planes"` (`property_tests.rs`) |
+| `"MVP blocker #1 regression: canonical Benchy-path module \` | `9c6a6bf1` | retired-with-survivor | test retired; survivors `slice_e2e_against_real_core_modules_is_diagnosable`, `canonical_core_module_artifacts_are_real_components` (packet 24 survivor map) |
+| `"OrcaSlicer parity (PrintApply.cpp:590-594): support_blocker config_delta MUST \` | `9c6a6bf1` | strengthened | guard now asserts `enforcer_keyed` AND `blocker_keyed` with a `PrintApply.cpp` `Print::apply` message (`threemf_fixture_e2e_tdd.rs`) |
+| `"OrcaSlicer parity (PrintApply.cpp:590-594): support_enforcer config_delta MUST \` | `9c6a6bf1` | strengthened | guard now asserts `enforcer_keyed` AND `blocker_keyed` with a `PrintApply.cpp` `Print::apply` message (`threemf_fixture_e2e_tdd.rs`) |
+| `"docs/specs/layer-module-preparation-plan.md has no `## Lightning geometry/portability gate outcomes` section"` | `990a83fd` | moved | path repointed to `docs/specs/_OLD/layer-module-preparation-plan.md` (`lightning_oracle_tdd.rs`) |
+| `"the first explicit native plane keeps first_layer_height after a catch-up"` | `e864a1c8` | moved | message now "the first explicit native plane is credited first_layer_height" (`witness_observations`) |
+| `&& tm.y.is_some_and(\|y\| (y - wipe_y).abs() < 0.01)` | `244131d7` | strengthened | exact `TravelMove { entity_id: 11, x: Some(...), y: Some(...), ..Default::default() }` equality (was 0.01 tolerance) |
+| `'{canonical}' has reverted to a placeholder .wasm binary. \` | `9c6a6bf1` | retired-with-survivor | test retired; survivors `slice_e2e_against_real_core_modules_is_diagnosable`, `canonical_core_module_artifacts_are_real_components` (packet 24 survivor map) |
+| `(entity.path.speed_factor - 0.5).abs() < 1e-6,` | `20413c35` | retired-with-survivor | twin `modify_entity_by_id_applies` retired; survivor `modify_entity_set_speed_factor_applies` pins the same 0.5/1.0 rows |
+| `(entity.path.speed_factor - 1.0).abs() < 1e-6,` | `20413c35` | retired-with-survivor | twin `modify_entity_by_id_applies` retired; survivor `modify_entity_set_speed_factor_applies` pins the same 0.5/1.0 rows |
+| `(region.effective_layer_height - expected_height).abs() < 1e-4,` | `e864a1c8` | strengthened | tighter `(next_a.1 - 0.2).abs() < 1e-6` with "credited one step" (was 1e-4) |
+| `(resolved - 0.1).abs() < 1e-9,` | `95cf54ea` | moved | parameterized row keeps `(r - 0.1).abs() < 1e-9` with a label (`get_abs_value_percent_resolves_against_positive_base`) |
+| `(tm.x.unwrap() - model_start_x).abs() < 0.01,` | `244131d7` | strengthened | exact `TravelMove { entity_id: 11, x: Some(...), y: Some(...), ..Default::default() }` equality (was 0.01 tolerance) |
+| `(tm.y.unwrap() - model_start_y).abs() < 0.01,` | `244131d7` | strengthened | exact `TravelMove { entity_id: 11, x: Some(...), y: Some(...), ..Default::default() }` equality (was 0.01 tolerance) |
+| `(world_z_max - 0.0).abs() < 1e-5,` | `4f66ed96` | strengthened | `transformed_mesh` precondition `assert_eq!(extent, expected_extent)` with literal `Some((0.0, 1.0))`/`Some((0.0, 2.0))`/`Some((5.0, 6.0))` |
+| `(world_z_min - (-1.0)).abs() < 1e-5,` | `4f66ed96` | strengthened | `transformed_mesh` precondition `assert_eq!(extent, expected_extent)` with literal `Some((0.0, 1.0))`/`Some((0.0, 2.0))`/`Some((5.0, 6.0))` |
+| `(z - 0.0).abs() < 1e-4,` | `f8197f4c` | moved | same 0.0/1e-4 pin via `assert_close` in `raycast_z_down_start_at_surface_returns_surface_z` and the multi-object test |
+| `(z - 10.0).abs() < 1e-4 \|\| (z - 0.0).abs() < 1e-4,` | `f8197f4c` | strengthened | disjunction replaced by two `assert_close` calls pinning bottom 0.0 AND top 10.0 (`raycast_z_down_multi_object_scopes_hit_to_requested_object`) |
+| `(z - 10.0).abs() < 1e-4,` | `f8197f4c` | moved | same 10.0/1e-4 pin via `assert_close(top_z, 10.0, ...)` |
+| `(z - 2.5).abs() < 0.1,` | `f8197f4c` | retired-with-survivor | no-mesh slope test retired; survivor `raycast_z_down_sloped_surface_interpolates_z` (real mesh, `assert_close`) |
+| `(z - quantised).abs() < 1e-5,` | `4f66ed96` | strengthened | exact `assert_rows` `(z, is_sync, catchup_bottom, effective_height)` tuples replace the 1e-5 loop check |
+| `.config_view(Arc::new(ConfigView::new()))` | `53a8b3b0` | strengthened | `.config_view(Arc::new(parity_config()))` on both legs (shared nonempty parity config) |
+| `.expect("set native slice");` | `46ed6f75` | moved | combined `wasm_arena.set_slice(slice.clone())...; native_arena.set_slice(slice)...` |
+| `.expect("set wasm slice");` | `46ed6f75` | moved | combined `wasm_arena.set_slice(slice.clone())...; native_arena.set_slice(slice)...` |
+| `.map(\|path\| (path.points.len(), path.role.clone()))` | `53a8b3b0` | strengthened | full `assert_eq!(wasm, native)` commit equality with pinned nonempty infill region/path (structural tuple helper deleted) |
+| `.position(\|candidate\| (*candidate - z).abs() < COINCIDENCE as f32);` | `e864a1c8` | moved | `.find(\|row\| (global(row) - z).abs() < COINCIDENCE as f32)` (`property_tests.rs`) |
+| `.set_slice(non_empty_slice())` | `46ed6f75` | moved | combined `wasm_arena.set_slice(slice.clone())...; native_arena.set_slice(slice)...` |
+| `.sparse_infill` | `53a8b3b0` | strengthened | full `assert_eq!(wasm, native)` commit equality with pinned nonempty infill region/path (structural tuple helper deleted) |
+| `// Legacy `hybrid(auto)` spellings (old OrcaSlicer files) are` | `5e96e6ab` | moved | union survivor `support_type_family_table_retains_both_holders_and_selects_family` carries the `hybrid(auto)`/`tree(auto)` migration rows and comment |
+| `// Orca's manual variant (enforcer-only mode) carries the same` | `5e96e6ab` | moved | union survivor `support_type_family_table_retains_both_holders_and_selects_family` carries the `hybrid(auto)`/`tree(auto)` migration rows and comment |
+| `// Orca's own migration and resolves the tree family. Both family` | `5e96e6ab` | moved | union survivor `support_type_family_table_retains_both_holders_and_selects_family` carries the `hybrid(auto)`/`tree(auto)` migration rows and comment |
+| `// OrcaSlicer parity guard, symmetric with AC-Mod-4. The blocker side of the` | `9c6a6bf1` | moved | blocker body merged into the combined guard; doc comment removed with it |
+| `// OrcaSlicer parity guard. The bridge_support_enforcers.3mf fixture has only` | `9c6a6bf1` | moved | comment reworded: the fixture now "carries" the enforcer (formatting-only) |
+| `// OrcaSlicer's `support_type` spelling `tree(auto)` — the raw value` | `5e96e6ab` | moved | union survivor `support_type_family_table_retains_both_holders_and_selects_family` carries the `hybrid(auto)`/`tree(auto)` migration rows and comment |
+| `// Quantise from world_z_min to world_z_max in 0.2 mm steps.` | `4f66ed96` | moved | quantise loop deleted; literal `box_its`/`unit_cube_its` build the box (`transformed_model_world_z_tdd.rs`) |
+| `// Sort by qty descending (canonical ColPicEncode behaviour).` | `8479aa22` | non-TQR | production fix `8479aa22` ports `byte8bit_encode` and rewrites the ColPic docs; no test pin removed |
+| `// Tier strings must be derived from the canonical prefix.` | `5e96e6ab` | strengthened | literal tier pins for three stages with a non-self-referential comment (was "derive from the canonical prefix") |
+| `// `build_live_execution_plan` (the canonical helper that routes every` | `9c6a6bf1` | retired-with-survivor | test retired; survivor `main_production_entry_path_uses_bind_module_config_view` (`config_view_encapsulation_source_tdd.rs`) |
+| `// it beside the test binary's deps directory, respecting Cargo's target` | `46ed6f75` | moved | loader doc rewritten around the `xtask()` helper (`guest_fixture_freshness_tdd.rs`) |
+| `// migrated by Orca itself to `tree(auto)` at config load; a raw 3MF` | `5e96e6ab` | moved | union survivor `support_type_family_table_retains_both_holders_and_selects_family` carries the `hybrid(auto)`/`tree(auto)` migration rows and comment |
+| `// object height by up to half a layer (canonical's 496th base` | `e864a1c8` | moved | comment rebuilt around the `Z_EPS`/`SyncGrid` model (`layer-planner-default/src/lib.rs`) |
+| `// palette[0] per the canonical nearest-color-merge approximation.` | `8479aa22` | non-TQR | production fix `8479aa22` ports `byte8bit_encode` and rewrites the ColPic docs; no test pin removed |
+| `// the same fixture as AC-Mod-4 â€” kept separate so each kind's parity` | `9c6a6bf1` | moved | blocker body merged into the combined guard; doc comment removed with it |
+| `//!   (`base_z_f64 > plan.height + 1e-6`, f64) — a participation rule for` | `e864a1c8` | moved | doc now lists `SyncGrid::next_after`/`contains` and `synced_rows` (`property_tests.rs`) |
+| `//!   independent event model: object-local native tops (canonical band-midpoint` | `e864a1c8` | strengthened | doc now names `M-LAYERS-SEQ` and the uniform/verbatim/explicit-schedule + raft prefix |
+| `//! # Arachne parity audit round 3 — red TDD tests against `parity/arachne`.` | `9c6a6bf1` | strengthened | header now "# Arachne parity audit round 3 — green parity regression locks." |
+| `//! * `merge_different_heights`'s catch-up gap test (`height > 1e-6`, f32);` | `e864a1c8` | moved | doc now lists `SyncGrid::next_after`/`contains` and `synced_rows` (`property_tests.rs`) |
+| `//! * `merge_different_heights`'s zero sentinel (`\|last_z\| < 1e-6`).` | `e864a1c8` | moved | doc now lists `SyncGrid::next_after`/`contains` and `synced_rows` (`property_tests.rs`) |
+| `//! Acceptance criterion: `cargo test -p slicer-runtime --test world_z_canonical_surface_tdd`` | `edd942e0` | moved | crate path corrected to `-p slicer-model-io` |
+| `//! All three tests are EXPECTED TO FAIL until Steps 2/4/5 land the real` | `53a8b3b0` | moved | doc now "All three tests pass since packet 41 landed the `EntityMutation` WIT types ..." |
+| `//! Deviation from canonical (AC-6): the canonical `compress_thumbnail_colpic`` | `8479aa22` | non-TQR | production fix `8479aa22` ports `byte8bit_encode` and rewrites the ColPic docs; no test pin removed |
+| `//! EXPECTED state for Step 1A.  Steps 2–3 define the types.` | `20413c35` | moved | doc now "The enum-typed `EntityMutation` / `SortKey` / `SyntheticLayerData` API is the current API." |
+| `//! Every test in this file fails on purpose on the current tree, panicking` | `9c6a6bf1` | strengthened | header now "All four pass on the current tree; each one pins a named OrcaSlicer behavior" |
+| `//! Ports OrcaSlicer's `ColPic.cpp` palette/RLE encoder plus the `ColPic_EncodeStr`` | `8479aa22` | non-TQR | production fix `8479aa22` ports `byte8bit_encode` and rewrites the ColPic docs; no test pin removed |
+| `//! The failure message *is* the deliverable. Do not `#[ignore]`, weaken, or` | `9c6a6bf1` | strengthened | header now "Do not `#[ignore]`, weaken, or delete these tests to keep the build green — each one is the regression lock for the OrcaSlicer behavior it names." |
+| `//! Three RED parity-gap tests (G12, G15, G20) for the `parity/arachne` branch.` | `9c6a6bf1` | strengthened | header now "Four GREEN parity regression locks covering the three parity gaps audited against `parity/arachne` (G12, G15, G20)" |
+| `//! `docs/specs/perf-vs-orca/evidence/t15-criterion-refresh/FINDINGS.md`` | `990a83fd` | moved | path repointed to `docs/specs/_OLD/perf-vs-orca/evidence/t15-criterion-refresh/FINDINGS.md` |
+| `//! `merge_same_height` keeps its end test and per-object participation filter in` | `e864a1c8` | moved | doc now describes f64 sync planes + `rounding_probe` (`property_tests.rs`) |
+| `//! delete these tests to get a green build — each one is closed by` | `9c6a6bf1` | strengthened | header now "Do not `#[ignore]`, weaken, or delete these tests to keep the build green — each one is the regression lock for the OrcaSlicer behavior it names." |
+| `//! implementing the named OrcaSlicer behavior.` | `9c6a6bf1` | strengthened | header now "Do not `#[ignore]`, weaken, or delete these tests to keep the build green — each one is the regression lock for the OrcaSlicer behavior it names." |
+| `//! with a message of the form:` | `9c6a6bf1` | moved | kept as "panics with a message of the form:" |
+| `///     skip warning on the canonical Benchy-path modules.` | `9c6a6bf1` | moved | doc now names `canonical_core_module_artifacts_are_real_components` and `slice_e2e_against_real_core_modules_is_diagnosable` |
+| `///    OrcaSlicer-exported file" regression check.` | `edd942e0` | moved | replaced by a `GAP:` block naming the open real-file multi-layer / SupportBlocker arms |
+| `///   loaded from an STL or 3MF (`OrcaSlicer.cpp`).` | `e864a1c8` | moved | `slicer-model-io/src/loader.rs` doc now says a project 3MF keeps its authored Z; an STL or non-project 3MF is dropped onto the bed (`ensure_objects_on_bed`) |
+| `///   plate. Canonical's CLI applies this unconditionally to every object` | `e864a1c8` | moved | `slicer-model-io/src/loader.rs` doc now says a project 3MF keeps its authored Z; an STL or non-project 3MF is dropped onto the bed (`ensure_objects_on_bed`) |
+| `/// - **`filament_minimal_purge_on_wipe_tower`** (canonical's per-filament` | `2ac1ecf1` | non-TQR | wipe-tower fix `2ac1ecf1` moves the key to `effective_purge_volume` after flush-into |
+| `/// 1. SupportEnforcer / SupportBlocker layer PARSING against a real OrcaSlicer-exported` | `edd942e0` | moved | replaced by a `GAP:` block naming the open real-file multi-layer / SupportBlocker arms |
+| `/// Every supported stage, in canonical STAGE_ORDER-compatible order` | `478d0a69` | moved | `slicer-schema/src/lib.rs` doc derives the row set from `STAGES` and warns row order is not execution order |
+| `/// MVP regression guard for blocker #1: canonical Benchy-path modules` | `9c6a6bf1` | retired-with-survivor | test retired; survivors `slice_e2e_against_real_core_modules_is_diagnosable`, `canonical_core_module_artifacts_are_real_components` (packet 24 survivor map) |
+| `/// Mirrors OrcaSlicer's `ModelObject::ensure_on_bed` and` | `e864a1c8` | moved | `pnp-cli/src/main.rs` doc now names `is_project_3mf`, `ensure_objects_on_bed` and the `need_arrange` gap |
+| `/// Mirrors the `stage_id` column of [`STAGES`] in canonical order.` | `478d0a69` | moved | `slicer-schema/src/lib.rs` doc derives the row set from `STAGES` and warns row order is not execution order |
+| `/// Palette entry mirroring OrcaSlicer's `ADList0` node: a 16-bit color and its` | `8479aa22` | non-TQR | production fix `8479aa22` ports `byte8bit_encode` and rewrites the ColPic docs; no test pin removed |
+| `/// Ported verbatim from the original `dispatch_tdd.rs`: load the canonical` | `53a8b3b0` | moved | loader doc now "A missing artifact is a build defect, never a reason to skip the dispatch." |
+| `/// Verifies that all 15 canonical stage-package WIT files exist on disk.` | `478d0a69` | strengthened | docs now say "every WIT-backed stage", derived from `STAGES` (was the pinned count 15) |
+| `/// Verifies that the host's bindgen! blocks reference all 15 canonical stage` | `478d0a69` | strengthened | docs now say "every WIT-backed stage", derived from `STAGES` (was the pinned count 15) |
+| `/// `Model::center_instances_around_point` (`Model.cpp`); canonical's CLI` | `e864a1c8` | moved | `pnp-cli/src/main.rs` doc now names `is_project_3mf`, `ensure_objects_on_bed` and the `need_arrange` gap |
+| `/// `docs/specs/perf-vs-orca/evidence/t15-criterion-refresh/FINDINGS.md`` | `990a83fd` | moved | path repointed to `docs/specs/_OLD/perf-vs-orca/evidence/t15-criterion-refresh/FINDINGS.md` |
+| `/// applies the former unconditionally on load (`OrcaSlicer.cpp`).` | `e864a1c8` | moved | `pnp-cli/src/main.rs` doc now names `is_project_3mf`, `ensure_objects_on_bed` and the `need_arrange` gap |
+| `/// parity claim.` | `e864a1c8` | moved | doc replaced by `sync_catchup_witness` doc (LCM example, sync planes 0.375/1.125) |
+| `/// regression). OrcaSlicer computes layer Z in `coordf_t` (= `double`) — see` | `e864a1c8` | moved | f64 model doc (`merge_same_height` band-midpoint) replaces the `coordf_t` paragraph |
+| `/// writes a real `.gcode` file. Tolerates empty output (zero layers)` | `9c6a6bf1` | strengthened | now "Fails on an empty output file; it does not require every printable feature" + KEEP-review comment |
+| `all_zs.dedup_by(\|a, b\| (*a - *b).abs() < 1e-6);` | `e864a1c8` | strengthened | named production `Z_EPS as f32` replaces the literal 1e-6 |
+| `assert!((annotation.slope_angle_deg - 30.0).abs() < 1e-6);` | `32203c93` | strengthened | exact `assert_eq!(output.facet_annotations(), annotations.as_slice())` (45.0 and 30.0 pinned in the structs) |
+| `assert!((annotation.slope_angle_deg - 45.0).abs() < 1e-6);` | `32203c93` | strengthened | exact `assert_eq!(output.facet_annotations(), annotations.as_slice())` (45.0 and 30.0 pinned in the structs) |
+| `assert!((b_catchups[0].2 - 0.1).abs() < 1e-6);` | `e864a1c8` | strengthened | exact `assert_eq!(rows("obj-B"), vec![...])` + `!region.is_catchup` replaces the 0.1 catch-up tolerance |
+| `assert!((b_catchups[1].2 - 0.1).abs() < 1e-6);` | `e864a1c8` | strengthened | exact `assert_eq!(rows("obj-B"), vec![...])` + `!region.is_catchup` replaces the 0.1 catch-up tolerance |
+| `assert!((builder.synthetic_layers()[0].0 - 5.0).abs() < 1e-6);` | `32203c93` | strengthened | exact `assert_eq!(builder.synthetic_layers(), expected.as_slice())` |
+| `assert!((extent.0 - 0.0).abs() < 1e-5);` | `edd942e0` | retired-with-survivor | inline identity test retired; survivors `identity_transform_world_z_equals_vertex_z`, `full_vertex_span_covered_by_world_z_extent` |
+| `assert!((extent.1 - 48.0).abs() < 1e-5);` | `edd942e0` | retired-with-survivor | inline identity test retired; survivors `identity_transform_world_z_equals_vertex_z`, `full_vertex_span_covered_by_world_z_extent` |
+| `assert!((group.z_max - 10.5).abs() < 1e-6);` | `32203c93` | strengthened | exact `assert_eq!(output.surface_groups(), groups.as_slice())` (z_max 10.5/5.0, z_min 0.0/1.0 pinned in the structs) |
+| `assert!((group.z_max - 5.0).abs() < 1e-6);` | `32203c93` | strengthened | exact `assert_eq!(output.surface_groups(), groups.as_slice())` (z_max 10.5/5.0, z_min 0.0/1.0 pinned in the structs) |
+| `assert!((group.z_min - 0.0).abs() < 1e-6);` | `32203c93` | strengthened | exact `assert_eq!(output.surface_groups(), groups.as_slice())` (z_max 10.5/5.0, z_min 0.0/1.0 pinned in the structs) |
+| `assert!((group.z_min - 1.0).abs() < 1e-6);` | `32203c93` | strengthened | exact `assert_eq!(output.surface_groups(), groups.as_slice())` (z_max 10.5/5.0, z_min 0.0/1.0 pinned in the structs) |
+| `assert!((proposal.catchup_z_bottom - 0.0).abs() < 1e-6);` | `32203c93` | strengthened | exact `assert_eq!(output.layers(), proposals.as_slice())` pins z 0.2/0.4/0.6, catchup 1.5, effective 0.15/0.2 |
+| `assert!((proposal.catchup_z_bottom - 1.5).abs() < 1e-6);` | `32203c93` | strengthened | exact `assert_eq!(output.layers(), proposals.as_slice())` pins z 0.2/0.4/0.6, catchup 1.5, effective 0.15/0.2 |
+| `assert!((proposal.effective_layer_height - 0.15).abs() < 1e-6);` | `32203c93` | strengthened | exact `assert_eq!(output.layers(), proposals.as_slice())` pins z 0.2/0.4/0.6, catchup 1.5, effective 0.15/0.2 |
+| `assert!((proposal.effective_layer_height - 0.2).abs() < 1e-6);` | `32203c93` | strengthened | exact `assert_eq!(output.layers(), proposals.as_slice())` pins z 0.2/0.4/0.6, catchup 1.5, effective 0.15/0.2 |
+| `assert!((proposal.z - 0.2).abs() < 1e-6);` | `32203c93` | strengthened | exact `assert_eq!(output.layers(), proposals.as_slice())` pins z 0.2/0.4/0.6, catchup 1.5, effective 0.15/0.2 |
+| `assert!((proposal.z - 0.4).abs() < 1e-6);` | `32203c93` | strengthened | exact `assert_eq!(output.layers(), proposals.as_slice())` pins z 0.2/0.4/0.6, catchup 1.5, effective 0.15/0.2 |
+| `assert!((view.bridge_orientation_deg() - 30.0).abs() < f32::EPSILON);` | `20413c35` | strengthened | exact `assert_eq!(view.internal_bridge_angles_deg(), angles.as_slice())` plus every other field and a pristine-default probe |
+| `assert!((z_max - 15.0).abs() < 1e-5);` | `edd942e0` | retired-with-survivor | inline translation test retired; survivors `z_translation_shifts_world_z_extent`, `negative_z_translation_gives_negative_world_z` |
+| `assert!((z_max - 40.0).abs() < 1e-5);` | `edd942e0` | moved | moved verbatim to `z_scale_doubles_world_z_extent` (`(z_max - 40.0).abs() < 1e-5`) |
+| `assert!((z_max - 7.0).abs() < 1e-5);` | `edd942e0` | retired-with-survivor | inline zero-matrix test retired; survivor `zero_matrix_treated_as_identity_canonical_surface` |
+| `assert!((z_min - 0.0).abs() < 1e-5);` | `edd942e0` | moved | same 0.0 pin survives in `z_scale_doubles_world_z_extent` and `identity_transform_world_z_equals_vertex_z` |
+| `assert!((z_min - 10.0).abs() < 1e-5);` | `edd942e0` | retired-with-survivor | inline translation test retired; survivors `z_translation_shifts_world_z_extent`, `negative_z_translation_gives_negative_world_z` |
+| `assert!(matches!(run_native_only(), LayerStageCommit::Infill(_)));` | `53a8b3b0` | strengthened | full `assert_eq!(wasm, native)` commit equality with pinned nonempty infill region/path (structural tuple helper deleted) |
+| `assert_eq!(commit_shape(&wasm), commit_shape(&native));` | `53a8b3b0` | strengthened | full `assert_eq!(wasm, native)` commit equality with pinned nonempty infill region/path (structural tuple helper deleted) |
+| `canonical_stage_refs.len(),` | `478d0a69` | moved | derived `for stage in wit_backed_stages()` with `wit_host_rs.contains(&canonical)` replaces the 15-entry literal rosters |
+| `classify_declared_key, is_declared_float_or_percent_key, parse_orca_point_string,` | `316a6afe` | moved | rustfmt-only re-wrap; the re-export line gains the later `BeltConfig` items |
+| `commit_fixture_region_map(&mut bb, &non_empty_slice(), wasm_module.config_view());` | `46ed6f75` | moved | `commit_fixture_region_map(&mut bb, &slice, wasm_module.config_view())` (same nonempty slice) |
+| `delta.abs() < 5.0,` | `244131d7` | strengthened | exact successive E differences within 1e-5 over two inputs; the old `0 < delta < 5` bounds are implied |
+| `fn commit_shape(commit: &LayerStageCommit) -> Vec<(usize, Vec<(usize, slicer_ir::ExtrusionRole)>)> {` | `53a8b3b0` | strengthened | helper deleted; fn renamed `native_dispatch_matches_wasm_content` and pins full-commit equality |
+| `fn dp_zero_tolerance_is_identity() {` | `478d0a69` | retired-with-survivor | survivor `dp_non_positive_tolerance_is_identity` (`crates/slicer-helpers/src/decimate.rs`) |
+| `fn native_dispatch_matches_wasm_structurally() {` | `53a8b3b0` | strengthened | helper deleted; fn renamed `native_dispatch_matches_wasm_content` and pins full-commit equality |
+| `fn slice_mvp_no_canonical_placeholder_regression() {` | `9c6a6bf1` | retired-with-survivor | test retired; survivors `slice_e2e_against_real_core_modules_is_diagnosable`, `canonical_core_module_artifacts_are_real_components` (packet 24 survivor map) |
+| `for canonical in [` | `9c6a6bf1` | retired-with-survivor | test retired; survivors `slice_e2e_against_real_core_modules_is_diagnosable`, `canonical_core_module_artifacts_are_real_components` (packet 24 survivor map) |
+| `for canonical in canonical_stage_refs {` | `478d0a69` | moved | derived `for stage in wit_backed_stages()` with `wit_host_rs.contains(&canonical)` replaces the 15-entry literal rosters |
+| `for slug in canonical_packages {` | `478d0a69` | moved | `for stage in wit_backed_stages() { let slug = stage.wit_dir; ... }` |
+| `if base_z_f64 > plan.height + 1e-6 {` | `e864a1c8` | moved | SyncGrid rewrite: `if (print_z(row) - z).abs() >= Z_EPS as f32 { continue; }` (`layer-planner-default/src/lib.rs`) |
+| `if catchup_height > 1e-6 {` | `e864a1c8` | moved | SyncGrid rewrite: `if (print_z(row) - z).abs() >= Z_EPS as f32 { continue; }` (`layer-planner-default/src/lib.rs`) |
+| `let LayerStageCommit::Infill(infill) = commit else {` | `53a8b3b0` | strengthened | full `assert_eq!(wasm, native)` commit equality with pinned nonempty infill region/path (structural tuple helper deleted) |
+| `let canonical_packages = [` | `478d0a69` | moved | derived `for stage in wit_backed_stages()` with `wit_host_rs.contains(&canonical)` replaces the 15-entry literal rosters |
+| `let canonical_stage_refs = [` | `478d0a69` | moved | derived `for stage in wit_backed_stages()` with `wit_host_rs.contains(&canonical)` replaces the 15-entry literal rosters |
+| `let gcode = slice_fixture("resources/painted_seams.3mf", config);` | `53a8b3b0` | moved | shared `fixture_mesh`/`core_modules_dir` helpers replace the inline loader setup (`painted_fixture_parity_tdd.rs`) |
+| `let mesh = Arc::new(slicer_model_io::load_model(&model_path).expect("model load"));` | `53a8b3b0` | moved | shared `fixture_mesh`/`core_modules_dir` helpers replace the inline loader setup (`painted_fixture_parity_tdd.rs`) |
+| `let model_path = root.join(model);` | `53a8b3b0` | moved | shared `fixture_mesh`/`core_modules_dir` helpers replace the inline loader setup (`painted_fixture_parity_tdd.rs`) |
+| `let native_index = object_zs[i].iter().position(\|oz\| (*oz - z).abs() < 1e-6);` | `e864a1c8` | moved | `.find(\|row\| (global(row) - z).abs() < COINCIDENCE as f32)` in the independent model (`property_tests.rs`) |
+| `let regressed = stderr.contains(&format!("{canonical}/{canonical}.wasm: companion .wasm"))` | `9c6a6bf1` | retired-with-survivor | test retired; survivors `slice_e2e_against_real_core_modules_is_diagnosable`, `canonical_core_module_artifacts_are_real_components` (packet 24 survivor map) |
+| `module_dirs: vec![root.join("modules/core-modules")],` | `53a8b3b0` | moved | shared `fixture_mesh`/`core_modules_dir` helpers replace the inline loader setup (`painted_fixture_parity_tdd.rs`) |
+| `native_arena` | `46ed6f75` | moved | combined `wasm_arena.set_slice(slice.clone())...; native_arena.set_slice(slice)...` |
+| `orca_type_label(&ExtrusionRole::SupportBaseInterface),` | `244131d7` | retired-with-survivor | `emit::tests` twin deleted; survivor crate-root `base_interface_role_maps_to_support_interface_marker` (`crates/slicer-gcode/src/lib.rs`) |
+| `panic!("expected infill commit")` | `53a8b3b0` | strengthened | full `assert_eq!(wasm, native)` commit equality with pinned nonempty infill region/path (structural tuple helper deleted) |
+| `region` | `53a8b3b0` | strengthened | full `assert_eq!(wasm, native)` commit equality with pinned nonempty infill region/path (structural tuple helper deleted) |
+| `support::workspace_root().join("docs/specs/layer-module-preparation-plan.md"),` | `990a83fd` | moved | path repointed to `docs/specs/_OLD/layer-module-preparation-plan.md` (`lightning_oracle_tdd.rs`) |
+| `tm.x.is_some_and(\|x\| (x - wipe_x).abs() < 0.01)` | `244131d7` | strengthened | exact `TravelMove { entity_id: 11, x: Some(...), y: Some(...), ..Default::default() }` equality (was 0.01 tolerance) |
+| `wasm_arena` | `46ed6f75` | moved | combined `wasm_arena.set_slice(slice.clone())...; native_arena.set_slice(slice)...` |
+| `while z <= world_z_max + 1e-6 {` | `4f66ed96` | moved | quantise loop deleted; literal `box_its`/`unit_cube_its` build the box (`transformed_model_world_z_tdd.rs`) |
+| `wit_host_rs.contains(canonical),` | `478d0a69` | moved | derived `for stage in wit_backed_stages()` with `wit_host_rs.contains(&canonical)` replaces the 15-entry literal rosters |
+| `x.abs() < 1_000.0 && y.abs() < 1_000.0,` | `58a41760` | moved | same 1000.0 bound via `MAX_PLAUSIBLE_MM = 1000.0` (`support_preview_tdd.rs`) |
+| `z_after_first >= -1e-4 && (z_after_first % 0.6).abs() < 0.05` | `e864a1c8` | strengthened | per-layer `(z, is_sync_layer, active_regions)` tuple equality replaces the `% 0.6` guard (`test_multi_object_lcm_sync`) |
+| `} else if (last_z[i] - 0.0).abs() < 1e-6 {` | `e864a1c8` | moved | SyncGrid rewrite: `if (print_z(row) - z).abs() >= Z_EPS as f32 { continue; }` (`layer-planner-default/src/lib.rs`) |
+| `} else if (last_z[index] - 0.0_f32).abs() < COINCIDENCE as f32 {` | `e864a1c8` | moved | `(global(row) - z).abs() < COINCIDENCE as f32` row match (`property_tests.rs`) |
+
+### Parity fn verdicts
+
+`target/tqr28-parity-fns-removed.txt` has 1 row; `target/tqr28-parity-fns-base.txt` has 278 rows (authoring-time count).
+
+| removed fn | commit | verdict | evidence |
+|---|---|---|---|
+| `native_dispatch_matches_wasm_structurally` | `53a8b3b0` | strengthened | renamed `native_dispatch_matches_wasm_content`; replaces structural shape equality with full `assert_eq!(wasm, native)` commit equality over a pinned nonempty infill region |
+
