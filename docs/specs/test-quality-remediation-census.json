@@ -306,6 +306,10 @@
     },
     {
       "required": [],
+      "target": "scad_cli_subcommands"
+    },
+    {
+      "required": [],
       "target": "slice_cancel_tdd"
     },
     {
@@ -343,6 +347,10 @@
     {
       "required": [],
       "target": "visual_debug_intermediate_renderer_tdd"
+    },
+    {
+      "required": [],
+      "target": "visual_debug_organic_tree_tdd"
     },
     {
       "required": [],
@@ -1797,6 +1805,14 @@
     {
       "required": [],
       "target": "orca_parity_tdd"
+    },
+    {
+      "required": [],
+      "target": "organic_tree_engine_tdd"
+    },
+    {
+      "required": [],
+      "target": "organic_tree_volumes_tdd"
     },
     {
       "required": [],

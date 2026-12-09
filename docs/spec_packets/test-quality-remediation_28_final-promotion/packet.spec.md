@@ -426,3 +426,21 @@ Before (file at #28 start): **35 members, 368 targets, 63 gated**. After (`cargo
 - **Census reconciliation (exact, both directions).** `target/tqr28-census-pairs.txt` holds the census's 405 `(package, target)` rows. `target/tqr28-runnable-targets.txt` is cargo's own answer for the ceremony's feature set (`cargo test --workspace --features slicer-core/host-algos --no-run --message-format=json`, artifacts with `profile.test` and `kind` containing `test`): 373 rows, and `comm -13` prints nothing, so the census contains every target the ceremony can run — no missing entry. The 373 also matches the ceremony's 373 `Running tests` lines exactly. The 32 census targets that cannot run under that feature set are in `target/tqr28-gated-off.txt`: 25 `property_*`, 4 `scad_*`, and `pnp-cli/integrated_provenance_tdd` (`integrated-classic-perimeters`), `slicer-core/perimeter_spatial_tdd` (`perimeter-spatial-test-support`), `slicer-core/voronoi_panic_regression`. The gated `property_*` rows are the property lane's surface, not a workspace gap.
 - **Property lane** `cargo xtask test --summary --properties --tier routine --with-scad` → `VERDICT: PASS`, exit 0; 93 `test result:` lines, 0 failed. Its own census reports `lane=scad targets=55 status=0`, and `--with-scad` therefore reaches the three `property_testing_scad` targets. Logs: `target/tqr28-property-lane.log`, confirmation re-run `target/tqr28-property-lane-rerun.log`.
 - **Observed flake, no code change.** One intermediate ceremony run failed `cube_4color_gcode_output_tdd::cube_fuzzy_painted_face_jitter_present_on_painted_face_only` (painted-face proxy 12 vs bare-face 12, below the `> 2x` bar). It then passed three consecutive times — alone (2.7 s), the full `executor` binary in parallel (243/243, 63.6 s) and serially (243/243, 115.5 s) — and the final ceremony passed it again. The test, its bins and its threshold are unchanged; the transient is consistent with full-workspace build/test contention rather than a code defect.
+
+### Post-closure: master merge (2026-12-09)
+
+`origin/master` (`898d845c`: T3 workflows, the organic tree engine from `support-generation-remediation_07`, and the scad CLI from ticket 27) merged into the branch as `4f5ace6d`, after this packet closed. Two conflicts were resolved by union:
+
+- `crates/slicer-scheduler/src/lib.rs`: master's `manifest` re-export list is the branch's plus `build_config_schema_json_with_capabilities` and `ConfigSchemaCapabilities`, both present in `manifest.rs:2054` and `manifest.rs:56`.
+- `docs/15_config_keys_reference.md`: kept the branch-side `filament_minimal_purge_on_wipe_tower` row; the key is declared at `wipe-tower.toml:87` and applied at `wipe-tower/src/lib.rs:273`.
+
+The merge adds four test targets, which the plan's "each packet refreshes its own crate keys" rule leaves unowned, so the census was regenerated from `cargo metadata` (AC-7's projection diff is empty; `git diff` shows only these four entries):
+
+| target | added/removed/changed | attribution |
+|---|---|---|
+| `pnp-cli/scad_cli_subcommands` | added | `795f58e0` feat(scad): xtask --scad, capabilities.scad, scad inspect/eval, and fixtures S1-S5 (ticket 27) |
+| `pnp-cli/visual_debug_organic_tree_tdd` | added | `dbaa25f9` feat(tree-support-planner): organic tree engine (support-generation-remediation_07) |
+| `tree-support-planner/organic_tree_engine_tdd` | added | `dbaa25f9` feat(tree-support-planner): organic tree engine (support-generation-remediation_07) |
+| `tree-support-planner/organic_tree_volumes_tdd` | added | `dbaa25f9` feat(tree-support-planner): organic tree engine (support-generation-remediation_07) |
+
+Merged-tree verification (2026-12-09, after `cargo xtask build-guests` rebuilt 68 guests — the merge left fingerprints stale): `cargo clippy --workspace --all-targets -- -D warnings` clean, `check-literals` 0 violations, enforce-mode `check-test-quality` 0 findings, `cargo test -p xtask` **248/248** (the merge added two xtask tests to the 246 above), `build-guests --check` and `sync-agents --check` exit 0, workspace ceremony `VERDICT: PASS` (518 result lines = 377 test targets + 72 lib + 69 doctests; 5,959 passed, 0 failed, 14 ignored) and property lane `VERDICT: PASS` (93 targets, 0 failed; `lane=scad targets=55`). Module `.wasm` artifacts are untracked, so the rebuild left the tree clean.
