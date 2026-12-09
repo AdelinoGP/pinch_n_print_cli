@@ -396,3 +396,15 @@ Before (file at #28 start): **35 members, 368 targets, 63 gated**. After (`cargo
 | `tree-support/support_line_width_config_schema_tdd` | added | `f2e04727` feat(wayfinder): ticket 36 â€” declare support_line_width on both renderers, align auto to canonical |
 | `slicer-core/algo_lightning_tdd` (host-algos) | removed | `ea7f5cb4` packet(layer-module-preparation_08) lightning-migration |
 | `slicer-core/arachne_stitch_chain_junctions_t_to_fix` | removed | `5a6f6afe` fix(arachne): port canonical connectJunctions (retired by the fix that replaced it) |
+
+### Steps 3-5: scope, R1 extension, enforce flip
+
+- **Scope.** `collect_enforced_files` now walks every `modules/core-modules/<module>/` tree (skipping any directory named `target`) and `xtask/src`; `vendor/**` and `crates/*/test-guests/**` stay out. The body of `run` moved into `scan_violations` (`None` = zero-file scan); `run`'s observable behaviour is unchanged, including the zero-file guard in report mode.
+- **New self-tests.** `scans_core_module_src_and_wit_guest_trees`, `scans_xtask_src_tree`, `does_not_scan_vendor_tree` (count assertions from Step 3, exit-code assertions restored at Step 5) and `enforce_mode_fails_on_unwaived_finding_and_report_mode_does_not` (Step 5). xtask roster: 242 → 246 tests.
+- **AC-2** `cargo test -p xtask -- --exact check_test_quality::tests::enforce_mode_fails_on_unwaived_finding_and_report_mode_does_not` → `1 passed`.
+- **AC-3** `cargo test -p xtask -- check_test_quality::tests::scans_ check_test_quality::tests::does_not_scan_vendor_tree` → `3 passed`.
+- **AC-4** `cargo test -p xtask -- assert_eq_` → `2 passed`; full report `0 finding(s)`. Step 4 landed early with packet #18 (`6ca1130e`), so it was verified, not re-implemented.
+- **AC-5** `cargo xtask check-test-quality` exit 0, last line `check-test-quality: 0 finding(s) in 0 file(s) [enforce mode]`. `cargo xtask check-test-quality --report modules/core-modules xtask/src` exit 0 with `0 finding(s)`. The widened `xtask/src` tree is additionally proved by `cargo xtask check-test-quality --report xtask/src` exit 0: before this packet that filter hit the zero-file guard.
+- **AC-6** `// test-quality:` counts rose exactly 7 over the Step 0 baseline: `xtask/src/properties/executor.rs` 2 → 6, `xtask/src/test.rs` 0 → 3. Every `thread::sleep` in both files carries a waiver on its own or the preceding line (the two pre-existing 60 s fixture waivers are unchanged). `cargo xtask check-test-quality --report xtask/src` exit 0, `0 finding(s)`.
+- **AC-N1** One-line scratch `crates/slicer-schema/tests/tqr28_scratch.rs` (`#[test] fn scratch() { assert!(true); }`): `cargo xtask check-test-quality` exit 1 and printed `crates/slicer-schema/tests/tqr28_scratch.rs:1: R1 assert!(true)`. Deleted (never committed); the gate returned exit 0 with `0 finding(s) [enforce mode]`.
+- **AC-N2** `cargo xtask check-test-quality --report vendor` exit 1 through the zero-file guard (`scan collected zero files ... path filters vendor`), not `0 finding(s)`.

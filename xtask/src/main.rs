@@ -55,9 +55,9 @@ SUBCOMMANDS:
     check-literals --report Report watched-type literal violations without failing.
     check-literals [PATHS...]  Restrict literal checking to workspace-relative paths.
     check-test-quality      False-green gate over test code (R1–R8, docs/22).
-                            Report mode until the remediation program's final
-                            wave flips enforce mode (ADR-0065); `--report`
-                            forces exit 0 regardless. [PATHS...] restrict scope.
+                            Enforce mode: exit 1 on unwaived findings
+                            (ADR-0065); `--report` forces exit 0.
+                            [PATHS...] restrict scope.
     gen-config-docs           Regenerate the generated tables in docs/15 from manifests + host-keys.toml.
     gen-config-docs --check   Exit 1 if doc 15's generated tables are stale.
     dist                  Build pnp_cli + core-module WASMs and stage them under

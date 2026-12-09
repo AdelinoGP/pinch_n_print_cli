@@ -1,12 +1,14 @@
 //! `cargo xtask check-test-quality` — the false-green gate of `docs/22_test_quality.md`.
 //!
-//! Flags the mechanically detectable false-green test patterns (R1–R8) over the
-//! same file scope as `check_literals`: crate `tests/`/`benches/` whole-file and
-//! crate `src/` inline `#[cfg(test)]` modules. A legitimate weak form is
-//! exempted by an inline `// test-quality: <reason>` waiver whose reason names
-//! the protected surface, contract, or gate. Ships in report mode; enforce mode
-//! is switched on by the remediation program's final wave (ADR-0065) via
-//! `TEST_QUALITY_ENFORCED` in `xtask/src/test.rs`.
+//! Flags the mechanically detectable false-green test patterns (R1–R8) over
+//! whole-file scopes: crate `tests/`, `benches/` and `src/` (the last scanned
+//! whole-file, not just its inline `#[cfg(test)]` modules), every
+//! `modules/core-modules/<module>/` tree, and `xtask/src/`. `vendor/**` and
+//! `crates/*/test-guests/**` are excluded: the former is third-party source and
+//! the latter holds no `#[test]` fn or `#[cfg(test)]` module. A legitimate weak
+//! form is exempted by an inline `// test-quality: <reason>` waiver whose reason
+//! names the protected surface, contract, or gate. Enforce mode (ADR-0065):
+//! any finding fails the command; `--report` downgrades findings to exit 0.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -27,9 +29,9 @@ pub(crate) struct Violation {
     detail: String,
 }
 
-/// Single promotion point for enforce mode (ADR-0065). The remediation
-/// program's final wave flips this to `true`.
-pub(crate) const TEST_QUALITY_ENFORCED: bool = false;
+/// Single promotion point for enforce mode (ADR-0065), flipped by the
+/// remediation program's final wave (row #28).
+pub(crate) const TEST_QUALITY_ENFORCED: bool = true;
 
 /// Waiver marker. A line containing `// test-quality: <non-empty reason>`
 /// waives a violation on the line itself or the preceding line, mirroring
@@ -458,14 +460,20 @@ fn matches_filter(relative: &Path, filter: &str) -> bool {
     relative == filter || relative.starts_with(&(filter + "/"))
 }
 
-/// Same scope as `check_literals::collect_enforced_files`.
+/// Whole-file scope: crate `tests/`, `benches/` and `src/`, every
+/// `modules/core-modules/<module>/` tree (skipping `target/`), and `xtask/src/`.
+/// `vendor/**` and `crates/*/test-guests/**` are deliberately outside.
 fn collect_enforced_files(ws: &Path, filters: &[String]) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let mut collect_scope = |root: PathBuf| {
         if !root.is_dir() {
             return;
         }
-        for entry in WalkDir::new(root).into_iter().filter_map(Result::ok) {
+        for entry in WalkDir::new(root)
+            .into_iter()
+            .filter_entry(|entry| entry.file_name() != std::ffi::OsStr::new("target"))
+            .filter_map(Result::ok)
+        {
             let path = entry.path();
             if !entry.file_type().is_file()
                 || path.extension().and_then(|ext| ext.to_str()) != Some("rs")
@@ -496,9 +504,11 @@ fn collect_enforced_files(ws: &Path, filters: &[String]) -> Vec<PathBuf> {
     let modules = ws.join("modules/core-modules");
     if let Ok(entries) = fs::read_dir(modules) {
         for entry in entries.flatten() {
-            collect_scope(entry.path().join("tests"));
+            collect_scope(entry.path());
         }
     }
+
+    collect_scope(ws.join("xtask/src"));
 
     files.sort_by_key(|p| normalized_path(p));
     files
@@ -547,9 +557,29 @@ fn scan_source(file_label: &str, src: &str) -> Vec<Violation> {
     visitor.violations
 }
 
-pub(crate) fn run(ws: &Path, report: bool, path_filters: &[String]) -> i32 {
+/// Scan every collected file. `None` means the scan collected zero files: a
+/// poisoned workspace root or a path filter that matches nothing. The caller
+/// turns that into the loud zero-file error; it is never a green result.
+fn scan_violations(ws: &Path, path_filters: &[String]) -> Option<Vec<Violation>> {
     let files = collect_enforced_files(ws, path_filters);
     if files.is_empty() {
+        return None;
+    }
+    let mut violations = Vec::new();
+    for path in &files {
+        let relative = path.strip_prefix(ws).unwrap_or(path);
+        let label = normalized_path(relative);
+        match fs::read_to_string(path) {
+            Ok(source) => violations.extend(scan_source(&label, &source)),
+            Err(error) => eprintln!("xtask: cannot read {}: {error}", label),
+        }
+    }
+    violations.sort_by(|l, r| l.file.cmp(&r.file).then(l.line.cmp(&r.line)));
+    Some(violations)
+}
+
+pub(crate) fn run(ws: &Path, report: bool, path_filters: &[String]) -> i32 {
+    let Some(violations) = scan_violations(ws, path_filters) else {
         // A scan that saw nothing proves nothing; exit 0 here would be the
         // false green of a poisoned workspace root (perf-vs-orca ticket 71).
         // This guard fires in report mode too: report mode downgrades real
@@ -567,17 +597,7 @@ pub(crate) fn run(ws: &Path, report: bool, path_filters: &[String]) -> i32 {
             ws.display()
         );
         return 1;
-    }
-    let mut violations = Vec::new();
-    for path in &files {
-        let relative = path.strip_prefix(ws).unwrap_or(path);
-        let label = normalized_path(relative);
-        match fs::read_to_string(path) {
-            Ok(source) => violations.extend(scan_source(&label, &source)),
-            Err(error) => eprintln!("xtask: cannot read {}: {error}", label),
-        }
-    }
-    violations.sort_by(|l, r| l.file.cmp(&r.file).then(l.line.cmp(&r.line)));
+    };
     for violation in &violations {
         println!(
             "{}:{}: {} {}",
@@ -609,10 +629,10 @@ pub(crate) fn run(ws: &Path, report: bool, path_filters: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use super::{matches_filter, run, scan_source};
+    use super::{matches_filter, run, scan_source, scan_violations};
 
     struct TempDir(PathBuf);
 
@@ -649,6 +669,15 @@ mod tests {
         temp
     }
 
+    /// Write one unwaived `assert!(true)` at a workspace-relative path, creating
+    /// the parent directories the scope walk needs.
+    fn write_unwaived_assert(ws: &Path, relative: &str) {
+        let path = ws.join(relative);
+        fs::create_dir_all(path.parent().expect("fixture has a parent"))
+            .expect("create fixture directory");
+        fs::write(path, "#[test]\nfn scratch() { assert!(true); }\n").expect("write fixture");
+    }
+
     #[test]
     fn refuses_to_pass_when_enforced_scan_is_empty_even_in_report_mode() {
         // No crates/ tree at all: the pre-guard behavior was exit 0 with
@@ -668,6 +697,65 @@ mod tests {
     fn minimal_clean_workspace_still_passes() {
         let temp = minimal_clean_workspace();
         assert_eq!(run(&temp.0, false, &[]), 0);
+    }
+
+    #[test]
+    fn scans_core_module_src_and_wit_guest_trees() {
+        let temp = minimal_clean_workspace();
+        write_unwaived_assert(&temp.0, "modules/core-modules/demo/src/lib.rs");
+        write_unwaived_assert(&temp.0, "modules/core-modules/demo/wit-guest/src/lib.rs");
+
+        let violations = scan_violations(&temp.0, &[]).expect("scope must collect files");
+        assert_eq!(
+            violations.len(),
+            2,
+            "module src and wit-guest trees must both be scanned: {violations:?}"
+        );
+        assert_eq!(run(&temp.0, false, &[]), 1);
+    }
+
+    #[test]
+    fn scans_xtask_src_tree() {
+        let temp = minimal_clean_workspace();
+        write_unwaived_assert(&temp.0, "xtask/src/demo.rs");
+
+        let violations = scan_violations(&temp.0, &[]).expect("scope must collect files");
+        assert_eq!(
+            violations.len(),
+            1,
+            "xtask/src must be scanned: {violations:?}"
+        );
+        assert_eq!(run(&temp.0, false, &[]), 1);
+    }
+
+    #[test]
+    fn does_not_scan_vendor_tree() {
+        let temp = minimal_clean_workspace();
+        write_unwaived_assert(&temp.0, "vendor/demo/src/lib.rs");
+
+        let violations = scan_violations(&temp.0, &[]).expect("clean fixture must be collected");
+        assert!(
+            violations.is_empty(),
+            "vendor/** is outside the gate's scope: {violations:?}"
+        );
+        assert_eq!(run(&temp.0, false, &[]), 0);
+    }
+
+    #[test]
+    fn enforce_mode_fails_on_unwaived_finding_and_report_mode_does_not() {
+        let temp = minimal_clean_workspace();
+        write_unwaived_assert(&temp.0, "crates/demo/tests/scratch.rs");
+
+        assert_eq!(
+            run(&temp.0, false, &[]),
+            1,
+            "enforce mode must fail on an unwaived finding"
+        );
+        assert_eq!(
+            run(&temp.0, true, &[]),
+            0,
+            "report mode must downgrade the same finding to exit 0"
+        );
     }
 
     #[test]

@@ -545,6 +545,7 @@ fn supervise(cmd: &mut Command, timeout_ms: u64) -> io::Result<ChildOutput> {
         {
             let delay = TEST_ASSIGN_DELAY_MS.with(std::cell::Cell::get);
             if delay > 0 {
+                // test-quality: TEST_ASSIGN_DELAY_MS is a #[cfg(test)] fault-injection seam in the property supervisor.
                 std::thread::sleep(Duration::from_millis(delay));
             }
         }
@@ -581,6 +582,7 @@ fn supervise(cmd: &mut Command, timeout_ms: u64) -> io::Result<ChildOutput> {
             let status = child.wait()?;
             break status.code();
         }
+        // test-quality: production child-process poll loop in the property supervisor, not a test timing guard.
         std::thread::sleep(Duration::from_millis(25));
     };
     if timed_out {
@@ -1608,6 +1610,7 @@ mod tests {
             println!("XTASK_PROPERTY_DESCENDANT_PID {}", child.id());
             // Stay alive while the supervisor assigns this controller, then
             // exit abnormally. The descendant was created before assignment.
+            // test-quality: property_child_fixture subprocess lifetime; the child exits immediately after.
             std::thread::sleep(Duration::from_secs(1));
             std::process::exit(9);
         }
@@ -2165,6 +2168,7 @@ mod tests {
             if Instant::now() >= deadline {
                 return Ok(false);
             }
+            // test-quality: descendant_gone deadline polling of an external process (test helper).
             std::thread::sleep(Duration::from_millis(100));
         }
     }
