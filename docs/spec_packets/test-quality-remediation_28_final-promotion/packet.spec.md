@@ -348,3 +348,51 @@ Command set from `implementation-plan.md` Step 1. Non-vacuity: `target/tqr28-par
 |---|---|---|---|
 | `native_dispatch_matches_wasm_structurally` | `53a8b3b0` | strengthened | renamed `native_dispatch_matches_wasm_content`; replaces structural shape equality with full `assert_eq!(wasm, native)` commit equality over a pinned nonempty infill region |
 
+### Step 2 census reconciliation
+
+Before (file at #28 start): **35 members, 368 targets, 63 gated**. After (`cargo metadata` projection): **37 members, 405 targets, 74 gated**. The pre-#28 file already carried the per-crate refreshes written by rows #15–#27, so the remaining delta is the program-level drift: 39 added targets, 2 removed, 0 changed. `N = $(rg -c '^[<>]' target/tqr28-census-delta.txt) = 41`; `rows_added + rows_removed + 2*rows_changed = 39 + 2 + 0 = 41`, satisfying AC-8.
+
+
+| target | added/removed/changed | attribution |
+|---|---|---|
+| `arachne-perimeters/min_bead_width_default_tdd` | added | `524ccccf` fix(arachne): default min_bead_width to canonical 85% of the nozzle |
+| `arachne-perimeters/min_feature_size_config_tdd` | added | `e8935174` test: cover Arachne min feature size percent |
+| `machine-gcode-emit/flush_keys_config_schema_tdd` | added | `a21e70ee` feat(wayfinder): tickets 47/50 -- P40 flush placeholders + P43 manual filament change |
+| `machine-gcode-emit/manual_filament_change_config_schema_tdd` | added | `a21e70ee` feat(wayfinder): tickets 47/50 -- P40 flush placeholders + P43 manual filament change |
+| `machine-gcode-emit/pressure_advance_config_schema_tdd` | added | `6ab3ee66` feat(wayfinder): ticket 42 -- P35 static pressure advance live on host emitter, four adaptive keys returned to queue |
+| `overhang-classifier-default/property_overhang_speed` (property_testing) | added | `b630c7b9` test(proptest-openrscad_16): I/O, G-code and module-kernel properties |
+| `seam-placer/seam_placer_ac_n2_regression_tdd` | added | `4badb776` test(proptest-openrscad_15): layer, seam and path-ordering properties |
+| `seam-placer/staggered_inner_seams_tdd` | added | `b6df1a6b` feat(seam-placer): support staggered inner seams |
+| `slicer-config/automatic_value_expansion_tdd` | added | `d9846cef` config-scope-resolution-04: automatic-value-expansion (TASK-565) |
+| `slicer-config/layer_range_scope_tdd` | added | `49859f72` config-scope-resolution-09: layer-range scope (TASK-570 implemented) |
+| `slicer-config/registry_assembly_tdd` | added | `063e04eb` feat(config): assemble the four-channel config schema registry (packet 01) |
+| `slicer-config/registry_census_tdd` | added | `063e04eb` feat(config): assemble the four-channel config schema registry (packet 01) |
+| `slicer-config/resolution_floor_clamp_tdd` | added | `0dfbfe25` perf(perimeters): port OrcaSlicer slicing-time contour simplification (ticket 81) |
+| `slicer-config/resolved_config_view_tdd` | added | `2be6f001` config-scope-resolution-06: resolved-config-view (TASK-567 implemented) |
+| `slicer-config/resolver_validation_tdd` | added | `06958e77` Fix config resolution, SDK parity, and finalization review findings |
+| `slicer-config/scope_eligibility_tdd` | added | `e13647b6` config-scope-resolution-07: scope-eligibility (TASK-568 implemented) |
+| `slicer-config/scope_resolution_tdd` | added | `c4d4407d` config-scope-resolution-05: scope-resolution-module (TASK-566 implemented) |
+| `slicer-config/typed_scope_ingestion_tdd` | added | `50320467` config-scope-resolution-03: typed-scope-ingestion (TASK-564) |
+| `slicer-core/arachne_connect_junctions_tdd` | added | `5a6f6afe` fix(arachne): port canonical connectJunctions and close loops at stitch time |
+| `slicer-core/arachne_transition_filter` | added | `0543628e` fix(arachne): port canonical beading propagation and filterTransitionMids |
+| `slicer-core/arachne_wall_continuity` | added | `5a6f6afe` fix(arachne): port canonical connectJunctions and close loops at stitch time |
+| `slicer-core/offset_edge_decimation_tdd` | added | `9c3125d5` perf(core): port canonical pre-offset edge decimation into polygon_ops (t169) |
+| `slicer-core/opening_emptiness_tdd` | added | `b56f429a` perf(classic-perimeters): narrow-island opening-emptiness short-circuit (ticket 19) |
+| `slicer-core/perimeter_spatial_tdd` (host-algos,perimeter-spatial-test-support) | added | `52b96334` feat(perimeter): exact per-region spatial queries for Classic/Arachne (packet 254) |
+| `slicer-core/polygon_ops_clip_batched_tdd` | added | `3175725b` perf(infill-linker): batch one clip engine + execute per invocation (ticket 65) |
+| `slicer-core/property_arachne` (host-algos,property_testing) | added | `9ca912be` wip(proptest-openrscad_10_pbt-arachne): beading property and widening gate |
+| `slicer-core/property_arachne_contracts` (host-algos,property_testing) | added | `9ca912be` wip(proptest-openrscad_10_pbt-arachne): beading property and widening gate |
+| `slicer-core/property_geometry` (property_testing) | added | `cd3d55ef` test(proptest-openrscad_09): geometry, mesh and scripted properties with independent oracles |
+| `slicer-core/property_geometry_controls` (property_testing) | added | `cd3d55ef` test(proptest-openrscad_09): geometry, mesh and scripted properties with independent oracles |
+| `slicer-core/property_geometry_scad` (property_testing_scad) | added | `cd3d55ef` test(proptest-openrscad_09): geometry, mesh and scripted properties with independent oracles |
+| `slicer-core/property_prepass` (host-algos,property_testing) | added | `ee209189` proptest-openrscad_11_pbt-prepass: independent pre-pass properties |
+| `slicer-core/property_prepass_controls` (host-algos,property_testing) | added | `ee209189` proptest-openrscad_11_pbt-prepass: independent pre-pass properties |
+| `slicer-core/shell_classification_exact_accel_tdd` (host-algos) | added | `e6634152` perf(shell-classification): exact ShellClassification acceleration (t184) |
+| `slicer-scad/scad_adapter_contracts` (openrscad) | added | `62f09fb2` wip(proptest-openrscad_03_scad-adapter): verified adapter, engine pin and docs; AC-6 lane execution and packet closure open |
+| `slicer-scad/scad_feature_contract` | added | `62f09fb2` wip(proptest-openrscad_03_scad-adapter): verified adapter, engine pin and docs; AC-6 lane execution and packet closure open |
+| `slicer-scad/scad_process_limits` (openrscad) | added | `62f09fb2` wip(proptest-openrscad_03_scad-adapter): verified adapter, engine pin and docs; AC-6 lane execution and packet closure open |
+| `support-surface-ironing/support_ironing_config_schema_tdd` | added | `951b7ef1` fix: use canonical support ironing gate |
+| `traditional-support/support_line_width_config_schema_tdd` | added | `f2e04727` feat(wayfinder): ticket 36 â€” declare support_line_width on both renderers, align auto to canonical |
+| `tree-support/support_line_width_config_schema_tdd` | added | `f2e04727` feat(wayfinder): ticket 36 â€” declare support_line_width on both renderers, align auto to canonical |
+| `slicer-core/algo_lightning_tdd` (host-algos) | removed | `ea7f5cb4` packet(layer-module-preparation_08) lightning-migration |
+| `slicer-core/arachne_stitch_chain_junctions_t_to_fix` | removed | `5a6f6afe` fix(arachne): port canonical connectJunctions (retired by the fix that replaced it) |
