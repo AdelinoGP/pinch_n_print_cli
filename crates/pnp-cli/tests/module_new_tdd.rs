@@ -4,8 +4,9 @@
 //! in a temporary directory and verifying the generated file structure.
 //!
 //! Template-vs-compiled distinction: these tests check the text and structure
-//! the scaffold writes. No test compiles a scaffold, so a green run does not
-//! prove the emitted crate builds.
+//! the scaffold writes; they do not compile it. The compile check belongs to
+//! `module_new_scaffold_compile_tdd`, which builds one scaffold per `STAGES`
+//! row (including the generated test targets) in a temporary workspace.
 
 use std::fs;
 use tempfile::TempDir;
@@ -35,8 +36,12 @@ fn default_stage_creates_correct_structure() {
 fn default_stage_cargo_toml_has_cdylib() {
     let tmp = run_new("my-infill", "Layer::Infill").unwrap();
     let cargo = fs::read_to_string(tmp.path().join("my-infill/Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"crate-type = ["cdylib"]"#));
+    // `rlib` is required for the generated `tests/basic.rs` to import the
+    // crate; the manifest must keep both artifacts.
+    assert!(cargo.contains(r#"crate-type = ["cdylib", "rlib"]"#));
     assert!(cargo.contains("slicer-sdk"));
+    assert!(cargo.contains(r#"slicer-schema = { path = "../../crates/slicer-schema" }"#));
+    assert!(cargo.contains(r#"slicer-ir = { path = "../../crates/slicer-ir" }"#));
     assert!(
         cargo.contains(r#"slicer-sdk = { path = "../../crates/slicer-sdk", features = ["test"] }"#)
     );

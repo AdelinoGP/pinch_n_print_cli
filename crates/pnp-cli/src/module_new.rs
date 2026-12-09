@@ -192,10 +192,20 @@ edition = "2021"
 
 [lib]
 name = "{underscore_name}"
-crate-type = ["cdylib"]
+# `rlib` is what lets the generated `tests/basic.rs` integration test import
+# the crate; `cdylib` is the wasm component artifact the module ships.
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 slicer-sdk = {{ path = "../../crates/slicer-sdk" }}
+slicer-schema = {{ path = "../../crates/slicer-schema" }}
+slicer-ir = {{ path = "../../crates/slicer-ir" }}
+
+# Required by the `#[slicer_module]` macro's wasm32-only component export
+# glue. On native builds the emitted `wit_bindgen::generate!` call is gated
+# behind `#[cfg(target_arch = "wasm32")]` and never expanded.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen = "0.60.0"
 
 [dev-dependencies]
 slicer-sdk = {{ path = "../../crates/slicer-sdk", features = ["test"] }}
@@ -367,10 +377,11 @@ fn trait_info_for_stage(stage: &str) -> (&'static str, &'static str, &'static st
 /// The full method signature, keyed by stage id.
 fn stage_fn_signature(stage: &str) -> &'static str {
     match stage {
-        "Layer::Infill" => "fn run_infill(\n        &self,\n        _layer_index: u32,\n        _regions: &[SliceRegionView],\n        _output: &mut InfillOutputBuilder,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
+        "Layer::AnchoredEvents" => "fn run_anchored_events(\n        &self,\n        _layer_index: u32,\n        _regions: &[SliceRegionView],\n        _collection: &mut LayerCollectionBuilder,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
+        "Layer::Infill" => "fn run_infill(\n        &self,\n        _layer_index: u32,\n        _regions: &[SliceRegionView],\n        _paint: &PaintRegionLayerView,\n        _output: &mut InfillOutputBuilder,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
         "Layer::Perimeters" => "fn run_perimeters(\n        &self,\n        _layer_index: u32,\n        _regions: &[SliceRegionView],\n        _paint: &PaintRegionLayerView,\n        _output: &mut PerimeterOutputBuilder,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
         "Layer::PerimetersPostProcess" => "fn run_wall_postprocess(\n        &self,\n        _layer_index: u32,\n        _regions: &[PerimeterRegionView],\n        _output: &mut PerimeterOutputBuilder,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
-        "Layer::InfillPostProcess" => "fn run_infill_postprocess(\n        &self,\n        _layer_index: u32,\n        _regions: &[PerimeterRegionView],\n        _output: &mut InfillOutputBuilder,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
+        "Layer::InfillPostProcess" => "fn run_infill_postprocess(\n        &self,\n        _layer_index: u32,\n        _regions: &[PerimeterRegionView],\n        _prior_infill: &[InfillRegion],\n        _output: &mut InfillOutputBuilder,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
         "Layer::SlicePostProcess" => "fn run_slice_postprocess(\n        &self,\n        _layer_index: u32,\n        _regions: &[SliceRegionView],\n        _paint: &PaintRegionLayerView,\n        _output: &mut SlicePostprocessBuilder,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
         "Layer::Support" => "fn run_support(\n        &self,\n        _layer_index: u32,\n        _regions: &[SliceRegionView],\n        _paint: &PaintRegionLayerView,\n        _output: &mut SupportOutputBuilder,\n        _collection: &mut LayerCollectionBuilder,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
         "Layer::SupportPostProcess" => "fn run_support_postprocess(\n        &self,\n        _layer_index: u32,\n        _regions: &[SliceRegionView],\n        _output: &mut SupportOutputBuilder,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
@@ -378,8 +389,10 @@ fn stage_fn_signature(stage: &str) -> &'static str {
         "PrePass::MeshAnalysis" => "fn run_mesh_analysis(\n        &self,\n        _objects: &[ObjectId],\n        _output: &mut MeshAnalysisOutput,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
         "PrePass::LayerPlanning" => "fn run_layer_planning(\n        &self,\n        _objects: &[slicer_sdk::traits::LayerPlanningObject],\n        _output: &mut LayerPlanOutput,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
         "PrePass::PaintSegmentation" => "fn run_paint_segmentation(\n        &self,\n        _objects: &[PaintSegmentationObjectView],\n        _output: &mut PaintSegmentationOutput,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
+        "PrePass::SeamPlanning" => "fn run_seam_planning(\n        &self,\n        _objects: &[MeshObjectView],\n        _layer_plan: &LayerPlanView,\n        _output: &mut SeamPlanningOutput,\n        _config: &ConfigView,\n        _region_input: &SeamPlanningView,\n    ) -> Result<(), ModuleError>",
+        "PrePass::SupportGeometry" => "fn run_support_geometry(\n        &self,\n        _objects: &[MeshObjectView],\n        _layer_plan: &LayerPlanView,\n        _region_segmentation: &RegionSegmentationView,\n        _support_geometry: &SupportGeometryView,\n        _output: &mut SupportGeometryOutput,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
         "PostPass::LayerFinalization" => "fn run_finalization(\n        &self,\n        _layers: &[LayerCollectionView],\n        _output: &mut FinalizationOutputBuilder,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
-        "PostPass::GCodePostProcess" => "fn run_gcode_postprocess(\n        &self,\n        _commands: &[GcodeCommandView],\n        _output: &mut GcodeOutputBuilder,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
+        "PostPass::GCodePostProcess" => "fn run_gcode_postprocess(\n        &self,\n        _commands: &[GcodeCommand],\n        _output: &mut GcodeOutputBuilder,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
         "PostPass::TextPostProcess" => "fn run_text_postprocess(\n        &self,\n        gcode_text: &str,\n        _config: &ConfigView,\n    ) -> Result<String, ModuleError>",
         _ => "fn run(&self) -> Result<(), ModuleError>",
     }
@@ -439,9 +452,10 @@ fn generate_fixture_json() -> String {
 #[cfg(test)]
 mod tests {
     //! Template-vs-compiled distinction: the tests below that touch a generated
-    //! file check the *text* the `generate_*` helpers emit. No test compiles a
-    //! scaffold, so a green run proves the templates say what this file
-    //! expects — not that the emitted crate builds.
+    //! file check the *text* the `generate_*` helpers emit. They do not compile
+    //! a scaffold; `tests/module_new_scaffold_compile_tdd.rs` owns that check,
+    //! so a green run here proves the templates say what this file expects, and
+    //! that target proves the emitted crates and their generated tests build.
     use super::*;
 
     #[test]
@@ -500,8 +514,12 @@ mod tests {
         let toml = generate_cargo_toml("my-infill");
         assert!(toml.contains(r#"name = "my-infill""#));
         assert!(toml.contains(r#"name = "my_infill""#));
-        assert!(toml.contains(r#"crate-type = ["cdylib"]"#));
+        assert!(toml.contains(r#"crate-type = ["cdylib", "rlib"]"#));
         assert!(toml.contains("slicer-sdk"));
+        assert!(toml.contains(r#"slicer-schema = { path = "../../crates/slicer-schema" }"#));
+        assert!(toml.contains(r#"slicer-ir = { path = "../../crates/slicer-ir" }"#));
+        assert!(toml.contains(r#"wit-bindgen = "0.60.0""#));
+        assert!(toml.contains(r#"[target.'cfg(target_arch = "wasm32")'.dependencies]"#));
         assert!(toml
             .contains(r#"slicer-sdk = { path = "../../crates/slicer-sdk", features = ["test"] }"#));
     }
@@ -760,23 +778,10 @@ mod tests {
         }
     }
 
-    /// Stage ids that `stage_fn_signature` does not arm, so `generate_lib_rs`
-    /// falls through to `fn run(&self)`. This is a scaffold defect witnessed
-    /// (not fixed) by `scaffold_fallthrough_stages_defect_witness`; shrink the
-    /// set when the fix lands.
-    const SCAFFOLD_FALLTHROUGH_STAGES: [&str; 3] = [
-        "Layer::AnchoredEvents",
-        "PrePass::SeamPlanning",
-        "PrePass::SupportGeometry",
-    ];
-
     // test-quality: generated-source template check — template text is the product; does not prove the scaffold compiles
     #[test]
     fn generated_lib_rs_stage_method_matches_shared_schema() {
         for spec in STAGES {
-            if SCAFFOLD_FALLTHROUGH_STAGES.contains(&spec.stage_id) {
-                continue;
-            }
             let lib = generate_lib_rs("test-mod", spec.stage_id);
             let expected_method = format!("fn {}(", spec.method);
             assert!(
@@ -787,24 +792,21 @@ mod tests {
         }
     }
 
-    // test-quality: defect witness — stage_fn_signature fall-through to fn run(&self) (crates/pnp-cli/src/module_new.rs)
+    // test-quality: defect witness — a STAGES id with no stage_fn_signature arm falls through to fn run(&self) (crates/pnp-cli/src/module_new.rs)
     #[test]
     fn scaffold_fallthrough_stages_defect_witness() {
-        let mut missing: Vec<&str> = Vec::new();
-        for spec in STAGES {
-            let lib = generate_lib_rs("test-mod", spec.stage_id);
-            if !lib.contains(&format!("fn {}(", spec.method)) {
-                missing.push(spec.stage_id);
-            }
-        }
-        missing.sort_unstable();
-        let mut expected = SCAFFOLD_FALLTHROUGH_STAGES;
-        expected.sort_unstable();
-        assert_eq!(
-            missing.as_slice(),
-            expected.as_slice(),
-            "defect fixed — shrink set, update §7 gap; or the fall-through set changed: \
-             expected {SCAFFOLD_FALLTHROUGH_STAGES:?}, got {missing:?}"
+        let missing: Vec<&str> = STAGES
+            .iter()
+            .filter(|spec| {
+                !generate_lib_rs("test-mod", spec.stage_id)
+                    .contains(&format!("fn {}(", spec.method))
+            })
+            .map(|spec| spec.stage_id)
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "stage(s) fell through to `fn run(&self)` instead of their SDK trait method; add a \
+             `stage_fn_signature` arm for: {missing:?}"
         );
     }
 

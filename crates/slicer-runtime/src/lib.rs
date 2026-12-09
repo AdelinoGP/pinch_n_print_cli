@@ -8,6 +8,7 @@ pub mod anchored_rows;
 pub mod blackboard;
 /// Builtin pipeline step producers.
 pub mod builtins;
+pub mod capture_observability;
 pub mod diagnose;
 pub mod instrumentation;
 pub mod layer_executor;
@@ -155,6 +156,7 @@ pub use layer_executor::{
 };
 // Typed tap capture (packet 158): request-gated, post-commit IR capture at
 // the executor boundary, consumed by `pnp-cli`'s visual-debug command.
+pub use capture_observability::capture_invocations;
 pub use layer_executor::{
     execute_captured_stages, CaptureExecutionError, CaptureOutput, CaptureRequest, CapturedIr,
     LayerExpansion, StageCapture, PREPARATION_PROJECTION_SCHEMA_VERSION, SUPPORTED_TAP_STAGE_IDS,

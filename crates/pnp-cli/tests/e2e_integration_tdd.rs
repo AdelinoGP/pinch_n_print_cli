@@ -314,6 +314,44 @@ fn e2e_model_load_error() {
 }
 
 // ---------------------------------------------------------------------------
+// Test 3b: Existing but unparseable model → loader error through the CLI
+// ---------------------------------------------------------------------------
+#[test]
+fn e2e_model_parse_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let model = tmp.path().join("corrupt.stl");
+    let config = layer_height_config(tmp.path());
+    let output_path = tmp.path().join("out.gcode");
+    // The file exists, so `Cmd::Slice`'s existence preflight passes; the bytes
+    // are not a valid STL, so `load_model` fails and `main` maps that to exit 1.
+    // This is the CLI-level twin of `nonexistent_file_error`, which only covers
+    // `ModelLoadError::Io`.
+    std::fs::write(&model, b"this is not an STL file").unwrap();
+
+    let output = slice_cli(&model, &config, &output_path);
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "an unparseable model must exit 1; stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("error: failed to load model"),
+        "stderr must carry main's loader-error mapping, got: {stderr}"
+    );
+    assert!(
+        stderr.contains("corrupt.stl"),
+        "stderr must name the unparseable model, got: {stderr}"
+    );
+    assert!(
+        !output_path.exists(),
+        "a failed slice must not create the output file"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Test 4: Unsupported format → model load error
 // ---------------------------------------------------------------------------
 #[test]

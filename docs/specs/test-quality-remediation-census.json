@@ -1,6 +1,10 @@
 {
   "pnp-cli": [
     {
+      "target": "capture_off_observable_tdd",
+      "required": []
+    },
+    {
       "target": "cli_tdd",
       "required": []
     },
@@ -32,6 +36,10 @@
     },
     {
       "target": "m73_progress_tdd",
+      "required": []
+    },
+    {
+      "target": "module_new_scaffold_compile_tdd",
       "required": []
     },
     {

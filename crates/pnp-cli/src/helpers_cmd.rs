@@ -2,7 +2,7 @@
 //!
 //! These wrap the library entry points in `slicer-helpers` with on-disk mesh
 //! I/O, exit-code mapping, and optional JSON-Lines stats events on stderr per
-//! `docs/13_slicer_helpers_crate.md` Â§Integration.
+//! `docs/13_slicer_helpers_crate.md` §Integration.
 
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -75,7 +75,7 @@ impl ScadImportOptions {
 }
 
 /// Run the `repair` subcommand. Returns the process exit code per
-/// `docs/13_slicer_helpers_crate.md` Â§Repair exit-code table.
+/// `docs/13_slicer_helpers_crate.md` §Repair exit-code table.
 pub fn run_repair(input: &Path, output: &Path, format: Option<OutputFormat>, stats: bool) -> i32 {
     if !input.exists() {
         eprintln!("error: input file not found: {}", input.display());
@@ -166,7 +166,7 @@ pub fn run_repair(input: &Path, output: &Path, format: Option<OutputFormat>, sta
 }
 
 /// Run the `decimate` subcommand. Returns the process exit code per
-/// `docs/13_slicer_helpers_crate.md` Â§Decimate exit-code table.
+/// `docs/13_slicer_helpers_crate.md` §Decimate exit-code table.
 pub fn run_decimate(
     input: &Path,
     output: &Path,
@@ -211,7 +211,7 @@ pub fn run_decimate(
         return exit_codes::EMPTY_OR_TRIVIAL;
     }
 
-    // Effective target â€” used both as exit-code-3 gate and for "target reached"
+    // Effective target — used both as exit-code-3 gate and for "target reached"
     // determination after decimate returns. clap's ArgGroup guarantees exactly
     // one of target_count/target_ratio is Some.
     let effective_target = if let Some(n) = target_count {
@@ -279,7 +279,7 @@ pub fn run_decimate(
 }
 
 /// Run the `import` subcommand. Returns the process exit code per
-/// `docs/13_slicer_helpers_crate.md` Â§Import exit-code table.
+/// `docs/13_slicer_helpers_crate.md` §Import exit-code table.
 pub fn run_import(
     input: &Path,
     output: &Path,
@@ -801,7 +801,7 @@ fn resolve_output_format(
         }
     }
     Err(format!(
-        "could not determine output format for {} â€” pass --format <stl|obj|3mf>",
+        "could not determine output format for {} — pass --format <stl|obj|3mf>",
         output.display()
     ))
 }
@@ -819,7 +819,7 @@ fn format_from_extension(path: &Path) -> Option<OutputFormat> {
     }
 }
 
-/// `<stem>_<index>.<ext>` per `docs/13_slicer_helpers_crate.md` Â§Import multi-solid rule.
+/// `<stem>_<index>.<ext>` per `docs/13_slicer_helpers_crate.md` §Import multi-solid rule.
 fn derive_indexed_output(base: &Path, index: usize) -> PathBuf {
     let ext = base.extension().and_then(|s| s.to_str());
     let stem = base.file_stem().and_then(|s| s.to_str()).unwrap_or("out");
@@ -972,6 +972,12 @@ mod tests {
                     assert!(
                         err.starts_with(prefix),
                         "error for output={output} input={input:?} should start with {prefix:?}, got: {err}"
+                    );
+                    // Regression pin for the double-encoded UTF-8 that used to
+                    // render the separator as `â€”`: the message is user-facing.
+                    assert!(
+                        err.contains('—') && !err.contains("â€”"),
+                        "error text must carry a real em dash, got: {err}"
                     );
                 }
             }

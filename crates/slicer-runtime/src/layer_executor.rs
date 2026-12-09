@@ -2010,6 +2010,7 @@ pub fn execute_captured_stages_with_support_tools(
     support_tools: SupportToolSelection,
     request: &CaptureRequest,
 ) -> Result<CaptureOutput, CaptureExecutionError> {
+    crate::capture_observability::record_capture_invocation();
     for tap in &request.stage_ids {
         if !SUPPORTED_TAP_STAGE_IDS.contains(&tap.as_str()) {
             return Err(CaptureExecutionError::UnknownTap { tap: tap.clone() });
@@ -2297,6 +2298,7 @@ pub fn execute_blackboard_taps(
     blackboard: &Blackboard,
     request: &CaptureRequest,
 ) -> Result<CaptureOutput, CaptureExecutionError> {
+    crate::capture_observability::record_capture_invocation();
     for tap in &request.stage_ids {
         if !BLACKBOARD_TAP_STAGE_IDS.contains(&tap.as_str()) {
             return Err(CaptureExecutionError::UnknownTap { tap: tap.clone() });
