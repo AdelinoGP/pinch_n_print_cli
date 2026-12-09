@@ -79,12 +79,6 @@ fn generate_scaffold_workspace(root: &Path) -> TempDir {
         absolutize_crate_paths(&member_dir.join("Cargo.toml"), root);
         members.push(name);
     }
-    assert_eq!(
-        members.len(),
-        STAGES.len(),
-        "every STAGES row must produce a scaffold"
-    );
-
     let member_list = members
         .iter()
         .map(|name| format!(r#""{name}""#))

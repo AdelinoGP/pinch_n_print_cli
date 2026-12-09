@@ -228,7 +228,7 @@ fn generate_manifest(name: &str, stage: &str) -> String {
     let expected_export =
         slicer_schema::qualified_export_for_stage_id(stage).unwrap_or_else(|| {
             // Host-built-in stages (PrePass::PaintSegmentation, packet 97) have no
-            // WIT contract; `module new` rejects them upstream, but keep the
+            // WIT contract; `module new` still scaffolds them, so keep the
             // scaffold honest rather than printing a misleading export.
             "(none — this stage is host-built-in and has no WIT export)".to_string()
         });

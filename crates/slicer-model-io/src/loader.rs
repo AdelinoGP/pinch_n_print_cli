@@ -2694,8 +2694,8 @@ fn split_triangle_strokes(
                 [m_01, m_12, m_20],
             ]
         }
-        // split_type is nibble & 0x3; leaf (0) handled before this call â€” 1/2/3 are exhaustive
-        _ => unreachable!("split_type={} outside valid range 1â€“3", split_type),
+        // split_type is nibble & 0x3; leaf (0) handled before this call — 1/2/3 are exhaustive
+        _ => unreachable!("split_type={} outside valid range 1–3", split_type),
     };
 
     let child_special_sides = vec![0u8; child_verts.len()];

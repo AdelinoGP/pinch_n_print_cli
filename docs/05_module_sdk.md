@@ -46,7 +46,9 @@ version = "0.1.0"
 edition = "2021"
 
 [lib]
-crate-type = ["cdylib"]   # required for WASM component output
+# `cdylib` is the WASM component artifact. Add `rlib` only if the module ships
+# integration tests under `tests/`; without it they cannot import the crate.
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 slicer-sdk = "0.1"

@@ -11,6 +11,10 @@
 //! One test drives both halves sequentially so no other test in this binary can
 //! race the process-wide counter: an ordinary `run_slice` must leave the count
 //! unchanged, and a real capture-executor entry must move it.
+//!
+//! Keep this target single-test. Adding a second `#[test]` that captures would
+//! make the before/after deltas racy under the default parallel harness; put a
+//! new observation in this function instead.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
