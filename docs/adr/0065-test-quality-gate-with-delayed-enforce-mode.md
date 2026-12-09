@@ -29,3 +29,15 @@ Until promotion, the gate cannot block a bad commit; the promotion step is a
 required deliverable of the program's final wave, not an optional follow-up.
 The finding list is the shared work queue: a crate wave that closes with
 findings still open has not met its exit criterion.
+
+## Implemented
+
+Row #28 of the remediation program
+(`docs/spec_packets/test-quality-remediation_28_final-promotion/`) promoted the
+gate. `TEST_QUALITY_ENFORCED` is `true`, and the constant lives in
+`xtask/src/check_test_quality.rs` (the Decision paragraph above names
+`xtask/src/test.rs`; the constant moved into the gate module).
+`cargo xtask check-test-quality` now exits 1 on unwaived findings, `cargo xtask
+test` runs it as a blocking preflight, and the scan covers
+`modules/core-modules/**` and `xtask/src/**` in addition to the crate test
+trees. The Decision text is left as written.

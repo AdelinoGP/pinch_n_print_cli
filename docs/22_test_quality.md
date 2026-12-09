@@ -67,7 +67,9 @@ inside the loop is never exercised. Classic in-tree case:
 reported by the audit as iterating zero skeleton points. Repair by requiring a
 nonempty population (`assert!(!xs.is_empty())` before the loop) or by driving
 the pipeline with a fixture that actually produces one. An always-failing
-production implementation must fail such a test.
+production implementation must fail such a test. (Historical: row #25 moved the
+test to the tree fixture and added the nonempty structural-point assertion
+before the loop.)
 
 ### 2.4 Hand-maintained roster
 
@@ -77,7 +79,9 @@ so an addition to the real set stays green forever. See CONTEXT.md
 schema version, the manifest, the registry) — e.g. the fixed-array literal
 report in `dag_validation_tdd.rs` should be replaced by coverage of the
 production report. A documented count pin (a wire-format field count) is a
-legitimate contract, waived with the pinned format named.
+legitimate contract, waived with the pinned format named. (Historical: row #26
+repaired that example — the literal is now an input `ModuleAccessAudit`, and
+the asserted report comes from `validate_startup_dag`.)
 
 ### 2.5 Source-grep assertion
 
@@ -156,9 +160,12 @@ claim more than they check.
 
 ## 5. The gate: `cargo xtask check-test-quality`
 
-Runs over the same file scope as `check-literals` (crate `tests/` and
-`benches/` directories whole-file; crate `src/` files scanned for inline
-test scopes). Rules and implementation status:
+Runs whole-file over crate `tests/`, `benches/` and `src/` directories (the
+last is scanned whole-file, not only its inline test scopes), every
+`modules/core-modules/<module>/` tree (skipping `target/`), and `xtask/src/**`.
+`vendor/**` and `crates/*/test-guests/**` are excluded: the former is
+third-party upstream source, and the latter contains no `#[test]` fn or
+`#[cfg(test)]` module for a rule to judge. Rules and implementation status:
 
 | Rule | Detects | Legitimate form (waive) | Implemented |
 |---|---|---|---|
@@ -182,6 +189,13 @@ and `return Ok(())` skips are not detected and stay review-guided; and
 `std::thread::sleep` is an associated-function call (`Expr::Call` with a
 `...::sleep` path), never a method call.
 
+R7 stays review-guided: a predicate run over a value the test itself built is
+syntactically indistinguishable from a legitimate unit test of that predicate,
+so a rule would either false-positive on ordinary unit tests or become a name
+heuristic. `test-quality-remediation_17_gcode`'s feedrate negatives are the
+calibration case; the gap is recorded in the final §7 row rather than waived
+away.
+
 Waiver syntax (mirrors `docs/21_data_defaults_and_fixtures.md` §Waiver):
 
 ```rust
@@ -193,12 +207,11 @@ fn prelude_exports_all_types() { let _ = prelude::Everything; }
 A waiver must name the protected surface, contract, or gate. An empty reason is
 itself a violation.
 
-Modes: `cargo xtask check-test-quality --report` prints findings and exits 0;
-without `--report` it exits 1 on unwaived findings. The gate ships in report
-mode and `cargo xtask test` runs it in its preflight without blocking;
-**enforce mode is switched on by the remediation program's final wave**
-(ADR-0065) — flipping the `TEST_QUALITY_ENFORCED` constant in
-`xtask/src/test.rs`.
+Modes: `cargo xtask check-test-quality --report` prints findings and exits 0.
+Without `--report` the gate is in enforce mode (since the remediation program's
+row #28, ADR-0065): it exits 1 on unwaived findings, and `cargo xtask test` runs
+it as a blocking preflight. The single promotion point is
+`TEST_QUALITY_ENFORCED` in `xtask/src/check_test_quality.rs`.
 
 One failure report mode cannot downgrade: a scan that collects zero enforced
 files exits 1 in every mode (distinct error naming the workspace root). A
