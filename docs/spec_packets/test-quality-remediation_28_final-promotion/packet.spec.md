@@ -1,6 +1,6 @@
 ---
 packet: test-quality-remediation_28_final-promotion
-status: draft
+status: implemented
 backlog_source: docs/specs/test-quality-remediation-plan.md (Packet Queue row #28; task id final/FINAL WAVE; §5.12 FINAL WAVE row; `### Remaining crate waves` Decisions and hold-released bullets; [FWD] items handed to #28 by rows #16, #17, #18, #20, #25, #26)
 ---
 
