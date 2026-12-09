@@ -1745,8 +1745,7 @@ IR. Prior versions: 1.0.0 → 1.2.0 (packet 119) → 1.3.0 (packet 124). Packet
 **Producer:** A module holding the `support-planner` claim on `PrePass::SupportGeometry`;
 guests of `PrePass::SupportGeometry` emit `SupportPlanIR` via `run-support-geometry`;
 the host built-in commits `SupportGeometryIR` first within the same stage
-(e.g. the bundled `support-planner` core module — a simplified port of OrcaSlicer's
-`TreeSupport::detect_overhangs` + `TreeSupport::drop_nodes`).
+(e.g. the bundled `com.core.tree-support-planner` module — implementing both the classic `TreeSupport.cpp` engine (`drop_nodes`/`smooth_nodes`) and the organic `TreeSupport3D.cpp` + `TreeModelVolumes.cpp` engine (`organic::plan_organic_tree`, porting canonical `generate_tree_support_3D`)).
 
 **WIT producer boundary:** the plan crosses the boundary through the
 `slicer:prepass-support-geometry@2.1.0` package's `support-plan-entry` record

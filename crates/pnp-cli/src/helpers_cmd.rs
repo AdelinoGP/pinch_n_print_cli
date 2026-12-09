@@ -806,7 +806,8 @@ fn resolve_output_format(
     ))
 }
 
-fn format_from_extension(path: &Path) -> Option<OutputFormat> {
+#[cfg_attr(not(feature = "scad"), allow(dead_code))]
+pub(crate) fn format_from_extension(path: &Path) -> Option<OutputFormat> {
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
@@ -833,7 +834,7 @@ fn derive_indexed_output(base: &Path, index: usize) -> PathBuf {
     }
 }
 
-fn write_mesh(mesh: &MeshIR, path: &Path, format: OutputFormat) -> io::Result<()> {
+pub(crate) fn write_mesh(mesh: &MeshIR, path: &Path, format: OutputFormat) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;

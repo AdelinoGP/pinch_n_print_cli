@@ -27,6 +27,7 @@ static ALLOC: slicer_runtime::report::AccountingAllocator<mimalloc::MiMalloc> =
 
 mod helpers_cmd;
 mod plugin_cmd;
+mod scad_cmd;
 mod support_preview;
 mod visual_debug;
 
@@ -36,8 +37,8 @@ use clap::{ArgGroup, Parser, Subcommand};
 use slicer_runtime::{runtime_builtins, SliceRunOptions};
 use slicer_scheduler::dag_cli::{run_dag_claims, run_dag_depends, run_dag_stage, run_dag_stages};
 use slicer_scheduler::{
-    assemble_search_roots, build_config_schema_json, load_modules_from_roots_with_integrated,
-    LoadedModule, Producer,
+    assemble_search_roots, build_config_schema_json_with_capabilities,
+    load_modules_from_roots_with_integrated, ConfigSchemaCapabilities, LoadedModule, Producer,
 };
 
 /// Exit status used when a slice is cancelled by a signal or stdin EOF.
@@ -179,6 +180,53 @@ enum Cmd {
     Plugin {
         #[command(subcommand)]
         action: PluginCmd,
+    },
+    /// OpenSCAD inspection and structured evaluation commands
+    Scad {
+        #[command(subcommand)]
+        action: ScadCmd,
+    },
+}
+
+// ---------------------------------------------------------------------------
+// SCAD subcommands
+// ---------------------------------------------------------------------------
+
+#[derive(Subcommand)]
+enum ScadCmd {
+    /// Inspect top-level Customizer parameters from a self-contained SCAD script.
+    Inspect {
+        /// Path to the input .scad file, or `-` to read UTF-8 source from stdin.
+        #[arg(long)]
+        input: PathBuf,
+        /// Optional diagnostic source label (default `<stdin>` or input path).
+        #[arg(long)]
+        label: Option<String>,
+    },
+    /// Evaluate a self-contained SCAD script to a mesh file and emit structured JSON to stdout.
+    Eval {
+        /// Path to the input .scad file, or `-` to read UTF-8 source from stdin.
+        #[arg(long)]
+        input: PathBuf,
+        /// Path to the output mesh file.
+        #[arg(long)]
+        output: PathBuf,
+        /// Output mesh format (default: infer from `--output` extension, else `stl`).
+        #[arg(long = "output-format", value_enum)]
+        output_format: Option<OutputFormat>,
+        /// Optional diagnostic source label (default `<stdin>` or input path).
+        #[arg(long)]
+        label: Option<String>,
+        /// Ordered `NAME=EXPR` SCAD overrides; may be repeated.
+        #[arg(long = "scad-param", value_name = "NAME=EXPR")]
+        scad_param: Vec<String>,
+        /// Explicit 2D extrusion height in millimetres.
+        #[arg(
+            long = "scad-extrude-height",
+            value_name = "MM",
+            allow_hyphen_values = true
+        )]
+        scad_extrude_height: Option<f64>,
     },
 }
 
@@ -921,7 +969,12 @@ fn main() {
                         std::process::exit(1);
                     }
                 };
-                let json = build_config_schema_json(&report.modules);
+                let json = build_config_schema_json_with_capabilities(
+                    &report.modules,
+                    ConfigSchemaCapabilities {
+                        scad: cfg!(feature = "scad"),
+                    },
+                );
                 println!("{}", json);
             }
         },
@@ -1101,6 +1154,29 @@ fn main() {
                     eprintln!("error: {err}");
                     std::process::exit(1);
                 }
+            }
+        },
+        // ── scad ───────────────────────────────────────────────────────────
+        Cmd::Scad { action } => match action {
+            ScadCmd::Inspect { input, label } => {
+                std::process::exit(scad_cmd::run_scad_inspect(&input, label.as_deref()));
+            }
+            ScadCmd::Eval {
+                input,
+                output,
+                output_format,
+                label,
+                scad_param,
+                scad_extrude_height,
+            } => {
+                std::process::exit(scad_cmd::run_scad_eval(
+                    &input,
+                    &output,
+                    output_format,
+                    label.as_deref(),
+                    &scad_param,
+                    scad_extrude_height,
+                ));
             }
         },
     }

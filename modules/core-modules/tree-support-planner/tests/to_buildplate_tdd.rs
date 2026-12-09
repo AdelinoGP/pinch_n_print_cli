@@ -543,6 +543,7 @@ fn to_model_node_with_collision_not_pruned_by_new_rule() {
     let config = make_planner_config(&[
         ("enable_support", ConfigValue::Bool(true)),
         ("support_raft_layers", ConfigValue::Int(0)),
+        ("support_style", ConfigValue::String("tree_strong".into())),
         // No support_on_build_plate_only — contact is admitted.
         ("tree_support_branch_diameter", ConfigValue::Float(5.0)),
         (

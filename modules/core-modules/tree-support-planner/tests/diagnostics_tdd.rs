@@ -590,6 +590,7 @@ fn branch_landing_on_model_emits_bottom_interface() {
         ("support_interface_top_layers", ConfigValue::Int(2)),
         ("support_interface_bottom_layers", ConfigValue::Int(2)),
         ("support_on_build_plate_only", ConfigValue::Bool(false)),
+        ("support_style", ConfigValue::String("tree_strong".into())),
         ("tree_support_branch_diameter", ConfigValue::Float(2.0)),
         (
             "tree_support_branch_diameter_angle",

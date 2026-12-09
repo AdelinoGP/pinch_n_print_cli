@@ -47,7 +47,16 @@ pub use slicer_ir::slice_ir::RegionSplitValueType;
 /// `description`/`min`/`max`/`values`/`advanced` per entry, `null` where
 /// un-annotated. Additive: a wire-1.1.0 consumer ignores the new fields.
 /// 1.3.0 (owner decision 1) removes the retired per-field `validate` field.
-pub const CONFIG_SCHEMA_WIRE_VERSION: &str = "1.3.0";
+/// 1.4.0 (UpstreamSyncMap ticket 27, S2) adds the top-level `capabilities`
+/// object (`{"scad": bool}`), additive for wire-1.x consumers.
+pub const CONFIG_SCHEMA_WIRE_VERSION: &str = "1.4.0";
+
+/// Build-time host capabilities advertised in `module config-schema` (wire 1.4.0+).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ConfigSchemaCapabilities {
+    /// Whether `pnp_cli` was compiled with OpenSCAD ingestion (`pnp-cli/scad`).
+    pub scad: bool,
+}
 
 /// One declared region-split semantic a module cares about. Parsed from
 /// a top-level `[[region_split]]` TOML array entry. See packet 92.
@@ -2037,6 +2046,15 @@ fn build_host_key_entries() -> Vec<serde_json::Value> {
 /// (see `is_wildcard_config_key`). A module whose schema consists solely of
 /// wildcard entries is omitted entirely.
 pub fn build_config_schema_json(modules: &[LoadedModule]) -> serde_json::Value {
+    build_config_schema_json_with_capabilities(modules, ConfigSchemaCapabilities::default())
+}
+
+/// Build the documented config-schema JSON response from loaded modules and
+/// host-level build capabilities (wire 1.4.0+).
+pub fn build_config_schema_json_with_capabilities(
+    modules: &[LoadedModule],
+    capabilities: ConfigSchemaCapabilities,
+) -> serde_json::Value {
     let schema_entries: Vec<serde_json::Value> = modules
         .iter()
         .filter(|m| {
@@ -2088,6 +2106,9 @@ pub fn build_config_schema_json(modules: &[LoadedModule]) -> serde_json::Value {
 
     serde_json::json!({
         "schema_version": CONFIG_SCHEMA_WIRE_VERSION,
+        "capabilities": {
+            "scad": capabilities.scad,
+        },
         "schema": schema_entries,
         "host": build_host_key_entries(),
     })
@@ -2108,8 +2129,9 @@ fn is_wildcard_config_key(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_config_schema_json, effective_parallel_safety, parse_semver, ConfigFieldEntry,
-        ConfigSchema, DiagnosticLevel, LoadErrorKind, LoadedModuleBuilder,
+        build_config_schema_json, build_config_schema_json_with_capabilities,
+        effective_parallel_safety, parse_semver, ConfigFieldEntry, ConfigSchema,
+        ConfigSchemaCapabilities, DiagnosticLevel, LoadErrorKind, LoadedModuleBuilder,
         CONFIG_SCHEMA_WIRE_VERSION,
     };
     use slicer_ir::SemVer;
@@ -2414,11 +2436,18 @@ denied_scopes = ["object", "layer_range"]
             Some(CONFIG_SCHEMA_WIRE_VERSION),
             "top-level schema_version must equal CONFIG_SCHEMA_WIRE_VERSION"
         );
-        assert_eq!(CONFIG_SCHEMA_WIRE_VERSION, "1.3.0");
+        assert_eq!(CONFIG_SCHEMA_WIRE_VERSION, "1.4.0");
+        assert_eq!(json["capabilities"]["scad"].as_bool(), Some(false));
         assert!(
             json["schema"].is_array(),
             "top-level 'schema' must always be an array"
         );
+
+        let with_scad = build_config_schema_json_with_capabilities(
+            &[],
+            ConfigSchemaCapabilities { scad: true },
+        );
+        assert_eq!(with_scad["capabilities"]["scad"].as_bool(), Some(true));
     }
 
     #[test]

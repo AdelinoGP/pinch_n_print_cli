@@ -81,10 +81,10 @@ display = "Support Interface Flow"
 group   = "Support"
 
 [config.schema.support_bottom_interface_spacing]
+# Canonical PrintConfig.cpp declares def->min = 0 with no max (and ported organic test AC-5(d) passes 4.0).
 type    = "float"
 default = 0.5
 min     = -1.0
-max     = 2.0
 display = "Support Bottom Interface Spacing"
 group   = "Support"
 

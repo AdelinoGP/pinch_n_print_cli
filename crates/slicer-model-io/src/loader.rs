@@ -487,25 +487,7 @@ pub fn load_scad_model(
     let output = slicer_scad::evaluate(&source, options).map_err(ModelLoadError::ScadEvaluation)?;
 
     let mesh = match output.geometry {
-        slicer_scad::ScadGeometry::Mesh(its) => {
-            // The single assembly owner wraps identity transform + Z extent; the
-            // build volume uses the same union helper as every other loader.
-            let object = assemble_object(
-                path_object_id(path, 0),
-                its,
-                ObjectConfig {
-                    data: HashMap::new(),
-                },
-                Vec::new(),
-                None,
-            );
-            let build_volume = compute_bounding_box_union(std::iter::once(&object.mesh));
-            MeshIR {
-                objects: vec![object],
-                build_volume,
-                ..Default::default()
-            }
-        }
+        slicer_scad::ScadGeometry::Mesh(its) => assemble_scad_mesh_ir(path, its),
         slicer_scad::ScadGeometry::Contours(_) => {
             return Err(ModelLoadError::ScadNeedsExtrusion {
                 source_label: label,
@@ -523,6 +505,29 @@ pub fn load_scad_model(
         diagnostics: output.diagnostics,
         provenance: output.provenance,
     })
+}
+
+/// Assemble a checked SCAD 3D triangle mesh into a single-object, unplaced
+/// [`MeshIR`] with source-derived object identity.
+#[cfg(feature = "scad")]
+pub fn assemble_scad_mesh_ir(source_path_or_label: &Path, its: IndexedTriangleSet) -> MeshIR {
+    // The single assembly owner wraps identity transform + Z extent; the
+    // build volume uses the same union helper as every other loader.
+    let object = assemble_object(
+        path_object_id(source_path_or_label, 0),
+        its,
+        ObjectConfig {
+            data: HashMap::new(),
+        },
+        Vec::new(),
+        None,
+    );
+    let build_volume = compute_bounding_box_union(std::iter::once(&object.mesh));
+    MeshIR {
+        objects: vec![object],
+        build_volume,
+        ..Default::default()
+    }
 }
 
 /// Single owner of `ObjectMesh` assembly.

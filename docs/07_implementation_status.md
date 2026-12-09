@@ -461,6 +461,8 @@ Packet 241 status note: the packet is implemented by explicit human override but
 
 - [x] **ISSUE-82 / bridge-over-infill — packet 234a-internal-bridge-support-gating (no TASK row; backlog issue `docs/specs/orca-feature-gap/issues/82-author-packet-p75-quality-bridging-bridge-over-infill.md`).** 2026-08-25: 234a closed — P75 key set machinery complete (`dont_filter_internal_bridges` arithmetic, `internal_bridge_angle` venue split, `enable_extra_bridge_layer` carrier-free emission); parity residuals DEV-149..DEV-153 owned by shell-classification/infill/support tracks.
 
+- [x] TASK-441 — organic-tree-engine — Ported canonical organic tree support engine (`TreeSupport3D` + `TreeModelVolumes`) into `com.core.tree-support-planner`, routed `default`/`organic`/`grid`/`snug` on tree families to `Organic`, retired Strong alias & code-1005 Warn, and closed DEV-156. Spec: docs/spec_packets/support-generation-remediation_07_organic-tree-engine/.
+
 ## Open Deviation Map
 
 `docs/DEVIATION_LOG.md` is the single source of truth for deviation status (a
@@ -470,6 +472,7 @@ below is a **generated snapshot** of the open set — do not hand-edit it. Run
 For closed deviations and their closure detail, read the log directly.
 
 <!-- BEGIN GENERATED: open-deviations (cargo xtask check-deviations) -->
+- **DEV-209** (Accepted — upstream bug fix, user-approved 2026-12-07) — Packet support-generation-remediation_07_organic-tree-engine — user-approved fix of two upstream bugs in canonical organic_smooth_branches_avoid_collisions (Tr…
 - **DEV-208** (Open — 2026-11-26: adopted by ruling; docs and the property charter updated; ADR pending.) — The tree adopts a fifth canonical fill role: internal_solid_fill is a fill polygon in the bridge > bottom > top > internal > sparse partition, not only the Pre…
 - **DEV-202** (Open — 2026-11-11: re-measured and pinned by perf-vs-orca ticket 139; opt-in-only impact.) — Canonical mid-layer sampling moves two measured fixtures that were recorded on the old top-plane sample — the p241 agg column-continuity arm and the calicat in…
 - **DEV-200** (Open — 2026-11-07: knowingly-kept divergence filed by perf-vs-orca ticket 123; the classification half is canonical, the expansion half is retired to the per-layer stage fog.) — PrePass::Slice classifies canonical's whole unsupported bottom set but does not port the bridge wave expansion or the zone trim.
@@ -521,7 +524,6 @@ For closed deviations and their closure detail, read the log directly.
 - **DEV-153** (Open — 2026-08-25: filed by packet 234a closure review; explicitly out of scope under the owner ruling. Label half closed 2026-09-02 by SchemaBridgeMap ticket 19; classification half remains.) — Matched-profile internal-bridge role-labeling gap.
 - **DEV-152** (Open — 2026-08-25: filed by packet 234a closure.) — top_solid_infill_flow_ratio is unrepresentable in the config schema.
 - **DEV-154** (Open — 2026-08-24: filed by packet 238a, intentional representation divergence. Renumbered from the originally-filed DEV-148 during the 2026-08-28 merge of `origin/master` into `parity/support-features`: that ID was independently allocated on mainline by packet 234a.) — Support line width is key-based rather than flow-model based.
-- **DEV-156** (Open — 2026-08-27: alias + Warn implemented; organic engine port queued. Renumbered from the originally-filed DEV-150 during the 2026-08-28 merge of `origin/master` into `parity/support-features`: that ID was independently allocated on mainline by packet 234a.) — Organic tree engine not implemented; canonically-organic styles alias to the classic engine's Strong style.
 - **DEV-157** (Open — 2026-08-28: filed by packet `212-extra-perimeters-parity` as the surviving half of DEV-132; canonical dead-field status and the PnP per-region seam gap both verified.) — PnP models extra_perimeters as a global config key while canonical carries it per-Surface; carried forward from DEV-132 half (b) when packet 212-extra-perimete…
 - **DEV-158** (Open — 2026-08-28: filed by packet 247.) — Raft layers are not rendered in silhouette side views.
 - **DEV-165** (Open — 2026-09-02: filed by SchemaBridgeMap ticket 19 (reopened). Renumbered from the originally-filed DEV-159 during the 2026-09-03 merge of `origin/parity/support-features` into `master`: that ID was independently allocated on the branch by packet 239c's seam-completion closure (now DEV-159..163).) — Per-region support territory: a modifier-minted sub-region whose support_type family differs from its parent's confines each family to its own side of the modi…

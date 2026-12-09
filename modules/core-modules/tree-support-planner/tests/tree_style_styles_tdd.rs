@@ -3,9 +3,16 @@
 use std::collections::HashMap;
 
 use slicer_ir::{ConfigKey, ConfigValue, ConfigView};
+use slicer_sdk::prelude::PrepassModule;
+use slicer_sdk::prepass_builders::SupportGeometryOutput;
+use slicer_sdk::prepass_types::{
+    LayerPlanView, LayerPlanViewEntry, MeshObjectView, RegionSegmentationView,
+    RegionSegmentationViewEntry, RegionSourceOrigin, SupportAnalysisView, SupportFamilyAssignment,
+    SupportGeometryView,
+};
 use tree_support_planner::{
-    hybrid_contact_is_polygon, organic_substitution_requested, resolve_tree_style, style_movement,
-    style_neighbour_direction,
+    hybrid_contact_is_polygon, resolve_tree_style, style_movement, style_neighbour_direction,
+    SupportPlanner,
 };
 
 fn config(style: &str) -> ConfigView {
@@ -75,26 +82,138 @@ fn tree_hybrid_mints_polygon_only_for_large_flat_overhangs() {
     assert!(!hybrid_contact_is_polygon("tree_slim", 2.0));
 }
 
-/// Canonical `SupportParameters.hpp` substitution chain, with this port's
-/// organic-engine alias (the organic engine is not implemented; canonically-
-/// organic inputs run the Strong style of the old engine):
-/// grid/snug + tree type -> smsDefault; smsDefault + tree type -> organic
-/// -> Strong here. Explicit tree styles keep themselves on a tree family.
+fn planner_config(entries: &[(&str, ConfigValue)]) -> ConfigView {
+    let mut values = HashMap::<ConfigKey, ConfigValue>::new();
+    values.insert("enable_support".into(), ConfigValue::Bool(true));
+    values.insert("nozzle_diameter".into(), ConfigValue::Float(0.4));
+    values.insert(
+        "independent_support_layer_height".into(),
+        ConfigValue::Bool(true),
+    );
+    for (k, v) in entries {
+        values.insert((*k).to_string(), v.clone());
+    }
+    ConfigView::from_map(values)
+}
+
+fn minimal_overhang_fixture(
+    object_id: &str,
+) -> (
+    MeshObjectView,
+    LayerPlanView,
+    RegionSegmentationView,
+    SupportAnalysisView,
+    SupportGeometryView,
+) {
+    let verts = [
+        [8.0_f32, 8.0, 2.0],
+        [12.0, 8.0, 2.0],
+        [12.0, 12.0, 2.0],
+        [8.0, 12.0, 2.0],
+        [8.0, 8.0, 2.4],
+        [12.0, 8.0, 2.4],
+        [12.0, 12.0, 2.4],
+        [8.0, 12.0, 2.4],
+    ];
+    let tris = [
+        [0_u32, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 7],
+        [2, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
+    ];
+    let obj = MeshObjectView {
+        object_id: object_id.into(),
+        vertices: verts.to_vec(),
+        triangles: tris.to_vec(),
+        paint_layers: Vec::new(),
+    };
+    let layer_plan = LayerPlanView {
+        layers: (0..12_u32)
+            .map(|i| LayerPlanViewEntry {
+                global_layer_index: i,
+                z: (i as f32 + 1.0) * 0.2,
+                effective_layer_height: 0.2,
+            })
+            .collect(),
+    };
+    let segmentation = RegionSegmentationView {
+        entries: (0..12_u32)
+            .map(|i| RegionSegmentationViewEntry {
+                object_id: object_id.into(),
+                layer_index: i,
+                region_origins: vec![RegionSourceOrigin {
+                    region_id: "0".into(),
+                    variant_chain: Vec::new(),
+                }],
+            })
+            .collect(),
+        region_support_configs: Vec::new(),
+    };
+    let analysis = SupportAnalysisView {
+        family_assignments: vec![SupportFamilyAssignment {
+            object_id: object_id.into(),
+            region_id: "0".into(),
+            variant_chain: Vec::new(),
+            family_id: "tree".into(),
+        }],
+        ..Default::default()
+    };
+    (
+        obj,
+        layer_plan,
+        segmentation,
+        analysis,
+        SupportGeometryView::default(),
+    )
+}
+
+/// Canonical `SupportParameters::SupportParameters` mapping to `smsTreeOrganic`:
+/// default / organic / grid / snug (or absent `support_style`) + tree type ->
+/// organic. Explicit classic tree styles (`tree_slim`, `tree_strong`,
+/// `tree_hybrid`) preserve themselves on a tree family.
 #[test]
-fn canonically_organic_styles_alias_to_strong_on_tree_family() {
+fn canonically_organic_styles_resolve_to_organic_on_tree_family() {
     assert_eq!(resolve_tree_style(&config("tree_slim")), "tree_slim");
     assert_eq!(resolve_tree_style(&config("tree_strong")), "tree_strong");
     assert_eq!(resolve_tree_style(&config("tree_hybrid")), "tree_hybrid");
+    assert_eq!(resolve_tree_style(&ConfigView::new()), "organic");
+    assert_eq!(
+        resolve_tree_style(&ConfigView::from_map(HashMap::from([(
+            "support_type".into(),
+            ConfigValue::String("tree(auto)".into()),
+        )]))),
+        "organic"
+    );
+    assert_eq!(
+        resolve_tree_style(&ConfigView::from_map(HashMap::from([(
+            "support_type".into(),
+            ConfigValue::String("tree(manual)".into()),
+        )]))),
+        "organic"
+    );
     for style in ["default", "grid", "snug", "organic"] {
         // No support_type: this planner's family fallback is tree.
         assert_eq!(
             resolve_tree_style(&config(style)),
-            "tree_strong",
+            "organic",
             "style={style}"
         );
         assert_eq!(
             resolve_tree_style(&config_with_type(style, "tree(auto)")),
-            "tree_strong",
+            "organic",
+            "style={style}"
+        );
+        assert_eq!(
+            resolve_tree_style(&config_with_type(style, "tree(manual)")),
+            "organic",
             "style={style}"
         );
         // The by-name style helpers are explicit surfaces and stay unaliased.
@@ -107,39 +226,84 @@ fn canonically_organic_styles_alias_to_strong_on_tree_family() {
 }
 
 /// Canonical degrades tree styles on a non-tree support type back to
-/// smsDefault (`SupportParameters.hpp`); nothing aliases to Strong there.
+/// smsDefault (`SupportParameters.hpp`): resolves to `"default"`, never executes
+/// the organic engine even when `support_style = "organic"`, and emits zero
+/// code-1005 diagnostics.
 #[test]
 fn non_tree_family_resolves_default_for_every_style() {
-    for style in [
-        "default",
-        "grid",
-        "snug",
-        "organic",
-        "tree_strong",
-        "tree_slim",
-    ] {
+    for support_type in ["normal(auto)", "normal(manual)"] {
+        let mut absent_style = HashMap::new();
+        absent_style.insert(
+            "support_type".into(),
+            ConfigValue::String(support_type.into()),
+        );
         assert_eq!(
-            resolve_tree_style(&config_with_type(style, "normal(auto)")),
+            resolve_tree_style(&ConfigView::from_map(absent_style)),
             "default",
-            "style={style}"
+            "support_type={support_type}"
+        );
+        for style in [
+            "default",
+            "grid",
+            "snug",
+            "organic",
+            "tree_strong",
+            "tree_slim",
+            "tree_hybrid",
+        ] {
+            assert_eq!(
+                resolve_tree_style(&config_with_type(style, support_type)),
+                "default",
+                "style={style}, support_type={support_type}"
+            );
+        }
+
+        // AC-N1: even when support_style="organic", non-tree support_type must
+        // emit zero code-1005 diagnostics and never route through organic.
+        let cfg = planner_config(&[
+            ("support_type", ConfigValue::String(support_type.into())),
+            ("support_style", ConfigValue::String("organic".into())),
+        ]);
+        assert_eq!(resolve_tree_style(&cfg), "default");
+        let planner = SupportPlanner::from_config(&cfg).expect("planner config");
+        let (obj, lp, rs, mut analysis, sg) = minimal_overhang_fixture("non-tree-style");
+        analysis.family_assignments[0].family_id = "traditional-support".into();
+        let mut output = SupportGeometryOutput::new();
+        planner
+            .run_support_geometry_with_analysis(&[obj], &lp, &rs, &analysis, &sg, &mut output, &cfg)
+            .expect("run_support_geometry");
+        assert!(
+            output.diagnostics().iter().all(|d| d.code != 1005),
+            "AC-N1: code-1005 retired for {support_type}: {:?}",
+            output.diagnostics()
+        );
+        assert!(
+            output.entries().is_empty(),
+            "AC-N1: non-tree assignment must not plan organic trees for {support_type}: {:?}",
+            output.entries()
         );
     }
 }
 
-/// Only an explicit `organic` request on a tree family earns the once-per-
-/// slice Warn diagnostic; the plain default alias is silent (product
-/// decision, documented in docs/DEVIATION_LOG.md).
+/// AC-2: running `SupportPlanner` with `support_style = "organic"` or
+/// `"default"` on a tree family emits zero code-1005 substitution warnings.
 #[test]
-fn organic_substitution_warns_only_for_explicit_organic_on_tree_family() {
-    assert!(organic_substitution_requested(&config("organic")));
-    assert!(organic_substitution_requested(&config_with_type(
-        "organic",
-        "tree(auto)"
-    )));
-    assert!(!organic_substitution_requested(&config("default")));
-    assert!(!organic_substitution_requested(&config("tree_strong")));
-    assert!(!organic_substitution_requested(&config_with_type(
-        "organic",
-        "normal(auto)"
-    )));
+fn organic_and_default_styles_emit_zero_code_1005_warnings() {
+    for style in ["organic", "default"] {
+        let cfg = planner_config(&[
+            ("support_type", ConfigValue::String("tree(auto)".into())),
+            ("support_style", ConfigValue::String(style.into())),
+        ]);
+        let planner = SupportPlanner::from_config(&cfg).expect("planner config");
+        let (obj, lp, rs, analysis, sg) = minimal_overhang_fixture("organic-no-1005");
+        let mut output = SupportGeometryOutput::new();
+        planner
+            .run_support_geometry_with_analysis(&[obj], &lp, &rs, &analysis, &sg, &mut output, &cfg)
+            .expect("run_support_geometry");
+        assert!(
+            output.diagnostics().iter().all(|d| d.code != 1005),
+            "code-1005 must never be emitted for style={style}: {:?}",
+            output.diagnostics()
+        );
+    }
 }
