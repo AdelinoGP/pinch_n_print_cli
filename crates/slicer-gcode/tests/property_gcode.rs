@@ -1713,6 +1713,14 @@ struct EmissionModel {
     max_tool: u32,
 }
 
+/// The emitter converts a declared retract speed from mm/s to the Carriage `F`
+/// value in mm/min after rounding to whole mm/s, matching canonical
+/// `Extruder::retract_speed` (`Extruder.cpp`). Declared side entries may carry
+/// a fraction, so the oracle predicts the rounded conversion, not the raw value.
+fn expected_retract_feedrate(speed_mm_s: f32) -> f32 {
+    speed_mm_s.round() * 60.0
+}
+
 /// The independent emission state machine from the charter.
 fn build_emission_model(
     layers: &[slicer_ir::LayerCollectionIR],
@@ -1857,7 +1865,7 @@ fn build_emission_model(
                 for retract in list.iter().filter(|retract| !retract.is_unretract) {
                     commands.push(ModelCommand::Retract {
                         length: retract.length,
-                        speed: retract.speed,
+                        speed: expected_retract_feedrate(retract.speed),
                         mode: retract.mode,
                     });
                 }
@@ -1919,7 +1927,7 @@ fn build_emission_model(
                 for retract in list.iter().filter(|retract| retract.is_unretract) {
                     commands.push(ModelCommand::Unretract {
                         length: retract.length,
-                        speed: retract.speed,
+                        speed: expected_retract_feedrate(retract.speed),
                         mode: retract.mode,
                     });
                 }
