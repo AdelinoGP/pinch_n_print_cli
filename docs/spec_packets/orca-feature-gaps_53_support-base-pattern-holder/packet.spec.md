@@ -3,118 +3,73 @@ packet: orca-feature-gaps_53_support-base-pattern-holder
 status: draft
 ---
 
-# Traditional support base-pattern claim holders
+# Traditional support grid body holder
 
 ## Goal
 
-Make `support_base_pattern` select a real traditional-support body filler through the claim seam: `default` / `rectilinear` / `hollow` / `lightning` dispatch to a constant-angle line holder, `rectilinear-grid` dispatches to a per-layer alternating-angle line holder, the family renderer keeps the interface and raft roles, and a configured pattern with no loaded holder fails startup validation instead of silently producing a hollow body.
+Ship `traditional-support-body-grid`, a `Layer::Support` module that holds `["support-family:traditional", "claim:support-base-fill"]` and emits raw support body scan fill at `support_angle` on even support layers and `support_angle + 90°` on odd ones, so canonical's `smpRectilinearGrid` angle schedule becomes a selectable holder on packet 61's ADR-0076 seam instead of the unconditional behaviour every traditional body layer carries today.
 
 ## Why
 
-`support_base_pattern` is declared on `traditional-support-planner` (`modules/core-modules/traditional-support-planner/traditional-support-planner.toml`) and read into `SupportPlanner` (`modules/core-modules/traditional-support-planner/src/lib.rs::from_config`), but its only use is a `traditional-base-pattern:<value>` string on `SupportPlanEntry::capabilities`. Nothing consumes that capability. The only body filler is `TraditionalSupport::fill_expolygon` (`modules/core-modules/traditional-support/src/lib.rs`), which `TraditionalSupport::run_support` runs for every body role at `support_angle + 90°` on odd layers, so every value produces the same geometry.
+Canonical `generate_support_toolpaths` (`Support/SupportCommon.cpp`) builds its body angle list as `angles { base_angle }` and appends `interface_angle` **only** when `support_base_pattern == smpRectilinearGrid`, then selects with `filler->angle = angles[support_layer_id % angles.size()]`. Every other value (`smpDefault`, `smpRectilinear`, `smpLightning`, `smpNone`/hollow) resolves to one constant `support_angle`, and only `smpHoneycomb` changes the filler class at all (`SupportParameters::SupportParameters` picks `ipHoneycomb` for it and `ipSupportBase`/`ipRectilinear` otherwise). This port inverts that: `TraditionalSupport::run_support` (`modules/core-modules/traditional-support/src/lib.rs`) adds `90°` on every odd layer for every value, so re-implemented, the whole family prints canonical's grid schedule and canonical's own `smpDefault` geometry is unavailable.
 
-Canonical is not uniform (see §OrcaSlicer references): `default` and `rectilinear` draw every layer at `support_angle`; only `rectilinear-grid` alternates `support_angle` / `support_angle + 90°` by layer; `honeycomb` uses `FillHoneycomb`; and normal supports degrade `hollow` and `lightning` to the same line filler with a warning. This port therefore currently implements canonical's grid schedule under every value, including its `rectilinear` default.
+Two rulings since the 2026-11-27 draft of this packet changed the answer. [ADR-0076](../../adr/0076-pattern-selection-is-holder-only-via-extension-keys.md) retired the draft's value-keyed `traditional-base-pattern:<value>` selector and undeclares `support_base_pattern`, and [ticket 170](../../specs/orca-feature-gap/issues/170-author-packet-honeycomb-support-body-holder.md) rewrote draft packet `orca-feature-gaps_61_honeycomb-support-body-holder` to define the `claim:support-base-fill` / `support_base_fill_holder` seam itself, split the constant-angle default holder (`traditional-support-body`) out of the renderer, and add the honeycomb holder on that same seam. What is left of this packet is exactly one thing: the alternating-angle holder. Everything the old draft also carried — the seam, the undeclaration, the shared scan-fill kernel, the multi-writer `Layer::Support` accumulation, the ADR-0059 Ruling 5 — is packet 61's, and this packet consumes it rather than rebuilding it.
 
-The map's Authoring rule 4 (Q3) makes alternative behaviours modules holding claims, not an enum branch inside one module. Ticket 37 returned this holder/module seam to ticket 135; ticket 153 ruled master's declaration and `traditional-base-pattern` capability stay. This packet is that seam.
+The directory keeps its historical `support-base-pattern-holder` name because tickets 135 and 213, the map and packet 61 link to that path; the packet itself is the grid holder. The old draft's selector design is recorded here as retired so a later reader does not re-derive it: matching holder modules by a `traditional-base-pattern:<value>` capability string on `SupportPlanEntry::capabilities` is dead. Selection is the `support_base_fill_holder` extension key alone, resolved through `module_id_matches_holder` (`crates/slicer-scheduler/src/validation.rs`).
 
 ## Scope
 
 - In:
-  - A `traditional-base-pattern:<value>` claim namespace recognised by per-region support dispatch.
-  - `traditional-support-body`: a `Layer::Support` module holding `support-family:traditional` plus `traditional-base-pattern:default`, `:rectilinear`, `:hollow` and `:lightning`, emitting body paths at a constant `support_angle`.
-  - `traditional-support-body-grid`: the same seam for `traditional-base-pattern:rectilinear-grid`, emitting body paths at `support_angle + 90°` on odd layers.
-  - Removing `SupportBody` emission from `traditional-support`; it keeps the interface and raft roles.
-  - Shared scan-fill kernel and body-pitch helper in `slicer-core`, used by the renderer and both holders.
-  - Startup validation that every effective traditional `support_base_pattern` value has a loaded holder.
-  - Accumulating `OrderedEventCollection`s across modules in one `Layer::Support` stage so the renderer's interface anchors and a holder's body anchors both survive.
-  - An ADR-0059 Ruling 5 recording pattern-scoped body writers.
-  - Tests, docs, `slicer-integrated-modules` registration, guest rebuild.
+  - New module `modules/core-modules/traditional-support-body-grid/` (`Layer::Support`, `[claims].holds = ["support-family:traditional", "claim:support-base-fill"]`, no `support-generator`), emitting raw `SupportPlanRole::SupportBody` scan fill through packet 61's `slicer_core::support_fill` kernel at canonical's grid angle schedule.
+  - Off-grid `SupportPlanEntry` handling through `LayerCollectionBuilder::set_anchored_event_collection`, matching every other traditional body holder.
+  - Registration in `crates/slicer-integrated-modules` (Cargo dependency, feature, `use`, `INTEGRATED_MODULES` row, manifest include) plus the `crates/pnp-cli` `integrated-traditional-support-body-grid` forwarding feature.
+  - Test binary `body_grid_tdd` the module owns, plus one dispatch test in `crates/slicer-runtime/tests/executor/` proving the configured holder changes layer geometry.
+  - `docs/03_wit_and_manifest.md` § Support-family claims and `docs/04_host_scheduler.md` holder-dispatch section updates; `docs/adr/0059-support-families-and-anchored-entities.md` Ruling 5 gains this holder in the body-writer list packet 61 creates.
 - Out:
-  - A honeycomb holder (`FillHoneycomb`). It stays unimplemented; selecting it is the fatal validation case. Returned to the queue as its own ticket.
-  - `support_base_pattern` for the tree/organic family (`lightning` / `hollow` there). The tree renderer is unchanged.
-  - `support_interface_pattern` and interface fill holders (packet `orca-feature-gaps_16_support-interface-fill-claim-holders`).
-  - `support_angle`'s 60.0-vs-canonical-0.0 default (`key-correction-inventory.md` DEFAULT-MISMATCH); separate work.
-  - Canonical's `Print::validate` warning text for `hollow` / `lightning` on normal supports; no warning is emitted (recorded in Design notes).
-  - New config keys, IR/WIT changes, `CONFIG_BLOCK` edits, or default changes to `support_base_pattern_spacing`.
+  - The `support_base_fill_holder` key, the `claim:support-base-fill` recognition plumbing, the `slicer_core::support_fill` kernel, the `AnchoredEvents` accumulation in `crates/slicer-runtime/src/layer_executor.rs`, the `traditional-support-body` constant-angle holder, the honeycomb holder, and the `support_base_pattern` undeclaration — all packet `orca-feature-gaps_61_honeycomb-support-body-holder`.
+  - `support_interface_pattern` / interface fill holders (`orca-feature-gaps_16_support-interface-fill-claim-holders`) and the contact-loop pass (`orca-feature-gaps_15_support-interface-spacing-and-loops`).
+  - Canonical's bed-resting first-layer flange for every traditional body holder ([ticket 242](../../specs/orca-feature-gap/issues/242-port-traditional-support-base-flange-first-layer.md)).
+  - `smpLightning` / `smpNone` (canonical draws them with the same `FillSupportBase` as the rectilinear values, so they need no module — see Design notes) and `smpHoneycomb` (packet 61).
+  - The tree family: `support_base_fill_holder` is a traditional-family key; the tree planner and renderer are untouched.
 
 ## Depends on
 
-None.
+- `orca-feature-gaps_61_honeycomb-support-body-holder` (`status: draft`, rewritten 2026-12-07 by [ticket 170](../../specs/orca-feature-gap/issues/170-author-packet-honeycomb-support-body-holder.md)): this packet consumes its `support_base_fill_holder` `HOST_RUNTIME_KEYS` row, its `claim:support-base-fill` recognition in `dedup_same_claim_modules_typed` / `validate_claim_conflicts` / `configured_fill_holders` / `module_receives_slice_region` / `support_carrier_regions`, its `LayerStageCommit::AnchoredEvents` accumulation, and its `slicer_core::support_fill::{fill_rectilinear, support_pitches, SupportPitches}` kernel. **Implementation must wait for 61.** The seam is re-checked at claim time: if 61 lands with a different key name, claim name, or kernel shape, this packet adopts 61's names rather than re-defining them, and its own AC-1/AC-2 wording is corrected to match.
+- Ticket 213's 2026-12-07 delta is the reason this is a dependency and not a rewrite of 61: 61 is the seam owner; this packet is one holder on it.
+- Rulings checked at authoring (preflight item 6): ADR-0076 is accepted and unimplemented; ticket 170 (61's rewrite) is resolved; ticket 242 defers the traditional bed-flange for every body holder (not this packet); ticket 253's `Layer::SupportPostProcess` same-stage cycle does not touch `Layer::Support` writers.
 
 ## Design notes
 
-### Canonical dispatch, restated from the reference checkout
+### Canonical algorithm (oracle `OrcaSlicerDocumented`, `Support/SupportCommon.cpp`)
 
-`SupportParameters::SupportParameters` (`Support/SupportParameters.hpp`) resolves `base_fill_pattern` once: `smpHoneycomb` selects `ipHoneycomb`; `support_density > 0.95 || with_sheath` selects `ipRectilinear`; everything else selects `ipSupportBase` (a `FillRectilinear` subclass whose body lines are chained within the layer). `SupportCommon.cpp::generate_support_toolpaths` builds `angles = {base_angle}` and appends `interface_angle = support_angle + 90°` **only** for `smpRectilinearGrid`; `filler->angle = angles[support_layer_id % angles.size()]`. `SupportParameters` sets both angles once from `support_angle`. `Fill::new_from_type` (`Fill/FillBase.cpp`) maps the pattern enum to the filler class.
+- Body angles: `std::vector<float> angles { support_params.base_angle }; if (config.support_base_pattern == smpRectilinearGrid) angles.push_back(support_params.interface_angle);` where `base_angle = deg2rad(support_angle)` and `interface_angle = deg2rad(support_angle + 90.)` (`Support/SupportParameters.hpp`).
+- Selection: `filler->angle = angles[support_layer_id % angles.size()]`. `support_layer_id` is the **support** layer index, which includes the raft band (`support_raft_layers` offset), not the object layer index.
+- Spacing: `filler->spacing = support_material_flow.spacing()` and `density = min(1, spacing / (support_base_pattern_spacing + spacing))`; `FillSupportBase::fill_surface` (`Fill/FillRectilinear.cpp`) turns that into a real line spacing of `spacing / density`, which is `support_base_pattern_spacing + spacing`.
+- `smpLightning` and `smpNone` (config string `hollow`) never reach a different filler **at the densities and sheath settings this family ships**: `SupportParameters`' constructor assigns `base_fill_pattern = smpHoneycomb ? ipHoneycomb : (support_density > 0.95 || with_sheath ? ipRectilinear : ipSupportBase)`, so `smpLightning`/`smpNone` resolve to `ipSupportBase` only while `support_density <= 0.95` and `with_sheath` (`tree_support_wall_count > 0`) is false; above that density or with a sheath they take the same `ipRectilinear` branch every pattern without `smpHoneycomb` takes, which is `FillRectilinear`'s `FillSupportBase` sibling and still one filler class, not a per-value module. Canonical's `Print::validate` emits a *warning* for them on normal supports but substitutes nothing. The port therefore leaves both values unimplemented and un-declared — an Orca profile carrying `support_base_pattern = lightning` slices with the configured holder, silently, per ADR-0076's consequence clause. The conclusion (no separate module per value) holds under either branch; only the "always `ipSupportBase`" phrasing was too strong.
 
-Consequences this packet owns: `default`, `rectilinear` and `rectilinear-grid` share one line algorithm and differ only in the per-layer angle schedule; `hollow` (`smpNone`) and `lightning` are warning-only degradations on normal supports and run the line filler; `honeycomb` is the only different class.
+### Module contract
 
-### The claim seam
+- `traditional-support-body-grid` reads `support_angle`, `support_base_pattern_spacing`, `support_style`, `line_width`, `support_line_width`, `nozzle_diameter`, `layer_height`, `enable_support` from its own `[config.schema]` (the same tables `traditional-support` and packet 61's `traditional-support-body` declare, copied verbatim so registry seeding matches; no `default` on any host key).
+- Emit path per `SupportPlanRole::SupportBody` region of a plan entry whose `anchor_layer_index` matches the dispatched layer: `closing_ex` + half-spacing inset exactly as packet 61's `traditional-support-body` does, then `slicer_core::support_fill::fill_rectilinear(expoly, spacing_units, angle_rad)` with `angle_rad = support_angle.to_radians() + (layer_index % 2) * FRAC_PI_2`.
+- `layer_index` is `run_support`'s first argument, the global layer index, which is canonical's `support_layer_id` in this tree because raft layers occupy global indices `0..support_raft_layers-1` (`SupportContactParams::raft_layers` documents the same convention in `crates/slicer-core/src/algos/overhang_annotation.rs`). Use its parity, never `anchor_layer_index % 2` — the tree renderer's `vertical` flag does the latter and would desynchronise the two families.
+- The parity is applied to the angle only. Density, spacing, line width, inset and the regularized role partition are computed exactly as in `traditional-support-body` so the two holders differ in one visible property (direction per layer). A reviewer must be able to diff them.
+- `ExtrusionRole::SupportMaterial` on every emitted path, `speed_factor = 1.0` (the host emitter selects `support_speed`, ticket 168).
+- No interface, raft, sheath or linking work: those are `traditional-support`, the interface holders, and `support-linker`.
 
-- A holder declares `[claims].holds = ["support-family:traditional", "traditional-base-pattern:<value>", …]`. It does **not** hold `support-generator`.
-- `module_claims_match_active_region` (`crates/slicer-scheduler/src/execution_plan.rs`) gains a pattern dimension. A module declaring any `traditional-base-pattern:<value>` claim matches only a region whose resolved `support_base_pattern` equals one of its values; a module with no pattern claim stays pattern-agnostic. The family check is unchanged.
-- `traditional-support` keeps `support-generator` + `support-family:traditional` and remains the family's sole renderer, so `validate_support_family_pairing` and `validate_claim_conflicts` are untouched.
-- `LayerStageCommit::Support` already merges multiple writers in one stage (`crates/slicer-runtime/src/layer_executor.rs::apply`): same-family entries append; cross-family overlapping entries are dropped. Interface and body paths land in separate `SupportOutputCollected` buckets (`support_paths` vs `interface_paths`), so the split does not reorder G-code within a role.
+### Interaction with the other holders
 
-**Why not a shared `claim:support-base-fill` claim.** `dedup_same_claim_modules_typed` (`crates/slicer-scheduler/src/execution_plan.rs`) drops every module that loses a shared `(stage, claim)` pair, except `FILL_CLAIM_IDS`, `support-generator`, family-scoped `support-planner`, and `support-family:` claims. A shared claim would drop one holder at load. Distinct pattern claims are the `support-family:<id>` precedent and need no dedup exception.
-
-**Why not a new holder config key.** The four `*_fill_holder` keys are typed `ResolvedConfig` string fields; adding a fifth changes the postcard layout frozen by `RegionMapIR` (`crates/slicer-ir/tests/region_map_versioned_decode_tdd.rs`). `support_base_pattern` already names the behaviour and is ruled to stay, so it is the selector; no second selector and no IR-version bump.
-
-### Renderer split and the default change
-
-`TraditionalSupport::run_support` stops filling `SupportPlanRole::SupportBody`. It keeps `regularize_entry_roles`, the interface roles and the `RaftRelated` body-pitch arm. The default line holder carries the moved body code and the same pitch/regularization; the grid holder is the same code with the per-layer angle schedule. Because the line holder must be canonical (constant angle), the `rectilinear` default changes on odd layers from today's alternating angle to the constant `support_angle`. That is a parity correction, not an incidental regression; it is measured in the implementation plan and re-pinned in the moved tests. `support_base_pattern_spacing` semantics are unchanged.
-
-The renderer's `fill_expolygon` (`modules/core-modules/traditional-support/src/lib.rs`) and the holders share a new pure kernel in `slicer-core`: geometry only, no config, no `ModuleError`. `slicer_core::support_regularize` already owns `body_density`, `interface_density` and `regularize_entry_roles`; add the kernel and a `support_pitches` helper there.
-
-### Anchored off-grid entries
-
-Both the renderer and a holder can propose one `OrderedEventCollection` per dispatch (`LayerCollectionBuilder::set_anchored_event_collection`). `apply`'s `LayerStageCommit::AnchoredEvents` arm currently calls `LayerArena::set_anchored_event_collections`, which replaces the previous module's collections. Change the commit arm to take and extend; keep the setter's replace semantics for other callers. Without this, one of the two modules' off-grid support silently disappears.
-
-### Validation
-
-`run.rs` already builds `default_resolved_config` and `resolved_configs_map` before `validate_startup_dag_with_configured_holders`. Add `validate_support_base_pattern_holders(modules, patterns)` in `crates/slicer-scheduler/src/validation.rs` and a `SchedulerError::UnmatchedSupportBasePatternHolder { pattern, candidates }` variant. The runtime collects the distinct effective values from the default plus every target where support is enabled and `select_support_family` resolves to `traditional`, and fails with the existing fatal validation channel (`VALIDATION_CLAIM_HOLDER_CODE`) when a value has no loaded `Layer::Support` module holding `support-family:traditional` + the matching pattern claim. `honeycomb` is therefore the named unimplemented value. Tree-family and support-disabled configs are skipped, so a tree print carrying `support_base_pattern = honeycomb` is not rejected.
-
-The planner still stamps its global value on `SupportPlanEntry::capabilities`. Dispatch and validation use the effective per-region config; with no sub-print override the two agree. A per-object override selects the holder correctly because the plan body region is pattern-independent; the capability is provenance, not the selector.
-
-### Recorded divergence (diagnostic-only)
-
-Canonical warns (`Print::validate`: "The Lightning base pattern is not supported by this support type; Rectilinear will be used instead." and the Hollow equivalent) and then runs the line filler. This packet runs the line filler for both but emits no warning; the startup path has no non-fatal warning channel at this seam. Recorded rather than silently dropped.
-
-### ADR conformance
-
-ADR-0059 makes a family an atomic planner-renderer pair and the host the sole multi-writer merge point. The new holder is neither a second planner nor a second `support-generator` renderer: it is a pattern-scoped body writer inside the same family, admitted by the existing merge. Add Ruling 5 to `docs/adr/0059-support-families-and-anchored-entities.md` recording that role, the pattern-claim dispatch rule, and the fatal unmatched-pattern rule.
-
-<!-- snippet: coord-system -->
-- Units: 1 unit = 100 nm (10⁻⁴ mm), not OrcaSlicer's 1 nm; divide OrcaSlicer constants by 100 and convert with `Point2::from_mm` / `mm_to_units()` (`docs/08_coordinate_system.md`).
-
-<!-- snippet: wasm-staleness -->
-- Feeds guest WASM: run `cargo xtask build-guests --check` after edits and judge by exit code (0 fresh, 1 stale, 3 infrastructure error) before interpreting any guest test failure (AGENTS.md §Guest WASM Staleness).
-
-## OrcaSlicer references
-
-Read `OrcaSlicerDocumented/` through a subagent. Cite by function name, never line number.
-
-- `Support/SupportParameters.hpp` `SupportParameters::SupportParameters`: `base_fill_pattern` selection (`smpHoneycomb` → `ipHoneycomb`; `support_density > 0.95 || with_sheath` → `ipRectilinear`; else `ipSupportBase`), `base_angle` and `interface_angle = support_angle + 90°`.
-- `Support/SupportCommon.cpp` `generate_support_toolpaths`: the angle list is `{base_angle}` for every value and gains `interface_angle` only for `smpRectilinearGrid`; `filler->angle = angles[support_layer_id % angles.size()]`.
-- `Fill/FillBase.cpp` `Fill::new_from_type`: the pattern-enum → filler-class mapping.
-- `Fill/FillHoneycomb.cpp` `FillHoneycomb::_fill_surface_single` and `Fill/FillHoneycomb.hpp` `_layer_angle`: hex cell pitch `spacing / density`, open wall polylines; the three-direction rotation is inert for support because the support path never sets `Fill::layer_id`. Not implemented by this packet; it is the named unimplemented value.
-- `Fill/FillRectilinear.cpp` `FillSupportBase::fill_surface` and `_layer_angle`: the line filler the holders reproduce (`_layer_angle` pinned to `0.f`; the externally supplied angle is the schedule).
-- `Print.cpp` `Print::validate`: the non-tree warning text for `lightning` and `hollow`, and the fact that both still run the line filler.
-
-Parity evidence, per value: `default`, `rectilinear`, `hollow` and `lightning` reach the constant-angle line holder; `rectilinear-grid` reaches the alternating-angle holder; the body pitch equals `support_base_pattern_spacing + flow spacing`; `honeycomb` is unimplemented and fatal on selection. Pin each with invariant tests over emitted body path angles, path counts and the region boundary, never with golden G-code.
+`support_base_fill_holder` default stays `"traditional-support-body"` (packet 61). Selecting `"traditional-support-body-grid"` is therefore always a non-default, behaviour-changing choice, which is what AC-3 asserts. Two body holders holding the same claim must not be de-duplicated to one or fail the conflict pass; that exemption is packet 61's, and this packet's AC-1 only checks that the new module is *inside* it.
 
 ## Acceptance criteria
 
-- **AC-1** Loading the real core-module set yields two `Layer::Support` modules whose `[claims].holds` are `support-family:traditional` plus the pattern claims listed in Scope, and neither holds `support-generator`; `cargo test -p slicer-runtime --test support_base_pattern_dispatch -- holder_manifests`
-- **AC-2** With `support_base_pattern = "rectilinear"`, body paths on two consecutive layers are parallel at the same angle (`support_angle`); with `"rectilinear-grid"`, layer 1's body paths are perpendicular to layer 0's. `cargo test -p traditional-support-body --test body_fill_tdd` and `cargo test -p traditional-support-body-grid --test grid_fill_tdd`
-- **AC-3** At `support_base_pattern_spacing = 2.5` vs `5.0` (0.4 mm width, 0.2 mm layer height) the measured body pitch equals `spacing + flow spacing` within 1 unit through the selected holder, and the `5.0` run emits fewer lines than the `2.5` run. `cargo test -p traditional-support-body --test body_fill_tdd -- spacing_`
-- **AC-4** `traditional-support` emits no `SupportIR` entry with role `SupportBody` and still emits the interface roles for the same plan; `cargo test -p traditional-support --test traditional_support_tdd`
-- **AC-5** A slice whose effective traditional `support_base_pattern` is `honeycomb` fails startup with `SchedulerError::UnmatchedSupportBasePatternHolder { pattern: "honeycomb", .. }` and never reaches module dispatch. `cargo test -p slicer-runtime --test support_base_pattern_dispatch -- honeycomb_is_fatal`
-- **AC-6** Removing the holder module from the loaded set makes the default `rectilinear` config fail with the same structured error instead of emitting interface-only support. `cargo test -p slicer-runtime --test support_base_pattern_dispatch -- missing_default_holder_is_fatal`
-- **AC-7** An off-grid plan entry produces interface anchored entities from `traditional-support` and body anchored entities from the selected holder, and the committed arena contains both collections. `cargo test -p slicer-runtime --test executor -- anchored_collections_accumulate_across_support_modules`
-- **AC-N1** Neither holder manifest declares a config key named `support_base_pattern`; the planner's existing declaration is unchanged. `! rg -l 'config\.schema\.support_base_pattern\]' modules/core-modules/traditional-support-body*/*.toml`
-- **AC-N2** With `enable_support = false`, or with `support_family = "tree"` / a tree `support_type`, `support_base_pattern = "honeycomb"` does not produce the unmatched-holder error. `cargo test -p slicer-runtime --test support_base_pattern_dispatch -- honeycomb_ignored_off_family`
-- **AC-N3** A `rectilinear-grid` region and a `rectilinear` region in the same slice emit body paths from different holder modules and neither holder receives the other's region. `cargo test -p slicer-runtime --test support_base_pattern_dispatch -- per_region_pattern_isolation`
+- **AC-1** — the module's manifest declares `[stage] id = "Layer::Support"`, `[claims].holds = ["support-family:traditional", "claim:support-base-fill"]` with no `support-generator` entry, and `[ir-access]` reads the same set packet 61's `traditional-support-body` declares (`SliceIR`, `PaintRegionIR`, `SupportPlanIR`) while writing `SupportIR`; the manifest ingests through `load_modules_from_roots_with_integrated` as `com.core.traditional-support-body-grid`. `mkdir -p target && cargo test -p traditional-support-body-grid --test slicer_module_binding_tdd 2>&1 | tee target/test-output.log` and `grep -q 'test result: ok' target/test-output.log`
+- **AC-2** — over a 10 × 10 mm `SupportBody` plan region with `support_angle = 45`, `line_width = 0.4`, `layer_height = 0.2`, `support_base_pattern_spacing = 2.5`, the emitted path direction on `layer_index = 0`, `2` is 45° and on `layer_index = 1`, `3` is 135° (each measured modulo 180°), and the two layer groups have equal path counts. `cargo test -p traditional-support-body-grid --test body_grid_tdd 2>&1 | tee target/test-output.log` then `grep -q 'test result: ok' target/test-output.log`
+- **AC-3** — with `support_base_fill_holder = "traditional-support-body-grid"` and `support_angle = 45`, the committed support-body geometry differs from the `"traditional-support-body"` run (packet 61's constant-angle default) in exactly the way the angle schedule predicts, asserted per layer: **layer 0 is identical** between the two runs (both at `support_angle`, `base_angle`), **layer 1 differs** (`135°` from the grid holder vs `45°` from the default holder), and layer 0 and layer 1 differ from each other inside the grid run. Asserting that layer 0 differs across holders is unsatisfiable on this fixture and would push an implementer to change the wrong layer — packet 61's default emits `support_angle` on every layer, so layer 0 is the one layer the two holders must agree on. The same run's `SupportPlanIR` is byte-identical between the two holder selections (the holder changes geometry, not planning). `cargo test -p slicer-runtime --test executor support_base_fill_holder_switches_body_angle_schedule 2>&1 | tee target/test-output.log` then `grep -q 'test result: ok' target/test-output.log`
+- **AC-4** — a plan entry whose `anchor_z` is off-grid at support layer 1 emits its body paths through `LayerCollectionBuilder::set_anchored_event_collection` (one collection, `anchor_global_layer_index` equal to the entry's) with the 135° direction, and the on-grid route for the same layer is untouched. `cargo test -p traditional-support-body-grid --test body_grid_tdd 2>&1 | tee target/test-output.log` then `grep -q 'test result: ok' target/test-output.log`
+- **AC-5** — `cargo xtask build-guests --check` exits 0 after the new module is registered in `crates/slicer-integrated-modules`, proving the new module's guest WASM is fresh rather than stale (run `cargo xtask build-guests` first if it reports staleness). The exit status is the assertion, so the criterion is the bare command and fails the packet when non-zero: `cargo xtask build-guests --check`
+- **AC-N1** — configuring `support_base_fill_holder = "traditional-support-body-grid-typo"` fails startup validation with `SchedulerError::UnmatchedClaimHolder { claim: "claim:support-base-fill", .. }`, and pointing the key at a loaded module that does not hold the claim fails with `SchedulerError::ClaimHolderDoesNotDeclareClaim`; neither slice produces a hollow support body. `cargo test -p slicer-runtime --test executor support_base_fill_holder_switches_body_angle_schedule 2>&1 | tee target/test-output.log` then `grep -q 'test result: ok' target/test-output.log`
+- **AC-N2** — no manifest in `modules/core-modules/` declares a `[config.schema.support_base_pattern]` table and no manifest carries a `traditional-base-pattern:` capability (the retired value-keyed selector must not return), asserted over the **parsed** manifests in `crates/slicer-config/tests/registry_census_tdd.rs` — it already enumerates every module manifest through `manifest_paths` → `parse_real_manifests`, so add a test that walks the parsed `[config.schema]` keys and every `[claims].holds` entry and fails naming the offending manifest. A text grep cannot tell an absent table from an unparsed one. `cargo test -p slicer-config --test registry_census_tdd -- no_module_declares_support_base_pattern 2>&1 | tee target/test-output.log` then `grep -q 'test result: ok' target/test-output.log`
+- **AC-N3** — with `enable_support = false`, or with a per-region `support_type = "tree(auto)"`, the grid holder receives no region and writes nothing, so selecting it never leaks traditional body geometry into a disabled or tree slice. `cargo test -p traditional-support-body-grid --test body_grid_tdd 2>&1 | tee target/test-output.log` then `grep -q 'test result: ok' target/test-output.log`
 
 ## Verification
 
@@ -123,21 +78,20 @@ Parity evidence, per value: `default`, `rectilinear`, `hollow` and `lightning` r
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo xtask check-literals`
 - `cargo xtask check-test-quality --report`
-- `cargo test -p traditional-support-body --test body_fill_tdd 2>&1 | tee target/test-output.log`
-- `cargo test -p traditional-support-body-grid --test grid_fill_tdd 2>&1 | tee target/test-output.log`
-- `cargo test -p traditional-support --test traditional_support_tdd 2>&1 | tee target/test-output.log`
-- `cargo test -p slicer-runtime --test support_base_pattern_dispatch 2>&1 | tee target/test-output.log`
-- `cargo xtask build-guests --check` (judge by exit code; then `cargo xtask build-guests` and re-run the affected dispatch test)
+- `cargo test -p traditional-support-body-grid --test body_grid_tdd 2>&1 | tee target/test-output.log`
+- `cargo test -p traditional-support-body-grid --test slicer_module_binding_tdd 2>&1 | tee target/test-output.log`
+- `cargo test -p slicer-runtime --test executor support_base_fill_holder_switches_body_angle_schedule 2>&1 | tee target/test-output.log`
+- `cargo test -p slicer-config --test registry_census_tdd -- no_module_declares_support_base_pattern 2>&1 | tee target/test-output.log`
+- `cargo xtask build-guests --check` (judge by exit code; if stale, `cargo xtask build-guests` and re-run the executor test)
+- Closure evidence under Authoring Rule 8: a live differential against the installed `orca-slicer.exe` on a synthetic 20 × 20 × 10 mm plate with `support_base_pattern = rectilinear_grid`, `support_angle = 45`, `support_base_pattern_spacing = 2.5`, comparing per-layer support line direction at layers 0–3 against this holder; the command, version, model and per-case table go into the ticket's Answer, not into this packet.
 
 ## Docs impact
 
-- `docs/adr/0059-support-families-and-anchored-entities.md` § Amendments: add Ruling 5 (pattern-scoped body writers). Check: `rg -q 'pattern-scoped body' docs/adr/0059-support-families-and-anchored-entities.md`
-- `docs/03_wit_and_manifest.md` § Support-family claims: add the `traditional-base-pattern:<value>` namespace, the holder contract (family claim + pattern claims, no `support-generator`), and the fatal unmatched-pattern rule. Check: `rg -q 'traditional-base-pattern' docs/03_wit_and_manifest.md`
-- `docs/04_host_scheduler.md` § Support-generator selection / Planner-Renderer Pairing: state that a family may have pattern-scoped body writers alongside its renderer, and that dispatch filters them by the resolved `support_base_pattern`. Check: `rg -q 'pattern-scoped body' docs/04_host_scheduler.md`
-- `docs/15_config_keys_reference.md` regenerated only if the new manifests' copied key rows change a generated value; no new row is added. Check: `cargo xtask gen-config-docs` reports no diff.
-- `docs/DEVIATION_LOG.md`: no row. The `hollow` / `lightning` warning omission changes no sliced output and is recorded in this packet's Design notes; the missing honeycomb holder is a queue item, not a divergence.
-- `crates/slicer-integrated-modules` gains both modules under their own features; `crates/pnp-cli/Cargo.toml` gains `integrated-traditional-support-body` and `integrated-traditional-support-body-grid` forwarding features so `xtask/src/dist.rs`'s derived `integrated-<name>` plan validates.
+- `docs/03_wit_and_manifest.md` § Support-family claims: state that the traditional family has one body-fill claim with several holders (`traditional-support-body`, `traditional-support-body-grid`, `traditional-support-body-honeycomb`), that each holds `support-family:traditional` + `claim:support-base-fill`, and that selection is the `support_base_fill_holder` extension key. Check: `rg -q 'traditional-support-body-grid' docs/03_wit_and_manifest.md`
+- `docs/04_host_scheduler.md` § Claim Resolution with Runtime Disable Rules and § Support-generator selection (retained family candidates, per-region pairing): record that `claim:support-base-fill` is dispatched per region by holder name and that the grid holder's only difference from the default holder is the per-layer angle parity. Check: `rg -q 'claim:support-base-fill' docs/04_host_scheduler.md`
+- `docs/adr/0059-support-families-and-anchored-entities.md` Ruling 5 (added by packet 61): extend the body-writer list with `traditional-support-body-grid`. Check: `rg -q 'traditional-support-body-grid' docs/adr/0059-support-families-and-anchored-entities.md`
+- `docs/15_config_keys_reference.md` regenerates through `cargo xtask gen-config-docs`; the new module adds no new key, only new owner columns. Check: `cargo xtask gen-config-docs --check`
 
 ## Open questions
 
-None. Honeycomb is returned to the queue as its own holder packet; `support_angle`'s default is recorded as a separate `key-correction-inventory.md` finding.
+None.

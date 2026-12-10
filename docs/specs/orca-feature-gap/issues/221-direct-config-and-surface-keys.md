@@ -27,8 +27,11 @@ with a Rule 8 live differential. Each item can land on its own.
 - **48(a).** `bridge_angle`: overwrite after
   `update_external_bridge_orientation` (`determine_bridging_angle`).
 - **X8.** The `support_interface_spacing` default 0.4 → canonical 0.5.
-  Coordinate with `support-generation-remediation_07`.
+  Coordinate with `support-generation-remediation_07`. *(Confirmed untouched by
+  [213](./213-reauthor-support-and-tree-brim.md): packet 15 is loops-only.)*
 - **X9.** `enforce_support_layers` is hardcoded to 0 in `resolve_contact_params`.
+  *(Confirmed untouched by [213](./213-reauthor-support-and-tree-brim.md): packet
+  17 pins the `0` severance with AC-N1 so this ticket can flip it cleanly.)*
 
 Every key that has an `ORCA_CONFIG_PADDING` twin must delete it (S4). Delete
 the dissolved draft directories 18/46/47 in the landing commit.
