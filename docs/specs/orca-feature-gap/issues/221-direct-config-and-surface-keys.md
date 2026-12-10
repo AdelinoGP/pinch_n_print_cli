@@ -13,7 +13,10 @@ Graduated by [160](./160-graduate-phase2-sota-packet-reauthoring-batches.md)
 with a Rule 8 live differential. Each item can land on its own.
 
 - **11(a).** `solid_infill_direction` + the two rotate templates (module-internal).
+  - *Coordination (added by [212](./212-reauthor-infill-holders.md), 2026-12-08):* packet `orca-feature-gaps_12_infill-pattern-holder-mapping` also declares `solid_infill_direction` on `monotonic-infill`. Both declarations must match exactly (`float`, default `45.0`, `[0, 360]`), and whichever lands first deletes the `("solid_infill_direction", "45")` row from `ORCA_CONFIG_PADDING` (`crates/slicer-gcode/src/serialize.rs`). Packets 12 and 13 also add `monotonic-infill` and `crosshatch-infill`, which must read the density and rotate-template keys this ticket implements.
+  - *Coordination (added by [212](./212-reauthor-infill-holders.md), 2026-12-10):* packet `orca-feature-gaps_11_infill-angle-and-multiline-keys` adds the `align_infill_direction_to_model` term to every non-bridge fill angle. That term must stay **last**, after the rotate templates and the top/bottom direction override. Items 18 and 48(a) must apply the same alignment to `ironing_angle` and `bridge_angle`. Under `relative_bridge_angle`, the internal-bridge arm must not be aligned.
 - **14(a).** The top/bottom surface density keys (rectilinear + gyroid `SOLID_DENSITY`).
+  - *Coordination (added by [212](./212-reauthor-infill-holders.md), 2026-12-10):* packet `orca-feature-gaps_14_top-bottom-surface-keys` routes density in its six surface holders (`monotonicline`, `alignedrectilinear`, `concentric`, `hilbert-curve`, `archimedean-chords`, `octagram-spiral`) through one `surface_density(role)` function fixed at 1.0. This item adds the density key reads there, plus canonical's top `density <= 0` skip, the plane-path chain-vs-connect split above 50 % density, and concentric's below-100 % branch. If this item lands first, packet 14's Step 2 adds the reads instead.
 - **18.** Ironing:
   - `ironing_type`, `ironing_angle`, `ironing_angle_fixed`, `ironing_inset`;
   - remove `ironing_pattern` (Q3);

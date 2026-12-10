@@ -1,0 +1,15 @@
+# 260 — sparse-role holders for the surface-only fillers and the sparse smoothing obligation
+
+Type: grilling
+Status: open
+Assignee: —
+Blocked by: —
+Map: ../map.md
+
+## Question
+
+Filed by [212](./212-reauthor-infill-holders.md) under Authoring Rule 9 while packets `orca-feature-gaps_14_top-bottom-surface-keys` and `orca-feature-gaps_21_top-fill-order-and-calibration-order` were being re-authored (2026-12-10).
+
+Canonical allows alignedrectilinear, concentric, hilbertcurve, archimedeanchords and octagramspiral as **sparse** patterns too; packet 14 ships them as surface holders only. Canonical also applies `sparse_infill_smooth_factor` to sparse fill only — lightning and those patterns included (honeycomb when it ships). Decide which sparse holders ship, how they read `sparse_infill_smooth_factor` (and `fill_multiline` / model alignment per [256](./256-unshipped-sparse-patterns-must-read-multiline-and-alignment.md)), and how the plane-path chain-vs-connect split at density > 0.5 (`FillPlanePath::_fill_surface_single`) works under the infill-linker (ADR-0025).
+
+## Answer

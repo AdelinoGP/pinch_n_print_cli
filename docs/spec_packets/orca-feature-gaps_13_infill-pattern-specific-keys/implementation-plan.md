@@ -1,174 +1,134 @@
 # Implementation Plan: infill-pattern-specific-keys
 
-## Execution Rules
+## Ordering and shared rules
 
-- Steps are ordered and atomic. Do not start a step until the previous step's exit condition is met.
-- Every OrcaSlicer read is delegated (`requirements.md` §OrcaSlicer Reference Obligations). Every cargo/xtask run is delegated with a `FACT pass/fail` return.
-- Test output always tees to `target/test-output.log`; inspect the log rather than re-running (`CLAUDE.md` §Test output).
-- Files listed as out-of-bounds in `design.md` must not be opened for editing under any circumstance, including "just to make it compile".
-- No step may add a WIT interface, bump an IR schema version, or add a `ResolvedConfig` field. A step that appears to need one stops and reports a `[BLOCK]`.
+- Do not start until `docs/spec_packets/orca-feature-gaps_12_infill-pattern-holder-mapping/packet.spec.md` reads `status: implemented`. This plan extends its `slicer_core::fill_lines` kernel and its registry-test helper.
+- Re-derive these ledger facts at the point of use: the module count asserted in `crates/slicer-scheduler/tests/integration/manifest_ingestion_tdd.rs`, the integrated-module tables, and the next free `DEV-` ID (none is expected).
+- Every step leaves the tree compiling.
+- Run `cargo xtask build-guests --check` (exit code: `0` fresh, `1` stale, `3` infrastructure) before interpreting any guest or dispatch failure.
+- Tee every `cargo test` to `target/test-output.log` and guard it with `rg 'test result: ok\. [1-9]' target/test-output.log`.
+- Read each canonical function in `packet.spec.md` § OrcaSlicer references through a subagent before writing its port. Test comments cite the oracle function for every hand-derived value.
 
-## Steps
+## Step 1: Remove the non-canonical shift from `rectilinear-infill` (X2 / ticket 236)
 
-### Step 1: Scaffold the three pattern-module crates and put them in the workspace
+- Objective: delete the shift that canonical never applies to rectilinear or solid fill, before any module declares `infill_shift_step` with the canonical `0.4` default.
+- Surface:
+  - `modules/core-modules/rectilinear-infill/rectilinear-infill.toml`: delete `[config.schema.infill_shift_step]`.
+  - `modules/core-modules/rectilinear-infill/src/lib.rs`:
+    - In `RectilinearInfill`, delete the `infill_shift_step` field and its `require_float` read in `from_config`.
+    - In `run_infill`, delete `x_shift_units` and its comment, and pass `0` as `x_shift` at every `scan_expolygon` call.
+    - Keep `scan_expolygon`'s `x_shift` parameter, because `src/property_tests.rs` exercises it.
+    - In the `#[cfg(test)]` config map, delete the `infill_shift_step` insert.
+  - `modules/core-modules/rectilinear-infill/tests/rectilinear_raw_emit_tdd.rs`:
+    - `pattern_shift_interleaves_layers`: its second half (layer 0 with `infill_shift_step = 1.0` mm via `make_config_with_shift`, asserting endpoints move by `mm_to_units(1.0)`) pins the non-canonical behaviour this step removes. **Invert** it into a new test `infill_shift_step_does_not_shift_rectilinear` (AC-9). With the key authored at `1.0` and at `0.4`, `SparseInfill` and `TopSolidInfill` endpoints on `layer_index` 4 and 5 equal the unauthored run exactly. Cite canonical `Layer::make_fills`' CrossZag/LockedZag-only gate in its comment.
+    - Keep the first half (layer-subset interleave) unchanged in `pattern_shift_interleaves_layers`, and correct its doc comment.
+    - Keep `make_config_with_shift` for the inverted test, and drop the `infill_shift_step` line from `baseline_config`.
+- Fallout: config fixtures that still seed the key are harmless, but stale. Delete them in:
+  - `modules/core-modules/rectilinear-infill/tests/{bridge_infill_emission_tdd,rectilinear_infill_edge_cases_tdd,rectilinear_infill_tdd,top_bottom_fill_tdd}.rs` and `rectilinear_raw_emit_tdd.rs`'s `baseline_config`;
+  - `crates/slicer-runtime/tests/contract/{integrated_parity_rectilinear_infill_tdd,native_infill_claim_resolution_tdd}.rs`;
+  - `crates/slicer-runtime/tests/integration/infill_partitioned_input_tdd.rs`;
+  - `crates/slicer-wasm-host/tests/contract/{infill_holder_resolution_painted_region_tdd,source_identity_repair_tdd,variant_identity_delivery_tdd}.rs`.
 
-- Task IDs: none (see `task-map.md`).
-- Objective: three loadable, buildable, claim-correct core modules that emit nothing yet.
-- Preconditions: clean tree; `cargo check --workspace --all-targets` green.
-- Allowed reads: `modules/core-modules/gyroid-infill/**`, `modules/core-modules/lightning-infill/**` (crate layout, manifest, guest wrapper), `crates/slicer-sdk/src/{traits.rs,views.rs,builders.rs}`.
-- Files created — three parallel trees, one per module `M` in {`lateral-lattice-infill`, `lateral-honeycomb-infill`, `locked-zag-infill`}: `modules/core-modules/M/Cargo.toml`, `modules/core-modules/M/src/lib.rs` (struct + `#[slicer_module] impl LayerModule` whose `run_infill` returns `Ok(())` without pushing a path), `modules/core-modules/M/M.toml` (module/stage/ir-access/claims/compatibility + only the four shared base `[config.schema]` tables `sparse_infill_density`, `infill_direction`, `line_width`, `sparse_infill_speed`), `modules/core-modules/M/wit-guest/Cargo.toml`, `modules/core-modules/M/wit-guest/src/lib.rs`.
-- Files edited (2): root `Cargo.toml` (three `members` entries), `crates/pnp-cli/Cargo.toml` (three `integrated-<name>` passthrough features).
-- Out of bounds: everything in `design.md` §Out-of-Bounds Files; the pattern-specific `[config.schema]` tables (they land with their algorithm in Steps 3–5).
-- Dispatches: none.
-- Cost: M.
-- Authorities: `docs/03_wit_and_manifest.md` (manifest shape), `docs/adr/0056-integrated-modules-native-dispatch.md`.
-- Verification: `cargo check --workspace --all-targets` (delegated, FACT pass/fail).
-- Exit / falsifying condition: fails if `cargo check --workspace --all-targets` is not green, or if any new manifest declares a claim other than `claim:sparse-fill`.
+  Find them with `rg -n 'infill_shift_step' crates modules`. Rebuild the rectilinear guest.
+- Verify:
+  - `cargo test -p rectilinear-infill 2>&1 | tee target/test-output.log`
+  - `cargo check -p rectilinear-infill --features property_testing --all-targets`, then the registry lane `cargo xtask test --summary --properties --tier routine`. `src/property_tests.rs` is gated on `property_testing`, so a bare run compiles it out (AGENTS.md §Property tests).
+  - `cargo xtask build-guests --check; echo "exit=$?"`
+- Done when: AC-9 passes, `pattern_shift_interleaves_layers`' first half is green unchanged, and every other rectilinear test is green with only the listed seeding lines removed.
 
-### Step 2: Register the three modules in the integrated registry and move the module count
+## Step 2: Extend `slicer_core::fill_lines`
 
-- Objective: the three modules are discovered by manifest ingestion and dispatchable natively (AC-1).
-- Preconditions: Step 1 exit met.
-- Allowed reads: `crates/slicer-integrated-modules/src/lib.rs` (the `manifest_const!` / `integrated_registry!` blocks and the `#[cfg(not(feature = …))]` arms), `crates/slicer-scheduler/tests/integration/manifest_ingestion_tdd.rs`.
-- Files edited (3): `crates/slicer-integrated-modules/Cargo.toml` (three optional path deps + three features), `crates/slicer-integrated-modules/src/lib.rs` (three `manifest_const!` + three registry rows + the matching cfg arms), `crates/slicer-scheduler/tests/integration/manifest_ingestion_tdd.rs` (count assertion and its explanatory comment).
-- Out of bounds: as `design.md`.
-- Dispatches: `FACT` — the count the test asserts *today*, read from the test file at this moment; the new value is that value + 3. Do not carry a number in from any packet document.
-- Cost: S.
-- Authorities: `docs/adr/0056-integrated-modules-native-dispatch.md`.
-- Verification: `cargo test -p slicer-scheduler --test scheduler_integration manifest_ingestion 2>&1 | tee target/test-output.log | grep -E "^test result"` (AC-1) and `cargo check --workspace --all-targets`.
-- Exit / falsifying condition: fails if ingestion reports any `Error`-level diagnostic, if the count does not land at old + 3, or if `cargo xtask dist --edition integrated` would reject a missing passthrough feature (spot-check the `integrated-` feature names against the module directory names).
+- Objective: add the line generators the three patterns need, ported verbatim.
+- Surface: `crates/slicer-core/src/fill_lines.rs` (created by packet 12).
+  - Add `make_fill_lines`.
+  - Add a `fill_surface_by_multilines` line generator that returns raw lines and does not connect them.
+  - Add `LinesParams` fields `pattern_shift_units: i64`, `horiz_move_nm: f32`, `locked_zag: bool` and `consistent_pattern: Option<BoundingBox2>` (the object bbox, used for `extended_object_bounding_box` alignment), each zero / `false` / `None` under packet 12's `#[derive(Default)]`.
+  - Factor the `gap_line` arm into the private helper `fn apply_horiz_move(x0: i64, n_vlines: usize, horiz_move_units: f64, line_spacing: i64) -> (i64, usize)`, and test it in `fill_lines.rs`' `mod tests` (AC-1). `horiz_move_units` is canonical's f32 nanometre value divided by 100. `gap_line` truncation is scale-invariant.
+  - When `consistent_pattern` is `Some(bbox)`, build the extended bbox in the port's world frame: centre it at `c = bbox.center()`, merge it with its transpose, scale it by √2 about the origin, then translate it by `c.rotated(−angle)` into the rotated polygon frame. Do not copy canonical's origin-centred shortcut (`packet.spec.md` § Shared kernel arithmetic). AC-1's third case, an object at `(40, 60)` with `angle = π`, pins this.
+  - Add the `gap_line` arm to `fill_surface_by_lines`.
 
-### Step 3: Implement `lateral-lattice-infill`
+  `packet.spec.md` § Shared kernel arithmetic gives every formula. Add `#[cfg(test)]` cases for AC-1.
+- New contract: `pub fn fill_surface_by_multilines(expoly: &ExPolygon, spacing_units: i64, density: f64, multiline: u32, base_angle_rad: f64, reference: Point2, sweeps: &[(f64 /* angle_base */, i64 /* pattern_shift_units */)]) -> Vec<Vec<Point2>>`. Here `base_angle_rad` excludes the `_infill_direction` `+π/2`, which the function applies.
+- Fallout:
+  - Every `LinesParams { … }` literal gains the four fields (`rg -n 'LinesParams \{' crates modules`). From packet 12 these are:
+    - the production literal in `MonotonicInfill::run_infill` (`modules/core-modules/monotonic-infill/src/lib.rs`). Production literals stay exhaustive, so set `pattern_shift_units: 0`, `horiz_move_nm: 0.0`, `locked_zag: false`, and `consistent_pattern: None` explicitly (canonical monotonic is not `has_consistent_pattern`);
+    - the test literals in `crates/slicer-core/src/fill_lines.rs` `mod tests` and in `modules/core-modules/monotonic-infill/tests/monotonic_infill_tdd.rs`. These use `..LinesParams::default()` and need no edit if they already do; fix any exhaustive one (`cargo xtask check-literals` flags watched-type test literals without `..`).
+  - Every guest goes stale, because it depends on `slicer-core`. Packet 12's `fill_lines` tests must stay green with no expected-value change.
+- Verify: `cargo test -p slicer-core --lib fill_lines 2>&1 | tee target/test-output.log` (no `host-algos`)
+- Done when: AC-1 passes and packet 12's AC-5 tests are untouched and green.
 
-- Objective: `lateral_lattice_angle_1` / `lateral_lattice_angle_2` drive real geometry (AC-3, AC-4).
-- Preconditions: Step 2 exit met.
-- Allowed reads: `modules/core-modules/rectilinear-infill/src/lib.rs` (scan-line emission and the `sparse_infill_area` partition contract), `crates/slicer-sdk/src/{host.rs,views.rs,builders.rs}`.
-- Files edited (3): `modules/core-modules/lateral-lattice-infill/src/lib.rs`, `modules/core-modules/lateral-lattice-infill/lateral-lattice-infill.toml` (add the two `[config.schema]` tables per AC-13), `modules/core-modules/lateral-lattice-infill/tests/lateral_lattice_infill_tdd.rs` (new).
-- Out of bounds: the other two module trees; everything in `design.md` §Out-of-Bounds Files.
-- Dispatches: `SUMMARY` (≤ 200 words) — canonical `FillLateralLattice::fill_surface`: exact `dx1`/`dx2` shift arithmetic, the fixed π/2 line angle, `_layer_angle` returning 0, the odd-`layer_id` polyline reversal, and what `fill_surface_by_multilines` does in the single-line case.
-- Cost: M.
-- Authorities: `docs/08_coordinate_system.md` (mm → units at the shift boundary).
-- Verification: `cargo test -p lateral-lattice-infill --test lateral_lattice_infill_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`.
-- Exit / falsifying condition: fails if the family-1 shift at `lateral_lattice_angle_1 = -45`, `z = 2.0` is not exactly `slicer_ir::mm_to_units(-2.0)` units from the `0` baseline, if family 2 moves when only family 1's angle changes, or if the odd-layer reversal is absent.
+## Step 3: `lateral-lattice-infill`
 
-### Step 4: Implement `lateral-honeycomb-infill`
+- Objective: ship the lattice sparse holder.
+- Surface:
+  - New crate `modules/core-modules/lateral-lattice-infill/`, modelled on packet 12's `crosshatch-infill`: `Cargo.toml`, `src/lib.rs` with the porting header, `lateral-lattice-infill.toml`, `wit-guest/`, and `tests/lateral_lattice_infill_tdd.rs`.
+  - The manifest holds `["claim:sparse-fill"]` and declares the two angle keys plus the base keys per `packet.spec.md` § Keys. The host keys carry no `default`.
+  - `run_infill`:
+    - Per region with `should_emit(SparseInfill)`, take the density from `resolve_percent_float`, the width from `resolve_role_width`, and the spacing from `line_width_to_spacing`.
+    - Clip lines to the `−0.5·spacing` contraction (canonical `fill_surface_by_multilines`), per `packet.spec.md` § Shared kernel arithmetic.
+    - Use `print_z` per packet 12's `z()` finding, and the reference point at the object-bbox centre (`slicer_sdk::host::object_bounds`; `HostUnavailable` is a `ModuleError`).
+    - Call `fill_surface_by_multilines` with sweeps `[(π/2, mm_to_units(tan(a1)·print_z)), (π/2, mm_to_units(tan(a2)·print_z))]`.
+    - Reverse each polyline when `layer_index` is odd, and emit raw `SparseInfill` paths.
+- Verify: `cargo test -p lateral-lattice-infill --test lateral_lattice_infill_tdd 2>&1 | tee target/test-output.log`
+- Done when: AC-2 passes.
 
-- Objective: `infill_overhang_angle` drives the honeycomb vertical period (AC-5).
-- Preconditions: Step 3 exit met.
-- Allowed reads: `modules/core-modules/lateral-lattice-infill/src/lib.rs` (the scan-line helper just written), `crates/slicer-sdk/src/{host.rs,views.rs,builders.rs}`.
-- Files edited (3): `modules/core-modules/lateral-honeycomb-infill/src/lib.rs`, `modules/core-modules/lateral-honeycomb-infill/lateral-honeycomb-infill.toml` (the `infill_overhang_angle` table), `modules/core-modules/lateral-honeycomb-infill/tests/lateral_honeycomb_infill_tdd.rs` (new).
-- Out of bounds: the other two module trees; `design.md` §Out-of-Bounds Files.
-- Dispatches: `SUMMARY` (≤ 200 words) — canonical `FillLateralHoneycomb::fill_surface`: `half_horizontal_period` derivation, `vertical_period = 3·half_horizontal_period / tan(infill_overhang_angle)`, the one-third double-line / two-thirds single-line split, the linear `horizontal_position` interpolation across the double-line third, the per-case density rescale, the alternate-period half stagger, and the odd-layer reversal.
-- Cost: M.
-- Verification: `cargo test -p lateral-honeycomb-infill --test lateral_honeycomb_infill_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`.
-- Exit / falsifying condition: fails if the double-line band count at `infill_overhang_angle = 30` is not strictly greater than at `75`, if their ratio is outside 10 % of `tan(75°)/tan(30°)`, or if the count at the default `60` does not fall strictly between them.
+## Step 4: `lateral-honeycomb-infill`
 
-### Step 5: Implement `locked-zag-infill` region algebra (depth, lock, densities)
+- Objective: ship the lateral honeycomb sparse holder.
+- Surface: new crate `modules/core-modules/lateral-honeycomb-infill/`, with the same shape as Step 3 and the test file `tests/lateral_honeycomb_infill_tdd.rs`. Implement the single/double classification and the density rescale with `f32` locals as `packet.spec.md` specifies, then call `fill_surface_by_multilines`. Reverse on odd `layer_index`.
+- Verify: `cargo test -p lateral-honeycomb-infill --test lateral_honeycomb_infill_tdd 2>&1 | tee target/test-output.log`
+- Done when: AC-3 passes.
 
-- Objective: `skin_infill_depth`, `infill_lock_depth`, `skin_infill_density`, `skeleton_infill_density` drive real geometry (AC-6 … AC-9).
-- Preconditions: Step 4 exit met.
-- Allowed reads: `modules/core-modules/lateral-lattice-infill/src/lib.rs`, `crates/slicer-sdk/src/host.rs` (`offset_polygons`, `clip_polygons`), `crates/slicer-ir/src/slice_ir.rs` (`ExtrusionPath3D`, `Point3WithWidth`).
-- Files edited (3): `modules/core-modules/locked-zag-infill/src/lib.rs`, `modules/core-modules/locked-zag-infill/locked-zag-infill.toml` (all seven `[config.schema]` tables per AC-13), `modules/core-modules/locked-zag-infill/tests/locked_zag_infill_tdd.rs` (new).
-- Out of bounds: the other two module trees; `design.md` §Out-of-Bounds Files.
-- Dispatches: `SUMMARY` (≤ 200 words) — canonical `FillLockedZag::fill_surface_locked_zag`: the `zig_expas = offset_ex(surface, -skin_infill_depth)` core, the `cross_expas = diff_ex(surface, zig_expas)` skin band, the `infill_lock_depth` dilation and re-clip, and which density applies to which zone.
-- Cost: M.
-- Verification: `cargo test -p locked-zag-infill --test locked_zag_infill_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`.
-- Exit / falsifying condition: fails if the skeleton-path bounding box is not 16.0 mm at (`skin_infill_depth = 2.0`, `infill_lock_depth = 0.0`), 18.0 mm at lock `1.0`, and 12.0 mm at depth `4.0` (± 0.05 mm); or if doubling either density does not double that zone's path count (± 1) while leaving the other zone's count unchanged.
+## Step 5: `locked-zag-infill`
 
-### Step 6: `locked-zag-infill` dual width and the symmetric-Y mirror
+- Objective: ship the locked-zag sparse holder with canonical skin/skeleton zones, widths, shift and mirror.
+- Surface:
+  - New crate `modules/core-modules/locked-zag-infill/` with the test file `tests/locked_zag_infill_tdd.rs`. The manifest declares the eight locked-zag keys in `packet.spec.md` § Keys plus the base keys.
+  - `from_config` / `run_infill`:
+    - Widths come through `require_abs_value(key, nozzle_mm)`, with the plain-`0` auto arm `1.125·nozzle`.
+    - Zones use `slicer_core::polygon_ops::offset_with_miter_limit(…, Miter, 3.0, …)`, `difference` and `intersection`.
+    - The skeleton is drawn with `locked_zag: true` and `horiz_move_nm: 0.0`. The skin is drawn with `horiz_move_nm` from the `Layer::make_fills` formula.
+    - Both use `consistent_pattern: Some(object bbox)` and `angle = deg2rad(infill_direction) + layer_angle(layer_index)`.
+    - The `symmetric_infill_y_axis` mirror (`x ↦ 2·cx − x`) is applied to the expolygon before filling and to every output point after.
+    - Emit both zones as `SparseInfill` at their own widths.
+  - Confirm `layer_index` parity matches canonical raft-inclusive `Layer::id()`, as packet 12 Step 5 does.
+  - Implement the lock-region clip exactly as `packet.spec.md` § Per-module algorithm steps 2–8: unmirrored `L`, mirrored `S`, mirror-back before the `L` clip.
+  - Tests use `slicer_sdk::test_support::mock_host::MockHost::with_object_bounds`. The AC-4 and AC-7 fixtures use the off-origin object bbox `[30, 50] × [45, 65]` (`cx ≠ cy`) and run at both `layer_index` parities. Expected counts and extents are hand-derived in test comments from the extended-bbox grid, citing `FillRectilinear::fill_surface_by_lines`.
+- Verify: `cargo test -p locked-zag-infill --test locked_zag_infill_tdd 2>&1 | tee target/test-output.log`
+- Done when: AC-4, AC-5, AC-6, AC-7 and AC-8 pass.
 
-- Objective: `skin_infill_line_width`, `skeleton_infill_line_width`, `symmetric_infill_y_axis` drive real geometry (AC-10, AC-11, AC-12).
-- Preconditions: Step 5 exit met.
-- Allowed reads: `crates/slicer-sdk/src/host.rs` (`object_bounds`), `crates/slicer-ir/src/slice_ir.rs`.
-- Files edited (2): `modules/core-modules/locked-zag-infill/src/lib.rs`, `modules/core-modules/locked-zag-infill/tests/locked_zag_infill_tdd.rs`.
-- Out of bounds: `design.md` §Out-of-Bounds Files; the manifest (its tables were finalised in Step 5).
-- Dispatches: `SUMMARY` (≤ 200 words) — canonical `Layer::make_fills`' `symmetric_infill_y_axis` activation and mirror axis (`extended_object_bounding_box().center().x()`), `MultiPoint::symmetric_y` arithmetic, and where `FillRectilinear::fill_surface_by_lines` mirrors the output polylines back.
-- Cost: M.
-- Verification: `cargo test -p locked-zag-infill --test locked_zag_infill_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`.
-- Exit / falsifying condition: fails if a non-zero width key does not set every affected path's `Point3WithWidth.width` to `mm_to_units(value)` while leaving the other zone untouched; or if the `symmetric_infill_y_axis = true` output over the L-shaped fixture is not the `x -> 2·cx - x` mirror of the `false` run over the x-mirrored region.
+## Step 6: Registration, registry and claim-scope coverage
 
-### Step 7: Manifest schema guard (ownership is the pattern gate)
+- Objective: load the three modules in every edition and prove their registry and claim contracts.
+- Surface:
+  - Root `Cargo.toml` members.
+  - `crates/slicer-integrated-modules/{Cargo.toml,src/lib.rs}`, following packet 12's entries.
+  - `crates/pnp-cli/Cargo.toml`: three `integrated-<name>` features.
+  - `crates/slicer-scheduler/tests/integration/manifest_ingestion_tdd.rs`: count +3. Re-derive the value by running the test, and extend its history comment.
+  - `crates/slicer-runtime/tests/contract/native_infill_claim_resolution_tdd.rs`, for AC-N2:
+    - add a multi-role fixture (sparse, depth-0 top, bottom, internal-solid and bridge polygons all non-empty);
+    - generalise `native_sparse_count` into a per-role counter whose resolved config sets `sparse_fill_holder` to the module under test, instead of the hard-coded `"rectilinear-infill"`. It sets the other four holders (`top_fill_holder`, `bottom_fill_holder`, `bridge_fill_holder`, and the `internal_solid_fill_holder` extension) explicitly to `"rectilinear-infill"`;
+    - add arms for the three new modules and the `rectilinear-infill` control, with native entries and dev-deps as packet 12 added. Keep the existing two tests' behaviour.
+  - ADR-0056 Decision 4 (AC-12): new `crates/slicer-runtime/tests/contract/integrated_parity_{lateral_lattice_infill,lateral_honeycomb_infill,locked_zag_infill}_tdd.rs`, modelled on packet 12's parity tests, with `mod` lines in `crates/slicer-runtime/tests/contract/main.rs` and an off-origin `MeshIR`. They need the built `.wasm` artifacts. The arms reuse packet 12's `MeshIR` fixture seeded with the region's object id, so `object_bounds` resolves through `NativeMeshSource` during native dispatch.
+  - New standalone `crates/slicer-config/tests/infill_pattern_keys_registry_tdd.rs` (AC-10, AC-N1), reusing the real-registry construction from packet 12's `fill_holder_axis_registry_tdd.rs`. Keep the "declared by `locked-zag-infill` only" assertion for `infill_shift_step`: it is what stops a future module from silently re-defaulting rectilinear-family fills.
+- Verify:
+  - `cargo xtask build-guests; cargo xtask build-guests --check; echo "exit=$?"` (expect `0`)
+  - `cargo test -p slicer-scheduler --test scheduler_integration manifest_ingestion 2>&1 | tee target/test-output.log`
+  - `cargo test -p slicer-runtime --test contract native_infill_claim_resolution 2>&1 | tee target/test-output.log`
+  - `cargo test -p slicer-runtime --test contract integrated_parity_lateral_lattice_infill 2>&1 | tee target/test-output.log` (repeat for `integrated_parity_lateral_honeycomb_infill` and `integrated_parity_locked_zag_infill`)
+  - `cargo test -p slicer-config --test infill_pattern_keys_registry_tdd 2>&1 | tee target/test-output.log`
+- Done when: AC-10, AC-11, AC-12, AC-N1 and AC-N2 pass.
 
-- Objective: AC-13 and AC-N1.
-- Preconditions: Step 6 exit met.
-- Allowed reads: the three new manifests; `modules/core-modules/{rectilinear,gyroid,lightning}-infill/*.toml` (read-only).
-- Files edited (2): `modules/core-modules/locked-zag-infill/tests/infill_pattern_specific_config_schema_tdd.rs` (new), `modules/core-modules/locked-zag-infill/Cargo.toml` (add `toml = "0.8"` dev-dependency if absent).
-- Out of bounds: every existing fill module's manifest — the guard reads them, never edits them.
-- Dispatches: none.
-- Cost: S.
-- Verification: `cargo test -p locked-zag-infill --test infill_pattern_specific_config_schema_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`.
-- Exit / falsifying condition: fails if any of the 10 tables deviates from AC-13's exact type/default/min/max/display/group, if a `description` does not name the canonical consumer function, or if any of the 10 keys appears in `rectilinear-infill.toml`, `gyroid-infill.toml`, or `lightning-infill.toml`.
+## Step 7: Docs and closure
 
-### Step 8: Scheduler bounds and type rejection
-
-- Objective: AC-14.
-- Preconditions: Step 7 exit met.
-- Allowed reads: `crates/slicer-scheduler/src/config_resolution.rs` (the `check_value` / `apply_cli_key` contract).
-- Files edited (1): `crates/slicer-scheduler/tests/integration/config_bounds_enforcement_tdd.rs`.
-- Out of bounds: `crates/slicer-scheduler/src/**` — no production change is needed; the bounds come from the manifests.
-- Dispatches: none.
-- Cost: S.
-- Verification: `cargo test -p slicer-scheduler --test scheduler_integration config_bounds_enforcement 2>&1 | tee target/test-output.log | grep -E "^test result"`.
-- Exit / falsifying condition: fails if any of the six out-of-range values resolves, if `symmetric_infill_y_axis = "abc"` is not a `TypeMismatch`, or if `symmetric_infill_y_axis = true` is rejected.
-
-### Step 9: Claim resolution and role scope
-
-- Objective: AC-2 and AC-N3.
-- Preconditions: Step 8 exit met.
-- Allowed reads: `crates/slicer-runtime/tests/contract/native_infill_claim_resolution_tdd.rs`, `docs/04_host_scheduler.md` §Claim Resolution (delegated SUMMARY if needed).
-- Files edited (1): `crates/slicer-runtime/tests/contract/native_infill_claim_resolution_tdd.rs`. If the arms require the module crates as dev-dependencies, `crates/slicer-runtime/Cargo.toml` joins this step's edit list (second edit) — that is the only permitted addition.
-- Out of bounds: `crates/slicer-runtime/src/**`.
-- Dispatches: none.
-- Cost: M.
-- Verification: `cargo test -p slicer-runtime --test contract native_infill_claim_resolution 2>&1 | tee target/test-output.log | grep -E "^test result"`.
-- Exit / falsifying condition: fails if `sparse_fill_holder` pointing at a new module does not transfer `claim:sparse-fill` away from `rectilinear-infill`, if the top/bottom/bridge holders move, or if a new module emits any non-sparse path.
-
-### Step 10: Guest rebuild, generated docs, and closure gates
-
-- Objective: AC-15, AC-N2, and the packet gates.
-- Preconditions: Steps 1–9 exit met.
-- Allowed reads: `docs/15_config_keys_reference.md` (generated regions only, ranged reads).
-- Files edited: the three new `modules/core-modules/M/M.wasm` artifacts (produced by the tool, not hand-edited) and `docs/15_config_keys_reference.md` (regenerated by the tool, never hand-edited).
-- Out of bounds: `crates/slicer-gcode/src/serialize.rs` — AC-N2 asserts a zero-line diff there.
-- Dispatches: `FACT` for each command below.
-- Cost: S.
-- Verification, in order:
-  1. capture the pre-edit deviation-row count: `sed -n '/BEGIN GENERATED: orca-deviations/,/END GENERATED: orca-deviations/p' docs/15_config_keys_reference.md | grep -c '^| `'`
-  2. `cargo xtask build-guests` then `cargo xtask build-guests --check; echo "exit=$?"` (must print `exit=0`)
-  3. `cargo xtask gen-config-docs` then the AC-15 command
-  4. re-capture the deviation-row count with the command from (1) and assert it is unchanged
-  5. `git diff --unified=0 -- crates/slicer-gcode/src/serialize.rs | grep -E "^[+-]" | grep -cE "infill_lock_depth|infill_overhang_angle|lateral_lattice_angle|skeleton_infill|skin_infill|symmetric_infill_y_axis"` — expect `0` (AC-N2)
-  6. `cargo xtask check-literals`
-  7. `cargo check --workspace --all-targets` and `cargo clippy --workspace --all-targets -- -D warnings`
-- Exit / falsifying condition: fails if `build-guests --check` returns anything but exit 0, if `gen-config-docs --check` is non-zero, if any of the 10 keys is missing from the generated table, if the deviation-row count moved, if the padding grep is non-zero, or if clippy reports any warning.
-
-## Per-Step Budget Roll-Up
-
-| Step | Cost |
-| --- | --- |
-| 1 scaffold + workspace | M |
-| 2 integrated registry + count | S |
-| 3 lateral lattice | M |
-| 4 lateral honeycomb | M |
-| 5 locked-zag region algebra | M |
-| 6 locked-zag widths + mirror | M |
-| 7 schema guard | S |
-| 8 bounds | S |
-| 9 claim resolution | M |
-| 10 guests + docs + gates | S |
-
-Aggregate: **L**. No single step is L, so the packet does not require a split.
-
-## Packet Completion Gate
-
-- All 15 ACs and the three negative cases pass by their own commands.
-- `cargo check --workspace --all-targets` and `cargo clippy --workspace --all-targets -- -D warnings` green.
-- `cargo xtask check-literals` exit 0.
-- `cargo xtask build-guests --check` exit 0 with all three new guests present.
-- Map preflight gates re-checked: (a) the disposition table lists zero declaration-only keys; (b) every key has a non-default-value AC.
-
-## Acceptance Ceremony
-
-Closure requires the whole suite through the gated entry point, dispatched to a sub-agent with a `FACT pass/fail` return (never absorbed into the closing agent's context):
-
-`cargo xtask test --summary --workspace`
+- Objective: regenerate the config reference, land the doc edits, and run the gates.
+- Surface: `cargo xtask gen-config-docs`, then the edits in `packet.spec.md` § Docs impact. Diff the generated deviations block: the only expected change is the removal of the `infill_shift_step` row, with no new rows. Explain any other change.
+- Verify:
+  - the § Docs impact checks
+  - `cargo build --workspace`
+  - `cargo check --workspace --all-targets`
+  - `cargo clippy --workspace --all-targets -- -D warnings`
+  - `cargo xtask check-fmt`
+  - `cargo xtask check-literals`
+  - `cargo xtask check-test-quality --report`
+- Done when: all gates are green. The Rule 8 differential (`packet.spec.md` § Rule 8 plan, including case 10 for ticket 236) runs at `/swarm` closure and its table goes into the closure record.

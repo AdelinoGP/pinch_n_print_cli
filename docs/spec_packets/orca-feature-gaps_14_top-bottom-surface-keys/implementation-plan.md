@@ -1,168 +1,175 @@
 # Implementation Plan: top-bottom-surface-keys
 
-## Execution Rules
+## Ordering and shared rules
 
-- Steps are ordered. Do not start a step before its predecessor's exit condition is met.
-- `design.md` § Code Change Surface is the authoritative files-in-scope list; § Out-of-Bounds Files must not be edited or loaded.
-- Every OrcaSlicer read is a delegated dispatch. Every cargo/xtask run is delegated with a `FACT pass/fail` return.
-- Every test invocation tees to `target/test-output.log` and is inspected by reading that file, never by re-running.
-- Ledger facts (module counts, deviation row counts) are re-derived from disk at the moment of use, never copied from this document.
-- **FORWARD-DEP gate.** Packet **262b is `draft` as of this packet's authoring** and must reach `status: implemented` before Step 1 begins — re-derive its status from `docs/spec_packets/orca-feature-gaps_12_infill-pattern-holder-mapping/packet.spec.md` at that moment rather than trusting this line. It creates `monotonic-infill` and the pattern→holder derivation this packet extends; every reference in this plan to `monotonic-infill` or to "262b's derivation helper" is a forward dependency, not a shipped symbol.
-- **Ticket-127 amendment (2026-11-30).** Wayfinder ticket 127's ruling puts the two surface-density reads in `gyroid-infill` inside this packet's scope (Steps 9–10, AC-4 and AC-N5): its exposed top/bottom arms adopt the keys and drop their `SOLID_DENSITY` constant. Re-derive gyroid's current shape before editing — it already lands per-role widths, solid density and the bridge density/flow family as ticket 127's direct implementation, so this packet only replaces that one constant and adds the two declarations.
+- Start only once `orca-feature-gaps_12_infill-pattern-holder-mapping` reads `status: implemented`. Re-derive this from its frontmatter. Land packet `orca-feature-gaps_21_top-fill-order-and-calibration-order` Steps 1–2 first, if possible. AC-14 needs them.
+- `orca-feature-gaps_11_infill-angle-and-multiline-keys` Steps 1–4 (the two `HOST_RUNTIME_KEYS` rows, the per-region readers and `ResolvedConfig::align_infill_direction_to_model` / `ResolvedConfig::model_rotation_deg`) must land before AC-15, because the two alignment keys cannot be authored until they are host rows. Re-derive packet 11's exact field type and accessor names from its code and `crates/slicer-ir/src/resolved_config.rs` at Step 2; do not copy them from this plan. Its `fill_multiline` steps are independent.
+- Re-derive these ledger facts at the point of use, and never quote them from this plan:
+  - the module count asserted in `core_modules_directory_is_discoverable_and_all_load`;
+  - ticket 221's status and its density declarations;
+  - whether `ORCA_CONFIG_PADDING` still holds the `solid_infill_direction` and `seam_gap` rows;
+  - the current `slicer-integrated-modules` tables;
+  - each new key's canonical declaration in `PrintConfigDef::init_fff_params` (`PrintConfig.cpp`) — the oracle is that source, never `docs/ORCA_CONFIG_REFERENCE.md`'s dated snapshot;
+  - packet 11's and packet 64's reader/host field names and shared-helper signatures.
+- Every step leaves the tree compiling. No step changes default output, because no default holder changes.
+- `slicer-core` kernel edits feed every guest. Before interpreting any guest, dispatch or e2e failure, run `cargo xtask build-guests --check` and judge it by exit code: `0` fresh, `1` stale (rebuild), `3` infrastructure error.
+- Tee every `cargo test` to `target/test-output.log`, read results from the file, and guard against zero-test greens with `rg 'test result: ok\. [1-9]' target/test-output.log`. `slicer-core` kernels are deliberately tested **without** `host-algos`, to prove they compile for guests.
+- Before writing any hand-derived constant, read the canonical function named in `packet.spec.md` § OrcaSlicer references through a subagent. Cite it in the test comment (`docs/22_test_quality.md` §4).
+- Every new test file follows `docs/22_test_quality.md`. Each new struct with five or more named fields (`PlanePathParams`) derives `Default`, so test literals use `..` FRU (`docs/21_data_defaults_and_fixtures.md`).
 
-## Steps
+## Step 1: Geometry kernels
 
-### Step 1: Learn 262b's derivation shape and scaffold the six crates
+- Objective: land the three ungated kernels, the two per-point-width primitives and the `clip_polylines` identity gate, each with its unit tests.
+- Surface:
+  - New `crates/slicer-core/src/corner_smoothing.rs`, with the porting header. Register `pub mod corner_smoothing;` in `crates/slicer-core/src/lib.rs`, without a `host-algos` gate. Port the functions listed in `packet.spec.md` § `slicer_core::corner_smoothing`, using `f64` and generic points (`[f64; 2]` or a local `Vec2d`). Add `#[cfg(test)] mod tests` for AC-2.
+  - New `crates/slicer-core/src/plane_path.rs`, ungated, with the porting header: the types and `fill_plane_path` exactly as `packet.spec.md` specifies, plus `#[cfg(test)] mod tests` for AC-3.
+  - `crates/slicer-core/src/shortest_path.rs`, ungated: `pub fn chain_points(points: &[Point2], start_near: Option<Point2>) -> Vec<usize>`, which is packet 64's signature. If packet 64 already created it, consume it unchanged and add only the AC-4 cases its tests lack. Otherwise create it, porting `chain_points` and `chain_segments_greedy`. Check first with `rg -n 'chain_segments_greedy|fn chain_points' crates modules`.
+  - `slicer_core::variable_width::thick_polyline_to_extrusion_paths_2`: consumed from packet 64 if it has landed; otherwise create it exactly as packet 64 D4 specifies (tolerance 0.05 mm, width `w̄ + h·(1 − π/4)`), and packet 64 then consumes it.
+  - `crates/slicer-core/src/fill_lines.rs` (packet 12): **no new function.** Verify the non-monotonic branch returns the raw vertical segments already — `FillRectilinear::fill_surface` overrides `Fill::fill_surface`, `fill_surface_by_lines` builds `ExPolygonWithOffset` at `−(0.5 − 0.45)·spacing` / `−0.5·spacing`, and the port emits the `OUTER_LOW`..`OUTER_HIGH` span for non-monotonic input. If packet 12's non-monotonic output does not have that span, stop and raise it in packet 12 rather than adding a second kernel here. `alignedrectilinear-infill` consumes it as-is at Step 3.
+  - `crates/slicer-core/src/variable_width.rs` (packet 64's module, or created here if it has not landed): add `pub fn clip_end(thick: &mut ThickPolyline, distance_mm: f64)` porting `Polyline::clip_end` (`Polyline.cpp`) onto the per-point-width `ThickPolyline`, and `pub fn to_thick_polyline(line: &ExtrusionLine) -> ThickPolyline` porting `Arachne::to_thick_polyline` (`Arachne/utils/ExtrusionLine.hpp`: one point and one width per junction). `clip_end`'s distance argument is millimetres and the function converts it to `ThickPolyline`'s port units internally; the name `distance_mm` is the shared contract with packet 64, which calls the same function. Unit tests: a 3-point polyline clipped by half of its last segment ends at the midpoint with the last retained point's width; clipping past the first point leaves fewer than 2 points; a 3-junction `ExtrusionLine` yields 3 points with the junction widths in order. `clip_end`'s inserted terminal point takes the width of the retained point it was clipped toward — canonical leaves `width` untouched, so this is the port's stated choice for the per-point model, and it only affects the final width group (`thick_polyline_to_extrusion_paths_2`). If packet 64 already ships either function, consume it unchanged.
+  - `crates/slicer-core/tests/polygon_ops_tdd.rs`: the fully-inside identity case already exists as `clip_polylines_line_fully_inside_returned_whole`; add the partial-clip identity case the plane-path source-order matching needs — a 3-point input whose middle vertex is inside and both ends outside returns a fragment containing that middle vertex bit-for-bit (no rounding, no reordering). If it fails, stop: queue row #6's source-order matching depends on it.
+- New contract (exported by `slicer-core`):
+  - `corner_smoothing::{CornerSmoother, sanitize_smooth_factor, smooth_polyline_corners, smooth_polylines_corners, smooth_polygons_corners}`;
+  - `plane_path::{CenterOfSurface, PlanePathKind, PlanePathParams, PlanePathOutput, fill_plane_path}`;
+  - `shortest_path::chain_points`;
+  - `variable_width::{clip_end, to_thick_polyline}`;
+  - shared with packet 64 (created by whichever lands first): `shortest_path::chain_points(&[Point2], Option<Point2>)`, `variable_width::{thick_polyline_to_extrusion_paths_2, clip_end, to_thick_polyline}`.
+- Fallout: the guest rebuild only (every guest depends on `slicer-core`).
+- Verify:
+  - `cargo test -p slicer-core --lib corner_smoothing 2>&1 | tee target/test-output.log`
+  - `cargo test -p slicer-core --lib plane_path 2>&1 | tee target/test-output.log`
+  - `cargo test -p slicer-core --lib shortest_path 2>&1 | tee target/test-output.log`
+  - `cargo test -p slicer-core --lib variable_width 2>&1 | tee target/test-output.log`
+  - `cargo test -p slicer-core --test polygon_ops_tdd 2>&1 | tee target/test-output.log`
+  - `cargo check -p slicer-core --target wasm32-unknown-unknown` (no `host-algos`)
+- Done when: AC-2, AC-3 and AC-4 pass, the `clip_polylines` identity cases pass, and the wasm32 check compiles.
 
-- **Task IDs:** — (queue packet)
-- **Objective:** create the six module crates as compiling no-op `LayerModule`s at `Layer::Infill` holding `claim:top-fill` + `claim:bottom-fill`, and register them in all four registration surfaces.
-- **Preconditions:** 262b landed; `modules/core-modules/monotonic-infill/` exists.
-- **Allowed reads:** an existing single-claim filler crate (`modules/core-modules/lightning-infill/**`) as the crate-shape template; `docs/adr/0056-integrated-modules-native-dispatch.md`.
-- **Edits (≤ 3 logical units):** the six new crate trees; root `Cargo.toml`; `crates/slicer-integrated-modules/{Cargo.toml,src/lib.rs}` + `crates/pnp-cli/Cargo.toml`.
-- **Out of bounds:** everything in `design.md` § Out-of-Bounds Files.
-- **Dispatches:** `FACT` ≤ 5 lines — the name of 262b's pattern→holder derivation helper in `crates/slicer-scheduler/src/config_resolution.rs`. `FACT pass/fail` — `cargo check --workspace --all-targets`.
-- **Cost:** M
-- **Authorities:** ADR-0056; `docs/03_wit_and_manifest.md` manifest schema.
-- **Verification:** `cargo check --workspace --all-targets`, delegated, `FACT pass/fail`.
-- **Exit / falsifying condition:** the workspace compiles with six new members and `cargo xtask dist --edition integrated` does not complain about a missing passthrough feature. If any crate cannot be registered without editing a file outside the change surface, stop and report.
+## Step 2: Module crates and manifests
 
-### Step 2: Manifest ingestion — claims, stage, and the module count
+- Objective: create the six crates as compiling modules with their manifests, and add `crosshatch-infill`'s two new tables, so the registry sees every key this packet declares.
+- Surface:
+  - Six new crates under `modules/core-modules/`: `monotonicline-infill`, `alignedrectilinear-infill`, `concentric-infill`, `hilbert-curve-infill`, `archimedean-chords-infill` and `octagram-spiral-infill`. Model each on packet 12's `monotonic-infill`: `Cargo.toml`, `src/lib.rs` with the porting header, the manifest named after its directory (`modules/core-modules/concentric-infill/concentric-infill.toml`), `wit-guest/{Cargo.toml,src/lib.rs}`, and a test file named after the crate with every hyphen replaced by an underscore plus `_tdd` — `monotonicline-infill` gives `tests/monotonicline_infill_tdd.rs`, `archimedean-chords-infill` gives `tests/archimedean_chords_infill_tdd.rs`. Add them to the root `Cargo.toml` workspace members.
+  - Each manifest:
+    - `[stage] Layer::Infill`, `reads = ["SliceIR"]`, `writes = ["InfillIR"]`;
+    - `holds = ["claim:top-fill", "claim:bottom-fill", "claim:internal-solid-fill"]`;
+    - `[config.schema]`: the base-key tables from `packet.spec.md` § Keys, plus:
+      - `solid_infill_direction` on every module except `concentric-infill`, copying packet 12's table byte for byte;
+      - `center_of_surface_pattern` on the three plane-path modules: `type = "enum"`, `values = ["each_surface", "each_model", "each_assembly"]`, `default = "each_surface"`, `group = "Infill"`, and a `description` naming `FillPlanePath::_fill_surface_single`;
+      - `seam_gap` on `concentric-infill`: the table copied byte for byte from packet 64's holders if it has landed. Otherwise `type = "float_or_percent"`, `base_key = "nozzle_diameter"`, `default = "10%"`, `min = 0`, no `max`, `denied_scopes = ["tool"]`, and a `description` naming `Layer::make_fills` `loop_clipping`. `min = 0` is canonical (`PrintConfig.cpp` `PrintConfigDef::init_fff_params` declares `def->min = 0` on `seam_gap`), and `denied_scopes = ["tool"]` matches packet 64 D5 (canonical `PrintRegionConfig`). Packet 64 pins the same table (the spec's Open questions carry the annotation);
+      - `resolution` on the plane-path modules, copying `classic-perimeters.toml`'s table;
+      - `align_infill_direction_to_model` (`type = "bool"`) and `model_rotation_deg` (`type = "float"`) on the five modules other than `concentric-infill`, each a **reader table with no `default`** (S9: packet 11 declares the host rows, and a module `default` on a host key raises `RegistryWarning::ModuleDefaultForHostKey`), with a `description` naming `Layer::make_fills`' `params.angle += align_offset`.
+  - `modules/core-modules/crosshatch-infill/crosshatch-infill.toml` (packet 12's module, declared here so AC-1's real-registry assertions run in this step's verify):
+    - `sparse_infill_smooth_factor`: `type = "percent"`, `default = "0%"`, `min = 0`, `max = 100`, `group = "Infill"`, and a `description` naming `group_fills` and `FillCrossHatch::_fill_surface_single`;
+    - `resolution`, copied from `classic-perimeters.toml`.
+    - Step 6 adds only the read and the tests; it does not edit this manifest again. Until Step 6 lands, the key is declared but unread, which no registry gate rejects.
+  - Each `from_config` reads its keys with `require_*`. Each module defines `surface_density(role) -> f64` returning `1.0`, as `packet.spec.md` § Density specifies. If ticket 221 has landed, instead add its density declarations here (copied exactly), read them in `surface_density`, and extend that module's AC with a non-default-density case.
+  - `run_infill` emits nothing yet.
+  - `crates/slicer-gcode/src/serialize.rs` `ORCA_CONFIG_PADDING`: delete `("seam_gap", "10%")` unless packet 64 already did, and delete `("solid_infill_direction", "45")` if it is still present. `rg -n 'seam_gap|solid_infill_direction' crates/slicer-gcode` for assertions naming the rows.
+  - **Classify each new key by canonical declaration, not by the snapshot.** Read `PrintConfigDef::init_fff_params` (`PrintConfig.cpp`) in `OrcaSlicerDocumented/src/libslic3r/` and confirm each key is added there: `center_of_surface_pattern` (`coEnum`), `seam_gap` (`coFloatOrPercent`, `min = 0`), `sparse_infill_smooth_factor` (`coPercent`, `[0, 100]`), `solid_infill_direction` (`coFloat`). `docs/ORCA_CONFIG_REFERENCE.md` is a dated snapshot (generated 2026-05-19) and lacks the first and third rows; that is staleness, **not** a rejection signal, and it never sends a canonical key to `ORCA_CONFIG_REJECTED_KEYS`. Those two `serialize` unit tests (`config_block_padding_rows_name_orca_loadable_keys`, `orca_config_rejected_keys_are_absent_from_the_reference`) only judge `ORCA_CONFIG_PADDING` rows and the entries of `ORCA_CONFIG_REJECTED_KEYS`; a registry declaration does not pass through them. Record the snapshot gap in the closure notes.
+  - New `crates/slicer-config/tests/surface_filler_keys_registry_tdd.rs` (AC-1 registry half, AC-N2). `slicer-config` tests are standalone files, so check `crates/slicer-config/Cargo.toml` for `autotests` or `[[test]]` entries before relying on auto-discovery.
+- Fallout: `crates/slicer-scheduler/tests/integration/manifest_ingestion_tdd.rs` `core_modules_directory_is_discoverable_and_all_load` count +6. Re-derive the count by running the test, and update its history comment. Grep for other real-module roster pins (`rg -n 'monotonic-infill' crates/*/tests`) and widen each one.
+- Verify:
+  - `cargo test -p slicer-scheduler --test scheduler_integration manifest_ingestion 2>&1 | tee target/test-output.log`
+  - `cargo test -p slicer-config --test surface_filler_keys_registry_tdd 2>&1 | tee target/test-output.log`
+  - `cargo test -p slicer-config --test registry_census_tdd 2>&1 | tee target/test-output.log`
+  - `cargo test -p slicer-gcode --lib 2>&1 | tee target/test-output.log`
+  - `cargo test -p slicer-runtime --test e2e slice_end_to_end 2>&1 | tee target/test-output.log` (AC-N3: padding/registry disjointness)
+- Done when: AC-1, AC-N2 and AC-N3 pass.
 
-- **Objective:** make the six manifests load cleanly and move the module-count assertion.
-- **Preconditions:** Step 1 exit met.
-- **Allowed reads:** `crates/slicer-scheduler/tests/integration/manifest_ingestion_tdd.rs`.
-- **Edits:** `crates/slicer-scheduler/tests/integration/manifest_ingestion_tdd.rs`; the six manifests if a field is missing.
-- **Dispatches:** `FACT` ≤ 5 lines — the currently asserted module count, re-derived from disk **now** (262b and 263 also move it).
-- **Cost:** S
-- **Verification:** `cargo test -p slicer-scheduler --test scheduler_integration manifest_ingestion 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **Exit / falsifying condition:** AC-10 green — six more modules, each with `Layer::Infill` and both fill claims, zero `Error` diagnostics. A claim-conflict `Error` at load falsifies `design.md` invariant 4 and must stop the packet.
+## Step 3: `monotonicline-infill` and `alignedrectilinear-infill`
 
-### Step 3: `monotonicline-infill`
+- Objective: the two `fill_lines`-based fillers.
+- Surface:
+  - `MonotoniclineInfill::run_infill`:
+    - for each region, take the object-bbox centre via `slicer_sdk::host::object_bounds`, mapping `HostUnavailable` to `ModuleError::fatal` with a module-local named code;
+    - for each held role and its polygons (as in `packet.spec.md` § Per-module notes), call `fill_surface_by_lines` with `monotonic: true`, `dont_connect: true`, `dont_adjust: false`, `density: surface_density(role)` and `angle = deg2rad(solid_infill_direction) + align_offset + layer_angle(layer_index)`, where `align_offset` is the AC-15 term (`deg2rad(model_rotation_deg)` when the alignment bool is set, else 0);
+    - emit the paths in kernel order with one `OrderLockAllocator` tag per expolygon, at width `flow_to_width(units_to_mm(out.spacing_units), h)`, via `push_solid_path`.
+  - `AlignedRectilinearInfill::run_infill`: the same object-centre and role loop, but calling `fill_surface_by_lines` with `monotonic: false`, `dont_connect: true`, `dont_adjust: false`, `density: surface_density(role)`, a constant `angle = deg2rad(solid_infill_direction) + align_offset`, and `order_lock: None`. **No new kernel**: the non-monotonic branch's raw segments span `OUTER_LOW`..`OUTER_HIGH` (the `−0.05·spacing` outer offset) and are exactly what this module emits. If packet 12's non-monotonic output turns out not to have that span, stop and raise it in packet 12; do not port a second line generator here.
+  - Tests: AC-9, AC-10, AC-15's two arms and AC-16's two arms, with `MockHost::with_object_bounds` for the positive cases and a bare `MockHost::new()` for the `missing_object` case.
+- Verify:
+  - `cargo test -p monotonicline-infill --test monotonicline_infill_tdd 2>&1 | tee target/test-output.log`
+  - `cargo test -p alignedrectilinear-infill --test alignedrectilinear_infill_tdd 2>&1 | tee target/test-output.log`
+  - `cargo test -p monotonicline-infill --test monotonicline_infill_tdd align 2>&1 | tee target/test-output.log`
+  - `cargo test -p alignedrectilinear-infill --test alignedrectilinear_infill_tdd align 2>&1 | tee target/test-output.log`
+  - the same two binaries with the `missing_object` filter (AC-16)
+- Done when: AC-9, AC-10, AC-15's two arms and AC-16's two `fill_lines` arms pass.
 
-- **Objective:** port canonical `FillMonotonicLines` — monotonic sweep ordering with no contour connectors.
-- **Preconditions:** Step 2 exit met.
-- **Allowed reads:** own crate; `crates/slicer-sdk/src/views.rs` accessors.
-- **Edits:** `modules/core-modules/monotonicline-infill/src/lib.rs`, its manifest, `tests/monotonicline_infill_tdd.rs`.
-- **Dispatches:** `SUMMARY` ≤ 200 words + ≤ 3 snippets ≤ 30 lines — `FillMonotonicLines::fill_surface`, `fill_surface_by_lines`' monotonic branch, `connect_segment_intersections_by_contours`.
-- **Cost:** M
-- **Verification:** `cargo test -p monotonicline-infill --test monotonicline_infill_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **Exit / falsifying condition:** AC-6's monotonic-order and zero-connector assertions pass. If the emitted lines are not in monotonic sweep order, the port of the ordering branch is wrong — fix it here, do not weaken the assertion.
+## Step 4: The three plane-path fillers
 
-### Step 4: `alignedrectilinear-infill`
+- Objective: `hilbert-curve-infill`, `archimedean-chords-infill` and `octagram-spiral-infill`.
+- Surface: each `run_infill`:
+  - takes the object bbox via `object_bounds`, with the same fatal mapping (AC-16);
+  - insets each role polygon by `−0.5·s` (`slicer_core::polygon_ops::offset_with_miter_limit`, Miter, limit 3, as packet 12's crosshatch does);
+  - translates into the object-local frame;
+  - builds `PlanePathParams`: `center` from `center_of_surface_pattern` for the exposed top and bottom polygons, and `CenterOfSurface::EachSurface` for every internal-solid polygon. There is no `internal_solid` flag: canonical's `align = (params.extrusion_role == erInternalInfill)` is the **sparse** role, so it is false for `erTopSolidInfill`, `erBottomSurface` and `erSolidInfill`; and `Layer::make_fills` copies `center_of_surface_pattern` into `FillParams` only for top/bottom, so internal solid keeps the `Each_Surface` default and takes the snug box. `direction_rad = deg2rad(solid_infill_direction) + align_offset` with the AC-15 term;
+  - calls `fill_plane_path`, translates back, and emits one tag per fragment via `push_solid_path`.
+- Tests: AC-6, AC-7, AC-15 and the three plane-path arms of AC-16.
+- Verify:
+  - `cargo test -p hilbert-curve-infill --test hilbert_curve_infill_tdd 2>&1 | tee target/test-output.log`
+  - `cargo test -p archimedean-chords-infill --test archimedean_chords_infill_tdd 2>&1 | tee target/test-output.log`
+  - `cargo test -p octagram-spiral-infill --test octagram_spiral_infill_tdd 2>&1 | tee target/test-output.log`
+  - the same three binaries with the `align` filter (AC-15) and with the `missing_object` filter (AC-16)
+- Done when: AC-6, AC-7, AC-15's three plane-path arms and AC-16's three plane-path arms pass.
 
-- **Objective:** port canonical `FillAlignedRectilinear` — rectilinear with the per-layer angle pinned to 0.
-- **Preconditions:** Step 3 exit met.
-- **Allowed reads:** own crate; `modules/core-modules/rectilinear-infill/src/lib.rs` scan-line helpers as the reference implementation.
-- **Edits:** the crate's `src/lib.rs`, manifest, `tests/alignedrectilinear_infill_tdd.rs`.
-- **Dispatches:** `SUMMARY` ≤ 200 words — `FillAlignedRectilinear` and how it differs from `FillRectilinear::fill_surface`.
-- **Cost:** S
-- **Verification:** `cargo test -p alignedrectilinear-infill --test alignedrectilinear_infill_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **Exit / falsifying condition:** AC-7 green — first-line angle identical across three consecutive layer indices, and demonstrably different for `rectilinear-infill` on the same fixture. If the rectilinear comparison arm does not alternate, the fixture does not exercise per-layer angle and the AC is vacuous — fix the fixture.
+## Step 5: `concentric-infill`
 
-### Step 5: `concentric-infill`
+- Objective: the Arachne concentric filler.
+- Surface:
+  - `slicer_sdk::concentric_internal::concentric_arachne_params(min_spacing_mm, nozzle_mm, layer_height_mm, loops_count, wall_transition_length_mm) -> ArachneParams`:
+    - Create-if-absent: if packet 64 has landed **with** this builder, consume it unchanged. If it has landed **without** it, add the builder beside `fill_concentric_internal` and re-point that function at it, leaving its fields, arithmetic and behaviour identical, then re-run packet 64's module tests to prove nothing changed. If this packet lands first, create it and packet 64 calls it. Neither packet owns it.
+    - The returned `ArachneParams` carries `wall_sequence = WallSequence::InnerOuter` (packet 64's D4 table takes no wall-sequence argument; `InnerOuter` is `ArachneParams::default()`'s value in `crates/slicer-core/src/arachne/pipeline.rs`). AC-8 asserts it by name, so do not leave it at a different value "because concentric ignores it".
+  - `ConcentricInfill::run_infill`:
+    - Take the object bbox centre via `object_bounds` (`HostUnavailable` is fatal).
+    - Per held role and inset expolygon:
+      - offset by `+s/2` and compute `loops_count`;
+      - call `generate_arachne_walls` with `concentric_arachne_params(s, nozzle, h, loops_count, 1.0·nozzle)`, and take the first tuple element only;
+      - convert each returned `slicer_ir::ExtrusionLine` with `slicer_core::variable_width::to_thick_polyline` (canonical `Arachne::to_thick_polyline`): one point and one width per junction;
+      - for a closed line, start it nearest the previous path's end (`start_at_index`, `last_pos` updated after every path, initially the object centre);
+      - `slicer_core::variable_width::clip_end(seam_gap)`, where `≤ 0` clips nothing, and drop paths with fewer than 2 points (canonical `is_valid()`). The argument is millimetres; `clip_end` converts to the port units `ThickPolyline` stores;
+      - under `Default`, reorder with `chain_points(first points, None)`, per expolygon;
+      - convert widths with `thick_polyline_to_extrusion_paths_2`;
+      - emit with one tag per expolygon.
+    - A percent `seam_gap` reaching the module is a fatal `ModuleError`.
+  - Tests: AC-8, including the `seam_gap` non-default cases and the two-expolygon lock/tag cases, plus AC-16's `concentric-infill` arm (bare `MockHost::new()`).
+- Verify: `cargo test -p concentric-infill --test concentric_infill_tdd 2>&1 | tee target/test-output.log` and the same binary with the `missing_object` filter
+- Done when: AC-8 and AC-16's `concentric-infill` arm pass.
 
-- **Objective:** port canonical `FillConcentric::_fill_surface_single` — nested closed loops by successive inward offset.
-- **Preconditions:** Step 4 exit met.
-- **Allowed reads:** own crate; the SDK offset helper used elsewhere in `modules/core-modules/`.
-- **Edits:** the crate's `src/lib.rs`, manifest, `tests/concentric_infill_tdd.rs`.
-- **Dispatches:** `SUMMARY` ≤ 200 words + ≤ 1 snippet ≤ 30 lines — `FillConcentric::_fill_surface_single`.
-- **Cost:** M
-- **Verification:** `cargo test -p concentric-infill --test concentric_infill_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **Exit / falsifying condition:** AC-8 green on the annulus fixture — all paths closed, strictly nested, loop count equal to the number of non-empty successive offsets. An open path or a straight scan line falsifies the port.
+## Step 6: Crosshatch corner smoothing
 
-### Step 6: the three `FillPlanePath` fillers
+- Objective: make `sparse_infill_smooth_factor` live on packet 12's `crosshatch-infill`.
+- Surface:
+  - `modules/core-modules/crosshatch-infill/crosshatch-infill.toml`: **no edit here.** `sparse_infill_smooth_factor` (percent, `"0%"`, `[0, 100]`, `group = "Infill"`) and `resolution` are declared at Step 2, so AC-1's real-registry assertions can run in that step's verify. Confirm both tables are present and unchanged before wiring the read; if either is missing, fix Step 2 rather than re-declaring it here.
+  - `CrossHatchInfill::from_config` / `run_infill`: read the key with `slicer_ir::ConfigView::require_abs_value("sparse_infill_smooth_factor", 100.0)` — `require_float` fails on a `ConfigValue::Percent`, because `ConfigView::get_float` returns `None` for it (`crates/slicer-ir/src/slice_ir.rs`) — then scale by `0.01`. After translating by `bb.min` and before the clip, call `slicer_core::corner_smoothing::smooth_polylines_corners(…, factor, scale_(resolution))` at the module's 1 nm scale. If packet 11's `multiline_fill` call already exists in `CrossHatchInfill::run_infill`, place the smoothing call before it, which is canonical's order. Do not declare `fill_multiline` or either alignment key here: packet 11 owns all three on this module.
+  - Tests: AC-5 in `modules/core-modules/crosshatch-infill/tests/crosshatch_infill_tdd.rs`, test names containing `smooth`.
+- Verify:
+  - `cargo test -p crosshatch-infill --test crosshatch_infill_tdd 2>&1 | tee target/test-output.log` (the existing AC-7 tests of packet 12 stay green at factor 0)
+- Done when: AC-5 passes, and packet 12's crosshatch tests are unchanged and green.
 
-- **Objective:** port `FillHilbertCurve`, `FillArchimedeanChords`, `FillOctagramSpiral`, each emitting one continuous clipped curve.
-- **Preconditions:** Step 5 exit met.
-- **Allowed reads:** the three own crates.
-- **Edits:** `hilbert-curve-infill`, `archimedean-chords-infill`, `octagram-spiral-infill` — `src/lib.rs`, manifest, and test file each.
-- **Dispatches:** `SUMMARY` ≤ 200 words + ≤ 3 snippets ≤ 30 lines — the three point generators and `FillPlanePath::fill_surface`'s `dont_connect() || density > 0.5` short-circuit.
-- **Cost:** M
-- **Authorities:** `docs/08_coordinate_system.md` — the curves are generated in mm and converted once at the boundary.
-- **Verification:** `cargo test -p hilbert-curve-infill --test hilbert_curve_infill_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`, then the same form for `archimedean-chords-infill` and `octagram-spiral-infill`.
-- **Exit / falsifying condition:** AC-9 green for all three — one continuous polyline each, contained in the region, and the three structural discriminators (lattice membership, monotonic radius, octagram turn-angle set) each hold for exactly their own curve. If any filler emits more than one polyline for a solid region, the `dont_connect` short-circuit was not ported.
+## Step 7: Registration, claim scope, parity and e2e
 
-### Step 7: `monotonic-infill` gains `claim:bottom-fill`
+- Objective: integrate the six modules and prove them through dispatch.
+- Surface:
+  - `crates/slicer-integrated-modules/Cargo.toml` and `src/lib.rs`: six optional deps and features, `manifest_const!` and `integrated_registry!` entries, and the `#[cfg(not(feature = …))]` arms, following packet 12's entries.
+  - `crates/pnp-cli/Cargo.toml`: six `integrated-…` passthrough features, one per module and named `integrated-` plus the crate name (`integrated-concentric-infill`), for `xtask/src/dist.rs` `verify_integrated_feature_coverage`.
+  - `crates/slicer-runtime/tests/contract/native_infill_claim_resolution_tdd.rs`: the AC-11 arms.
+  - New `crates/slicer-runtime/tests/contract/integrated_parity_surface_fillers_tdd.rs` (AC-12), with a `mod` line in `crates/slicer-runtime/tests/contract/main.rs`.
+  - New `crates/slicer-runtime/tests/e2e/surface_filler_holders_tdd.rs` (AC-13, AC-14), with a `mod` line in `crates/slicer-runtime/tests/e2e/main.rs`.
+  - `crates/slicer-scheduler/tests/integration/claim_holder_validation_tdd.rs`: the AC-N1 cases.
+- Verify:
+  - `cargo xtask build-guests; cargo xtask build-guests --check; echo "exit=$?"` (expect `0`)
+  - `cargo test -p slicer-runtime --test contract native_infill_claim_resolution 2>&1 | tee target/test-output.log`
+  - `cargo test -p slicer-runtime --test contract integrated_parity_surface_fillers 2>&1 | tee target/test-output.log`
+  - `cargo test -p slicer-runtime --test e2e surface_filler_holders 2>&1 | tee target/test-output.log` (AC-14 needs packet 21 Steps 1–2)
+  - `cargo test -p slicer-scheduler --test scheduler_integration claim_holder_validation 2>&1 | tee target/test-output.log`
+- Done when: AC-11 to AC-16 and AC-N1 pass.
 
-- **Objective:** give canonical's `bottom_surface_pattern` default (`monotonic`) a holder.
-- **Preconditions:** Step 6 exit met.
-- **Allowed reads:** `modules/core-modules/monotonic-infill/src/lib.rs`.
-- **Edits:** `modules/core-modules/monotonic-infill/monotonic-infill.toml` (append `"claim:bottom-fill"` to `holds`); `modules/core-modules/monotonic-infill/src/lib.rs` (the `BottomSolidInfill` emission arm).
-- **Out of bounds:** `docs/spec_packets/orca-feature-gaps_12_infill-pattern-holder-mapping/**` — never edit another packet's directory.
-- **Cost:** S
-- **Verification:** `cargo test -p monotonic-infill --test monotonic_infill_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"` and the AC-10 command.
-- **Exit / falsifying condition:** `monotonic-infill` emits `BottomSolidInfill` when it holds `claim:bottom-fill` and nothing when it does not; 262b's own tests stay green.
+## Step 8: Docs, differential and closure
 
-### Step 8: the pattern→holder derivation, global and per-object
-
-- **Objective:** make both pattern keys resolve to holders on both resolution paths, rejecting unknown values.
-- **Preconditions:** Step 7 exit met — all eight target modules exist, so no mapping entry points at a missing module.
-- **Allowed reads:** `crates/slicer-scheduler/src/config_resolution.rs` — `resolve_global_config`, `apply_overlay`, and 262b's derivation helper.
-- **Edits:** `crates/slicer-scheduler/src/config_resolution.rs`; net-new `crates/slicer-scheduler/tests/integration/top_bottom_pattern_holder_tdd.rs` + its `mod` line in `tests/integration/main.rs`.
-- **Cost:** M
-- **Authorities:** `docs/04_host_scheduler.md` § Claim Resolution.
-- **Verification:** `cargo test -p slicer-scheduler --test scheduler_integration top_bottom_pattern_holder 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **Exit / falsifying condition:** AC-1, AC-2, AC-3, AC-N3 all green. A derivation that satisfies AC-1/AC-2 but not AC-3 means it was added only to `resolve_global_config` — not done.
-
-### Step 9: the density wire in `rectilinear-infill` and `gyroid-infill`
-
-- **Objective:** replace each holder's hardcoded `SOLID_DENSITY` with the two resolved fractions, add canonical's top-surface zero skip, and add the two `[config.schema]` declarations to both manifests.
-- **Preconditions:** Step 8 exit met.
-- **Allowed reads:** `modules/core-modules/rectilinear-infill/src/lib.rs` — `LayerModule::from_config`, `run_infill`, `solid_fill_role`, `adjust_solid_spacing`; `modules/core-modules/gyroid-infill/src/lib.rs` — `LayerModule::from_config`, `run_infill`, `solid_fill_role`, `fill_expolygon`; both manifests.
-- **Edits:** both `src/lib.rs`; `rectilinear-infill.toml` and `gyroid-infill.toml` (two `[config.schema]` tables each); `rectilinear-infill/Cargo.toml` (`toml = "0.8"` dev-dep, add-if-absent); `tests/top_bottom_fill_tdd.rs`; `gyroid-infill/tests/gyroid_infill_tdd.rs`.
-- **Blast radius owned by this step:** adding two fields to `RectilinearInfill` puts every test-code literal of that struct under the struct-literal churn gate — each needs a `..` rest or an `// exhaustive: <reason>` waiver. Fix them here; `cargo xtask check-literals` must pass before the step closes. `GyroidInfill` lives under `modules/`, outside the gate, but its `from_config` is a fail-closed contract: every unit and runtime fixture that builds its bound view must seed the two new keys.
-- **Cost:** M
-- **Authorities:** `docs/21_data_defaults_and_fixtures.md`; `docs/08_coordinate_system.md`; `docs/adr/0027-gyroid-multi-role-fill-holder.md`.
-- **Verification:** `cargo test -p rectilinear-infill --test top_bottom_fill_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`, `cargo test -p gyroid-infill 2>&1 | tee target/test-output.log | grep -E "^test result"`, then `cargo xtask check-literals`, then the AC-N1 command.
-- **Exit / falsifying condition:** AC-4 and AC-5 green in both holders **and** AC-N1 still byte-identical. If the default path shifts by even one path, the percent→fraction normalization is wrong — fix it here; never re-baseline AC-N1.
-
-### Step 10: schema guard and bounds enforcement
-
-- **Objective:** pin the two density tables and their canonical bounds on both `rectilinear-infill` and `gyroid-infill`, pin that `lightning-infill` declares neither, and pin that no manifest declares either pattern key.
-- **Preconditions:** Step 9 exit met.
-- **Edits:** net-new `modules/core-modules/rectilinear-infill/tests/top_bottom_surface_config_schema_tdd.rs`; `crates/slicer-scheduler/tests/integration/config_bounds_enforcement_tdd.rs`.
-- **Cost:** S
-- **Verification:** `cargo test -p rectilinear-infill --test top_bottom_surface_config_schema_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"` and `cargo test -p slicer-scheduler --test scheduler_integration config_bounds_enforcement 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **Exit / falsifying condition:** AC-12, AC-13, AC-N5 green. `bottom_surface_density = 5` **must** be rejected; if it resolves, the min of 10 was not carried from canonical. The guard must assert gyroid's two declarations are present and read, and lightning's are absent.
-
-### Step 11: claim resolution, docs, guests, closure gates
-
-- **Objective:** prove end-to-end holder selection, land the hand-maintained docs, regenerate the generated one, and refresh the guests.
-- **Preconditions:** Step 10 exit met.
-- **Edits:** `crates/slicer-runtime/tests/contract/` (`native_infill_claim_resolution` arms); `docs/04_host_scheduler.md` § Claim Resolution; `docs/03_wit_and_manifest.md` § Known claim IDs; `docs/15_config_keys_reference.md` via `cargo xtask gen-config-docs`; the nine guest `.wasm` artifacts (six new, plus `rectilinear-infill`, `monotonic-infill` and `gyroid-infill`).
-- **Cost:** M
-- **Verification:** `cargo test -p slicer-runtime --test contract native_infill_claim_resolution 2>&1 | tee target/test-output.log | grep -E "^test result"`; the AC-14 and AC-15 commands; `cargo xtask build-guests --check; echo "exit=$?"` (exit 0 required — never grep for `STALE:`); `git diff --unified=0 -- crates/slicer-gcode/src/serialize.rs | grep -cE "^[+-][^+-]"` must print `0`.
-- **Exit / falsifying condition:** AC-11, AC-14, AC-15, AC-N2, AC-N4 green and `build-guests --check` exits 0.
-
-## Per-Step Budget Roll-Up
-
-| Step | Cost | Primary surface |
-| --- | --- | --- |
-| 1 | M | six new crates + four registration surfaces |
-| 2 | S | manifest ingestion + module count |
-| 3 | M | `monotonicline-infill` |
-| 4 | S | `alignedrectilinear-infill` |
-| 5 | M | `concentric-infill` |
-| 6 | M | three `FillPlanePath` crates |
-| 7 | S | `monotonic-infill` bottom claim |
-| 8 | M | pattern→holder derivation |
-| 9 | M | density wire + literal blast radius |
-| 10 | S | schema guard + bounds |
-| 11 | M | claims, docs, guests, gates |
-
-Aggregate: **L**. No single step is L, so no split is required before activation.
-
-## Packet Completion Gate
-
-All of the following, each delegated with a `FACT pass/fail` return:
-
-1. `cargo check --workspace --all-targets`
-2. `cargo clippy --workspace --all-targets -- -D warnings`
-3. `cargo xtask check-literals`
-4. `cargo xtask build-guests --check; echo "exit=$?"` — exit 0
-5. Every AC command in `requirements.md` § Verification Matrix, green
-6. The two map gates re-checked by the closing agent: (a) the disposition table lists zero declaration-only keys; (b) every key has at least one AC asserting a behaviour change at a non-default value
-
-## Acceptance Ceremony
-
-`cargo test --workspace` is **not** required by this packet's ACs and must not be run as an AC command. If the closing agent judges the whole-suite run necessary because nine guests and a shared config-resolution path changed, it runs `cargo xtask test --summary --workspace` (never bare `cargo test --workspace`) and is dispatched to a sub-agent returning `FACT pass/fail` only — after every narrower command above has already passed.
+- Surface: every bullet in `packet.spec.md` § Docs impact; then `cargo xtask gen-config-docs`. Run the Rule 8 differential and paste its table into the closure record.
+- Verify:
+  - `cargo xtask gen-config-docs --check`
+  - `cargo build --workspace`
+  - `cargo check --workspace --all-targets`
+  - `cargo clippy --workspace --all-targets -- -D warnings`
+  - `cargo xtask check-fmt`, `cargo xtask check-literals`, `cargo xtask check-test-quality --report`
+- Done when: every Verification item in `packet.spec.md` is green and the Rule 8 table is recorded.

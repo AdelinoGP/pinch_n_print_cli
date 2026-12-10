@@ -1,94 +1,326 @@
 ---
-status: draft
 packet: orca-feature-gaps_13_infill-pattern-specific-keys
-legacy_id: 263-infill-pattern-specific-keys (P09)
-task_ids: []
-backlog_source: docs/specs/orca-feature-gap/issues/16-author-packet-p09-strength-infill-pattern-specific-infill-modules.md (wayfinder map: Close the OrcaSlicer FFF feature gap — packet P09; re-authored under the map's Authoring rules 1–6)
-context_cost_estimate: L
+status: draft
 ---
 
-# Packet Contract: orca-feature-gaps_13_infill-pattern-specific-keys
+# Lateral-lattice, lateral-honeycomb and locked-zag sparse holders
 
 ## Goal
 
-Ship OrcaSlicer's three pattern-specific sparse-infill algorithms as three new `claim:sparse-fill` core modules — `lateral-lattice-infill` (canonical `FillLateralLattice`), `lateral-honeycomb-infill` (canonical `FillLateralHoneycomb`), and `locked-zag-infill` (canonical `FillLockedZag`) — each owning, in its own manifest, exactly the P09 keys that drive *its* algorithm, so that all 10 keys become live behaviour-changing decision points selected through the existing `sparse_fill_holder` / `module_overrides` holder resolution. No key is declared without a consumer; no key is padded into the CONFIG_BLOCK as a deliverable.
+Ship three `claim:sparse-fill` holders: `lateral-lattice-infill`, `lateral-honeycomb-infill` and `locked-zag-infill`. Each declares only the keys its own canonical algorithm reads. `infill_shift_step` moves to `locked-zag-infill` with canonical semantics, and its non-canonical shift in `rectilinear-infill` is removed (X2).
 
-## Scope Boundaries
+## Why
 
-The packet creates three module crates under `modules/core-modules/` (each: `Cargo.toml`, `src/lib.rs`, `<name>.toml` manifest, `wit-guest/` cdylib wrapper, `tests/`), registers them in the workspace and the integrated-module registry (`Cargo.toml` members, `crates/slicer-integrated-modules/{Cargo.toml,src/lib.rs}`, `crates/pnp-cli/Cargo.toml` `integrated-<name>` passthrough features), and updates the core-module-count and claim-resolution suites. It does **not** change any WIT interface, any IR schema version, or any `ResolvedConfig` field: holder selection already exists as `ResolvedConfig.sparse_fill_holder` (`crates/slicer-ir/src/resolved_config.rs`) and dual extrusion width is already expressible as per-vertex `Point3WithWidth.width` on `ExtrusionPath3D` (`crates/slicer-ir/src/slice_ir.rs`). It does not implement the zigzag/crosszag patterns, `multiline` for the new modules (that is packet 262a's `fill_multiline`), canonical's ant-colony monotonic ordering, or any behaviour change to `rectilinear-infill` / `gyroid-infill` / `lightning-infill`.
+Ticket 212 re-authors legacy draft 263 (P09). That draft already modelled each canonical pattern as a holder, but drifted in three places (158 asset row 13):
 
-## Prerequisites and Blockers
+- `skin_infill_density` and `skeleton_infill_density` were typed `float` instead of `percent`.
+- The two width keys were typed `float` with an invented "`0.0` = inherit" sentinel. Canonical declares them `coFloatOrPercent`, `ratio_over = nozzle_diameter`, default `100%`.
+- It ignored `infill_shift_step`.
 
-- Depends on: wayfinder ticket 06 (packet numbering — number 263 kept, re-authored in place with explicit user approval this session); ticket 04 (tier rubric — re-derived in `design.md`: **Tier C**, three new geometry modules).
-- Ordering, not gating: packets 262a / 262b (P08, split) are queued ahead and touch `rectilinear-infill` / `gyroid-infill` / `lightning-infill`. This packet touches none of those three module sources, so the two do not collide. `fill_multiline` (262a) and the new modules are independent; multiline support on the new modules is explicitly out of scope here.
-- Unblocks: wayfinder ticket 16's resolution.
-- Activation blockers: none. No `[BLOCK]` in `design.md`.
+**X2 (ticket 182 asset T1, filed as ticket 236), re-derived now.**
 
-## Acceptance Criteria
+- **Canonical behaviour.** `Layer::make_fills` (`Fill/Fill.cpp`) sets `params.horiz_move = ∓scale_(infill_shift_step) · (layer_id / 2)` only when the pattern is `ipCrossZag` or `ipLockedZag`. `PrintConfigDef::init_fff_params` declares the key with default `0.4`, range `[0, 10]`.
+- **Where the shift lands inside locked zag.** `FillLockedZag::fill_surface_locked_zag` zeroes `horiz_move` for the skeleton (`zig_params.horiz_move = 0`), so canonical shifts only the skin.
+- **The port's divergence.** `RectilinearInfill::run_infill` (`modules/core-modules/rectilinear-infill/src/lib.rs`) applies `±mm_to_units(infill_shift_step)` to plain rectilinear sparse and to every solid role. It declares the key with default `0.0`.
 
-- **AC-1. Given** the core-module manifest roots, **when** `load_modules_from_roots` walks `modules/core-modules/`, **then** it reports three more modules than before the packet (the count assertion in `crates/slicer-scheduler/tests/integration/manifest_ingestion_tdd.rs` moves from its current value to that value + 3 — re-derive the current value from that test at implementation time, never quote a frozen number), with ids `com.core.lateral-lattice-infill`, `com.core.lateral-honeycomb-infill`, `com.core.locked-zag-infill`, each declaring `[stage] id = "Layer::Infill"`, `[ir-access] reads = ["SliceIR"]` / `writes = ["InfillIR"]`, and `[claims] holds = ["claim:sparse-fill"]` and no other claim, with zero `Error`-level diagnostics. | `cargo test -p slicer-scheduler --test scheduler_integration manifest_ingestion 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-2. Given** a print whose `sparse_fill_holder` is `"lateral-lattice-infill"`, `"lateral-honeycomb-infill"`, or `"locked-zag-infill"`, **when** fill-role claim resolution runs, **then** `claim:sparse-fill` for the region resolves to that module and `rectilinear-infill` contributes no `SparseInfill` path for the region, while `claim:top-fill` / `claim:bottom-fill` / `claim:bridge-fill` still resolve to `rectilinear-infill`; an unknown holder name is rejected exactly as it is today. | `cargo test -p slicer-runtime --test contract native_infill_claim_resolution 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-3. Given** `lateral-lattice-infill` over a 20 mm square `sparse_infill_area` at `z = 2.0` mm with `lateral_lattice_angle_2 = 0`, **when** `lateral_lattice_angle_1` is `0` and then `-45`, **then** the first line family's x positions shift by exactly `slicer_ir::mm_to_units(-2.0)` units between the two runs (canonical `FillLateralLattice::fill_surface`'s `dx1 = tan(angle_1) * z` pattern shift, at `tan(-45°) = -1`, `z = 2.0`), the second family's x positions are unchanged, and both families are emitted at a fixed π/2 line angle (canonical `_layer_angle` returns 0, so the pattern never rotates between layers). | `cargo test -p lateral-lattice-infill --test lateral_lattice_infill_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-4. Given** the same fixture with `lateral_lattice_angle_1 = 0`, **when** `lateral_lattice_angle_2` is `0` and then `45`, **then** the second line family's x positions shift by exactly `slicer_ir::mm_to_units(2.0)` units and the first family's are unchanged; and at `layer_index = 1` every emitted polyline's point order is the reverse of the corresponding `layer_index = 0` polyline (canonical's odd-`layer_id` reversal). | `cargo test -p lateral-lattice-infill --test lateral_lattice_infill_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-5. Given** `lateral-honeycomb-infill` over a 20 mm square at `sparse_infill_density = 25`, **when** the module is run for every layer `z = 0.2·k` mm, `k = 1..50`, **then** the count of layers emitting the two mirrored "double line" families is strictly greater at `infill_overhang_angle = 30` than at `infill_overhang_angle = 75`, the ratio of those two counts is within 10 % of `tan(75°) / tan(30°)` (canonical `FillLateralHoneycomb::fill_surface`'s `vertical_period = 3 * half_horizontal_period / tan(infill_overhang_angle)`), and the count at the canonical default `60` lies strictly between the two. | `cargo test -p lateral-honeycomb-infill --test lateral_honeycomb_infill_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-6. Given** `locked-zag-infill` over a 20 mm square with `skin_infill_depth = 2.0` and `symmetric_infill_y_axis = false`, **when** `infill_lock_depth` is `0.0` and then `1.0`, **then** the axis-aligned bounding box of the paths carrying the *skeleton* extrusion width widens from 16.0 mm to 18.0 mm (± 0.05 mm) in both x and y — the skeleton core `offset_ex(surface, -skin_infill_depth)` dilated by `infill_lock_depth` and re-clipped to the surface, canonical `FillLockedZag::fill_surface_locked_zag` — and never exceeds the 20 mm surface. | `cargo test -p locked-zag-infill --test locked_zag_infill_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-7. Given** the same fixture with `infill_lock_depth = 0.0`, **when** `skin_infill_depth` is `2.0` and then `4.0`, **then** the skeleton-width path bounding box narrows from 16.0 mm to 12.0 mm (± 0.05 mm) and the skin band (paths carrying the skin width) thickens from 2.0 mm to 4.0 mm on each side. | `cargo test -p locked-zag-infill --test locked_zag_infill_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-8. Given** the same fixture with `skeleton_infill_density = 25` held fixed, **when** `skin_infill_density` is `25` and then `50`, **then** the number of skin-band paths doubles (± 1 path — line spacing halves) and the skeleton path count is unchanged. | `cargo test -p locked-zag-infill --test locked_zag_infill_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-9. Given** the same fixture with `skin_infill_density = 25` held fixed, **when** `skeleton_infill_density` is `25` and then `50`, **then** the number of skeleton-core paths doubles (± 1 path) and the skin path count is unchanged. | `cargo test -p locked-zag-infill --test locked_zag_infill_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-10. Given** the same fixture, **when** `skin_infill_line_width` is `0.0` (inherit the region line width — the in-tree `line_width = 0` convention) and then `0.6`, **then** every `Point3WithWidth.width` on every skin-band path equals `slicer_ir::mm_to_units(0.6)` in the second run and the region line width in the first, while every skeleton path's width is identical across the two runs. | `cargo test -p locked-zag-infill --test locked_zag_infill_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-11. Given** the same fixture, **when** `skeleton_infill_line_width` is `0.0` and then `0.8`, **then** every skeleton path's `Point3WithWidth.width` equals `slicer_ir::mm_to_units(0.8)` in the second run and every skin path's width is unchanged — the two widths ride one `InfillIR` region as per-vertex widths, with no IR schema change (canonical instead builds two `Flow`s and splits them in `generate_for_different_flow`). | `cargo test -p locked-zag-infill --test locked_zag_infill_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-12. Given** `locked-zag-infill` over an L-shaped region asymmetric about the object bounding box's centre x (obtained from `slicer_sdk::host::object_bounds`), **when** `symmetric_infill_y_axis` is `true`, **then** the emitted path set differs from the `false` run, and equals the pointwise mirror `x -> 2·cx - x` of the `false` run taken over the x-mirrored region (canonical `Layer::make_fills` mirrors the ExPolygon with `ExPolygon::symmetric_y` about `extended_object_bounding_box().center().x()`, fills, and `FillRectilinear::fill_surface_by_lines` mirrors the output polylines back). | `cargo test -p locked-zag-infill --test locked_zag_infill_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-13. Given** the three new manifests, **when** the schema guard parses them, **then** `lateral-lattice-infill.toml` declares exactly `lateral_lattice_angle_1` (`type = "float"`, `default = -45.0`, `min = -75.0`, `max = 75.0`) and `lateral_lattice_angle_2` (`float`, `45.0`, `-75.0`, `75.0`); `lateral-honeycomb-infill.toml` declares exactly `infill_overhang_angle` (`float`, `60.0`, `15.0`, `75.0`); `locked-zag-infill.toml` declares exactly `infill_lock_depth` (`float`, `1.0`, `0.0`, `100.0`), `skin_infill_depth` (`float`, `2.0`, `0.0`, `100.0`), `skin_infill_density` (`float`, `25.0`, `0.0`, `100.0`), `skeleton_infill_density` (`float`, `25.0`, `0.0`, `100.0`), `skin_infill_line_width` (`float`, `0.0`, `0.0`, `2.0`), `skeleton_infill_line_width` (`float`, `0.0`, `0.0`, `2.0`), and `symmetric_infill_y_axis` (`type = "bool"`, `default = false`, no bounds) — each table carrying `group = "Infill"`, the canonical title as `display`, and a `description` naming the canonical consumer function — plus the four shared base tables every fill module reads (`sparse_infill_density`, `infill_direction`, `line_width`, `sparse_infill_speed`) on all three manifests. | `cargo test -p locked-zag-infill --test infill_pattern_specific_config_schema_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-14. Given** the scheduler's config bounds index built from the three real manifests, **when** out-of-range or wrong-typed values are resolved, **then** `lateral_lattice_angle_1 = -80`, `lateral_lattice_angle_2 = 80`, `infill_overhang_angle = 10`, `skin_infill_density = 101`, `skin_infill_depth = -1`, and `skeleton_infill_line_width = 3` are each rejected with the numeric `OutOfRange` error naming the key; `symmetric_infill_y_axis = "abc"` is rejected with `TypeMismatch`; and `symmetric_infill_y_axis = true` resolves. | `cargo test -p slicer-scheduler --test scheduler_integration config_bounds_enforcement 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-15. Given** `cargo xtask gen-config-docs` has run, **when** `docs/15_config_keys_reference.md` is checked, **then** its generated module-key table carries all 10 keys with owner column `lateral-lattice-infill` (2 rows), `lateral-honeycomb-infill` (1 row), `locked-zag-infill` (7 rows), and the generated deviations block contains the same number of data rows as immediately before the packet's manifest edits (re-derive that number from disk at implementation time and diff it; do not freeze a count into the packet or the test). | `cargo xtask gen-config-docs --check && for k in infill_lock_depth infill_overhang_angle lateral_lattice_angle_1 lateral_lattice_angle_2 skeleton_infill_density skeleton_infill_line_width skin_infill_density skin_infill_depth skin_infill_line_width symmetric_infill_y_axis; do rg -q "$k" docs/15_config_keys_reference.md || exit 9; done; echo "exit=$?"`
+**Where the canonical behaviour lands, and why the divergence is fixed here.** Canonical shift behaviour lands in `locked-zag-infill`, on the skin only. The `rectilinear-infill` divergence is removed in this same packet, which absorbs ticket 236. It cannot be left for later:
 
-## Negative Test Cases
+- ADR-0067 takes a module-declared key's registry default from the alphabetically-first declaring module.
+- `com.core.locked-zag-infill` sorts before `com.core.rectilinear-infill`.
+- If both modules declared `infill_shift_step`, every default print would therefore start shifting rectilinear sparse and solid lines by ±0.4 mm, alternating sign each layer (`x_shift_units = ±mm_to_units(step)` by `layer_index` parity in `RectilinearInfill::run_infill`).
 
-- **AC-N1. Given** the structural pattern gate — this port's replacement for canonical's `Layer::make_fills` pattern check — **when** `rectilinear-infill.toml`, `gyroid-infill.toml`, and `lightning-infill.toml` are parsed, **then** none of them declares any of the 10 keys: a key that applies to exactly one pattern lives only in that pattern module's manifest, so no other fill module can read it and no runtime pattern check is needed. The guard fails naming the offending manifest and key if one is ever added. | `cargo test -p locked-zag-infill --test infill_pattern_specific_config_schema_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-N2. Given** the `ORCA_CONFIG_PADDING` table (`crates/slicer-gcode/src/serialize.rs`), **when** the packet's diff is inspected, **then** it contains zero additions, deletions, or value edits touching any of the 10 keys — they reach the CONFIG_BLOCK only as a side effect of being live module-owned config (map Authoring rule 2). | `git diff --unified=0 -- crates/slicer-gcode/src/serialize.rs | grep -E "^[+-]" | grep -cE "infill_lock_depth|infill_overhang_angle|lateral_lattice_angle|skeleton_infill|skin_infill|symmetric_infill_y_axis"` (expect `0`)
-- **AC-N3. Given** a `sparse_fill_holder` naming one of the three new modules, **when** the region requests a solid or bridge role, **then** that module emits no `TopSolidInfill` / `BottomSolidInfill` / `BridgeInfill` path (it holds only `claim:sparse-fill`) and the host resolves those roles to `rectilinear-infill` — asserted once per new module. | `cargo test -p slicer-runtime --test contract native_infill_claim_resolution 2>&1 | tee target/test-output.log | grep -E "^test result"`
+**CrossZag and ZigZag are distinct canonical patterns, and both stay out of this packet.** `FillCrossZag` and `FillZigZag` (`Fill/FillRectilinear.hpp`) are separate classes, both `has_consistent_pattern`. CrossZag reads `infill_shift_step` and `symmetric_infill_y_axis`, and ZigZag reads `symmetric_infill_y_axis`. Neither is required by this packet's three algorithms. They are deferred under Rule 9 to [ticket 248](../../specs/orca-feature-gap/issues/248-crosszag-and-zigzag-sparse-holders.md). When they ship, their manifests must declare `infill_shift_step` and `symmetric_infill_y_axis` identically to `locked-zag-infill` (same type, default and bounds), or the registry rejects the type disagreement or picks one default arbitrarily.
+
+## Scope
+
+- In:
+  - `lateral-lattice-infill` (`FillLateralLattice::fill_surface`), `lateral-honeycomb-infill` (`FillLateralHoneycomb::fill_surface`), and `locked-zag-infill` (`FillLockedZag::fill_surface_locked_zag` / `fill_surface_extrusion`, plus the `Layer::make_fills` `horiz_move` and `symmetric_infill_y_axis` setup).
+  - Additions to `slicer_core::fill_lines` (created by packet `orca-feature-gaps_12`):
+    - `make_fill_lines` with `pattern_shift`;
+    - a `fill_surface_by_multilines` line generator, without connection, which the linker owns;
+    - the `horiz_move` arm of `fill_surface_by_lines`;
+    - `has_consistent_pattern` (the object-bbox) grid alignment.
+  - Removing `infill_shift_step` and its shift from `rectilinear-infill` (ticket 236).
+  - Registration, docs, the guest rebuild.
+- Out:
+  - CrossZag and ZigZag holders: [ticket 248](../../specs/orca-feature-gap/issues/248-crosszag-and-zigzag-sparse-holders.md).
+  - `fill_multiline` on the three modules: queue row #7. These modules emit the `multiline = 1` case and leave a `multiline` parameter seam in the kernel calls.
+  - `sparse_infill_rotate_template`: ticket 221 `11(a)`. `align_infill_direction_to_model`: queue row #7. `separated_infills` / `infill_bounding_box`: queue row #5. All three patterns are `is_separable_infill_pattern`.
+  - Layer-wide `LockRegionParam`. Canonical `group_fills` builds locked-zag's `lock_param` layer-wide (`append_density_param` / `append_flow_param`), keyed by density and flow. Every region on the layer, including regions with different densities such as modifier sub-regions, therefore contributes to every other region's skin/skeleton zones, and the skeleton dilation crosses region borders. This packet resolves skin and skeleton per region: [ticket 249](../../specs/orca-feature-gap/issues/249-locked-zag-cross-region-merge.md).
+  - Zig-zag connection. Canonical `traverse_graph_generate_polylines` connects `has_consistent_pattern` lines along the contour. This port emits raw segments and the infill linker connects them (ADR-0025 Decision 2, already-accepted architecture). This packet adds no new divergence there.
+
+## Depends on
+
+- `orca-feature-gaps_12_infill-pattern-holder-mapping` (`status: draft`; must be `implemented` before Step 1). It consumes `slicer_core::fill_lines::{fill_surface_by_lines, LinesParams (derives Default), LinesOutput}` and the object-bbox-centre reference-point convention. It also relies on the production native mesh source from packet 12 Step 4b (`slicer_sdk::host::install_mesh_source_guard` installing `slicer_wasm_host::NativeMeshSource` around native layer dispatch). Without it, `slicer_sdk::host::object_bounds` returns `HostUnavailable` under integrated and hybrid native dispatch, because the thread-local `MESH_SOURCE` is otherwise installed only by `host::test_support` / `MockHost`. Packet 12's ADR-0025 amendment (pattern-specific clip boundaries) is relied on as well. It also consumes packet 12's registry-test helper pattern (`crates/slicer-config/tests/fill_holder_axis_registry_tdd.rs`).
+
+## Design notes
+
+### Keys
+
+Each key is checked dead-in-canonical per Rule 3 and is live, read inside `src/libslic3r/Fill/`. No key has an `ORCA_CONFIG_PADDING` row (grep of `crates/slicer-gcode/src/serialize.rs` at authoring), so there is no S4 twin to delete.
+
+| Key | Owner | Manifest declaration | Decision point | Canonical consumer |
+|---|---|---|---|---|
+| `lateral_lattice_angle_1` | lattice | `float`, `-45.0`, `[-75, 75]` | family-1 `pattern_shift = tan(a1)·print_z` | `FillLateralLattice::fill_surface` |
+| `lateral_lattice_angle_2` | lattice | `float`, `45.0`, `[-75, 75]` | family-2 `pattern_shift = tan(a2)·print_z` | same |
+| `infill_overhang_angle` | honeycomb | `float`, `60.0`, `[15, 75]` | `vertical_period = 3·hhp / tan(angle)`, which sets single vs double band and offsets | `FillLateralHoneycomb::fill_surface` |
+| `skin_infill_depth` | locked-zag | `float`, `2.0`, `[0, 100]`, mm | `zig = offset(surface, −depth)`, `skin = surface − zig` | `FillLockedZag::fill_surface_locked_zag` |
+| `infill_lock_depth` | locked-zag | `float`, `1.0`, `[0, 100]`, mm | skeleton area `= offset(zig, +lock) ∩ surface` | same |
+| `skin_infill_density` | locked-zag | `percent`, `"25%"`, `[0, 100]` | skin `line_spacing = spacing/density` | same; `group_fills` `append_density_param` |
+| `skeleton_infill_density` | locked-zag | `percent`, `"25%"`, `[0, 100]` | skeleton `line_spacing` | same |
+| `skin_infill_line_width` | locked-zag | `float_or_percent`, `base_key = "nozzle_diameter"`, `"100%"`, `min 0` | skin extrusion width | `group_fills` → `Flow::new_from_config_width`; `FillLockedZag::fill_surface_extrusion` |
+| `skeleton_infill_line_width` | locked-zag | same | skeleton extrusion width | same |
+| `symmetric_infill_y_axis` | locked-zag | `bool`, `false` | mirror the expolygon about the object-bbox centre x, fill the mirrored zones intersected with the unmirrored lock region, mirror the output back, then clip it to the unmirrored region (net: `E ∩ M(E)`) | `Layer::make_fills` (`expoly.symmetric_y`), `fill_surface_by_lines` (`it->symmetric_y`) |
+| `infill_shift_step` | locked-zag | `float`, `0.4`, `[0, 10]`, mm | skin `horiz_move` per layer | `Layer::make_fills` (CrossZag/LockedZag only) |
+
+Every key table carries `group = "Infill"`, the canonical label as `display`, and a `description` naming the consumer function. Base keys read by all three modules:
+
+- `sparse_infill_density`, `infill_direction`, `line_width`: host keys. Omit `default` (S9).
+- `sparse_infill_line_width`, `initial_layer_line_width`: copy `rectilinear-infill.toml`'s tables exactly.
+- `nozzle_diameter`: copy `wave-overhangs.toml`'s table; omit `default` if ADR-0075 has promoted it to a host key.
+
+No module hardcodes the nozzle (ticket 239).
+
+**Width semantics.** These are canonical `Flow::new_from_config_width`, with no invented sentinel.
+
+- The registry's `expand_automatic_values` resolves a percent against `nozzle_diameter`, so the module reads millimetres via `require_abs_value(key, nozzle_mm)`.
+- A plain `0` is canonical's auto width, `auto_extrusion_width(frInfill) = 1.125 · nozzle`. The module applies that arm itself, because `expand_automatic_values` auto-expands only `line_width` and `support_line_width`.
+- **Spacing does not follow these keys.** Canonical locked zag spaces lines from the sparse flow (`this->spacing = surface_fill.params.spacing`). The skin and skeleton widths change only the extruded width (`mm3_per_mm`).
+
+### Shared kernel arithmetic (`slicer_core::fill_lines`, extended)
+
+Port units are `i64`. Canonical `pattern_shift`, `horiz_move` and line-spacing truncations are written out below. Where canonical truncates a nanometre `coord_t`, compute at 1 nm scale and convert once.
+
+- **`make_fill_lines(poly, refpt, angle, x_margin, ls, pattern_shift)`**
+  - `s = pattern_shift % ls` (truncating remainder, sign of the dividend).
+  - `refpt.x −= s ≥ 0 ? s : ls + s`.
+  - The bbox is merged with `align_to_grid(bbox.min, (ls, ls), refpt)` (floor semantics for negatives).
+  - The lines sit at `x = aligned_min + k·ls` with `x_margin ≤ x − bbox.min ≤ width − x_margin`.
+  - Each line spans `OUTER_LOW..OUTER_HIGH` of the `ExPolygonWithOffset` it is given and is rotated back by `angle`. Inside `fill_surface_by_multilines` that is the base polygon offset outward by `+0.5·multiline·spacing`, so raw `make_fill_lines` output can extend beyond the surface until the contraction clip below.
+  - Equivalently, each line sits at `x ≡ refpt.x − pattern_shift (mod ls)`.
+- **`fill_surface_by_multilines`, connection omitted.**
+  - `density /= sweeps`.
+  - `ls = trunc(spacing·multiline/density)`.
+  - The base polygon is offset by `+0.5·multiline·spacing`; the overlap is 0.
+  - Each sweep runs at `angle = rotate_vector.first + sweep.angle_base`, where `rotate_vector.first = infill_direction + π/2`. Lattice and honeycomb have `_layer_angle = 0`, so there is no per-layer alternation.
+  - Lines are therefore parallel to `infill_direction + 90°` (mod 180°).
+  - Canonical then contracts the surface by `0.5·spacing` (`offset_ex(surface, −0.5·spacing)`, falling back to the uncontracted surface if the contraction is empty), clips with `intersection_pl`, and calls `connect_infill`.
+  - **Segment ends.** The modules port the contraction and the clip, emitting lines clipped to the `−0.5·s_flow` contracted polygon (packet 12's ADR-0025 amendment). The linker then re-clips at `(infill_overlap − 0.5)·line_width/density` and short-filters at `0.8·line_width/density` (`RegionRecord::sparse_spacing_mm`, `modules/core-modules/infill-linker/src/orchestrate.rs`). The effective boundary is the intersection of the two. It matches canonical only while the linker boundary contains the contraction, and the linker's short filter departs from canonical at sparse densities. That residual divergence is the linker's and is recorded against [ticket 254](../../specs/orca-feature-gap/issues/254-infill-linker-sparse-spacing-vs-canonical-flow-spacing.md). The module also applies no short drop of its own, because canonical `fill_surface_by_multilines` has none. Rule 8 case 3 measures line ends and short-segment survival against Orca.
+- **`horiz_move` arm of `fill_surface_by_lines`.**
+  - `horiz_move` is a canonical `float` (f32, nanometres): `(layer_id even ? −1 : +1) · scale(step) · (layer_id / 2)`, with integer division.
+  - `gap_line = (int)(horiz_move / ls)`, truncating.
+  - If `gap_line % 2 == 0`, then `x0 += horiz_move − gap_line·ls`.
+  - Otherwise `x0 += horiz_move − (gap_line − 1)·ls`, and `n_vlines += 1`. C++ `%` and Rust `%` agree on negative operands.
+  - Either branch leaves `x0 ≡ refpt.x′ + horiz_move (mod ls)`. On the odd branch the shift is always positive, so the extra line lands beyond `bbox.max`, outside every polygon, and never emits a segment. Port it for fidelity (the AC-1 helper pins it), but no emitted-count criterion depends on it.
+- **`has_consistent_pattern` and alignment, in the port's world frame.** For non-full infill, the line grid aligns to the *extended object bbox* (`extended_object_bounding_box`), not to the expolygon bbox.
+  - **Canonical construction.** Take the object bbox, translate it so its centre `c` is at the origin, merge it with its transpose, scale it by √2 about the origin, and translate it back by `c`.
+  - **Why canonical can skip a frame step.** Canonical works in object-local coordinates where `PrintObject::bounding_box()` is centred near the origin. `fill_surface_by_lines` rotates the polygon by `−rotate_vector.first` about the origin and uses this bbox directly in that rotated frame, which is only sound because `c ≈ origin`.
+  - **What the port must do.** The port's coordinates are world coordinates: objects sit anywhere on the bed, as in packet 12's AC-10 object at `(40, 60)`. The kernel must build the extended bbox about the object centre `c`, then place it in the rotated frame centred at `c.rotated(−angle)`: translate the origin-centred extended box by `c.rotated(−angle)`.
+  - **The failure a verbatim port produces.** Using the unrotated world bbox together with the rotated polygon mixes frames. At `angle = π`, for example, the rotated polygon sits at `x ≈ −world x` while the bbox stays at `+world x`, so `n_vlines` and `x0` are computed for the wrong interval.
+  - **Reference point.** `refpt` is `c.rotated(−angle)` as canonical computes (`rotate_vector.second.rotated(−rotate_vector.first)`).
+- **Segment ends in `fill_surface_by_lines` (non-monotonic, locked zag).** `FillLockedZag` reaches `FillRectilinear::fill_surface`, which overrides `Fill::fill_surface`, so there is no prior `−0.5·spacing` inset. Each line spans `OUTER_LOW..OUTER_HIGH` of the per-zone `ExPolygonWithOffset` outer polygon, offset `−(0.5 − 0.45)·spacing`. Skin and skeleton segments therefore stop `0.05·s_flow` inside their own zone polygon, including at the skin/skeleton interface. The zone-interface ends are module geometry the linker cannot reproduce. At the outer wall the effective boundary is the intersection with the linker's `line_width/density`-based boundary, and its short filter also applies. Both are recorded against [ticket 254](../../specs/orca-feature-gap/issues/254-infill-linker-sparse-spacing-vs-canonical-flow-spacing.md), as for the lateral modules.
+- **`params.locked_zag`.** It adds `π/2` to `rotate_vector.first`, so skeleton lines are perpendicular to skin lines.
+- **Line direction for the full-infill-off rectilinear path.** Lines run at `angle + layer_angle(layer_id)` (mod 180°) with `layer_angle(id) = (id & 1) ? π/2 : 0`. Locked zag inherits `FillRectilinear::_layer_angle`, so skin and skeleton both alternate per layer.
+
+### Per-module algorithm
+
+- **`lateral-lattice-infill`.**
+  - Compute `dx_i = tan(deg2rad(a_i)) · print_z` (mm).
+  - Run two sweeps at `angle_base = π/2` with shifts `dx1` and `dx2`, so each family sits at `density/2`.
+  - Odd `layer_id` reverses the points of every polyline. That order survives raw emit only until the linker re-chains, so the test pins it on the module output.
+- **`lateral-honeycomb-infill`.**
+  - `hhp = 0.5 · (4/3) · spacing · multiline / density`.
+  - `vp = 3·hhp / tanf(deg2rad(angle))`.
+  - `t = 3·print_z / vp`, and `ti = trunc(t)`.
+  - `single = (ti + 1) % 3 != 0`.
+  - `odd = ((ti + 1)/3) % 2`, and `off = odd ? hhp : 0`.
+  - A single layer is one sweep `(π/2, off)` at `density · 0.75`.
+  - A double layer is two sweeps `(π/2, off ∓ hp)` with `hp = (1 − (t − ti)) · hhp`, at `density · 1.5`, which `fill_surface_by_multilines` then halves per sweep.
+  - Odd `layer_id` reverses the polylines.
+  - `tanf` and the `float` locals are f32 in canonical. Mirror them with `f32`.
+- **`locked-zag-infill`**, per region and per sparse expolygon:
+  1. If `sparse_infill_density ≤ 0`, emit nothing (canonical `group_fills` `continue`).
+  2. Let `E` be the expolygon and `L` the **unmirrored** lock region: the union of the region's own sparse expolygons. Canonical `group_fills` builds `LockRegionParam` (`append_density_param` / `append_flow_param`) from the unmirrored `surface.expolygon`, and `FillLockedZag::fill_surface_locked_zag` takes `union_safety_offset_ex` of it. The safety offset is sub-unit at 100 nm and is omitted.
+  3. Let `S = E`, or `S = M(E)` when `symmetric_infill_y_axis`, where `M: x ↦ 2·ax − x` about `ax = object-bbox centre x` (`Layer::make_fills` mirrors `surface_fill.expolygons` in place with `ExPolygon::symmetric_y`).
+  4. `zig = offset(S, −skin_infill_depth)` with jtMiter and miter limit 3 (canonical `DefaultJoinType` / `DefaultMiterLimit`; use `offset_with_miter_limit`), and `cross = S − zig`.
+  5. Skeleton area `= offset(L ∩ zig, +infill_lock_depth) ∩ S`. Skin area `= L ∩ cross`.
+  6. Skeleton lines come from `fill_surface_by_lines` over each skeleton-area expolygon with `locked_zag = true`, `horiz_move = 0`, and `density = skeleton_infill_density/100`. Skin lines come over each skin-area expolygon with `locked_zag = false`, `horiz_move` from `infill_shift_step`, and `density = skin_infill_density/100`.
+  7. When mirrored, mirror every output point back with `M`. Canonical does this inside `fill_surface_by_lines` (`it->symmetric_y`) **before** the flow clip.
+  8. Clip skeleton lines and skin lines to `L` with `clip_polylines` (canonical `generate_for_different_flow`'s `intersection_pl(polylines, region_exp)`).
+  9. Emit `SparseInfill` paths: skeleton at the skeleton width, skin at the skin width, `order_lock: None`.
+
+  **Consequence, ported deliberately (Rule 8 bug-for-bug).** With the mirror on, steps 2–8 confine the output to `E ∩ M(E)`. Canonical intersects the unmirrored lock region with the mirrored zones, so on a region asymmetric about `ax` the part `E − M(E)` receives no locked-zag fill. This is canonical behaviour, not a port defect. AC-8 pins it, and Rule 8 case 8 confirms it on the off-centre L-block. Any later decision to diverge needs a human ruling and a `docs/DEVIATION_LOG.md` row.
+
+  A density of `0` in either zone emits no lines in that zone. Canonical asserts `density > 0.0001`, so the value is undefined there; Rule 8 case 9 records what the binary does.
+
+<!-- snippet: parity-evidence -->
+Parity evidence, per key: cite the canonical consumer (file + function) and describe its behaviour. Pin behaviour with invariant or property tests, or with ported `OrcaSlicerDocumented/tests/fff_print/` assertions (porting header per `docs/ORCASLICER_ATTRIBUTION.md`), never golden G-code. A plumbing key needs the canonical default plus a test that the value reaches its consumer. Behaviour that cannot be verified goes to the human first; only with their sign-off file a `docs/DEVIATION_LOG.md` row.
+
+<!-- snippet: coord-system -->
+- Units: 1 unit = 100 nm (10⁻⁴ mm), not OrcaSlicer's 1 nm; divide OrcaSlicer constants by 100 and convert with `Point2::from_mm` / `mm_to_units()` (`docs/08_coordinate_system.md`).
+
+<!-- snippet: wasm-staleness -->
+- Feeds guest WASM: run `cargo xtask build-guests --check` after edits and judge by exit code (0 fresh, 1 stale, 3 infrastructure error) before interpreting any guest test failure (AGENTS.md §Guest WASM Staleness).
+
+<!-- snippet: orca-delegation -->
+## OrcaSlicer references
+
+Read `OrcaSlicerDocumented/` through a subagent. Cite by function name, never line number. The oracle is `D:\slicerProject\pinch_n_print_cli\OrcaSlicerDocumented` (`src/libslic3r/` only).
+
+- `Fill/FillRectilinear.cpp`:
+  - `FillLateralLattice::fill_surface`, `FillLateralHoneycomb::fill_surface`, `FillRectilinear::fill_surface_by_multilines`, `make_fill_lines`;
+  - `FillRectilinear::fill_surface_by_lines` (`locked_zag` `+π/2`, `has_consistent_pattern` bbox, `horiz_move`/`gap_line`, the `symmetric_y` mirror-back);
+  - `FillRectilinear::fill_surface` (LockedZag routes to `fill_surface_by_lines`);
+  - `FillLockedZag::fill_surface_locked_zag`, `FillLockedZag::fill_surface_extrusion`.
+- `Fill/FillRectilinear.hpp`: the `FillLateralLattice` / `FillLateralHoneycomb` `_layer_angle` overrides; the `FillZigZag` / `FillCrossZag` / `FillLockedZag` `has_consistent_pattern`.
+- `Fill/Fill.cpp`:
+  - `group_fills` (lattice/honeycomb params, `infill_lock_depth`/`skin_infill_depth` scaling, `symmetric_infill_y_axis` gating, `LockRegionParam` via `append_flow_param` / `append_density_param`);
+  - `Layer::make_fills` (the `horiz_move` formula, CrossZag/LockedZag gate, symmetric axis = `extended_object_bounding_box().center().x()`, `f->z = print_z`, `f->layer_id`).
+- `Flow.cpp` `Flow::new_from_config_width` and `Flow::auto_extrusion_width`; `MultiPoint.cpp` `MultiPoint::symmetric_y`; `ClipperUtils.hpp` `DefaultJoinType` / `DefaultMiterLimit`.
+- `PrintConfig.cpp` `PrintConfigDef::init_fff_params`: the eleven declarations in § Keys.
+
+### Rule 8 plan (closure, at `/swarm` time)
+
+Run a live differential against installed `C:\Program Files\OrcaSlicer\orca-slicer.exe`, recording its version. Use `target/orca-vendor` presets (`prepare_orca_vendor.ps1 -RepoRoot <abs path>`; script at `docs/specs/_OLD/perf-vs-orca/evidence/orca-rig-repair/prepare_orca_vendor.ps1`) and CLI key overrides. The models are synthetic:
+
+- a 20 × 20 × 10 mm cube;
+- an L-block placed off bed centre (for the symmetric axis and the object-origin anchor).
+
+Orca selects with `--sparse_infill_pattern <lateral-lattice|lateral-honeycomb|lockedzag|rectilinear>`. PnP selects with `--sparse_fill_holder <module>`.
+
+| # | Pattern | Overrides | Compare |
+|---|---|---|---|
+| 1 | lateral-lattice | `lateral_lattice_angle_1/2` ∈ {(−45, 45), (0, 0), (75, −75)} | Per-layer family line positions mod `ls` vs `print_z`; direction ≡ `infill_direction + 90°` |
+| 2 | lateral-honeycomb | `infill_overhang_angle` ∈ {15, 60, 75} | z of each single↔double transition; offsets `off ± hp` |
+| 3 | lateral-lattice | default | Line ends at the `−0.5·spacing` contraction, as ported |
+| 4 | lockedzag | `skin_infill_depth` ∈ {0, 2, 4}, `infill_lock_depth` ∈ {0, 1} | Skin/skeleton zone extents |
+| 5 | lockedzag | `skin_infill_density` / `skeleton_infill_density` ∈ {10, 25, 50} | Per-zone pitch |
+| 6 | lockedzag | `skin_infill_line_width` / `skeleton_infill_line_width` ∈ {100%, 150%, 0, 0.6} with `nozzle_diameter` ∈ {0.4, 0.6} | Per-zone extrusion width (E/mm) and unchanged pitch |
+| 7 | lockedzag | `infill_shift_step` ∈ {0, 0.4, 10} on layers 0–6 | Skin x0 shift and skeleton unchanged |
+| 8 | lockedzag | `symmetric_infill_y_axis` ∈ {0, 1} on the off-centre L-block | Mirror; `E − M(E)` unfilled at 1 (canonical lock-region clip) |
+| 9 | lockedzag | `skin_infill_density = 0` | Record the binary's behaviour |
+| 10 | rectilinear | `infill_shift_step = 0.4` (ticket 182 T1-B re-run) | ΔX = 0 between layers on sparse and solid in both |
+
+Paste the per-case port-vs-Orca table into the closure record. Commit no Orca output. Where the binary and the oracle disagree, record both and file a ticket.
+
+## Acceptance criteria
+
+Every `cargo test` is teed to `target/test-output.log` and guarded with `rg 'test result: ok\. [1-9]' target/test-output.log`.
+
+- **AC-1** `slicer_core::fill_lines::make_fill_lines` on a 20 × 20 mm square at `ls` hand-derived for spacing 0.45 mm and density 0.1.
+  - Every emitted line's x in the rotated frame is congruent to `refpt.x − pattern_shift (mod ls)` for `pattern_shift ∈ {0, +ls/3, −ls/3, −2·ls − 7}` (units). This covers the negative-remainder branch.
+  - The `gap_line` arm is asserted through a named private helper in `crates/slicer-core/src/fill_lines.rs`:
+    - `fn apply_horiz_move(x0: i64, n_vlines: usize, horiz_move_units: f64, line_spacing: i64) -> (i64, usize)`, which is canonical's `gap_line = (int)(horiz_move / ls)` even/odd rule;
+    - tested in that file's `mod tests`, because it is private;
+    - expected `(x0, n_vlines)` pairs are hand-derived for `horiz_move ∈ {0, +1.5·ls, −1.5·ls, +2.5·ls, −2.5·ls}`. These values reach both branches, including `n_vlines + 1` on odd `gap_line`.
+
+    This pins the arithmetic only. The extra line on the odd branch lies beyond `bbox.max`, so it never yields an emitted segment (AC-7).
+  - The `make_fill_lines` fixture passes an `ExPolygonWithOffset` built from the input square with zero offset (`aoffset1 = 0`), so every vertex lies inside the input (+1 unit).
+  - A separate case calls `fill_surface_by_multilines` (base offset `+0.5·spacing`, then the `−0.5·spacing` contraction clip) and asserts every vertex lies inside the contracted square (+1 unit), not the input.
+  - A third case calls `fill_surface_by_lines` with `consistent_pattern = Some(object bbox)` centred at `(40, 60)` and `angle = π`. Its first-line x and `n_vlines` must equal the values hand-derived in the rotated frame centred at `c.rotated(−π)`. A verbatim origin-frame port fails this case.
+
+  `cargo test -p slicer-core --lib fill_lines 2>&1 | tee target/test-output.log` (no `host-algos`)
+- **AC-2** `lateral-lattice-infill` at `print_z = 2.0` mm, `infill_direction = 0`, `sparse_infill_density = 20`.
+  - Every segment's direction is 90° (±0.1°).
+  - Positions are in world x. The lines are vertical in world space; the sweep angle is `infill_direction + π`, so the rotated-frame `x` is `−world x`. With `lateral_lattice_angle_1 = 0` vs `−45`, family-1 world x positions move from `≡ cx (mod ls)` to `≡ cx + mm_to_units(tan(−45°)·2.0) (mod ls)`, i.e. `cx − 2 mm`. Congruences hold within ±1 unit. Here `cx` is the object-bbox centre x of an off-origin fixture with `cx ≠ cy`, and `ls` is the per-family pitch `trunc(spacing/(0.2/2))`. Family-2 positions are unchanged.
+  - With `lateral_lattice_angle_2` varied the same way, family 2 moves and family 1 is unchanged.
+  - At `layer_index = 1`, each polyline is the point-reversal of the `layer_index = 0` polyline at the same `print_z`.
+  - Population is asserted non-empty first.
+
+  `cargo test -p lateral-lattice-infill --test lateral_lattice_infill_tdd 2>&1 | tee target/test-output.log`
+- **AC-3** `lateral-honeycomb-infill` at `sparse_infill_density = 20`.
+  - For hand-derived `print_z` values on each side of the first single→double transition at `infill_overhang_angle = 60`, the module emits one family at offset `off` (single), or two families at `off ∓ hp` (double), with pitch `trunc(spacing/(0.2·0.75))` in both cases.
+  - At `infill_overhang_angle = 30` the same `print_z` that was single at 60 is classified double. The value is hand-derived from `vp = 3·hhp/tan(angle)` in the test comment.
+  - At the bounds endpoints `infill_overhang_angle = 15` and `75`, the first double-line layer is the first sampled `print_z ≥ 2·vp/3`. This follows from `ti = 2` being the first `(ti + 1) % 3 == 0`, with `vp` hand-derived per angle in the test comment. The test asserts the classification of the sampled layers on both sides of that z, so each endpoint pins a different transition height.
+
+  `cargo test -p lateral-honeycomb-infill --test lateral_honeycomb_infill_tdd 2>&1 | tee target/test-output.log`
+- **AC-4** `locked-zag-infill` zone geometry.
+  - **Fixture.** A 20 × 20 mm square sparse region at `x ∈ [30, 50]`, `y ∈ [45, 65]`, with the object bbox equal to it via `MockHost::with_object_bounds`. That puts the centre at `(40, 55)`, off the origin with `cx ≠ cy`. Use `infill_direction = 0`, `skin_infill_depth = 2.0`, `infill_lock_depth = 0`. Every assertion below runs at `layer_index` 0 and 1, the two angle parities.
+  - **Containment.** Skeleton segments lie inside the 16 × 16 mm core `[32, 48] × [47, 63]` (+1 unit). Skin segments lie inside the 2 mm ring (+1 unit).
+  - **Count.** The skeleton and skin segment counts equal the values hand-derived from the extended-object-bbox grid. That grid is aligned at `refpt = c.rotated(−angle)` with pitch `trunc(s_flow/0.25)`, over each zone's `ExPolygonWithOffset` outer polygon (offset `−0.05·s_flow`: the contour shrinks and any hole grows by `0.05·s_flow`). Skeleton zones are solid squares, so each crossing line gives one segment. The skin zone is a ring: a crossing line that passes through the enlarged hole gives **two** segments, one on each side, and a line that misses the hole gives one. The hand-derived skin count is the sum over crossing lines. A module that emits one segment, ignores the hole, or mis-frames the bbox fails.
+  - **`infill_lock_depth = 1.0`.** Skeleton segments lie inside the 18 × 18 mm square (+1 unit). With `W = 18 − 0.1·s_flow` mm, their along-line extent is `W` (±1 unit), and their perpendicular extent (first to last line) is the hand-derived value, which lies in `(W − 2·ls, W]`.
+  - **`skin_infill_depth = 4.0`.** The same assertions hold for the 12 × 12 mm core, with `W = 12 − 0.1·s_flow`.
+  - **Directions.** Skeleton direction = skin direction + 90° (±0.1°), and both rotate by 90° between `layer_index` 0 and 1.
+
+  `cargo test -p locked-zag-infill --test locked_zag_infill_tdd 2>&1 | tee target/test-output.log`
+- **AC-5** In the same fixture:
+  - `skin_infill_density` 25 → 50 halves the skin pitch (to `trunc(spacing/0.5)`) and leaves the skeleton pitch unchanged.
+  - `skeleton_infill_density` 25 → 50 does the converse.
+  - `sparse_infill_density = 0` emits zero paths.
+
+  `cargo test -p locked-zag-infill --test locked_zag_infill_tdd 2>&1 | tee target/test-output.log`
+- **AC-6** Skin-path `Point3WithWidth.width` follows `skin_infill_line_width`:
+  - `0.4` mm at `"100%"` with `nozzle_diameter = 0.4`;
+  - `0.6` mm at `"100%"` with `nozzle_diameter = 0.6`;
+  - `0.6` mm at `"150%"` with nozzle 0.4;
+  - `0.45` mm at `0` (auto, `1.125 · 0.4`);
+  - `0.55` mm at absolute `0.55`.
+
+  Skeleton widths are unchanged across those runs, the converse holds for `skeleton_infill_line_width`, and the line pitch of both zones is identical across every width run.
+
+  `cargo test -p locked-zag-infill --test locked_zag_infill_tdd 2>&1 | tee target/test-output.log`
+- **AC-7** On AC-4's off-origin fixture (`cx ≠ cy`), with `infill_shift_step = 0.4`, on `layer_index` ∈ {0, 1, 2, 3, 4} (both parities):
+  - **Frame.** This is the rotated frame of canonical `fill_surface_by_lines` at `infill_direction = 0`. On even layers (skin `rotate_vector.first = π/2`) `x′ = world y`, and on odd layers (`= π`) `x′ = −world x`.
+  - **Phase.** Every skin line position satisfies `x′ ≡ refpt.x′ + horiz_move (mod ls)` within ±1 unit, where `horiz_move` follows the hand-derived sequence `{0, 0, −0.4, +0.4, −0.8}` mm and `refpt.x′ = c.rotated(−rotate_vector.first).x`.
+  - **Count.** The skin segment count equals the number of grid lines intersecting the enlarged-hole ring, counting two segments per line that crosses the hole. It is hand-derived per layer and is equal across same-parity layers whatever the shift, because the extended bbox's margin absorbs `horiz_move` (canonical's odd-`gap_line` `n_vlines += 1` adds a line beyond `bbox.max` that emits nothing).
+  - skeleton positions are identical to the `infill_shift_step = 0` run;
+  - at `infill_shift_step = 0`, skin positions are identical across all five layers, modulo the 90° layer alternation, which is compared within same-parity layers.
+
+  `cargo test -p locked-zag-infill --test locked_zag_infill_tdd 2>&1 | tee target/test-output.log`
+- **AC-8** Symmetric mirror with canonical's lock-region clip. Fixture: an L-shaped region `E`, asymmetric about the object bbox centre `cx` (`MockHost::with_object_bounds`), with `skin_infill_depth = 2`.
+  - With `symmetric_infill_y_axis = true`, every emitted vertex lies inside `E ∩ M(E)` (+1 unit), where `M: x ↦ 2·cx − x`, and the output is non-empty.
+  - The part `E − M(E)`, a polygon of non-zero area hand-computed from the fixture, receives no segment.
+  - With `false`, `E − M(E)` receives at least one segment. This is the negative control.
+  - With `true`, the skin family's line positions are congruent (mod `ls`, within ±1 unit) to the mirror `2·cx − x` of the positions the kernel produces on the mirrored frame. The test hand-derives that grid from the extended object bbox and `refpt`.
+
+  `cargo test -p locked-zag-infill --test locked_zag_infill_tdd 2>&1 | tee target/test-output.log`
+- **AC-9** X2 is fixed in `rectilinear-infill`. With `infill_shift_step = 0.4` authored, `rectilinear-infill`'s `SparseInfill` and `TopSolidInfill` positions on `layer_index` 4 and 5 equal those with the key unauthored. The negative control is the pre-packet behaviour, which shifted them by ±0.4 mm. `cargo test -p rectilinear-infill --test rectilinear_raw_emit_tdd infill_shift_step 2>&1 | tee target/test-output.log` (the test lives in `rectilinear_raw_emit_tdd.rs`; the nonzero-count guard applies)
+- **AC-10** The real registry, built with `assemble_registry(real manifests, HostChannels::from_live())` and resolved through `resolve_scope_stack`.
+  - Each key in § Keys has the declared `field_type`, default and bounds.
+  - Unauthored, `skin_infill_density` resolves to 25 %, `skin_infill_line_width` to `0.4` mm at nozzle 0.4, and `infill_shift_step` to `0.4`.
+  - `infill_shift_step` is declared by `com.core.locked-zag-infill` only.
+  - No `RegistryWarning::ModuleDefaultForHostKey` names any of the three new modules (S9).
+
+  `cargo test -p slicer-config --test infill_pattern_keys_registry_tdd 2>&1 | tee target/test-output.log`
+- **AC-11** `load_modules_from_roots` reports exactly three more core modules than before the packet (re-derive the pre-packet count at implementation time). Each of `com.core.lateral-lattice-infill`, `com.core.lateral-honeycomb-infill` and `com.core.locked-zag-infill` declares `[stage] Layer::Infill` and `holds = ["claim:sparse-fill"]`, with zero `Error` diagnostics. `cargo test -p slicer-scheduler --test scheduler_integration manifest_ingestion 2>&1 | tee target/test-output.log`
+- **AC-N1** Out-of-range and wrong-typed values are rejected by `resolve_scope_stack`, each naming the key:
+  - `lateral_lattice_angle_1 = -80`, `lateral_lattice_angle_2 = 80`, `infill_overhang_angle = 10`, `skin_infill_density = "101%"`, `skin_infill_depth = -1` and `infill_shift_step = 11` give `ConfigResolutionError::OutOfRange`;
+  - `symmetric_infill_y_axis = "abc"` gives `TypeMismatch`.
+
+  `cargo test -p slicer-config --test infill_pattern_keys_registry_tdd 2>&1 | tee target/test-output.log`
+- **AC-N2** Claim scope, falsifiable.
+  - **Fixture.** `slice_with_sparse_region` in `crates/slicer-runtime/tests/contract/native_infill_claim_resolution_tdd.rs` is extended, as a new fixture, to carry non-empty `sparse_infill_area`, `top_solid_fill` (depth 0), `bottom_solid_fill`, `internal_solid_fill` and `bridge_areas` polygons. Its `MeshIR` is seeded with the fixture object, so `object_bounds` resolves through packet 12's `NativeMeshSource` during native (`with_native_entry`) dispatch. The resolved config sets `sparse_fill_holder` to the module under test, replacing the hard-coded `"rectilinear-infill"` in `native_sparse_count`, which is generalised to return per-role counts. It also sets `top_fill_holder`, `bottom_fill_holder` and `bridge_fill_holder` (typed fields) and `internal_solid_fill_holder` (extension) **explicitly** to `"rectilinear-infill"`, so a later default change (ticket 246) cannot invert the control.
+  - **For each new module, holding its real manifest claims:** sparse count > 0, and top, bottom, internal-solid, bridge and internal-bridge counts = 0.
+  - **For `rectilinear-infill` under the same config:** sparse count = 0, and its top, bottom, internal-solid and bridge counts > 0.
+
+  `cargo test -p slicer-runtime --test contract native_infill_claim_resolution 2>&1 | tee target/test-output.log`
+- **AC-12** ADR-0056 Decision 4 parity gate. For each of the three new integrated modules, `run_integrated_parity` (`crates/slicer-runtime/tests/common/integrated_parity_harness.rs`) runs the same inputs through the native and the WASM legs. The fixture's `MeshIR` carries the object off the origin. `assert_parity_structural` (`crates/slicer-runtime/tests/common/parity_invariants.rs`) passes with the default tolerance. Locked zag runs with `symmetric_infill_y_axis` both on and off.
+
+  `cargo test -p slicer-runtime --test contract integrated_parity_lateral_lattice_infill 2>&1 | tee target/test-output.log`, `… integrated_parity_lateral_honeycomb_infill …`, `… integrated_parity_locked_zag_infill …`
 
 ## Verification
 
+- `cargo build --workspace`
 - `cargo check --workspace --all-targets`
 - `cargo clippy --workspace --all-targets -- -D warnings`
-- `cargo test -p lateral-lattice-infill --test lateral_lattice_infill_tdd`, `cargo test -p lateral-honeycomb-infill --test lateral_honeycomb_infill_tdd`, and `cargo test -p locked-zag-infill --test locked_zag_infill_tdd` (primary behaviour contracts), then `cargo xtask build-guests --check; echo "exit=$?"` — the three new guests must build and the check must return exit 0 before closure.
+- `cargo xtask check-fmt`, `cargo xtask check-literals`, `cargo xtask check-test-quality --report`
+- `cargo xtask build-guests; cargo xtask build-guests --check; echo "exit=$?"` (expect `0`)
+- `cargo xtask gen-config-docs --check` after regeneration
+- the AC commands above
+- `cargo test -p rectilinear-infill 2>&1 | tee target/test-output.log` (the whole crate after the X2 removal)
 
-## Authoritative Docs
+## Docs impact
 
-- `docs/01_system_architecture.md` § Claim System and `docs/04_host_scheduler.md` § Claim Resolution — how a `claim:sparse-fill` holder is selected and how per-region overrides transfer it; delegated SUMMARY if a worker needs the contract.
-- `docs/03_wit_and_manifest.md` § Known claim IDs, and its `[config.schema]` table shape (`bool`/`int`/`float`/`string`/`enum`, `min`/`max`/`display`/`group`/`description`).
-- `docs/adr/0056-integrated-modules-native-dispatch.md` — the integrated-registry registration a new core module must carry; `xtask/src/dist.rs` fails the dist build when a module lacks its `integrated-<name>` passthrough feature.
-- `docs/15_config_keys_reference.md` — generated; regenerate with `cargo xtask gen-config-docs`, verify with `--check`, never hand-edit.
+- `docs/15_config_keys_reference.md`: regenerated with `cargo xtask gen-config-docs`. The `infill_shift_step` default-deviation row (`rectilinear-infill` `0.0` vs canonical `0.4`) disappears. Check: `cargo xtask gen-config-docs --check`
+- `docs/adr/0056-integrated-modules-native-dispatch.md`: the three new integrated modules carry the Decision 4 parity tests, alongside packet 12's note. Check: `rg -q 'locked-zag-infill' docs/adr/0056-integrated-modules-native-dispatch.md`
+- `docs/03_wit_and_manifest.md` § Known claim IDs: the `claim:sparse-fill` row names the three new holders. Check: `rg -q 'locked-zag-infill' docs/03_wit_and_manifest.md`
+- `docs/01_system_architecture.md` `Layer::Infill` purpose line: add the three patterns. Check: `rg -q 'lateral-lattice' docs/01_system_architecture.md`
 
-## Doc Impact Statement (Required)
+## Open questions
 
-- `docs/15_config_keys_reference.md` — its generated module-key table gains the 10 key rows (owner `lateral-lattice-infill` ×2, `lateral-honeycomb-infill` ×1, `locked-zag-infill` ×7) plus the shared base-key rows for the three new owners. The generated deviations block must not change row count; the packet re-derives the pre-edit count from disk and diffs it. The edit lands through `cargo xtask gen-config-docs`, never by hand. Verification: the AC-15 command.
-- `docs/07_implementation_status.md` — three new core modules join the module inventory; the crosswalk lives in `task-map.md`.
-
-<!-- snippet: orca-delegation -->
-## OrcaSlicer Reference Obligations
-
-All OrcaSlicer reads MUST be delegated to a sub-agent. Never load `OrcaSlicerDocumented/` into the implementer's own context. Dispatch contract: return `LOCATIONS` (file:line + 1-line context, ≤ 20 entries) or `SUMMARY` (≤ 200 words, no code unless asked). Code snippets in returns are capped at 30 lines.
-
-Files to inspect for this packet:
-
-- `OrcaSlicerDocumented/src/libslic3r/Fill/FillRectilinear.cpp` — `FillLateralLattice::fill_surface` (the `dx1 = tan(angle_1)*z` / `dx2 = tan(angle_2)*z` pattern shifts, both families at a fixed π/2 line angle, `_layer_angle` returning 0, odd-`layer_id` polyline reversal); `FillLateralHoneycomb::fill_surface` (`vertical_period = 3*half_horizontal_period / tan(infill_overhang_angle)`, the one-third "double line" / two-thirds "single line" split, the per-case density rescale that keeps material per layer constant, the half-period stagger on alternate periods); `FillLockedZag::fill_surface_locked_zag`, `FillLockedZag::fill_surface_extrusion`, `set_lock_region_param`, and the `generate_for_different_flow` lambda (skin/skeleton split, the `infill_lock_depth` dilation, the two-flow emission); `fill_surface_by_lines`' `symmetric_y(params.symmetric_y_axis)` rotate-back branch; `fill_surface_by_multilines` (the shared scan-line/clip helper both lateral patterns call).
-- `OrcaSlicerDocumented/src/libslic3r/Fill/Fill.cpp` — `Layer::make_fills`: `LockRegionParam` population via `append_flow_param` / `append_density_param`, and the `symmetric_infill_y_axis` activation (set from `region_config` only when the pattern is `ipCrossZag`/`ipLockedZag`/`ipZigZag`, with `symmetric_y_axis` = `extended_object_bounding_box().center().x()` and the input ExPolygon mirrored via `ExPolygon::symmetric_y` before filling).
-- `OrcaSlicerDocumented/src/libslic3r/Fill/FillBase.cpp` — `Flow::new_from_config_width` (how the two `100%` width keys resolve against nozzle diameter; the port's `0.0 = inherit` convention is a recorded divergence in `design.md`).
-- `OrcaSlicerDocumented/src/libslic3r/MultiPoint.cpp` — `MultiPoint::symmetric_y` (mirror arithmetic `pt(0) = 2 * x_axis - pt(0)`).
-- `OrcaSlicerDocumented/src/libslic3r/PrintConfig.cpp` — canonical declarations of the 10 keys on `PrintObjectConfig` (types, defaults, bounds; captured in `requirements.md` §Per-Key Canonical Evidence and not re-read unless a worker disputes them).
-
-Note: in this clone the checkout is the sibling `..\pinch_n_print_cli\OrcaSlicerDocumented` (pinned by wayfinder ticket 08's ledger note) — workers must resolve `OrcaSlicerDocumented/` against that absolute sibling path.
-
-<!-- snippet: context-discipline -->
-## Context Discipline Note
-
-This packet was generated against the context_discipline preamble shared by `spec-packet-generator`, `swarm`, and `spec-review`. Downstream agents implementing or reviewing this packet must:
-
-- treat `design.md`'s code change surface as the authoritative files-in-scope list
-- honor `design.md`'s out-of-bounds list — those files must not be loaded directly
-- delegate every cargo run and authoritative-doc fact-check
-- obey the shared absolute context bands: 120k reading budget with hand-off at 150k (standard); the extended band (240k reading / 300k hard stop) only via swarm's escalation protocol
-
-Aggregate context cost above is the sum of per-step costs in `implementation-plan.md`. If any single step is rated L, the packet must be split before activation (an extended-band run may carry a single L step only when `design.md` justifies why it cannot be split).
+- `[FWD]` Queue row #7 (`fill_multiline`): both lateral modules go through `fill_surface_by_multilines`, which applies `multiline_fill` and, for lateral patterns with `multiline > 1`, `remove_overlapped`. Locked zag uses `fill_surface_by_lines`, which ignores `multiline`.
+- `[FWD]` Ticket 221 (`sparse_infill_rotate_template`) changes `params.angle` and `fixed_angle` for all three modules. `fixed_angle` disables locked zag's `_layer_angle` alternation.
+- `[FWD]` Queue row #5 (`separated_infills`): all three patterns are `is_separable_infill_pattern`, so `infill_bounding_box` re-centres the reference point and symmetric axis per component.
+- Deferred to [ticket 248](../../specs/orca-feature-gap/issues/248-crosszag-and-zigzag-sparse-holders.md): CrossZag and ZigZag `claim:sparse-fill` holders. Their shared keys `infill_shift_step` and `symmetric_infill_y_axis` must match this packet's declarations.
+- Deferred to [ticket 249](../../specs/orca-feature-gap/issues/249-locked-zag-cross-region-merge.md): canonical `LockRegionParam` cross-region skin/skeleton merging for multi-region layers.
+- When this packet is implemented, ticket 236's fix is delivered by AC-9 and Rule 8 case 10. The closure records ticket 236 as resolved by this packet.

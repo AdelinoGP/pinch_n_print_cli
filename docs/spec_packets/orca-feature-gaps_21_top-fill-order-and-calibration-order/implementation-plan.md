@@ -1,213 +1,117 @@
 # Implementation Plan: top-fill-order-and-calibration-order
 
-## Execution Rules
+## Ordering and shared rules
 
-- Work one atomic step at a time; map every step to grouped task IDs.
-- Use TDD, then implementation, then the narrowest falsifying validation.
-- Every field below is a context-budget contract and must be filled independently; never write "see Step 1".
+- Steps 1–2 depend on nothing. Land them first, ideally before packets 12, 14 and 64 verify their locked emission. Steps 3–6 start only once `orca-feature-gaps_14_top-bottom-surface-keys` reads `status: implemented`. Re-derive this from its frontmatter.
+- Re-derive at the point of use, and never quote from this plan:
+  - which in-tree modules mint order locks: `rg -n 'OrderLockAllocator|order_lock: Some' modules crates --glob '!**/tests/**'`;
+  - whether a producer's lock is one tag per path or one tag per ExPolygon: `slicer_sdk::concentric_internal::fill_concentric_internal` (packet 64) tags every path of one narrow ExPolygon with one tag, and the per-tag remap must keep that run together;
+  - the next free `DEV-###`. None is expected, because the ADR-0062 work is conformance and no deviation is filed for it.
+- Every step leaves the tree compiling. Steps 1–2 change G-code only where a module already mints locks into a non-sparse vector, which today means `wave-overhangs` bridge blocks. Their grouping becomes ADR-correct, and their geometry is unchanged.
+- The SDK edit in Step 1 feeds every guest. Before interpreting any guest, dispatch or e2e failure, run `cargo xtask build-guests --check` and judge it by exit code: `0` fresh, `1` stale (rebuild), `3` infrastructure error.
+- Tee every `cargo test` to `target/test-output.log`, read results from the file, and end each run with `rg 'test result: ok\. [1-9]'` so a filter that matches nothing fails instead of reporting a green zero-test wall.
+- Read canonical functions through a subagent before writing hand-derived constants, and cite them in test comments (`docs/22_test_quality.md` §4).
 
-## Steps
+## Step 1: Per-tag remap in the SDK
 
-### Step 1: SDK ordering kernel — `SurfaceFillOrder` and `order_center_based_fragments`
+- Objective: make the remap ADR-0062-conformant, mapping one global tag per local-tag block.
+- Surface:
+  - `crates/slicer-sdk/src/order_lock.rs` `remap_order_locks_to_global`: implement the semantics in `packet.spec.md` § Order-lock conformance (local→global map, contiguity error, unchanged tag-0 and unknown-global errors). The map is per call, i.e. per vector of one region; the caller threads `next_global` across calls, and no producer shares a local tag across two vectors today (re-derive with the `rg` at the top of this plan). Update its doc comment to say so. Add `#[cfg(test)] mod tests` for AC-1.
+  - `crates/slicer-runtime/tests/executor/order_lock_tdd.rs`: correct `order_lock_infill_postprocess_preserves_block`, so both paths of the local-7 block share `1 << 63`. In `order_lock_remap_wired_at_output_boundary`, replace the non-contiguous `[1, 2, 1]` fixture with `[1, 1, 2]` and hand-derive the expected globals in its comment.
+  - `crates/slicer-runtime/tests/unit/layer_collection_builder_tdd.rs`: the existing remap assertions (a mixed local/global slice) stay valid. Confirm, and do not edit them unless they fail.
+- Fallout: `FinalizationOutputBuilder::apply_to` (`crates/slicer-sdk/src/traits.rs`) keeps its per-entity call, and so its behaviour. Leave it, with a code comment naming [ticket 263](../../specs/orca-feature-gap/issues/263-finalization-boundary-splits-order-lock-blocks.md).
+- Verify:
+  - `cargo test -p slicer-sdk --lib order_lock 2>&1 | tee target/test-output.log`
+  - `cargo test -p slicer-runtime --test executor order_lock 2>&1 | tee target/test-output.log`
+  - `cargo test -p slicer-runtime --test unit layer_collection_builder 2>&1 | tee target/test-output.log`
+- Done when: AC-1 passes and the corrected executor tests pass.
 
-- Task IDs: none (wayfinder-driven packet; backlog source is ticket 33)
-- Objective: add `crates/slicer-sdk/src/surface_fill_order.rs` with the `SurfaceFillOrder` enum, its strict `&str` parser, and the four-mode fragment ordering kernel ported from canonical `FillPlanePath::fill_surface`.
-- Precondition: `crates/slicer-sdk/src/order_lock.rs` exists with `OrderLockAllocator` and `remap_order_locks_to_global`.
-- Postcondition: AC-1, AC-2, and AC-3 pass; nothing else in the tree calls the new module yet.
-- Files allowed to read, with ranges when over 300 lines:
-  - `crates/slicer-sdk/src/order_lock.rs` — whole file (61 lines)
-  - `crates/slicer-sdk/src/lib.rs` — the `pub mod` block only
-  - `crates/slicer-sdk/src/prelude.rs` — whole file
-- Files allowed to edit (at most 3):
-  - `crates/slicer-sdk/src/surface_fill_order.rs` (new)
-  - `crates/slicer-sdk/src/lib.rs`
-  - `crates/slicer-sdk/tests/surface_fill_order_tdd.rs` (new)
-- Files explicitly out of bounds:
-  - `crates/slicer-runtime/**`, `modules/**`, `OrcaSlicerDocumented/**`, `docs/spec_packets/264-*/**`
-- Blast-radius discipline: no struct field and no schema constant is added in this step. New test literals of `ExtrusionPath3D` appear in Step 3, not here — this step's kernel operates on point lists, not IR paths.
-- Expected sub-agent dispatches:
-  - Question: how does `FillPlanePath::fill_surface` pick and orient the center spiral in the `is_flow_calib` branch, and what does `restore_source_path_order` do to fragments in the non-Default branch?; scope: the canonical oracle named in the wayfinder map's Notes, files `Fill/FillPlanePath.cpp` and `ClipperUtils.cpp`; return: `SUMMARY`
-- Context cost: `S`
-- Authoritative docs:
-  - `docs/08_coordinate_system.md` — delegated SUMMARY of the mm↔unit boundary rule only
-- OrcaSlicer refs:
-  - `OrcaSlicerDocumented/src/libslic3r/Fill/FillPlanePath.cpp` — delegate; never load
-  - `OrcaSlicerDocumented/src/libslic3r/ClipperUtils.cpp` — delegate; never load
-- Verification:
-  - `cargo test -p slicer-sdk --test surface_fill_order_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"` — FACT pass/fail or bounded failure SNIPPETS
-- Exit condition: `SurfaceFillOrder::Default` with `calibration_special_order = false` returns the input in nearest-neighbour order with no fragment reversed, and the three other modes each produce a *different* order on the annulus fragment set. If any two modes produce the same order on that fixture, the kernel is wrong and the step is not done.
+## Step 2: Host remap and validation over all four vectors
 
-### Step 2: Host — widen order-lock remap and tag allocation to all four `InfillRegion` vectors
+- Objective: ADR-0062 conformance at the `Infill` and `InfillPostProcess` boundaries.
+- Surface: `crates/slicer-runtime/src/layer_executor.rs`:
+  - `remap_infill_order_locks_from`: one remap call per region per vector, in the order sparse → solid → ironing → internal bridge.
+  - `next_global_infill_tag`: the maximum over all four vectors.
+  - `validate_infill_order_locks`: per vector, blocks are equal-tag runs, matched as `packet.spec.md` specifies (one common tag); a dropped region holding any lock in any vector is an error.
+  - Factor one private per-vector helper so the four vectors share code.
+  - Tests in `crates/slicer-runtime/tests/executor/order_lock_tdd.rs`: AC-2, AC-3 and AC-N3. Build the payload as `InfillIR { regions: vec![InfillRegion { … , ..Default::default() }], ..Default::default() }` and pass it to `LayerStageCommit::Infill` / `LayerStageCommit::InfillPostProcess` — `InfillRegion` is a `regions` element, not the commit payload. AC-3's rejection list is drops / reverses the two paths / alters a point width / splits the tags; a whole-block move past a neighbour is the **accept** case (ADR-0062 allows the block to move as a unit), so add it as a positive case in the same test rather than a rejection. `internal_bridge_infill` has no WIT producer (`infill-output-builder` exposes no internal-bridge push) and no `prior-infill-region` field, so AC-2's and AC-3's cases for that vector are host-side `InfillRegion` literals; they exercise the remap and validation arms, not dispatch.
+- Verify:
+  - `cargo test -p slicer-runtime --test executor order_lock 2>&1 | tee target/test-output.log`
+  - `cargo test -p path-optimization-default 2>&1 | tee target/test-output.log`
+  - `cargo test -p wave-overhangs 2>&1 | tee target/test-output.log`
+  - `cargo xtask build-guests --check; echo "exit=$?"`, then `cargo test -p slicer-runtime --test executor 2>&1 | tee target/test-output.log` (the full executor binary: every live-pipeline test that crosses an `Infill` commit)
+- Done when: AC-2, AC-3 and AC-N3 pass and the executor binary is green.
 
-- Task IDs: none (wayfinder-driven packet; backlog source is ticket 33)
-- Objective: change `remap_infill_order_locks_from` and `next_global_infill_tag` (`crates/slicer-runtime/src/layer_executor.rs`) to walk `sparse_infill`, `solid_infill`, `ironing`, and `internal_bridge_infill`, in that order, with global tags unique across all four.
-- Precondition: the packet-244 exclusion dispatch below has returned "no AC asserts sparse-only restriction".
-- Postcondition: AC-5 and AC-N3 pass; AC-N1 still passes (no module emits a lock yet, so the widening is observationally inert).
-- Files allowed to read, with ranges when over 300 lines:
-  - `crates/slicer-runtime/src/layer_executor.rs` — symbol-located ±40-line windows on `remap_infill_order_locks_from`, `next_global_infill_tag`, `slicer_runtime_order_lock_remap`, and `assemble_ordered_entities_with_support_identities` only. Never open whole.
-  - `crates/slicer-ir/src/slice_ir.rs` — `pub struct InfillRegion`, ±40 lines
-- Files allowed to edit (at most 3):
-  - `crates/slicer-runtime/src/layer_executor.rs`
-  - `crates/slicer-runtime/tests/executor/order_lock_tdd.rs` — the packet-244 order-lock tests live here (test binary `executor`, aggregated by `crates/slicer-runtime/tests/executor/main.rs`); append cases, do not create a parallel file, and no new `mod` registration is needed
-- Files explicitly out of bounds:
-  - `crates/slicer-sdk/**`, `modules/**`, `docs/spec_packets/244-*/**` beyond the single dispatched FACT
-- Blast-radius discipline: new `ExtrusionPath3D` struct literals in the test fixtures fall under the check-literals gate — each must use a `..` rest (FRU) or carry an `// exhaustive: <reason>` waiver per `docs/21_data_defaults_and_fixtures.md`. Dispatch the `LOCATIONS` sweep below before writing them and follow whatever convention the existing packet-244 fixtures use.
-- Expected sub-agent dispatches:
-  - Question: does any acceptance criterion in packet 244 assert that order-lock remap or validation is *restricted* to `sparse_infill`?; scope: `docs/spec_packets/244-order-locked-extrusion-sequences/packet.spec.md`; return: `FACT`
-  - Question: which existing test files construct `ExtrusionPath3D` literals, and do they use FRU or an exhaustive waiver?; scope: `crates/slicer-runtime/tests/**`; return: `LOCATIONS`
-- Context cost: `M`
-- Authoritative docs:
-  - `docs/02_ir_schemas.md` — delegated SUMMARY of the `order_lock` / schema `1.4.0` paragraph
-  - `docs/21_data_defaults_and_fixtures.md` — ranged direct read of the struct-literal gate rule
-  - `docs/adr/0062-order-lock-for-print-order-sensitive-extrusion-sequences.md` — direct read (short). Its "remaps … at every output boundary" clause is the authority for this step; the widening is ADR conformance, not an amendment, so no `ADR-AMENDED` deviation may be filed for it.
-- OrcaSlicer refs:
-  - None. This step has no canonical counterpart; `no_sort` is an in-memory flag in canonical, not a remapped tag.
-- Verification:
-  - `cargo test -p slicer-runtime --test executor order_lock 2>&1 | tee target/test-output.log | grep -E "^test result"` — FACT pass/fail
-  - `cargo xtask check-literals` — FACT exit code
-- Exit condition: a fixture with locked blocks in all four vectors of two regions yields globally unique tags, and `next_global_infill_tag` on the *remapped* IR returns a value strictly greater than every tag it contains. If `next_global_infill_tag` still scans one vector, the step is not done even if the remap test passes.
+## Step 3: Keys and the fill-order enum
 
-### Step 3: Host — widen cross-module order-lock validation to all four vectors
+- Objective: declare the three keys where `packet.spec.md` § Keys places them.
+- Surface:
+  - New `crates/slicer-core/src/surface_fill_order.rs` (ungated): `SurfaceFillOrder` and `from_key`. Register it in `crates/slicer-core/src/lib.rs`.
+  - `modules/core-modules/{concentric-infill,archimedean-chords-infill,octagram-spiral-infill}/*.toml`:
+    - `top_surface_fill_order` and `bottom_surface_fill_order`: `type = "enum"`, `values = ["default", "outward", "inward"]`, `default = "default"`, `group = "Infill"`, `advanced = true`, and a `description` naming `group_fills` and the module's canonical function.
+  - `modules/core-modules/{archimedean-chords-infill,octagram-spiral-infill,hilbert-curve-infill}/*.toml`:
+    - `calib_flowrate_topinfill_special_order`: `type = "bool"`, `default = false`, `denied_scopes = ["tool"]`, `advanced = true`, and a `description` naming `FillPlanePath::_fill_surface_single` and `Fill::fill_surface_extrusion`.
+  - Each module's `from_config` reads its keys with `require_*`. The values are stored but do not yet change output. `SurfaceFillOrder::from_key` returns `None` for any string outside `default` / `outward` / `inward`; map that `None` to `ModuleError::fatal` with a message containing the key and the offending value. Never call `unwrap_or_default`: AC-N1 pins the fatal path.
+  - Do **not** add `top_surface_fill_order` or `bottom_surface_fill_order` to `ORCA_CONFIG_REJECTED_KEYS`: `docs/ORCA_CONFIG_REFERENCE.md` (`2026-05-19`) predates both keys (added `2026-07-14`, present at oracle `3e1daccd` and installed `02.08.01.55`), while `calib_flowrate_topinfill_special_order` is already present. Confirm none of the three is in `ORCA_CONFIG_REJECTED_KEYS` or `ORCA_CONFIG_PADDING`.
+  - New `crates/slicer-config/tests/surface_fill_order_keys_tdd.rs`: AC-8 and AC-9, on the real registry and the real `ConfigIngestor` / `resolve_scope_stack` path. Check `crates/slicer-config/Cargo.toml` test discovery first (it auto-discovers, so each file is its own `--test` binary).
+  - AC-N1: `#[cfg(test)] mod tests` for `from_key` in `crates/slicer-core/src/surface_fill_order.rs`, and a `from_config` case in each of the three modules' `tests/<name>_tdd.rs` that asserts the fatal `ModuleError` names the key and value.
+- Verify:
+  - `cargo test -p slicer-config --test surface_fill_order_keys_tdd 2>&1 | tee target/test-output.log`
+  - `cargo test -p slicer-config --test registry_census_tdd 2>&1 | tee target/test-output.log`
+  - `cargo test -p slicer-core --lib surface_fill_order 2>&1 | tee target/test-output.log`
+  - `cargo test -p concentric-infill --test concentric_infill_tdd from_config 2>&1 | tee target/test-output.log`
+  - `cargo test -p archimedean-chords-infill --test archimedean_chords_infill_tdd from_config 2>&1 | tee target/test-output.log`
+  - `cargo test -p octagram-spiral-infill --test octagram_spiral_infill_tdd from_config 2>&1 | tee target/test-output.log`
+  - `cargo test -p slicer-runtime --test e2e slice_end_to_end 2>&1 | tee target/test-output.log` (the CONFIG_BLOCK canary)
+- Done when: AC-8, AC-9 and AC-N1 pass.
 
-- Task IDs: none (wayfinder-driven packet; backlog source is ticket 33)
-- Objective: change `validate_infill_order_locks` (`crates/slicer-runtime/src/layer_executor.rs`) so its block-preservation check runs over all four `InfillRegion` vectors, including the dropped-region guard that today only inspects `sparse_infill`.
-- Precondition: Step 2 landed; `remap_infill_order_locks_from` writes tags into all four vectors.
-- Postcondition: AC-6 passes for `solid_infill`, `ironing`, and `internal_bridge_infill`, with the existing `sparse_infill` cases still green.
-- Files allowed to read, with ranges when over 300 lines:
-  - `crates/slicer-runtime/src/layer_executor.rs` — symbol-located ±60-line window on `validate_infill_order_locks` only
-- Files allowed to edit (at most 3):
-  - `crates/slicer-runtime/src/layer_executor.rs`
-  - `crates/slicer-runtime/tests/executor/order_lock_tdd.rs` — the same file as Step 2; already registered in `crates/slicer-runtime/tests/executor/main.rs`
-- Files explicitly out of bounds:
-  - `crates/slicer-sdk/**`, `modules/**`, `OrcaSlicerDocumented/**`
-- Blast-radius discipline: no struct field or constant added. New test literals follow the FRU/waiver convention established in Step 2.
-- Expected sub-agent dispatches:
-  - None. The function is self-contained and read via a symbol-located window.
-- Context cost: `S`
-- Authoritative docs:
-  - `docs/02_ir_schemas.md` — already summarized in Step 2; do not re-read
-- OrcaSlicer refs:
-  - None.
-- Verification:
-  - `cargo test -p slicer-runtime --test executor order_lock 2>&1 | tee target/test-output.log | grep -E "^test result"` — FACT pass/fail
-- Exit condition: a locked two-path block in `solid_infill` that the replacement splits produces `Err` naming the tag, and the same block preserved contiguously produces `Ok`. Repeat for `ironing` and `internal_bridge_infill`. Refactoring the four vectors through one shared helper is preferred over four copies; either way all four must be covered by a test that fails if its vector is removed from the walk.
+## Step 4: Ordering kernels
 
-### Step 4: SDK block locking + manifest declarations on `archimedean-chords-infill`
+- Objective: `restore_source_path_order`, `chain_polylines`, and the ordering branches inside `fill_plane_path`.
+- Surface:
+  - `crates/slicer-core/src/shortest_path.rs`: add `pub fn chain_polylines(polylines: Vec<Vec<Point2>>) -> Vec<Vec<Point2>>`, porting `chain_polylines` with no `start_near`, `chain_segments_greedy2` and `improve_ordering_by_two_exchanges_with_segment_flipping`. Share packet 14's greedy core; do not duplicate it.
+  - `crates/slicer-core/src/plane_path.rs`:
+    - add `pub fn restore_source_path_order(source: &[Point2], fragments: &mut Vec<Vec<Point2>>)`. Its nearest-segment lookup uses `slicer_core::geometry::point_to_segment_distance_squared(p, a, b)` (`crates/slicer-core/src/geometry.rs`, ungated and wasm-safe). `slicer_core::polygon_ops::Line` has only `start` and `end` and must not gain a distance method for this;
+    - add `PlanePathParams { fill_order: SurfaceFillOrder, flow_calib_special_order: bool, .. }`, and `PlanePathOutput { source: Vec<Point2>, single_block: bool, .. }`;
+    - add the four-way branch of `packet.spec.md` § Fill order in the modules, run in the shifted frame before the back-transform.
+  - Tests: AC-4, plus a kernel test that each branch's `single_block` value is as specified.
+- Fallout: `PlanePathParams` gains two fields, so the production literals in the three plane-path modules gain them (exhaustive). Test literals already use `..PlanePathParams::default()`. `PlanePathOutput` gains two fields; check its construction sites (`rg -n 'PlanePathOutput \{' crates modules`).
+- Verify:
+  - `cargo test -p slicer-core --lib plane_path 2>&1 | tee target/test-output.log`
+  - `cargo test -p slicer-core --lib shortest_path 2>&1 | tee target/test-output.log`
+  - `cargo check -p slicer-core --target wasm32-unknown-unknown`
+- Done when: AC-4 passes.
 
-- Task IDs: none (wayfinder-driven packet; backlog source is ticket 33)
-- Objective: add `lock_block` to `crates/slicer-sdk/src/surface_fill_order.rs`, and declare `top_surface_fill_order`, `bottom_surface_fill_order`, and `calib_flowrate_topinfill_special_order` in `archimedean-chords-infill.toml`'s `[config.schema]`.
-- Precondition: packet 264 reads `status: implemented` in its own `packet.spec.md` frontmatter — re-derive it, do not trust any earlier statement. Steps 1–3 complete.
-- Postcondition: AC-4, AC-7, and AC-N2 pass. The keys are declared but not yet read — that is Step 5, and this step must not claim the keys are covered.
-- Files allowed to read, with ranges when over 300 lines:
-  - `modules/core-modules/rectilinear-infill/rectilinear-infill.toml` — as the `[config.schema]` shape reference
-  - `crates/slicer-sdk/src/order_lock.rs` — whole file (61 lines)
-- Files allowed to edit (at most 3):
-  - `crates/slicer-sdk/src/surface_fill_order.rs`
-  - `modules/core-modules/archimedean-chords-infill/archimedean-chords-infill.toml`
-  - `modules/core-modules/archimedean-chords-infill/tests/surface_fill_order_config_schema_tdd.rs` (new)
-- Files explicitly out of bounds:
-  - `docs/spec_packets/264-*/design.md` and `implementation-plan.md`; `OrcaSlicerDocumented/**`
-- Blast-radius discipline: no struct field or constant added.
-- Expected sub-agent dispatches:
-  - Question: what is the exact `[config.schema]` TOML shape for a string key with an allowed-value list and for a bool key?; scope: `docs/03_wit_and_manifest.md`; return: `SNIPPETS` (≤2, ≤30 lines)
-  - Question: what are `archimedean-chords-infill`'s crate name, manifest filename, and top/bottom solid emission function?; scope: `docs/spec_packets/orca-feature-gaps_14_top-bottom-surface-keys/packet.spec.md`; return: `SUMMARY`
-- Context cost: `S`
-- Authoritative docs:
-  - `docs/03_wit_and_manifest.md` — delegated SNIPPETS as above
-- OrcaSlicer refs:
-  - `OrcaSlicerDocumented/src/libslic3r/PrintConfig.cpp` — delegate; the three keys' types, enum values, defaults, and modes
-- Verification:
-  - `cargo test -p slicer-sdk --test surface_fill_order_tdd lock_block 2>&1 | tee target/test-output.log | grep -E "^test result"` — FACT pass/fail
-  - `cargo test -p archimedean-chords-infill --test surface_fill_order_config_schema_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"` — FACT pass/fail
-- Exit condition: `lock_block` assigns one shared local tag across a slice and distinct tags across two calls, and the three manifest keys parse with canonical's defaults (`"default"`, `"default"`, `false`). A declared key with no reader is **not** a completed step — Step 5 is mandatory.
+## Step 5: Module wiring
 
-### Step 5: Wire the ordering and the lock into the three center-based modules
+- Objective: the keys change output.
+- Surface:
+  - `concentric-infill` `run_infill`: for the exposed top, use the stored `top_surface_fill_order`; for the exposed bottom, `bottom_surface_fill_order`; for internal solid, `Default`. Add `pub fn order_lines_by_inset(lines: &mut VariableWidthLines, order: SurfaceFillOrder)` beside `run_infill` and call it once per expolygon on the Arachne lines, **before** `to_thick_polyline` / `clip_end` / `thick_polyline_to_extrusion_paths_2`; it is a `stable_sort` on `ExtrusionLine::inset_idx` (descending for `Outward`, ascending for `Inward`), and it is skipped under `Default`, where `chain_points` runs instead. `ExtrusionPath3D` has no `inset_idx` (fields: `points`, `role`, `speed_factor`, `tool_index`, `order_lock`), so this function is the seam AC-5 asserts on; keep it `pub` so the `tests/concentric_infill_tdd.rs` integration test can call it. The emitted path sequence then follows the line order because `run_infill` converts the already-ordered lines. The enum values are parsed once in `from_config` (Step 3); `run_infill` never re-reads a raw string, so AC-N1's fatal path is the only out-of-domain path.
+  - `archimedean-chords-infill` and `octagram-spiral-infill`: pass the role-scoped `fill_order`, and set `flow_calib_special_order` only on the exposed top. Emit one tag per expolygon when `single_block` is set, and one per fragment otherwise.
+  - `hilbert-curve-infill`: set `flow_calib_special_order` only on the exposed top, with `fill_order` always `Default`. Tags as above.
+  - Tests: AC-5, AC-6 and AC-7 in the modules' `tests/<name>_tdd.rs`, with test names containing `fill_order` / `calib`. Use packet 14's annulus fixture, and assert the fragment count before any order assertion. AC-5's monotonicity clauses call `order_lines_by_inset` directly (the `inset_idx` seam); AC-7's chained-sequence clause compares against a hand-derived sequence in the comment, never against a `chain_polylines` call (`docs/22_test_quality.md`, self-referential oracle).
+- Verify:
+  - `cargo test -p concentric-infill --test concentric_infill_tdd 2>&1 | tee target/test-output.log`
+  - `cargo test -p archimedean-chords-infill --test archimedean_chords_infill_tdd 2>&1 | tee target/test-output.log`
+  - `cargo test -p octagram-spiral-infill --test octagram_spiral_infill_tdd 2>&1 | tee target/test-output.log`
+  - `cargo test -p hilbert-curve-infill --test hilbert_curve_infill_tdd 2>&1 | tee target/test-output.log`
+- Done when: AC-5, AC-6, AC-7 and AC-N2 pass, with packet 14's existing module-test assertions unchanged (adding cases is allowed; deleting, loosening or rewriting an existing assertion is not).
 
-- Task IDs: none (wayfinder-driven packet; backlog source is ticket 33)
-- Objective: call `order_center_based_fragments` and `lock_block` from `archimedean-chords-infill` (all three keys) and from `concentric-infill` and `octagram-spiral-infill` (the two fill-order keys), and add the annulus fixture and behaviour tests.
-- Precondition: Steps 1–4 complete; packet 264's three modules exist and emit top/bottom solid paths.
-- Postcondition: AC-8, AC-9, AC-10, AC-11, AC-14, and AC-N4 pass.
-- Files allowed to read, with ranges when over 300 lines:
-  - `modules/core-modules/archimedean-chords-infill/src/lib.rs` — whole file if under 300 lines, else the emission function ±60 lines
-  - `modules/core-modules/rectilinear-infill/src/lib.rs` — `run_infill`'s solid-emission path only, as the shape reference for `push_solid_path`
-- Files allowed to edit (at most 3 per sub-commit; the step is three mechanical repetitions of one change):
-  - `modules/core-modules/archimedean-chords-infill/src/lib.rs` + `modules/core-modules/archimedean-chords-infill/tests/calibration_order_tdd.rs` (new)
-  - then `modules/core-modules/concentric-infill/{src/lib.rs,concentric-infill.toml}`
-  - then `modules/core-modules/octagram-spiral-infill/{src/lib.rs,octagram-spiral-infill.toml}`
-  - and, as their own sub-commits, the two new aggregated test files with their `mod` registrations: `crates/slicer-runtime/tests/contract/solid_infill_order_lock_tdd.rs` + `mod solid_infill_order_lock_tdd;` in `crates/slicer-runtime/tests/contract/main.rs`; `crates/slicer-scheduler/tests/integration/per_object_calibration_order_tdd.rs` + its `mod` line in `crates/slicer-scheduler/tests/integration/main.rs`. **A new file under either aggregator with no `mod` line never compiles and the run reports "0 tests" as a false pass** — register it in the same sub-commit.
-- Files explicitly out of bounds:
-  - `crates/slicer-runtime/**` (Steps 2–3 already landed there), `docs/spec_packets/264-*/**` beyond a SUMMARY dispatch
-- Blast-radius discipline: the new module tests construct `ExtrusionPath3D` literals — apply the FRU/waiver convention from Step 2 and re-run `cargo xtask check-literals`.
-- Expected sub-agent dispatches:
-  - Question: how does canonical order the loop sequence for `ipConcentric` under a non-Default `top_surface_fill_order`, given `FillConcentric::_fill_surface_single` emits closed loops rather than clipped fragments?; scope: the canonical oracle's `Fill/FillConcentric.cpp` and `Fill/Fill.cpp`; return: `SUMMARY`. This resolves `design.md`'s second `[FWD]`; do not guess.
-- Context cost: `M`
-- Authoritative docs:
-  - `docs/04_host_scheduler.md` — delegated SUMMARY of § Claim Resolution only, to confirm how the region config reaches a fill module
-  - `docs/adr/0063-sequence-locked-paths-may-occupy-neighboring-fill-domains.md` — direct read (short). Emitting a lock makes these paths self-clipping and triggers the linker's swept-footprint carve over untagged fill of the same region; AC-14 asserts both obligations. If the carve turns out not to be a no-op against sparse infill, stop and re-scope — an ordering key must not change sparse geometry.
-- OrcaSlicer refs:
-  - `OrcaSlicerDocumented/src/libslic3r/Fill/Fill.cpp` — delegate; the pattern gate on the two fill-order keys
-  - `OrcaSlicerDocumented/src/libslic3r/Fill/FillConcentric.cpp` — delegate; the `[FWD]` above
-- Verification:
-  - `cargo test -p archimedean-chords-infill --test calibration_order_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"` — FACT pass/fail
-  - `cargo test -p slicer-runtime --test contract solid_infill_order_lock_survives_path_optimization 2>&1 | tee target/test-output.log | grep -E "^test result"` — FACT pass/fail
-  - `cargo xtask build-guests --check; echo "exit=$?"` — FACT exit code; 0 required (three guests edited)
-- Exit condition: on the annulus fixture, `calib_flowrate_topinfill_special_order = true` emits the longest fragment last, inside-out, with every path sharing one `order_lock` tag; the default `false` emits `order_lock: None` in the helper's Default order; and `top_surface_fill_order` `"outward"` vs `"inward"` vs `"default"` yield three distinct orders. All ordering assertions must run on the annulus, never on a convex square — a convex region clips the spiral to one fragment and makes every assertion vacuous.
+## Step 6: Dispatch, e2e, docs and closure
 
-### Step 6: Docs, deviation row, and gates
-
-- Task IDs: none (wayfinder-driven packet; backlog source is ticket 33)
-- Objective: correct `docs/02_ir_schemas.md`'s order-lock scope wording, regenerate the config-key reference, and file the recorded-divergence row.
-- Precondition: Steps 1–5 complete and green.
-- Postcondition: AC-12 and AC-13 pass; `cargo xtask check-deviations` and `cargo xtask gen-config-docs --check` both return 0.
-- Files allowed to read, with ranges when over 300 lines:
-  - `docs/02_ir_schemas.md` — the `order_lock` paragraph only, located by grep
-  - `docs/DEVIATION_LOG.md` — the last few rows only, via the dispatch below
-- Files allowed to edit (at most 3):
-  - `docs/02_ir_schemas.md`
-  - `docs/DEVIATION_LOG.md`
-  - `docs/15_config_keys_reference.md` (generated — produced by `cargo xtask gen-config-docs`, never hand-edited)
-- Files explicitly out of bounds:
-  - `docs/specs/orca-feature-gap/**` — the wayfinder map and its tickets are updated by the wayfinder session that resolves ticket 33, not by this packet
-- Blast-radius discipline: no struct field or constant added.
-- Expected sub-agent dispatches:
-  - Question: what is the highest `DEV-###` currently in the deviation log?; scope: `docs/DEVIATION_LOG.md`; return: `FACT`. Run `rg -o '^\| DEV-[0-9]{3}' docs/DEVIATION_LOG.md | sort -u | tail -1` at this moment; never carry a number from the packet text.
-- Context cost: `S`
-- Authoritative docs:
-  - `docs/02_ir_schemas.md` — the edited paragraph
-- OrcaSlicer refs:
-  - `OrcaSlicerDocumented/src/libslic3r/Fill/FillBase.cpp` — delegate; the pattern-agnostic lock the divergence row describes
-- Verification:
-  - `cargo xtask gen-config-docs --check` — FACT exit code
-  - `cargo xtask check-deviations` — FACT exit code
-  - `rg -q 'internal_bridge_infill' docs/02_ir_schemas.md; echo "exit=$?"` — FACT exit code
-- Exit condition: the deviation row exists with a freshly derived ID and names `Fill::fill_surface_extruded` by function, not by line number; `docs/02_ir_schemas.md` no longer describes the remap as sparse-only; and the generated key table carries all three keys with the right owners.
-
-## Per-Step Budget Roll-Up
-
-| Step | Context Cost | Notes |
-| --- | --- | --- |
-| Step 1 | S | Self-contained SDK module; one delegated canonical SUMMARY |
-| Step 2 | M | Three coupled host functions plus fixtures; the packet's largest step |
-| Step 3 | S | One function, symbol-located window |
-| Step 4 | S | One SDK function plus one manifest |
-| Step 5 | M | Three modules, but the same change repeated; one open `[FWD]` resolved by dispatch |
-| Step 6 | S | Docs and gates only |
-
-Split before activation if aggregate cost exceeds M or any step is L.
-
-## Packet Completion Gate
-
-- All steps and exits complete.
-- Every pipe-suffixed AC command returns PASS.
-- `docs/07_implementation_status.md` is **not** updated by this packet: it carries no `TASK-###` IDs, its backlog source is the wayfinder map, and packet 264 sets the same precedent. If a reviewer requires a `docs/07` row, dispatch a worker to add one — never read the full backlog.
-- No reopened or superseded packet: packet 244 is widened, not reopened, and packet 264 is a forward dependency that stays untouched.
-- `packet.spec.md` is ready for `status: implemented`.
-
-## Acceptance Ceremony
-
-- Re-dispatch every pipe-suffixed AC and packet-level gate command.
-- Run `cargo xtask build-guests --check` and confirm exit 0 before any conclusion about a failing module test.
-- Record remaining packet-local risk: the `[FWD]` on concentric loop ordering, if it was resolved by judgement rather than by a canonical read.
-- Confirm context stayed at or below 150k standard, or at/below 300k only with a logged swarm ESCALATION; otherwise record a packet-authoring lesson.
-
-All `cargo check`, `cargo clippy`, and `cargo test` invocations in gate and verification commands must use `--all-targets` so the test, bench, and example targets compile.
+- Surface:
+  - `crates/slicer-runtime/tests/contract/integrated_parity_surface_fillers_tdd.rs` (packet 14): the AC-10 cases.
+  - `crates/slicer-runtime/tests/e2e/surface_filler_holders_tdd.rs` (packet 14): AC-11's G-code half.
+  - New `crates/slicer-runtime/tests/executor/surface_filler_carve_tdd.rs` with a `mod` line in `crates/slicer-runtime/tests/executor/main.rs`: AC-11's IR half. Dispatch the module at `Layer::Infill` for `default` and `inward` and the real `infill-linker` at `Layer::InfillPostProcess` with `crate::common::run_layer_and_commit_with_bundle`, over one arena per run, each carrying the same raw sparse paths. Compare the committed `InfillIR.sparse_infill` multisets (points plus per-point widths, serialized and sorted), not their order.
+  - Every bullet in `packet.spec.md` § Docs impact; the `docs/02_ir_schemas.md` edit must carry the finalization-boundary caveat, not just the four-vector statement. Then `cargo xtask gen-config-docs`. Run the Rule 8 differential and paste the table into the closure record.
+- Verify:
+  - `cargo xtask build-guests; cargo xtask build-guests --check; echo "exit=$?"` (expect `0`)
+  - `cargo test -p slicer-runtime --test contract integrated_parity_surface_fillers 2>&1 | tee target/test-output.log`
+  - `cargo test -p slicer-runtime --test e2e surface_filler_holders 2>&1 | tee target/test-output.log`
+  - `cargo test -p slicer-runtime --test executor surface_filler_carve 2>&1 | tee target/test-output.log`
+  - `cargo xtask gen-config-docs --check`
+  - `cargo build --workspace`
+  - `cargo check --workspace --all-targets`
+  - `cargo clippy --workspace --all-targets -- -D warnings`
+  - `cargo xtask check-fmt`, `cargo xtask check-literals`, `cargo xtask check-test-quality --report`
+- Done when: every Verification item in `packet.spec.md` is green and the Rule 8 table is recorded.

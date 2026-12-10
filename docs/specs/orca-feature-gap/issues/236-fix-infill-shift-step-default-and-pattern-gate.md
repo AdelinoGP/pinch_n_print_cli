@@ -3,7 +3,7 @@
 Type: task
 Status: open
 Assignee: —
-Blocked by: —
+Blocked by: — **(to be absorbed by packet `orca-feature-gaps_13_infill-pattern-specific-keys`, re-authored by [212](./212-reauthor-infill-holders.md) 2026-12-08: the shift is removed from `rectilinear-infill` and declared only on `locked-zag-infill` at canonical default 0.4. Resolve this ticket at that packet's `/swarm` closure; do not fix it in parallel.)**
 Map: ../map.md
 
 ## Question
