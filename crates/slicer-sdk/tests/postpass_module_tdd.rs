@@ -33,93 +33,6 @@ fn test_01_postpass_module_trait_exists_with_from_config() {
 }
 
 // =============================================================================
-// Test 2: GcodeCommand enum exposes all payload-bearing variants
-// =============================================================================
-
-#[test]
-fn test_02_gcode_command_enum_has_all_variants() {
-    let move_cmd = GcodeCommand::Move {
-        x: Some(10.0),
-        y: Some(20.0),
-        z: Some(0.3),
-        e: Some(1.5),
-        f: Some(1200.0),
-        role: ExtrusionRole::OuterWall,
-    };
-    let retract = GcodeCommand::Retract {
-        length: 1.0,
-        speed: 30.0,
-        mode: slicer_ir::RetractMode::Gcode,
-    };
-    let unretract = GcodeCommand::Unretract {
-        length: 1.0,
-        speed: 30.0,
-        mode: slicer_ir::RetractMode::Gcode,
-    };
-    let fan_speed = GcodeCommand::FanSpeed { value: 255 };
-    let temperature = GcodeCommand::Temperature {
-        tool: 0,
-        celsius: 210.0,
-        wait: true,
-    };
-    let tool_change = GcodeCommand::ToolChange {
-        after_entity_index: 0,
-        from: 0,
-        to: 1,
-    };
-    let comment = GcodeCommand::Comment {
-        text: "layer change".to_string(),
-    };
-    let raw = GcodeCommand::Raw {
-        text: "G28".to_string(),
-    };
-
-    assert!(matches!(move_cmd, GcodeCommand::Move { .. }));
-    assert!(matches!(retract, GcodeCommand::Retract { .. }));
-    assert!(matches!(unretract, GcodeCommand::Unretract { .. }));
-    assert!(matches!(fan_speed, GcodeCommand::FanSpeed { .. }));
-    assert!(matches!(temperature, GcodeCommand::Temperature { .. }));
-    assert!(matches!(tool_change, GcodeCommand::ToolChange { .. }));
-    assert!(matches!(comment, GcodeCommand::Comment { .. }));
-    assert!(matches!(raw, GcodeCommand::Raw { .. }));
-}
-
-// =============================================================================
-// Test 3: GcodeCommand preserves payload fields
-// =============================================================================
-
-#[test]
-fn test_03_gcode_command_preserves_payload_fields() {
-    let command = GcodeCommand::Move {
-        x: Some(42.0),
-        y: None,
-        z: Some(0.2),
-        e: Some(0.8),
-        f: Some(1800.0),
-        role: ExtrusionRole::InnerWall,
-    };
-
-    match command {
-        GcodeCommand::Move {
-            x,
-            y,
-            z,
-            e,
-            f,
-            role,
-        } => {
-            assert_eq!(x, Some(42.0));
-            assert_eq!(y, None);
-            assert_eq!(z, Some(0.2));
-            assert_eq!(e, Some(0.8));
-            assert_eq!(f, Some(1800.0));
-            assert_eq!(role, ExtrusionRole::InnerWall);
-        }
-        other => panic!("expected Move command, got {other:?}"),
-    }
-}
-
-// =============================================================================
 // Test 4: GcodeMoveCmd has required fields
 // =============================================================================
 
@@ -148,6 +61,19 @@ fn test_04_gcode_move_cmd_has_required_fields() {
     assert_eq!(cmd.e, Some(1.5));
     assert_eq!(cmd.f, Some(1200.0));
     assert_eq!(cmd.role, ExtrusionRole::OuterWall);
+    // Pins `GcodeMoveCmd::new`'s positional parameter order: a swap of any two
+    // arguments changes at least one field and fails this comparison.
+    assert_eq!(
+        GcodeMoveCmd::new(
+            Some(10.0),
+            Some(20.0),
+            Some(0.3),
+            Some(1.5),
+            Some(1200.0),
+            ExtrusionRole::OuterWall,
+        ),
+        cmd
+    );
 
     // Test with None fields
     let cmd2 = GcodeMoveCmd::new(None, None, None, None, None, ExtrusionRole::InnerWall);
@@ -156,151 +82,157 @@ fn test_04_gcode_move_cmd_has_required_fields() {
 }
 
 // =============================================================================
-// Test 5: GcodeOutputBuilder push_move
+// GcodeOutputBuilder: every push converts to its exact output command
 // =============================================================================
 
 #[test]
-fn test_05_gcode_output_builder_push_move() {
+fn gcode_output_builder_converts_every_push_payload() {
     let mut builder = GcodeOutputBuilder::new();
-    let cmd = GcodeMoveCmd::new(
-        Some(10.0),
-        Some(20.0),
-        Some(0.3),
-        Some(1.5),
-        Some(1200.0),
-        ExtrusionRole::OuterWall,
-    );
 
-    let result = builder.push_move(cmd);
-    assert!(result.is_ok());
-    assert_eq!(builder.commands().len(), 1);
+    assert!(builder
+        .push_move(GcodeMoveCmd::new(
+            Some(10.0),
+            Some(20.0),
+            Some(0.3),
+            Some(1.5),
+            Some(1200.0),
+            ExtrusionRole::OuterWall,
+        ))
+        .is_ok());
+    assert!(builder
+        .push_move(GcodeMoveCmd::new(
+            Some(42.0),
+            None,
+            Some(0.2),
+            Some(0.8),
+            Some(1800.0),
+            ExtrusionRole::InnerWall,
+        ))
+        .is_ok());
+    assert!(builder
+        .push_move(GcodeMoveCmd::new(
+            None,
+            None,
+            None,
+            None,
+            None,
+            ExtrusionRole::InnerWall,
+        ))
+        .is_ok());
+    assert!(builder
+        .push_retract(1.0, 30.0, slicer_ir::RetractMode::Gcode)
+        .is_ok());
+    assert!(builder
+        .push_unretract(1.0, 30.0, slicer_ir::RetractMode::Gcode)
+        .is_ok());
+    assert!(builder.push_fan_speed(255).is_ok());
+    assert!(builder.push_temperature(0, 210.0, true).is_ok());
+    assert!(builder.push_tool_change(0, 0, 1).is_ok());
+    assert!(builder.push_tool_change(5, 1, 2).is_ok());
+    assert!(builder.push_comment("layer change".to_string()).is_ok());
+    assert!(builder.push_raw("G28 ; home all axes".to_string()).is_ok());
+    assert!(builder.push_z_hop(3, 0.4).is_ok());
+
+    let expected = vec![
+        GcodeOutputCommand::Command(GcodeCommand::Move {
+            x: Some(10.0),
+            y: Some(20.0),
+            z: Some(0.3),
+            e: Some(1.5),
+            f: Some(1200.0),
+            role: ExtrusionRole::OuterWall,
+        }),
+        GcodeOutputCommand::Command(GcodeCommand::Move {
+            x: Some(42.0),
+            y: None,
+            z: Some(0.2),
+            e: Some(0.8),
+            f: Some(1800.0),
+            role: ExtrusionRole::InnerWall,
+        }),
+        GcodeOutputCommand::Command(GcodeCommand::Move {
+            x: None,
+            y: None,
+            z: None,
+            e: None,
+            f: None,
+            role: ExtrusionRole::InnerWall,
+        }),
+        GcodeOutputCommand::Command(GcodeCommand::Retract {
+            length: 1.0,
+            speed: 30.0,
+            mode: slicer_ir::RetractMode::Gcode,
+        }),
+        GcodeOutputCommand::Command(GcodeCommand::Unretract {
+            length: 1.0,
+            speed: 30.0,
+            mode: slicer_ir::RetractMode::Gcode,
+        }),
+        GcodeOutputCommand::Command(GcodeCommand::FanSpeed { value: 255 }),
+        GcodeOutputCommand::Command(GcodeCommand::Temperature {
+            tool: 0,
+            celsius: 210.0,
+            wait: true,
+        }),
+        GcodeOutputCommand::Command(GcodeCommand::ToolChange {
+            after_entity_index: 0,
+            from: 0,
+            to: 1,
+        }),
+        GcodeOutputCommand::Command(GcodeCommand::ToolChange {
+            after_entity_index: 5,
+            from: 1,
+            to: 2,
+        }),
+        GcodeOutputCommand::Command(GcodeCommand::Comment {
+            text: "layer change".to_string(),
+        }),
+        GcodeOutputCommand::Command(GcodeCommand::Raw {
+            text: "G28 ; home all axes".to_string(),
+        }),
+        GcodeOutputCommand::ZHop {
+            after_entity_index: 3,
+            hop_height: 0.4,
+        },
+    ];
+
+    assert_eq!(builder.commands(), expected.as_slice());
 }
 
 // =============================================================================
-// Test 6: GcodeOutputBuilder push_retract
+// PostpassModule stage signatures: one waived compile witness per world
 // =============================================================================
 
-#[test]
-fn test_06_gcode_output_builder_push_retract() {
-    let mut builder = GcodeOutputBuilder::new();
+struct AllStagesPostpassModule;
 
-    let result = builder.push_retract(1.0, 30.0, slicer_ir::RetractMode::Gcode);
-    assert!(result.is_ok());
-    assert_eq!(builder.commands().len(), 1);
-}
-
-#[test]
-fn test_06b_gcode_output_builder_push_unretract() {
-    let mut builder = GcodeOutputBuilder::new();
-
-    let result = builder.push_unretract(1.0, 30.0, slicer_ir::RetractMode::Gcode);
-    assert!(result.is_ok());
-    assert_eq!(builder.commands().len(), 1);
-}
-
-// =============================================================================
-// Test 7: GcodeOutputBuilder push_fan_speed
-// =============================================================================
-
-#[test]
-fn test_07_gcode_output_builder_push_fan_speed() {
-    let mut builder = GcodeOutputBuilder::new();
-
-    let result = builder.push_fan_speed(255);
-    assert!(result.is_ok());
-    assert_eq!(builder.commands().len(), 1);
-}
-
-// =============================================================================
-// Test 8: GcodeOutputBuilder push_temperature
-// =============================================================================
-
-#[test]
-fn test_08_gcode_output_builder_push_temperature() {
-    let mut builder = GcodeOutputBuilder::new();
-
-    let result = builder.push_temperature(0, 210.0, true);
-    assert!(result.is_ok());
-    assert_eq!(builder.commands().len(), 1);
-}
-
-// =============================================================================
-// Test 9: GcodeOutputBuilder push_tool_change
-// =============================================================================
-
-#[test]
-fn test_09_gcode_output_builder_push_tool_change() {
-    let mut builder = GcodeOutputBuilder::new();
-
-    let result = builder.push_tool_change(0, 0, 1);
-    assert!(result.is_ok());
-    assert_eq!(builder.commands().len(), 1);
-}
-
-// =============================================================================
-// Test 10: GcodeOutputBuilder push_comment
-// =============================================================================
-
-#[test]
-fn test_10_gcode_output_builder_push_comment() {
-    let mut builder = GcodeOutputBuilder::new();
-
-    let result = builder.push_comment("layer change".to_string());
-    assert!(result.is_ok());
-    assert_eq!(builder.commands().len(), 1);
-}
-
-// =============================================================================
-// Test 11: GcodeOutputBuilder push_raw
-// =============================================================================
-
-#[test]
-fn test_11_gcode_output_builder_push_raw() {
-    let mut builder = GcodeOutputBuilder::new();
-
-    let result = builder.push_raw("G28 ; home all axes".to_string());
-    assert!(result.is_ok());
-    assert_eq!(builder.commands().len(), 1);
-}
-
-#[test]
-fn test_11b_gcode_output_builder_push_z_hop() {
-    let mut builder = GcodeOutputBuilder::new();
-
-    let result = builder.push_z_hop(3, 0.4);
-    assert!(result.is_ok());
-    assert_eq!(builder.commands().len(), 1);
-}
-
-// =============================================================================
-// Test 12: run_gcode_postprocess signature matches WIT
-// =============================================================================
-
-struct GcodePostprocessTestModule;
-
-impl PostpassModule for GcodePostprocessTestModule {
+impl PostpassModule for AllStagesPostpassModule {
     fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
         Ok(Self)
     }
 
     fn run_gcode_postprocess(
         &self,
-        commands: &[GcodeCommand],
-        output: &mut GcodeOutputBuilder,
-        config: &ConfigView,
+        _commands: &[GcodeCommand],
+        _output: &mut GcodeOutputBuilder,
+        _config: &ConfigView,
     ) -> Result<(), ModuleError> {
-        // This tests that the signature compiles correctly
-        let _ = commands.len();
-        let _ = output;
-        let _ = config.len();
         Ok(())
+    }
+
+    fn run_text_postprocess(
+        &self,
+        gcode_text: &str,
+        _config: &ConfigView,
+    ) -> Result<String, ModuleError> {
+        Ok(gcode_text.to_string())
     }
 }
 
+// test-quality: compile witness — SDK-local check that PostpassModule::run_gcode_postprocess and PostpassModule::run_text_postprocess (WIT exports gcode-postprocess.run, text-postprocess.run) are implementable and callable with SDK-constructible arguments
 #[test]
-fn test_12_run_gcode_postprocess_signature_matches_wit() {
+fn postpass_module_stage_signatures_match_wit() {
     let config = ConfigView::from_map(HashMap::new());
-    let module = GcodePostprocessTestModule::from_config(&config).unwrap();
+    let module = AllStagesPostpassModule::from_config(&config).unwrap();
     let commands = vec![
         GcodeCommand::Move {
             x: Some(10.0),
@@ -315,44 +247,12 @@ fn test_12_run_gcode_postprocess_signature_matches_wit() {
         },
     ];
     let mut output = GcodeOutputBuilder::new();
+    assert!(module
+        .run_gcode_postprocess(&commands, &mut output, &config)
+        .is_ok());
 
-    let result = module.run_gcode_postprocess(&commands, &mut output, &config);
-    assert!(result.is_ok());
-}
-
-// =============================================================================
-// Test 13: run_text_postprocess signature matches WIT
-// =============================================================================
-
-struct TextPostprocessTestModule;
-
-impl PostpassModule for TextPostprocessTestModule {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
-        Ok(Self)
-    }
-
-    fn run_text_postprocess(
-        &self,
-        gcode_text: &str,
-        config: &ConfigView,
-    ) -> Result<String, ModuleError> {
-        // This tests that the signature compiles correctly
-        let _ = config.len();
-        Ok(format!("; postprocessed\n{}", gcode_text))
-    }
-}
-
-#[test]
-fn test_13_run_text_postprocess_signature_matches_wit() {
-    let config = ConfigView::from_map(HashMap::new());
-    let module = TextPostprocessTestModule::from_config(&config).unwrap();
     let input = "G28\nG1 X10 Y20\n";
-
-    let result = module.run_text_postprocess(input, &config);
-    assert!(result.is_ok());
-    let output = result.unwrap();
-    assert!(output.contains("; postprocessed"));
-    assert!(output.contains("G28"));
+    assert!(module.run_text_postprocess(input, &config).is_ok());
 }
 
 // =============================================================================
@@ -377,9 +277,10 @@ fn test_14_default_implementations_exist() {
     }];
     let mut gcode_output = GcodeOutputBuilder::new();
 
-    // Default gcode postprocess should succeed (no-op)
+    // Default gcode postprocess should succeed (no-op) and write nothing
     let gcode_result = module.run_gcode_postprocess(&commands, &mut gcode_output, &config);
     assert!(gcode_result.is_ok());
+    assert!(gcode_output.commands().is_empty());
 
     // Default text postprocess should return input unchanged
     let text_result = module.run_text_postprocess("G28\n", &config);
@@ -391,6 +292,8 @@ fn test_14_default_implementations_exist() {
 // Test 15: All postpass types are accessible via slicer_sdk::prelude::*
 // =============================================================================
 
+// KEEP-review (sdk-module-contracts): a dropped or renamed prelude re-export of the PostpassModule trait or postpass command/output types would surface only as downstream module compile errors; this test is the SDK-local witness
+// test-quality: compile witness — sole compile check that slicer_sdk::prelude re-exports the PostpassModule trait and the postpass command/output types
 #[test]
 fn test_15_prelude_exports_all_postpass_types() {
     // Verify all postpass types are accessible via prelude
@@ -405,6 +308,8 @@ fn test_15_prelude_exports_all_postpass_types() {
     }
 }
 
+// KEEP-review (sdk-module-contracts): a prelude re-export that resolves but is no longer constructible from outside the crate (private field, changed type) would surface only as downstream module compile errors; this test is the SDK-local witness
+// test-quality: compile witness — sole compile check that the slicer_sdk::prelude postpass command/output types are constructible from their re-exported paths
 #[test]
 fn test_15b_prelude_types_are_constructible() {
     // Verify types can be constructed via prelude imports

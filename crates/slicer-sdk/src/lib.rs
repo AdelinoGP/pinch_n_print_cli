@@ -6,6 +6,8 @@
 //! - coordinate conversion helpers,
 //! - module traits (LayerModule, PrepassModule, FinalizationModule, PostpassModule),
 //! - error types (ModuleError),
+//! - the guest-to-host paint-value rule shared by both module transports
+//!   ([`paint_wire`]),
 //! - view types (SliceRegionView, PerimeterRegionView),
 //! - output builders (InfillOutputBuilder, PerimeterOutputBuilder, etc.),
 //! - prepass types (FacetAnnotation, FacetClass, LayerProposal, etc.),
@@ -32,6 +34,7 @@ pub mod layer_collection_builder;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;
 pub mod order_lock;
+pub mod paint_wire;
 pub mod postpass_builders;
 pub mod postpass_types;
 pub mod prelude;

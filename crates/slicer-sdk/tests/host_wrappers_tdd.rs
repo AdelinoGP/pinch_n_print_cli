@@ -215,6 +215,7 @@ fn offset_polygons_with_miter_limit_clamps_sharp_miter_corners() {
 }
 
 // KEEP-review (core-cross): distinct inline collinear-drop impl (tolerance reserved for a future DP variant), kept separate from core expolygons_simplify (RDP).
+// KEEP-review (sdk-builders-and-test-support): native SDK simplify_polygon is a separate copy of the wasm-host simplify_polygon_collinear contract (crates/slicer-wasm-host/src/host.rs); keep both families — a native-path regression (collinear vertex retained / len<3 input altered) slips past the wasm-host tests
 #[test]
 fn simplify_polygon_drops_collinear_vertices() {
     // Square with an extra collinear vertex on the bottom edge.
@@ -240,6 +241,7 @@ fn simplify_polygon_drops_collinear_vertices() {
 }
 
 // KEEP-review (core-cross): len<3 early-return witness for the distinct inline simplify.
+// KEEP-review (sdk-builders-and-test-support): native SDK simplify_polygon is a separate copy of the wasm-host simplify_polygon_collinear contract (crates/slicer-wasm-host/src/host.rs); keep both families — a native-path regression (collinear vertex retained / len<3 input altered) slips past the wasm-host tests
 #[test]
 fn simplify_polygon_short_input_returned_as_is() {
     let poly = Polygon {

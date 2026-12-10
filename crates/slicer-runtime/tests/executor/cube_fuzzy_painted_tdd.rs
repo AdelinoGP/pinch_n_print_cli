@@ -239,32 +239,6 @@ fn run_v2(mesh: Arc<MeshIR>, layer_plan: &LayerPlanIR) -> Arc<Vec<SliceIR>> {
 // GREEN: whole-facet fuzzy paint survives the pipeline
 // ---------------------------------------------------------------------------
 
-/// Smoke: full v2 pipeline does not panic.
-#[test]
-fn cube_fuzzy_painted_full_pipeline_no_panic() {
-    let mesh = load_cube_fuzzy_painted();
-    let object_id = mesh.objects[0].id.clone();
-    let object_mesh = mesh.objects[0].mesh.clone();
-    let lp = build_50_layer_plan(&object_id);
-
-    let new_slice_ir = run_v2(Arc::new(mesh), &lp);
-
-    let test_z = 12.5;
-    let sliced_polys = slice_mesh_ex(&object_mesh, &[test_z])
-        .into_iter()
-        .next()
-        .unwrap_or_default();
-    assert!(
-        !sliced_polys.is_empty(),
-        "must have sliced polygons at Z={test_z}"
-    );
-    assert_eq!(
-        new_slice_ir.len() as u32,
-        LAYER_COUNT,
-        "v2 output must have {LAYER_COUNT} layers"
-    );
-}
-
 /// Paint segmentation v2 emits FuzzySkin semantic data via variant_chain entries.
 ///
 /// v2 contract: FuzzySkin paint lives in variant_chain (sem_name "fuzzy_skin"),
@@ -303,9 +277,21 @@ fn cube_fuzzy_painted_paint_segmentation_emits_fuzzy_regions() {
 fn cube_fuzzy_painted_all_50_layers_have_map_entries() {
     let mesh = load_cube_fuzzy_painted();
     let object_id = mesh.objects[0].id.clone();
+    let object_mesh = mesh.objects[0].mesh.clone();
     let lp = build_50_layer_plan(&object_id);
 
     let new_slice_ir = run_v2(Arc::new(mesh), &lp);
+
+    // The full pipeline ran far enough to slice the source mesh itself.
+    let test_z = 12.5;
+    let sliced_polys = slice_mesh_ex(&object_mesh, &[test_z])
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    assert!(
+        !sliced_polys.is_empty(),
+        "must have sliced polygons at Z={test_z}"
+    );
 
     assert_eq!(
         new_slice_ir.len() as u32,

@@ -218,15 +218,15 @@ fn unknown_flavor_falls_back_to_marlin() {
 }
 
 #[test]
-fn default_is_marlin() {
-    assert_eq!(GcodeFlavor::default(), GcodeFlavor::Marlin);
-}
-
-#[test]
 fn config_str_roundtrip() {
-    assert_eq!(GcodeFlavor::Marlin.config_str(), "marlin");
-    assert_eq!(GcodeFlavor::Marlin2.config_str(), "marlin2");
-    assert_eq!(GcodeFlavor::Klipper.config_str(), "klipper");
-    assert_eq!(GcodeFlavor::RepRapFirmware.config_str(), "reprapfirmware");
-    assert_eq!(GcodeFlavor::Repetier.config_str(), "repetier");
+    for (flavor, config) in [
+        (GcodeFlavor::Marlin, "marlin"),
+        (GcodeFlavor::Marlin2, "marlin2"),
+        (GcodeFlavor::Klipper, "klipper"),
+        (GcodeFlavor::RepRapFirmware, "reprapfirmware"),
+        (GcodeFlavor::Repetier, "repetier"),
+    ] {
+        assert_eq!(flavor.config_str(), config);
+        assert_eq!(GcodeFlavor::from_config_str(flavor.config_str()), flavor);
+    }
 }

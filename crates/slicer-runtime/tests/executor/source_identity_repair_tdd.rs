@@ -1075,6 +1075,7 @@ fn drive_slice_postprocess_scripted(
                 rect(1.0, 1.0, 9.0, 9.0),
             )],
             path_z_updates: Vec::new(),
+            segment_annotations_updates: Vec::new(),
         },
     );
     let runner = MixedRunner {
@@ -1167,6 +1168,7 @@ fn leg_r6_slice_update_missing_chain_rejected() -> Result<(), String> {
                 rect(1.0, 1.0, 9.0, 9.0),
             )],
             path_z_updates: Vec::new(),
+            segment_annotations_updates: Vec::new(),
         },
     );
     match execute_per_layer(&plan, &board, &runner, &Handles::new()) {
@@ -2377,8 +2379,21 @@ fn r8_planner_bundle(stem: &str) -> TestModuleBundle {
             .config_schema()
             .entries
             .iter()
-            .map(|(key, field)| {
-                let raw = field.default.as_deref().expect("planner default");
+            .filter_map(|(key, field)| {
+                let Some(raw) = field.default.as_deref() else {
+                    // A module may declare read access to a host-owned key without
+                    // restating its default. Leave it out of the overrides: the host
+                    // declaration (`HOST_RUNTIME_KEYS`) supplies the default through
+                    // the resolver (`seed_registry_defaults`,
+                    // `crates/slicer-config/src/resolution.rs`).
+                    assert!(
+                        slicer_ir::resolved_config::HOST_RUNTIME_KEYS
+                            .iter()
+                            .any(|row| row.key == key.as_str()),
+                        "planner key without a default must be host-owned: {key}"
+                    );
+                    return None;
+                };
                 let value = field.parsed_default.clone().unwrap_or_else(|| {
                     match field.field_type.as_str() {
                         "bool" => ConfigValue::Bool(raw.parse().expect("bool default")),
@@ -2388,7 +2403,7 @@ fn r8_planner_bundle(stem: &str) -> TestModuleBundle {
                         other => panic!("unhandled planner default type: {key} / {other}"),
                     }
                 });
-                (key.clone(), value)
+                Some((key.clone(), value))
             })
             .collect();
     // The manifest declares both spellings for compatibility, but production

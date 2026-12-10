@@ -1,14 +1,11 @@
 //! TDD tests for the `slicer_sdk::test_support::fixtures` `*_base` fixture
-//! bases (`print_entity_base`, `wall_loop_base`, `ordered_entity_view_base`)
-//! and their FRU (Functionally-Redundant-Union) composition.
+//! bases (`print_entity_base`, `wall_loop_base`, `ordered_entity_view_base`):
+//! their safe fixture values and the role mapping `wall_loop_base` applies.
 
-use slicer_ir::{
-    ExtrusionRole, LoopType, Point3WithWidth, PrintEntity, RegionKey, WallBoundaryType, WallLoop,
-};
+use slicer_ir::{ExtrusionRole, LoopType, Point3WithWidth, RegionKey, WallBoundaryType};
 use slicer_sdk::test_support::fixtures::{
     ordered_entity_view_base, print_entity_base, wall_loop_base,
 };
-use slicer_sdk::views::OrderedEntityView;
 
 #[test]
 fn print_entity_base_has_safe_fixture_values() {
@@ -22,16 +19,6 @@ fn print_entity_base_has_safe_fixture_values() {
     assert_eq!(entity.region_key, RegionKey::default());
     assert_eq!(entity.topo_order, 0);
     assert_eq!(entity.tool_index, 0);
-}
-
-#[test]
-fn print_entity_base_composes_with_struct_update() {
-    let entity = PrintEntity {
-        topo_order: 7,
-        ..print_entity_base(ExtrusionRole::SparseInfill)
-    };
-
-    assert_eq!(entity.topo_order, 7);
 }
 
 #[test]
@@ -54,16 +41,6 @@ fn wall_loop_base_preserves_fields_and_maps_roles() {
 }
 
 #[test]
-fn wall_loop_base_composes_with_struct_update() {
-    let loop_fixture = WallLoop {
-        perimeter_index: 3,
-        ..wall_loop_base(LoopType::Inner, WallBoundaryType::Interior)
-    };
-
-    assert_eq!(loop_fixture.perimeter_index, 3);
-}
-
-#[test]
 fn ordered_entity_view_base_has_safe_fixture_values() {
     let view = ordered_entity_view_base(ExtrusionRole::OuterWall);
 
@@ -74,14 +51,4 @@ fn ordered_entity_view_base_has_safe_fixture_values() {
     assert_eq!(view.start_point, Point3WithWidth::default());
     assert_eq!(view.end_point, Point3WithWidth::default());
     assert_eq!(view.point_count, 2);
-}
-
-#[test]
-fn ordered_entity_view_base_composes_with_struct_update() {
-    let view = OrderedEntityView {
-        point_count: 5,
-        ..ordered_entity_view_base(ExtrusionRole::OuterWall)
-    };
-
-    assert_eq!(view.point_count, 5);
 }

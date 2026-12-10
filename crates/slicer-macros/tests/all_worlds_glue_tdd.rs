@@ -2,10 +2,11 @@
 //! `wit_bindgen`-backed export glue for every supported world — not a
 //! placeholder `-> i32 { 0 }` shim. Source-level guards sit alongside
 //! the end-to-end round-trip witnesses in
-//! `crates/slicer-runtime/tests/macro_all_worlds_roundtrip_tdd.rs`.
+//! `crates/slicer-runtime/tests/contract/macro_all_worlds_roundtrip_tdd.rs`.
 
 #![allow(missing_docs)]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
@@ -160,10 +161,44 @@ const DELIVERED_WORLDS: &[DeliveredWorld] = &[
         world: "support-geometry-module",
         component: "__SlicerPrepassSupportGeometryComponent",
     },
+    DeliveredWorld {
+        stage_id: "Layer::AnchoredEvents",
+        glue_kind: "LayerAnchoredEvents",
+        builder: "build_layer_anchored_events_glue",
+        package: "layer-anchored-events",
+        interface: "anchored-events",
+        world: "anchored-events-module",
+        component: "__SlicerLayerAnchoredEventsComponent",
+    },
 ];
 
 fn snake_case(value: &str) -> String {
     value.replace('-', "_")
+}
+
+/// The text of one top-level item of the macro source: from `header` through the
+/// first closing brace in column zero.
+fn top_level_fn<'a>(src: &'a str, header: &str) -> &'a str {
+    let start = src
+        .find(&format!("\n{header}"))
+        .unwrap_or_else(|| panic!("missing top-level item: {header}"));
+    let rest = &src[start..];
+    let end = rest
+        .find("\n}")
+        .unwrap_or_else(|| panic!("unterminated item: {header}"));
+    &rest[..end]
+}
+
+/// The native `__slicer_native_*` adapter templates inside
+/// `generate_slicer_module_impl`, which precede and exclude all wasm glue.
+fn native_adapters(src: &str) -> &str {
+    let start = src
+        .find("let native_entry_tokens")
+        .expect("native adapter selection is present");
+    let end = src
+        .find("let stage_binding_tokens")
+        .expect("native adapter selection is terminated");
+    &src[start..end]
 }
 
 fn guest_impl<'a>(src: &'a str, world: &DeliveredWorld) -> &'a str {
@@ -184,6 +219,34 @@ fn guest_impl<'a>(src: &'a str, world: &DeliveredWorld) -> &'a str {
     &rest[..end + end_marker.len()]
 }
 
+#[test]
+fn delivered_worlds_match_wit_backed_stage_table() {
+    let wit_backed: BTreeSet<&str> = slicer_schema::STAGES
+        .iter()
+        .filter(|stage| !stage.wit_package.is_empty())
+        .map(|stage| stage.stage_id)
+        .collect();
+    assert!(!wit_backed.is_empty(), "no WIT-backed stage in STAGES");
+    let delivered: BTreeSet<&str> = DELIVERED_WORLDS
+        .iter()
+        .map(|world| world.stage_id)
+        .collect();
+    assert_eq!(
+        delivered, wit_backed,
+        "DELIVERED_WORLDS (left) must list exactly the WIT-backed STAGES rows (right)"
+    );
+
+    for world in DELIVERED_WORLDS {
+        let id = world.stage_id;
+        let stage = slicer_schema::stage_by_id(id)
+            .unwrap_or_else(|| panic!("{id}: no StageSpec in STAGES"));
+        assert_eq!(world.package, stage.wit_dir, "{id}: package");
+        assert_eq!(world.interface, stage.wit_interface, "{id}: interface");
+        assert_eq!(world.world, stage.wit_world, "{id}: world");
+    }
+}
+
+// KEEP-review (macros): a stage mapped to the wrong `StageGlueKind` in `resolve_stage_glue`, or a tier-trait fallback reintroduced
 #[test]
 fn macro_has_stage_dispatch_for_all_delivered_worlds() {
     let src = macro_src();
@@ -213,6 +276,7 @@ fn macro_has_stage_dispatch_for_all_delivered_worlds() {
     assert!(!resolver.contains("Some(\"PrepassModule\")"));
 }
 
+// KEEP-review (macros): a per-stage builder deleted, or retired tier-world glue (`build_layer_world_glue`, `build_prepass_world_glue`) reintroduced (migration-absence guard)
 #[test]
 fn macro_emits_world_builder_for_each_supported_world() {
     let src = macro_src();
@@ -249,6 +313,7 @@ fn macro_emits_world_builder_for_each_supported_world() {
     }
 }
 
+// KEEP-review (macros): a world loading a non-canonical WIT path or an unqualified `Guest` path
 #[test]
 fn macro_emits_wit_bindgen_generate_for_all_world_names() {
     let src = macro_src();
@@ -278,6 +343,7 @@ fn macro_emits_wit_bindgen_generate_for_all_world_names() {
     }
 }
 
+// KEEP-review (macros): a missing `export!`, or a second `fn run(` in a `Guest` impl
 #[test]
 fn macro_emits_export_registration_for_every_world_component() {
     let src = macro_src();
@@ -297,22 +363,54 @@ fn macro_emits_export_registration_for_every_world_component() {
     }
 }
 
+// Each delegation is emitted twice, by the native adapter and by the stage's wasm
+// glue, so each leg is searched on its own; a whole-file match cannot see one lost.
 #[test]
 fn macro_routes_supported_stages_into_trait_methods() {
     let src = macro_src();
-    for path in [
-        "::slicer_sdk::traits::PostpassModule",
-        "::slicer_sdk::traits::FinalizationModule",
-        "::slicer_sdk::traits::PrepassModule",
-        "::slicer_sdk::traits::LayerModule",
-    ] {
-        assert!(
-            src.contains(path),
-            "macro must route through the {path} trait"
-        );
+    let native = native_adapters(&src);
+    let mut checked = 0usize;
+    for stage in slicer_schema::STAGES
+        .iter()
+        .filter(|stage| !stage.wit_package.is_empty())
+    {
+        // Each stage lists every trait method whose presence satisfies delegation.
+        //
+        // `PrePass::SupportGeometry` accepts two spellings. The glue calls
+        // `PrepassModule::run_support_geometry_with_analysis`, which is a *trait*
+        // method on `PrepassModule` whose SDK default impl (see
+        // `run_support_geometry_with_analysis` in `crates/slicer-sdk/src/traits.rs`)
+        // forwards to `run_support_geometry`. Delegation still lands on the trait —
+        // one hop later — so accepting either spelling is not a weakened assertion;
+        // requiring the bare name would demand the glue skip the analysis argument.
+        // Every other stage must match its method directly.
+        let mut accepted = vec![stage.method];
+        if stage.stage_id == "PrePass::SupportGeometry" {
+            accepted.push("run_support_geometry_with_analysis");
+        }
+        let world = DELIVERED_WORLDS
+            .iter()
+            .find(|world| world.stage_id == stage.stage_id)
+            .unwrap_or_else(|| panic!("{}: no delivered world", stage.stage_id));
+        let wasm = top_level_fn(&src, &format!("fn {}(", world.builder));
+        for (leg, body) in [("wasm glue", wasm), ("native adapter", native)] {
+            assert!(
+                accepted.iter().any(|method| body.contains(&format!(
+                    "<#self_ty as ::slicer_sdk::traits::{}>::{method}(",
+                    stage.trait_name
+                ))),
+                "{}: {leg} must delegate to {}::{} (accepted spellings: {accepted:?})",
+                stage.stage_id,
+                stage.trait_name,
+                stage.method
+            );
+        }
+        checked += 1;
     }
+    assert!(checked > 0, "no WIT-backed stage in STAGES");
 }
 
+// KEEP-review (macros): the `real_glue_world.is_some()` placeholder gate removed
 #[test]
 fn macro_no_longer_emits_placeholder_shim_for_supported_worlds() {
     let src = macro_src();
@@ -324,69 +422,7 @@ fn macro_no_longer_emits_placeholder_shim_for_supported_worlds() {
     );
 }
 
-/// Each of the eight layer stages must delegate to its own `LayerModule`
-/// trait method from its own per-stage glue builder.
-///
-/// This previously asserted `fn run_slice_postprocess` etc. appeared in the
-/// macro source — the signatures of the single tier-world `Guest` impl. Since
-/// packet 164 each stage has its own `Guest` impl whose method is `fn run`, so
-/// those strings survived only inside 1,847 lines of `#[cfg(any())]` dead code
-/// and the assertions passed for the wrong reason. Pin the delegation instead,
-/// which is what the glue actually has to get right.
-#[test]
-fn macro_layer_stages_each_delegate_to_their_sdk_trait_method() {
-    let src = macro_src();
-    for method in [
-        "run_slice_postprocess",
-        "run_perimeters",
-        "run_wall_postprocess",
-        "run_infill",
-        "run_infill_postprocess",
-        "run_support",
-        "run_support_postprocess",
-        "run_path_optimization",
-    ] {
-        let delegation = format!("<#self_ty as ::slicer_sdk::traits::LayerModule>::{method}(");
-        assert!(
-            src.contains(&delegation),
-            "per-stage layer glue must delegate to LayerModule::{method}"
-        );
-    }
-}
-
-/// Same correction as the layer case above, for the four prepass stages.
-#[test]
-fn macro_prepass_stages_each_delegate_to_their_sdk_trait_method() {
-    let src = macro_src();
-    // Each stage lists every trait method whose presence satisfies delegation.
-    //
-    // `PrePass::SupportGeometry` accepts two spellings. The glue calls
-    // `PrepassModule::run_support_geometry_with_analysis`, which is a *trait*
-    // method on `PrepassModule` whose SDK default impl (see
-    // `run_support_geometry_with_analysis` in `crates/slicer-sdk/src/traits.rs`)
-    // forwards to `run_support_geometry`. Delegation still lands on the trait —
-    // one hop later — so accepting either spelling is not a weakened assertion;
-    // requiring the bare name would demand the glue skip the analysis argument.
-    // The other three stages have no such default-delegation chain and must
-    // match their method directly.
-    for (stage_method, accepted) in [
-        ("run_mesh_analysis", &["run_mesh_analysis"][..]),
-        ("run_layer_planning", &["run_layer_planning"][..]),
-        ("run_seam_planning", &["run_seam_planning"][..]),
-        (
-            "run_support_geometry",
-            &["run_support_geometry", "run_support_geometry_with_analysis"][..],
-        ),
-    ] {
-        assert!(
-            accepted.iter().any(|method| src.contains(&format!(
-                "<#self_ty as ::slicer_sdk::traits::PrepassModule>::{method}("
-            ))),
-            "per-stage prepass glue must delegate to PrepassModule::{stage_method}              (accepted spellings: {accepted:?})"
-        );
-    }
-}
-
+// KEEP-review (macros): the degenerate per-point triangle mapping reintroduced (migration-absence guard)
 #[test]
 fn macro_groups_flat_paint_stroke_vertices_into_triangle_triplets() {
     let src = macro_src();
@@ -400,6 +436,7 @@ fn macro_groups_flat_paint_stroke_vertices_into_triangle_triplets() {
     );
 }
 
+// KEEP-review (macros): the finalization `Guest` impl not routing to `run_finalization`
 #[test]
 fn macro_finalization_covers_run_finalization() {
     let src = macro_src();
@@ -412,15 +449,223 @@ fn macro_finalization_covers_run_finalization() {
     assert_eq!(body.matches("fn run(").count(), 1);
 }
 
+// KEEP-review (macros): per-world copies of `__slicer_adapt_config` replacing the shared preamble
+// test-quality: source guard — protects `emit_world_preamble` as the single owner of the WIT-to-IR config adapter
 #[test]
 fn macro_config_adapter_is_shared_across_worlds() {
     let src = macro_src();
-    assert!(
-        src.contains("fn emit_world_preamble"),
-        "macro must share the wit_bindgen preamble + config adapter emission across worlds"
+    let preamble = top_level_fn(&src, "fn emit_world_preamble(");
+    // A per-world copy under any name still has to match the WIT config variant
+    // and build an IR view, so each of these must stay unique.
+    for marker in [
+        "fn __slicer_adapt_config",
+        "__SlicerWitConfigValue::BoolVal(",
+        "::slicer_ir::ConfigView::from_map(",
+    ] {
+        assert_eq!(
+            src.matches(marker).count(),
+            1,
+            "`{marker}` must appear once, not once per world"
+        );
+        assert!(
+            preamble.contains(marker),
+            "`{marker}` must belong to emit_world_preamble"
+        );
+    }
+}
+
+// ── Guest-to-host `PaintValue` guards ───────────────────────────────────
+//
+// `PaintValue::Custom` on a guest output is a fatal error; the rule lives in
+// `slicer_sdk::paint_wire`. The behavioural witness, on both legs, is
+// `crates/slicer-wasm-host/tests/contract/custom_paint_guest_output_fatal_tdd.rs`.
+// These guards cover what it cannot: every call site at once, including the
+// specialist support query (its keys come from host views, which never carry
+// `Custom`).
+
+/// What follows the parenthesised group that opens at `open`.
+fn after_parens(src: &str, open: usize) -> &str {
+    let mut depth = 0usize;
+    for (offset, ch) in src[open..].char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &src[open + offset + 1..];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unbalanced parentheses after byte {open}");
+}
+
+/// The brace-delimited block that opens `src`, whitespace removed.
+fn compact_block(src: &str) -> String {
+    let src = src.trim_start();
+    assert!(src.starts_with('{'), "expected a block, found `{src:.20}`");
+    let mut depth = 0usize;
+    for (offset, ch) in src.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return src[..=offset].split_whitespace().collect();
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unbalanced braces in `{src:.40}`");
+}
+
+/// `(text before, text after the argument list)` for every call of `name`,
+/// skipping its definition.
+fn calls<'a>(src: &'a str, name: &str) -> Vec<(&'a str, &'a str)> {
+    let needle = format!("{name}(");
+    src.match_indices(&needle)
+        .map(|(at, _)| (&src[..at], after_parens(src, at + name.len())))
+        .filter(|(before, _)| !before.ends_with("fn "))
+        .collect()
+}
+
+// test-quality: source guard — the glue is wasm32-only; protects the single-owner rule of `slicer_sdk::paint_wire`
+#[test]
+fn macro_has_no_local_ir_paint_value_to_wit_mapping() {
+    let src = macro_src();
+    // An `::slicer_ir::PaintValue::X(..) =>` arm is an IR-to-wire match; the
+    // opposite direction names the IR variant after the `=>`.
+    let local_arms: Vec<&str> = ["Flag", "Scalar", "ToolIndex", "Custom"]
+        .iter()
+        .flat_map(|variant| {
+            let name = format!("::slicer_ir::PaintValue::{variant}");
+            calls(&src, &name)
+                .into_iter()
+                .filter(|(_, after)| after.trim_start().starts_with("=>"))
+                .map(move |_| *variant)
+        })
+        .collect();
+    assert_eq!(
+        local_arms,
+        Vec::<&str>::new(),
+        "convert through slicer_sdk::paint_wire, not a local match"
     );
+}
+
+// test-quality: source guard — the glue is wasm32-only; protects error propagation at every IR-to-WIT paint conversion
+#[test]
+fn macro_propagates_every_paint_conversion_error() {
+    let src = macro_src();
+    for name in [
+        "__slicer_ir_variant_chain_to_wit",
+        "__slicer_ir_region_key_to_wit",
+        "__slicer_ir_wallloop_to_wit",
+        "__slicer_support_plan_from_view",
+        "::slicer_sdk::paint_wire::wire_variant_chain",
+        "::slicer_sdk::paint_wire::wire_wall_feature_flags_custom",
+    ] {
+        let calls = calls(&src, name);
+        assert!(!calls.is_empty(), "{name} is no longer called");
+        for (before, after) in calls {
+            if after.starts_with('?') {
+                continue;
+            }
+            assert!(
+                before.ends_with("match "),
+                "{name} must be `?`-ed or matched; found `{name}(..){}`",
+                after.chars().take(20).collect::<String>()
+            );
+            // A match must hand the error to the host; no other arm may absorb it.
+            assert_eq!(
+                compact_block(after),
+                "{Ok(chain)=>chain,Err(e)=>returnErr(__slicer_error_out(e)),}",
+                "a match on {name} must return its error to the host"
+            );
+        }
+    }
+
+    // `__slicer_adapt_paint_layer` is fallible only in the form that takes the
+    // support queries; the one-argument form returns a plain view.
+    let name = "__slicer_adapt_paint_layer";
+    let fallible: Vec<_> = calls(&src, name)
+        .into_iter()
+        .filter(|(before, after)| {
+            src[before.len()..src.len() - after.len()].contains("support_queries")
+        })
+        .collect();
     assert!(
-        src.contains("fn __slicer_adapt_config"),
-        "macro preamble must emit the shared ConfigView adapter"
+        !fallible.is_empty(),
+        "{name} no longer takes support queries"
     );
+    for (before, after) in fallible {
+        if after.starts_with('?') {
+            continue;
+        }
+        assert!(
+            before.ends_with("match "),
+            "{name} must be `?`-ed or matched"
+        );
+        assert_eq!(
+            compact_block(after),
+            "{Ok(view)=>view,Err(e)=>returnErr(__slicer_error_out(e)),}",
+            "a match on {name} must return its error to the host"
+        );
+    }
+}
+
+// test-quality: source guard — the glue is wasm32-only; protects the drain-to-`module-error` path of all seven layer worlds that drain
+#[test]
+fn macro_returns_every_layer_drain_error_to_the_host() {
+    let src = macro_src();
+    for name in [
+        "__slicer_drain_slice_postprocess",
+        "__slicer_drain_perimeter",
+        "__slicer_drain_infill",
+        "__slicer_drain_support",
+    ] {
+        let calls = calls(&src, name);
+        assert!(!calls.is_empty(), "{name} is no longer called");
+        for (before, after) in calls {
+            let body: String = after.split_whitespace().take(5).collect();
+            assert!(
+                before.ends_with("if let Err(e) = ")
+                    && body.starts_with("{returnErr(__slicer_error_out(e));}"),
+                "{name} must return its error to the host; found `{body}`"
+            );
+        }
+    }
+}
+
+// test-quality: source guard — the native adapter templates are cfg(not(test)); protects native/WASM agreement for every output builder
+#[test]
+fn macro_native_adapters_check_every_paint_bearing_output() {
+    let src = macro_src();
+    let adapters = native_adapters(&src);
+    for (builder, check) in [
+        ("InfillOutputBuilder", "check_infill_output"),
+        ("PerimeterOutputBuilder", "check_perimeter_output"),
+        ("SlicePostprocessBuilder", "check_slice_postprocess_output"),
+        ("SupportOutputBuilder", "check_support_output"),
+        ("SeamPlanningOutput", "check_seam_planning_output"),
+        ("SupportGeometryOutput", "check_support_geometry_output"),
+    ] {
+        let constructor = format!("{builder}::new();");
+        let arms: Vec<&str> = adapters
+            .match_indices(&constructor)
+            .map(|(at, _)| {
+                let arm = &adapters[at..];
+                &arm[..arm.find("Ok(::slicer_sdk::native::").expect("arm returns")]
+            })
+            .collect();
+        assert!(!arms.is_empty(), "no native adapter builds {builder}");
+        let call = format!("::slicer_sdk::paint_wire::{check}(&output)?;");
+        for arm in arms {
+            assert!(
+                arm.contains(&call),
+                "native adapter building {builder} must call `{call}`"
+            );
+        }
+    }
 }

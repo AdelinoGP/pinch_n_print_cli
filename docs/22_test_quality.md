@@ -67,7 +67,9 @@ inside the loop is never exercised. Classic in-tree case:
 reported by the audit as iterating zero skeleton points. Repair by requiring a
 nonempty population (`assert!(!xs.is_empty())` before the loop) or by driving
 the pipeline with a fixture that actually produces one. An always-failing
-production implementation must fail such a test.
+production implementation must fail such a test. (Historical: row #25 moved the
+test to the tree fixture and added the nonempty structural-point assertion
+before the loop.)
 
 ### 2.4 Hand-maintained roster
 
@@ -77,7 +79,9 @@ so an addition to the real set stays green forever. See CONTEXT.md
 schema version, the manifest, the registry) — e.g. the fixed-array literal
 report in `dag_validation_tdd.rs` should be replaced by coverage of the
 production report. A documented count pin (a wire-format field count) is a
-legitimate contract, waived with the pinned format named.
+legitimate contract, waived with the pinned format named. (Historical: row #26
+repaired that example — the literal is now an input `ModuleAccessAudit`, and
+the asserted report comes from `validate_startup_dag`.)
 
 ### 2.5 Source-grep assertion
 
@@ -156,15 +160,18 @@ claim more than they check.
 
 ## 5. The gate: `cargo xtask check-test-quality`
 
-Runs over the same file scope as `check-literals` (crate `tests/` and
-`benches/` directories whole-file; crate `src/` files scanned for inline
-test scopes). Rules and implementation status:
+Runs whole-file over crate `tests/`, `benches/` and `src/` directories (the
+last is scanned whole-file, not only its inline test scopes), every
+`modules/core-modules/<module>/` tree (skipping `target/`), and `xtask/src/**`.
+`vendor/**` and `crates/*/test-guests/**` are excluded: the former is
+third-party upstream source, and the latter contains no `#[test]` fn or
+`#[cfg(test)]` module for a rule to judge. Rules and implementation status:
 
 | Rule | Detects | Legitimate form (waive) | Implemented |
 |---|---|---|---|
-| R1 | `assert!(true)`; `x == x` self-comparison | none — retire instead | yes (macro-path + token scan) |
+| R1 | `assert!(true)`; `x == x` self-comparison; `assert_eq!(P, P)` / `debug_assert_eq!` of one plain path | none — retire instead | yes (macro-path + token scan; argument parse for `assert_eq!`) |
 | R2 | `#[test] fn` with an empty body | none — retire instead | planned (first crate waves) |
-| R3 | bare-return guard on a fixture-lookup condition inside a `#[test]` fn | intentional env-gated skip (name the gate) | yes (guard conditions matching `exists`/`is_file`/`fixture`/`metadata`/`try_open`/`read_to_string`) |
+| R3 | `if` arm on a fixture-lookup condition inside a `#[test]` fn that ends in a bare `return` after at most print/log macros, or in a `continue` after at least one | intentional env-gated skip (name the gate) | yes (guard conditions matching `exists`/`is_file`/`fixture`/`metadata`/`try_open`/`read_to_string`) |
 | R4 | body ends in a bare `is_ok()`/`is_some()`/`let _ =` with no value assertion | compile witness (name the surface) | planned (review-guided until then) |
 | R5 | count literal compared against a same-test enumerated roster | documented wire-format pin (name the format) | planned (review-guided until then) |
 | R6 | same test-fn name twice in one file | none — one registration wins; keep the intentional one | yes (target-level duplicate registration is a wave review item) |
@@ -176,9 +183,18 @@ a right-hand ident preceded by `.` is a field access, not a self-comparison
 (`.object_id == object_id` compares a field to a local of the same name);
 absence-of-output guards in non-test helpers
 (`assert_no_bundle_written`'s `if !output.exists() { return; }`) are
-negative-path control flow — R3 fires only inside `#[test]` fns; and
+negative-path control flow — R3 fires only inside `#[test]` fns; a `continue`
+with no log is a directory-walk filter, not a skip; `let ... else`
+and `return Ok(())` skips are not detected and stay review-guided; and
 `std::thread::sleep` is an associated-function call (`Expr::Call` with a
 `...::sleep` path), never a method call.
+
+R7 stays review-guided: a predicate run over a value the test itself built is
+syntactically indistinguishable from a legitimate unit test of that predicate,
+so a rule would either false-positive on ordinary unit tests or become a name
+heuristic. `test-quality-remediation_17_gcode`'s feedrate negatives are the
+calibration case; the gap is recorded in the final §7 row rather than waived
+away.
 
 Waiver syntax (mirrors `docs/21_data_defaults_and_fixtures.md` §Waiver):
 
@@ -191,12 +207,11 @@ fn prelude_exports_all_types() { let _ = prelude::Everything; }
 A waiver must name the protected surface, contract, or gate. An empty reason is
 itself a violation.
 
-Modes: `cargo xtask check-test-quality --report` prints findings and exits 0;
-without `--report` it exits 1 on unwaived findings. The gate ships in report
-mode and `cargo xtask test` runs it in its preflight without blocking;
-**enforce mode is switched on by the remediation program's final wave**
-(ADR-0065) — flipping the `TEST_QUALITY_ENFORCED` constant in
-`xtask/src/test.rs`.
+Modes: `cargo xtask check-test-quality --report` prints findings and exits 0.
+Without `--report` the gate is in enforce mode (since the remediation program's
+row #28, ADR-0065): it exits 1 on unwaived findings, and `cargo xtask test` runs
+it as a blocking preflight. The single promotion point is
+`TEST_QUALITY_ENFORCED` in `xtask/src/check_test_quality.rs`.
 
 One failure report mode cannot downgrade: a scan that collects zero enforced
 files exits 1 in every mode (distinct error naming the workspace root). A

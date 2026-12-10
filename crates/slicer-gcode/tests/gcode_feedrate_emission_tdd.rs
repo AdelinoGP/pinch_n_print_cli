@@ -2,7 +2,7 @@
 
 //! TDD tests for packet 52 (TASK-153): per-role feedrate emission on the live G-code path.
 
-use slicer_gcode::{DefaultGCodeEmitter, GCodeEmitter};
+use slicer_gcode::{DefaultGCodeEmitter, DefaultGCodeSerializer, GCodeEmitter, GCodeSerializer};
 use slicer_ir::*;
 use slicer_sdk::test_support::fixtures::extrusion_path3d_base;
 use slicer_sdk::test_support::fixtures::print_entity_base;
@@ -209,36 +209,80 @@ fn module_supplied_f_wins() {
         },
         ..print_entity_base(ExtrusionRole::InnerWall)
     });
+    // 4321 mm/min matches no `FeedrateConfig::default()` speed times 60 (the
+    // default travel speed is 120 mm/s -> F7200), so an emitter that ignores the
+    // supplied value cannot produce it.
     layer.travel_moves.push(TravelMove {
         entity_id: 1,
         x: Some(10.0),
         y: Some(10.0),
-        f: Some(7200.0),
+        f: Some(4321.0),
         ..Default::default()
     });
 
     let emitter = DefaultGCodeEmitter::new("1.0".to_string());
     let gcode_ir = emitter.emit_gcode(&[layer]).unwrap();
 
-    let mut found_f = false;
-    for cmd in &gcode_ir.commands {
-        if let GCodeCommand::Move {
-            f: Some(f_val),
-            role: ExtrusionRole::Custom(s),
-            ..
-        } = cmd
-        {
-            if s == "Travel" {
-                assert_eq!(*f_val, 7200.0);
-                found_f = true;
+    let travel_fs = p189_f_values(&gcode_ir, &ExtrusionRole::Custom("Travel".to_string()));
+    assert_eq!(
+        travel_fs,
+        vec![4321.0f32],
+        "the module-supplied travel F must win over the configured travel speed"
+    );
+}
+
+/// At least two distinct `Move.f` bit patterns, and at least one `f > 600.0`
+/// (mm/min). Commands other than `Move` do not contribute.
+fn passes_distinct_feedrate_contract(ir: &GCodeIR) -> bool {
+    let mut feedrates = std::collections::HashSet::new();
+    let mut has_high_speed = false;
+    for cmd in &ir.commands {
+        if let GCodeCommand::Move { f: Some(f_val), .. } = cmd {
+            feedrates.insert(f_val.to_bits());
+            if *f_val > 600.0 {
+                has_high_speed = true;
             }
         }
     }
-    assert!(found_f, "F token not found on travel move");
+    feedrates.len() >= 2 && has_high_speed
 }
 
-#[test]
-fn distinct_feedrates_present() {
+/// Longest run of consecutive `Move`s with `f == None`. Commands other than
+/// `Move` neither extend nor break a run.
+fn max_moves_without_f(ir: &GCodeIR) -> usize {
+    let mut run = 0;
+    let mut longest = 0;
+    for cmd in &ir.commands {
+        if let GCodeCommand::Move { f, .. } = cmd {
+            run = if f.is_some() { 0 } else { run + 1 };
+            longest = longest.max(run);
+        }
+    }
+    longest
+}
+
+/// Corruption control: a copy of `ir` in which every `Move.f` is `None` and
+/// every other command is untouched.
+fn clear_move_feedrates(ir: &GCodeIR) -> GCodeIR {
+    let mut corrupted = ir.clone();
+    for cmd in &mut corrupted.commands {
+        if let GCodeCommand::Move { f, .. } = cmd {
+            *f = None;
+        }
+    }
+    corrupted
+}
+
+fn move_count(ir: &GCodeIR) -> usize {
+    ir.commands
+        .iter()
+        .filter(|cmd| matches!(cmd, GCodeCommand::Move { .. }))
+        .count()
+}
+
+/// One layer with an `OuterWall` and a `SparseInfill` entity, whose role
+/// speeds differ.
+fn distinct_feedrates_layer() -> LayerCollectionIR {
     let mut layer = LayerCollectionIR {
         global_layer_index: 0,
         z: 0.2,
@@ -316,77 +360,42 @@ fn distinct_feedrates_present() {
         ..print_entity_base(ExtrusionRole::SparseInfill)
     });
 
-    let emitter = DefaultGCodeEmitter::new("1.0".to_string());
-    let gcode_ir = emitter.emit_gcode(&[layer]).unwrap();
+    layer
+}
 
-    let mut feedrates = std::collections::HashSet::new();
-    let mut has_high_speed = false;
-    for cmd in &gcode_ir.commands {
-        if let GCodeCommand::Move { f: Some(f_val), .. } = cmd {
-            feedrates.insert(f_val.to_bits());
-            if *f_val > 600.0 {
-                has_high_speed = true;
-            }
-        }
-    }
+#[test]
+fn distinct_feedrates_present() {
+    let emitter = DefaultGCodeEmitter::new("1.0".to_string());
+    let gcode_ir = emitter.emit_gcode(&[distinct_feedrates_layer()]).unwrap();
+
     assert!(
-        feedrates.len() >= 2,
-        "Expected at least 2 distinct feedrates"
+        passes_distinct_feedrate_contract(&gcode_ir),
+        "Expected at least 2 distinct feedrates and at least one > 600 mm/min, got {:?}",
+        gcode_ir.commands
     );
-    assert!(
-        has_high_speed,
-        "Expected at least one feedrate > 600 mm/min"
-    );
+}
+
+/// Real emitter output for one `OuterWall` entity of 260 non-collinear points
+/// (a zigzag), with both simplification passes disabled.
+fn long_zigzag_gcode() -> GCodeIR {
+    let points = (0..260)
+        .map(|i| p189_point(i as f32, (i % 2) as f32))
+        .collect();
+    let layer = LayerCollectionIR {
+        global_layer_index: 0,
+        z: 0.2,
+        ordered_entities: vec![p189_entity(1, ExtrusionRole::OuterWall, points)],
+        ..Default::default()
+    };
+    DefaultGCodeEmitter::new_with_config("1.0".to_string(), FeedrateConfig::default())
+        .with_resolved_config(p189_no_simplification_config())
+        .emit_gcode(&[layer])
+        .unwrap()
 }
 
 #[test]
 fn f_token_within_200_lines() {
-    let mut layer = LayerCollectionIR {
-        global_layer_index: 0,
-        z: 0.2,
-        ordered_entities: vec![],
-        tool_changes: vec![],
-        z_hops: vec![],
-        annotations: vec![],
-        retracts: vec![],
-        travel_moves: vec![],
-        ..Default::default()
-    };
-
-    layer.ordered_entities.push(PrintEntity {
-        entity_id: 1,
-        path: ExtrusionPath3D {
-            points: vec![
-                Point3WithWidth {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 0.2,
-                    width: 0.4,
-                    flow_factor: 1.0,
-                    ..Default::default()
-                },
-                Point3WithWidth {
-                    x: 10.0,
-                    y: 0.0,
-                    z: 0.2,
-                    width: 0.4,
-                    flow_factor: 1.0,
-                    ..Default::default()
-                },
-            ],
-            ..extrusion_path3d_base(ExtrusionRole::OuterWall)
-        },
-        region_key: RegionKey {
-            region_id: 0,
-            global_layer_index: 0,
-            object_id: "obj".to_string(),
-            variant_chain: Vec::new(),
-        },
-        ..print_entity_base(ExtrusionRole::OuterWall)
-    });
-
-    let emitter = DefaultGCodeEmitter::new("1.0".to_string());
-    let gcode_ir = emitter.emit_gcode(&[layer]).unwrap();
+    let gcode_ir = long_zigzag_gcode();
 
     let mut move_count = 0;
     for cmd in &gcode_ir.commands {
@@ -395,76 +404,108 @@ fn f_token_within_200_lines() {
             move_count += 1;
         }
     }
-    assert!(move_count > 0);
-}
-
-#[test]
-fn rejects_only_retract_speed() {
-    // Negative AC: a regressed emit path produces print-Moves with f: None, so the
-    // only F-tokens in the textual G-code come from retracts (F25). The
-    // distinct_feedrates_present contract counts Move.f values; in this state the
-    // set has 0 entries, which is < 2, so the predicate correctly rejects.
-    let mut commands = Vec::new();
-    for _ in 0..10 {
-        commands.push(GCodeCommand::Move {
-            x: Some(0.0),
-            y: Some(0.0),
-            z: Some(0.2),
-            e: Some(0.1),
-            f: None,
-            role: ExtrusionRole::OuterWall,
-        });
-    }
-
-    let mut feedrates = std::collections::HashSet::new();
-    let mut has_high_speed = false;
-    for cmd in &commands {
-        if let GCodeCommand::Move { f: Some(f_val), .. } = cmd {
-            feedrates.insert(f_val.to_bits());
-            if *f_val > 600.0 {
-                has_high_speed = true;
-            }
-        }
-    }
     assert!(
-        feedrates.len() < 2 || !has_high_speed,
-        "Regression case (Moves with f: None, only F25 from retracts) must fail the distinct-F-set predicate"
+        move_count > 200,
+        "fixture must span a 200-Move window, got {move_count}"
     );
 }
 
-#[test]
-fn rejects_stale_f_window() {
-    // Negative AC: a regressed emit path emits a long run of print Moves with no
-    // F-token. The "F within preceding 200 lines" predicate must reject when the
-    // window exceeds 200.
-    let mut commands = Vec::new();
-    for _ in 0..250 {
-        commands.push(GCodeCommand::Move {
-            x: Some(0.0),
-            y: Some(0.0),
-            z: Some(0.2),
-            e: Some(0.1),
-            f: None,
-            role: ExtrusionRole::OuterWall,
-        });
-    }
-
-    let mut moves_since_last_f: usize = 0;
-    let mut max_window: usize = 0;
-    for cmd in &commands {
-        if let GCodeCommand::Move { f, .. } = cmd {
-            if f.is_some() {
-                moves_since_last_f = 0;
-            } else {
-                moves_since_last_f += 1;
-            }
-            max_window = max_window.max(moves_since_last_f);
+/// `(Retract speeds, Unretract speeds)` of `ir`, in command order.
+fn retraction_speeds(ir: &GCodeIR) -> (Vec<f32>, Vec<f32>) {
+    let mut retracts = Vec::new();
+    let mut unretracts = Vec::new();
+    for cmd in &ir.commands {
+        match cmd {
+            GCodeCommand::Retract { speed, .. } => retracts.push(*speed),
+            GCodeCommand::Unretract { speed, .. } => unretracts.push(*speed),
+            _ => {}
         }
     }
+    (retracts, unretracts)
+}
+
+/// Negative control for `distinct_feedrates_present`: output whose only speeds
+/// are on `Retract`/`Unretract` commands (every `Move.f` dropped) must fail the
+/// distinct-feedrate predicate.
+#[test]
+fn rejects_only_retract_speed() {
+    // A retract/unretract pair after each entity. Each command kind carries two
+    // distinct speeds (40 and 30 mm/s), so a predicate that also counted either kind alone would
+    // still see two distinct high speeds on the corrupted IR.
+    let retraction = |after_entity_index: u32, speed: f32, is_unretract: bool| TravelRetract {
+        after_entity_index,
+        length: 0.8,
+        speed,
+        is_unretract,
+        ..Default::default()
+    };
+    let mut layer = distinct_feedrates_layer();
+    layer.retracts = vec![
+        retraction(0, 40.0, false),
+        retraction(0, 30.0, true),
+        retraction(1, 30.0, false),
+        retraction(1, 40.0, true),
+    ];
+
+    let emitter = DefaultGCodeEmitter::new("1.0".to_string());
+    let gcode_ir = emitter.emit_gcode(&[layer]).unwrap();
+    // Pins the shape the control needs, not the values: the conversion belongs to
+    // `entity_retract_speed_is_converted_to_mm_per_minute`.
+    let emitted_speeds = retraction_speeds(&gcode_ir);
+    for speeds in [&emitted_speeds.0, &emitted_speeds.1] {
+        assert!(
+            matches!(speeds[..], [a, b] if a != b && a > 600.0 && b > 600.0),
+            "each command kind must carry two distinct speeds above 600, got {speeds:?}"
+        );
+    }
     assert!(
-        max_window > 200,
-        "Stale-F-window predicate should detect a > 200-move gap; saw max window of {}",
-        max_window
+        passes_distinct_feedrate_contract(&gcode_ir),
+        "real emitter output must pass before corruption: {:?}",
+        gcode_ir.commands
+    );
+
+    let corrupted = clear_move_feedrates(&gcode_ir);
+    assert_eq!(
+        retraction_speeds(&corrupted),
+        emitted_speeds,
+        "corruption must leave the retract speeds in place"
+    );
+
+    assert!(move_count(&gcode_ir) > 0, "emitter must produce Moves");
+    assert_eq!(
+        move_count(&corrupted),
+        move_count(&gcode_ir),
+        "corruption must only clear F, not add or drop Moves"
+    );
+    assert!(
+        !passes_distinct_feedrate_contract(&corrupted),
+        "Moves with f: None must fail the distinct-feedrate predicate"
+    );
+}
+
+/// Negative control for the stale-F window: real output of a long entity
+/// carries F on every `Move`; with the F-tokens cleared the run without F must
+/// exceed 200 `Move`s and be detected.
+#[test]
+fn rejects_stale_f_window() {
+    let gcode_ir = long_zigzag_gcode();
+
+    assert!(
+        move_count(&gcode_ir) > 200,
+        "fixture must emit more than 200 Moves, got {}",
+        move_count(&gcode_ir)
+    );
+    assert_eq!(
+        max_moves_without_f(&gcode_ir),
+        0,
+        "real emitter output must carry F on every Move"
+    );
+
+    let corrupted = clear_move_feedrates(&gcode_ir);
+    let window = max_moves_without_f(&corrupted);
+    assert!(
+        window > 200,
+        "stale-F-window predicate should detect a > 200-move gap; saw max window of {window}"
     );
 }
 
@@ -1147,4 +1188,40 @@ fn first_layer_volumetric_e_uses_configured_initial_layer_print_height() {
         2.0 * expected_e
     );
     assert_eq!(height_comment.as_deref(), Some(";HEIGHT:0.1"));
+}
+
+/// `TravelRetract.speed` is mm/s and G-code `F` is mm/min. Canonical
+/// `Extruder::retract_speed` rounds to whole mm/s (`Extruder.cpp`), and
+/// `GCodeWriter::_retract` / `GCodeWriter::unretract` (`GCodeWriter.cpp`)
+/// multiply by 60.
+#[test]
+fn entity_retract_speed_is_converted_to_mm_per_minute() {
+    let retraction = |after_entity_index: u32, speed: f32, is_unretract: bool| TravelRetract {
+        after_entity_index,
+        length: 0.8,
+        speed,
+        is_unretract,
+        ..Default::default()
+    };
+    let mut layer = distinct_feedrates_layer();
+    layer.retracts = vec![
+        retraction(0, 30.0, false),
+        retraction(0, 30.0, true),
+        retraction(1, 40.6, false),
+        retraction(1, 25.4, true),
+    ];
+
+    let emitter = DefaultGCodeEmitter::new("1.0".to_string());
+    let gcode_ir = emitter.emit_gcode(&[layer]).unwrap();
+
+    assert_eq!(
+        retraction_speeds(&gcode_ir),
+        (vec![1800.0f32, 2460.0], vec![1800.0f32, 1500.0]),
+    );
+    let text = DefaultGCodeSerializer::new()
+        .serialize_gcode(&gcode_ir)
+        .unwrap();
+    for line in ["G1 E-0.80000 F1800", "G1 E0.80000 F1800"] {
+        assert!(text.lines().any(|l| l == line), "missing {line:?}:\n{text}");
+    }
 }

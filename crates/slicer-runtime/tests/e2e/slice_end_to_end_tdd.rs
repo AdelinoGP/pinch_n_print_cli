@@ -6,8 +6,8 @@
 //!
 //! This file hosts two tiers of tests:
 //!
-//! 1. **Smoke / diagnosability guards** â€” `benchy_e2e_real_pipeline_*`,
-//!    `benchy_e2e_module_discovery_*`, `slice_e2e_is_deterministic`,
+//! 1. **Smoke / diagnosability guards** â€” `slice_e2e_real_pipeline_produces_gcode`,
+//!    `slice_e2e_is_deterministic`, and
 //!    `slice_e2e_against_real_core_modules_is_diagnosable`. These
 //!    prove the production entry path (binary CLI â†’
 //!    `load_live_modules_for_plan` â†’ `build_live_execution_plan` â†’
@@ -17,9 +17,12 @@
 //!    so an empty file fails as a structural regression in the pipeline
 //!    wiring itself.
 //!
-//! 2. **MVP content gate** â€” `benchy_mvp_gcode_has_real_extrusion_content`
-//!    and `slice_mvp_content_is_deterministic`. These are the
-//!    concrete acceptance test for MVP: they run the real binary
+//! 2. **MVP content gate** â€” the `wedge_mvp_*` family
+//!    (`wedge_mvp_gcode_has_extrusion_moves`,
+//!    `wedge_mvp_layer_z_is_monotonic_with_two_distinct_layers`,
+//!    `wedge_mvp_layer_count_in_bounds`,
+//!    `wedge_mvp_produces_full_height_layer_progression`). These are the
+//!    concrete acceptance tests for MVP: they run the real binary
 //!    against the real Benchy STL and the real `modules/core-modules/`
 //!    tree, and assert that the emitted G-code contains real printable
 //!    content (non-zero extrusion moves, multi-layer Z progression,
@@ -79,8 +82,9 @@ fn assert_path_exists(p: &Path, label: &str) {
 // ---------------------------------------------------------------------------
 
 /// Smoke guard: the real binary, real model and real core modules
-/// writes a real `.gcode` file. Tolerates empty output (zero layers)
-/// â€” this tier only fails on structural regressions.
+/// writes a real `.gcode` file. Fails on an empty output file; it does not
+/// require every printable feature, so this tier stays a structural guard.
+// KEEP-review (runtime-reg-merges): CLI smoke survivor — the real core-module pipeline must produce G-code and report its output as written.
 #[test]
 fn slice_e2e_real_pipeline_produces_gcode() {
     let model = fixture_stl();
@@ -113,31 +117,6 @@ fn slice_e2e_real_pipeline_produces_gcode() {
         first.starts_with(';') || first.starts_with('G') || first.starts_with('M'),
         "first G-code line should be a header comment or G/M command, got: {first:?}"
     );
-}
-
-/// Regression guard: the real production entry path must actually
-/// load modules from `--module-dir`. Either the run succeeds or the
-/// failure is diagnosable on stderr â€” never a silent exit.
-#[test]
-fn slice_e2e_module_discovery_runs_on_live_path() {
-    let model = fixture_stl();
-    assert_path_exists(&model, "model STL");
-
-    let cached = crate::common::slicer_cache::cached_run(
-        &model,
-        crate::common::slicer_cache::ModuleDirKind::CoreModules,
-        None,
-    );
-    let outcome = crate::common::slicer_cache::expect_outcome(&cached);
-    let stderr = outcome.stderr.as_str();
-
-    if !outcome.success {
-        assert!(
-            !stderr.trim().is_empty(),
-            "pipeline failure must produce diagnosable stderr output"
-        );
-        panic!("slice_e2e_module_discovery_runs_on_live_path expected success; stderr:\n{stderr}");
-    }
 }
 
 /// Determinism guard: two identical invocations with core modules
@@ -207,8 +186,8 @@ fn slice_e2e_against_real_core_modules_is_diagnosable() {
     // Regression guard: the canonical Benchy-path core modules must NOT
     // revert to placeholder .wasm. This loop is intentionally scoped to
     // the modules that must produce or preserve printable Benchy-path
-    // content; prepass-component routing is covered by the dedicated
-    // guards below.
+    // content; artifact-level component validity is checked by
+    // `canonical_core_module_artifacts_are_real_components` below.
     for canonical in [
         "classic-perimeters",
         "rectilinear-infill",
@@ -330,16 +309,16 @@ fn layer_type_markers(gcode: &str, z_target: f32) -> Vec<String> {
 /// the current upstream blocker in its message. Staged progression:
 ///   - closed (blocker #1): `Layer::Perimeters` / `Layer::Infill` /
 ///     `Layer::PathOptimization` core-module `.wasm` were 8-byte
-///     placeholder stubs. This gate now explicitly rejects regression
-///     back to that state by checking stderr for the placeholder
-///     skip warning on the canonical Benchy-path modules.
+///     placeholder stubs. That regression is guarded at the artifact level by
+///     `canonical_core_module_artifacts_are_real_components` and on stderr by
+///     `slice_e2e_against_real_core_modules_is_diagnosable`.
 ///   - closed (blocker #2): `#[slicer_module]` layer-world resource
 ///     deep copy was missing (2026-04-14 audit; macro update).
 ///   - current blocker: downstream output-validation failures. Gate
 ///     fails loudly with the real stderr so the next agent can act on
 ///     the evolved failure mode.
 // Shared cached run for the default Benchy invocation (CoreModules,
-// no config) that backs all `benchy_mvp_*` split tests below.
+// no config) that backs the default-slice content tests below.
 fn mvp_default_outcome() -> std::sync::Arc<
     Result<crate::common::slicer_cache::RunOutcome, crate::common::slicer_cache::RunError>,
 > {
@@ -354,62 +333,9 @@ fn mvp_default_outcome() -> std::sync::Arc<
     )
 }
 
-/// MVP regression guard for blocker #1: canonical Benchy-path modules
-/// must not appear in the placeholder-skip warnings. Detects "empty
-/// G-code from placeholder .wasm" silently returning.
-#[test]
-fn slice_mvp_no_canonical_placeholder_regression() {
-    let cached = mvp_default_outcome();
-    let outcome = crate::common::slicer_cache::expect_outcome(&cached);
-    let stderr = outcome.stderr.as_str();
-
-    for canonical in [
-        "classic-perimeters",
-        "rectilinear-infill",
-        "traditional-support",
-        "layer-planner-default",
-    ] {
-        let regressed = stderr.contains(&format!("{canonical}/{canonical}.wasm: companion .wasm"))
-            && stderr.contains("placeholder");
-        assert!(
-            !regressed,
-            "MVP blocker #1 regression: canonical Benchy-path module \
-             '{canonical}' has reverted to a placeholder .wasm binary. \
-             Rebuild via `cargo xtask build-guests`. \
-             Stderr tail:\n{}",
-            stderr
-                .lines()
-                .rev()
-                .take(8)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-    }
-}
-
-/// MVP run must exit zero and write the `--output` file.
-#[test]
-fn slice_mvp_run_succeeds_and_writes_output() {
-    let cached = mvp_default_outcome();
-    let outcome = crate::common::slicer_cache::expect_outcome(&cached);
-    let stderr = outcome.stderr.as_str();
-    assert!(
-        outcome.success,
-        "pnp_cli exited non-zero for Benchy MVP run. Blocker #1 is \
-         closed (real component binaries built); this is the next \
-         downstream-content failure. Stderr:\n{stderr}"
-    );
-    assert!(
-        outcome.output_written,
-        "--output file must be written; stderr:\n{stderr}"
-    );
-}
-
 /// MVP G-code must contain real `G1 ... E` extrusion moves, not just
 /// header/footer.
+// KEEP-review (runtime-reg-merges): CLI smoke survivor — the default wedge slice emits real extrusion moves through the live path.
 #[test]
 fn wedge_mvp_gcode_has_extrusion_moves() {
     let cached = mvp_default_outcome();
@@ -853,50 +779,6 @@ fn wedge_mvp_layer_count_in_bounds() {
         "MVP blocker: Benchy produced {} distinct layer Zs, which is far \
          above any sane preset â€” likely a layer-plan or finalization bug.",
         zs.len()
-    );
-}
-
-/// **MVP determinism gate.** Two invocations on the real Benchy STL
-/// against the real core-modules tree must produce byte-identical
-/// output. Paired with the content gate so that when the content
-/// assertions pass we also know the content is reproducible.
-///
-/// Expected to pass in isolation today (current output is
-/// deterministically empty); becomes meaningful once the content
-/// gate starts producing real G-code.
-#[test]
-fn slice_mvp_content_is_deterministic() {
-    let model = fixture_stl();
-    let modules_root = core_modules_dir();
-    assert_path_exists(&model, "Benchy STL");
-    assert_path_exists(&modules_root, "core-modules directory");
-    let modules = vec![modules_root];
-
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let out_a = tmp.path().join("mvp_a.gcode");
-    let out_b = tmp.path().join("mvp_b.gcode");
-
-    let ra = crate::common::slicer_cache::run_pnp_cli_uncached(&model, &modules, &out_a, None);
-    let rb = crate::common::slicer_cache::run_pnp_cli_uncached(&model, &modules, &out_b, None);
-
-    // Determinism holds whether the pipeline currently succeeds or
-    // fails â€” both runs must reach the same conclusion byte-for-byte.
-    // This protects against flaky failures across the staged blocker
-    // landings without waiting for the MVP gate to reach green.
-    assert_eq!(
-        ra.status.success(),
-        rb.status.success(),
-        "runs must agree on success/failure. A stderr:\n{}\n\nB stderr:\n{}",
-        String::from_utf8_lossy(&ra.stderr),
-        String::from_utf8_lossy(&rb.stderr),
-    );
-
-    let a = std::fs::read(&out_a).unwrap_or_default();
-    let b = std::fs::read(&out_b).unwrap_or_default();
-    assert_eq!(
-        a, b,
-        "two real Benchy runs over the same mesh + core-modules must produce \
-         byte-identical G-code output"
     );
 }
 
@@ -1525,21 +1407,6 @@ fn canonical_core_module_artifacts_are_real_components() {
     );
 }
 
-/// Regression guard: every documented prepass stage is now routed.
-///
-/// `PrePass::PaintSegmentation` (Step C, 2026-04-15) is a real
-/// component — no prepass stage should be left at the documented
-/// 8-byte placeholder anymore. If future work splits out a new
-/// prepass stage, this test is the first place that should catch the
-/// regression.
-#[test]
-fn no_un_routed_prepass_modules_remain() {
-    // Intentionally empty: all historically un-routed prepass stages
-    // are now real components. Kept as a name-stable anchor so the
-    // future addition of a new prepass stage can be checked against
-    // the documented skip path here (docs/07 Known Deviations Â§TASK-109).
-}
-
 // paint_segmentation_host_fallback_returns_empty_for_unpainted_mesh: deleted in
 // packet 95 closure (Run #6) — exact duplicate of the live AC-N2 test
 // `paint_segmentation_skip_when_no_paint_or_no_opted_in_semantic` in the
@@ -1681,64 +1548,12 @@ fn wedge_gcode_contains_top_and_bottom_surface_evidence() {
     );
 }
 
-/// AC-FE3: benchy_gcode_contains_balanced_retract_and_unretract_pairs
+/// AC-FE3: default Gcode-mode retract/unretract feature evidence.
 ///
 /// Retract count > 0, unretract count > 0, and the two counts are exactly
 /// equal. Imbalanced retract/unretract counts indicate a G-code
 /// serialization bug where a filament transition is leaking across
 /// feature boundaries.
-/// Default Gcode-mode retract sequences: `G1 E-{len} F{speed}` lines
-/// must be present at least once.
-#[test]
-fn wedge_default_emits_retract_commands() {
-    let cached = mvp_default_outcome();
-    let outcome = crate::common::slicer_cache::expect_outcome(&cached);
-    let stderr = outcome.stderr.as_str();
-    assert!(
-        outcome.success,
-        "pnp_cli must succeed for retract/unretract feature-evidence. \
-         Stderr:\n{stderr}"
-    );
-    let gcode = outcome.gcode.as_str();
-
-    let retract_count = gcode.lines().filter(|l| l.starts_with("G1 E-")).count();
-    assert!(
-        retract_count > 0,
-        "feature-evidence: no `G1 E-<len> F<speed>` retract commands found \
-         under default (Gcode-mode) config. The live path may not be emitting \
-         retract sequences. G-code preview:\n{}",
-        preview(gcode, 30)
-    );
-}
-
-/// Default Gcode-mode unretract sequences: `G1 E{positive} F{speed}`
-/// lines must be present at least once.
-#[test]
-fn wedge_default_emits_unretract_commands() {
-    let cached = mvp_default_outcome();
-    let outcome = crate::common::slicer_cache::expect_outcome(&cached);
-    assert!(outcome.success, "pnp_cli must succeed");
-    let gcode = outcome.gcode.as_str();
-
-    let unretract_count = gcode
-        .lines()
-        .filter(|l| {
-            let t = l.trim_start();
-            t.starts_with("G1 E") && !t.starts_with("G1 E-") && t.contains(" F")
-        })
-        .count();
-    assert!(
-        unretract_count > 0,
-        "feature-evidence: no `G1 E<len> F<speed>` unretract commands found \
-         under default (Gcode-mode) config. The live path may not be emitting \
-         unretract sequences after material transitions. G-code preview:\n{}",
-        preview(gcode, 30)
-    );
-}
-
-/// Retract and unretract counts must be exactly equal under the
-/// default Gcode-mode config â€” an imbalance means a filament
-/// transition is leaking across feature boundaries.
 #[test]
 fn wedge_default_retract_unretract_counts_are_equal() {
     let cached = mvp_default_outcome();
@@ -1754,6 +1569,20 @@ fn wedge_default_retract_unretract_counts_are_equal() {
             t.starts_with("G1 E") && !t.starts_with("G1 E-") && t.contains(" F")
         })
         .count();
+    assert!(
+        retract_count > 0,
+        "feature-evidence: no `G1 E-<len> F<speed>` retract commands found \
+         under default (Gcode-mode) config. The live path may not be emitting \
+         retract sequences. G-code preview:\n{}",
+        preview(gcode, 30)
+    );
+    assert!(
+        unretract_count > 0,
+        "feature-evidence: no `G1 E<len> F<speed>` unretract commands found \
+         under default (Gcode-mode) config. The live path may not be emitting \
+         unretract sequences after material transitions. G-code preview:\n{}",
+        preview(gcode, 30)
+    );
     assert_eq!(
         retract_count,
         unretract_count,
@@ -1795,7 +1624,7 @@ fn wedge_default_does_not_emit_firmware_retraction_opcodes() {
 
 /// AC-2 (packet 34): firmware-retraction E2E
 ///
-/// Same Benchy fixture as `benchy_gcode_contains_balanced_retract_and_unretract_pairs`,
+/// Same Benchy fixture as `wedge_default_retract_unretract_counts_are_equal`,
 /// but overrides the path-optimization-default module's `retract_mode`
 /// config field to `"firmware"`. Asserts:
 ///
@@ -2427,6 +2256,7 @@ fn wedge_user_top_shell_layers_propagates_through_binary() {
 ///   - process exits non-zero
 ///   - the `--output` file is NOT written
 ///   - stderr contains the literal substrings `top_shell_layers` and `expected Int`
+// KEEP-review (runtime-reg-merges): CLI smoke survivor — the CLI still rejects a string top_shell_layers with a diagnostic naming the field.
 #[test]
 fn cli_rejects_top_shell_layers_string() {
     let model = fixture_stl();
@@ -2466,44 +2296,6 @@ fn cli_rejects_top_shell_layers_string() {
         stderr.contains("expected Int"),
         "NC-2 FAILED: stderr must contain the literal `expected Int` variant substring. \
          Actual stderr:\n{stderr}"
-    );
-}
-
-/// AC-11 (packet 36-rev1): wedge_gcode_contains_exact_bridge_infill_marker
-///
-/// Runs slicer on Benchy STL with default config.
-/// Asserts output G-code contains at least one line equal to `;TYPE:Bridge`
-/// (exact trimmed match), confirming the bridge infill pipeline is wired end-to-end.
-#[test]
-fn wedge_gcode_contains_exact_bridge_infill_marker() {
-    let model = fixture_stl();
-    let modules = core_modules_dir();
-    assert_path_exists(&model, "Benchy STL");
-    assert_path_exists(&modules, "core-modules directory");
-
-    let cached = crate::common::slicer_cache::cached_run(
-        &model,
-        crate::common::slicer_cache::ModuleDirKind::CoreModules,
-        None,
-    );
-    let outcome = crate::common::slicer_cache::expect_outcome(&cached);
-
-    let stderr = outcome.stderr.as_str();
-    assert!(
-        outcome.success,
-        "pnp_cli must succeed for bridge infill evidence gate. Stderr:\n{stderr}"
-    );
-    assert!(outcome.output_written, "--output file must be written");
-
-    let gcode = outcome.gcode.as_str();
-
-    let has_bridge = gcode.lines().any(|l| l.trim() == ";TYPE:Bridge");
-    assert!(
-        has_bridge,
-        "AC-11 FAILED: G-code must contain a line exactly equal to `;TYPE:Bridge`. \
-         Bridge detection or rectilinear-infill emission may not be wired. \
-         G-code preview:\n{}",
-        preview(gcode, 30)
     );
 }
 
@@ -2760,10 +2552,11 @@ fn wedge_top_surface_precedes_ironing() {
 #[test]
 fn path_optimization_markers_appear_in_wedge_gcode() {
     let model = fixture_stl();
-    if !model.exists() {
-        eprintln!("SKIP: benchy fixture missing");
-        return;
-    }
+    assert!(
+        model.exists(),
+        "benchy fixture missing: {}",
+        model.display()
+    );
 
     let cached = crate::common::slicer_cache::cached_run(
         &model,

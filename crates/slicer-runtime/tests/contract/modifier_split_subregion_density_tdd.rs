@@ -16,6 +16,7 @@ use slicer_ir::{
     ConfigValue, ConfigView, ExPolygon, GlobalLayer, PerimeterIR, PerimeterRegion, Point2, Polygon,
     RegionKey, RegionMapIR, RegionPlan, ResolvedConfig, SemVer, SliceIR, SlicedRegion,
     CURRENT_PERIMETER_IR_SCHEMA_VERSION, CURRENT_SLICE_IR_SCHEMA_VERSION,
+    MODIFIER_FOOTPRINT_REGION_ID,
 };
 use slicer_runtime::blackboard::LayerArena;
 use slicer_runtime::manifest::LoadedModuleBuilder;
@@ -142,8 +143,6 @@ fn square(x0: f32, y0: f32, x1: f32, y1: f32) -> ExPolygon {
         holes: vec![],
     }
 }
-
-const MODIFIER_FOOTPRINT_REGION_ID: u64 = u64::MAX;
 
 fn base_region(object_id: &str, footprint: ExPolygon) -> SlicedRegion {
     SlicedRegion {

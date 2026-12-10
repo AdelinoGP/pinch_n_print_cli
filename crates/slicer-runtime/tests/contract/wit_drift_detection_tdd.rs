@@ -25,6 +25,20 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
+/// Every `STAGES` row that carries a per-stage WIT package. The rosters below
+/// derive from this, so a newly registered stage cannot be silently skipped.
+fn wit_backed_stages() -> Vec<&'static slicer_schema::StageSpec> {
+    let rows: Vec<_> = slicer_schema::STAGES
+        .iter()
+        .filter(|stage| !stage.wit_dir.is_empty())
+        .collect();
+    assert!(
+        !rows.is_empty(),
+        "slicer_schema::STAGES has no row with a per-stage WIT package"
+    );
+    rows
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Macro WIT source verification
 // ─────────────────────────────────────────────────────────────────────────────
@@ -58,26 +72,10 @@ fn macro_uses_canonical_dep_includes() {
 #[test]
 fn macro_stage_package_names_are_canonical() {
     let root = workspace_root();
-    let canonical_packages = [
-        "layer-slice-postprocess",
-        "layer-perimeters",
-        "layer-perimeters-postprocess",
-        "layer-infill",
-        "layer-infill-postprocess",
-        "layer-support",
-        "layer-support-postprocess",
-        "layer-path-optimization",
-        "prepass-mesh-analysis",
-        "prepass-layer-planning",
-        "prepass-seam-planning",
-        "prepass-support-geometry",
-        "finalization-layer-finalization",
-        "postpass-gcode-postprocess",
-        "postpass-text-postprocess",
-    ];
     let lib_rs = macro_lib_rs_content();
     let normalized: String = lib_rs.chars().filter(|c| !c.is_whitespace()).collect();
-    for slug in canonical_packages {
+    for stage in wit_backed_stages() {
+        let slug = stage.wit_dir;
         let path = root.join(format!("crates/slicer-schema/wit/deps/{slug}/{slug}.wit"));
         let content = fs::read_to_string(&path)
             .unwrap_or_else(|_| panic!("read canonical stage package {slug}.wit"));
@@ -112,8 +110,8 @@ fn macro_stage_package_names_are_canonical() {
 // Host WIT source verification
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Verifies that the host's bindgen! blocks reference all 15 canonical stage
-/// worlds through the shared WIT path.
+/// Verifies that the host's bindgen! blocks reference every WIT-backed stage
+/// world through the shared WIT path.
 #[test]
 fn host_bindgen_uses_canonical_stage_package_names() {
     let wit_host_rs = host_wit_host_rs_content();
@@ -125,31 +123,10 @@ fn host_bindgen_uses_canonical_stage_package_names() {
         "host bindgen! must use canonical path '../slicer-schema/wit'"
     );
 
-    let canonical_stage_refs = [
-        r#"world: "slicer:layer-slice-postprocess/slice-postprocess-module""#,
-        r#"world: "slicer:layer-perimeters/perimeters-module""#,
-        r#"world: "slicer:layer-perimeters-postprocess/perimeters-postprocess-module""#,
-        r#"world: "slicer:layer-infill/infill-module""#,
-        r#"world: "slicer:layer-infill-postprocess/infill-postprocess-module""#,
-        r#"world: "slicer:layer-support/support-module""#,
-        r#"world: "slicer:layer-support-postprocess/support-postprocess-module""#,
-        r#"world: "slicer:layer-path-optimization/path-optimization-module""#,
-        r#"world: "slicer:prepass-mesh-analysis/mesh-analysis-module""#,
-        r#"world: "slicer:prepass-layer-planning/layer-planning-module""#,
-        r#"world: "slicer:prepass-seam-planning/seam-planning-module""#,
-        r#"world: "slicer:prepass-support-geometry/support-geometry-module""#,
-        r#"world: "slicer:finalization-layer-finalization/layer-finalization-module""#,
-        r#"world: "slicer:postpass-gcode-postprocess/gcode-postprocess-module""#,
-        r#"world: "slicer:postpass-text-postprocess/text-postprocess-module""#,
-    ];
-    assert_eq!(
-        canonical_stage_refs.len(),
-        15,
-        "the host guard must enumerate all 15 stage worlds"
-    );
-    for canonical in canonical_stage_refs {
+    for stage in wit_backed_stages() {
+        let canonical = format!(r#"world: "slicer:{}/{}""#, stage.wit_dir, stage.wit_world);
         assert!(
-            wit_host_rs.contains(canonical),
+            wit_host_rs.contains(&canonical),
             "host bindgen! must reference canonical stage world '{canonical}'"
         );
     }
@@ -196,30 +173,13 @@ fn host_bindgen_with_keys_use_canonical_stage_names() {
 // Disk canonical file existence verification
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Verifies that all 15 canonical stage-package WIT files exist on disk.
+/// Verifies that every WIT-backed stage has its canonical package file on disk.
 // Guards against canonical-file edits (single-source, post-packet-72); producer divergence is architecturally impossible.
 #[test]
 fn canonical_stage_package_files_exist_on_disk() {
     let root = workspace_root();
-    let stage_slugs = [
-        "layer-slice-postprocess",
-        "layer-perimeters",
-        "layer-perimeters-postprocess",
-        "layer-infill",
-        "layer-infill-postprocess",
-        "layer-support",
-        "layer-support-postprocess",
-        "layer-path-optimization",
-        "prepass-mesh-analysis",
-        "prepass-layer-planning",
-        "prepass-seam-planning",
-        "prepass-support-geometry",
-        "finalization-layer-finalization",
-        "postpass-gcode-postprocess",
-        "postpass-text-postprocess",
-    ];
-    assert_eq!(stage_slugs.len(), 15);
-    for stage_slug in stage_slugs {
+    for stage in wit_backed_stages() {
+        let stage_slug = stage.wit_dir;
         let path = root.join(format!(
             "crates/slicer-schema/wit/deps/{stage_slug}/{stage_slug}.wit"
         ));
@@ -868,7 +828,7 @@ fn every_stage_package_major_is_at_least_one() {
         };
         let path = entry.path();
         // We only inspect the per-stage package directories (the ones
-        // whose name matches the `wit_dir` of a migrated stage). The flat
+        // whose name matches the `wit_dir` of a packaged stage). The flat
         // shared dep files (`common.wit`, `config.wit`, etc.) are
         // unversioned on purpose (packet 163 §"The unit is the package,
         // not the interface"); skipping them is by design.

@@ -1,20 +1,16 @@
-//! TDD anchoring tests for Packet 42 — paint-region transport widening (SDK side).
+//! Anchoring tests for Packet 42 — paint-region transport widening (SDK side).
 //!
-//! Module layout:
-//!   - `doc_grep_tests`    — file-string-grep tests; no new types needed; compile NOW.
-//!   - `transport_round_trip_tests` — tests that reference `ExPolygonView`,
-//!     `PaintValueInput`, and the widened `push_paint_region` signature.
-//!
-//! The round-trip module is gated behind `#[cfg(feature = "transport_widened")]`
-//! so the grep tests compile and run even when the new types don't exist yet.
-//! The compile failure on `--features transport_widened` IS the RED state.
-//! The `doc_grep_tests` module runs without any feature flag.
+//! Both modules compile and run unconditionally:
+//!   - `doc_grep_tests` — file-string-grep tests.
+//!   - `transport_round_trip_tests` — tests that use `ExPolygonView`,
+//!     `PaintValueInput`, and the widened `push_paint_region` signature, all of
+//!     which exist in `slicer_sdk::prepass_builders`.
 
 // ── doc_grep_tests ────────────────────────────────────────────────────────────
 mod doc_grep_tests {
-    /// AC-3 (file-grep): `contour_points` field and parameter must be fully
-    /// removed from `prepass_builders.rs` before this test goes green.
-    /// RED state until Step 3 removes the field.
+    /// AC-3 (file-grep): the `contour_points` field and parameter must stay
+    /// absent from `prepass_builders.rs`.
+    // test-quality: migration guard — pins absence of the removed contour_points field/parameter in crates/slicer-sdk/src/prepass_builders.rs until a compile-fail harness exists (docs/22 §2.5 use (a))
     #[test]
     fn contour_points_api_is_fully_removed() {
         let manifest_dir = env!("CARGO_MANIFEST_DIR");
@@ -31,52 +27,47 @@ mod doc_grep_tests {
 
 // ── transport_round_trip_tests ─────────────────────────────────────────────────
 //
-// Gated behind `#[cfg(feature = "transport_widened")]` to prevent compile failure
-// from blocking the doc_grep_tests above.
+// Compiles and runs unconditionally with the default features.
 //
-// These tests reference types that DO NOT EXIST YET:
+// These tests use types that exist in `slicer_sdk::prepass_builders`:
 //   - `slicer_sdk::prepass_builders::ExPolygonView`
 //   - `slicer_sdk::prepass_builders::PaintValueInput`
 //   - the widened `PaintSegmentationOutput::push_paint_region` signature
-//
-// To exercise RED state: `cargo test -p slicer-sdk --test paint_region_transport_widening_tdd
-//   --features slicer-sdk/transport_widened`
-// (will fail to compile until Step 3 adds the types)
 
 mod transport_round_trip_tests {
     use slicer_sdk::prepass_builders::{ExPolygonView, PaintSegmentationOutput, PaintValueInput};
 
     // ── AC-1 ─────────────────────────────────────────────────────────────────
-    /// `PaintRegionEntry` must carry `polygons: Vec<ExPolygonView>` where
+    /// `PaintRegionEntry` carries `polygons: Vec<ExPolygonView>` where
     /// `ExPolygonView` has `pub contour: Vec<[f64;2]>` and
     /// `pub holes: Vec<Vec<[f64;2]>>`.
-    ///
-    /// Compile-fail ("cannot find type `ExPolygonView`") is the RED state.
     #[test]
     fn sdk_paint_region_entry_carries_expolygon_view() {
-        use slicer_sdk::prepass_builders::PaintRegionEntry;
-
         let poly = ExPolygonView {
-            contour: vec![[0.0_f64, 0.0_f64]],
+            contour: vec![[0.0, 0.0], [10.0, 0.0], [5.0, 10.0]],
             holes: vec![],
         };
-        // exhaustive: transport round-trip pins every PaintRegionEntry field
-        let entry = PaintRegionEntry {
-            layer_index: 0,
-            semantic: "material".to_string(),
-            object_id: "o1".to_string(),
-            value: PaintValueInput::ToolIndex(1),
-            paint_order: 0,
-            polygons: vec![poly],
-        };
-        assert_eq!(entry.polygons[0].contour.len(), 1);
+        let mut builder = PaintSegmentationOutput::new();
+        builder.push_paint_region(
+            3,
+            "material".to_string(),
+            "o1".to_string(),
+            7,
+            PaintValueInput::ToolIndex(1),
+            vec![poly.clone()],
+        );
+        let entry = &builder.regions()[0];
+        assert_eq!(entry.layer_index, 3);
+        assert_eq!(entry.semantic, "material");
+        assert_eq!(entry.object_id, "o1");
+        assert_eq!(entry.paint_order, 7);
+        assert_eq!(entry.value, PaintValueInput::ToolIndex(1));
+        assert_eq!(entry.polygons, vec![poly]);
     }
 
     // ── AC-2 ─────────────────────────────────────────────────────────────────
-    /// `PaintSegmentationOutput::push_paint_region` must accept
+    /// `PaintSegmentationOutput::push_paint_region` accepts
     /// `polygons: Vec<ExPolygonView>` (including non-empty `holes`).
-    ///
-    /// Compile-fail is the RED state.
     #[test]
     fn sdk_push_paint_region_preserves_holes_and_typed_value() {
         let mut builder = PaintSegmentationOutput::new();

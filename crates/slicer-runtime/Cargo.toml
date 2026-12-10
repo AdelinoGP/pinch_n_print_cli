@@ -191,10 +191,6 @@ path = "tests/e2e/main.rs"
 name = "integration"
 path = "tests/integration/main.rs"
 
-[[test]]
-name = "support_family_routing"
-path = "tests/integration/support_family_routing.rs"
-
 # H-RUNTIME registry targets. Both are gated so a default `cargo test` never
 # compiles the Proptest harness; the registry passes
 # `--features slicer-runtime/property_testing` explicitly.

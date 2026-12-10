@@ -1,4 +1,12 @@
-//! TDD: host entity ordering before path-optimization (packet-18).
+//! TDD: entity ordering before path-optimization (packet-18).
+//!
+//! The orderer is the `path-optimization-default` guest itself: its
+//! `group_then_nearest_neighbor` computes the permutation and publishes it to
+//! the host through `set_entity_order`
+//! (`modules/core-modules/path-optimization-default/src/lib.rs`). The host
+//! applies only that proposal; `no_module_proposal_leaves_raw_assembled_order`
+//! is the contrast, showing the raw assembled order survives when no proposal
+//! is made.
 //!
 //! Covers TASK-152 / TASK-152a / TASK-152d / TASK-152e.
 
@@ -58,9 +66,9 @@ fn pt(x: f32, y: f32) -> Point3WithWidth {
 ///
 /// Uses path-optimization-default.wasm driven through WasmRuntimeDispatcher
 /// via execute_per_layer, with a mock InfillIR stage that seeds sparse_infill
-/// paths at x = [0.0, 30.0, 10.0]. The real NN ordering is applied by the
-/// host pre-staging fallback (packet-18) before the module dispatch; the test
-/// verifies the end-to-end ordered result.
+/// paths at x = [0.0, 30.0, 10.0]. The ordering comes from the guest's
+/// `group_then_nearest_neighbor`, published as its `set_entity_order`
+/// proposal; the test verifies the end-to-end ordered result.
 #[test]
 fn same_object_nearest_neighbor_ordering_is_applied_before_path_optimization() {
     // Serializes against sibling live-dispatch tests sharing

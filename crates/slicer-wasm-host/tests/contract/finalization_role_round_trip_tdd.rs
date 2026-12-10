@@ -86,6 +86,7 @@ fn finalization_role_round_trip() {
                 object_id: "obj-1".to_string(),
                 // Canonical region-id: decimal integer string.
                 region_id: "1".to_string(),
+                variant_chain: Vec::new(),
             },
         )
         .expect("wasmtime call must not trap");

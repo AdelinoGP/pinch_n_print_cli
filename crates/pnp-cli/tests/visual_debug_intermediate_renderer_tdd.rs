@@ -815,6 +815,8 @@ fn typed_width_sweep_is_rendered() {
 
 // ─────────────────────────────── AC-3 ──────────────────────────────────────
 
+// test-quality: determinism pin — the seam overlay is a composed add-on: stable
+// across repeated renders and independent of the base geometry render.
 #[test]
 fn diagnostic_overlay_is_stable_and_composable() {
     let cap_a = perimeter_capture_with_seam((0.3, 0.3));
@@ -885,6 +887,8 @@ fn diagnostic_overlay_is_stable_and_composable() {
 
 // ─────────────────────────────── AC-5 ──────────────────────────────────────
 
+// test-quality: determinism pin — renderer paint order: two renders of the
+// same capture must be byte-identical.
 #[test]
 fn intermediate_png_output_is_deterministic() {
     let capture = simple_infill_capture(1.0);
@@ -928,6 +932,8 @@ fn intermediate_png_output_is_deterministic() {
     assert_eq!(oa.png_bytes, ob.png_bytes);
 }
 
+// test-quality: determinism pin — manifest field derivation, `png_path` and
+// viewport, compared field-by-field across two CLI-driven bundles.
 #[test]
 fn full_manifest_and_bundle_output_is_deterministic_via_cli() {
     // Finding 6: `intermediate_png_output_is_deterministic` (above) only

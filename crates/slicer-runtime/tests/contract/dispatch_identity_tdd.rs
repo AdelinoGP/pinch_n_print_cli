@@ -67,6 +67,7 @@ fn slice_postprocess_merge_replaces_polygons_preserving_identity() {
             }],
         )],
         path_z_updates: Vec::new(),
+        segment_annotations_updates: Vec::new(),
     };
 
     let merged =
@@ -575,6 +576,7 @@ fn slice_postprocess_rejects_nan_z_update() {
     let output = SlicePostprocessCollected {
         polygon_updates: Vec::new(),
         path_z_updates: vec![(key, 0, 0, f32::NAN)],
+        segment_annotations_updates: Vec::new(),
     };
 
     let result = merge_slice_postprocess_into(existing, &output);
@@ -602,6 +604,7 @@ fn slice_postprocess_rejects_unknown_region_key() {
     let output = SlicePostprocessCollected {
         polygon_updates: vec![(bogus, Vec::new())],
         path_z_updates: Vec::new(),
+        segment_annotations_updates: Vec::new(),
     };
 
     let result = merge_slice_postprocess_into(existing, &output);

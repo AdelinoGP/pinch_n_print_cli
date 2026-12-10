@@ -36,8 +36,13 @@ pub fn fixture_path() -> PathBuf {
     )
 }
 
+/// Committed, frozen plain-world `Layer::Perimeters` component (no
+/// preparation imports or exports). See
+/// `crates/slicer-wasm-host/tests/fixtures/plain-layer-perimeters.receipt.md`.
 pub fn old_artifact_path() -> PathBuf {
-    required_artifact("target/preparation-pilot/plain-before.component.wasm")
+    required_artifact(
+        "crates/slicer-wasm-host/tests/fixtures/plain-layer-perimeters.component.wasm",
+    )
 }
 
 pub fn engine() -> Engine {

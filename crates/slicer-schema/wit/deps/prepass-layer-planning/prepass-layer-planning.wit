@@ -11,10 +11,14 @@ interface layer-planning-types {
     }
     /// One proposed global layer. `is-raft-prefix` marks the layer as part of
     /// the raft band, which must form a contiguous prefix of the push sequence.
+    /// `is-sync-layer` marks a planner sync plane: a Z where every active
+    /// uniform object of a mixed-height print has a row (docs/01
+    /// "Catch-Up Layer Semantics").
     record layer-proposal {
         z: f32,
         active-regions: list<region-layer-proposal>,
         is-raft-prefix: bool,
+        is-sync-layer: bool,
     }
 
     resource layer-plan-output {

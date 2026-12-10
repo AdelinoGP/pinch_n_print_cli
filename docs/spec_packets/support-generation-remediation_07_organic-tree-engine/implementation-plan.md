@@ -114,7 +114,7 @@ All new files under `modules/core-modules/tree-support-planner/src/organic/` (an
 - Verify:
   - `cargo test -p slicer-runtime --test integration -- organic_tree_e2e_tdd 2>&1 | tee target/test-output.log`
   - `cargo test -p slicer-runtime --test integration -- tree_support_family 2>&1 | tee target/test-output.log`
-  - `cargo test -p slicer-runtime --test contract -- integrated_parity_support_planner_native_matches_wasm --exact 2>&1 | tee target/test-output.log`
+  - `cargo test -p slicer-runtime --test contract -- integrated_parity_support_planner_tdd::integrated_parity_support_planner_native_matches_wasm --exact 2>&1 | tee target/test-output.log`
   - `cargo test -p pnp-cli --test visual_debug_organic_tree_tdd 2>&1 | tee target/test-output.log`
   - `cargo build --workspace && cargo check --workspace --all-targets && cargo clippy --workspace --all-targets -- -D warnings && cargo xtask check-literals && cargo xtask check-fmt && cargo xtask check-test-quality --report && cargo xtask gen-config-docs --check && cargo xtask build-guests --check`
 - Done when: every AC (`AC-1`–`AC-8`, `AC-N1`–`AC-N3`), native/WASM parity, visual-debug bundle inspection, doc checks, and workspace lint/literal/fmt/guest gates pass cleanly.

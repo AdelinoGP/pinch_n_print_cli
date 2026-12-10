@@ -22,28 +22,24 @@ use slicer_ir::{
 use slicer_scheduler::region_split::AggregatedRegionSplitEntry;
 use slicer_scheduler::RegionSplitValueType;
 
+/// The cap diagnostic ranks contributors by entry count, not by name or by
+/// insertion order.
 #[test]
 fn region_map_cap_exceeded_named_contributor() {
-    // Two objects: `obj_alpha` paints 4 distinct Material values across 3
-    // active regions over 2 layers; `obj_beta` paints 2 distinct values
-    // over 1 region on 1 layer.
-    //
-    //   Cross-product per (layer, region):
-    //     - obj_alpha: 1 (empty chain) + 4 (single-element chains) = 5
-    //     - obj_beta : 1 (empty chain) + 2 (single-element chains) = 3
-    //   Entries inserted per active region.
-    //   With cap=5:
-    //     - layer 0:
-    //         (obj_alpha, region 1): inserts 5 (saturates the cap at the 5th)
-    //     - The 6th insert (next region) trips the per-insert guard.
-    //
-    //   By the time the guard fires, obj_alpha has contributed strictly more
-    //   entries than obj_beta, so `top_contributors[0].object_id == "obj_alpha"`.
-    let layer_plan = layer_plan_alpha_beta();
+    // Two objects on one layer, inserted in `active_regions` order:
+    //   - `obj_alpha` (inserted first, sorts first by name) paints 2 distinct
+    //     Material values: 1 (empty chain) + 2 (single-element chains) = 3
+    //     entries.
+    //   - `obj_zeta` (inserted second, sorts last) paints 4 distinct values:
+    //     1 + 4 = 5 entries.
+    //   With cap = 7 the per-insert guard trips on the 8th entry, by which
+    //   point alpha holds 3 entries and zeta 4. Ranking by contribution count
+    //   puts zeta first; ranking by name or by insertion would put alpha first.
+    let layer_plan = layer_plan_alpha_zeta();
     let aggregated = aggregated_region_split_material();
     let objects = vec![
-        object_with_paint("obj_alpha", &[0, 1, 2, 3]),
-        object_with_paint("obj_beta", &[10, 11]),
+        object_with_paint("obj_alpha", &[10, 11]),
+        object_with_paint("obj_zeta", &[0, 1, 2, 3]),
     ];
     let stage_invocations: Vec<(StageId, Vec<ModuleInvocation>)> = Vec::new();
     let projection = RegionMappingPlanProjection {
@@ -57,26 +53,29 @@ fn region_map_cap_exceeded_named_contributor() {
         &aggregated,
         &objects,
         None,
-        /* cap = */ 5,
+        /* cap = */ 7,
         // No layer-range authority: this fixture exercises the cap guard.
         None,
     )
-    .expect_err("cross-product expansion must exceed cap of 5");
+    .expect_err("cross-product expansion must exceed cap of 7");
 
     match err {
         RegionMappingError::CapExceeded {
             top_contributors,
             cap,
+            entry_count,
             ..
         } => {
-            assert_eq!(cap, 5);
-            assert!(
-                !top_contributors.is_empty(),
-                "top_contributors must be populated"
-            );
+            assert_eq!(cap, 7);
+            assert_eq!(entry_count, 8, "the guard trips on the 8th entry");
+            let ranked: Vec<(&str, usize, usize)> = top_contributors
+                .iter()
+                .map(|c| (c.object_id.as_str(), c.region_count, c.layer_count))
+                .collect();
             assert_eq!(
-                top_contributors[0].object_id, "obj_alpha",
-                "worst-contributing ObjectId must be FIRST element (AC-N2)"
+                ranked,
+                vec![("obj_zeta", 4, 1), ("obj_alpha", 3, 1)],
+                "worst-contributing ObjectId must be FIRST element (AC-N2),                  ahead of an object that sorts and inserts earlier"
             );
         }
         other => panic!("expected CapExceeded, got {other:?}"),
@@ -93,7 +92,7 @@ fn sv() -> SemVer {
     }
 }
 
-fn layer_plan_alpha_beta() -> LayerPlanIR {
+fn layer_plan_alpha_zeta() -> LayerPlanIR {
     LayerPlanIR {
         schema_version: sv(),
         global_layers: vec![
@@ -101,20 +100,7 @@ fn layer_plan_alpha_beta() -> LayerPlanIR {
             GlobalLayer {
                 index: 0,
                 z: 0.2,
-                active_regions: vec![
-                    active_region("obj_alpha", 1),
-                    active_region("obj_alpha", 2),
-                    active_region("obj_beta", 1),
-                ],
-                has_nonplanar: false,
-                is_sync_layer: false,
-                is_raft: false,
-            },
-            // exhaustive: GlobalLayer fixture intentionally specifies every field.
-            GlobalLayer {
-                index: 1,
-                z: 0.4,
-                active_regions: vec![active_region("obj_alpha", 1)],
+                active_regions: vec![active_region("obj_alpha", 1), active_region("obj_zeta", 1)],
                 has_nonplanar: false,
                 is_sync_layer: false,
                 is_raft: false,

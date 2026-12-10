@@ -24,6 +24,32 @@ fn spacing_map(spacing: f64) -> slicer_ir::RegionMapIR {
     dispatch_fixture::region_map_for_slice(&ir_builders::slice_ir::with_count(1).build(), 0, config)
 }
 
+/// Region-map authority for a staged `PerimeterIR`, addressed by every staged
+/// region key so the layer selection can resolve the module's declared config
+/// for it. Mirrors the marker fixture in `dispatch_pathopt_tdd.rs`.
+fn perimeter_region_map(
+    perimeter: &slicer_ir::PerimeterIR,
+    config: slicer_ir::ResolvedConfig,
+) -> slicer_ir::RegionMapIR {
+    let mut map = slicer_ir::RegionMapIR::default();
+    let config = map.intern_config(config);
+    for region in &perimeter.regions {
+        map.entries.insert(
+            slicer_ir::RegionKey {
+                global_layer_index: perimeter.global_layer_index,
+                object_id: region.object_id.clone(),
+                region_id: region.region_id,
+                variant_chain: region.variant_chain.clone(),
+            },
+            slicer_ir::RegionPlan {
+                config,
+                ..Default::default()
+            },
+        );
+    }
+    map
+}
+
 #[test]
 fn real_config_visible_through_production_layer_dispatch() {
     let mut fx = dispatch_fixture::for_stage("Layer::Infill")
@@ -159,14 +185,19 @@ fn config_isolation_across_sequential_calls() {
 #[test]
 fn path_optimization_emit_layer_markers_false_suppresses_output() {
     let path = Path::new(PATH_OPT_DEFAULT_PATH);
-    if !path.exists() {
-        eprintln!("SKIP: path-optimization-default.wasm missing");
-        return;
-    }
+    assert!(
+        path.is_file(),
+        "path-optimization-default.wasm missing at {}, run `cargo xtask build-guests`",
+        path.display()
+    );
     let engine = wasm_cache::shared_engine();
     let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&engine));
     let component = wasm_cache::compiled_component_at(path);
 
+    // The guest reads `path_optimization_emit_layer_markers` from the module's
+    // own `ConfigView` (the dispatch's `invocation_config`), not from the
+    // region-map `ResolvedConfig` below, which only supplies per-region
+    // authority and carries the emitting value on purpose.
     let mut fields: HashMap<String, ConfigValue> = HashMap::new();
     fields.insert(
         "path_optimization_emit_layer_markers".into(),
@@ -180,11 +211,29 @@ fn path_optimization_emit_layer_markers_false_suppresses_output() {
         Some(component),
         config,
     );
-    let blackboard = Blackboard::new(Arc::new(MeshIR::default()), 0);
+
+    // Seed the same perimeter shape that emits a marker when the flag is true
+    // (`dispatch_pathopt_tdd::path_optimization_dispatch_emits_per_layer_marker`),
+    // so the empty annotation list below is suppression, not an empty input.
+    let perimeter = ir_builders::perimeter_ir::with_count(1)
+        .at_layer(7)
+        .walls(1)
+        .infill(0)
+        .build();
+    let mut authority = slicer_ir::ResolvedConfig::default();
+    authority.extensions.insert(
+        "path_optimization_emit_layer_markers".into(),
+        ConfigValue::Bool(true),
+    );
+    let mut blackboard = Blackboard::new(Arc::new(MeshIR::default()), 0);
+    blackboard
+        .commit_region_map(Arc::new(perimeter_region_map(&perimeter, authority)))
+        .expect("commit perimeter authority");
     let mut arena = LayerArena::new();
+    arena.set_perimeter(perimeter).expect("seed perimeter");
     let layer = GlobalLayer {
-        index: 0,
-        z: 0.2,
+        index: 7,
+        z: 1.4,
 
         ..Default::default()
     };
@@ -196,10 +245,33 @@ fn path_optimization_emit_layer_markers_false_suppresses_output() {
         &blackboard,
         &mut arena,
     )
-    .unwrap();
+    .expect("path-optimization dispatch over the seeded perimeter");
 
+    let staged_regions = arena
+        .perimeter()
+        .expect("the seeded perimeter must reach the dispatch")
+        .regions
+        .len();
+    assert_eq!(
+        staged_regions, 1,
+        "the suppression contrast requires a staged perimeter region"
+    );
+    // Proof the guest body ran: a non-first layer emits one inter-layer
+    // retract + unretract regardless of the marker flag.
+    let retracts = arena.take_deferred_retracts();
+    assert_eq!(
+        retracts.len(),
+        2,
+        "the guest must have run: expected the layer-7 retract + unretract, got {retracts:?}"
+    );
+    assert!(!retracts[0].is_unretract, "first op must be the retract");
+    assert!(retracts[1].is_unretract, "second op must be the unretract");
     let annotations = arena.take_deferred_annotations();
-    assert!(annotations.is_empty(), "must be empty");
+    assert!(
+        annotations.is_empty(),
+        "emit_layer_markers=false must suppress the marker on an input that emits \
+         one when true, got {annotations:?}"
+    );
 }
 
 fn make_bundle_with_config(

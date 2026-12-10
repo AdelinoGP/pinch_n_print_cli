@@ -5,6 +5,7 @@
 //! and exercises the bracket â†’ record â†’ HTML pipeline end-to-end.
 
 use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use slicer_runtime::instrumentation::{
@@ -359,18 +360,30 @@ fn collector_no_phases_produces_empty_but_valid_html() {
 }
 
 #[test]
-fn collector_layer_duration_is_non_zero_after_busy_work() {
+fn collector_layer_duration_is_bounded_by_independent_stopwatches() {
     let c = Collector::new("dur.stl");
     c.on_phase_start(Phase::PerLayer);
+    // Two independent stopwatches close the bracket: `inner` is the work the
+    // collector is supposed to be measuring, `outer` is the whole
+    // `on_layer_start .. on_layer_end` span. The collector's own timer must lie
+    // between them, so a fabricated, cached or worker-local timestamp breaks
+    // one of the two bounds — a bare `> 0` check would not notice.
+    let outer_started = Instant::now();
     c.on_layer_start(0, 0.2);
-    busy_work();
+    let inner = busy_work();
     c.on_layer_end(0);
+    let outer = outer_started.elapsed();
     c.on_phase_end(Phase::PerLayer);
     let report = c.finalize();
     assert_eq!(report.layers.len(), 1);
+    let duration_ns = report.layers[0].duration_ns() as u128;
     assert!(
-        report.layers[0].duration_ns() > 0,
-        "layer duration must be > 0 ns after joined worker work"
+        inner.as_nanos() <= duration_ns && duration_ns <= outer.as_nanos(),
+        "layer duration {} ns must lie in [{}, {}] ns: it must cover the measured \
+         worker interval and stay inside the start/end bracket",
+        duration_ns,
+        inner.as_nanos(),
+        outer.as_nanos()
     );
 }
 
@@ -387,10 +400,14 @@ fn collector_worker_thread_is_recorded() {
     assert!(!name.is_empty(), "worker_thread must be populated");
 }
 
-fn busy_work() {
+fn busy_work() -> Duration {
     // Explicit completion rather than hoping a sleeping worker has run.
     // Work stays inside the Collector's public start/end brackets; keep the
     // non-zero JSON, HTML and nanosecond duration assertions above intact.
+    // The returned interval is the independent lower bound that
+    // `collector_layer_duration_is_bounded_by_independent_stopwatches` pins the
+    // collector's timer against; callers that only need the work ignore it.
+    let started = Instant::now();
     let worker = thread::spawn(|| {
         let mut values: Vec<u64> = (0..100_000u64)
             .map(|i| i.wrapping_mul(6364136223846793005))
@@ -402,6 +419,7 @@ fn busy_work() {
         worker.join().expect("report worker must finish").len(),
         100_000
     );
+    started.elapsed()
 }
 
 /// Regression: the Per-Stage Aggregate must render rows in canonical

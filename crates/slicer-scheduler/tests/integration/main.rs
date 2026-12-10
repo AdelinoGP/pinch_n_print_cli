@@ -25,7 +25,15 @@ mod support_family_selection;
 #[test]
 fn support_family_selection() {
     support_family_selection::support_family_selection();
+}
+
+#[test]
+fn support_family_candidates_are_retained() {
     support_family_selection::support_family_candidates_are_retained();
+}
+
+#[test]
+fn support_family_selection_two_planners_coexist() {
     support_family_selection::support_family_selection_two_planners_coexist();
 }
 

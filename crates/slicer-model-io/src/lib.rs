@@ -20,12 +20,18 @@ pub use layer_config_ranges::{
 };
 pub use loader::{
     assemble_object, bed_center_mm, bed_extent_mm, bed_overflow_mm, check_basename_collisions,
-    detect_format, load_model, place_bare_mesh_on_bed, read_3mf_plate_metadata,
-    read_3mf_project_settings, BedPlacement, ModelFormat, ModelLoadError,
+    detect_format, ensure_objects_on_bed, is_project_3mf, load_model, place_bare_mesh_on_bed,
+    read_3mf_plate_metadata, read_3mf_project_settings, BedPlacement, ModelFormat, ModelLoadError,
 };
 #[cfg(feature = "scad")]
-pub use loader::{load_scad_model, ScadModelLoad};
+pub use loader::{assemble_scad_mesh_ir, load_scad_model, ScadModelLoad};
 pub use sidecar::{parse_3mf_sidecar, ObjectSidecarInfo, PartSubtype};
 #[cfg(feature = "scad")]
-pub use slicer_scad::{ScadDiagnostic, ScadEvalOptions, ScadParameter, ScadProvenance};
+pub use slicer_scad::{
+    engine_info as scad_engine_info, evaluate as evaluate_scad,
+    inspect_parameters as inspect_scad_parameters, ScadChoiceValue, ScadDiagnostic, ScadError,
+    ScadErrorKind, ScadEvalOptions, ScadEvalOutput, ScadGeometry, ScadInspection,
+    ScadInspectionEngine, ScadLimits, ScadParamChoice, ScadParamControl, ScadParamSpec,
+    ScadParamValue, ScadParameter, ScadProvenance, ScadSource,
+};
 pub use writer::{write_3mf, write_obj};

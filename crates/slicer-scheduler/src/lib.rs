@@ -42,17 +42,17 @@ pub use execution_plan::{
     dedup_same_claim_modules_with_wall_generator, parse_cli_config_source, select_support_family,
     validate_support_family_pairing, CompiledModuleBuilder, CompiledModuleStatic, CompiledStage,
     ConfigSourceParseError, ExecutionModuleBinding, ExecutionPlan, ExecutionPlanError,
-    ExecutionPlanRequest, IrAccessMask, SortedStageModules, SupportFamilyPairingError,
-    DEFAULT_REGION_MAP_CAP, DEFAULT_WALL_GENERATOR, MAX_LAYER_INDEX, STAGE_ORDER,
-    SUPPORT_FAMILY_CONFIG_KEY, WALL_GENERATOR_CONFIG_KEY,
+    ExecutionPlanRequest, IrAccessMask, RegionMapContributor, SortedStageModules,
+    SupportFamilyPairingError, DEFAULT_REGION_MAP_CAP, DEFAULT_WALL_GENERATOR, MAX_LAYER_INDEX,
+    REGION_MAP_TOP_CONTRIBUTORS, STAGE_ORDER, SUPPORT_FAMILY_CONFIG_KEY, WALL_GENERATOR_CONFIG_KEY,
 };
 pub use instrumentation::{compute_serial_edges_for_stage, EdgeReason, SerialEdge};
 pub use manifest::{
-    build_config_schema_json, load_module_from_paths, load_modules_from_roots,
-    load_modules_from_roots_with_integrated, sha256_file_hex, verify_bundle_audit, DiagnosticLevel,
-    IntegratedModuleRegistration, LoadDiagnostic, LoadError, LoadErrorKind, LoadModulesReport,
-    LoadedModule, LoadedModuleBuilder, ModuleProvenance, PluginPageDeclaration,
-    RegionSplitDeclaration, PLUGIN_AUDIT_FILENAME,
+    build_config_schema_json, build_config_schema_json_with_capabilities, load_module_from_paths,
+    load_modules_from_roots, load_modules_from_roots_with_integrated, sha256_file_hex,
+    verify_bundle_audit, ConfigSchemaCapabilities, DiagnosticLevel, IntegratedModuleRegistration,
+    LoadDiagnostic, LoadError, LoadErrorKind, LoadModulesReport, LoadedModule, LoadedModuleBuilder,
+    ModuleProvenance, PluginPageDeclaration, RegionSplitDeclaration, PLUGIN_AUDIT_FILENAME,
 };
 pub use manifest::{ConfigFieldEntry, ConfigSchema, RegionSplitValueType};
 pub use module_search_path::{assemble_search_roots, SLICER_MODULE_PATH_ENV};

@@ -9,6 +9,9 @@ description = "Emits SupportPlanIR from coarse SupportGeometryIR inside PrePass:
 slicer-sdk = { path = "../../../crates/slicer-sdk" }
 slicer-schema = { path = "../../../crates/slicer-schema" }
 slicer-ir = { path = "../../../crates/slicer-ir" }
+slicer-core = { path = "../../../crates/slicer-core" }
+# Pure-Rust libm: identical transcendental results on native and wasm32 (ADR-0056 parity).
+libm = "0.2"
 
 [features]
 # Empty selection feature (default off). It gates the crate-internal

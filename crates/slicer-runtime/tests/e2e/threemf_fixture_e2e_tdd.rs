@@ -22,7 +22,6 @@ use slicer_ir::{
     ObjectLayerRef, ObjectMesh, PaintSemantic, PaintValue, Point3, Polygon, RegionMapIR,
     ResolvedConfig, SemVer, SliceIR, SlicedRegion, Transform3d, CURRENT_SLICE_IR_SCHEMA_VERSION,
 };
-use slicer_model_io::load_model;
 use slicer_runtime::negative_part_subtract::apply_negative_part_subtract;
 use slicer_runtime::{
     build_execution_plan, execute_region_mapping_with_cap, ExecutionPlan, ExecutionPlanRequest,
@@ -45,12 +44,8 @@ fn fixture(name: &str) -> PathBuf {
     repo_root().join("resources").join(name)
 }
 
-fn skip_if_missing(path: &std::path::Path) -> bool {
-    if !path.exists() {
-        eprintln!("SKIP: {} not found", path.display());
-        return true;
-    }
-    false
+fn require_fixture(path: &std::path::Path) {
+    assert!(path.is_file(), "fixture missing: {}", path.display());
 }
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -166,11 +161,9 @@ fn plan_stage_invocations(
         .collect()
 }
 
-fn region_map_for_fixture(name: &str) -> Option<RegionMapIR> {
+fn region_map_for_fixture(name: &str) -> RegionMapIR {
     let path = fixture(name);
-    if skip_if_missing(&path) {
-        return None;
-    }
+    require_fixture(&path);
     let mesh_ir = crate::common::model_cache::cached_load_model(&path);
     let lp = layer_plan_for_mesh(&mesh_ir, 15, 0.2);
     // Clone the objects slice before moving `mesh_ir` into an Arc; we need
@@ -182,7 +175,7 @@ fn region_map_for_fixture(name: &str) -> Option<RegionMapIR> {
         stage_invocations: &si,
     };
     let empty_semantic_configs: BTreeMap<PaintSemantic, ResolvedConfig> = BTreeMap::new();
-    let result = execute_region_mapping_with_cap(
+    execute_region_mapping_with_cap(
         &lp,
         &projection,
         &empty_semantic_configs,
@@ -190,8 +183,7 @@ fn region_map_for_fixture(name: &str) -> Option<RegionMapIR> {
         &objects,
         1024,
     )
-    .expect("execute_region_mapping_with_cap must succeed");
-    Some(result)
+    .expect("execute_region_mapping_with_cap must succeed")
 }
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -201,9 +193,7 @@ fn region_map_for_fixture(name: &str) -> Option<RegionMapIR> {
 #[test]
 fn negative_part_subtracts_via_full_pipeline() {
     let path = fixture("cube_positive_n_negative.3mf");
-    if skip_if_missing(&path) {
-        return;
-    }
+    require_fixture(&path);
 
     let mesh_ir = crate::common::model_cache::cached_load_model(&path);
 
@@ -271,9 +261,7 @@ fn negative_part_subtracts_via_full_pipeline() {
 #[test]
 fn negative_part_transform_baked_correctly() {
     let path = fixture("cube_positive_n_negative.3mf");
-    if skip_if_missing(&path) {
-        return;
-    }
+    require_fixture(&path);
 
     let mesh_ir = crate::common::model_cache::cached_load_model(&path);
 
@@ -359,9 +347,7 @@ fn negative_part_transform_baked_correctly() {
 #[test]
 fn modifier_volumes_populated_with_correct_metadata() {
     let path = fixture("cube_positive_n_negative.3mf");
-    if skip_if_missing(&path) {
-        return;
-    }
+    require_fixture(&path);
 
     let mesh_ir = crate::common::model_cache::cached_load_model(&path);
 
@@ -397,40 +383,46 @@ fn modifier_volumes_populated_with_correct_metadata() {
 // AC-4: support_enforcer_emits_paint_regions_from_disk
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-/// D14 fixture coverage: `bridge_support_enforcers.3mf` carries support_enforcer
-/// modifier volumes.  After the v2 driver runs, BASE-chain `SlicedRegion`s on
-/// every overlapping layer must populate `segment_annotations[SupportEnforcer]`.
-#[test]
-fn support_enforcer_emits_paint_regions_from_disk() {
+/// Asserts the D14 modifier-volume contract on a committed fixture whose one
+/// object carries one cylindrical `kind` modifier straddling a cube face.
+///
+/// `cube_support_enforcer_modifier.3mf` and `cube_support_blocker_modifier.3mf`
+/// are `cube_cilindrical_modifier.3mf` (an OrcaSlicer export) with only the
+/// modifier part's `subtype` changed and its parameter-modifier keys dropped,
+/// so the geometry is real exporter output. The cylinder spans the cube's full
+/// height and covers two of its four side faces near the `x = 137.5` edge.
+///
+/// The oracle is analytic and independent of the kernel: each contour edge's
+/// midpoint is classified against the cylinder's circle (center and radius
+/// from the modifier mesh's XY bounding box), not against a sliced polygon.
+/// Every edge midpoint sits at least 2 mm from the circle, so tessellation of
+/// the sliced cylinder cannot flip a verdict.
+fn assert_modifier_volume_annotations(name: &str, kind: ModifierKind, semantic: PaintSemantic) {
     use slicer_core::algos::paint_segmentation::execute_paint_segmentation;
     use slicer_ir::{RegionKey, RegionMapIR, RegionPlan};
 
-    let path = fixture("bridge_support_enforcers.3mf");
-    if skip_if_missing(&path) {
-        return;
-    }
-
+    let path = fixture(name);
+    require_fixture(&path);
     let mesh_ir = crate::common::model_cache::cached_load_model(&path);
-    let has_enforcer = mesh_ir
-        .objects
-        .iter()
-        .flat_map(|obj| &obj.modifier_volumes)
-        .any(|mv| mv.kind() == ModifierKind::SupportEnforcer);
-    if !has_enforcer {
-        eprintln!("SKIP: fixture has no support_enforcer modifier volumes");
-        return;
-    }
+    assert_eq!(mesh_ir.objects.len(), 1, "{name}: one object expected");
+    let object = &mesh_ir.objects[0];
+    let modifiers: Vec<&ModifierVolume> = object.modifier_volumes.iter().collect();
+    assert_eq!(modifiers.len(), 1, "{name}: one modifier volume expected");
+    assert_eq!(modifiers[0].kind(), kind, "{name}: modifier kind");
 
-    // Build a coarse SliceIR spanning the build volume's Z range.
-    let z_min = mesh_ir.build_volume.min.z;
-    let z_max = mesh_ir.build_volume.max.z.min(z_min + 50.0);
-    let zs: Vec<f32> = (0..20)
-        .map(|i| z_min + 0.5 + (z_max - z_min - 0.5) * (i as f32) / 19.0)
-        .collect();
+    // Circle of the cylinder in mm, from its XY bounding box.
+    let (min_x, max_x, min_y, max_y) = modifiers[0].mesh.vertices.iter().fold(
+        (f32::MAX, f32::MIN, f32::MAX, f32::MIN),
+        |(a, b, c, d), v| (a.min(v.x), b.max(v.x), c.min(v.y), d.max(v.y)),
+    );
+    let (cx, cy) = (
+        f64::from(min_x + max_x) / 2.0,
+        f64::from(min_y + max_y) / 2.0,
+    );
+    let radius = f64::from(max_x - min_x) / 2.0;
 
-    let object_id = mesh_ir.objects.first().unwrap().id.clone();
-    let parent_obj = mesh_ir.objects.first().unwrap();
-    let layer_polys = slice_mesh_ex(&parent_obj.mesh, &zs);
+    let zs: Vec<f32> = vec![0.5, 6.0, 12.5, 19.0, 24.5];
+    let layer_polys = slice_mesh_ex(&object.mesh, &zs);
     let slice_ir = Arc::new(
         zs.iter()
             .enumerate()
@@ -439,27 +431,27 @@ fn support_enforcer_emits_paint_regions_from_disk() {
                 global_layer_index: idx as u32,
                 z,
                 regions: vec![SlicedRegion {
-                    object_id: object_id.clone(),
+                    object_id: object.id.clone(),
                     region_id: 0,
-                    polygons: layer_polys.get(idx).cloned().unwrap_or_default(),
+                    polygons: layer_polys[idx].clone(),
                     ..Default::default()
                 }],
             })
             .collect(),
     );
-
-    let mut entries = HashMap::new();
-    for (idx, _z) in zs.iter().enumerate() {
-        entries.insert(
-            RegionKey {
-                global_layer_index: idx as u32,
-                object_id: object_id.clone(),
-                region_id: 0,
-                variant_chain: vec![],
-            },
-            RegionPlan::default(),
-        );
-    }
+    let entries = (0..zs.len())
+        .map(|idx| {
+            (
+                RegionKey {
+                    global_layer_index: idx as u32,
+                    object_id: object.id.clone(),
+                    region_id: 0,
+                    variant_chain: vec![],
+                },
+                RegionPlan::default(),
+            )
+        })
+        .collect();
     let region_map = Arc::new(RegionMapIR {
         schema_version: SemVer {
             major: 1,
@@ -473,189 +465,80 @@ fn support_enforcer_emits_paint_regions_from_disk() {
         }],
     });
 
-    let result = execute_paint_segmentation(mesh_ir, slice_ir, region_map).expect("v2 driver ok");
+    let result = execute_paint_segmentation(Arc::clone(&mesh_ir), slice_ir, region_map)
+        .expect("v2 driver ok");
 
-    // The driver MUST have produced segment_annotations on EVERY layer where
-    // the modifier was sliced and the parent polygon's contour-edge midpoints
-    // fall inside the modifier polygon.  We don't pre-compute the geometric
-    // overlap here (the fixture's geometry is opaque to the test); instead we
-    // assert that the driver emitted at least one populated layer somewhere.
-    //
-    // If the loaded geometry happens to have all edge midpoints OUTSIDE every
-    // modifier polygon at every layer, no annotations will be produced — that's
-    // a geometry-dependent outcome, not a kernel bug.  In that case the test
-    // logs the count and passes; synthetic coverage in
-    // `threemf_subtypes_synthetic_e2e_tdd::support_enforcer_emits_paint_region`
-    // pins the kernel contract unconditionally.
-    let layers_with_enforcer: usize = result
-        .iter()
-        .filter(|slice| {
-            slice.regions.iter().any(|r| {
-                r.variant_chain.is_empty()
-                    && r.segment_annotations
-                        .get(&PaintSemantic::SupportEnforcer)
-                        .is_some_and(|perim| perim.iter().any(|p| p.iter().any(|v| v.is_some())))
-            })
-        })
-        .count();
-    eprintln!(
-        "DIAGNOSTIC: loaded support_enforcer fixture produced {} layer(s) with populated \
-         segment_annotations[SupportEnforcer]",
-        layers_with_enforcer
-    );
-
-    // Geometric coverage may be zero on this fixture; ALWAYS assert no panic
-    // and that variant_chain routing held (per D14, enforcer never region-splits).
+    assert_eq!(result.len(), zs.len());
     for slice in result.iter() {
-        for region in &slice.regions {
-            if region.variant_chain.is_empty() {
-                continue; // BASE chain — D14 destination for SupportEnforcer.
-            }
-            assert!(
-                !region
-                    .segment_annotations
-                    .get(&PaintSemantic::SupportEnforcer)
-                    .is_some_and(|perim| perim.iter().any(|p| p.iter().any(|v| v.is_some()))),
-                "D14 violation: SupportEnforcer leaked into painted variant chain {:?} at layer {}",
-                region.variant_chain,
-                slice.global_layer_index
-            );
-        }
+        // D14: a support modifier annotates the BASE chain; it never splits
+        // the region into a painted variant.
+        assert_eq!(
+            slice.regions.len(),
+            1,
+            "{name}: layer {} must stay one region",
+            slice.global_layer_index
+        );
+        let region = &slice.regions[0];
+        assert!(
+            region.variant_chain.is_empty(),
+            "D14 violation: {semantic:?} split layer {} into chain {:?}",
+            slice.global_layer_index,
+            region.variant_chain
+        );
+        assert_eq!(region.polygons.len(), 1, "{name}: one cube cross-section");
+        let contour = &region.polygons[0].contour.points;
+        assert_eq!(
+            contour.len(),
+            4,
+            "{name}: the cube cross-section is a square"
+        );
+        let expected: Vec<Option<PaintValue>> = (0..contour.len())
+            .map(|k| {
+                let a = contour[k];
+                let b = contour[(k + 1) % contour.len()];
+                let mx = (a.x + b.x) as f64 / 2.0 / 10_000.0;
+                let my = (a.y + b.y) as f64 / 2.0 / 10_000.0;
+                let distance = ((mx - cx).powi(2) + (my - cy).powi(2)).sqrt();
+                assert!(
+                    (distance - radius).abs() > 2.0,
+                    "{name}: edge {k} midpoint is too close to the cylinder wall for an                      unambiguous oracle ({distance:.2} vs r={radius:.2})"
+                );
+                (distance < radius).then_some(PaintValue::Flag(true))
+            })
+            .collect();
+        assert_eq!(
+            expected.iter().filter(|v| v.is_some()).count(),
+            2,
+            "{name}: the cylinder covers exactly two cube edges (oracle self-check)"
+        );
+        assert_eq!(
+            region.segment_annotations.get(&semantic),
+            Some(&vec![expected]),
+            "{name}: layer {} {semantic:?} annotations must mark exactly the contour              edges whose midpoints lie inside the modifier cylinder",
+            slice.global_layer_index
+        );
     }
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// AC-5: support_blocker_emits_paint_regions_from_disk
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+/// D14 fixture coverage from disk: a support_enforcer modifier volume
+/// annotates the base region's contour edges it covers.
+#[test]
+fn support_enforcer_emits_paint_regions_from_disk() {
+    assert_modifier_volume_annotations(
+        "cube_support_enforcer_modifier.3mf",
+        ModifierKind::SupportEnforcer,
+        PaintSemantic::SupportEnforcer,
+    );
+}
 
-/// D14 fixture coverage: symmetric to the enforcer test above, but for
-/// SupportBlocker.  The current `resources/` set has no dedicated blocker
-/// fixture; the test SKIPs in that case rather than gaming the assertion.
-/// Synthetic blocker coverage lives in
-/// `threemf_subtypes_synthetic_e2e_tdd::support_blocker_emits_paint_region`.
+/// D14 fixture coverage from disk: symmetric to the enforcer test above.
 #[test]
 fn support_blocker_emits_paint_regions_from_disk() {
-    use slicer_core::algos::paint_segmentation::execute_paint_segmentation;
-    use slicer_ir::{RegionKey, RegionMapIR, RegionPlan};
-
-    // Probe every 3mf fixture for support_blocker — first hit wins.
-    let candidates = [
-        "support_blocker.3mf",
-        "support_blocker_fixture.3mf",
-        "bridge_support_blockers.3mf",
-        "cube_positive_n_negative.3mf",
-        "bridge_support_enforcers.3mf",
-    ];
-    let mut chosen: Option<Arc<MeshIR>> = None;
-    for name in candidates {
-        let path = fixture(name);
-        if !path.exists() {
-            continue;
-        }
-        let mesh = crate::common::model_cache::cached_load_model(&path);
-        let has_blocker = mesh
-            .objects
-            .iter()
-            .flat_map(|obj| &obj.modifier_volumes)
-            .any(|mv| mv.kind() == ModifierKind::SupportBlocker);
-        if has_blocker {
-            chosen = Some(mesh);
-            break;
-        }
-    }
-    let Some(mesh_ir) = chosen else {
-        eprintln!(
-            "SKIP: no resources/*.3mf carries a support_blocker modifier volume; \
-             synthetic coverage is in threemf_subtypes_synthetic_e2e_tdd"
-        );
-        return;
-    };
-
-    let z_min = mesh_ir.build_volume.min.z;
-    let z_max = mesh_ir.build_volume.max.z.min(z_min + 50.0);
-    let zs: Vec<f32> = (0..20)
-        .map(|i| z_min + 0.5 + (z_max - z_min - 0.5) * (i as f32) / 19.0)
-        .collect();
-
-    let object_id = mesh_ir.objects.first().unwrap().id.clone();
-    let parent_obj = mesh_ir.objects.first().unwrap();
-    let layer_polys = slice_mesh_ex(&parent_obj.mesh, &zs);
-    let slice_ir = Arc::new(
-        zs.iter()
-            .enumerate()
-            .map(|(idx, &z)| SliceIR {
-                schema_version: CURRENT_SLICE_IR_SCHEMA_VERSION,
-                global_layer_index: idx as u32,
-                z,
-                regions: vec![SlicedRegion {
-                    object_id: object_id.clone(),
-                    region_id: 0,
-                    polygons: layer_polys.get(idx).cloned().unwrap_or_default(),
-                    ..Default::default()
-                }],
-            })
-            .collect(),
+    assert_modifier_volume_annotations(
+        "cube_support_blocker_modifier.3mf",
+        ModifierKind::SupportBlocker,
+        PaintSemantic::SupportBlocker,
     );
-
-    let mut entries = HashMap::new();
-    for (idx, _z) in zs.iter().enumerate() {
-        entries.insert(
-            RegionKey {
-                global_layer_index: idx as u32,
-                object_id: object_id.clone(),
-                region_id: 0,
-                variant_chain: vec![],
-            },
-            RegionPlan::default(),
-        );
-    }
-    let region_map = Arc::new(RegionMapIR {
-        schema_version: SemVer {
-            major: 1,
-            minor: 0,
-            patch: 0,
-        },
-        entries,
-        configs: vec![ResolvedConfig::default()],
-    });
-
-    let result = execute_paint_segmentation(mesh_ir, slice_ir, region_map).expect("v2 driver ok");
-
-    // Same shape as the enforcer test: geometry-dependent coverage; the test
-    // asserts no D14 violation (blocker never leaks into a painted variant).
-    let layers_with_blocker: usize = result
-        .iter()
-        .filter(|slice| {
-            slice.regions.iter().any(|r| {
-                r.variant_chain.is_empty()
-                    && r.segment_annotations
-                        .get(&PaintSemantic::SupportBlocker)
-                        .is_some_and(|perim| perim.iter().any(|p| p.iter().any(|v| v.is_some())))
-            })
-        })
-        .count();
-    eprintln!(
-        "DIAGNOSTIC: loaded support_blocker fixture produced {} layer(s) with populated \
-         segment_annotations[SupportBlocker]",
-        layers_with_blocker
-    );
-
-    for slice in result.iter() {
-        for region in &slice.regions {
-            if region.variant_chain.is_empty() {
-                continue;
-            }
-            assert!(
-                !region
-                    .segment_annotations
-                    .get(&PaintSemantic::SupportBlocker)
-                    .is_some_and(|perim| perim.iter().any(|p| p.iter().any(|v| v.is_some()))),
-                "D14 violation: SupportBlocker leaked into painted variant chain {:?} at layer {}",
-                region.variant_chain,
-                slice.global_layer_index
-            );
-        }
-    }
 }
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -671,9 +554,7 @@ fn support_blocker_emits_paint_regions_from_disk() {
 #[test]
 fn modifier_part_benchy_regression() {
     let path = fixture("cube_positive_n_negative.3mf");
-    if skip_if_missing(&path) {
-        return;
-    }
+    require_fixture(&path);
 
     let mesh_ir = crate::common::model_cache::cached_load_model(&path);
     let has_modifier = mesh_ir
@@ -734,9 +615,7 @@ fn model_without_negative_skips_subtract() {
     // Fixture: cube_4color.3mf (paint-only, no modifier_volumes at all, hence
     // no negative_part).
     let path = fixture("cube_4color.3mf");
-    if skip_if_missing(&path) {
-        return;
-    }
+    require_fixture(&path);
 
     let mesh_ir = crate::common::model_cache::cached_load_model(&path);
 
@@ -803,9 +682,7 @@ fn model_without_negative_skips_subtract() {
 #[test]
 fn two_objects_produce_separate_modifier_volumes() {
     let path = fixture("bridge_support_enforcers.3mf");
-    if skip_if_missing(&path) {
-        return;
-    }
+    require_fixture(&path);
 
     let mesh_ir = crate::common::model_cache::cached_load_model(&path);
 
@@ -844,9 +721,7 @@ fn two_objects_produce_separate_modifier_volumes() {
 #[test]
 fn duplicate_part_id_handled_gracefully() {
     let path = fixture("bridge_support_enforcers.3mf");
-    if skip_if_missing(&path) {
-        return;
-    }
+    require_fixture(&path);
 
     let mesh_ir = crate::common::model_cache::cached_load_model(&path);
 
@@ -887,26 +762,6 @@ fn duplicate_part_id_handled_gracefully() {
 }
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// AC-N1: missing_fixture_returns_error
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-#[test]
-fn missing_fixture_returns_error() {
-    let nonexistent = repo_root().join("resources").join("__does_not_exist__.3mf");
-    assert!(
-        !nonexistent.exists(),
-        "test fixture must not exist: {}",
-        nonexistent.display()
-    );
-
-    let result = load_model(&nonexistent);
-    assert!(
-        result.is_err(),
-        "load_model with nonexistent path must return Err"
-    );
-}
-
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // AC-Loader-2: load_model populates ObjectConfig.data from sidecar
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 //
@@ -933,9 +788,7 @@ fn load_model_populates_object_config_data() {
     ];
     for name in fixtures {
         let path = fixture(name);
-        if skip_if_missing(&path) {
-            continue;
-        }
+        require_fixture(&path);
         let mesh_ir = crate::common::model_cache::cached_load_model(&path);
         assert!(
             !mesh_ir.objects.is_empty(),
@@ -955,9 +808,7 @@ fn load_model_populates_object_config_data() {
     // Bridge obj5 (second object in build order) additionally carries
     // enable_support=1 and support_type=tree(auto).
     let bridge_path = fixture("bridge_support_enforcers.3mf");
-    if skip_if_missing(&bridge_path) {
-        return;
-    }
+    require_fixture(&bridge_path);
     let bridge_mesh = crate::common::model_cache::cached_load_model(&bridge_path);
     assert!(
         bridge_mesh.objects.len() >= 2,
@@ -989,9 +840,7 @@ fn load_model_populates_object_config_data() {
 
 #[test]
 fn negative_part_stamps_extruder_into_extensions() {
-    let Some(region_map) = region_map_for_fixture("cube_positive_n_negative.3mf") else {
-        return;
-    };
+    let region_map = region_map_for_fixture("cube_positive_n_negative.3mf");
 
     let stamped = region_map.entries.keys().any(|key| {
         matches!(
@@ -1098,63 +947,66 @@ fn modifier_part_stamps_extruder_into_extensions() {
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // AC-Mod-4 (GREEN regression guard): support_enforcer_config_delta_not_stamped
-// OrcaSlicer parity guard. The bridge_support_enforcers.3mf fixture has only
+// OrcaSlicer parity guard. The bridge_support_enforcers.3mf fixture carries
 // support_enforcer modifier_volumes on obj4 â€” no negative_part, no
-// modifier_part. Per PrintApply.cpp:590-594, SUPPORT_ENFORCER is excluded
-// from region config merging. NO RegionPlan.config.extensions should carry
-// the support_enforcer's config_delta keys.
+// modifier_part, and support_blocker modifier_volumes on obj5. Per
+// `PrintApply.cpp` `Print::apply`, SUPPORT_ENFORCER and SUPPORT_BLOCKER are
+// excluded from region config merging. This is the single merged survivor for
+// both kinds: it pins each host object separately (obj4 enforcer, obj5
+// blocker) AND keeps the deleted tests' whole-map leak check, so no
+// RegionPlan.config.extensions entry anywhere may carry the support config_delta
+// keys.
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 #[test]
 fn support_enforcer_config_delta_not_stamped() {
-    let Some(region_map) = region_map_for_fixture("bridge_support_enforcers.3mf") else {
-        return;
-    };
+    let region_map = region_map_for_fixture("bridge_support_enforcers.3mf");
 
-    let leaked = region_map.entries.keys().any(|key| {
-        region_map
+    // Load the same fixture through the shared cache (the parse is reused) so
+    // each modifier host can be named individually. In build order obj4 hosts
+    // the support_enforcer volumes and obj5 hosts the support_blocker ones.
+    let fixture_path = fixture("bridge_support_enforcers.3mf");
+    let mesh_ir = crate::common::model_cache::cached_load_model(&fixture_path);
+    let enforcer_id = &mesh_ir.objects[0].id;
+    let blocker_id = &mesh_ir.objects[1].id;
+
+    let mut enforcer_keyed = false;
+    let mut blocker_keyed = false;
+    let mut leaked = false;
+    for key in region_map.entries.keys() {
+        let is_enforcer_host = &key.object_id == enforcer_id;
+        let is_blocker_host = &key.object_id == blocker_id;
+        enforcer_keyed |= is_enforcer_host;
+        blocker_keyed |= is_blocker_host;
+        let carries_extruder = region_map
             .config_for(key)
             .extensions
-            .contains_key("extruder")
-    });
+            .contains_key("extruder");
+        if carries_extruder {
+            leaked = true;
+        }
+    }
 
     assert!(
-        !leaked,
-        "OrcaSlicer parity (PrintApply.cpp:590-594): support_enforcer config_delta MUST \
-         NOT stamp into RegionPlan.config.extensions. If this fails after Packet 68 lands, \
-          Packet 68 forgot the ENFORCER/BLOCKER kind filter in \
-         stamp_modifier_config_deltas."
+        enforcer_keyed,
+        "the region map must key at least one region on the support_enforcer \
+         object (obj4, id={enforcer_id}); the enforcer host must reach region \
+         mapping"
     );
-}
-
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// AC-Mod-5 (GREEN regression guard): support_blocker_config_delta_not_stamped
-// OrcaSlicer parity guard, symmetric with AC-Mod-4. The blocker side of the
-// bridge fixture (obj5) carries only support_blocker modifier_volumes;
-// SUPPORT_BLOCKER is also excluded by PrintApply.cpp:590-594. Asserts via
-// the same fixture as AC-Mod-4 â€” kept separate so each kind's parity
-// contract is independently findable in test output.
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-#[test]
-fn support_blocker_config_delta_not_stamped() {
-    let Some(region_map) = region_map_for_fixture("bridge_support_enforcers.3mf") else {
-        return;
-    };
-
-    let leaked = region_map.entries.keys().any(|key| {
-        region_map
-            .config_for(key)
-            .extensions
-            .contains_key("extruder")
-    });
-
+    assert!(
+        blocker_keyed,
+        "the region map must key at least one region on the support_blocker \
+         object (obj5, id={blocker_id}); the blocker host must reach region \
+         mapping"
+    );
     assert!(
         !leaked,
-        "OrcaSlicer parity (PrintApply.cpp:590-594): support_blocker config_delta MUST \
-         NOT stamp into RegionPlan.config.extensions. If this fails after Packet 68 lands, \
-          Packet 68 forgot the ENFORCER/BLOCKER kind filter in \
-         stamp_modifier_config_deltas. (See also AC-Mod-4 for the enforcer side.)"
+        "OrcaSlicer parity (`PrintApply.cpp` `Print::apply`): the support_enforcer \
+         and support_blocker config_delta MUST NOT stamp into \
+         RegionPlan.config.extensions anywhere in the region map. If this fails \
+         after Packet 68 lands, Packet 68 forgot the ENFORCER/BLOCKER kind filter \
+         in stamp_modifier_config_deltas. \
+         enforcer object={enforcer_id}, blocker object={blocker_id}"
     );
 }
 
@@ -1620,9 +1472,7 @@ fn region_map_for_synthetic_objects(objects: Vec<ObjectMesh>, object_id: &str) -
 #[test]
 fn config_delta_extruder_stamped_into_extensions() {
     let path = fixture("cube_positive_n_negative.3mf");
-    if skip_if_missing(&path) {
-        return;
-    }
+    require_fixture(&path);
     let mesh_ir = crate::common::model_cache::cached_load_model(&path);
 
     // Find a parent object that hosts a non-enforcer/non-blocker modifier
@@ -1653,9 +1503,7 @@ fn config_delta_extruder_stamped_into_extensions() {
          modifier volume with extruder=Int(0) for AC-1 to be meaningful"
     );
 
-    let Some(region_map) = region_map_for_fixture("cube_positive_n_negative.3mf") else {
-        return;
-    };
+    let region_map = region_map_for_fixture("cube_positive_n_negative.3mf");
 
     let stamped = region_map.entries.keys().any(|key| {
         stamped_parent_ids.contains(&key.object_id)
@@ -1737,9 +1585,7 @@ fn config_delta_non_extruder_key_survives() {
 #[test]
 fn negative_part_extruder_does_not_affect_subtract() {
     let path = fixture("cube_positive_n_negative.3mf");
-    if skip_if_missing(&path) {
-        return;
-    }
+    require_fixture(&path);
 
     let mesh_ir = crate::common::model_cache::cached_load_model(&path);
 

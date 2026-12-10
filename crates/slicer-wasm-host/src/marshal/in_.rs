@@ -895,7 +895,7 @@ pub(crate) fn harvest_layer_plan_ir_from(
             z: proposal.z,
             active_regions,
             has_nonplanar: false,
-            is_sync_layer: false,
+            is_sync_layer: proposal.is_sync_layer,
             is_raft: proposal.is_raft_prefix,
         });
     }
@@ -1323,6 +1323,7 @@ mod tests {
                 catchup_z_bottom: 0.0,
             }],
             is_raft_prefix: false,
+            is_sync_layer: false,
         };
 
         let error = harvest_layer_plan_ir_from(vec![proposal])
@@ -1342,6 +1343,7 @@ mod tests {
                 catchup_z_bottom: 0.0,
             }],
             is_raft_prefix: false,
+            is_sync_layer: false,
         };
 
         harvest_layer_plan_ir_from(vec![proposal])
@@ -1365,6 +1367,7 @@ mod tests {
                     catchup_z_bottom: 0.0,
                 }],
                 is_raft_prefix: is_raft,
+                is_sync_layer: false,
             })
             .collect()
     }
@@ -1383,6 +1386,7 @@ mod tests {
                         catchup_z_bottom: 0.0,
                     }],
                     is_raft,
+                    is_sync_layer: false,
                 })
                 .expect("push_layer");
         }

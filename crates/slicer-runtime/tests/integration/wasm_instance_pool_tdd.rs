@@ -1,6 +1,7 @@
 //! Red tests for TASK-024 WASM instance pool planning and leasing.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::Duration;
@@ -128,14 +129,15 @@ fn serialized_pools_only_ever_hand_out_slot_zero() {
         artifact(false),
     )
     .expect("serialized modules should still build a pool");
-    let first = pool.acquire();
-
-    assert_eq!(first.slot_index(), 0);
-
-    drop(first);
-
-    let second = pool.acquire();
-    assert_eq!(second.slot_index(), 0);
+    // The requested host parallelism (8) must not leak into a serialized pool.
+    assert_eq!(pool.mode(), InstancePoolMode::Serialized);
+    // Repeated acquire/release cycles: a pool that rotated slots or grew
+    // toward the requested size would hand out a non-zero slot here.
+    for cycle in 0..16 {
+        let lease = pool.acquire();
+        assert_eq!(lease.slot_index(), 0, "cycle {cycle}");
+        drop(lease);
+    }
 }
 
 #[test]
@@ -157,26 +159,53 @@ fn serialized_pools_block_other_leasers_until_release() {
         .expect("serialized modules should still build a pool"),
     );
     let first = pool.acquire();
-    let (tx, rx) = mpsc::channel();
+    // `released` is set on the main thread only after the 100 ms no-lease
+    // window has been observed, so the contender's report distinguishes "my
+    // acquire returned after the release" from "my acquire never blocked".
+    let released = Arc::new(AtomicBool::new(false));
+    let (started_tx, started_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
     let pool_for_thread = Arc::clone(&pool);
+    let released_for_thread = Arc::clone(&released);
 
     let handle = thread::spawn(move || {
+        // Announce liveness immediately before acquiring. This send is what
+        // makes the no-lease window below meaningful: without it, "nothing
+        // arrived in 100 ms" could mean the pool blocked, or that the
+        // contender had not even started.
+        started_tx
+            .send(())
+            .expect("started signal receiver must outlive the contender");
         let lease = pool_for_thread.acquire();
-        tx.send(lease.slot_index())
+        done_tx
+            .send((
+                lease.slot_index(),
+                released_for_thread.load(Ordering::SeqCst),
+            ))
             .expect("blocked acquire should eventually succeed");
     });
 
+    // No timeout: the 100 ms window may only start once the contender is
+    // provably alive and about to call `acquire()`.
+    started_rx
+        .recv()
+        .expect("contender must signal that it is about to acquire");
+
     assert!(
-        rx.recv_timeout(Duration::from_millis(100)).is_err(),
+        done_rx.recv_timeout(Duration::from_millis(100)).is_err(),
         "second acquire should remain blocked while the only serialized slot is leased"
     );
 
+    released.store(true, Ordering::SeqCst);
     drop(first);
 
     assert_eq!(
-        rx.recv_timeout(Duration::from_secs(1))
+        done_rx
+            .recv_timeout(Duration::from_secs(1))
             .expect("second acquire should unblock after release"),
-        0
+        (0, true),
+        "contender must acquire slot 0 only after the lease was released; \
+         an early return proves the pool did not hold the slot"
     );
     handle
         .join()

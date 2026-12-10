@@ -7692,9 +7692,9 @@ treated as always-success or always-empty.
 ## M-LAYERS-SEQ
 
 Registry record: `id = "M-LAYERS-SEQ"`, `package = "layer-planner-default"`, `target_kind = "lib"`,
-`target_name = "layer_planner_default"`, `test_name = "property_tests::proptest_layer_sequence"`, `production_symbol = "layer_planner_default::generate_object_layers"`,
+`target_name = "layer_planner_default"`, `test_name = "property_tests::proptest_layer_sequence"`, `production_symbol = "layer_planner_default::generate_object_layers_f64"`,
 `production_path = "modules/core-modules/layer-planner-default/src/lib.rs"`, `features = ["layer-planner-default/property_testing"]`, `requires_host_algos = false`,
-`requires_scad = false`, `generator_version = 1`,
+`requires_scad = false`, `generator_version = 2`,
 `charter = "docs/testing/properties.md#m-layers-seq"`.
 
 ### Stable property ID
@@ -7704,14 +7704,14 @@ Registry record: `id = "M-LAYERS-SEQ"`, `package = "layer-planner-default"`, `ta
 ### Owner
 
 Package `layer-planner-default`; lib target `layer_planner_default`; module `property_tests` in
-`modules/core-modules/layer-planner-default/src/property_tests.rs`; production symbol `layer_planner_default::generate_object_layers` in
+`modules/core-modules/layer-planner-default/src/property_tests.rs`; production symbol `layer_planner_default::generate_object_layers_f64` in
 `modules/core-modules/layer-planner-default/src/lib.rs` (private kernel, metadata only -- no new public export). Registered from
 `src/lib.rs` under stacked `#[cfg(test)]` / `#[cfg(feature = "property_testing")]`.
 Bound keys: `max_layer_steps, max_raft_layers, max_z_quanta`.
 
 ### Contract
 
-Independent event/interval model of the object-local native Z-plane sequence. The uniform fallback terminates on the canonical band midpoint (`generate_object_layers_f64`: emit while `z_f64 - 0.5*step < height`, break at `>= height`), so a final print top may overshoot the object by up to half a layer; explicit nonempty `layer_zs` is forwarded verbatim (host `layer_top_zs` already applied the midpoint rule). This is canonical `generate_object_layers` (`Slicing.cpp`), resolved upstream by perf-vs-orca t139 / closed `DEV-201`; `docs/02_ir_schemas.md` §"Print top vs sample plane" is normative. The fast(f64)/general(f32-round-trip) boundary and the general-merge catch-up guard `base_z_f64 > plan.height + 1e-6` are characterizations, not re-pinned end rules.
+Independent event/interval model of the object-local native Z-plane sequence. The uniform fallback terminates on the canonical band midpoint (`generate_object_layers_f64`: emit while `z_f64 - 0.5*step < height`, break at `>= height`), so a final print top may overshoot the object by up to half a layer; explicit nonempty `layer_zs` is forwarded verbatim (host `layer_top_zs` already applied the midpoint rule). This is canonical `generate_object_layers` (`Slicing.cpp`), resolved upstream by perf-vs-orca t139 / closed `DEV-201`; `docs/02_ir_schemas.md` §"Print top vs sample plane" is normative. Sync-model rows (catch-ups and re-based planes, docs/01 "Catch-Up Layer Semantics") are M-LAYERS-MERGE's concern; this record pins the native sequence they start from.
 
 ### Domain
 
@@ -7723,7 +7723,7 @@ Nonshrinking `prop::sample::select(modes).no_shrink()` for explicit-vs-uniform a
 
 ### Oracle
 
-**Characterisation pin, not an independent oracle.** Independently derived native tops, raft prefix + common raft offset, per-object first credits and catch-up envelopes; NEVER calls the SUT to produce expected values. Midpoint termination recomputed from the model, not copied from the kernel. The merge-plane builders transcribe the production merge semantics (union of native tops, per-object catch-up, raft prefix, the 1e-6 coincidence and sentinel rules), so the generated merge-plane comparison pins stable characterisation and must not be credited as independent correctness; the independent evidence is the native-top model plus the deterministic A/B, raft, mixed and exact-end witnesses.
+**Characterisation pin, not an independent oracle.** Independently derived native tops, raft prefix + common raft offset, per-object first credits and catch-up envelopes; NEVER calls the SUT to produce expected values. Midpoint termination recomputed from the model, not copied from the kernel. The merge-plane builders transcribe the production merge semantics (each object's rows under the sync model, sync markers, raft prefix, the 1e-6 coincidence rule), so the generated merge-plane comparison pins stable characterisation and must not be credited as independent correctness; the independent evidence is the native-top model plus the deterministic A/B, raft, mixed and exact-end witnesses.
 
 ### Tolerance
 
@@ -7759,14 +7759,14 @@ for this file (manual review recorded in the evidence doc).
 
 Maps to AC-1, AC-N1, AC-6. The combined `packet15_witnesses_controls_and_shrinking` accepts every
 unmodified positive witness and rejects each named mutation with the SAME checker; positive
-counters cannot be satisfied by empty cases. Both `in_process` tiers (routine 64 / extended 256 cases, chacha, timeout 0, zero reject budgets); `C` and the two `B` layer baselines pass; `M-LAYERS-SEQ` and `M-LAYERS-MERGE` discover with exact filters and emit matching controller begin/end events. Mutation controls: drop a native top, omit raft offset, replace catch-up bottom/height, swap association, insert empty-region plane, replace first explicit credit after catch-up -- each rejected by the same checker.
+counters cannot be satisfied by empty cases. Both `in_process` tiers (routine 64 / extended 256 cases, chacha, timeout 0, zero reject budgets); `C` and the two `B` layer baselines pass; `M-LAYERS-SEQ` and `M-LAYERS-MERGE` discover with exact filters and emit matching controller begin/end events. Mutation controls: drop a native top, omit raft offset, replace catch-up bottom/height, clear a sync marker, credit a re-based plane across its catch-up band, swap association, insert empty-region plane, replace first explicit credit -- each rejected by the same checker.
 
 ## M-LAYERS-MERGE
 
 Registry record: `id = "M-LAYERS-MERGE"`, `package = "layer-planner-default"`, `target_kind = "lib"`,
 `target_name = "layer_planner_default"`, `test_name = "property_tests::proptest_layer_merge"`, `production_symbol = "layer_planner_default::merge_layer_sequences"`,
 `production_path = "modules/core-modules/layer-planner-default/src/lib.rs"`, `features = ["layer-planner-default/property_testing"]`, `requires_host_algos = false`,
-`requires_scad = false`, `generator_version = 1`,
+`requires_scad = false`, `generator_version = 2`,
 `charter = "docs/testing/properties.md#m-layers-merge"`.
 
 ### Stable property ID
@@ -7783,23 +7783,23 @@ Bound keys: `max_objects, max_layer_steps, max_raft_layers, max_z_quanta`.
 
 ### Contract
 
-Independent union-of-events model over multiple objects. `merge_same_height` (fast path: all-same-height, no explicit schedule) terminates on the f64 band midpoint against `max_height` and filters each object by its own midpoint; `merge_different_heights` (general path, forced by any explicit schedule) unions native tops, keeps native planes unfiltered (they inherit the schedule's midpoint rule) and still gates catch-up planes top-based by `base_z_f64 > plan.height + 1e-6`. Raft events precede model events; the greatest final raft top is added to ALL objects. Native and catch-up regions are distinct (`RegionLayerProposal.is_catchup`).
+Independent union-of-events model over multiple objects. `merge_same_height` (fast path: all-same-height, no explicit schedule) terminates on the f64 band midpoint against `max_height` and filters each object by its own midpoint; `merge_different_heights` (general path, forced by any explicit schedule or differing heights) follows docs/01 "Catch-Up Layer Semantics": syncing objects (no schedule, or a uniform schedule) with at least two distinct steps define sync planes at the highest first-layer top plus multiples of the steps' LCM in 100 nm units; between syncs each object is present only on its own planes; an object that misses a sync plane takes one catch-up row up to it and restarts its grid there; catch-up and re-based rows end on the band midpoint; non-uniform schedules are exempt. A plane is a sync plane when on the grid with syncing rows of two or more distinct steps (`MergedLayer.is_sync`, pushed as `LayerProposal.is_sync_layer`). Raft events precede model events; the greatest final raft top is added to ALL objects. Native and catch-up regions are distinct (`RegionLayerProposal.is_catchup`).
 
 ### Domain
 
-Up to 4 objects; bounded dyadic-mm heights/steps/raft counts; explicit and uniform objects mixed; strictly increasing authored tops. Bounds `max_objects=4, max_layer_steps=16, max_raft_layers=4, max_z_quanta=8192` validated before any sequence construction. An emitted plane must have a nonempty region population.
+Up to 4 objects; bounded dyadic-mm heights/steps/raft counts; explicit and uniform objects mixed; a `Sync` class of all-uniform objects whose steps are multiples of 64 quanta (1/16 mm = 625 units, so the LCM grid stays on the quantum grid) and whose second object's first top falls inside the first object's second band (a guaranteed origin catch-up); strictly increasing authored tops. Bounds `max_objects=4, max_layer_steps=16, max_raft_layers=4, max_z_quanta=8192` validated before any sequence construction. An emitted plane must have a nonempty region population.
 
 ### Strategy
 
-Nonshrinking mode selector for fast/general + raft/no-raft + explicit/uniform participation; generated object sets and dyadic heights shrink. Positive `Cell` counters for native events, catch-ups, raft entries and participating objects, asserted `>0`; empty cases asserted separately.
+Nonshrinking mode selector for fast/general/sync + raft/no-raft + explicit/uniform participation; generated object sets and dyadic heights shrink. Positive `Cell` counters for native events, catch-ups, sync planes, raft entries and participating objects, asserted `>0`; empty cases asserted separately.
 
 ### Oracle
 
-**Characterisation pin, not an independent oracle.** The builders construct the expected global event table (union of native tops, per-object catch-up from last participating Z, raft prefix) and each `RegionLayerProposal` (`object_id`, `region_id=="0"`, `effective_layer_height`, `is_catchup`, `catchup_z_bottom`) without calling the merge kernels, but they transcribe the production merge semantics (including the 1e-6 coincidence and sentinel rules). The generated merge-plane comparison pins stable characterisation and must not be credited as independent correctness; the independent evidence is the native-top model plus the deterministic A/B, raft, mixed and exact-end witnesses. `MergedLayer` carries only `z` and `regions` -- no invented `is_raft`.
+**Characterisation pin, not an independent oracle.** The builders construct the expected global event table (each object's rows under the sync model, the sync markers, raft prefix) and each `RegionLayerProposal` (`object_id`, `region_id=="0"`, `effective_layer_height`, `is_catchup`, `catchup_z_bottom`) without calling the merge kernels, but they transcribe the production merge semantics (including the 1e-6 coincidence and sentinel rules). The generated merge-plane comparison pins stable characterisation and must not be credited as independent correctness; the independent evidence is the native-top model plus the deterministic A/B, raft, mixed and exact-end witnesses. `MergedLayer` carries `z`, `regions` and the sync marker `is_sync` -- no invented `is_raft`.
 
 ### Tolerance
 
-f64 fast-path vs f32-general (`z as f64 - raft_top`) distinction characterized with a deliberately constructed rounding-boundary probe; exact dyadic model values; `1e-6` coincidence/sentinel uses enumerated; derived f32 envelope.
+Catch-up heights are the f64 band (sync − previous top) rounded to f32 once, characterized with a deliberately constructed off-grid (0.2/0.3 mm) rounding probe; exact dyadic model values; `1e-6` coincidence/sentinel uses enumerated; derived f32 envelope.
 
 ### Shrinking
 
@@ -7831,7 +7831,7 @@ for this file (manual review recorded in the evidence doc).
 
 Maps to AC-1, AC-N1, AC-5, AC-6. The combined `packet15_witnesses_controls_and_shrinking` accepts every
 unmodified positive witness and rejects each named mutation with the SAME checker; positive
-counters cannot be satisfied by empty cases. Both tiers with exact discovery; the A/B and raft witnesses, one-object, equal-height fast-path, mixed explicit/uniform, exact-end witnesses execute. Mutation controls (drop native top, omit raft offset, replace catch-up, swap association, empty-region plane, reorder raft/model, replace first credit) each rejected by the same checker. `B` layer baselines pass.
+counters cannot be satisfied by empty cases. Both tiers with exact discovery; the A/B and raft witnesses, one-object, equal-height fast-path, mixed explicit/uniform, sync catch-up (formula and host-schedule forms), aligned sync, exact-end witnesses execute. Mutation controls (drop native top, omit raft offset, replace catch-up bottom/height, clear a sync marker in the merge and at push, credit a re-based plane across the catch-up band, swap association, empty-region plane, reorder raft/model, replace first credit) each rejected by the same checker. `B` layer baselines pass.
 
 ## M-SEAM-PLANNER-PICK
 

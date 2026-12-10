@@ -12,7 +12,7 @@
 //!
 //! End-to-end proof (a macro-authored guest round-tripping through
 //! `WasmRuntimeDispatcher`) lives in
-//! `crates/slicer-runtime/tests/macro_postpass_text_roundtrip_tdd.rs`.
+//! `crates/slicer-runtime/tests/contract/macro_postpass_text_roundtrip_tdd.rs`.
 
 #![allow(missing_docs)]
 
@@ -24,6 +24,7 @@ fn macro_src() -> String {
     fs::read_to_string(path).expect("read slicer-macros src/lib.rs")
 }
 
+// KEEP-review (macros): the canonical WIT path, the world preamble name, or the canonical package/interface/world/export declaration drifting
 #[test]
 fn macro_emits_wit_bindgen_generate_for_postpass_text_world() {
     let src = macro_src();
@@ -58,6 +59,7 @@ fn macro_emits_wit_bindgen_generate_for_postpass_text_world() {
     );
 }
 
+// KEEP-review (macros): `Guest::run` not forwarding `&module, &gcode_text, &ir_config`
 #[test]
 fn macro_wires_user_trait_into_run_text_postprocess_export() {
     // The emitted Guest impl must route into the user's `PostpassModule`
@@ -82,6 +84,7 @@ fn macro_wires_user_trait_into_run_text_postprocess_export() {
     );
 }
 
+// KEEP-review (macros): a placeholder `#[export_name] -> i32 { 0 }` shim re-emitted for the text stage
 #[test]
 fn macro_skips_placeholder_shim_for_postpass_text_stage() {
     // Postpass stages use the real wit_bindgen export glue. The generic
@@ -123,37 +126,57 @@ fn macro_skips_placeholder_shim_for_postpass_text_stage() {
 
 #[test]
 fn macro_inline_wit_configures_typed_config_view_resource() {
-    // The glue relies on the wit-bindgen-generated ConfigView resource
-    // carrying typed accessors (`get`, `keys`). The macro includes
-    // config.wit (which defines `resource config-view`) via the WIT
-    // `include` directive.
+    // The guest's typed config reads come from `resource config-view`: the macro
+    // includes the canonical config.wit, and the text-postprocess `run` takes it.
     let src = macro_src();
     assert!(
-        src.contains("resource config-view")
-            || src.contains("include") && src.contains("config.wit"),
-        "macro inline WIT must declare the `config-view` resource (directly or via include) \
-         so typed config reads are available inside the guest's run_text_postprocess body"
+        src.contains(r#"include_str!("../../slicer-schema/wit/deps/config.wit")"#),
+        "macro must include the canonical config.wit as its single source"
+    );
+
+    let config_wit = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../slicer-schema/wit/deps/config.wit"),
+    )
+    .expect("read canonical config.wit");
+    let config_wit = config_wit.split_whitespace().collect::<Vec<_>>().join(" ");
+    let config_view = config_wit
+        .split_once("resource config-view {")
+        .and_then(|(_, tail)| tail.split_once('}'))
+        .map(|(body, _)| body)
+        .expect("canonical config.wit must declare `resource config-view`");
+    for accessor in [
+        "get-string: func(key: string) -> option<string>;",
+        "keys: func() -> list<string>;",
+    ] {
+        assert!(
+            config_view.contains(accessor),
+            "canonical `config-view` must declare `{accessor}`; found: {config_view}"
+        );
+    }
+
+    let postpass_wit =
+        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+            "../slicer-schema/wit/deps/postpass-text-postprocess/postpass-text-postprocess.wit",
+        ))
+        .expect("read canonical postpass-text-postprocess.wit");
+    assert!(
+        postpass_wit.contains("use slicer:config/config-types.{config-view};"),
+        "canonical postpass-text WIT must use `config-view` from config-types"
     );
     assert!(
-        src.contains("get-string: func(key: string) -> option<string>")
-            || src.contains("config.wit"),
-        "macro inline WIT must expose the typed `get-string` accessor (directly or via config.wit include)"
+        postpass_wit.contains("config: config-view"),
+        "canonical postpass-text `run` must take a `config: config-view` parameter"
     );
 }
 
 #[test]
 fn macro_imports_config_value_from_config_types_interface() {
-    // The variant lives in the `config-types` interface namespace (the
-    // world only re-imports `config-view`). The adapter needs an
-    // explicit `use` statement inside the generated module or else the
-    // match arms fail to resolve `ConfigValue::*`.
+    // The variant lives in the `config-types` interface namespace (the world only
+    // re-imports `config-view`), so the preamble must emit an explicit alias `use`
+    // or the adapter's match arms fail to resolve.
     let src = macro_src();
-    // After the refactor, the preamble uses a typed alias path built
-    // per world, so assert the postpass world's namespace is referenced.
     assert!(
-        src.contains("postpass_world::config_types::ConfigValue")
-            || src.contains("__SlicerWitConfigValue"),
-        "macro's emitted module must bring the wit-bindgen ConfigValue variant \
-         from the postpass_world::config_types namespace into scope"
+        src.contains("use #ns_path as __SlicerWitConfigValue;"),
+        "macro's emitted module must bring the wit-bindgen ConfigValue variant into scope"
     );
 }

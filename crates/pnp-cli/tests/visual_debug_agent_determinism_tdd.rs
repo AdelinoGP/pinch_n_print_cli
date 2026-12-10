@@ -220,6 +220,8 @@ fn assert_two_runs_are_byte_deterministic(
     }
 }
 
+// test-quality: determinism pin — model- and gcode-source bundle bytes across
+// two independent runs.
 #[test]
 fn visual_debug_bundles_are_byte_deterministic() {
     let tmp = TempDir::new().expect("tempdir");

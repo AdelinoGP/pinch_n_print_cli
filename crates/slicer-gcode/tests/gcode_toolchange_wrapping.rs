@@ -384,3 +384,47 @@ fn bare_toolchange_rejected() {
         }
     }
 }
+
+/// Flush-into does not excuse a tool change from the tower: the wipe-tower
+/// module always visits it with at least the minimal purge, so a layer with no
+/// tower entity is still an error.
+#[test]
+fn flush_into_does_not_excuse_a_missing_purge() {
+    let entity0 = make_entity(1, 5.0, 5.0, ExtrusionRole::OuterWall, 0);
+    let mut entity1 = make_entity(2, 6.0, 5.0, ExtrusionRole::SparseInfill, 1);
+    entity1.tool_index = 1;
+
+    let layer = LayerCollectionIR {
+        schema_version: SemVer::default(),
+        z: 0.2,
+        ordered_entities: vec![entity0, entity1],
+        tool_changes: vec![ToolChange {
+            after_entity_index: 0,
+            from_tool: 0,
+            to_tool: 1,
+        }],
+        ..Default::default()
+    };
+
+    for flag in [
+        "flush_into_infill",
+        "flush_into_support",
+        "flush_into_objects",
+    ] {
+        let mut cfg = ResolvedConfig {
+            enable_prime_tower: true,
+            ..ResolvedConfig::default()
+        };
+        cfg.extensions
+            .insert(flag.to_string(), slicer_ir::ConfigValue::Bool(true));
+        let emitter = DefaultGCodeEmitter::new("test".to_string()).with_resolved_config(cfg);
+        let error = match emitter.emit_gcode(std::slice::from_ref(&layer)) {
+            Ok(_) => panic!("{flag}: expected a missing-purge error"),
+            Err(error) => format!("{error:?}"),
+        };
+        assert!(
+            error.contains("MissingToolchangePurge"),
+            "{flag}: unexpected error {error}"
+        );
+    }
+}

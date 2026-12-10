@@ -14,15 +14,19 @@
 #![allow(missing_docs)]
 
 use slicer_sdk::test_support::fixtures::extrusion_path3d_base;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 // paint_region module removed in packet 95 sub-step 16
 use slicer_ir::{
-    ActiveRegion, GlobalLayer, NonPlanarShellRef, ResolvedConfig, SemVer, SurfaceGroupId,
+    ActiveRegion, BoundingBox3, ConfigValue, IndexedTriangleSet, MeshIR, NonPlanarShellRef,
+    ObjectConfig, ObjectMesh, Point3, ResolvedConfig, SemVer, SurfaceGroupId, Transform3d,
 };
 use slicer_runtime::progress_events::{
     ProgressError, ProgressEvent, ProgressPhase, SliceEventCollector,
 };
+use slicer_runtime::run::prepare_prepass_context;
 use slicer_runtime::{
     build_intra_stage_dag, validate_startup_dag, DagValidationPass, DagValidationRequest,
     LoadedModule, LoadedModuleBuilder, Producer, SchedulerError, StageDag,
@@ -134,81 +138,350 @@ fn ir_version_inside_range_emits_no_compat_errors() {
 }
 
 // â”€â”€ Scenario 1 â€” Mixed Layer Heights + Catch-Up â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// docs/10 Â§31-53.
+// docs/10 Scenario Trace 1. Object A steps 0.2 mm; object B steps 0.3 mm with a
+// 0.3 mm first layer. Sync planes sit at the highest first-layer top (0.3)
+// plus multiples of LCM(0.2, 0.3) = 0.6, i.e. 0.3 and 0.9 inside the 1 mm
+// cubes (docs/01 "Catch-Up Layer Semantics").
 
-fn region(
-    object_id: &str,
-    region_id: u64,
-    h: f32,
-    is_catchup: bool,
-    catchup_z: f32,
-) -> ActiveRegion {
-    ActiveRegion {
-        object_id: object_id.to_string(),
-        region_id,
-        resolved_config: ResolvedConfig::default(),
-        effective_layer_height: h,
-        nonplanar_shell: Option::<NonPlanarShellRef>::None,
-        is_catchup_layer: is_catchup,
-        catchup_z_bottom: catchup_z,
-        ..Default::default()
+const SCENARIO_A_ID: &str = "scenario-a";
+const SCENARIO_B_ID: &str = "scenario-b";
+
+/// `(z, is_sync_layer)` of every global layer: each object's own planes, plus
+/// A's catch-up at the 0.3 origin, with the two sync planes marked.
+const SCENARIO_PLANES: [(f32, bool); 6] = [
+    (0.2, false),
+    (0.3, true),
+    (0.5, false),
+    (0.6, false),
+    (0.7, false),
+    (0.9, true),
+];
+/// `(z, is_catchup, catchup_z_bottom, effective_layer_height)` of A's rows: it
+/// misses the 0.3 origin, catches up 0.2..0.3, and restarts its grid at 0.5.
+const SCENARIO_A_ROWS: [(f32, bool, f32, f32); 5] = [
+    (0.2, false, 0.0, 0.2),
+    (0.3, true, 0.2, 0.1),
+    (0.5, false, 0.0, 0.2),
+    (0.7, false, 0.0, 0.2),
+    (0.9, false, 0.0, 0.2),
+];
+/// B's rows: its own 0.3 mm planes, on both sync planes natively.
+const SCENARIO_B_ROWS: [(f32, bool, f32, f32); 3] = [
+    (0.3, false, 0.0, 0.3),
+    (0.6, false, 0.0, 0.3),
+    (0.9, false, 0.0, 0.3),
+];
+
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .canonicalize()
+        .expect("workspace root must resolve")
+}
+
+fn core_modules_dir() -> PathBuf {
+    workspace_root().join("modules").join("core-modules")
+}
+
+/// A closed 1 x 1 x 1 mm cube sitting on the bed at `x_offset`, so the two
+/// scenario objects occupy separate footprints.
+fn closed_unit_cube(x_offset: f32) -> IndexedTriangleSet {
+    let (x0, x1) = (x_offset, x_offset + 1.0);
+    let (y0, y1) = (0.0, 1.0);
+    let (z0, z1) = (0.0, 1.0);
+    IndexedTriangleSet {
+        vertices: vec![
+            Point3 {
+                x: x0,
+                y: y0,
+                z: z0,
+            },
+            Point3 {
+                x: x1,
+                y: y0,
+                z: z0,
+            },
+            Point3 {
+                x: x1,
+                y: y1,
+                z: z0,
+            },
+            Point3 {
+                x: x0,
+                y: y1,
+                z: z0,
+            },
+            Point3 {
+                x: x0,
+                y: y0,
+                z: z1,
+            },
+            Point3 {
+                x: x1,
+                y: y0,
+                z: z1,
+            },
+            Point3 {
+                x: x1,
+                y: y1,
+                z: z1,
+            },
+            Point3 {
+                x: x0,
+                y: y1,
+                z: z1,
+            },
+        ],
+        indices: vec![
+            0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7,
+            6, 3, 0, 4, 3, 4, 7,
+        ],
     }
 }
 
-fn layer(index: u32, z: f32, is_sync: bool, regions: Vec<ActiveRegion>) -> GlobalLayer {
-    GlobalLayer {
-        index,
-        z,
-        active_regions: regions,
-        is_sync_layer: is_sync,
-        ..Default::default()
+fn scenario_object(
+    id: &str,
+    x_offset: f32,
+    layer_height: f64,
+    first_layer_height: Option<f64>,
+) -> ObjectMesh {
+    let mut data = HashMap::from([("layer_height".to_string(), ConfigValue::Float(layer_height))]);
+    if let Some(first) = first_layer_height {
+        data.insert(
+            "initial_layer_print_height".to_string(),
+            ConfigValue::Float(first),
+        );
     }
-}
-
-#[test]
-fn scenario_1_mixed_heights_indices_are_monotonic_and_sync_window_is_marked() {
-    // Object A @ 0.20 mm, Object B @ 0.30 mm; sync at 0.60 mm per docs/10 Â§40.
-    let layers = vec![
-        layer(0, 0.20, false, vec![region("A", 0, 0.20, false, 0.0)]),
-        layer(1, 0.30, false, vec![region("B", 0, 0.30, false, 0.0)]),
-        layer(2, 0.40, false, vec![region("A", 0, 0.20, false, 0.0)]),
-        layer(
-            3,
-            0.60,
-            true,
-            vec![
-                region("A", 0, 0.20, false, 0.0),
-                region("B", 0, 0.30, true, 0.30),
+    ObjectMesh {
+        id: id.to_string(),
+        mesh: closed_unit_cube(x_offset),
+        // A real identity-diagonal matrix: `Transform3d::default()` is the
+        // all-zeros matrix and would collapse the cube to the origin.
+        transform: Transform3d {
+            matrix: [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
             ],
+        },
+        // The per-object scope `merge_model_scopes` ingests as
+        // `ConfigScope::Object`; B plans on a 0.3 mm step and first layer.
+        config: ObjectConfig { data },
+        // The extent the loader caches for a 1 mm tall cube on the bed.
+        world_z_extent: Some((0.0, 1.0)),
+        ..Default::default()
+    }
+}
+
+fn scenario_mesh() -> Arc<MeshIR> {
+    Arc::new(MeshIR {
+        objects: vec![
+            scenario_object(SCENARIO_A_ID, 0.0, 0.2, None),
+            scenario_object(SCENARIO_B_ID, 5.0, 0.3, Some(0.3)),
+        ],
+        build_volume: BoundingBox3 {
+            min: Point3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            max: Point3 {
+                x: 200.0,
+                y: 200.0,
+                z: 200.0,
+            },
+        },
+        ..Default::default()
+    })
+}
+
+fn scenario_config() -> HashMap<String, ConfigValue> {
+    HashMap::from([
+        ("layer_height".to_string(), ConfigValue::Float(0.2)),
+        (
+            "initial_layer_print_height".to_string(),
+            ConfigValue::Float(0.2),
         ),
-    ];
+        ("nozzle_diameter".to_string(), ConfigValue::Float(0.4)),
+        ("line_width".to_string(), ConfigValue::Float(0.4)),
+        (
+            "wall_generator".to_string(),
+            ConfigValue::String("classic".to_string()),
+        ),
+        ("enable_support".to_string(), ConfigValue::Bool(false)),
+        ("sparse_infill_density".to_string(), ConfigValue::Float(0.2)),
+    ])
+}
 
-    // Invariant: monotonic, unique global_layer_index (CONTEXT.md "Global layer").
-    let indices: Vec<u32> = layers.iter().map(|l| l.index).collect();
-    let mut sorted = indices.clone();
-    sorted.sort();
-    sorted.dedup();
-    assert_eq!(indices, sorted);
+fn assert_close(actual: f32, expected: f32, label: &str) {
+    assert!(
+        (actual - expected).abs() < 1.0e-5,
+        "{label} must be {expected}, got {actual}"
+    );
+}
 
-    // Invariant: catch-up only where required.
-    let catchups: Vec<&ActiveRegion> = layers
-        .iter()
-        .flat_map(|l| l.active_regions.iter())
-        .filter(|r| r.is_catchup_layer)
-        .collect();
-    assert_eq!(catchups.len(), 1);
-    let cu = catchups[0];
-    assert_eq!(cu.object_id, "B");
-    // docs/10 Â§16: catchup_z_bottom < layer.z + effective_layer_height.
-    let cu_layer = layers.iter().find(|l| l.index == 3).unwrap();
-    assert!(cu.catchup_z_bottom < cu_layer.z + cu.effective_layer_height);
+fn assert_z_list(actual: &[f32], expected: &[f32], label: &str) {
+    assert_eq!(
+        actual.len(),
+        expected.len(),
+        "{label}: plane count must match; got {actual:?}, expected {expected:?}"
+    );
+    for (index, (value, expected)) in actual.iter().zip(expected).enumerate() {
+        assert_close(
+            *value,
+            *expected,
+            &format!("{label}: plane {index} (full schedule {actual:?})"),
+        );
+    }
+}
 
-    // Sync layer marker must align with the catch-up window.
-    assert!(cu_layer.is_sync_layer);
-    assert!(layers
-        .iter()
-        .filter(|l| l.index != 3)
-        .all(|l| !l.is_sync_layer));
+/// The real layer planner and region mapper produce docs/10 Scenario Trace 1:
+/// the sync planes, A's single origin catch-up, and a region map that is stable
+/// across layers.
+#[test]
+fn scenario_1_mixed_heights_real_plan_syncs_with_one_origin_catchup() {
+    let context = prepare_prepass_context(
+        scenario_mesh(),
+        scenario_config(),
+        Vec::new(),
+        &[core_modules_dir()],
+        true,
+        false,
+    )
+    .expect("prepare_prepass_context must plan the two-cube fixture");
+
+    let layers = &context.plan.global_layers;
+    assert!(!layers.is_empty(), "the planner must emit global layers");
+
+    // (1) `index` equals the layer's position in the global sequence.
+    let indices: Vec<u32> = layers.iter().map(|layer| layer.index).collect();
+    assert_eq!(
+        indices,
+        (0..layers.len() as u32).collect::<Vec<_>>(),
+        "global layer indices must be their position in the plan"
+    );
+
+    // (2) Z strictly increases; the planes and sync markers are the trace's.
+    let zs: Vec<f32> = layers.iter().map(|layer| layer.z).collect();
+    for pair in zs.windows(2) {
+        assert!(pair[0] < pair[1], "plan Z must strictly increase: {zs:?}");
+    }
+    let expected_zs: Vec<f32> = SCENARIO_PLANES.iter().map(|(z, _)| *z).collect();
+    assert_z_list(&zs, &expected_zs, "global plan");
+    let sync: Vec<bool> = layers.iter().map(|layer| layer.is_sync_layer).collect();
+    let expected_sync: Vec<bool> = SCENARIO_PLANES.iter().map(|(_, sync)| *sync).collect();
+    assert_eq!(sync, expected_sync, "sync markers at 0.3 and 0.9 only");
+
+    // (3) Each object's rows: present only on its own planes plus catch-ups.
+    let rows = |object_id: &str| -> Vec<(f32, bool, f32, f32)> {
+        layers
+            .iter()
+            .filter_map(|layer| {
+                layer
+                    .active_regions
+                    .iter()
+                    .find(|region| region.object_id == object_id)
+                    .map(|region| {
+                        (
+                            layer.z,
+                            region.is_catchup_layer,
+                            region.catchup_z_bottom,
+                            region.effective_layer_height,
+                        )
+                    })
+            })
+            .collect()
+    };
+    for (object_id, expected) in [
+        (SCENARIO_A_ID, &SCENARIO_A_ROWS[..]),
+        (SCENARIO_B_ID, &SCENARIO_B_ROWS[..]),
+    ] {
+        let observed = rows(object_id);
+        assert_eq!(observed.len(), expected.len(), "{object_id}: {observed:?}");
+        for (got, want) in observed.iter().zip(expected) {
+            assert_close(got.0, want.0, &format!("{object_id} row Z"));
+            assert_eq!(got.1, want.1, "{object_id} catch-up flag at z {}", got.0);
+            assert_close(got.2, want.2, &format!("{object_id} catch-up bottom"));
+            assert_close(got.3, want.3, &format!("{object_id} effective height"));
+        }
+        // (4) The rows tile the object's band exactly once: no band is
+        // credited twice (the old merge over-credited a native plane after a
+        // catch-up).
+        let credited: f32 = observed.iter().map(|row| row.3).sum();
+        let top = observed.last().map_or(0.0, |row| row.0);
+        assert_close(credited, top, &format!("{object_id} credited heights"));
+    }
+
+    // (5) Region mapping: every active (layer, object) pair has a key, and a
+    // region's per-stage module-id lists never change across layers.
+    let region_map = context
+        .blackboard
+        .region_map()
+        .expect("prepass must commit the region map");
+    assert!(
+        !region_map.entries.is_empty(),
+        "the region map must not be empty"
+    );
+    for layer in layers.iter() {
+        for region in &layer.active_regions {
+            assert!(
+                region_map
+                    .entries
+                    .keys()
+                    .any(|key| key.global_layer_index == layer.index
+                        && key.object_id == region.object_id
+                        && key.region_id == region.region_id),
+                "layer {} object {} region {} must have a region-map entry",
+                layer.index,
+                region.object_id,
+                region.region_id
+            );
+        }
+    }
+
+    let mut module_lists: BTreeMap<(String, u64), BTreeMap<u32, BTreeMap<String, Vec<String>>>> =
+        BTreeMap::new();
+    for (key, plan) in &region_map.entries {
+        let stages: BTreeMap<String, Vec<String>> = plan
+            .stage_modules
+            .iter()
+            .map(|(stage, invocations)| {
+                (
+                    stage.clone(),
+                    invocations
+                        .iter()
+                        .map(|invocation| invocation.module_id.clone())
+                        .collect(),
+                )
+            })
+            .collect();
+        module_lists
+            .entry((key.object_id.clone(), key.region_id))
+            .or_default()
+            .insert(key.global_layer_index, stages);
+    }
+    assert!(
+        !module_lists.is_empty(),
+        "the region map must group into at least one (object, region)"
+    );
+    assert!(
+        module_lists.values().any(|per_layer| per_layer
+            .values()
+            .any(|stages| stages.values().any(|ids| !ids.is_empty()))),
+        "the region plans must carry the plan's stage/module invocations"
+    );
+    for ((object_id, region_id), per_layer) in &module_lists {
+        let (first_layer, first_stages) = per_layer
+            .iter()
+            .next()
+            .expect("a (object, region) group must not be empty");
+        for (layer_index, stages) in per_layer {
+            assert_eq!(
+                stages, first_stages,
+                "object {object_id} region {region_id}: stage module lists on layer \
+                 {layer_index} must match layer {first_layer}"
+            );
+        }
+    }
 }
 
 // â”€â”€ Scenario 2 â€” Paint overlap precedence (docs/10 Â§57-77) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€

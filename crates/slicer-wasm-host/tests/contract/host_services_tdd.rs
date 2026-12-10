@@ -5,7 +5,8 @@
 //! operations fail diagnostically, and that timing is monotonic.
 
 use slicer_wasm_host::host::{
-    ir_clip_polygons, ir_offset_polygons, ir_simplify_polygon, HostExecutionContextBuilder,
+    ir_clip_polygons, ir_offset_polygons, ir_simplify_polygon, ExPolygon as WitExPolygon,
+    HostExecutionContextBuilder, Point2 as WitPoint2, Polygon as WitPolygon,
 };
 
 fn make_square_ir(x: i64, y: i64, size: i64) -> slicer_ir::ExPolygon {
@@ -27,78 +28,131 @@ fn make_square_ir(x: i64, y: i64, size: i64) -> slicer_ir::ExPolygon {
 
 // â”€â”€ A. Clip polygons â€” real Clipper2 results â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-#[test]
-fn clip_union_merges_overlapping_squares() {
-    // Two overlapping squares: union should produce a single merged polygon
-    // that is larger than either input.
-    let a = make_square_ir(0, 0, 100_000); // 10mm square
-    let b = make_square_ir(50_000, 0, 100_000); // offset by 5mm
+fn make_square_wit(x: i64, y: i64, size: i64) -> WitExPolygon {
+    WitExPolygon {
+        contour: WitPolygon {
+            points: vec![
+                WitPoint2 { x, y },
+                WitPoint2 { x: x + size, y },
+                WitPoint2 {
+                    x: x + size,
+                    y: y + size,
+                },
+                WitPoint2 { x, y: y + size },
+            ],
+        },
+        holes: Vec::new(),
+    }
+}
 
-    let result = ir_clip_polygons(&[a], &[b], slicer_core::polygon_ops::ClipOperation::Union);
+fn ring_area(points: &[slicer_ir::Point2]) -> i128 {
+    if points.len() < 3 {
+        return 0;
+    }
+    let mut twice_area: i128 = 0;
+    for i in 0..points.len() {
+        let a = &points[i];
+        let b = &points[(i + 1) % points.len()];
+        twice_area += a.x as i128 * b.y as i128 - b.x as i128 * a.y as i128;
+    }
+    twice_area.abs() / 2
+}
 
-    // Union of two overlapping squares produces at least one polygon
-    assert!(
-        !result.is_empty(),
-        "union should produce at least one polygon"
-    );
-    // The union polygon should have more than 4 points (it's not just one square)
-    let total_points: usize = result.iter().map(|p| p.contour.points.len()).sum();
-    assert!(
-        total_points >= 6,
-        "union of overlapping squares should have >=6 vertices, got {total_points}"
-    );
+fn expolygon_area(ep: &slicer_ir::ExPolygon) -> i128 {
+    let contour = ring_area(&ep.contour.points);
+    let holes: i128 = ep.holes.iter().map(|h| ring_area(&h.points)).sum();
+    contour - holes
+}
+
+fn expolygons_bounds(eps: &[slicer_ir::ExPolygon]) -> (i64, i64, i64, i64) {
+    let mut min_x = i64::MAX;
+    let mut min_y = i64::MAX;
+    let mut max_x = i64::MIN;
+    let mut max_y = i64::MIN;
+    for p in eps.iter().flat_map(|ep| ep.contour.points.iter()) {
+        min_x = min_x.min(p.x);
+        min_y = min_y.min(p.y);
+        max_x = max_x.max(p.x);
+        max_y = max_y.max(p.y);
+    }
+    (min_x, min_y, max_x, max_y)
 }
 
 #[test]
-fn clip_intersection_produces_overlap_region() {
-    let a = make_square_ir(0, 0, 100_000);
-    let b = make_square_ir(50_000, 0, 100_000);
+fn clip_polygons_host_service_maps_each_operation_to_exact_area_and_bounds() {
+    use slicer_wasm_host::host::layer::slicer::common::host_services as hs;
 
-    let result = ir_clip_polygons(
-        &[a],
-        &[b],
-        slicer_core::polygon_ops::ClipOperation::Intersection,
-    );
+    let subject = make_square_wit(0, 0, 100_000);
+    let clip = make_square_wit(50_000, 0, 100_000);
+    let mut ctx = HostExecutionContextBuilder::new("test-mod", 0.0, 0.0).build();
 
-    assert!(
-        !result.is_empty(),
-        "intersection of overlapping squares should produce output"
-    );
-    // Intersection should be smaller than either input
-    let pts = &result[0].contour.points;
-    assert_eq!(
-        pts.len(),
-        4,
-        "intersection of two overlapping squares is a rectangle"
-    );
-}
+    let cases = [
+        (
+            "Union",
+            hs::ClipOperation::Union,
+            15_000_000_000i128,
+            1usize,
+            (0, 0, 150_000, 100_000),
+        ),
+        (
+            "Intersection",
+            hs::ClipOperation::Intersection,
+            5_000_000_000i128,
+            1usize,
+            (50_000, 0, 100_000, 100_000),
+        ),
+        (
+            "Difference",
+            hs::ClipOperation::Difference,
+            5_000_000_000i128,
+            1usize,
+            (0, 0, 50_000, 100_000),
+        ),
+        (
+            "Xor",
+            hs::ClipOperation::Xor,
+            10_000_000_000i128,
+            2usize,
+            (0, 0, 150_000, 100_000),
+        ),
+    ];
 
-#[test]
-fn clip_difference_removes_overlap() {
-    let a = make_square_ir(0, 0, 100_000);
-    let b = make_square_ir(50_000, 0, 100_000);
+    for (name, op, expected_area, expected_components, expected_bounds) in cases {
+        let result =
+            hs::Host::clip_polygons(&mut ctx, vec![subject.clone()], vec![clip.clone()], op)
+                .unwrap_or_else(|e| panic!("{name}: clip_polygons host service failed: {e}"));
+        let ir_result = slicer_wasm_host::marshal::leaf::wit_to_ir_expolygons(&result);
 
-    let result = ir_clip_polygons(
-        &[a],
-        &[b],
-        slicer_core::polygon_ops::ClipOperation::Difference,
-    );
-
-    assert!(!result.is_empty(), "difference should produce output");
+        assert_eq!(
+            ir_result.len(),
+            expected_components,
+            "{name}: component count"
+        );
+        let area: i128 = ir_result.iter().map(expolygon_area).sum();
+        assert_eq!(area, expected_area, "{name}: net area in units^2");
+        assert_eq!(
+            expolygons_bounds(&ir_result),
+            expected_bounds,
+            "{name}: contour bounds"
+        );
+    }
 }
 
 #[test]
 fn clip_with_empty_clip_set_returns_subject() {
     let a = make_square_ir(0, 0, 100_000);
-    let result = ir_clip_polygons(
-        &[a.clone()],
-        &[],
-        slicer_core::polygon_ops::ClipOperation::Union,
-    );
+    let result = ir_clip_polygons(&[a], &[], slicer_core::polygon_ops::ClipOperation::Union);
 
-    assert!(
-        !result.is_empty(),
-        "union with empty clip should return subject"
+    assert_eq!(result.len(), 1, "union with empty clip returns the subject");
+    assert_eq!(
+        expolygon_area(&result[0]),
+        10_000_000_000,
+        "subject area is preserved"
+    );
+    assert_eq!(
+        expolygons_bounds(&result),
+        (0, 0, 100_000, 100_000),
+        "subject bounds are preserved"
     );
 }
 

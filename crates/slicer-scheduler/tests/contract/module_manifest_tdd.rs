@@ -175,6 +175,9 @@ fn float_or_percent_bare_numeric_string_default_is_accepted() {
     }
 }
 
+// KEEP-review (scheduler): exact pin of the classic-perimeters
+// perimeter_arc_tolerance declaration; default 0.0125 equals canonical
+// RESOLUTION (libslic3r.h) and the ResolvedConfig default; never loosen.
 #[test]
 fn perimeter_modules_declare_arc_tolerance() {
     let path = "../../modules/core-modules/classic-perimeters/classic-perimeters.toml";

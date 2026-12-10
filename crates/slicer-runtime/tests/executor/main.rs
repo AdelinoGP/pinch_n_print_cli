@@ -107,6 +107,7 @@ mod prepass_support_geometry_layer_plan_tdd;
 mod prepass_support_geometry_tdd;
 mod raft_positional_tdd;
 mod shared_selection_runtime_tdd;
+mod slice_postprocess_annotation_merge_tdd;
 mod slicing_promotion_e2e_regression_tdd;
 mod source_identity_repair_tdd;
 mod support_anchored_reach_tdd;

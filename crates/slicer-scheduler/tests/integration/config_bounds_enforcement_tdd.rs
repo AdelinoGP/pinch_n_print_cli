@@ -167,6 +167,8 @@ fn rejects_value_above_max() {
     assert_out_of_range(err, "layer_height", 99.0, None);
 }
 
+// KEEP-review (scheduler): builder-fixture route; catches a ConfigFieldEntry
+// min/max lost in ConfigBoundsIndex::from_modules.
 #[test]
 fn out_of_range_support_threshold_angle_is_rejected() {
     let bounds = single_module_bounds("support_threshold_angle", Some(0.0), Some(90.0));
@@ -205,6 +207,8 @@ fn rejects_unknown_support_style_value() {
     }
 }
 
+// KEEP-review (scheduler): real-manifest route; catches traditional-support-planner
+// [config.schema] bounds dropped by load_module_from_paths ingestion.
 #[test]
 fn manifest_declared_bound_rejects_out_of_range_value() {
     let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(

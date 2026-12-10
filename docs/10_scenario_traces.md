@@ -23,29 +23,41 @@ vocabulary) and in the authoritative contract docs (`docs/02_ir_schemas.md`,
 
 ### Inputs
 
-- Object A layer height: `0.20 mm`
-- Object B layer height: `0.30 mm`
+- Object A: layer height `0.20 mm`, first layer `0.20 mm`, 1 mm tall
+- Object B: layer height `0.30 mm`, first layer `0.30 mm`, 1 mm tall
 - Shared claim: `claim:sparse-fill`
 - Region overrides: none
 
 ### Planned global layers
 
-- `Z = [0.20, 0.30, 0.40, 0.60, 0.80, 0.90, ...]`
-- Sync at `0.60 mm` and `1.20 mm` (both multiples of LCM(0.20, 0.30) = 0.60)
+- `Z = [0.20, 0.30, 0.50, 0.60, 0.70, 0.90]`
+- Sync at `0.30` and `0.90`: origin = highest first-layer top (`0.30`),
+  interval = LCM(0.20, 0.30) = `0.60` (docs/01 "Catch-Up Layer Semantics")
 
 ### Execution trace (first sync window)
 
-1. `PrePass::LayerPlanning` emits sync at `0.60`.
-2. At global layer `0.40`, Object A has normal local layer; Object B is inactive.
-3. At global layer `0.60`, Object A has normal local layer; Object B emits catch-up layer with `catchup_z_bottom=0.30`, `effective_layer_height=0.30` (B's first layer after skipping the non-multiple 0.40).
-4. `PrePass::PaintSegmentation` projects paint polygons using authoritative global Z list.
-5. `PrePass::RegionMapping` resolves one claim holder per active region.
+1. `PrePass::LayerPlanning` marks `0.30` and `0.90` `is_sync_layer`.
+2. At global layer `0.20`, Object A has its first layer; Object B is absent.
+3. At global layer `0.30` (sync), Object A has no plane of its own, so it emits a
+   catch-up layer with `catchup_z_bottom=0.20`, `effective_layer_height=0.10`,
+   and restarts its grid there; Object B has its first layer (`0.30`).
+4. A prints at `0.50` and `0.70`, B at `0.60`; each object is absent from the
+   other's planes.
+5. At global layer `0.90` (sync), both objects have a plane of their own; no
+   catch-up is needed.
+6. `PrePass::PaintSegmentation` projects paint polygons using authoritative global Z list.
+7. `PrePass::RegionMapping` resolves one claim holder per active region.
 
 ### Expected outcomes
 
 - No claim transitions across layers for same object.
-- Catch-up metadata is present only where required.
+- Catch-up metadata is present only where an object misses a sync plane.
+- Each object's credited heights tile its band once (A: 0.2 + 0.1 + 0.2 + 0.2
+  + 0.2 = 0.9).
 - No per-layer recomputation of layer planning or claim resolution.
+
+Pinned by `scenario_traces_tdd::scenario_1_mixed_heights_real_plan_syncs_with_one_origin_catchup`
+(`crates/slicer-runtime/tests/e2e/scenario_traces_tdd.rs`).
 
 ---
 

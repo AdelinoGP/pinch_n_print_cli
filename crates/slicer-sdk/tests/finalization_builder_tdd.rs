@@ -5,9 +5,8 @@
 //!   - sort_layer_by(layer, SortKey)
 //!   - insert_synthetic_layer_after(idx, SyntheticLayerData)
 //!
-//! Compile-fail with "cannot find type `EntityMutation`" (and similar) is the
-//! EXPECTED state for Step 1A.  Steps 2–3 define the types.
-//! exit_condition_met = true.
+//! The enum-typed `EntityMutation` / `SortKey` / `SyntheticLayerData` API is
+//! the current API.
 
 use slicer_ir::{LayerCollectionIR, PrintEntity, TravelMove};
 use slicer_sdk::prelude::*;
@@ -248,49 +247,6 @@ fn push_with_priority_lands_at_sorted_position() {
     assert_eq!(roles[1], &ExtrusionRole::SparseInfill);
     assert_eq!(roles[2], &ExtrusionRole::TopSolidInfill);
     assert_eq!(roles[3], &ExtrusionRole::Ironing);
-}
-
-// =============================================================================
-// AC-2: modify_entity_by_id_applies (migrated from closure to enum form)
-// =============================================================================
-
-/// Given a layer with three entities (ids 1, 2, 3), entity_id==2 has speed_factor==1.0.
-/// After modify_entity(layer=0, entity_id=2, EntityMutation::SetSpeedFactor(0.5)) and
-/// apply_to, entity_id==2 has speed_factor==0.5 and others unchanged at 1.0.
-#[test]
-fn modify_entity_by_id_applies() {
-    let entities = vec![
-        make_entity(1, ExtrusionRole::OuterWall),
-        make_entity(2, ExtrusionRole::InnerWall),
-        make_entity(3, ExtrusionRole::SparseInfill),
-    ];
-    let mut layers = vec![make_layer(0, 0.2, entities)];
-
-    let mut builder = FinalizationOutputBuilder::new();
-    builder
-        .modify_entity(0, 2, EntityMutation::SetSpeedFactor(0.5))
-        .expect("modify_entity should succeed");
-
-    builder
-        .apply_to(&mut layers)
-        .expect("apply_to should succeed");
-
-    for entity in &layers[0].ordered_entities {
-        if entity.entity_id == 2 {
-            assert!(
-                (entity.path.speed_factor - 0.5).abs() < 1e-6,
-                "entity_id=2 should have speed_factor 0.5, got {}",
-                entity.path.speed_factor
-            );
-        } else {
-            assert!(
-                (entity.path.speed_factor - 1.0).abs() < 1e-6,
-                "entity_id={} should have speed_factor 1.0 (unchanged), got {}",
-                entity.entity_id,
-                entity.path.speed_factor
-            );
-        }
-    }
 }
 
 // =============================================================================
@@ -806,12 +762,11 @@ fn modify_entity_set_flow_factor_applies() {
 // NEW NEG-4: closure_api_is_fully_removed
 // =============================================================================
 
-/// Grep regression: asserts that after Step 3 lands, the closure-based generic
-/// bounds for `FnOnce(&mut PrintEntity)` and `Fn(&PrintEntity)` are gone from
-/// the FinalizationOutputBuilder impl block in traits.rs.
-///
-/// This test FAILS NOW (Step 1A red-bar) because those bounds still exist.
-/// It will pass once Step 3 removes the closure-typed method signatures.
+/// Grep regression: the closure-typed generic bounds for
+/// `FnOnce(&mut PrintEntity)` and `Fn(&PrintEntity)` are gone from the
+/// FinalizationOutputBuilder impl block in traits.rs; this grep pins their
+/// absence.
+// test-quality: migration guard — pins absence of the closure-typed FinalizationOutputBuilder bounds (F: FnOnce(&mut PrintEntity), F: Fn(&PrintEntity)) in crates/slicer-sdk/src/traits.rs until a compile-fail harness exists (docs/22 §2.5 use (a))
 #[test]
 fn closure_api_is_fully_removed() {
     let manifest_dir = env!("CARGO_MANIFEST_DIR");

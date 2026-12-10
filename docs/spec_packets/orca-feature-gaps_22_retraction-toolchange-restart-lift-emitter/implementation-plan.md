@@ -13,7 +13,7 @@
 - Task IDs: none (queue packet, ticket 43)
 - Objective: return binding inputs for Steps 2-4: exact `retract_lift_enforce` enum key strings + the five numeric defaults, the `lazy_lift`/`eager_lift` comparison shape, the `_cut` placeholder name/shape, the `TravelRetract` speed-unit finding, and the exhaustive `ResolvedConfig` struct-literal list. (Render home confirmed at authoring: `machine_gcode_emit_tdd`; schema home: new `retraction_keys_schema_tdd` guard binary.)
 - Precondition: packet files exist at `docs/spec_packets/orca-feature-gaps_22_retraction-toolchange-restart-lift-emitter/`.
-- Postcondition: a `STEP1-FINDINGS` note (posted in-session, not a file) records: (a) enforce strings + port mapping, (b) bound comparison (strict/inclusive, zero sentinel) or the divergence Step 3 takes, (c) placeholder name + bool spelling precedent, (d) TravelRetract unit-path verdict (follow-up filed or no bug), (e) struct-literal site list for Step 2.
+- Postcondition: a `STEP1-FINDINGS` note (posted in-session, not a file) records: (a) enforce strings + port mapping, (b) bound comparison (strict/inclusive, zero sentinel) or the divergence Step 3 takes, (c) placeholder name + bool spelling precedent, (d) confirmation that `retract_feedrate` converts the `TravelRetract` path, (e) struct-literal site list for Step 2.
 - Files allowed to read, with ranges when over 300 lines:
   - `modules/core-modules/machine-gcode-emit/src/lib.rs` - placeholder lookup + `format_placeholder_value` + one bool arm only
   - `crates/slicer-gcode/src/emit.rs` - toolchange synthesis sites + `retract_length_for_tool` only

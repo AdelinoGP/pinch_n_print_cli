@@ -3,7 +3,7 @@
 //! TDD scaffold for packet 112 (T-224), AC-5 + AC-N2:
 //! JSON roundtrip and legacy-deserialization coverage for the new
 //! `ExtrusionLine` / `ExtrusionJunction` Arachne beading-strategy-stack IR
-//! types, plus a lock on the `SliceIR` schema-version bump to 4.7.0.
+//! types.
 //!
 //! `ExtrusionLine` / `ExtrusionJunction` are not yet re-exported at the
 //! `slicer_ir` crate root (this packet is pure additive IR with no WASM-
@@ -53,25 +53,6 @@ fn extrusion_line_roundtrip() {
     assert_eq!(
         deserialized, original,
         "ExtrusionLine must survive JSON roundtrip unchanged"
-    );
-}
-
-/// Locks the live `SliceIR` schema version. The pin started at 4.8.0 for this
-/// packet's (T-224) additive `ExtrusionLine`/`ExtrusionJunction` types and now
-/// tracked 4.9.0, the additive raft-substrate bump (packet 240a:
-/// `GlobalLayer.is_raft` + `SlicedRegion.raft_fill`), and now tracks 4.10.0,
-/// the additive `SlicedRegion.internal_bridge_angles_deg` carrier.
-#[test]
-fn slice_ir_schema_version_is_4_10() {
-    assert_eq!(
-        slicer_ir::CURRENT_SLICE_IR_SCHEMA_VERSION.major,
-        4,
-        "major version must remain 4 for this additive change"
-    );
-    assert_eq!(
-        slicer_ir::CURRENT_SLICE_IR_SCHEMA_VERSION.minor,
-        10,
-        "minor version must be bumped to 10 by the internal-bridge angle carrier"
     );
 }
 

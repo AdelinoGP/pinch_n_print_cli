@@ -47,19 +47,10 @@ fn error_fixture(fatal: bool) -> ProgressError {
 }
 
 // ============================================================================
-// Test 1: Event schema version is "1.5.0" (bumped from 1.4.0 by ADR-0055's
-// additive `profile_summary` event / `profile` / `profile_scopes` fields).
-// ============================================================================
-
-#[test]
-fn event_schema_version_matches_documented_version_table() {
-    assert_eq!(PROGRESS_EVENT_SCHEMA_VERSION, "1.5.0");
-}
-
-// ============================================================================
 // Test 2: PhaseStart event has required fields
 // ============================================================================
 
+// KEEP-review (runtime-reg-merges): pins PhaseStart's wire fields per docs/09_progress_events.md; each constructor test is the sole field-shape check for its event.
 #[test]
 fn phase_start_event_has_required_fields() {
     let event = ProgressEvent::phase_start(slice_id(), ProgressPhase::Prepass, timestamp_ms());
@@ -77,6 +68,7 @@ fn phase_start_event_has_required_fields() {
 // Test 3: PhaseComplete event has required fields including elapsed_ms
 // ============================================================================
 
+// KEEP-review (runtime-reg-merges): pins PhaseComplete's wire fields per docs/09_progress_events.md; each constructor test is the sole field-shape check for its event.
 #[test]
 fn phase_complete_event_has_required_fields() {
     let event = ProgressEvent::phase_complete(
@@ -101,6 +93,7 @@ fn phase_complete_event_has_required_fields() {
 // Test 4: LayerStart event has required fields including layer_index
 // ============================================================================
 
+// KEEP-review (runtime-reg-merges): pins LayerStart's wire fields per docs/09_progress_events.md; each constructor test is the sole field-shape check for its event.
 #[test]
 fn layer_start_event_has_required_fields() {
     let event = ProgressEvent::layer_start(slice_id(), ProgressPhase::PerLayer, 42, timestamp_ms());
@@ -119,6 +112,7 @@ fn layer_start_event_has_required_fields() {
 // Test 5: LayerComplete event has required fields including elapsed_ms, degraded
 // ============================================================================
 
+// KEEP-review (runtime-reg-merges): pins LayerComplete's wire fields per docs/09_progress_events.md; each constructor test is the sole field-shape check for its event.
 #[test]
 fn layer_complete_event_has_required_fields() {
     let event = ProgressEvent::layer_complete(
@@ -147,6 +141,7 @@ fn layer_complete_event_has_required_fields() {
 // Test 6: ModuleError event has required fields including stage, module_id, error
 // ============================================================================
 
+// KEEP-review (runtime-reg-merges): pins ModuleError's wire fields per docs/09_progress_events.md; each constructor test is the sole field-shape check for its event.
 #[test]
 fn module_error_event_has_required_fields() {
     let error = error_fixture(true);
@@ -181,6 +176,7 @@ fn module_error_event_has_required_fields() {
 // Test 7: ValidationError event has required fields including error
 // ============================================================================
 
+// KEEP-review (runtime-reg-merges): pins ValidationError's wire fields per docs/09_progress_events.md; each constructor test is the sole field-shape check for its event.
 #[test]
 fn validation_error_event_has_required_fields() {
     let error = error_fixture(true);
@@ -200,6 +196,7 @@ fn validation_error_event_has_required_fields() {
 // Test 8: SliceComplete event has required fields including error counts
 // ============================================================================
 
+// KEEP-review (runtime-reg-merges): pins SliceComplete's wire fields per docs/09_progress_events.md; each constructor test is the sole field-shape check for its event.
 #[test]
 fn slice_complete_event_has_required_fields() {
     let event = ProgressEvent::slice_complete(
@@ -222,67 +219,6 @@ fn slice_complete_event_has_required_fields() {
     assert_eq!(event.elapsed_ms, Some(5000));
     assert_eq!(event.fatal_error_count, Some(0));
     assert_eq!(event.non_fatal_error_count, Some(0));
-}
-
-// ============================================================================
-// Test 9: Helper constructors produce correctly typed events
-// ============================================================================
-
-#[test]
-fn helper_constructors_produce_correct_event_types() {
-    let phase_start =
-        ProgressEvent::phase_start(slice_id(), ProgressPhase::Prepass, timestamp_ms());
-    assert_eq!(phase_start.event, ProgressEventType::PhaseStart);
-
-    let phase_complete = ProgressEvent::phase_complete(
-        slice_id(),
-        ProgressPhase::Prepass,
-        timestamp_ms(),
-        100,
-        ProgressStatus::Ok,
-    );
-    assert_eq!(phase_complete.event, ProgressEventType::PhaseComplete);
-
-    let layer_start =
-        ProgressEvent::layer_start(slice_id(), ProgressPhase::PerLayer, 0, timestamp_ms());
-    assert_eq!(layer_start.event, ProgressEventType::LayerStart);
-
-    let layer_complete = ProgressEvent::layer_complete(
-        slice_id(),
-        ProgressPhase::PerLayer,
-        0,
-        timestamp_ms(),
-        50,
-        ProgressStatus::Ok,
-        false,
-    );
-    assert_eq!(layer_complete.event, ProgressEventType::LayerComplete);
-
-    let module_error = ProgressEvent::module_error(
-        slice_id(),
-        ProgressPhase::PerLayer,
-        "Layer::Infill".to_string(),
-        Some(0),
-        "com.example.infill".to_string(),
-        timestamp_ms(),
-        error_fixture(false),
-    );
-    assert_eq!(module_error.event, ProgressEventType::ModuleError);
-
-    let validation_error =
-        ProgressEvent::validation_error(slice_id(), timestamp_ms(), error_fixture(true));
-    assert_eq!(validation_error.event, ProgressEventType::ValidationError);
-
-    let slice_complete = ProgressEvent::slice_complete(
-        slice_id(),
-        timestamp_ms(),
-        1000,
-        ProgressStatus::Ok,
-        false,
-        0,
-        0,
-    );
-    assert_eq!(slice_complete.event, ProgressEventType::SliceComplete);
 }
 
 // ============================================================================

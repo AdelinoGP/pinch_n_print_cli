@@ -2010,6 +2010,7 @@ pub fn execute_captured_stages_with_support_tools(
     support_tools: SupportToolSelection,
     request: &CaptureRequest,
 ) -> Result<CaptureOutput, CaptureExecutionError> {
+    crate::capture_observability::record_capture_invocation();
     for tap in &request.stage_ids {
         if !SUPPORTED_TAP_STAGE_IDS.contains(&tap.as_str()) {
             return Err(CaptureExecutionError::UnknownTap { tap: tap.clone() });
@@ -2297,6 +2298,7 @@ pub fn execute_blackboard_taps(
     blackboard: &Blackboard,
     request: &CaptureRequest,
 ) -> Result<CaptureOutput, CaptureExecutionError> {
+    crate::capture_observability::record_capture_invocation();
     for tap in &request.stage_ids {
         if !BLACKBOARD_TAP_STAGE_IDS.contains(&tap.as_str()) {
             return Err(CaptureExecutionError::UnknownTap { tap: tap.clone() });
@@ -4040,6 +4042,7 @@ pub(crate) fn apply(
         LayerStageCommit::SlicePostProcess {
             polygon_updates,
             path_z_updates,
+            segment_annotations_updates,
         } => {
             let mut existing =
                 arena
@@ -4077,6 +4080,57 @@ pub(crate) fn apply(
                         )
                     })?;
                 existing.regions[ridx].polygons = polys.clone();
+            }
+
+            // After the polygon replacements, so each annotation is shaped
+            // against the region's final polygons: one entry per polygon, one
+            // value per outer-contour vertex (the `SlicedRegion` contract).
+            for (i, (key, annotations)) in segment_annotations_updates.into_iter().enumerate() {
+                let region = existing
+                    .regions
+                    .iter_mut()
+                    .find(|r| {
+                        r.object_id == key.object_id
+                            && r.region_id == key.region_id
+                            && r.variant_chain == key.variant_chain
+                    })
+                    .ok_or_else(|| {
+                        mk_validation_err(
+                            "slice postprocess",
+                            format!(
+                                "segment_annotations_update[{i}] targets unknown region (object_id='{}', region_id='{}')",
+                                key.object_id, key.region_id,
+                            ),
+                        )
+                    })?;
+                for (semantic, polygons) in &annotations {
+                    if polygons.len() != region.polygons.len() {
+                        return Err(mk_validation_err(
+                            "slice postprocess",
+                            format!(
+                                "segment_annotations_update[{i}] {semantic:?}: {} polygon entries for region ({}, {}) with {} polygons",
+                                polygons.len(),
+                                key.object_id,
+                                key.region_id,
+                                region.polygons.len(),
+                            ),
+                        ));
+                    }
+                    for (p, (values, polygon)) in polygons.iter().zip(&region.polygons).enumerate()
+                    {
+                        if values.len() != polygon.contour.points.len() {
+                            return Err(mk_validation_err(
+                                "slice postprocess",
+                                format!(
+                                    "segment_annotations_update[{i}] {semantic:?}: polygon {p} has {} values for {} contour points",
+                                    values.len(),
+                                    polygon.contour.points.len(),
+                                ),
+                            ));
+                        }
+                    }
+                }
+                region.segment_annotations.extend(annotations);
             }
 
             for (i, (key, path_idx, vertex_idx, _z)) in path_z_updates.iter().enumerate() {
@@ -4517,20 +4571,6 @@ mod tests {
                 .map(|entity| entity.tool_index)
                 .collect::<Vec<_>>(),
             vec![1, 1]
-        );
-    }
-    use slicer_ir::LayerStageOutput;
-
-    #[test]
-    fn test_layer_stage_output_equality() {
-        assert_eq!(LayerStageOutput::Success, LayerStageOutput::Success);
-        assert_eq!(
-            LayerStageOutput::NonFatalError {
-                message: "test".into()
-            },
-            LayerStageOutput::NonFatalError {
-                message: "test".into()
-            }
         );
     }
 

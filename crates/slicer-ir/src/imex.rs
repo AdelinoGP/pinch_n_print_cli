@@ -940,7 +940,6 @@ mod tests {
             gantry_count: 2,
             tools_per_gantry: 2,
             tool_layout: ImexToolLayout::RearLeft,
-            nozzle_clearance_x: 30.0,
             mode_names: vec![
                 "primary".into(),
                 "copy".into(),
@@ -960,6 +959,7 @@ mod tests {
                 "SET_PRINT_MODE MODE=MCCOPY".into(),
             ],
             printer_extruder_id: vec![1, 2, 3, 4],
+            ..Default::default()
         }
     }
 

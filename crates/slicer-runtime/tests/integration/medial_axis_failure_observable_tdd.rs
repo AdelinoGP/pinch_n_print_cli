@@ -8,36 +8,41 @@
 //! via `slicer_sdk::host::test_support::{install_log_capture, take_log_messages}`
 //! and assert the formatted message appears.
 //!
-//! ## Triggering `Err` through the full module path
+//! ## Reaching a real `Err` through the module
 //!
-//! `medial_axis` returns `Err(DegenerateInput)` when the polygon passed to it has
-//! fewer than 3 distinct contour points. In the normal thin-wall / gap-fill paths
-//! the inputs come from Clipper2 geometry operations (`difference_ex`, `opening_ex`)
-//! which always produce well-formed polygons — so `DegenerateInput` cannot be
-//! triggered through those operations on realistic geometry.
+//! `slicer_core::medial_axis::medial_axis` validates its input before it builds
+//! the Voronoi diagram: fewer than 3 distinct contour points is
+//! `MedialAxisError::DegenerateInput`, and any coordinate outside
+//! `[i32::MIN, i32::MAX]` is `MedialAxisError::CoordinateOverflow`. The
+//! Clipper-backed operations feeding the thin-wall and gap-fill paths
+//! (`difference_ex`, `opening_ex`) always hand it well-formed polygons, so
+//! `DegenerateInput` is not reachable from realistic coordinates.
 //!
-//! The test therefore takes the strongest-possible approach: it verifies the emit
-//! path at the SDK wrapper level (proving `Err` is detected and formatted correctly)
-//! and via a run through `run_perimeters` on valid geometry (proving no spurious
-//! `medial-axis-failed` diagnostics are emitted on the happy path), then asserts
-//! the message format contract that the integration test infrastructure can rely on
-//! for future CI gate assertions.
+//! The reachable route to a real `Err` is an extreme-coordinate polygon, not a
+//! degenerate one. The thin-protrusion fixture shifted by `+2_200_000_000`
+//! units in X keeps its 8 distinct contour points — so the degenerate guard
+//! does not fire — while every coordinate lands past `i32::MAX`
+//! (2_147_483_647). The module's own thin-wall branch then logs
+//! `medial-axis-failed region={region_id} fixture=thin_wall error={e}` from
+//! `modules/core-modules/classic-perimeters/src/lib.rs`. The test observes that
+//! message on the production path; it authors no warning itself.
 //!
 //! Two test cases:
 //!
-//! 1. `medial_axis_err_produces_warn_log` — directly calls `slicer_sdk::host::medial_axis`
-//!    on a degenerate 2-point polygon, installs log capture, and asserts the
-//!    `medial-axis-failed` keyword appears in the captured messages with the
-//!    correct `region_id` and `fixture` tokens.  This exercises the emit format and
-//!    confirms the SDK returns `Err` for degenerate inputs as specified.
+//! 1. `medial_axis_err_produces_warn_log` — runs `run_perimeters` on the
+//!    extreme-coordinate fixture and asserts every `medial-axis-failed`
+//!    message is a `Warn` from the thin-wall branch carrying `region=42`,
+//!    `fixture=thin_wall` and `CoordinateOverflow`. The branch logs once per
+//!    protrusion the cascade produced, so the pinned count is the number of
+//!    thin protrusions, not one per region.
 //!
 //! 2. `no_spurious_diagnostics_on_happy_path` — runs `run_perimeters` on valid
-//!    geometry that triggers the thin-wall path, installs log capture, and asserts
-//!    zero `medial-axis-failed` messages appear.  This proves the emit gate is
-//!    correctly tied to `Err` only and never fires on success.
+//!    geometry that triggers the same thin-wall path, installs log capture, and
+//!    asserts zero `medial-axis-failed` messages appear. This proves the emit
+//!    gate is tied to `Err` only and never fires on success.
 
 use classic_perimeters::ClassicPerimeters;
-use slicer_ir::{ExPolygon, LoopType, Point2, Polygon};
+use slicer_ir::{mm_to_units, ExPolygon, LoopType, Point2, Polygon};
 use slicer_sdk::builders::PerimeterOutputBuilder;
 use slicer_sdk::host;
 use slicer_sdk::host::LogLevel;
@@ -45,118 +50,175 @@ use slicer_sdk::test_prelude::*;
 use slicer_sdk::traits::{LayerModule, PaintRegionLayerView};
 use slicer_sdk::views::SliceRegionView;
 
-/// Build a degenerate ExPolygon with only 2 distinct contour points.
-/// `medial_axis` requires ≥ 3 distinct points and returns
-/// `Err(DegenerateInput)` for this input.
-fn degenerate_polygon() -> ExPolygon {
-    ExPolygon {
-        contour: Polygon {
-            points: vec![
-                Point2::from_mm(0.0, 0.0),
-                Point2::from_mm(1.0, 0.0),
-                // Duplicate — not distinct.
-                Point2::from_mm(1.0, 0.0),
-            ],
-        },
-        holes: Vec::new(),
-    }
+/// `region_id` the shared fixture builder stamps on its single region.
+const FIXTURE_REGION_ID: u64 = 42;
+
+/// `+2_200_000_000` units in X: every fixture coordinate lands past
+/// `i32::MAX` (2_147_483_647) after the shift, which is what makes
+/// `medial_axis` return `MedialAxisError::CoordinateOverflow`.
+const OVERFLOW_SHIFT_X_UNITS: i64 = 2_200_000_000;
+
+/// The thin-protrusion fixture's contour, in millimeters.
+fn thin_protrusion_points_mm() -> [(f32, f32); 8] {
+    let half_w = 0.22_f32 / 2.0;
+    [
+        (-5.0, -5.0),
+        (5.0, -5.0),
+        (5.0, 5.0),
+        (half_w, 5.0),
+        (half_w, 8.0),
+        (-half_w, 8.0),
+        (-half_w, 5.0),
+        (-5.0, 5.0),
+    ]
 }
 
 /// Build a region with a thin protrusion (0.22 mm wide) that exercises
 /// the thin-wall medial-axis path on a valid, non-degenerate polygon.
 /// Same fixture as `thin_wall_emission_tdd`.
 fn make_thin_protrusion_region(z: f32) -> SliceRegionView {
-    let protrusion_width_mm = 0.22_f32;
-    let half_w = protrusion_width_mm / 2.0;
-    let pts = vec![
-        Point2::from_mm(-5.0, -5.0),
-        Point2::from_mm(5.0, -5.0),
-        Point2::from_mm(5.0, 5.0),
-        Point2::from_mm(half_w, 5.0),
-        Point2::from_mm(half_w, 8.0),
-        Point2::from_mm(-half_w, 8.0),
-        Point2::from_mm(-half_w, 5.0),
-        Point2::from_mm(-5.0, 5.0),
-    ];
+    let pts = thin_protrusion_points_mm()
+        .into_iter()
+        .map(|(x, y)| Point2::from_mm(x, y))
+        .collect();
     let poly = ExPolygon {
         contour: Polygon { points: pts },
         holes: Vec::new(),
     };
     SliceRegionViewBuilder::new()
         .object_id("obj-1")
-        .region_id(42)
+        .region_id(FIXTURE_REGION_ID)
         .z(z)
         .add_polygon(poly)
         .build()
 }
 
-/// R3 (P105): `medial_axis` on a degenerate polygon returns `Err`, and the
-/// module-side emit path produces a `Warn`-level log containing:
+/// The same fixture built in integer units and shifted along X.
+///
+/// Built in units rather than by offsetting an `f32` millimeter value:
+/// `Point2::from_mm` rounds through `f32` mm (`* 10_000.0`), which cannot
+/// represent 220_000 mm at unit precision, so a mm-level shift would lose the
+/// units the overflow route depends on.
+fn make_shifted_thin_protrusion_region(z: f32, shift_x_units: i64) -> SliceRegionView {
+    let pts = thin_protrusion_points_mm()
+        .into_iter()
+        .map(|(x, y)| Point2 {
+            x: mm_to_units(x) + shift_x_units,
+            y: mm_to_units(y),
+        })
+        .collect();
+    let poly = ExPolygon {
+        contour: Polygon { points: pts },
+        holes: Vec::new(),
+    };
+    SliceRegionViewBuilder::new()
+        .object_id("obj-1")
+        .region_id(FIXTURE_REGION_ID)
+        .z(z)
+        .add_polygon(poly)
+        .build()
+}
+
+/// R3 (P105): an extreme-coordinate polygon makes `medial_axis` return
+/// `Err(CoordinateOverflow)` inside the module's thin-wall branch, and the
+/// module's own `log_warn` reports it as a `Warn`-level message containing:
 ///   - the token `"medial-axis-failed"`
 ///   - `"region="` followed by the region id
-///   - `"fixture="` followed by the fixture name (`thin_wall` or `gap_fill`)
+///   - `"fixture=thin_wall"`
+///   - `"CoordinateOverflow"` (the `MedialAxisError` variant, via its `Debug`)
 ///
-/// This test exercises the emit format directly at the SDK boundary,
-/// matching exactly how the modules call `host::medial_axis` and `host::log_warn`.
+/// The config is the `no_spurious_diagnostics_on_happy_path` config: the same
+/// polygon without the shift runs the same branch and succeeds there, so the
+/// only variable between the two tests is the coordinate magnitude.
 #[test]
 fn medial_axis_err_produces_warn_log() {
-    let region_id: u64 = 99;
-    let poly = degenerate_polygon();
+    let inner_w = 0.4_f32;
+    let nozzle_d = 0.4_f32;
 
-    // Install per-thread log capture before calling medial_axis.
+    // Bound-view baseline (packet 06 5c-prime): contract-required `require_*`
+    // reads need the full classic surface; the fixture's own keys override it.
+    let config = crate::common::classic_perimeters_baseline()
+        .int("wall_loops", 2)
+        .float("outer_wall_line_width", inner_w as f64)
+        .float("inner_wall_line_width", inner_w as f64)
+        .float("nozzle_diameter", nozzle_d as f64)
+        .bool("detect_thin_wall", true)
+        .build();
+
+    let module = ClassicPerimeters::from_config(&config).unwrap();
+    let regions = vec![make_shifted_thin_protrusion_region(
+        0.2,
+        OVERFLOW_SHIFT_X_UNITS,
+    )];
+    let paint = PaintRegionLayerView::new(0);
+    let mut output = PerimeterOutputBuilder::new();
+
+    // Install capture before running the module so the module's own log call
+    // is what lands in the sink.
     host::test_support::install_log_capture();
-
-    let result = host::medial_axis(&poly, 0.1, 0.4);
-
-    // Verify the SDK actually returns Err for this degenerate input.
-    assert!(
-        result.is_err(),
-        "Expected medial_axis to return Err for a degenerate polygon, got Ok"
-    );
-
-    // Simulate the exact emit pattern the module uses.
-    if let Err(ref e) = result {
-        host::log_warn(&format!(
-            "medial-axis-failed region={region_id} fixture=thin_wall error={e}"
-        ));
-    }
-
+    module
+        .run_perimeters(0, &regions, &paint, &mut output, &config)
+        .unwrap();
     let messages = host::test_support::take_log_messages();
 
-    // There must be at least one captured warn-level message.
-    assert!(
-        !messages.is_empty(),
-        "Expected at least one captured log message, got none"
-    );
-
-    // The captured message must be at Warn level.
-    let warn_msgs: Vec<_> = messages
+    let all_medial_axis_failures: Vec<&String> = messages
         .iter()
-        .filter(|(lvl, _)| *lvl == LogLevel::Warn)
+        .filter(|(_, message)| message.contains("medial-axis-failed"))
+        .map(|(_, message)| message)
         .collect();
-    assert!(
-        !warn_msgs.is_empty(),
-        "Expected ≥1 Warn-level message; got levels: {:?}",
-        messages.iter().map(|(l, _)| l).collect::<Vec<_>>()
-    );
 
-    // The warn message must contain the required tokens.
-    let (_, msg) = &warn_msgs[0];
-    assert!(
-        msg.contains("medial-axis-failed"),
-        "Warn message does not contain 'medial-axis-failed': {msg:?}"
+    let required = [
+        "medial-axis-failed",
+        &format!("region={FIXTURE_REGION_ID}"),
+        "fixture=thin_wall",
+        "CoordinateOverflow",
+    ];
+    let matching: Vec<&String> = messages
+        .iter()
+        .filter(|(level, message)| {
+            *level == LogLevel::Warn && required.iter().all(|token| message.contains(*token))
+        })
+        .map(|(_, message)| message)
+        .collect();
+
+    // `opening_ex(polygons, nozzle_diameter / 3)` miter-limit-squares the
+    // square body's four corners, so `clip_polygons(polygons, thick_core,
+    // Difference)` returns the 0.22 mm protrusion *plus* a sliver at each
+    // corner: five separate `medial_axis` calls. All five coordinates are past
+    // `i32::MAX`, so all five fail, and the thin-wall branch logs once per
+    // protrusion — not once per region. Pinned rather than bounded: a change in
+    // the thin-wall cascade changes this number and must be seen.
+    const EXPECTED_THIN_WALL_FAILURES: usize = 5;
+
+    assert_eq!(
+        all_medial_axis_failures.len(),
+        EXPECTED_THIN_WALL_FAILURES,
+        "expected one medial-axis-failed Warn per failing protrusion \
+         ({EXPECTED_THIN_WALL_FAILURES}); got {:?}",
+        all_medial_axis_failures
     );
+    // The 0.22 mm protrusion's own right edge sits at `shift + 1100` units. The
+    // assertion above would also pass if only the body's four corner slivers
+    // failed, so pin the protrusion's coordinate as one of the failing inputs:
+    // this is what makes the test a witness for the thin protrusion and not
+    // just for the fixture's corners.
+    let protrusion_edge_x = OVERFLOW_SHIFT_X_UNITS + mm_to_units(0.11);
     assert!(
-        msg.contains(&format!("region={region_id}")),
-        "Warn message does not contain 'region={region_id}': {msg:?}"
+        all_medial_axis_failures
+            .iter()
+            .any(|message| message.contains(&protrusion_edge_x.to_string())),
+        "the thin protrusion's own coordinate ({protrusion_edge_x}) must appear \
+         among the failed inputs; captured: {all_medial_axis_failures:?}"
     );
-    assert!(
-        msg.contains("fixture=thin_wall"),
-        "Warn message does not contain 'fixture=thin_wall': {msg:?}"
-    );
-    assert!(
-        msg.contains("error="),
-        "Warn message does not contain 'error=': {msg:?}"
+    assert_eq!(
+        matching.len(),
+        EXPECTED_THIN_WALL_FAILURES,
+        "every medial-axis-failed message must be a Warn carrying all of {:?}; \
+         captured medial-axis-failed messages (any fixture): {:?}; \
+         all captured levels: {:?}",
+        required,
+        all_medial_axis_failures,
+        messages.iter().map(|(level, _)| level).collect::<Vec<_>>()
     );
 }
 

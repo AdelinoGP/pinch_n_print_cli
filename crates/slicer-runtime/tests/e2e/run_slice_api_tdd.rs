@@ -1,8 +1,4 @@
 //! AC-3: run_slice() returns Ok(SliceOutcome) with non-empty gcode_text against regression_wedge.stl.
-//!
-//! Also asserts that run.rs (the library entry point) no longer contains
-//! the `_stale_build_plan` mod (formerly checked against the now-deleted
-//! slicer-runtime main.rs; the guard now lives in the library).
 
 use std::path::PathBuf;
 
@@ -54,16 +50,6 @@ fn run_slice_against_wedge_returns_nonempty_gcode() {
     assert!(
         !outcome.gcode_text.is_empty(),
         "gcode_text must not be empty"
-    );
-
-    // AC-3 second clause: run.rs must not contain _stale_build_plan.
-    // After the pnp-cli-unification refactor, the binary's main.rs was
-    // deleted; the library entry point is now slicer-runtime/src/run.rs.
-    let run_rs_path = std::env::var("CARGO_MANIFEST_DIR").unwrap() + "/src/run.rs";
-    let run_rs = std::fs::read_to_string(&run_rs_path).expect("should be able to read src/run.rs");
-    assert!(
-        !run_rs.contains("_stale_build_plan"),
-        "run.rs must not contain _stale_build_plan"
     );
 }
 

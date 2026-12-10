@@ -1,21 +1,24 @@
 //! `cargo xtask check-test-quality` — the false-green gate of `docs/22_test_quality.md`.
 //!
-//! Flags the mechanically detectable false-green test patterns (R1–R8) over the
-//! same file scope as `check_literals`: crate `tests/`/`benches/` whole-file and
-//! crate `src/` inline `#[cfg(test)]` modules. A legitimate weak form is
-//! exempted by an inline `// test-quality: <reason>` waiver whose reason names
-//! the protected surface, contract, or gate. Ships in report mode; enforce mode
-//! is switched on by the remediation program's final wave (ADR-0065) via
-//! `TEST_QUALITY_ENFORCED` in `xtask/src/test.rs`.
+//! Flags the mechanically detectable false-green test patterns (R1–R8) over
+//! whole-file scopes: crate `tests/`, `benches/` and `src/` (the last scanned
+//! whole-file, not just its inline `#[cfg(test)]` modules), every
+//! `modules/core-modules/<module>/` tree, and `xtask/src/`. `vendor/**` and
+//! `crates/*/test-guests/**` are excluded: the former is third-party source and
+//! the latter holds no `#[test]` fn or `#[cfg(test)]` module. A legitimate weak
+//! form is exempted by an inline `// test-quality: <reason>` waiver whose reason
+//! names the protected surface, contract, or gate. Enforce mode (ADR-0065):
+//! any finding fails the command; `--report` downgrades findings to exit 0.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use proc_macro2::TokenTree;
+use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
-use syn::{Expr, ExprField, ExprIf, ItemFn, Member, Stmt};
+use syn::{Expr, ExprField, ExprIf, ItemFn, Member, PathArguments, Stmt, Token};
 use walkdir::WalkDir;
 
 #[derive(Debug)]
@@ -26,9 +29,9 @@ pub(crate) struct Violation {
     detail: String,
 }
 
-/// Single promotion point for enforce mode (ADR-0065). The remediation
-/// program's final wave flips this to `true`.
-pub(crate) const TEST_QUALITY_ENFORCED: bool = false;
+/// Single promotion point for enforce mode (ADR-0065), flipped by the
+/// remediation program's final wave (row #28).
+pub(crate) const TEST_QUALITY_ENFORCED: bool = true;
 
 /// Waiver marker. A line containing `// test-quality: <non-empty reason>`
 /// waives a violation on the line itself or the preceding line, mirroring
@@ -45,15 +48,15 @@ struct TestVisitor<'a> {
     fn_stack: Vec<FnContext>,
 }
 
-/// Per-`fn` state for the R3 fixture-skip rule: a bare-return guard is only a
+/// Per-`fn` state for the R3 fixture-skip rule: a silent-exit guard is only a
 /// *silent skip* when the fn it belongs to reaches no assertion afterwards.
 #[derive(Default)]
 struct FnContext {
     is_test: bool,
     has_assert: bool,
-    /// `(line, condition-mentions-fixture)` for bare-return if-arms, resolved
+    /// `(line, condition-mentions-fixture)` for silent-exit if-arms, resolved
     /// when the fn closes.
-    bare_returns: Vec<(usize, bool)>,
+    silent_exits: Vec<(usize, bool)>,
 }
 impl<'a> TestVisitor<'a> {
     fn push(&mut self, line: usize, rule: &'static str, detail: String) {
@@ -130,6 +133,33 @@ fn token_text_is_true_lit(lit: &proc_macro2::Literal) -> bool {
     lit.to_string() == "true"
 }
 
+/// The path compared with itself when both operands of an `assert_eq!` are the
+/// same plain path. Calls, method calls, fields, literals and generic paths are
+/// deliberately not matched: `assert_eq!(run_once(), run_once())` is a
+/// determinism pin. Unparseable argument lists are ignored.
+fn self_compared_path(mac: &syn::Macro) -> Option<String> {
+    let args = mac
+        .parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated)
+        .ok()?;
+    let mut args = args.iter();
+    let plain = |expr: &Expr| -> Option<Vec<String>> {
+        let Expr::Path(path) = expr else {
+            return None;
+        };
+        if path.qself.is_some() {
+            return None;
+        }
+        path.path
+            .segments
+            .iter()
+            .map(|s| matches!(s.arguments, PathArguments::None).then(|| s.ident.to_string()))
+            .collect()
+    };
+    let left = plain(args.next()?)?;
+    let right = plain(args.next()?)?;
+    (left == right).then(|| left.join("::"))
+}
+
 /// Same as checking a macro's raw argument tokens for a single `true`
 /// (`assert!(true)` → tokens = `true`).
 fn group_is_single_true_stream(tokens: &proc_macro2::TokenStream) -> bool {
@@ -153,7 +183,7 @@ impl<'ast> Visit<'ast> for TestVisitor<'_> {
         self.fn_stack.push(FnContext {
             is_test,
             has_assert: false,
-            bare_returns: Vec::new(),
+            silent_exits: Vec::new(),
         });
         syn::visit::visit_item_fn(self, item);
         if let Some(ctx) = self.fn_stack.pop() {
@@ -163,14 +193,14 @@ impl<'ast> Visit<'ast> for TestVisitor<'_> {
 
     fn visit_stmt(&mut self, stmt: &'ast Stmt) {
         match stmt {
-            // R3: bare-return `if` arm inside a test-reaching fn; resolved at
+            // R3: silent-exit `if` arm inside a test-reaching fn; resolved at
             // fn close against whether any assertion follows (docs/22 §2.6).
             Stmt::Expr(Expr::If(iff), None) => {
-                if bare_return_arm(&iff.then_branch) {
+                if silent_exit_arm(&iff.then_branch) {
                     let line = iff.span().start().line;
                     let mentions = self.cond_mentions_fixture(iff);
                     if let Some(ctx) = self.fn_stack.last_mut() {
-                        ctx.bare_returns.push((line, mentions));
+                        ctx.silent_exits.push((line, mentions));
                     }
                 }
             }
@@ -215,6 +245,16 @@ impl<'ast> Visit<'ast> for TestVisitor<'_> {
                 ctx.has_assert = true;
             }
         }
+        // R1: `assert_eq!(X, X)` has no `==` token for the scan below to see.
+        if name == "assert_eq" || name == "debug_assert_eq" {
+            if let Some(path) = self_compared_path(mac) {
+                self.flag_if_unwaived(
+                    mac.span().start().line,
+                    "R1",
+                    format!("self-comparison `{path}` in {name}!"),
+                );
+            }
+        }
         // Nested macros (e.g. a macro that itself expands to assertions) get
         // the token-level patterns (thread::sleep, self-comparison).
         self.scan_macro_tokens(mac.tokens.clone());
@@ -248,19 +288,39 @@ impl<'ast> Visit<'ast> for TestVisitor<'_> {
     }
 }
 
-fn bare_return_arm(block: &syn::Block) -> bool {
-    let stmts: Vec<&Stmt> = block.stmts.iter().collect();
-    match stmts.as_slice() {
-        [Stmt::Expr(Expr::Return(ret), None)] | [Stmt::Expr(Expr::Return(ret), Some(_))] => {
-            ret.expr.is_none()
-        }
+/// An `if` arm that skips without saying anything a runner would see as
+/// failure: a bare `return` preceded by nothing but print/log macros, or a
+/// `continue` that logs first. A `continue` with no log is not matched: that is
+/// the ordinary loop filter of a directory walk.
+fn silent_exit_arm(block: &syn::Block) -> bool {
+    let Some((last, before)) = block.stmts.split_last() else {
+        return false;
+    };
+    let exits = match last {
+        Stmt::Expr(Expr::Return(ret), _) => ret.expr.is_none(),
+        Stmt::Expr(Expr::Continue(_), _) => !before.is_empty(),
         _ => false,
-    }
+    };
+    exits && before.iter().all(is_log_stmt)
+}
+
+fn is_log_stmt(stmt: &Stmt) -> bool {
+    let path = match stmt {
+        Stmt::Macro(mac) => &mac.mac.path,
+        Stmt::Expr(Expr::Macro(mac), _) => &mac.mac.path,
+        _ => return false,
+    };
+    path.segments.last().is_some_and(|segment| {
+        matches!(
+            segment.ident.to_string().as_str(),
+            "eprintln" | "eprint" | "println" | "print" | "warn" | "info" | "debug" | "trace"
+        )
+    })
 }
 
 impl TestVisitor<'_> {
-    /// Resolve R3 bare-return guards when the enclosing fn closes: any
-    /// bare-return guard on a fixture-lookup condition inside a `#[test]` fn
+    /// Resolve R3 silent-exit guards when the enclosing fn closes: any
+    /// silent-exit guard on a fixture-lookup condition inside a `#[test]` fn
     /// is a silent skip — the guard decides, before any coverage, whether the
     /// test runs, so a missing fixture reports green forever (docs/22 §2.6,
     /// CONTEXT.md **Loud skip**). A helper fn with the same guard is outside
@@ -271,12 +331,13 @@ impl TestVisitor<'_> {
         if !ctx.is_test {
             return;
         }
-        for (line, mentions) in ctx.bare_returns {
+        for (line, mentions) in ctx.silent_exits {
             if mentions && !has_waiver(&self.lines, line) {
                 self.push(
                     line,
                     "R3",
-                    "silent fixture-skip early return (bare `return` in an if-arm)".to_owned(),
+                    "silent fixture skip (if-arm ending in bare `return`, or log then `continue`)"
+                        .to_owned(),
                 );
             }
         }
@@ -399,14 +460,20 @@ fn matches_filter(relative: &Path, filter: &str) -> bool {
     relative == filter || relative.starts_with(&(filter + "/"))
 }
 
-/// Same scope as `check_literals::collect_enforced_files`.
+/// Whole-file scope: crate `tests/`, `benches/` and `src/`, every
+/// `modules/core-modules/<module>/` tree (skipping `target/`), and `xtask/src/`.
+/// `vendor/**` and `crates/*/test-guests/**` are deliberately outside.
 fn collect_enforced_files(ws: &Path, filters: &[String]) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let mut collect_scope = |root: PathBuf| {
         if !root.is_dir() {
             return;
         }
-        for entry in WalkDir::new(root).into_iter().filter_map(Result::ok) {
+        for entry in WalkDir::new(root)
+            .into_iter()
+            .filter_entry(|entry| entry.file_name() != std::ffi::OsStr::new("target"))
+            .filter_map(Result::ok)
+        {
             let path = entry.path();
             if !entry.file_type().is_file()
                 || path.extension().and_then(|ext| ext.to_str()) != Some("rs")
@@ -437,9 +504,11 @@ fn collect_enforced_files(ws: &Path, filters: &[String]) -> Vec<PathBuf> {
     let modules = ws.join("modules/core-modules");
     if let Ok(entries) = fs::read_dir(modules) {
         for entry in entries.flatten() {
-            collect_scope(entry.path().join("tests"));
+            collect_scope(entry.path());
         }
     }
+
+    collect_scope(ws.join("xtask/src"));
 
     files.sort_by_key(|p| normalized_path(p));
     files
@@ -488,9 +557,29 @@ fn scan_source(file_label: &str, src: &str) -> Vec<Violation> {
     visitor.violations
 }
 
-pub(crate) fn run(ws: &Path, report: bool, path_filters: &[String]) -> i32 {
+/// Scan every collected file. `None` means the scan collected zero files: a
+/// poisoned workspace root or a path filter that matches nothing. The caller
+/// turns that into the loud zero-file error; it is never a green result.
+fn scan_violations(ws: &Path, path_filters: &[String]) -> Option<Vec<Violation>> {
     let files = collect_enforced_files(ws, path_filters);
     if files.is_empty() {
+        return None;
+    }
+    let mut violations = Vec::new();
+    for path in &files {
+        let relative = path.strip_prefix(ws).unwrap_or(path);
+        let label = normalized_path(relative);
+        match fs::read_to_string(path) {
+            Ok(source) => violations.extend(scan_source(&label, &source)),
+            Err(error) => eprintln!("xtask: cannot read {}: {error}", label),
+        }
+    }
+    violations.sort_by(|l, r| l.file.cmp(&r.file).then(l.line.cmp(&r.line)));
+    Some(violations)
+}
+
+pub(crate) fn run(ws: &Path, report: bool, path_filters: &[String]) -> i32 {
+    let Some(violations) = scan_violations(ws, path_filters) else {
         // A scan that saw nothing proves nothing; exit 0 here would be the
         // false green of a poisoned workspace root (perf-vs-orca ticket 71).
         // This guard fires in report mode too: report mode downgrades real
@@ -508,17 +597,7 @@ pub(crate) fn run(ws: &Path, report: bool, path_filters: &[String]) -> i32 {
             ws.display()
         );
         return 1;
-    }
-    let mut violations = Vec::new();
-    for path in &files {
-        let relative = path.strip_prefix(ws).unwrap_or(path);
-        let label = normalized_path(relative);
-        match fs::read_to_string(path) {
-            Ok(source) => violations.extend(scan_source(&label, &source)),
-            Err(error) => eprintln!("xtask: cannot read {}: {error}", label),
-        }
-    }
-    violations.sort_by(|l, r| l.file.cmp(&r.file).then(l.line.cmp(&r.line)));
+    };
     for violation in &violations {
         println!(
             "{}:{}: {} {}",
@@ -550,10 +629,10 @@ pub(crate) fn run(ws: &Path, report: bool, path_filters: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use super::{matches_filter, run, scan_source};
+    use super::{matches_filter, run, scan_source, scan_violations};
 
     struct TempDir(PathBuf);
 
@@ -590,6 +669,15 @@ mod tests {
         temp
     }
 
+    /// Write one unwaived `assert!(true)` at a workspace-relative path, creating
+    /// the parent directories the scope walk needs.
+    fn write_unwaived_assert(ws: &Path, relative: &str) {
+        let path = ws.join(relative);
+        fs::create_dir_all(path.parent().expect("fixture has a parent"))
+            .expect("create fixture directory");
+        fs::write(path, "#[test]\nfn scratch() { assert!(true); }\n").expect("write fixture");
+    }
+
     #[test]
     fn refuses_to_pass_when_enforced_scan_is_empty_even_in_report_mode() {
         // No crates/ tree at all: the pre-guard behavior was exit 0 with
@@ -609,6 +697,65 @@ mod tests {
     fn minimal_clean_workspace_still_passes() {
         let temp = minimal_clean_workspace();
         assert_eq!(run(&temp.0, false, &[]), 0);
+    }
+
+    #[test]
+    fn scans_core_module_src_and_wit_guest_trees() {
+        let temp = minimal_clean_workspace();
+        write_unwaived_assert(&temp.0, "modules/core-modules/demo/src/lib.rs");
+        write_unwaived_assert(&temp.0, "modules/core-modules/demo/wit-guest/src/lib.rs");
+
+        let violations = scan_violations(&temp.0, &[]).expect("scope must collect files");
+        assert_eq!(
+            violations.len(),
+            2,
+            "module src and wit-guest trees must both be scanned: {violations:?}"
+        );
+        assert_eq!(run(&temp.0, false, &[]), 1);
+    }
+
+    #[test]
+    fn scans_xtask_src_tree() {
+        let temp = minimal_clean_workspace();
+        write_unwaived_assert(&temp.0, "xtask/src/demo.rs");
+
+        let violations = scan_violations(&temp.0, &[]).expect("scope must collect files");
+        assert_eq!(
+            violations.len(),
+            1,
+            "xtask/src must be scanned: {violations:?}"
+        );
+        assert_eq!(run(&temp.0, false, &[]), 1);
+    }
+
+    #[test]
+    fn does_not_scan_vendor_tree() {
+        let temp = minimal_clean_workspace();
+        write_unwaived_assert(&temp.0, "vendor/demo/src/lib.rs");
+
+        let violations = scan_violations(&temp.0, &[]).expect("clean fixture must be collected");
+        assert!(
+            violations.is_empty(),
+            "vendor/** is outside the gate's scope: {violations:?}"
+        );
+        assert_eq!(run(&temp.0, false, &[]), 0);
+    }
+
+    #[test]
+    fn enforce_mode_fails_on_unwaived_finding_and_report_mode_does_not() {
+        let temp = minimal_clean_workspace();
+        write_unwaived_assert(&temp.0, "crates/demo/tests/scratch.rs");
+
+        assert_eq!(
+            run(&temp.0, false, &[]),
+            1,
+            "enforce mode must fail on an unwaived finding"
+        );
+        assert_eq!(
+            run(&temp.0, true, &[]),
+            0,
+            "report mode must downgrade the same finding to exit 0"
+        );
     }
 
     #[test]
@@ -653,6 +800,79 @@ mod tests {
             violations.iter().any(|v| v.rule == "R3"),
             "got {violations:?}"
         );
+    }
+
+    fn r3_lines(src: &str) -> Vec<usize> {
+        scan_source("fixture.rs", src)
+            .iter()
+            .filter(|v| v.rule == "R3")
+            .map(|v| v.line)
+            .collect()
+    }
+
+    #[test]
+    fn flags_logged_fixture_skip_return() {
+        let src = r#"#[test]
+fn t() {
+    if !path.exists() {
+        eprintln!("SKIP: {} not found", path.display());
+        return;
+    }
+    assert_eq!(run(path), 1);
+}
+"#;
+        assert_eq!(r3_lines(src), vec![3]);
+    }
+
+    #[test]
+    fn flags_fixture_skip_continue() {
+        let src = r#"#[test]
+fn t() {
+    for path in fixtures {
+        if !path.exists() {
+            eprintln!("SKIP: {} not found", path.display());
+            continue;
+        }
+        assert_eq!(run(path), 1);
+    }
+}
+"#;
+        assert_eq!(r3_lines(src), vec![4]);
+    }
+
+    #[test]
+    fn does_not_flag_loud_or_unrelated_early_exits() {
+        // A loud arm, an arm doing real work, and a loop filter that has
+        // nothing to do with a fixture are all ordinary control flow.
+        let src = r#"#[test]
+fn t() {
+    if !path.exists() {
+        panic!("fixture missing");
+    }
+    if !path.exists() {
+        assert!(fallback_allowed());
+        return;
+    }
+    if !path.exists() {
+        generate(&path);
+        return;
+    }
+    for tag in tags {
+        if tag.is_empty() {
+            println!("blank tag");
+            continue;
+        }
+        assert!(tag.is_ascii());
+    }
+    for entry in entries {
+        if !entry.join("Cargo.toml").exists() {
+            continue;
+        }
+        assert!(has_manifest(entry));
+    }
+}
+"#;
+        assert_eq!(r3_lines(src), Vec::<usize>::new());
     }
 
     #[test]
@@ -721,6 +941,40 @@ mod tests {
         // The bare-expression body still triggers R4-free scan: no assert-like
         // statement exists but this waiver covers the witness form; R4 is a
         // per-fn rule and the witness marker line is the waiver carrier.
+    }
+
+    #[test]
+    fn flags_assert_eq_path_self_comparison() {
+        for body in [
+            "assert_eq!(StepLengthUnit::Inch, StepLengthUnit::Inch);",
+            "assert_eq!(x, x);",
+            "debug_assert_eq!(x, x, \"with a message {}\", 1);",
+        ] {
+            let src = format!("#[test]\nfn t() {{ {body} }}");
+            let violations = scan_source("fixture.rs", &src);
+            assert!(
+                violations.iter().any(|v| v.rule == "R1"),
+                "{body}: got {violations:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn does_not_flag_assert_eq_calls_or_distinct_paths() {
+        for body in [
+            "assert_eq!(StepLengthUnit::Inch, StepLengthUnit::Metre);",
+            "assert_eq!(run_once(), run_once());",
+            "assert_eq!(a.x, b.x);",
+            "assert_eq!(Vec::<u8>::EMPTY, Vec::<u16>::EMPTY);",
+            "assert_ne!(x, x);",
+        ] {
+            let src = format!("#[test]\nfn t() {{ {body} }}");
+            let violations = scan_source("fixture.rs", &src);
+            assert!(
+                violations.iter().all(|v| v.rule != "R1"),
+                "{body}: got {violations:?}"
+            );
+        }
     }
 
     #[test]

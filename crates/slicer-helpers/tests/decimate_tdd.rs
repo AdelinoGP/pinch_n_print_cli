@@ -235,20 +235,6 @@ fn decimate_empty_mesh_error() {
 }
 
 #[test]
-fn decimate_conflict_config_error() {
-    // Both target_count and target_ratio set — rejected at builder.build().
-    let result = DecimateConfigBuilder::new()
-        .target_count(400)
-        .target_ratio(0.5)
-        .build();
-    assert!(result.is_err());
-    assert!(
-        matches!(result.unwrap_err(), DecimateError::InvalidConfig(_)),
-        "expected InvalidConfig error"
-    );
-}
-
-#[test]
 fn decimate_normalizes_winding_after_simplify() {
     // docs/13_slicer_helpers_crate.md §Decimation Algorithm step 4 requires a
     // Phase 2 (orientation normalization) pass after `meshopt::simplify` so

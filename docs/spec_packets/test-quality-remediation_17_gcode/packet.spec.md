@@ -1,6 +1,6 @@
 ---
 packet: test-quality-remediation_17_gcode
-status: draft
+status: implemented
 backlog_source: docs/specs/test-quality-remediation-plan.md (§5.4; queue row #17; gcode/DUP-GCODE, gcode/EMISSION, gcode/§2 twin)
 ---
 
@@ -178,3 +178,29 @@ All commands run from the workspace root after `set -o pipefail; mkdir -p target
 - [FWD] Gap, recorded and not fixed: `DefaultGCodeEmitter::slicer_version` has no non-test caller. After this packet no test calls it directly, and its value is covered only through `GCodeIR` metadata. Whether to keep the public getter is a production API decision, not this packet's.
 - [FWD] If the 260-point zigzag in `rejects_stale_f_window` emits 200 `Move`s or fewer under `p189_no_simplification_config()`, increase the point count. Never lower the `> 200` threshold.
 - [FWD] Gate calibration, for row #28: `check-test-quality --report` reports 0 findings on HEAD for the two scaffolding negatives in `gcode_feedrate_emission_tdd.rs`. The mechanical rules do not detect a predicate run over test-built input.
+- [FWD] Seen in slice logs and not investigated: `machine-gcode-emit` logged `ERR_MALFORMED_LAYER_MARKER`. M73 lines between `;LAYER_CHANGE` and `;Z:` are the suspected cause.
+
+## Deviations
+
+User-directed ("leave no gaps"). These widen the Scope section:
+
+- Deleted the uncalled production getter `DefaultGCodeEmitter::slicer_version` (`crates/slicer-gcode/src/emit.rs`), resolving the first Open-questions item. The field and the `GCodeIR` metadata value are unchanged.
+- `crates/slicer-gcode/src/emit.rs` also carries one rustfmt-only hunk at the belt-header `splice`.
+- Strengthened older weak tests in the in-scope files, adding and removing no `#[test]`:
+  - `rejects_only_retract_speed` now has retract/unretract commands in its input.
+  - `module_supplied_f_wins` supplies a non-default F.
+  - `f_token_within_200_lines` runs over more than 200 moves. This supersedes the two-entity fixture that Feedrate predicates assumed; its per-`Move` check is unchanged.
+  - The travel tests use distinct entity ids and pin exact travel moves. `brim_geometry_changes_first_model_travel_transition` is renamed to `skirt_geometry_changes_first_model_travel_transition`.
+  - `order_lock_tool_rotation_preserves_block` locks a block spanning two tools.
+  - `no_reflip_colpic` and `colpic_512_cap_dims` check the run stream against canonical encoding. They do not cover the missing header above.
+  - `stealth_q_s_mirrors_p_r` and `xyzf_unchanged_across_modes` pin exact line counts.
+  - `config_str_roundtrip` checks both directions.
+  - `serialize_thumbnail_block_single_png_entry_framing` also pins `encode_base64` vectors.
+  - Strictly implied asserts are removed.
+
+User-directed production fixes after the packet commit. These supersede the Constraints "Test-only" bullet and add tests, so the AC roster counts above describe the packet commit only:
+
+- Retract speed: `emit_from_reconciled_layers` converts `TravelRetract::speed` (mm/s) to mm/min through `retract_feedrate` (`crates/slicer-gcode/src/emit.rs`), rounding to whole mm/s as canonical `Extruder::retract_speed` does. A default slice emits `F1800`, previously `F30`. `GCodeCommand::Retract` / `Unretract` and the SDK builder now document their units. The tool-change retracts still hardcode `2400.0` mm/min.
+- Brim travel: `reconcile_finalization_travel` adds a travel where each run of skirt or brim loops ends. It also no longer adds a travel to the model when a wipe tower prints next after the skirt.
+- `belt_brim_lies_flat_on_the_belt_across_contact_layers` (`crates/slicer-runtime/tests/e2e/belt_acceptance_tdd.rs`) now counts only positioned moves as brim extrusions. With the brim-to-wall travel in place, the stationary unretract happens at the wall start, before the next `;TYPE:` label.
+- ColPic: `crates/slicer-gcode/src/thumbnail_colpic.rs` is a port of canonical `ColPicEncode` and `ColPic_EncodeStr` (`Thumbnails.cpp`) with header, palette, tie order, padding, transparent background and truncating cap, one line per image, and `;gimage:` / `;simage:` per thumbnail. A temporary harness compiled the canonical functions and matched the port byte for byte on 10 images (8x8 to 512x512). `colpic_subsequent_chunk_uses_simage`, which pinned the chunked framing, is replaced by `colpic_later_thumbnails_use_simage`. Two deviations remain, listed in the module docs: no vertical flip, and over-cap images are resampled. No printer firmware was tested.

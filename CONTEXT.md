@@ -955,7 +955,8 @@ the struct-literal gate in `docs/21_data_defaults_and_fixtures.md`. It flags the
 mechanically detectable false-green patterns (R1–R8 in
 `docs/22_test_quality.md`); a legitimate pattern is exempted by an inline
 `// test-quality: <reason>` waiver, which itself documents why the pattern is
-correct. Ships in report mode; enforce mode activates per ADR-0065.
+correct. Enforce mode since the remediation program's final wave (ADR-0065);
+`--report` lists findings without failing.
 
 ### Earn-their-keep review
 The retirement standard of ADR-0064: a test survives only if a reviewer can

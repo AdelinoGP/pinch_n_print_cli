@@ -201,6 +201,11 @@ The attribute string is decoded as a whole-facet state value:
   containing `"exceeds maximum depth"` (prevents stack overflow on
   pathological input).
 
+Leaf states 0-2 are stored in the leaf nibble. `0b11` there means one more
+nibble holding `state - 3`, and `0xF` in that nibble means a second one holding
+`state - 18`, matching canonical `TriangleSelector::deserialize`
+(`TriangleSelector.cpp`).
+
 #### Channel decode contracts
 
 | 3MF attribute | Valid states | `PaintSemantic` mapping |
@@ -208,14 +213,14 @@ The attribute string is decoded as a whole-facet state value:
 | `paint_fuzzy_skin` | 1 only | state 1 → `PaintValue::Flag(true)` (`PaintSemantic::FuzzySkin`) |
 | `paint_supports` | 1, 2 | state 1 → `PaintSemantic::SupportEnforcer`; state 2 → `PaintSemantic::SupportBlocker` |
 | `paint_seam` | 1, 2 | state 1 → `PaintSemantic::Custom("seam_enforcer")`; state 2 → `PaintSemantic::Custom("seam_blocker")` |
-| `paint_color` | 1–16 | state N → `PaintValue::ToolIndex(N-1)` (`PaintSemantic::Material`) |
+| `paint_color` | 1–32 | state N → `PaintValue::ToolIndex(N-1)` (`PaintSemantic::Material`) |
 
 Channel-specific constraints:
 
 - `paint_fuzzy_skin`: only state 1 is valid; any other state is rejected with `ModelLoadError::PaintMetadata`.
 - `paint_supports`: only states 1 and 2 are valid; any other state is rejected.
 - `paint_seam`: only states 1 and 2 are valid; any other state is rejected.
-- `paint_color`: states 1–16 are valid (extruder indices). States greater than 16 are rejected. Subdivision strings (longer than two characters) are **parsed, not rejected**: `decode_paint_hex_state` walks the TriangleSelector tree and returns the dominant leaf state, which is then subject to the same 1–16 range check. **ToolIndex encoding (Packet 50b):** OrcaSlicer encodes 1-based nibble states in 3MF; the loader adjusts to 0-based on commit, so the IR is uniformly 0-indexed (`ToolIndex(0..=15)`).
+- `paint_color`: states 1–32 are valid (extruder indices), matching canonical `EnforcerBlockerType::ExtruderMax` (`TriangleSelector.hpp`). A facet, or any leaf of a subdivided facet, above 32 is rejected. Subdivision strings (longer than two characters) are **parsed, not rejected**: `decode_paint_hex_state` walks the TriangleSelector tree and returns the dominant leaf state, with equally common states resolving to the lowest. **ToolIndex encoding (Packet 50b):** OrcaSlicer encodes 1-based nibble states in 3MF; the loader adjusts to 0-based on commit, so the IR is uniformly 0-indexed (`ToolIndex(0..=31)`).
 
 #### Multiple layers
 
@@ -258,6 +263,50 @@ and as a `RegionKey.variant_chain` element. `Scalar(f32)` is hashed via
 obsolete — code keying `HashMap<PaintValue, _>` directly is the
 canonical pattern post-Packet 91. The same `to_bits()` portability
 caveat as `ResolvedConfig` applies.
+
+#### `PaintValue::Custom` on module outputs (Normative)
+
+The WIT `paint-value` variant carries `flag`, `scalar` and `tool-index` only.
+A module output holding `PaintValue::Custom` is a fatal
+`ModuleError { code: 12, fatal: true }`, identically for WASM and native
+(integrated) modules. `crates/slicer-sdk/src/paint_wire.rs` is the single owner
+of the rule.
+
+| Output | Where the value sits | Message |
+|---|---|---|
+| seam plan, support plan | entry `variant_chain` | `custom paint values cannot cross the WIT boundary as variant-chain identity` |
+| slice postprocess (`set_polygons`, `set_path_z`, `set_segment_annotations`) | `RegionKey.variant_chain` | same |
+| slice postprocess (`set_segment_annotations`) | annotation values | `custom paint values cannot cross the WIT boundary as segment annotations` |
+| finalization entity pushes (`push_entity_to_layer`, `push_entity_with_priority`, `insert_entity_at`) | `RegionKey.variant_chain` | `custom paint values cannot cross the WIT boundary as variant-chain identity` |
+| perimeter, infill and support output | region origin (`begin_region`) of an emitted item | same |
+| wall loops, including reordered ones | `WallFeatureFlags::custom` | `custom paint values cannot cross the WIT boundary as wall feature flags` |
+
+A `begin_region` call that no emitted item uses converts nothing and is not an
+error. The error takes precedence over the module's own `Result`, except for
+`Layer::Support`, whose output is drained only after `Ok`. `Flag`, `Scalar` and
+`ToolIndex` cross unchanged. The preparation capability transport
+(`preparation-paint-value`) has a `custom` case and is lossless.
+
+**Host-to-guest views.** The rule does not cover views the host hands to a
+module; those degrade `Custom` to `ToolIndex(0)` on both legs. WASM does it in
+`ir_to_wit_paint_value` (`crates/slicer-wasm-host/src/marshal/leaf.rs`); native
+does it in `normalize_host_paint_value`
+(`crates/slicer-wasm-host/src/marshal/native.rs`) for every host-to-guest view:
+slice and perimeter regions (variant chain, segment annotations, wall feature
+flags), the attached support plan and `SliceIR`, prior infill, finalization
+layer entities, and the prepass seam-planning, region-segmentation, support-geometry and
+support-analysis views. A module that echoes a view's chain back therefore
+emits `ToolIndex(0)` on both legs. Pinned by
+`crates/slicer-wasm-host/tests/contract/native_host_view_custom_paint_tdd.rs`.
+
+`SlicePostprocessBuilder::set_segment_annotations` crosses both legs
+(`slice-postprocess-builder.set-segment-annotations`). The host applies each
+update after the polygon updates: every semantic present replaces that
+semantic's entry in the region's `segment_annotations`, and its shape must
+match the region's final polygons (one entry per polygon, one value per
+outer-contour vertex) or the commit fails. The finalization `region-key`
+carries the full `variant-chain` since
+`slicer:finalization-layer-finalization@1.2.0`, in both directions.
 
 `ModifierVolume`, `ModifierKind`, and `ConfigDelta` are defined in
 `crates/slicer-ir/src/slice_ir.rs`. A modifier volume carries its ID, mesh,
@@ -1696,8 +1745,7 @@ IR. Prior versions: 1.0.0 → 1.2.0 (packet 119) → 1.3.0 (packet 124). Packet
 **Producer:** A module holding the `support-planner` claim on `PrePass::SupportGeometry`;
 guests of `PrePass::SupportGeometry` emit `SupportPlanIR` via `run-support-geometry`;
 the host built-in commits `SupportGeometryIR` first within the same stage
-(e.g. the bundled `support-planner` core module — a simplified port of OrcaSlicer's
-`TreeSupport::detect_overhangs` + `TreeSupport::drop_nodes`).
+(e.g. the bundled `com.core.tree-support-planner` module — implementing both the classic `TreeSupport.cpp` engine (`drop_nodes`/`smooth_nodes`) and the organic `TreeSupport3D.cpp` + `TreeModelVolumes.cpp` engine (`organic::plan_organic_tree`, porting canonical `generate_tree_support_3D`)).
 
 **WIT producer boundary:** the plan crosses the boundary through the
 `slicer:prepass-support-geometry@2.1.0` package's `support-plan-entry` record
@@ -1933,7 +1981,7 @@ operates on a pre-resolved seam without rescoring.
 **Identity validation (Normative — packet 178):** seam-plan harvest validates
 every `RegionKey` component — `global_layer_index`, `object_id`, `region_id`,
 and `variant_chain`. Unsupported or malformed variant-chain values (including
-Custom paint values not representable at the WIT boundary) produce a fatal
+Custom paint values, see § "`PaintValue::Custom` on module outputs") produce a fatal
 structured contract error and prevent `SeamPlanIR` commit; identity failure is
 a contract error, never a best-effort drop.
 
@@ -2363,7 +2411,7 @@ emits. Per entry:
   - JPG  → `thumbnail_JPG`
   - QOI  → `thumbnail_QOI`
   - BTT_TFT (Biqu/BIQU RGB565 hex, `;<WWWW><HHHH>\r\n` header, per-row `;` prefix + `\r\n`)  → `thumbnail_BIQU` (Raw body, spliced verbatim)
-  - ColPic (QIDI `;gimage:`/`;simage:` chunked, 512px aspect-preserved cap)  → `thumbnail_QIDI` (Raw body, spliced verbatim)
+  - ColPic (QIDI header + RGB565 palette + run-length payload, one line per image: `;gimage:` for the first ColPic entry, `;simage:` for later ones; 512px aspect-preserved cap)  → `thumbnail_QIDI` (Raw body, spliced verbatim)
 
 `<len>` is the total base64 character count for the entry (Base64 bodies only;
 Raw bodies have no `<len>` header). Base64 lines are wrapped at 78 characters

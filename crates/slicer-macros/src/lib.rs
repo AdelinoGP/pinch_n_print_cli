@@ -50,22 +50,30 @@ fn is_prepared_world(world_name: &str) -> bool {
 /// stage metadata are unchanged. No other attribute argument is accepted.
 #[proc_macro_attribute]
 pub fn slicer_module(attr: TokenStream, item: TokenStream) -> TokenStream {
+    expand_slicer_module(attr.into(), item.into()).into()
+}
+
+/// `#[slicer_module]` expansion over `proc_macro2` tokens, so its rejections
+/// and per-stage glue selection are unit-testable.
+fn expand_slicer_module(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
     let preparation = if attr.is_empty() {
         false
     } else {
-        match syn::parse::<syn::Ident>(attr.clone()) {
+        match syn::parse2::<syn::Ident>(attr.clone()) {
             Ok(ident) if ident == "preparation" => true,
             _ => {
                 return syn::Error::new_spanned(
-                    TokenStream2::from(attr),
+                    attr,
                     "slicer_module: the only accepted argument is `preparation`",
                 )
-                .to_compile_error()
-                .into();
+                .to_compile_error();
             }
         }
     };
-    let input = parse_macro_input!(item as ItemImpl);
+    let input = match syn::parse2::<ItemImpl>(item) {
+        Ok(input) => input,
+        Err(error) => return error.to_compile_error(),
+    };
     let self_ty = input.self_ty.clone();
 
     let detected_stages = detect_stage_methods(&input);
@@ -77,9 +85,7 @@ pub fn slicer_module(attr: TokenStream, item: TokenStream) -> TokenStream {
              A module must implement exactly one stage function.",
             names.join(", ")
         );
-        return syn::Error::new_spanned(&input.self_ty, msg)
-            .to_compile_error()
-            .into();
+        return syn::Error::new_spanned(&input.self_ty, msg).to_compile_error();
     }
 
     // Capture the SDK trait path from `impl <Trait> for <Type>` if present.
@@ -102,9 +108,7 @@ pub fn slicer_module(attr: TokenStream, item: TokenStream) -> TokenStream {
                 got = trait_name,
                 got_world = tier_for_trait(trait_name).unwrap_or("<unknown>"),
             );
-            return syn::Error::new_spanned(&input.self_ty, msg)
-                .to_compile_error()
-                .into();
+            return syn::Error::new_spanned(&input.self_ty, msg).to_compile_error();
         }
     }
 
@@ -118,18 +122,16 @@ pub fn slicer_module(attr: TokenStream, item: TokenStream) -> TokenStream {
             &input.self_ty,
             "slicer_module(preparation): requires a LayerModule impl with exactly one Layer stage method",
         )
-        .to_compile_error()
-        .into();
+        .to_compile_error();
     }
 
-    let expanded = generate_slicer_module_impl(
+    generate_slicer_module_impl(
         &input,
         &self_ty,
         &detected_stages,
         trait_ident.as_deref(),
         preparation,
-    );
-    TokenStream::from(expanded)
+    )
 }
 
 /// Returns true when the SDK trait name is one the macro knows about.
@@ -249,9 +251,11 @@ fn generate_slicer_module_impl(
                 let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
                 let paint = req.paint.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing paint".to_string()))?;
                 let mut output = ::slicer_sdk::builders::InfillOutputBuilder::new();
-                <#self_ty as ::slicer_sdk::traits::LayerModule>::run_infill(
+                let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_infill(
                     &module, req.layer_index, &req.regions, paint, &mut output, &req.config,
-                )?;
+                );
+                ::slicer_sdk::paint_wire::check_infill_output(&output)?;
+                result?;
                 Ok(::slicer_sdk::native::NativeLayerResponse {
                       infill: Some(output), perimeters: None, support: None, slice_postprocess: None, path_optimization: None, anchored_events: None,
                 })
@@ -260,9 +264,11 @@ fn generate_slicer_module_impl(
                 let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
                 let paint = req.paint.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing paint".to_string()))?;
                 let mut output = ::slicer_sdk::builders::PerimeterOutputBuilder::new();
-                <#self_ty as ::slicer_sdk::traits::LayerModule>::run_perimeters(
+                let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_perimeters(
                     &module, req.layer_index, &req.regions, paint, &mut output, &req.config,
-                )?;
+                );
+                ::slicer_sdk::paint_wire::check_perimeter_output(&output)?;
+                result?;
                 Ok(::slicer_sdk::native::NativeLayerResponse {
                       infill: None, perimeters: Some(output), support: None, slice_postprocess: None, path_optimization: None, anchored_events: None,
                 })
@@ -271,9 +277,11 @@ fn generate_slicer_module_impl(
                 let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
                 let regions = req.perimeter_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing perimeter regions".to_string()))?;
                 let mut output = ::slicer_sdk::builders::PerimeterOutputBuilder::new();
-                <#self_ty as ::slicer_sdk::traits::LayerModule>::run_wall_postprocess(
+                let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_wall_postprocess(
                     &module, req.layer_index, regions, &mut output, &req.config,
-                )?;
+                );
+                ::slicer_sdk::paint_wire::check_perimeter_output(&output)?;
+                result?;
                 Ok(::slicer_sdk::native::NativeLayerResponse {
                       infill: None, perimeters: Some(output), support: None, slice_postprocess: None, path_optimization: None, anchored_events: None,
                 })
@@ -283,9 +291,11 @@ fn generate_slicer_module_impl(
                 let regions = req.perimeter_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing perimeter regions".to_string()))?;
                 let prior = req.prior_infill.as_deref().unwrap_or(&[]);
                 let mut output = ::slicer_sdk::builders::InfillOutputBuilder::new();
-                <#self_ty as ::slicer_sdk::traits::LayerModule>::run_infill_postprocess(
+                let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_infill_postprocess(
                     &module, req.layer_index, regions, prior, &mut output, &req.config,
-                )?;
+                );
+                ::slicer_sdk::paint_wire::check_infill_output(&output)?;
+                result?;
                 Ok(::slicer_sdk::native::NativeLayerResponse {
                       infill: Some(output), perimeters: None, support: None, slice_postprocess: None, path_optimization: None, anchored_events: None,
                 })
@@ -294,9 +304,11 @@ fn generate_slicer_module_impl(
                 let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
                 let paint = req.paint.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing paint".to_string()))?;
                 let mut output = ::slicer_sdk::builders::SlicePostprocessBuilder::new();
-                <#self_ty as ::slicer_sdk::traits::LayerModule>::run_slice_postprocess(
+                let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_slice_postprocess(
                     &module, req.layer_index, &req.regions, paint, &mut output, &req.config,
-                )?;
+                );
+                ::slicer_sdk::paint_wire::check_slice_postprocess_output(&output)?;
+                result?;
                 Ok(::slicer_sdk::native::NativeLayerResponse {
                       infill: None, perimeters: None, support: None, slice_postprocess: Some(output), path_optimization: None, anchored_events: None,
                 })
@@ -309,6 +321,7 @@ fn generate_slicer_module_impl(
                 <#self_ty as ::slicer_sdk::traits::LayerModule>::run_support(
                     &module, req.layer_index, &req.regions, paint, &mut output, &mut collection, &req.config,
                 )?;
+                ::slicer_sdk::paint_wire::check_support_output(&output)?;
                 Ok(::slicer_sdk::native::NativeLayerResponse {
                       infill: None, perimeters: None, support: Some(::slicer_sdk::native::NativeSupportOutput { output, collection }), slice_postprocess: None, path_optimization: None, anchored_events: None,
                 })
@@ -316,9 +329,11 @@ fn generate_slicer_module_impl(
             "run_support_postprocess" => quote! {
                 let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
                 let mut output = ::slicer_sdk::builders::SupportOutputBuilder::new();
-                <#self_ty as ::slicer_sdk::traits::LayerModule>::run_support_postprocess(
+                let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_support_postprocess(
                     &module, req.layer_index, &req.regions, &mut output, &req.config,
-                )?;
+                );
+                ::slicer_sdk::paint_wire::check_support_output(&output)?;
+                result?;
                 Ok(::slicer_sdk::native::NativeLayerResponse {
                       infill: None, perimeters: None, support: Some(::slicer_sdk::native::NativeSupportOutput { output, collection: ::slicer_sdk::layer_collection_builder::LayerCollectionBuilder::new() }), slice_postprocess: None, path_optimization: None, anchored_events: None,
                 })
@@ -407,7 +422,9 @@ fn generate_slicer_module_impl(
                 let regions = req.seam_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing seam regions".to_string()))?;
                 let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
                 let mut output = ::slicer_sdk::prepass_builders::SeamPlanningOutput::new();
-                <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_seam_planning(&module, objects, layer_plan, &mut output, &req.config, regions)?;
+                let result = <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_seam_planning(&module, objects, layer_plan, &mut output, &req.config, regions);
+                ::slicer_sdk::paint_wire::check_seam_planning_output(&output)?;
+                result?;
                 Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: Some(output), support_geometry: None })
             },
             "run_support_geometry" => quote! {
@@ -418,7 +435,9 @@ fn generate_slicer_module_impl(
                 let support = req.support_geometry.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing support geometry".to_string()))?;
                 let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
                 let mut output = ::slicer_sdk::prepass_builders::SupportGeometryOutput::new();
-                <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_support_geometry_with_analysis(&module, objects, layer_plan, regions, analysis, support, &mut output, &req.config)?;
+                let result = <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_support_geometry_with_analysis(&module, objects, layer_plan, regions, analysis, support, &mut output, &req.config);
+                ::slicer_sdk::paint_wire::check_support_geometry_output(&output)?;
+                result?;
                 Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: None, support_geometry: Some(output) })
             },
             _ => quote! { unreachable!() },
@@ -478,7 +497,9 @@ fn generate_slicer_module_impl(
             fn __slicer_native_finalization_entry(req: &::slicer_sdk::native::NativeFinalizationRequest) -> ::std::result::Result<::slicer_sdk::native::NativeFinalizationResponse, ::slicer_sdk::error::ModuleError> {
                 let module = <#self_ty as ::slicer_sdk::traits::FinalizationModule>::from_config(&req.config)?;
                 let mut output = ::slicer_sdk::traits::FinalizationOutputBuilder::new();
-                <#self_ty as ::slicer_sdk::traits::FinalizationModule>::run_finalization(&module, &req.layers, &mut output, &req.config)?;
+                let result = <#self_ty as ::slicer_sdk::traits::FinalizationModule>::run_finalization(&module, &req.layers, &mut output, &req.config);
+                ::slicer_sdk::paint_wire::check_finalization_output(&output)?;
+                result?;
                 Ok(::slicer_sdk::native::NativeFinalizationResponse { output })
             }
         }
@@ -2016,9 +2037,50 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
             // monomorphic `world-finalization` glue) still resolves.
             use slicer::finalization_layer_finalization::layer_finalization_types::{
                 AnnotationKind, AnnotationView, EntityMutation, FinalizationOutputBuilder,
-                LayerCollectionView, PrintEntityView, RegionKey, SortKey, SyntheticLayerData,
-                ToolChangeView, ZHopView,
+                LayerCollectionView, PaintValue as __SlicerFinPaintValue, PrintEntityView,
+                RegionKey, SortKey, SyntheticLayerData, ToolChangeView, ZHopView,
             };
+
+            /// IR→WIT finalization region key. The chain goes through
+            /// `slicer_sdk::paint_wire`, so a `Custom` value is a fatal
+            /// code-12 error exactly as on the native leg.
+            fn __slicer_fin_region_key_to_wit(
+                key: &::slicer_ir::RegionKey,
+            ) -> ::std::result::Result<RegionKey, ::slicer_sdk::error::ModuleError> {
+                Ok(RegionKey {
+                    layer_index: key.global_layer_index,
+                    object_id: key.object_id.clone(),
+                    region_id: key.region_id.to_string(),
+                    variant_chain: ::slicer_sdk::paint_wire::wire_variant_chain(&key.variant_chain)?
+                        .into_iter()
+                        .map(|(semantic, value)| {
+                            let value = match value {
+                                ::slicer_sdk::paint_wire::WirePaintValue::Flag(v) => __SlicerFinPaintValue::Flag(v),
+                                ::slicer_sdk::paint_wire::WirePaintValue::Scalar(v) => __SlicerFinPaintValue::Scalar(v),
+                                ::slicer_sdk::paint_wire::WirePaintValue::ToolIndex(v) => __SlicerFinPaintValue::ToolIndex(v),
+                            };
+                            (semantic, value)
+                        })
+                        .collect(),
+                })
+            }
+
+            /// WIT→IR finalization variant chain, order preserved.
+            fn __slicer_fin_chain_to_ir(
+                chain: ::std::vec::Vec<(::std::string::String, __SlicerFinPaintValue)>,
+            ) -> ::std::vec::Vec<(::std::string::String, ::slicer_ir::PaintValue)> {
+                chain
+                    .into_iter()
+                    .map(|(semantic, value)| {
+                        let value = match value {
+                            __SlicerFinPaintValue::Flag(v) => ::slicer_ir::PaintValue::Flag(v),
+                            __SlicerFinPaintValue::Scalar(v) => ::slicer_ir::PaintValue::Scalar(v),
+                            __SlicerFinPaintValue::ToolIndex(v) => ::slicer_ir::PaintValue::ToolIndex(v),
+                        };
+                        (semantic, value)
+                    })
+                    .collect()
+            }
             // Per packet 163: the `Guest` trait moved from the world root
             // to `exports::slicer::finalization_layer_finalization::layer_finalization::Guest`
             // (interface-grouped exports). Re-import the short name here
@@ -2269,7 +2331,7 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
                                             global_layer_index: entity.region_key.layer_index,
                                             object_id: entity.region_key.object_id,
                                             region_id,
-                                            variant_chain: Vec::new(),
+                                            variant_chain: __slicer_fin_chain_to_ir(entity.region_key.variant_chain),
                                         },
                                         topo_order: entity.topo_order,
                                     });
@@ -2303,10 +2365,9 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
                     // in priority_pushes()).
                     for (layer_index, path, tool_index, region_key, priority) in sdk_output.priority_pushes() {
                         let wit_path = __slicer_path_ir_to_wit(path);
-                        let wit_region_key = RegionKey {
-                            layer_index: region_key.global_layer_index,
-                            object_id: region_key.object_id.clone(),
-                            region_id: region_key.region_id.to_string(),
+                        let wit_region_key = match __slicer_fin_region_key_to_wit(region_key) {
+                            Ok(key) => key,
+                            Err(e) => return Err(__slicer_error_out(e)),
                         };
                         let _ = output.push_entity_with_priority(layer_index, &wit_path, tool_index, &wit_region_key, priority);
                     }
@@ -2354,10 +2415,9 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
                             }
                             ::slicer_sdk::traits::MergeOp::InsertEntityAt { layer, position, path, tool_index, region_key } => {
                                 let wit_path = __slicer_path_ir_to_wit(path);
-                                let wit_region_key = RegionKey {
-                                    layer_index: region_key.global_layer_index,
-                                    object_id: region_key.object_id.clone(),
-                                    region_id: region_key.region_id.to_string(),
+                                let wit_region_key = match __slicer_fin_region_key_to_wit(region_key) {
+                                    Ok(key) => key,
+                                    Err(e) => return Err(__slicer_error_out(e)),
                                 };
                                 let _ = output.insert_entity_at(*layer, *position, &wit_path, *tool_index, &wit_region_key);
                             }
@@ -2713,6 +2773,7 @@ fn build_prepass_layer_planning_glue(self_ty: &syn::Type) -> TokenStream2 {
                 z: __slicer_layer.z,
                 active_regions: __slicer_wit_regions,
                 is_raft_prefix: __slicer_layer.is_raft,
+                is_sync_layer: __slicer_layer.is_sync_layer,
             }) {
                 return Err(ModuleError { code: 5, message: e, fatal: true });
             }
@@ -2751,13 +2812,51 @@ fn build_prepass_layer_planning_glue(self_ty: &syn::Type) -> TokenStream2 {
     }
 }
 
+/// IR→WIT paint converters shared by every glue module that sends a
+/// `PaintValue` to the host. `wit_paint_value` is that module's name for its
+/// generated `paint-value` enum.
+///
+/// The rule itself (`PaintValue::Custom` is a fatal `ModuleError`) lives in
+/// `slicer_sdk::paint_wire`; these only map its wire values onto the enum.
+fn ir_to_wit_paint_helpers(wit_paint_value: TokenStream2) -> TokenStream2 {
+    quote! {
+        fn __slicer_wire_paint_value(
+            value: ::slicer_sdk::paint_wire::WirePaintValue,
+        ) -> #wit_paint_value {
+            match value {
+                ::slicer_sdk::paint_wire::WirePaintValue::Flag(v) => #wit_paint_value::Flag(v),
+                ::slicer_sdk::paint_wire::WirePaintValue::Scalar(v) => #wit_paint_value::Scalar(v),
+                ::slicer_sdk::paint_wire::WirePaintValue::ToolIndex(v) => #wit_paint_value::ToolIndex(v),
+            }
+        }
+
+        /// Convert an ordered region variant chain into the WIT
+        /// `list<tuple<string, paint-value>>` shape.
+        fn __slicer_ir_variant_chain_to_wit(
+            chain: &[(::std::string::String, ::slicer_ir::PaintValue)],
+        ) -> ::std::result::Result<
+            ::std::vec::Vec<(::std::string::String, #wit_paint_value)>,
+            ::slicer_sdk::error::ModuleError,
+        > {
+            Ok(::slicer_sdk::paint_wire::wire_variant_chain(chain)?
+                .into_iter()
+                .map(|(semantic, value)| (semantic, __slicer_wire_paint_value(value)))
+                .collect())
+        }
+    }
+}
+
 fn build_prepass_seam_planning_glue(self_ty: &syn::Type) -> TokenStream2 {
     let wit_inline = include_str!(
         "../../slicer-schema/wit/deps/prepass-seam-planning/prepass-seam-planning.wit"
     );
     let preamble = emit_world_preamble("seam-planning-module", "seam_planning", wit_inline);
     let profile_install = profile_install_stmt();
-    let helpers = prepass_seam_helpers();
+    let helpers = {
+        let seam = prepass_seam_helpers();
+        let paint = ir_to_wit_paint_helpers(quote! { PaintValue });
+        quote! { #seam #paint }
+    };
     let arm = quote! {
         let ir_config = __slicer_adapt_config(&config);
         let module = match <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&ir_config) {
@@ -2804,22 +2903,11 @@ fn build_prepass_seam_planning_glue(self_ty: &syn::Type) -> TokenStream2 {
                     reason: SeamReason { tag: sc.reason.tag.clone() },
                 })
                 .collect();
-            let __slicer_variant_chain = match __slicer_entry.variant_chain.iter().map(|(semantic, value)| {
-                let value = match value {
-                    ::slicer_ir::PaintValue::Flag(v) => PaintValue::Flag(*v),
-                    ::slicer_ir::PaintValue::Scalar(v) => PaintValue::Scalar(*v),
-                    ::slicer_ir::PaintValue::ToolIndex(v) => PaintValue::ToolIndex(*v),
-                    ::slicer_ir::PaintValue::Custom(_) => {
-                        return Err(::std::string::String::from(
-                            "custom paint values cannot cross the WIT boundary as variant-chain identity",
-                        ));
-                    }
+            let __slicer_variant_chain =
+                match __slicer_ir_variant_chain_to_wit(&__slicer_entry.variant_chain) {
+                    Ok(chain) => chain,
+                    Err(e) => return Err(__slicer_error_out(e)),
                 };
-                Ok((semantic.clone(), value))
-            }).collect::<::std::result::Result<::std::vec::Vec<_>, ::std::string::String>>() {
-                Ok(chain) => chain,
-                Err(message) => return Err(ModuleError { code: 12, message, fatal: true }),
-            };
             let __slicer_wit_entry = SeamPlanEntry {
                 global_layer_index: __slicer_entry.global_layer_index,
                 object_id: __slicer_entry.object_id.clone(),
@@ -2909,33 +2997,12 @@ fn build_prepass_support_geometry_glue(self_ty: &syn::Type) -> TokenStream2 {
                 .map(|(semantic, value)| (semantic.clone(), __slicer_wit_paintvalue_to_ir(value)))
                 .collect()
         }
-
-        // IR→WIT chain for the output drain: the WIT `support-plan-entry`
-        // now REQUIRES variant-chain. Same degrade convention as the
-        // established `__slicer_ir_variant_chain_to_wit`:
-        // `PaintValue::Custom` has no WIT counterpart and degrades to
-        // `ToolIndex(0)`.
-        fn __slicer_ir_variant_chain_to_wit(
-            chain: &[(::std::string::String, ::slicer_ir::PaintValue)],
-        ) -> ::std::vec::Vec<(::std::string::String, PaintValue)> {
-            chain
-                .iter()
-                .map(|(semantic, value)| {
-                    let value = match value {
-                        ::slicer_ir::PaintValue::Flag(v) => PaintValue::Flag(*v),
-                        ::slicer_ir::PaintValue::Scalar(v) => PaintValue::Scalar(*v),
-                        ::slicer_ir::PaintValue::ToolIndex(v) => PaintValue::ToolIndex(*v),
-                        ::slicer_ir::PaintValue::Custom(_) => PaintValue::ToolIndex(0),
-                    };
-                    (semantic.clone(), value)
-                })
-                .collect()
-        }
     };
     let helpers = {
         let mesh = prepass_mesh_helpers();
         let geometry = prepass_geometry_helpers();
-        quote! { #mesh #geometry #chain_converters }
+        let paint = ir_to_wit_paint_helpers(quote! { PaintValue });
+        quote! { #mesh #geometry #chain_converters #paint }
     };
     let arm = quote! {
         let ir_config = __slicer_adapt_config(&config);
@@ -3028,7 +3095,10 @@ fn build_prepass_support_geometry_glue(self_ty: &syn::Type) -> TokenStream2 {
                 global_layer_index: __slicer_entry.global_layer_index,
                 object_id: __slicer_entry.object_id.clone(),
                 region_id: __slicer_entry.region_id.clone(),
-                variant_chain: __slicer_ir_variant_chain_to_wit(&__slicer_entry.variant_chain),
+                variant_chain: match __slicer_ir_variant_chain_to_wit(&__slicer_entry.variant_chain) {
+                    Ok(chain) => chain,
+                    Err(e) => return Err(__slicer_error_out(e)),
+                },
                 family_id: __slicer_entry.family_id.clone(),
                 demand_ids: __slicer_entry.demand_ids.clone(),
                 body_ids: __slicer_entry.body_ids.clone(),
@@ -3544,18 +3614,23 @@ fn layer_light_helpers(stage: &str) -> TokenStream2 {
     // core ir-handles paint view no longer carries support-plan /
     // raft / lightning query methods.
     let support_query_adapters = quote! {
-        // NOTE: `__slicer_ir_variant_chain_to_wit` is defined once in
-        // `layer_stage_helpers`'s shared helper quote (all layer stages);
-        // the specialist adapters below call it.
+        // NOTE: `__slicer_ir_variant_chain_to_wit` comes from
+        // `ir_to_wit_paint_helpers`, spliced in by `layer_stage_helpers`; the
+        // specialist adapters below call it. Query keys come from host views,
+        // which carry no `Custom` value, so its error is not expected here;
+        // it is still propagated like every other conversion.
 
         fn __slicer_support_plan_from_view(
             support_queries: &SupportQueryView,
             keys: &[(::std::string::String, ::slicer_ir::RegionId, ::std::vec::Vec<(::std::string::String, ::slicer_ir::PaintValue)>)],
-        ) -> ::std::sync::Arc<::slicer_ir::SupportPlanIR> {
+        ) -> ::std::result::Result<
+            ::std::sync::Arc<::slicer_ir::SupportPlanIR>,
+            ::slicer_sdk::error::ModuleError,
+        > {
             let mut entries = ::std::vec::Vec::new();
             for (object_id, region_id, chain) in keys.iter() {
                 let region_id_str = region_id.to_string();
-                let wit_chain = __slicer_ir_variant_chain_to_wit(chain);
+                let wit_chain = __slicer_ir_variant_chain_to_wit(chain)?;
                 for entry in support_queries.support_plan_entries(object_id, &region_id_str, &wit_chain) {
                     entries.push(::slicer_ir::SupportPlanEntry {
                         global_layer_index: entry.global_layer_index,
@@ -3606,7 +3681,7 @@ fn layer_light_helpers(stage: &str) -> TokenStream2 {
                 base_raft_layers: raft.base_raft_layers,
                 interface_raft_layers: raft.interface_raft_layers,
             });
-            ::std::sync::Arc::new(::slicer_ir::SupportPlanIR { entries, raft_plan, ..::core::default::Default::default() })
+            Ok(::std::sync::Arc::new(::slicer_ir::SupportPlanIR { entries, raft_plan, ..::core::default::Default::default() }))
         }
     };
 
@@ -3618,11 +3693,14 @@ fn layer_light_helpers(stage: &str) -> TokenStream2 {
                 paint: &PaintRegionLayerView,
                 keys: &[(::std::string::String, ::slicer_ir::RegionId, ::std::vec::Vec<(::std::string::String, ::slicer_ir::PaintValue)>)],
                 support_queries: &SupportQueryView,
-            ) -> ::slicer_sdk::traits::PaintRegionLayerView {
+            ) -> ::std::result::Result<
+                ::slicer_sdk::traits::PaintRegionLayerView,
+                ::slicer_sdk::error::ModuleError,
+            > {
                 let layer_idx = paint.layer_index() as u32;
-                ::slicer_sdk::traits::PaintRegionLayerView::new(layer_idx)
-                    .with_support_plan(__slicer_support_plan_from_view(support_queries, keys))
-                    .with_is_raft(paint.is_raft())
+                Ok(::slicer_sdk::traits::PaintRegionLayerView::new(layer_idx)
+                    .with_support_plan(__slicer_support_plan_from_view(support_queries, keys)?)
+                    .with_is_raft(paint.is_raft()))
             }
         },
         "layer_support" => quote! {
@@ -3632,11 +3710,14 @@ fn layer_light_helpers(stage: &str) -> TokenStream2 {
                 paint: &PaintRegionLayerView,
                 keys: &[(::std::string::String, ::slicer_ir::RegionId, ::std::vec::Vec<(::std::string::String, ::slicer_ir::PaintValue)>)],
                 support_queries: &SupportQueryView,
-            ) -> ::slicer_sdk::traits::PaintRegionLayerView {
+            ) -> ::std::result::Result<
+                ::slicer_sdk::traits::PaintRegionLayerView,
+                ::slicer_sdk::error::ModuleError,
+            > {
                 let layer_idx = paint.layer_index() as u32;
-                ::slicer_sdk::traits::PaintRegionLayerView::new(layer_idx)
-                    .with_support_plan(__slicer_support_plan_from_view(support_queries, keys))
-                    .with_is_raft(paint.is_raft())
+                Ok(::slicer_sdk::traits::PaintRegionLayerView::new(layer_idx)
+                    .with_support_plan(__slicer_support_plan_from_view(support_queries, keys)?)
+                    .with_is_raft(paint.is_raft()))
             }
         },
         // Non-consuming light stages (slice_postprocess, perimeters,
@@ -3837,7 +3918,10 @@ fn layer_glue_helpers() -> TokenStream2 {
 /// Keeping them out of the general helpers prevents unrelated per-stage
 /// bindgen modules from needing these types in scope.
 fn layer_stage_helpers(stage: &str) -> TokenStream2 {
+    let paint_helpers = ir_to_wit_paint_helpers(quote! { WitPaintValue });
     let ir_role_and_path_helpers = quote! {
+        #paint_helpers
+
         fn __slicer_ir_role_to_wit(r: &::slicer_ir::ExtrusionRole) -> WitExtrusionRole {
             match r {
                 ::slicer_ir::ExtrusionRole::OuterWall => WitExtrusionRole::OuterWall,
@@ -3878,28 +3962,6 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
                 order_lock: p.order_lock,
             }
         }
-
-        /// Convert a full region variant chain (semantic-name, PaintValue) into
-        /// the WIT `list<tuple<string, paint-value>>` shape passed to
-        /// `set-current-origin`. Mirrors the host's `ir_to_wit_paint_value`:
-        /// `PaintValue::Custom` has no WIT output counterpart and degrades to
-        /// `ToolIndex(0)`.
-        fn __slicer_ir_variant_chain_to_wit(
-            chain: &[(::std::string::String, ::slicer_ir::PaintValue)],
-        ) -> ::std::vec::Vec<(::std::string::String, WitPaintValue)> {
-            chain
-                .iter()
-                .map(|(semantic, value)| {
-                    let value = match value {
-                        ::slicer_ir::PaintValue::Flag(v) => WitPaintValue::Flag(*v),
-                        ::slicer_ir::PaintValue::Scalar(v) => WitPaintValue::Scalar(*v),
-                        ::slicer_ir::PaintValue::ToolIndex(v) => WitPaintValue::ToolIndex(*v),
-                        ::slicer_ir::PaintValue::Custom(_) => WitPaintValue::ToolIndex(0),
-                    };
-                    (semantic.clone(), value)
-                })
-                .collect()
-        }
     };
 
     let ir_expolygon_helpers = quote! {
@@ -3921,19 +3983,13 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
 
     let slice_postprocess_helpers = quote! {
         #ir_expolygon_helpers
+        #paint_helpers
 
-        fn __slicer_ir_region_key_to_wit(k: &::slicer_ir::RegionKey) -> Option<WitRegionKey> {
-            let variant_chain = k.variant_chain.iter().map(|(semantic, value)| {
-                let value = match value {
-                    ::slicer_ir::PaintValue::Flag(v) => WitPaintValue::Flag(*v),
-                    ::slicer_ir::PaintValue::Scalar(v) => WitPaintValue::Scalar(*v),
-                    ::slicer_ir::PaintValue::ToolIndex(v) => WitPaintValue::ToolIndex(*v),
-                    ::slicer_ir::PaintValue::Custom(_) => return None,
-                };
-                Some((semantic.clone(), value))
-            }).collect::<Option<Vec<_>>>()?;
-            Some(WitRegionKey {
-                variant_chain,
+        fn __slicer_ir_region_key_to_wit(
+            k: &::slicer_ir::RegionKey,
+        ) -> ::std::result::Result<WitRegionKey, ::slicer_sdk::error::ModuleError> {
+            Ok(WitRegionKey {
+                variant_chain: __slicer_ir_variant_chain_to_wit(&k.variant_chain)?,
                 layer_index: k.global_layer_index as i32,
                 object_id: k.object_id.clone(),
                 region_id: k.region_id.to_string(),
@@ -3956,30 +4012,20 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
             }
         }
 
-        fn __slicer_ir_paintvalue_to_wit(v: &::slicer_ir::PaintValue) -> WitPaintValue {
-            match v {
-                ::slicer_ir::PaintValue::Flag(b) => WitPaintValue::Flag(*b),
-                ::slicer_ir::PaintValue::Scalar(f) => WitPaintValue::Scalar(*f),
-                ::slicer_ir::PaintValue::ToolIndex(i) => WitPaintValue::ToolIndex(*i),
-                ::slicer_ir::PaintValue::Custom(_) => unreachable!("PaintValue::Custom rides on the paint-region transport (paint-value-input variant); it cannot appear in the boundary-paint read path"),
-            }
-        }
-
-        fn __slicer_ir_feature_to_wit(f: &::slicer_ir::WallFeatureFlags) -> WitWallFeatureFlag {
-            let mut custom_entries: ::std::vec::Vec<_> = f
-                .custom
-                .iter()
-                .map(|(k, v)| (k.clone(), __slicer_ir_paintvalue_to_wit(v)))
-                .collect();
-            custom_entries.sort_by(|a, b| a.0.cmp(&b.0));
-            WitWallFeatureFlag {
+        fn __slicer_ir_feature_to_wit(
+            f: &::slicer_ir::WallFeatureFlags,
+        ) -> ::std::result::Result<WitWallFeatureFlag, ::slicer_sdk::error::ModuleError> {
+            Ok(WitWallFeatureFlag {
                 tool_index: f.tool_index,
                 fuzzy_skin: f.fuzzy_skin,
                 is_bridge: f.is_bridge,
                 is_thin_wall: f.is_thin_wall,
                 skip_ironing: f.skip_ironing,
-                custom: custom_entries,
-            }
+                custom: ::slicer_sdk::paint_wire::wire_wall_feature_flags_custom(&f.custom)?
+                    .into_iter()
+                    .map(|(key, value)| (key, __slicer_wire_paint_value(value)))
+                    .collect(),
+            })
         }
 
         fn __slicer_ir_material_boundary_segment_to_wit(
@@ -4005,14 +4051,20 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
             }
         }
 
-        fn __slicer_ir_wallloop_to_wit(w: &::slicer_ir::WallLoop) -> WitWallLoopView {
-            WitWallLoopView {
+        fn __slicer_ir_wallloop_to_wit(
+            w: &::slicer_ir::WallLoop,
+        ) -> ::std::result::Result<WitWallLoopView, ::slicer_sdk::error::ModuleError> {
+            Ok(WitWallLoopView {
                 perimeter_index: w.perimeter_index,
                 loop_type: __slicer_ir_looptype_to_wit(&w.loop_type),
                 path: __slicer_ir_path_to_wit(&w.path),
-                feature_flags: w.feature_flags.iter().map(__slicer_ir_feature_to_wit).collect(),
+                feature_flags: w
+                    .feature_flags
+                    .iter()
+                    .map(__slicer_ir_feature_to_wit)
+                    .collect::<::std::result::Result<_, _>>()?,
                 boundary_type: __slicer_ir_boundarytype_to_wit(&w.boundary_type),
-            }
+            })
         }
     };
 
@@ -4020,19 +4072,44 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
         fn __slicer_drain_slice_postprocess(
             sdk: &::slicer_sdk::builders::SlicePostprocessBuilder,
             wit: &SlicePostprocessBuilder,
-        ) {
+        ) -> ::std::result::Result<(), ::slicer_sdk::error::ModuleError> {
             for (key, polys) in sdk.polygon_updates() {
                 let wit_polys: ::std::vec::Vec<WitExPolygon> =
                     polys.iter().map(__slicer_ir_expolygon_to_wit).collect();
-                if let Some(wit_key) = __slicer_ir_region_key_to_wit(key) {
-                    let _ = wit.set_polygons(&wit_key, &wit_polys);
-                }
+                let wit_key = __slicer_ir_region_key_to_wit(key)?;
+                let _ = wit.set_polygons(&wit_key, &wit_polys);
             }
             for (key, path_idx, vertex_idx, z) in sdk.path_z_updates() {
-                if let Some(wit_key) = __slicer_ir_region_key_to_wit(key) {
-                    let _ = wit.set_path_z(&wit_key, *path_idx, *vertex_idx, *z);
-                }
+                let wit_key = __slicer_ir_region_key_to_wit(key)?;
+                let _ = wit.set_path_z(&wit_key, *path_idx, *vertex_idx, *z);
             }
+            for (key, annotations) in sdk.segment_annotations_updates() {
+                let wit_key = __slicer_ir_region_key_to_wit(key)?;
+                let entries: ::std::vec::Vec<__SlicerWitAnnotationEntry> =
+                    ::slicer_sdk::paint_wire::wire_segment_annotations(annotations)?
+                        .into_iter()
+                        .map(|(semantic, polygons)| __SlicerWitAnnotationEntry {
+                            semantic: match semantic {
+                                ::slicer_ir::PaintSemantic::Material => __SlicerWitAnnotationSemantic::Material,
+                                ::slicer_ir::PaintSemantic::FuzzySkin => __SlicerWitAnnotationSemantic::FuzzySkin,
+                                ::slicer_ir::PaintSemantic::SupportEnforcer => __SlicerWitAnnotationSemantic::SupportEnforcer,
+                                ::slicer_ir::PaintSemantic::SupportBlocker => __SlicerWitAnnotationSemantic::SupportBlocker,
+                                ::slicer_ir::PaintSemantic::Custom(tag) => __SlicerWitAnnotationSemantic::Custom(tag),
+                            },
+                            polygons: polygons
+                                .into_iter()
+                                .map(|values| __SlicerWitAnnotationPolygon {
+                                    values: values
+                                        .into_iter()
+                                        .map(|value| value.map(__slicer_wire_paint_value))
+                                        .collect(),
+                                })
+                                .collect(),
+                        })
+                        .collect();
+                let _ = wit.set_segment_annotations(&wit_key, &entries);
+            }
+            Ok(())
         }
     };
 
@@ -4040,15 +4117,15 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
         fn __slicer_drain_perimeter(
             sdk: &::slicer_sdk::builders::PerimeterOutputBuilder,
             wit: &PerimeterOutputBuilder,
-        ) {
+        ) -> ::std::result::Result<(), ::slicer_sdk::error::ModuleError> {
             let wall_loops = sdk.wall_loops();
             let wall_loop_origins = sdk.wall_loop_origins();
             for (i, w) in wall_loops.iter().enumerate() {
                 if let Some(origin) = &wall_loop_origins[i] {
-                    let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain);
+                    let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain)?;
                     let _ = wit.set_current_origin(&origin.object_id, &origin.region_id.to_string(), &chain);
                 }
-                let _ = wit.push_wall_loop(&__slicer_ir_wallloop_to_wit(w));
+                let _ = wit.push_wall_loop(&__slicer_ir_wallloop_to_wit(w)?);
             }
             // Preserve each SDK set-infill-areas call's origin while draining.
             let infill_areas = sdk.infill_areas();
@@ -4058,7 +4135,7 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
                     call_areas.iter().map(__slicer_ir_expolygon_to_wit).collect();
                 if !areas.is_empty() {
                     if let Some(origin) = &infill_areas_origins[i] {
-                        let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain);
+                        let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain)?;
                         let _ = wit.set_current_origin(&origin.object_id, &origin.region_id.to_string(), &chain);
                     }
                     let _ = wit.set_infill_areas(&areas);
@@ -4068,7 +4145,7 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
             let seam_candidate_origins = sdk.seam_candidate_origins();
             for (i, (pos, score)) in seam_candidates.iter().enumerate() {
                 if let Some(origin) = &seam_candidate_origins[i] {
-                    let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain);
+                    let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain)?;
                     let _ = wit.set_current_origin(&origin.object_id, &origin.region_id.to_string(), &chain);
                 }
                 if wit
@@ -4088,7 +4165,7 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
             let rotated_wall_loop_origins = sdk.rotated_wall_loop_origins();
             for (i, (pos, wall_index, loop_)) in rotated_wall_loops.iter().enumerate() {
                 if let Some(origin) = &rotated_wall_loop_origins[i] {
-                    let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain);
+                    let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain)?;
                     let _ = wit.set_current_origin(&origin.object_id, &origin.region_id.to_string(), &chain);
                 }
                 let _ = wit.push_reordered_wall_loop(
@@ -4103,9 +4180,33 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
                         overhang_distance_mm: pos.overhang_distance_mm,
                     },
                     *wall_index,
-                    &__slicer_ir_wallloop_to_wit(loop_),
+                    &__slicer_ir_wallloop_to_wit(loop_)?,
                 );
             }
+            // Forward the resolved seam under its own origin, as the native
+            // leg's `collect_perimeter` does. Converting the origin chain
+            // first makes a `Custom` value fatal here exactly as natively.
+            if let Some(seam) = sdk.resolved_seam() {
+                if let Some(origin) = sdk.resolved_seam_origin() {
+                    let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain)?;
+                    let _ = wit.set_current_origin(&origin.object_id, &origin.region_id.to_string(), &chain);
+                }
+                if wit
+                    .push_resolved_seam(
+                        WitPoint3 { x: seam.point.x, y: seam.point.y, z: seam.point.z },
+                        seam.wall_index,
+                    )
+                    .is_err()
+                {
+                    ::slicer_sdk::host::log_warn(&::std::format!(
+                        "resolved seam at ({}, {}, {}) rejected by host and dropped",
+                        seam.point.x, seam.point.y, seam.point.z
+                    ));
+                }
+            } else if let Some(origin) = sdk.resolved_seam_origin() {
+                __slicer_ir_variant_chain_to_wit(&origin.variant_chain)?;
+            }
+            Ok(())
         }
     };
 
@@ -4113,12 +4214,12 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
         fn __slicer_drain_infill(
             sdk: &::slicer_sdk::builders::InfillOutputBuilder,
             wit: &InfillOutputBuilder,
-        ) {
+        ) -> ::std::result::Result<(), ::slicer_sdk::error::ModuleError> {
             let sparse = sdk.sparse_paths();
             let sparse_origins = sdk.sparse_path_origins();
             for (i, p) in sparse.iter().enumerate() {
                 if let Some(origin) = &sparse_origins[i] {
-                    let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain);
+                    let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain)?;
                     let _ = wit.set_current_origin(&origin.object_id, &origin.region_id.to_string(), &chain);
                 }
                 let _ = wit.push_sparse_path(&__slicer_ir_path_to_wit(p));
@@ -4127,7 +4228,7 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
             let solid_origins = sdk.solid_path_origins();
             for (i, p) in solid.iter().enumerate() {
                 if let Some(origin) = &solid_origins[i] {
-                    let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain);
+                    let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain)?;
                     let _ = wit.set_current_origin(&origin.object_id, &origin.region_id.to_string(), &chain);
                 }
                 let _ = wit.push_solid_path(&__slicer_ir_path_to_wit(p));
@@ -4136,7 +4237,7 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
             let ironing_origins = sdk.ironing_path_origins();
             for (i, p) in ironing.iter().enumerate() {
                 if let Some(origin) = &ironing_origins[i] {
-                    let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain);
+                    let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain)?;
                     let _ = wit.set_current_origin(&origin.object_id, &origin.region_id.to_string(), &chain);
                 }
                 let _ = wit.push_ironing_path(&__slicer_ir_path_to_wit(p));
@@ -4144,13 +4245,14 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
             let raft_origins = sdk.raft_fill_origins();
             for (i, polygons) in sdk.raft_fill().iter().enumerate() {
                 if let Some(origin) = &raft_origins[i] {
-                    let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain);
+                    let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain)?;
                     let _ = wit.set_current_origin(&origin.object_id, &origin.region_id.to_string(), &chain);
                 }
                 let areas: ::std::vec::Vec<WitExPolygon> =
                     polygons.iter().map(__slicer_ir_expolygon_to_wit).collect();
                 let _ = wit.push_raft_fill(&areas);
             }
+            Ok(())
         }
     };
 
@@ -4158,11 +4260,11 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
         fn __slicer_drain_support(
             sdk: &::slicer_sdk::builders::SupportOutputBuilder,
             wit: &SupportOutputBuilder,
-        ) {
+        ) -> ::std::result::Result<(), ::slicer_sdk::error::ModuleError> {
             let support_origins = sdk.support_path_origins();
             for (i, p) in sdk.support_paths().iter().enumerate() {
                 if let Some(origin) = &support_origins[i] {
-                    let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain);
+                    let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain)?;
                     let _ = wit.set_current_origin(&origin.object_id, &origin.region_id.to_string(), &chain);
                 }
                 let _ = wit.push_support_path(&__slicer_ir_path_to_wit(p));
@@ -4170,7 +4272,7 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
             let interface_origins = sdk.interface_path_origins();
             for (i, (p, top)) in sdk.interface_paths().iter().enumerate() {
                 if let Some(origin) = &interface_origins[i] {
-                    let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain);
+                    let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain)?;
                     let _ = wit.set_current_origin(&origin.object_id, &origin.region_id.to_string(), &chain);
                 }
                 let _ = wit.push_interface_path(&__slicer_ir_path_to_wit(p), *top);
@@ -4178,11 +4280,12 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
             let raft_origins = sdk.raft_path_origins();
             for (i, p) in sdk.raft_paths().iter().enumerate() {
                 if let Some(origin) = &raft_origins[i] {
-                    let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain);
+                    let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain)?;
                     let _ = wit.set_current_origin(&origin.object_id, &origin.region_id.to_string(), &chain);
                 }
                 let _ = wit.push_raft_path(&__slicer_ir_path_to_wit(p));
             }
+            Ok(())
         }
     };
 
@@ -4282,7 +4385,9 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
     match stage {
         "layer_slice_postprocess" => quote! {
             use self::slicer::ir_handles::ir_handles::{
-                RegionKey as WitRegionKey,
+                PaintSemantic as __SlicerWitAnnotationSemantic, RegionKey as WitRegionKey,
+                SegmentAnnotationsEntry as __SlicerWitAnnotationEntry,
+                SegmentAnnotationsPolygon as __SlicerWitAnnotationPolygon,
             };
             #slice_postprocess_helpers
             #drain_slice_postprocess
@@ -4465,7 +4570,9 @@ fn build_layer_slice_postprocess_glue(self_ty: &syn::Type, preparation: bool) ->
         let out = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_slice_postprocess(
             &module, layer_index, &sdk_regions, &sdk_paint, &mut sdk_output, &ir_config,
         );
-        __slicer_drain_slice_postprocess(&sdk_output, &output);
+        if let Err(e) = __slicer_drain_slice_postprocess(&sdk_output, &output) {
+            return Err(__slicer_error_out(e));
+        }
         match out { Ok(()) => Ok(()), Err(e) => Err(__slicer_error_out(e)) }
     };
     let arm = prepared_stage_arm(arm, preparation);
@@ -4515,7 +4622,9 @@ fn build_layer_perimeters_glue(self_ty: &syn::Type, preparation: bool) -> TokenS
         let out = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_perimeters(
             &module, layer_index, &sdk_regions, &sdk_paint, &mut sdk_output, &ir_config,
         );
-        __slicer_drain_perimeter(&sdk_output, &output);
+        if let Err(e) = __slicer_drain_perimeter(&sdk_output, &output) {
+            return Err(__slicer_error_out(e));
+        }
         match out { Ok(()) => Ok(()), Err(e) => Err(__slicer_error_out(e)) }
     };
     let arm = prepared_stage_arm(arm, preparation);
@@ -4568,7 +4677,9 @@ fn build_layer_perimeters_postprocess_glue(self_ty: &syn::Type, preparation: boo
         let out = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_wall_postprocess(
             &module, layer_index, &sdk_regions, &mut sdk_output, &ir_config,
         );
-        __slicer_drain_perimeter(&sdk_output, &output);
+        if let Err(e) = __slicer_drain_perimeter(&sdk_output, &output) {
+            return Err(__slicer_error_out(e));
+        }
         match out { Ok(()) => Ok(()), Err(e) => Err(__slicer_error_out(e)) }
     };
     let arm = prepared_stage_arm(arm, preparation);
@@ -4615,12 +4726,17 @@ fn build_layer_infill_glue(self_ty: &syn::Type, preparation: bool) -> TokenStrea
             .iter()
             .map(|r| (r.object_id().clone(), *r.region_id(), r.variant_chain().to_vec()))
             .collect();
-        let sdk_paint = __slicer_adapt_paint_layer(&paint, &keys, &support_queries);
+        let sdk_paint = match __slicer_adapt_paint_layer(&paint, &keys, &support_queries) {
+            Ok(view) => view,
+            Err(e) => return Err(__slicer_error_out(e)),
+        };
         let mut sdk_output = ::slicer_sdk::builders::InfillOutputBuilder::new();
         let out = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_infill(
             &module, layer_index, &sdk_regions, &sdk_paint, &mut sdk_output, &ir_config,
         );
-        __slicer_drain_infill(&sdk_output, &output);
+        if let Err(e) = __slicer_drain_infill(&sdk_output, &output) {
+            return Err(__slicer_error_out(e));
+        }
         match out { Ok(()) => Ok(()), Err(e) => Err(__slicer_error_out(e)) }
     };
     let arm = prepared_stage_arm(arm, preparation);
@@ -4685,7 +4801,9 @@ fn build_layer_infill_postprocess_glue(self_ty: &syn::Type, preparation: bool) -
         let out = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_infill_postprocess(
             &module, layer_index, &sdk_regions, &sdk_prior_infill, &mut sdk_output, &ir_config,
         );
-        __slicer_drain_infill(&sdk_output, &output);
+        if let Err(e) = __slicer_drain_infill(&sdk_output, &output) {
+            return Err(__slicer_error_out(e));
+        }
         match out { Ok(()) => Ok(()), Err(e) => Err(__slicer_error_out(e)) }
     };
     let arm = prepared_stage_arm(arm, preparation);
@@ -4732,7 +4850,10 @@ fn build_layer_support_glue(self_ty: &syn::Type, preparation: bool) -> TokenStre
             .iter()
             .map(|r| (r.object_id().clone(), *r.region_id(), r.variant_chain().to_vec()))
             .collect();
-        let sdk_paint = __slicer_adapt_paint_layer(&paint, &keys, &support_queries);
+        let sdk_paint = match __slicer_adapt_paint_layer(&paint, &keys, &support_queries) {
+            Ok(view) => view,
+            Err(e) => return Err(__slicer_error_out(e)),
+        };
         let sdk_paint = sdk_paint.with_slice_ir(::std::sync::Arc::new(::slicer_ir::SliceIR {
             schema_version: ::slicer_ir::CURRENT_SLICE_IR_SCHEMA_VERSION,
             global_layer_index: layer_index,
@@ -4750,7 +4871,9 @@ fn build_layer_support_glue(self_ty: &syn::Type, preparation: bool) -> TokenStre
         );
         match out {
             Ok(()) => {
-                __slicer_drain_support(&sdk_output, &output);
+                if let Err(e) = __slicer_drain_support(&sdk_output, &output) {
+                    return Err(__slicer_error_out(e));
+                }
                 if let Err(e) = __slicer_drain_anchored_collection(&sdk_collection, &collection) {
                     return Err(__slicer_error_out(::slicer_sdk::error::ModuleError::fatal(1, e)));
                 }
@@ -4876,7 +4999,9 @@ fn build_layer_support_postprocess_glue(self_ty: &syn::Type, preparation: bool) 
         let out = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_support_postprocess(
             &module, layer_index, &sdk_regions, &mut sdk_output, &ir_config,
         );
-        __slicer_drain_support(&sdk_output, &output);
+        if let Err(e) = __slicer_drain_support(&sdk_output, &output) {
+            return Err(__slicer_error_out(e));
+        }
         match out { Ok(()) => Ok(()), Err(e) => Err(__slicer_error_out(e)) }
     };
     let arm = prepared_stage_arm(arm, preparation);
@@ -4964,6 +5089,11 @@ fn build_layer_path_optimization_glue(self_ty: &syn::Type, preparation: bool) ->
 /// Wrapper around `#[test]` that automatically sets up the mock host,
 /// installs the SDK's test panic handler, and resets global state between tests.
 ///
+/// The function must be a plain `fn` with no parameters; a return type and
+/// other attributes (such as `#[should_panic]`) are kept. Attribute arguments,
+/// `async`, `const`, `unsafe`, `extern`, generics, `where` clauses and
+/// variadics are compile errors.
+///
 /// # Example
 ///
 /// ```ignore
@@ -4973,13 +5103,64 @@ fn build_layer_path_optimization_glue(self_ty: &syn::Type, preparation: bool) ->
 /// }
 /// ```
 #[proc_macro_attribute]
-pub fn module_test(_attr: TokenStream, item: TokenStream) -> TokenStream {
+pub fn module_test(attr: TokenStream, item: TokenStream) -> TokenStream {
     let input = parse_macro_input!(item as ItemFn);
-    let expanded = generate_module_test_impl(&input);
+    let expanded = expand_module_test(attr.into(), &input);
     TokenStream::from(expanded)
 }
 
+/// `#[module_test]` expansion over `proc_macro2` tokens, so it is unit-testable.
+fn expand_module_test(attr: TokenStream2, input: &ItemFn) -> TokenStream2 {
+    if !attr.is_empty() {
+        return syn::Error::new_spanned(attr, "module_test: attribute arguments are not accepted")
+            .to_compile_error();
+    }
+    generate_module_test_impl(input)
+}
+
+/// The expansion re-emits only attributes, visibility, name, return type and
+/// body, so every other part of a signature is rejected instead of dropped.
+fn reject_unsupported_signature(sig: &syn::Signature) -> syn::Result<()> {
+    fn reject<T: quote::ToTokens>(tokens: T, form: &str) -> syn::Result<()> {
+        Err(syn::Error::new_spanned(
+            tokens,
+            format!("module_test: {form} not supported"),
+        ))
+    }
+    // A variadic is checked first: it only parses as valid Rust alongside
+    // `unsafe`/`extern` and parameters, which would otherwise mask it.
+    if let Some(variadic) = &sig.variadic {
+        return reject(variadic, "variadic arguments are");
+    }
+    if let Some(token) = &sig.asyncness {
+        return reject(token, "`async fn` is");
+    }
+    if let Some(token) = &sig.constness {
+        return reject(token, "`const fn` is");
+    }
+    if let Some(token) = &sig.unsafety {
+        return reject(token, "`unsafe fn` is");
+    }
+    if let Some(abi) = &sig.abi {
+        return reject(abi, "an `extern` ABI is");
+    }
+    if !sig.generics.params.is_empty() {
+        return reject(&sig.generics, "generic parameters are");
+    }
+    if let Some(clause) = &sig.generics.where_clause {
+        return reject(clause, "a `where` clause is");
+    }
+    if !sig.inputs.is_empty() {
+        return reject(&sig.inputs, "parameters are");
+    }
+    Ok(())
+}
+
 fn generate_module_test_impl(input: &ItemFn) -> TokenStream2 {
+    if let Err(error) = reject_unsupported_signature(&input.sig) {
+        return error.to_compile_error();
+    }
+
     let fn_name = &input.sig.ident;
     let fn_vis = &input.vis;
     let fn_attrs = &input.attrs;
@@ -5032,3 +5213,200 @@ fn generate_module_test_impl(input: &ItemFn) -> TokenStream2 {
         }
     }
 }
+
+#[cfg(test)]
+mod module_test_expansion_tests {
+    use super::{expand_module_test, generate_module_test_impl};
+    use proc_macro2::TokenStream as TokenStream2;
+    use quote::{quote, ToTokens};
+    use syn::{parse_quote, ItemFn};
+
+    /// The message of an expansion that is exactly one `compile_error!`.
+    fn rejection(output: TokenStream2) -> String {
+        let rendered = output.to_string();
+        let item: syn::ItemMacro = syn::parse2(output)
+            .unwrap_or_else(|_| panic!("expected only compile_error!, got: {rendered}"));
+        let name = &item.mac.path.segments.last().expect("macro path").ident;
+        assert_eq!(name, "compile_error", "got: {rendered}");
+        item.mac
+            .parse_body::<syn::LitStr>()
+            .expect("compile_error! message literal")
+            .value()
+    }
+
+    fn assert_rejected(input: ItemFn, form: &str) {
+        let message = rejection(generate_module_test_impl(&input));
+        assert!(
+            message.starts_with("module_test:") && message.contains(form),
+            "rejection must name {form}: {message}"
+        );
+    }
+
+    fn accepted(input: &ItemFn) -> ItemFn {
+        let output = expand_module_test(TokenStream2::new(), input);
+        let rendered = output.to_string();
+        let expanded: ItemFn =
+            syn::parse2(output).unwrap_or_else(|_| panic!("expected one fn, got: {rendered}"));
+        assert_eq!(expanded.sig.ident, input.sig.ident);
+        assert_eq!(
+            expanded.sig.output.to_token_stream().to_string(),
+            input.sig.output.to_token_stream().to_string()
+        );
+        assert!(
+            expanded
+                .attrs
+                .iter()
+                .any(|attr| attr.path().is_ident("test")),
+            "expansion must register a test: {rendered}"
+        );
+        expanded
+    }
+
+    #[test]
+    fn rejects_async_fn() {
+        assert_rejected(
+            parse_quote!(
+                async fn f() {}
+            ),
+            "`async fn`",
+        );
+    }
+
+    #[test]
+    fn rejects_parameters() {
+        assert_rejected(
+            parse_quote!(
+                fn f(value: u8) {}
+            ),
+            "parameters",
+        );
+    }
+
+    #[test]
+    fn rejects_receiver() {
+        assert_rejected(
+            parse_quote!(
+                fn f(&self) {}
+            ),
+            "parameters",
+        );
+    }
+
+    #[test]
+    fn rejects_generics() {
+        assert_rejected(
+            parse_quote!(
+                fn f<T>() {}
+            ),
+            "generic",
+        );
+    }
+
+    #[test]
+    fn rejects_where_clause() {
+        assert_rejected(
+            parse_quote!(
+                fn f()
+                where
+                    u8: Copy,
+                {
+                }
+            ),
+            "`where`",
+        );
+    }
+
+    #[test]
+    fn rejects_unsafe_fn() {
+        assert_rejected(
+            parse_quote!(
+                unsafe fn f() {}
+            ),
+            "`unsafe fn`",
+        );
+    }
+
+    #[test]
+    fn rejects_const_fn() {
+        assert_rejected(
+            parse_quote!(
+                const fn f() {}
+            ),
+            "`const fn`",
+        );
+    }
+
+    #[test]
+    fn rejects_explicit_abi() {
+        assert_rejected(
+            parse_quote!(
+                extern "C" fn f() {}
+            ),
+            "`extern`",
+        );
+    }
+
+    #[test]
+    fn rejects_variadics() {
+        assert_rejected(
+            parse_quote!(
+                fn f(...) {}
+            ),
+            "variadic",
+        );
+    }
+
+    #[test]
+    fn rejects_attribute_arguments() {
+        let input: ItemFn = parse_quote!(
+            fn f() {}
+        );
+        let message = rejection(expand_module_test(quote!(flavor = "x"), &input));
+        assert!(
+            message.starts_with("module_test:") && message.contains("arguments"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn accepts_plain_fn() {
+        accepted(&parse_quote!(
+            fn f() {}
+        ));
+    }
+
+    // The two return-shape branches are separate templates and only the plain one is
+    // observed at runtime (`tests/module_test_tdd.rs`), so their bodies must match.
+    #[test]
+    fn accepts_return_type_and_runs_the_same_hooks_as_plain() {
+        let plain = accepted(&parse_quote!(
+            fn f() {
+                body()
+            }
+        ));
+        let returning = accepted(&parse_quote!(
+            fn f() -> Result<(), E> {
+                body()
+            }
+        ));
+        assert_eq!(
+            returning.block.to_token_stream().to_string(),
+            plain.block.to_token_stream().to_string()
+        );
+    }
+
+    #[test]
+    fn accepts_should_panic_and_keeps_the_attribute() {
+        let expanded = accepted(&parse_quote!(
+            #[should_panic(expected = "boom")]
+            fn f() {}
+        ));
+        assert!(expanded
+            .attrs
+            .iter()
+            .any(|attr| attr.path().is_ident("should_panic")));
+    }
+}
+
+#[cfg(test)]
+mod slicer_module_expansion_tests;

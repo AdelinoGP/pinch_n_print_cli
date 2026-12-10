@@ -604,6 +604,16 @@ pub enum LayerStageCommit {
         polygon_updates: Vec<(crate::RegionKey, Vec<crate::ExPolygon>)>,
         /// Per-region path-Z updates `(region_key, path_idx, vertex_idx, new_z)`.
         path_z_updates: Vec<(crate::RegionKey, u32, u32, f32)>,
+        /// Per-region boundary-paint replacements `(region_key, annotations)`.
+        /// Each semantic present replaces that semantic's entry in the
+        /// region's `segment_annotations`; absent semantics are untouched.
+        /// Applied after `polygon_updates`, so the shape is validated against
+        /// the region's final polygons.
+        #[allow(clippy::type_complexity)]
+        segment_annotations_updates: Vec<(
+            crate::RegionKey,
+            std::collections::HashMap<crate::PaintSemantic, Vec<Vec<Option<crate::PaintValue>>>>,
+        )>,
     },
     /// `Layer::PathOptimization`: apply the entity-order proposal, then
     /// accumulate the g-code side-effects onto the deferred queues.

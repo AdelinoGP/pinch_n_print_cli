@@ -15,7 +15,7 @@ use slicer_core::algos::support_geometry;
 use slicer_ir::{
     ActiveRegion, BoundingBox3, ExPolygon, GlobalLayer, IndexedTriangleSet, LayerPlanIR, MeshIR,
     ObjectMesh, Point2, Point3, Polygon, RegionMapIR, ResolvedConfig, SliceIR, SlicedRegion,
-    SupportGeometryIR, SurfaceClassificationIR, Transform3d,
+    SupportGeometryIR, SupportGeometryKey, SurfaceClassificationIR, Transform3d,
 };
 use slicer_runtime::{commit_support_geometry_builtin, Blackboard};
 
@@ -151,10 +151,16 @@ fn support_geometry_consumes_slice_ir_polygons_per_layer() {
     );
 }
 
+/// `execute_support_geometry` only queries `collect_source_geometry_at_z` with
+/// a plan layer's own `z` (from its emit loop and from
+/// `add_intermediate_model_layers`), so every emitted entry must carry the
+/// slice polygons committed at exactly that layer. The unaligned `Err(i)`
+/// upper-bracket path is unreachable from this public entry; slicer-core's
+/// inline `algos::support_geometry::tests` pin it directly. A
+/// neighbouring-layer lookup would swap `small` and
+/// `big`, so the exact-value equality below fails on any bracket drift.
 #[test]
-fn support_geometry_collect_at_unaligned_z_returns_upper_bracket() {
-    // Two slices at z=0.2 and z=0.4. Querying support geometry at the
-    // intermediate z=0.3 should pull from the upper-bracket layer (idx 1).
+fn support_geometry_entries_carry_their_own_layer_slice() {
     let object_id = "obj-bracket";
     let layer_height = 0.2_f32;
     let plan = LayerPlanIR {
@@ -168,20 +174,45 @@ fn support_geometry_collect_at_unaligned_z_returns_upper_bracket() {
     let small = unit_square(6.0);
     let big = unit_square(10.0);
     let slice_vec = vec![
-        slice_with_polygon(0, 0.2, object_id, small),
+        slice_with_polygon(0, 0.2, object_id, small.clone()),
         slice_with_polygon(1, 0.4, object_id, big.clone()),
     ];
 
     let ir = support_geometry::execute_support_geometry(&plan, &slice_vec).unwrap();
-    // Find an entry whose polygons came from the bigger (upper-bracket) slice.
-    // Any non-empty entry must contain at least one of the slice polygons.
-    let any_non_empty = ir
-        .entries
-        .values()
-        .any(|polys| !polys.is_empty() && polys.iter().any(|p| !p.contour.points.is_empty()));
-    assert!(
-        any_non_empty,
-        "expected at least one entry sourced from SliceIR"
+
+    let key = |global_support_layer_index: u32| SupportGeometryKey {
+        global_support_layer_index,
+        object_id: object_id.to_string(),
+        region_id: 0,
+        variant_chain: Vec::new(),
+    };
+
+    let layer_0 = ir.entries.get(&key(0)).unwrap_or_else(|| {
+        panic!(
+            "expected entry keyed {{global_support_layer_index: 0, object_id: \"obj-bracket\", \
+             region_id: 0, variant_chain: []}}; observed keys: {:?}",
+            ir.entries.keys().collect::<Vec<_>>()
+        )
+    });
+    assert_eq!(
+        layer_0,
+        &vec![small],
+        "layer index 0 must hold exactly the slice at z=0.2 (`small`), never a neighbour's \
+         polygons; got {layer_0:?}"
+    );
+
+    let layer_1 = ir.entries.get(&key(1)).unwrap_or_else(|| {
+        panic!(
+            "expected entry keyed {{global_support_layer_index: 1, object_id: \"obj-bracket\", \
+             region_id: 0, variant_chain: []}}; observed keys: {:?}",
+            ir.entries.keys().collect::<Vec<_>>()
+        )
+    });
+    assert_eq!(
+        layer_1,
+        &vec![big],
+        "layer index 1 must hold exactly the slice at z=0.4 (`big`), never a neighbour's \
+         polygons; got {layer_1:?}"
     );
 }
 

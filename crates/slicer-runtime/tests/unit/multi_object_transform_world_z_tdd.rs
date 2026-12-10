@@ -1,758 +1,401 @@
-//! TDD tests for TASK-157: multi-object world-space Z with LCM synchronisation.
+//! WORLD-Z + SYNC: multi-object planning on the docs/01 LCM sync grid.
 //!
-//! Validates AC `multi_object_transform_world_z`: when two objects with
-//! different transforms and different native layer heights coexist in a scene,
-//! the LayerPlanIR must have its global layer indices derived from the LCM of
-//! the layer heights, and each object's Z range must be correctly projected
-//! to world-space.
+//! Every object is planned from the bed to its world top (`world_z_extent.1`,
+//! `resolve_runtime_scopes` in `crates/slicer-runtime/src/run.rs`), and
+//! `merge_different_heights` (`modules/core-modules/layer-planner-default/src/lib.rs`)
+//! aligns uniform objects of different steps on sync planes at the highest
+//! first-layer top plus multiples of the steps' LCM (100 nm units). Between
+//! sync planes each object is present only on its own native planes; an object
+//! that misses a sync plane takes one catch-up row up to it and restarts its
+//! grid there (docs/01 "Catch-Up Layer Semantics").
 //!
-//! Architecture: follows prepass_executor_tdd.rs â€” ScriptedRunner stubs the
-//! PrePass::LayerPlanning module and returns a LayerPlanIR whose global_layers
-//! are LCM-synchronised and whose per-layer active_regions reflect which
-//! objects are active at each world-Z height.
+//! Fixtures are 1 mm unit cubes resting on the bed under different transforms
+//! (A rotated 90° about X and lifted, B and C translated in XY), each with its
+//! own `layer_height`.
+//!
+//! Regression inputs: the old merge gave every object a catch-up row on every
+//! union plane and then credited its next native plane the full step, so A
+//! (0.4 mm) printed at 0.4 and 0.8 and its 0.6 plane covered 0.2..0.6 twice.
+//!
+//! Verification: `cargo test -p slicer-runtime --test unit -- multi_object_transform_world_z_tdd::`
 
 #![allow(missing_docs)]
 
-use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use slicer_ir::{
-    ActiveRegion, BoundingBox3, ConfigValue, ConfigView, GlobalLayer, IndexedTriangleSet,
-    LayerPlanIR, MeshIR, ObjectConfig, ObjectLayerRef, ObjectMesh, Point3, ResolvedConfig, SemVer,
-    Transform3d,
+    BoundingBox3, ConfigValue, IndexedTriangleSet, LayerPlanIR, MeshIR, ObjectConfig, ObjectMesh,
+    Point3, Transform3d,
 };
-use slicer_runtime::{
-    execute_prepass_with_builtins, Blackboard, CompiledModule, CompiledModuleBuilder,
-    CompiledModuleLive, CompiledStage, ExecutionModuleBinding, ExecutionPlan, IrAccessMask,
-    LoadedModuleBuilder, PrepassRunnerError, PrepassStageInput, PrepassStageOutput,
-    PrepassStageRunner, WasmArtifactMetadata,
-};
+use slicer_model_io::loader::object_world_z_extent;
+use slicer_runtime::run::{prepare_prepass_context, PrepassContext};
 
-// ============================================================================
-// Test: two objects, different transforms, LCM-synchronised global layers
-// ============================================================================
+const OBJECT_A: &str = "object-a";
+const OBJECT_B: &str = "object-b";
+const OBJECT_C: &str = "object-c";
 
-/// Object A: 90Â° around X â†’ world Z = [-1, 0], native layer height 0.4 mm.
-/// Object B: translated by +10 mm in Z â†’ world Z = [10, 11], native layer height 0.2 mm.
-///
-/// LCM(0.4, 0.2) = 0.4 mm â€” the global sync-layer height.
-/// Global sync layers cover the union of both objects' world Z extents:
-///   [-0.8, -0.4, 0.0] for object A
-///   [10.0, 10.4, 10.8] for object B
-///
-/// The test verifies that:
-/// 1. global_layers[*].z are all in world-space for each respective object.
-/// 2. object_participation correctly maps each object to its local layers.
-#[test]
-fn multi_object_lcm_sync_produces_world_space_z_for_both_objects() {
-    let mesh = Arc::new(mesh_with_two_objects());
-    let mut blackboard = Blackboard::new(Arc::clone(&mesh), 0);
+/// One expected row: `(z, is_catchup, catchup_z_bottom, effective_layer_height)`.
+type Row = (f32, bool, f32, f32);
 
-    let plan = execution_plan_fixture();
-
-    let layer_plan = build_lcm_layer_plan();
-    let runner = ScriptedLayerPlanningRunner::new(
-        vec![String::from("com.example.layer-planning")],
-        Arc::new(layer_plan),
-        Arc::as_ptr(&mesh) as usize,
-    );
-
-    let _audits =
-        execute_prepass_with_builtins(&plan, &mut blackboard, &runner, &Default::default())
-            .expect("prepass should complete without error");
-
-    let layer_plan_ir = blackboard
-        .layer_plan()
-        .expect("LayerPlanIR must be committed after PrePass::LayerPlanning");
-
-    // â”€â”€ Object A: world Z âˆˆ [-1, 0] â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-    let obj_a_layers: Vec<&GlobalLayer> = layer_plan_ir
-        .global_layers
-        .iter()
-        .filter(|l| l.active_regions.iter().any(|r| r.object_id == "object-a"))
-        .collect();
-
-    assert!(
-        !obj_a_layers.is_empty(),
-        "object-a should have at least one active layer"
-    );
-    for (i, layer) in obj_a_layers.iter().enumerate() {
-        assert!(
-            layer.z >= -1.0 && layer.z <= 0.0,
-            "object-a global_layers z[{}] = {} should be in world Z âˆˆ [-1, 0]",
-            i,
-            layer.z
-        );
-    }
-
-    // Verify object-a's participation record matches its world Z range.
-    let obj_a_participation = layer_plan_ir
-        .object_participation
-        .get("object-a")
-        .expect("object-a must have a participation entry");
-    assert_eq!(
-        obj_a_layers.len(),
-        obj_a_participation.len(),
-        "object-a participation count must match its active layer count"
-    );
-
-    // â”€â”€ Object B: world Z âˆˆ [10, 11] â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-    let obj_b_layers: Vec<&GlobalLayer> = layer_plan_ir
-        .global_layers
-        .iter()
-        .filter(|l| l.active_regions.iter().any(|r| r.object_id == "object-b"))
-        .collect();
-
-    assert!(
-        !obj_b_layers.is_empty(),
-        "object-b should have at least one active layer"
-    );
-    for (i, layer) in obj_b_layers.iter().enumerate() {
-        assert!(
-            layer.z >= 10.0 && layer.z <= 11.0,
-            "object-b global_layers z[{}] = {} should be in world Z âˆˆ [10, 11]",
-            i,
-            layer.z
-        );
-    }
-
-    let obj_b_participation = layer_plan_ir
-        .object_participation
-        .get("object-b")
-        .expect("object-b must have a participation entry");
-    assert_eq!(
-        obj_b_layers.len(),
-        obj_b_participation.len(),
-        "object-b participation count must match its active layer count"
-    );
-
-    // â”€â”€ LCM synchronisation: global layer heights should be quantised to 0.4 mm â”€â”€
-    let global_z_values: Vec<f32> = layer_plan_ir.global_layers.iter().map(|l| l.z).collect();
-    for (i, &z) in global_z_values.iter().enumerate() {
-        let quantised = (z / 0.4).round() * 0.4;
-        assert!(
-            (z - quantised).abs() < 1e-5,
-            "global_layers[{}].z = {} is not quantised to LCM(0.4) grid (nearest 0.4 = {})",
-            i,
-            z,
-            quantised
-        );
-    }
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .canonicalize()
+        .expect("workspace root must resolve")
 }
 
-// ============================================================================
-// Test: three objects with three different transforms and layer heights
-// ============================================================================
-
-/// Object A: 90Â° X rotation â†’ world Z = [-1, 0], layer height 0.4 mm.
-/// Object B: Z translation +10 â†’ world Z = [10, 11], layer height 0.2 mm.
-/// Object C: Z translation +20 â†’ world Z = [20, 21], layer height 0.3 mm.
-///
-/// LCM(0.4, 0.2, 0.3) = 1.2 mm â€” the global sync-layer height.
-/// All three objects must appear in world-space at their respective Z ranges.
-#[test]
-fn three_objects_three_transforms_lcm_world_z_correct() {
-    let mesh = Arc::new(mesh_with_three_objects());
-    let mut blackboard = Blackboard::new(Arc::clone(&mesh), 0);
-
-    let plan = execution_plan_fixture();
-
-    let layer_plan = build_three_object_lcm_layer_plan();
-    let runner = ScriptedLayerPlanningRunner::new(
-        vec![String::from("com.example.layer-planning")],
-        Arc::new(layer_plan),
-        Arc::as_ptr(&mesh) as usize,
-    );
-
-    let _audits =
-        execute_prepass_with_builtins(&plan, &mut blackboard, &runner, &Default::default())
-            .expect("prepass should complete without error");
-
-    let layer_plan_ir = blackboard
-        .layer_plan()
-        .expect("LayerPlanIR must be committed");
-
-    // Verify each object's world Z range is respected.
-    let expectations = [
-        ("object-a", -1.0, 0.0),
-        ("object-b", 10.0, 11.0),
-        ("object-c", 20.0, 21.0),
-    ];
-
-    for (obj_id, expected_z_min, expected_z_max) in expectations {
-        let obj_layers: Vec<&GlobalLayer> = layer_plan_ir
-            .global_layers
-            .iter()
-            .filter(|l| l.active_regions.iter().any(|r| r.object_id == obj_id))
-            .collect();
-
-        assert!(
-            !obj_layers.is_empty(),
-            "{obj_id} should have at least one active layer"
-        );
-        for layer in &obj_layers {
-            assert!(
-                layer.z >= expected_z_min && layer.z <= expected_z_max,
-                "{obj_id} layer z={} should be in world Z âˆˆ [{expected_z_min}, {expected_z_max}]",
-                layer.z
-            );
-        }
-
-        let part = layer_plan_ir
-            .object_participation
-            .get(obj_id)
-            .expect("{obj_id} must have participation entry");
-        assert_eq!(
-            obj_layers.len(),
-            part.len(),
-            "{obj_id} participation count mismatch"
-        );
-    }
+fn core_modules_dir() -> PathBuf {
+    workspace_root().join("modules").join("core-modules")
 }
 
-// ============================================================================
-// Mesh fixtures
-// ============================================================================
-
-/// Two objects:
-///   Object A: 90Â° around X axis â†’ world Z = [-1, 0], layer height 0.4 mm
-///   Object B: translate by +10 in Z â†’ world Z = [10, 11], layer height 0.2 mm
-fn mesh_with_two_objects() -> MeshIR {
-    // 90Â° around X (same as transformed_model_world_z_tdd)
-    let rot90_x = [
-        1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
-    ];
-
-    // Object A
-    let obj_a = ObjectMesh {
-        id: String::from("object-a"),
-        mesh: unit_cube_its(),
-        transform: Transform3d { matrix: rot90_x },
-        config: ObjectConfig {
-            data: HashMap::new(),
-        },
-        world_z_extent: Some((-1.0, 0.0)),
-
-        ..Default::default()
-    };
-
-    // Object B: translate by +10 in Z
-    let mut trans_z10 = identity_transform().matrix;
-    trans_z10[14] = 10.0;
-    let obj_b = ObjectMesh {
-        id: String::from("object-b"),
-        mesh: unit_cube_its(),
-        transform: Transform3d { matrix: trans_z10 },
-        config: ObjectConfig {
-            data: HashMap::new(),
-        },
-        world_z_extent: Some((10.0, 11.0)),
-
-        ..Default::default()
-    };
-
-    MeshIR {
-        schema_version: semver(1, 0, 0),
-        objects: vec![obj_a, obj_b],
-        build_volume: BoundingBox3 {
-            // Object A world Z = [-1, 0], Object B world Z = [10, 11]
-            min: Point3 {
-                x: 0.0,
-                y: 0.0,
-                z: -1.0,
-            },
-            max: Point3 {
-                x: 1.0,
-                y: 1.0,
-                z: 11.0,
-            },
-        },
-    }
-}
-
-/// Three objects with different transforms and layer heights.
-fn mesh_with_three_objects() -> MeshIR {
-    // Object A: 90Â° X rotation â†’ world Z = [-1, 0]
-    let rot90_x = [
-        1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
-    ];
-
-    let mut trans_z10 = identity_transform().matrix;
-    trans_z10[14] = 10.0;
-
-    let mut trans_z20 = identity_transform().matrix;
-    trans_z20[14] = 20.0;
-
-    MeshIR {
-        schema_version: semver(1, 0, 0),
-        objects: vec![
-            ObjectMesh {
-                id: String::from("object-a"),
-                mesh: unit_cube_its(),
-                transform: Transform3d { matrix: rot90_x },
-                config: ObjectConfig {
-                    data: HashMap::new(),
-                },
-                world_z_extent: Some((-1.0, 0.0)),
-
-                ..Default::default()
-            },
-            ObjectMesh {
-                id: String::from("object-b"),
-                mesh: unit_cube_its(),
-                transform: Transform3d { matrix: trans_z10 },
-                config: ObjectConfig {
-                    data: HashMap::new(),
-                },
-                world_z_extent: Some((10.0, 11.0)),
-
-                ..Default::default()
-            },
-            ObjectMesh {
-                id: String::from("object-c"),
-                mesh: unit_cube_its(),
-                transform: Transform3d { matrix: trans_z20 },
-                config: ObjectConfig {
-                    data: HashMap::new(),
-                },
-                world_z_extent: Some((20.0, 21.0)),
-
-                ..Default::default()
-            },
-        ],
-        build_volume: BoundingBox3 {
-            min: Point3 {
-                x: 0.0,
-                y: 0.0,
-                z: -1.0,
-            },
-            max: Point3 {
-                x: 1.0,
-                y: 1.0,
-                z: 21.0,
-            },
-        },
-    }
-}
-
-// ============================================================================
-// LayerPlanIR fixtures (all Z values are world-space)
-// ============================================================================
-
-/// Builds a LayerPlanIR for two objects with LCM(0.4, 0.2) = 0.4 mm sync layers.
-///
-/// Object A (world Z âˆˆ [-1, 0], layer height 0.4):
-///   local layers 0, 1, 2 â†’ global layers at -0.8, -0.4, 0.0
-/// Object B (world Z âˆˆ [10, 11], layer height 0.2):
-///   local layers 0..5 â†’ global layers at 10.0, 10.4, 10.8
-///   (note: 10.2, 10.6 are catch-up layers not in global sync schedule)
-fn build_lcm_layer_plan() -> LayerPlanIR {
-    // â”€â”€ Object A sync layers at world Z âˆˆ [-1, 0], 0.4 mm height â”€â”€
-    let obj_a_layers: Vec<(f32, f32)> = vec![(-0.8, 0.4), (-0.4, 0.4), (0.0, 0.4)];
-
-    // â”€â”€ Object B sync layers at world Z âˆˆ [10, 11], 0.2 mm native â†’ LCM 0.4 mm â”€â”€
-    // Object B native layers: 10.0, 10.2, 10.4, 10.6, 10.8, 11.0
-    // LCM sync schedule (0.4 mm): 10.0, 10.4, 10.8
-    let obj_b_layers: Vec<(f32, f32)> = vec![(10.0, 0.2), (10.4, 0.2), (10.8, 0.2)];
-
-    // â”€â”€ Build global_layers list â”€â”€
-    // We interleave: all layers from A, then all layers from B.
-    // The object_participation map tracks which object participates in each.
-    let mut global_layers: Vec<GlobalLayer> = Vec::new();
-    let mut global_idx = 0u32;
-
-    // Object A layers
-    for (z, height) in &obj_a_layers {
-        global_layers.push(GlobalLayer {
-            index: global_idx,
-            z: *z,
-            active_regions: vec![
-                // exhaustive: ActiveRegion fixture explicitly defines all boundary fields
-                ActiveRegion {
-                    // exhaustive: test fixture intentionally specifies the  boundary
-                    object_id: String::from("object-a"),
-                    region_id: 0,
-                    resolved_config: resolved_config_for_height(*height),
-                    effective_layer_height: *height,
-                    nonplanar_shell: None,
-                    is_catchup_layer: false,
-                    catchup_z_bottom: *z - height,
-                    tool_index: 0,
-                },
-            ],
-            is_sync_layer: true,
-
-            ..Default::default()
-        });
-        global_idx += 1;
-    }
-
-    // Object B layers
-    for (z, height) in &obj_b_layers {
-        global_layers.push(GlobalLayer {
-            index: global_idx,
-            z: *z,
-            active_regions: vec![
-                // exhaustive: ActiveRegion fixture explicitly defines all boundary fields
-                ActiveRegion {
-                    // exhaustive: test fixture intentionally specifies the  boundary
-                    object_id: String::from("object-b"),
-                    region_id: 0,
-                    resolved_config: resolved_config_for_height(*height),
-                    effective_layer_height: *height,
-                    nonplanar_shell: None,
-                    is_catchup_layer: false,
-                    catchup_z_bottom: *z - height,
-                    tool_index: 0,
-                },
-            ],
-            is_sync_layer: true,
-
-            ..Default::default()
-        });
-        global_idx += 1;
-    }
-
-    // â”€â”€ object_participation â”€â”€
-    let object_participation: HashMap<String, Vec<ObjectLayerRef>> = HashMap::from([
+fn global_config() -> HashMap<String, ConfigValue> {
+    HashMap::from([
+        ("layer_height".to_string(), ConfigValue::Float(0.2)),
         (
-            String::from("object-a"),
-            vec![
-                ObjectLayerRef {
-                    local_layer_index: 0,
-                    global_layer_index: 0,
-                    effective_layer_height: 0.4,
-                },
-                ObjectLayerRef {
-                    local_layer_index: 1,
-                    global_layer_index: 1,
-                    effective_layer_height: 0.4,
-                },
-                ObjectLayerRef {
-                    local_layer_index: 2,
-                    global_layer_index: 2,
-                    effective_layer_height: 0.4,
-                },
-            ],
+            "initial_layer_print_height".to_string(),
+            ConfigValue::Float(0.2),
         ),
+        ("nozzle_diameter".to_string(), ConfigValue::Float(0.4)),
+        ("line_width".to_string(), ConfigValue::Float(0.4)),
         (
-            String::from("object-b"),
-            vec![
-                ObjectLayerRef {
-                    local_layer_index: 0,
-                    global_layer_index: 3,
-                    effective_layer_height: 0.2,
-                },
-                ObjectLayerRef {
-                    local_layer_index: 2,
-                    global_layer_index: 4,
-                    effective_layer_height: 0.2,
-                },
-                ObjectLayerRef {
-                    local_layer_index: 4,
-                    global_layer_index: 5,
-                    effective_layer_height: 0.2,
-                },
-            ],
+            "wall_generator".to_string(),
+            ConfigValue::String("classic".to_string()),
         ),
-    ]);
-
-    LayerPlanIR {
-        schema_version: semver(1, 0, 0),
-        global_layers,
-        object_participation,
-    }
-}
-
-/// Builds a LayerPlanIR for three objects with LCM(0.4, 0.2, 0.3) = 1.2 mm.
-///
-/// Object A (world Z âˆˆ [-1, 0], layer height 0.4):
-///   layers at -0.8, 0.0
-/// Object B (world Z âˆˆ [10, 11], layer height 0.2):
-///   sync layers at 10.0, 10.4, 10.8 (LCM grid)
-/// Object C (world Z âˆˆ [20, 21], layer height 0.3):
-///   sync layers at 20.0, 20.4, 20.8
-fn build_three_object_lcm_layer_plan() -> LayerPlanIR {
-    let mut global_layers: Vec<GlobalLayer> = Vec::new();
-    let mut global_idx = 0u32;
-
-    // Object A: world Z âˆˆ [-1, 0], height 0.4 â†’ sync at -0.8, 0.0
-    for (z, height) in [(-0.8_f32, 0.4), (0.0_f32, 0.4)] {
-        global_layers.push(GlobalLayer {
-            index: global_idx,
-            z,
-            active_regions: vec![
-                // exhaustive: ActiveRegion fixture explicitly defines all boundary fields
-                ActiveRegion {
-                    // exhaustive: test fixture intentionally specifies the  boundary
-                    object_id: String::from("object-a"),
-                    region_id: 0,
-                    resolved_config: resolved_config_for_height(height),
-                    effective_layer_height: height,
-                    nonplanar_shell: None,
-                    is_catchup_layer: false,
-                    catchup_z_bottom: z - height,
-                    tool_index: 0,
-                },
-            ],
-            is_sync_layer: true,
-
-            ..Default::default()
-        });
-        global_idx += 1;
-    }
-
-    // Object B: world Z âˆˆ [10, 11], height 0.2 â†’ LCM sync at 10.0, 10.4, 10.8
-    for (z, height) in [(10.0_f32, 0.2), (10.4_f32, 0.2), (10.8_f32, 0.2)] {
-        global_layers.push(GlobalLayer {
-            index: global_idx,
-            z,
-            active_regions: vec![
-                // exhaustive: ActiveRegion fixture explicitly defines all boundary fields
-                ActiveRegion {
-                    // exhaustive: test fixture intentionally specifies the  boundary
-                    object_id: String::from("object-b"),
-                    region_id: 0,
-                    resolved_config: resolved_config_for_height(height),
-                    effective_layer_height: height,
-                    nonplanar_shell: None,
-                    is_catchup_layer: false,
-                    catchup_z_bottom: z - height,
-                    tool_index: 0,
-                },
-            ],
-            is_sync_layer: true,
-
-            ..Default::default()
-        });
-        global_idx += 1;
-    }
-
-    // Object C: world Z âˆˆ [20, 21], height 0.3 â†’ sync at 20.0, 20.4, 20.8
-    for (z, height) in [(20.0_f32, 0.3), (20.4_f32, 0.3), (20.8_f32, 0.3)] {
-        global_layers.push(GlobalLayer {
-            index: global_idx,
-            z,
-            active_regions: vec![
-                // exhaustive: ActiveRegion fixture explicitly defines all boundary fields
-                ActiveRegion {
-                    // exhaustive: test fixture intentionally specifies the  boundary
-                    object_id: String::from("object-c"),
-                    region_id: 0,
-                    resolved_config: resolved_config_for_height(height),
-                    effective_layer_height: height,
-                    nonplanar_shell: None,
-                    is_catchup_layer: false,
-                    catchup_z_bottom: z - height,
-                    tool_index: 0,
-                },
-            ],
-            is_sync_layer: true,
-
-            ..Default::default()
-        });
-        global_idx += 1;
-    }
-
-    let object_participation: HashMap<String, Vec<ObjectLayerRef>> = HashMap::from([
-        (
-            String::from("object-a"),
-            vec![
-                ObjectLayerRef {
-                    local_layer_index: 0,
-                    global_layer_index: 0,
-                    effective_layer_height: 0.4,
-                },
-                ObjectLayerRef {
-                    local_layer_index: 1,
-                    global_layer_index: 1,
-                    effective_layer_height: 0.4,
-                },
-            ],
-        ),
-        (
-            String::from("object-b"),
-            vec![
-                ObjectLayerRef {
-                    local_layer_index: 0,
-                    global_layer_index: 2,
-                    effective_layer_height: 0.2,
-                },
-                ObjectLayerRef {
-                    local_layer_index: 2,
-                    global_layer_index: 3,
-                    effective_layer_height: 0.2,
-                },
-                ObjectLayerRef {
-                    local_layer_index: 4,
-                    global_layer_index: 4,
-                    effective_layer_height: 0.2,
-                },
-            ],
-        ),
-        (
-            String::from("object-c"),
-            vec![
-                ObjectLayerRef {
-                    local_layer_index: 0,
-                    global_layer_index: 5,
-                    effective_layer_height: 0.3,
-                },
-                ObjectLayerRef {
-                    local_layer_index: 1,
-                    global_layer_index: 6,
-                    effective_layer_height: 0.3,
-                },
-                ObjectLayerRef {
-                    local_layer_index: 2,
-                    global_layer_index: 7,
-                    effective_layer_height: 0.3,
-                },
-            ],
-        ),
-    ]);
-
-    LayerPlanIR {
-        schema_version: semver(1, 0, 0),
-        global_layers,
-        object_participation,
-    }
-}
-
-// ============================================================================
-// Scripted runner
-// ============================================================================
-
-struct ScriptedLayerPlanningRunner {
-    expected_mesh_ptr: usize,
-    scripted: HashMap<String, Result<PrepassStageOutput, PrepassRunnerError>>,
-    observed: RefCell<Vec<String>>,
-    expected_order: Vec<String>,
-}
-
-impl ScriptedLayerPlanningRunner {
-    fn new(
-        expected_order: Vec<String>,
-        layer_plan_ir: Arc<LayerPlanIR>,
-        expected_mesh_ptr: usize,
-    ) -> Self {
-        let mut scripted = HashMap::new();
-        scripted.insert(
-            String::from("com.example.layer-planning"),
-            Ok(PrepassStageOutput::LayerPlan(layer_plan_ir)),
-        );
-        Self {
-            expected_mesh_ptr,
-            scripted,
-            observed: RefCell::new(Vec::new()),
-            expected_order,
-        }
-    }
-}
-
-impl PrepassStageRunner for ScriptedLayerPlanningRunner {
-    fn run_stage(
-        &self,
-        _stage_id: &String,
-        module: &CompiledModuleLive<'_>,
-        input: PrepassStageInput<'_>,
-    ) -> Result<PrepassStageOutput, PrepassRunnerError> {
-        let observed_mesh_ptr = Arc::as_ptr(&input.mesh) as usize;
-        if self.expected_mesh_ptr != 0 {
-            assert_eq!(
-                observed_mesh_ptr, self.expected_mesh_ptr,
-                "ScriptedRunner should receive the expected mesh pointer"
-            );
-        }
-
-        let mut observed = self.observed.borrow_mut();
-        let next_index = observed.len();
-        if let Some(expected_module_id) = self.expected_order.get(next_index) {
-            assert_eq!(module.module_id.as_str(), expected_module_id.as_str());
-        }
-        observed.push(module.module_id.to_string());
-        drop(observed);
-
-        self.scripted
-            .get(module.module_id.as_str())
-            .cloned()
-            .expect("ScriptedLayerPlanningRunner must define outcome for every module")
-    }
-}
-
-// ============================================================================
-// Execution plan fixture
-// ============================================================================
-
-fn execution_plan_fixture() -> ExecutionPlan {
-    ExecutionPlan {
-        prepass_stages: vec![CompiledStage {
-            stage_id: String::from("PrePass::LayerPlanning"),
-            modules: vec![compiled_layer_planning_module()],
-        }],
-
-        ..Default::default()
-    }
-}
-
-fn compiled_layer_planning_module() -> CompiledModule {
-    let loaded = loaded_layer_planning_module();
-    let _instance_pool = Arc::new(
-        slicer_runtime::build_wasm_instance_pool(
-            loaded.id(),
-            loaded.stage(),
-            loaded.layer_parallel_safe(),
-            1,
-            WasmArtifactMetadata {
-                uses_shared_memory: false,
-            },
-        )
-        .expect("fixture module should build a pool"),
-    );
-
-    let binding = ExecutionModuleBinding {
-        module: loaded,
-        config_view: Arc::new(ConfigView::from_map(HashMap::from([(
-            String::from("fixture.enabled"),
-            ConfigValue::Bool(true),
-        )]))),
-    };
-
-    CompiledModuleBuilder::new(binding.module.id().to_string())
-        .ir_read_mask(IrAccessMask {
-            paths: binding.module.ir_reads().to_vec(),
-        })
-        .ir_write_mask(IrAccessMask {
-            paths: binding.module.ir_writes().to_vec(),
-        })
-        .config_view(Arc::clone(&binding.config_view))
-        .build()
-}
-
-fn loaded_layer_planning_module() -> slicer_runtime::LoadedModule {
-    LoadedModuleBuilder::new(
-        "com.example.layer-planning",
-        semver(1, 0, 0),
-        "PrePass::LayerPlanning",
-        slicer_schema::TIER_PREPASS,
-        std::path::PathBuf::from("fixtures/com.example.layer-planning.wasm"),
-    )
-    .ir_reads(vec![
-        String::from("MeshIR.objects"),
-        String::from("SurfaceClassificationIR.per_object"),
+        ("enable_support".to_string(), ConfigValue::Bool(false)),
+        ("sparse_infill_density".to_string(), ConfigValue::Float(0.2)),
     ])
-    .ir_writes(vec![String::from("LayerPlanIR.global_layers")])
-    .min_host_version(semver(0, 1, 0))
-    .min_ir_schema(semver(1, 0, 0))
-    .max_ir_schema(semver(2, 0, 0))
-    .build()
 }
 
-// ============================================================================
-// Geometry helpers
-// ============================================================================
+/// Runs the production prepass on `mesh` and returns its committed plan.
+fn planned_plan(mesh: Arc<MeshIR>) -> Arc<LayerPlanIR> {
+    let context: PrepassContext = prepare_prepass_context(
+        mesh,
+        global_config(),
+        Vec::new(),
+        &[core_modules_dir()],
+        true,
+        false,
+    )
+    .expect("prepare_prepass_context must plan the multi-object fixture");
+    context
+        .blackboard
+        .layer_plan()
+        .expect("layer planning must commit a LayerPlanIR")
+        .clone()
+}
 
+fn close(left: f32, right: f32) -> bool {
+    (left - right).abs() < 1.0e-5
+}
+
+/// `(z, is_sync_layer)` for every committed global layer.
+fn plan_planes(plan: &LayerPlanIR) -> Vec<(f32, bool)> {
+    plan.global_layers
+        .iter()
+        .map(|layer| (layer.z, layer.is_sync_layer))
+        .collect()
+}
+
+fn assert_planes(plan: &LayerPlanIR, expected: &[(f32, bool)], label: &str) {
+    let actual = plan_planes(plan);
+    let matches = actual.len() == expected.len()
+        && actual
+            .iter()
+            .zip(expected)
+            .all(|(got, want)| close(got.0, want.0) && got.1 == want.1);
+    assert!(
+        matches,
+        "{label}: (z, is_sync_layer) planes {actual:?} != expected {expected:?}"
+    );
+}
+
+/// `object_id`'s rows in plan order (one region per object/layer).
+fn object_rows(plan: &LayerPlanIR, object_id: &str) -> Vec<Row> {
+    plan.global_layers
+        .iter()
+        .filter_map(|layer| {
+            layer
+                .active_regions
+                .iter()
+                .find(|region| region.object_id == object_id)
+                .map(|region| {
+                    (
+                        layer.z,
+                        region.is_catchup_layer,
+                        region.catchup_z_bottom,
+                        region.effective_layer_height,
+                    )
+                })
+        })
+        .collect()
+}
+
+fn assert_rows(plan: &LayerPlanIR, object_id: &str, expected: &[Row]) {
+    let actual = object_rows(plan, object_id);
+    let matches = actual.len() == expected.len()
+        && actual.iter().zip(expected).all(|(got, want)| {
+            close(got.0, want.0) && got.1 == want.1 && close(got.2, want.2) && close(got.3, want.3)
+        });
+    assert!(
+        matches,
+        "{object_id}: rows (z, catch-up, bottom, height) {actual:?} != expected {expected:?}"
+    );
+    // The rows tile the object's band from the bed exactly once.
+    let credited: f32 = actual.iter().map(|row| row.3).sum();
+    let top = actual.last().map_or(0.0, |row| row.0);
+    assert!(
+        close(credited, top),
+        "{object_id}: credited heights sum to {credited}, not its top {top}"
+    );
+}
+
+/// The plan records exactly one participation entry per layer the object is
+/// active in.
+fn assert_participation_matches_active_layers(plan: &LayerPlanIR, object_id: &str) {
+    let active_layers = object_rows(plan, object_id).len();
+    let recorded = plan.object_participation.get(object_id).map_or(0, Vec::len);
+    assert!(
+        active_layers > 0,
+        "{object_id} must be active in at least one global layer"
+    );
+    assert_eq!(
+        recorded, active_layers,
+        "{object_id}: object_participation length must match its active layer count"
+    );
+}
+
+/// A (0.4 mm) and B (0.2 mm) share a 0.2 mm first layer, so LCM 0.4 puts sync
+/// planes at 0.2, 0.6 and 1.0, all native for both. A is absent from B's 0.4
+/// and 0.8 planes and every native plane is credited its own step.
+#[test]
+fn two_objects_align_on_lcm_sync_planes_without_catchups() {
+    let plan = planned_plan(mesh_with(vec![object_a(0.4, None), object_b(0.2, None)]));
+
+    assert_planes(
+        &plan,
+        &[
+            (0.2, true),
+            (0.4, false),
+            (0.6, true),
+            (0.8, false),
+            (1.0, true),
+        ],
+        "two-object plan",
+    );
+    assert_rows(
+        &plan,
+        OBJECT_A,
+        &[
+            (0.2, false, 0.0, 0.2),
+            (0.6, false, 0.0, 0.4),
+            (1.0, false, 0.0, 0.4),
+        ],
+    );
+    assert_rows(
+        &plan,
+        OBJECT_B,
+        &[
+            (0.2, false, 0.0, 0.2),
+            (0.4, false, 0.0, 0.2),
+            (0.6, false, 0.0, 0.2),
+            (0.8, false, 0.0, 0.2),
+            (1.0, false, 0.0, 0.2),
+        ],
+    );
+    assert_participation_matches_active_layers(&plan, OBJECT_A);
+    assert_participation_matches_active_layers(&plan, OBJECT_B);
+}
+
+/// Adding C (0.3 mm) moves the LCM to 1.2, so the only sync plane inside the
+/// 1 mm objects is the 0.2 origin. A and B still coincide at 0.6 and 1.0, but
+/// those planes are off the grid and stay unmarked.
+#[test]
+fn three_objects_mark_only_grid_sync_planes() {
+    let plan = planned_plan(mesh_with(vec![
+        object_a(0.4, None),
+        object_b(0.2, None),
+        object_c(0.3, None),
+    ]));
+
+    assert_planes(
+        &plan,
+        &[
+            (0.2, true),
+            (0.4, false),
+            (0.5, false),
+            (0.6, false),
+            (0.8, false),
+            (1.0, false),
+            (1.1, false),
+        ],
+        "three-object plan",
+    );
+    assert_rows(
+        &plan,
+        OBJECT_A,
+        &[
+            (0.2, false, 0.0, 0.2),
+            (0.6, false, 0.0, 0.4),
+            (1.0, false, 0.0, 0.4),
+        ],
+    );
+    assert_rows(
+        &plan,
+        OBJECT_C,
+        &[
+            (0.2, false, 0.0, 0.2),
+            (0.5, false, 0.0, 0.3),
+            (0.8, false, 0.0, 0.3),
+            (1.1, false, 0.0, 0.3),
+        ],
+    );
+    for object_id in [OBJECT_A, OBJECT_B, OBJECT_C] {
+        assert_participation_matches_active_layers(&plan, object_id);
+    }
+}
+
+/// docs/01's example: A at 0.2 mm, B at 0.3 mm with a 0.3 mm first layer.
+/// The origin is B's first top 0.3 and the LCM is 0.6, so A takes one 0.1 mm
+/// catch-up up to 0.3, restarts at 0.5, and meets B natively at the 0.9 sync.
+#[test]
+fn unequal_first_layers_catch_up_at_the_sync_origin() {
+    let plan = planned_plan(mesh_with(vec![
+        object_a(0.2, None),
+        object_b(0.3, Some(0.3)),
+    ]));
+
+    assert_planes(
+        &plan,
+        &[
+            (0.2, false),
+            (0.3, true),
+            (0.5, false),
+            (0.6, false),
+            (0.7, false),
+            (0.9, true),
+        ],
+        "unequal-first-layer plan",
+    );
+    assert_rows(
+        &plan,
+        OBJECT_A,
+        &[
+            (0.2, false, 0.0, 0.2),
+            (0.3, true, 0.2, 0.1),
+            (0.5, false, 0.0, 0.2),
+            (0.7, false, 0.0, 0.2),
+            (0.9, false, 0.0, 0.2),
+        ],
+    );
+    assert_rows(
+        &plan,
+        OBJECT_B,
+        &[
+            (0.3, false, 0.0, 0.3),
+            (0.6, false, 0.0, 0.3),
+            (0.9, false, 0.0, 0.3),
+        ],
+    );
+}
+
+/// One object: transform, per-object `layer_height` and optional
+/// `initial_layer_print_height` (ingested as `ConfigScope::Object`), and the
+/// loader's world-Z extent pinned against the literal value.
+fn transformed_object(
+    id: &str,
+    matrix: [f64; 16],
+    layer_height: f64,
+    first_layer_height: Option<f64>,
+) -> ObjectMesh {
+    let mut data = HashMap::from([("layer_height".to_string(), ConfigValue::Float(layer_height))]);
+    if let Some(first) = first_layer_height {
+        data.insert(
+            "initial_layer_print_height".to_string(),
+            ConfigValue::Float(first),
+        );
+    }
+    let object = ObjectMesh {
+        id: id.to_string(),
+        mesh: unit_cube_its(),
+        transform: Transform3d { matrix },
+        config: ObjectConfig { data },
+        ..Default::default()
+    };
+    let extent = object_world_z_extent(&object);
+    assert_eq!(
+        extent,
+        Some((0.0, 1.0)),
+        "precondition: {id} must rest on the bed with world Z [0, 1]"
+    );
+    ObjectMesh {
+        world_z_extent: extent,
+        ..object
+    }
+}
+
+/// A: rotated 90° about X and lifted onto the bed.
+fn object_a(layer_height: f64, first: Option<f64>) -> ObjectMesh {
+    transformed_object(OBJECT_A, rot90_x_lifted_matrix(), layer_height, first)
+}
+
+/// B: translated +5 mm in X.
+fn object_b(layer_height: f64, first: Option<f64>) -> ObjectMesh {
+    transformed_object(OBJECT_B, translation_matrix(5.0, 0.0), layer_height, first)
+}
+
+/// C: translated +5 mm in Y.
+fn object_c(layer_height: f64, first: Option<f64>) -> ObjectMesh {
+    transformed_object(OBJECT_C, translation_matrix(0.0, 5.0), layer_height, first)
+}
+
+fn mesh_with(objects: Vec<ObjectMesh>) -> Arc<MeshIR> {
+    Arc::new(MeshIR {
+        objects,
+        build_volume: BoundingBox3 {
+            min: Point3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            max: Point3 {
+                x: 200.0,
+                y: 200.0,
+                z: 200.0,
+            },
+        },
+        ..Default::default()
+    })
+}
+
+fn identity_matrix() -> [f64; 16] {
+    [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+fn translation_matrix(tx: f64, ty: f64) -> [f64; 16] {
+    let mut matrix = identity_matrix();
+    // Column-major: indices 12 and 13 are the X and Y translation.
+    matrix[12] = tx;
+    matrix[13] = ty;
+    matrix
+}
+
+/// 90° about X, column-major: local Y maps to world -Z and local Z to world +Y.
+/// 90° about X, lifted 1 mm so the unit cube rests on the bed.
+fn rot90_x_lifted_matrix() -> [f64; 16] {
+    [
+        1.0, 0.0, 0.0, 0.0, // X column
+        0.0, 0.0, -1.0, 0.0, // Y column becomes -Z
+        0.0, 1.0, 0.0, 0.0, // Z column becomes +Y
+        0.0, 0.0, 1.0, 1.0,
+    ]
+}
+
+/// Closed 1 mm unit cube: 8 vertices, 12 triangles.
 fn unit_cube_its() -> IndexedTriangleSet {
     IndexedTriangleSet {
         vertices: vec![
@@ -801,33 +444,9 @@ fn unit_cube_its() -> IndexedTriangleSet {
             0, 2, 1, 0, 3, 2, // -Z
             4, 5, 6, 4, 6, 7, // +Z
             0, 1, 5, 0, 5, 4, // -Y
-            2, 6, 5, 2, 5, 3, // +Y
+            2, 3, 7, 2, 7, 6, // +Y
             0, 4, 7, 0, 7, 3, // -X
             1, 2, 6, 1, 6, 5, // +X
         ],
-    }
-}
-
-fn identity_transform() -> Transform3d {
-    Transform3d {
-        matrix: [
-            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
-        ],
-    }
-}
-
-fn semver(major: u32, minor: u32, patch: u32) -> SemVer {
-    SemVer {
-        major,
-        minor,
-        patch,
-    }
-}
-
-fn resolved_config_for_height(layer_height: f32) -> ResolvedConfig {
-    ResolvedConfig {
-        layer_height: layer_height as f64,
-        initial_layer_print_height: layer_height as f64,
-        ..ResolvedConfig::default()
     }
 }

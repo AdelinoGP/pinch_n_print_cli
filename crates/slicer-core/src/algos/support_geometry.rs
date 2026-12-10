@@ -299,3 +299,87 @@ fn add_intermediate_model_layers(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! `collect_source_geometry_at_z`'s bracket semantics.
+    //!
+    //! Both production callers pass a `global_layer.z` taken from the same
+    //! `LayerPlanIR`, so they only ever hit the exact-match arm. These tests
+    //! pin the unaligned arms directly: a Z between two planes resolves to the
+    //! upper plane's slice, and a Z above the last plane resolves to nothing.
+    use super::collect_source_geometry_at_z;
+    use slicer_ir::{ExPolygon, GlobalLayer, LayerPlanIR, Point2, Polygon, SliceIR, SlicedRegion};
+
+    const OBJECT: &str = "obj";
+    const REGION: u64 = 0;
+
+    /// A one-point marker polygon whose X coordinate identifies its layer.
+    fn marker(layer_index: u32) -> ExPolygon {
+        ExPolygon {
+            contour: Polygon {
+                points: vec![Point2::from_mm(layer_index as f32, 0.0)],
+            },
+            holes: Vec::new(),
+        }
+    }
+
+    fn fixture() -> (Vec<SliceIR>, LayerPlanIR) {
+        let zs = [0.2_f32, 0.4, 0.6];
+        let slices = zs
+            .iter()
+            .enumerate()
+            .map(|(index, &z)| SliceIR {
+                global_layer_index: index as u32,
+                z,
+                regions: vec![SlicedRegion {
+                    object_id: OBJECT.to_string(),
+                    region_id: REGION,
+                    polygons: vec![marker(index as u32)],
+                    ..SlicedRegion::default()
+                }],
+                ..SliceIR::default()
+            })
+            .collect();
+        let plan = LayerPlanIR {
+            global_layers: zs
+                .iter()
+                .enumerate()
+                .map(|(index, &z)| GlobalLayer {
+                    index: index as u32,
+                    z,
+                    ..GlobalLayer::default()
+                })
+                .collect(),
+            ..LayerPlanIR::default()
+        };
+        (slices, plan)
+    }
+
+    fn polygons_at(z: f32) -> Vec<ExPolygon> {
+        let (slices, plan) = fixture();
+        collect_source_geometry_at_z(&slices, &plan, &OBJECT.to_string(), REGION, z)
+            .into_iter()
+            .flat_map(|(_, polygons)| polygons)
+            .collect()
+    }
+
+    #[test]
+    fn aligned_z_returns_its_own_layer() {
+        assert_eq!(polygons_at(0.4), vec![marker(1)]);
+    }
+
+    #[test]
+    fn unaligned_z_returns_the_upper_bracket_layer() {
+        // 0.3 sits between planes 0 (0.2) and 1 (0.4): the upper plane wins,
+        // not the lower one and not an empty result.
+        assert_eq!(polygons_at(0.3), vec![marker(1)]);
+        // Below the first plane the first plane is the upper bracket.
+        assert_eq!(polygons_at(0.1), vec![marker(0)]);
+    }
+
+    #[test]
+    fn z_above_the_last_plane_returns_nothing() {
+        assert!(polygons_at(0.7).is_empty());
+    }
+}

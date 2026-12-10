@@ -74,25 +74,35 @@ fn dag_stages_against_core_modules_returns_known_stages() {
     assert_eq!(exit, 0);
     let stages = json["stages"].as_array().expect("stages array");
     assert!(!stages.is_empty(), "core-modules should populate stages");
-    let ids: Vec<&str> = stages.iter().map(|s| s["id"].as_str().unwrap()).collect();
-    assert!(
-        ids.contains(&"Layer::Infill"),
-        "expected Layer::Infill in stages, got {ids:?}"
-    );
-    // Tier strings must be derived from the canonical prefix.
+
+    // Literal tier pins read from the CLI JSON. Comparing against
+    // `slicer_scheduler::stage_order::tier_of` would be self-referential:
+    // `dag_cli::tier_of` delegates to it (docs/22 §2.1).
+    for (id, expected_tier) in [
+        ("Layer::Infill", "per_layer"),
+        ("PrePass::LayerPlanning", "prepass"),
+        ("PostPass::LayerFinalization", "postpass"),
+    ] {
+        let stage = stages
+            .iter()
+            .find(|s| s["id"].as_str() == Some(id))
+            .unwrap_or_else(|| panic!("expected stage `{id}` in `dag stages` output"));
+        assert_eq!(
+            stage["tier"].as_str(),
+            Some(expected_tier),
+            "tier mismatch for stage {id}"
+        );
+    }
+
+    // Closed set: the CLI reports no tier outside the three canonical phases.
+    let known_tiers = ["prepass", "per_layer", "postpass"];
     for s in stages {
-        let id = s["id"].as_str().unwrap();
-        let tier = s["tier"].as_str().unwrap();
-        let expected_tier = if id.starts_with("PrePass::") {
-            "prepass"
-        } else if id.starts_with("Layer::") {
-            "per_layer"
-        } else if id.starts_with("PostPass::") {
-            "postpass"
-        } else {
-            "unknown"
-        };
-        assert_eq!(tier, expected_tier, "tier mismatch for stage {id}");
+        let id = s["id"].as_str().expect("stage id string");
+        let tier = s["tier"].as_str().expect("stage tier string");
+        assert!(
+            known_tiers.contains(&tier),
+            "stage {id} reported unknown tier {tier:?}, expected one of {known_tiers:?}"
+        );
     }
 }
 
@@ -143,10 +153,24 @@ fn dag_stage_layer_infill_returns_serial_edges_with_flat_reasons() {
     assert_eq!(json["tier"].as_str(), Some("per_layer"));
     let modules = json["modules"].as_array().expect("modules array");
     assert!(!modules.is_empty(), "Layer::Infill should have modules");
-    // serial_edges may be empty if no in-stage IR write/read overlap; either
-    // way it must be an array. Any present reason string must start with
-    // `ir_write_read: ` or equal `explicit_requires`.
+    // Measured on the real core-modules tree: raft-default writes SliceIR and
+    // gyroid-infill reads it, so `serial_edges` is nonempty.
     let edges = json["serial_edges"].as_array().expect("serial_edges array");
+    assert!(
+        !edges.is_empty(),
+        "Layer::Infill must report serial IR write/read edges; got none"
+    );
+    assert!(
+        edges.iter().any(|e| {
+            e["from"].as_str() == Some("com.core.raft-default")
+                && e["to"].as_str() == Some("com.core.gyroid-infill")
+                && e["reason"].as_str() == Some("ir_write_read: SliceIR")
+        }),
+        "expected serial edge com.core.raft-default -> com.core.gyroid-infill \
+         with reason `ir_write_read: SliceIR`; got {edges:?}"
+    );
+    // Any present reason string must start with `ir_write_read: ` or equal
+    // `explicit_requires`.
     for e in edges {
         let reason = e["reason"].as_str().unwrap();
         assert!(
@@ -169,7 +193,13 @@ fn dag_stage_unknown_id_exits_nonzero() {
         .arg("--no-integrated-modules")
         .output()
         .expect("spawn");
-    assert_ne!(output.status.code(), Some(0));
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "unknown dag stage must exit 1\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]
@@ -177,14 +207,14 @@ fn dag_depends_for_known_module_returns_global_edges() {
     let (json, exit) = run_dag(&["depends", "com.core.gyroid-infill"]);
     assert_eq!(exit, 0);
     assert_eq!(json["module_id"].as_str(), Some("com.core.gyroid-infill"));
-    // Either upstream or downstream must be non-empty against the real
-    // core-modules tree (gyroid-infill writes InfillIR which the path
-    // optimizer reads).
+    // gyroid-infill writes InfillIR, which infill-linker reads. Measured on
+    // the real core-modules tree as a downstream edge.
     let up = json["upstream"].as_array().unwrap();
     let down = json["downstream"].as_array().unwrap();
     assert!(
-        !up.is_empty() || !down.is_empty(),
-        "expected at least one upstream/downstream edge for gyroid-infill"
+        down.iter()
+            .any(|e| e["to"].as_str() == Some("com.core.infill-linker")),
+        "expected a downstream edge to com.core.infill-linker; downstream: {down:?}"
     );
     for e in up.iter().chain(down.iter()) {
         assert!(e["from"].is_string());
@@ -208,7 +238,13 @@ fn dag_depends_unknown_module_exits_nonzero() {
         .arg("--no-integrated-modules")
         .output()
         .expect("spawn");
-    assert_ne!(output.status.code(), Some(0));
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "unknown dag depends module must exit 1\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]
@@ -224,8 +260,24 @@ fn dag_claims_returns_interchangeable_for_multi_holder_claims() {
         .find(|c| c["id"].as_str() == Some("claim:sparse-fill"))
         .expect("claim:sparse-fill present");
     assert_eq!(sparse["interchangeable"].as_bool(), Some(true));
-    let holders = sparse["holders"].as_array().unwrap();
-    assert!(holders.len() >= 2);
+    // Measured on the real core-modules tree; the default `pnp-cli` build
+    // registers no integrated modules, so this set is exact.
+    let mut holder_ids: Vec<&str> = sparse["holders"]
+        .as_array()
+        .expect("holders array")
+        .iter()
+        .map(|h| h.as_str().expect("holder id string"))
+        .collect();
+    holder_ids.sort_unstable();
+    assert_eq!(
+        holder_ids,
+        vec![
+            "com.core.gyroid-infill",
+            "com.core.lightning-infill",
+            "com.core.rectilinear-infill",
+        ],
+        "claim:sparse-fill holders must be exactly the measured three modules"
+    );
 }
 
 #[test]

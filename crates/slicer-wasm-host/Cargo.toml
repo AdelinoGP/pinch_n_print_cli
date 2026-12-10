@@ -43,6 +43,15 @@ whole-print-input-support = { path = "test-guests/whole-print-input-support" }
 whole-print-input-anchored = { path = "test-guests/whole-print-input-anchored" }
 sdk-finalization-guest = { path = "test-guests/sdk-finalization-guest" }
 sdk-layer-pathopt-guest = { path = "test-guests/sdk-layer-pathopt-guest" }
+custom-paint-seam-guest = { path = "test-guests/custom-paint-seam-guest" }
+custom-paint-support-plan-guest = { path = "test-guests/custom-paint-support-plan-guest" }
+custom-paint-slice-postprocess-guest = { path = "test-guests/custom-paint-slice-postprocess-guest" }
+custom-paint-perimeters-guest = { path = "test-guests/custom-paint-perimeters-guest" }
+custom-paint-support-guest = { path = "test-guests/custom-paint-support-guest" }
+custom-paint-perimeters-postprocess-guest = { path = "test-guests/custom-paint-perimeters-postprocess-guest" }
+custom-paint-infill-postprocess-guest = { path = "test-guests/custom-paint-infill-postprocess-guest" }
+custom-paint-support-postprocess-guest = { path = "test-guests/custom-paint-support-postprocess-guest" }
+sdk-layer-infill-guest = { path = "test-guests/sdk-layer-infill-guest" }
 sdk-infill-postprocess-view-guest = { path = "test-guests/sdk-infill-postprocess-view-guest" }
 log = "0.4"
 witness = { path = "test-guests/witness" }

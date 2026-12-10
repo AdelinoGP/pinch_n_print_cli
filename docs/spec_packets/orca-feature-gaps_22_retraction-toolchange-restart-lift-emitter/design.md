@@ -77,7 +77,7 @@
 
 - The toolchange-length default change (2.0 -> 10.0 at defaults) alters default G-code for every multi-tool print: intended (canonical parity), but it is the largest blast radius in the packet — AC-1 pins both arms and Step 5 re-runs the full e2e suite, not just the targeted binaries.
 - If Step 1's bound-comparison delegation contradicts strict-inequality, Step 3 conforms (tests use far-from-boundary values precisely so the comparison direction is not load-bearing in the ACs).
-- If Step 1 confirms the `TravelRetract` path emits unconverted mm/s speeds, the packet files a follow-up ticket (128-family) and does not fix it: fixing changes every travel retract's feedrate and would swallow this packet's own speed ACs.
+- The `TravelRetract` path conversion is already in the emitter (`retract_feedrate`, `crates/slicer-gcode/src/emit.rs`); this packet's speed override applies on top of mm/min values.
 - Layer-position vs surface-role enforce divergence may mis-gate prints whose top/bottom surface regions sit mid-object (e.g. stepped tops); accepted with rationale above, revisit when a surface-role field reaches the emitter seam.
 
 ## Context Cost Estimate
@@ -88,4 +88,4 @@
 
 ## Open Questions
 
-- None. (`[FWD]` for the implementer: re-audit absolute retract feedrates end-to-end if the Step 1 unit-path finding confirms the `TravelRetract` conversion gap — file, do not fix.)
+- None.

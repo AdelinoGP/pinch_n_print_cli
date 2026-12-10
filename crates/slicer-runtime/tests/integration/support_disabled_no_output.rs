@@ -1,125 +1,145 @@
 //! AC-N2: disabled support produces no support artifacts or paths.
+//!
+//! Evidence-bearing absence: the same wedge fixture, planner and real
+//! `Layer::Support` renderer run twice — once with `enable_support = true` and
+//! once with `false`. The enabled run proves this fixture can grow candidates,
+//! plan entries and rendered support geometry, so the disabled run's silence is
+//! attributable to the flag rather than to a fixture that never had anything to
+//! emit.
 
-use std::sync::{Arc, Mutex};
-
-use crate::common::wasm_cache;
-use slicer_ir::{BoundingBox3, GlobalLayer, MeshIR, Point3, SliceIR};
+use slicer_ir::{ExtrusionRole, LayerCollectionIR};
+use slicer_runtime::run::PrepassContext;
 use slicer_runtime::{
-    execute_per_layer_with_anchored_events, execute_prepass_with_builtins_configured, Blackboard,
-    CompiledModuleBuilder, CompiledStage, ConfigBoundsIndex, ExecutionPlan, LayerStageRunner,
-    NoopLayerProgressSink,
+    execute_per_layer_with_anchored_events, ExecutionPlan, NoopLayerProgressSink,
 };
 
+use crate::common::support_wedge;
+
+/// Clone the context's real plan and keep only the per-layer `Layer::Support`
+/// stage, so the run exercises the renderer that consumes the planner's
+/// entries instead of a hand-built stage.
+fn support_only_plan(ctx: &PrepassContext) -> ExecutionPlan {
+    let mut plan = ctx.plan.clone();
+    plan.per_layer_stages
+        .retain(|stage| stage.stage_id == "Layer::Support");
+    assert!(
+        !plan.per_layer_stages.is_empty(),
+        "the loaded core modules must provide a Layer::Support stage"
+    );
+    plan
+}
+
+fn support_material_entities(layers: &[LayerCollectionIR]) -> usize {
+    layers
+        .iter()
+        .flat_map(|layer| layer.ordered_entities.iter())
+        .filter(|entity| entity.role == ExtrusionRole::SupportMaterial)
+        .count()
+}
+
 pub fn support_disabled_no_output() {
-    let mesh = Arc::new(MeshIR {
-        build_volume: BoundingBox3 {
-            min: Point3::default(),
-            max: Point3 {
-                x: 10.0,
-                y: 10.0,
-                z: 10.0,
-            },
-        },
-        ..Default::default()
-    });
-    let mut blackboard = Blackboard::new(mesh, 1);
-    blackboard
-        .commit_slice_ir(Arc::new(vec![SliceIR {
-            global_layer_index: 0,
-            z: 0.2,
-            ..Default::default()
-        }]))
-        .unwrap();
-    let resolved = slicer_ir::ResolvedConfig {
-        support_enabled: false,
-        ..Default::default()
-    };
-    execute_prepass_with_builtins_configured(
-        &ExecutionPlan::default(),
-        &mut blackboard,
-        &slicer_runtime::WasmRuntimeDispatcher::new(wasm_cache::shared_engine()),
-        &std::collections::BTreeMap::new(),
-        &resolved,
-        &std::collections::HashMap::new(),
-        &ConfigBoundsIndex::empty(),
-        &std::collections::HashMap::new(),
-    )
-    .unwrap();
-
-    let analysis = blackboard
+    let enabled = support_wedge::prepare_wedge_context(true);
+    let enabled_candidates = enabled
+        .blackboard
         .support_analysis()
-        .expect("support analysis must be committed");
-    assert!(analysis.candidates.is_empty());
-    assert!(blackboard
+        .expect("support analysis must be committed")
+        .candidates
+        .len();
+    let enabled_entries = enabled
+        .blackboard
         .support_plan()
-        .is_none_or(|plan| plan.entries.is_empty()));
+        .expect("SupportPlanIR must be committed")
+        .entries
+        .len();
+    assert!(
+        enabled_candidates > 0,
+        "enable_support=true must produce support candidates on the wedge"
+    );
+    assert!(
+        enabled_entries > 0,
+        "enable_support=true must produce support plan entries on the wedge"
+    );
 
-    let layer_plan = ExecutionPlan {
-        global_layers: Arc::new(vec![GlobalLayer {
-            index: 0,
-            z: 0.2,
-            ..Default::default()
-        }]),
-        per_layer_stages: vec![CompiledStage {
-            stage_id: "Layer::Support".into(),
-            modules: vec![CompiledModuleBuilder::new("com.test.disabled-support").build()],
-        }],
-        ..Default::default()
-    };
-    slicer_runtime::build_and_commit_layer_selection_index(&layer_plan, &mut blackboard)
-        .expect("commit layer selection index for disabled support");
-    let support_commit = Arc::new(Mutex::new(None));
-    let (layers, _audits, anchored) = execute_per_layer_with_anchored_events(
-        &layer_plan,
-        &blackboard,
-        &NoSupportLayerRunner {
-            support_commit: Arc::clone(&support_commit),
-        },
+    let enabled_plan = support_only_plan(&enabled);
+    let (enabled_layers, _enabled_audits, enabled_events) = execute_per_layer_with_anchored_events(
+        &enabled_plan,
+        &enabled.blackboard,
+        &enabled.layer_runner,
         &NoopLayerProgressSink,
-        &std::collections::HashMap::new(),
+        &enabled.wasm_handles,
         &[],
     )
-    .expect("disabled support layer execution must succeed");
-
+    .expect("enabled support layer execution must succeed");
     assert!(
-        anchored.is_empty(),
-        "disabled support must emit no anchored events"
+        !enabled_layers.is_empty(),
+        "the wedge must execute at least one global layer"
     );
-    assert_eq!(layers.len(), 1);
-    assert!(layers[0].ordered_entities.is_empty());
-    assert!(layers[0].ordered_entities.iter().all(|entity| {
-        entity.role != slicer_ir::ExtrusionRole::SupportMaterial && entity.path.points.is_empty()
-    }));
-    let support = support_commit
-        .lock()
-        .expect("support commit lock must not be poisoned")
-        .clone()
-        .expect("Layer::Support must commit through the layer harness");
-    assert!(support.entries.is_empty());
-    assert!(support.entries.iter().all(|entry| entry.paths.is_empty()));
-}
+    let enabled_support_entities = support_material_entities(&enabled_layers);
+    assert!(
+        enabled_support_entities > 0,
+        "enable_support=true must render at least one SupportMaterial entity; \
+         observed {enabled_support_entities} over {} layers \
+         (candidates: {enabled_candidates}, plan entries: {enabled_entries})",
+        enabled_layers.len()
+    );
 
-struct NoSupportLayerRunner {
-    support_commit: Arc<Mutex<Option<slicer_ir::SupportIR>>>,
-}
-
-impl LayerStageRunner for NoSupportLayerRunner {
-    fn run_stage(
-        &self,
-        _stage_id: &slicer_ir::StageId,
-        _layer: &GlobalLayer,
-        _module: &slicer_runtime::CompiledModuleLive<'_>,
-        input: slicer_runtime::LayerStageInput<'_>,
-    ) -> Result<Option<slicer_ir::LayerStageCommit>, slicer_ir::LayerStageError> {
-        assert!(input
-            .support_plan
-            .as_ref()
-            .is_none_or(|plan| plan.entries.is_empty()));
-        let support = slicer_ir::SupportIR::default();
-        *self
-            .support_commit
-            .lock()
-            .expect("support commit lock must not be poisoned") = Some(support.clone());
-        Ok(Some(slicer_ir::LayerStageCommit::Support(support)))
-    }
+    let disabled = support_wedge::prepare_wedge_context(false);
+    let disabled_candidates = disabled
+        .blackboard
+        .support_analysis()
+        .expect("support analysis must be committed")
+        .candidates
+        .len();
+    let disabled_entries = disabled
+        .blackboard
+        .support_plan()
+        .expect("SupportPlanIR must be committed")
+        .entries
+        .len();
+    let disabled_plan = support_only_plan(&disabled);
+    let (disabled_layers, _disabled_audits, disabled_events) =
+        execute_per_layer_with_anchored_events(
+            &disabled_plan,
+            &disabled.blackboard,
+            &disabled.layer_runner,
+            &NoopLayerProgressSink,
+            &disabled.wasm_handles,
+            &[],
+        )
+        .expect("disabled support layer execution must succeed");
+    assert_eq!(
+        disabled_candidates, 0,
+        "enable_support=false must produce no support candidates"
+    );
+    assert_eq!(
+        disabled_entries, 0,
+        "enable_support=false must produce no support plan entries"
+    );
+    let disabled_support_entities = support_material_entities(&disabled_layers);
+    assert_eq!(
+        disabled_support_entities,
+        0,
+        "enable_support=false must render no SupportMaterial entity; \
+         observed {disabled_support_entities} over {} layers",
+        disabled_layers.len()
+    );
+    // Anchored events are structurally empty on this fixture: the enabled run
+    // emits none either (2158 SupportMaterial entities, 0 anchored events). This
+    // pair therefore documents a structural property rather than a contrast;
+    // the enabled/disabled distinction is carried by the entity counts above.
+    assert!(
+        enabled_events.is_empty(),
+        "the wedge fixture must not emit anchored events; observed {}",
+        enabled_events.len()
+    );
+    assert!(
+        disabled_events.is_empty(),
+        "enable_support=false must emit no anchored events; observed {}",
+        disabled_events.len()
+    );
+    assert_eq!(
+        enabled_layers.len(),
+        disabled_layers.len(),
+        "both runs must execute every global layer"
+    );
 }

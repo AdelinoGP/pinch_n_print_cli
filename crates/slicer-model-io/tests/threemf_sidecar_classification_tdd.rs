@@ -422,10 +422,7 @@ fn load_3mf_invokes_sidecar_parser_before_archive_drop() {
     use slicer_model_io::sidecar::parse_3mf_sidecar;
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../resources/cube_cilindrical_modifier.3mf");
-    if !path.exists() {
-        eprintln!("Skipping: cube_cilindrical_modifier.3mf not found");
-        return;
-    }
+    assert!(path.exists(), "fixture missing: {}", path.display());
 
     // Part 1: direct parser call confirms it produces non-empty output.
     let file = std::fs::File::open(&path).expect("cube_cilindrical_modifier.3mf open failed");
@@ -464,10 +461,7 @@ fn sidecar_parser_extracts_object_metadata() {
 
     for (name, expected_obj_id) in fixtures {
         let path = repo_root.join("resources").join(name);
-        if !path.exists() {
-            eprintln!("SKIP: {} not found", path.display());
-            continue;
-        }
+        assert!(path.exists(), "fixture missing: {}", path.display());
         let file =
             std::fs::File::open(&path).unwrap_or_else(|_| panic!("fixture not found: {:?}", path));
         let mut archive = zip::ZipArchive::new(file).unwrap();
@@ -488,10 +482,11 @@ fn sidecar_parser_extracts_object_metadata() {
     let bridge_path = repo_root
         .join("resources")
         .join("bridge_support_enforcers.3mf");
-    if !bridge_path.exists() {
-        eprintln!("SKIP: {} not found", bridge_path.display());
-        return;
-    }
+    assert!(
+        bridge_path.exists(),
+        "fixture missing: {}",
+        bridge_path.display()
+    );
     let file = std::fs::File::open(&bridge_path).unwrap();
     let mut archive = zip::ZipArchive::new(file).unwrap();
     let result = parse_3mf_sidecar(&mut archive);
@@ -591,10 +586,7 @@ fn sidecar_parser_extracts_plate_metadata_from_cube_4color_fixture() {
     use slicer_model_io::sidecar::parse_3mf_sidecar;
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/cube_4color.3mf");
-    if !path.exists() {
-        eprintln!("Skipping: cube_4color.3mf not found");
-        return;
-    }
+    assert!(path.exists(), "fixture missing: {}", path.display());
     let file = std::fs::File::open(&path).expect("cube_4color.3mf open failed");
     let mut archive = zip::ZipArchive::new(file).expect("ZipArchive::new failed");
     let result = parse_3mf_sidecar(&mut archive);

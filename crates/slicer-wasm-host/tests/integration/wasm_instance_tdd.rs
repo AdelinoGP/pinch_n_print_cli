@@ -1,8 +1,8 @@
 //! TDD red tests for TASK-100: WasmInstance wrapper over wasmtime.
 //!
-//! Carve-out discipline: the four tests that exercise the raw
-//! `WasmEngine::new()` / `compile_component` API surface (`engine_creates_*`,
-//! `compile_invalid_bytes_returns_error`, `compile_empty_bytes_returns_error`,
+//! Carve-out discipline: the three tests that exercise the raw
+//! `WasmEngine::new()` / `compile_component` API surface
+//! (`compile_invalid_bytes_returns_error`, `compile_empty_bytes_returns_error`,
 //! `compile_minimal_component_succeeds`) keep direct `WasmEngine::new()` so
 //! each behaves like a fresh client of the public API. The rest of the
 //! tests merely *use* an engine to drive instance behaviour and go through
@@ -11,15 +11,6 @@
 use slicer_wasm_host::instance::{HostState, WasmEngine, WasmLoadError};
 
 use crate::common::wasm_cache;
-
-/// WasmEngine::new() succeeds and produces a usable engine with component model enabled.
-#[test]
-fn engine_creates_successfully() {
-    let engine = WasmEngine::new();
-    // If component model is not enabled, wasmtime would panic on component ops.
-    // Just verify construction succeeds.
-    assert!(!format!("{:?}", engine).is_empty());
-}
 
 /// Compiling garbage bytes returns a structured WasmLoadError.
 #[test]
@@ -36,6 +27,7 @@ fn compile_invalid_bytes_returns_error() {
     }
 }
 
+// test-quality: compile witness — sole compile check of WasmEngine::compile_component on a valid component
 /// Compiling a minimal valid WASM component succeeds.
 #[test]
 fn compile_minimal_component_succeeds() {
@@ -49,13 +41,6 @@ fn compile_minimal_component_succeeds() {
         "valid component should compile: {:?}",
         component.err()
     );
-}
-
-/// HostState preserves module_id through construction.
-#[test]
-fn host_state_preserves_module_id() {
-    let state = HostState::new("my-test-module".to_string());
-    assert_eq!(state.module_id(), "my-test-module");
 }
 
 /// Instantiation of a minimal component preserves module_id accessible via WasmInstance.
@@ -123,6 +108,7 @@ fn compile_empty_bytes_returns_error() {
     }
 }
 
+// test-quality: void-export call witness — WasmInstance::call_void_export resolves a present export without ExportNotFound/trap
 /// call_void_export invokes a real WASM function and returns Ok.
 #[test]
 fn call_void_export_invokes_real_function() {
@@ -209,9 +195,7 @@ fn call_text_transform_invokes_real_function() {
         .expect("instantiate failed");
 
     let result = instance.call_text_transform("run-text-postprocess", "; some gcode\n");
-    assert!(
-        result.is_ok(),
-        "call_text_transform should succeed: {:?}",
-        result.err()
-    );
+    // The WAT writes ptr 16 at offset 0 and len 0 at offset 4, so the lifted
+    // string is empty.
+    assert_eq!(result.expect("call_text_transform should succeed"), "");
 }

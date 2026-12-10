@@ -439,17 +439,6 @@ mod tests {
     }
 
     #[test]
-    fn dp_zero_tolerance_is_identity() {
-        let pts = vec![(0.0f32, 0.0f32), (1.0, 0.5), (2.0, -0.3), (3.0, 1.0)];
-        let result = simplify_polyline_mm(&pts, 0.0);
-        assert_eq!(result.len(), pts.len());
-        for (r, p) in result.iter().zip(pts.iter()) {
-            assert_eq!(r.0.to_bits(), p.0.to_bits());
-            assert_eq!(r.1.to_bits(), p.1.to_bits());
-        }
-    }
-
-    #[test]
     fn dp_non_positive_tolerance_is_identity() {
         let pts = vec![(0.0f32, 0.0f32), (1.0, 0.5), (2.0, -0.3), (3.0, 1.0)];
         // tol = 0.0

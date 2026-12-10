@@ -298,6 +298,14 @@ pub struct DefaultGCodeEmitter {
     imex_plan: slicer_ir::ImexPlan,
 }
 
+/// G-code `F` (mm/min) for a [`slicer_ir::TravelRetract::speed`] (mm/s).
+///
+/// Canonical `Extruder::retract_speed` rounds to whole mm/s (`Extruder.cpp`)
+/// and `GCodeWriter` multiplies by 60 (`GCodeWriter.cpp`).
+fn retract_feedrate(speed_mm_s: f32) -> f32 {
+    speed_mm_s.round() * 60.0
+}
+
 impl DefaultGCodeEmitter {
     /// Creates a new `DefaultGCodeEmitter` with the given slicer version.
     ///
@@ -717,11 +725,6 @@ impl DefaultGCodeEmitter {
             )));
         }
         Ok(f_value)
-    }
-
-    /// Returns the slicer version string.
-    pub fn slicer_version(&self) -> &str {
-        &self.slicer_version
     }
 }
 
@@ -1756,7 +1759,7 @@ impl DefaultGCodeEmitter {
                     for r in retracts.iter().filter(|r| !r.is_unretract) {
                         commands.push(GCodeCommand::Retract {
                             length: r.length,
-                            speed: r.speed,
+                            speed: retract_feedrate(r.speed),
                             mode: r.mode,
                         });
                     }
@@ -1818,26 +1821,20 @@ impl DefaultGCodeEmitter {
                             .iter()
                             .any(|e| matches!(e.role, ExtrusionRole::WipeTower));
 
-                        let flush_into_active = [
-                            "flush_into_infill",
-                            "flush_into_support",
-                            "flush_into_objects",
-                            "belt_purge_tower_enabled",
-                        ]
-                        .iter()
-                        .any(|k| {
-                            matches!(
-                                self.resolved_config.extensions.get(*k),
-                                Some(slicer_ir::ConfigValue::Bool(true))
-                            )
-                        });
-                        let has_flush_target = flush_into_active
-                            && layer
-                                .ordered_entities
-                                .iter()
-                                .any(|e| e.tool_index == tc.to_tool);
+                        // The belt purge prism replaces the tower. Flush-into
+                        // does not: the module still visits the tower with at
+                        // least the minimal purge.
+                        let has_belt_purge_target = matches!(
+                            self.resolved_config
+                                .extensions
+                                .get("belt_purge_tower_enabled"),
+                            Some(slicer_ir::ConfigValue::Bool(true))
+                        ) && layer
+                            .ordered_entities
+                            .iter()
+                            .any(|e| e.tool_index == tc.to_tool);
 
-                        if !has_wipe_in_layer && !has_flush_target {
+                        if !has_wipe_in_layer && !has_belt_purge_target {
                             return Err(GCodeEmitError::MissingToolchangePurge {
                                 layer_index: layer.global_layer_index,
                                 tool_change_index: *tc_index,
@@ -1914,7 +1911,7 @@ impl DefaultGCodeEmitter {
                     for r in retracts.iter().filter(|r| r.is_unretract) {
                         commands.push(GCodeCommand::Unretract {
                             length: r.length,
-                            speed: r.speed,
+                            speed: retract_feedrate(r.speed),
                             mode: r.mode,
                         });
                     }
@@ -1941,7 +1938,7 @@ impl DefaultGCodeEmitter {
     }
 }
 
-/// Reconcile travel moves to route through finalization geometry (Skirt/Brim,
+/// Reconcile travel moves to route through finalization geometry (Skirt, Brim,
 /// WipeTower) without modifying `ordered_entities`.
 ///
 /// This pass runs on each `LayerCollectionIR` *before* `emit_gcode` so that
@@ -1950,20 +1947,17 @@ impl DefaultGCodeEmitter {
 /// Invariants:
 /// - `ordered_entities` is never modified.
 /// - Only `travel_moves` is mutated (new entries appended).
-/// - If no Skirt or WipeTower entities exist, the layer is unchanged (no-op).
+/// - If no Skirt, Brim or WipeTower entities exist, the layer is unchanged
+///   (no-op).
 pub fn reconcile_finalization_travel(
     layer: &mut LayerCollectionIR,
     travel_f_mm_per_min: Option<f32>,
 ) {
     let entities = &layer.ordered_entities;
+    let is_adhesion =
+        |role: &ExtrusionRole| matches!(role, ExtrusionRole::Skirt | ExtrusionRole::Brim);
 
-    // Collect indices of finalization entities
-    let skirt_indices: Vec<usize> = entities
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| e.role == ExtrusionRole::Skirt)
-        .map(|(i, _)| i)
-        .collect();
+    // Collect indices of wipe tower entities
     let wipe_indices: Vec<usize> = entities
         .iter()
         .enumerate()
@@ -1971,37 +1965,25 @@ pub fn reconcile_finalization_travel(
         .map(|(i, _)| i)
         .collect();
 
-    if skirt_indices.is_empty() && wipe_indices.is_empty() {
+    if wipe_indices.is_empty() && !entities.iter().any(|e| is_adhesion(&e.role)) {
         return; // no-op
     }
 
-    // Find the first model (non-finalization) entity index
-    let first_model = entities.iter().enumerate().find_map(|(i, e)| {
-        if e.role != ExtrusionRole::Skirt && e.role != ExtrusionRole::WipeTower {
-            Some(i)
-        } else {
-            None
+    // AC1: Where a run of skirt or brim loops ends, add a travel move to the
+    // start of whatever prints next. A following wipe tower is left to AC2.
+    for pair in entities.windows(2) {
+        let (from, to) = (&pair[0], &pair[1]);
+        if !is_adhesion(&from.role) || to.role == from.role || to.role == ExtrusionRole::WipeTower {
+            continue;
         }
-    });
-
-    // AC1: If skirt entities exist before model entities, add a travel move
-    // from the last skirt entity's endpoint to the first model entity's start.
-    if let (Some(&last_skirt_idx), Some(model_idx)) = (skirt_indices.last(), first_model) {
-        if last_skirt_idx < model_idx {
-            let skirt_entity = &entities[last_skirt_idx];
-            let model_entity = &entities[model_idx];
-            if let (Some(_skirt_end), Some(model_start)) = (
-                skirt_entity.path.points.last(),
-                model_entity.path.points.first(),
-            ) {
-                layer.travel_moves.push(TravelMove {
-                    entity_id: entities[last_skirt_idx].entity_id,
-                    x: Some(model_start.x),
-                    y: Some(model_start.y),
-                    z: None,
-                    f: travel_f_mm_per_min,
-                });
-            }
+        if let Some(start) = to.path.points.first() {
+            layer.travel_moves.push(TravelMove {
+                entity_id: from.entity_id,
+                x: Some(start.x),
+                y: Some(start.y),
+                z: None,
+                f: travel_f_mm_per_min,
+            });
         }
     }
 
@@ -2665,21 +2647,6 @@ mod tests {
     use super::*;
     use slicer_sdk::test_support::fixtures::{extrusion_path3d_base, print_entity_base};
 
-    #[test]
-    fn default_gcode_emitter_stores_slicer_version() {
-        let emitter = DefaultGCodeEmitter::new("1.0.0-test".to_string());
-        assert_eq!(emitter.slicer_version(), "1.0.0-test");
-    }
-
-    #[test]
-    fn base_interface_role_maps_to_support_interface_marker() {
-        assert_eq!(
-            orca_type_label(&ExtrusionRole::SupportBaseInterface),
-            ";TYPE:Support interface"
-        );
-        assert_eq!(ExtrusionRole::SupportBaseInterface.default_priority(), 5250);
-    }
-
     // ── apply_cross_layer_tool_rotation regression tests (packet 58 tool-rotation scheduling contract (iii)) ──
     //
     // The function rotates each layer's first cluster to match the previous
@@ -2743,36 +2710,27 @@ mod tests {
         }
     }
 
+    /// A locked block spanning two tools moves as one: when the tool-1 cluster
+    /// rotates to the front, the tool-2 entity locked to it comes along, giving
+    /// [1, 2, 0] rather than the cluster-only [1, 0, 2].
     #[test]
     fn order_lock_tool_rotation_preserves_block() {
-        let layer0 = layer_with_tools(0, &[0, 1]);
-        let mut layer1 = layer_with_tools(1, &[0, 1, 1, 2]);
+        let layer0 = layer_with_tools(0, &[0, 1]); // ends on tool 1
+        let mut layer1 = layer_with_tools(1, &[0, 1, 2]);
         layer1.ordered_entities[1].path.order_lock = Some(9);
         layer1.ordered_entities[2].path.order_lock = Some(9);
-        let locked_ids = [
-            layer1.ordered_entities[1].entity_id,
-            layer1.ordered_entities[2].entity_id,
-        ];
+        // ADR-0062: a lock tag binds paths within one (layer, object, region).
+        layer1.ordered_entities[2].region_key = layer1.ordered_entities[1].region_key.clone();
         let mut layers = vec![layer0, layer1];
 
         apply_cross_layer_tool_rotation(&mut layers);
 
-        let positions: Vec<_> = layers[1]
+        let order: Vec<(u32, u64)> = layers[1]
             .ordered_entities
             .iter()
-            .enumerate()
-            .filter_map(|(index, entity)| locked_ids.contains(&entity.entity_id).then_some(index))
+            .map(|e| (e.tool_index, e.entity_id))
             .collect();
-        assert_eq!(positions.len(), 2);
-        assert_eq!(positions[1], positions[0] + 1);
-        assert_eq!(
-            layers[1].ordered_entities[positions[0]].entity_id,
-            locked_ids[0]
-        );
-        assert_eq!(
-            layers[1].ordered_entities[positions[1]].entity_id,
-            locked_ids[1]
-        );
+        assert_eq!(order, vec![(1, 2), (2, 3), (0, 1)]);
     }
 
     /// Part C: a `tool_config:<idx>:retract_length` override is applied at emit
@@ -2809,10 +2767,9 @@ mod tests {
     /// Empty layer list and single-layer input must not panic or rotate.
     #[test]
     fn apply_cross_layer_tool_rotation_handles_empty_and_singleton() {
-        // Empty: no-op.
+        // Empty: must return without panicking.
         let mut empty: Vec<slicer_ir::LayerCollectionIR> = Vec::new();
         apply_cross_layer_tool_rotation(&mut empty);
-        assert!(empty.is_empty());
 
         // Singleton: nothing to rotate against; layer left intact.
         let original = layer_with_tools(0, &[0, 0, 1, 1]);

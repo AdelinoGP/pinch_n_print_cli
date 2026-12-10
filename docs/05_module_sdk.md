@@ -46,7 +46,9 @@ version = "0.1.0"
 edition = "2021"
 
 [lib]
-crate-type = ["cdylib"]   # required for WASM component output
+# `cdylib` is the WASM component artifact. Add `rlib` only if the module ships
+# integration tests under `tests/`; without it they cannot import the crate.
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 slicer-sdk = "0.1"
@@ -709,6 +711,19 @@ return Err(ModuleError::non_fatal(code, "message"));
 // Convenience — non-fatal from a string error
 .map_err(ModuleError::from_str)?
 ```
+
+**`PaintValue::Custom` cannot be emitted.** Putting one in a variant chain
+(`begin_region`, a `RegionKey`, a seam-plan or support-plan entry) or in
+`WallFeatureFlags::custom` fails the stage with a fatal `ModuleError` code 12,
+for WASM and native modules alike; the builder call itself still returns `Ok`.
+A `begin_region` chain that no emitted item uses is not an error, and a failing
+`Layer::Support` module reports its own error instead.
+Two `RegionKey` uses are exceptions and raise no error. A finalization
+`RegionKey` is not checked: the finalization WIT `region-key` has no
+`variant-chain` field, so the WASM glue silently drops the whole chain, while
+the native builder keeps it. `SlicePostprocessBuilder` segment-annotation
+updates are drained by neither leg.
+See `docs/02_ir_schemas.md` § "`PaintValue::Custom` on module outputs".
 
 ## PerimeterOutputBuilder failure modes
 
@@ -1738,7 +1753,7 @@ Applied to an `impl LayerModule for T` block. At compile time it:
 
 ### `#[module_test]`
 
-Wrapper around `#[test]` that automatically sets up the mock host, installs the SDK's test panic handler, and resets global state between tests.
+Wrapper around `#[test]` that automatically sets up the mock host, installs the SDK's test panic handler, and resets global state between tests. It accepts only a plain parameterless `fn` (a return type and other attributes such as `#[should_panic]` are kept); attribute arguments, `async`, `const`, `unsafe`, `extern`, generics, `where` clauses and variadics are compile errors.
 
 ```rust
 #[cfg(test)]

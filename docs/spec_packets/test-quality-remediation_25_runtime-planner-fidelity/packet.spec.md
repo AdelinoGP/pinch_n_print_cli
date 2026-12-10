@@ -1,6 +1,6 @@
 ---
 packet: test-quality-remediation_25_runtime-planner-fidelity
-status: draft
+status: implemented
 backlog_source: docs/specs/test-quality-remediation-plan.md (Packet Queue row #25; task ids runtime/WORLD-Z, runtime/PRECEDENCE, runtime/SUPPORT)
 ---
 
@@ -104,7 +104,7 @@ Expected static `#[test]` counts (before = HEAD at authoring; #24 does not touch
 | `tests/integration/support_disabled_no_output.rs` | 0 | 0 |
 | `tests/integration/traditional_support_family.rs`, `tests/integration/tree_support_family.rs` | 1, 1 | 1, 1 |
 
-Census delta: −4 `#[test]` (`integration` bucket only). This amends the plan's census-neutral note for #25 (`### Remaining crate waves (approved 2026-11-26)`), and the change is recorded in the §7 `| runtime |` ledger row of `docs/specs/test-quality-remediation-plan.md` (AC-10). Test target count: unchanged (21 after #24).
+Census delta: −4 `#[test]` (`integration` bucket only). This amends the plan's census-neutral note for #25 (`### Remaining crate waves (approved 2026-11-26)`), and the change is recorded in the §7 `| runtime |` ledger row of `docs/specs/test-quality-remediation-plan.md` (AC-10). Test target count: unchanged (22 after #24).
 
 ## Acceptance criteria
 
@@ -117,7 +117,7 @@ Census delta: −4 `#[test]` (`integration` bucket only). This amends the plan's
 - **AC-6** `cargo test -p slicer-runtime --test integration -- --exact support_disabled_no_output` reports `1 passed`. The function asserts a nonempty enabled-context candidate set and at least 1 `SupportMaterial` entity before its disabled-context absence assertions. `rg -n 'NoSupportLayerRunner|support_disabled_no_output::support_disabled_no_output\(\)' crates/slicer-runtime/tests/integration/traditional_support_family.rs crates/slicer-runtime/tests/integration/tree_support_family.rs crates/slicer-runtime/tests/integration/support_disabled_no_output.rs` has no match.
 - **AC-7** `cargo test -p slicer-runtime --test executor -- --exact support_geometry_slice_consumption_tdd::support_geometry_entries_carry_their_own_layer_slice` reports `1 passed`. It asserts exact `Vec<ExPolygon>` equality for layer index 0 (`small`) and 1 (`big`).
 - **AC-8** KEEP-review markers: `rg -c 'KEEP-review \(runtime-planner-fidelity\)' crates/slicer-runtime/tests/integration/support_invariants_wedge_tdd.rs` prints `7`.
-- **AC-9** Census unchanged and consistent. The `slicer-runtime` array regenerated from `cargo metadata --no-deps --format-version 1` equals the committed array, which #24 already refreshed (21 targets; the 4 `property_*` entries carry `"property_testing"`). `git diff --stat docs/specs/test-quality-remediation-census.json` is empty after the refresh.
+- **AC-9** Census unchanged and consistent. The `slicer-runtime` array regenerated from `cargo metadata --no-deps --format-version 1` equals the committed array, which #24 already refreshed (22 targets; the 4 `property_*` entries carry `"property_testing"`). `git diff --stat docs/specs/test-quality-remediation-census.json` is empty after the refresh.
 - **AC-10** Ledger: `rg -n '^\| runtime \| .*runtime-planner-fidelity' docs/specs/test-quality-remediation-plan.md` matches exactly one line, and `rg -c '^\| runtime \|' docs/specs/test-quality-remediation-plan.md` prints `1`.
 - **AC-11** `cargo xtask check-test-quality --report crates/slicer-runtime` reports `0 finding(s)`.
 
@@ -145,3 +145,84 @@ none: the edits are test-only and change no IR, WIT, scheduler, manifest, host-s
 - [FWD] `crates/slicer-core/src/algos/support_geometry.rs` `collect_source_geometry_at_z`'s unaligned upper-bracket branch is unreachable from `execute_support_geometry`. It needs either a slicer-core inline test or removal, in a slicer-core follow-up.
 
 ## Deviations
+
+### Packet corrections
+
+1. **Stale test-target count in the packet.** The spec, AC-9 and Step 7 said "21" `slicer-runtime` test targets after #24. The committed census key and #24's ledger row both record **22** (verified: `docs/specs/test-quality-remediation-census.json` `slicer-runtime` array length 22). Corrected to 22 in the spec, AC-9 and the plan. No code or acceptance-criterion change: AC-9 still requires the regenerated array to equal the committed one.
+
+### Step 0 baseline
+
+- `git rev-parse HEAD`: `9c6a6bf19bec0511566fca99bb8e625d89546fc0`; `git status --short`: clean.
+- `cargo xtask build-guests --check`: exit 0 (fresh).
+- Before `-- --list` rosters: `target/tqr25-{unit,e2e,integration,executor}-before.list`; test-name lines 86 / 185 / 383 / 243.
+- Static `#[test]` counts (all match the spec table): `support_invariants_wedge_tdd.rs` 18, `translated_object_z_floor_tdd.rs` 1, `transformed_model_world_z_tdd.rs` 3, `multi_object_transform_world_z_tdd.rs` 2, `scenario_traces_tdd.rs` 11, `live_layer_support_tdd.rs` 13, `support_geometry_slice_consumption_tdd.rs` 8, `support_disabled_no_output.rs` 0 (root wrapper in `tests/integration/main.rs`), `traditional_support_family.rs` 1, `tree_support_family.rs` 1.
+- Census `slicer-runtime` key: 22 targets, four `property_*` entries with `property_testing`.
+
+### AC-N1 counterfactual (ran, then reverted)
+
+With the translated fixture's `world_z_extent` temporarily changed to `Some((0.0, 11.0))`, `translated_object_plan_is_bed_relative` failed exactly on the schedule-length assertion:
+
+```
+thread 'translated_object_z_floor_tdd::translated_object_plan_is_bed_relative' panicked at crates\slicer-runtime\tests\unit\translated_object_z_floor_tdd.rs:132:5:
+assertion `left == right` failed: translated object plan: schedule length must match the literal fixture schedule; got [0.2, 0.4, ... 11.0], expected [0.2, 0.4, 0.6, 0.8, 1.0]
+  left: 55
+  right: 5
+```
+
+The edit was reverted; the committed tree contains no counterfactual and the exact test is green (55-vs-5 evidence in `target/tqr25-step1-n1.log`). Line numbers in that quote are as captured before the later `rustfmt` pass (the assertion is the `schedule length must match the literal fixture schedule` check inside `translated_object_plan_is_bed_relative`; it now sits at `translated_object_z_floor_tdd.rs:130`).
+
+### Step 7 after-rosters and artifacts
+
+- After `-- --list` rosters: `target/tqr25-{unit,e2e,integration,executor}-after.list`; test-name lines 86 / 185 / 379 / 243 (integration −4, every other bucket unchanged).
+- Roster diff: `unit` = 4 renames; `e2e` = 1 rename; `executor` = 3 renames; `integration` = 4 removals + 2 renames. No other differences.
+- Census: regenerated the `slicer-runtime` array from `cargo metadata --no-deps --format-version 1`; it equals the committed array exactly (22 / 22 targets, `required` lists included) and `git diff --stat docs/specs/test-quality-remediation-census.json` is empty.
+- Ledger: the single `| runtime |` row now records #24 + #25 done and #26 open (AC-10); `rg -c '^\| runtime \|'` prints 1.
+- Step 5 fallback: the stage-filtered plan (`per_layer_stages` retained to `Layer::Support`) was accepted, so the unfiltered `ctx.plan` fallback was not used.
+- Formatting: `rustfmt` wanted one line reflow in `support_invariants_wedge_tdd.rs` (a step-3 edit); applied and the file is `rustfmt --check` clean.
+- Per-file `#[test]` counts after: 14 / 1 / 3 / 2 / 11 / 13 / 8 / 0 / 1 / 1, matching the spec's after table.
+
+### Review round 1 fixes (spec-review verdict: CHANGES REQUESTED)
+
+1. **Non-manifold cube fixture (medium).** The `unit_cube_its` `+Y` face used vertices `2,6,5` / `2,5,3`; vertex 5 is at y = 0, so the y = 1 face was missing and edges `(5,6)`, `(6,7)`, `(3,5)`, `(3,7)` had the wrong incidence. The index list predates this packet (it is HEAD's fixture in `transformed_model_world_z_tdd.rs`), but the disposition row asks for a closed cube, so all three copies now use the closed winding `2,3,7,2,7,6`. Verified per file: 12 triangles, 18 undirected edges, every edge appears exactly twice.
+2. **Native effective heights pinned beyond the first layer (medium).** The multi-object tests asserted `(z, effective_layer_height)` for every native row, including the 0.4 / 0.3 credits `merge_different_heights` gives a native plane even after a catch-up row covered part of that band — the behaviour the Open questions section records as an unmeasured `[FWD]` and that this packet says it does not pin. The tests now assert the native Z set only; catch-up `catchup_z_bottom` / `effective_layer_height` stay pinned.
+3. **Ledger rename count (low).** The §7 row said "4 removals + 7 renames"; the rosters show 10 renames (unit 4, e2e 1, executor 3, integration 2). Corrected.
+4. **Stale line pin in the AC-N1 quote (low).** The quote keeps the captured text; a following sentence now names the assertion and notes the pre-format line location.
+5. **Decorative anchored-events absence (docs/22, test-quality).** `support_disabled_no_output` asserted the disabled run emits no anchored events while the enabled run emits none either. It now asserts the enabled run's emptiness too and states in a comment that the property is structural, not a contrast (the enabled/disabled distinction is the entity counts).
+
+### AC-2 exact-run evidence
+
+AC-2 requires each named test to pass under `--exact`. All six were run individually on the final tree and each printed `1 passed; 0 failed`:
+
+- `translated_object_z_floor_tdd::translated_object_plan_is_bed_relative`
+- `transformed_model_world_z_tdd::transformed_model_world_z_through_layer_plan`
+- `transformed_model_world_z_tdd::identity_transform_world_z_matches_object_local`
+- `transformed_model_world_z_tdd::translated_model_plan_is_translation_invariant`
+- `multi_object_transform_world_z_tdd::multi_object_plan_is_native_union_with_catchups`
+- `multi_object_transform_world_z_tdd::three_objects_three_transforms_plan_native_union`
+
+### Residual test-quality notes (recorded; not packet defects)
+
+- `build_plate_only_emits_no_to_model_branches` stays a weak test and cannot be made contrast-falsifiable within this packet's disposition. `support_on_build_plate_only` is read only by `tree-support-planner` (`from_config` and its MST-prune, collision-escape and floor-detection passes in `modules/core-modules/tree-support-planner/src/lib.rs`), while this fixture selects the traditional family, whose planner reads no such key. `decline_reason == Some(Blocked)` is produced from `candidate.blocked` (paint blockers), which is never set on this unpainted wedge. On the tree family the flag can change which entries and skeletons are emitted, so a test-only contrast (tree wedge with vs without the flag) is possible in principle, but the fixture's to-model contact population is unmeasured and the disposition scopes this test to a nonempty precondition. Recorded as a test-quality note, not an AC failure.
+- `support_disabled_no_output`'s enabled-run anchored-event emptiness is an incidental fixture property (both runs are structurally 0); the in-code comment states that, and the enabled/disabled distinction is carried by the `SupportMaterial` entity counts (2158 vs 0).
+- The two extra assertions in `translated_object_plan_is_bed_relative` (`tops[0] == 0.2`, every top `< 10.0`) are implied by the exact schedule; they are spec-mandated and retained.
+- The four `[FWD]` items in Open questions are outside this packet's In-scope file list: the floating-object slicing gap and the docs/10 Scenario Trace 1 drift are production/docs work that Scope excludes by name; the slicer-core `collect_source_geometry_at_z` item offers "a slicer-core inline test or removal", so one option is test-only but `slicer-core` is not in scope here; the `merge_different_heights` double-credit needs a production decision. The §7 `| runtime |` row records all four for the owning packets; none is an acceptance criterion here.
+
+### Post-closure FWD wave
+
+The four `[FWD]` items under Open questions are closed by the FWD-closure wave
+that followed this packet (production and docs; recorded in the §7 `| runtime |`
+row of `docs/specs/test-quality-remediation-plan.md`):
+
+1. **Floating-object slicing gap.** The planner height is now the world top
+   (`world_z_extent.1`), so plan and `PrePass::Slice` share one world frame;
+   non-project 3MF objects drop onto the bed per object. This packet's WORLD-Z
+   tests were rewritten to that contract
+   (`translated_object_plan_and_slices_share_the_world_frame`,
+   `translated_model_plan_reaches_the_world_top`).
+2. **docs/10 Scenario Trace 1 drift** and 3. **`merge_different_heights`
+   double-credit.** The planner implements the docs/01 LCM sync model and sets
+   `is_sync_layer` (new WIT field); docs/01 and docs/10 describe it. The
+   Scenario 1 and multi-object tests now pin every row, including native
+   effective heights, plus a tiling check that no band is credited twice.
+4. **Unreachable upper-bracket branch.** Kept and pinned by slicer-core inline
+   `algos::support_geometry::tests`.

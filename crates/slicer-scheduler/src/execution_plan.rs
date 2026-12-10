@@ -1064,6 +1064,40 @@ pub const MAX_LAYER_INDEX: u32 = 100_000;
 /// Default cap on `RegionMapIR` entry count per docs/04_host_scheduler.md.
 pub use slicer_ir::DEFAULT_REGION_MAP_CAP;
 
+/// How many contributing objects a `RegionMapCapExceeded` diagnostic names.
+///
+/// docs/04 §RegionMapIR Memory Budget Contract requires the *top* contributing
+/// `(object_id, region_count, layer_count)` tuples. The bound keeps the
+/// diagnostic actionable on a map that may hold millions of entries, while the
+/// ordering (region count, then layer count, then object id) keeps it
+/// deterministic.
+pub const REGION_MAP_TOP_CONTRIBUTORS: usize = 5;
+
+/// One object's share of a `RegionMapIR` overflow.
+///
+/// Reported in `ExecutionPlanError::RegionMapCapExceeded` so an operator can see
+/// which objects produced the entries, per docs/04 §RegionMapIR Memory Budget
+/// Contract.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegionMapContributor {
+    /// Object whose region entries contributed to the map.
+    pub object_id: String,
+    /// Number of `RegionPlan` entries keyed by this object.
+    pub region_count: usize,
+    /// Number of distinct global layer indices those entries span.
+    pub layer_count: usize,
+}
+
+impl std::fmt::Display for RegionMapContributor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "({}, {}, {})",
+            self.object_id, self.region_count, self.layer_count
+        )
+    }
+}
+
 /// Structured planning failure for immutable execution-plan assembly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExecutionPlanError {
@@ -1101,6 +1135,11 @@ pub enum ExecutionPlanError {
         entry_count: usize,
         /// Configured cap.
         cap: usize,
+        /// Highest-contributing objects, ordered by region count, then layer
+        /// count, then object id, and truncated to
+        /// [`REGION_MAP_TOP_CONTRIBUTORS`]. Required by the docs/04 §RegionMapIR
+        /// Memory Budget Contract.
+        top_contributors: Vec<RegionMapContributor>,
     },
     /// A module binding's `ConfigView` exposes a key that is not in the
     /// module's declared `[config.schema]` — a contract violation per
@@ -1147,10 +1186,20 @@ impl std::fmt::Display for ExecutionPlanError {
                      reduce layer count or increase layer height"
                 )
             }
-            Self::RegionMapCapExceeded { entry_count, cap } => {
+            Self::RegionMapCapExceeded {
+                entry_count,
+                cap,
+                top_contributors,
+            } => {
+                let top = top_contributors
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 write!(
                     f,
                     "region map has {entry_count} entries, exceeding cap of {cap}; \
+                     top contributing (object_id, region_count, layer_count) tuples: [{top}]; \
                      reduce region granularity, raise cap, or split job"
                 )
             }
@@ -1167,6 +1216,42 @@ impl std::fmt::Display for ExecutionPlanError {
 }
 
 impl std::error::Error for ExecutionPlanError {}
+
+/// Groups `RegionMapIR` entries by object and returns the
+/// [`REGION_MAP_TOP_CONTRIBUTORS`] highest contributors.
+///
+/// Ordering is region count descending, then layer count descending, then object
+/// id ascending; the last key makes the diagnostic deterministic when counts
+/// tie. `layer_count` counts distinct `global_layer_index` values, so an object
+/// that is painted on many layers ranks above one that is not at equal entry
+/// counts.
+fn region_map_top_contributors(
+    region_plans: &HashMap<RegionKey, RegionPlan>,
+) -> Vec<RegionMapContributor> {
+    let mut by_object: HashMap<&str, (usize, std::collections::BTreeSet<u32>)> = HashMap::new();
+    for key in region_plans.keys() {
+        let (region_count, layers) = by_object.entry(key.object_id.as_str()).or_default();
+        *region_count += 1;
+        layers.insert(key.global_layer_index);
+    }
+
+    let mut contributors: Vec<RegionMapContributor> = by_object
+        .into_iter()
+        .map(|(object_id, (region_count, layers))| RegionMapContributor {
+            object_id: object_id.to_string(),
+            region_count,
+            layer_count: layers.len(),
+        })
+        .collect();
+    contributors.sort_by(|a, b| {
+        b.region_count
+            .cmp(&a.region_count)
+            .then_with(|| b.layer_count.cmp(&a.layer_count))
+            .then_with(|| a.object_id.cmp(&b.object_id))
+    });
+    contributors.truncate(REGION_MAP_TOP_CONTRIBUTORS);
+    contributors
+}
 
 /// Builds the immutable runtime execution plan.
 ///
@@ -1193,6 +1278,7 @@ pub fn build_execution_plan(
         return Err(ExecutionPlanError::RegionMapCapExceeded {
             entry_count: region_count,
             cap: DEFAULT_REGION_MAP_CAP,
+            top_contributors: region_map_top_contributors(&request.region_plans),
         });
     }
 
@@ -1531,205 +1617,60 @@ mod dedup_tests {
     }
 
     #[test]
-    fn support_type_tree_selects_tree_support_holder() {
-        // OrcaSlicer's `support_type` spelling `tree(auto)` — the raw value
-        // the GUI's 3MF sidecar carries — must resolve the `tree` support
-        // family. Support renderers are selected per region by family claim,
-        // so dedup retains BOTH family holders rather than collapsing to one.
-        let mut modules = vec![
-            loaded(
-                "com.core.traditional-support",
-                "Layer::Support",
-                &["support-generator", "support-family:traditional"],
-            ),
-            loaded(
-                "com.core.tree-support",
-                "Layer::Support",
-                &["support-generator", "support-family:tree"],
-            ),
+    fn support_type_family_table_retains_both_holders_and_selects_family() {
+        // Survivor of the six one-input `support_type_*` tests: support
+        // renderers are selected per region by family claim, so dedup retains
+        // BOTH family holders for every spelling, while `select_support_family`
+        // maps each spelling (and the canonical `support_family`) onto the
+        // canonical vocabulary. Rows: (support_family, support_type, expected).
+        let rows: &[(Option<&str>, Option<&str>, &str)] = &[
+            (None, None, "traditional"),
+            (None, Some("tree(auto)"), "tree"),
+            (None, Some("tree(manual)"), "tree"),
+            (None, Some("hybrid(auto)"), "tree"),
+            (None, Some("normal(auto)"), "traditional"),
+            (None, Some("bogus"), "traditional"),
+            (Some("tree"), None, "tree"),
+            // `support_type` overrides the canonical value, per
+            // `select_support_family`'s doc comment.
+            (Some("tree"), Some("normal(auto)"), "traditional"),
         ];
-        let mut diagnostics: Vec<LoadDiagnostic> = Vec::new();
-        let kept = dedup_same_claim_modules(
-            &mut modules,
-            &mut diagnostics,
-            None,
-            false,
-            Some("tree(auto)"),
-        );
 
-        assert_eq!(kept.len(), 2, "both family holders survive per claim");
-        assert!(diagnostics.is_empty());
-        assert_eq!(
-            super::select_support_family(None, Some("tree(auto)")),
-            "tree",
-            "tree(auto) resolves the tree family"
-        );
-    }
+        for &(support_family, support_type, expected_family) in rows {
+            let row = (support_family, support_type, expected_family);
+            let mut modules = vec![
+                loaded(
+                    "com.core.traditional-support",
+                    "Layer::Support",
+                    &["support-generator", "support-family:traditional"],
+                ),
+                loaded(
+                    "com.core.tree-support",
+                    "Layer::Support",
+                    &["support-generator", "support-family:tree"],
+                ),
+            ];
+            let mut diagnostics: Vec<LoadDiagnostic> = Vec::new();
+            let kept =
+                dedup_same_claim_modules(&mut modules, &mut diagnostics, None, false, support_type);
 
-    #[test]
-    fn support_type_absent_defaults_to_traditional_support_holder() {
-        // No `support_type` config: the traditional family is the documented
-        // default. Both family holders survive dedup; the absent config
-        // resolves the traditional family for a region.
-        let mut modules = vec![
-            loaded(
-                "com.core.traditional-support",
-                "Layer::Support",
-                &["support-generator", "support-family:traditional"],
-            ),
-            loaded(
-                "com.core.tree-support",
-                "Layer::Support",
-                &["support-generator", "support-family:tree"],
-            ),
-        ];
-        let mut diagnostics: Vec<LoadDiagnostic> = Vec::new();
-        let kept = dedup_same_claim_modules(&mut modules, &mut diagnostics, None, false, None);
-
-        assert_eq!(kept.len(), 2, "both family holders survive per claim");
-        assert!(diagnostics.is_empty());
-        assert_eq!(
-            super::select_support_family(None, None),
-            "traditional",
-            "absent support_type resolves the traditional family"
-        );
-    }
-
-    #[test]
-    fn support_type_normal_falls_back_to_traditional_support_holder() {
-        // `normal(auto)` — and by extension `normal(manual)` — resolves the
-        // traditional family explicitly. Both family holders survive dedup.
-        let mut modules = vec![
-            loaded(
-                "com.core.traditional-support",
-                "Layer::Support",
-                &["support-generator", "support-family:traditional"],
-            ),
-            loaded(
-                "com.core.tree-support",
-                "Layer::Support",
-                &["support-generator", "support-family:tree"],
-            ),
-        ];
-        let mut diagnostics: Vec<LoadDiagnostic> = Vec::new();
-        let kept = dedup_same_claim_modules(
-            &mut modules,
-            &mut diagnostics,
-            None,
-            false,
-            Some("normal(auto)"),
-        );
-
-        assert_eq!(kept.len(), 2, "both family holders survive per claim");
-        assert!(diagnostics.is_empty());
-        assert_eq!(
-            super::select_support_family(None, Some("normal(auto)")),
-            "traditional",
-            "normal(auto) resolves the traditional family"
-        );
-    }
-
-    #[test]
-    fn support_type_tree_manual_selects_tree_support_holder() {
-        // Orca's manual variant (enforcer-only mode) carries the same
-        // tree/normal geometry prefix; pnp has no enforcer-only concept, so
-        // it resolves the same tree family as `tree(auto)`. Both family
-        // holders survive dedup.
-        let mut modules = vec![
-            loaded(
-                "com.core.traditional-support",
-                "Layer::Support",
-                &["support-generator", "support-family:traditional"],
-            ),
-            loaded(
-                "com.core.tree-support",
-                "Layer::Support",
-                &["support-generator", "support-family:tree"],
-            ),
-        ];
-        let mut diagnostics: Vec<LoadDiagnostic> = Vec::new();
-        let kept = dedup_same_claim_modules(
-            &mut modules,
-            &mut diagnostics,
-            None,
-            false,
-            Some("tree(manual)"),
-        );
-
-        assert_eq!(kept.len(), 2, "both family holders survive per claim");
-        assert!(diagnostics.is_empty());
-        assert_eq!(
-            super::select_support_family(None, Some("tree(manual)")),
-            "tree",
-            "tree(manual) resolves the tree family"
-        );
-    }
-
-    #[test]
-    fn support_type_hybrid_legacy_selects_tree_support_holder() {
-        // Legacy `hybrid(auto)` spellings (old OrcaSlicer files) are
-        // migrated by Orca itself to `tree(auto)` at config load; a raw 3MF
-        // sidecar may still carry the old spelling, so the resolver honours
-        // Orca's own migration and resolves the tree family. Both family
-        // holders survive dedup.
-        let mut modules = vec![
-            loaded(
-                "com.core.traditional-support",
-                "Layer::Support",
-                &["support-generator", "support-family:traditional"],
-            ),
-            loaded(
-                "com.core.tree-support",
-                "Layer::Support",
-                &["support-generator", "support-family:tree"],
-            ),
-        ];
-        let mut diagnostics: Vec<LoadDiagnostic> = Vec::new();
-        let kept = dedup_same_claim_modules(
-            &mut modules,
-            &mut diagnostics,
-            None,
-            false,
-            Some("hybrid(auto)"),
-        );
-
-        assert_eq!(kept.len(), 2, "both family holders survive per claim");
-        assert!(diagnostics.is_empty());
-        assert_eq!(
-            super::select_support_family(None, Some("hybrid(auto)")),
-            "tree",
-            "hybrid(auto) resolves the tree family"
-        );
-    }
-
-    #[test]
-    fn support_type_unrecognized_value_falls_back_to_traditional_support_holder() {
-        // An unrecognized `support_type` string (typo, unsupported value)
-        // must not panic or drop both candidates — it falls back to the
-        // traditional family. Both family holders survive dedup.
-        let mut modules = vec![
-            loaded(
-                "com.core.traditional-support",
-                "Layer::Support",
-                &["support-generator", "support-family:traditional"],
-            ),
-            loaded(
-                "com.core.tree-support",
-                "Layer::Support",
-                &["support-generator", "support-family:tree"],
-            ),
-        ];
-        let mut diagnostics: Vec<LoadDiagnostic> = Vec::new();
-        let kept =
-            dedup_same_claim_modules(&mut modules, &mut diagnostics, None, false, Some("bogus"));
-
-        assert_eq!(kept.len(), 2, "both family holders survive per claim");
-        assert!(diagnostics.is_empty());
-        assert_eq!(
-            super::select_support_family(None, Some("bogus")),
-            "traditional",
-            "unrecognized support_type resolves the traditional family"
-        );
+            let mut kept_ids: Vec<&str> = kept.iter().map(|module| module.id.as_str()).collect();
+            kept_ids.sort_unstable();
+            assert_eq!(
+                kept_ids,
+                vec!["com.core.traditional-support", "com.core.tree-support"],
+                "both family holders must survive dedup for row {row:?}"
+            );
+            assert!(
+                diagnostics.is_empty(),
+                "no dedup diagnostics expected for row {row:?}, got {diagnostics:?}"
+            );
+            assert_eq!(
+                super::select_support_family(support_family, support_type),
+                expected_family,
+                "family selection mismatch for row {row:?}"
+            );
+        }
     }
 
     #[test]
@@ -1959,5 +1900,99 @@ mod dedup_tests {
         // traditional-support. Fill-role drops are NOT emitted.
         assert_eq!(diagnostics.len(), 1);
         assert!(diagnostics.iter().all(|d| !d.message.contains("fill")));
+    }
+}
+
+#[cfg(test)]
+mod region_map_cap_tests {
+    use std::collections::{BTreeMap, HashMap};
+
+    use slicer_ir::{ConfigId, RegionKey, RegionPlan};
+
+    use super::{region_map_top_contributors, RegionMapContributor, REGION_MAP_TOP_CONTRIBUTORS};
+
+    fn region_plan() -> RegionPlan {
+        RegionPlan {
+            config: ConfigId::default(),
+            stage_modules: HashMap::new(),
+            paint_overrides: BTreeMap::new(),
+        }
+    }
+
+    fn insert_object(
+        map: &mut HashMap<RegionKey, RegionPlan>,
+        object_id: &str,
+        per_layer: &[(u32, usize)],
+    ) {
+        let mut region_id = 0u64;
+        for &(layer, count) in per_layer {
+            for _ in 0..count {
+                map.insert(
+                    RegionKey {
+                        global_layer_index: layer,
+                        object_id: object_id.to_string(),
+                        region_id,
+                        variant_chain: Vec::new(),
+                    },
+                    region_plan(),
+                );
+                region_id += 1;
+            }
+        }
+    }
+
+    #[test]
+    fn top_contributors_order_deterministically_and_truncate() {
+        // Six objects: one wins on region count, one ties on region count but
+        // spans more layers, one ties on both and loses on object id, and three
+        // single-entry objects exercise the object-id tie-break plus the
+        // top-N truncation.
+        let mut map = HashMap::new();
+        insert_object(&mut map, "gamma", &[(0, 5)]);
+        insert_object(&mut map, "beta", &[(0, 2), (1, 1)]);
+        insert_object(&mut map, "alpha", &[(0, 3)]);
+        insert_object(&mut map, "delta", &[(0, 1)]);
+        insert_object(&mut map, "epsilon", &[(0, 1)]);
+        insert_object(&mut map, "zeta", &[(0, 1)]);
+        assert_eq!(map.len(), 5 + 3 + 3 + 1 + 1 + 1);
+
+        let contributors = region_map_top_contributors(&map);
+        assert_eq!(
+            contributors,
+            vec![
+                RegionMapContributor {
+                    object_id: "gamma".to_string(),
+                    region_count: 5,
+                    layer_count: 1,
+                },
+                RegionMapContributor {
+                    object_id: "beta".to_string(),
+                    region_count: 3,
+                    layer_count: 2,
+                },
+                RegionMapContributor {
+                    object_id: "alpha".to_string(),
+                    region_count: 3,
+                    layer_count: 1,
+                },
+                RegionMapContributor {
+                    object_id: "delta".to_string(),
+                    region_count: 1,
+                    layer_count: 1,
+                },
+                RegionMapContributor {
+                    object_id: "epsilon".to_string(),
+                    region_count: 1,
+                    layer_count: 1,
+                },
+            ],
+            "contributors must order by region count, then layer count, then object id, \
+             and truncate to {REGION_MAP_TOP_CONTRIBUTORS}"
+        );
+        assert_eq!(contributors.len(), REGION_MAP_TOP_CONTRIBUTORS);
+        assert!(
+            !contributors.iter().any(|c| c.object_id == "zeta"),
+            "the sixth object must be truncated from the diagnostic"
+        );
     }
 }

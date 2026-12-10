@@ -692,10 +692,11 @@ fn cube_4color_full_pipeline_paint_diagnostic() {
     use std::sync::Arc;
 
     let path = cube_4color_3mf();
-    if !path.exists() {
-        eprintln!("SKIP: cube_4color.3mf fixture missing");
-        return;
-    }
+    assert!(
+        path.exists(),
+        "cube_4color.3mf fixture missing: {}",
+        path.display()
+    );
 
     let mesh_ir = cached_load_model(&path);
     let object_id = mesh_ir

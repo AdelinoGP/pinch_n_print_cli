@@ -37,6 +37,7 @@ fn production_variants_match_world_layer_stages_exactly() {
         LayerStageCommit::SlicePostProcess {
             polygon_updates: Vec::new(),
             path_z_updates: Vec::new(),
+            segment_annotations_updates: Vec::new(),
         },
         LayerStageCommit::PathOptimization(PathOptimizationCommit::default()),
     ];

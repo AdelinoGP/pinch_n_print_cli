@@ -696,7 +696,10 @@ fn belt_brim_lies_flat_on_the_belt_across_contact_layers() {
             (Some(xv), Some(yv), Some(zv)) => Some([xv, yv, zv]),
             _ => None,
         };
-        if cur_brim && e.is_some_and(|v| v > 0.0) {
+        // A stationary unretract also carries a positive E, and it follows the
+        // brim-to-wall travel before the next `;TYPE:` label. Belt moves state
+        // full XYZ, so every brim extrusion has a position.
+        if cur_brim && pos.is_some() && e.is_some_and(|v| v > 0.0) {
             for p in [last_pos, pos].into_iter().flatten() {
                 let bed = machine_to_bed_at(p, ANGLE_DEG);
                 assert!(

@@ -1,32 +1,23 @@
 //! TDD tests for the `tool_change` freestanding fixture helper.
 
+use slicer_ir::ToolChange;
 use slicer_sdk::test_prelude::*;
 
+/// Every argument lands in its own named field: a swap of any two arguments
+/// fails on the `(11, 3, 7)` row, where all three values are distinct.
 #[test]
-fn tool_change_threads_after_entity_index_and_tool_index() {
-    let tc = tool_change(5, 0, 3);
-    assert_eq!(tc.after_entity_index, 5);
-    assert_eq!(tc.to_tool, 3);
-}
-
-#[test]
-fn tool_change_threads_from_tool_explicitly() {
-    let tc = tool_change(0, 0, 1);
-    assert_eq!(tc.from_tool, 0);
-}
-
-#[test]
-fn tool_change_round_trip_varies_anchor() {
-    let tc = tool_change(42, 0, 7);
-    assert_eq!(tc.after_entity_index, 42);
-    assert_eq!(tc.to_tool, 7);
-    assert_eq!(tc.from_tool, 0);
-}
-
-#[test]
-fn tool_change_round_trips_nonzero_from_tool() {
-    let tc = tool_change(11, 3, 7);
-    assert_eq!(tc.after_entity_index, 11);
-    assert_eq!(tc.from_tool, 3);
-    assert_eq!(tc.to_tool, 7);
+fn tool_change_threads_every_argument_into_its_field() {
+    for (after_entity_index, from_tool, to_tool) in
+        [(5u32, 0u32, 3u32), (0, 0, 1), (42, 0, 7), (11, 3, 7)]
+    {
+        assert_eq!(
+            tool_change(after_entity_index, from_tool, to_tool),
+            ToolChange {
+                after_entity_index,
+                from_tool,
+                to_tool,
+            },
+            "input tuple ({after_entity_index}, {from_tool}, {to_tool}) must thread each argument into its own field"
+        );
+    }
 }

@@ -188,9 +188,9 @@ PrePass::LayerPlanning
   Output: LayerPlanIR
   Purpose: Compute global Z-plane sequence.
            Resolve per-object / per-region layer heights (including modifiers).
-           Handle multi-object LCM synchronization layers.
            Assign non-planar shells to surface groups.
-           Handle catch-up layers for regions with different heights.
+           Align mixed-height objects on sync planes (catch-up rows only
+           where an object misses one; see "Catch-Up Layer Semantics").
 
 PrePass::OverhangAnnotation  [introduced P106; host built-in host:overhang_annotation; runs AFTER PrePass::Slice]
   Input:  SliceIR (committed by PrePass::Slice) + LayerPlanIR + SurfaceClassificationIR
@@ -317,23 +317,55 @@ amendment records the decision.
 
 #### Catch-Up Layer Semantics (Authoritative)
 
-When objects have different layer heights, global layer planning uses sync points so all
-objects align on common Z planes.
+When objects have different layer heights, `PrePass::LayerPlanning`
+(`com.core.layer-planner-default`, `merge_different_heights`) aligns them on
+common **sync planes**. Between sync planes each object prints only at its own
+planes; it is absent from planes that belong only to other objects.
 
-Example:
+**Who syncs.** An object syncs when its layers are uniform: it has no explicit
+schedule, or its host-derived schedule (`query_z_grid` fills `layer_z_tops` for
+every object) starts at `first_layer_height` and steps by `layer_height`
+throughout (`ObjectPlan::syncs_as_uniform`). Objects with layer-range or
+variable-height schedules have no single step and are exempt: they print at
+their own planes only.
 
-- Object A: 0.2mm layer height
-- Object B: 0.3mm layer height
-- Sync interval: LCM(0.2, 0.3) = 0.6mm
+**Sync grid.** Sync planes exist only when the syncing objects have at least
+two distinct layer steps. Each step is reduced to whole 100 nm units
+(`docs/08_coordinate_system.md`) so the interval is always defined:
 
-At `Z=0.6`, Object B may execute a catch-up layer spanning `Z ∈ [0.3, 0.6]`.
-At that region-layer:
+- origin = the highest first-layer top among the syncing objects;
+- interval = LCM of their steps (in 100 nm units);
+- sync planes = `origin + k * interval`, `k >= 0` (object-local Z; the raft
+  offset is added like any other plane).
+
+**Catch-up and re-base.** When a sync plane falls strictly between an object's
+previous row and its next own plane, the object emits one catch-up row at the
+sync plane:
 
 - `is_catchup_layer = true`
-- `catchup_z_bottom = 0.3`
-- `effective_layer_height = 0.3` (or wider if configured by region-specific planning)
+- `catchup_z_bottom` = the previous row's top
+- `effective_layer_height` = sync Z − `catchup_z_bottom`
 
-Catch-up behavior is computed in `PrePass::LayerPlanning` and is never recomputed in Tier 2.
+Its grid then restarts at the sync plane (next plane = sync + `layer_height`).
+A plane is therefore credited only its own band; no band is credited twice.
+Catch-up and re-based rows end on the canonical band-midpoint rule
+(`generate_object_layers`, `Slicing.cpp`). Catch-ups below `min_layer_height`
+are accepted.
+
+**Sync marker.** A global layer is a sync layer (`GlobalLayer.is_sync_layer`,
+WIT `layer-proposal.is-sync-layer`) when it sits on the sync grid and carries
+rows of syncing objects with at least two distinct steps.
+
+Example (docs/10 Scenario Trace 1): A steps 0.2 mm (first layer 0.2), B steps
+0.3 mm (first layer 0.3). Origin 0.3, LCM 0.6, so sync planes sit at 0.3, 0.9,
+1.5, … At 0.3 A has no plane, so it catches up `[0.2, 0.3]` and restarts at
+0.5; both objects are native at 0.9. With equal first layers the grids already
+meet on every sync plane and no catch-up is needed.
+
+This differs from OrcaSlicer, which has no sync or catch-up layers (each object
+prints at its own planes and G-code interleaves by `print_z`): the sync model
+is a deliberate pnp design. Catch-up behavior is computed in
+`PrePass::LayerPlanning` and is never recomputed in Tier 2.
 
 ### Tier 2 — Per-Layer (Parallel via rayon)
 

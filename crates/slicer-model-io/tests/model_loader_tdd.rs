@@ -329,17 +329,6 @@ fn bounding_box_computed() {
     assert!((bb.max.z - 1.0).abs() < 1e-5);
 }
 
-#[test]
-fn pipeline_config_accepts_mesh_ir() {
-    // Verify that PipelineConfig can accept a loaded mesh_ir
-    // (this just verifies the type integration compiles)
-    let f = binary_stl_cube_file();
-    let mesh_ir = load_model(f.path()).unwrap();
-    assert!(!mesh_ir.objects.is_empty());
-    // The MeshIR is compatible with Arc wrapping for pipeline use
-    let _arc = std::sync::Arc::new(mesh_ir);
-}
-
 // ---------------------------------------------------------------------------
 // 3MF paint_fuzzy_skin tests
 // ---------------------------------------------------------------------------
@@ -550,6 +539,76 @@ fn load_3mf_extracts_mmu_color() {
     assert_eq!(color_layer.facet_values[0], Some(PaintValue::ToolIndex(0)));
     assert_eq!(color_layer.facet_values[1], Some(PaintValue::ToolIndex(1)));
     assert_eq!(color_layer.facet_values[2], None);
+}
+
+/// `paint_color` accepts states up to canonical `EnforcerBlockerType::ExtruderMax`
+/// (32), including inside subdivided facets, and maps state N to
+/// `ToolIndex(N - 1)`.
+#[test]
+fn load_3mf_paint_color_accepts_up_to_32_states() {
+    let vertices_xml = r#"          <vertex x="0" y="0" z="0" />
+          <vertex x="1" y="0" z="0" />
+          <vertex x="1" y="1" z="0" />
+          <vertex x="0" y="1" z="0" />"#;
+    // "EC" = state 17, "EFC" = state 32. "1FC4443" is a three-side split with
+    // three state-1 leaves and one state-19 leaf.
+    let triangle_xml = r#"          <triangle v1="0" v2="1" v3="2" paint_color="EC" />
+          <triangle v1="0" v2="2" v3="3" paint_color="EFC" />
+          <triangle v1="1" v2="2" v3="3" paint_color="1FC4443" />"#;
+    let f = threemf_custom_paint_file(vertices_xml, triangle_xml);
+    let mesh_ir = load_model(f.path()).unwrap();
+    let layer = mesh_ir.objects[0]
+        .paint_data
+        .as_ref()
+        .expect("paint data should exist")
+        .layers
+        .iter()
+        .find(|l| l.semantic == PaintSemantic::Material)
+        .expect("Material layer should exist");
+    assert_eq!(
+        layer.facet_values,
+        vec![
+            Some(PaintValue::ToolIndex(16)),
+            Some(PaintValue::ToolIndex(31)),
+            Some(PaintValue::ToolIndex(0)),
+        ]
+    );
+    let mut stroke_values: Vec<PaintValue> =
+        layer.strokes.iter().map(|s| s.value.clone()).collect();
+    stroke_values.sort_by_key(|v| match v {
+        PaintValue::ToolIndex(tool) => *tool,
+        other => panic!("non-tool Material stroke value {other:?}"),
+    });
+    assert_eq!(
+        stroke_values,
+        vec![
+            PaintValue::ToolIndex(0),
+            PaintValue::ToolIndex(0),
+            PaintValue::ToolIndex(0),
+            PaintValue::ToolIndex(18),
+        ]
+    );
+}
+
+/// State 33 is past the limit, whether it is the whole facet or one leaf of a
+/// subdivided facet whose dominant state is in range.
+#[test]
+fn load_3mf_paint_color_rejects_state_33() {
+    let vertices_xml = r#"          <vertex x="0" y="0" z="0" />
+          <vertex x="1" y="0" z="0" />
+          <vertex x="1" y="1" z="0" />
+          <vertex x="0" y="1" z="0" />"#;
+    for hex in ["FFC", "FFC4443"] {
+        let triangle_xml =
+            format!(r#"          <triangle v1="0" v2="1" v3="2" paint_color="{hex}" />"#);
+        let f = threemf_custom_paint_file(vertices_xml, &triangle_xml);
+        let err = load_model(f.path()).unwrap_err();
+        assert!(
+            matches!(err, ModelLoadError::PaintMetadata { .. })
+                && err.to_string().contains("paint_color state 33"),
+            "{hex}: expected a state-33 rejection, got {err:?}"
+        );
+    }
 }
 
 #[test]
@@ -822,30 +881,73 @@ fn load_3mf_cube_4color_facet_coverage() {
     );
 }
 
-/// Documented coverage gap from packet 89 (Benchy 3MF Retirement).
-///
-/// Two deleted benchy-fixture tests covered properties that NO cube fixture currently
-/// carries:
-///
-/// 1. SupportEnforcer / SupportBlocker layer PARSING against a real OrcaSlicer-exported
-///    3MF (was: `load_3mf_4color_support_enforcer_has_facets`,
-///    `load_3mf_4color_has_mmu_and_support_layers` SupportEnforcer arm, plus
-///    the SupportEnforcer arm of the deleted real-3MF multi-color loader test).
-///    The parser logic itself remains covered by `load_3mf_extracts_support_facets`
-///    against a SYNTHETIC fixture; what is lost is the "does it also work on a real
-///    OrcaSlicer-exported file" regression check.
-/// 2. Multi-layer paint_data (>= 2 layers) assertion (was: `load_3mf_4color_layer_count_at_least_two`).
-///    cube_4color.3mf carries only a Material layer by design; cube_cilindrical_modifier.3mf
-///    has no paint at all. Neither can carry a multi-layer assertion.
-///
-/// Restoration path: author `resources/cube_with_paint_supports.3mf` (a small cube +
-/// paint_supports attribute on 1+ faces) and replace this stub with concrete assertions.
-/// Tracked under packet 89 §Closure Log AC-N1.
+// GAP: no real exported multi-layer (>= 2 paint layers) 3MF fixture exists.
+// - No in-tree real exported 3MF carries two or more paint channels.
+// - The synthetic multi-layer arm is covered by `load_3mf_extracts_support_facets`.
+// - Restoring the real-file arm needs a fixture with, for example,
+//   `paint_supports` plus `paint_color` on one object.
+// - The real-file SupportEnforcer arm below is a BambuStudio export
+//   (`resources/bridge_support_enforcers.3mf`), which counts as the real
+//   exported-file arm.
+// - That fixture reaches SupportEnforcer only (it has no state-2 leaf), so the
+//   real-file SupportBlocker arm is also open; Blocker is covered synthetically
+//   by `load_3mf_extracts_support_facets`.
+// - Tracked in the `model-io` row of section 7 of
+//   `docs/specs/test-quality-remediation-plan.md`.
+
+/// A real BambuStudio export with `paint_supports` painting yields exactly one
+/// SupportEnforcer layer on one object, with its sub-facet strokes.
 #[test]
-#[ignore = "Awaiting cube fixture with paint_supports + multi-layer paint_data; see packet 89 §Closure Log AC-N1"]
-fn support_enforcer_and_multi_layer_paint_from_real_3mf_fixture_documented_gap() {
-    // Intentionally empty. This stub exists to make the deleted coverage visible in
-    // `cargo test --list` output and prevent the gap from disappearing into git history.
+fn support_enforcer_paint_from_real_3mf_fixture() {
+    let path = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../resources/bridge_support_enforcers.3mf"
+    ));
+    assert!(
+        path.exists(),
+        "bridge_support_enforcers.3mf fixture missing: {}",
+        path.display()
+    );
+    let mesh_ir = load_model(&path).unwrap();
+    assert_eq!(mesh_ir.objects.len(), 3);
+
+    let painted: Vec<_> = mesh_ir
+        .objects
+        .iter()
+        .filter(|o| o.paint_data.is_some())
+        .collect();
+    assert_eq!(painted.len(), 1, "exactly one object carries paint data");
+    let object = painted[0];
+    let layers = &object.paint_data.as_ref().unwrap().layers;
+
+    // No `paint_supports` string holds a state-2 leaf, so there is no
+    // SupportBlocker layer.
+    let semantics: Vec<&PaintSemantic> = layers.iter().map(|l| &l.semantic).collect();
+    assert_eq!(semantics, vec![&PaintSemantic::SupportEnforcer]);
+    let layer = &layers[0];
+
+    // `bridge.obj_3.model` carries `paint_supports` on 2 triangles.
+    assert_eq!(layer.facet_values.len(), object.mesh.indices.len() / 3);
+    let enforced = layer
+        .facet_values
+        .iter()
+        .filter(|v| **v == Some(PaintValue::Flag(true)))
+        .count();
+    assert_eq!(enforced, 2, "enforcer-painted facet count");
+    let unpainted = layer.facet_values.iter().filter(|v| v.is_none()).count();
+    assert_eq!(unpainted, layer.facet_values.len() - 2, "other facets");
+
+    // State-1 leaf counts of the two `paint_supports` trees, from a nibble-tree
+    // walk independent of the backend decoder: 3924 + 4975.
+    assert_eq!(layer.strokes.len(), 8899, "sub-facet stroke count");
+    for (i, stroke) in layer.strokes.iter().enumerate() {
+        assert_eq!(
+            stroke.semantic,
+            PaintSemantic::SupportEnforcer,
+            "stroke[{i}] semantic"
+        );
+        assert_eq!(stroke.value, PaintValue::Flag(true), "stroke[{i}] value");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1098,6 +1200,47 @@ fn paint_fuzzy_skin_subfacet_strokes_decoded() {
         has_fuzzy_stroke,
         "at least one FuzzySkin stroke must have value=Flag(true)"
     );
+}
+
+/// Regression: `paint_supports`, `paint_seam`, and `paint_fuzzy_skin` must check
+/// root-node subdivision (`is_subdivided`), not raw string length `hex.len() > 2`.
+/// A padded unsplit facet value like `"  4  "` has `len() == 5 > 2` yet its root
+/// nibble `0x4` has low two bits `0` (not split), so it must produce a facet-level
+/// paint layer with zero sub-facet strokes.
+#[test]
+fn non_color_paint_uses_root_subdivision_check_not_length() {
+    let vertices_xml = r#"          <vertex x="0" y="0" z="0" />
+          <vertex x="10" y="0" z="0" />
+          <vertex x="0" y="10" z="0" />"#;
+    let triangle_xml = r#"          <triangle v1="0" v2="1" v3="2" paint_supports="  4  " paint_seam="  4  " paint_fuzzy_skin="  4  " />"#;
+    let f = threemf_custom_paint_file(vertices_xml, triangle_xml);
+    let mesh = load_model(f.path()).expect("padded unsplit non-color paint must load");
+    let pd = mesh.objects[0]
+        .paint_data
+        .as_ref()
+        .expect("paint_data must be present");
+
+    for semantic in [
+        PaintSemantic::SupportEnforcer,
+        PaintSemantic::Custom("seam_enforcer".to_string()),
+        PaintSemantic::FuzzySkin,
+    ] {
+        let layer = pd
+            .layers
+            .iter()
+            .find(|l| l.semantic == semantic)
+            .unwrap_or_else(|| panic!("expected paint layer for {semantic:?}"));
+        assert_eq!(
+            layer.facet_values.len(),
+            1,
+            "unsplit facet should record facet-level paint for {semantic:?}"
+        );
+        assert!(
+            layer.strokes.is_empty(),
+            "unsplit padded hex must not emit sub-facet strokes for {semantic:?}, got {:?}",
+            layer.strokes
+        );
+    }
 }
 
 /// AC: a malformed paint_seam hex returns ModelLoadError (not a panic).

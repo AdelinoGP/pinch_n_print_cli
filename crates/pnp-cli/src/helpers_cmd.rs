@@ -2,7 +2,7 @@
 //!
 //! These wrap the library entry points in `slicer-helpers` with on-disk mesh
 //! I/O, exit-code mapping, and optional JSON-Lines stats events on stderr per
-//! `docs/13_slicer_helpers_crate.md` Â§Integration.
+//! `docs/13_slicer_helpers_crate.md` §Integration.
 
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -75,7 +75,7 @@ impl ScadImportOptions {
 }
 
 /// Run the `repair` subcommand. Returns the process exit code per
-/// `docs/13_slicer_helpers_crate.md` Â§Repair exit-code table.
+/// `docs/13_slicer_helpers_crate.md` §Repair exit-code table.
 pub fn run_repair(input: &Path, output: &Path, format: Option<OutputFormat>, stats: bool) -> i32 {
     if !input.exists() {
         eprintln!("error: input file not found: {}", input.display());
@@ -166,7 +166,7 @@ pub fn run_repair(input: &Path, output: &Path, format: Option<OutputFormat>, sta
 }
 
 /// Run the `decimate` subcommand. Returns the process exit code per
-/// `docs/13_slicer_helpers_crate.md` Â§Decimate exit-code table.
+/// `docs/13_slicer_helpers_crate.md` §Decimate exit-code table.
 pub fn run_decimate(
     input: &Path,
     output: &Path,
@@ -211,7 +211,7 @@ pub fn run_decimate(
         return exit_codes::EMPTY_OR_TRIVIAL;
     }
 
-    // Effective target â€” used both as exit-code-3 gate and for "target reached"
+    // Effective target — used both as exit-code-3 gate and for "target reached"
     // determination after decimate returns. clap's ArgGroup guarantees exactly
     // one of target_count/target_ratio is Some.
     let effective_target = if let Some(n) = target_count {
@@ -279,7 +279,7 @@ pub fn run_decimate(
 }
 
 /// Run the `import` subcommand. Returns the process exit code per
-/// `docs/13_slicer_helpers_crate.md` Â§Import exit-code table.
+/// `docs/13_slicer_helpers_crate.md` §Import exit-code table.
 pub fn run_import(
     input: &Path,
     output: &Path,
@@ -801,12 +801,13 @@ fn resolve_output_format(
         }
     }
     Err(format!(
-        "could not determine output format for {} â€” pass --format <stl|obj|3mf>",
+        "could not determine output format for {} — pass --format <stl|obj|3mf>",
         output.display()
     ))
 }
 
-fn format_from_extension(path: &Path) -> Option<OutputFormat> {
+#[cfg_attr(not(feature = "scad"), allow(dead_code))]
+pub(crate) fn format_from_extension(path: &Path) -> Option<OutputFormat> {
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
@@ -819,7 +820,7 @@ fn format_from_extension(path: &Path) -> Option<OutputFormat> {
     }
 }
 
-/// `<stem>_<index>.<ext>` per `docs/13_slicer_helpers_crate.md` Â§Import multi-solid rule.
+/// `<stem>_<index>.<ext>` per `docs/13_slicer_helpers_crate.md` §Import multi-solid rule.
 fn derive_indexed_output(base: &Path, index: usize) -> PathBuf {
     let ext = base.extension().and_then(|s| s.to_str());
     let stem = base.file_stem().and_then(|s| s.to_str()).unwrap_or("out");
@@ -833,7 +834,7 @@ fn derive_indexed_output(base: &Path, index: usize) -> PathBuf {
     }
 }
 
-fn write_mesh(mesh: &MeshIR, path: &Path, format: OutputFormat) -> io::Result<()> {
+pub(crate) fn write_mesh(mesh: &MeshIR, path: &Path, format: OutputFormat) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
@@ -901,17 +902,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn derive_indexed_output_with_extension() {
-        let p = PathBuf::from("/tmp/foo/cube.stl");
-        let r = derive_indexed_output(&p, 3);
-        assert_eq!(r, PathBuf::from("/tmp/foo/cube_3.stl"));
-    }
-
-    #[test]
-    fn derive_indexed_output_without_extension() {
-        let p = PathBuf::from("cube");
-        let r = derive_indexed_output(&p, 0);
-        assert_eq!(r, PathBuf::from("cube_0"));
+    fn derive_indexed_output_cases() {
+        let cases = [
+            ("/tmp/foo/cube.stl", 3usize, "/tmp/foo/cube_3.stl"),
+            ("cube", 0, "cube_0"),
+        ];
+        for (base, index, expected) in cases {
+            assert_eq!(
+                derive_indexed_output(Path::new(base), index),
+                PathBuf::from(expected),
+                "derive_indexed_output({base}, {index})"
+            );
+        }
     }
 
     #[test]
@@ -932,20 +934,54 @@ mod tests {
     }
 
     #[test]
-    fn resolve_output_format_priority_explicit_first() {
-        let r = resolve_output_format(
-            Some(OutputFormat::Stl),
-            Path::new("out.obj"),
-            Some(Path::new("in.3mf")),
-        )
-        .unwrap();
-        assert_eq!(r, OutputFormat::Stl);
-    }
-
-    #[test]
-    fn resolve_output_format_falls_back_to_input_extension() {
-        let r = resolve_output_format(None, Path::new("out_no_ext"), Some(Path::new("in.stl")))
-            .unwrap();
-        assert_eq!(r, OutputFormat::Stl);
+    fn resolve_output_format_priority_ladder() {
+        // Priority ladder: explicit --format, then output extension, then input
+        // extension; the last rung proves both extension-less paths are an error.
+        let cases: [(
+            Option<OutputFormat>,
+            &str,
+            Option<&str>,
+            Result<OutputFormat, &str>,
+        ); 4] = [
+            (
+                Some(OutputFormat::Stl),
+                "out.obj",
+                Some("in.3mf"),
+                Ok(OutputFormat::Stl),
+            ),
+            (None, "out.obj", Some("in.stl"), Ok(OutputFormat::Obj)),
+            (None, "out_no_ext", Some("in.stl"), Ok(OutputFormat::Stl)),
+            (
+                None,
+                "out_no_ext",
+                Some("in_no_ext"),
+                Err("could not determine output format for out_no_ext"),
+            ),
+        ];
+        for (explicit, output, input, expected) in cases {
+            let actual = resolve_output_format(explicit, Path::new(output), input.map(Path::new));
+            match expected {
+                Ok(format) => assert_eq!(
+                    actual,
+                    Ok(format),
+                    "explicit={explicit:?} output={output} input={input:?}"
+                ),
+                Err(prefix) => {
+                    let err = actual.expect_err(
+                        "an output path and input path with no known extension must be rejected",
+                    );
+                    assert!(
+                        err.starts_with(prefix),
+                        "error for output={output} input={input:?} should start with {prefix:?}, got: {err}"
+                    );
+                    // Regression pin for the double-encoded UTF-8 that used to
+                    // render the separator as `â€”`: the message is user-facing.
+                    assert!(
+                        err.contains('—') && !err.contains("â€”"),
+                        "error text must carry a real em dash, got: {err}"
+                    );
+                }
+            }
+        }
     }
 }

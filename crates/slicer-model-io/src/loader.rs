@@ -487,25 +487,7 @@ pub fn load_scad_model(
     let output = slicer_scad::evaluate(&source, options).map_err(ModelLoadError::ScadEvaluation)?;
 
     let mesh = match output.geometry {
-        slicer_scad::ScadGeometry::Mesh(its) => {
-            // The single assembly owner wraps identity transform + Z extent; the
-            // build volume uses the same union helper as every other loader.
-            let object = assemble_object(
-                path_object_id(path, 0),
-                its,
-                ObjectConfig {
-                    data: HashMap::new(),
-                },
-                Vec::new(),
-                None,
-            );
-            let build_volume = compute_bounding_box_union(std::iter::once(&object.mesh));
-            MeshIR {
-                objects: vec![object],
-                build_volume,
-                ..Default::default()
-            }
-        }
+        slicer_scad::ScadGeometry::Mesh(its) => assemble_scad_mesh_ir(path, its),
         slicer_scad::ScadGeometry::Contours(_) => {
             return Err(ModelLoadError::ScadNeedsExtrusion {
                 source_label: label,
@@ -523,6 +505,29 @@ pub fn load_scad_model(
         diagnostics: output.diagnostics,
         provenance: output.provenance,
     })
+}
+
+/// Assemble a checked SCAD 3D triangle mesh into a single-object, unplaced
+/// [`MeshIR`] with source-derived object identity.
+#[cfg(feature = "scad")]
+pub fn assemble_scad_mesh_ir(source_path_or_label: &Path, its: IndexedTriangleSet) -> MeshIR {
+    // The single assembly owner wraps identity transform + Z extent; the
+    // build volume uses the same union helper as every other loader.
+    let object = assemble_object(
+        path_object_id(source_path_or_label, 0),
+        its,
+        ObjectConfig {
+            data: HashMap::new(),
+        },
+        Vec::new(),
+        None,
+    );
+    let build_volume = compute_bounding_box_union(std::iter::once(&object.mesh));
+    MeshIR {
+        objects: vec![object],
+        build_volume,
+        ..Default::default()
+    }
 }
 
 /// Single owner of `ObjectMesh` assembly.
@@ -1582,19 +1587,10 @@ fn parse_sub_model_objects(
                                             })?;
                                         color_hex = Some(value_str.to_string());
                                         color_byte_offset = reader.error_position() as usize;
-                                        let state = decode_paint_hex_state(
+                                        let state = decode_paint_color_state(
                                             value_str,
                                             reader.error_position() as usize,
                                         )?;
-                                        if state > 16 {
-                                            return Err(ModelLoadError::PaintMetadata {
-                                                reason: format!(
-                                                    "paint_color state {state} is not supported (only \
-                                                     states 1-16 are valid)"
-                                                ),
-                                                byte_offset: reader.error_position() as usize,
-                                            });
-                                        }
                                         if state > 0 {
                                             color_state = Some(state);
                                             mc.has_any_paint = true;
@@ -1605,7 +1601,7 @@ fn parse_sub_model_objects(
                             }
 
                             if let Some(hex) = &color_hex {
-                                if hex.len() > 2 && color_state.is_some_and(|s| s != 0) {
+                                if is_subdivided(hex) && color_state.is_some_and(|s| s != 0) {
                                     let v1_idx = v1.unwrap_or(0) as usize;
                                     let v2_idx = v2.unwrap_or(0) as usize;
                                     let v3_idx = v3.unwrap_or(0) as usize;
@@ -1647,7 +1643,7 @@ fn parse_sub_model_objects(
                                 }
                             }
                             if let Some(hex) = &support_hex {
-                                if hex.len() > 2 && support_state.is_some_and(|s| s != 0) {
+                                if is_subdivided(hex) && support_state.is_some_and(|s| s != 0) {
                                     let v1_idx = v1.unwrap_or(0) as usize;
                                     let v2_idx = v2.unwrap_or(0) as usize;
                                     let v3_idx = v3.unwrap_or(0) as usize;
@@ -1687,7 +1683,7 @@ fn parse_sub_model_objects(
                                 }
                             }
                             if let Some(hex) = &seam_hex {
-                                if hex.len() > 2 && seam_state.is_some_and(|s| s != 0) {
+                                if is_subdivided(hex) && seam_state.is_some_and(|s| s != 0) {
                                     let v1_idx = v1.unwrap_or(0) as usize;
                                     let v2_idx = v2.unwrap_or(0) as usize;
                                     let v3_idx = v3.unwrap_or(0) as usize;
@@ -1734,7 +1730,7 @@ fn parse_sub_model_objects(
                                 }
                             }
                             if let Some(hex) = &fuzzy_hex {
-                                if hex.len() > 2 && fuzzy_state.is_some_and(|s| s != 0) {
+                                if is_subdivided(hex) && fuzzy_state.is_some_and(|s| s != 0) {
                                     let v1_idx = v1.unwrap_or(0) as usize;
                                     let v2_idx = v2.unwrap_or(0) as usize;
                                     let v3_idx = v3.unwrap_or(0) as usize;
@@ -2076,19 +2072,10 @@ fn parse_3mf_model_xml(
                                             })?;
                                         color_hex = Some(value_str.to_string());
                                         color_byte_offset = reader.error_position() as usize;
-                                        let state = decode_paint_hex_state(
+                                        let state = decode_paint_color_state(
                                             value_str,
                                             reader.error_position() as usize,
                                         )?;
-                                        if state > 16 {
-                                            return Err(ModelLoadError::PaintMetadata {
-                                                reason: format!(
-                                                    "paint_color state {state} is not supported (only \
-                                                     states 1-16 are valid)"
-                                                ),
-                                                byte_offset: reader.error_position() as usize,
-                                            });
-                                        }
                                         if state > 0 {
                                             color_state = Some(state);
                                             mc.has_any_paint = true;
@@ -2099,7 +2086,7 @@ fn parse_3mf_model_xml(
                             }
 
                             if let Some(hex) = &color_hex {
-                                if hex.len() > 2 && color_state.is_some_and(|s| s != 0) {
+                                if is_subdivided(hex) && color_state.is_some_and(|s| s != 0) {
                                     let v1_idx = v1.unwrap_or(0) as usize;
                                     let v2_idx = v2.unwrap_or(0) as usize;
                                     let v3_idx = v3.unwrap_or(0) as usize;
@@ -2127,7 +2114,7 @@ fn parse_3mf_model_xml(
                                 }
                             }
                             if let Some(hex) = &support_hex {
-                                if hex.len() > 2 && support_state.is_some_and(|s| s != 0) {
+                                if is_subdivided(hex) && support_state.is_some_and(|s| s != 0) {
                                     let v1_idx = v1.unwrap_or(0) as usize;
                                     let v2_idx = v2.unwrap_or(0) as usize;
                                     let v3_idx = v3.unwrap_or(0) as usize;
@@ -2162,7 +2149,7 @@ fn parse_3mf_model_xml(
                                 }
                             }
                             if let Some(hex) = &seam_hex {
-                                if hex.len() > 2 && seam_state.is_some_and(|s| s != 0) {
+                                if is_subdivided(hex) && seam_state.is_some_and(|s| s != 0) {
                                     let v1_idx = v1.unwrap_or(0) as usize;
                                     let v2_idx = v2.unwrap_or(0) as usize;
                                     let v3_idx = v3.unwrap_or(0) as usize;
@@ -2200,7 +2187,7 @@ fn parse_3mf_model_xml(
                                 }
                             }
                             if let Some(hex) = &fuzzy_hex {
-                                if hex.len() > 2 && fuzzy_state.is_some_and(|s| s != 0) {
+                                if is_subdivided(hex) && fuzzy_state.is_some_and(|s| s != 0) {
                                     let v1_idx = v1.unwrap_or(0) as usize;
                                     let v2_idx = v2.unwrap_or(0) as usize;
                                     let v3_idx = v3.unwrap_or(0) as usize;
@@ -2573,6 +2560,39 @@ fn parse_nibbles(hex: &str, byte_offset: usize) -> Result<Vec<u8>, ModelLoadErro
         .collect()
 }
 
+/// State of a leaf whose first nibble is `nibble`, consuming any extension
+/// nibbles, as canonical `TriangleSelector::deserialize` does
+/// (`TriangleSelector.cpp`): states 0-2 sit in the leaf nibble; `0b11` there
+/// means one more nibble holding `state - 3`; `0xF` in that nibble means a
+/// second one holding `state - 18`.
+fn read_leaf_state(
+    nibble: u8,
+    nibbles: &[u8],
+    pos: &mut usize,
+    byte_offset: usize,
+) -> Result<u32, ModelLoadError> {
+    let state_bits = nibble >> 2;
+    if state_bits != 3 {
+        return Ok(u32::from(state_bits));
+    }
+    let mut next = || {
+        let value = nibbles
+            .get(*pos)
+            .copied()
+            .ok_or_else(|| ModelLoadError::PaintMetadata {
+                reason: "unexpected end of TriangleSelector tree: missing extended state nibble"
+                    .into(),
+                byte_offset,
+            })?;
+        *pos += 1;
+        Ok::<u32, ModelLoadError>(u32::from(value))
+    };
+    match next()? {
+        0xF => Ok(next()? + 18),
+        ext => Ok(ext + 3),
+    }
+}
+
 fn walk_triangle_selector_tree(
     nibbles: &[u8],
     pos: &mut usize,
@@ -2595,27 +2615,10 @@ fn walk_triangle_selector_tree(
     let nibble = nibbles[*pos];
     *pos += 1;
     let split_type = nibble & 0x3;
-    let state_bits = nibble >> 2;
 
     if split_type == 0 {
         // Leaf node
-        let state = if state_bits == 3 {
-            // Extended state: next nibble holds (state - 3)
-            if *pos >= nibbles.len() {
-                return Err(ModelLoadError::PaintMetadata {
-                    reason:
-                        "unexpected end of TriangleSelector tree: missing extended state nibble"
-                            .into(),
-                    byte_offset,
-                });
-            }
-            let ext = nibbles[*pos] as u32;
-            *pos += 1;
-            ext + 3
-        } else {
-            state_bits as u32
-        };
-        states.push(state);
+        states.push(read_leaf_state(nibble, nibbles, pos, byte_offset)?);
     } else {
         // Non-leaf: recurse into split_type + 1 children
         let num_children = (split_type + 1) as usize;
@@ -2626,6 +2629,7 @@ fn walk_triangle_selector_tree(
     Ok(())
 }
 
+/// The most common painted state; equally common states resolve to the lowest.
 fn dominant_paint_state(states: &[u32]) -> u32 {
     let mut counts = std::collections::HashMap::new();
     for &s in states {
@@ -2635,7 +2639,7 @@ fn dominant_paint_state(states: &[u32]) -> u32 {
     }
     counts
         .into_iter()
-        .max_by_key(|&(_, c)| c)
+        .max_by_key(|&(s, c)| (c, std::cmp::Reverse(s)))
         .map(|(s, _)| s)
         .unwrap_or(0)
 }
@@ -2695,8 +2699,8 @@ fn split_triangle_strokes(
                 [m_01, m_12, m_20],
             ]
         }
-        // split_type is nibble & 0x3; leaf (0) handled before this call â€” 1/2/3 are exhaustive
-        _ => unreachable!("split_type={} outside valid range 1â€“3", split_type),
+        // split_type is nibble & 0x3; leaf (0) handled before this call — 1/2/3 are exhaustive
+        _ => unreachable!("split_type={} outside valid range 1–3", split_type),
     };
 
     let child_special_sides = vec![0u8; child_verts.len()];
@@ -2730,22 +2734,7 @@ fn walk_triangle_selector_strokes(
 
     if split_type == 0 {
         // Leaf node
-        let state_bits = nibble >> 2;
-        let state = if state_bits == 3 {
-            if *pos >= nibbles.len() {
-                return Err(ModelLoadError::PaintMetadata {
-                    reason:
-                        "unexpected end of TriangleSelector tree: missing extended state nibble"
-                            .into(),
-                    byte_offset,
-                });
-            }
-            let ext = nibbles[*pos] as u32;
-            *pos += 1;
-            ext + 3
-        } else {
-            state_bits as u32
-        };
+        let state = read_leaf_state(nibble, nibbles, pos, byte_offset)?;
         if state != 0 {
             out.push((verts, state));
         }
@@ -2833,8 +2822,10 @@ pub fn decode_paint_hex_strokes(
 ///
 /// - Empty string â†’ state 0 (unpainted).
 /// - 1 hex char: nibble >> 2 = state, lower 2 bits = split (must be 0).
-/// - 2 hex chars: state = first_nibble + 3, second_nibble must be 0xC.
-/// - >2 chars: subdivision not supported.
+/// - 2 hex chars: state = first_nibble + 3, second_nibble must be 0xC. A first
+///   nibble of 0xF announces a further nibble, so on its own it is truncated.
+/// - Longer: the TriangleSelector tree (including states 18 and above) is walked
+///   and the dominant leaf state returned.
 fn decode_paint_hex_state(hex_str: &str, byte_offset: usize) -> Result<u32, ModelLoadError> {
     let hex_str = hex_str.trim();
     if hex_str.is_empty() {
@@ -2878,6 +2869,13 @@ fn decode_paint_hex_state(hex_str: &str, byte_offset: usize) -> Result<u32, Mode
                 byte_offset,
             });
         }
+        if first == 0xF {
+            return Err(ModelLoadError::PaintMetadata {
+                reason: "unexpected end of TriangleSelector tree: missing extended state nibble"
+                    .into(),
+                byte_offset,
+            });
+        }
         Ok(first + 3)
     } else {
         // TriangleSelector subdivision tree: walk DFS, return dominant state
@@ -2887,6 +2885,49 @@ fn decode_paint_hex_state(hex_str: &str, byte_offset: usize) -> Result<u32, Mode
         walk_triangle_selector_tree(&nibbles, &mut pos, &mut states, byte_offset, 0)?;
         Ok(dominant_paint_state(&states))
     }
+}
+
+/// Whether a paint value's root node is split. The root is the last hex digit
+/// and its low two bits count the split sides. Length alone cannot tell: a whole
+/// facet in state 18 or above takes three digits.
+fn is_subdivided(hex: &str) -> bool {
+    hex.trim()
+        .bytes()
+        .last()
+        .and_then(|b| hex_nibble(b).ok())
+        .is_some_and(|nibble| nibble & 0x3 != 0)
+}
+
+/// Highest `paint_color` state: canonical `EnforcerBlockerType::ExtruderMax`
+/// (`TriangleSelector.hpp`).
+const MAX_PAINT_COLOR_STATE: u32 = 32;
+
+/// Decode a `paint_color` value to its dominant state, rejecting the value if
+/// the facet or any leaf of its subdivision tree exceeds
+/// [`MAX_PAINT_COLOR_STATE`].
+fn decode_paint_color_state(hex_str: &str, byte_offset: usize) -> Result<u32, ModelLoadError> {
+    let hex = hex_str.trim();
+    let (dominant, highest) = if hex.len() > 2 {
+        let nibbles = parse_nibbles(hex, byte_offset)?;
+        let mut pos = 0;
+        let mut states = Vec::new();
+        walk_triangle_selector_tree(&nibbles, &mut pos, &mut states, byte_offset, 0)?;
+        let highest = states.iter().copied().max().unwrap_or(0);
+        (dominant_paint_state(&states), highest)
+    } else {
+        let state = decode_paint_hex_state(hex, byte_offset)?;
+        (state, state)
+    };
+    if highest > MAX_PAINT_COLOR_STATE {
+        return Err(ModelLoadError::PaintMetadata {
+            reason: format!(
+                "paint_color state {highest} is not supported (only states \
+                 1-{MAX_PAINT_COLOR_STATE} are valid)"
+            ),
+            byte_offset,
+        });
+    }
+    Ok(dominant)
 }
 
 /// Extract local name from a possibly-namespaced XML tag.
@@ -2981,39 +3022,6 @@ fn compute_z_extent_from_mesh(mesh: &IndexedTriangleSet) -> Option<(f32, f32)> {
         }
         if v.z > z_max {
             z_max = v.z;
-        }
-    }
-    if z_min.is_finite() && z_max.is_finite() && z_max > z_min {
-        Some((z_min, z_max))
-    } else {
-        None
-    }
-}
-
-/// Compute the world-space Z extent of a mesh given an explicit transform.
-#[allow(dead_code)]
-fn object_world_z_extent_from_mesh_and_transform(
-    mesh: &IndexedTriangleSet,
-    transform: &Transform3d,
-) -> Option<(f32, f32)> {
-    let m = &transform.matrix;
-    let identity = m.iter().all(|v| *v == 0.0);
-    let mut z_min = f32::INFINITY;
-    let mut z_max = f32::NEG_INFINITY;
-    for v in &mesh.vertices {
-        let z = if identity {
-            v.z
-        } else {
-            let x = v.x as f64;
-            let y = v.y as f64;
-            let z_val = v.z as f64;
-            (m[2] * x + m[6] * y + m[10] * z_val + m[14]) as f32
-        };
-        if z < z_min {
-            z_min = z;
-        }
-        if z > z_max {
-            z_max = z;
         }
     }
     if z_min.is_finite() && z_max.is_finite() && z_max > z_min {
@@ -3275,8 +3283,8 @@ pub struct BedPlacement {
 ///
 /// - `ModelObject::ensure_on_bed` (`Model.cpp`) with `allow_negative_z =
 ///   false`, i.e. `z_offset = -min_z`, dropping the model so it rests on the
-///   plate. Canonical's CLI applies this unconditionally to every object
-///   loaded from an STL or 3MF (`OrcaSlicer.cpp`).
+///   plate. Canonical's CLI applies this to every object loaded from an STL
+///   or a non-project 3MF (`OrcaSlicer.cpp`); see [`ensure_objects_on_bed`].
 /// - `Model::center_instances_around_point` (`Model.cpp`), shifting the
 ///   model's XY bounding-box centre onto `bed_center`.
 ///
@@ -3284,7 +3292,8 @@ pub struct BedPlacement {
 /// carries authored plate placement. A bare STL or OBJ has no plate
 /// coordinate system at all — its coordinates are whatever the authoring tool
 /// happened to emit — so placement is the only sane default here. **3MF is
-/// excluded by the caller**: it carries authored placement that must survive.
+/// excluded by the caller**: it keeps its authored XY, and only a non-project
+/// 3MF is dropped in Z, per object ([`ensure_objects_on_bed`]).
 ///
 /// The model is translated as a rigid body: relative positions between
 /// objects are preserved, so multi-object scenes keep their arrangement.
@@ -3407,6 +3416,149 @@ pub fn place_bare_mesh_on_bed(mesh: &mut MeshIR, bed_center: (f32, f32)) -> Opti
     Some(placement)
 }
 
+/// True when a 3MF was written by Bambu Studio or OrcaSlicer, i.e. it is a
+/// project whose authored object placement survives loading.
+///
+/// Mirrors canonical `_BBS_3MF_Importer::_handle_end_metadata`
+/// (`Format/bbs_3mf.cpp`): the model's `Application` metadata starting with
+/// `BambuStudio-` or `OrcaSlicer-`, or a parseable `OrcaSlicer` version tag,
+/// marks the file a BBL project (`is_bbl_3mf`). Canonical's CLI exempts such
+/// projects from `ensure_on_bed` unless asked (`OrcaSlicer.cpp`), and drops
+/// every other loaded object onto the bed.
+///
+/// Returns `false` for a file that is not a readable 3MF.
+#[must_use]
+pub fn is_project_3mf(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(BufReader::new(file)) else {
+        return false;
+    };
+    let Ok(model_path) = find_model_path(&archive) else {
+        return false;
+    };
+    let mut xml = Vec::new();
+    let Ok(mut model_file) = archive.by_name(&model_path) else {
+        return false;
+    };
+    if model_file.read_to_end(&mut xml).is_err() {
+        return false;
+    }
+    model_metadata_marks_project(&xml)
+}
+
+/// The `is_bbl_3mf` decision over one model document's `<metadata>` entries.
+fn model_metadata_marks_project(xml: &[u8]) -> bool {
+    use quick_xml::events::Event;
+    use quick_xml::Reader;
+
+    let mut reader = Reader::from_reader(xml);
+    reader.config_mut().trim_text(true);
+    let mut buf = Vec::new();
+    let mut open_name: Option<Vec<u8>> = None;
+    let mut text = String::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) if local_name(e.name().as_ref()) == b"metadata" => {
+                open_name = e
+                    .attributes()
+                    .flatten()
+                    .find(|attr| attr.key.as_ref() == b"name")
+                    .map(|attr| attr.value.into_owned());
+                text.clear();
+            }
+            Ok(Event::Text(ref t)) if open_name.is_some() => {
+                if let Ok(value) = t.decode() {
+                    text.push_str(&value);
+                }
+            }
+            Ok(Event::End(ref e)) if local_name(e.name().as_ref()) == b"metadata" => {
+                let value = text.trim();
+                let marks = match open_name.take().as_deref() {
+                    Some(b"Application") => {
+                        value.starts_with("BambuStudio-") || value.starts_with("OrcaSlicer-")
+                    }
+                    // Canonical accepts the tag when `Semver::parse` succeeds.
+                    Some(b"OrcaSlicer") => is_semver_like(value),
+                    _ => false,
+                };
+                if marks {
+                    return true;
+                }
+            }
+            // Object and build data follow the document metadata; nothing
+            // past the first `<resources>` can mark the file.
+            Ok(Event::Start(ref e)) if local_name(e.name().as_ref()) == b"resources" => {
+                return false;
+            }
+            Ok(Event::Eof) | Err(_) => return false,
+            _ => {}
+        }
+        buf.clear();
+    }
+}
+
+/// `MAJOR.MINOR.PATCH` with numeric components and an optional `-`/`+` suffix:
+/// the subset of `Semver::parse` an OrcaSlicer version tag uses.
+fn is_semver_like(value: &str) -> bool {
+    let core = value.split(['-', '+']).next().unwrap_or_default();
+    let parts: Vec<&str> = core.split('.').collect();
+    (2..=4).contains(&parts.len())
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Drop every object whose model parts sit above or below the plate so its
+/// lowest point rests on Z = 0. Each object moves on its own, and XY is untouched.
+///
+/// This is canonical `ModelObject::ensure_on_bed` (`Model.cpp`) with
+/// `allow_negative_z = false`: `z_offset = -min_z`, where `min_z` covers model
+/// parts only. Modifier volumes are world-space meshes riding with their
+/// object, so they take the same shift. The cached `world_z_extent` and the
+/// model-wide `build_volume` are refreshed.
+///
+/// Returns each moved object's id with its applied Z shift in millimetres.
+/// Objects already on the bed, or without a finite Z extent, are left untouched.
+pub fn ensure_objects_on_bed(mesh: &mut MeshIR) -> Vec<(ObjectId, f32)> {
+    let mut moved = Vec::new();
+    for object in &mut mesh.objects {
+        let Some((z_min, _)) = object_world_z_extent(object) else {
+            continue;
+        };
+        let dz = -z_min;
+        if dz == 0.0 || !dz.is_finite() {
+            continue;
+        }
+        let m = &mut object.transform.matrix;
+        let zero_identity = m.iter().all(|v| *v == 0.0);
+        let real_identity = *m == identity_transform().matrix;
+        if zero_identity || real_identity {
+            // The loader bakes authored transforms into the vertices, so the
+            // shift stays in the vertices too.
+            for v in &mut object.mesh.vertices {
+                v.z += dz;
+            }
+        } else {
+            m[14] += f64::from(dz);
+        }
+        for modifier in &mut object.modifier_volumes {
+            for v in &mut modifier.mesh.vertices {
+                v.z += dz;
+            }
+        }
+        object.world_z_extent = object_world_z_extent(object);
+        moved.push((object.id.clone(), dz));
+    }
+    if !moved.is_empty() {
+        if let Some(union) = compute_world_bounding_box_union(&mesh.objects) {
+            mesh.build_volume = union;
+        }
+    }
+    moved
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3468,103 +3620,32 @@ mod tests {
         );
     }
 
+    /// The single-state decoder used for the per-facet value reads the same
+    /// two-nibble extension as the stroke decoder.
     #[test]
-    fn read_3mf_project_settings_returns_authored_palette() {
-        // Regression: the cube_4color fixture authors filament 1 = orange
-        // (the object's default extruder) and filament 4 = red. The G-code
-        // palette must preserve this order; the old hardcoded default
-        // emitted red first.
-        let path = std::path::Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../resources/cube_4color.3mf"
-        ));
-        assert!(
-            path.exists(),
-            "cube_4color.3mf fixture missing: {}",
-            path.display()
-        );
-        let sidecar = read_3mf_project_settings(path).expect("project_settings.config present");
-        match sidecar.get("filament_colour") {
-            Some(ConfigValue::List(items)) => {
-                let values: Vec<String> = items
-                    .iter()
-                    .map(|v| match v {
-                        ConfigValue::String(s) => s.clone(),
-                        other => panic!("expected String, got {other:?}"),
-                    })
-                    .collect();
-                assert_eq!(
-                    values,
-                    vec!["#FF9B00", "#02BF06", "#1800F2", "#EC0006"],
-                    "filament colours must be in the authored order (orange first, red last)"
-                );
-            }
-            other => panic!("expected List, got {other:?}"),
+    fn decode_paint_hex_state_reads_second_extension_nibble() {
+        for (hex, expected) in [("EC", 17), ("0FC", 18), ("1FC", 19), ("EFC", 32)] {
+            assert_eq!(decode_paint_hex_state(hex, 0).unwrap(), expected, "{hex:?}");
         }
+        // Three-side split: three state-19 leaves and one state-1 leaf.
+        assert_eq!(decode_paint_hex_state("41FC1FC1FC3", 0).unwrap(), 19);
+        assert!(matches!(
+            decode_paint_hex_state("FC", 0),
+            Err(ModelLoadError::PaintMetadata { .. })
+        ));
     }
 
+    /// Equally common states resolve to the lowest one, the same on every call.
     #[test]
-    fn read_3mf_project_settings_extracts_thumbnails_key() {
-        // The `thumbnails` key from `project_settings.config` must surface as
-        // a `ConfigValue::String` so `pipeline.rs` can read it for
-        // `ThumbnailSpec` parsing — historically this key only reached
-        // `config_source` via `--config` JSON, not the 3MF.
-        let path = std::path::Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../resources/cube_4color.3mf"
-        ));
-        assert!(
-            path.exists(),
-            "cube_4color.3mf fixture missing: {}",
-            path.display()
-        );
-        let sidecar = read_3mf_project_settings(path).expect("project_settings.config present");
-        match sidecar.get("thumbnails") {
-            Some(ConfigValue::String(s)) => {
-                assert!(s.contains("x"), "thumbnails key should contain a WxH spec");
-            }
-            other => panic!("expected String, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn read_3mf_project_settings_extracts_extruder_colour_independently() {
-        // `extruder_colour` must be read from the 3MF rather than synthesised
-        // from `filament_colour`. The `cube_4color` fixture authors them
-        // with different values to verify the independent path.
-        let path = std::path::Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../resources/cube_4color.3mf"
-        ));
-        assert!(
-            path.exists(),
-            "cube_4color.3mf fixture missing: {}",
-            path.display()
-        );
-        let sidecar = read_3mf_project_settings(path).expect("project_settings.config present");
-        assert!(
-            sidecar.contains_key("extruder_colour"),
-            "extruder_colour should be read directly from the 3MF, not synthesised from filament_colour"
-        );
-        assert!(
-            sidecar.contains_key("filament_colour"),
-            "filament_colour should also be present"
-        );
-        // The two should have different content for this fixture (filament
-        // has 4 entries, extruder has 1).
-        let fc = sidecar.get("filament_colour");
-        let ec = sidecar.get("extruder_colour");
-        assert!(fc.is_some() && ec.is_some());
-        // They should NOT be the same `ConfigValue` instance.
-        match (fc, ec) {
-            (Some(ConfigValue::List(fc_items)), Some(ConfigValue::List(ec_items))) => {
-                assert_ne!(
-                    fc_items.len(),
-                    ec_items.len(),
-                    "fixture should have different filament vs extruder entry counts"
-                );
-            }
-            _ => panic!("expected both to be List"),
+    fn decode_paint_hex_state_breaks_ties_by_lowest_state() {
+        // Three-side split with one leaf each of states 4, 3, 2 and 1. Each
+        // call builds a fresh `HashMap`, so repetition exercises its ordering.
+        for attempt in 0..64 {
+            assert_eq!(
+                decode_paint_hex_state("480C1C3", 0).unwrap(),
+                1,
+                "attempt {attempt}"
+            );
         }
     }
 
@@ -3720,163 +3801,6 @@ mod tests {
             reassembled.world_z_extent, parent.world_z_extent,
             "recomputed extent must equal the reused parent extent for a single solid"
         );
-    }
-
-    fn make_object(id: &str, vertices: Vec<Point3>, transform: Transform3d) -> ObjectMesh {
-        let mesh = IndexedTriangleSet {
-            vertices,
-            indices: vec![],
-        };
-        let world_z_extent = object_world_z_extent_from_mesh_and_transform(&mesh, &transform);
-        // exhaustive: helper deliberately computes world_z_extent and src cfg-test cannot reach tests/common
-        ObjectMesh {
-            id: id.to_string(),
-            mesh,
-            transform,
-            config: ObjectConfig {
-                data: HashMap::new(),
-            },
-            modifier_volumes: Vec::new(),
-            paint_data: None,
-            world_z_extent,
-        }
-    }
-
-    #[test]
-    fn object_world_z_extent_identity_matches_raw_vertices() {
-        let object = make_object(
-            "benchy",
-            vec![
-                Point3 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 0.0,
-                },
-                Point3 {
-                    x: 1.0,
-                    y: 2.0,
-                    z: 48.0,
-                },
-            ],
-            identity_transform(),
-        );
-        let extent = object_world_z_extent(&object).expect("extent should exist");
-        assert!((extent.0 - 0.0).abs() < 1e-5);
-        assert!((extent.1 - 48.0).abs() < 1e-5);
-    }
-
-    #[test]
-    fn object_world_z_extent_applies_translation() {
-        let mut t = identity_transform();
-        // Column-major: translation is in column 3 (index 12,13,14).
-        t.matrix[14] = 10.0; // +10 on Z
-        let object = make_object(
-            "translated",
-            vec![
-                Point3 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 0.0,
-                },
-                Point3 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 5.0,
-                },
-            ],
-            t,
-        );
-        let (z_min, z_max) = object_world_z_extent(&object).unwrap();
-        assert!((z_min - 10.0).abs() < 1e-5);
-        assert!((z_max - 15.0).abs() < 1e-5);
-    }
-
-    #[test]
-    fn object_world_z_extent_applies_rotation_about_x() {
-        // 90Â° rotation about X axis: (x, y, z) -> (x, -z, y).
-        // So a vertical rod of height 10 along +Z becomes a horizontal rod
-        // along -Y, and the world-space Z extent collapses to {0}.
-        // Column-major storage: m[col*4 + row].
-        let mut t = [0.0f64; 16];
-        t[0] = 1.0; // col 0 row 0 â€” X stays X
-        t[6] = 1.0; // col 1 row 2 â€” +Y becomes +Z
-        t[9] = -1.0; // col 2 row 1 â€” +Z becomes -Y
-        t[15] = 1.0;
-        let transform = Transform3d { matrix: t };
-        let object = make_object(
-            "rotated",
-            vec![
-                Point3 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 0.0,
-                },
-                Point3 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 10.0,
-                },
-            ],
-            transform,
-        );
-        // Post-rotation world Z values: 0 and 0 â†’ degenerate (z_max == z_min).
-        assert!(object_world_z_extent(&object).is_none());
-    }
-
-    #[test]
-    fn object_world_z_extent_applies_scale() {
-        let mut t = identity_transform();
-        t.matrix[10] = 2.0; // scale Z by 2
-        let object = make_object(
-            "scaled",
-            vec![
-                Point3 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 0.0,
-                },
-                Point3 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 20.0,
-                },
-            ],
-            t,
-        );
-        let (z_min, z_max) = object_world_z_extent(&object).unwrap();
-        assert!((z_min - 0.0).abs() < 1e-5);
-        assert!((z_max - 40.0).abs() < 1e-5);
-    }
-
-    #[test]
-    fn object_world_z_extent_zero_matrix_treated_as_identity() {
-        // Fixtures that leave `Transform3d::matrix` all-zero must not
-        // collapse the mesh to a degenerate point.
-        let object = make_object(
-            "zero-matrix",
-            vec![
-                Point3 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 0.0,
-                },
-                Point3 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 7.0,
-                },
-            ],
-            Transform3d { matrix: [0.0; 16] },
-        );
-        let (z_min, z_max) = object_world_z_extent(&object).unwrap();
-        assert!((z_min - 0.0).abs() < 1e-5);
-        assert!((z_max - 7.0).abs() < 1e-5);
-    }
-
-    #[test]
-    fn object_world_z_extent_empty_mesh_is_none() {
-        let object = make_object("empty", vec![], identity_transform());
-        assert!(object_world_z_extent(&object).is_none());
     }
 }
 

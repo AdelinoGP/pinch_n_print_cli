@@ -422,9 +422,10 @@ fn component_merge_pads_paint_layer_for_unpainted_sibling() {
 
 #[test]
 fn paint_stroke_vertices_move_with_item_transform() {
-    // A subdivided paint_color stroke (hex length > 2) produces a PaintStroke
-    // with explicit triangle vertices baked from the parent triangle. Those
-    // vertices must be transformed alongside the mesh.
+    // A subdivided paint_color value produces PaintStrokes with explicit
+    // triangle vertices baked from the parent triangle. Those vertices must be
+    // transformed alongside the mesh. The value is stored last-nibble-first:
+    // "441" is a root split on one side (nibble 1) over two state-1 leaves.
     let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
   <resources>
@@ -436,7 +437,7 @@ fn paint_stroke_vertices_move_with_item_transform() {
           <vertex x="0" y="10" z="0"/>
         </vertices>
         <triangles>
-          <triangle v1="0" v2="1" v3="2" paint_color="1C04"/>
+          <triangle v1="0" v2="1" v3="2" paint_color="441"/>
         </triangles>
       </mesh>
     </object>
@@ -458,9 +459,10 @@ fn paint_stroke_vertices_move_with_item_transform() {
         .iter()
         .find(|l| matches!(l.semantic, slicer_ir::PaintSemantic::Material))
         .expect("Material layer present");
-    assert!(
-        !material_layer.strokes.is_empty(),
-        "Subdivided paint_color should produce at least one stroke"
+    assert_eq!(
+        material_layer.strokes.len(),
+        2,
+        "each painted leaf of the split root is one stroke"
     );
     for stroke in &material_layer.strokes {
         for tri in &stroke.triangles {

@@ -1,4 +1,4 @@
-package slicer:finalization-layer-finalization@1.1.0;
+package slicer:finalization-layer-finalization@1.2.0;
 
 interface layer-finalization-types {
     use slicer:types/geometry.{extrusion-path3d, extrusion-role, point3-with-width};
@@ -15,10 +15,22 @@ interface layer-finalization-types {
     type layer-idx = u32;
     type object-id = string;
     type region-id = string;
+    // Same cases as `ir-handles`' `paint-value`, kept local for the same
+    // reason as `region-key`. `PaintValue::Custom` has no case: the host
+    // shows it as `tool-index(0)`, and a guest output holding it is a fatal
+    // code-12 error (`slicer_sdk::paint_wire`).
+    variant paint-value {
+        flag(bool),
+        scalar(f32),
+        tool-index(u32),
+    }
+    // 1.2.0: `variant-chain` carries the full ordered region identity, so a
+    // painted region's entities keep their origin through finalization.
     record region-key {
         layer-index: layer-idx,
         object-id: object-id,
         region-id: region-id,
+        variant-chain: list<tuple<string, paint-value>>,
     }
 
     record tool-change-view {

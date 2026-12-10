@@ -28,7 +28,7 @@ P36's ten retraction keys are Tier B new logic owned by the host emitter, and al
 - `long_retractions_when_ec` — returned to the queue as unimplemented (tier-table row annotated): `ConfigOptionBoolsNullable` with no geometric read site; the `_cut` placeholder wiring names its landing pattern when claimed.
 - Per-filament vectors for any kept key — stays with the [125 - Rule on the port's per-tool config model](../specs/orca-feature-gap/issues/125-rule-per-tool-config-model.md) ruling; DEV-171 records the scalar choice.
 - Firmware-mode (`G10`/`G11`) speed behaviour: `G11` carries no speed in this port's serializer, so `deretraction_speed` only affects `Gcode`-mode unretracts (known limitation, not a divergence row).
-- The suspected missing `mm/s -> mm/min` conversion on the `TravelRetract -> GCodeCommand` path (path-opt-originated retracts may emit `F30` where synthesis emits `F2400`): Step 1 confirms or refutes; if confirmed it files a follow-up ticket and is not fixed here.
+- The `mm/s -> mm/min` conversion on the `TravelRetract -> GCodeCommand` path: confirmed missing and already fixed (`retract_feedrate`, `crates/slicer-gcode/src/emit.rs`). Entity retract/unretract speeds reach `GCodeCommand` in mm/min.
 - `ORCA_CONFIG_PADDING` edits of any kind (Authoring rule 2); new keys reach the CONFIG_BLOCK only via `to_config_map` as a side effect of being live.
 - P37 wipe/travel/cut keys; the `retraction_speed` / `retraction_length` normal-path keys (ticket-101 rename set, already live in path-opt).
 

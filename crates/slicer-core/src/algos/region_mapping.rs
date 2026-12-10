@@ -20,8 +20,6 @@
 //! invocations. See docs/04_host_scheduler.md §"RegionMapIR Compilation"
 //! and IR 5 in docs/02_ir_schemas.md.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-
 use slicer_config::resolution::{
     resolve_scope_stack, resolved_target_key, ResolutionError, ResolutionTarget,
 };
@@ -33,6 +31,7 @@ use slicer_ir::{
     ModuleInvocation, ObjectId, ObjectMesh, PaintSemantic, PaintValue, RegionKey, RegionMapIR,
     RegionPlan, ResolvedConfig, StageId,
 };
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::algos::paint_segmentation::paint_variant_region_id;
 
@@ -195,6 +194,45 @@ impl std::fmt::Display for RegionMappingError {
 
 impl std::error::Error for RegionMappingError {}
 
+/// Groups `(object_id, global_layer_index)` pairs into the deterministic top
+/// contributors required by `docs/04_host_scheduler.md` §RegionMapIR Memory
+/// Budget Contract.
+///
+/// `region_count` is the number of `RegionPlan` entries the object contributed;
+/// `layer_count` is the number of distinct layers those entries span (the
+/// [`TopContributor`] field docs' meaning). Ordering is region count
+/// descending, then layer count descending, then object id ascending, so the
+/// diagnostic does not depend on `HashMap` iteration order. The list is
+/// truncated to the five highest contributors.
+fn collect_top_contributors<I>(pairs: I) -> Vec<TopContributor>
+where
+    I: IntoIterator<Item = (String, u32)>,
+{
+    let mut by_object: HashMap<String, (usize, BTreeSet<u32>)> = HashMap::new();
+    for (object_id, layer_index) in pairs {
+        let (region_count, layers) = by_object.entry(object_id).or_default();
+        *region_count += 1;
+        layers.insert(layer_index);
+    }
+
+    let mut contributors: Vec<TopContributor> = by_object
+        .into_iter()
+        .map(|(object_id, (region_count, layers))| TopContributor {
+            object_id,
+            region_count,
+            layer_count: layers.len(),
+        })
+        .collect();
+    contributors.sort_by(|a, b| {
+        b.region_count
+            .cmp(&a.region_count)
+            .then_with(|| b.layer_count.cmp(&a.layer_count))
+            .then_with(|| a.object_id.cmp(&b.object_id))
+    });
+    contributors.truncate(5);
+    contributors
+}
+
 /// Build the `CapExceeded` error for a map that would exceed `cap` at
 /// `next_entry_count` entries, naming the top contributing objects.
 ///
@@ -207,29 +245,11 @@ fn cap_exceeded(
     cap: usize,
     next_entry_count: usize,
 ) -> RegionMappingError {
-    let mut sorted: Vec<(String, usize)> = entries
-        .keys()
-        .fold(HashMap::<String, usize>::new(), |mut acc, k| {
-            *acc.entry(k.object_id.clone()).or_insert(0) += 1;
-            acc
-        })
-        .into_iter()
-        .collect();
-    sorted.sort_by_key(|b| std::cmp::Reverse(b.1));
-    let layer_count = entries
-        .keys()
-        .map(|k| k.global_layer_index)
-        .collect::<HashSet<_>>()
-        .len();
-    let top_contributors: Vec<TopContributor> = sorted
-        .into_iter()
-        .take(5)
-        .map(|(object_id, region_count)| TopContributor {
-            object_id,
-            region_count,
-            layer_count,
-        })
-        .collect();
+    let top_contributors = collect_top_contributors(
+        entries
+            .keys()
+            .map(|key| (key.object_id.clone(), key.global_layer_index)),
+    );
     RegionMappingError::CapExceeded {
         entry_count: next_entry_count,
         cap,
@@ -675,33 +695,21 @@ pub fn execute_region_mapping_inner(
     layer_range_authority: Option<RegionResolutionAuthority<'_>>,
 ) -> Result<RegionMapIR, RegionMappingError> {
     // --- Cap check with top-contributor diagnostics (docs/04 normative memory budget) ----
-    let mut entry_count = 0usize;
-    // Per-object region/layer counters for overflow diagnostics.
-    let mut region_counts: HashMap<String, usize> = HashMap::new();
-    let mut layer_counts: HashMap<String, usize> = HashMap::new();
-    for layer in &layer_plan.global_layers {
-        entry_count = entry_count.saturating_add(layer.active_regions.len());
-        for region in &layer.active_regions {
-            *region_counts.entry(region.object_id.clone()).or_insert(0) += 1;
-        }
-        layer_counts.insert(layer.index.to_string(), layer.active_regions.len());
-    }
+    let entry_count = layer_plan
+        .global_layers
+        .iter()
+        .fold(0usize, |total, layer| {
+            total.saturating_add(layer.active_regions.len())
+        });
     if entry_count > cap {
-        // Build top contributors: sort objects by region_count descending, take top 5.
-        let mut sorted: Vec<(String, usize)> = region_counts.into_iter().collect();
-        sorted.sort_by_key(|b| std::cmp::Reverse(b.1));
-        let top_contributors: Vec<TopContributor> = sorted
-            .into_iter()
-            .take(5)
-            .map(|(object_id, region_count)| {
-                let layer_count = layer_counts.len();
-                TopContributor {
-                    object_id,
-                    region_count,
-                    layer_count,
-                }
-            })
-            .collect();
+        let top_contributors =
+            collect_top_contributors(layer_plan.global_layers.iter().flat_map(|layer| {
+                let layer_index = layer.index;
+                layer
+                    .active_regions
+                    .iter()
+                    .map(move |region| (region.object_id.clone(), layer_index))
+            }));
         let remediation = "reduce region granularity, raise cap, or split job".to_string();
         return Err(RegionMappingError::CapExceeded {
             entry_count,

@@ -4,7 +4,9 @@
 use crate::common::seed::seed_slice_ir;
 use crate::common::*;
 use slicer_ir::{GlobalLayer, LayerCollectionIR, LayerStageError, MeshIR, RetractMode};
-use slicer_runtime::{Blackboard, CompiledStage, ExecutionPlan, GCodeEmitter, LayerStageRunner};
+use slicer_runtime::{
+    Blackboard, CompiledStage, ExecutionPlan, GCodeEmitter, LayerArena, LayerStageRunner,
+};
 use slicer_sdk::test_support::fixtures::extrusion_path3d_base;
 use slicer_wasm_host::{CompiledModuleLive, LayerStageInput, WasmRuntimeDispatcher};
 use std::collections::{BTreeMap, HashMap};
@@ -272,6 +274,35 @@ fn path_optimization_deterministic_across_repeated_runs() {
     }
     assert_eq!(results[0], results[1]);
     assert_eq!(results[1], results[2]);
+
+    // The compared collection must carry a real entity sequence, and the
+    // path-optimization stage must leave that sequence covering the three
+    // seeded perimeter regions (`with_count(3)` -> obj-0/0, obj-1/1, obj-2/2).
+    let ordered = &results[0][0].ordered_entities;
+    assert!(
+        !ordered.is_empty(),
+        "path-optimization left an empty ordered-entity sequence"
+    );
+    let mut identities: Vec<(String, u64)> = ordered
+        .iter()
+        .map(|entity| {
+            (
+                entity.region_key.object_id.clone(),
+                entity.region_key.region_id,
+            )
+        })
+        .collect();
+    identities.sort();
+    identities.dedup();
+    assert_eq!(
+        identities,
+        vec![
+            ("obj-0".to_string(), 0u64),
+            ("obj-1".to_string(), 1u64),
+            ("obj-2".to_string(), 2u64),
+        ],
+        "ordered entities must cover all three seeded perimeter regions"
+    );
 }
 
 #[test]
@@ -744,17 +775,52 @@ const PATH_OPT_DEFAULT_PATH: &str = concat!(
     "/../../modules/core-modules/path-optimization-default/path-optimization-default.wasm"
 );
 
-/// Ported verbatim from the original `dispatch_tdd.rs`: load the canonical
-/// `path-optimization-default.wasm` component, returning `None` (so the
-/// caller skips) when the artifact is missing.
-fn load_path_optimization_default(
-    _engine: &slicer_runtime::WasmEngine,
-) -> Option<Arc<slicer_runtime::WasmComponent>> {
+/// Load the canonical `path-optimization-default.wasm` component. A missing
+/// artifact is a build defect, never a reason to skip the dispatch.
+fn load_path_optimization_default() -> Arc<slicer_runtime::WasmComponent> {
     let path = std::path::Path::new(PATH_OPT_DEFAULT_PATH);
-    if !path.exists() {
-        return None;
-    }
-    Some(wasm_cache::compiled_component_at(path))
+    assert!(
+        path.is_file(),
+        "path-optimization-default.wasm missing at {}, run `cargo xtask build-guests`",
+        path.display()
+    );
+    wasm_cache::compiled_component_at(path)
+}
+
+/// Seed the inputs every `Layer::PathOptimization` dispatch in this file reads:
+/// a real `PerimeterIR` staged on the arena, plus a region-map authority whose
+/// `ResolvedConfig` carries `path_optimization_emit_layer_markers = true` (the
+/// value the real module emits a marker for). Returns the blackboard, the arena
+/// and the matching `GlobalLayer`.
+fn seeded_path_optimization_inputs(
+    perimeter: slicer_ir::PerimeterIR,
+) -> (Blackboard, LayerArena, GlobalLayer) {
+    let layer_index = perimeter.global_layer_index;
+    let layer_z = perimeter
+        .regions
+        .iter()
+        .flat_map(|region| region.walls.iter())
+        .find_map(|wall| wall.path.points.first().map(|point| point.z))
+        .expect("seeded perimeter must carry at least one wall point");
+
+    let mut config = slicer_ir::ResolvedConfig::default();
+    config.extensions.insert(
+        "path_optimization_emit_layer_markers".into(),
+        slicer_ir::ConfigValue::Bool(true),
+    );
+    let mut blackboard = Blackboard::new(Arc::new(MeshIR::default()), 0);
+    blackboard
+        .commit_region_map(Arc::new(perimeter_map(&perimeter, config)))
+        .expect("commit perimeter authority");
+    let mut arena = LayerArena::new();
+    arena.set_perimeter(perimeter).expect("seed perimeter");
+
+    let layer = GlobalLayer {
+        index: layer_index,
+        z: layer_z,
+        ..Default::default()
+    };
+    (blackboard, arena, layer)
 }
 
 /// Build a `TestModuleBundle` wrapping a caller-supplied component for the
@@ -832,31 +898,54 @@ fn bundle_with_component(
 
 #[test]
 fn path_optimization_receives_real_perimeter_regions() {
-    // PathOptimization does not commit to an arena slot; it should still
-    // consume perimeter-region data (this test proves no panic / error path
-    // and is verified by the dispatch succeeding when perimeter IR is staged).
-    let mut fx = dispatch_fixture::for_stage("Layer::PathOptimization")
-        .with_region_map(map_for_count(4))
-        .with_perimeter(
-            ir_builders::perimeter_ir::with_count(4)
-                .at_layer(0)
-                .walls(2)
-                .infill(0)
-                .build(),
-        )
-        .build();
-    let layer = GlobalLayer {
-        index: 0,
-        z: 0.2,
-        ..Default::default()
-    };
-
-    let r = fx.run_layer(&layer);
-    assert!(
-        r.is_ok(),
-        "path-optimization with real perimeter regions should succeed: {:?}",
-        r.err()
+    // The canonical module runs on the real per-layer path here, not the
+    // fixture stub: four committed perimeter regions with two wall loops each
+    // must reach the guest and surface in its layer marker as
+    // `regions=4 entities=8` (the guest sums one entity per wall loop).
+    let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&wasm_cache::shared_engine()));
+    let component = load_path_optimization_default();
+    let module = bundle_with_component(
+        "com.test.path-opt-regions",
+        "Layer::PathOptimization",
+        component,
     );
+    let (blackboard, mut arena, layer) = seeded_path_optimization_inputs(
+        ir_builders::perimeter_ir::with_count(4)
+            .at_layer(0)
+            .walls(2)
+            .infill(0)
+            .build(),
+    );
+
+    crate::common::run_layer_and_commit_with_bundle(
+        &dispatcher,
+        "Layer::PathOptimization",
+        &layer,
+        &module,
+        &blackboard,
+        &mut arena,
+    )
+    .expect("path-optimization dispatch over four real perimeter regions");
+
+    let annotations = arena.take_deferred_annotations();
+    assert_eq!(
+        annotations.len(),
+        1,
+        "exactly one path-optimization marker expected, got {annotations:?}"
+    );
+    match &annotations[0].kind {
+        slicer_ir::LayerAnnotationKind::Comment(text) => {
+            assert!(
+                text.contains("regions=4"),
+                "expected 'regions=4' (four committed perimeter regions) in annotation text, got: {text}"
+            );
+            assert!(
+                text.contains("entities=8"),
+                "expected 'entities=8' (four regions x two wall loops) in annotation text, got: {text}"
+            );
+        }
+        other => panic!("expected Comment annotation, got {other:?}"),
+    }
 }
 
 /// End-to-end guard: the canonical `Layer::PathOptimization` module
@@ -870,119 +959,24 @@ fn path_optimization_receives_real_perimeter_regions() {
 /// observed 239-marker count on the real Benchy run).
 #[test]
 fn path_optimization_dispatch_emits_per_layer_marker() {
-    use slicer_runtime::{Blackboard, LayerArena};
-
-    let engine = wasm_cache::shared_engine();
-    let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&engine));
-    let component = match load_path_optimization_default(&engine) {
-        Some(c) => c,
-        None => {
-            eprintln!("SKIP: path-optimization-default.wasm missing");
-            return;
-        }
-    };
+    let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&wasm_cache::shared_engine()));
+    let component = load_path_optimization_default();
     let module = bundle_with_component(
         "com.test.path-opt-dispatch",
         "Layer::PathOptimization",
         component,
     );
 
-    // Pre-seed the arena with a perimeter commit so the guest sees a
-    // non-empty region list (region_count=1, entity_count=1 on the
-    // guest side). A PerimeterRegion with one wall loop.
-    let mut blackboard = Blackboard::new(Arc::new(MeshIR::default()), 0);
-    let mut arena = LayerArena::new();
-    // exhaustive: this fixture specifies the exact wall geometry serialized to the guest.
-    let wall = slicer_ir::WallLoop {
-        perimeter_index: 0,
-        loop_type: slicer_ir::LoopType::Outer,
-        path: slicer_ir::ExtrusionPath3D {
-            points: vec![
-                // exhaustive: fixture preserves explicit point metadata
-                slicer_ir::Point3WithWidth {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 0.2,
-                    width: 0.4,
-                    flow_factor: 1.0,
-                    overhang_quartile: None,
-                    dist_to_top_mm: 0.0,
-                    overhang_distance_mm: None,
-                },
-                // exhaustive: fixture preserves explicit point metadata
-                slicer_ir::Point3WithWidth {
-                    x: 1.0,
-                    y: 0.0,
-                    z: 0.2,
-                    width: 0.4,
-                    flow_factor: 1.0,
-                    overhang_quartile: None,
-                    dist_to_top_mm: 0.0,
-                    overhang_distance_mm: None,
-                },
-                // exhaustive: fixture preserves explicit point metadata
-                slicer_ir::Point3WithWidth {
-                    x: 0.0,
-                    y: 1.0,
-                    z: 0.2,
-                    width: 0.4,
-                    flow_factor: 1.0,
-                    overhang_quartile: None,
-                    dist_to_top_mm: 0.0,
-                    overhang_distance_mm: None,
-                },
-            ],
-            ..extrusion_path3d_base(slicer_ir::ExtrusionRole::OuterWall)
-        },
-        width_profile: slicer_ir::WidthProfile {
-            widths: vec![0.4; 3],
-        },
-        feature_flags: vec![
-            // exhaustive: fixture preserves all wall feature flags
-            slicer_ir::WallFeatureFlags {
-            tool_index: None,
-                fuzzy_skin: false,
-                is_bridge: false,
-                is_thin_wall: false,
-                skip_ironing: false,
-                custom: HashMap::new(),
-            };
-            3
-        ],
-        boundary_type: slicer_ir::WallBoundaryType::ExteriorSurface,
-    };
-    let perim = slicer_ir::PerimeterIR {
-        global_layer_index: 7,
-        regions: vec![
-            // exhaustive: fixture preserves all perimeter-region metadata
-            slicer_ir::PerimeterRegion {
-                variant_chain: Vec::new(),
-                object_id: "obj".into(),
-                region_id: 0,
-                walls: vec![wall],
-                seam_candidates: Vec::new(),
-                infill_areas: Vec::new(),
-                resolved_seam: None,
-            },
-        ],
-        ..Default::default()
-    };
-    let mut config = slicer_ir::ResolvedConfig::default();
-    config.extensions.insert(
-        "path_optimization_emit_layer_markers".into(),
-        slicer_ir::ConfigValue::Bool(true),
+    // Pre-seed the arena with a real perimeter commit so the guest sees a
+    // non-empty region list (region_count=1, entity_count=1 on the guest
+    // side). One PerimeterRegion carrying one wall loop.
+    let (blackboard, mut arena, layer) = seeded_path_optimization_inputs(
+        ir_builders::perimeter_ir::with_count(1)
+            .at_layer(7)
+            .walls(1)
+            .infill(0)
+            .build(),
     );
-    blackboard
-        .commit_region_map(Arc::new(perimeter_map(&perim, config)))
-        .expect("commit perimeter authority");
-    arena.set_perimeter(perim).expect("seed perimeter");
-
-    let layer = slicer_ir::GlobalLayer {
-        index: 7,
-        z: 1.4,
-
-        ..Default::default()
-    };
 
     crate::common::run_layer_and_commit_with_bundle(
         &dispatcher,
@@ -1000,8 +994,7 @@ fn path_optimization_dispatch_emits_per_layer_marker() {
     assert_eq!(
         annotations.len(),
         1,
-        "exactly one path-optimization marker expected, got {}",
-        annotations.len()
+        "exactly one path-optimization marker expected, got {annotations:?}"
     );
     match &annotations[0].kind {
         slicer_ir::LayerAnnotationKind::Comment(text) => {
@@ -1022,28 +1015,12 @@ fn path_optimization_dispatch_emits_per_layer_marker() {
     }
 }
 
-/// Two back-to-back dispatches with the same arena seed produce
+/// Two back-to-back dispatches over the same seeded perimeter produce
 /// byte-identical annotation output.
 #[test]
 fn path_optimization_dispatch_is_deterministic() {
-    use slicer_runtime::{Blackboard, LayerArena};
-
-    let engine = wasm_cache::shared_engine();
-    let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&engine));
-    let component = match load_path_optimization_default(&engine) {
-        Some(c) => c,
-        None => {
-            eprintln!("SKIP: path-optimization-default.wasm missing");
-            return;
-        }
-    };
-    let layer = slicer_ir::GlobalLayer {
-        index: 3,
-        z: 0.6,
-
-        ..Default::default()
-    };
-    let blackboard = Blackboard::new(Arc::new(MeshIR::default()), 0);
+    let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&wasm_cache::shared_engine()));
+    let component = load_path_optimization_default();
 
     let run_once = || -> Vec<slicer_ir::LayerAnnotation> {
         let module = bundle_with_component(
@@ -1051,7 +1028,13 @@ fn path_optimization_dispatch_is_deterministic() {
             "Layer::PathOptimization",
             Arc::clone(&component),
         );
-        let mut arena = LayerArena::new();
+        let (blackboard, mut arena, layer) = seeded_path_optimization_inputs(
+            ir_builders::perimeter_ir::with_count(1)
+                .at_layer(3)
+                .walls(1)
+                .infill(0)
+                .build(),
+        );
         crate::common::run_layer_and_commit_with_bundle(
             &dispatcher,
             "Layer::PathOptimization",
@@ -1060,14 +1043,15 @@ fn path_optimization_dispatch_is_deterministic() {
             &blackboard,
             &mut arena,
         )
-        .unwrap();
+        .expect("path-optimization dispatch over the seeded perimeter");
         arena.take_deferred_annotations()
     };
     let a = run_once();
     let b = run_once();
-    assert_eq!(a.len(), b.len());
-    for (x, y) in a.iter().zip(b.iter()) {
-        assert_eq!(x.after_entity_index, y.after_entity_index);
-        assert_eq!(format!("{:?}", x.kind), format!("{:?}", y.kind));
-    }
+    assert_eq!(
+        a.len(),
+        1,
+        "the seeded dispatch must emit exactly one marker, got {a:?}"
+    );
+    assert_eq!(a, b);
 }

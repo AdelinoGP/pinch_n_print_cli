@@ -261,13 +261,43 @@ fn two_overhangs(object_id: &str) -> MeshObjectView {
     }
 }
 
+fn planner_config_classic_full_with(
+    enabled: bool,
+    branch_diameter: f64,
+    branch_angle_deg: f64,
+    extra: &[(&str, ConfigValue)],
+) -> ConfigView {
+    let mut with_style = extra.to_vec();
+    with_style.push(("support_style", ConfigValue::String("tree_strong".into())));
+    planner_config_full_with(enabled, branch_diameter, branch_angle_deg, &with_style)
+}
+
 fn run_planner(
     enabled: bool,
     object: MeshObjectView,
     geometry: SupportGeometryView,
 ) -> SupportGeometryOutput {
-    let planner = tree_support_planner::SupportPlanner::from_config(&planner_config(enabled))
-        .expect("from_config");
+    run_planner_with_config(planner_config(enabled), object, geometry)
+}
+
+fn run_planner_classic(
+    enabled: bool,
+    object: MeshObjectView,
+    geometry: SupportGeometryView,
+) -> SupportGeometryOutput {
+    run_planner_with_config(
+        planner_config_classic_full_with(enabled, 5.0, 45.0, &[]),
+        object,
+        geometry,
+    )
+}
+
+fn run_planner_with_config(
+    config: ConfigView,
+    object: MeshObjectView,
+    geometry: SupportGeometryView,
+) -> SupportGeometryOutput {
+    let planner = tree_support_planner::SupportPlanner::from_config(&config).expect("from_config");
     let mut output = SupportGeometryOutput::new();
     planner
         .run_support_geometry_with_analysis(
@@ -291,21 +321,19 @@ fn run_planner_with_analysis(
     object: MeshObjectView,
     analysis: SupportAnalysisView,
 ) -> SupportGeometryOutput {
-    let planner = tree_support_planner::SupportPlanner::from_config(&planner_config(enabled))
-        .expect("from_config");
-    let mut output = SupportGeometryOutput::new();
-    planner
-        .run_support_geometry_with_analysis(
-            &[object.clone()],
-            &layer_plan(),
-            &regions(&object.object_id),
-            &analysis,
-            &SupportGeometryView::default(),
-            &mut output,
-            &ConfigView::new(),
-        )
-        .expect("run_support_geometry_with_analysis");
-    output
+    run_planner_with_analysis_config(planner_config(enabled), object, analysis)
+}
+
+fn run_planner_with_analysis_classic(
+    enabled: bool,
+    object: MeshObjectView,
+    analysis: SupportAnalysisView,
+) -> SupportGeometryOutput {
+    run_planner_with_analysis_config(
+        planner_config_classic_full_with(enabled, 5.0, 45.0, &[]),
+        object,
+        analysis,
+    )
 }
 
 fn run_planner_with_analysis_and_diameter(
@@ -314,11 +342,32 @@ fn run_planner_with_analysis_and_diameter(
     analysis: SupportAnalysisView,
     branch_diameter: f64,
 ) -> SupportGeometryOutput {
-    let planner = tree_support_planner::SupportPlanner::from_config(&planner_config_with_diameter(
-        enabled,
-        branch_diameter,
-    ))
-    .expect("from_config");
+    run_planner_with_analysis_config(
+        planner_config_with_diameter(enabled, branch_diameter),
+        object,
+        analysis,
+    )
+}
+
+fn run_planner_with_analysis_and_diameter_classic(
+    enabled: bool,
+    object: MeshObjectView,
+    analysis: SupportAnalysisView,
+    branch_diameter: f64,
+) -> SupportGeometryOutput {
+    run_planner_with_analysis_config(
+        planner_config_classic_full_with(enabled, branch_diameter, 45.0, &[]),
+        object,
+        analysis,
+    )
+}
+
+fn run_planner_with_analysis_config(
+    config: ConfigView,
+    object: MeshObjectView,
+    analysis: SupportAnalysisView,
+) -> SupportGeometryOutput {
+    let planner = tree_support_planner::SupportPlanner::from_config(&config).expect("from_config");
     let mut output = SupportGeometryOutput::new();
     planner
         .run_support_geometry_with_analysis(
@@ -419,7 +468,7 @@ fn distributed_contacts() {
         },
         holes: vec![],
     };
-    let output = run_planner_with_analysis_and_diameter(
+    let output = run_planner_with_analysis_and_diameter_classic(
         true,
         overhang("distributed", 0.0, 0.0, 4.0),
         SupportAnalysisView {
@@ -851,7 +900,7 @@ fn anchored_heights_and_termination() {
         },
         holes: vec![],
     };
-    let output = run_planner_with_analysis(
+    let output = run_planner_with_analysis_classic(
         true,
         overhang("anchored", 0.0, 0.0, 4.0),
         SupportAnalysisView {
@@ -1016,13 +1065,14 @@ fn enabled_independent_height_produces_free_floating_anchor_z() {
     };
     // The default planner already carries `independent_support_layer_height
     // = true`; state the pitch explicitly through the config.
-    let planner = tree_support_planner::SupportPlanner::from_config(&planner_config_full_with(
-        true,
-        5.0,
-        45.0,
-        &[("support_layer_height_mm", ConfigValue::Float(0.1))],
-    ))
-    .expect("from_config");
+    let planner =
+        tree_support_planner::SupportPlanner::from_config(&planner_config_classic_full_with(
+            true,
+            5.0,
+            45.0,
+            &[("support_layer_height_mm", ConfigValue::Float(0.1))],
+        ))
+        .expect("from_config");
     let mut output = SupportGeometryOutput::new();
     planner
         .run_support_geometry_with_analysis(
@@ -1129,13 +1179,14 @@ fn run_multi_layer_demand_on_plan(
         family_assignments: tree_assignments("coarse", &["0"]),
         ..Default::default()
     };
-    let planner = tree_support_planner::SupportPlanner::from_config(&planner_config_full_with(
-        true,
-        5.0,
-        45.0,
-        &[("support_layer_height_mm", ConfigValue::Float(pitch_mm))],
-    ))
-    .expect("from_config");
+    let planner =
+        tree_support_planner::SupportPlanner::from_config(&planner_config_classic_full_with(
+            true,
+            5.0,
+            45.0,
+            &[("support_layer_height_mm", ConfigValue::Float(pitch_mm))],
+        ))
+        .expect("from_config");
     let mut output = SupportGeometryOutput::new();
     let segmentation = RegionSegmentationView {
         entries: layer_plan
@@ -1356,17 +1407,18 @@ fn coarse_pitch_produces_free_floating_anchor_z() {
 
 fn run_near_distinct_interface_fixture() -> SupportGeometryOutput {
     let object = overhang("near-interface", 0.0, 0.0, 4.0);
-    let planner = tree_support_planner::SupportPlanner::from_config(&planner_config_full_with(
-        true,
-        5.0,
-        30.0,
-        &[
-            ("support_layer_height_mm", ConfigValue::Float(0.3)),
-            ("support_interface_top_layers", ConfigValue::Int(2)),
-            ("support_interface_bottom_layers", ConfigValue::Int(2)),
-        ],
-    ))
-    .unwrap();
+    let planner =
+        tree_support_planner::SupportPlanner::from_config(&planner_config_classic_full_with(
+            true,
+            5.0,
+            30.0,
+            &[
+                ("support_layer_height_mm", ConfigValue::Float(0.3)),
+                ("support_interface_top_layers", ConfigValue::Int(2)),
+                ("support_interface_bottom_layers", ConfigValue::Int(2)),
+            ],
+        ))
+        .unwrap();
     let mut near_plan = layer_plan();
     near_plan.layers[4].z = 1.1;
     near_plan.layers[5].z = 1.3999;
@@ -1392,17 +1444,18 @@ fn run_near_distinct_interface_fixture() -> SupportGeometryOutput {
 #[test]
 fn coarse_pitch_preserves_lone_interface_bracket() {
     let object = overhang("one-interface", 0.0, 0.0, 4.0);
-    let planner = tree_support_planner::SupportPlanner::from_config(&planner_config_full_with(
-        true,
-        5.0,
-        30.0,
-        &[
-            ("support_layer_height_mm", ConfigValue::Float(0.3)),
-            ("support_interface_top_layers", ConfigValue::Int(1)),
-            ("support_interface_bottom_layers", ConfigValue::Int(1)),
-        ],
-    ))
-    .unwrap();
+    let planner =
+        tree_support_planner::SupportPlanner::from_config(&planner_config_classic_full_with(
+            true,
+            5.0,
+            30.0,
+            &[
+                ("support_layer_height_mm", ConfigValue::Float(0.3)),
+                ("support_interface_top_layers", ConfigValue::Int(1)),
+                ("support_interface_bottom_layers", ConfigValue::Int(1)),
+            ],
+        ))
+        .unwrap();
     let mut output = SupportGeometryOutput::new();
     planner
         .run_support_geometry_with_analysis(
@@ -1735,13 +1788,14 @@ fn staggered_region_runs_do_not_pair_across_region_boundaries() {
             .collect(),
         region_support_configs: vec![],
     };
-    let planner = tree_support_planner::SupportPlanner::from_config(&planner_config_full_with(
-        true,
-        5.0,
-        45.0,
-        &[("support_layer_height_mm", ConfigValue::Float(0.2))],
-    ))
-    .unwrap();
+    let planner =
+        tree_support_planner::SupportPlanner::from_config(&planner_config_classic_full_with(
+            true,
+            5.0,
+            45.0,
+            &[("support_layer_height_mm", ConfigValue::Float(0.2))],
+        ))
+        .unwrap();
     let mut output = SupportGeometryOutput::new();
     planner
         .run_support_geometry_with_analysis(
@@ -1841,17 +1895,18 @@ fn coarse_same_region_sources_keep_geometry_and_membership() {
         family_assignments: tree_assignments(&object.object_id, &["0"]),
         ..Default::default()
     };
-    let planner = tree_support_planner::SupportPlanner::from_config(&planner_config_full_with(
-        true,
-        5.0,
-        45.0,
-        &[
-            ("support_layer_height_mm", ConfigValue::Float(0.3)),
-            ("support_interface_top_layers", ConfigValue::Int(1)),
-            ("support_interface_bottom_layers", ConfigValue::Int(1)),
-        ],
-    ))
-    .unwrap();
+    let planner =
+        tree_support_planner::SupportPlanner::from_config(&planner_config_classic_full_with(
+            true,
+            5.0,
+            45.0,
+            &[
+                ("support_layer_height_mm", ConfigValue::Float(0.3)),
+                ("support_interface_top_layers", ConfigValue::Int(1)),
+                ("support_interface_bottom_layers", ConfigValue::Int(1)),
+            ],
+        ))
+        .unwrap();
     let mut output = SupportGeometryOutput::new();
     planner
         .run_support_geometry_with_analysis(
@@ -1985,18 +2040,19 @@ fn run_mixed_source_tree_fixture() -> SupportGeometryOutput {
             })
             .collect(),
     };
-    let planner = tree_support_planner::SupportPlanner::from_config(&planner_config_full_with(
-        true,
-        5.0,
-        45.0,
-        &[
-            ("support_layer_height_mm", ConfigValue::Float(0.45)),
-            ("support_interface_top_layers", ConfigValue::Int(1)),
-            ("support_interface_bottom_layers", ConfigValue::Int(1)),
-            ("support_top_z_distance", ConfigValue::Float(0.0)),
-        ],
-    ))
-    .expect("from_config");
+    let planner =
+        tree_support_planner::SupportPlanner::from_config(&planner_config_classic_full_with(
+            true,
+            5.0,
+            45.0,
+            &[
+                ("support_layer_height_mm", ConfigValue::Float(0.45)),
+                ("support_interface_top_layers", ConfigValue::Int(1)),
+                ("support_interface_bottom_layers", ConfigValue::Int(1)),
+                ("support_top_z_distance", ConfigValue::Float(0.0)),
+            ],
+        ))
+        .expect("from_config");
     let mut output = SupportGeometryOutput::new();
     planner
         .run_support_geometry_with_analysis(
@@ -2055,13 +2111,14 @@ fn coarse_mixed_source_entry_rewrites_interface_geometry_to_body() {
 
 fn run_two_region_demand(pitch_mm: f64, distinct_grouping_brackets: bool) -> SupportGeometryOutput {
     let object = overhang("two-regions", 0.0, 0.0, 4.0);
-    let planner = tree_support_planner::SupportPlanner::from_config(&planner_config_full_with(
-        true,
-        5.0,
-        45.0,
-        &[("support_layer_height_mm", ConfigValue::Float(pitch_mm))],
-    ))
-    .expect("from_config");
+    let planner =
+        tree_support_planner::SupportPlanner::from_config(&planner_config_classic_full_with(
+            true,
+            5.0,
+            45.0,
+            &[("support_layer_height_mm", ConfigValue::Float(pitch_mm))],
+        ))
+        .expect("from_config");
     let segmentation = RegionSegmentationView {
         entries: (0..10)
             .map(|layer_index| RegionSegmentationViewEntry {
@@ -2342,7 +2399,7 @@ fn invalid_body_rejected() {
     blocking.contour.points[1].x = slicer_ir::mm_to_units(5.0);
     blocking.contour.points[2].x = slicer_ir::mm_to_units(5.0);
     let radius = tapered_radius(20.0, 1.0, 100, 1.0);
-    let output = run_planner(
+    let output = run_planner_classic(
         true,
         overhang("invalid", 0.0, 0.0, 4.0),
         SupportGeometryView {
@@ -3049,17 +3106,18 @@ fn coarse_epsilon_group_emits_one_row_per_region_identity() {
         family_assignments: tree_assignments(&object.object_id, &["0"]),
         ..Default::default()
     };
-    let planner = tree_support_planner::SupportPlanner::from_config(&planner_config_full_with(
-        true,
-        5.0,
-        45.0,
-        &[
-            ("support_layer_height_mm", ConfigValue::Float(0.0001)),
-            ("support_interface_top_layers", ConfigValue::Int(1)),
-            ("support_interface_bottom_layers", ConfigValue::Int(1)),
-        ],
-    ))
-    .unwrap();
+    let planner =
+        tree_support_planner::SupportPlanner::from_config(&planner_config_classic_full_with(
+            true,
+            5.0,
+            45.0,
+            &[
+                ("support_layer_height_mm", ConfigValue::Float(0.0001)),
+                ("support_interface_top_layers", ConfigValue::Int(1)),
+                ("support_interface_bottom_layers", ConfigValue::Int(1)),
+            ],
+        ))
+        .unwrap();
     let mut output = SupportGeometryOutput::new();
     planner
         .run_support_geometry_with_analysis(

@@ -1,17 +1,18 @@
 //! Production-boundary test for `harvest_seam_plan_ir_from`.
 //!
-//! The WIT `paint-value` variant does not currently include a `Custom` case,
-//! so a `Custom` value cannot cross the WIT boundary today. The marshal
-//! still has a defensive `Custom` match arm to guard against a future WIT
-//! change. This test asserts that:
+//! Despite the historical file name, no test here constructs a `Custom` paint
+//! value: the WIT `paint-value` variant the harvest consumes has no `custom`
+//! case. These tests assert that:
 //!  1. The marshal function is reachable from outside the crate (re-export
 //!     surface check), so production-boundary tests can exercise it.
 //!  2. A valid WIT-shaped `SeamPlanEntry` round-trips through the marshal
 //!     to a well-formed `SeamPlanIR` with the `variant_chain` field
 //!     preserved (the production path that AC-2 depends on).
 //!
-//! The IR-side `Custom`-rejection regression coverage lives in
-//! `crates/slicer-macros/tests/variant_chain_boundary_tdd.rs`.
+//! The guest-side rejection of `PaintValue::Custom` (a fatal module error on
+//! the WASM and native legs) is covered by
+//! `custom_paint_guest_output_fatal_tdd` in this test binary, and the rule
+//! itself by the unit tests in `crates/slicer-sdk/src/paint_wire.rs`.
 
 #![allow(missing_docs)]
 

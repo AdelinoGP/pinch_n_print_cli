@@ -14,6 +14,7 @@
 //! Per-Layer") — but the model/module load and slice PrePass are still
 //! whole-model work, so the fixture stays bounded regardless.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -395,6 +396,7 @@ fn selected_layers_bound_capture_retention() {
 
 // ─────────────────────────────── AC-4 ──────────────────────────────────────
 
+// test-quality: determinism pin — typed capture manifest images/executed_stage_ids
 #[test]
 fn typed_capture_is_deterministic() {
     let tmp = TempDir::new().expect("tempdir");
@@ -434,99 +436,43 @@ fn typed_capture_is_deterministic() {
 
 // ─────────────────────────────── AC-N1 ─────────────────────────────────────
 
-/// Extract the body of `fn_marker` (e.g. `"pub fn run_slice("`) up to the
-/// next top-level `fn ` — a best-effort single-function slice used to prove
-/// an ordinary pipeline entry point does not call into the typed-tap-capture
-/// API, without false-positiving on doc comments elsewhere in the file
-/// (e.g. `PrepassContext`'s doc comment legitimately names
-/// `execute_captured_stages` as the intended caller of the context it
-/// builds).
-fn function_body<'a>(text: &'a str, fn_marker: &str) -> &'a str {
-    let start = text
-        .find(fn_marker)
-        .unwrap_or_else(|| panic!("marker '{fn_marker}' not found in source"));
-    let rest = &text[start..];
-    // Brace-match from the function signature's opening `{` to its closing
-    // `}` — robust against whatever doc comments / items follow (unlike a
-    // "next `pub fn`" heuristic, which false-positives when a doc comment
-    // between this function and the next item mentions a forbidden symbol,
-    // e.g. `PrepassContext`'s doc naming `execute_captured_stages` as its
-    // intended caller).
-    let open = rest
-        .find('{')
-        .unwrap_or_else(|| panic!("no function body found for marker '{fn_marker}'"));
-    let mut depth = 0i32;
-    for (i, ch) in rest[open..].char_indices() {
-        match ch {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return &rest[..open + i + 1];
-                }
+/// Snapshot every path under `root`, relative to it — the bundle surface an
+/// ordinary slice must leave empty.
+fn snapshot_tree(root: &Path) -> BTreeSet<PathBuf> {
+    fn visit(path: &Path, root: &Path, paths: &mut BTreeSet<PathBuf>) {
+        for entry in fs::read_dir(path).expect("read snapshot directory") {
+            let entry = entry.expect("read snapshot entry");
+            let path = entry.path();
+            paths.insert(
+                path.strip_prefix(root)
+                    .expect("snapshot path under root")
+                    .to_path_buf(),
+            );
+            if path.is_dir() {
+                visit(&path, root, paths);
             }
-            _ => {}
         }
     }
-    panic!("unbalanced braces while scanning function body for marker '{fn_marker}'");
+
+    let mut paths = BTreeSet::new();
+    visit(root, root, &mut paths);
+    paths
 }
 
+/// Packet 158's AC-N1 boundary: an ordinary `pnp_cli slice` run produces a
+/// plain G-code file and no visual-debug artifact — no `manifest.json`, no
+/// `images/`, no `.png`.
+///
+/// This is deliberately a behavioural check, not a source-grep. The ordinary
+/// entry `run_slice` (`crates/slicer-runtime/src/run.rs`) shares
+/// `run_pipeline_until_preparation` with the capture path, and that shared
+/// callee is what reaches `execute_captured_stages_with_support_tools` —
+/// through `execute_preparation_visual_taps`, and only on the visual
+/// completion. Searching forwarder bodies for capture symbols therefore
+/// proves nothing about the branch that actually decides to capture. The
+/// observable contract is that no bundle or PNG is written.
 #[test]
 fn ordinary_slice_has_no_tap_capture() {
-    // Structural guarantee: ordinary slicing's real entry points
-    // (`run_slice`, and every `pipeline::run_pipeline*` orchestrator) never
-    // call the typed-tap-capture API, so ordinary `pnp_cli slice` pays no
-    // capture allocation/serialization/registration cost and produces no
-    // visual-debug manifest — the capture path is reachable only through
-    // `pnp_cli::visual_debug::run_visual_debug`'s `Model` source (which
-    // calls the *separate* `prepare_prepass_context` + `execute_captured_stages`
-    // pair, never touched by `run_slice`/`run_pipeline*`).
-    let runtime_src = workspace_root()
-        .join("crates")
-        .join("slicer-runtime")
-        .join("src");
-    let forbidden = ["execute_captured_stages", "CaptureRequest"];
-
-    let run_rs = fs::read_to_string(runtime_src.join("run.rs")).expect("read run.rs");
-    let run_slice_body = function_body(&run_rs, "pub fn run_slice(");
-    for symbol in forbidden {
-        assert!(
-            !run_slice_body.contains(symbol),
-            "run_slice must never reference typed-tap-capture symbol '{symbol}'"
-        );
-    }
-
-    let pipeline_rs =
-        fs::read_to_string(runtime_src.join("pipeline.rs")).expect("read pipeline.rs");
-    for marker in [
-        "pub fn run_pipeline(",
-        "pub fn run_pipeline_with_events(",
-        "pub fn run_pipeline_with_raw_config(",
-        "pub fn run_pipeline_with_instrumentation(",
-        "fn run_pipeline_core(",
-    ] {
-        let body = function_body(&pipeline_rs, marker);
-        for symbol in forbidden {
-            assert!(
-                !body.contains(symbol),
-                "{marker} must never reference typed-tap-capture symbol '{symbol}'"
-            );
-        }
-    }
-
-    let layer_executor_rs =
-        fs::read_to_string(runtime_src.join("layer_executor.rs")).expect("read layer_executor.rs");
-    let single_layer_body = function_body(&layer_executor_rs, "fn execute_single_layer_inner(");
-    assert!(
-        !single_layer_body.contains("execute_captured_stages("),
-        "execute_single_layer_inner (the ordinary per-layer entry point) \
-         must never call execute_captured_stages"
-    );
-
-    // Behavioral corroboration: an ordinary slice of the same fixture still
-    // succeeds and produces a real, non-empty G-code artifact — the
-    // structural guarantee above did not come at the cost of breaking
-    // ordinary slicing.
     let tmp = TempDir::new().expect("tempdir");
     let gcode = tmp.path().join("out.gcode");
     let output = assert_cmd::Command::cargo_bin("pnp_cli")
@@ -546,8 +492,23 @@ fn ordinary_slice_has_no_tap_capture() {
         "ordinary slice must still succeed; stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+
+    // The whole temp dir is the assertion surface: anything the run creates
+    // (a manifest, an `images/` directory, a PNG) shows up here.
+    let created = snapshot_tree(tmp.path());
+    let expected: BTreeSet<PathBuf> = [PathBuf::from("out.gcode")].into_iter().collect();
+    assert_eq!(
+        created, expected,
+        "an ordinary slice must write only its G-code — no visual-debug \
+         manifest, image directory or PNG"
+    );
+
     let text = fs::read_to_string(&gcode).expect("gcode file must exist");
     assert!(!text.is_empty(), "ordinary slice must still produce G-code");
+    assert!(
+        text.contains(";LAYER_CHANGE"),
+        "ordinary slice must still emit layer changes"
+    );
 }
 
 // ─────────────────────────────── AC-N2 ─────────────────────────────────────

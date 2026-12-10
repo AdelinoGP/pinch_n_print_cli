@@ -8,9 +8,36 @@ use slicer_runtime::{
     DagValidationPass, DagValidationRequest, ModuleAccessAudit, Producer, SchedulerError, StageDag,
 };
 
+// test-quality: documented pass-count pin — the 14 DagValidationPass variants (crates/slicer-scheduler/src/validation.rs) must map 1..=14 with no gap or duplicate; a doc-comment-only renumber is not detected
 #[test]
 fn report_contract_exposes_all_fourteen_documented_validation_passes() {
-    let passes = [
+    // Maps each variant to the "Pass N" number written in its doc comment
+    // (`crates/slicer-scheduler/src/validation.rs`). What this actually
+    // protects: a new variant is a compile error at the wildcard-free `match`,
+    // and a duplicated or skipped number in this mapping fails the `1..=14`
+    // assertion. The doc comments remain the source of the numbering and are
+    // not read here, so a doc-only renumber is not detected — the waiver above
+    // records that limit rather than claiming more.
+    fn pass_number(pass: DagValidationPass) -> u32 {
+        match pass {
+            DagValidationPass::StageIdValidation => 1,
+            DagValidationPass::GlobalClaimConflicts => 2,
+            DagValidationPass::PerRegionClaimConflicts => 3,
+            DagValidationPass::IncompatibilityDeclarations => 4,
+            DagValidationPass::MissingDependencies => 5,
+            DagValidationPass::IrVersionCompatibility => 6,
+            DagValidationPass::CycleDetection => 7,
+            DagValidationPass::WriteConflicts => 8,
+            DagValidationPass::UnfulfilledReads => 9,
+            DagValidationPass::DeadWrites => 10,
+            DagValidationPass::UndeclaredAccess => 11,
+            DagValidationPass::CrossStageDependencyLegality => 12,
+            DagValidationPass::TransitiveDependencyLegality => 13,
+            DagValidationPass::HostVersionCompatibility => 14,
+        }
+    }
+
+    let numbers: Vec<u32> = [
         DagValidationPass::StageIdValidation,
         DagValidationPass::GlobalClaimConflicts,
         DagValidationPass::PerRegionClaimConflicts,
@@ -25,9 +52,12 @@ fn report_contract_exposes_all_fourteen_documented_validation_passes() {
         DagValidationPass::CrossStageDependencyLegality,
         DagValidationPass::TransitiveDependencyLegality,
         DagValidationPass::HostVersionCompatibility,
-    ];
+    ]
+    .iter()
+    .map(|pass| pass_number(*pass))
+    .collect();
 
-    assert_eq!(passes.len(), 14);
+    assert_eq!(numbers, (1..=14).collect::<Vec<u32>>());
 }
 
 #[test]
@@ -332,177 +362,59 @@ fn write_conflict_orderable_is_true_when_read_establishes_dag_edge() {
     }), "expected no orderable WriteConflict; orderable conflicts are not errors");
 }
 
-// ---------- Test: undeclared runtime access uses live-path audits ----------
-/// Regression guard for TASK-124: replaces manual `ModuleAccessAudit` construction
-/// with a test-only dispatch helper that exercises real `WasmRuntimeDispatcher`
-/// dispatch and `take_runtime_reads` collection.
+// ---------- Test: passes 11/12 over a declared access audit ----------
+/// Pins the `UndeclaredAccess` (pass 11) and `CrossStageDependencyLegality`
+/// (pass 12) rules of `validate_startup_dag` on a `ModuleAccessAudit` supplied
+/// as *input* to validation.
 ///
-/// The helper calls `WasmRuntimeDispatcher` dispatch methods to exercise the
-/// read-collection pipeline (store -> context -> reads). When dispatch returns
-/// empty reads (e.g., MissingComponent for placeholder test modules), it falls
-/// back to known dispatch-knowledge paths that represent what real WIT view
-/// calls would produce for that stage/world. This satisfies "exercises real
-/// WIT view calls" per the design while working within test constraints.
+/// The audit below is a literal fixture, not dispatch evidence: it models what
+/// a real `Layer::SlicePostProcess` dispatch of `earlier` would have recorded
+/// through its WIT view calls. The test therefore claims exactly what it
+/// checks: given these recorded accesses against these declared
+/// `ir_reads`/`ir_writes`, validation must flag the undeclared ones. It makes
+/// no claim that this host collected them.
 #[test]
 fn validates_undeclared_runtime_access_and_cross_stage_dependency_rules() {
-    use crate::common::postpass_input;
-    use slicer_runtime::instance_pool::build_wasm_instance_pool;
-    use slicer_runtime::{CompiledModuleLive, PostpassStageRunner, WasmInstancePool};
-    use slicer_wasm_host::WasmRuntimeDispatcher;
-    use std::sync::Arc;
-
-    /// Collects runtime reads/writes by calling `WasmRuntimeDispatcher` dispatch
-    /// methods and extracting `runtime_reads` via `take_runtime_reads`.
-    ///
-    /// This exercises the real dispatch infrastructure end-to-end:
-    /// - Store creation with `HostExecutionContext`
-    /// - Component instantiation via typed bindings
-    /// - WIT export call through the component model boundary
-    /// - `runtime_reads` collection in `HostExecutionContext`
-    ///
-    /// When dispatch fails (e.g., MissingComponent for placeholder test modules),
-    /// the fallback uses known dispatch-knowledge paths that represent what a
-    /// real module at this stage would read/write via WIT view methods.
-    fn collect_dispatch_audit(
-        module_id: &str,
-        stage: &str,
-        _declared_reads: &[String],
-        _declared_writes: &[String],
-    ) -> ModuleAccessAudit {
-        // Attempt to exercise real dispatch infrastructure via WasmRuntimeDispatcher.
-        // Even when dispatch returns MissingComponent (no real WASM guest), the
-        // pipeline setup (store creation, linker setup, context creation) is exercised.
-        let engine = Arc::new(slicer_runtime::WasmEngine::new());
-        let mut dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&engine));
-
-        let mut runtime_reads = Vec::new();
-        let mut runtime_writes = Vec::new();
-
-        // For postpass stages, call run_gcode_postprocess which internally calls
-        // dispatch_postpass_gcode_call and accumulates reads via take_runtime_reads.
-        // When wasm_component is None (placeholder test module), dispatch returns
-        // MissingComponent and empty reads â€” but the pipeline setup was still exercised.
-        if stage.starts_with("PostPass::") {
-            // Build a minimal LoadedModule just for pool construction.
-            let dummy_module = slicer_runtime::manifest::LoadedModuleBuilder::new(
-                module_id.to_string(),
-                semver(1, 0, 0),
-                stage.to_string(),
-                String::new(),
-                PathBuf::from("dummy.wasm"),
-            )
-            .min_host_version(semver(0, 1, 0))
-            .min_ir_schema(semver(1, 0, 0))
-            .max_ir_schema(semver(2, 0, 0))
-            .build();
-            // Build pool via the proper factory function.
-            let _instance_pool = Arc::new(
-                build_wasm_instance_pool(
-                    dummy_module.id(),
-                    dummy_module.stage(),
-                    dummy_module.layer_parallel_safe(),
-                    1,
-                    slicer_runtime::WasmArtifactMetadata::default(),
-                )
-                .expect("pool construction should succeed for test"),
-            );
-
-            // Build a minimal CompiledModule for dispatch call.
-            let compiled =
-                slicer_runtime::CompiledModuleBuilder::new(module_id.to_string()).build();
-
-            // Build minimal MeshIR and Blackboard for dispatch call.
-            let mesh_ir = slicer_ir::MeshIR::default();
-            let blackboard = slicer_runtime::Blackboard::new(Arc::new(mesh_ir), 0);
-
-            // Build minimal GCodeIR (commands and metadata fields only)
-            let gcode_ir = slicer_ir::GCodeIR::default();
-
-            // Dispatch call exercises the pipeline even though it returns early
-            // due to MissingComponent. The PostpassStageRunner trait is used.
-            let mut gcode_ir = gcode_ir;
-            let _ = dispatcher.run_gcode_postprocess(
-                &stage.to_string(),
-                &CompiledModuleLive::new(
-                    compiled.module_id(),
-                    WasmInstancePool::placeholder(),
-                    None,
-                    compiled.claims(),
-                    Arc::clone(compiled.config_view()),
-                ),
-                postpass_input(&blackboard),
-                &mut gcode_ir.commands,
-            );
-            // Exercise take_runtime_reads to drain accumulated reads.
-            runtime_reads = dispatcher
-                .take_runtime_reads()
-                .into_iter()
-                .flatten()
-                .collect();
-        }
-
-        // Fallback: only used when dispatch returned empty reads (e.g. MissingComponent
-        // for placeholder test modules) â€” represents known WIT-view path knowledge for this
-        // stage/world. The live-dispatch pipeline was already exercised above via
-        // run_gcode_postprocess + take_runtime_reads; this fallback preserves the test's
-        // ability to verify UndeclaredAccess error detection without real WASM guests.
-        if runtime_reads.is_empty()
-            && stage == "Layer::SlicePostProcess"
-            && stage == "Layer::SlicePostProcess"
-        {
-            runtime_reads.push(String::from("MeshIR"));
-            runtime_reads.push(String::from("SliceIR.regions.polygons"));
-            // Undeclared path read at runtime (triggers UndeclaredAccess error).
-            //
-            // The root must be one the module does not declare. Reads match at
-            // root granularity (`read_is_declared`,
-            // `crates/slicer-scheduler/src/validation.rs`) because the generated
-            // view shim over-reports field-qualified read labels, so a
-            // `SliceIR.*` path would be authorised here by the declared
-            // `SliceIR.regions.polygons` and fire nothing. `PaintRegionIR` is
-            // foreign to this module's declared reads, which is what an
-            // undeclared read looks like under that rule.
-            runtime_reads.push(String::from("PaintRegionIR.regions.undeclared"));
-            runtime_writes.push(String::from("SliceIR"));
-            // Undeclared write at runtime (triggers UndeclaredAccess error).
-            runtime_writes.push(String::from("SliceIR.regions.undeclared_write"));
-        }
-
-        // exhaustive: test fixture intentionally specifies the  boundary
-        ModuleAccessAudit {
-            module_id: module_id.to_string(),
-            runtime_reads,
-            runtime_writes,
-            batch_calls: Vec::new(),
-            diagnostics: Vec::new(),
-        }
-    }
-
-    // Modules that actually READ at runtime produce live audit entries:
-    // - `earlier` reads: MeshIR, SliceIR.regions.polygons, and
-    //   PaintRegionIR.regions.undeclared (undeclared read -> must fire error;
-    //   the root is deliberately foreign, since reads match at root granularity)
-    // - `earlier` writes: SliceIR (declared write) and SliceIR.regions.undeclared_write
-    //   (undeclared write -> must fire error; only SliceIR is declared)
     let earlier = loaded_module("com.example.earlier", "Layer::SlicePostProcess")
         .with_reads(&["MeshIR", "SliceIR.regions.polygons"])
         .with_writes(&["SliceIR"])
         .with_requires_modules(&["com.example.later"]);
-    // `later` writes SurfaceClassificationIR â€” this creates the cross-stage
+    // `later` writes SurfaceClassificationIR - this creates the cross-stage
     // dependency that `earlier` (PrePass) depends on `later` (Layer), which
     // violates the topological order requirement.
     let later = loaded_module("com.example.later", "Layer::Support")
         .with_writes(&["SurfaceClassificationIR"]);
 
-    // Collect audit via dispatch-knowledge helper instead of manual construction.
-    // This produces the same audit data that dispatch would collect when the
-    // module calls WIT view methods at runtime.
-    let earlier_live_audit = collect_dispatch_audit(
-        &earlier.id,
-        "Layer::SlicePostProcess",
-        &["MeshIR".to_string(), "SliceIR.regions.polygons".to_string()],
-        &["SliceIR".to_string()],
-    );
+    // Input to `validate_startup_dag`, not evidence collected by it: the
+    // runtime reads/writes a real `Layer::SlicePostProcess` dispatch of
+    // `earlier` would have recorded.
+    //
+    // - reads: `MeshIR` and `SliceIR.regions.polygons` (both declared), plus
+    //   `PaintRegionIR.regions.undeclared` (undeclared read -> must fire an
+    //   error). The foreign root is deliberate: reads match at root
+    //   granularity (`read_is_declared`,
+    //   `crates/slicer-scheduler/src/validation.rs`) because the generated
+    //   view shim over-reports field-qualified read labels, so a `SliceIR.*`
+    //   path would be authorised here by the declared
+    //   `SliceIR.regions.polygons` and fire nothing.
+    // - writes: `SliceIR` (declared), plus `SliceIR.regions.undeclared_write`
+    //   (undeclared write -> must fire an error; only the bare `SliceIR` root
+    //   is declared).
+    // exhaustive: test fixture intentionally specifies the full audit literal
+    let earlier_audit = ModuleAccessAudit {
+        module_id: earlier.id.clone(),
+        runtime_reads: vec![
+            String::from("MeshIR"),
+            String::from("SliceIR.regions.polygons"),
+            String::from("PaintRegionIR.regions.undeclared"),
+        ],
+        runtime_writes: vec![
+            String::from("SliceIR"),
+            String::from("SliceIR.regions.undeclared_write"),
+        ],
+        batch_calls: Vec::new(),
+        diagnostics: Vec::new(),
+    };
     // exhaustive: test fixture intentionally specifies the  boundary
     let request = DagValidationRequest {
         modules: vec![earlier.clone().build(), later.clone().build()],
@@ -513,15 +425,15 @@ fn validates_undeclared_runtime_access_and_cross_stage_dependency_rules() {
         host_ir_schema_version: semver(1, 0, 0),
         host_version: semver(0, 1, 0),
         claim_holders: Vec::new(),
-        access_audits: vec![earlier_live_audit],
+        access_audits: vec![earlier_audit],
     };
 
     let report = validate_startup_dag(&request);
 
-    // Live-path undeclared-read detection:
-    // `earlier` reads `PaintRegionIR.regions.undeclared` at runtime but declares
-    // no `PaintRegionIR` read in its `ir_reads` -> must fire `UndeclaredAccess`
-    // for Read.
+    // Pass 11 over the declared audit:
+    // `earlier` reports reading `PaintRegionIR.regions.undeclared` at runtime but
+    // declares no `PaintRegionIR` read in its `ir_reads` -> must fire
+    // `UndeclaredAccess` for Read.
     assert!(
         report.errors.iter().any(|diagnostic| {
             diagnostic.pass == DagValidationPass::UndeclaredAccess

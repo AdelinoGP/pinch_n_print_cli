@@ -737,22 +737,3 @@ mod guard_tests {
         );
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn noop_instrumentation_compiles_and_runs() {
-        let n = NoopInstrumentation;
-        n.on_phase_start(Phase::PrePass);
-        n.on_stage_start(&"s".to_string(), Some(0));
-        n.on_module_start(&"s".to_string(), Some(0), &"m".to_string());
-        n.on_module_end(&"s".to_string(), Some(0), &"m".to_string(), 0, 0);
-        n.on_layer_start(0, 0.2f32);
-        n.on_layer_end(0);
-        n.on_stage_end(&"s".to_string(), Some(0));
-        n.on_phase_end(Phase::PrePass);
-        n.record_edges(&"s".to_string(), TierKind::PerLayer, &[]);
-    }
-}

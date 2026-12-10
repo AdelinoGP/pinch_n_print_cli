@@ -68,6 +68,112 @@ fn origin(value: &Option<slicer_sdk::builders::RegionOrigin>) -> Option<OriginId
     })
 }
 
+/// The origin the wasm leg assigns to an untagged push made before any
+/// explicit origin, derived from the native request.
+///
+/// On the wasm leg the macro glue materializes every region view up front
+/// (`__slicer_adapt_slice_regions` / `__slicer_adapt_perimeter_regions` in
+/// `slicer-macros`), and every accessor it calls `touch_*`es the host's
+/// `current_slice_region` / `current_perimeter_region`. Each layer world
+/// adapts exactly one view list, so once the guest body runs, the host's
+/// fallback is the LAST region of that list (`effective_perimeter_origin`
+/// and the support builders' `explicit → current_slice_region` chain in
+/// `crates/slicer-wasm-host/src/host.rs`). The native leg has no transport
+/// to touch, so it reproduces that result from the request instead.
+///
+/// Stages whose world adapts `PerimeterRegionView`s resolve against
+/// `perimeter_regions`; every other layer stage adapts `SliceRegionView`s.
+pub fn native_untagged_origin_fallback(request: &NativeLayerRequest) -> Option<OriginId> {
+    match request.stage_export {
+        "Layer::PerimetersPostProcess" | "Layer::InfillPostProcess" | "Layer::PathOptimization" => {
+            request
+                .perimeter_regions
+                .as_ref()
+                .and_then(|regions| regions.last())
+                .map(|view| OriginId {
+                    object_id: view.object_id().clone(),
+                    region_id: *view.region_id(),
+                    variant_chain: view.variant_chain().to_vec(),
+                })
+        }
+        _ => request.regions.last().map(|view| OriginId {
+            object_id: view.object_id().clone(),
+            region_id: *view.region_id(),
+            variant_chain: view.variant_chain().to_vec(),
+        }),
+    }
+}
+
+/// Resolves untagged pushes exactly as the wasm leg's drain does.
+///
+/// The macro drain (`__slicer_drain_infill` / `_perimeter` / `_support`)
+/// replays pushes category by category and calls `set-current-origin` before
+/// every tagged one; the host keeps that explicit origin until the next call,
+/// so an untagged push inherits the most recent explicit origin in DRAIN order
+/// and falls back to the touched view (`fallback`) only before the first one.
+struct DrainOrigin {
+    explicit: Option<OriginId>,
+    fallback: Option<OriginId>,
+}
+
+impl DrainOrigin {
+    fn new(fallback: Option<OriginId>) -> Self {
+        Self {
+            explicit: None,
+            fallback,
+        }
+    }
+
+    fn resolve(&mut self, tag: &mut Option<OriginId>) {
+        match tag {
+            Some(origin) => self.explicit = Some(origin.clone()),
+            None => *tag = self.explicit.clone().or_else(|| self.fallback.clone()),
+        }
+    }
+
+    fn resolve_all(&mut self, tags: &mut [Option<OriginId>]) {
+        for tag in tags {
+            self.resolve(tag);
+        }
+    }
+}
+
+fn resolve_infill_origins(collected: &mut InfillOutputCollected, fallback: Option<OriginId>) {
+    let mut drain = DrainOrigin::new(fallback);
+    drain.resolve_all(&mut collected.sparse_path_origins);
+    drain.resolve_all(&mut collected.solid_path_origins);
+    drain.resolve_all(&mut collected.ironing_path_origins);
+    drain.resolve_all(&mut collected.raft_fill_origins);
+}
+
+fn resolve_perimeter_origins(collected: &mut PerimeterOutputCollected, fallback: Option<OriginId>) {
+    let mut drain = DrainOrigin::new(fallback);
+    drain.resolve_all(&mut collected.wall_loop_origins);
+    // The drain skips an empty `set_infill_areas` call entirely (no
+    // `set-current-origin`, no push), so it neither sets nor reads the origin.
+    for (areas, tag) in collected
+        .infill_areas
+        .iter()
+        .zip(collected.infill_areas_origins.iter_mut())
+    {
+        if !areas.is_empty() {
+            drain.resolve(tag);
+        }
+    }
+    drain.resolve_all(&mut collected.seam_candidate_origins);
+    drain.resolve_all(&mut collected.rotated_wall_loop_origins);
+    if collected.resolved_seam.is_some() {
+        drain.resolve(&mut collected.resolved_seam_origin);
+    }
+}
+
+fn resolve_support_origins(collected: &mut SupportOutputCollected, fallback: Option<OriginId>) {
+    let mut drain = DrainOrigin::new(fallback);
+    drain.resolve_all(&mut collected.support_path_origins);
+    drain.resolve_all(&mut collected.interface_path_origins);
+    drain.resolve_all(&mut collected.raft_path_origins);
+}
+
 fn native_paint_layers(
     paint_data: &slicer_ir::FacetPaintData,
 ) -> Vec<slicer_sdk::prepass_types::PaintLayerView> {
@@ -372,6 +478,48 @@ fn native_region_origin(
     }
 }
 
+fn normalize_host_paint_value(value: &slicer_ir::PaintValue) -> slicer_ir::PaintValue {
+    match value {
+        slicer_ir::PaintValue::Flag(v) => slicer_ir::PaintValue::Flag(*v),
+        slicer_ir::PaintValue::Scalar(v) => slicer_ir::PaintValue::Scalar(*v),
+        slicer_ir::PaintValue::ToolIndex(v) => slicer_ir::PaintValue::ToolIndex(*v),
+        slicer_ir::PaintValue::Custom(_) => slicer_ir::PaintValue::ToolIndex(0),
+    }
+}
+
+fn normalize_host_variant_chain(
+    chain: &[(String, slicer_ir::PaintValue)],
+) -> Vec<(String, slicer_ir::PaintValue)> {
+    chain
+        .iter()
+        .map(|(name, value)| (name.clone(), normalize_host_paint_value(value)))
+        .collect()
+}
+
+fn normalize_host_segment_annotations(
+    annotations: &std::collections::HashMap<
+        slicer_ir::PaintSemantic,
+        Vec<Vec<Option<slicer_ir::PaintValue>>>,
+    >,
+) -> std::collections::HashMap<slicer_ir::PaintSemantic, Vec<Vec<Option<slicer_ir::PaintValue>>>> {
+    annotations
+        .iter()
+        .map(|(semantic, polygons)| {
+            (
+                semantic.clone(),
+                polygons
+                    .iter()
+                    .map(|poly| {
+                        poly.iter()
+                            .map(|opt| opt.as_ref().map(normalize_host_paint_value))
+                            .collect()
+                    })
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
 fn native_slice_region_view(
     region: &slicer_ir::SlicedRegion,
     z: f32,
@@ -382,6 +530,12 @@ fn native_slice_region_view(
     prepared: Option<&slicer_ir::PreparedRegionData>,
 ) -> SliceRegionView {
     let mut view = SliceRegionView::from_ir(region, z, held_claims);
+    // Mirror the wasm host-to-guest boundary (`ir_to_wit_paint_value`):
+    // `PaintValue::Custom` has no WIT counterpart and becomes `ToolIndex(0)`.
+    view.set_variant_chain(normalize_host_variant_chain(&region.variant_chain));
+    view.set_segment_annotations(normalize_host_segment_annotations(
+        &region.segment_annotations,
+    ));
     view.set_needs_support(prepared.map_or_else(
         || view.derive_needs_support(input.surface_classification),
         |data| data.needs_support,
@@ -667,23 +821,7 @@ fn native_transport_infill_postprocess_regions(
             // The view's identity is the slice region's, never the donor's.
             rendered.set_object_id(region.object_id.clone());
             rendered.set_region_id(region.region_id);
-            rendered.set_variant_chain(
-                region
-                    .variant_chain
-                    .iter()
-                    .map(|(name, value)| {
-                        let value = match value {
-                            slicer_ir::PaintValue::Flag(v) => slicer_ir::PaintValue::Flag(*v),
-                            slicer_ir::PaintValue::Scalar(v) => slicer_ir::PaintValue::Scalar(*v),
-                            slicer_ir::PaintValue::ToolIndex(v) => {
-                                slicer_ir::PaintValue::ToolIndex(*v)
-                            }
-                            slicer_ir::PaintValue::Custom(_) => slicer_ir::PaintValue::ToolIndex(0),
-                        };
-                        (name.clone(), value)
-                    })
-                    .collect(),
-            );
+            rendered.set_variant_chain(normalize_host_variant_chain(&region.variant_chain));
             rendered.set_sparse_infill_area(region.sparse_infill_area.clone());
             rendered.set_top_solid_fill(region.top_solid_fill.clone());
             rendered.set_bottom_solid_fill(region.bottom_solid_fill.clone());
@@ -731,21 +869,7 @@ fn native_perimeter_view(region: &slicer_ir::PerimeterRegion) -> PerimeterRegion
         }
     }
     view.set_wall_loops(walls);
-    view.set_variant_chain(
-        region
-            .variant_chain
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.clone(),
-                    match value {
-                        slicer_ir::PaintValue::Custom(_) => slicer_ir::PaintValue::ToolIndex(0),
-                        value => value.clone(),
-                    },
-                )
-            })
-            .collect(),
-    );
+    view.set_variant_chain(normalize_host_variant_chain(&region.variant_chain));
     view.set_seam_candidates(
         region
             .seam_candidates
@@ -1088,13 +1212,18 @@ fn finish_native_layer_request(
     // tree-support-family, since packet 222 removed their plan-less fallback)
     // emitted nothing and `commit_native_layer_response` returned `Ok(None)`.
     if matches!(stage_export, "Layer::Infill" | "Layer::Support") {
-        paint = paint.with_support_plan(
-            input
-                .support_plan
-                .as_ref()
-                .map(std::sync::Arc::clone)
-                .unwrap_or_default(),
-        );
+        let plan = input
+            .support_plan
+            .as_ref()
+            .map(|plan| {
+                let mut normalized = (**plan).clone();
+                for entry in &mut normalized.entries {
+                    entry.variant_chain = normalize_host_variant_chain(&entry.variant_chain);
+                }
+                std::sync::Arc::new(normalized)
+            })
+            .unwrap_or_default();
+        paint = paint.with_support_plan(plan);
     }
     // `build_layer_support_glue` (crates/slicer-macros) attaches a SliceIR
     // rebuilt from the region views on the support stage only, so that
@@ -1103,7 +1232,13 @@ fn finish_native_layer_request(
     // wasm leg does not have.
     if stage_export == "Layer::Support" {
         if let Some(slice) = input.slice {
-            paint = paint.with_slice_ir(std::sync::Arc::new(slice.clone()));
+            let mut normalized = slice.clone();
+            for region in &mut normalized.regions {
+                region.variant_chain = normalize_host_variant_chain(&region.variant_chain);
+                region.segment_annotations =
+                    normalize_host_segment_annotations(&region.segment_annotations);
+            }
+            paint = paint.with_slice_ir(std::sync::Arc::new(normalized));
         }
     }
 
@@ -1130,7 +1265,17 @@ fn finish_native_layer_request(
         regions,
         perimeter_regions,
         paint: Some(paint),
-        prior_infill: input.infill.map(|infill| infill.regions.clone()),
+        prior_infill: input.infill.map(|infill| {
+            infill
+                .regions
+                .iter()
+                .map(|region| {
+                    let mut normalized = region.clone();
+                    normalized.variant_chain = normalize_host_variant_chain(&region.variant_chain);
+                    normalized
+                })
+                .collect()
+        }),
         config: config.clone(),
         stage_export,
         ordered_entities,
@@ -1212,21 +1357,7 @@ fn native_infill_postprocess_regions(
         // `Custom` paint value, so a WASM module observes `ToolIndex(0)`
         // (`ir_to_wit_paint_value` + the glue's reverse adapter); a native
         // module must not observe more.
-        view.set_variant_chain(
-            region
-                .variant_chain
-                .iter()
-                .map(|(name, value)| {
-                    let value = match value {
-                        slicer_ir::PaintValue::Flag(v) => slicer_ir::PaintValue::Flag(*v),
-                        slicer_ir::PaintValue::Scalar(v) => slicer_ir::PaintValue::Scalar(*v),
-                        slicer_ir::PaintValue::ToolIndex(v) => slicer_ir::PaintValue::ToolIndex(*v),
-                        slicer_ir::PaintValue::Custom(_) => slicer_ir::PaintValue::ToolIndex(0),
-                    };
-                    (name.clone(), value)
-                })
-                .collect(),
-        );
+        view.set_variant_chain(normalize_host_variant_chain(&region.variant_chain));
         view.set_sparse_infill_area(region.sparse_infill_area.clone());
         view.set_top_solid_fill(region.top_solid_fill.clone());
         view.set_bottom_solid_fill(region.bottom_solid_fill.clone());
@@ -1403,8 +1534,8 @@ pub fn support_analysis_view_from_ir(
                 global_layer_index: candidate.source.global_layer_index,
                 z_units: candidate.source.z_units,
                 // Full SOURCE origin: the exact ordered chain crosses the SDK
-                // boundary verbatim, never a pair-only sibling.
-                variant_chain: candidate.source.variant_chain.clone(),
+                // boundary with `Custom` normalized to `ToolIndex(0)` to match WASM.
+                variant_chain: normalize_host_variant_chain(&candidate.source.variant_chain),
                 enforced: candidate.enforced,
                 blocked: candidate.blocked,
             },
@@ -1441,7 +1572,7 @@ pub fn support_analysis_view_from_ir(
                     region_id: key.region_id.to_string(),
                     // The chain distinguishes sibling origins even though the
                     // polygons remain object-wide.
-                    variant_chain: key.variant_chain.clone(),
+                    variant_chain: normalize_host_variant_chain(&key.variant_chain),
                     polygons: polygons.clone(),
                 },
             )
@@ -1483,7 +1614,7 @@ pub fn support_analysis_view_from_ir(
                     region_id: key.region_id.to_string(),
                     // Keyed by `SupportSourceKey`: chain-differing regions get
                     // independent assignments, never a pair-only match.
-                    variant_chain: key.variant_chain.clone(),
+                    variant_chain: normalize_host_variant_chain(&key.variant_chain),
                     family_id: family_id.clone(),
                 }
             })
@@ -1602,7 +1733,7 @@ pub fn build_native_prepass_request(
                         .iter()
                         .map(|region| slicer_sdk::prepass_types::RegionSourceOrigin {
                             region_id: region.region_id.to_string(),
-                            variant_chain: region.variant_chain.clone(),
+                            variant_chain: normalize_host_variant_chain(&region.variant_chain),
                         })
                         .collect(),
                 }
@@ -1631,7 +1762,7 @@ pub fn build_native_prepass_request(
                     object_id: region.object_id.clone(),
                     layer_index: slice.global_layer_index,
                     region_id: region.region_id.to_string(),
-                    variant_chain: region.variant_chain.clone(),
+                    variant_chain: normalize_host_variant_chain(&region.variant_chain),
                     support_family,
                     support_type,
                 });
@@ -1662,7 +1793,7 @@ pub fn build_native_prepass_request(
                         global_support_layer_index: key.global_support_layer_index,
                         object_id: key.object_id.clone(),
                         region_id: key.region_id.to_string(),
-                        variant_chain: key.variant_chain.clone(),
+                        variant_chain: normalize_host_variant_chain(&key.variant_chain),
                         outlines: polygons.clone(),
                     },
                 )
@@ -1686,17 +1817,15 @@ pub fn build_native_prepass_request(
                                 global_layer_index: slice.global_layer_index,
                                 object_id: region.object_id.clone(),
                                 region_id: region.region_id.to_string(),
-                                variant_chain: region.variant_chain.clone(),
+                                variant_chain: normalize_host_variant_chain(&region.variant_chain),
                                 z: slice.z,
                                 height: region.effective_layer_height,
                                 ex_polygons: region.polygons.clone(),
-                                segment_annotations: region
-                                    .segment_annotations
-                                    .iter()
-                                    .map(|(semantic, polygons)| {
-                                        (semantic.clone(), polygons.clone())
-                                    })
-                                    .collect(),
+                                segment_annotations: normalize_host_segment_annotations(
+                                    &region.segment_annotations,
+                                )
+                                .into_iter()
+                                .collect(),
                                 scoring_width: 0.4,
                             }
                         })
@@ -1828,6 +1957,7 @@ pub fn commit_native_prepass_response_with_inputs(
                     z: proposal.z,
                     active_regions,
                     is_raft: proposal.is_raft,
+                    is_sync_layer: proposal.is_sync_layer,
                     ..Default::default()
                 });
             }
@@ -2135,10 +2265,18 @@ pub fn build_native_finalization_request(
 ) -> NativeFinalizationRequest {
     let _ = input;
     NativeFinalizationRequest {
+        // Region keys are shown as the WASM leg shows them: `Custom` paint
+        // values degrade to `ToolIndex(0)` (`finalization_region_key_ir_to_wit`).
         layers: layers
             .iter()
             .cloned()
-            .map(LayerCollectionView::new)
+            .map(|mut layer| {
+                for entity in &mut layer.ordered_entities {
+                    entity.region_key.variant_chain =
+                        normalize_host_variant_chain(&entity.region_key.variant_chain);
+                }
+                LayerCollectionView::new(layer)
+            })
             .collect(),
         config: (*module.config_view).clone(),
         stage_export,
@@ -2306,17 +2444,25 @@ pub fn commit_native_layer_response(
         layer_index,
         support_plan,
         None,
+        None,
     )
 }
 
 /// Commit with explicit call-local authored-coloring authority. The direct
 /// transport wrapper supplies no context and remains deny-by-default.
+///
+/// `untagged_fallback` is the origin the wasm leg would give an untagged push
+/// made before any explicit origin ([`native_untagged_origin_fallback`]).
+/// The dispatcher derives it from the request it just ran; the direct wrapper
+/// has no request and passes `None`, which leaves untagged pushes in the
+/// synthetic bucket exactly as a wasm call with no region views would.
 pub fn commit_native_layer_response_with_authored(
     response: &NativeLayerResponse,
     stage_export: &str,
     layer_index: u32,
     support_plan: Option<&SupportPlanIR>,
     authored: Option<&AuthoredColoringContext>,
+    untagged_fallback: Option<OriginId>,
 ) -> Result<Option<slicer_ir::LayerStageCommit>, String> {
     use slicer_ir::LayerStageCommit;
     match stage_export {
@@ -2324,7 +2470,8 @@ pub fn commit_native_layer_response_with_authored(
             let Some(builder) = response.infill.as_ref() else {
                 return Ok(None);
             };
-            let collected = collect_infill(builder);
+            let mut collected = collect_infill(builder);
+            resolve_infill_origins(&mut collected, untagged_fallback);
             // Keep this predicate identical to the wasm leg's (`raft_fill`
             // included): a raft-only output is NOT the empty case, so it must
             // fall through and commit its raft regions rather than be collapsed
@@ -2361,7 +2508,8 @@ pub fn commit_native_layer_response_with_authored(
             let Some(support) = response.support.as_ref() else {
                 return Ok(None);
             };
-            let collected = collect_support(&support.output);
+            let mut collected = collect_support(&support.output);
+            resolve_support_origins(&mut collected, untagged_fallback);
             let anchored_events = if let Some(collection) = support.collection.anchored_proposal() {
                 for entity in &collection.events {
                     crate::marshal::validate_anchored_entity_geometry(entity)?;
@@ -2393,7 +2541,8 @@ pub fn commit_native_layer_response_with_authored(
             let Some(support) = response.support.as_ref() else {
                 return Ok(None);
             };
-            let collected = collect_support(&support.output);
+            let mut collected = collect_support(&support.output);
+            resolve_support_origins(&mut collected, untagged_fallback);
             let anchored_events = if let Some(collection) = support.collection.anchored_proposal() {
                 for entity in &collection.events {
                     crate::marshal::validate_anchored_entity_geometry(entity)?;
@@ -2439,7 +2588,8 @@ pub fn commit_native_layer_response_with_authored(
             let Some(builder) = response.perimeters.as_ref() else {
                 return Ok(None);
             };
-            let collected = collect_perimeter(builder);
+            let mut collected = collect_perimeter(builder);
+            resolve_perimeter_origins(&mut collected, untagged_fallback);
             let any = !collected.wall_loops.is_empty()
                 || !collected.rotated_wall_loops.is_empty()
                 || !collected.infill_areas.is_empty()
@@ -2459,7 +2609,10 @@ pub fn commit_native_layer_response_with_authored(
             let Some(builder) = response.slice_postprocess.as_ref() else {
                 return Ok(None);
             };
-            if builder.polygon_updates().is_empty() && builder.path_z_updates().is_empty() {
+            if builder.polygon_updates().is_empty()
+                && builder.path_z_updates().is_empty()
+                && builder.segment_annotations_updates().is_empty()
+            {
                 return Ok(None);
             }
             let polygon_updates = builder
@@ -2496,9 +2649,25 @@ pub fn commit_native_layer_response_with_authored(
                     ))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
+            let segment_annotations_updates = builder
+                .segment_annotations_updates()
+                .iter()
+                .map(|(key, annotations)| {
+                    (
+                        slicer_ir::RegionKey {
+                            global_layer_index: layer_index,
+                            object_id: key.object_id.clone(),
+                            region_id: key.region_id,
+                            variant_chain: key.variant_chain.clone(),
+                        },
+                        annotations.clone(),
+                    )
+                })
+                .collect();
             Ok(Some(LayerStageCommit::SlicePostProcess {
                 polygon_updates,
                 path_z_updates,
+                segment_annotations_updates,
             }))
         }
         "Layer::PathOptimization" => {
@@ -2563,5 +2732,169 @@ pub fn commit_native_layer_response_with_authored(
         _ => Err(format!(
             "native layer response has no output commit for stage {stage_export}"
         )),
+    }
+}
+
+#[cfg(test)]
+mod untagged_origin_tests {
+    //! The native leg's mirror of the wasm drain's untagged-origin rules.
+    //! Expected origins are written out literally from the wasm-side rules
+    //! (`__slicer_drain_*` in `slicer-macros`, `effective_perimeter_origin` in
+    //! `crates/slicer-wasm-host/src/host.rs`), not recomputed by the helpers.
+    use super::*;
+
+    fn o(object_id: &str, region_id: u64) -> OriginId {
+        OriginId {
+            object_id: object_id.to_string(),
+            region_id,
+            variant_chain: Vec::new(),
+        }
+    }
+
+    fn slice_view(object_id: &str, region_id: u64) -> SliceRegionView {
+        let mut view = SliceRegionView::default();
+        view.set_object_id(object_id);
+        view.set_region_id(region_id);
+        view
+    }
+
+    fn perimeter_view(object_id: &str, region_id: u64) -> PerimeterRegionView {
+        let mut view = PerimeterRegionView::default();
+        view.set_object_id(object_id);
+        view.set_region_id(region_id);
+        view
+    }
+
+    fn request(stage_export: &'static str) -> NativeLayerRequest {
+        // exhaustive: every request slot is named so the stage-to-view mapping is explicit
+        NativeLayerRequest {
+            layer_index: 0,
+            regions: vec![slice_view("obj", 1), slice_view("obj", 2)],
+            perimeter_regions: Some(vec![perimeter_view("obj", 7), perimeter_view("obj", 8)]),
+            paint: None,
+            prior_infill: None,
+            config: slicer_ir::ConfigView::default(),
+            stage_export,
+            ordered_entities: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn fallback_is_the_last_view_of_the_list_the_stage_world_adapts() {
+        for stage in [
+            "Layer::SlicePostProcess",
+            "Layer::Perimeters",
+            "Layer::Infill",
+            "Layer::Support",
+            "Layer::SupportPostProcess",
+            "Layer::AnchoredEvents",
+        ] {
+            assert_eq!(
+                native_untagged_origin_fallback(&request(stage)),
+                Some(o("obj", 2)),
+                "{stage} adapts SliceRegionViews"
+            );
+        }
+        for stage in [
+            "Layer::PerimetersPostProcess",
+            "Layer::InfillPostProcess",
+            "Layer::PathOptimization",
+        ] {
+            assert_eq!(
+                native_untagged_origin_fallback(&request(stage)),
+                Some(o("obj", 8)),
+                "{stage} adapts PerimeterRegionViews"
+            );
+        }
+        let mut empty = request("Layer::Infill");
+        empty.regions.clear();
+        assert_eq!(native_untagged_origin_fallback(&empty), None);
+    }
+
+    #[test]
+    fn untagged_infill_push_inherits_the_last_explicit_origin_in_drain_order() {
+        // SDK push order: solid (untagged) then sparse (tagged). The wasm drain
+        // replays sparse BEFORE solid, so the untagged solid path inherits the
+        // sparse path's explicit origin, not the view fallback.
+        let mut collected = InfillOutputCollected {
+            sparse_path_origins: vec![Some(o("obj", 5))],
+            solid_path_origins: vec![None],
+            ironing_path_origins: vec![Some(o("obj", 6)), None],
+            raft_fill_origins: vec![None],
+            ..Default::default()
+        };
+        resolve_infill_origins(&mut collected, Some(o("obj", 9)));
+        assert_eq!(collected.sparse_path_origins, vec![Some(o("obj", 5))]);
+        assert_eq!(collected.solid_path_origins, vec![Some(o("obj", 5))]);
+        assert_eq!(
+            collected.ironing_path_origins,
+            vec![Some(o("obj", 6)), Some(o("obj", 6))]
+        );
+        assert_eq!(collected.raft_fill_origins, vec![Some(o("obj", 6))]);
+    }
+
+    #[test]
+    fn untagged_push_before_any_explicit_origin_takes_the_fallback() {
+        let mut collected = InfillOutputCollected {
+            sparse_path_origins: vec![None, Some(o("obj", 5)), None],
+            ..Default::default()
+        };
+        resolve_infill_origins(&mut collected, Some(o("obj", 9)));
+        assert_eq!(
+            collected.sparse_path_origins,
+            vec![Some(o("obj", 9)), Some(o("obj", 5)), Some(o("obj", 5))]
+        );
+
+        let mut no_views = InfillOutputCollected {
+            sparse_path_origins: vec![None],
+            ..Default::default()
+        };
+        resolve_infill_origins(&mut no_views, None);
+        assert_eq!(no_views.sparse_path_origins, vec![None]);
+    }
+
+    #[test]
+    fn perimeter_drain_skips_empty_infill_areas_and_orders_categories() {
+        let area = ir_to_wit_expolygons(&[slicer_ir::ExPolygon::default()]);
+        let mut collected = PerimeterOutputCollected {
+            wall_loop_origins: vec![None],
+            // An empty call is not drained: its tag is neither read nor set.
+            infill_areas: vec![Vec::new(), area.clone(), area],
+            infill_areas_origins: vec![Some(o("obj", 3)), None, Some(o("obj", 4))],
+            seam_candidate_origins: vec![None],
+            rotated_wall_loop_origins: vec![None],
+            resolved_seam: Some((
+                crate::host::Point3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                0,
+            )),
+            resolved_seam_origin: None,
+            ..Default::default()
+        };
+        resolve_perimeter_origins(&mut collected, Some(o("obj", 9)));
+        assert_eq!(collected.wall_loop_origins, vec![Some(o("obj", 9))]);
+        assert_eq!(
+            collected.infill_areas_origins,
+            vec![Some(o("obj", 3)), Some(o("obj", 9)), Some(o("obj", 4))]
+        );
+        assert_eq!(collected.seam_candidate_origins, vec![Some(o("obj", 4))]);
+        assert_eq!(collected.rotated_wall_loop_origins, vec![Some(o("obj", 4))]);
+        assert_eq!(collected.resolved_seam_origin, Some(o("obj", 4)));
+    }
+
+    #[test]
+    fn support_drain_orders_support_then_interface_then_raft() {
+        let mut collected = SupportOutputCollected {
+            support_path_origins: vec![None],
+            interface_path_origins: vec![Some(o("obj", 2))],
+            raft_path_origins: vec![None],
+            ..Default::default()
+        };
+        resolve_support_origins(&mut collected, Some(o("obj", 9)));
+        assert_eq!(collected.support_path_origins, vec![Some(o("obj", 9))]);
+        assert_eq!(collected.raft_path_origins, vec![Some(o("obj", 2))]);
     }
 }

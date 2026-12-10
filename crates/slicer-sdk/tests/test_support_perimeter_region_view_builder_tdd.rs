@@ -1,7 +1,11 @@
 //! TDD tests for PerimeterRegionViewBuilder producing PerimeterRegionView.
 
-use slicer_ir::{ExtrusionRole, LoopType, WallBoundaryType, WallLoop, WidthProfile};
-use slicer_sdk::test_support::fixtures::{rect_path, square_polygon, PerimeterRegionViewBuilder};
+use slicer_ir::{
+    ExtrusionRole, LoopType, Point3WithWidth, SeamReason, WallBoundaryType, WallLoop, WidthProfile,
+};
+use slicer_sdk::test_support::fixtures::{
+    rect_path, seam_candidate, square_polygon, PerimeterRegionViewBuilder,
+};
 
 #[test]
 fn default_builder_produces_valid_view() {
@@ -13,16 +17,12 @@ fn default_builder_produces_valid_view() {
 }
 
 #[test]
-fn builder_sets_object_id() {
+fn builder_sets_object_id_and_region_id() {
     let view = PerimeterRegionViewBuilder::new()
         .object_id("test-obj")
+        .region_id(42)
         .build();
     assert_eq!(view.object_id(), "test-obj");
-}
-
-#[test]
-fn builder_sets_region_id() {
-    let view = PerimeterRegionViewBuilder::new().region_id(42).build();
     assert_eq!(*view.region_id(), 42);
 }
 
@@ -216,6 +216,31 @@ fn perimeter_region_view_builder_new_fields_default_empty() {
     assert!(view.bridge_areas().is_empty());
     assert_eq!(view.tool_index(), 0);
     assert_eq!(view.wall_source_region_id(), None);
+}
+
+#[test]
+fn remaining_setters_round_trip_exact_values() {
+    // The two remaining setters are read back with exact equality against
+    // values that differ from the builder defaults, so a cross-wired setter
+    // cannot pass.
+    let raft = vec![square_polygon(1.0, 1.0, 4.0)];
+    let candidate = seam_candidate(
+        Point3WithWidth {
+            x: 1.0,
+            y: 2.0,
+            z: 0.3,
+            width: 0.45,
+            ..Default::default()
+        },
+        0.75,
+        SeamReason::Sharp,
+    );
+    let view = PerimeterRegionViewBuilder::new()
+        .raft_fill(raft.clone())
+        .add_seam_candidate(candidate.clone())
+        .build();
+    assert_eq!(view.raft_fill(), raft.as_slice());
+    assert_eq!(view.seam_candidates(), [candidate]);
 }
 
 #[test]

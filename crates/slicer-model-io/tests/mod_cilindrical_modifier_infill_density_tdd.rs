@@ -21,13 +21,7 @@ fn fixture_path() -> std::path::PathBuf {
 #[test]
 fn cube_cilindrical_modifier_loads_object_and_modifier_with_density_overrides() {
     let path = fixture_path();
-    if !path.exists() {
-        eprintln!(
-            "Skipping: cube_cilindrical_modifier.3mf not found at {:?}",
-            path
-        );
-        return;
-    }
+    assert!(path.exists(), "fixture missing: {}", path.display());
 
     let model = load_model(&path).expect("load cube_cilindrical_modifier.3mf");
 
@@ -70,13 +64,7 @@ fn cube_cilindrical_modifier_loads_object_and_modifier_with_density_overrides() 
 #[test]
 fn cube_cilindrical_modifier_object_carries_base_density_override() {
     let path = fixture_path();
-    if !path.exists() {
-        eprintln!(
-            "Skipping: cube_cilindrical_modifier.3mf not found at {:?}",
-            path
-        );
-        return;
-    }
+    assert!(path.exists(), "fixture missing: {}", path.display());
 
     let model = load_model(&path).expect("load cube_cilindrical_modifier.3mf");
     let obj = &model.objects[0];

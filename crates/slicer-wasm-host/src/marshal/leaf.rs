@@ -82,10 +82,11 @@ pub fn ir_to_wit_expolygons(eps: &[slicer_ir::ExPolygon]) -> Vec<ExPolygon> {
 // ── Paint leaf maps ────────────────────────────────────────────────────
 
 /// Convert slicer-ir PaintValue to WIT PaintValue.
-/// Note: `PaintValue::Custom` has no WIT counterpart in the output type
-/// (`PaintValue` in ir-types.wit has only flag/scalar/tool-index).
-/// Custom values are represented as ToolIndex(0) on the WIT output side;
-/// the lossless form is only available via PaintValueInput on the input path.
+/// This is the host-to-guest direction. `PaintValue::Custom` has no WIT
+/// counterpart (`paint-value` in ir-types.wit has only flag/scalar/tool-index)
+/// and is replaced with ToolIndex(0): an open follow-up, see
+/// `docs/02_ir_schemas.md`. Guest outputs are not converted here; a `Custom`
+/// value on one is a fatal error (`slicer_sdk::paint_wire`).
 pub fn ir_to_wit_paint_value(v: &slicer_ir::PaintValue) -> PaintValue {
     match v {
         slicer_ir::PaintValue::Flag(b) => PaintValue::Flag(*b),
@@ -470,6 +471,42 @@ pub fn convert_paint_value(v: &PaintValue) -> slicer_ir::PaintValue {
     }
 }
 
+/// Convert a WIT `PaintSemantic` to the slicer-ir `PaintSemantic`.
+pub fn convert_paint_semantic(s: &PaintSemantic) -> slicer_ir::PaintSemantic {
+    match s {
+        PaintSemantic::Material => slicer_ir::PaintSemantic::Material,
+        PaintSemantic::FuzzySkin => slicer_ir::PaintSemantic::FuzzySkin,
+        PaintSemantic::SupportEnforcer => slicer_ir::PaintSemantic::SupportEnforcer,
+        PaintSemantic::SupportBlocker => slicer_ir::PaintSemantic::SupportBlocker,
+        PaintSemantic::Custom(tag) => slicer_ir::PaintSemantic::Custom(tag.clone()),
+    }
+}
+
+/// Convert WIT segment-annotation entries (guest output) to the slicer-ir map.
+pub fn convert_segment_annotations(
+    entries: &[crate::host::SegmentAnnotationsEntry],
+) -> std::collections::HashMap<slicer_ir::PaintSemantic, Vec<Vec<Option<slicer_ir::PaintValue>>>> {
+    entries
+        .iter()
+        .map(|entry| {
+            (
+                convert_paint_semantic(&entry.semantic),
+                entry
+                    .polygons
+                    .iter()
+                    .map(|polygon| {
+                        polygon
+                            .values
+                            .iter()
+                            .map(|value| value.as_ref().map(convert_paint_value))
+                            .collect()
+                    })
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
 /// Convert a WIT `WallFeatureFlag` to a slicer-ir `WallFeatureFlags`.
 pub fn convert_wall_feature_flag(flag: &WallFeatureFlag) -> slicer_ir::WallFeatureFlags {
     use std::collections::HashMap;
@@ -535,22 +572,40 @@ pub fn convert_postpass_retract_mode(mode: &ppm::RetractMode) -> slicer_ir::Retr
 mod tests {
     use super::*;
 
-    /// Round-trip: IR→WIT→IR must recover PrimeTower and Skirt from their
-    /// Custom builtin tags.  This exercises `ir_to_wit_extrusion_role` (the
-    /// outbound converter) composed with `convert_extrusion_role` (the
-    /// inbound recovering converter).  Expected to PASS even before packet-115
-    /// fixes, because `convert_extrusion_role` already recovers these tags.
+    /// Round-trip: IR→WIT→IR must recover PrimeTower, Skirt, Brim and
+    /// InternalSolidInfill from their Custom builtin tags.  This exercises
+    /// `ir_to_wit_extrusion_role` (the outbound converter) composed with
+    /// `convert_extrusion_role` (the inbound recovering converter).
     #[test]
     fn extrusion_role_round_trip_recovers_builtin_roles() {
-        for role in [
-            slicer_ir::ExtrusionRole::PrimeTower,
-            slicer_ir::ExtrusionRole::Skirt,
+        for (role, tag) in [
+            (
+                slicer_ir::ExtrusionRole::PrimeTower,
+                BUILTIN_EXTRUSION_ROLE_PRIME_TOWER_TAG,
+            ),
+            (
+                slicer_ir::ExtrusionRole::Skirt,
+                BUILTIN_EXTRUSION_ROLE_SKIRT_TAG,
+            ),
+            (
+                slicer_ir::ExtrusionRole::Brim,
+                BUILTIN_EXTRUSION_ROLE_BRIM_TAG,
+            ),
             // RC4/G4: InternalSolidInfill has no dedicated WIT variant; it must
             // survive the boundary via its builtin Custom tag. A regression here
             // would silently turn internal solid shells into outer walls.
-            slicer_ir::ExtrusionRole::InternalSolidInfill,
+            (
+                slicer_ir::ExtrusionRole::InternalSolidInfill,
+                BUILTIN_EXTRUSION_ROLE_INTERNAL_SOLID_TAG,
+            ),
         ] {
             let wit = ir_to_wit_extrusion_role(&role);
+            assert!(
+                matches!(ir_to_wit_extrusion_role(&role), ExtrusionRole::Custom(ref t) if t == tag),
+                "IR role {:?} must map to Custom({:?})",
+                role,
+                tag
+            );
             let recovered = convert_extrusion_role(&wit);
             assert_eq!(
                 recovered, role,

@@ -64,7 +64,7 @@ crates/slicer-schema/wit/
     prepass-support-geometry/prepass-support-geometry.wit                    # package slicer:prepass-support-geometry@2.1.0
     postpass-gcode-postprocess/postpass-gcode-postprocess.wit          # package slicer:postpass-gcode-postprocess@1.0.0
     postpass-text-postprocess/postpass-text-postprocess.wit             # package slicer:postpass-text-postprocess@1.0.0
-    finalization-layer-finalization/finalization-layer-finalization.wit  # package slicer:finalization-layer-finalization@1.1.0
+    finalization-layer-finalization/finalization-layer-finalization.wit  # package slicer:finalization-layer-finalization@1.2.0
 ```
 
 **Host** consumption is defined in `crates/slicer-wasm-host/src/host.rs`. That file
@@ -335,6 +335,16 @@ The pre-edit `classic-perimeters.wasm` archive at
 loads through the typed ordinary path with preparation imports registered
 alongside the ordinary linker, without a preparation export or parameter.
 This archive is a pre-edit snapshot, never a freshly rebuilt replacement.
+
+**Amendment (2026-12-04).** The gitignored archive cannot exist on a clean
+checkout and its recorded SHA cannot be reproduced, so the remaining
+`preparation-test-fixtures` contract tests (`preparation_transport_tdd`) load a
+committed frozen plain-world component instead:
+`crates/slicer-wasm-host/tests/fixtures/plain-layer-perimeters.component.wasm`
+(SHA-256 `d2088da81d881973f7a35cf9a80bf12bc616feff5f3276d3a277d6c047b023e2`,
+receipt `plain-layer-perimeters.receipt.md` beside it). It is likewise never
+rebuilt into compatibility; `plain_artifact_and_stage_bindings` checks its
+digest.
 
 **Scope boundary:** controlled-fixture evidence only. Row 03 still owns
 production declaration parsing/validation and normalized host storage;
@@ -704,6 +714,20 @@ Notable records/methods worth surfacing (not obvious from the resource names):
   raft-plan read is threaded to consuming stages through the
   `support-query-view` resource instead.
 
+### Paint values on guest outputs (Normative)
+
+`variant paint-value` has no `custom` case, and is not widened. Every
+guest-to-host conversion of a `PaintValue::Custom` (`set-current-origin`,
+`region-key.variant-chain`, seam-plan and support-plan `variant-chain`,
+`wall-feature-flag.custom`) makes the stage export return
+`module-error { code: 12, fatal: true }`. Native (integrated) modules return the
+same error. `region-key` in that list is the `ir-handles` record. Two outputs are
+exceptions: the finalization world's local `region-key` has no `variant-chain`
+field, so the WASM glue silently drops the chain without an error (the native
+builder keeps it), and slice-postprocess segment-annotation updates are drained
+by neither leg. The rule, its two messages, and the open host-to-guest follow-up are
+in `docs/02_ir_schemas.md` § "`PaintValue::Custom` on module outputs".
+
 ### Infill output builder raft fill (Normative — packet 240b)
 
 `infill-output-builder` exposes the additive
@@ -968,6 +992,18 @@ emits the band from its declared `support_raft_layers` config key
 (`type = "int"`, default `0`). Full semantics: the "Raft substrate" section of
 `docs/02_ir_schemas.md`.
 
+### `PrePass::LayerPlanning` sync marker (Normative)
+
+`layer-proposal` also carries `is-sync-layer: bool`, harvested into
+`GlobalLayer.is_sync_layer` on **both** harvest legs (`harvest_layer_plan_ir_from`
+in `crates/slicer-wasm-host/src/marshal/in_.rs` and
+`commit_native_prepass_response_with_inputs` in
+`crates/slicer-wasm-host/src/marshal/native.rs`). The planner owns the flag:
+`com.core.layer-planner-default` sets it on mixed-height sync planes and never
+on raft-band layers. Semantics: docs/01 "Catch-Up Layer Semantics". The field
+was added without a package version bump, following the `is-raft-prefix`
+precedent; every guest rebuilds because the world changed.
+
 ### Support-plan output seam (Normative — Packet 119)
 
 The support-geometry stage package carries branch entries and one optional
@@ -1063,7 +1099,11 @@ is the idiomatic component-model spelling (cf. `wasi:cli/run@0.2.0#run`).
 ### `finalization-layer-finalization/finalization-layer-finalization.wit`
 
 **Source of truth:** `crates/slicer-schema/wit/deps/finalization-layer-finalization/finalization-layer-finalization.wit`
-(package `slicer:finalization-layer-finalization@1.1.0` — 1.0.0 → 1.1.0 added
+(package `slicer:finalization-layer-finalization@1.2.0` — 1.1.0 → 1.2.0 added
+`variant-chain` to the local `region-key`, with a local `paint-value` variant
+of the same cases as `ir-handles`' (before it the WASM glue dropped a painted
+entity's chain in both directions while the native builder kept it); 1.0.0 →
+1.1.0 added
 the `finalization-output-builder.push-annotation` relay, ticket 47: without it
 the WASM drain-back silently dropped `FinalizationOutputBuilder`'s
 `push_annotation`/`push_fan_speed` stream — part-cooling's `M106`/`M107` fan
@@ -1073,8 +1113,8 @@ leg's emitted G-code carried zero fan commands).
 Read `crates/slicer-schema/wit/deps/finalization-layer-finalization/finalization-layer-finalization.wit`
 for the exact field order, parameter names, and return types. The imported
 `layer-finalization-types` interface owns the read-only layer views and the
-mutation resource; its local `region-key` has three fields (`layer-index`,
-`object-id`, and `region-id`). `print-entity-view` carries the stable entity ID,
+mutation resource; its local `region-key` has four fields (`layer-index`,
+`object-id`, `region-id`, and the ordered `variant-chain`). `print-entity-view` carries the stable entity ID,
 path, role, explicit tool index, region key, and topology order. The mutation
 variant currently includes speed-factor, flow-factor, point-speed-factor, and
 path-point replacement cases.
@@ -1513,7 +1553,9 @@ Retraction mode is chosen **per retract**, not by a config key. A module calls
 honours it per command. `RetractMode::Gcode` (the default) emits standard
 `G1 E<n> F<speed>` retract/unretract moves; `RetractMode::Firmware` emits `G10`
 (retract) / `G11` (unretract). M207/M208 are intentionally never emitted
-regardless of mode. The enum is `RetractMode` in
+regardless of mode. The `speed` argument is mm/s at `Layer::PathOptimization`,
+where the emitter converts it to mm/min, and mm/min (the `F` value itself) at
+`PostPass::GCodePostProcess`. The enum is `RetractMode` in
 `crates/slicer-ir/src/slice_ir.rs`; emission is in
 `crates/slicer-gcode/src/serialize.rs`.
 

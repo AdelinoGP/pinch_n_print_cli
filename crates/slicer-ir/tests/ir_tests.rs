@@ -634,16 +634,11 @@ mod tests {
         test_serde_roundtrip!(SeamReason::Sharp);
     }
 
+    // test-quality: compile witness — sole compile check of the slicer_ir::BridgeRegionId / slicer_ir::OverhangRegionId root re-exports and their u64 alias shape
     #[test]
     fn test_types_ids() {
-        // Test ID types compile and can be used
-        let _obj_id: ObjectId = "uuid-string".to_string();
-        let _mod_id: ModifierId = "uuid-string".to_string();
-        let _module_id: ModuleId = "com.example.module".to_string();
-        let _surf_group_id: SurfaceGroupId = 42;
-        let _bridge_id: BridgeRegionId = 100;
-        let _overhang_id: OverhangRegionId = 200;
-        let _region_id: RegionId = 1;
+        let _bridge_id: BridgeRegionId = 100_u64;
+        let _overhang_id: OverhangRegionId = 200_u64;
     }
 
     #[test]
@@ -694,13 +689,6 @@ mod tests {
     fn support_type_rejects_pre_f19_tokens() {
         assert!(serde_json::from_str::<SupportType>("\"Traditional\"").is_err());
         assert!(serde_json::from_str::<SupportType>("\"Tree\"").is_err());
-    }
-
-    #[test]
-    fn test_infill_type() {
-        // This type should exist based on schema
-        // We'll verify it compiles and serde works
-        // test_serde_roundtrip!(InfillType::Grid);
     }
 }
 
@@ -805,35 +793,15 @@ fn typed_modifier_kind_mesh_ir_minor_contract() {
     assert_eq!(CURRENT_MESH_IR_SCHEMA_VERSION.patch, 0);
 }
 
-#[test]
-fn slice_ir_schema_version_is_one_one_zero() {
-    let slice = SliceIR {
-        schema_version: SemVer {
-            major: 1,
-            minor: 1,
-            patch: 0,
-        },
-        global_layer_index: 0,
-        z: 0.0,
-        regions: vec![],
-    };
-    assert_eq!(
-        (
-            slice.schema_version.major,
-            slice.schema_version.minor,
-            slice.schema_version.patch
-        ),
-        (1, 1, 0)
-    );
-}
-
 /// AC-10 (packet 36-rev1): bridge_detector_schema_versions_are_constant_sourced
 ///
 /// Asserts that:
 ///   (a) CURRENT_SURFACE_CLASSIFICATION_SCHEMA_VERSION == SemVer { 2, 0, 0 }
-///   (b) CURRENT_SLICE_IR_SCHEMA_VERSION == SemVer { 4, 9, 0 }
+///   (b) CURRENT_SLICE_IR_SCHEMA_VERSION == SemVer { 4, 10, 0 }
 ///   (c) SurfaceClassificationIR::default().schema_version == CURRENT_SURFACE_CLASSIFICATION_SCHEMA_VERSION
 ///   (d) SliceIR::default().schema_version == CURRENT_SLICE_IR_SCHEMA_VERSION
+///
+/// This is the crate's sole `CURRENT_SLICE_IR_SCHEMA_VERSION` literal pin; a schema bump edits only it.
 #[test]
 fn bridge_detector_schema_versions_are_constant_sourced() {
     // (a)

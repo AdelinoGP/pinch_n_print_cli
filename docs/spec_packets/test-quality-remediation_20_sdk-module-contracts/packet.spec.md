@@ -1,6 +1,6 @@
 ---
 packet: test-quality-remediation_20_sdk-module-contracts
-status: draft
+status: implemented
 backlog_source: docs/specs/test-quality-remediation-plan.md
 task_ids:
   - 'sdk/SDK (module-trait files)'

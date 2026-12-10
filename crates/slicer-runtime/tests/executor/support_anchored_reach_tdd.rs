@@ -31,7 +31,7 @@ fn dispatch() -> Result<Option<LayerStageCommit>, LayerStageError> {
     let path = PathBuf::from(SUPPORT_GUEST);
     assert!(
         path.exists(),
-        "support-anchored-reach-guest missing at {}; run build-test-guests first",
+        "support-anchored-reach-guest missing at {}; run `cargo xtask build-guests` first",
         path.display()
     );
     let bytes = std::fs::read(&path).expect("read support-anchored-reach-guest");

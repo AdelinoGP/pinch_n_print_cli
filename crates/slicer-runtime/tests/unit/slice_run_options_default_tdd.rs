@@ -22,13 +22,3 @@ fn default_is_a_quiet_empty_baseline() {
     assert!(!options.profile_verbose);
     assert!(!options.progress_events);
 }
-
-#[test]
-fn default_supports_field_remainder_initialization() {
-    let options = SliceRunOptions {
-        profile: true,
-        ..Default::default()
-    };
-
-    assert!(options.profile);
-}

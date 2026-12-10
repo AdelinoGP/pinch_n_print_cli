@@ -271,26 +271,6 @@ pub trait LayerModule: Sized {
 }
 
 // ============================================================================
-// Test 1: Macro can be applied to impl LayerModule for T block
-// ============================================================================
-
-pub struct TestModule1;
-
-#[slicer_module]
-impl LayerModule for TestModule1 {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
-        Ok(TestModule1)
-    }
-}
-
-#[test]
-fn test_01_macro_applies_to_layer_module_impl() {
-    let config = ConfigView::new();
-    let result = TestModule1::from_config(&config);
-    assert!(result.is_ok());
-}
-
-// ============================================================================
 // Test 2: Macro preserves the original impl block methods
 // ============================================================================
 
@@ -418,28 +398,6 @@ fn test_06_no_stage_method_detected_when_absent() {
 }
 
 // ============================================================================
-// Test 7: Generated code compiles successfully for valid impl
-// ============================================================================
-
-pub struct ValidModule {
-    value: i32,
-}
-
-#[slicer_module]
-impl LayerModule for ValidModule {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
-        Ok(ValidModule { value: 42 })
-    }
-}
-
-#[test]
-fn test_07_valid_impl_compiles_and_runs() {
-    let config = ConfigView::new();
-    let module = ValidModule::from_config(&config).unwrap();
-    assert_eq!(module.value, 42);
-}
-
-// ============================================================================
 // Test 8: Generated code preserves method signatures
 // ============================================================================
 
@@ -464,38 +422,6 @@ fn test_08_method_signatures_preserved() {
     assert_eq!(SignatureModule::__slicer_trait_name(), "LayerModule");
     let _ = module;
 }
-// ============================================================================
-// Test 9: Generated code handles Result return types correctly
-// ============================================================================
-
-#[derive(Debug)]
-pub struct ErrorHandlingModule;
-
-#[slicer_module]
-impl LayerModule for ErrorHandlingModule {
-    fn from_config(config: &ConfigView) -> Result<Self, ModuleError> {
-        if config.get_float("fail").is_some() {
-            return Err(ModuleError::fatal(1, "Configured to fail"));
-        }
-        Ok(ErrorHandlingModule)
-    }
-}
-
-#[test]
-fn test_09_result_types_handled_correctly() {
-    let config_ok = ConfigView::new();
-    let result_ok = ErrorHandlingModule::from_config(&config_ok);
-    assert!(result_ok.is_ok());
-
-    let config_fail = ConfigView::new().with_float("fail", 1.0);
-    let result_fail = ErrorHandlingModule::from_config(&config_fail);
-    assert!(result_fail.is_err());
-
-    let err = result_fail.unwrap_err();
-    assert!(err.fatal);
-    assert_eq!(err.code, 1);
-}
-
 // ============================================================================
 // Test 10: __slicer_type_name returns the struct name
 // ============================================================================
@@ -593,43 +519,6 @@ impl LayerModule for SupportModule {
 fn test_13_detects_support_stage() {
     assert!(SupportModule::__slicer_has_stage_function());
     assert_eq!(SupportModule::__slicer_stage_name(), "Layer::Support");
-}
-
-// ============================================================================
-// Test 14: Module state is properly initialized
-// ============================================================================
-
-pub struct StatefulModule {
-    counter: std::cell::Cell<u32>,
-}
-
-#[slicer_module]
-impl LayerModule for StatefulModule {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
-        Ok(StatefulModule {
-            counter: std::cell::Cell::new(0),
-        })
-    }
-}
-
-impl StatefulModule {
-    pub fn increment(&self) {
-        self.counter.set(self.counter.get() + 1);
-    }
-
-    pub fn count(&self) -> u32 {
-        self.counter.get()
-    }
-}
-
-#[test]
-fn test_14_module_state_initialized() {
-    let config = ConfigView::new();
-    let module = StatefulModule::from_config(&config).unwrap();
-
-    assert_eq!(module.count(), 0);
-    module.increment();
-    assert_eq!(module.count(), 1);
 }
 
 // ============================================================================
@@ -780,46 +669,61 @@ fn test_19_stage_method_callable() {
 }
 
 // ============================================================================
-// Test 20: All stage names in the documented matrix are recognized
+// Test 20: Every `slicer_schema::STAGES` method is recognized
 // ============================================================================
+
+/// One inherent-impl module per stage method. Only the method name matters to
+/// stage detection, so no SDK trait or signature is mirrored.
+macro_rules! stage_roster {
+    ($($module:ident => $method:ident),+ $(,)?) => {
+        $(
+            pub struct $module;
+
+            #[slicer_module]
+            impl $module {
+                #[allow(dead_code)]
+                pub fn $method(&self) {}
+            }
+        )+
+
+        fn detected_stages() -> Vec<(&'static str, &'static str)> {
+            vec![$((stringify!($method), $module::__slicer_stage_name())),+]
+        }
+    };
+}
+
+stage_roster!(
+    RosterSlicePostprocess => run_slice_postprocess,
+    RosterPerimeters => run_perimeters,
+    RosterWallPostprocess => run_wall_postprocess,
+    RosterInfill => run_infill,
+    RosterInfillPostprocess => run_infill_postprocess,
+    RosterSupport => run_support,
+    RosterSupportPostprocess => run_support_postprocess,
+    RosterAnchoredEvents => run_anchored_events,
+    RosterPathOptimization => run_path_optimization,
+    RosterMeshAnalysis => run_mesh_analysis,
+    RosterLayerPlanning => run_layer_planning,
+    RosterPaintSegmentation => run_paint_segmentation,
+    RosterSeamPlanning => run_seam_planning,
+    RosterSupportGeometry => run_support_geometry,
+    RosterFinalization => run_finalization,
+    RosterGcodePostprocess => run_gcode_postprocess,
+    RosterTextPostprocess => run_text_postprocess,
+);
 
 #[test]
 fn test_20_all_documented_stages_covered_by_macro() {
-    // Verify the stage detection covers the full documented stage matrix.
-    // This is a compile-time coverage test — each module struct below proves
-    // the macro recognizes its stage method.
-    //
-    // Layer world stages tested above: Infill (test 4), Perimeters (test 5),
-    // PerimetersPostProcess (test 12), SlicePostProcess (test 17),
-    // InfillPostProcess (test 18), Support (test 13),
-    // SupportPostProcess (test 15), PathOptimization (test 16).
-    //
-    // The remaining stages (PrePass::*, PostPass::*) use the same macro
-    // but different traits. Stage method name detection is shared.
-    // Verified by stage_name assertions in each test above.
-    assert_eq!(InfillModule::__slicer_stage_name(), "Layer::Infill");
-    assert_eq!(PerimeterModule::__slicer_stage_name(), "Layer::Perimeters");
-    assert_eq!(
-        PerimetersPostProcessModule::__slicer_stage_name(),
-        "Layer::PerimetersPostProcess"
-    );
-    assert_eq!(
-        SlicePostprocessModule::__slicer_stage_name(),
-        "Layer::SlicePostProcess"
-    );
-    assert_eq!(
-        InfillPostprocessModule::__slicer_stage_name(),
-        "Layer::InfillPostProcess"
-    );
-    assert_eq!(SupportModule::__slicer_stage_name(), "Layer::Support");
-    assert_eq!(
-        SupportPostprocessModule::__slicer_stage_name(),
-        "Layer::SupportPostProcess"
-    );
-    assert_eq!(
-        PathOptModule::__slicer_stage_name(),
-        "Layer::PathOptimization"
-    );
+    // A stage added to STAGES without a fixture here, or a method the macro stops
+    // recognizing, makes the two sets differ.
+    let mut detected = detected_stages();
+    detected.sort_unstable();
+    let mut documented: Vec<(&str, &str)> = slicer_schema::STAGES
+        .iter()
+        .map(|stage| (stage.method, stage.stage_id))
+        .collect();
+    documented.sort_unstable();
+    assert_eq!(detected, documented);
 }
 
 // ============================================================================

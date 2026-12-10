@@ -76,7 +76,7 @@ fn layer() -> GlobalLayer {
 
 // Required classic-perimeters / traditional-support reads, grounded in their
 // LayerModule::from_config and run_perimeters/run_support implementations.
-fn resolved(width: f64) -> ResolvedConfig {
+pub(crate) fn resolved(width: f64) -> ResolvedConfig {
     let mut extensions = BTreeMap::new();
     for (key, value) in [
         ("nozzle_diameter", 0.4),
@@ -141,7 +141,7 @@ fn resolved(width: f64) -> ResolvedConfig {
     }
 }
 
-fn config(width: f64) -> Arc<ConfigView> {
+pub(crate) fn config(width: f64) -> Arc<ConfigView> {
     Arc::new(ConfigView::from_map(resolved(width).to_config_map()))
 }
 

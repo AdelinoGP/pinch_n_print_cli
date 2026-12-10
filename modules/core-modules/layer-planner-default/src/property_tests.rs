@@ -2,16 +2,17 @@
 //!
 //! Charter (`docs/testing/properties.md` §§ `M-LAYERS-SEQ`, `M-LAYERS-MERGE`):
 //!
-//! * `M-LAYERS-SEQ` — `generate_object_layers` and its `f64` companion on an
-//!   independent event model: object-local native tops (canonical band-midpoint
-//!   uniform fallback, or a verbatim explicit host schedule), the greatest
-//!   final raft top added to **every** object, and the raft prefix's own
-//!   sequence.
+//! * `M-LAYERS-SEQ` — `generate_object_layers_f64` on an independent event
+//!   model: object-local native tops (canonical band-midpoint uniform
+//!   fallback, or a verbatim explicit host schedule), the greatest final raft
+//!   top added to **every** object, and the raft prefix's own sequence.
 //! * `M-LAYERS-MERGE` — `merge_layer_sequences` (and the private
 //!   `merge_same_height` / `merge_raft_sequences` / `raft_top` kernels) plus
-//!   `DefaultLayerPlanner::run_layer_planning`: the union of native tops,
-//!   per-object native/catch-up associations, first credits, catch-up
-//!   envelopes, raft prefix ordering and the pushed layer sequence.
+//!   `DefaultLayerPlanner::run_layer_planning`: each object's rows under the
+//!   docs/01 sync model (own planes between sync planes, one catch-up and a
+//!   re-base where an object misses a sync plane), sync markers, first
+//!   credits, catch-up envelopes, raft prefix ordering and the pushed layer
+//!   sequence.
 //!
 //! Registered from `src/lib.rs` with the required stacked, separate gates:
 //!
@@ -60,30 +61,24 @@
 //! characterisation. Explicit non-empty `layer_zs` is forwarded verbatim; the
 //! uniform formula is never reapplied.
 //!
-//! ## Fast f64 path vs general f32 path (characterisation)
+//! ## Sync-grid arithmetic (characterisation)
 //!
-//! `merge_same_height` keeps its end test and per-object participation filter in
-//! `f64`; `merge_different_heights` rounds each plane Z to `f32`, compares
-//! `z as f64 − raft_top` against the object height, and computes a catch-up
-//! height as one **f32 subtraction** of two f32 planes. That difference is
-//! intentionally *not* re-pinned as an end rule: on the 1/1024 mm grid every
-//! value is an exact `f32` (a quantum index is below 2^17, well inside the
-//! 24-bit mantissa), so both paths necessarily agree there and the model
-//! compares bit-exactly. Outside the grid the second rounding is observable;
-//! `rounding_probe` pins the current numeric behaviour with a deliberately
-//! constructed case whose f32 catch-up height differs from the single-rounded
-//! `f64` difference.
+//! `merge_different_heights` computes sync planes as `origin + k * interval`
+//! in `f64` (the interval is the steps' LCM in 100 nm units) and a catch-up
+//! height as the `f64` band `sync - previous_top` rounded to `f32` once. The
+//! generated `Sync` class keeps every step a multiple of 64 quanta (1/16 mm =
+//! 625 units), so its grid stays on the 1/1024 mm quantum grid and compares
+//! bit-exactly; `rounding_probe` pins the single rounding on an off-grid
+//! (0.2 / 0.3 mm) print where two roundings would differ.
 //!
 //! ## `1e-6` uses (none of them is an end rule)
 //!
 //! * `merge_layer_sequences`'s `all_same_height` comparison (`|Δ| < 1e-6`, f64);
 //! * `merge_raft_sequences`'s Z dedup and per-object raft-index match;
-//! * `merge_different_heights`'s global-Z dedup and native-index match;
-//! * `merge_different_heights`'s catch-up gap test (`height > 1e-6`, f32);
-//! * `merge_different_heights`'s catch-up end guard
-//!   (`base_z_f64 > plan.height + 1e-6`, f64) — a participation rule for
-//!   catch-up planes, characterised as such;
-//! * `merge_different_heights`'s zero sentinel (`|last_z| < 1e-6`).
+//! * `merge_different_heights`'s global-Z dedup and per-object row match;
+//! * `SyncGrid::next_after` / `contains` plane matching and the
+//!   sync-versus-next-plane comparison in `synced_rows`;
+//! * `ObjectPlan::syncs_as_uniform`'s uniform-schedule test.
 //!
 //! The smallest non-zero difference on the quantum grid is one quantum
 //! (`0.0009765625 mm`), roughly 977× the threshold, so every one of these
@@ -112,8 +107,9 @@
 //!   not used by this module.
 //!
 //! Module-private types (`ObjectSpec`, `Quanta`, `LayerCase`, `Observation`,
-//! `Expected`, `ExpectedPlane`, `LayerStats`, `Limits`) and the crate-private
-//! `ObjectPlan` / `MergedLayer` are not watched crate-public structs; their
+//! `Expected`, `ExpectedPlane`, `ModelRow`, `LayerStats`, `Limits`) and the
+//! crate-private `ObjectPlan` / `MergedLayer` are not watched crate-public
+//! structs; their
 //! literals are exhaustive by construction because the fields are the fixture.
 //!
 //! # Test-quality review (manual)
@@ -145,9 +141,9 @@ use slicer_sdk::test_support::property_testing::PropertyRun;
 use slicer_sdk::traits::LayerPlanningObject;
 
 use super::{
-    explicit_schedule_step, generate_object_layers, generate_object_layers_f64,
-    merge_layer_sequences, merge_raft_sequences, merge_same_height, raft_top, DefaultLayerPlanner,
-    MergedLayer, ObjectPlan,
+    explicit_schedule_step, generate_object_layers_f64, merge_layer_sequences,
+    merge_raft_sequences, merge_same_height, raft_top, DefaultLayerPlanner, MergedLayer,
+    ObjectPlan,
 };
 
 const PROPERTY_ID_SEQ: &str = "M-LAYERS-SEQ";
@@ -330,10 +326,6 @@ impl fmt::Display for CheckFailure {
             Self::Merge(message) => write!(f, "merge: {message}"),
         }
     }
-}
-
-fn is_native_tops(failure: &CheckFailure) -> bool {
-    matches!(failure, CheckFailure::NativeTops(_))
 }
 
 fn is_raft_planes(failure: &CheckFailure) -> bool {
@@ -695,7 +687,11 @@ fn model_raft_planes(specs: &[ObjectSpec]) -> Vec<ExpectedPlane> {
                         })
                 })
                 .collect();
-            ExpectedPlane { z, regions }
+            ExpectedPlane {
+                z,
+                regions,
+                is_sync: false,
+            }
         })
         .collect()
 }
@@ -759,6 +755,7 @@ fn model_fast_planes(
             planes.push(ExpectedPlane {
                 z: (raft_top + base) as f32,
                 regions,
+                is_sync: false,
             });
         }
         n += 1;
@@ -766,66 +763,223 @@ fn model_fast_planes(
     Ok(planes)
 }
 
-/// `merge_different_heights`: union of native tops, native planes unfiltered,
-/// catch-up planes gated by the (characterised) top-based guard.
+/// 100 nm coordinate units per millimetre (`docs/08_coordinate_system.md`):
+/// the sync model reduces each uniform step to whole units before the LCM.
+const UNITS_PER_MM: f64 = 10_000.0;
+
+/// Whether an object takes part in sync: no explicit schedule, or a schedule
+/// whose first top is the first-layer height and whose later steps all equal
+/// the layer height (the host derives such a schedule for every plain object).
+fn model_syncs(spec: &ObjectSpec) -> bool {
+    let zs = &spec.layer_zs_mm;
+    zs.is_empty()
+        || ((zs[0] - spec.first_layer_height_mm).abs() < COINCIDENCE
+            && zs
+                .windows(2)
+                .all(|pair| (pair[1] - pair[0] - spec.layer_height_mm).abs() < COINCIDENCE))
+}
+
+/// The model's sync grid `(origin, interval)` in object-local millimetres, or
+/// `None` when fewer than two distinct syncing steps exist (docs/01
+/// "Catch-Up Layer Semantics"). Non-uniform schedules never take part.
+fn model_sync_grid(specs: &[ObjectSpec]) -> Option<(f64, f64)> {
+    let uniform: Vec<&ObjectSpec> = specs.iter().filter(|spec| model_syncs(spec)).collect();
+    let units: BTreeSet<u64> = uniform
+        .iter()
+        .map(|spec| ((spec.layer_height_mm * UNITS_PER_MM).round() as u64).max(1))
+        .collect();
+    if units.len() < 2 {
+        return None;
+    }
+    let origin = uniform
+        .iter()
+        .map(|spec| spec.first_layer_height_mm)
+        .fold(0.0_f64, f64::max);
+    let mut interval: Option<u64> = Some(1);
+    for unit in units {
+        interval = interval.and_then(|acc| {
+            let mut gcd = (acc, unit);
+            while gcd.1 != 0 {
+                gcd = (gcd.1, gcd.0 % gcd.1);
+            }
+            (acc / gcd.0).checked_mul(unit)
+        });
+    }
+    Some((origin, interval.unwrap_or(u64::MAX) as f64 / UNITS_PER_MM))
+}
+
+/// Every sync plane `origin + k * interval` up to and including the first one
+/// above `ceiling`.
+fn model_sync_planes(grid: (f64, f64), ceiling: f64) -> Vec<f64> {
+    let (origin, interval) = grid;
+    let mut planes = Vec::new();
+    let mut k = 0.0_f64;
+    loop {
+        let plane = origin + k * interval;
+        planes.push(plane);
+        if plane > ceiling {
+            return planes;
+        }
+        k += 1.0;
+    }
+}
+
+/// One object's expected row: object-local Z and its region.
+struct ModelRow {
+    local_z: f64,
+    region: RegionLayerProposal,
+}
+
+/// A syncing object's rows under the sync model: its own schedule verbatim
+/// between sync planes; a sync plane strictly between the previous row and the
+/// next plane becomes one catch-up row and restarts the grid there
+/// (`sync + m * layer_height`). Schedule planes are taken as listed; catch-up
+/// and re-based rows end on the band-midpoint rule. Without sync
+/// planes the rows are the schedule verbatim.
+fn model_synced_rows(
+    spec: &ObjectSpec,
+    raft_top: f64,
+    sync_planes: &[f64],
+    schedule: &[f64],
+) -> Vec<ModelRow> {
+    let credit_of = |index: usize| -> f32 {
+        if spec.has_explicit() {
+            explicit_credit(spec, index)
+        } else if index == 0 {
+            spec.first_layer_height_mm as f32
+        } else {
+            spec.layer_height_mm as f32
+        }
+    };
+    let native_row = |local_z: f64, credit: f32| ModelRow {
+        local_z,
+        region: expected_region(&spec.object_id, credit, false, 0.0),
+    };
+    if sync_planes.is_empty() || !model_syncs(spec) {
+        return schedule
+            .iter()
+            .enumerate()
+            .map(|(index, z)| native_row(*z, credit_of(index)))
+            .collect();
+    }
+    let mut rows: Vec<ModelRow> = Vec::new();
+    let mut last = 0.0_f64;
+    let mut rebased: Option<f64> = None;
+    let mut m = 0_usize;
+    loop {
+        let next: Option<(f64, f32)> = match rebased {
+            None => schedule.get(m).map(|z| (*z, credit_of(m))),
+            Some(anchor) => {
+                let z = anchor + m as f64 * spec.layer_height_mm;
+                if z - 0.5 * spec.layer_height_mm < spec.height_mm {
+                    Some((z, spec.layer_height_mm as f32))
+                } else {
+                    None
+                }
+            }
+        };
+        let sync = *sync_planes
+            .iter()
+            .find(|plane| **plane > last + COINCIDENCE)
+            .expect("the sync list extends past every object");
+        let next_z = match next {
+            Some((z, _)) => z,
+            None => f64::INFINITY,
+        };
+        if sync < next_z - COINCIDENCE {
+            if 0.5 * (last + sync) >= spec.height_mm {
+                return rows;
+            }
+            rows.push(ModelRow {
+                local_z: sync,
+                region: expected_region(
+                    &spec.object_id,
+                    (sync - last) as f32,
+                    true,
+                    (raft_top + last) as f32,
+                ),
+            });
+            last = sync;
+            rebased = Some(sync + spec.layer_height_mm);
+            m = 0;
+            continue;
+        }
+        let Some((native, credit)) = next else {
+            return rows;
+        };
+        rows.push(native_row(native, credit));
+        last = native;
+        m += 1;
+    }
+}
+
+/// `merge_different_heights` under the sync model: the union of every
+/// object's rows, each object present only where it has a row, and a plane
+/// marked sync when it sits on the grid with uniform rows of two or more
+/// distinct steps.
 fn model_general_planes(
     specs: &[ObjectSpec],
     raft_top: f64,
-    native_global: &[Vec<f32>],
+    native_local: &[Vec<f64>],
 ) -> Vec<ExpectedPlane> {
-    let mut all: Vec<f32> = native_global.iter().flatten().copied().collect();
-    all.sort_by(|left, right| left.partial_cmp(right).expect("finite native tops"));
+    let grid = model_sync_grid(specs);
+    let ceiling = specs
+        .iter()
+        .map(|spec| 2.0 * spec.height_mm)
+        .fold(0.0_f64, f64::max);
+    let sync_planes = grid
+        .map(|grid| model_sync_planes(grid, ceiling))
+        .unwrap_or_default();
+    let rows: Vec<Vec<ModelRow>> = specs
+        .iter()
+        .zip(native_local)
+        .map(|(spec, schedule)| model_synced_rows(spec, raft_top, &sync_planes, schedule))
+        .collect();
+
+    let global = |row: &ModelRow| (raft_top + row.local_z) as f32;
+    let mut all: Vec<f32> = rows.iter().flatten().map(global).collect();
+    all.sort_by(|left, right| left.partial_cmp(right).expect("finite plane tops"));
     all.dedup_by(|left, right| (*left - *right).abs() < COINCIDENCE as f32);
 
-    let mut last_z = vec![0.0_f32; specs.len()];
-    let mut planes: Vec<ExpectedPlane> = Vec::new();
-    for z in all {
-        let base_z_f64 = f64::from(z) - raft_top;
-        let mut regions: Vec<RegionLayerProposal> = Vec::new();
-        for (index, spec) in specs.iter().enumerate() {
-            let native = native_global[index]
-                .iter()
-                .position(|candidate| (*candidate - z).abs() < COINCIDENCE as f32);
-            if let Some(step_index) = native {
-                let effective = if spec.has_explicit() {
-                    explicit_credit(spec, step_index)
-                } else if (last_z[index] - 0.0_f32).abs() < COINCIDENCE as f32 {
-                    spec.first_layer_height_mm as f32
-                } else {
-                    spec.layer_height_mm as f32
-                };
-                regions.push(expected_region(&spec.object_id, effective, false, 0.0));
-                last_z[index] = z;
-            } else {
-                if base_z_f64 > spec.height_mm + COINCIDENCE {
-                    continue;
-                }
-                let bottom = last_z[index];
-                let height = z - bottom;
-                if height > COINCIDENCE as f32 {
-                    regions.push(expected_region(&spec.object_id, height, true, bottom));
-                    last_z[index] = z;
+    all.into_iter()
+        .map(|z| {
+            let mut regions = Vec::new();
+            let mut steps: BTreeSet<u64> = BTreeSet::new();
+            let mut on_grid = false;
+            for (spec, object_rows) in specs.iter().zip(&rows) {
+                if let Some(row) = object_rows
+                    .iter()
+                    .find(|row| (global(row) - z).abs() < COINCIDENCE as f32)
+                {
+                    if model_syncs(spec) {
+                        steps.insert(((spec.layer_height_mm * UNITS_PER_MM).round() as u64).max(1));
+                        on_grid |= sync_planes
+                            .iter()
+                            .any(|plane| (plane - row.local_z).abs() < COINCIDENCE);
+                    }
+                    regions.push(row.region.clone());
                 }
             }
-        }
-        if !regions.is_empty() {
-            planes.push(ExpectedPlane { z, regions });
-        }
-    }
-    planes
+            ExpectedPlane {
+                z,
+                regions,
+                is_sync: on_grid && steps.len() >= 2,
+            }
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq)]
 struct ExpectedPlane {
     z: f32,
     regions: Vec<RegionLayerProposal>,
+    is_sync: bool,
 }
 
 #[derive(Debug, Clone)]
 struct Expected {
     raft_top: f64,
     native_local: Vec<Vec<f64>>,
-    native_global: Vec<Vec<f32>>,
     raft_planes: Vec<ExpectedPlane>,
     model_planes: Vec<ExpectedPlane>,
     fast: bool,
@@ -940,22 +1094,17 @@ fn expected_table(specs: &[ObjectSpec], limits: &Limits) -> Result<Expected, Che
         }
     }
 
-    let native_global: Vec<Vec<f32>> = native_local
-        .iter()
-        .map(|tops| tops.iter().map(|z| (raft_top + *z) as f32).collect())
-        .collect();
     let raft_planes = model_raft_planes(specs);
     let fast = is_fast_path(specs);
     let model_planes = if fast {
         model_fast_planes(specs, raft_top, limits)?
     } else {
-        model_general_planes(specs, raft_top, &native_global)
+        model_general_planes(specs, raft_top, &native_local)
     };
 
     Ok(Expected {
         raft_top,
         native_local,
-        native_global,
         raft_planes,
         model_planes,
         fast,
@@ -971,7 +1120,6 @@ fn expected_table(specs: &[ObjectSpec], limits: &Limits) -> Result<Expected, Che
 struct Observation {
     sut_raft_top: f64,
     local_f64: Vec<Vec<f64>>,
-    local_f32: Vec<Vec<f32>>,
     raft_planes: Vec<MergedLayer>,
     merged: Vec<MergedLayer>,
     planned: Vec<LayerProposal>,
@@ -981,10 +1129,6 @@ fn observe(specs: &[ObjectSpec]) -> Observation {
     let plans: Vec<ObjectPlan> = specs.iter().map(ObjectSpec::plan).collect();
     let sut_raft_top = raft_top(&plans);
     let local_f64 = plans.iter().map(generate_object_layers_f64).collect();
-    let local_f32 = plans
-        .iter()
-        .map(|plan| generate_object_layers(plan, sut_raft_top))
-        .collect();
     let raft_planes = merge_raft_sequences(&plans);
     let merged = merge_layer_sequences(&plans, sut_raft_top);
 
@@ -999,7 +1143,6 @@ fn observe(specs: &[ObjectSpec]) -> Observation {
     Observation {
         sut_raft_top,
         local_f64,
-        local_f32,
         raft_planes,
         merged,
         planned: output.layers().to_vec(),
@@ -1012,6 +1155,7 @@ fn planes_of_merged(planes: &[MergedLayer]) -> Vec<ExpectedPlane> {
         .map(|plane| ExpectedPlane {
             z: plane.z,
             regions: plane.regions.clone(),
+            is_sync: plane.is_sync,
         })
         .collect()
 }
@@ -1022,6 +1166,7 @@ fn planes_of_planned(planes: &[LayerProposal]) -> Vec<ExpectedPlane> {
         .map(|plane| ExpectedPlane {
             z: plane.z,
             regions: plane.active_regions.clone(),
+            is_sync: plane.is_sync_layer,
         })
         .collect()
 }
@@ -1032,6 +1177,7 @@ struct LayerStats {
     raft_planes: u64,
     native_events: u64,
     catchups: u64,
+    sync_planes: u64,
     raft_entries: u64,
     participating: BTreeSet<String>,
     fast: bool,
@@ -1099,6 +1245,12 @@ fn compare_planes(
                 got.z
             )));
         }
+        if want.is_sync != got.is_sync {
+            return Err(class.failure(format!(
+                "{label}: plane {index} (z {}) is_sync is {} but expected {}",
+                got.z, got.is_sync, want.is_sync
+            )));
+        }
         if want.regions != got.regions {
             let (slot, (want_region, got_region)) = want
                 .regions
@@ -1123,6 +1275,12 @@ fn check_observed_structure(observation: &Observation) -> Result<(), CheckFailur
         if plane.regions.is_empty() {
             return Err(CheckFailure::PlanSequence(format!(
                 "merged plane {index} (z {}) carries no regions",
+                plane.z
+            )));
+        }
+        if plane.is_sync && plane.regions.len() < 2 {
+            return Err(CheckFailure::PlanSequence(format!(
+                "merged sync plane {index} (z {}) aligns fewer than two objects",
                 plane.z
             )));
         }
@@ -1215,20 +1373,24 @@ fn check_layer_sequence(
     check_native_lists(specs, &expected, observation)?;
     check_observed_structure(observation)?;
 
-    // An ended object must not acquire later catch-up events.
+    // An ended object must not acquire later catch-up events: a catch-up
+    // band's midpoint is below the object height, like any other band.
     for plane in &observation.merged {
-        let base = f64::from(plane.z) - expected.raft_top;
         for region in &plane.regions {
             if !region.is_catchup {
                 continue;
             }
-            let spec = specs
-                .iter()
-                .find(|spec| spec.object_id == region.object_id)
-                .expect("association is checked below");
-            if base > spec.height_mm + COINCIDENCE {
+            let Some(spec) = specs.iter().find(|spec| spec.object_id == region.object_id) else {
+                return Err(CheckFailure::Association(format!(
+                    "catch-up region for unknown object {:?}",
+                    region.object_id
+                )));
+            };
+            let midpoint =
+                0.5 * (f64::from(region.catchup_z_bottom) + f64::from(plane.z)) - expected.raft_top;
+            if midpoint > spec.height_mm + COINCIDENCE {
                 return Err(CheckFailure::PlanSequence(format!(
-                    "{}: catch-up plane z {} is above the object's print top {}",
+                    "{}: catch-up band ending at z {} lies above the object's height {}",
                     spec.object_id, plane.z, spec.height_mm
                 )));
             }
@@ -1294,11 +1456,10 @@ fn check_native_lists(
     expected: &Expected,
     observation: &Observation,
 ) -> Result<(), CheckFailure> {
-    if observation.local_f64.len() != specs.len() || observation.local_f32.len() != specs.len() {
+    if observation.local_f64.len() != specs.len() {
         return Err(CheckFailure::NativeTops(format!(
-            "the SUT returned {} f64 and {} f32 sequence(s) for {} objects",
+            "the SUT returned {} f64 sequence(s) for {} objects",
             observation.local_f64.len(),
-            observation.local_f32.len(),
             specs.len()
         )));
     }
@@ -1314,19 +1475,6 @@ fn check_native_lists(
         {
             return Err(CheckFailure::NativeTops(format!(
                 "{}: object-local f64 tops {got_f64:?} != expected {want_f64:?}",
-                spec.object_id
-            )));
-        }
-        let want_f32 = &expected.native_global[index];
-        let got_f32 = &observation.local_f32[index];
-        if want_f32.len() != got_f32.len()
-            || want_f32
-                .iter()
-                .zip(got_f32)
-                .any(|(left, right)| left.to_bits() != right.to_bits())
-        {
-            return Err(CheckFailure::NativeTops(format!(
-                "{}: raft-offset f32 tops {got_f32:?} != expected {want_f32:?}",
                 spec.object_id
             )));
         }
@@ -1376,6 +1524,9 @@ fn stats_of(expected: &Expected, specs: &[ObjectSpec]) -> LayerStats {
     };
     for plane in &expected.model_planes {
         stats.planes += 1;
+        if plane.is_sync {
+            stats.sync_planes += 1;
+        }
         for region in &plane.regions {
             if region.is_catchup {
                 stats.catchups += 1;
@@ -1404,9 +1555,19 @@ enum PathClass {
     /// Object 0 carries an explicit schedule (which alone forces the general
     /// path); every other object is uniform.
     General,
+    /// Every object is uniform with at least two distinct steps, so a sync grid
+    /// exists. Steps are whole multiples of `SYNC_STEP_QUANTA` and object 1's
+    /// first top falls strictly inside object 0's second band, so the origin
+    /// sync plane always forces a catch-up on object 0.
+    Sync,
 }
 
-const PATH_CLASSES: [PathClass; 2] = [PathClass::Fast, PathClass::General];
+const PATH_CLASSES: [PathClass; 3] = [PathClass::Fast, PathClass::General, PathClass::Sync];
+
+/// 64 quanta = 1/16 mm = 625 coordinate units: a step that is whole in both
+/// grids, so the LCM sync grid stays on the 1/1024 mm quantum grid and every
+/// sync plane is f32-exact.
+const SYNC_STEP_QUANTA: u64 = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RaftClass {
@@ -1599,7 +1760,8 @@ fn build_case(path: PathClass, raft: RaftClass, raw: [u32; RAW_LEN], limits: &Li
             ));
             for index in 1..count {
                 // Object 1's first plane always precedes object 0's first
-                // authored top, so object 0 is guaranteed a catch-up there.
+                // authored top. Explicit objects never catch up (they are
+                // exempt from sync), so this only orders the union.
                 let first_high = if index == 1 {
                     first_top - 1
                 } else {
@@ -1625,6 +1787,52 @@ fn build_case(path: PathClass, raft: RaftClass, raw: [u32; RAW_LEN], limits: &Li
                     first,
                     step,
                     raw[raw_block(index) + 3],
+                    carrier,
+                ));
+            }
+            out
+        }
+        PathClass::Sync => {
+            let multiplier_cap = (local_cap / (8 * SYNC_STEP_QUANTA)).max(1);
+            let step0 = SYNC_STEP_QUANTA * pick(raw[raw_block(0) + 1], 1, multiplier_cap);
+            let step1 = step0 + SYNC_STEP_QUANTA * pick(raw[raw_block(1) + 1], 1, multiplier_cap);
+            let first0 = pick(raw[raw_block(0)], 1, (local_cap / 8).max(1));
+            // Strictly inside object 0's second band: the origin sync plane
+            // (the highest first top) is one object 0 has no native plane on.
+            let first1 = first0 + pick(raw[raw_block(1)], 1, step0 - 1);
+            let carrier_raft = if raft_layers > 0 {
+                let fit = 1 + (raft_cap.saturating_sub(first1)) / step1;
+                u32::try_from(fit.min(u64::from(raft_layers))).expect("raft layer count")
+            } else {
+                0
+            };
+            let mut out = Vec::with_capacity(count);
+            for index in 0..count {
+                let (first, step) = match index {
+                    0 => (first0, step0),
+                    1 => (first1, step1),
+                    _ => (
+                        pick(raw[raw_block(index)], 1, first1),
+                        SYNC_STEP_QUANTA * pick(raw[raw_block(index) + 1], 1, 2 * multiplier_cap),
+                    ),
+                };
+                let k = steps[index].min(((local_cap - first) / step).max(1));
+                let (low, high) = exact_k_height_range(k, first, step);
+                let mut height = pick_height(raw[raw_block(index) + 3], low, high);
+                if index < 2 {
+                    // Tall enough for object 0's origin catch-up band and
+                    // object 1's first band.
+                    height = height.max(first1);
+                }
+                let carrier = if index == 1 { carrier_raft } else { 0 };
+                out.push(quantized_spec(
+                    index,
+                    Quanta {
+                        height,
+                        layer_height: step,
+                        first_layer_height: first,
+                        layer_zs: Vec::new(),
+                    },
                     carrier,
                 ));
             }
@@ -1675,12 +1883,15 @@ fn region_at<'a>(plane: &'a ExpectedPlane, object_id: &str) -> &'a RegionLayerPr
         .unwrap_or_else(|| panic!("plane z={} has no region for {object_id}", plane.z))
 }
 
+/// A's authored steps (0.25) differ from its `layer_height` (0.125), so its
+/// schedule is non-uniform and exempt from sync; B's schedule is uniform but
+/// is the only syncing step, so no grid exists.
 fn explicit_ab_witness() -> Vec<ObjectSpec> {
     vec![
         witness_spec(
             0,
             quanta_of(1.0),
-            quanta_of(0.25),
+            quanta_of(0.125),
             quanta_of(0.25),
             0,
             &[
@@ -1808,14 +2019,84 @@ fn explicit_first_credit_witness() -> Vec<ObjectSpec> {
     ]
 }
 
-/// Non-dyadic probe: the general merge's catch-up height is one `f32`
-/// subtraction of two `f32` planes, so it differs from the `f64` difference
-/// rounded once. This is a characterisation of current numeric behaviour, not a
-/// parity claim.
+/// Mixed steps with unequal first layers (docs/01's scaled example): A at
+/// 0.25 mm, B at 0.375 mm with a 0.375 mm first layer. LCM(2500, 3750) units =
+/// 0.75 mm, origin 0.375 mm, so syncs sit at 0.375 and 1.125 mm.
+fn sync_catchup_witness() -> Vec<ObjectSpec> {
+    vec![
+        witness_spec(0, quanta_of(1.25), quanta_of(0.25), quanta_of(0.25), 0, &[]),
+        witness_spec(
+            1,
+            quanta_of(1.25),
+            quanta_of(0.375),
+            quanta_of(0.375),
+            0,
+            &[],
+        ),
+    ]
+}
+
+/// `sync_catchup_witness` as the host delivers it: every object carries the
+/// uniform schedule `query_z_grid` derives from its profile, so both still
+/// sync (`syncs_as_uniform`).
+fn sync_catchup_scheduled_witness() -> Vec<ObjectSpec> {
+    vec![
+        witness_spec(
+            0,
+            quanta_of(1.25),
+            quanta_of(0.25),
+            quanta_of(0.25),
+            0,
+            &[
+                quanta_of(0.25),
+                quanta_of(0.5),
+                quanta_of(0.75),
+                quanta_of(1.0),
+                quanta_of(1.25),
+            ],
+        ),
+        witness_spec(
+            1,
+            quanta_of(1.25),
+            quanta_of(0.375),
+            quanta_of(0.375),
+            0,
+            &[quanta_of(0.375), quanta_of(0.75), quanta_of(1.125)],
+        ),
+    ]
+}
+
+/// Mixed steps with equal first layers: the grids already meet on every sync
+/// plane (0.25 and 1.0 mm), so no catch-up is needed.
+fn sync_aligned_witness() -> Vec<ObjectSpec> {
+    vec![
+        witness_spec(
+            0,
+            quanta_of(1.125),
+            quanta_of(0.25),
+            quanta_of(0.25),
+            0,
+            &[],
+        ),
+        witness_spec(
+            1,
+            quanta_of(1.125),
+            quanta_of(0.375),
+            quanta_of(0.25),
+            0,
+            &[],
+        ),
+    ]
+}
+
+/// Non-dyadic sync probe (0.2 / 0.3 mm): the catch-up height is the `f64`
+/// difference of the sync plane and the previous row, rounded to `f32` once.
+/// This is a characterisation of the current numeric behaviour, not a parity
+/// claim.
 fn rounding_probe_specs() -> Vec<ObjectSpec> {
     vec![
-        raw_spec(0, 0.5, 0.2, 0.25, 0, &[0.25, 0.45]),
-        raw_spec(1, 0.4, 0.1, 0.2, 0, &[0.3]),
+        raw_spec(0, 1.0, 0.2, 0.2, 0, &[]),
+        raw_spec(1, 1.0, 0.3, 0.3, 0, &[]),
     ]
 }
 
@@ -1828,6 +2109,7 @@ struct WitnessStats {
     general_planes: u64,
     empty_cases: u64,
     catchups: u64,
+    sync_planes: u64,
     native_events: u64,
     probe_catchup_height: u64,
 }
@@ -1839,7 +2121,7 @@ fn plane_z(observation: &Observation) -> Vec<f32> {
 fn witness_observations(limits: &Limits) -> WitnessStats {
     let mut out = WitnessStats::default();
 
-    // ── Explicit A/B: first credits, catch-up from zero, unfiltered native tops
+    // ── Explicit A/B: first credits, unfiltered native tops, no catch-ups
     let ab = explicit_ab_witness();
     let (observation, stats) = checked_witness(&ab, limits);
     assert_eq!(
@@ -1848,33 +2130,41 @@ fn witness_observations(limits: &Limits) -> WitnessStats {
         "A/B global planes"
     );
     let expected = expected_table(&ab, limits).expect("A/B model");
-    let first = &expected.model_planes[0];
-    assert_eq!(region_at(first, "obj-0").effective_layer_height, 0.25_f32);
-    assert!(!region_at(first, "obj-0").is_catchup);
-    let b_early = region_at(first, "obj-1");
-    assert!(b_early.is_catchup, "B's 0.25 plane is a catch-up");
-    assert_eq!(b_early.catchup_z_bottom, 0.0_f32);
-    assert_eq!(b_early.effective_layer_height, 0.25_f32);
-    let second = &expected.model_planes[1];
-    assert!(!region_at(second, "obj-1").is_catchup);
+    let objects_at: Vec<Vec<&str>> = expected
+        .model_planes
+        .iter()
+        .map(|plane| {
+            plane
+                .regions
+                .iter()
+                .map(|region| region.object_id.as_str())
+                .collect()
+        })
+        .collect();
     assert_eq!(
-        region_at(second, "obj-1").effective_layer_height,
+        objects_at,
+        vec![
+            vec!["obj-0"],
+            vec!["obj-1"],
+            vec!["obj-0"],
+            vec!["obj-0", "obj-1"],
+            vec!["obj-0"],
+        ],
+        "each explicit object is present only on its own planes"
+    );
+    assert_eq!(
+        region_at(&expected.model_planes[1], "obj-1").effective_layer_height,
         0.375_f32,
-        "B's 0.375 native plane keeps the first-layer credit after its catch-up"
+        "B's first explicit plane keeps the first-layer credit"
     );
     assert_eq!(
-        region_at(second, "obj-0").effective_layer_height,
-        0.125_f32,
-        "A's 0.375 plane is a catch-up from 0.25"
+        region_at(&expected.model_planes[3], "obj-1").effective_layer_height,
+        0.375_f32,
+        "B's second explicit plane is credited its authored step"
     );
-    assert!(
-        region_at(&expected.model_planes[4], "obj-0").effective_layer_height > 0.0
-            && expected.model_planes[4].regions.len() == 1,
-        "A's 1.0 plane is its last native plane and B has ended"
-    );
-    assert_eq!(stats.catchups, 3, "A/B catch-up regions");
+    assert_eq!(stats.catchups, 0, "explicit schedules are exempt from sync");
+    assert_eq!(stats.sync_planes, 0);
     out.explicit_planes += stats.planes;
-    out.catchups += stats.catchups;
     out.native_events += stats.native_events;
 
     // ── Raft prefix, common offset, raft-free object
@@ -1903,7 +2193,7 @@ fn witness_observations(limits: &Limits) -> WitnessStats {
         0.125_f32
     );
     assert_eq!(
-        observation.local_f32[1][0], 0.625_f32,
+        observation.merged[0].z, 0.625_f32,
         "the raft-free object's first model top carries the global raft offset"
     );
     assert_eq!(
@@ -1981,7 +2271,7 @@ fn witness_observations(limits: &Limits) -> WitnessStats {
     );
     out.fast_planes += stats.planes;
 
-    // ── Mixed explicit/uniform: the general path
+    // ── Mixed explicit/uniform: the general path, one uniform step, no grid
     let mixed = mixed_witness();
     let (observation, stats) = checked_witness(&mixed, limits);
     assert!(stats.general && !stats.fast);
@@ -2002,16 +2292,123 @@ fn witness_observations(limits: &Limits) -> WitnessStats {
     assert_eq!(
         shape,
         vec![
-            (0.25_f32, vec![("obj-0", true), ("obj-1", false)]),
-            (0.375_f32, vec![("obj-0", false), ("obj-1", true)]),
-            (0.5_f32, vec![("obj-0", true), ("obj-1", false)]),
+            (0.25_f32, vec![("obj-1", false)]),
+            (0.375_f32, vec![("obj-0", false)]),
+            (0.5_f32, vec![("obj-1", false)]),
             (0.75_f32, vec![("obj-0", false), ("obj-1", false)]),
         ],
-        "the mixed schedule's native/catch-up table"
+        "without a sync grid each object prints only its own planes"
     );
-    assert_eq!(stats.catchups, 3);
+    assert_eq!(stats.catchups, 0);
+    out.general_planes += stats.planes;
+    out.native_events += stats.native_events;
+
+    // ── Sync with unequal first layers: origin catch-up and re-base
+    let sync = sync_catchup_witness();
+    let (observation, stats) = checked_witness(&sync, limits);
+    let rows: Vec<(f32, bool, Vec<(&str, bool, f32, f32)>)> = observation
+        .merged
+        .iter()
+        .map(|plane| {
+            (
+                plane.z,
+                plane.is_sync,
+                plane
+                    .regions
+                    .iter()
+                    .map(|region| {
+                        (
+                            region.object_id.as_str(),
+                            region.is_catchup,
+                            region.catchup_z_bottom,
+                            region.effective_layer_height,
+                        )
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (0.25_f32, false, vec![("obj-0", false, 0.0, 0.25)]),
+            (
+                0.375,
+                true,
+                vec![("obj-0", true, 0.25, 0.125), ("obj-1", false, 0.0, 0.375)]
+            ),
+            (0.625, false, vec![("obj-0", false, 0.0, 0.25)]),
+            (0.75, false, vec![("obj-1", false, 0.0, 0.375)]),
+            (0.875, false, vec![("obj-0", false, 0.0, 0.25)]),
+            (
+                1.125,
+                true,
+                vec![("obj-0", false, 0.0, 0.25), ("obj-1", false, 0.0, 0.375)]
+            ),
+        ],
+        "A catches up to the 0.375 origin, re-bases to 0.625, and meets B natively at 1.125"
+    );
+    let a_total: f32 = rows
+        .iter()
+        .flat_map(|(_, _, regions)| regions.iter())
+        .filter(|(id, ..)| *id == "obj-0")
+        .map(|(.., height)| *height)
+        .sum();
+    assert_eq!(
+        a_total, 1.125_f32,
+        "A's credited heights tile 0..1.125 exactly: no band is credited twice"
+    );
+    assert!(
+        observation
+            .planned
+            .iter()
+            .filter(|plane| plane.is_sync_layer)
+            .count()
+            == 2,
+        "both sync planes reach the pushed proposals"
+    );
+    assert_eq!(stats.catchups, 1);
+    assert_eq!(stats.sync_planes, 2);
     out.general_planes += stats.planes;
     out.catchups += stats.catchups;
+    out.sync_planes += stats.sync_planes;
+    out.native_events += stats.native_events;
+
+    // ── The same print with host-derived uniform schedules syncs identically
+    let scheduled = sync_catchup_scheduled_witness();
+    let (scheduled_observation, scheduled_stats) = checked_witness(&scheduled, limits);
+    // test-quality: determinism pin -- both fixtures are accepted by the shared
+    // checker on their own; this compares two SUT plans to pin that a uniform
+    // explicit schedule is classified as syncing (protected surface:
+    // `ObjectPlan::syncs_as_uniform`).
+    assert_eq!(
+        planes_of_merged(&scheduled_observation.merged),
+        planes_of_merged(&observation.merged),
+        "a uniform host schedule must sync exactly like the formula path"
+    );
+    assert_eq!(scheduled_stats.catchups, 1);
+    out.general_planes += scheduled_stats.planes;
+    out.catchups += scheduled_stats.catchups;
+    out.sync_planes += scheduled_stats.sync_planes;
+
+    // ── Sync with equal first layers: aligned grids, no catch-up
+    let aligned = sync_aligned_witness();
+    let (observation, stats) = checked_witness(&aligned, limits);
+    let sync_z: Vec<f32> = observation
+        .merged
+        .iter()
+        .filter(|plane| plane.is_sync)
+        .map(|plane| plane.z)
+        .collect();
+    assert_eq!(sync_z, vec![0.25_f32, 1.0], "origin and origin + LCM");
+    assert_eq!(
+        plane_z(&observation),
+        vec![0.25_f32, 0.5, 0.625, 0.75, 1.0],
+        "between syncs each object prints only its own planes"
+    );
+    assert_eq!(stats.catchups, 0, "aligned grids need no catch-up");
+    out.general_planes += stats.planes;
+    out.sync_planes += stats.sync_planes;
     out.native_events += stats.native_events;
 
     // ── Exact end and its neighbour one quantum above
@@ -2076,18 +2473,26 @@ fn witness_observations(limits: &Limits) -> WitnessStats {
     out.empty_cases += 1;
     out.native_events += stats.native_events;
 
-    // ── Explicit first credit after a catch-up
+    // ── Explicit first credit, later explicit steps
     let credits = explicit_first_credit_witness();
     let (observation, stats) = checked_witness(&credits, limits);
     assert_eq!(plane_z(&observation), vec![0.25_f32, 0.5, 0.75, 1.0]);
     let expected = expected_table(&credits, limits).expect("first-credit model");
-    assert!(region_at(&expected.model_planes[0], "obj-0").is_catchup);
+    assert_eq!(
+        expected.model_planes[0]
+            .regions
+            .iter()
+            .map(|region| region.object_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["obj-1"],
+        "the explicit object is absent below its first authored top"
+    );
     let first_native = &expected.model_planes[1];
     assert!(!region_at(first_native, "obj-0").is_catchup);
     assert_eq!(
         region_at(first_native, "obj-0").effective_layer_height,
         0.375_f32,
-        "the first explicit native plane keeps first_layer_height after a catch-up"
+        "the first explicit native plane is credited first_layer_height"
     );
     assert_eq!(
         region_at(&expected.model_planes[2], "obj-0").effective_layer_height,
@@ -2095,26 +2500,36 @@ fn witness_observations(limits: &Limits) -> WitnessStats {
         "later explicit credits are adjacent authored-top differences"
     );
     out.explicit_planes += stats.planes;
-    out.catchups += stats.catchups;
     out.native_events += stats.native_events;
 
-    // ── Rounding-boundary characterisation
+    // ── Rounding-boundary characterisation: off-grid sync planes
     let probe = rounding_probe_specs();
     let (observation, stats) = checked_witness(&probe, limits);
     let expected = expected_table(&probe, limits).expect("rounding probe model");
-    assert_eq!(plane_z(&observation), vec![0.25_f32, 0.3, 0.45]);
+    assert_eq!(
+        plane_z(&observation),
+        vec![0.2_f32, 0.3, 0.5, 0.6, 0.7, 0.9],
+        "0.2/0.3 mm: origin 0.3, LCM 0.6, syncs at 0.3 and 0.9"
+    );
+    let sync_z: Vec<f32> = observation
+        .merged
+        .iter()
+        .filter(|plane| plane.is_sync)
+        .map(|plane| plane.z)
+        .collect();
+    assert_eq!(sync_z, vec![0.3_f32, 0.9]);
     let catchup = region_at(&expected.model_planes[1], "obj-0");
     assert!(catchup.is_catchup);
     assert_eq!(
         catchup.catchup_z_bottom.to_bits(),
-        (0.25_f64 as f32).to_bits()
+        (0.2_f64 as f32).to_bits()
     );
-    let two_roundings = (0.3_f64 as f32) - (0.25_f64 as f32);
-    let single_rounding = (0.3_f64 - 0.25_f64) as f32;
+    let two_roundings = (0.3_f64 as f32) - (0.2_f64 as f32);
+    let single_rounding = (0.3_f64 - 0.2_f64) as f32;
     assert_eq!(
         catchup.effective_layer_height.to_bits(),
-        two_roundings.to_bits(),
-        "the general merge subtracts two f32 planes"
+        single_rounding.to_bits(),
+        "the catch-up height is the f64 band rounded to f32 once"
     );
     assert_ne!(
         two_roundings.to_bits(),
@@ -2123,6 +2538,7 @@ fn witness_observations(limits: &Limits) -> WitnessStats {
     );
     out.probe_catchup_height += 1;
     out.catchups += stats.catchups;
+    out.sync_planes += stats.sync_planes;
     out.native_events += stats.native_events;
 
     out
@@ -2189,30 +2605,78 @@ fn witness_controls(limits: &Limits) {
         is_association,
     );
 
-    let catchup_slot = baseline.merged[0]
+    // ── Sync: catch-up edits and a cleared sync marker ─────────────────
+    let sync = sync_catchup_witness();
+    let sync_baseline = observe(&sync);
+    check_layer_sequence(&sync, limits, &sync_baseline).expect("unmodified sync witness");
+    let origin = sync_baseline
+        .merged
+        .iter()
+        .position(|plane| plane.is_sync)
+        .expect("the origin sync plane");
+    let catchup_slot = sync_baseline.merged[origin]
         .regions
         .iter()
         .position(|region| region.is_catchup)
-        .expect("B's catch-up at z=0.25");
-    let mut moved_bottom = baseline.clone();
-    moved_bottom.merged[0].regions[catchup_slot].catchup_z_bottom = 0.1_f32;
+        .expect("A's catch-up at the origin");
+    let mut moved_bottom = sync_baseline.clone();
+    moved_bottom.merged[origin].regions[catchup_slot].catchup_z_bottom = 0.1_f32;
     expect_failure(
-        &ab,
+        &sync,
         limits,
-        &baseline,
+        &sync_baseline,
         &moved_bottom,
         "replaced catch-up bottom",
         is_merge,
     );
 
-    let mut replaced_height = baseline.clone();
-    replaced_height.merged[0].regions[catchup_slot].effective_layer_height = 0.2_f32;
+    let mut replaced_height = sync_baseline.clone();
+    replaced_height.merged[origin].regions[catchup_slot].effective_layer_height = 0.25_f32;
     expect_failure(
-        &ab,
+        &sync,
         limits,
-        &baseline,
+        &sync_baseline,
         &replaced_height,
-        "replaced catch-up height",
+        "catch-up credited a full step",
+        is_merge,
+    );
+
+    let mut unsynced = sync_baseline.clone();
+    unsynced.merged[origin].is_sync = false;
+    expect_failure(
+        &sync,
+        limits,
+        &sync_baseline,
+        &unsynced,
+        "cleared sync marker",
+        is_merge,
+    );
+
+    let mut unsynced_push = sync_baseline.clone();
+    let pushed_origin = unsynced_push
+        .planned
+        .iter()
+        .position(|plane| plane.is_sync_layer)
+        .expect("the pushed origin sync plane");
+    unsynced_push.planned[pushed_origin].is_sync_layer = false;
+    expect_failure(
+        &sync,
+        limits,
+        &sync_baseline,
+        &unsynced_push,
+        "sync marker dropped at push",
+        is_plan_sequence,
+    );
+
+    let mut double_credit = sync_baseline.clone();
+    let rebased = origin + 1;
+    double_credit.merged[rebased].regions[0].effective_layer_height = 0.375_f32;
+    expect_failure(
+        &sync,
+        limits,
+        &sync_baseline,
+        &double_credit,
+        "re-based native plane credited across the catch-up band",
         is_merge,
     );
 
@@ -2223,16 +2687,14 @@ fn witness_controls(limits: &Limits) {
     let raft_top = raft_baseline.sut_raft_top;
     assert_eq!(raft_top, 0.375_f64);
     let mut unoffset = raft_baseline.clone();
-    for z in &mut unoffset.local_f32[1] {
-        *z = (*z as f64 - raft_top) as f32;
-    }
+    unoffset.merged[0].z = (f64::from(unoffset.merged[0].z) - raft_top) as f32;
     expect_failure(
         &raft,
         limits,
         &raft_baseline,
         &unoffset,
         "raft-free object without the global raft offset",
-        is_native_tops,
+        is_merge,
     );
 
     // ── Raft prefix: a later raft plane's credit replaced by the first ────
@@ -2255,6 +2717,7 @@ fn witness_controls(limits: &Limits) {
             z: 9.0,
             active_regions: Vec::new(),
             is_raft: false,
+            is_sync_layer: false,
         },
     );
     expect_failure(
@@ -2284,7 +2747,7 @@ fn witness_controls(limits: &Limits) {
         is_plan_sequence,
     );
 
-    // ── Explicit first credit after a catch-up replaced by the later step ─
+    // ── Explicit first credit replaced by the later step ──────────────────
     let credits = explicit_first_credit_witness();
     let credit_baseline = observe(&credits);
     check_layer_sequence(&credits, limits, &credit_baseline)
@@ -2351,11 +2814,16 @@ fn check_shrink_state(case: &LayerCase, path: PathClass, raft: RaftClass, limits
         path == PathClass::Fast,
         "{path:?}/{raft:?}: the path dispatch changed"
     );
-    assert_eq!(stats.general, path == PathClass::General);
-    if path == PathClass::General {
+    assert_eq!(stats.general, path != PathClass::Fast);
+    assert_eq!(
+        stats.explicit,
+        path == PathClass::General,
+        "{path:?}/{raft:?}: only the general class carries an explicit schedule"
+    );
+    if path == PathClass::Sync {
         assert!(
-            stats.explicit,
-            "the general path is forced by an explicit schedule"
+            stats.catchups > 0 && stats.sync_planes > 0,
+            "{path:?}/{raft:?}: the required origin catch-up and sync plane vanished"
         );
     }
     if raft == RaftClass::WithRaft {
@@ -2504,6 +2972,7 @@ fn proptest_layer_sequence() {
     let calls = Cell::new(0_u64);
     let native_events = Cell::new(0_u64);
     let catchups = Cell::new(0_u64);
+    let sync_planes = Cell::new(0_u64);
     let raft_entries = Cell::new(0_u64);
     let participating = Cell::new(0_u64);
     let fast = Cell::new(0_u64);
@@ -2526,6 +2995,7 @@ fn proptest_layer_sequence() {
         }
         native_events.set(native_events.get() + stats.native_events);
         catchups.set(catchups.get() + stats.catchups);
+        sync_planes.set(sync_planes.get() + stats.sync_planes);
         raft_entries.set(raft_entries.get() + stats.raft_entries);
         participating.set(participating.get() + stats.participating.len() as u64);
         if stats.fast {
@@ -2548,6 +3018,7 @@ fn proptest_layer_sequence() {
     for (name, counter) in [
         ("native events", &native_events),
         ("catch-ups", &catchups),
+        ("sync planes", &sync_planes),
         ("raft entries", &raft_entries),
         ("participating objects", &participating),
         ("fast-path cases", &fast),
@@ -2582,6 +3053,7 @@ fn proptest_layer_merge() {
     let calls = Cell::new(0_u64);
     let native_events = Cell::new(0_u64);
     let catchups = Cell::new(0_u64);
+    let sync_planes = Cell::new(0_u64);
     let raft_entries = Cell::new(0_u64);
     let participating = Cell::new(0_u64);
     let fast = Cell::new(0_u64);
@@ -2599,6 +3071,7 @@ fn proptest_layer_merge() {
         };
         native_events.set(native_events.get() + stats.native_events);
         catchups.set(catchups.get() + stats.catchups);
+        sync_planes.set(sync_planes.get() + stats.sync_planes);
         raft_entries.set(raft_entries.get() + stats.raft_entries);
         participating.set(participating.get() + stats.participating.len() as u64);
         if stats.fast {
@@ -2625,6 +3098,7 @@ fn proptest_layer_merge() {
     for (name, counter) in [
         ("native events", &native_events),
         ("catch-ups", &catchups),
+        ("sync planes", &sync_planes),
         ("raft entries", &raft_entries),
         ("participating objects", &participating),
         ("fast-path cases", &fast),
@@ -2678,6 +3152,7 @@ fn packet15_witnesses_controls_and_shrinking() {
         "empty/no-native witnesses unobserved"
     );
     assert!(stats.catchups > 0, "catch-up regions unobserved");
+    assert!(stats.sync_planes > 0, "sync planes unobserved");
     assert!(stats.native_events > 0, "native events unobserved");
     assert!(
         stats.probe_catchup_height > 0,

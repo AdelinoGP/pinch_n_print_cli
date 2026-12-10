@@ -889,6 +889,86 @@ dependencies = [
 ]
 
 [[package]]
+name = "custom-paint-infill-postprocess-guest"
+version = "0.1.0"
+dependencies = [
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
+name = "custom-paint-perimeters-guest"
+version = "0.1.0"
+dependencies = [
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
+name = "custom-paint-perimeters-postprocess-guest"
+version = "0.1.0"
+dependencies = [
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
+name = "custom-paint-seam-guest"
+version = "0.1.0"
+dependencies = [
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
+name = "custom-paint-slice-postprocess-guest"
+version = "0.1.0"
+dependencies = [
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
+name = "custom-paint-support-guest"
+version = "0.1.0"
+dependencies = [
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
+name = "custom-paint-support-plan-guest"
+version = "0.1.0"
+dependencies = [
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
+name = "custom-paint-support-postprocess-guest"
+version = "0.1.0"
+dependencies = [
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
 name = "dashu-base"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -918,15 +998,6 @@ dependencies = [
  "dashu-int",
  "num-traits",
  "rustversion",
-]
-
-[[package]]
-name = "debugid"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bef552e6f588e446098f6ba40d89ac146c8c7b64aade83c051ee00bb5d2bc18d"
-dependencies = [
- "uuid",
 ]
 
 [[package]]
@@ -1444,20 +1515,6 @@ dependencies = [
  "slicer-schema",
  "slicer-sdk",
  "wit-bindgen 0.60.0",
-]
-
-[[package]]
-name = "fxprof-processed-profile"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25234f20a3ec0a962a61770cfe39ecf03cb529a6e474ad8cff025ed497eda557"
-dependencies = [
- "bitflags 2.11.1",
- "debugid",
- "rustc-hash",
- "serde",
- "serde_derive",
- "serde_json",
 ]
 
 [[package]]
@@ -2108,26 +2165,6 @@ name = "itoa"
 version = "1.0.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92ecc6618181def0457392ccd0ee51198e065e016d1d527a7ac1b6dc7c1f09d2"
-
-[[package]]
-name = "ittapi"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b996fe614c41395cdaedf3cf408a9534851090959d90d54a535f675550b64b1"
-dependencies = [
- "anyhow",
- "ittapi-sys",
- "log",
-]
-
-[[package]]
-name = "ittapi-sys"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52f5385394064fa2c886205dba02598013ce83d3e92d33dbdc0c52fe0e7bf4fc"
-dependencies = [
- "cc",
-]
 
 [[package]]
 name = "jiff"
@@ -4265,6 +4302,14 @@ dependencies = [
 name = "slicer-wasm-host"
 version = "0.1.0"
 dependencies = [
+ "custom-paint-infill-postprocess-guest",
+ "custom-paint-perimeters-guest",
+ "custom-paint-perimeters-postprocess-guest",
+ "custom-paint-seam-guest",
+ "custom-paint-slice-postprocess-guest",
+ "custom-paint-support-guest",
+ "custom-paint-support-plan-guest",
+ "custom-paint-support-postprocess-guest",
  "lightning-feasibility-kernel",
  "lightning-portability-guest",
  "log",
@@ -4276,6 +4321,7 @@ dependencies = [
  "rayon",
  "sdk-finalization-guest",
  "sdk-infill-postprocess-view-guest",
+ "sdk-layer-infill-guest",
  "sdk-layer-pathopt-guest",
  "serde_json",
  "sha2",
@@ -4734,7 +4780,9 @@ dependencies = [
 name = "tree-support-planner"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "proptest",
+ "slicer-core",
  "slicer-ir",
  "slicer-schema",
  "slicer-sdk",
@@ -5263,9 +5311,7 @@ dependencies = [
  "cfg-if",
  "encoding_rs",
  "futures",
- "fxprof-processed-profile",
  "gimli",
- "ittapi",
  "libc",
  "log",
  "mach2",
@@ -5279,7 +5325,6 @@ dependencies = [
  "semver",
  "serde",
  "serde_derive",
- "serde_json",
  "smallvec",
  "target-lexicon",
  "tempfile",
@@ -5435,8 +5480,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed621ba25d7bf78b7edd7b4749abbb27c2e5cdba836c9504a424ee74b6c23149"
 dependencies = [
  "cc",
- "object",
- "rustix",
  "wasmtime-internal-versioned-export-macros",
 ]
 

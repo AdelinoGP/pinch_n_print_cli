@@ -260,70 +260,71 @@ fn semver(major: u32, minor: u32, patch: u32) -> SemVer {
 // â”€â”€ Layer index budget tests â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 #[test]
-fn layer_index_at_budget_boundary_is_rejected() {
+fn layer_index_budget_boundaries() {
     use slicer_scheduler::{ExecutionPlanError, MAX_LAYER_INDEX};
 
-    let request = ExecutionPlanRequest {
-        sorted_stages: Vec::new(),
-        module_bindings: Vec::new(),
-        global_layers: Arc::new(vec![GlobalLayer {
-            index: MAX_LAYER_INDEX, // exactly at boundary
-            z: 20_000.0,
-            is_sync_layer: false,
-            ..Default::default()
-        }]),
-        region_plans: Arc::new(HashMap::new()),
-    };
+    // Each row is (layer index, expected `LayerIndexBudgetExceeded` payload).
+    // `None` must build a plan that carries the layer; `Some((layer_index,
+    // budget))` must fail with exactly those field values. The production
+    // check rejects `index >= MAX_LAYER_INDEX`, so both sides of the boundary
+    // and both sides of the `u32` range are covered.
+    let rows: [(u32, Option<(u32, u32)>); 4] = [
+        (0, None),
+        (MAX_LAYER_INDEX - 1, None),
+        (MAX_LAYER_INDEX, Some((MAX_LAYER_INDEX, MAX_LAYER_INDEX))),
+        (u32::MAX, Some((u32::MAX, MAX_LAYER_INDEX))),
+    ];
 
-    let err = build_execution_plan(&request, &mut Vec::<LoadDiagnostic>::new())
-        .expect_err("layer index at budget boundary should be rejected");
-    match err {
-        ExecutionPlanError::LayerIndexBudgetExceeded {
-            layer_index,
-            budget,
-        } => {
-            assert_eq!(layer_index, MAX_LAYER_INDEX);
-            assert_eq!(budget, MAX_LAYER_INDEX);
+    for (index, expected_payload) in rows {
+        let request = ExecutionPlanRequest {
+            sorted_stages: Vec::new(),
+            module_bindings: Vec::new(),
+            global_layers: Arc::new(vec![GlobalLayer {
+                index,
+                ..Default::default()
+            }]),
+            region_plans: Arc::new(HashMap::new()),
+        };
+
+        match (
+            build_execution_plan(&request, &mut Vec::<LoadDiagnostic>::new()),
+            expected_payload,
+        ) {
+            (Ok(plan), None) => {
+                let carried: Vec<u32> =
+                    plan.global_layers.iter().map(|layer| layer.index).collect();
+                assert_eq!(
+                    carried,
+                    vec![index],
+                    "layer row {index} must be accepted and carried into the plan"
+                );
+            }
+            (
+                Err(ExecutionPlanError::LayerIndexBudgetExceeded {
+                    layer_index,
+                    budget,
+                }),
+                Some((expected_index, expected_budget)),
+            ) => {
+                assert_eq!(
+                    layer_index, expected_index,
+                    "layer row {index} must report the offending index"
+                );
+                assert_eq!(
+                    budget, expected_budget,
+                    "layer row {index} must report the configured budget"
+                );
+            }
+            (other, expected) => panic!(
+                "layer row {index} must yield {}, got {other:?}",
+                if expected.is_some() {
+                    "LayerIndexBudgetExceeded"
+                } else {
+                    "Ok"
+                }
+            ),
         }
-        other => panic!("expected LayerIndexBudgetExceeded, got {other:?}"),
     }
-}
-
-#[test]
-fn layer_index_just_below_budget_is_accepted() {
-    use slicer_scheduler::MAX_LAYER_INDEX;
-
-    let request = ExecutionPlanRequest {
-        sorted_stages: Vec::new(),
-        module_bindings: Vec::new(),
-        global_layers: Arc::new(vec![GlobalLayer {
-            index: MAX_LAYER_INDEX - 1,
-            z: 19_999.8,
-            is_sync_layer: false,
-            ..Default::default()
-        }]),
-        region_plans: Arc::new(HashMap::new()),
-    };
-
-    build_execution_plan(&request, &mut Vec::<LoadDiagnostic>::new())
-        .expect("layer index just below budget should be accepted");
-}
-
-#[test]
-fn layer_index_zero_is_accepted() {
-    let request = ExecutionPlanRequest {
-        sorted_stages: Vec::new(),
-        module_bindings: Vec::new(),
-        global_layers: Arc::new(vec![GlobalLayer {
-            index: 0,
-            z: 0.2,
-            ..Default::default()
-        }]),
-        region_plans: Arc::new(HashMap::new()),
-    };
-
-    build_execution_plan(&request, &mut Vec::<LoadDiagnostic>::new())
-        .expect("layer index 0 should be accepted");
 }
 
 #[test]
@@ -338,98 +339,230 @@ fn error_display_includes_layer_budget_remediation() {
     assert!(msg.contains("200000"), "should include actual index: {msg}");
     assert!(msg.contains("100000"), "should include budget: {msg}");
     assert!(
-        msg.contains("reduce") || msg.contains("increase"),
-        "should include remediation hint: {msg}"
+        msg.contains("reduce layer count or increase layer height"),
+        "should include the full remediation clause: {msg}"
     );
 }
 
 // â”€â”€ Region map cap tests â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-#[test]
-fn region_map_exceeding_cap_is_rejected() {
-    use slicer_scheduler::{ExecutionPlanError, DEFAULT_REGION_MAP_CAP};
-
-    let mut entries = HashMap::new();
-    for i in 0..=DEFAULT_REGION_MAP_CAP {
-        entries.insert(
-            RegionKey {
-                global_layer_index: (i / 10) as u32,
-                object_id: format!("obj-{}", i % 3),
-                region_id: i as u64,
-                variant_chain: Vec::new(),
-            },
-            RegionPlan {
-                config: ConfigId::default(),
-                stage_modules: HashMap::new(),
-                paint_overrides: BTreeMap::new(),
-            },
-        );
-    }
-
-    let request = ExecutionPlanRequest {
-        sorted_stages: Vec::new(),
-        module_bindings: Vec::new(),
-        global_layers: Arc::new(Vec::new()),
-        region_plans: Arc::new(entries),
-    };
-
-    let err = build_execution_plan(&request, &mut Vec::<LoadDiagnostic>::new())
-        .expect_err("region map exceeding cap should be rejected");
-    match err {
-        ExecutionPlanError::RegionMapCapExceeded { entry_count, cap } => {
-            assert!(entry_count > DEFAULT_REGION_MAP_CAP);
-            assert_eq!(cap, DEFAULT_REGION_MAP_CAP);
-        }
-        other => panic!("expected RegionMapCapExceeded, got {other:?}"),
+fn region_key(global_layer_index: u32, object_id: String, region_id: u64) -> RegionKey {
+    RegionKey {
+        global_layer_index,
+        object_id,
+        region_id,
+        variant_chain: Vec::new(),
     }
 }
 
-#[test]
-fn region_map_at_cap_is_accepted() {
-    use slicer_scheduler::DEFAULT_REGION_MAP_CAP;
-
-    let mut entries = HashMap::new();
-    for i in 0..DEFAULT_REGION_MAP_CAP {
-        entries.insert(
-            RegionKey {
-                global_layer_index: (i / 10) as u32,
-                object_id: format!("obj-{}", i % 3),
-                region_id: i as u64,
-                variant_chain: Vec::new(),
-            },
-            RegionPlan {
-                config: ConfigId::default(),
-                stage_modules: HashMap::new(),
-                paint_overrides: BTreeMap::new(),
-            },
-        );
+fn region_plan() -> RegionPlan {
+    RegionPlan {
+        config: ConfigId::default(),
+        stage_modules: HashMap::new(),
+        paint_overrides: BTreeMap::new(),
     }
+}
 
-    let request = ExecutionPlanRequest {
+fn region_request(region_plans: Arc<HashMap<RegionKey, RegionPlan>>) -> ExecutionPlanRequest {
+    ExecutionPlanRequest {
         sorted_stages: Vec::new(),
         module_bindings: Vec::new(),
         global_layers: Arc::new(Vec::new()),
-        region_plans: Arc::new(entries),
-    };
+        region_plans,
+    }
+}
 
-    build_execution_plan(&request, &mut Vec::<LoadDiagnostic>::new())
-        .expect("region map at exactly the cap should be accepted");
+/// Asserts one over-cap row is rejected with the exact computed entry count,
+/// config cap and contributor list, then hands the same allocation back so the
+/// caller can extend it.
+fn assert_region_cap_rejected(
+    entries: HashMap<RegionKey, RegionPlan>,
+    expected_count: usize,
+    expected_contributors: &[(&str, usize, usize)],
+) -> HashMap<RegionKey, RegionPlan> {
+    use slicer_scheduler::{ExecutionPlanError, DEFAULT_REGION_MAP_CAP};
+
+    assert_eq!(
+        entries.len(),
+        expected_count,
+        "region map row fixture must hold exactly {expected_count} entries"
+    );
+    let shared = Arc::new(entries);
+    let outcome = build_execution_plan(
+        &region_request(Arc::clone(&shared)),
+        &mut Vec::<LoadDiagnostic>::new(),
+    );
+    match outcome {
+        Err(ExecutionPlanError::RegionMapCapExceeded {
+            entry_count,
+            cap,
+            top_contributors,
+        }) => {
+            assert_eq!(
+                entry_count, expected_count,
+                "region map row with {expected_count} entries must report the exact computed entry count"
+            );
+            assert_eq!(
+                cap, DEFAULT_REGION_MAP_CAP,
+                "region map row with {expected_count} entries must report the configured cap"
+            );
+            let actual: Vec<(&str, usize, usize)> = top_contributors
+                .iter()
+                .map(|contributor| {
+                    (
+                        contributor.object_id.as_str(),
+                        contributor.region_count,
+                        contributor.layer_count,
+                    )
+                })
+                .collect();
+            assert_eq!(
+                actual, expected_contributors,
+                "region map row with {expected_count} entries must name the top \
+                 (object_id, region_count, layer_count) contributors in deterministic order"
+            );
+        }
+        other => panic!(
+            "region map row with {expected_count} entries must be rejected with RegionMapCapExceeded, got {other:?}"
+        ),
+    }
+    Arc::try_unwrap(shared)
+        .unwrap_or_else(|_| panic!("a rejected plan must not retain the region map"))
+}
+
+#[test]
+fn region_map_cap_boundaries() {
+    use slicer_scheduler::DEFAULT_REGION_MAP_CAP;
+
+    // Build the cap-sized map exactly once; every row below reuses it. The
+    // original fixture key shape is `(i / 10, obj-{i % 3}, i)`.
+    let mut entries = HashMap::with_capacity(DEFAULT_REGION_MAP_CAP + 7);
+    for i in 0..DEFAULT_REGION_MAP_CAP {
+        entries.insert(
+            region_key((i / 10) as u32, format!("obj-{}", i % 3), i as u64),
+            region_plan(),
+        );
+    }
+    assert_eq!(
+        entries.len(),
+        DEFAULT_REGION_MAP_CAP,
+        "the (i / 10, obj-{{i % 3}}, i) key shape must stay collision-free, or the rows stop sitting on the cap"
+    );
+
+    // Row: exactly at the cap — accepted, and the whole map must reach the plan.
+    let shared = Arc::new(entries);
+    let at_cap = build_execution_plan(
+        &region_request(Arc::clone(&shared)),
+        &mut Vec::<LoadDiagnostic>::new(),
+    );
+    match at_cap {
+        Ok(plan) => assert_eq!(
+            plan.region_plans.len(),
+            DEFAULT_REGION_MAP_CAP,
+            "a plan at the cap must carry every region entry"
+        ),
+        Err(error) => panic!(
+            "region map row with {DEFAULT_REGION_MAP_CAP} entries must be accepted, got {error:?}"
+        ),
+    }
+    // The accepted plan held the other Arc clone; dropping it makes the map
+    // uniquely owned again so the same allocation can be extended.
+    let mut entries = Arc::try_unwrap(shared).unwrap_or_else(|_| {
+        panic!("the accepted plan must release the region map before extension")
+    });
+
+    // Row: cap + 1 — one new region id (cap) with a distinct object id.
+    let extra = entries.len();
+    entries.insert(
+        region_key(0, format!("overflow-obj-{extra}"), extra as u64),
+        region_plan(),
+    );
+    // The base fixture spreads `cap` entries evenly over three objects and
+    // `cap / 10` layers; each overflow object adds exactly one entry on layer 0.
+    let per_object_regions = DEFAULT_REGION_MAP_CAP / 3;
+    let per_object_layers = DEFAULT_REGION_MAP_CAP / 10;
+    let overflow_zero = format!("overflow-obj-{DEFAULT_REGION_MAP_CAP}");
+    let overflow_one = format!("overflow-obj-{}", DEFAULT_REGION_MAP_CAP + 1);
+    let mut entries = assert_region_cap_rejected(
+        entries,
+        DEFAULT_REGION_MAP_CAP + 1,
+        &[
+            ("obj-0", per_object_regions, per_object_layers),
+            ("obj-1", per_object_regions, per_object_layers),
+            ("obj-2", per_object_regions, per_object_layers),
+            (overflow_zero.as_str(), 1, 1),
+        ],
+    );
+
+    // Row: cap + 7 — the same map extended by six more new region ids.
+    while entries.len() < DEFAULT_REGION_MAP_CAP + 7 {
+        let extra = entries.len();
+        entries.insert(
+            region_key(0, format!("overflow-obj-{extra}"), extra as u64),
+            region_plan(),
+        );
+    }
+    assert_region_cap_rejected(
+        entries,
+        DEFAULT_REGION_MAP_CAP + 7,
+        &[
+            ("obj-0", per_object_regions, per_object_layers),
+            ("obj-1", per_object_regions, per_object_layers),
+            ("obj-2", per_object_regions, per_object_layers),
+            // Seven overflow objects tie at (1, 1), so the object-id tie-break
+            // keeps the two lexicographically smallest and truncates the rest.
+            (overflow_zero.as_str(), 1, 1),
+            (overflow_one.as_str(), 1, 1),
+        ],
+    );
 }
 
 #[test]
 fn error_display_includes_region_map_remediation() {
-    use slicer_scheduler::ExecutionPlanError;
+    use slicer_scheduler::{ExecutionPlanError, RegionMapContributor};
 
     let err = ExecutionPlanError::RegionMapCapExceeded {
         entry_count: 2000,
         cap: 1000,
+        top_contributors: vec![
+            RegionMapContributor {
+                object_id: "cube".to_string(),
+                region_count: 1500,
+                layer_count: 20,
+            },
+            RegionMapContributor {
+                object_id: "sphere".to_string(),
+                region_count: 500,
+                layer_count: 10,
+            },
+        ],
     };
     let msg = err.to_string();
     assert!(msg.contains("2000"), "should include entry count: {msg}");
     assert!(msg.contains("1000"), "should include cap: {msg}");
     assert!(
-        msg.contains("reduce") || msg.contains("raise") || msg.contains("split"),
-        "should include remediation hint: {msg}"
+        msg.contains("top contributing (object_id, region_count, layer_count) tuples"),
+        "should label the contributor list: {msg}"
+    );
+    assert!(
+        msg.contains("(cube, 1500, 20)"),
+        "should render each contributor as an (object_id, region_count, layer_count) tuple: {msg}"
+    );
+    assert!(
+        msg.contains("(sphere, 500, 10)"),
+        "should render every contributor tuple, not just the first: {msg}"
+    );
+    assert!(
+        msg.contains("reduce region granularity"),
+        "should include the region granularity hint: {msg}"
+    );
+    assert!(
+        msg.contains("raise cap"),
+        "should include the raise-cap hint: {msg}"
+    );
+    assert!(
+        msg.contains("split job"),
+        "should include the split-job hint: {msg}"
     );
 }
 
@@ -484,35 +617,6 @@ fn plan_construction_is_deterministic_across_repeated_calls() {
 }
 
 // â”€â”€ Resource-bound enforcement / bounded-failure contracts â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-#[test]
-fn layer_index_u32_max_is_rejected_with_budget_error() {
-    use slicer_scheduler::{ExecutionPlanError, MAX_LAYER_INDEX};
-
-    let request = ExecutionPlanRequest {
-        sorted_stages: Vec::new(),
-        module_bindings: Vec::new(),
-        global_layers: Arc::new(vec![GlobalLayer {
-            index: u32::MAX,
-            z: 0.2,
-            ..Default::default()
-        }]),
-        region_plans: Arc::new(HashMap::new()),
-    };
-
-    match build_execution_plan(&request, &mut Vec::<LoadDiagnostic>::new())
-        .expect_err("u32::MAX must be rejected")
-    {
-        ExecutionPlanError::LayerIndexBudgetExceeded {
-            layer_index,
-            budget,
-        } => {
-            assert_eq!(layer_index, u32::MAX);
-            assert_eq!(budget, MAX_LAYER_INDEX);
-        }
-        other => panic!("expected LayerIndexBudgetExceeded, got {other:?}"),
-    }
-}
 
 #[test]
 fn layer_budget_check_preempts_module_binding_errors() {
@@ -579,45 +683,6 @@ fn layer_budget_reports_first_offending_layer_deterministically() {
             }
             other => panic!("expected LayerIndexBudgetExceeded, got {other:?}"),
         }
-    }
-}
-
-#[test]
-fn region_map_cap_reports_exact_computed_entry_count() {
-    use slicer_scheduler::{ExecutionPlanError, DEFAULT_REGION_MAP_CAP};
-
-    let mut entries = HashMap::new();
-    let overflow = DEFAULT_REGION_MAP_CAP + 7;
-    for i in 0..overflow {
-        entries.insert(
-            RegionKey {
-                global_layer_index: 0,
-                object_id: format!("obj-{i}"),
-                region_id: i as u64,
-                variant_chain: Vec::new(),
-            },
-            RegionPlan {
-                config: ConfigId::default(),
-                stage_modules: HashMap::new(),
-                paint_overrides: BTreeMap::new(),
-            },
-        );
-    }
-    let request = ExecutionPlanRequest {
-        sorted_stages: Vec::new(),
-        module_bindings: Vec::new(),
-        global_layers: Arc::new(vec![]),
-        region_plans: Arc::new(entries),
-    };
-
-    match build_execution_plan(&request, &mut Vec::<LoadDiagnostic>::new())
-        .expect_err("must reject overflow")
-    {
-        ExecutionPlanError::RegionMapCapExceeded { entry_count, cap } => {
-            assert_eq!(entry_count, overflow);
-            assert_eq!(cap, DEFAULT_REGION_MAP_CAP);
-        }
-        other => panic!("expected RegionMapCapExceeded, got {other:?}"),
     }
 }
 

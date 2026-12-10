@@ -1411,7 +1411,9 @@ pub struct GlobalLayer {
     pub active_regions: Vec<ActiveRegion>,
     /// True if the layer contains non-planar features
     pub has_nonplanar: bool,
-    /// True if multiple objects with different layer heights align at this Z
+    /// True on a planner sync plane: objects with different layer heights
+    /// align at this Z (docs/01 "Catch-Up Layer Semantics"; WIT
+    /// `layer-proposal.is-sync-layer`)
     pub is_sync_layer: bool,
     /// True if this global layer belongs to the raft band.
     ///
@@ -3496,7 +3498,8 @@ pub enum GCodeCommand {
     Retract {
         /// Retraction length
         length: f32,
-        /// Retraction speed
+        /// Feed rate in mm/min, written as the G-code `F` value. Not the mm/s
+        /// of [`TravelRetract::speed`]; the emitter converts.
         speed: f32,
         /// Retract emission mode (G-code vs. firmware)
         mode: RetractMode,
@@ -3505,7 +3508,7 @@ pub enum GCodeCommand {
     Unretract {
         /// Unretraction length
         length: f32,
-        /// Unretraction speed
+        /// Feed rate in mm/min, written as the G-code `F` value.
         speed: f32,
         /// Retract emission mode (G-code vs. firmware)
         mode: RetractMode,
@@ -3586,13 +3589,14 @@ impl Default for GCodeIR {
 
 #[cfg(test)]
 mod config_value_percent_tests {
-    //! Unit tests for `ConfigValue::Percent` / `ConfigValue::FloatOrPercent`
-    //! and `ConfigView::get_abs_value` (packet 150, Step 2, AC-2 / AC-N2).
-    //! Module path deliberately contains "config" and test fn names
-    //! contain "percent" / "percent_zero_base" so both
-    //! `cargo test -p slicer-ir --lib config -- percent` and
-    //! `cargo test -p slicer-ir --lib config -- percent_zero_base` select
-    //! them.
+    //! Unit tests for the `ConfigView` numeric accessors over
+    //! `ConfigValue::Percent` / `ConfigValue::FloatOrPercent` and the plain
+    //! numeric variants (packet 150, Step 2, AC-2 / AC-N2):
+    //!
+    //! - `get_abs_value_percent_resolves_against_positive_base`
+    //! - `get_abs_value_exact_cases`
+    //! - `get_float_cases`
+    //! - `get_int_still_reads_int_and_rejects_float`
     use super::{ConfigValue, ConfigView};
     use std::collections::HashMap;
 
@@ -3603,110 +3607,118 @@ mod config_value_percent_tests {
     }
 
     #[test]
-    fn get_abs_value_resolves_percent_against_positive_base() {
-        let view = view_with("k", ConfigValue::Percent(25.0));
-        let resolved = view.get_abs_value("k", 0.4).expect("percent resolves");
-        assert!(
-            (resolved - 0.1).abs() < 1e-9,
-            "expected 0.1, got {resolved}"
-        );
+    fn get_abs_value_percent_resolves_against_positive_base() {
+        let rows = [
+            ("Percent(25) at base 0.4", ConfigValue::Percent(25.0)),
+            (
+                "FloatOrPercent 25% at base 0.4",
+                ConfigValue::FloatOrPercent {
+                    value: 25.0,
+                    is_percent: true,
+                },
+            ),
+        ];
+        for (label, value) in rows {
+            let resolved = view_with("k", value).get_abs_value("k", 0.4);
+            assert!(
+                resolved.is_some_and(|r| (r - 0.1).abs() < 1e-9),
+                "{label}: expected 0.1, got {resolved:?}"
+            );
+        }
     }
 
     #[test]
-    fn get_abs_value_resolves_float_or_percent_literal_regardless_of_base() {
-        let view = view_with(
-            "k",
-            ConfigValue::FloatOrPercent {
-                value: 1.2,
-                is_percent: false,
-            },
-        );
-        // Literal (non-percent) values are returned unchanged no matter the base.
-        assert_eq!(view.get_abs_value("k", 0.4), Some(1.2));
-        assert_eq!(view.get_abs_value("k", 0.0), Some(1.2));
-        assert_eq!(view.get_abs_value("k", -5.0), Some(1.2));
+    fn get_abs_value_exact_cases() {
+        let literal = || {
+            view_with(
+                "k",
+                ConfigValue::FloatOrPercent {
+                    value: 1.2,
+                    is_percent: false,
+                },
+            )
+        };
+        let percent = || view_with("k", ConfigValue::Percent(25.0));
+        let float_or_percent = || {
+            view_with(
+                "k",
+                ConfigValue::FloatOrPercent {
+                    value: 25.0,
+                    is_percent: true,
+                },
+            )
+        };
+        let float = || view_with("k", ConfigValue::Float(3.5));
+        // Ticket 131: `serde_json` gives `90` as `Int` and `90.0` as `Float`
+        // (`json_to_config_value`), and modules read the raw source map, so the
+        // JSON spelling reaches this accessor. Both must resolve identically.
+        // An integer is read as an absolute value, not as a percent of `base`;
+        // which of those a bare number *should* mean for a `percent` key is
+        // ticket 128's open question.
+        let int = |v| view_with("k", ConfigValue::Int(v));
+
+        let rows = [
+            // Literal (non-percent) values are unchanged no matter the base.
+            ("literal at base 0.4", literal(), 0.4, Some(1.2)),
+            ("literal at base 0.0", literal(), 0.0, Some(1.2)),
+            ("literal at base -5.0", literal(), -5.0, Some(1.2)),
+            ("Percent at base 0.0", percent(), 0.0, None),
+            ("Percent at base -1.0", percent(), -1.0, None),
+            (
+                "FloatOrPercent % at base 0.0",
+                float_or_percent(),
+                0.0,
+                None,
+            ),
+            ("Float at base 0.0", float(), 0.0, Some(3.5)),
+            ("Float at base 100.0", float(), 100.0, Some(3.5)),
+            ("Int(7) at base 100.0", int(7), 100.0, Some(7.0)),
+            ("Int(7) at base 0.4", int(7), 0.4, Some(7.0)),
+            (
+                "Int(90) agrees with Float(90.0)",
+                int(90),
+                100.0,
+                Some(90.0),
+            ),
+            (
+                "Float(90.0) agrees with Int(90)",
+                view_with("k", ConfigValue::Float(90.0)),
+                100.0,
+                Some(90.0),
+            ),
+            ("missing key", ConfigView::new(), 1.0, None),
+        ];
+        for (label, view, base, expected) in rows {
+            assert_eq!(view.get_abs_value("k", base), expected, "{label}");
+        }
     }
 
     #[test]
-    fn get_abs_value_resolves_float_or_percent_percent_against_positive_base() {
-        let view = view_with(
-            "k",
-            ConfigValue::FloatOrPercent {
-                value: 25.0,
-                is_percent: true,
-            },
-        );
-        let resolved = view.get_abs_value("k", 0.4).expect("percent resolves");
-        assert!(
-            (resolved - 0.1).abs() < 1e-9,
-            "expected 0.1, got {resolved}"
-        );
-    }
-
-    #[test]
-    fn get_abs_value_percent_zero_base_returns_none() {
-        let view = view_with("k", ConfigValue::Percent(25.0));
-        assert_eq!(view.get_abs_value("k", 0.0), None);
-    }
-
-    #[test]
-    fn get_abs_value_percent_zero_base_negative_base_returns_none() {
-        let view = view_with("k", ConfigValue::Percent(25.0));
-        assert_eq!(view.get_abs_value("k", -1.0), None);
-    }
-
-    #[test]
-    fn get_abs_value_float_or_percent_percent_zero_base_returns_none() {
-        let view = view_with(
-            "k",
-            ConfigValue::FloatOrPercent {
-                value: 25.0,
-                is_percent: true,
-            },
-        );
-        assert_eq!(view.get_abs_value("k", 0.0), None);
-    }
-
-    #[test]
-    fn get_abs_value_float_resolves_unchanged() {
-        let view = view_with("k", ConfigValue::Float(3.5));
-        assert_eq!(view.get_abs_value("k", 0.0), Some(3.5));
-        assert_eq!(view.get_abs_value("k", 100.0), Some(3.5));
-    }
-
-    /// Ticket 131: `serde_json` gives `90` as `Int` and `90.0` as `Float`
-    /// (`json_to_config_value`), and modules read the raw source map, so the
-    /// JSON spelling reaches this accessor. Both must resolve identically.
-    #[test]
-    fn get_abs_value_reads_int_exactly_like_float() {
-        let by_int = view_with("k", ConfigValue::Int(90)).get_abs_value("k", 100.0);
-        let by_float = view_with("k", ConfigValue::Float(90.0)).get_abs_value("k", 100.0);
-        assert_eq!(by_int, Some(90.0));
-        assert_eq!(by_int, by_float, "Int and Float spellings must agree");
-    }
-
-    /// The base is irrelevant for both, exactly as for `Float`: an integer is
-    /// read as an absolute value, not as a percent of `base`. Which of those a
-    /// bare number *should* mean for a `percent` key is ticket 128's open
-    /// question — this only pins that `Int` and `Float` answer it the same way.
-    #[test]
-    fn get_abs_value_int_is_absolute_and_ignores_base() {
-        let view = view_with("k", ConfigValue::Int(7));
-        assert_eq!(view.get_abs_value("k", 100.0), Some(7.0));
-        assert_eq!(view.get_abs_value("k", 0.4), Some(7.0));
-    }
-
-    /// Same gap, same fix, on the plain float accessor.
-    #[test]
-    fn get_float_reads_int_exactly_like_float() {
-        assert_eq!(
-            view_with("k", ConfigValue::Int(1)).get_float("k"),
-            Some(1.0)
-        );
-        assert_eq!(
-            view_with("k", ConfigValue::Int(-3)).get_float("k"),
-            Some(-3.0)
-        );
+    fn get_float_cases() {
+        let rows = [
+            ("Int(1)", ConfigValue::Int(1), Some(1.0)),
+            ("Int(-3)", ConfigValue::Int(-3), Some(-3.0)),
+            ("Percent", ConfigValue::Percent(25.0), None),
+            (
+                "FloatOrPercent %",
+                ConfigValue::FloatOrPercent {
+                    value: 25.0,
+                    is_percent: true,
+                },
+                None,
+            ),
+            (
+                "FloatOrPercent literal",
+                ConfigValue::FloatOrPercent {
+                    value: 1.2,
+                    is_percent: false,
+                },
+                Some(1.2),
+            ),
+        ];
+        for (label, value, expected) in rows {
+            assert_eq!(view_with("k", value).get_float("k"), expected, "{label}");
+        }
     }
 
     /// Widening the float accessors must not disturb the integer accessor.
@@ -3714,41 +3726,5 @@ mod config_value_percent_tests {
     fn get_int_still_reads_int_and_rejects_float() {
         assert_eq!(view_with("k", ConfigValue::Int(3)).get_int("k"), Some(3));
         assert_eq!(view_with("k", ConfigValue::Float(3.0)).get_int("k"), None);
-    }
-
-    #[test]
-    fn get_abs_value_missing_key_returns_none() {
-        let view = ConfigView::new();
-        assert_eq!(view.get_abs_value("missing", 1.0), None);
-    }
-
-    #[test]
-    fn get_float_on_percent_value_returns_none() {
-        let view = view_with("k", ConfigValue::Percent(25.0));
-        assert_eq!(view.get_float("k"), None);
-    }
-
-    #[test]
-    fn get_float_on_float_or_percent_percent_returns_none() {
-        let view = view_with(
-            "k",
-            ConfigValue::FloatOrPercent {
-                value: 25.0,
-                is_percent: true,
-            },
-        );
-        assert_eq!(view.get_float("k"), None);
-    }
-
-    #[test]
-    fn get_float_on_float_or_percent_literal_returns_value() {
-        let view = view_with(
-            "k",
-            ConfigValue::FloatOrPercent {
-                value: 1.2,
-                is_percent: false,
-            },
-        );
-        assert_eq!(view.get_float("k"), Some(1.2));
     }
 }

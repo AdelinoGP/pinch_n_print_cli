@@ -144,9 +144,9 @@ pub fn test_command(ws_root: &Path, passthrough: &[String]) -> i32 {
     };
 
     // Step 1: three independent read-only preflights — check-literals, the
-    // test-quality gate (report mode until the remediation program's final wave
-    // flips enforce — ADR-0065; `TEST_QUALITY_ENFORCED` is the single promotion
-    // point), and the guest-freshness check — run concurrently. They share no
+    // test-quality gate (enforce mode since row #28 — ADR-0065;
+    // `TEST_QUALITY_ENFORCED` is the single promotion point), and the
+    // guest-freshness check — run concurrently. They share no
     // state, so the gate's fixed cost is the slowest of the three rather than
     // their sum. Failure reporting keeps the original order: the source scans
     // are reported before the freshness outcome is consumed, so a literals or
@@ -1218,6 +1218,7 @@ mod tests {
         let spans: Arc<Mutex<Vec<(Instant, Instant)>>> = Arc::new(Mutex::new(Vec::new()));
         let record = |spans: &Arc<Mutex<Vec<(Instant, Instant)>>>| {
             let started = Instant::now();
+            // test-quality: the 250 ms span is the overlap interval preflights_overlap_and_preserve_every_outcome asserts.
             std::thread::sleep(Duration::from_millis(250));
             spans
                 .lock()
@@ -1457,6 +1458,7 @@ mod tests {
         )
         .expect("write manifest");
         std::fs::create_dir_all(ws_root.join("crates/pnp-cli")).ok();
+        // test-quality: filesystem mtime resolution for the pnp_cli rebuild-closure test (1100 ms).
         thread::sleep(Duration::from_millis(1100));
         let exe_name = if cfg!(windows) {
             "pnp_cli.exe"
@@ -1466,6 +1468,7 @@ mod tests {
         let bin_path = ws_root.join("target").join("debug").join(exe_name);
         std::fs::create_dir_all(bin_path.parent().unwrap()).expect("create bin dir");
         std::fs::write(&bin_path, b"fake binary").expect("write binary");
+        // test-quality: filesystem mtime resolution for the pnp_cli rebuild-closure test (50 ms).
         thread::sleep(Duration::from_millis(50));
         assert!(bin_path.is_file(), "binary fixture must exist");
         let bin_mtime = std::fs::metadata(&bin_path).and_then(|m| m.modified()).ok();
