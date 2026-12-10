@@ -1,7 +1,7 @@
 // T3 Code workflow: Spec Packet Generator for Pinch 'n Print.
 //
 // Mirrors `.agents/skills/spec-packet-generator/SKILL.md`:
-//   1. ground-in-tree  -> OpenCode DeepSeek V4.1 Flash (read-only survey + tree grounding)
+//   1. ground-in-tree  -> DeepSeek V4.1 Flash (auto-spread across Ollama Cloud & Mistral Vibe)
 //   2. confirm-packet  -> Human gate via ask() (unless skipConfirmation=true)
 //   3. author-packet   -> Claude Sonnet 5.5 (writes packet.spec.md + implementation-plan.md)
 //   4. preflight-check -> Claude Opus 5.5 effort=high (cold preflight-checklist audit)
@@ -9,9 +9,11 @@
 // Example payload:
 //   { "input": "Make seam placement honour painted blockers", "packetPrefix": "seam-paint" }
 
-import { DEFAULT_PROJECT, ROLES } from "./roles.ts";
+import { DEFAULT_PROJECT, resolveRoles } from "./roles.ts";
 
 const { workflow, agent, ask, title } = T3;
+
+const DeepSeekProvider = Schema.Literals(["auto", "ollama-cloud", "mistral"]);
 
 const Payload = Schema.Struct({
   input: Schema.String,
@@ -20,6 +22,7 @@ const Payload = Schema.Struct({
   packetName: Schema.optional(Schema.String),
   skipConfirmation: Schema.optional(Schema.Boolean),
   project: Schema.optional(Schema.String),
+  deepseekProvider: Schema.optional(DeepSeekProvider),
 });
 
 const GroundingReport = Schema.Struct({
@@ -73,13 +76,17 @@ workflow(
   Effect.fn(function* (input) {
     const project = input.project ?? DEFAULT_PROJECT;
     const shortInput = input.input.trim().split("\n")[0].slice(0, 60);
+    const roles = resolveRoles(
+      `pinch-spec-packet-generator:${input.packetName ?? shortInput}`,
+      input.deepseekProvider ?? "auto",
+    );
 
     yield* title(`spec-packet: ${input.packetName ?? shortInput}`);
 
-    // 1. Understand & ground in the tree (Recon - OpenCode DeepSeek, read-only)
+    // 1. Understand & ground in the tree (Recon - DeepSeek V4.1 Flash, read-only)
     const { value: ground } = yield* agent("ground-in-tree", {
       project,
-      model: ROLES.recon,
+      model: roles.recon,
       title: `packet recon: ${input.packetName ?? shortInput}`,
       runtimeMode: "full-access",
       timeout: "15 minutes",
@@ -142,7 +149,7 @@ workflow(
     // 3. Author packet.spec.md + implementation-plan.md (Planner - Claude Sonnet 5.5)
     const { value: authored } = yield* agent("author-packet", {
       project,
-      model: ROLES.planner,
+      model: roles.planner,
       title: `author packet: ${ground.proposedName}`,
       runtimeMode: "full-access",
       timeout: "20 minutes",
@@ -165,7 +172,7 @@ workflow(
     // 4. Cold preflight check (Reviewer - Claude Opus 5.5, read-only)
     const { value: preflight } = yield* agent("preflight-check", {
       project,
-      model: ROLES.reviewer,
+      model: roles.reviewer,
       title: `preflight: ${ground.proposedName}`,
       runtimeMode: "full-access",
       timeout: "15 minutes",

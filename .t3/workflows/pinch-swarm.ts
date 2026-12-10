@@ -2,20 +2,21 @@
 //
 // Mirrors `.agents/skills/swarm/SKILL.md`:
 //   1. load-and-plan   -> Claude Sonnet 5.5 (reads packet, sanity-checks tree, builds step ledger)
-//   2. implement-step  -> OpenCode DeepSeek V4.1 Flash (executes steps sequentially on one thread)
-//   3. workspace-verify-> OpenCode DeepSeek V4.1 Flash (build, clippy, packet AC commands)
+//   2. implement-step  -> DeepSeek V4.1 Flash (auto-spread across Ollama Cloud & Mistral Vibe)
+//   3. workspace-verify-> DeepSeek V4.1 Flash (opposite provider from implementer in auto mode)
 //   4. review-pass-N   -> Claude Opus 5.5 effort=high (cold adversarial spec-review)
-//      fix-pass-N      -> OpenCode DeepSeek V4.1 Flash (fixes blockers, re-verifies)
+//      fix-pass-N      -> DeepSeek V4.1 Flash (continued implementer thread)
 //   5. close-packet    -> Claude Sonnet 5.5 (sets status: implemented only on full APPROVED)
 //
 // Example payload:
 //   { "packet": "257b-brim-ears", "mode": "implement" }
 
-import { DEFAULT_PROJECT, ROLES } from "./roles.ts";
+import { DEFAULT_PROJECT, resolveRoles } from "./roles.ts";
 
 const { workflow, agent, title } = T3;
 
 const Mode = Schema.Literals(["implement", "refine-draft", "review-only"]);
+const DeepSeekProvider = Schema.Literals(["auto", "ollama-cloud", "mistral"]);
 
 const Payload = Schema.Struct({
   packet: Schema.String,
@@ -24,6 +25,7 @@ const Payload = Schema.Struct({
   scope: Schema.optional(Schema.Array(Schema.String)),
   baseBranch: Schema.optional(Schema.String),
   project: Schema.optional(Schema.String),
+  deepseekProvider: Schema.optional(DeepSeekProvider),
 });
 
 const LedgerStep = Schema.Struct({
@@ -130,6 +132,10 @@ workflow(
   Effect.fn(function* (input) {
     const project = input.project ?? DEFAULT_PROJECT;
     const mode = input.mode ?? "implement";
+    const roles = resolveRoles(
+      `pinch-swarm:${input.packet}`,
+      input.deepseekProvider ?? "auto",
+    );
     const maxIterations = Math.max(1, Math.min(4, Math.floor(input.maxIterations ?? 4)));
     const workspace =
       input.baseBranch !== undefined && input.baseBranch.trim().length > 0
@@ -141,7 +147,7 @@ workflow(
     // 1. Load packet & build step ledger (Planner - Claude Sonnet 5.5)
     const { value: plan } = yield* agent("load-and-plan", {
       project,
-      model: ROLES.planner,
+      model: roles.planner,
       title: `swarm plan: ${input.packet}`,
       workspace,
       runtimeMode: "full-access",
@@ -181,7 +187,7 @@ workflow(
     if (mode === "review-only") {
       const { value: review } = yield* agent("review-only-audit", {
         project,
-        model: ROLES.reviewer,
+        model: roles.reviewer,
         title: `swarm audit: ${input.packet}`,
         runtimeMode: "full-access",
         timeout: "20 minutes",
@@ -222,7 +228,7 @@ workflow(
       };
     }
 
-    // 2. Dispatch Implementer steps on a single continued thread (OpenCode DeepSeek)
+    // 2. Dispatch Implementer steps on a single continued thread (DeepSeek V4.1 Flash)
     let implThread: { threadId: string; environment?: string } | undefined = undefined;
     const stepSummaries: Array<{ stepId: string; status: "DONE" | "PARTIAL" | "BLOCKED"; evidence: string }> = [];
 
@@ -252,7 +258,7 @@ workflow(
         implThread === undefined
           ? yield* agent(`implement-${i + 1}-${s.id}`, {
               project,
-              model: ROLES.implementer,
+              model: roles.implementer,
               title: `swarm impl: ${input.packet}`,
               workspace,
               runtimeMode: "full-access",
@@ -287,10 +293,10 @@ workflow(
       }
     }
 
-    // 3. Workspace verification gate (Verifier - OpenCode DeepSeek)
+    // 3. Workspace verification gate (Verifier - DeepSeek V4.1 Flash, opposite provider from implementer)
     const { value: verification } = yield* agent("workspace-verify", {
       project,
-      model: ROLES.verifier,
+      model: roles.verifier,
       title: `swarm verify: ${input.packet}`,
       runtimeMode: "full-access",
       timeout: "20 minutes",
@@ -329,7 +335,7 @@ workflow(
       iterations = iter;
       const { value: review } = yield* agent(`review-iter-${iter}`, {
         project,
-        model: ROLES.reviewer,
+        model: roles.reviewer,
         title: `swarm review #${iter}: ${input.packet}`,
         runtimeMode: "full-access",
         timeout: "20 minutes",
@@ -388,7 +394,7 @@ workflow(
     if (reviewApproved && !isScoped) {
       const { value: closed } = yield* agent("close-packet", {
         project,
-        model: ROLES.planner,
+        model: roles.planner,
         title: `swarm close: ${input.packet}`,
         runtimeMode: "full-access",
         timeout: "10 minutes",

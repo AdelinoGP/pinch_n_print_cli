@@ -1,7 +1,7 @@
 // T3 Code workflow: read-only adversarial spec-review for Pinch 'n Print.
 //
 // Pipeline:
-//   1. recon-verify       -> OpenCode (ollama-cloud/deepseek-v4.1-flash, variant=max)
+//   1. recon-verify       -> DeepSeek V4.1 Flash (auto-spread across Ollama Cloud & Mistral Vibe)
 //   2. adversarial-review -> Claude Agent (claude-opus-5-5, effort=high)
 //
 // Start manually from the T3 Workflows UI (Command Palette -> "Open workflows")
@@ -11,16 +11,18 @@
 //
 // Loaded by C:\Users\agpen\.t3\workflows\pinch-spec-review.ts.
 
-import { DEFAULT_PROJECT, ROLES } from "./roles.ts";
+import { DEFAULT_PROJECT, resolveRoles } from "./roles.ts";
 
 const { workflow, agent, title } = T3;
 
 const Scope = Schema.Literals(["packet", "code", "session"]);
+const DeepSeekProvider = Schema.Literals(["auto", "ollama-cloud", "mistral"]);
 
 const Payload = Schema.Struct({
   target: Schema.String,
   scope: Schema.optional(Scope),
   project: Schema.optional(Schema.String),
+  deepseekProvider: Schema.optional(DeepSeekProvider),
 });
 
 const ReconReport = Schema.Struct({
@@ -75,12 +77,16 @@ workflow(
   Effect.fn(function* (input) {
     const project = input.project ?? DEFAULT_PROJECT;
     const scopeHint = input.scope ?? "auto-detect from target";
+    const roles = resolveRoles(
+      `pinch-spec-review:${input.target}:${scopeHint}`,
+      input.deepseekProvider ?? "auto",
+    );
 
     yield* title(`spec-review: ${input.target}`);
 
     const { value: recon } = yield* agent("recon-verify", {
       project,
-      model: ROLES.recon,
+      model: roles.recon,
       title: `recon: ${input.target}`,
       runtimeMode: "full-access",
       timeout: "15 minutes",
@@ -102,7 +108,7 @@ workflow(
 
     const { value: review } = yield* agent("adversarial-review", {
       project,
-      model: ROLES.reviewer,
+      model: roles.reviewer,
       title: `review: ${input.target}`,
       runtimeMode: "full-access",
       timeout: "20 minutes",
