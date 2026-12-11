@@ -1,0 +1,305 @@
+# Rust Audit Remediation Plan
+
+**Status:** planned (no packet generated yet).
+**Prepared:** 2026-12-11 from two Savant full-repository audits, each independently
+re-validated against the tree, plus an exhaustive read of `modules/core-modules/**`
+and `xtask/`, and a follow-up critical review of the plan and decisions against the
+live tree. The working reports under `target/audit_bundles/` are gitignored and
+perishable; this file and its census are the evidence home.
+**Census:** `docs/specs/rust-audit-remediation-census.json` (one row per finding:
+`id`, `source`, `verdict`, `location`, `summary`, `disposition`, `packet`,
+`gcode_parity_risk`, `overlap_or_note`).
+**Companion programs:** `docs/specs/orca-feature-gap/map.md` (shared hotspots, §5),
+`docs/specs/test-quality-remediation-plan.md` (pinned rulings, §5),
+`docs/specs/proptest-openrscad-adoption.md` (property charters, §5).
+
+---
+
+## 1. Program goal and non-negotiables
+
+Every finding in the census reaches one of four mutually exclusive dispositions:
+
+- **`FIX`** — production or gate behaviour change; lands in exactly one queued
+  packet with a failing-first test.
+- **`TEST_OR_DOC`** — production behaviour stays unchanged; lands in exactly one
+  queued packet to add a pin test, differential property test, or normative doc.
+- **`KEEP`** — intentional or by-design behaviour with recorded evidence; no packet
+  (`packet: null`).
+- **`DEFER`** — owned by an explicit external ticket or packet; no packet
+  (`packet: null`).
+
+Non-negotiables, inherited from `AGENTS.md` and binding on every packet:
+
+- **Canonical parity decides.** Any fix with `gcode_parity_risk: true` first
+  establishes canonical OrcaSlicer behaviour (cite file + function, never line
+  numbers). The packet then fixes to canonical, or keeps the behaviour and adds a
+  `docs/DEVIATION_LOG.md` row. Fixture changes to canonical-correct output land in
+  the **same packet** as the fix. Never loosen a tolerance or weaken a parity
+  assertion to get green.
+- **Failing-first tests, with targeted `test-properties.toml` registration.** Every
+  `FIX` begins with a failing-first unit or integration test complying with
+  `docs/22_test_quality.md` (no self-referential oracles, no success-only
+  assertions). Findings whose defect class genuinely calls for randomized or
+  differential coverage (mapped explicitly in §4.1) additionally register or widen
+  a property in `test-properties.toml` under its owner `property_testing` feature,
+  with a charter anchor and measured Windows profiles per `docs/testing/properties.md`.
+- **Preflight-verify self-validated rows.** Rows from `V2`, `M1`, `M2`, and `M3`
+  were validated only by the agent that found them (this audit already caught
+  `MR-018` as a false positive). Every packet containing those rows must re-read
+  the cited live code at authoring/preflight time before locking acceptance
+  criteria.
+- **Unreachable triggers are still fixed.** A PARTIAL finding whose trigger is
+  unreachable from `pnp_cli` today but reachable for SDK or community-module
+  callers is fixed as hardening at the boundary (typed error, `total_cmp`, checked
+  arithmetic, drop guard). Unreachability is not a `KEEP` reason.
+- **Re-derive before acting.** Census `location` values are symbols, not line pins.
+  Ledger facts (DEV ids, packet numbers, open/closed ticket status) are re-derived
+  at use.
+- **Feature-correct and freshness-gated runs.** `slicer-core` arachne and
+  geometry targets need `--features host-algos`. Packets that touch guest modules
+  run `cargo xtask build-guests --check` (exit code, not grep) and rebuild before
+  attributing failures.
+
+## 2. Sources and validation summary
+
+| Source tag | Scope | Validation |
+|---|---|---|
+| `A1` | Full read of `crates/*/src` (16 crates) | 66 claims re-validated: 56 CONFIRMED (incl. `BUG-01` upgraded on live-code recheck), 9 PARTIAL, 1 INTENTIONAL, 0 REFUTED |
+| `A2` | Cross-module spot audit | 16 claims re-validated: 9 CONFIRMED, 7 PARTIAL |
+| `V2` | Targeted `modules/core-modules` sweep during re-validation | 7 findings (`M-###`), re-verify at preflight |
+| `M1` | Exhaustive read of `modules/core-modules/**/src`, pass 1 | 21 findings (`MX-###`), self-validated; re-verify at preflight |
+| `M2` | Remainder: tree-support-planner `organic/`, `wipe-tower`, part of `xtask` | 12 findings (`MR-001..012`), self-validated; re-verify at preflight |
+| `M3` | `xtask` remainder, read during parity triage | 6 findings (`MR-013..018`), self-validated; `MR-018` reclassified `INTENTIONAL` / `KEEP` on live-code audit |
+
+Census totals and per-packet counts are derivable from the JSON. Do not freeze them
+into packets.
+
+**Corrections made during re-validation and plan audit** (recorded in the census):
+`BUG-01` is confirmed unsound in safe Rust (`PostpassStageRunner::run_gcode_postprocess`
+and `run_text_postprocess` are `pub` `&self` methods calling `.borrow_mut()` on four
+`RefCell` fields behind `unsafe impl Sync`). `BUG-22`'s NaN half is refuted
+(`repair.rs` uses `unwrap_or(Equal)`). `BUG-17` is unreachable in production.
+`DUP-04` has 3 production copies, not 5. `X-BUG-04`'s deadlock is refuted. The
+tolerance half of `X-BUG-05` is refuted. `X-DUP-01`'s early-narrowing premise is
+refuted. `X-DUP-02` counts were undercounts. `INC-04`/`M-01`'s `tree-support-planner`
+consumers sit inside `!has_analysis_contacts` (legacy mesh fallback, not all painted
+supports), and two more `PaintSemantic -> &str` copies exist (`run.rs::paint_semantic_name`
+and `host.rs::HostPaintRegionLayerView::get_regions`, which is also `BUG-14`).
+`INC-06` also covers `simplify_polygon_batch` on both SDK and host, and
+`tree-support-planner::douglas_peucker_open` documents why it worked around it.
+`MR-018` (`wit_verify::compare_worlds` shared-interface subset check) is intentional
+by design because compiled components only embed referenced shared declarations.
+
+**Parity triage** (canonical source checked) reclassified four "parity" findings:
+
+| ID | Verdict | Basis |
+|---|---|---|
+| `MX-021` wave-overhangs width | INTENTIONAL | PnP-invented flow key, formula in `docs/15` |
+| `MX-007` fuzzy-skin tool/order drop | NOT-A-DEVIATION | both fields are always `None` at that stage (ADR-0062) |
+| `X-INC-01` lightning truncation | NOT-A-DEVIATION | canonical `Point.hpp::scaled()` truncates |
+| `INC-06` simplify tolerance | LATENT API | `slicer-core::polygon_ops::expolygons_simplify` already implements RDP; FIX without DEV row (§4) |
+
+The rest were confirmed as BUG: `MX-003`, `MX-006`, `MX-008`, `MX-011`, and `MR-001`.
+`INC-05` is an UNDOCUMENTED-DEVIATION.
+
+**Coverage residue:** the `tree-support-planner` `lib.rs` test module and the
+`xtask` test modules were not read (test code is out of scope for this program).
+
+## 3. Highest-impact findings
+
+These findings affect live output, Rust soundness, or commit-gate reliability today:
+
+- **Gate holes `MR-002`, `MR-003`, `MR-005`, `MR-006`, `MR-013`, `MR-015`, `MR-017`:**
+  required `xtask` gates can report green on zero guests, dropped/unparseable
+  manifests, unparseable Rust files, or missing Orca reference docs (and
+  `--summary-from` marks green logs FAIL). Fixed **first** in Packet 01 so every
+  remediation packet runs under trustworthy gates.
+- **`BUG-01` (soundness):** `crates/slicer-wasm-host/src/dispatch.rs::WasmRuntimeDispatcher`
+  has `unsafe impl Sync` over four `RefCell` fields while `pub` `&self` methods on
+  `PostpassStageRunner` call `.borrow_mut()` on them — safe Rust callers can cause UB.
+- **`MR-001`:** `modules/core-modules/wipe-tower/src/lib.rs::WipeTower::generate_purge_paths`
+  computes `cross_section = line_width * layer_height * tower_width` (units `mm³`),
+  making `purge_depth = purge_volume / cross_section` a dimensionless row count that
+  is then treated as millimetres and divided by `line_width` a second time, plus a
+  full-volume prime entity (~2.6× purge at defaults vs canonical
+  `WipeTower2::toolchange_Wipe`).
+- **`BUG-02`:** `ResolvedConfig`'s hand-written `PartialEq`/`Hash` omit three fields,
+  so `RegionMapIR::intern_config` can merge configs that differ in
+  `minimum_sparse_infill_area` (sequenced in Packet 18 once parallel orca-gap 54 lands).
+- **`BUG-09`:** `dominant_tool_index` tie-breaks via `HashMap` order, so the chosen
+  tool can change between identical runs.
+- **`MX-002`:** `traditional-support` proposes its anchored collection inside the
+  per-entry loop, so a second off-grid entry aborts dispatch.
+- **`INC-04` / `M-01`:** `crates/slicer-wasm-host/src/marshal/leaf.rs::paint_semantic_to_string`
+  emits `"support-enforcer"` / `"support-blocker"`, while
+  `modules/core-modules/tree-support-planner/src/lib.rs::{collect_paint_enforcer_contacts, collect_paint_blocker_polygons}`
+  match only `"support_enforcer"` / `"SupportEnforcer"` (and blocker equivalents).
+  This silently drops painted enforcers/blockers on the `!has_analysis_contacts`
+  legacy mesh fallback (e.g. non-overhanging painted faces) and for any external
+  module consuming `PaintLayerView.semantic`.
+
+## 4. Settled design decisions
+
+Each packet inherits these decisions and must not re-open them without the user.
+
+| Topic | Decision |
+|---|---|
+| `BUG-01` `WasmRuntimeDispatcher` | Fix early in Packet 02: replace the four `postpass_*` `RefCell` fields with `Mutex` (or change `PostpassStageRunner::run_*` to `&mut self` with plain `Vec` fields, matching sibling `take_*`) and delete `unsafe impl Sync`. |
+| `BUG-03` `Transform3d` | Make `Transform3d::default()` return `Transform3d::IDENTITY` and give zero-as-identity one shared reader (`effective_matrix` / `is_identity`) that **keeps** treating `[0.0; 16]` as identity for legacy serialized fixtures. Update zero-arm tests (e.g. `sequential_print_clearance_tdd`) to pass an explicit `Transform3d { matrix: [0.0; 16] }`. Route all consumer sites through the shared helper and add a roster test. |
+| `BUG-06` scope cross-product | Lazy resolution of combinations actually present, with `resolve_scope_stack` memoized. No user-facing cap. Sequenced in Packet 18 after parallel orca-gap 54. |
+| `BUG-08` synthetic layer insert | Renumber all subsequent `global_layer_index` values. Rewrite `finalization_builder_tdd`'s duplicate-pinning test to assert uniqueness and monotonicity, and amend ADR-0052. |
+| `BUG-11` bad manifest | Diagnose and skip; fail only if a skipped module is required by the pipeline. |
+| Paint semantics (Packet 14) | One canonical snake_case `PaintSemantic` ↔ key mapping owned by `slicer-ir`. Every mapping (all six A1 sites, `crates/slicer-runtime/src/prepass.rs`, `crates/slicer-runtime/src/run.rs::paint_semantic_name`, `crates/slicer-wasm-host/src/host.rs::HostPaintRegionLayerView::get_regions` fixing `BUG-14`, and `tree-support-planner`) routes through it. A `Custom` name equal to a built-in key is rejected at construction. Add a cross-mapping test. Sequenced after parallel orca-gap 54. |
+| `INV-03` Custom paint value | `TEST_OR_DOC` (intentional). Host→guest degradation to `ToolIndex(0)` stays (the WIT view has no `Custom`, and `native_host_view_custom_paint_tdd` pins it). Document the contract in `docs/02_ir_schemas.md` and centralize the single normalizer in Packet 14. |
+| `INC-06` simplify tolerance | Implement RDP (`slicer_core::polygon_ops::expolygons_simplify` / equivalent ring RDP) when `tolerance_mm > 0.0` while preserving collinear-drop when `tolerance_mm <= 0.0`, on **both** `simplify_polygon` and `simplify_polygon_batch` across native SDK, WASM SDK, and host. **No `DEV` row** (not an OrcaSlicer deviation). Optionally wire `tree-support-planner::douglas_peucker_open` to the host service if host-call overhead is acceptable. Existing `sdk_native_simplify_polygon_matches_wasm_host_collinear_drop` stays pinned at `<= 0.0` alongside new positive-tolerance tests. |
+| `LLM-02` `AabbTree` | Dedicated Packet 13: replace the brute-force linear scan and unused `mesh` field with a real BVH while keeping `H-MESH` property charters green and orca-gap packet 49 call sites compiling. |
+| Legacy `process()` (`MX-019`, `MR-011`) | Retire/delete both deprecated test-only `process()` methods (`// TODO(packet-41): retire`) in Packet 19 (migrating any remaining test assertions to `run_finalization`) rather than patching dead code to allocate entity IDs. |
+| Refactor depth | All `SM-*` clusters become typed enums or typestate (split between host/SDK in Packet 15 and core modules in Packet 16). `INV-04` gets one owner module for region-id encode/decode plus range validation of guest ids (no newtype). `INC-08` is narrowed to `SliceRunError` and `FinalizationOutputBuilder::apply_to`'s `Result<_, String>`. |
+| `X-INC-01` mm↔units | `slicer-ir` owns `mm_to_units` (round) plus a named truncating variant used only where canonical truncates. Hardcoded `10_000.0` becomes `UNITS_PER_MM`. |
+| `BUG-15` shell exec | `TEST_OR_DOC` (canonical code unchanged). Trust-boundary docs note in Packet 19. |
+| `BUG-23` overlap certificate | `TEST_OR_DOC` (fast path unchanged). Adversarial differential property test against Clipper2 registered in `test-properties.toml` in Packet 19. |
+| `INC-02` read granularity | `TEST_OR_DOC` (documented rationale unchanged). Pinning test in Packet 19. |
+| `KEEP` (no packet) | `LLM-09` (`check-literals` requires waivers), `MX-007` (always `None` at wall-postprocess per ADR-0062), `MX-021` (PnP flow formula in `docs/15`), `MR-018` (shared-interface subset check in `wit_verify` is by design), `X-INV-03` (128-bit OS entropy + cardinality check; no defect). |
+| `DEFER` (no packet) | `MX-001` → open orca-gap issue 240; `INC-03` → orca-gap packet 60 (owns topological-sort merge and tie-break). |
+
+### 4.1 Property test (`test-properties.toml`) map
+
+Not every packet needs a Proptest record. The table below maps the findings whose
+defect class warrants a registered property (new record or widened existing charter,
+following `docs/testing/properties.md` and `docs/22_test_quality.md`):
+
+| Packet | Findings | Property target / charter action |
+|---|---|---|
+| #2 | `BUG-09` | Property: `dominant_tool_index` returns identical tool across random permutations/ties of `WallFeatureFlags` (deterministic tie-break). |
+| #4 | `MR-001` | Property: emitted wipe-tower extrusion volume matches `effective_purge_volume` within tolerance across positive `(purge_volume, line_width, layer_height, tower_width)`. |
+| #7 | `BUG-05`, `BUG-22`, `X-BUG-01`, `X-BUG-06`, `X-INV-01`, `X-INV-02` | Extend `H-MESH` (or add mesh-boundary property): arbitrary index tables and unsorted/NaN `zs` never panic and always obey `IndexedTriangleSet::try_new` / `ModelLoadOptions::limits`. |
+| #10 | `BUG-03`, `INV-04` | Property: `Transform3d` zero-matrix and `IDENTITY` agree across `effective_matrix`; region-id encode/decode round-trips across valid namespaces. |
+| #12 | `INC-06` | Property: `simplify_polygon` and `simplify_polygon_batch` agree between native SDK and WASM host for both `tolerance_mm <= 0.0` (collinear) and `tolerance_mm > 0.0` (RDP Hausdorff error bound). |
+| #13 | `LLM-02` | Verify existing `H-MESH` charter + differential property: BVH `raycast_all_hits` / `closest_point` match brute-force oracle on random triangle meshes. |
+| #18 | `BUG-02` | Widen existing `H-CONFIG-INTERN` generators to mutate `minimum_sparse_infill_area`, `disable_m73`, `printable_height`, and every declared `ResolvedConfig` field. |
+| #19 | `BUG-23` | New registered differential property: `certify_disjoint` never returns `true` when exact Clipper2 reports positive overlap on near-touching / adversarial polygons. |
+
+All other packets use standard failing-first unit/integration tests (no synthetic
+`test-properties.toml` overhead).
+
+## 5. Coordination with parallel programs
+
+Orca-gap packets **54** and **60** are high-priority parallel workstreams being
+developed in another worktree; waiting for them on shared hotspots is intentional.
+Re-derive branch/merge status before generating Packets 14 and 18.
+
+| Dependency | Rule |
+|---|---|
+| Orca-gap packet 54 (two-tier extruder/tool config) | Packet 18 (`BUG-02`, `BUG-06`, `INV-08`) waits for 54 to close and rebases on its `resolve_runtime_scopes` / `resolved_config.rs` rewrite. Packet 14 (`paint-semantic-ssot`, incl. `BUG-14`) waits for 54 as a whole (its `tree-support-planner.toml` and `host.rs` / `marshal/leaf.rs` changes plus guest rebuild). |
+| Orca-gap packet 60 (slice-mutating PrePass stages) | Packet 18 (`BUG-13`, `SM-08`) waits for 60. `INC-03` is owned by 60. |
+| Orca-gap issue 238 (percent ingestion) | `BUG-20` (Packet 08) edits a different arm of `coerce_value`; land after 238 or rebase cleanly. |
+| Orca-gap packets 49, 51, 53, 14, 64 | Each names a symbol this program touches (`AabbTree`, `expolygon_area`, `LayerCollectionBuilder`, `ArachneParams`). Keep the symbols they call compiling. |
+| Property charters `H-BOOL`, `H-MESH`, `H-ARACHNE`, `H-DAG`, `H-CONFIG-INTERN` | Dedup (Packet 17) and `AabbTree` BVH (Packet 13) keep the public functions these charters call green. `H-CONFIG-INTERN` widens in Packet 18. |
+| Test-quality pins | `native_host_view_custom_paint_tdd` (`INV-03`, kept) and `sdk_native_simplify_polygon_matches_wasm_host_collinear_drop` (`INC-06`, kept for `tolerance_mm <= 0.0` in Packet 12). |
+
+Merge-collision hotspots shared with orca-gap work:
+- `crates/slicer-ir/src/resolved_config.rs`
+- `crates/slicer-ir/src/slice_ir.rs`
+- `crates/slicer-runtime/src/run.rs`
+- `crates/slicer-runtime/src/layer_executor.rs`
+- `crates/slicer-core/src/algos/paint_segmentation/mod.rs`
+- `crates/slicer-wasm-host/src/{host.rs,dispatch.rs,traits.rs,marshal/leaf.rs,marshal/native.rs}`
+- `crates/slicer-macros/src/lib.rs`
+- `crates/slicer-scheduler/src/manifest.rs`
+- `crates/slicer-sdk/src/{traits.rs,host.rs}`
+- `modules/core-modules/tree-support-planner/**`
+
+## Packet Queue
+
+The revised 19-packet queue was approved by the user on 2026-12-11. Packet
+directories follow `docs/spec_packets/rust-audit-remediation_<NN>_<slug>/` and are
+authored with `/spec-packet-generator` from this plan (this plan is each packet's
+`backlog_source`). The findings for each packet are the census rows whose `packet`
+equals the row number. Packets are `draft` until separately approved. Dependencies
+serialize generation and implementation as stated, and `—` means none.
+
+| # | packet slug | goal (one sentence) | findings | depends on | status |
+|---|---|---|---|---|---|
+| 1 | ci-gate-fail-closed | Make every required `xtask` CI, commit, and packaging gate fail closed instead of silently passing. | MR-002, MR-003, MR-005, MR-006, MR-013, MR-015, MR-017 | — | planned |
+| 2 | live-bugs-and-soundness | Fix output-affecting live bugs with no parallel owner and remove the unsound `unsafe impl Sync` over `RefCell`. | BUG-01, BUG-09, MX-002, BUG-12/DUP-02, BUG-16 | #1 | planned |
+| 3 | ast-gate-tightening-and-xtask | Close AST blind spots in `check-literals` and `check-test-quality` and harden `compact-specs` and `rustc_driver`. | MR-004, MR-007, MR-008, MR-009, MR-014, MR-016 | #1 | planned |
+| 4 | wipe-tower-purge-parity | Fix the dimensional-analysis over-purge bug to purge canonical volume once per tool change and unify `printable_area` fallback. | MR-001, MR-010 | #1 | planned |
+| 5 | module-canonical-parity | Fix confirmed canonical-parity bugs across four core WASM modules. | MX-003, MX-006, MX-008, MX-011 | #1 | planned |
+| 6 | skeletal-sentinel-and-layer-precision | Resolve `slicer-core` skeletal `edge_length` sentinel drift and `layer-planner-default` `f32` `Z_EPS` precision above ~8.4 mm. | INC-05, MX-015, X-BUG-05, X-DUP-01 | #1 | planned |
+| 7 | mesh-input-hardening | Validate untrusted mesh, 3MF ZIP archive, and Z-plane inputs at the boundary. | BUG-05, BUG-22, X-BUG-01, X-BUG-06, X-INV-01, X-INV-02 | #1 | planned |
+| 8 | numeric-and-allocator-hardening | Remove panics, underflow, overflow, NaN hazards, and global-allocator TLS drop fragility on SDK- and host-reachable paths. | BUG-17..21, X-BUG-02..04, MX-010, MX-016, MX-020, M-02, MR-012 | #1 | planned |
+| 9 | module-loading-and-error-boundaries | Turn panics, debug-only boundary checks, and discarded module push errors into typed errors or load diagnostics. | BUG-10, BUG-11, INV-05, INV-06, INV-07, INC-01, INC-07, INC-08, LLM-06, MX-012 | #1 | planned |
+| 10 | transform-and-coord-ssot | Make `Transform3d::default()` return `IDENTITY` with shared zero-as-identity decoding, unify `mm_to_units`, and centralize region-id namespaces. | BUG-03, X-INC-01, INV-04 | #1 | planned |
+| 11 | layer-and-parallel-vec-invariants | Enforce synthetic-layer renumbering (ADR-0052), `variant_chain`-aware lookup, and parallel-vector/finiteness invariants. | BUG-07, BUG-08, INV-01, INV-02, M-03/MX-004, M-04, M-05, MX-017 | #10 | planned |
+| 12 | simplify-tolerance | Honour `tolerance_mm > 0.0` via RDP (collinear-drop at `<= 0.0`) on `simplify_polygon` and `simplify_polygon_batch`, with no `DEV` row. | INC-06 | #1 | planned |
+| 13 | aabb-tree-bvh | Replace `slicer-core::aabb_tree::AabbTree`'s brute-force linear scan and unused `mesh` field with a real BVH. | LLM-02 | #7 | planned |
+| 14 | paint-semantic-ssot | Establish one canonical snake_case `PaintSemantic` key mapping across host, runtime, scheduler, CLI, and modules, fixing `BUG-14` and documenting `INV-03`. | INC-04/DUP-01, M-01, BUG-04, BUG-14, MX-005, INV-03 (doc) | #1, orca-gap 54 closed | planned |
+| 15 | host-and-sdk-state-machines | Replace bool/Option/string state clusters in host, runtime, SDK, and macro crates with typed enums or typestate. | SM-01..07, X-SM-01 | #11 | planned |
+| 16 | module-state-machines | Replace bool/Option state clusters in core WASM modules (`tree-support-planner`, `part-cooling`) with typed enums. | X-SM-02/M-07, MX-009 | #15 | planned |
+| 17 | helper-dedup | Collapse duplicated geometry, role, parameter, and support-pitch helpers onto single owners behind unchanged public APIs. | DUP-03..09, X-DUP-02, M-06, MX-014 | #16 | planned |
+| 18 | orca-gap-gated | Land the findings overlapping orca-gap packets 54 and 60 once both close. | BUG-02, BUG-06, BUG-13/SM-08, INV-08 | #1, orca-gap 54 and 60 closed | planned |
+| 19 | hygiene-and-pins | Retire dead/deprecated surface (incl. legacy `process()`), stale comments, ceremonial wrappers, and xtask nits; add `BUG-15` doc, `BUG-23` PBT, and `INC-02` pin. | LLM-01, LLM-03..05, LLM-07, LLM-08, LLM-10, MX-013, MX-018, MX-019, MR-011, X-INC-02, X-LLM-01, BUG-15 (doc), BUG-23 (pbt), INC-02 (pin) | #17 | planned |
+
+### Per-packet notes
+
+- **#1:** Runs **before** all code packets so `build-guests --check`, `check-literals`,
+  `check-test-quality`, `gen-config-docs --check`, `dist`, `sync-agents`, and
+  `test --summary-from` fail closed. Gate changes must not weaken any existing check.
+- **#2:** For `BUG-01`, remove `unsafe impl Sync` by swapping `postpass_*` `RefCell`s
+  to `Mutex` or switching `PostpassStageRunner::run_*` to `&mut self` + plain `Vec`.
+  For `BUG-16`, use `ir.metadata.layer_count` (matching `slice_stats`) and coordinate
+  marker semantics with orca-gap issue 207. `MX-002` touches `traditional-support`
+  (requires guest rebuild + `build-guests --check`).
+- **#3:** `MR-004` (`#[cfg(test)]` fns/impls and `cfg(all(test, ...))`) may surface
+  new `check-literals` violations across the workspace; fix them in the same packet.
+- **#4:** Largest G-code delta in the program. Measure purge volume against canonical
+  `WipeTower2::toolchange_Wipe` on the default multi-tool fixture before and after
+  the fix, rebuild `wipe-tower` guest, and update `DEV-169`.
+- **#5:** Canonical check first for each of the four modules; rebuild affected guests
+  and verify `build-guests --check`. If fixture diffs across the four modules are
+  tangled during authoring, keep assertions isolated per module.
+- **#6:** For `INC-05`, unify on `Option<f64>` or canonical sentinel with a DEV row;
+  run `slicer-core` tests with `--features host-algos`. For `MX-015`/`X-BUG-05`/`X-DUP-01`,
+  keep dedup/comparison precision in `f64` before narrowing to `f32`, and rebuild
+  `layer-planner-default` guest.
+- **#7:** Apply `ModelLoadOptions::limits` to every ZIP member read. Keep plain
+  `IndexedTriangleSet` serde compatibility alongside `try_new`.
+- **#8:** `X-BUG-03`/`X-BUG-04` add a small RAII drop guard around `IN_ACCOUNTING`
+  and `CTX_STACK` in `crates/slicer-runtime/src/report/allocator.rs`. Coordinate
+  `BUG-20` with orca-gap issue 238 (`coerce_value`). Rebuild affected planner guests
+  (`layer-planner-default`, `traditional-support-planner`, `tree-support-planner`).
+- **#9:** `MX-012` touches `support-surface-ironing` (rebuild guest; do **not** touch
+  `BASE_SPEED`, which is deferred to issue 240).
+- **#10:** Verify every `Transform3d::default()` test site; update intentional
+  zero-matrix tests (`sequential_print_clearance_tdd`, etc.) to `Transform3d { matrix: [0.0; 16] }`
+  so `effective_matrix`'s legacy zero-as-identity arm stays exercised.
+- **#11:** Amend `ADR-0052` alongside `BUG-08`. Rebuild affected guests
+  (`seam-placer`, `seam-planner-default`, `infill-linker`).
+- **#12:** Update both `simplify_polygon` and `simplify_polygon_batch` across native
+  SDK, WASM SDK, and host. Preserve `sdk_native_simplify_polygon_matches_wasm_host_collinear_drop`
+  at `tolerance_mm <= 0.0`, add positive-tolerance RDP parity tests, and evaluate
+  retiring `tree-support-planner::douglas_peucker_open`.
+- **#13:** Keep `AabbTree` public API identical for orca-gap packet 49 and verify
+  `H-MESH` plus a brute-force differential property test.
+- **#14:** Touches `tree-support-planner` (rebuild guest + `build-guests --check`).
+  Consolidate all `PaintSemantic -> &str` sites including `run.rs::paint_semantic_name`
+  and `host.rs::HostPaintRegionLayerView::get_regions` (`BUG-14`). Expect support
+  fixture updates wherever `!has_analysis_contacts` painted enforcers/blockers apply.
+- **#16:** Rebuild `tree-support-planner` and `part-cooling` guests and run
+  `build-guests --check`.
+- **#18:** Re-derive orca-gap 54/60 status at start. Prefer macro-generating
+  `PartialEq`/`Hash` in `declare_resolved_config!` for `BUG-02`, and widen
+  `H-CONFIG-INTERN` generators to mutate every declared field.
+- **#19:** Delete deprecated `SkirtBrim::process` (`MX-019`) and `WipeTower::process`
+  (`MR-011`) after migrating any remaining test coverage to `run_finalization`.
+  Register the `BUG-23` Clipper2 differential property in `test-properties.toml`
+  with measured Windows profiles.
+
+## 6. Ledger
+
+Each implemented packet adds one row: packet #, closing commit (re-derive, never
+amend after recording), census ids closed, and verification commands run. Do not
+record frozen counts.
+
+| # | closed ids | commit | verification |
+|---|---|---|---|
