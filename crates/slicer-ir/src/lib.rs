@@ -31,7 +31,7 @@ pub mod slice_ir;
 pub mod stage_io;
 pub mod validation;
 
-pub use config_schema::{ConfigFieldEntry, ConfigSchema};
+pub use config_schema::{ConfigFieldEntry, ConfigSchema, VectorScope};
 pub use entity_id::LayerEntityIdGen;
 pub use feedrate::FeedrateConfig;
 pub use imex::{ImexConfig, ImexError, ImexMode, ImexPlan, ImexRole, ImexToolLayout};

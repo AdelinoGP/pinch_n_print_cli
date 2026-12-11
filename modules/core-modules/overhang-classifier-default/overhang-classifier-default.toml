@@ -46,7 +46,7 @@ type    = "float"
 default = 25.0
 display = "Bridge Speed"
 group   = "Speed"
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.overhang_1_4_speed]
 type    = "float_or_percent"
@@ -54,7 +54,7 @@ base_key = "outer_wall_speed"
 default = 0.0
 display = "Overhang 1/4 Speed"
 group   = "Speed"
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.overhang_2_4_speed]
 type    = "float_or_percent"
@@ -62,7 +62,7 @@ base_key = "outer_wall_speed"
 default = 0.0
 display = "Overhang 2/4 Speed"
 group   = "Speed"
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.overhang_3_4_speed]
 type    = "float_or_percent"
@@ -70,7 +70,7 @@ base_key = "outer_wall_speed"
 default = 0.0
 display = "Overhang 3/4 Speed"
 group   = "Speed"
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.overhang_4_4_speed]
 type    = "float_or_percent"
@@ -78,28 +78,28 @@ base_key = "outer_wall_speed"
 default = 0.0
 display = "Overhang 4/4 Speed"
 group   = "Speed"
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.outer_wall_speed]
 type    = "float"
 default = 60.0
 display = "Outer Wall Speed"
 group   = "Speed"
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.inner_wall_speed]
 type    = "float"
 default = 60.0
 display = "Inner Wall Speed"
 group   = "Speed"
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.thin_wall_speed]
 type    = "float"
 default = 30.0
 display = "Thin Wall Speed"
 group   = "Speed"
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.line_width]
 type    = "float"

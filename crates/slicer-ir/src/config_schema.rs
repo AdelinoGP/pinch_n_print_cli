@@ -9,6 +9,25 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+/// Which index axis an authored OrcaSlicer array on a scalar key explodes into
+/// (ADR-0075).
+///
+/// Schema metadata only: it is reconciled by `slicer_config::assemble_registry`
+/// across host and module declarers.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum VectorScope {
+    /// Not a per-index vector.
+    #[default]
+    None,
+    /// Per-filament / per-tool vector.
+    Tool,
+    /// Per-extruder (physical toolhead) vector.
+    Extruder,
+}
+
 /// A single config field entry parsed from a module manifest `[config.schema]`
 /// table entry.
 ///
@@ -79,6 +98,10 @@ pub struct ConfigFieldEntry {
     /// config-schema wire shape is unchanged.
     #[serde(skip)]
     pub omit_from_config_block: bool,
+    /// Array explosion axis (ADR-0075). [`VectorScope::None`] means unstated.
+    /// Skipped in serialization so the config-schema wire shape is unchanged.
+    #[serde(default, skip)]
+    pub vector_scope: VectorScope,
 }
 
 /// Full config schema for a module, holding all field entries.

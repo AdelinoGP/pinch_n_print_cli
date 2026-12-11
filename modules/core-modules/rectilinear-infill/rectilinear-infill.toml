@@ -63,7 +63,7 @@ default = 100.0
 min     = 1.0
 display = "Sparse Infill Speed"
 group   = "Infill"
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.top_surface_speed]
 type    = "float"
@@ -71,7 +71,7 @@ default = 60.0
 min     = 1.0
 display = "Top Surface Speed"
 group   = "Infill"
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.internal_solid_infill_speed]
 type    = "float"
@@ -79,7 +79,7 @@ default = 100.0
 min     = 1.0
 display = "Internal Solid Infill Speed"
 group   = "Infill"
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.line_width]
 type    = "float"
@@ -134,7 +134,7 @@ default = 25.0
 min     = 1.0
 display = "Bridge Speed"
 group   = "Infill"
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.internal_bridge_density]
 type    = "percent"
@@ -163,7 +163,7 @@ default = "150%"
 min     = 1.0
 display = "Internal Bridge Speed"
 group   = "Infill"
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.internal_bridge_angle]
 type    = "float"

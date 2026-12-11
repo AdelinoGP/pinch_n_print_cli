@@ -159,3 +159,15 @@ Read `OrcaSlicerDocumented/` through a subagent. Cite by function name, never li
 ## Open questions
 
 None. All design choices were settled in ticket 125 and recorded in [ADR-0075](../../adr/0075-two-tier-extruder-and-tool-config-model.md).
+
+## Deviations
+
+### Step 1
+
+- `"extruder"` was added to every core-module manifest deny list that contains `"tool"`, not only the seven `nozzle_diameter` manifests. Without it, module-only whole-print keys stay statable per extruder (AC-N2). `whole_print_denials_include_extruder_in_every_manifest_and_registry_entry` (`crates/slicer-config/tests/scope_eligibility_tdd.rs`) enforces this.
+- External modules: a third-party manifest with the old five-scope deny list leaves that key statable per extruder, and a third-party `selector = true` field with that list now fails to load (`RegistryLoadError::SelectorStatablePerRegion`). Step 6 docs must say so.
+- A module's `vector_scope = "none"` cannot be told apart from an omitted one, so `reconcile_vector_scope` (`crates/slicer-config/src/lib.rs`) treats it as unstated. A host declaration's `none` is authoritative: a module giving a host key a `tool` or `extruder` axis is fatal.
+- The Design notes say `retract_length`, `enable_pressure_advance` and `pressure_advance` carry the tool-capable deny list. Only `retract_length` does; the other two have no denials and were left that way.
+- `default = 0.4` stays in the module `nozzle_diameter` declarations, so each raises `ModuleDefaultForHostKey`. `nozzle_diameter` is also seeded as 0.4 when no module is loaded.
+- `docs/config/host-keys.toml` was not edited; it stays in Step 6.
+- **Open for Step 2:** `filament_map` used to be dropped as an unknown key and is now kept. A value that is not a list of integers gets an ingestion warning; whether resolution then rejects it is unchecked.

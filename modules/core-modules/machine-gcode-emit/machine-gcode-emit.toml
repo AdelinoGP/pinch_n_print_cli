@@ -139,6 +139,7 @@ group   = "Machine G-code"
 
 [config.schema.nozzle_diameter]
 type        = "float"
+vector_scope = "extruder"
 default     = 0.4
 min         = 0.1
 max         = 2.0

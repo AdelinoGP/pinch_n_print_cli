@@ -1,5 +1,7 @@
 #![allow(missing_docs)]
 
+use slicer_ir::VectorScope;
+
 // ── AC-N1 (packet 150): live manifest validation of percent/float_or_percent
 // config-schema defaults ─────────────────────────────────────────────────
 
@@ -279,4 +281,77 @@ fn core_manifests_are_not_paint_only() {
         "the core-module sweep must cover at least the three declaring manifests, \
          found {checked}"
     );
+}
+
+// ── ADR-0075: `vector_scope` schema attribute ──────────────────────────────
+
+/// Load a fixture manifest whose `[config.schema.probe_key]` table is `body`.
+fn load_probe_field(
+    body: &str,
+) -> Result<slicer_ir::config_schema::ConfigFieldEntry, Box<slicer_scheduler::manifest::LoadError>>
+{
+    let temp_dir = tempfile::Builder::new()
+        .prefix("config-vector-scope-")
+        .tempdir()
+        .expect("create temp fixture dir");
+    let manifest = percent_type_manifest_toml("com.community.vector", "probe_key", "\"25%\"")
+        .replace("type = \"percent\"\ndefault = \"25%\"", body);
+    assert!(
+        manifest.contains(body),
+        "fixture field table was not substituted"
+    );
+    let manifest_path = write_percent_fixture(temp_dir.path(), "vector", &manifest);
+    let loaded = slicer_scheduler::load_module_from_paths(
+        &manifest_path,
+        &manifest_path.with_extension("wasm"),
+    )?;
+    Ok(loaded
+        .config_schema()
+        .entries
+        .get("probe_key")
+        .expect("the probe field must be parsed")
+        .clone())
+}
+
+#[test]
+fn vector_scope_parses_each_value_and_defaults_to_none() {
+    for (body, expected) in [
+        ("type = \"float\"", VectorScope::None),
+        (
+            "type = \"float\"\nvector_scope = \"none\"",
+            VectorScope::None,
+        ),
+        (
+            "type = \"float\"\nvector_scope = \"tool\"",
+            VectorScope::Tool,
+        ),
+        (
+            "type = \"float\"\nvector_scope = \"extruder\"",
+            VectorScope::Extruder,
+        ),
+        (
+            "type = \"float-list\"\nvector_scope = \"none\"",
+            VectorScope::None,
+        ),
+    ] {
+        let entry = load_probe_field(body).unwrap_or_else(|error| panic!("{body}: {error:?}"));
+        assert_eq!(entry.vector_scope, expected, "{body}");
+    }
+}
+
+#[test]
+fn vector_scope_rejects_unknown_non_string_and_list_typed_declarations() {
+    for body in [
+        "type = \"float\"\nvector_scope = \"filament\"",
+        "type = \"float\"\nvector_scope = 1",
+        "type = \"float-list\"\nvector_scope = \"tool\"",
+        "type = \"string-list\"\nvector_scope = \"extruder\"",
+    ] {
+        let error = load_probe_field(body).expect_err(body);
+        assert_eq!(
+            error.field.as_deref(),
+            Some("config.schema.probe_key.vector_scope"),
+            "{body}: {error:?}"
+        );
+    }
 }

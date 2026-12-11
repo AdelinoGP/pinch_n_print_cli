@@ -49,6 +49,7 @@ fn selector_field(default: &str) -> ConfigFieldEntry {
             "layer_range",
             "modifier",
             "paint_semantic",
+            "extruder",
             "tool",
         ]
         .into_iter()

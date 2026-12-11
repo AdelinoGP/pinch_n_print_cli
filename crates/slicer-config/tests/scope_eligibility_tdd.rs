@@ -26,8 +26,8 @@ use std::path::{Path, PathBuf};
 
 use slicer_ir::feedrate::{SPEED_DENIED_SCOPES, SPEED_KEYS, SPEED_KEY_COUNT, SPEED_META};
 use slicer_ir::resolved_config::{
-    ResolvedConfig, HOST_RUNTIME_KEYS, SCOPE_FILAMENT, SCOPE_PRINT, SCOPE_PRINTER,
-    TOOL_CAPABLE_SCOPES, WHOLE_PRINT_ONLY_SCOPES,
+    ResolvedConfig, EXTRUDER_CAPABLE_SCOPES, HOST_RUNTIME_KEYS, SCOPE_FILAMENT, SCOPE_PRINT,
+    SCOPE_PRINTER, TOOL_CAPABLE_SCOPES, WHOLE_PRINT_ONLY_SCOPES,
 };
 
 use slicer_config::{
@@ -93,11 +93,14 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     "extruder_clearance_radius",
     "extruder_clearance_height_to_rod",
     "extruder_clearance_height_to_lid",
+    // ADR-0075 slot -> extruder map, also `HOST_RUNTIME_KEYS`.
+    "filament_map",
 ];
 
 /// AC-1 tool-capable roster: a per-tool statement is meaningful, so the tool
-/// scope stays statable. `nozzle_diameter` is declared only by module
-/// manifests; the rest are host DSL rows.
+/// scope stays statable. `nozzle_diameter` is a `HOST_RUNTIME_KEYS` row also
+/// declared by module manifests; its authored host policy is
+/// `EXTRUDER_CAPABLE_SCOPES`, which denies the same sub-print scopes.
 const AC1_TOOL_CAPABLE: &[&str] = &[
     "filament_density",
     "filament_diameter",
@@ -178,15 +181,21 @@ fn assert_host_denial_roster_is_exact() {
         assert_eq!(
             policy.as_slice(),
             WHOLE_PRINT_ONLY_SCOPES,
-            "{key} must deny object/layer_range/modifier/paint_semantic/tool in order"
+            "{key} must deny object/layer_range/modifier/paint_semantic/extruder/tool in order"
         );
     }
 
-    // The tool-capable host keys (all but the module-only nozzle_diameter).
-    for key in AC1_TOOL_CAPABLE
-        .iter()
-        .filter(|key| **key != "nozzle_diameter")
-    {
+    // ADR-0075: the per-extruder hardware policy admits exactly what the
+    // tool-capable policy admits (`extruder` and `tool` both statable).
+    assert_eq!(EXTRUDER_CAPABLE_SCOPES, TOOL_CAPABLE_SCOPES);
+    assert_eq!(
+        policies.get("nozzle_diameter").map(Vec::as_slice),
+        Some(EXTRUDER_CAPABLE_SCOPES),
+        "the nozzle_diameter host row carries the extruder-capable policy"
+    );
+
+    // The tool-capable host keys.
+    for key in AC1_TOOL_CAPABLE {
         let policy = policies
             .get(*key)
             .unwrap_or_else(|| panic!("AC-1 tool-capable key {key} is not declared"));
@@ -330,6 +339,61 @@ fn authored_denial_roster_is_exact_across_all_declarers() {
     );
 }
 
+/// ADR-0075: a key that cannot be stated per tool cannot be stated per
+/// extruder either, unless it is a hardware key that says so. No such hardware
+/// key exists yet, so every whole-print denial — authored in a manifest or
+/// reconciled by the registry — must name `extruder`.
+#[test]
+fn whole_print_denials_include_extruder_in_every_manifest_and_registry_entry() {
+    let mut authored_whole_print = 0usize;
+    for (module, path) in core_module_manifest_paths() {
+        let text = fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+        let document: toml::Value = toml::from_str(&text)
+            .unwrap_or_else(|error| panic!("{} is not valid TOML: {error}", path.display()));
+        let Some(schema) = document
+            .get("config")
+            .and_then(|config| config.get("schema"))
+            .and_then(|schema| schema.as_table())
+        else {
+            continue;
+        };
+        for key in schema.keys() {
+            let Some(denied) = manifest_denied_scopes(&document, key) else {
+                continue;
+            };
+            if denied.iter().any(|scope| scope == "tool") {
+                authored_whole_print += 1;
+                assert!(
+                    denied.iter().any(|scope| scope == "extruder"),
+                    "{module} denies {key} at tool scope but leaves it statable per extruder"
+                );
+            }
+        }
+    }
+    assert!(
+        authored_whole_print > 0,
+        "no manifest authors a whole-print denial, so this check is vacuous"
+    );
+
+    let registry = eligibility_registry();
+    let mut denied_entries = 0usize;
+    for key in registry.keys() {
+        let entry = registry.entry(key).expect("registry key has an entry");
+        if entry.denied_scopes.iter().any(|scope| scope == "tool") {
+            denied_entries += 1;
+            assert!(
+                entry.denied_scopes.iter().any(|scope| scope == "extruder"),
+                "{key} is whole-print but statable per extruder"
+            );
+        }
+    }
+    assert!(
+        denied_entries > 0,
+        "the live host channels carry no whole-print key"
+    );
+}
+
 // ── AC-3, AC-4, AC-N1, AC-N2 (Step 5) ─────────────────────────────────────
 //
 // These tests exercise admission and enforcement against the live host
@@ -348,8 +412,8 @@ fn declared_float(default: &str, denied: &[&str]) -> ConfigFieldEntry {
     }
 }
 
-/// Live host channels plus a module declaring `nozzle_diameter` (an AC-1
-/// tool-capable key with no host row) and one ordinary key with no denials.
+/// Live host channels plus a module re-declaring `nozzle_diameter` (an AC-1
+/// tool-capable key) and one ordinary key with no denials.
 fn eligibility_registry() -> ConfigSchemaRegistry {
     assemble_registry(
         &[ModuleDeclaration {

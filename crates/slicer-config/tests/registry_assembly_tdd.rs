@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use slicer_config::{
     assemble_registry, HostChannels, ModuleDeclaration, RegistryLoadError, RegistryWarning,
 };
-use slicer_ir::config_schema::{ConfigFieldEntry, ConfigSchema};
+use slicer_ir::config_schema::{ConfigFieldEntry, ConfigSchema, VectorScope};
 use slicer_ir::resolved_config::{
     HostConfigKey, HostKeyMeta, HostRuntimeKey, ResolvedConfig, HOST_RUNTIME_KEYS,
 };
@@ -950,6 +950,7 @@ fn runtime_selector_flag_reaches_registry_entry_and_wall_generator_denials_are_r
             "layer_range",
             "modifier",
             "paint_semantic",
+            "extruder",
             "tool"
         ]
     );
@@ -960,7 +961,7 @@ fn selector_validation_accepts_wall_generator_host_row() {
     let outcome = assemble_registry(&[], &HostChannels::from_live());
     assert!(
         outcome.is_ok(),
-        "wall_generator's five denials must permit loading"
+        "wall_generator's six denials must permit loading"
     );
     let registry = outcome.expect("validated wall-generator host row").registry;
     assert_eq!(
@@ -1147,6 +1148,231 @@ fn unknown_denied_scope_is_a_load_error() {
         RegistryLoadError::UnknownDeniedScope {
             key: "scoped".to_owned(),
             scope: "galaxy".to_owned(),
+        }
+    );
+}
+
+// ── ADR-0075: `vector_scope` reconciliation ────────────────────────────────
+
+fn vector_field(field_type: &str, vector_scope: VectorScope) -> ConfigFieldEntry {
+    let mut entry = field(field_type);
+    entry.vector_scope = vector_scope;
+    entry
+}
+
+#[test]
+fn vector_scope_disagreement_is_fatal() {
+    // Module against module, in either discovery order.
+    let alpha = module(
+        "alpha-module",
+        vec![("per_index", vector_field("float", VectorScope::Tool))],
+        None,
+    );
+    let beta = module(
+        "beta-module",
+        vec![("per_index", vector_field("float", VectorScope::Extruder))],
+        None,
+    );
+    for order in [[alpha.clone(), beta.clone()], [beta.clone(), alpha.clone()]] {
+        let error = assemble_registry(&order, &empty_host())
+            .expect_err("two stated axes must not reconcile");
+        assert_eq!(
+            error,
+            RegistryLoadError::VectorScopeDisagreement {
+                key: "per_index".to_owned(),
+                first_provenance: "alpha-module".to_owned(),
+                first: VectorScope::Tool,
+                second_provenance: "beta-module".to_owned(),
+                second: VectorScope::Extruder,
+            }
+        );
+    }
+
+    // Module against a live host row that states an axis.
+    let error = assemble_registry(
+        &[module(
+            "alpha-module",
+            vec![("nozzle_diameter", vector_field("float", VectorScope::Tool))],
+            None,
+        )],
+        &HostChannels::from_live(),
+    )
+    .expect_err("a module must not move the host nozzle axis");
+    assert_eq!(
+        error,
+        RegistryLoadError::VectorScopeDisagreement {
+            key: "nozzle_diameter".to_owned(),
+            first_provenance: "runtime".to_owned(),
+            first: VectorScope::Extruder,
+            second_provenance: "alpha-module".to_owned(),
+            second: VectorScope::Tool,
+        }
+    );
+
+    // A host row's `none` is authoritative too: a module cannot turn a
+    // normal/stealth pair into a per-extruder vector.
+    let error = assemble_registry(
+        &[module(
+            "alpha-module",
+            vec![(
+                "machine_max_speed_x",
+                vector_field("float", VectorScope::Extruder),
+            )],
+            None,
+        )],
+        &HostChannels::from_parts(
+            vec![host_key("machine_max_speed_x", "float", "500")],
+            Vec::new(),
+            Vec::new(),
+        ),
+    )
+    .expect_err("a module must not give a host scalar an axis");
+    assert_eq!(
+        error,
+        RegistryLoadError::VectorScopeDisagreement {
+            key: "machine_max_speed_x".to_owned(),
+            first_provenance: "host".to_owned(),
+            first: VectorScope::None,
+            second_provenance: "alpha-module".to_owned(),
+            second: VectorScope::Extruder,
+        }
+    );
+}
+
+#[test]
+fn vector_scope_unstated_declarers_take_the_stated_axis() {
+    let stated = module(
+        "beta-module",
+        vec![("per_index", vector_field("float", VectorScope::Tool))],
+        None,
+    );
+    let unstated = module("alpha-module", vec![("per_index", field("float"))], None);
+    let outcome = assemble_registry(&[stated, unstated], &empty_host())
+        .expect("an unstated axis does not disagree");
+    assert_eq!(
+        outcome
+            .registry
+            .entry("per_index")
+            .expect("per_index reconciled")
+            .vector_scope,
+        VectorScope::Tool
+    );
+
+    let outcome = assemble_registry(
+        &[module(
+            "alpha-module",
+            vec![("nozzle_diameter", field("float"))],
+            None,
+        )],
+        &HostChannels::from_live(),
+    )
+    .expect("an unstated module axis takes the host axis");
+    assert_eq!(
+        outcome
+            .registry
+            .entry("nozzle_diameter")
+            .expect("nozzle_diameter reconciled")
+            .vector_scope,
+        VectorScope::Extruder
+    );
+}
+
+#[test]
+fn live_host_channels_carry_the_adr_0075_vector_axes() {
+    let channels = HostChannels::from_live();
+    for key in ["nozzle_diameter", "filament_map"] {
+        assert!(
+            channels.runtime_keys.iter().any(|row| row.key == key),
+            "{key} must be a live host runtime row"
+        );
+    }
+    let registry = assemble_registry(&[], &channels)
+        .expect("live host channels assemble")
+        .registry;
+    let keys_with = |axis: VectorScope| {
+        registry
+            .keys()
+            .filter(|key| registry.entry(key).expect("listed key").vector_scope == axis)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        keys_with(VectorScope::Tool),
+        [
+            "filament_density",
+            "filament_diameter",
+            "filament_flush_temp",
+            "filament_flush_volumetric_speed",
+            "filament_max_volumetric_speed",
+            "nozzle_temperature_range_high",
+        ]
+    );
+    assert_eq!(
+        keys_with(VectorScope::Extruder),
+        [
+            "enable_pressure_advance",
+            "nozzle_diameter",
+            "pressure_advance",
+            "retract_length",
+        ]
+    );
+    let machine_pairs = registry
+        .keys()
+        .filter(|key| key.starts_with("machine_max_"))
+        .count();
+    assert!(
+        machine_pairs >= 10,
+        "the machine_max_* pairs must be present"
+    );
+
+    let nozzle = registry.entry("nozzle_diameter").expect("nozzle_diameter");
+    assert_eq!(nozzle.field_type, "float");
+    assert_eq!(nozzle.default.as_deref(), Some("0.4"));
+    assert_eq!((nozzle.min, nozzle.max), (Some(0.01), Some(2.0)));
+    assert_eq!(
+        nozzle.denied_scopes,
+        ["object", "layer_range", "modifier", "paint_semantic"]
+    );
+
+    let map = registry.entry("filament_map").expect("filament_map");
+    assert_eq!(map.field_type, "int-list");
+    assert_eq!(map.default, None);
+    assert_eq!(map.vector_scope, VectorScope::None);
+    assert_eq!(
+        map.denied_scopes,
+        [
+            "object",
+            "layer_range",
+            "modifier",
+            "paint_semantic",
+            "extruder",
+            "tool"
+        ]
+    );
+}
+
+#[test]
+fn selector_statable_per_extruder_is_rejected() {
+    let mut selector = field("string");
+    selector.selector = true;
+    selector.denied_scopes = [
+        "object",
+        "layer_range",
+        "modifier",
+        "paint_semantic",
+        "tool",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let error = assemble_registry(
+        &[module("selector-module", vec![("pick", selector)], None)],
+        &empty_host(),
+    )
+    .expect_err("a selector statable per extruder must be rejected");
+    assert_eq!(
+        error,
+        RegistryLoadError::SelectorStatablePerRegion {
+            key: "pick".to_owned(),
         }
     );
 }

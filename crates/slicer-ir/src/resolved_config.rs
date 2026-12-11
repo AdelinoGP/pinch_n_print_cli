@@ -26,6 +26,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use crate::config_schema::VectorScope;
+
 use crate::slice_ir::{ConfigValue, InfillType, SupportType, WallGenerator};
 
 /// A host-side `float_or_percent` value, retaining whether the literal is a
@@ -1702,10 +1704,13 @@ pub struct HostConfigKey {
     /// Two authored sets are canonical: [`WHOLE_PRINT_ONLY_SCOPES`] for
     /// machine/emitter keys whose value cannot mean anything below whole-print
     /// scope, and [`TOOL_CAPABLE_SCOPES`] for keys a per-tool statement can
-    /// narrow. A key declared by several channels gets the **union** of their
+    /// narrow ([`EXTRUDER_CAPABLE_SCOPES`] is its per-extruder hardware
+    /// counterpart). A key declared by several channels gets the **union** of their
     /// denials at registry assembly, so a scope denied by any declarer is
     /// denied.
     pub denied_scopes: &'static [&'static str],
+    /// Array explosion axis (ADR-0075).
+    pub vector_scope: VectorScope,
 }
 
 /// One static host-runtime config key declaration.
@@ -1732,6 +1737,8 @@ pub struct HostRuntimeKey {
     pub selector: bool,
     /// Scopes in which the key may not be overridden.
     pub denied_scopes: &'static [&'static str],
+    /// Array explosion axis (ADR-0075).
+    pub vector_scope: VectorScope,
 }
 
 /// Optional GUI display metadata for one host config key, mirroring the
@@ -1818,15 +1825,23 @@ pub const WHOLE_PRINT_ONLY_SCOPES: &[&str] = &[
     "layer_range",
     "modifier",
     "paint_semantic",
+    "extruder",
     "tool",
 ];
 
 /// Denied scopes for a key a per-tool statement can meaningfully narrow.
 ///
-/// Identical to [`WHOLE_PRINT_ONLY_SCOPES`] minus `tool`: the tool scope stays
-/// statable, so the key can be per-tool while remaining print-wide everywhere
+/// Identical to [`WHOLE_PRINT_ONLY_SCOPES`] minus `extruder` and `tool`: both
+/// stay statable, so the key can be per-tool while remaining print-wide everywhere
 /// else below object scope.
 pub const TOOL_CAPABLE_SCOPES: &[&str] = &["object", "layer_range", "modifier", "paint_semantic"];
+
+/// Denied scopes for a per-extruder hardware key (ADR-0075).
+///
+/// `extruder` stays statable, and so does `tool` (`Extruder(e) < Tool(f)`), so
+/// existing per-tool statements of such a key keep resolving.
+pub const EXTRUDER_CAPABLE_SCOPES: &[&str] =
+    &["object", "layer_range", "modifier", "paint_semantic"];
 
 /// Accepted `gcode_remap_*` values (Orca's `RemapAxis` enum spelling).
 pub const BELT_REMAP_VALUES: &[&str] = &[
@@ -1861,6 +1876,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "thumbnail_path",
@@ -1878,6 +1894,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "wall_generator",
@@ -1887,6 +1904,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: true,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     // Host-consumed keys registered by packet 06 Step 2a. Defaults are `None`
     // by design: these keys are synthesized, defaulted at the consuming site,
@@ -1899,6 +1917,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: &[],
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "printer_model",
@@ -1908,6 +1927,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: &[],
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "filament_colour",
@@ -1917,6 +1937,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: &[],
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "extruder_colour",
@@ -1926,6 +1947,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: &[],
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "filament_cost",
@@ -1940,6 +1962,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: &[],
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "printable_area",
@@ -1949,6 +1972,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: &[],
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "support_type",
@@ -1958,6 +1982,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: &[],
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "support_family",
@@ -1967,6 +1992,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: &[],
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "thumbnails",
@@ -1976,6 +2002,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: &[],
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "machine_max_acceleration_retracting",
@@ -1985,6 +2012,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: &[],
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "extruder",
@@ -1994,6 +2022,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: &[],
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "filament_max_volumetric_speed",
@@ -2006,6 +2035,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Tool,
     },
     // Support path routing is host-owned, not a support module config read.
     // Keep absence unseeded: the consumer handles absent/zero selections.
@@ -2021,6 +2051,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: &[],
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "support_interface_filament",
@@ -2033,6 +2064,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: &[],
+        vector_scope: VectorScope::None,
     },
     // Six canonical feature-filament selectors (`*_filament_id`, coInt by
     // `PrintConfig.cpp::PrintConfigDef::init_fff_params`, default 0 =
@@ -2050,6 +2082,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: &[],
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "internal_solid_filament_id",
@@ -2062,6 +2095,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: &[],
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "top_surface_filament_id",
@@ -2074,6 +2108,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: &[],
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "bottom_surface_filament_id",
@@ -2086,6 +2121,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: &[],
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "inner_wall_filament_id",
@@ -2098,6 +2134,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: &[],
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "outer_wall_filament_id",
@@ -2110,6 +2147,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: &[],
+        vector_scope: VectorScope::None,
     },
     // Canonical `nozzle_temperature_range_high` (coInts, default 240): the
     // fallback for a zero `filament_flush_temp` (`PrintConfig.cpp` tooltip:
@@ -2128,6 +2166,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: &[],
+        vector_scope: VectorScope::Tool,
     },
     // Export-seam keys with no `ResolvedConfig` field (wayfinder tickets
     // 91/92). Both act on the finished G-code, so a narrower-than-print
@@ -2147,6 +2186,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "post_process",
@@ -2164,6 +2204,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     // Belt-printer keys (ticket 10, P2.1).  Carried in `extensions` rather than
     // as typed fields for the same frozen-fixture reason as `resolution` and
@@ -2178,6 +2219,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "belt_printer_infinite_y",
@@ -2187,6 +2229,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "belt_slice_rotation",
@@ -2199,6 +2242,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "belt_slice_rotation_angle",
@@ -2211,6 +2255,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "build_plate_tilt_x",
@@ -2223,6 +2268,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "gcode_remap_x",
@@ -2235,6 +2281,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "gcode_remap_y",
@@ -2247,6 +2294,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "gcode_remap_z",
@@ -2259,6 +2307,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "printer_extruder_id",
@@ -2268,6 +2317,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     // Ticket 10 reopen: the belt keys upstream defines beyond the P2.1 table.
     HostRuntimeKey {
@@ -2281,6 +2331,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "belt_frame_tilt_decouple",
@@ -2290,6 +2341,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "belt_purge_tower_enabled",
@@ -2299,6 +2351,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "belt_purge_tower_width",
@@ -2308,6 +2361,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "belt_purge_tower_object",
@@ -2317,6 +2371,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "belt_support_floor_offset",
@@ -2326,6 +2381,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "belt_frame_tilt_angle",
@@ -2338,6 +2394,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     // Host-computed, never user-set: the plate-wide lift that puts the lowest
     // belt-floor point under the rotated scene at slicing Z = 0 (ticket 10).
@@ -2359,6 +2416,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     // IMEX / iXex multi-gantry printer keys (ticket 09, P1.1). Carried in
     // `extensions` for the same frozen-fixture reason as the belt keys; all
@@ -2372,6 +2430,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "imex_gantry_count",
@@ -2385,6 +2444,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "imex_tools_per_gantry",
@@ -2398,6 +2458,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "imex_tool_layout",
@@ -2410,6 +2471,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "imex_nozzle_clearance_x",
@@ -2422,6 +2484,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "imex_mode_names",
@@ -2431,6 +2494,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "imex_mode_active_tools",
@@ -2440,6 +2504,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "imex_mode_gcodes",
@@ -2449,6 +2514,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     // Packet 57: sequential-print clearance validation. `print_sequence` is
     // canonical `coEnum` and the four hardware keys are canonical `coFloat`
@@ -2469,6 +2535,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "nozzle_height",
@@ -2481,6 +2548,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "extruder_clearance_radius",
@@ -2493,6 +2561,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "extruder_clearance_height_to_rod",
@@ -2505,6 +2574,7 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
     HostRuntimeKey {
         key: "extruder_clearance_height_to_lid",
@@ -2517,6 +2587,35 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    // ADR-0075: host authority for the per-extruder nozzle. Carried in
+    // `ResolvedConfig::extensions`.
+    HostRuntimeKey {
+        key: "nozzle_diameter",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("0.4"),
+        meta: HostKeyMeta {
+            min: Some(0.01),
+            max: Some(2.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: EXTRUDER_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    // ADR-0075: Orca 1-based filament slot -> extruder map. No default, so
+    // absence stays distinguishable from an authored map.
+    HostRuntimeKey {
+        key: "filament_map",
+        field_type: "int-list",
+        scope: SCOPE_PRINTER,
+        default: None,
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
 ];
 
@@ -2909,6 +3008,7 @@ macro_rules! __drc {
                     default: None,
                     meta: $crate::resolved_config::HostKeyMeta::NONE,
                     denied_scopes: &[],
+                    vector_scope: $crate::config_schema::VectorScope::None,
                 });
                 keys
             }
@@ -3251,6 +3351,7 @@ macro_rules! __drc {
                         ..$crate::resolved_config::HostKeyMeta::NONE
                     },
                     denied_scopes: $crate::resolved_config::host_key_denied_scopes($cli_key),
+                    vector_scope: $crate::resolved_config::host_key_vector_scope($cli_key),
                 },
             }
             map_arms: {
@@ -3326,6 +3427,7 @@ macro_rules! __drc {
                         ..$crate::resolved_config::HostKeyMeta::NONE
                     },
                     denied_scopes: $crate::resolved_config::host_key_denied_scopes($cli_key),
+                    vector_scope: $crate::resolved_config::host_key_vector_scope($cli_key),
                 },
             }
             map_arms: {
@@ -3449,6 +3551,7 @@ macro_rules! __drc {
                         ..$crate::resolved_config::HostKeyMeta::NONE
                     },
                     denied_scopes: $crate::resolved_config::host_key_denied_scopes($cli_key),
+                    vector_scope: $crate::resolved_config::host_key_vector_scope($cli_key),
                 },
             }
             map_arms: {
@@ -3524,6 +3627,7 @@ macro_rules! __drc {
                         ..$crate::resolved_config::HostKeyMeta::NONE
                     },
                     denied_scopes: $crate::resolved_config::host_key_denied_scopes($cli_key),
+                    vector_scope: $crate::resolved_config::host_key_vector_scope($cli_key),
                 },
             }
             map_arms: {
@@ -3982,6 +4086,24 @@ declare_resolved_config! {
     cli @filament "filament_density" filament_density: Vec<f64> = Vec::new() => extract_float_list;
 }
 
+/// Array explosion axis authored for one `declare_resolved_config!` CLI key
+/// (ADR-0075).
+///
+/// Only keys canonical OrcaSlicer declares as per-filament or per-extruder
+/// vectors are non-`None`. Every `machine_max_*` key is a normal/stealth pair,
+/// not a per-index vector, and stays [`VectorScope::None`].
+#[must_use]
+pub fn host_key_vector_scope(key: &str) -> VectorScope {
+    match key {
+        "filament_density"
+        | "filament_diameter"
+        | "filament_flush_temp"
+        | "filament_flush_volumetric_speed" => VectorScope::Tool,
+        "enable_pressure_advance" | "pressure_advance" | "retract_length" => VectorScope::Extruder,
+        _ => VectorScope::None,
+    }
+}
+
 /// Denied scopes authored for one `declare_resolved_config!` CLI key.
 ///
 /// This is the per-key **scope-eligibility roster** for the `cli` / `cli_opt`
@@ -3989,7 +4111,8 @@ declare_resolved_config! {
 /// proposes candidates, the author confirms, and nothing is auto-generated at
 /// runtime. Keys absent from the roster are statable at every scope
 /// (permissive by default); only [`WHOLE_PRINT_ONLY_SCOPES`] and
-/// [`TOOL_CAPABLE_SCOPES`] are authored on the host DSL.
+/// [`TOOL_CAPABLE_SCOPES`] are authored on the host DSL
+/// ([`EXTRUDER_CAPABLE_SCOPES`] rides on its [`HOST_RUNTIME_KEYS`] row).
 ///
 /// The rows stay the single source of the *field set*; this table is the
 /// single source of the *policy*. The AC-1 drift test pins the roster exactly,
@@ -5281,14 +5404,16 @@ mod scope_eligibility_tests {
         "extruder_clearance_radius",
         "extruder_clearance_height_to_rod",
         "extruder_clearance_height_to_lid",
+        // ADR-0075.
+        "filament_map",
     ];
 
-    /// AC-1 tool-capable host keys (the module-only `nozzle_diameter` is
-    /// pinned with the module declarers in the `slicer-config` test).
+    /// AC-1 tool-capable host keys.
     const TOOL_CAPABLE_HOST_KEYS: &[&str] = &[
         "filament_density",
         "filament_diameter",
         "filament_max_volumetric_speed",
+        "nozzle_diameter",
         "retract_length",
     ];
 
@@ -5314,7 +5439,7 @@ mod scope_eligibility_tests {
                 .1;
             assert_eq!(
                 policy, WHOLE_PRINT_ONLY_SCOPES,
-                "{key} must deny object/layer_range/modifier/paint_semantic/tool, in order"
+                "{key} must deny object/layer_range/modifier/paint_semantic/extruder/tool, in order"
             );
         }
         for key in TOOL_CAPABLE_HOST_KEYS {
@@ -5350,8 +5475,13 @@ mod scope_eligibility_tests {
                 "layer_range",
                 "modifier",
                 "paint_semantic",
+                "extruder",
                 "tool"
             ]
+        );
+        assert_eq!(
+            EXTRUDER_CAPABLE_SCOPES,
+            ["object", "layer_range", "modifier", "paint_semantic"]
         );
         assert_eq!(
             TOOL_CAPABLE_SCOPES,
