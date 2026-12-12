@@ -9,7 +9,10 @@
 //   5. close-packet    -> Claude Sonnet 5.5 (sets status: implemented only on full APPROVED)
 //
 // Example payload:
-//   { "packet": "257b-brim-ears", "mode": "implement" }
+//   { "packet": "257b-brim-ears", "mode": "implement", "stepTimeout": "12 hours" }
+//
+// `stepTimeout` bounds each implementer/fix attempt. Default 12 hours; raise it
+// per run for unusually large packets, e.g. "24 hours" or "2 days".
 
 import { DEFAULT_PROJECT, resolveRoles } from "./roles.ts";
 
@@ -26,6 +29,7 @@ const Payload = Schema.Struct({
   baseBranch: Schema.optional(Schema.String),
   project: Schema.optional(Schema.String),
   deepseekProvider: Schema.optional(DeepSeekProvider),
+  stepTimeout: Schema.optional(Schema.String),
 });
 
 const LedgerStep = Schema.Struct({
@@ -137,6 +141,7 @@ workflow(
       input.deepseekProvider ?? "auto",
     );
     const maxIterations = Math.max(1, Math.min(4, Math.floor(input.maxIterations ?? 4)));
+    const stepTimeout = input.stepTimeout?.trim() || "12 hours";
     const workspace =
       input.baseBranch !== undefined && input.baseBranch.trim().length > 0
         ? { type: "worktree" as const, baseRef: input.baseBranch.trim() }
@@ -151,7 +156,7 @@ workflow(
       title: `swarm plan: ${input.packet}`,
       workspace,
       runtimeMode: "full-access",
-      timeout: "15 minutes",
+      timeout: "30 minutes",
       returns: PacketPlan,
       brief: [
         "You are the Swarm Planner for Pinch 'n Print.",
@@ -190,7 +195,7 @@ workflow(
         model: roles.reviewer,
         title: `swarm audit: ${input.packet}`,
         runtimeMode: "full-access",
-        timeout: "20 minutes",
+        timeout: "45 minutes",
         returns: PacketReviewVerdict,
         brief: [
           "Run a strictly READ-ONLY full `spec-review` packet-scope audit. Do NOT edit files or commit.",
@@ -262,13 +267,13 @@ workflow(
               title: `swarm impl: ${input.packet}`,
               workspace,
               runtimeMode: "full-access",
-              timeout: "25 minutes",
+              timeout: stepTimeout,
               returns: WorkerStepResult,
               brief: stepBrief,
             })
           : yield* agent(`implement-${i + 1}-${s.id}`, {
               thread: implThread,
-              timeout: "25 minutes",
+              timeout: stepTimeout,
               returns: WorkerStepResult,
               brief: stepBrief,
             });
@@ -299,7 +304,7 @@ workflow(
       model: roles.verifier,
       title: `swarm verify: ${input.packet}`,
       runtimeMode: "full-access",
-      timeout: "20 minutes",
+      timeout: "90 minutes",
       returns: VerificationSummary,
       brief: [
         "You are the Swarm Verifier. Run the required closure verification commands (do NOT edit code or commit):",
@@ -338,7 +343,7 @@ workflow(
         model: roles.reviewer,
         title: `swarm review #${iter}: ${input.packet}`,
         runtimeMode: "full-access",
-        timeout: "20 minutes",
+        timeout: "45 minutes",
         returns: PacketReviewVerdict,
         brief: [
           `Run a full READ-ONLY spec-review (packet scope) for ${plan.packetPath} (iteration ${iter}/${maxIterations}).`,
@@ -369,7 +374,7 @@ workflow(
       const blockers = review.findings.filter((f) => f.severity === "blocker");
       yield* agent(`fix-iter-${iter}`, {
         thread: implThread,
-        timeout: "25 minutes",
+        timeout: stepTimeout,
         returns: WorkerStepResult,
         brief: [
           `Review iteration ${iter} returned CHANGES REQUESTED. Fix all blocker findings below and re-run affected verification commands.`,
@@ -397,7 +402,7 @@ workflow(
         model: roles.planner,
         title: `swarm close: ${input.packet}`,
         runtimeMode: "full-access",
-        timeout: "10 minutes",
+        timeout: "20 minutes",
         returns: CloseResult,
         brief: [
           `Close packet ${plan.packetPath} per `.concat("`.agents/skills/swarm/SKILL.md` §5:"),
