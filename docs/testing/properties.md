@@ -8687,52 +8687,79 @@ Registry record: `id = "H-COOLING"`, `package = "part-cooling"`, `target_kind = 
 
 Package `part-cooling`; lib target `part_cooling`; module `property_tests` in
 `modules/core-modules/part-cooling/src/property_tests.rs`; production symbols
-`part_cooling::PartCooling::layer_fan_speed` (private) and
+`part_cooling::PartCooling::base_fan_percent` (private), `estimate_layer_time` (private) and
 `part_cooling::PartCooling::cooling_decision_for_event` (public). Registered from `src/lib.rs` under stacked
 `#[cfg(test)]` / `#[cfg(feature = "property_testing")]`. Bound keys: `max_layer_index`, `max_close_layers`.
 
 ### Contract
 
-A pure layer/event decision table. `layer_fan_speed(layer) = 0` when `layer <
-close_fan_the_first_x_layers`, else `fan_max_speed`. `cooling_decision_for_event(view) =
-(overhang_fan_speed as u16 * fan_max_speed as u16) / 100` when `enable_overhang_bridge_fan` and any ordered
-entity has role `BridgeInfill` (the only overhang role), else the layer base. The `u16` multiplication
-cannot wrap `u8` under the declared manifest ranges (`overhang_fan_speed <= 100`, `fan_max_speed <= 255`).
-No fan-speed monotonicity is claimed: the branch is a table, and a higher percentage can leave the integer
-result unchanged. Canonical `CoolingBuffer::apply_layer_cooldown` is a richer reference; this is a
-simplified PnP decomposition, not a full parity claim.
+The canonical fan curve since ticket 161, plus the per-event overhang decision and the PWM floor:
+
+- `base_fan_percent(layer, time)`: `0` when `layer < close_fan_the_first_x_layers`; otherwise
+  `fan_max_speed` when `time < slow_down_layer_time`; otherwise the interpolation
+  `floor(t * fan_min + (1 - t) * fan_max)` with `t = (time - slow_down) / (fan_cooling - slow_down)` when
+  `time < fan_cooling_layer_time`; otherwise the idle value `reduce_fan_stop_start_freq ? fan_min_speed : 0`.
+  When `layer + 1 < full_fan_speed_layer` the result is refined by
+  `floor(value * (layer + 1 - close) / (full - close) + 0.5)`.
+- `percent_to_fan_s` (reached through `cooling_decision_for_event`): a non-zero percent below
+  `part_cooling_fan_min_pwm` is raised to that floor **in the percent domain**, zero is honoured exactly,
+  and only then is the value converted as `trunc(255.5 * p / 100)`.
+- `cooling_decision_for_event(view)`: the ramped `overhang_fan_speed` replaces the layer percent outright
+  when `enable_overhang_bridge_fan` is set, any ordered entity has role `BridgeInfill` (the only overhang
+  role), **and** the overhang value is strictly greater than the layer percent. There is no `max` merge and
+  no scaling by the base.
+
+Canonical references: `CoolingBuffer.cpp::apply_layer_cooldown`'s local `change_extruder_set_fan` for the
+bands, the ramp and the `overhang_fan_control = overhang_fan_speed > fan_speed_new` gate;
+`GCodeWriter.cpp::set_fan` for the percent-domain floor and the `255.5` conversion; `GCode.cpp`'s
+`enable_overhang_bridge_fan` gate around the `erOverhangPerimeter`/`erBridgeInfill` role marker for the
+feature flag. Canonical's band expression is `int(floor(x) + 0.5)`, i.e. a truncation (`floor`), not a
+rounding. No fan-speed monotonicity is claimed: the curve is a three-band table plus a ramp, and a higher
+`overhang_fan_speed` can leave the integer `S` value unchanged.
 
 ### Domain
 
-`fan_max_speed` in `[0,255]`, `close_fan_the_first_x_layers` in `[0,max_close_layers]`,
-`overhang_fan_speed` in `[0,100]`, both `enable_overhang_bridge_fan` values (a `no_shrink` mode), layer
-indices before/at/after/random around the close boundary, and entity role sequences over
-Empty/SingleOverhang/SinglePlain/OverhangAndPlain/MultiRole. `LayerCollectionIR`/`LayerCollectionView` are
-built through the existing `slicer_sdk::test_support::fixtures` bases. Raw values above the declared ranges
-are outside the valid config domain and are not used to assert monotonic behaviour.
+Manifest-declared ranges only (`part-cooling.toml`): `fan_max_speed`, `fan_min_speed`,
+`overhang_fan_speed` and `part_cooling_fan_min_pwm` in `[0,100]` percent; `close_fan_the_first_x_layers` in
+`[0,max_close_layers]`; `slow_down_layer_time` and `fan_cooling_layer_time` in whole seconds inside
+`[0,max_layer_index]`; `full_fan_speed_layer` derived from the layer index (disabled / active / already
+past); both `enable_overhang_bridge_fan` and both `reduce_fan_stop_start_freq` values (a `no_shrink` mode);
+layer indices before/at/after/random around the close boundary; layer times in the ceiling band, the
+interpolation band, at `fan_cooling_layer_time` and random; and entity role sequences over
+NoEntities/TimedOnly/SingleBridge/BridgeAndPlain/MultiRole. `LayerCollectionIR`/`LayerCollectionView` are
+built through the existing `slicer_sdk::test_support::fixtures` bases. The layer time is a declared case
+input realised by geometry (`outer_wall_speed` pinned at its manifest default of 60 mm/s, so a `60 * t`
+path yields exactly `t` seconds), and `estimate_layer_time` is asserted to return it before any fan value is
+checked; the estimate itself has no canonical counterpart and is not part of the fan oracle. Raw values
+above the declared ranges are outside the valid config domain and are never generated.
 
 ### Strategy
 
-Construction-first; `no_shrink` pins the enable/role modes and the boundary class, while sizes shrink.
-Non-vacuity counters assert boundary, below-boundary, `fan_max = 0`, empty-role, enabled-bump and
-disabled-with-overhang populations are all exercised.
+Construction-first; `no_shrink` pins the fan class, boundary class, role mode, time band and ramp position,
+while the four integer seeds shrink. Non-vacuity counters assert the close band, the boundary layer, all
+three canonical time bands, an active ramp, a raised PWM floor, an enabled reduce idle, enabled and
+disabled `BridgeInfill` populations and an empty entity set are all exercised.
 
 ### Oracle
 
-The exact integer table above, recomputed in `u16` with an exact `u8` conversion, compared for both
-`layer_fan_speed` (private) and `cooling_decision_for_event`. No call to either SUT function produces an
-expected value. Shared dependency: the manifest-declared key ranges, which make the `u16 -> u8` conversion
-lossless.
+The canonical rules above, transcribed from the C++ named in § Contract and recomputed independently: the
+bands in `f64` (canonical's `double t`) with an explicit `floor`, the ramp with an explicit
+`floor(.. + 0.5)`, the floor comparison in the percent domain, and the `trunc(255.5 * p / 100)` conversion.
+No call to a SUT function produces an expected value, and no production helper is used as the oracle. The
+percent carried into the `S` conversion is always integral (every branch floors or reads an integer config
+value), which is what makes the integer comparison exact. `base_fan_percent` (percent domain) and
+`cooling_decision_for_event` (`S` domain) are compared separately so a failure names the surface that
+disagreed.
 
 ### Tolerance
 
-Exact integer equality; no percentage rounding tolerance and no monotonicity predicate.
+Exact equality; no percentage rounding tolerance, no float epsilon and no monotonicity predicate.
 
 ### Shrinking
 
-Layers/entities and the boundary distance simplify; the overhang/no-overhang and fan-disabled/enabled modes
-survive. A real shrink/complicate probe covers all five role modes x both enable values and re-validates
-after each transition.
+Layers, entity counts and the integer seeds simplify; the overhang/no-overhang and
+fan-disabled/enabled/reduce modes survive. A real shrink/complicate probe covers all five role modes x both
+enable values and re-validates after each transition.
 
 ### Execution
 
@@ -8747,16 +8774,21 @@ of the generated property is NOT acceptance. Included in the Windows routine job
 
 `failure.json` retains classification, full context, concrete/debug input, the tier-bearing reproduction
 command, an executable direct reproduction, captured SDK logs and `shrink_completed` (null for pure
-Proptest). `modules/core-modules/*/src/**` is outside both scanner scopes; the manual FRU/test-quality review
-is recorded in the file header and the evidence doc.
+Proptest). `modules/core-modules/*/src/**` is outside the `check-literals` scope (that gate collects crate
+`tests/` only) but inside the `check-test-quality` scope; the manual FRU review is recorded in the file
+header and the evidence doc.
 
 ### Acceptance
 
-Maps to AC-8 and AC-N3. The exact table passes over 64 routine cases with zero rejects, including
-`fan_max = 0`, `close_layers = 0`, the boundary layer, overhang present/absent and enable false.
-`cooling_controls` rejects a strict `<=` boundary, a percentage computed from the wrong base, an overhang
-bump with the feature disabled and a role classifier that treats `InternalBridgeInfill` as overhang -- each
-by the same checker. The two part-cooling baselines pass unchanged.
+Maps to AC-8 and AC-N3. The canonical curve, the overhang replacement gate and the PWM floor pass over 64
+routine cases with zero rejects, including `fan_max_speed = 0`, `fan_min_speed = 0`, `close_layers = 0`, the
+boundary layer, all three time bands, an active and a disabled ramp, an enabled reduce idle, overhang
+present/absent, enable false and a floor above the command. `cooling_controls` rejects eight single-clause
+mutations of the oracle -- a `<=` close boundary, a rounded interpolation band, a ramp that ignores
+`close_fan_the_first_x_layers`, a multiplicative overhang, an ungated overhang, a bump with the feature
+disabled, a role classifier that treats `InternalBridgeInfill` as overhang and a floor compared in the `S`
+domain -- each by the same checker after first accepting the unmutated case. The two part-cooling baselines
+pass unchanged.
 ## H-GCODE-FEEDRATE
 
 Registry record: `id = "H-GCODE-FEEDRATE"`, `package = "slicer-gcode"`, `target_kind = "test"`,

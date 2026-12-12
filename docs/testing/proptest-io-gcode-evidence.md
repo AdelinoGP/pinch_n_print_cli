@@ -187,8 +187,8 @@ non-finite-Y (8 modes; the run asserts at least one live-transform scene); `H-GC
 `H-GCODE-EMIT` empty/skipped/side-entry/annotation-only layers, tool changes, singleton and
 zero-length entities and all three negative modes; `H-GCODE-SERIALIZE` both modes and flavors, Gcode
 and firmware retracts, G92 resets and the formatting probe; `H-GCODE-TEMPLATE` all malformed shapes
-and all nine command variants; `H-COOLING` boundary/below/`fan_max = 0`/empty-role/enabled-bump/
-disabled-with-overhang; `H-OVERHANG-SPEED` `sections=17`, `zero_width=9`, `interpolation_samples=161`,
+and all nine command variants; `H-COOLING` boundary/close-band/ceiling/interpolation/base-band/ramp/
+pwm-floor/reduce/bridge-enabled/bridge-disabled/empty-entity; `H-OVERHANG-SPEED` `sections=17`, `zero_width=9`, `interpolation_samples=161`,
 `empty=44`, `singleton=21`, `monotone=11`, `boundary=6`, `below_sentinel=4`, `exact_half=4` (routine);
 `H-SKIRT-BRIM` `thin_tail`/`tail_fragments` are **single-run samples, not bounds** (seed-dependent;
 across the observed runs, routine `thin_tail` 1-4 / `tail_fragments` 0 and extended `thin_tail` 20-27 /
