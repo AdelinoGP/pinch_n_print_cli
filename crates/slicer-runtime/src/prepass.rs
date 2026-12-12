@@ -20,6 +20,17 @@ pub(crate) struct ConfigExpansionAuthority<'a> {
     pub(crate) registry: &'a slicer_config::ConfigSchemaRegistry,
     pub(crate) scoped: &'a slicer_config::ScopedConfig,
     pub(crate) expansion: &'a slicer_config::ExpansionContext,
+    /// Host-computed tool/extruder topology (ADR-0075), when the caller
+    /// resolved one. Region mapping re-resolves a covered target's extruder
+    /// through it.
+    pub(crate) topology: Option<&'a slicer_config::resolution::ToolTopology>,
+    /// Host-computed topology plus the per-tool / per-extruder resolved configs
+    /// the layer selection projects `config-view.for-tool` / `for-extruder`
+    /// children from (ADR-0075).
+    ///
+    /// `None` leaves every selection on the single-tool machine with no child
+    /// views, which is what a run with no two-tier authority must do.
+    pub(crate) scoped_selection: Option<&'a slicer_wasm_host::selection::ScopedConfigSources>,
 }
 
 use crate::builtins::overhang_annotation_producer::{
@@ -790,6 +801,7 @@ fn execute_prepass_with_builtins_configured_instr_collecting(
             registry: authority.registry,
             scoped: authority.scoped,
             expansion: authority.expansion,
+            topology: authority.topology,
         }
     });
     run_builtin_stage(

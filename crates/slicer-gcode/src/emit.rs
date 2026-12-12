@@ -1298,12 +1298,41 @@ impl DefaultGCodeEmitter {
             .commands
             .extend(crate::m73::filament_stats_comment_block(
                 &estimate,
-                &self.resolved_config.filament_density,
+                &self.per_tool_filament_densities(),
                 &self.filament_costs,
             ));
         gcode_ir.metadata.estimated_print_time_s = estimate.total_time_s.round() as u32;
         stash_last_emit_estimate((estimate, limits, tool_diameters));
         Ok(gcode_ir)
+    }
+
+    /// Dense per-tool filament density (g/cm³) for the stats block.
+    ///
+    /// ADR-0075 keeps the authored per-filament vector on the tool tier, so each
+    /// tool is priced with `tool_configs[t].filament_density`, falling back to
+    /// the print-wide scalar. An empty result means no density was authored
+    /// anywhere and the `filament used [g]` line is omitted (never a zero-gram
+    /// line). A tool with no density of its own contributes `0.0` in its slot,
+    /// which canonical prices as zero grams — never another tool's density.
+    fn per_tool_filament_densities(&self) -> Vec<f64> {
+        let global = self.resolved_config.filament_density;
+        let Some(last_tool) = self.tool_configs.keys().next_back().copied() else {
+            return global.into_iter().collect();
+        };
+        let densities: Vec<f64> = (0..=last_tool)
+            .map(|tool| {
+                self.tool_configs
+                    .get(&tool)
+                    .and_then(|config| config.filament_density)
+                    .or(global)
+                    .unwrap_or_default()
+            })
+            .collect();
+        if densities.iter().any(|density| *density > 0.0) {
+            densities
+        } else {
+            Vec::new()
+        }
     }
 
     /// Emit one inter-object transition block (packet 58 step 4).
@@ -1434,13 +1463,27 @@ impl DefaultGCodeEmitter {
         commands: &mut Vec<GCodeCommand>,
         state: &mut EmitState,
     ) -> Result<InstanceSummary, GCodeEmitError> {
-        // Filament cross-sectional area (mm²) for volumetric E. Extruded volume
-        // is width × layer-height × path-length (mm³); dividing by the filament
-        // cross-section converts it to filament length (mm) — the E value.
-        // OrcaSlicer: Flow::mm3_per_mm() / (PI * (filament_diameter/2)²).
-        let filament_radius = self.resolved_config.filament_diameter * 0.5;
-        let filament_area =
-            (std::f32::consts::PI * filament_radius * filament_radius).max(f32::EPSILON);
+        // Filament cross-sectional area (mm²) for volumetric E, per active
+        // tool. Extruded volume is width × layer-height × path-length (mm³);
+        // dividing by the filament cross-section converts it to filament length
+        // (mm) — the E value. OrcaSlicer: Flow::mm3_per_mm() /
+        // (PI * (filament_diameter/2)²), where `filament_diameter` is read per
+        // filament (`Extruder::filament_diameter`, `Extruder.cpp`). A
+        // multi-material print feeds a different filament on each tool, so the
+        // area cannot be computed once for the whole run.
+        let filament_area_for = |tool: u32| {
+            let diameter = self
+                .tool_configs
+                .get(&tool)
+                .map(|config| config.filament_diameter)
+                .unwrap_or(self.resolved_config.filament_diameter);
+            let radius = diameter * 0.5;
+            (std::f32::consts::PI * radius * radius).max(f32::EPSILON)
+        };
+        // Tool changes are rare, so the area is recomputed only when the active
+        // tool moves rather than on every point.
+        let mut filament_area = filament_area_for(0);
+        let mut filament_area_tool = 0_u32;
 
         // Scratch buffers for the simplification pass, reused across this
         // instance's entities.
@@ -1693,6 +1736,11 @@ impl DefaultGCodeEmitter {
                 for &original_index in &kept_indices_buf {
                     let point = &points[original_index];
                     // Calculate extrusion (E) based on travel distance and width
+                    let active_tool = state.current_tool;
+                    if active_tool != filament_area_tool {
+                        filament_area = filament_area_for(active_tool);
+                        filament_area_tool = active_tool;
+                    }
                     let e_delta = if let Some(prev) = prev_point {
                         // Calculate 3D distance
                         let dx = point.x - prev.x;
@@ -1710,7 +1758,6 @@ impl DefaultGCodeEmitter {
                     };
 
                     state.e_position += e_delta;
-                    let active_tool = state.current_tool;
                     *state.filament_per_tool.entry(active_tool).or_insert(0.0) += e_delta;
 
                     commands.push(GCodeCommand::Move {

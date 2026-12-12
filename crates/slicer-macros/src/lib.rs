@@ -1017,7 +1017,16 @@ fn emit_world_preamble(world_name: &str, _world_namespace: &str, inline_wit: &st
 
         /// Adapt a wit-bindgen `ConfigView` resource into a
         /// `slicer_ir::ConfigView`, preserving every declared key/value.
-        fn __slicer_adapt_config(
+        ///
+        /// Flat: the per-tool and per-extruder child views are not visited.
+        /// `__slicer_adapt_config` adds them on the root view only, so a child
+        /// never re-enters this recursion (ADR-0075: a child view is flat).
+        ///
+        /// Per-region configs adapt through this entry point, not the hydrating
+        /// one: a region or target config carries no child maps, so `for_tool`
+        /// and `for_extruder` on it always answer `None`, and walking them would
+        /// only cost guest-boundary calls per region.
+        fn __slicer_adapt_config_flat(
             wit_cfg: &ConfigView,
         ) -> ::slicer_ir::ConfigView {
             use ::std::collections::HashMap;
@@ -1045,6 +1054,54 @@ fn emit_world_preamble(world_name: &str, _world_namespace: &str, inline_wit: &st
                 }
             }
             ::slicer_ir::ConfigView::from_map(fields)
+        }
+
+        /// Adapt a wit-bindgen `ConfigView` resource into a
+        /// `slicer_ir::ConfigView`, preserving every declared key/value and
+        /// hydrating the two-tier child views (ADR-0075).
+        ///
+        /// The host answers `tool-count` / `extruder-count` from its own
+        /// topology, so this walks exactly the slots the print models. A host
+        /// that serves no child view (an older host, or a module whose stage
+        /// carries no topology) simply yields `None` and the children stay
+        /// absent rather than fabricated.
+        fn __slicer_adapt_config(
+            wit_cfg: &ConfigView,
+        ) -> ::slicer_ir::ConfigView {
+            use ::std::collections::BTreeMap;
+            let root = __slicer_adapt_config_flat(wit_cfg);
+            let tool_count = ::slicer_sdk::host::tool_count();
+            let significant_tool_count = u32::try_from(tool_count).unwrap_or(u32::MAX);
+            let mut tool_views: BTreeMap<u32, ::slicer_ir::ConfigView> = BTreeMap::new();
+            for tool in 0..significant_tool_count {
+                if let Some(child) = wit_cfg.for_tool(tool) {
+                    tool_views.insert(tool, __slicer_adapt_config_flat(&child));
+                }
+            }
+            let extruder_count = ::slicer_sdk::host::extruder_count();
+            let mut extruder_views: BTreeMap<u32, ::slicer_ir::ConfigView> = BTreeMap::new();
+            for extruder in 0..extruder_count {
+                if let Some(child) = wit_cfg.for_extruder(extruder) {
+                    extruder_views.insert(extruder, __slicer_adapt_config_flat(&child));
+                }
+            }
+            // Attach the topology too, so `ConfigView::topology()` answers the
+            // same thing a native module sees from `with_scoped_tiers` instead
+            // of the clamped 1:1 fallback `with_scoped_views` derives. The map
+            // comes from the host accessors the guest already trusts; a tool the
+            // host does not model falls back to extruder 0, matching
+            // `slicer_sdk::host::extruder_for_tool` on a single-extruder machine.
+            let filament_map: ::std::vec::Vec<u32> = (0..significant_tool_count)
+                .map(|tool| {
+                    ::slicer_sdk::host::extruder_for_tool(tool).unwrap_or(0)
+                })
+                .collect();
+            root.with_scoped_views(tool_views, extruder_views)
+                .with_topology(::slicer_ir::ConfigTopology {
+                    tool_count: significant_tool_count.max(1),
+                    extruder_count: extruder_count.max(1),
+                    filament_map,
+                })
         }
 
         fn __slicer_error_out(e: ::slicer_sdk::error::ModuleError) -> ModuleError {
@@ -1177,7 +1234,7 @@ fn preparation_input_glue() -> TokenStream2 {
                         Ok(sdk::PreparationActiveRegion {
                             object_id: region.object_id,
                             region_id: region_id(region.region_id)?,
-                            config: super::__slicer_adapt_config(&region.config),
+                            config: super::__slicer_adapt_config_flat(&region.config),
                             effective_layer_height: region.effective_layer_height,
                             nonplanar_shell: region.nonplanar_shell.map(|shell| sdk::PreparationNonplanarShell {
                                 surface_group_id: shell.surface_group_id, shell_index: shell.shell_index,
@@ -1431,7 +1488,7 @@ fn preparation_input_glue() -> TokenStream2 {
             fn selected_target(value: wit::PreparationSelectedTarget) -> Result<sdk::PreparationSelectedTarget, Error> {
                 Ok(sdk::PreparationSelectedTarget {
                     global_layer_index: value.global_layer_index, stage_id: value.stage_id, invoke: value.invoke,
-                    source: target_source(value.source)?, config: super::__slicer_adapt_config(&value.config),
+                    source: target_source(value.source)?, config: super::__slicer_adapt_config_flat(&value.config),
                     held_claims: value.held_claims, authored_coloring: value.authored_coloring,
                     resolved_role_tool: value.resolved_role_tool,
                 })
@@ -1449,7 +1506,7 @@ fn preparation_input_glue() -> TokenStream2 {
                 }
                 fn region_configs(&self, layer_index: u32, offset: u64, max_items: u64) -> Result<Vec<sdk::PreparationRegionConfig>, Error> {
                     self.0.region_configs(layer_index, offset, max_items).map_err(input_error)?.into_iter().map(|value| {
-                        Ok(sdk::PreparationRegionConfig { key: key(value.key)?, config: super::__slicer_adapt_config(&value.config) })
+                        Ok(sdk::PreparationRegionConfig { key: key(value.key)?, config: super::__slicer_adapt_config_flat(&value.config) })
                     }).collect()
                 }
                 fn surface_objects(&self, offset: u64, max_items: u64) -> Result<Option<Vec<sdk::PreparationSurfaceObject>>, Error> {
@@ -3570,7 +3627,7 @@ fn layer_light_helpers(stage: &str) -> TokenStream2 {
                     .collect();
                 sdk_view.set_raft_fill(raft_fill);
                 sdk_view.set_held_claims(r.held_claims());
-                sdk_view.set_config(__slicer_adapt_config(&r.config()));
+                sdk_view.set_config(__slicer_adapt_config_flat(&r.config()));
                 let overhang_areas: ::std::vec::Vec<::slicer_ir::ExPolygon> = r
                     .overhang_areas()
                     .iter()
@@ -3906,7 +3963,7 @@ fn layer_glue_helpers() -> TokenStream2 {
                 perimeter_view.set_raft_fill(r.raft_fill().iter().map(__slicer_wit_expolygon_to_ir).collect());
                 perimeter_view.set_tool_index(r.tool_index());
                 perimeter_view.set_wall_source_region_id(r.wall_source_region_id().map(|s| s.parse().unwrap_or(0)));
-                perimeter_view.set_config(__slicer_adapt_config(&r.config()));
+                perimeter_view.set_config(__slicer_adapt_config_flat(&r.config()));
                 out.push(perimeter_view);
             }
             out

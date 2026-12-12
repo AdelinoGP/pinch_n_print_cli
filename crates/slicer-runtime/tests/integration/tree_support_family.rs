@@ -129,6 +129,7 @@ pub fn tree_support_family() {
         // classic-perimeters guest would not find its contract-required
         // `bridge_line_width` (packet 06) in the bound view.
         &ctx.default_resolved_config,
+        None,
         Arc::new(global_layers),
         Arc::new(std::collections::HashMap::new()),
         &mut Vec::new(),

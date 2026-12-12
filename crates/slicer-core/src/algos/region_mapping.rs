@@ -21,7 +21,7 @@
 //! and IR 5 in docs/02_ir_schemas.md.
 
 use slicer_config::resolution::{
-    resolve_scope_stack, resolved_target_key, ResolutionError, ResolutionTarget,
+    resolve_scope_stack, resolved_target_key, ResolutionError, ResolutionTarget, ToolTopology,
 };
 use slicer_config::{ConfigSchemaRegistry, ExpansionContext, ScopedConfig};
 use slicer_ir::slice_ir::AggregatedRegionSplitEntry;
@@ -51,6 +51,14 @@ pub struct RegionResolutionAuthority<'a> {
     pub scoped: &'a ScopedConfig,
     /// Machine/tool context for automatic-value expansion.
     pub expansion: &'a ExpansionContext,
+    /// Host-computed tool/extruder topology (ADR-0075), when the caller
+    /// resolved one.
+    ///
+    /// A re-resolved region target names its selected tool; this maps that tool
+    /// onto its physical extruder through `filament_map` so the extruder tier
+    /// applies in the same order the runtime used for every precomputed target.
+    /// `None` leaves the derivation to [`resolve_scope_stack`] itself.
+    pub topology: Option<&'a ToolTopology>,
 }
 
 /// Default cap on `RegionMapIR` entry count per docs/04_host_scheduler.md.
@@ -258,33 +266,167 @@ fn cap_exceeded(
     }
 }
 
-fn ordered_modifier_ids(modifier_volumes: &[ModifierVolume]) -> Vec<String> {
+/// Modifier indices in application order: ascending priority, and among equal
+/// priorities the higher index first.
+///
+/// Last writer wins everywhere this order is applied (scope-stack composition,
+/// modifier stamping, tool identity), and `ModifierVolume::priority` documents
+/// "higher wins", so the last element of this order is the authoritative one.
+fn ordered_modifier_indices(modifier_volumes: &[ModifierVolume]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..modifier_volumes.len()).collect();
     order.sort_by_key(|&index| (modifier_volumes[index].priority, std::cmp::Reverse(index)));
     order
+}
+
+fn ordered_modifier_ids(modifier_volumes: &[ModifierVolume]) -> Vec<String> {
+    ordered_modifier_indices(modifier_volumes)
         .into_iter()
         .map(|index| modifier_volumes[index].id.clone())
         .collect()
 }
 
+/// Canonical tool identity of one region (ADR-0075).
+///
+/// This is the single chain the host already resolves in
+/// `crates/slicer-wasm-host/src/dispatch.rs`'s `resolve_region_tool_index` and
+/// in `layer_executor`: a painted `material` tool wins, then the
+/// highest-priority modifier's authored `extruder`, then the object's authored
+/// `extruder`, then `0`. Values are 0-based and used exactly — never rebased
+/// from Orca's 1-based filament spelling.
+///
+/// `modifiers` is the set whose footprint actually binds this region: a base
+/// region passes `&[]`, so a modifier that does not cover the region cannot
+/// shadow the object-level choice.
+///
+/// The return is never `None`: an unauthored region falls back to `Some(0)`,
+/// matching `dispatch::resolve_region_tool_index` and `LayerSelection`. The
+/// `Option` return type stays because every caller-side target lookup takes
+/// `Option<u32>`, not because this function can answer "no tool".
+///
+/// A `Some(0)` answer is either *authored* (the paint chain named tool 0, or a
+/// modifier/object wrote `extruder = 0`) or the *unauthored default* above. The
+/// two are not interchangeable: [`resolved_target_config`] retries the
+/// tool-less target key only for the unauthored default, so a region that names
+/// a tool never silently inherits a tool-less config. [`region_tool_identity`]
+/// carries that distinction; this function is the index alone.
+pub fn resolve_region_tool_index(
+    chain: &[(String, PaintValue)],
+    object_config: &HashMap<String, ConfigValue>,
+    modifiers: &[ModifierVolume],
+) -> Option<u32> {
+    region_tool_identity(chain, object_config, modifiers).tool_index
+}
+
+/// Canonical tool identity of one region, plus how it was authored (ADR-0075).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RegionToolIdentity {
+    /// The 0-based tool index the region prints on; never `None` in practice
+    /// (`Option` keeps the shape every caller-side target lookup takes).
+    tool_index: Option<u32>,
+    /// `true` when a painted `material` tool, a covering modifier's authored
+    /// `extruder`, or the object's authored `extruder` supplied `tool_index`.
+    /// `false` when nothing did, so `tool_index` is the unauthored default `0`.
+    authored: bool,
+}
+
+fn region_tool_identity(
+    chain: &[(String, PaintValue)],
+    object_config: &HashMap<String, ConfigValue>,
+    modifiers: &[ModifierVolume],
+) -> RegionToolIdentity {
+    let authored = |tool_index: u32| RegionToolIdentity {
+        tool_index: Some(tool_index),
+        authored: true,
+    };
+    for (semantic, value) in chain {
+        if let ("material", PaintValue::ToolIndex(index)) = (semantic.as_str(), value) {
+            return authored(*index);
+        }
+    }
+    // Reversed application order: the first authored `extruder` met is the one
+    // that survives the last-writer-wins composition above.
+    for index in ordered_modifier_indices(modifiers).into_iter().rev() {
+        if let Some(tool) = authored_extruder(&modifiers[index].config_delta.fields) {
+            return authored(tool);
+        }
+    }
+    // Unpainted identity is `material` → `extruder` → `0` (ADR-0075 In-scope).
+    // The `0` matters: `dispatch::resolve_region_tool_index` and
+    // `LayerSelection::resolve_region_tool_index_with_selection` both default to
+    // tool 0, so returning `None` here would resolve this region's config from
+    // the object tier while the geometry that carries the same region is
+    // dispatched as tool 0 — a disagreement whenever `Tool(0)` or
+    // `Extruder(filament_map(0))` carries deltas (a non-identity `filament_map`,
+    // an explicit `tool_config:0:<key>`, or `extruder_config:0:<key>`).
+    // `resolved_target_config` still falls back to the base config when the
+    // runtime precomputed no tool-0 target, so a print with no per-tool tier
+    // resolves exactly as before.
+    if let Some(tool) = authored_extruder(object_config) {
+        return authored(tool);
+    }
+    RegionToolIdentity {
+        tool_index: Some(0),
+        authored: false,
+    }
+}
+
+/// Read an authored `extruder` as a 0-based tool index.
+///
+/// `extruder` is a host runtime `int` key with no default. A negative or
+/// non-integer spelling names no tool, matching the paint and dispatch readers
+/// of the same key.
+fn authored_extruder(values: &HashMap<String, ConfigValue>) -> Option<u32> {
+    match values.get("extruder") {
+        Some(ConfigValue::Int(tool)) if *tool >= 0 => u32::try_from(*tool).ok(),
+        _ => None,
+    }
+}
+
+/// Bind one region to the config the runtime precomputed for its target.
+///
+/// The lookup key is [`resolved_target_key`] over `(object, modifiers, paint
+/// semantics, tool index)`. When the map holds no entry for the region's tool
+/// index and that index is the **unauthored default** `0` — no painted
+/// `material` tool, no covering modifier's `extruder`, no object `extruder`, as
+/// [`region_tool_identity`] reports — the same target is retried with
+/// `tool_index: None` before the caller falls back to the base config. A
+/// hand-built or partial target map that carries only the tool-less column
+/// therefore still applies its paintable/modifier overrides, which is what the
+/// pre-ADR-0075 unpainted path resolved.
+///
+/// The retry is deliberately restricted to the unauthored default: a region
+/// that names a tool (even tool 0) must not inherit the tool-less target,
+/// because that would hide a missing precompute for the tool it asked for.
+/// Production is unaffected either way — `resolve_runtime_scopes` precomputes
+/// the tool-less column *and* `Some(tool)` for every `0..tool_count`, so the
+/// retry never fires on a real slice.
 fn resolved_target_config<'a>(
     resolved_configs: &'a BTreeMap<String, ResolvedConfig>,
     object_id: &str,
     modifier_volumes: &[ModifierVolume],
     chain: &[(String, PaintValue)],
-    tool_index: Option<u32>,
+    tool: RegionToolIdentity,
 ) -> Option<&'a ResolvedConfig> {
     let modifier_ids = ordered_modifier_ids(modifier_volumes);
     let mut paint_semantics: Vec<String> =
         chain.iter().map(|(semantic, _)| semantic.clone()).collect();
     paint_semantics.sort();
     paint_semantics.dedup();
-    resolved_configs.get(&resolved_target_key(
-        object_id,
-        &modifier_ids,
-        &paint_semantics,
-        tool_index,
-    ))
+    let lookup = |tool_index: Option<u32>| {
+        resolved_configs.get(&resolved_target_key(
+            object_id,
+            &modifier_ids,
+            &paint_semantics,
+            tool_index,
+        ))
+    };
+    if let Some(config) = lookup(tool.tool_index) {
+        return Some(config);
+    }
+    if tool.authored || tool.tool_index != Some(0) {
+        return None;
+    }
+    lookup(None)
 }
 
 /// Resolve one target's config at the layer's top print Z.
@@ -296,15 +438,16 @@ fn resolved_target_config<'a>(
 /// restores the canonical `global < object < layer range < modifier < paint
 /// semantic < tool` precedence without a second resolution path. Otherwise the
 /// precomputed map lookup is returned unchanged (`None` when the map has no
-/// entry for this target), so behaviour is byte-identical to the
-/// no-authority path.
+/// entry for this target), including [`resolved_target_config`]'s
+/// unauthored-default retry of the tool-less key, so behaviour is
+/// byte-identical to the no-authority path.
 fn resolved_target_config_for_layer(
     host_config: Option<(&BTreeMap<String, ResolvedConfig>, &ResolvedConfig)>,
     authority: Option<RegionResolutionAuthority<'_>>,
     object_id: &str,
     modifier_volumes: &[ModifierVolume],
     chain: &[(String, PaintValue)],
-    tool_index: Option<u32>,
+    tool: RegionToolIdentity,
     layer_top_z: f32,
 ) -> Result<Option<ResolvedConfig>, RegionMappingError> {
     if let Some(authority) = authority {
@@ -324,11 +467,20 @@ fn resolved_target_config_for_layer(
                     chain.iter().map(|(semantic, _)| semantic.clone()).collect();
                 paint_semantics.sort();
                 paint_semantics.dedup();
+                // ADR-0075: the selected tool prints on the extruder
+                // `filament_map` names. The authority's topology is the map the
+                // runtime already validated, so the region cannot disagree with
+                // the precomputed targets about which nozzles exist.
+                let extruder_index = authority.topology.and_then(|topology| {
+                    tool.tool_index
+                        .and_then(|tool_index| topology.extruder_for_tool(tool_index))
+                });
                 let target = ResolutionTarget {
                     object_id: object_id.to_owned(),
                     modifier_ids,
                     paint_semantics,
-                    tool_index,
+                    tool_index: tool.tool_index,
+                    extruder_index,
                     layer_top_z: Some(layer_top_z),
                 };
                 return resolve_scope_stack(
@@ -343,7 +495,7 @@ fn resolved_target_config_for_layer(
         }
     }
     Ok(host_config.and_then(|(configs, _)| {
-        resolved_target_config(configs, object_id, modifier_volumes, chain, tool_index).cloned()
+        resolved_target_config(configs, object_id, modifier_volumes, chain, tool).cloned()
     }))
 }
 
@@ -365,9 +517,7 @@ fn stamp_pre_resolved_sub_region_configs(
     base_region_id: u64,
     sub_region_id: u64,
 ) -> BTreeMap<u64, ResolvedConfig> {
-    let mut order: Vec<usize> = (0..modifier_volumes.len()).collect();
-    order.sort_by_key(|&index| (modifier_volumes[index].priority, std::cmp::Reverse(index)));
-    for index in order {
+    for index in ordered_modifier_indices(modifier_volumes) {
         let modifier = &modifier_volumes[index];
         match modifier.kind() {
             slicer_ir::ModifierKind::ParameterModifier => {}
@@ -402,9 +552,7 @@ pub fn stamp_modifier_sub_region_configs(
     modifier_volumes: &[ModifierVolume],
 ) -> BTreeMap<u64, ResolvedConfig> {
     let mut sub_config = base_config.clone();
-    let mut order: Vec<usize> = (0..modifier_volumes.len()).collect();
-    order.sort_by_key(|&index| (modifier_volumes[index].priority, std::cmp::Reverse(index)));
-    for index in order {
+    for index in ordered_modifier_indices(modifier_volumes) {
         let modifier = &modifier_volumes[index];
         match modifier.kind() {
             slicer_ir::ModifierKind::ParameterModifier => {}
@@ -864,13 +1012,20 @@ pub fn execute_region_mapping_inner(
                             ));
                         }
                         let modifiers: Vec<ModifierVolume> = mvs.into_iter().cloned().collect();
+                        // ADR-0075: the sub-region's tool identity is the same
+                        // chain the base path and the painted-modifier path
+                        // resolve — no paint chain here (this is the unpainted
+                        // leg), then the covering modifiers' authored
+                        // `extruder`, then the object's. `obj` is the object's
+                        // own mesh, the sibling paths' source for that value.
+                        let sub_tool = region_tool_identity(&[], &obj.config.data, &modifiers);
                         let resolved_sub_config = resolved_target_config_for_layer(
                             host_config,
                             layer_range_authority,
                             &region.object_id,
                             &modifiers,
                             &[],
-                            None,
+                            sub_tool,
                             layer.z,
                         )?
                         .unwrap_or_else(|| base_config.clone());
@@ -910,12 +1065,20 @@ pub fn execute_region_mapping_inner(
                 }
             }
 
+            // ADR-0075: the region's tool identity needs the object's authored
+            // `extruder`. The resolved object delta does keep it (a host runtime
+            // key reaches `extensions["extruder"]`), but this kernel selects the
+            // tool *before* any target config is looked up, so the authored value
+            // is read from the mesh here as the selection source.
+            let object_mesh = objects.iter().find(|object| object.id == region.object_id);
+            let empty_object_config = HashMap::new();
+            let object_config = object_mesh
+                .map(|object| &object.config.data)
+                .unwrap_or(&empty_object_config);
             let modifier_groups = if is_modifier_namespace_id(region.region_id) {
                 Vec::new()
             } else {
-                objects
-                    .iter()
-                    .find(|object| object.id == region.object_id)
+                object_mesh
                     .map(|object| {
                         modifier_footprint_groups(
                             object,
@@ -945,21 +1108,20 @@ pub fn execute_region_mapping_inner(
                 // below. Keeping every parent chain pure prevents a modifier
                 // from leaking outside its footprint, including across paint
                 // variants.
-                let chain_tool_index = chain.iter().find_map(|(semantic, value)| {
-                    (semantic == "material")
-                        .then_some(value)
-                        .and_then(|value| match value {
-                            PaintValue::ToolIndex(index) => Some(*index),
-                            _ => None,
-                        })
-                });
+                //
+                // The base region covers no modifier, so its tool identity is
+                // the paint chain's `material` tool or the object's authored
+                // `extruder` — the same pair `layer_executor` resolves, which is
+                // what makes an unpainted per-object tool resolve its
+                // `Tool(f)` scope here instead of inheriting the print default.
+                let base_tool = region_tool_identity(&chain, object_config, &[]);
                 let effective = resolved_target_config_for_layer(
                     host_config,
                     layer_range_authority,
                     &region.object_id,
                     &[],
                     &chain,
-                    chain_tool_index,
+                    base_tool,
                     layer.z,
                 )?
                 .unwrap_or_else(|| base_config.clone());
@@ -1007,13 +1169,16 @@ pub fn execute_region_mapping_inner(
                     for (footprint, modifiers) in &modifier_groups {
                         let sub_id =
                             modifier_sub_region_id(parent_region_id, &region.object_id, footprint);
+                        // The sub-region is covered by these modifiers, so their
+                        // authored `extruder` outranks the object's.
+                        let child_tool = region_tool_identity(&chain, object_config, modifiers);
                         let resolved_child_config = resolved_target_config_for_layer(
                             host_config,
                             layer_range_authority,
                             &region.object_id,
                             modifiers,
                             &chain,
-                            chain_tool_index,
+                            child_tool,
                             layer.z,
                         )?
                         .unwrap_or_else(|| base_config.clone());

@@ -172,6 +172,7 @@ fn preparation_requires_invocation_and_nonempty_selected_targets() {
             region_map: Some(&region_map),
             support_plan: None,
             perimeters: &[],
+            scoped_config: None,
         })
         .expect("committed selection");
         let selection = index

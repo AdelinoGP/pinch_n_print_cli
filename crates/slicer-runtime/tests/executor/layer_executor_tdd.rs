@@ -44,7 +44,7 @@ fn layer_executor_processes_layers_in_parallel_with_deterministic_stage_ordering
         4,
     );
     seed_slice_ir(&mut blackboard, &plan);
-    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("commit layer selection index");
 
     let runner = ScriptedRunner::new()
@@ -104,7 +104,7 @@ fn layer_executor_runs_modules_in_topological_order_within_each_stage() {
         2,
     );
     seed_slice_ir(&mut blackboard, &plan);
-    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("commit layer selection index");
 
     let runner = ScriptedRunner::new()
@@ -156,7 +156,7 @@ fn layer_executor_provides_isolated_layer_arena_per_layer() {
         3,
     );
     seed_slice_ir(&mut blackboard, &plan);
-    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("commit layer selection index");
 
     let runner = ArenaIsolationRunner::new();
@@ -201,7 +201,7 @@ fn layer_executor_commits_layer_outputs_to_blackboard_slots() {
         3,
     );
     seed_slice_ir(&mut blackboard, &plan);
-    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("commit layer selection index");
 
     let runner = ScriptedRunner::new().with_default_success();
@@ -239,7 +239,7 @@ fn layer_executor_propagates_fatal_module_error_and_aborts_layer() {
         2,
     );
     seed_slice_ir(&mut blackboard, &plan);
-    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("commit layer selection index");
 
     let runner = ScriptedRunner::new()
@@ -286,7 +286,7 @@ fn layer_executor_continues_on_non_fatal_module_error() {
         2,
     );
     seed_slice_ir(&mut blackboard, &plan);
-    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("commit layer selection index");
 
     let runner = ScriptedRunner::new()
@@ -390,7 +390,7 @@ fn layer_executor_drains_all_layer_outputs_after_parallel_completion() {
         5,
     );
     seed_slice_ir(&mut blackboard, &plan);
-    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("commit layer selection index");
 
     let runner = ScriptedRunner::new().with_default_success();
@@ -1025,7 +1025,7 @@ fn ordered_entities_assembled_with_preserved_region_identity() {
         1,
     );
     seed_slice_ir(&mut blackboard, &plan);
-    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("commit layer selection index");
     let runner = StagingRunner::new(
         Some(perim_ir_two_regions()),
@@ -1074,7 +1074,7 @@ fn ordered_entities_empty_when_arena_has_no_committed_content() {
         1,
     );
     seed_slice_ir(&mut blackboard, &plan);
-    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("commit layer selection index");
     let runner = StagingRunner::new(None, None, None);
     let layers =
@@ -1102,7 +1102,7 @@ fn ordered_entities_assembly_is_deterministic_across_repeated_runs() {
     for _ in 0..3 {
         let mut blackboard = Blackboard::new(Arc::clone(&mesh), 1);
         seed_slice_ir(&mut blackboard, &plan);
-        slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+        slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
             .expect("commit layer selection index");
         let runner = StagingRunner::new(
             Some(perim_ir_two_regions()),
@@ -1198,7 +1198,7 @@ fn catchup_metadata_remains_stable_across_all_per_layer_stages() {
     let mesh = Arc::new(mesh_fixture());
     let mut blackboard = Blackboard::new(Arc::clone(&mesh), 1);
     seed_slice_ir(&mut blackboard, &plan);
-    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("commit layer selection index");
 
     // RecordingRunner captures the active_regions surface at each stage call.
@@ -1529,7 +1529,7 @@ fn extruder_synthetic_t0_t1_emission() {
         .commit_region_map(Arc::new(region_map))
         .expect("commit region map");
     seed_mesh_slice_ir(&mut blackboard, &plan);
-    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("commit layer selection index");
 
     let runner = StagingRunner::new(

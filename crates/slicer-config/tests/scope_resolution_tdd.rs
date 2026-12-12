@@ -1,11 +1,12 @@
 //! Independent literal-oracle tests for typed scope-stack resolution.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use slicer_config::{
-    assemble_registry, query_z_grid, resolve_scope_stack, ConfigSchemaRegistry, ConfigScope,
-    ExpansionContext, HostChannels, ModuleDeclaration, ResolutionError, ResolutionTarget,
-    ResolvedObjectLayerConfig, ScopeDelta, ScopedConfig,
+    assemble_registry, query_z_grid, resolve_scope_stack, resolve_tool_topology, ConfigIngestor,
+    ConfigSchemaRegistry, ConfigScope, ExpansionContext, HostChannels, LayerConfigRange,
+    ModuleDeclaration, ResolutionError, ResolutionTarget, ResolvedObjectLayerConfig, ScopeDelta,
+    ScopedConfig,
 };
 use slicer_ir::config_schema::{ConfigFieldEntry, ConfigSchema};
 use slicer_ir::{ConfigResolutionError, ConfigValue};
@@ -98,7 +99,7 @@ fn scope_stack_matches_hand_authored_precedence_table() {
                 delta([("sparse_infill_density", ConfigValue::Float(0.70))]),
             ),
         ]),
-        layer_ranges: Default::default(),
+        ..ScopedConfig::default()
     };
 
     let rows = [
@@ -195,7 +196,7 @@ fn explicit_default_is_a_real_override() {
                 ]),
             ),
         ]),
-        layer_ranges: Default::default(),
+        ..ScopedConfig::default()
     };
 
     let resolved = resolve_scope_stack(
@@ -226,7 +227,7 @@ fn explicit_default_is_a_real_override() {
                 delta([("custom_extension", ConfigValue::String(String::new()))]),
             ),
         ]),
-        layer_ranges: Default::default(),
+        ..ScopedConfig::default()
     };
 
     let paint_resolved = resolve_scope_stack(
@@ -267,7 +268,7 @@ fn z_grid_query_returns_hand_computed_object_record() {
                 ]),
             ),
         ]),
-        layer_ranges: Default::default(),
+        ..ScopedConfig::default()
     };
 
     let actual = query_z_grid(
@@ -328,7 +329,7 @@ fn invalid_support_raft_layer_counts_are_rejected_instead_of_wrapped() {
                 ConfigScope::Object("obj-a".to_owned()),
                 delta([("support_raft_layers", ConfigValue::Int(invalid_count))]),
             )]),
-            layer_ranges: Default::default(),
+            ..ScopedConfig::default()
         };
 
         let error = query_z_grid(
@@ -350,4 +351,438 @@ fn invalid_support_raft_layer_counts_are_rejected_instead_of_wrapped() {
             }) if key == "support_raft_layers" && value == invalid_count as f64
         ));
     }
+}
+
+// ADR-0075 two-tier extruder/tool scope model.
+
+/// Merge two authored deltas into one scope entry.
+fn merged(first: ScopeDelta, second: ScopeDelta) -> ScopeDelta {
+    ScopeDelta {
+        values: first.values.into_iter().chain(second.values).collect(),
+    }
+}
+
+fn density(value: f64) -> ScopeDelta {
+    delta([("sparse_infill_density", ConfigValue::Float(value))])
+}
+
+/// Canonical Orca `coInts`: a 1-based tool -> extruder map authored globally.
+fn filament_map_delta(entries: &[i64]) -> ScopeDelta {
+    delta([(
+        "filament_map",
+        ConfigValue::List(entries.iter().copied().map(ConfigValue::Int).collect()),
+    )])
+}
+
+/// The canonical OrcaSlicer wire shape: a `coInts`/`coFloats` array of strings.
+fn string_vector(entries: &[&str]) -> ConfigValue {
+    ConfigValue::List(
+        entries
+            .iter()
+            .map(|entry| ConfigValue::String((*entry).to_owned()))
+            .collect(),
+    )
+}
+
+fn density_at(
+    registry: &ConfigSchemaRegistry,
+    scoped: &ScopedConfig,
+    target: &ResolutionTarget,
+) -> f32 {
+    resolve_scope_stack(registry, scoped, target, &expansion())
+        .expect("every authored scope in this fixture is admissible")
+        .sparse_infill_density
+}
+
+/// The `material` paint semantic plus tool 1: the two scopes that surround the
+/// extruder tier, so an `Extruder(e)` delta can only win between them.
+fn paint_and_tool_one() -> ResolutionTarget {
+    ResolutionTarget {
+        object_id: "obj-a".to_owned(),
+        paint_semantics: vec!["material".to_owned()],
+        tool_index: Some(1),
+        ..ResolutionTarget::default()
+    }
+}
+
+/// AC-1: `ConfigScope::Extruder(u32)` composes in exactly the ADR-0075 order
+/// `Global < Object < LayerRange < Modifier < PaintSemantic < Extruder(e) <
+/// Tool(f)`, with `e` selected through the resolved `filament_map`.
+#[test]
+fn extruder_and_tool_precedence_matches_the_two_tier_chain() {
+    let registry = registry();
+
+    // The scope chain is also the enum's `Ord`: a stack walker that sorts scope
+    // variants can never disagree with the resolver.
+    assert!(ConfigScope::Object("obj-a".to_owned()) < ConfigScope::PaintSemantic("m".to_owned()));
+    assert!(ConfigScope::PaintSemantic("m".to_owned()) < ConfigScope::Extruder(0));
+    assert!(ConfigScope::Extruder(u32::MAX) < ConfigScope::Tool(0));
+
+    let layered = ScopedConfig {
+        deltas: BTreeMap::from([
+            (
+                ConfigScope::Global,
+                merged(density(0.10), filament_map_delta(&[1, 2])),
+            ),
+            (ConfigScope::Object("obj-a".to_owned()), density(0.20)),
+            (
+                ConfigScope::Modifier {
+                    object_id: "obj-a".to_owned(),
+                    modifier_id: "mod-1".to_owned(),
+                },
+                density(0.40),
+            ),
+            (
+                ConfigScope::PaintSemantic("material".to_owned()),
+                density(0.50),
+            ),
+            (ConfigScope::Extruder(1), density(0.60)),
+            (ConfigScope::Tool(1), density(0.70)),
+        ]),
+        layer_ranges: BTreeMap::from([(
+            "obj-a".to_owned(),
+            vec![
+                LayerConfigRange::new("obj-a".to_owned(), 0, 0.0, 0.2, density(0.30))
+                    .expect("the layer range covers [0.0, 0.2)"),
+            ],
+        )]),
+        ..ScopedConfig::default()
+    };
+
+    // AC-1 pins every dimension, including that `extruder_index` is derived.
+    // exhaustive: the full target row of the precedence chain.
+    let full = ResolutionTarget {
+        object_id: "obj-a".to_owned(),
+        modifier_ids: vec!["mod-1".to_owned()],
+        paint_semantics: vec!["material".to_owned()],
+        tool_index: Some(1),
+        extruder_index: None,
+        layer_top_z: Some(0.1),
+    };
+
+    // Peel the chain from the top: each removal exposes exactly the next scope
+    // down, so a value can only come from the scope whose turn it is.
+    assert_eq!(
+        density_at(&registry, &layered, &full),
+        0.70,
+        "Tool(1) is the top of the chain"
+    );
+
+    let without_tool = ScopedConfig {
+        deltas: layered
+            .deltas
+            .iter()
+            .filter(|(scope, _)| **scope != ConfigScope::Tool(1))
+            .map(|(scope, delta)| (scope.clone(), delta.clone()))
+            .collect(),
+        ..layered.clone()
+    };
+    assert_eq!(
+        density_at(&registry, &without_tool, &full),
+        0.60,
+        "Extruder(1) outranks PaintSemantic and is selected by filament_map(tool 1) = 2"
+    );
+
+    let without_extruder = ScopedConfig {
+        deltas: without_tool
+            .deltas
+            .iter()
+            .filter(|(scope, _)| **scope != ConfigScope::Extruder(1))
+            .map(|(scope, delta)| (scope.clone(), delta.clone()))
+            .collect(),
+        ..without_tool.clone()
+    };
+    assert_eq!(
+        density_at(&registry, &without_extruder, &full),
+        0.50,
+        "PaintSemantic is the next scope down"
+    );
+
+    let no_paint = ResolutionTarget {
+        paint_semantics: Vec::new(),
+        ..full.clone()
+    };
+    assert_eq!(density_at(&registry, &without_extruder, &no_paint), 0.40);
+
+    let no_modifier = ResolutionTarget {
+        modifier_ids: Vec::new(),
+        ..no_paint.clone()
+    };
+    assert_eq!(density_at(&registry, &without_extruder, &no_modifier), 0.30);
+
+    let no_layer = ResolutionTarget {
+        layer_top_z: None,
+        ..no_modifier.clone()
+    };
+    assert_eq!(density_at(&registry, &without_extruder, &no_layer), 0.20);
+
+    let other_object = ResolutionTarget {
+        object_id: "obj-b".to_owned(),
+        ..no_layer.clone()
+    };
+    assert_eq!(
+        density_at(&registry, &without_extruder, &other_object),
+        0.10
+    );
+
+    // An explicit extruder index is authoritative and needs no tool.
+    let extruder_only = ResolutionTarget {
+        tool_index: None,
+        extruder_index: Some(1),
+        ..no_paint.clone()
+    };
+    assert_eq!(density_at(&registry, &without_tool, &extruder_only), 0.60);
+
+    // The map -- not the tool ordinal -- picks the extruder: pointing both
+    // tools at extruder 1 leaves tool 1 with no Extruder(1) statement to apply.
+    let both_tools_on_extruder_one = ScopedConfig {
+        deltas: BTreeMap::from([
+            (
+                ConfigScope::Global,
+                merged(density(0.10), filament_map_delta(&[1, 1])),
+            ),
+            (
+                ConfigScope::PaintSemantic("material".to_owned()),
+                density(0.50),
+            ),
+            (ConfigScope::Extruder(1), density(0.60)),
+        ]),
+        ..ScopedConfig::default()
+    };
+    assert_eq!(
+        density_at(
+            &registry,
+            &both_tools_on_extruder_one,
+            &paint_and_tool_one()
+        ),
+        0.50,
+        "filament_map(tool 1) = 1 resolves extruder 0, which states nothing"
+    );
+
+    // Extruder(0) is reachable the same way.
+    let extruder_zero = ScopedConfig {
+        deltas: BTreeMap::from([
+            (
+                ConfigScope::Global,
+                merged(density(0.10), filament_map_delta(&[1, 1])),
+            ),
+            (
+                ConfigScope::PaintSemantic("material".to_owned()),
+                density(0.50),
+            ),
+            (ConfigScope::Extruder(0), density(0.55)),
+        ]),
+        ..ScopedConfig::default()
+    };
+    assert_eq!(
+        density_at(&registry, &extruder_zero, &paint_and_tool_one()),
+        0.55
+    );
+}
+
+/// Build the topology fixture: an optional authored `filament_map`, plus the
+/// authored vector lengths that supply the unattributed counts.
+fn topology_fixture(
+    filament_map: Option<&[i64]>,
+    observed_tool_vector_len: usize,
+    observed_extruder_vector_len: usize,
+) -> ScopedConfig {
+    let mut scoped = ScopedConfig {
+        observed_tool_vector_len,
+        observed_extruder_vector_len,
+        ..ScopedConfig::default()
+    };
+    if let Some(entries) = filament_map {
+        scoped
+            .deltas
+            .insert(ConfigScope::Global, filament_map_delta(entries));
+    }
+    scoped
+}
+
+/// AC-3: an authored 1-based Orca `int-list` becomes a zero-based map.
+#[test]
+fn filament_map_one_based_entries_become_zero_based_extruders() {
+    // `filament_map = ["1", "1", "2"]` -- two filaments on extruder 0, one on
+    // extruder 1. The extruder count comes from the authored per-extruder
+    // vector (`nozzle_diameter = ["0.4", "0.6"]`), never from the map itself.
+    let scoped = topology_fixture(Some(&[1, 1, 2]), 3, 2);
+    let topology =
+        resolve_tool_topology(&scoped, &[]).expect("every map entry names a declared extruder");
+
+    assert_eq!(topology.tool_count, 3);
+    assert_eq!(topology.extruder_count, 2);
+    assert_eq!(topology.filament_map, vec![0, 0, 1]);
+    assert_eq!(topology.extruder_for_tool(0), Some(0));
+    assert_eq!(topology.extruder_for_tool(1), Some(0));
+    assert_eq!(topology.extruder_for_tool(2), Some(1));
+}
+
+/// AC-3 on the real wire: canonical OrcaSlicer writes `filament_map` as JSON
+/// strings (`["1", "1", "2"]`). Ingestion coerces an `int-list` declaration's
+/// entries to `Int`, so resolution reads integers and the authored 1-based map
+/// still lands as a zero-based one.
+#[test]
+fn filament_map_ingests_orca_string_entries_into_zero_based_extruders() {
+    let registry = registry();
+    let mut ingestor = ConfigIngestor::tolerant(&registry);
+    ingestor
+        .ingest_flat(&HashMap::from([
+            ("filament_map".to_owned(), string_vector(&["1", "1", "2"])),
+            // The extruder count comes only from authored evidence.
+            ("nozzle_diameter".to_owned(), string_vector(&["0.4", "0.6"])),
+        ]))
+        .expect("Orca string entries are a typed authoring of an int-list key");
+    let outcome = ingestor.finish();
+
+    assert_eq!(
+        outcome
+            .scoped
+            .global()
+            .and_then(|delta| delta.values.get("filament_map")),
+        Some(&ConfigValue::List(vec![
+            ConfigValue::Int(1),
+            ConfigValue::Int(1),
+            ConfigValue::Int(2),
+        ])),
+        "`int-list` ingestion coerces Orca's string entries to integers"
+    );
+
+    let topology =
+        resolve_tool_topology(&outcome.scoped, &[]).expect("every entry names a declared extruder");
+    assert_eq!(
+        topology.tool_count, 3,
+        "the authored map length is tool-count evidence"
+    );
+    assert_eq!(topology.extruder_count, 2);
+    assert_eq!(topology.filament_map, vec![0, 0, 1]);
+    assert_eq!(topology.extruder_for_tool(2), Some(1));
+}
+
+/// AC-3: an unauthored map degenerates to extruder 0 on a single-nozzle print.
+#[test]
+fn filament_map_unauthored_single_extruder_maps_every_tool_to_zero() {
+    let scoped = topology_fixture(None, 3, 0);
+    let topology = resolve_tool_topology(&scoped, &[]).expect("one extruder can host any tool");
+
+    assert_eq!(topology.tool_count, 3);
+    assert_eq!(topology.extruder_count, 1);
+    for tool_index in 0..topology.tool_count {
+        assert_eq!(
+            topology.extruder_for_tool(tool_index),
+            Some(0),
+            "tool {tool_index} must print on the only extruder"
+        );
+    }
+    // A tool index the model references but no config key also counts.
+    let referenced = resolve_tool_topology(&scoped, &[4]).expect("one extruder hosts any tool");
+    assert_eq!(referenced.tool_count, 5);
+    assert_eq!(referenced.extruder_for_tool(4), Some(0));
+}
+
+/// AC-3: an unauthored map is 1:1 when the print has enough extruders.
+#[test]
+fn filament_map_unauthored_multi_extruder_maps_tool_to_its_own_extruder() {
+    let scoped = topology_fixture(None, 2, 2);
+    let topology =
+        resolve_tool_topology(&scoped, &[]).expect("2 tools fit on 2 extruders without a map");
+
+    assert_eq!(topology.filament_map, vec![0, 1]);
+    assert_eq!(topology.extruder_for_tool(1), Some(1));
+}
+
+/// AC-3: a map shorter than the tool count falls back to extruder 0 on a
+/// single-nozzle print, matching canonical `Print::get_extruder_id`.
+#[test]
+fn filament_map_shorter_than_tool_count_falls_back_to_extruder_zero() {
+    let scoped = topology_fixture(Some(&[1]), 3, 0);
+    let topology = resolve_tool_topology(&scoped, &[]).expect("one extruder hosts every tool");
+
+    assert_eq!(topology.extruder_count, 1);
+    assert_eq!(topology.extruder_for_tool(0), Some(0));
+    assert_eq!(topology.extruder_for_tool(2), Some(0));
+}
+
+/// AC-N4: an out-of-bounds entry, an unmappable multi-extruder print, and a
+/// `filament_map` that is not an integer list all fail fatally -- never a silent
+/// fallback to the unauthored mapping.
+#[test]
+fn invalid_filament_map_is_fatal() {
+    // The map is 1-based: `0` names no extruder at all.
+    assert_eq!(
+        resolve_tool_topology(&topology_fixture(Some(&[0, 1]), 2, 2), &[]),
+        Err(ResolutionError::InvalidFilamentMap {
+            index: 0,
+            value: 0,
+            extruder_count: 2,
+        })
+    );
+    // ... and `3` names an extruder the print does not have.
+    assert_eq!(
+        resolve_tool_topology(&topology_fixture(Some(&[1, 3]), 2, 2), &[]),
+        Err(ResolutionError::InvalidFilamentMap {
+            index: 1,
+            value: 3,
+            extruder_count: 2,
+        })
+    );
+
+    // Three tools cannot share two extruders without a map.
+    assert_eq!(
+        resolve_tool_topology(&topology_fixture(None, 3, 2), &[]),
+        Err(ResolutionError::UnmappedMultiExtruderTools {
+            tool_count: 3,
+            extruder_count: 2,
+        })
+    );
+    // An authored map that stops short of the tool count is equally unmappable.
+    assert_eq!(
+        resolve_tool_topology(&topology_fixture(Some(&[1, 2]), 3, 2), &[]),
+        Err(ResolutionError::UnmappedMultiExtruderTools {
+            tool_count: 3,
+            extruder_count: 2,
+        })
+    );
+
+    // A value ingest could not type as an integer list is a defect, not an
+    // "unauthored" map (packet step-1 open question, recorded in Deviations).
+    let mut untyped = topology_fixture(None, 1, 1);
+    untyped.deltas.insert(
+        ConfigScope::Global,
+        delta([("filament_map", ConfigValue::String("1,1".to_owned()))]),
+    );
+    assert!(matches!(
+        resolve_tool_topology(&untyped, &[]),
+        Err(ResolutionError::Application(
+            ConfigResolutionError::TypeMismatch { key, .. }
+        )) if key == "filament_map"
+    ));
+
+    // The same fatality reaches the production resolver through the derived
+    // extruder index, so a slice cannot post-process an invalid map.
+    let registry = registry();
+    let scoped = ScopedConfig {
+        deltas: BTreeMap::from([
+            (ConfigScope::Global, filament_map_delta(&[0])),
+            (ConfigScope::Extruder(1), density(0.60)),
+        ]),
+        ..ScopedConfig::default()
+    };
+    assert_eq!(
+        resolve_scope_stack(
+            &registry,
+            &scoped,
+            &ResolutionTarget {
+                object_id: "obj-a".to_owned(),
+                tool_index: Some(0),
+                ..ResolutionTarget::default()
+            },
+            &expansion(),
+        ),
+        Err(ResolutionError::InvalidFilamentMap {
+            index: 0,
+            value: 0,
+            extruder_count: 2,
+        })
+    );
 }

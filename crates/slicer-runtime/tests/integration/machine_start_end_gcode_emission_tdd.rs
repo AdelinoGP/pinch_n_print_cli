@@ -22,8 +22,8 @@ use slicer_runtime::pipeline::{
     run_pipeline_with_raw_config, PipelineConfig, PipelineError, PipelineStageRunners,
 };
 use slicer_runtime::{
-    build_live_execution_plan, ConfigBoundsIndex, DefaultGCodeEmitter, DefaultGCodeSerializer,
-    LoadDiagnostic, NoopLayerProgressSink,
+    build_live_execution_plan, run_slice, ConfigBoundsIndex, DefaultGCodeEmitter,
+    DefaultGCodeSerializer, LoadDiagnostic, NoopLayerProgressSink, SliceRunOptions,
 };
 use slicer_scheduler::config_resolution::ingest_resolution_config;
 use slicer_sdk::traits::LayerPlanningObject;
@@ -330,6 +330,7 @@ fn try_slice_with_raw(raw: HashMap<ConfigKey, ConfigValue>) -> Result<String, Pi
         loaded.sorted_stages.clone(),
         loaded.bindings.clone(),
         &resolved_from(binding_source),
+        None,
         Arc::new(Vec::<slicer_ir::GlobalLayer>::new()),
         Arc::new(HashMap::<RegionKey, RegionPlan>::new()),
         &mut diagnostics,
@@ -1207,5 +1208,76 @@ fn printer_structure_gates_time_lapse_injection_end_to_end() {
         "printer_structure = corexy is not psI3, so a single-tool print must \
          emit no time-lapse G-code — this is the behaviour change at a \
          non-default value that the key now drives"
+    );
+}
+// ─────────────────────────────────────────────────────────────────────────────
+// `is_multi_extruder` from the host-computed topology (ADR-0075 / DEV-168 (c))
+//
+// Canonical's gate is `(is_i3_printer && !m_spiral_vase) || is_multi_extruder`
+// (`GCode::process_layer`, `GCode.cpp`), where `is_multi_extruder` is a printer
+// property — `nozzle_diameter.size() > 1`, the physical extruder count — and
+// not evidence read off the command stream.
+//
+// This test drives the production entry point (`run_slice` → `run_slice_shared`),
+// so it fails unless the real driver hands the host-computed topology to the
+// execution plan: `machine-gcode-emit` is a `PostPass` module with no
+// `LayerSelection`, and it can only learn the count from
+// `host-services.extruder-count`, answered from its bound `ConfigView`.
+// ─────────────────────────────────────────────────────────────────────────────
+
+fn time_lapse_line_count_via_run_slice(structure: &str, nozzles: &[&str]) -> usize {
+    let mesh = load_model(&stl_fixture_path()).expect("fixture STL load must succeed");
+    let mut overrides: HashMap<String, ConfigValue> = HashMap::new();
+    overrides.insert(
+        "time_lapse_gcode".to_string(),
+        ConfigValue::String("; PNP_TIMELAPSE".to_string()),
+    );
+    overrides.insert(
+        "printer_structure".to_string(),
+        ConfigValue::String(structure.to_string()),
+    );
+    // Canonical writes `nozzle_diameter` as a `coFloats` array of strings; the
+    // registry explodes it into one `Extruder(i)` value per entry, which is
+    // what makes the print multi-extruder.
+    overrides.insert(
+        "nozzle_diameter".to_string(),
+        ConfigValue::List(
+            nozzles
+                .iter()
+                .map(|diameter| ConfigValue::String((*diameter).to_string()))
+                .collect(),
+        ),
+    );
+
+    let outcome = run_slice(SliceRunOptions {
+        mesh: Arc::new(mesh),
+        model_label: String::from("multi_extruder_time_lapse"),
+        module_dirs: vec![core_modules_dir()],
+        no_default_module_paths: true,
+        config_overrides: overrides,
+        ..Default::default()
+    })
+    .expect("run_slice must succeed");
+
+    outcome
+        .gcode_text
+        .lines()
+        .filter(|line| line.trim() == "; PNP_TIMELAPSE")
+        .count()
+}
+
+#[test]
+fn multi_extruder_machine_injects_time_lapse_on_a_non_i3_printer() {
+    let two_nozzles = time_lapse_line_count_via_run_slice("corexy", &["0.4", "0.6"]);
+    assert!(
+        two_nozzles > 0,
+        "a two-nozzle corexy print is multi-extruder, so canonical injects          time-lapse even though the printer is not i3. Nothing was injected, so          machine-gcode-emit saw extruder_count() == 1: the host-computed topology          did not reach the PostPass leg's config view"
+    );
+
+    // Single-extruder control: same structure, same everything else, one nozzle.
+    let one_nozzle = time_lapse_line_count_via_run_slice("corexy", &["0.4"]);
+    assert_eq!(
+        one_nozzle, 0,
+        "a one-nozzle corexy print is neither i3 nor multi-extruder, so the          gate must stay closed"
     );
 }

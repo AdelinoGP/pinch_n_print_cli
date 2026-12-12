@@ -187,6 +187,7 @@ fn run_infill_stage(
         region_map: Some(region_map),
         support_plan: None,
         perimeters: &[],
+        scoped_config: None,
     })
     .expect("painted holder selection index");
     // exhaustive: LayerStageInput has no Default and this test supplies the complete stage input

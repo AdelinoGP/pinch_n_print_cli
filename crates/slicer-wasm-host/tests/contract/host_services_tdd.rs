@@ -423,3 +423,457 @@ fn forward_module_logs_dedups_human_channel_but_not_the_stash() {
         .iter()
         .all(|r| r.message != repeated));
 }
+
+// ── ADR-0075: host-computed tool / extruder topology (AC-8) ─────────────
+
+/// Build a context holding one pushed root config view that carries `topology`.
+fn context_with_topology(
+    topology: slicer_ir::ConfigTopology,
+) -> (
+    slicer_wasm_host::host::HostExecutionContext,
+    wasmtime::component::Resource<slicer_wasm_host::host::ConfigViewData>,
+) {
+    use slicer_ir::{ConfigValue, ScopedConfigTiers};
+    use slicer_wasm_host::host::{config_view_to_data, HostExecutionContextBuilder};
+    use std::collections::HashMap;
+
+    let mut root: HashMap<String, ConfigValue> = HashMap::new();
+    root.insert("nozzle_diameter".into(), ConfigValue::Float(0.4));
+    let mut tiers = ScopedConfigTiers {
+        topology,
+        ..Default::default()
+    };
+    tiers.tools.insert(
+        0,
+        HashMap::from([("nozzle_diameter".to_string(), ConfigValue::Float(0.4))]),
+    );
+    tiers.tools.insert(
+        1,
+        HashMap::from([("nozzle_diameter".to_string(), ConfigValue::Float(0.6))]),
+    );
+    let view = slicer_ir::ConfigView::from_map(root).with_scoped_tiers(&tiers);
+    let mut ctx = HostExecutionContextBuilder::new("topology-witness", 0.0, 0.2).build();
+    let handle = ctx
+        .push_config_view(config_view_to_data(&view))
+        .expect("config resource");
+    (ctx, handle)
+}
+
+/// The host leg answers the three topology accessors from the host-computed
+/// topology, for a module that declares no per-filament key at all.
+#[test]
+fn host_services_topology_accessors_read_host_computed_topology() {
+    use slicer_ir::ConfigTopology;
+
+    let ctx = HostExecutionContextBuilder::new("topology-witness", 0.0, 0.2).build();
+    // Default: the single-tool, single-extruder machine, never zero.
+    assert_eq!(ctx.topology_tool_count(), 1);
+    assert_eq!(ctx.topology_extruder_count(), 1);
+    assert_eq!(ctx.topology_extruder_for_tool(0), Some(0));
+    // A single-extruder machine degenerates every tool to extruder 0.
+    assert_eq!(ctx.topology_extruder_for_tool(7), Some(0));
+
+    let (ctx, _) = context_with_topology(ConfigTopology {
+        tool_count: 2,
+        extruder_count: 2,
+        filament_map: vec![0, 1],
+    });
+    assert_eq!(ctx.topology_tool_count(), 2);
+    assert_eq!(ctx.topology_extruder_count(), 2);
+    assert_eq!(ctx.topology_extruder_for_tool(0), Some(0));
+    assert_eq!(ctx.topology_extruder_for_tool(1), Some(1));
+    // Beyond the modelled tools on a multi-extruder machine there is no answer.
+    assert_eq!(ctx.topology_extruder_for_tool(2), None);
+}
+
+/// `machine-gcode-emit` reads `extruder_count() > 1`; the count must not depend
+/// on the module declaring a per-filament key.
+#[test]
+fn host_services_extruder_count_ignores_the_module_config_whitelist() {
+    use slicer_ir::{ConfigTopology, ConfigValue};
+    use slicer_wasm_host::host::config_view_to_data;
+    use std::collections::HashMap;
+
+    // A module that declares one unrelated key only.
+    let declared: HashMap<String, ConfigValue> = HashMap::from([(
+        "printer_structure".to_string(),
+        ConfigValue::String("corexy".into()),
+    )]);
+    let tiers = slicer_ir::ScopedConfigTiers {
+        topology: ConfigTopology {
+            tool_count: 2,
+            extruder_count: 2,
+            filament_map: vec![0, 1],
+        },
+        ..Default::default()
+    };
+    let view = slicer_ir::ConfigView::from_map(declared).with_scoped_tiers(&tiers);
+    assert!(!view.contains_key("filament_density"));
+
+    let mut ctx = HostExecutionContextBuilder::new("gcode-emit-witness", 0.0, 0.2).build();
+    let _handle = ctx
+        .push_config_view(config_view_to_data(&view))
+        .expect("config resource");
+    assert_eq!(ctx.topology_extruder_count(), 2);
+    assert_eq!(ctx.topology_tool_count(), 2);
+}
+
+// ── ADR-0075 (AC-8): native entries read the same host topology ───────────
+
+/// AC-8, native PostPass leg: a natively-linked PostPass module observes the
+/// host-computed topology through `slicer_sdk::host::*`, exactly like a WASM
+/// guest.
+///
+/// `machine-gcode-emit` is a PostPass module, so `extruder_count()` has to be
+/// truthful on this leg too. The bound view declares no per-filament key at all
+/// and carries no `filament_density`, so a count derived from a config key (the
+/// retired `derive_tool_count`) would answer `1` and this test would fail.
+#[test]
+fn native_postpass_entry_reads_the_host_computed_topology() {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use slicer_ir::{ConfigTopology, ConfigValue, ConfigView};
+    use slicer_sdk::error::ModuleError;
+    use slicer_sdk::native::{NativePostpassRequest, NativePostpassResponse, NativeStageEntry};
+    use slicer_wasm_host::{
+        CompiledModuleLive, PostpassStageInput, PostpassStageRunner, WasmInstancePool,
+        WasmRuntimeDispatcher,
+    };
+
+    thread_local! {
+        static SEEN: std::cell::RefCell<Option<(u32, u32, [Option<u32>; 4])>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    fn record(_request: &NativePostpassRequest) -> Result<NativePostpassResponse, ModuleError> {
+        use slicer_sdk::host;
+        let seen = (
+            host::tool_count(),
+            host::extruder_count(),
+            [
+                host::extruder_for_tool(0),
+                host::extruder_for_tool(1),
+                host::extruder_for_tool(2),
+                host::extruder_for_tool(3),
+            ],
+        );
+        SEEN.with(|slot| *slot.borrow_mut() = Some(seen));
+        Ok(NativePostpassResponse::Text("G1 X0 Y0\n".to_string()))
+    }
+
+    let bound = ConfigView::from_map(HashMap::from([(
+        "printer_structure".to_string(),
+        ConfigValue::String("corexy".into()),
+    )]))
+    .with_topology(ConfigTopology {
+        tool_count: 3,
+        extruder_count: 2,
+        filament_map: vec![1, 1, 0],
+    });
+    assert!(
+        !bound.contains_key("filament_density"),
+        "the topology must not need a per-filament key the module declares"
+    );
+
+    let module_id = "native-topology-postpass".to_string();
+    let claims: &[String] = &[];
+    let module = CompiledModuleLive::new(
+        &module_id,
+        WasmInstancePool::placeholder(),
+        None,
+        claims,
+        Arc::new(bound),
+    )
+    .with_native_entry(NativeStageEntry::Postpass(record));
+
+    let dispatcher = WasmRuntimeDispatcher::new(crate::common::wasm_cache::shared_engine());
+    let stage: slicer_ir::StageId = "PostPass::TextPostProcess".to_string();
+    let output = dispatcher
+        .run_text_postprocess(
+            &stage,
+            &module,
+            PostpassStageInput {
+                mesh: Arc::new(slicer_ir::MeshIR::default()),
+                _phantom: std::marker::PhantomData,
+            },
+            "G1 X0 Y0\n".to_string(),
+        )
+        .expect("native postpass dispatch must succeed");
+    assert!(
+        matches!(output, slicer_ir::PostpassOutput::TextSuccess { .. }),
+        "the native text leg must commit the module's text"
+    );
+
+    let seen = SEEN
+        .with(|slot| slot.borrow_mut().take())
+        .expect("the native postpass entry must run");
+    assert_eq!(seen.0, 3, "host-services tool-count");
+    assert_eq!(seen.1, 2, "host-services extruder-count");
+    assert_eq!(
+        seen.2,
+        [Some(1), Some(1), Some(0), None],
+        "extruder-for-tool must read the non-identity filament_map, and an \
+         unmodelled tool on a multi-extruder machine has no answer"
+    );
+}
+
+/// AC-8, native Layer leg: the topology a native Layer module sees is the
+/// selection's, matching what the WASM Layer leg installs on its
+/// `HostExecutionContext`.
+///
+/// The module's bound view and the selection deliberately disagree — the view is
+/// the default (no topology at all), the selection a 3-tool / 2-extruder print —
+/// so reading the module view (the pre-fix behaviour) answers `1` and this test
+/// fails.
+#[test]
+fn native_layer_entry_reads_the_selection_topology() {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use slicer_ir::{ConfigTopology, ConfigView, GlobalLayer};
+    use slicer_sdk::builders::InfillOutputBuilder;
+    use slicer_sdk::error::ModuleError;
+    use slicer_sdk::native::{NativeLayerRequest, NativeLayerResponse, NativeStageEntry};
+    use slicer_wasm_host::binding::LayerStageInput;
+    use slicer_wasm_host::selection::{LayerSelection, OptionalProductPresence};
+    use slicer_wasm_host::{
+        CompiledModuleLive, LayerStageRunner, WasmInstancePool, WasmRuntimeDispatcher,
+    };
+
+    thread_local! {
+        static SEEN: std::cell::RefCell<Option<(u32, u32, Vec<Option<u32>>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    fn record(_request: &NativeLayerRequest) -> Result<NativeLayerResponse, ModuleError> {
+        use slicer_sdk::host;
+        let tools = host::tool_count();
+        SEEN.with(|slot| {
+            *slot.borrow_mut() = Some((
+                tools,
+                host::extruder_count(),
+                (0..tools).map(host::extruder_for_tool).collect(),
+            ));
+        });
+        // exhaustive: NativeLayerResponse has no Default; only infill is emitted.
+        Ok(NativeLayerResponse {
+            infill: Some(InfillOutputBuilder::new()),
+            perimeters: None,
+            support: None,
+            slice_postprocess: None,
+            path_optimization: None,
+            anchored_events: None,
+        })
+    }
+
+    let module_id = "native-topology-layer".to_string();
+    let claims: &[String] = &[];
+    let module = CompiledModuleLive::new(
+        &module_id,
+        WasmInstancePool::placeholder(),
+        None,
+        claims,
+        Arc::new(ConfigView::from_map(HashMap::new())),
+    )
+    .with_native_entry(NativeStageEntry::Layer(record));
+    assert_eq!(
+        module.config_view.topology().tool_count,
+        0,
+        "control: this module's bound view carries no topology of its own"
+    );
+
+    // exhaustive: LayerSelection has no Default; every authority field is pinned.
+    let selection = LayerSelection {
+        stage_id: "Layer::Infill".to_string(),
+        invoke: true,
+        invocation_config: Arc::new(ConfigView::from_map(HashMap::new())),
+        support_plan_presence: OptionalProductPresence::Absent,
+        targets: Vec::new(),
+        slice_regions: Vec::new(),
+        perimeter_configs: HashMap::new(),
+        tool_topology: ConfigTopology {
+            tool_count: 3,
+            extruder_count: 2,
+            filament_map: vec![1, 1, 0],
+        },
+    };
+    let layer = GlobalLayer::default();
+    let dispatcher = WasmRuntimeDispatcher::new(crate::common::wasm_cache::shared_engine());
+    // exhaustive: LayerStageInput has no Default; all product slots pinned empty.
+    let input = LayerStageInput {
+        selection: Some(&selection),
+        mesh: Arc::new(slicer_ir::MeshIR::default()),
+        paint_regions: None,
+        seam_plan: None,
+        support_plan: None,
+        region_map: None,
+        slice: None,
+        perimeter: None,
+        layer_collection: None,
+        surface_classification: None,
+        prepared_regions: None,
+        prepared_perimeter_source_regions: None,
+        infill: None,
+    };
+    let stage: slicer_ir::StageId = "Layer::Infill".to_string();
+    let commit = LayerStageRunner::run_stage(&dispatcher, &stage, &layer, &module, input)
+        .expect("native layer dispatch must succeed");
+    assert!(
+        commit.is_none(),
+        "an infill builder with no paths commits nothing"
+    );
+
+    let seen = SEEN
+        .with(|slot| slot.borrow_mut().take())
+        .expect("the native layer entry must run");
+    assert_eq!(seen.0, 3, "host-services tool-count (the selection's)");
+    assert_eq!(seen.1, 2, "host-services extruder-count (the selection's)");
+    assert_eq!(
+        seen.2,
+        vec![Some(1), Some(1), Some(0)],
+        "extruder-for-tool must read the selection's non-identity filament_map"
+    );
+}
+
+/// AC-8, native preparation leg: a native `prepare` entry observes the
+/// topology of its invocation config, exactly as the WASM prepare leg does by
+/// pushing that same config view onto its host context.
+///
+/// The invocation config declares no `filament_density` at all, so a count
+/// derived from a per-filament key (the retired `derive_tool_count`) answers
+/// `1` and this test fails.
+#[test]
+fn native_prepare_entry_reads_the_invocation_topology() {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use slicer_ir::{ConfigTopology, ConfigValue, ConfigView, LayerPlanIR, MeshIR, RegionMapIR};
+    use slicer_schema::preparation::PreparationDeclaration;
+    use slicer_schema::{PreparationExportSchema, PREPARATION_QUALIFIED_EXPORT};
+    use slicer_sdk::error::ModuleError;
+    use slicer_sdk::native::{
+        NativeLayerRequest, NativeLayerResponse, NativePreparedStageEntry, NativeStageEntry,
+    };
+    use slicer_sdk::preparation::{PreparedPlanOutput, PrintPreparationInput};
+    use slicer_wasm_host::preparation::{
+        freeze_native, CommittedPreparationInputs, NativePreparationArtifact, PreparationInputData,
+        PreparationSelectionContext, PreparedOwnerStore,
+    };
+
+    const MODULE: &str = "native-topology-prepare";
+    const VIEW: &str = "probe_xy";
+
+    thread_local! {
+        static SEEN: std::cell::RefCell<Option<(u32, u32, [Option<u32>; 4])>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    fn record(
+        _input: &PrintPreparationInput,
+        output: &mut PreparedPlanOutput,
+    ) -> Result<(), ModuleError> {
+        use slicer_sdk::host;
+        let seen = (
+            host::tool_count(),
+            host::extruder_count(),
+            [
+                host::extruder_for_tool(0),
+                host::extruder_for_tool(1),
+                host::extruder_for_tool(2),
+                host::extruder_for_tool(3),
+            ],
+        );
+        SEEN.with(|slot| *slot.borrow_mut() = Some(seen));
+        output.put(VIEW, &[0])?;
+        Ok(())
+    }
+
+    fn ordinary(_: &NativeLayerRequest) -> Result<NativeLayerResponse, ModuleError> {
+        Err(ModuleError::fatal(
+            57403,
+            "the paired ordinary entry must not run",
+        ))
+    }
+
+    let binding = freeze_native(
+        MODULE.into(),
+        Some(PreparationDeclaration::new(
+            "slicer:layer-preparation/prepare@1.0.0",
+            Vec::new(),
+            vec![VIEW.into()],
+        )),
+        NativePreparationArtifact::Prepared {
+            entry: NativePreparedStageEntry {
+                stage: NativeStageEntry::Layer(ordinary),
+                prepare: record,
+            },
+            schema: PreparationExportSchema {
+                wit_package: "slicer:layer-preparation@1.0.0",
+                ordinary_world: "perimeters-module",
+                wit_world: "prepared-perimeters-module",
+                qualified_export: PREPARATION_QUALIFIED_EXPORT,
+            },
+        },
+    )
+    .expect("freeze the native preparation pair");
+
+    let config = ConfigView::from_map(HashMap::from([(
+        "printer_structure".to_string(),
+        ConfigValue::String("corexy".into()),
+    )]))
+    .with_topology(ConfigTopology {
+        tool_count: 3,
+        extruder_count: 2,
+        filament_map: vec![1, 1, 0],
+    });
+    assert!(
+        !config.contains_key("filament_density"),
+        "the topology must not need a per-filament key the invocation declares"
+    );
+
+    let store = PreparedOwnerStore::new();
+    let owner = store
+        .create_owner(&binding)
+        .expect("create the prepare owner");
+    let stage = binding.stage_id().to_string();
+    let committed = CommittedPreparationInputs::new(
+        Arc::new(MeshIR::default()),
+        Arc::new(LayerPlanIR::default()),
+        Arc::new(Vec::new()),
+        Arc::new(RegionMapIR::default()),
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .expect("commit an empty preparation schedule");
+    let input = PreparationInputData::from_committed(
+        &owner,
+        Arc::new(committed),
+        PreparationSelectionContext::new(
+            stage,
+            MODULE.into(),
+            Vec::new(),
+            Default::default(),
+            Arc::new(config),
+        ),
+    )
+    .expect("bind the invocation config to the frozen owner");
+    binding
+        .prepare(&owner, input)
+        .expect("native prepare dispatch must succeed");
+
+    let seen = SEEN
+        .with(|slot| slot.borrow_mut().take())
+        .expect("the native prepare entry must run");
+    assert_eq!(seen.0, 3, "host-services tool-count (the invocation's)");
+    assert_eq!(seen.1, 2, "host-services extruder-count (the invocation's)");
+    assert_eq!(
+        seen.2,
+        [Some(1), Some(1), Some(0), None],
+        "extruder-for-tool must read the invocation's non-identity filament_map, \
+         and an unmodelled tool on a multi-extruder machine has no answer"
+    );
+}

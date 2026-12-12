@@ -269,6 +269,7 @@ pub fn run_pipeline_capturing_perimeters(
         loaded.sorted_stages,
         loaded.bindings,
         &default_resolved_config,
+        None,
         Arc::new(Vec::new()),
         Arc::new(HashMap::new()),
         &mut loaded.diagnostics,

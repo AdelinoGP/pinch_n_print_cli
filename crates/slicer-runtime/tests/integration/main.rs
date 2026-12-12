@@ -172,6 +172,7 @@ mod threemf_paint_drop_on_modifier_tdd;
 mod threemf_transform_tdd;
 mod traditional_support_family;
 mod tree_support_family;
+mod two_tier_tool_identity_run_path_tdd;
 mod wasm_instance_pool_tdd;
 
 #[test]

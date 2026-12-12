@@ -110,9 +110,7 @@ fn wasm_ordinary_output(
     // Resources belong to the ordinary context's shared table, not a test table.
     let mut context = driver::ordinary_context("fresh-wasm");
     let config = context
-        .push_config_view(host::ConfigViewData {
-            fields: Default::default(),
-        })
+        .push_config_view(host::ConfigViewData::new(Default::default()))
         .expect("config");
     let output = context.push_gcode_output_builder().expect("output");
     let collection = context

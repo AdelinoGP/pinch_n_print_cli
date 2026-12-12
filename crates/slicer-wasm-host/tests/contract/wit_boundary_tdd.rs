@@ -59,7 +59,7 @@ fn guest_reads_config_value_and_uses_it_in_output() {
     // Provide config with infill-spacing = 3.5
     let mut fields = HashMap::new();
     fields.insert("infill-spacing".into(), ConfigValueStorage::Float(3.5));
-    let config_handle = ctx.push_config_view(ConfigViewData { fields }).unwrap();
+    let config_handle = ctx.push_config_view(ConfigViewData::new(fields)).unwrap();
 
     // Provide one slice region at z=1.0
     let region_handle = ctx
@@ -180,9 +180,7 @@ fn guest_reads_region_z_from_ir_view() {
     let mut ctx = make_ctx("test-ir-read", 5.5);
 
     let config_handle = ctx
-        .push_config_view(ConfigViewData {
-            fields: HashMap::new(),
-        })
+        .push_config_view(ConfigViewData::new(HashMap::new()))
         .unwrap();
     let region_handle = ctx
         .push_slice_region(
@@ -280,9 +278,7 @@ fn guest_emits_output_via_infill_builder() {
 
     let mut ctx = make_ctx("test-output", 2.0);
     let config_handle = ctx
-        .push_config_view(ConfigViewData {
-            fields: HashMap::new(),
-        })
+        .push_config_view(ConfigViewData::new(HashMap::new()))
         .unwrap();
     let region_handle = ctx
         .push_slice_region(
@@ -388,9 +384,7 @@ fn guest_logs_via_host_services() {
 
     let mut ctx = make_ctx("test-log", 0.2);
     let config_handle = ctx
-        .push_config_view(ConfigViewData {
-            fields: HashMap::new(),
-        })
+        .push_config_view(ConfigViewData::new(HashMap::new()))
         .unwrap();
     let region_handle = ctx
         .push_slice_region(
@@ -493,9 +487,7 @@ fn repeated_calls_produce_independent_outputs() {
         let z = (i + 1) as f32 * 10.0;
         let mut ctx = make_ctx(format!("call-{i}"), z);
         let config_handle = ctx
-            .push_config_view(ConfigViewData {
-                fields: HashMap::new(),
-            })
+            .push_config_view(ConfigViewData::new(HashMap::new()))
             .unwrap();
         let region_handle = ctx
             .push_slice_region(
@@ -607,9 +599,7 @@ fn empty_region_list_handled_gracefully() {
 
     let mut ctx = make_ctx("test-empty", 0.0);
     let config_handle = ctx
-        .push_config_view(ConfigViewData {
-            fields: HashMap::new(),
-        })
+        .push_config_view(ConfigViewData::new(HashMap::new()))
         .unwrap();
     let output_handle = ctx.push_infill_output_builder().unwrap();
     let paint_handle = ctx

@@ -363,6 +363,7 @@ mod tests {
             stage_id: "Layer::Perimeters".into(),
             invoke: true,
             invocation_config: Arc::new(ConfigView::default()),
+            tool_topology: slicer_ir::ConfigTopology::single(),
             support_plan_presence: OptionalProductPresence::Absent,
             targets: regions
                 .iter()
@@ -716,6 +717,7 @@ mod tests {
             stage_id: "Layer::Support".into(),
             invoke: true,
             invocation_config: Arc::new(ConfigView::default()),
+            tool_topology: slicer_ir::ConfigTopology::single(),
             support_plan_presence: OptionalProductPresence::Present,
             targets: vec![
                 carrier(0, Vec::new(), "demand-0"),

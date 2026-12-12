@@ -368,6 +368,7 @@ fn malformed_scope_shape(expected: &str) -> &'static str {
         "object_config:<object_id>:<key>" => "object_config:<object_id>:<key>",
         "paint_config:<semantic>:<key>" => "paint_config:<semantic>:<key>",
         "tool_config:<u32>:<key>" => "tool_config:<u32>:<key>",
+        "extruder_config:<u32>:<key>" => "extruder_config:<u32>:<key>",
         _ => "well-formed scoped config key",
     }
 }

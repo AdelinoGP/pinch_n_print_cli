@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
+use slicer_ir::config_schema::VectorScope;
 use slicer_ir::{ConfigKey, ConfigValue, ModifierId, ObjectId};
 
 use crate::{ConfigSchemaRegistry, RegistryEntry, ResolutionError};
@@ -33,6 +34,12 @@ pub enum ConfigScope {
     },
     /// Configuration associated with one paint semantic.
     PaintSemantic(String),
+    /// Configuration associated with one extruder (physical toolhead).
+    ///
+    /// Sits strictly below [`Self::Tool`]: `filament_map` links a logical tool
+    /// (filament slot) to its physical extruder, so a statement on the tool is
+    /// always the more specific one (ADR-0075).
+    Extruder(u32),
     /// Configuration associated with one tool index.
     Tool(u32),
 }
@@ -58,6 +65,17 @@ pub struct ScopedConfig {
     pub deltas: BTreeMap<ConfigScope, ScopeDelta>,
     /// Authored world-Z ranges per object, normalized and indexed.
     pub layer_ranges: BTreeMap<ObjectId, Vec<LayerConfigRange>>,
+    /// Longest per-tool vector observed on a [`VectorScope::Tool`] key.
+    ///
+    /// An Orca `coFloats`/`coInts` array carries one entry per filament, so its
+    /// authored length is the only evidence of the tool count when a key is
+    /// declared list-typed (or when only element `0` reached a delta). Zero
+    /// means no per-tool vector was authored.
+    pub observed_tool_vector_len: usize,
+    /// Longest per-extruder vector observed on a [`VectorScope::Extruder`] key.
+    ///
+    /// Zero means no per-extruder vector was authored.
+    pub observed_extruder_vector_len: usize,
 }
 
 impl ScopedConfig {
@@ -81,6 +99,17 @@ impl ScopedConfig {
     /// Iterate over scopes in deterministic order.
     pub fn scopes(&self) -> impl Iterator<Item = &ConfigScope> {
         self.deltas.keys()
+    }
+
+    /// Whether any per-extruder delta was authored.
+    ///
+    /// A per-extruder statement is the only authored evidence that the print
+    /// has more than the default single extruder, because `nozzle_diameter`
+    /// keeps a `"0.4"` default in every registry.
+    #[must_use]
+    pub fn has_extruder_scope(&self) -> bool {
+        self.scopes()
+            .any(|scope| matches!(scope, ConfigScope::Extruder(_)))
     }
 
     /// Return the normalized layer ranges authored for `object_id`.
@@ -404,6 +433,14 @@ pub struct ConfigIngestor<'registry> {
     layer_ranges: BTreeMap<ObjectId, Vec<LayerConfigRange>>,
     warnings: Vec<IngestionWarning>,
     untyped_global_keys: BTreeSet<ConfigKey>,
+    /// `(scope, key)` pairs authored at their own scope — an explicit
+    /// `tool_config:`/`extruder_config:` prefix or a plain statement.
+    ///
+    /// An exploded array element never overrides one of these, whatever order
+    /// the flat wire keys happened to reach the ingestor in.
+    explicit_entries: BTreeSet<(ConfigScope, ConfigKey)>,
+    observed_tool_vector_len: usize,
+    observed_extruder_vector_len: usize,
     tolerant: bool,
 }
 
@@ -427,6 +464,9 @@ impl<'registry> ConfigIngestor<'registry> {
             layer_ranges: BTreeMap::new(),
             warnings: Vec::new(),
             untyped_global_keys: BTreeSet::new(),
+            explicit_entries: BTreeSet::new(),
+            observed_tool_vector_len: 0,
+            observed_extruder_vector_len: 0,
             tolerant,
         }
     }
@@ -440,11 +480,15 @@ impl<'registry> ConfigIngestor<'registry> {
         ordered.sort_by_key(|(key, _)| *key);
 
         let mut pending = Vec::with_capacity(ordered.len());
+        let mut warnings = Vec::new();
         for (wire_key, authored) in ordered {
             let (scope, key) = decode_wire_key(wire_key)?;
-            pending.push(self.prepare_entry(scope, key, wire_key, authored)?);
+            let prepared = self.prepare_scoped_entry(scope, key, wire_key, authored)?;
+            self.observe(prepared.observed);
+            pending.extend(prepared.entries);
+            warnings.extend(prepared.warnings);
         }
-        self.commit(pending);
+        self.commit(pending, warnings);
         Ok(())
     }
 
@@ -458,10 +502,14 @@ impl<'registry> ConfigIngestor<'registry> {
         ordered.sort_by_key(|(key, _)| *key);
 
         let mut pending = Vec::with_capacity(ordered.len());
+        let mut warnings = Vec::new();
         for (key, authored) in ordered {
-            pending.push(self.prepare_entry(scope.clone(), key.clone(), key, authored)?);
+            let prepared = self.prepare_scoped_entry(scope.clone(), key.clone(), key, authored)?;
+            self.observe(prepared.observed);
+            pending.extend(prepared.entries);
+            warnings.extend(prepared.warnings);
         }
-        self.commit(pending);
+        self.commit(pending, warnings);
         Ok(())
     }
 
@@ -638,9 +686,128 @@ impl<'registry> ConfigIngestor<'registry> {
             scoped: ScopedConfig {
                 deltas: self.deltas,
                 layer_ranges: self.layer_ranges,
+                observed_tool_vector_len: self.observed_tool_vector_len,
+                observed_extruder_vector_len: self.observed_extruder_vector_len,
             },
             selector_values,
             warnings: self.warnings,
+        }
+    }
+
+    /// Prepare one authored entry, exploding an Orca array when the registry
+    /// declares the key per-tool or per-extruder (ADR-0075).
+    ///
+    /// Explosion applies only to a `Global`-scoped entry from the tolerant
+    /// ingestor: object, modifier and layer-range deltas are authored
+    /// deliberately by the model loader, and strict ingestion keeps rejecting
+    /// an array on a scalar key.
+    fn prepare_scoped_entry(
+        &self,
+        scope: ConfigScope,
+        key: ConfigKey,
+        wire_key: &str,
+        authored: &ConfigValue,
+    ) -> Result<PreparedEntries, ConfigIngestionError> {
+        let single = |entry: PendingEntry| PreparedEntries {
+            entries: vec![entry],
+            warnings: Vec::new(),
+            observed: None,
+        };
+
+        if !self.tolerant || scope != ConfigScope::Global {
+            return Ok(single(self.prepare_entry(scope, key, wire_key, authored)?));
+        }
+        let Some(entry) = self.registry_entry(&key) else {
+            return Ok(single(self.prepare_entry(scope, key, wire_key, authored)?));
+        };
+        let Some(axis) = VectorAxis::of(entry.vector_scope) else {
+            return Ok(single(self.prepare_entry(scope, key, wire_key, authored)?));
+        };
+        // Canonical's nullable `nil` vector is an unset option, not an authored
+        // vector: it carries no value and no index evidence.
+        if is_numeric_scalar_field_type(&entry.field_type) && is_canonical_nil(authored) {
+            return Ok(single(self.prepare_entry(scope, key, wire_key, authored)?));
+        }
+        let ConfigValue::List(items) = authored else {
+            return Ok(single(self.prepare_entry(scope, key, wire_key, authored)?));
+        };
+
+        if items.is_empty() {
+            // Canonical never fabricates a `0` for an empty vector; the key is
+            // unset and the registry default applies. There is nothing to
+            // retain and no index to record.
+            return Ok(PreparedEntries {
+                entries: Vec::new(),
+                warnings: vec![IngestionWarning::UntypedValue {
+                    key,
+                    declared_type: entry.field_type.clone(),
+                    authored: authored_text(authored),
+                }],
+                observed: None,
+            });
+        }
+
+        let observed = Some((axis, items.len()));
+        if entry.field_type.ends_with("-list") {
+            // A list-typed declaration keeps the array whole; only its length
+            // is evidence of the tool/extruder count.
+            return Ok(PreparedEntries {
+                entries: vec![self.prepare_entry(scope, key, wire_key, authored)?],
+                warnings: Vec::new(),
+                observed,
+            });
+        }
+
+        let mut entries = Vec::with_capacity(items.len());
+        let mut warnings = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            // Element 0 belongs to the global scope only: it is the default
+            // every region inherits, and writing it to `Tool(0)`/`Extruder(0)`
+            // would let it clobber an object or modifier override on that tool.
+            let element_scope = match (index, axis) {
+                (0, _) => ConfigScope::Global,
+                (index, VectorAxis::Tool) => ConfigScope::Tool(saturating_index(index)),
+                (index, VectorAxis::Extruder) => ConfigScope::Extruder(saturating_index(index)),
+            };
+            match coerce_value(&key, item, &entry.field_type) {
+                Ok(value) => entries.push(PendingEntry {
+                    scope: element_scope,
+                    key: key.clone(),
+                    value: Some(value),
+                    warning: None,
+                    explicit: false,
+                }),
+                Err(error) => {
+                    if is_non_finite_scalar_value(item, &entry.field_type) {
+                        return Err(error);
+                    }
+                    // One unwritable element does not discard its siblings: the
+                    // element stays unset and the diagnostic names it.
+                    warnings.push(IngestionWarning::UntypedValue {
+                        key: key.clone(),
+                        declared_type: entry.field_type.clone(),
+                        authored: authored_text(item),
+                    });
+                }
+            }
+        }
+        Ok(PreparedEntries {
+            entries,
+            warnings,
+            observed,
+        })
+    }
+
+    /// Record the authored length of the longest per-tool/per-extruder vector.
+    fn observe(&mut self, observed: Option<(VectorAxis, usize)>) {
+        match observed {
+            Some((VectorAxis::Tool, len)) => {
+                self.observed_tool_vector_len = self.observed_tool_vector_len.max(len);
+            }
+            Some((VectorAxis::Extruder, len)) => {
+                self.observed_extruder_vector_len = self.observed_extruder_vector_len.max(len);
+            }
+            None => {}
         }
     }
 
@@ -677,6 +844,7 @@ impl<'registry> ConfigIngestor<'registry> {
                     key: key.clone(),
                     suggestion: self.suggestion(&key),
                 }),
+                explicit: true,
             });
         };
 
@@ -693,6 +861,7 @@ impl<'registry> ConfigIngestor<'registry> {
                 key: key.clone(),
                 value: None,
                 warning: None,
+                explicit: true,
             });
         }
 
@@ -722,10 +891,11 @@ impl<'registry> ConfigIngestor<'registry> {
             key,
             value: Some(value),
             warning,
+            explicit: true,
         })
     }
 
-    fn commit(&mut self, pending: Vec<PendingEntry>) {
+    fn commit(&mut self, pending: Vec<PendingEntry>, extra_warnings: Vec<IngestionWarning>) {
         for entry in pending {
             let untyped_global = matches!(
                 (&entry.scope, &entry.warning),
@@ -736,6 +906,14 @@ impl<'registry> ConfigIngestor<'registry> {
             );
             if untyped_global {
                 self.untyped_global_keys.insert(entry.key.clone());
+            }
+            let identity = (entry.scope.clone(), entry.key.clone());
+            if entry.explicit {
+                self.explicit_entries.insert(identity);
+            } else if self.explicit_entries.contains(&identity) {
+                // An explicitly prefixed statement always wins over an array
+                // element, whichever reach the ingestor first.
+                continue;
             }
             // An undeclared key carries no value and is dropped here; only its
             // warning survives.
@@ -750,6 +928,7 @@ impl<'registry> ConfigIngestor<'registry> {
                 self.warnings.push(warning);
             }
         }
+        self.warnings.extend(extra_warnings);
         self.warnings.sort_by(warning_order);
     }
 
@@ -788,6 +967,42 @@ struct PendingEntry {
     /// `None` for an undeclared key: warned once, never retained.
     value: Option<ConfigValue>,
     warning: Option<IngestionWarning>,
+    /// `false` only for an element exploded out of a global array, which an
+    /// explicit statement at the same scope always outranks.
+    explicit: bool,
+}
+
+/// The entries one authored key produced, plus its non-fatal diagnostics and
+/// the per-tool/per-extruder vector length it evidenced.
+struct PreparedEntries {
+    entries: Vec<PendingEntry>,
+    warnings: Vec<IngestionWarning>,
+    observed: Option<(VectorAxis, usize)>,
+}
+
+/// Which index axis an exploded Orca array runs along (ADR-0075).
+#[derive(Clone, Copy)]
+enum VectorAxis {
+    Tool,
+    Extruder,
+}
+
+impl VectorAxis {
+    fn of(scope: VectorScope) -> Option<Self> {
+        match scope {
+            VectorScope::None => None,
+            VectorScope::Tool => Some(Self::Tool),
+            VectorScope::Extruder => Some(Self::Extruder),
+        }
+    }
+}
+
+/// Convert a zero-based element index into its scope index.
+///
+/// The index is bounded by the authored array length, so it cannot overflow on
+/// any real host; saturation keeps the conversion total.
+fn saturating_index(index: usize) -> u32 {
+    u32::try_from(index).unwrap_or(u32::MAX)
 }
 
 /// One validated layer range awaiting atomic commit.
@@ -880,37 +1095,11 @@ fn warning_order(first: &IngestionWarning, second: &IngestionWarning) -> std::cm
     }
 }
 
-/// Legacy config-key spellings and the canonical key each resolves to.
-///
-/// This table is the single alias authority. It is consumed by ingestion for
-/// the declared-ness check — a legacy spelling of a registry-declared key is
-/// not "undeclared" — and, via the `slicer_config` re-export, by
-/// `slicer_scheduler::config_resolution` for canonicalization and
-/// both-spellings conflict detection (`reject_alias_conflicts`).
-///
-/// Entries are `(legacy, canonical)`. Supplying **both** spellings in one
-/// source is rejected rather than silently resolved: with a `HashMap` source
-/// there is no defined ordering between the two keys, so last-writer-wins
-/// would make the resolved value depend on hash iteration order —
-/// non-deterministic across runs. Rejecting is the pre-existing precedent set
-/// by `first_layer_line_width`, and is applied uniformly.
-pub const CONFIG_KEY_ALIASES: [(&str, &str); 2] = [
-    ("first_layer_line_width", "initial_layer_line_width"),
-    // Renamed to the canonical OrcaSlicer spelling (`PrintConfig.cpp`'s
-    // `support_threshold_angle`); the old in-tree name stays accepted so
-    // existing profiles and 3MF project settings keep resolving.
-    ("support_overhang_angle", "support_threshold_angle"),
-];
-
-/// Resolve a legacy key spelling to its canonical key.
-pub fn canonical_config_key(key: &str) -> &str {
-    for (legacy, canonical) in CONFIG_KEY_ALIASES {
-        if key == legacy {
-            return canonical;
-        }
-    }
-    key
-}
+/// Legacy spellings and canonicalization live in `slicer_ir` so the ADR-0075
+/// child-view projection can resolve them against per-tool / per-extruder
+/// tier sources; re-exported here because this crate is where the rest of the
+/// tree expects `slicer_config::{CONFIG_KEY_ALIASES, canonical_config_key}`.
+pub use slicer_ir::config_schema::{canonical_config_key, CONFIG_KEY_ALIASES};
 
 fn decode_wire_key(wire_key: &str) -> Result<(ConfigScope, ConfigKey), ConfigIngestionError> {
     if wire_key == "object_config" || wire_key.starts_with("object_config:") {
@@ -952,6 +1141,21 @@ fn decode_wire_key(wire_key: &str) -> Result<(ConfigScope, ConfigKey), ConfigIng
         }
         return Ok((
             ConfigScope::Tool(tool.expect("validated tool index")),
+            parts[2].to_owned(),
+        ));
+    }
+
+    if wire_key == "extruder_config" || wire_key.starts_with("extruder_config:") {
+        let parts = wire_key.split(':').collect::<Vec<_>>();
+        let extruder = parts.get(1).and_then(|value| value.parse::<u32>().ok());
+        if parts.len() != 3 || extruder.is_none() || parts[2].is_empty() {
+            return Err(ConfigIngestionError::MalformedScopeKey {
+                wire_key: wire_key.to_owned(),
+                expected: "extruder_config:<u32>:<key>".to_owned(),
+            });
+        }
+        return Ok((
+            ConfigScope::Extruder(extruder.expect("validated extruder index")),
             parts[2].to_owned(),
         ));
     }

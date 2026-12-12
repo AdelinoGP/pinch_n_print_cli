@@ -548,6 +548,21 @@ impl FrozenPreparationBinding {
         let transaction = Arc::new(Mutex::new(transaction));
         let result = {
             let reader = Arc::new(PreparationInputReader::new(owner, &input, self));
+            // ADR-0075: a native preparation module reads
+            // `slicer_sdk::host::{tool_count, extruder_count, extruder_for_tool}`
+            // exactly like the WASM prepare leg, which installs them by pushing
+            // `invocation_config()` onto its host context. Source that same view
+            // under the same guard, so prepare is not the one native leg that
+            // answers with the single-tool default.
+            let topology = match input.committed.as_deref() {
+                Some(backing)
+                    if owner.same_owner(&backing.owner)
+                        && reader.input_reads == backing.owner.input_reads() =>
+                {
+                    backing.invocation_config().topology().clone()
+                }
+                _ => slicer_ir::ConfigTopology::default(),
+            };
             let input = if input.fixture.is_some() {
                 // Only the feature-gated controlled constructor (or in-module
                 // unit fixtures) can install these bytes. A declaration token
@@ -583,7 +598,9 @@ impl FrozenPreparationBinding {
             );
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 owner.record_prepare_invocation()?;
-                let result = (entry.prepare)(&input, &mut output);
+                let result = crate::dispatch::with_native_topology(&topology, || {
+                    (entry.prepare)(&input, &mut output)
+                });
                 match result {
                     Ok(()) if output.writer_fault().is_some() => Err(
                         PreparationFailure::Transport(PreparationTransportError::PoisonedOutput),

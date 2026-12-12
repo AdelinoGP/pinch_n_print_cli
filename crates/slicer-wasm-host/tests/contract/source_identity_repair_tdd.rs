@@ -273,6 +273,7 @@ fn index(
         region_map: map,
         support_plan: plan,
         perimeters: &[],
+        scoped_config: None,
     })
     .expect("public repair selection index")
 }

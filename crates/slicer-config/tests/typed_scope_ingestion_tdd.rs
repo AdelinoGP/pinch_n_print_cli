@@ -5,8 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use slicer_config::{
-    assemble_registry, ConfigIngestionError, ConfigIngestor, ConfigSchemaRegistry, ConfigScope,
-    HostChannels, IngestionWarning, ModuleDeclaration,
+    assemble_registry, resolve_scope_stack, ConfigIngestionError, ConfigIngestor,
+    ConfigSchemaRegistry, ConfigScope, ExpansionContext, HostChannels, IngestionWarning,
+    ModuleDeclaration, ResolutionError, ResolutionTarget,
 };
 use slicer_ir::config_schema::{ConfigFieldEntry, ConfigSchema};
 use slicer_ir::resolved_config::{ResolvedConfig, HOST_RUNTIME_KEYS};
@@ -991,4 +992,360 @@ fn tolerant_tri_state_string_is_retained_and_strict_mode_rejects_it() {
             authored: "disabled".to_owned(),
         }]
     );
+}
+
+// ADR-0075 `vector_scope` array explosion.
+
+/// Author an Orca per-index array the way `project_settings.config` writes it:
+/// a JSON array of numeric strings.
+fn vector(items: &[&str]) -> ConfigValue {
+    ConfigValue::List(
+        items
+            .iter()
+            .map(|item| ConfigValue::String((*item).to_owned()))
+            .collect(),
+    )
+}
+
+fn expansion() -> ExpansionContext {
+    ExpansionContext {
+        nozzle_diameter_mm: 0.4,
+        ..ExpansionContext::default()
+    }
+}
+
+/// AC-2: an authored array on a `VectorScope::Tool` / `VectorScope::Extruder`
+/// scalar key explodes into the index scopes: element 0 stays global, elements
+/// `1..N` become `Tool(i)` / `Extruder(i)`.
+#[test]
+fn vector_scope_explosion_splits_orca_arrays_across_scopes() {
+    let registry = real_registry();
+    let authored = HashMap::from([
+        // Per-extruder (canonical `coFloats`).
+        ("nozzle_diameter".to_owned(), vector(&["0.4", "0.6"])),
+        ("retract_length".to_owned(), vector(&["2.0", "3.0"])),
+        // Per-filament (canonical `coFloats`).
+        ("filament_diameter".to_owned(), vector(&["1.75", "2.85"])),
+        // Per-filament, now declared as a scalar `float` in every scope: the
+        // array explodes exactly like `filament_diameter` and its length is
+        // still count evidence for the host topology.
+        (
+            "filament_density".to_owned(),
+            ConfigValue::List(vec![ConfigValue::Float(1.24), ConfigValue::Float(1.27)]),
+        ),
+    ]);
+
+    let mut ingestor = ConfigIngestor::tolerant(&registry);
+    ingestor
+        .ingest_flat(&authored)
+        .expect("tolerant ingestion explodes a canonical per-index array");
+    let outcome = ingestor.finish();
+    let global = &outcome
+        .scoped
+        .global()
+        .expect("the exploded element 0 is a global value")
+        .values;
+
+    assert_eq!(
+        global.get("nozzle_diameter"),
+        Some(&ConfigValue::Float(0.4)),
+        "element 0 is the print-wide default, not an extruder-0 override"
+    );
+    assert_eq!(global.get("retract_length"), Some(&ConfigValue::Float(2.0)));
+    assert_eq!(
+        global.get("filament_diameter"),
+        Some(&ConfigValue::Float(1.75))
+    );
+    assert_eq!(
+        global.get("filament_density"),
+        Some(&ConfigValue::Float(1.24)),
+        "the scalar density inherits the print-wide default from element 0"
+    );
+
+    let extruder_one = &outcome
+        .scoped
+        .delta(&ConfigScope::Extruder(1))
+        .expect("nozzle_diameter and retract_length explode onto Extruder(1)")
+        .values;
+    assert_eq!(
+        extruder_one.get("nozzle_diameter"),
+        Some(&ConfigValue::Float(0.6))
+    );
+    assert_eq!(
+        extruder_one.get("retract_length"),
+        Some(&ConfigValue::Float(3.0))
+    );
+    assert!(!extruder_one.contains_key("filament_diameter"));
+
+    let tool_one = &outcome
+        .scoped
+        .delta(&ConfigScope::Tool(1))
+        .expect("filament_diameter explodes onto Tool(1)")
+        .values;
+    assert_eq!(
+        tool_one.get("filament_diameter"),
+        Some(&ConfigValue::Float(2.85))
+    );
+    assert_eq!(
+        tool_one.get("filament_density"),
+        Some(&ConfigValue::Float(1.27)),
+        "the scalar density explodes onto Tool(1) like any per-filament key"
+    );
+
+    // Element 0 never fabricates a `Tool(0)` / `Extruder(0)` override, which
+    // is what keeps an object or modifier statement on tool 0 intact.
+    assert_eq!(outcome.scoped.delta(&ConfigScope::Tool(0)), None);
+    assert_eq!(outcome.scoped.delta(&ConfigScope::Extruder(0)), None);
+
+    assert_eq!(outcome.scoped.observed_tool_vector_len, 2);
+    assert_eq!(outcome.scoped.observed_extruder_vector_len, 2);
+    assert!(
+        outcome.warnings.is_empty(),
+        "a clean explosion raises no warning, got {:?}",
+        outcome.warnings
+    );
+}
+
+/// AC-2: an explicit `tool_config:` statement outranks the array element for
+/// the same tool, in either ingestion order, and an object override on tool 0
+/// survives the explosion.
+#[test]
+fn vector_scope_explosion_keeps_explicit_overrides_and_tool_zero_regions() {
+    let registry = real_registry();
+
+    // `ingest_flat` walks the wire keys in sorted order, so the array is
+    // ingested before `tool_config:1:...` here: exploded first, explicit last.
+    let mut ingestor = ConfigIngestor::tolerant(&registry);
+    ingestor
+        .ingest_flat(&HashMap::from([
+            ("filament_diameter".to_owned(), vector(&["1.75", "2.85"])),
+            (
+                "object_config:obj-a:filament_diameter".to_owned(),
+                ConfigValue::String("2.0".to_owned()),
+            ),
+            (
+                "tool_config:1:filament_diameter".to_owned(),
+                ConfigValue::String("9.99".to_owned()),
+            ),
+        ]))
+        .expect("explicit scope keys and a per-filament array coexist");
+    let outcome = ingestor.finish();
+
+    let value = |scope: ConfigScope| {
+        outcome
+            .scoped
+            .delta(&scope)
+            .and_then(|delta| delta.values.get("filament_diameter"))
+            .cloned()
+    };
+    assert_eq!(value(ConfigScope::Global), Some(ConfigValue::Float(1.75)));
+    assert_eq!(
+        value(ConfigScope::Tool(1)),
+        Some(ConfigValue::Float(9.99)),
+        "an explicit tool_config:1 statement beats the array element"
+    );
+    assert_eq!(
+        value(ConfigScope::Object("obj-a".to_owned())),
+        Some(ConfigValue::Float(2.0)),
+        "an object override on tool 0 is never clobbered by array element 0"
+    );
+    assert_eq!(value(ConfigScope::Tool(0)), None);
+
+    // The reverse order — explicit first, array second — must reach the same
+    // state: provenance, not insertion order, decides the winner.
+    let mut explicit_first = ConfigIngestor::tolerant(&registry);
+    explicit_first
+        .ingest_delta(
+            ConfigScope::Tool(1),
+            &HashMap::from([(
+                "filament_diameter".to_owned(),
+                ConfigValue::String("9.99".to_owned()),
+            )]),
+        )
+        .expect("an explicit tool delta is a plain authored statement");
+    explicit_first
+        .ingest_flat(&HashMap::from([(
+            "filament_diameter".to_owned(),
+            vector(&["1.75", "2.85"]),
+        )]))
+        .expect("the array must not overwrite the explicit tool statement");
+    let reversed = explicit_first.finish();
+
+    assert_eq!(
+        reversed
+            .scoped
+            .delta(&ConfigScope::Tool(1))
+            .and_then(|delta| delta.values.get("filament_diameter")),
+        Some(&ConfigValue::Float(9.99)),
+        "the explicit statement wins whatever order the authoring produced"
+    );
+    assert_eq!(
+        reversed
+            .scoped
+            .global()
+            .and_then(|delta| delta.values.get("filament_diameter")),
+        Some(&ConfigValue::Float(1.75))
+    );
+}
+
+/// AC-2: `machine_max_*` keeps its canonical stride-2 `(normal, stealth)` pair
+/// decoding — it is not a per-index vector and must never explode.
+#[test]
+fn vector_scope_explosion_keeps_machine_limit_pair_stride_two_decoding() {
+    let registry = real_registry();
+    let mut ingestor = ConfigIngestor::tolerant(&registry);
+    ingestor
+        .ingest_flat(&HashMap::from([(
+            "machine_max_acceleration_extruding".to_owned(),
+            vector(&["500", "1000"]),
+        )]))
+        .expect("a machine limit pair is a whole list, not a vector");
+    let outcome = ingestor.finish();
+
+    assert_eq!(
+        outcome
+            .scoped
+            .global()
+            .and_then(|delta| delta.values.get("machine_max_acceleration_extruding")),
+        Some(&ConfigValue::List(vec![
+            ConfigValue::Float(500.0),
+            ConfigValue::Float(1000.0)
+        ])),
+        "the pair stays one global list value"
+    );
+    assert_eq!(outcome.scoped.delta(&ConfigScope::Tool(1)), None);
+    assert_eq!(outcome.scoped.delta(&ConfigScope::Extruder(1)), None);
+    assert_eq!(outcome.scoped.observed_tool_vector_len, 0);
+    assert_eq!(outcome.scoped.observed_extruder_vector_len, 0);
+    assert!(outcome.warnings.is_empty());
+
+    let resolved = resolve_scope_stack(
+        &registry,
+        &outcome.scoped,
+        &ResolutionTarget::default(),
+        &expansion(),
+    )
+    .expect("the pair resolves into its typed field");
+    assert_eq!(
+        resolved
+            .machine_max_acceleration_extruding
+            .map(|pair| (pair.normal, pair.stealth)),
+        Some((500.0, 1000.0)),
+        "stride-2 normal/stealth decoding is unchanged"
+    );
+}
+
+/// AC-N2: `extruder_config:` wire keys decode like `tool_config:`, a
+/// whole-print-only key is denied at extruder scope, and strict ingestion keeps
+/// rejecting an array on a scalar key.
+#[test]
+fn extruder_wire_and_strict_rejections() {
+    let registry = real_registry();
+
+    for wire_key in [
+        "extruder_config",
+        "extruder_config:0",
+        "extruder_config:zero:nozzle_diameter",
+    ] {
+        let mut ingestor = ConfigIngestor::tolerant(&registry);
+        let error = ingestor
+            .ingest_flat(&HashMap::from([(
+                wire_key.to_owned(),
+                ConfigValue::String("1".to_owned()),
+            )]))
+            .expect_err("a malformed extruder scope key is fatal even in tolerant mode");
+        assert_eq!(
+            error,
+            ConfigIngestionError::MalformedScopeKey {
+                wire_key: wire_key.to_owned(),
+                expected: "extruder_config:<u32>:<key>".to_owned(),
+            },
+            "{wire_key} must be rejected as a malformed scope key"
+        );
+    }
+
+    // `disable_m73` is whole-print-only: statable globally, never per extruder.
+    let mut ingestor = ConfigIngestor::tolerant(&registry);
+    ingestor
+        .ingest_flat(&HashMap::from([(
+            "extruder_config:0:disable_m73".to_owned(),
+            ConfigValue::String("true".to_owned()),
+        )]))
+        .expect("ingestion types the value; scope admission is the resolver's");
+    let outcome = ingestor.finish();
+    assert_eq!(
+        outcome
+            .scoped
+            .delta(&ConfigScope::Extruder(0))
+            .and_then(|delta| delta.values.get("disable_m73")),
+        Some(&ConfigValue::Bool(true))
+    );
+    assert_eq!(
+        resolve_scope_stack(
+            &registry,
+            &outcome.scoped,
+            &ResolutionTarget {
+                extruder_index: Some(0),
+                ..ResolutionTarget::default()
+            },
+            &expansion(),
+        )
+        .expect_err("a whole-print-only key cannot be stated per extruder"),
+        ResolutionError::ScopeDenied {
+            key: "disable_m73".to_owned(),
+            scope: ConfigScope::Extruder(0),
+        }
+    );
+
+    // Strict mode (object and modifier deltas) still rejects an array.
+    let mut strict = ConfigIngestor::new(&registry);
+    let error = strict
+        .ingest_flat(&HashMap::from([(
+            "nozzle_diameter".to_owned(),
+            vector(&["0.4", "0.6"]),
+        )]))
+        .expect_err("strict ingestion must not explode a per-index array");
+    assert!(matches!(
+        error,
+        ConfigIngestionError::TypeMismatch { key, expected, .. }
+            if key == "nozzle_diameter" && expected == "float"
+    ));
+}
+
+/// AC-N3: an empty array on a `vector_scope` key warns and leaves the key unset
+/// instead of fabricating a `0` default or panicking.
+#[test]
+fn empty_vector_scope_array_warns_and_unsets() {
+    let registry = real_registry();
+    let mut ingestor = ConfigIngestor::tolerant(&registry);
+    ingestor
+        .ingest_flat(&HashMap::from([
+            ("nozzle_diameter".to_owned(), ConfigValue::List(Vec::new())),
+            ("filament_density".to_owned(), ConfigValue::List(Vec::new())),
+        ]))
+        .expect("an empty per-index array is a warning, not a failure");
+    let outcome = ingestor.finish();
+
+    assert_eq!(
+        outcome.warnings,
+        vec![
+            IngestionWarning::UntypedValue {
+                key: "filament_density".to_owned(),
+                declared_type: "float".to_owned(),
+                authored: "[]".to_owned(),
+            },
+            IngestionWarning::UntypedValue {
+                key: "nozzle_diameter".to_owned(),
+                declared_type: "float".to_owned(),
+                authored: "[]".to_owned(),
+            },
+        ]
+    );
+    assert!(
+        outcome.scoped.deltas.is_empty(),
+        "an empty vector leaves both keys unset, got {:?}",
+        outcome.scoped.deltas
+    );
+    assert_eq!(outcome.scoped.observed_tool_vector_len, 0);
+    assert_eq!(outcome.scoped.observed_extruder_vector_len, 0);
 }

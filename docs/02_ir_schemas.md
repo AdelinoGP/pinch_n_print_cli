@@ -809,7 +809,7 @@ charter's coverage table) would not be caught by that property alone.
 
 **Stage:** Output of `PrePass::RegionMapping` (host-built-in)  
 **Lifetime:** Blackboard (immutable after PrePass)  
-**Current schema_version: 3.0.0** (`CURRENT_REGION_MAP_IR_SCHEMA_VERSION` in
+**Current schema_version: 4.0.0** (`CURRENT_REGION_MAP_IR_SCHEMA_VERSION` in
 `crates/slicer-ir/src/slice_ir.rs`). Prior
 versions: 1.0.0 initial; 1.1.0 (Packet 51 — additive `paint_overrides` field on
 `RegionPlan`); 2.0.0 (Packet 91 — `RegionPlan.config` is now a `ConfigId` interner
@@ -818,7 +818,32 @@ index, `RegionMapIR.configs` Vec added, `RegionKey.variant_chain` added); 3.0.0
 `ResolvedConfig.support_type` widened from the two-variant `Traditional` / `Tree`
 enum to canonical's four-value `s_keys_map_SupportType` (`normal(auto)` /
 `tree(auto)` / `normal(manual)` / `tree(manual)`), so the old tokens no longer
-deserialize).
+deserialize); 4.0.0 (`orca-feature-gaps_54` — ADR-0075: **major** because
+`ResolvedConfig::filament_density` changed shape from the per-filament
+`Vec<f64>` to the print-wide `Option<f64>` scalar, a breaking Postcard layout
+change for every interned config and for `RegionPlan.paint_overrides` values.
+The per-filament vector now lives on the tool tier and is read through
+`config-view.for-tool`, never through this field. The same release adds
+`ConfigView`'s per-tool / per-extruder child views and its
+`ConfigTopology` carrier, which changes `ModuleInvocation.config_view`'s layout
+when `RegionPlan.stage_modules` is non-empty).
+
+`ResolvedConfig::filament_density` is the print-wide density scalar: `Some(d)`
+when authored, `None` when not. `None` omits every weight output rather than
+substituting a default density (`gcode_weight_grams` stays absent from progress
+events), and canonical `Extruder::filament_density` (`Extruder.cpp`) reads
+`filament_density.get_at(m_id)`, so a per-tool density is `tool_configs[t]`,
+not this field.
+
+The frozen **3.0.0** fixture
+(`crates/slicer-ir/tests/fixtures/region_map_v3_0_0/`) is unchanged and still
+decodes: `crates/slicer-ir/tests/region_map_versioned_decode_tdd.rs` reads the
+bytes through `LegacyRegionMapIR` / `LegacyResolvedConfig` — which keep
+`filament_density: Vec<f64>` — and lifts `first().copied()` into the scalar
+before stamping `CURRENT_REGION_MAP_IR_SCHEMA_VERSION`. The fixture's own
+`schema_version` stays 3.0.0; the in-memory map always reports the current
+version. Round-tripping the current layout preserves `Some(1.27)` and `None`
+(`current_layout_roundtrip_preserves_scalar_filament_density`).
 
 `RegionMapIR`, `RegionKey`, `RegionPlan`, `ModuleInvocation`, and `ConfigId` are
 defined in `crates/slicer-ir/src/slice_ir.rs`. `RegionMapIR.configs` is the
@@ -839,7 +864,8 @@ Packet 10 adds map content in existing `ResolvedConfig.extensions` values in
 `RegionMapIR.configs` and `RegionPlan.paint_overrides`; it does not add a struct
 field or change the persisted 3.0.0 layout. The independent pre-change 3.0.0
 Postcard fixture remains an unchanged-layout regression oracle, deserialized
-directly by tests with the existing dev-only Postcard dependency. The unshipped
+directly by tests with the existing dev-only Postcard dependency, and it stays
+byte-identical across the 4.0.0 bump above. The unshipped
 experimental fixed-field 3.1.0 layout and its packet-added production decoder
 are abandoned without authorizing deletion or regeneration of existing
 experimental artifacts and without a reader compatibility promise. This

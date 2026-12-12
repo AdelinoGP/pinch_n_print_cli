@@ -305,19 +305,17 @@ pub fn drive(case: &Case, producer: Producer, layer: u32) -> DecodedArm {
             let mut ctx =
                 HostExecutionContextBuilder::new("lightning-portability", 0.0, 100.0).build();
             let cfg = ctx
-                .push_config_view(ConfigViewData {
-                    fields: HashMap::from([
-                        ("probe_input_json".into(), ConfigValueStorage::Str(input)),
-                        (
-                            "probe_output".into(),
-                            ConfigValueStorage::Str("planned".into()),
-                        ),
-                        (
-                            "probe_layer_index".into(),
-                            ConfigValueStorage::Int(i64::from(layer)),
-                        ),
-                    ]),
-                })
+                .push_config_view(ConfigViewData::new(HashMap::from([
+                    ("probe_input_json".into(), ConfigValueStorage::Str(input)),
+                    (
+                        "probe_output".into(),
+                        ConfigValueStorage::Str("planned".into()),
+                    ),
+                    (
+                        "probe_layer_index".into(),
+                        ConfigValueStorage::Int(i64::from(layer)),
+                    ),
+                ])))
                 .unwrap();
             let out = ctx.push_infill_output_builder().unwrap();
             let paint = ctx

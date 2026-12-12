@@ -2333,3 +2333,250 @@ fn malformed_print_sequence_is_a_config_error() {
         other => panic!("expected GCodeEmitError::Config, got {other:?}"),
     }
 }
+
+// ============================================================================
+// ADR-0075: per-tool filament diameter drives the E axis
+// ============================================================================
+
+/// AC-7 (ADR-0075): `emit_from_reconciled_layers` converts each move's
+/// extruded volume to filament length using the **active tool's**
+/// `filament_diameter` (canonical `Extruder::filament_diameter`,
+/// `Extruder.cpp`). Two tools feeding equal-length, equal-width paths must
+/// therefore produce E deltas in the ratio `(1.75 / 2.85)²` — the inverse
+/// ratio of their cross-sections — where a single global diameter would have
+/// produced identical deltas.
+#[test]
+fn per_tool_filament_diameter_drives_e_axis() {
+    use std::collections::BTreeMap;
+
+    // Extrusion length of the second point of each two-point entity. Both
+    // entities are 10 mm long, same layer, same width, same flow, so only the
+    // filament cross-section can make their E deltas differ.
+    fn emitted_e(diameters: [(u32, f32); 2]) -> (f32, f32) {
+        let tool_configs: BTreeMap<u32, ResolvedConfig> = diameters
+            .into_iter()
+            .map(|(tool, filament_diameter)| {
+                (
+                    tool,
+                    ResolvedConfig {
+                        filament_diameter,
+                        ..ResolvedConfig::default()
+                    },
+                )
+            })
+            .collect();
+        let emitter =
+            DefaultGCodeEmitter::new("1.0.0-test".to_string()).with_tool_configs(tool_configs);
+
+        let tool_zero = print_entity_fixture_with_id(
+            vec![
+                point3_with_width(0.0, 0.0, 0.2),
+                point3_with_width(10.0, 0.0, 0.2),
+            ],
+            ExtrusionRole::OuterWall,
+            1,
+        );
+        let tool_one = print_entity_fixture_with_id(
+            vec![
+                point3_with_width(0.0, 5.0, 0.2),
+                point3_with_width(10.0, 5.0, 0.2),
+            ],
+            ExtrusionRole::OuterWall,
+            2,
+        );
+        let mut layer = layer_collection_fixture(0, 0.2);
+        layer.ordered_entities = vec![tool_zero, tool_one];
+        layer.tool_changes = vec![ToolChange {
+            after_entity_index: 0,
+            from_tool: 0,
+            to_tool: 1,
+        }];
+
+        let gcode_ir = emitter
+            .emit_gcode(&[layer])
+            .expect("a two-tool fixture must emit");
+        // The per-move `e` is the absolute E position, so the accumulated
+        // per-tool totals are what isolate each tool's own E deltas.
+        let used = &gcode_ir.metadata.filament_used_mm;
+        assert_eq!(
+            used.len(),
+            2,
+            "the fixture must feed both tools, got {used:?}"
+        );
+        assert!(
+            used.iter().all(|millimetres| *millimetres > 0.0),
+            "each tool must extrude, got {used:?}"
+        );
+        (used[0], used[1])
+    }
+
+    // Control: equal diameters must produce equal E for equal geometry.
+    let (control_zero, control_one) = emitted_e([(0, 1.75), (1, 1.75)]);
+    assert!(
+        (control_zero - control_one).abs() <= f32::EPSILON,
+        "equal filament diameters must produce equal E deltas, got {control_zero} vs {control_one}"
+    );
+
+    // A 2.85 mm filament has a (2.85/1.75)² larger cross-section, so it needs
+    // proportionally less E for the same extruded volume.
+    let (thin, thick) = emitted_e([(0, 1.75), (1, 2.85)]);
+    assert!(thin > 0.0 && thick > 0.0, "both tools must extrude");
+    let ratio = thick / thin;
+    let expected = (1.75_f32 / 2.85).powi(2);
+    assert!(
+        (ratio - expected).abs() <= 1.0e-5,
+        "tool 1 (2.85 mm) must emit (1.75/2.85)² of tool 0's (1.75 mm) E: expected {expected}, got {ratio} ({thick} / {thin})"
+    );
+}
+
+// ============================================================================
+// ADR-0075: per-tool filament density drives the weight statistics
+// ============================================================================
+
+/// Every `; filament used [...]` comment the emitter appended, in stream order.
+fn filament_stat_lines(gcode_ir: &GCodeIR) -> Vec<String> {
+    gcode_ir
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            GCodeCommand::Raw { text } if text.starts_with("; filament used [") => {
+                Some(text.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// One outer-wall bead per tool: 1000 mm long, 5 mm wide, 0.2 mm layer height.
+///
+/// The geometry makes the hand computation below exact and two-decimal:
+/// extruded volume = `1000 x 5 x 0.2 = 1000 mm³ = 1 cm³` per tool. Both tools
+/// run 1.75 mm filament over the same path length, so their filament lengths
+/// agree and only the density can separate the gram values.
+fn density_fixture_layer() -> LayerCollectionIR {
+    let point = |x: f32, y: f32| Point3WithWidth {
+        x,
+        y,
+        z: 0.2,
+        width: 5.0,
+        flow_factor: 1.0,
+        ..Point3WithWidth::default()
+    };
+    let tool_zero = print_entity_fixture_with_id(
+        vec![point(0.0, 0.0), point(1000.0, 0.0)],
+        ExtrusionRole::OuterWall,
+        1,
+    );
+    let tool_one = print_entity_fixture_with_id(
+        vec![point(0.0, 10.0), point(1000.0, 10.0)],
+        ExtrusionRole::OuterWall,
+        2,
+    );
+    let mut layer = layer_collection_fixture(0, 0.2);
+    layer.ordered_entities = vec![tool_zero, tool_one];
+    layer.tool_changes = vec![ToolChange {
+        after_entity_index: 0,
+        from_tool: 0,
+        to_tool: 1,
+    }];
+    layer
+}
+
+/// The two-tool fixture: Global density 1.24 g/cm³, tool 1's filament
+/// 1.27 g/cm³, both 1.75 mm. `configured = false` leaves both tiers unset.
+fn density_emitter(configured: bool) -> DefaultGCodeEmitter {
+    use std::collections::BTreeMap;
+
+    let (global_density, tool_one_density) = if configured {
+        (Some(1.24), Some(1.27))
+    } else {
+        (None, None)
+    };
+    let tool_configs: BTreeMap<u32, ResolvedConfig> = BTreeMap::from([
+        (
+            0,
+            ResolvedConfig {
+                filament_diameter: 1.75,
+                ..ResolvedConfig::default()
+            },
+        ),
+        (
+            1,
+            ResolvedConfig {
+                filament_diameter: 1.75,
+                filament_density: tool_one_density,
+                ..ResolvedConfig::default()
+            },
+        ),
+    ]);
+    DefaultGCodeEmitter::new("1.0.0-test".to_string())
+        .with_resolved_config(ResolvedConfig {
+            filament_diameter: 1.75,
+            filament_density: global_density,
+            ..ResolvedConfig::default()
+        })
+        .with_tool_configs(tool_configs)
+}
+
+/// AC-5 (ADR-0075): the export statistics price **each tool with its own**
+/// `filament_density`, so tool 0 keeps the print-wide 1.24 g/cm³ and tool 1 uses
+/// its 1.27 g/cm³ override.
+///
+/// Hand-computed expectation from canonical
+/// `DoExport::update_print_stats_and_format_filament_stats` (`GCode.cpp`):
+/// `grams = filament_length_mm x PI x (d/2)² / 1000 x density` with `d` in mm,
+/// and `filament_length_mm = extruded_volume_mm3 / (PI x (d/2)²)`, so the
+/// cross-section cancels and `grams = volume_mm3 / 1000 x density`. The fixture
+/// extrudes `1000 mm³ = 1 cm³` per tool, so the weights are 1.24 g and 1.27 g —
+/// both distinguishing the per-tool read from a single-density price
+/// (`1.24, 1.24`) and from the wrong tool's density (`1.27, 1.27`).
+#[test]
+fn per_tool_filament_density_drives_the_weight_statistics() {
+    let gcode_ir = density_emitter(true)
+        .emit_gcode(&[density_fixture_layer()])
+        .expect("a two-tool density fixture must emit");
+
+    assert_eq!(
+        gcode_ir.metadata.filament_used_mm.len(),
+        2,
+        "the fixture must extrude on both tools, got {:?}",
+        gcode_ir.metadata.filament_used_mm
+    );
+    assert_eq!(
+        filament_stat_lines(&gcode_ir),
+        vec![
+            // 1000 mm³ at 1.75 mm filament = 415.75 mm per tool.
+            "; filament used [mm] = 415.75, 415.75".to_string(),
+            // 1000 mm³ per tool / 1000 = 1 cm³, independent of the density.
+            "; filament used [cm3] = 1.00, 1.00".to_string(),
+            "; filament used [g] = 1.24, 1.27".to_string(),
+        ],
+        "each tool must be priced with its own density"
+    );
+}
+
+/// AC-5 (ADR-0075): with no `filament_density` on either tier the emitter omits
+/// the `filament used [g]` line entirely — never a zero-gram line, never a
+/// fabricated default density — while the volume statistics stay.
+#[test]
+fn unconfigured_filament_density_omits_the_weight_line() {
+    let gcode_ir = density_emitter(false)
+        .emit_gcode(&[density_fixture_layer()])
+        .expect("a density-free fixture must still emit");
+    let lines = filament_stat_lines(&gcode_ir);
+
+    assert!(
+        lines
+            .iter()
+            .all(|line| !line.starts_with("; filament used [g]")),
+        "the weight line must be absent without a configured density, got {lines:?}"
+    );
+    assert_eq!(
+        lines,
+        vec![
+            "; filament used [mm] = 415.75, 415.75".to_string(),
+            "; filament used [cm3] = 1.00, 1.00".to_string(),
+        ],
+        "the length and volume statistics stay when only the density is unset"
+    );
+}

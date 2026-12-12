@@ -990,7 +990,7 @@ pub fn consume_in_print(
     }
     let config = ctx
         .ordinary
-        .push_config_view(host::ConfigViewData { fields })?;
+        .push_config_view(host::ConfigViewData::new(fields))?;
     let mut store = Store::new(engine, ctx);
     let result = match family {
         PilotFamily::Infill => {

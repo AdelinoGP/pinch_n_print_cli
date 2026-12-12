@@ -139,6 +139,7 @@ fn support_layer_dispatch_joins_plan_identity() {
         region_map: Some(&region_map),
         support_plan: Some(&support_plan),
         perimeters: &[],
+        scoped_config: None,
     })
     .expect("support selection index");
     // exhaustive: no Default impl for LayerStageInput; dispatch input fixture pins every projected borrow

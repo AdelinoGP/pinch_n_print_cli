@@ -33,6 +33,19 @@ impl PostpassModule for SdkPostpassTextModule {
         // 2. The ConfigView carries every declared key as typed values.
         //    Read one with a default so the test can assert that the
         //    config pathway really reached this trait body.
+        // 3. ADR-0075 (AC-9): a per-tool child view survives the WIT
+        //    boundary. The macro's `__slicer_adapt_config` hydrates
+        //    `tool_views` by looping `host::tool_count()` and calling
+        //    `config-view.for-tool(i)`, so reaching tool 1 here exercises
+        //    the real component path: `host-services.tool-count`, the WIT
+        //    `for-tool` call, the flat child adaptation, and the guest-side
+        //    `slicer_ir::ConfigView::for_tool` that a module author writes.
+        if let Some(tool_one) = config.for_tool(1) {
+            if let Some(tool_prefix) = tool_one.get_string("postpass_text_prefix") {
+                return Ok(format!("{tool_prefix}{gcode_text}"));
+            }
+        }
+
         let prefix = config
             .get_string("postpass_text_prefix")
             .map(|s| s.to_string())

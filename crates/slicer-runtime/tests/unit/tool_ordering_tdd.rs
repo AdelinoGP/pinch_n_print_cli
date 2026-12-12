@@ -136,7 +136,7 @@ fn mixed_tool_layer_emits_deterministic_tool_change_sequence() {
         1,
     );
     seed_slice_ir(&mut blackboard, &plan);
-    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("commit layer selection index");
 
     let engine = Arc::new(WasmEngine::new());
@@ -262,7 +262,7 @@ fn single_tool_layer_emits_no_synthetic_tool_changes() {
         1,
     );
     seed_slice_ir(&mut blackboard, &plan);
-    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("commit layer selection index");
 
     let engine = Arc::new(WasmEngine::new());
@@ -360,7 +360,7 @@ fn canonical_or_single_tool_sequences_emit_no_redundant_tool_changes() {
         1,
     );
     seed_slice_ir(&mut blackboard, &plan);
-    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("commit layer selection index");
 
     let engine = Arc::new(WasmEngine::new());

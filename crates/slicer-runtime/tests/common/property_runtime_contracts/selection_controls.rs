@@ -274,6 +274,7 @@ fn run_pure_stage(
         region_map: Some(&scene.map),
         support_plan: None,
         perimeters: &[],
+        scoped_config: None,
     })
 }
 
@@ -294,7 +295,7 @@ fn prepare_blackboard(scene: &Scene) -> (Blackboard, ExecutionPlan) {
 
 fn run_runtime(scene: &Scene) -> (Blackboard, Result<(), LayerStageError>) {
     let (mut blackboard, plan) = prepare_blackboard(scene);
-    let result = build_and_commit_layer_selection_index(&plan, &mut blackboard);
+    let result = build_and_commit_layer_selection_index(&plan, &mut blackboard, None);
     (blackboard, result)
 }
 
@@ -689,7 +690,7 @@ fn raw_unknown_stage_rejects_at_the_pure_builder() {
 fn duplicate_publication_preserves_the_committed_index() {
     let scene = scene_with(&[chain_a(), reversed_chain_a()]);
     let (mut blackboard, plan) = prepare_blackboard(&scene);
-    build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("the first publication must succeed");
     let original = Arc::clone(
         blackboard
@@ -698,7 +699,7 @@ fn duplicate_publication_preserves_the_committed_index() {
     );
     let first_targets = model_targets(&original, 1);
 
-    let second = build_and_commit_layer_selection_index(&plan, &mut blackboard);
+    let second = build_and_commit_layer_selection_index(&plan, &mut blackboard, None);
     let error = second.expect_err("a second publication must be rejected by the write-once seam");
     match error {
         LayerStageError::FatalModule {

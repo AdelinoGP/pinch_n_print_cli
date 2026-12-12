@@ -437,6 +437,7 @@ fn is_indexed_module_stage(stage_id: &StageId) -> bool {
 pub fn build_and_commit_layer_selection_index(
     plan: &ExecutionPlan,
     blackboard: &mut Blackboard,
+    scoped_config: Option<&slicer_wasm_host::selection::ScopedConfigSources>,
 ) -> Result<(), slicer_ir::LayerStageError> {
     use slicer_wasm_host::selection::{
         build_layer_selection_index, LayerSelectionIndexInput, LayerSelectionModuleInput, STAGES,
@@ -475,6 +476,7 @@ pub fn build_and_commit_layer_selection_index(
         // Blackboard has no committed whole-print perimeter product; arena
         // perimeters arrive later and use build-time source-key authority.
         perimeters: &[],
+        scoped_config,
     })
     .map_err(|failure| slicer_ir::LayerStageError::FatalModule {
         stage_id: failure.stage_id,
@@ -4390,7 +4392,7 @@ mod tests {
         let mut raw_config = std::collections::HashMap::new();
         raw_config.insert("support_filament", slicer_ir::ConfigValue::Int(2));
         raw_config.insert("support_interface_filament", slicer_ir::ConfigValue::Int(3));
-        let support_tools = crate::run::parse_support_tool_selection(&raw_config);
+        let support_tools = crate::run::parse_support_tool_selection(&raw_config, 1);
 
         let entities = super::assemble_ordered_entities_with_support_identities(
             0,
@@ -4528,7 +4530,7 @@ mod tests {
             "support_interface_filament".to_string(),
             slicer_ir::ConfigValue::Int(2),
         );
-        let gated = crate::run::parse_support_tool_selection(&colliding);
+        let gated = crate::run::parse_support_tool_selection(&colliding, 2);
         let entities = super::assemble_ordered_entities_with_support_identities(
             0,
             false,
@@ -4553,7 +4555,7 @@ mod tests {
             "support_interface_not_for_body".to_string(),
             slicer_ir::ConfigValue::Bool(false),
         );
-        let ungated = crate::run::parse_support_tool_selection(&colliding);
+        let ungated = crate::run::parse_support_tool_selection(&colliding, 2);
         let entities = super::assemble_ordered_entities_with_support_identities(
             0,
             false,

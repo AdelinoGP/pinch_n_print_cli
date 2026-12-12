@@ -181,6 +181,7 @@ fn selection_index(
         region_map: map,
         support_plan: plan,
         perimeters: &[],
+        scoped_config: None,
     })
     .expect("public whole-print selection construction")
 }

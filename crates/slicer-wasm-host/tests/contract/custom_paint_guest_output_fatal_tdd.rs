@@ -199,6 +199,7 @@ fn run_layer(
         region_map: Some(&map),
         support_plan: None,
         perimeters: perimeter.as_slice(),
+        scoped_config: None,
     })
     .expect("selection index");
     // exhaustive: stage borrow input has no Default

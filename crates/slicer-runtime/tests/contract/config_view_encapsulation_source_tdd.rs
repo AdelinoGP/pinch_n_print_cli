@@ -153,6 +153,7 @@ fn main_production_entry_path_uses_bind_module_config_view() {
             native_entry: None,
         }],
         &default_resolved_config,
+        None,
         Arc::new(Vec::new()),
         Arc::new(HashMap::new()),
         &mut Vec::new(),

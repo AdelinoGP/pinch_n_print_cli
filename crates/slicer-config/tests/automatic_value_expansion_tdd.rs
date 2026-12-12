@@ -189,6 +189,7 @@ fn phase_b_expands_hand_computed_percent_zero_and_minus_one_cases() {
             ..ExpansionContext::default()
         },
         None,
+        None,
     )
     .expect("the literal fixture has every required base");
 
@@ -251,6 +252,7 @@ fn phase_b_expands_hand_computed_percent_zero_and_minus_one_cases() {
             ..ExpansionContext::default()
         },
         None,
+        None,
     )
     .expect("explicit zeros need no auto base");
     let second = explicit.to_config_map();
@@ -299,6 +301,7 @@ fn canonical_vector_base_resolves_at_first_element() {
             ..ExpansionContext::default()
         },
         None,
+        None,
     )
     .expect("a vector-shaped base resolves at its first element");
 
@@ -342,11 +345,12 @@ fn tool_specific_base_wins_for_selected_tool() {
     let context = ExpansionContext {
         nozzle_diameter_mm: 0.4,
         tool_bases: BTreeMap::from([(1, BTreeMap::from([("nozzle_diameter".to_owned(), 0.6)]))]),
+        extruder_bases: BTreeMap::new(),
     };
 
-    expand_automatic_values(&registry, &mut unselected, &context, None)
+    expand_automatic_values(&registry, &mut unselected, &context, None, None)
         .expect("merged base is valid");
-    expand_automatic_values(&registry, &mut selected, &context, Some(1))
+    expand_automatic_values(&registry, &mut selected, &context, Some(1), None)
         .expect("selected tool base is valid");
 
     for (map, expected, label) in [
@@ -371,6 +375,52 @@ fn tool_specific_base_wins_for_selected_tool() {
     assert_float(&selected.to_config_map(), "support_line_width", 0.6);
 }
 
+/// ADR-0075: the physical extruder is a base tier of its own, below the tool
+/// and above the print-wide value. `nozzle_diameter` is declared per extruder,
+/// so `line_width = 0` must expand against the nozzle of the extruder the
+/// selected tool prints on.
+#[test]
+fn extruder_base_sits_between_tool_and_print_wide_base() {
+    let registry = registry_with(&[("nozzle_diameter", "float", None)]);
+    let context = ExpansionContext {
+        nozzle_diameter_mm: 0.4,
+        tool_bases: BTreeMap::from([(2, BTreeMap::from([("nozzle_diameter".to_owned(), 0.8)]))]),
+        extruder_bases: BTreeMap::from([(
+            1,
+            BTreeMap::from([("nozzle_diameter".to_owned(), 0.6)]),
+        )]),
+    };
+
+    // `print_wide` is the merged `nozzle_diameter`, the tier below the extruder.
+    let expand = |tool: Option<u32>, extruder: Option<u32>, print_wide: Option<f64>| {
+        let mut config = ResolvedConfig {
+            line_width: 0.0,
+            ..ResolvedConfig::default()
+        };
+        if let Some(diameter) = print_wide {
+            config
+                .extensions
+                .insert("nozzle_diameter".to_owned(), ConfigValue::Float(diameter));
+        }
+        expand_automatic_values(&registry, &mut config, &context, tool, extruder)
+            .expect("every fixture nozzle is positive and finite");
+        config.to_config_map()
+    };
+
+    // Extruder 1 outranks the print-wide 0.5.
+    assert_float(&expand(None, Some(1), Some(0.5)), "line_width", 1.125 * 0.6);
+    // The selected tool outranks the extruder it rides on.
+    assert_float(
+        &expand(Some(2), Some(1), Some(0.5)),
+        "line_width",
+        1.125 * 0.8,
+    );
+    // An extruder with no base of its own falls through to the print-wide value.
+    assert_float(&expand(None, Some(0), Some(0.5)), "line_width", 1.125 * 0.5);
+    // ... and with neither, to the hardware default.
+    assert_float(&expand(None, Some(0), None), "line_width", 1.125 * 0.4);
+}
+
 #[test]
 fn unknown_base_key_is_rejected_without_partial_mutation() {
     let registry = registry_with(&[
@@ -390,6 +440,7 @@ fn unknown_base_key_is_rejected_without_partial_mutation() {
             nozzle_diameter_mm: 0.4,
             ..ExpansionContext::default()
         },
+        None,
         None,
     )
     .expect_err("an absent merged base must reject the whole expansion");
@@ -429,9 +480,14 @@ fn missing_auto_base_is_rejected() {
         config.extensions.insert(key.to_owned(), value);
         let original = config.clone();
 
-        let error =
-            expand_automatic_values(&registry, &mut config, &ExpansionContext::default(), None)
-                .expect_err("a bottom sentinel requires its corresponding top value");
+        let error = expand_automatic_values(
+            &registry,
+            &mut config,
+            &ExpansionContext::default(),
+            None,
+            None,
+        )
+        .expect_err("a bottom sentinel requires its corresponding top value");
 
         assert_eq!(
             error,
@@ -461,6 +517,7 @@ fn zero_nozzle_rejects_required_width_expansion_without_nan() {
                 nozzle_diameter_mm: invalid_nozzle,
                 ..ExpansionContext::default()
             },
+            None,
             None,
         )
         .expect_err("a required nozzle base must be positive and finite");
@@ -980,6 +1037,7 @@ fn registry_negative_sentinel_census_has_no_unowned_phase_c_candidate() {
             &mut config,
             &ExpansionContext::default(),
             None,
+            None,
         )
         .expect_err(
             "a classified packet-04 negative sentinel must be claimed by the automatic-value resolver",
@@ -1011,8 +1069,14 @@ fn registry_negative_sentinel_census_has_no_unowned_phase_c_candidate() {
         "synthetic_unowned_negative_sentinel".to_owned(),
         ConfigValue::Float(-1.0),
     );
-    expand_automatic_values(&registry, &mut unowned, &ExpansionContext::default(), None)
-        .expect("an unowned negative value is not an automatic sentinel");
+    expand_automatic_values(
+        &registry,
+        &mut unowned,
+        &ExpansionContext::default(),
+        None,
+        None,
+    )
+    .expect("an unowned negative value is not an automatic sentinel");
     assert_eq!(
         unowned
             .extensions

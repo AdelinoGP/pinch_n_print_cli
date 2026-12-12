@@ -642,6 +642,43 @@ host::log_debug(&format!("Took {} µs", host::now_us() - t0));
 let annotations = region.segment_annotations();  // &HashMap<PaintSemantic, Vec<Vec<Option<PaintValue>>>>
 ```
 
+#### Topology wrappers (ADR-0075)
+
+Three wrapper functions report the print's tool/extruder topology, and all
+three are truthful even for a module that declares no per-filament key:
+
+```rust
+use slicer_sdk::host;
+
+let tools = host::tool_count();                  // >= 1
+let extruders = host::extruder_count();          // >= 1
+let on: Option<u32> = host::extruder_for_tool(1); // None if the print does not model tool 1
+
+// Gate anything multi-extruder on the physical count, not on the command stream.
+let is_multi_extruder = host::extruder_count() > 1;
+```
+
+On `wasm32` these call the `slicer:common/host-services` imports
+(`tool-count`, `extruder-count`, `extruder-for-tool`), so the answer is the
+host's. On native builds there is no guest boundary, so the host installs the
+same answer in a thread-local `ToolTopology` scope:
+
+```rust
+use slicer_sdk::host::{with_tool_topology, ToolTopology};
+
+let emitted = host::with_tool_topology(
+    ToolTopology { tool_count: 2, extruder_count: 2, filament_map: vec![0, 1] },
+    || run_the_module(),
+);
+```
+
+`with_tool_topology` restores the previous scope on return **and on panic**
+(a drop guard), so nested invocations compose. With no scope installed the
+defaults are `tool_count = 1`, `extruder_count = 1`, `filament_map = [0]` — the
+single-extruder machine — which is what a unit test that never installs a scope
+sees. The host installs a scope around every native module invocation, so a
+module never has to ask for it.
+
 #### Host Call Performance Contract (Normative)
 
 - Boundary crossings are not free; modules must avoid per-point host calls in hot loops when batch alternatives exist.
@@ -651,6 +688,60 @@ Recommended budgeting:
 
 - Target host-service call count per module invocation should scale with region count, not vertex count.
 - Module benchmarks should report boundary-crossing counts alongside elapsed time.
+
+#### `ConfigView` Accessors
+
+A module sees only the keys its own `[config.schema]` declares. Every accessor
+below enforces that whitelist — a key the module does not declare is
+indistinguishable from an absent key, and `require_*` fails closed with a
+`ConfigReadError` naming the key.
+
+Scalar reads return `None` on a missing key or a different type:
+
+| Accessor | Returns |
+|----------|---------|
+| `get_bool` / `get_int` / `get_float` / `get_string` | the scalar, or `None` |
+| `get_float_list` / `get_string_list` | the whole vector, or `None` |
+| `get` | the raw `ConfigValue` |
+| `get_abs_value(key, base)` | `percent` / `float_or_percent` resolved against `base` |
+
+`require_bool` / `require_int` / `require_float` / `require_string` /
+`require_float_list` / `require_string_list` return `Result<_, ConfigReadError>`
+and convert into a fatal `ModuleError`, for keys where absence must abort the
+slice rather than fall back silently.
+
+List reads never apply the first-element envelope the scalar reads use, and
+they reject a mixed/incorrect element type outright rather than dropping
+entries — a truncated vector must not read as the authored one. A vector whose
+declared type is scalar is never visible through them: the registry splits such
+keys into scalar per-index values before dispatch (`vector_scope`, ADR-0075).
+CoStrings list keys are `List` of `String`; numeric lists accept `Int` and
+`Float` elements interchangeably, so `1` and `1.0` both read as `1.0`.
+
+Per-tool and per-extruder tiers arrive as child views, built by the host with
+the same whitelist as the parent:
+
+```rust
+// Values stated for one logical tool / one physical extruder.
+for tool in 0..host::tool_count() {
+    if let Some(view) = config.for_tool(tool) {
+        let density = view.get_float("filament_density");      // None when unauthored
+        let diameter = view.require_float("filament_diameter")?;
+    }
+}
+
+if let Some(view) = config.for_extruder(0) {
+    let nozzle = view.get_float("nozzle_diameter");
+}
+```
+
+`for_tool` / `for_extruder` return `None` for an out-of-range index **or** for
+a child view — a tool view cannot walk to an extruder view and back out to
+another tool, so the tiers stay one level deep. On both the WASM and native
+legs the child views come from the same projection, so the two legs answer
+identically. `config.topology()` exposes the `ConfigTopology` the view was
+projected from (`tool_count`, `extruder_count`, `filament_map`), which a
+`PostPass` module uses because it receives no `LayerSelection`.
 
 #### Config Lookup Complexity
 

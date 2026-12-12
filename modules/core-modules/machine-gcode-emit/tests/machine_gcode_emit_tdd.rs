@@ -1503,11 +1503,33 @@ fn timelapse_survives_suppression_when_the_print_performs_a_toolchange() {
         from: 0,
         to: 1,
     });
-    let output = run(&timelapse_config(Some("corexy")), &commands);
+    let config = timelapse_config(Some("corexy"));
+
+    // ADR-0075 / `DEV-168` clause (c): the arm is the host's extruder count, so
+    // a two-extruder machine opens the gate regardless of `printer_structure`.
+    let output = slicer_sdk::host::with_tool_topology(
+        slicer_sdk::host::ToolTopology {
+            tool_count: 2,
+            extruder_count: 2,
+            filament_map: vec![0, 1],
+        },
+        || run(&config, &commands),
+    );
     assert!(
         raw_texts(&output).contains(&"TIMELAPSE".to_string()),
         "canonical's `is_multi_extruder` arm forces injection regardless of structure; \
-         the port's stand-in for it is the presence of a toolchange in the print"
+         the port reads it from `host-services.extruder-count`"
+    );
+
+    // The same stream on a one-extruder machine keeps the structure
+    // suppression: a toolchange is no longer a stand-in for the machine.
+    let single =
+        slicer_sdk::host::with_tool_topology(slicer_sdk::host::ToolTopology::single(), || {
+            run(&config, &commands)
+        });
+    assert!(
+        !raw_texts(&single).contains(&"TIMELAPSE".to_string()),
+        "a toolchange in the stream is not evidence of a multi-extruder machine"
     );
 }
 
@@ -1672,5 +1694,60 @@ fn manual_filament_change_does_not_skip_filament_end_gcode() {
     assert!(
         !texts.iter().any(|t| *t == "FCHG"),
         "change_filament_gcode must be skipped at the first toolchange; got {texts:?}"
+    );
+}
+
+// ── ADR-0075: `is_multi_extruder` reads the host extruder count ──────────
+
+/// The time-lapse gate is `is_multi_extruder` (canonical
+/// `GCode::process_layer`), which this port now reads from the host
+/// (`host-services.extruder-count`) instead of inferring it from a toolchange in
+/// the stream. Closes `DEV-168` clause (c).
+fn timelapse_gate_run(extruder_count: u32, with_toolchange: bool) -> GcodeOutputBuilder {
+    let mut commands = vec![
+        GCodeCommand::Raw {
+            text: ";LAYER_CHANGE".into(),
+        },
+        GCodeCommand::Raw {
+            text: ";Z:0.2".into(),
+        },
+    ];
+    if with_toolchange {
+        commands.push(GCodeCommand::ToolChange {
+            after_entity_index: 0,
+            from: 0,
+            to: 1,
+        });
+    }
+    let config = [
+        ("printer_structure", ConfigValue::String("corexy".into())),
+        ("time_lapse_gcode", ConfigValue::String("T=2".into())),
+    ];
+    slicer_sdk::host::with_tool_topology(
+        slicer_sdk::host::ToolTopology {
+            tool_count: extruder_count.max(1),
+            extruder_count,
+            filament_map: (0..extruder_count.max(1)).map(|_| 0).collect(),
+        },
+        || run(&config, &commands),
+    )
+}
+
+#[test]
+fn timelapse_gate_reads_extruder_count_not_the_command_stream() {
+    // Two extruders: the gate opens even with no ToolChange in the stream.
+    let two_extruders = timelapse_gate_run(2, false);
+    assert!(
+        raw_texts(&two_extruders).iter().any(|text| text == "T=2"),
+        "a multi-extruder machine injects the time-lapse template; got {:?}",
+        raw_texts(&two_extruders)
+    );
+
+    // One extruder, ToolChange present: the canonical gate still suppresses.
+    let one_extruder = timelapse_gate_run(1, true);
+    assert!(
+        !raw_texts(&one_extruder).iter().any(|text| text == "T=2"),
+        "a single-extruder corexy machine suppresses time-lapse even with a toolchange; got {:?}",
+        raw_texts(&one_extruder)
     );
 }

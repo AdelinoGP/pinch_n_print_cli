@@ -105,7 +105,7 @@ fn same_object_nearest_neighbor_ordering_is_applied_before_path_optimization() {
         1,
     );
     seed_slice_ir(&mut blackboard, &plan);
-    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("commit layer selection index");
 
     // Runner that injects the mock infill IR and delegates PathOptimization to
@@ -378,7 +378,7 @@ fn cross_object_ordering_resequences_entities_by_travel_cost() {
     blackboard
         .commit_region_map(Arc::new(region_map))
         .expect("commit exact painted region map");
-    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("commit layer selection index");
 
     let engine = Arc::new(WasmEngine::new());
@@ -503,7 +503,7 @@ fn bridge_sensitive_entities_are_prioritized_ahead_of_generic_infill() {
         1,
     );
     seed_slice_ir(&mut blackboard, &plan);
-    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("commit layer selection index");
 
     let engine = Arc::new(WasmEngine::new());
@@ -626,7 +626,7 @@ fn path_ordering_is_deterministic_across_repeated_runs() {
             1,
         );
         seed_slice_ir(&mut blackboard, &plan);
-        slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+        slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
             .expect("commit layer selection index");
 
         let engine = Arc::new(WasmEngine::new());
@@ -735,7 +735,7 @@ fn single_or_already_optimal_sequence_is_left_unchanged() {
         1,
     );
     seed_slice_ir(&mut blackboard, &plan);
-    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("commit layer selection index");
 
     let engine = Arc::new(WasmEngine::new());
@@ -849,7 +849,7 @@ fn no_module_proposal_leaves_raw_assembled_order() {
         1,
     );
     seed_slice_ir(&mut blackboard, &plan);
-    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("commit layer selection index");
 
     // Stub runner: injects infill, returns Success for PathOptimization

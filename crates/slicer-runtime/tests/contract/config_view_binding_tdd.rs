@@ -450,6 +450,7 @@ fn build_live_execution_plan_never_exposes_undeclared_keys_to_compiled_modules()
         ],
         vec![live_binding(&m1), live_binding(&m2), live_binding(&m3)],
         &resolved_source(),
+        None,
         Arc::new(Vec::new()),
         Arc::new(std::collections::HashMap::<RegionKey, RegionPlan>::new()),
         &mut diagnostics,

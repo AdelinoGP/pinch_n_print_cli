@@ -266,6 +266,7 @@ fn run(module: &CompiledModuleLive<'_>, slice: &SliceIR, map: &RegionMapIR) -> I
         region_map: Some(map),
         support_plan: None,
         perimeters: &[],
+        scoped_config: None,
     })
     .expect("variant delivery selection index");
     // exhaustive: selection runner boundary has no Default; all inputs explicit
@@ -549,6 +550,7 @@ fn missing_exact_model_config_rejects_before_invocation() {
             region_map,
             support_plan: None,
             perimeters: &[],
+            scoped_config: None,
         })
     };
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))

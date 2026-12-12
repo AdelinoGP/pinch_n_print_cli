@@ -297,6 +297,7 @@ fn commit_scene() -> (Arc<MeshIR>, Arc<slicer_ir::RegionMapIR>) {
             registry: &registry,
             scoped: &scoped,
             expansion: &expansion,
+            topology: None,
         }),
     )
     .expect("commit_region_mapping_builtin must succeed");
@@ -442,6 +443,7 @@ fn prepass_paint_map_identity_integration() {
         region_map: Some(&map),
         support_plan: None,
         perimeters: &[],
+        scoped_config: None,
     })
     .expect("the committed scene must build a selection index");
 
@@ -502,6 +504,7 @@ fn prepass_paint_map_identity_integration() {
         region_map: Some(&map),
         support_plan: None,
         perimeters: &[],
+        scoped_config: None,
     })
     .expect_err("a reversed chain has no exact map entry");
     assert_eq!(error.stage_id, "Layer::Infill");
@@ -537,6 +540,7 @@ fn prepass_paint_map_identity_integration() {
         region_map: Some(&trimmed),
         support_plan: None,
         perimeters: &[],
+        scoped_config: None,
     })
     .expect_err("a removed combined entry must fail exact lookup");
     assert_eq!(error.stage_id, "Layer::Infill");

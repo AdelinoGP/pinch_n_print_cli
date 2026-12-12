@@ -706,6 +706,9 @@ impl PreparationInputData {
             region_map: Some(&inputs.region_map),
             support_plan: inputs.support_plan.as_deref(),
             perimeters: &[], // Preparation has no committed Layer perimeter product.
+            // Frozen preparation carries no two-tier authority of its own; the
+            // owning invocation already resolved its child views.
+            scoped_config: None,
         })
         .map_err(|error| {
             PreparationFailure::Input(PreparationInputError::SelectionRejected {

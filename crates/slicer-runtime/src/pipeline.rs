@@ -567,6 +567,12 @@ pub(crate) fn run_pipeline_until_preparation(
             LayerExecutionError::Cancelled,
         ));
     }
+    // ADR-0075: the layer selection is built after prepass, but
+    // `expansion_authority` is consumed by prepass, so capture the two-tier
+    // authority it carries here.
+    let scoped_selection = expansion_authority
+        .as_ref()
+        .and_then(|authority| authority.scoped_selection);
     instrumentation.on_phase_start(Phase::PrePass);
     let prepass_audits = crate::prepass::execute_prepass_with_builtins_configured_instr_authority(
         &plan,
@@ -592,23 +598,25 @@ pub(crate) fn run_pipeline_until_preparation(
 
     let preparation_result = (|| -> Result<(), PipelineError> {
         promote_global_layers(&mut plan, &blackboard);
-        build_and_commit_layer_selection_index(&plan, &mut blackboard).map_err(|error| {
-            let slicer_ir::LayerStageError::FatalModule {
-                stage_id,
-                module_id,
-                message,
-            } = error
-            else {
-                unreachable!("selection construction returns only FatalModule errors")
-            };
-            LayerExecutionError::FatalLayer {
-                // Construction fails before the first layer is invoked.
-                layer_index: plan.global_layers.first().map_or(0, |layer| layer.index),
-                stage_id,
-                module_id,
-                message,
-            }
-        })?;
+        build_and_commit_layer_selection_index(&plan, &mut blackboard, scoped_selection).map_err(
+            |error| {
+                let slicer_ir::LayerStageError::FatalModule {
+                    stage_id,
+                    module_id,
+                    message,
+                } = error
+                else {
+                    unreachable!("selection construction returns only FatalModule errors")
+                };
+                LayerExecutionError::FatalLayer {
+                    // Construction fails before the first layer is invoked.
+                    layer_index: plan.global_layers.first().map_or(0, |layer| layer.index),
+                    stage_id,
+                    module_id,
+                    message,
+                }
+            },
+        )?;
 
         if let Some(lifecycle) = lifecycle {
             lifecycle

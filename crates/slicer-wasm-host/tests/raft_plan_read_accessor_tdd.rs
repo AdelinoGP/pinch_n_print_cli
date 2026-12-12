@@ -126,6 +126,7 @@ fn run_wasm_guest(is_raft: bool, support_plan: Option<SupportPlanIR>) -> Vec<Ext
         region_map: Some(&region_map),
         support_plan: support_plan.as_ref(),
         perimeters: &[],
+        scoped_config: None,
     })
     .expect("raft selection index");
     // exhaustive: LayerStageInput has no Default and this test supplies the complete stage input
@@ -320,6 +321,7 @@ fn run_native_entry(
         region_map: Some(&region_map),
         support_plan: support_plan.as_ref(),
         perimeters: &[],
+        scoped_config: None,
     })
     .expect("native raft selection index");
     // exhaustive: LayerStageInput has no Default and this test supplies the complete stage input

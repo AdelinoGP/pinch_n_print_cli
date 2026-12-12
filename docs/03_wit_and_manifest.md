@@ -630,6 +630,22 @@ Two items:
   `get-string` accessors each return `option<…>`, and `keys()` lists the
   visible keys. A module can never see a key it did not declare (see
   "Host-Boundary Access Enforcement" above).
+  - `get-float-list: func(key: string) -> option<list<f64>>` and
+    `get-string-list: func(key: string) -> option<list<string>>` read the whole
+    vector for a list-declared key. They never apply the first-element
+    envelope the scalar readers use, and they fail closed (`none`) on a scalar,
+    an absent key, or a vector with a non-numeric / non-string element, so a
+    caller cannot mistake a truncated list for the authored one. SDK wrappers:
+    `ConfigView::get_float_list` / `require_float_list`,
+    `ConfigView::get_string_list` / `require_string_list`.
+  - `for-tool: func(tool-index: u32) -> option<config-view>` and
+    `for-extruder: func(extruder-index: u32) -> option<config-view>` return the
+    per-logical-tool / per-physical-extruder child view (ADR-0075). A child is
+    projected through the **same** manifest `[config.schema]` whitelist as its
+    parent, so asking for a tool never widens what the module may read. A child
+    is flat: calling `for-tool` or `for-extruder` on it returns `none`, so a
+    module cannot walk tool → extruder → tool. An out-of-range index is `none`,
+    never a fabricated empty view.
 
 ---
 
@@ -771,6 +787,22 @@ imports live in `crates/slicer-schema/wit/deps/common.wit`, package
     tools/filaments for the current print (minimum 1), so a module can
     range-check an authored per-path tool index before emitting it. SDK
     wrapper: `slicer_sdk::host::tool_count()`.
+    The count is **host-computed** from authored evidence — explicit scope
+    indices, the authored length of per-tool / per-extruder arrays, and the
+    tool indices the model references — so it is truthful even for a module
+    that declares no per-filament key at all. A module no longer has to declare
+    `filament_density` to get a real answer, which is what made the old
+    `derive_tool_count` stand-in unsound.
+  - `extruder-count: func() -> u32` — number of physical extruders (minimum 1),
+    canonical `Print::extruder_count`. Distinct from `tool-count`: several
+    logical tools may share one extruder. SDK wrapper:
+    `slicer_sdk::host::extruder_count()`.
+  - `extruder-for-tool: func(tool-index: u32) -> option<u32>` — the physical
+    extruder printing that logical tool, resolved through the authored
+    `filament_map`. `none` for a tool this print does not model on a
+    multi-extruder machine; on a single-extruder machine every tool maps to
+    extruder 0, matching canonical `Print::get_extruder_id`. SDK wrapper:
+    `slicer_sdk::host::extruder_for_tool()`.
   - `offset-polygons` and `offset-request` carry `arc-tolerance-mm: f32` in
     millimeters; the value is passed through unchanged.
 - `module-errors` — the shared `module-error` record. Every world imports it as
@@ -1386,15 +1418,28 @@ max-ir-schema     = "2.0.0"      # exclusive upper bound
   group    = "Advanced"
   advanced = true
 
-# ── Scope eligibility (per key; ADR-0069) ─────────────────────────────────────
+# ── Scope eligibility (per key; ADR-0069, widened by ADR-0075) ────────────────
 # A key's scope eligibility is declared per field, on the key's own
 # `[config.schema.<key>]` entry, via `denied_scopes` (see "Config Field Types
 # Reference" below). Absent `denied_scopes` means the key may be stated at
 # every scope: `global`, `object`, `layer_range`, `modifier`, `paint_semantic`,
-# `tool`. There is no per-module override allow list. Illustrative entry:
+# `extruder`, `tool`. There is no per-module override allow list. Illustrative entry:
 #   [config.schema.some_machine_key]
 #   type          = "float"
-#   denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+#   denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+# ── Array explosion axis (per key; ADR-0075) ─────────────────────────────────
+# `vector_scope` declares which Orca per-index array a scalar key's values
+# belong to: absent or "none" (not a per-index vector — the key keeps its own
+# decoding, e.g. the stride-2 `machine_max_*` MachineLimitPair pairs),
+# "tool" (array index i becomes `tool_config:<i>:<key>`) or "extruder"
+# (array index i becomes `extruder_config:<i>:<key>`). A `-list` field must
+# leave it `none`. Two declarers that disagree on a key's `vector_scope` fail
+# registry assembly with `RegistryLoadError::VectorScopeDisagreement`.
+# Illustrative entry:
+#   [config.schema.nozzle_diameter]
+#   type         = "float"
+#   vector_scope = "extruder"
 
 # ── Region-split semantics declaration (Normative — Packet 92) ─────────────
 # Each [[region_split]] entry declares one paint semantic this module wants
@@ -1850,11 +1895,38 @@ Override precedence (lowest → highest):
 global < object_config:<id>:<key> < paint_config:<semantic>:<key>
 ```
 
+Per-extruder and per-tool overrides sit above both of these; see § "Per-extruder and per-tool config namespaces (ADR-0075)" below for the full precedence chain.
+
 The audit trail for applied paint overrides surfaces in `RegionMapIR.paint_overrides` (see `02_ir_schemas.md` § "IR 4 — RegionMapIR").
 
 ### Per-object config overrides (packet 35a)
 
 Per-object overrides use the namespace `object_config:<id>:<key>`. These flow through `RegionPlan.config: ResolvedConfig` and are stamped on every `RegionPlan` and `ActiveRegion` during the resolved-config builder stage added in packet 35a. The propagation path is: CLI JSON → per-object overlay → `ResolvedConfig` stamped per-region. See `02_ir_schemas.md` § "`ResolvedConfig`" for that type's contract, and its § "IR 4 — RegionMapIR" for `RegionMapIR.entries[*].config`.
+
+### Per-extruder and per-tool config namespaces (ADR-0075)
+
+Two additional config namespaces name a machine axis rather than a region:
+
+- `extruder_config:<u32>:<key>` — a value stated for one **physical extruder**. Decoded by `decode_wire_key` into `ConfigScope::Extruder(<u32>)`.
+- `tool_config:<u32>:<key>` — a value stated for one **logical tool** (filament). Decoded into `ConfigScope::Tool(<u32>)`.
+
+Both indices are **0-based**. Both are denied on keys whose `denied_scopes` lists the corresponding scope, and a malformed key (a non-numeric index, a missing `<key>` segment) fails ingestion with `ConfigIngestionError::MalformedScopeKey`. A whole-print-only key stated as `extruder_config:0:<key>` fails resolution with `ResolutionError::ScopeDenied`.
+
+**Full scope precedence** (lowest → highest), composed by `resolve_scope_stack`:
+
+```text
+Global < Object < LayerRange < Modifier < PaintSemantic < Extruder(e) < Tool(f)
+```
+
+`Extruder(e)` is selected through the resolved `filament_map`: for tool `f`, `e = filament_map(f)`.
+
+**Where the namespaces come from.** Canonical OrcaSlicer writes per-tool and per-extruder values as JSON arrays on a scalar key (`filament_density = ["1.24", "1.27"]`). A module declares the axis on the key with `vector_scope = "tool" | "extruder"`, and `ConfigIngestor::tolerant` explodes the array: element `0` writes to `Global` only (so object/modifier/paint overrides on tool or extruder `0` keep winning), and elements `1..N` write to `Tool(1..N)` / `Extruder(1..N)`. An explicit `tool_config:` / `extruder_config:` statement for the same key and index wins over the array element. `[]` emits an `IngestionWarning` and leaves the key unset — never a fabricated `0`. Keys with `vector_scope = "none"` keep their own decoding; the `machine_max_*` stride-2 `MachineLimitPair` pairs are unchanged. Strict `ConfigIngestor::new` (per-object / modifier deltas) rejects an array on a scalar key with `ConfigIngestionError::TypeMismatch`, because the explosion is a whole-print load-time concern.
+
+**`filament_map`.** The map itself is an Orca `int-list` authored 1-based (`["1", "1", "2"]`) and converted at resolution to 0-based tool → extruder indices (`[0, 0, 1]`). Unauthored, it defaults from the topology: with `extruder_count == 1` every tool maps to extruder 0, and with `extruder_count > 1` and `tool_count <= extruder_count` tool `f` maps 1:1 to extruder `f`. An entry that is `0` or above `extruder_count` in 1-based input fails with `ResolutionError::InvalidFilamentMap`; an unauthored map with `tool_count > extruder_count > 1` fails with `ResolutionError::UnmappedMultiExtruderTools`.
+
+**Consumers.** Modules read the tiers through `config-view.for-tool` / `for-extruder` (schema-whitelisted, see § `deps/config.wit`) and the topology through `host-services.tool-count` / `extruder-count` / `extruder-for-tool` (see § `host-api.wit`). An unpainted object can be placed on a tool with `extensions["extruder"] = <n>`, which selects `Extruder(filament_map(n))` and `Tool(n)` exactly as a painted region does.
+
+**Third-party manifest compatibility.** `denied_scopes` gained `extruder` in ADR-0075, so a manifest that still carries the pre-ADR-0075 five-scope list (`["object", "layer_range", "modifier", "paint_semantic", "tool"]`) **leaves that key statable per extruder** — the deny list is per scope, and a scope that is not denied is allowed. Worse, a third-party field with `selector = true` and that older list now **fails to load** with `RegistryLoadError::SelectorStatablePerRegion`, because selector keys must be denied at every per-region scope and `extruder` is one. Only the selector case is loud. The statable-per-extruder case loads silently and simply accepts an `extruder_config:` statement the key was never meant to take, so nothing warns the author; the fix for both is the same one-line edit — add `"extruder"` to every deny list that contains `"tool"`.
 
 ### Machine start / end G-code emission (packet 59)
 
@@ -2241,7 +2313,8 @@ set is listed by `slicer_schema::VALID_CONFIG_TYPES`.
 | `advanced` | bool            | Hidden by default; revealed only in advanced view.               |
 | `selector` | bool           | Marks a key used to select a module or execution path; selector keys must be unavailable at narrower per-region scopes. |
 | `base_key` | string          | Absolute config key used as the base for `percent` and `float_or_percent` values. |
-| `denied_scopes` | array of strings | The key's scope eligibility, as a per-key **deny list** (ADR-0069): scopes where the key **cannot** be stated. Statable scopes are `global`, `object`, `layer_range`, `modifier`, `paint_semantic`, and `tool`; an absent (or empty) `denied_scopes` means the key may be stated at every scope (`global`, `object`, `layer_range`, `modifier`, `paint_semantic`, `tool`). This is the sole per-key scope-eligibility mechanism for both host and module-declared keys. A statement at a denied scope is rejected loudly at resolution (`ResolutionError::ScopeDenied`, see `docs/04_host_scheduler.md`). |
+| `denied_scopes` | array of strings | The key's scope eligibility, as a per-key **deny list** (ADR-0069): scopes where the key **cannot** be stated. Statable scopes are `global`, `object`, `layer_range`, `modifier`, `paint_semantic`, `extruder`, and `tool`; an absent (or empty) `denied_scopes` means the key may be stated at every scope (`global`, `object`, `layer_range`, `modifier`, `paint_semantic`, `extruder`, `tool`). This is the sole per-key scope-eligibility mechanism for both host and module-declared keys. A statement at a denied scope is rejected loudly at resolution (`ResolutionError::ScopeDenied`, see `docs/04_host_scheduler.md`). Every unknown scope string is rejected at manifest load. `extruder` joined the vocabulary in ADR-0075; see "Per-extruder and per-tool config namespaces (ADR-0075)" for what that costs an un-updated third-party manifest. |
+| `vector_scope` | string | The key's Orca array explosion axis (ADR-0075): `"none"` (or absent) means the key is not a per-index vector, `"tool"` means element `i` of an authored `["…", …]` belongs to `tool_config:<i>:<key>`, and `"extruder"` means it belongs to `extruder_config:<i>:<key>`. Required to be `none` on `-list` field types. Reconciled across declarers; disagreement is fatal (`RegistryLoadError::VectorScopeDisagreement`). See "Per-extruder and per-tool config namespaces (ADR-0075)". |
 | `tags`    | array of strings | UI taxonomy tags for sub-tab filtering and search (free-form). Emitted as `[]` when absent. |
 | `config_block` | bool (optional) | Whether the key is emitted in the G-code `CONFIG_BLOCK`. Default `true`: any declaration (host or module manifest) that does not set the flag emits the key whenever the resolved config carries it. A `false` on any declaration wins — reconciliation marks the key `omit_from_config_block` when any host row or declaring module sets it. |
 

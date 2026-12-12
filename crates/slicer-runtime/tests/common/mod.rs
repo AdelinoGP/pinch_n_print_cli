@@ -813,6 +813,7 @@ pub fn selection_for_module(
         support_plan: blackboard.support_plan().map(|a| a.as_ref()),
         // Blackboard exposes no whole-print perimeter product.
         perimeters: staged_perimeter.map(std::slice::from_ref).unwrap_or(&[]),
+        scoped_config: None,
     };
     build_layer_selection_index(input).map_err(|e| slicer_ir::LayerStageError::FatalModule {
         stage_id: e.stage_id,

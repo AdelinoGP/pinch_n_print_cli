@@ -263,3 +263,145 @@ fn now_us_is_monotonic_within_a_thread() {
         "now_us must be non-decreasing: {a},{b},{c}"
     );
 }
+
+// ── ADR-0075: native tool topology scope ────────────────────────────────
+
+/// The native leg answers `tool_count` / `extruder_count` / `extruder_for_tool`
+/// from the installed topology, and restores the previous value on exit.
+#[test]
+fn with_tool_topology_scopes_the_native_topology_accessors() {
+    // No scope installed: the single-tool machine.
+    assert_eq!(host::tool_count(), 1);
+    assert_eq!(host::extruder_count(), 1);
+    assert_eq!(host::extruder_for_tool(0), Some(0));
+
+    let topology = host::ToolTopology {
+        tool_count: 3,
+        extruder_count: 2,
+        filament_map: vec![0, 0, 1],
+    };
+    let seen = host::with_tool_topology(topology.clone(), || {
+        (
+            host::tool_count(),
+            host::extruder_count(),
+            host::extruder_for_tool(2),
+            host::extruder_for_tool(3),
+        )
+    });
+    assert_eq!(seen, (3, 2, Some(1), None));
+
+    // A nested scope shadows, and the outer scope is restored afterwards.
+    host::with_tool_topology(topology, || {
+        let inner = host::with_tool_topology(host::ToolTopology::single(), host::extruder_count);
+        assert_eq!(inner, 1, "the inner scope shadows the outer one");
+        assert_eq!(host::extruder_count(), 2, "the outer scope is restored");
+    });
+    assert_eq!(
+        host::extruder_count(),
+        1,
+        "the scope is gone after the call"
+    );
+}
+
+/// `ConfigView::with_scoped_tiers` projects whitelisted children and carries the
+/// exact topology, and a child is flat.
+#[test]
+fn config_view_scoped_tiers_project_whitelisted_children() {
+    use std::collections::{BTreeMap, HashMap};
+
+    let mut root = HashMap::new();
+    root.insert(
+        "nozzle_diameter".to_string(),
+        slicer_ir::ConfigValue::Float(0.4),
+    );
+    let mut tools: BTreeMap<u32, HashMap<String, slicer_ir::ConfigValue>> = BTreeMap::new();
+    tools.insert(
+        0,
+        HashMap::from([(
+            "nozzle_diameter".to_string(),
+            slicer_ir::ConfigValue::Float(0.4),
+        )]),
+    );
+    tools.insert(
+        1,
+        HashMap::from([
+            (
+                "nozzle_diameter".to_string(),
+                slicer_ir::ConfigValue::Float(0.6),
+            ),
+            ("undeclared".to_string(), slicer_ir::ConfigValue::Float(9.9)),
+        ]),
+    );
+    let tiers = slicer_ir::ScopedConfigTiers {
+        topology: slicer_ir::ConfigTopology {
+            tool_count: 2,
+            extruder_count: 1,
+            filament_map: vec![0, 0],
+        },
+        tools,
+        extruders: BTreeMap::new(),
+    };
+    let view = slicer_ir::ConfigView::from_map(root).with_scoped_tiers(&tiers);
+
+    assert_eq!(
+        view.for_tool(1)
+            .and_then(|child| child.get_float("nozzle_diameter")),
+        Some(0.6)
+    );
+    assert_eq!(
+        view.for_tool(1).and_then(|child| child.get("undeclared")),
+        None,
+        "a child is whitelisted to the parent's declared reads"
+    );
+    assert!(view.for_tool(1).unwrap().for_tool(0).is_none());
+    assert!(view.for_tool(2).is_none(), "out of range is absent");
+    assert_eq!(view.topology().tool_count, 2);
+    assert_eq!(view.topology().extruder_for_tool(1), Some(0));
+}
+
+/// `ConfigView`'s typed list getters read whole vectors and fail closed.
+#[test]
+fn config_view_list_getters_read_whole_vectors() {
+    use std::collections::HashMap;
+
+    let view = slicer_ir::ConfigView::from_map(HashMap::from([
+        (
+            "filament_density".to_string(),
+            slicer_ir::ConfigValue::List(vec![
+                slicer_ir::ConfigValue::Float(1.24),
+                slicer_ir::ConfigValue::Float(1.27),
+            ]),
+        ),
+        (
+            "filament_colour".to_string(),
+            slicer_ir::ConfigValue::List(vec![slicer_ir::ConfigValue::String("#ffffff".into())]),
+        ),
+        (
+            "nozzle_diameter".to_string(),
+            slicer_ir::ConfigValue::Float(0.4),
+        ),
+    ]));
+
+    assert_eq!(
+        view.get_float_list("filament_density"),
+        Some(vec![1.24, 1.27])
+    );
+    assert_eq!(
+        view.require_float_list("filament_density").unwrap(),
+        vec![1.24, 1.27]
+    );
+    assert_eq!(
+        view.get_string_list("filament_colour"),
+        Some(vec!["#ffffff".to_string()])
+    );
+    assert_eq!(
+        view.require_string_list("filament_colour").unwrap(),
+        vec!["#ffffff".to_string()]
+    );
+    // Scalar, absent, and wrong element type all fail closed.
+    assert_eq!(view.get_float_list("nozzle_diameter"), None);
+    assert_eq!(view.get_float_list("absent"), None);
+    assert_eq!(view.get_string_list("filament_density"), None);
+    assert!(view.require_float_list("absent").is_err());
+    assert!(view.require_string_list("nozzle_diameter").is_err());
+}

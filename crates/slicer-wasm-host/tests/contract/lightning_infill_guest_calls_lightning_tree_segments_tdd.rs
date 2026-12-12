@@ -104,6 +104,7 @@ fn lightning_infill_guest_calls_prepared_region_queries() {
         region_map: Some(&region_map),
         support_plan: None,
         perimeters: &[],
+        scoped_config: None,
     })
     .expect("lightning selection index");
     // exhaustive: LayerStageInput has no Default and this test supplies the complete stage input

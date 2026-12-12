@@ -360,8 +360,7 @@ fn variant_grants_cover_native_and_wasm_boundaries() {
             for i in map_order {
                 let config = map.intern_config(ResolvedConfig {
                     sparse_fill_holder: module_id.into(),
-                    // Production derive_tool_count reads this per-tool list.
-                    filament_density: vec![1.24; 3],
+                    filament_density: Some(1.24),
                     fill_authored_coloring: if i == 0 {
                         vec!["claim:sparse-fill".into()]
                     } else {
@@ -382,6 +381,16 @@ fn variant_grants_cover_native_and_wasm_boundaries() {
                     },
                 );
             }
+            // ADR-0075: the three-tool count is host-computed topology, not a
+            // config key the module happens to declare.
+            let scoped = slicer_ir::ScopedConfigTiers {
+                topology: slicer_ir::ConfigTopology {
+                    tool_count: 3,
+                    extruder_count: 1,
+                    filament_map: vec![0, 0, 0],
+                },
+                ..Default::default()
+            };
             // exhaustive: public whole-print constructor receives every product channel.
             let index = build_layer_selection_index(LayerSelectionIndexInput {
                 stage_roster: STAGES,
@@ -391,6 +400,7 @@ fn variant_grants_cover_native_and_wasm_boundaries() {
                 region_map: Some(&map),
                 support_plan: None,
                 perimeters: &[],
+                scoped_config: Some(&scoped),
             })
             .expect("exact-key production selection");
             let selection = index.selection_for(layer.index, module_id).unwrap();

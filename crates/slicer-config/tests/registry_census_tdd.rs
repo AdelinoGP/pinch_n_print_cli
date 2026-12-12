@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use slicer_config::{assemble_registry, HostChannels, ModuleDeclaration};
-use slicer_ir::config_schema::{ConfigFieldEntry, ConfigSchema};
+use slicer_ir::config_schema::{ConfigFieldEntry, ConfigSchema, VectorScope};
 use slicer_ir::resolved_config::{HostKeyMeta, ResolvedConfig, HOST_RUNTIME_KEYS};
 
 struct ParsedManifest {
@@ -245,8 +245,9 @@ fn assembled_real_registry() -> slicer_config::ConfigSchemaRegistry {
 
 #[test]
 fn host_runtime_rows_are_exact() {
-    // 51 pre-existing rows + the five packet-57 sequential-print keys.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 56);
+    // 51 pre-existing rows + the five packet-57 sequential-print keys + the two
+    // ADR-0075 rows (`nozzle_diameter`, `filament_map`) appended at the end.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 58);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -262,6 +263,7 @@ fn host_runtime_rows_are_exact() {
             "layer_range",
             "modifier",
             "paint_semantic",
+            "extruder",
             "tool"
         ]
         .as_slice()
@@ -280,6 +282,7 @@ fn host_runtime_rows_are_exact() {
             "layer_range",
             "modifier",
             "paint_semantic",
+            "extruder",
             "tool"
         ]
         .as_slice()
@@ -311,6 +314,7 @@ fn host_runtime_rows_are_exact() {
             "layer_range",
             "modifier",
             "paint_semantic",
+            "extruder",
             "tool"
         ]
         .as_slice()
@@ -338,6 +342,7 @@ fn host_runtime_rows_are_exact() {
             "layer_range",
             "modifier",
             "paint_semantic",
+            "extruder",
             "tool"
         ]
         .as_slice()
@@ -366,6 +371,7 @@ fn host_runtime_rows_are_exact() {
                 "layer_range",
                 "modifier",
                 "paint_semantic",
+                "extruder",
                 "tool"
             ]
             .as_slice(),
@@ -488,6 +494,9 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "extruder_clearance_radius",
             "extruder_clearance_height_to_rod",
             "extruder_clearance_height_to_lid",
+            // ADR-0075: per-extruder nozzle authority and the slot map.
+            "nozzle_diameter",
+            "filament_map",
         ]
     );
 
@@ -556,6 +565,37 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
     assert_eq!(nozzle_high.meta.max, Some(1500.0));
     assert!(!nozzle_high.selector);
     assert!(nozzle_high.denied_scopes.is_empty());
+
+    let nozzle = &HOST_RUNTIME_KEYS[56];
+    assert_eq!(nozzle.key, "nozzle_diameter");
+    assert_eq!(nozzle.field_type, "float");
+    assert_eq!(nozzle.scope, "printer");
+    assert_eq!(nozzle.default, Some("0.4"));
+    assert_eq!((nozzle.meta.min, nozzle.meta.max), (Some(0.01), Some(2.0)));
+    assert_eq!(nozzle.vector_scope, VectorScope::Extruder);
+    assert_eq!(
+        nozzle.denied_scopes,
+        ["object", "layer_range", "modifier", "paint_semantic"].as_slice()
+    );
+
+    let map = &HOST_RUNTIME_KEYS[57];
+    assert_eq!(map.key, "filament_map");
+    assert_eq!(map.field_type, "int-list");
+    assert_eq!(map.scope, "printer");
+    assert_eq!(map.default, None, "an unauthored map must stay absent");
+    assert_eq!(map.vector_scope, VectorScope::None);
+    assert_eq!(
+        map.denied_scopes,
+        [
+            "object",
+            "layer_range",
+            "modifier",
+            "paint_semantic",
+            "extruder",
+            "tool"
+        ]
+        .as_slice()
+    );
 }
 
 /// Ticket 10 (P2.1) belt rows: all printer-scoped, whole-print-only, carrying
@@ -596,10 +636,11 @@ fn host_runtime_belt_rows_carry_p21_types_scopes_and_defaults() {
                 "layer_range",
                 "modifier",
                 "paint_semantic",
+                "extruder",
                 "tool"
             ]
             .as_slice(),
-            "belt {key} is a machine-frame key and must deny object/layer_range/modifier/paint_semantic/tool"
+            "belt {key} is a machine-frame key and must deny object/layer_range/modifier/paint_semantic/extruder/tool"
         );
     }
 }

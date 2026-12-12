@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, HashSet};
 
 use slicer_core::algos::region_mapping::{
-    execute_region_mapping_inner, execute_region_mapping_with_cap, RegionMappingError,
-    RegionMappingPlanProjection, DEFAULT_REGION_MAP_CAP,
+    execute_region_mapping_inner, execute_region_mapping_with_cap, resolve_region_tool_index,
+    RegionMappingError, RegionMappingPlanProjection, DEFAULT_REGION_MAP_CAP,
 };
 use slicer_ir::{
     is_modifier_namespace_id, ActiveRegion, ConfigValue, FacetPaintData, GlobalLayer,
@@ -1793,4 +1793,674 @@ fn region_mapping_enumerate_chains() {
         .map(|k| k.variant_chain.clone())
         .collect();
     assert_eq!(actual, expected);
+}
+
+// ---- ADR-0075 two-tier tool identity ---------------------------------------
+
+/// Build an unpainted object that names a tool through the object-level
+/// `extruder` host runtime key.
+fn object_naming_tool(object_id: &str, tool: i64) -> ObjectMesh {
+    let mut object = ObjectMesh {
+        id: object_id.to_string(),
+        ..Default::default()
+    };
+    object
+        .config
+        .data
+        .insert("extruder".to_string(), ConfigValue::Int(tool));
+    object
+}
+
+fn two_object_plan() -> LayerPlanIR {
+    let mut plan = LayerPlanIR {
+        schema_version: sv(1, 0, 0),
+        global_layers: Vec::new(),
+        object_participation: Default::default(),
+    };
+    let region = |object_id: &str| ActiveRegion {
+        object_id: object_id.to_string(),
+        region_id: 0,
+        resolved_config: ResolvedConfig::default(),
+        effective_layer_height: 0.2,
+        catchup_z_bottom: 0.0,
+        tool_index: 0,
+        ..Default::default()
+    };
+    plan.global_layers.push(GlobalLayer {
+        index: 0,
+        z: 0.0,
+        active_regions: vec![region("obj_a"), region("obj_b")],
+        has_nonplanar: false,
+        ..Default::default()
+    });
+    plan
+}
+
+fn nozzle_of(config: &ResolvedConfig) -> ConfigValue {
+    config
+        .to_config_map()
+        .get("nozzle_diameter")
+        .cloned()
+        .expect("every resolved target carries the nozzle_diameter host key")
+}
+
+/// AC-6 (ADR-0075): an **unpainted** object that names a tool resolves that
+/// tool's scope exactly as a painted region does, and the physical extruder is
+/// the one `filament_map` names — not the tool index itself.
+#[test]
+fn unpainted_extruder_resolves_tool_scope() {
+    use slicer_config::resolution::resolved_target_key;
+    use slicer_config::{
+        assemble_registry, resolve_scope_stack, resolve_tool_topology, ConfigScope,
+        ExpansionContext, HostChannels, ResolutionTarget, ScopeDelta, ScopedConfig,
+    };
+
+    let plan = two_object_plan();
+    let stage_invocations: Vec<(slicer_ir::StageId, Vec<slicer_ir::ModuleInvocation>)> = vec![];
+    let projection = RegionMappingPlanProjection {
+        stage_invocations: &stage_invocations,
+    };
+    let configs = no_paint_configs();
+    let agg = aggregated(&["material"]);
+
+    // `obj_a` is unpainted and names tool 1 through the object's `extruder`
+    // key. `obj_b` reaches tool 1 through a painted `material` chain instead.
+    let objects = vec![
+        object_naming_tool("obj_a", 1),
+        painted_object("obj_b", &[("material", vec![PaintValue::ToolIndex(1)])]),
+    ];
+
+    let registry = assemble_registry(&[], &HostChannels::from_live())
+        .expect("host registry must assemble")
+        .registry;
+    let scoped = ScopedConfig {
+        deltas: BTreeMap::from([
+            (
+                ConfigScope::Global,
+                ScopeDelta {
+                    values: BTreeMap::from([
+                        ("line_width".to_owned(), ConfigValue::Float(0.45)),
+                        // Extruder 0's nozzle; extruder 1's is the override below.
+                        ("nozzle_diameter".to_owned(), ConfigValue::Float(0.4)),
+                        // Orca's 1-based map: tool 0 → extruder 1, tool 1 →
+                        // extruder 0. Deliberately NOT the identity, so a
+                        // resolver that confuses the two tiers cannot pass.
+                        (
+                            "filament_map".to_owned(),
+                            ConfigValue::List(vec![ConfigValue::Int(2), ConfigValue::Int(1)]),
+                        ),
+                    ]),
+                },
+            ),
+            (
+                ConfigScope::Tool(1),
+                ScopeDelta {
+                    values: BTreeMap::from([("line_width".to_owned(), ConfigValue::Float(0.65))]),
+                },
+            ),
+            (
+                ConfigScope::Extruder(1),
+                ScopeDelta {
+                    values: BTreeMap::from([(
+                        "nozzle_diameter".to_owned(),
+                        ConfigValue::Float(0.6),
+                    )]),
+                },
+            ),
+        ]),
+        ..ScopedConfig::default()
+    };
+    let expansion = ExpansionContext {
+        nozzle_diameter_mm: 0.4,
+        ..ExpansionContext::default()
+    };
+
+    // ADR-0075: the map is 1-based on the wire and 0-based here.
+    let topology = resolve_tool_topology(&scoped, &[1])
+        .expect("every authored map entry names a declared extruder");
+    assert_eq!(topology.tool_count, 2);
+    assert_eq!(topology.extruder_count, 2);
+    assert_eq!(topology.filament_map, vec![1, 0]);
+    assert_eq!(topology.extruder_for_tool(1), Some(0));
+    assert_eq!(topology.extruder_for_tool(0), Some(1));
+
+    let resolve = |object_id: &str, paints: &[String], tool_index: Option<u32>| {
+        resolve_scope_stack(
+            &registry,
+            &scoped,
+            &ResolutionTarget {
+                object_id: object_id.to_owned(),
+                paint_semantics: paints.to_vec(),
+                tool_index,
+                ..ResolutionTarget::default()
+            },
+            &expansion,
+        )
+        .expect("every authored scope in this fixture is admissible")
+    };
+    let material = vec!["material".to_owned()];
+    // Tool 1 prints on extruder 0 (0.4 mm), tool 0 on extruder 1 (0.6 mm).
+    let tool_one = resolve("", &[], Some(1));
+    let tool_zero = resolve("", &[], Some(0));
+    assert_eq!(
+        nozzle_of(&tool_one),
+        ConfigValue::Float(0.4),
+        "filament_map sends tool 1 to extruder 0"
+    );
+    assert_eq!(
+        nozzle_of(&tool_zero),
+        ConfigValue::Float(0.6),
+        "filament_map sends tool 0 to extruder 1"
+    );
+
+    let default_config = ResolvedConfig::default();
+    let resolved_configs = BTreeMap::from([
+        (
+            resolved_target_key("obj_a", &[], &[], Some(1)),
+            tool_one.clone(),
+        ),
+        (
+            resolved_target_key("obj_b", &[], &[], None),
+            resolve("obj_b", &[], None),
+        ),
+        (
+            resolved_target_key("obj_b", &[], &material, Some(1)),
+            resolve("obj_b", &material, Some(1)),
+        ),
+    ]);
+
+    let region_map = execute_region_mapping_inner(
+        &plan,
+        &projection,
+        &configs,
+        &agg,
+        &objects,
+        Some((&resolved_configs, &default_config)),
+        DEFAULT_REGION_MAP_CAP,
+        None,
+    )
+    .expect("region mapping must succeed");
+
+    let key_for = |object_id: &str, chain: Vec<(String, PaintValue)>| RegionKey {
+        global_layer_index: 0,
+        object_id: object_id.to_string(),
+        region_id: 0,
+        variant_chain: chain,
+    };
+
+    // The unpainted object's base region: tool 1 from the object's `extruder`,
+    // extruder 0 from `filament_map`.
+    let unpainted = region_map.config_for(&key_for("obj_a", vec![]));
+    assert_eq!(
+        unpainted.line_width, 0.65,
+        "an unpainted object naming tool 1 must receive tool_config:1 line_width"
+    );
+    assert_eq!(
+        nozzle_of(unpainted),
+        ConfigValue::Float(0.4),
+        "the same region must receive extruder 0's nozzle, not tool 1's own index"
+    );
+
+    // The painted region reaching the same tool resolves the same config, so
+    // the two tool-identity paths cannot disagree.
+    let painted = region_map.config_for(&key_for(
+        "obj_b",
+        vec![("material".to_string(), PaintValue::ToolIndex(1))],
+    ));
+    assert_eq!(
+        painted.line_width, unpainted.line_width,
+        "painted tool 1 and unpainted object tool 1 must resolve identically"
+    );
+    assert_eq!(nozzle_of(painted), nozzle_of(unpainted));
+
+    // An object with no tool reference still inherits the print-wide config.
+    let plain = region_map.config_for(&key_for("obj_b", vec![]));
+    assert_eq!(
+        plain.line_width, 0.45,
+        "a region with no tool identity keeps the global line_width"
+    );
+}
+
+/// ADR-0075 (In-scope): unpainted tool identity is
+/// `("material", ToolIndex(n))` → `extensions["extruder"]` → `0`.
+///
+/// The `0` is not cosmetic. `dispatch::resolve_region_tool_index` and
+/// `LayerSelection::resolve_region_tool_index_with_selection` both default a
+/// region with no authored tool to tool 0, so a region mapper that answered
+/// "no tool" would resolve its own config from the object tier while the
+/// geometry around it was dispatched as tool 0.
+#[test]
+fn unpainted_tool_identity_falls_back_to_tool_zero() {
+    use std::collections::HashMap;
+
+    use slicer_ir::ModifierVolume;
+
+    let object_config: HashMap<String, ConfigValue> = HashMap::new();
+    let modifiers: Vec<ModifierVolume> = Vec::new();
+
+    assert_eq!(
+        resolve_region_tool_index(&[], &object_config, &modifiers),
+        Some(0),
+        "an object that names no tool prints on tool 0, matching dispatch and          LayerSelection"
+    );
+
+    // The paint chain still outranks both fallbacks, and the authored
+    // `extruder` still outranks the `0`.
+    assert_eq!(
+        resolve_region_tool_index(
+            &[("material".to_string(), PaintValue::ToolIndex(2))],
+            &object_config,
+            &modifiers,
+        ),
+        Some(2),
+        "a painted tool wins over the object fallback"
+    );
+    let authored: HashMap<String, ConfigValue> =
+        HashMap::from([("extruder".to_string(), ConfigValue::Int(1))]);
+    assert_eq!(
+        resolve_region_tool_index(&[], &authored, &modifiers),
+        Some(1),
+        "an authored extensions[\"extruder\"] wins over the 0 fallback"
+    );
+}
+
+// ---- ADR-0075 tool-index target lookup -------------------------------------
+
+/// The hand-built target map both tests below share: the tool-less column of
+/// one object, with a distinct `line_width` per paint chain. No `Some(0)` or
+/// `Some(1)` key exists, which is the shape a harness that predates the
+/// two-tier model supplies.
+fn tool_less_targets(
+    fuzzy_line_width: f64,
+    plain_line_width: f64,
+) -> BTreeMap<String, ResolvedConfig> {
+    use slicer_config::resolution::resolved_target_key;
+
+    let fuzzy = vec!["fuzzy_skin".to_owned()];
+    BTreeMap::from([
+        (
+            resolved_target_key("obj_a", &[], &[], None),
+            ResolvedConfig {
+                line_width: plain_line_width,
+                ..ResolvedConfig::default()
+            },
+        ),
+        (
+            resolved_target_key("obj_a", &[], &fuzzy, None),
+            ResolvedConfig {
+                line_width: fuzzy_line_width,
+                ..ResolvedConfig::default()
+            },
+        ),
+    ])
+}
+
+/// Map one fuzzy-skin-painted `obj_a` through the kernel with `targets`.
+fn map_fuzzy_object(targets: &BTreeMap<String, ResolvedConfig>, object: ObjectMesh) -> RegionMapIR {
+    let plan = single_region_plan("obj_a");
+    let stage_invocations: Vec<(slicer_ir::StageId, Vec<slicer_ir::ModuleInvocation>)> = vec![];
+    let projection = RegionMappingPlanProjection {
+        stage_invocations: &stage_invocations,
+    };
+    let default_config = ResolvedConfig::default();
+    execute_region_mapping_inner(
+        &plan,
+        &projection,
+        &no_paint_configs(),
+        &aggregated(&["fuzzy_skin"]),
+        &[object],
+        Some((targets, &default_config)),
+        DEFAULT_REGION_MAP_CAP,
+        None,
+    )
+    .expect("region mapping must succeed")
+}
+
+/// The key of `obj_a`'s fuzzy-skin variant chain at layer 0.
+fn fuzzy_chain_key() -> RegionKey {
+    RegionKey {
+        global_layer_index: 0,
+        object_id: "obj_a".to_string(),
+        region_id: 0,
+        variant_chain: vec![("fuzzy_skin".to_string(), PaintValue::Flag(true))],
+    }
+}
+
+/// ADR-0075 (review fix): a region whose tool index is the **unauthored
+/// default** `0` retries the tool-less target when the map precomputes no
+/// tool-0 entry, so a partial map keeps applying its paint overrides instead of
+/// silently dropping them for the base config.
+///
+/// The fixture holds no `Some(0)` key at all, so without the retry the
+/// fuzzy-skin chain resolves the plain object target (`0.45`) rather than its
+/// own (`0.8`). Production precomputes both columns for every `0..tool_count`
+/// (`resolve_runtime_scopes`), which is why this fallback cannot change a real
+/// slice.
+#[test]
+fn unauthored_tool_retries_the_tool_less_target() {
+    let targets = tool_less_targets(0.8, 0.45);
+    let object = painted_object("obj_a", &[("fuzzy_skin", vec![PaintValue::Flag(true)])]);
+    let region_map = map_fuzzy_object(&targets, object);
+
+    assert_eq!(
+        region_map
+            .config_for(&RegionKey {
+                variant_chain: Vec::new(),
+                ..fuzzy_chain_key()
+            })
+            .line_width,
+        0.45,
+        "the empty chain keeps the plain object target"
+    );
+    assert_eq!(
+        region_map.config_for(&fuzzy_chain_key()).line_width,
+        0.8,
+        "an unauthored tool-0 region must retry the tool-less fuzzy_skin target, \
+         not fall back to the plain object config"
+    );
+}
+
+/// ADR-0075 (review fix): the retry above is restricted to the unauthored
+/// default. A region that **names** a tool — here `extruder = 1` on the object —
+/// must not inherit the tool-less target when the map holds no tool-1 entry,
+/// because that would hide a missing precompute for the tool it asked for.
+///
+/// Same map as [`unauthored_tool_retries_the_tool_less_target`], which pins that
+/// this exact `0.8` fuzzy-skin entry *is* reachable for the unauthored case, so
+/// the `0.45` below cannot pass by the fixture being empty.
+#[test]
+fn authored_tool_never_retries_the_tool_less_target() {
+    let targets = tool_less_targets(0.8, 0.45);
+    let mut object = painted_object("obj_a", &[("fuzzy_skin", vec![PaintValue::Flag(true)])]);
+    object
+        .config
+        .data
+        .insert("extruder".to_string(), ConfigValue::Int(1));
+    let region_map = map_fuzzy_object(&targets, object);
+
+    assert_eq!(
+        region_map.config_for(&fuzzy_chain_key()).line_width,
+        0.45,
+        "an object naming tool 1 with no precomputed tool-1 target falls back to the \
+         object's base config, never to the tool-less fuzzy_skin target"
+    );
+}
+
+// ---- ADR-0075 modifier sub-region tool identity ----------------------------
+
+/// Two-tier scope fixture for the unpainted modifier sub-region tests.
+///
+/// `filament_map = [2, 1]` (Orca 1-based) sends **tool 0 → extruder 1**
+/// (0.6 mm nozzle) and **tool 1 → extruder 0** (0.4 mm nozzle), so the two
+/// tiers disagree on purpose. `line_width` carries a distinct authored value at
+/// every tool tier and at the print default, which makes all three arms of the
+/// tool-identity chain observable: no tool → `0.45`, tool 0 → `0.5`, tool 1 →
+/// `0.65`.
+fn two_tier_scope() -> (
+    slicer_config::ConfigSchemaRegistry,
+    slicer_config::ScopedConfig,
+    slicer_config::ExpansionContext,
+) {
+    use slicer_config::{
+        assemble_registry, ConfigScope, ExpansionContext, HostChannels, ScopeDelta, ScopedConfig,
+    };
+
+    let registry = assemble_registry(&[], &HostChannels::from_live())
+        .expect("host registry must assemble")
+        .registry;
+    let scoped = ScopedConfig {
+        deltas: BTreeMap::from([
+            (
+                ConfigScope::Global,
+                ScopeDelta {
+                    values: BTreeMap::from([
+                        ("line_width".to_owned(), ConfigValue::Float(0.45)),
+                        // Extruder 0's nozzle; extruder 1's is the override below.
+                        ("nozzle_diameter".to_owned(), ConfigValue::Float(0.4)),
+                        (
+                            "filament_map".to_owned(),
+                            ConfigValue::List(vec![ConfigValue::Int(2), ConfigValue::Int(1)]),
+                        ),
+                    ]),
+                },
+            ),
+            (
+                ConfigScope::Tool(0),
+                ScopeDelta {
+                    values: BTreeMap::from([("line_width".to_owned(), ConfigValue::Float(0.5))]),
+                },
+            ),
+            (
+                ConfigScope::Tool(1),
+                ScopeDelta {
+                    values: BTreeMap::from([("line_width".to_owned(), ConfigValue::Float(0.65))]),
+                },
+            ),
+            (
+                ConfigScope::Extruder(1),
+                ScopeDelta {
+                    values: BTreeMap::from([(
+                        "nozzle_diameter".to_owned(),
+                        ConfigValue::Float(0.6),
+                    )]),
+                },
+            ),
+        ]),
+        ..ScopedConfig::default()
+    };
+    let expansion = ExpansionContext {
+        nozzle_diameter_mm: 0.4,
+        ..ExpansionContext::default()
+    };
+    (registry, scoped, expansion)
+}
+
+fn resolve_two_tier_target(
+    registry: &slicer_config::ConfigSchemaRegistry,
+    scoped: &slicer_config::ScopedConfig,
+    expansion: &slicer_config::ExpansionContext,
+    modifier_ids: &[String],
+    tool_index: Option<u32>,
+) -> ResolvedConfig {
+    use slicer_config::{resolve_scope_stack, ResolutionTarget};
+
+    resolve_scope_stack(
+        registry,
+        scoped,
+        &ResolutionTarget {
+            object_id: "obj_a".to_owned(),
+            modifier_ids: modifier_ids.to_vec(),
+            tool_index,
+            ..ResolutionTarget::default()
+        },
+        expansion,
+    )
+    .expect("every authored scope in this fixture is admissible")
+}
+
+/// The host's precomputed target map for one object, in the shape
+/// `resolve_runtime_scopes` builds: every (modifier subset x tool) pair,
+/// including the tool-less `None` column.
+fn two_tier_targets(
+    registry: &slicer_config::ConfigSchemaRegistry,
+    scoped: &slicer_config::ScopedConfig,
+    expansion: &slicer_config::ExpansionContext,
+    modifier_ids: &[String],
+) -> BTreeMap<String, ResolvedConfig> {
+    use slicer_config::resolution::resolved_target_key;
+
+    let empty: Vec<String> = Vec::new();
+    let mut targets = BTreeMap::new();
+    for modifiers in [&empty, modifier_ids] {
+        for tool_index in [None, Some(0), Some(1)] {
+            targets.insert(
+                resolved_target_key("obj_a", modifiers, &[], tool_index),
+                resolve_two_tier_target(registry, scoped, expansion, modifiers, tool_index),
+            );
+        }
+    }
+    targets
+}
+
+/// Map one unpainted object carrying `modifier` through the kernel, returning
+/// the region map plus the modifier's Tier-2 sub-region id at z = 0.5.
+fn map_unpainted_object_with_modifier(
+    object: ObjectMesh,
+    modifier: &slicer_ir::ModifierVolume,
+    targets: &BTreeMap<String, ResolvedConfig>,
+) -> (RegionMapIR, u64) {
+    let mut plan = single_region_plan(&object.id);
+    plan.global_layers[0].z = 0.5;
+    let stage_invocations: Vec<(slicer_ir::StageId, Vec<slicer_ir::ModuleInvocation>)> = vec![];
+    let projection = RegionMappingPlanProjection {
+        stage_invocations: &stage_invocations,
+    };
+    let default_config = ResolvedConfig::default();
+    let region_map = execute_region_mapping_inner(
+        &plan,
+        &projection,
+        &no_paint_configs(),
+        &empty_aggregated(),
+        &[object],
+        Some((targets, &default_config)),
+        DEFAULT_REGION_MAP_CAP,
+        None,
+    )
+    .expect("region mapping must succeed");
+    let footprint = slicer_core::slice_mesh_ex(&modifier.mesh, &[0.5])
+        .into_iter()
+        .next()
+        .expect("the modifier cube must slice at z = 0.5");
+    let sub_id = slicer_ir::modifier_sub_region_id(0, "obj_a", &footprint);
+    (region_map, sub_id)
+}
+
+/// AC-6 (ADR-0075) on the modifier leg: an **unpainted** object naming tool 1
+/// through its authored `extruder` must mint its modifier sub-regions with tool
+/// 1's scope too — tool 1's `line_width` and the nozzle of the extruder
+/// `filament_map` sends tool 1 to.
+///
+/// The sub-region path used to hardcode `tool_index: None`, so it resolved the
+/// tool-less target: the object's tier minus every tool and extruder delta.
+/// The fixture precomputes that tool-less target as well (`two_tier_targets`),
+/// exactly as `resolve_runtime_scopes` does, so restoring `None` cannot pass by
+/// finding the map empty — it resolves `0.45` and the assertions below fail.
+#[test]
+fn unpainted_modifier_sub_region_resolves_object_tool_scope() {
+    let (registry, scoped, expansion) = two_tier_scope();
+
+    // The fixture is discriminating: one distinct `line_width` per tool arm.
+    let no_modifiers: Vec<String> = Vec::new();
+    let target = |tool_index| {
+        resolve_two_tier_target(&registry, &scoped, &expansion, &no_modifiers, tool_index)
+    };
+    assert_eq!(target(None).line_width, 0.45, "print default line_width");
+    assert_eq!(target(Some(0)).line_width, 0.5, "tool 0's line_width");
+    assert_eq!(target(Some(1)).line_width, 0.65, "tool 1's line_width");
+
+    // Parameter modifier covering x 0..10 of the layer; its own delta must
+    // still be stamped onto the sub-region.
+    let modifier = modifier_volume("mod-a", 0.0, 10.0, "support_type", "tree(auto)");
+    let modifier_ids = vec![modifier.id.clone()];
+    let mut object = object_naming_tool("obj_a", 1);
+    object.modifier_volumes = vec![modifier.clone()];
+
+    let targets = two_tier_targets(&registry, &scoped, &expansion, &modifier_ids);
+    let (region_map, sub_id) = map_unpainted_object_with_modifier(object, &modifier, &targets);
+
+    let key_for = |region_id: u64| RegionKey {
+        global_layer_index: 0,
+        object_id: "obj_a".to_string(),
+        region_id,
+        variant_chain: Vec::new(),
+    };
+
+    // The parent region resolves tool 1 (0.65 mm width, extruder 0's nozzle).
+    let base = region_map.config_for(&key_for(0));
+    assert_eq!(
+        base.line_width, 0.65,
+        "the unpainted object's base region must resolve tool 1's line_width"
+    );
+
+    let sub = region_map.config_for(&key_for(sub_id));
+    assert_eq!(
+        sub.line_width, 0.65,
+        "an unpainted modifier sub-region on a tool-1 object must resolve tool 1's line_width, \
+         not the tool-less object tier"
+    );
+    assert_eq!(
+        nozzle_of(sub),
+        ConfigValue::Float(0.4),
+        "tool 1 prints on extruder 0, so the sub-region keeps the 0.4 mm nozzle"
+    );
+    assert_eq!(
+        sub.extensions.get("support_type"),
+        Some(&ConfigValue::String("tree(auto)".to_string())),
+        "the owning modifier's own delta still stamps onto its sub-region; got extensions={:?}",
+        sub.extensions
+    );
+}
+
+/// AC-6 (ADR-0075): when the **modifier** volume authors `extruder`, that value
+/// outranks the object's fallback (`0`) on the modifier sub-region path,
+/// matching the painted-modifier path and `layer_executor`'s
+/// last-writer-wins order.
+///
+/// The object authors no tool, so the object arm of the chain is `Some(0)`:
+/// tool 0 → extruder 1 → the 0.6 mm nozzle. The modifier's `extruder = 1` must
+/// win, giving tool 1's `0.65` width and extruder 0's `0.4` nozzle. All three
+/// candidate targets are precomputed, so the assertion distinguishes the
+/// modifier arm (`0.65` / `0.4`) from the object fallback (`0.5` / `0.6`) and
+/// from the tool-less arm (`0.45`).
+#[test]
+fn unpainted_modifier_authored_extruder_drives_sub_region_tool_scope() {
+    use std::collections::HashMap;
+
+    let (registry, scoped, expansion) = two_tier_scope();
+
+    let no_modifiers: Vec<String> = Vec::new();
+    let object_arm =
+        resolve_two_tier_target(&registry, &scoped, &expansion, &no_modifiers, Some(0));
+    assert_eq!(object_arm.line_width, 0.5, "tool 0's line_width");
+    assert_eq!(
+        nozzle_of(&object_arm),
+        ConfigValue::Float(0.6),
+        "tool 0 prints on extruder 1"
+    );
+
+    let modifier = slicer_ir::ModifierVolume::new(
+        "mod-a".to_string(),
+        modifier_cube_mesh(0.0, 10.0),
+        slicer_ir::ConfigDelta {
+            fields: HashMap::from([("extruder".to_string(), ConfigValue::Int(1))]),
+        },
+        0,
+        slicer_ir::ModifierKind::ParameterModifier,
+    );
+    let modifier_ids = vec![modifier.id.clone()];
+    let mut object = ObjectMesh {
+        id: "obj_a".to_string(),
+        ..Default::default()
+    };
+    object.modifier_volumes = vec![modifier.clone()];
+
+    let targets = two_tier_targets(&registry, &scoped, &expansion, &modifier_ids);
+    let (region_map, sub_id) = map_unpainted_object_with_modifier(object, &modifier, &targets);
+
+    let sub = region_map.config_for(&RegionKey {
+        global_layer_index: 0,
+        object_id: "obj_a".to_string(),
+        region_id: sub_id,
+        variant_chain: Vec::new(),
+    });
+    assert_eq!(
+        sub.line_width, 0.65,
+        "a modifier authoring extruder = 1 must resolve tool 1's line_width, \
+         not the object's tool-0 fallback"
+    );
+    assert_eq!(
+        nozzle_of(sub),
+        ConfigValue::Float(0.4),
+        "tool 1 prints on extruder 0, so the sub-region keeps the 0.4 mm nozzle"
+    );
 }

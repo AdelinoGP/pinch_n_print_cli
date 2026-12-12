@@ -110,6 +110,7 @@ fn prepared_views(
         region_map: Some(&region_map),
         support_plan: None,
         perimeters: &[],
+        scoped_config: None,
     })
     .expect("selection");
     // exhaustive: LayerStageInput has no Default; all live inputs are supplied.

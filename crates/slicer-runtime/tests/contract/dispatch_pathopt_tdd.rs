@@ -112,7 +112,7 @@ fn path_optimization_end_to_end_populates_layer_collection_tool_changes() {
     };
     let mut blackboard = Blackboard::new(Arc::new(MeshIR::default()), 1);
     seed_perimeter_sources(&mut blackboard, 2);
-    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("commit layer selection index");
 
     struct SeedingRunner {
@@ -196,7 +196,7 @@ fn path_optimization_empty_input_is_no_op() {
     };
     let mut blackboard = Blackboard::new(Arc::new(MeshIR::default()), 1);
     seed_slice_ir(&mut blackboard, &plan);
-    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("commit layer selection index");
     let layers = execute_per_layer(&plan, &blackboard, &dispatcher, &wasm_handles).expect("exec");
     assert!(layers[0].ordered_entities.is_empty());
@@ -262,7 +262,7 @@ fn path_optimization_deterministic_across_repeated_runs() {
         let mut blackboard = Blackboard::new(Arc::new(MeshIR::default()), 1);
         let plan = make_plan();
         seed_perimeter_sources(&mut blackboard, 3);
-        slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+        slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
             .expect("commit layer selection index");
         let runner = SeedingRunner {
             inner: WasmRuntimeDispatcher::new(Arc::clone(&engine)),
@@ -658,7 +658,7 @@ fn path_optimization_end_to_end_populates_z_hops() {
         };
         let mut blackboard = Blackboard::new(Arc::new(MeshIR::default()), 1);
         seed_perimeter_sources(&mut blackboard, 2);
-        slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+        slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
             .expect("commit layer selection index");
         runs.push(execute_per_layer(&plan, &blackboard, &runner, &wasm_handles).expect("exec"));
     }
@@ -743,7 +743,7 @@ fn path_optimization_end_to_end_emitter_renders_z_hops() {
     };
     let mut blackboard = Blackboard::new(Arc::new(MeshIR::default()), 1);
     seed_perimeter_sources(&mut blackboard, 1);
-    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("commit layer selection index");
     let layers = execute_per_layer(&plan, &blackboard, &runner, &wasm_handles).expect("exec");
 

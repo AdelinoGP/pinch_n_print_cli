@@ -517,7 +517,7 @@ fn schema_stages_and_production_eligibility() {
         Some(exact_map(&infill_id)),
         None,
     );
-    build_and_commit_layer_selection_index(&plan, &mut board).unwrap();
+    build_and_commit_layer_selection_index(&plan, &mut board, None).unwrap();
     let index = Arc::clone(board.layer_selection_index().unwrap());
     let runner = RuntimeWitness::new(Some(Arc::clone(&index)));
     let infill_authority = index.selection_for(LAYER, &infill_id).unwrap();
@@ -709,6 +709,7 @@ fn schema_stages_and_production_eligibility() {
             region_map: None,
             support_plan: None,
             perimeters: &[],
+            scoped_config: None,
         })
         .unwrap_err();
         assert_eq!(failure.stage_id, stage);
@@ -761,7 +762,7 @@ fn missing_selection_authority_fails_before_layer_calls() {
                     stage_id: stage.into(),
                     modules: Vec::new(),
                 }]);
-                build_and_commit_layer_selection_index(&binding_plan, &mut board).unwrap();
+                build_and_commit_layer_selection_index(&binding_plan, &mut board, None).unwrap();
                 assert!(board
                     .layer_selection_index()
                     .unwrap()
@@ -846,7 +847,7 @@ fn missing_config_fails_before_layer_calls() {
     let mut runner = RuntimeWitness::new(None);
     // The production late-bind gate, not a direct projector call: a false
     // success actually proceeds into Layer execution and trips the zero-call pin.
-    let result = build_and_commit_layer_selection_index(&plan, &mut board).map(|()| {
+    let result = build_and_commit_layer_selection_index(&plan, &mut board, None).map(|()| {
         runner.index = board.layer_selection_index().cloned();
         execute_per_layer(&plan, &board, &runner, &handles)
     });
@@ -918,7 +919,7 @@ fn support_carrier_case(
         modules: vec![module],
     }]);
     let mut board = board(&plan, None, None, support);
-    build_and_commit_layer_selection_index(&plan, &mut board).unwrap();
+    build_and_commit_layer_selection_index(&plan, &mut board, None).unwrap();
     let index = Arc::clone(board.layer_selection_index().unwrap());
     let selection = index.selection_for(LAYER, id).unwrap();
     assert_eq!(selection.support_plan_presence, presence);
@@ -1044,7 +1045,7 @@ fn optional_support_absence_and_explicit_empty() {
         modules: vec![module],
     }]);
     let mut board = board(&plan, None, None, Some(SupportPlanIR::default()));
-    build_and_commit_layer_selection_index(&plan, &mut board).unwrap();
+    build_and_commit_layer_selection_index(&plan, &mut board, None).unwrap();
     let index = Arc::clone(board.layer_selection_index().unwrap());
     let selection = index.selection_for(LAYER, id).unwrap();
     assert!(

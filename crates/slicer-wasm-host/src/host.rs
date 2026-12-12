@@ -21,6 +21,44 @@ use wasmtime::component::{Resource, ResourceTable};
 pub struct ConfigViewData {
     /// Config fields, pre-filtered to the module's declared reads.
     pub fields: HashMap<String, ConfigValueStorage>,
+    /// Per-tool child field maps (ADR-0075), each already filtered through the
+    /// same declared-read whitelist as `fields`.
+    ///
+    /// Empty on a child view, which is what makes `for-tool` non-recursive.
+    pub tool_fields: std::collections::BTreeMap<u32, HashMap<String, ConfigValueStorage>>,
+    /// Per-extruder child field maps (ADR-0075), same whitelisting rule.
+    pub extruder_fields: std::collections::BTreeMap<u32, HashMap<String, ConfigValueStorage>>,
+    /// Whether this view is a child: `for-tool` / `for-extruder` return `None`.
+    pub flat: bool,
+    /// Host-computed topology this view was projected from (ADR-0075).
+    pub topology: slicer_ir::ConfigTopology,
+}
+
+impl ConfigViewData {
+    /// Build a root view from `fields` with no child slots attached.
+    #[must_use]
+    pub fn new(fields: HashMap<String, ConfigValueStorage>) -> Self {
+        Self {
+            fields,
+            tool_fields: std::collections::BTreeMap::new(),
+            extruder_fields: std::collections::BTreeMap::new(),
+            flat: false,
+            topology: slicer_ir::ConfigTopology::default(),
+        }
+    }
+
+    /// Build a flat child view over `fields`, the shape `for-tool` /
+    /// `for-extruder` allocate.
+    #[must_use]
+    pub fn child(fields: HashMap<String, ConfigValueStorage>) -> Self {
+        Self {
+            fields,
+            tool_fields: std::collections::BTreeMap::new(),
+            extruder_fields: std::collections::BTreeMap::new(),
+            flat: true,
+            topology: slicer_ir::ConfigTopology::default(),
+        }
+    }
 }
 
 /// Reserved custom extrusion-role tag used to preserve PrimeTower through WIT boundaries.
@@ -83,11 +121,43 @@ pub fn normalize_subnormal_boundary(value: f64) -> f64 {
 /// elements are `Float`, `StringList` if all are `String`, and falls back
 /// to `Str` with a debug representation otherwise.
 pub fn config_view_to_data(ir: &slicer_ir::ConfigView) -> ConfigViewData {
-    ConfigViewData {
-        fields: ir
-            .iter_entries()
+    config_view_to_data_inner(ir, false)
+}
+
+/// Convert an IR view into resource backing data, optionally as a flat child.
+///
+/// A root conversion carries the per-tool / per-extruder child maps through,
+/// so `config-view.for-tool` has data to hand back. A child conversion drops
+/// them: `for-tool` on a child must return `None` (ADR-0075).
+fn config_view_to_data_inner(ir: &slicer_ir::ConfigView, flat: bool) -> ConfigViewData {
+    let fields: HashMap<String, ConfigValueStorage> = ir
+        .iter_entries()
+        .map(|(k, v)| (k.to_string(), config_value_to_storage(v)))
+        .collect();
+    if flat {
+        return ConfigViewData::child(fields);
+    }
+    let project = |view: &slicer_ir::ConfigView| -> HashMap<String, ConfigValueStorage> {
+        view.iter_entries()
             .map(|(k, v)| (k.to_string(), config_value_to_storage(v)))
+            .collect()
+    };
+    // Iterate the indices the view actually carries, not `0..count`: the child
+    // maps are keyed by tool/extruder index, so a sparse map would otherwise
+    // project nothing and `config-view.for-tool` would answer `none` for every
+    // tool the view does have (ADR-0075).
+    ConfigViewData {
+        fields,
+        tool_fields: ir
+            .tool_view_indices()
+            .filter_map(|index| Some((index, project(ir.for_tool(index)?))))
             .collect(),
+        extruder_fields: ir
+            .extruder_view_indices()
+            .filter_map(|index| Some((index, project(ir.for_extruder(index)?))))
+            .collect(),
+        flat: false,
+        topology: ir.topology().clone(),
     }
 }
 
@@ -122,6 +192,34 @@ pub fn config_value_to_storage(v: &slicer_ir::ConfigValue) -> ConfigValueStorage
                         .iter()
                         .filter_map(|i| match i {
                             slicer_ir::ConfigValue::Float(f) => Some(*f),
+                            _ => None,
+                        })
+                        .collect(),
+                );
+            }
+            // A numeric list is `FloatList` on the wire whatever its elements
+            // were spelled as: `1` and `1.0` are two spellings of one number
+            // (ticket 131), and `ConfigView::get_float_list` accepts both on the
+            // native leg. Without this arm an Int-element list (`filament_map`)
+            // crossed as a debug `Str` and `config-view.get-float-list` answered
+            // `none` on WASM while the native leg answered `Some` — an AC-9
+            // parity break. Subnormals normalize here exactly as the native read
+            // normalizes them.
+            let all_numeric = items.iter().all(|i| {
+                matches!(
+                    i,
+                    slicer_ir::ConfigValue::Float(_) | slicer_ir::ConfigValue::Int(_)
+                )
+            });
+            if all_numeric {
+                return ConfigValueStorage::FloatList(
+                    items
+                        .iter()
+                        .filter_map(|i| match i {
+                            slicer_ir::ConfigValue::Float(f) => {
+                                Some(if f.is_subnormal() { 0.0 } else { *f })
+                            }
+                            slicer_ir::ConfigValue::Int(n) => Some(*n as f64),
                             _ => None,
                         })
                         .collect(),
@@ -1419,6 +1517,15 @@ pub struct HostExecutionContext {
     /// fall back to these when no explicit region entry exists.
     pub(crate) default_config_fields: HashMap<String, ConfigValueStorage>,
 
+    /// Host-computed tool/extruder topology for this invocation (ADR-0075).
+    ///
+    /// Answers the `host-services` `tool-count` / `extruder-count` /
+    /// `extruder-for-tool` accessors. It is authored-evidence derived and
+    /// deliberately **not** read from any module's filtered config view, so a
+    /// module that does not declare `filament_density` still learns the truth.
+    /// Defaults to the single-tool, single-extruder machine.
+    pub(crate) tool_topology: slicer_ir::ConfigTopology,
+
     /// Linear-memory tracker, installed as the store's `ResourceLimiter`
     /// to sample guest memory growth for the slicer report.
     pub(crate) mem_tracker: MemTracker,
@@ -1569,6 +1676,7 @@ impl HostExecutionContextBuilder {
             indexed_delivery: false,
             indexed_region_origins: HashMap::new(),
             default_config_fields: HashMap::new(),
+            tool_topology: slicer_ir::ConfigTopology::single(),
             raft_plan: None,
             diagnostics: Vec::new(),
             finalization_pushes: Vec::new(),
@@ -1860,6 +1968,139 @@ impl HostExecutionContext {
         self.default_config_fields = fields;
     }
 
+    /// Install the host-computed tool/extruder topology for this invocation.
+    ///
+    /// Every `host-services` topology accessor reads it, and it is what
+    /// `config-view.for-tool` / `for-extruder` children are indexed against.
+    pub fn set_scoped_config(&mut self, topology: slicer_ir::ConfigTopology) {
+        self.tool_topology = topology;
+    }
+
+    /// Host-computed logical tool count (WIT `host-services.tool-count`).
+    ///
+    /// At least `1`: a context with no two-tier authority is a single-tool
+    /// machine, never a zero-tool one.
+    #[must_use]
+    pub fn topology_tool_count(&self) -> u32 {
+        self.tool_topology.tool_count.max(1)
+    }
+
+    /// Host-computed physical extruder count (WIT `host-services.extruder-count`).
+    #[must_use]
+    pub fn topology_extruder_count(&self) -> u32 {
+        self.tool_topology.extruder_count.max(1)
+    }
+
+    /// Physical extruder printing `tool_index` (WIT
+    /// `host-services.extruder-for-tool`).
+    #[must_use]
+    pub fn topology_extruder_for_tool(&self, tool_index: u32) -> Option<u32> {
+        self.tool_topology.extruder_for_tool(tool_index)
+    }
+
+    /// WIT `config-view.get-float`: the scalar float for `key`, mirroring
+    /// `slicer_ir::ConfigView::get_float` (integer elements read as floats, a
+    /// literal non-percent `FloatOrPercent` yields its value).
+    pub fn config_view_float(
+        &mut self,
+        view: &Resource<ConfigViewData>,
+        key: &str,
+    ) -> wasmtime::Result<Option<f64>> {
+        let data = self.table.get(view)?;
+        Ok(data.fields.get(key).and_then(|value| match value {
+            ConfigValueStorage::Float(f) => Some(normalize_subnormal_boundary(*f)),
+            ConfigValueStorage::FloatOrPercent {
+                value,
+                is_percent: false,
+            } => Some(normalize_subnormal_boundary(*value)),
+            ConfigValueStorage::Int(i) => Some(*i as f64),
+            _ => None,
+        }))
+    }
+
+    /// WIT `config-view.get-float-list`: the whole numeric vector for `key`.
+    ///
+    /// Mirrors `slicer_ir::ConfigView::get_float_list`: never the
+    /// first-element envelope, and `none` for a scalar, an absent key, or a
+    /// non-numeric element.
+    pub fn config_view_float_list(
+        &mut self,
+        view: &Resource<ConfigViewData>,
+        key: &str,
+    ) -> wasmtime::Result<Option<Vec<f64>>> {
+        let data = self.table.get(view)?;
+        Ok(data.fields.get(key).and_then(|value| match value {
+            ConfigValueStorage::FloatList(values) => Some(
+                values
+                    .iter()
+                    .map(|f| normalize_subnormal_boundary(*f))
+                    .collect(),
+            ),
+            _ => None,
+        }))
+    }
+
+    /// WIT `config-view.get-string-list`: the whole string vector for `key`.
+    ///
+    /// Mirrors `slicer_ir::ConfigView::get_string_list`, including its empty
+    /// list: `ConfigValue::List(vec![])` has no element to type, so
+    /// `config_value_to_storage` reads it as `FloatList(vec![])` (the
+    /// all-`Float` test holds vacuously) and the native getter answers
+    /// `Some(vec![])` for it. Answering `none` here made the two legs disagree.
+    pub fn config_view_string_list(
+        &mut self,
+        view: &Resource<ConfigViewData>,
+        key: &str,
+    ) -> wasmtime::Result<Option<Vec<String>>> {
+        let data = self.table.get(view)?;
+        Ok(data.fields.get(key).and_then(|value| match value {
+            ConfigValueStorage::StringList(values) => Some(values.clone()),
+            ConfigValueStorage::FloatList(values) if values.is_empty() => Some(Vec::new()),
+            _ => None,
+        }))
+    }
+
+    /// WIT `config-view.for-tool`: a flat child view for `tool_index`.
+    ///
+    /// `none` when this view carries no such slot — out of range, or already a
+    /// child (a child is flat, so a module cannot walk tool → extruder → tool).
+    pub fn config_view_for_tool(
+        &mut self,
+        view: &Resource<ConfigViewData>,
+        tool_index: u32,
+    ) -> wasmtime::Result<Option<Resource<ConfigViewData>>> {
+        let child = {
+            let data = self.table.get(view)?;
+            if data.flat {
+                return Ok(None);
+            }
+            data.tool_fields.get(&tool_index).cloned()
+        };
+        match child {
+            Some(fields) => Ok(Some(self.table.push(ConfigViewData::child(fields))?)),
+            None => Ok(None),
+        }
+    }
+
+    /// WIT `config-view.for-extruder`: a flat child view for `extruder_index`.
+    pub fn config_view_for_extruder(
+        &mut self,
+        view: &Resource<ConfigViewData>,
+        extruder_index: u32,
+    ) -> wasmtime::Result<Option<Resource<ConfigViewData>>> {
+        let child = {
+            let data = self.table.get(view)?;
+            if data.flat {
+                return Ok(None);
+            }
+            data.extruder_fields.get(&extruder_index).cloned()
+        };
+        match child {
+            Some(fields) => Ok(Some(self.table.push(ConfigViewData::child(fields))?)),
+            None => Ok(None),
+        }
+    }
+
     /// Clone explicit region authority for a fresh `ConfigViewData` resource.
     /// Missing indexed origins are inconsistent, never invocation defaults.
     pub(crate) fn config_fields_for(
@@ -1918,6 +2159,12 @@ impl HostExecutionContext {
         &mut self,
         data: ConfigViewData,
     ) -> wasmtime::Result<Resource<ConfigViewData>> {
+        // A root view carries the topology it was projected from, so every leg
+        // that hands a module its config also gives `host-services` the exact
+        // counts (ADR-0075). A flat child never overrides them.
+        if !data.flat && data.topology.tool_count > 0 {
+            self.tool_topology = data.topology.clone();
+        }
         Ok(self.table.push(data)?)
     }
 
@@ -2997,50 +3244,16 @@ impl hs::Host for HostExecutionContext {
     }
 
     fn tool_count(&mut self) -> wasmtime::Result<u32> {
-        Ok(derive_tool_count(
-            self.config_fields_per_region.values(),
-            &self.default_config_fields,
-        ))
+        Ok(self.topology_tool_count())
     }
-}
 
-/// Derive the printer's tool count from stored config fields.
-///
-/// Shared by the `tool-count` host function (`hs::Host::tool_count`) and by the
-/// host-side range check that validates authored `tool_index` values at the
-/// marshal boundary, so guest and host can never disagree about the range.
-pub fn derive_tool_count<'a>(
-    per_region: impl Iterator<Item = &'a HashMap<String, ConfigValueStorage>>,
-    default_fields: &HashMap<String, ConfigValueStorage>,
-) -> u32 {
-    // Source of truth: `filament_density` (Orca `coFloats`, one entry per
-    // filament — see `ResolvedConfig::filament_density_for`, which indexes
-    // it by tool id). It is the only per-tool-count carrier in
-    // `ResolvedConfig`, and it reaches this context through the same config
-    // plumbing every other key uses: `resolved_config_to_map` emits it as a
-    // `ConfigValue::List` of floats, `ConfigView::from_declared` keeps it
-    // when the module declares the key, and `config_view_to_data` stores it
-    // as `ConfigValueStorage::FloatList`.
-    //
-    // Consequence a module author must know: a module that wants a truthful
-    // count MUST declare `filament_density` in its manifest config keys.
-    // Undeclared (or unset) means the list is absent here and the count is
-    // the single-tool default of 1 — never zero.
-    let len = |fields: &HashMap<String, ConfigValueStorage>| -> usize {
-        match fields.get("filament_density") {
-            Some(ConfigValueStorage::FloatList(v)) => v.len(),
-            Some(ConfigValueStorage::StringList(v)) => v.len(),
-            // A single scalar is a one-filament config.
-            Some(_) => 1,
-            None => 0,
-        }
-    };
-    let count = per_region
-        .map(len)
-        .chain(std::iter::once(len(default_fields)))
-        .max()
-        .unwrap_or(0);
-    u32::try_from(count).unwrap_or(u32::MAX).max(1)
+    fn extruder_count(&mut self) -> wasmtime::Result<u32> {
+        Ok(self.topology_extruder_count())
+    }
+
+    fn extruder_for_tool(&mut self, tool_index: u32) -> wasmtime::Result<Option<u32>> {
+        Ok(self.topology_extruder_for_tool(tool_index))
+    }
 }
 
 // ── WIT ↔ slicer-ir polygon conversion — moved to marshal/leaf.rs ─────
@@ -3352,6 +3565,38 @@ impl ct::HostConfigView for HostExecutionContext {
         Ok(data.fields.keys().cloned().collect())
     }
 
+    fn get_float_list(
+        &mut self,
+        self_: Resource<ConfigViewData>,
+        key: String,
+    ) -> wasmtime::Result<Option<Vec<f64>>> {
+        self.config_view_float_list(&self_, &key)
+    }
+
+    fn get_string_list(
+        &mut self,
+        self_: Resource<ConfigViewData>,
+        key: String,
+    ) -> wasmtime::Result<Option<Vec<String>>> {
+        self.config_view_string_list(&self_, &key)
+    }
+
+    fn for_tool(
+        &mut self,
+        self_: Resource<ConfigViewData>,
+        tool_index: u32,
+    ) -> wasmtime::Result<Option<Resource<ConfigViewData>>> {
+        self.config_view_for_tool(&self_, tool_index)
+    }
+
+    fn for_extruder(
+        &mut self,
+        self_: Resource<ConfigViewData>,
+        extruder_index: u32,
+    ) -> wasmtime::Result<Option<Resource<ConfigViewData>>> {
+        self.config_view_for_extruder(&self_, extruder_index)
+    }
+
     fn drop(&mut self, rep: Resource<ConfigViewData>) -> wasmtime::Result<()> {
         self.table.delete(rep)?;
         Ok(())
@@ -3620,7 +3865,7 @@ impl ir::HostSliceRegionView for HostExecutionContext {
             .get(&self_.rep())
             .unwrap_or(&origin);
         let fields = self.config_fields_for(origin)?;
-        self.push_config_view(ConfigViewData { fields })
+        self.push_config_view(ConfigViewData::new(fields))
     }
 }
 
@@ -3859,7 +4104,7 @@ impl ir::HostPerimeterRegionView for HostExecutionContext {
             .get(&self_.rep())
             .unwrap_or(&origin);
         let fields = self.config_fields_for(origin)?;
-        self.push_config_view(ConfigViewData { fields })
+        self.push_config_view(ConfigViewData::new(fields))
     }
 }
 
@@ -5881,7 +6126,7 @@ mod tests {
         );
         let resource = ctx
             .table
-            .push(ConfigViewData { fields })
+            .push(ConfigViewData::new(fields))
             .expect("push config-view resource");
 
         let value = ctx

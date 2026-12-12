@@ -57,6 +57,13 @@ pub struct ResolutionTarget {
     pub paint_semantics: Vec<String>,
     /// Selected tool, when tool-specific configuration applies.
     pub tool_index: Option<u32>,
+    /// Selected physical extruder (ADR-0075), when one is known.
+    ///
+    /// `None` with a selected tool asks [`resolve_scope_stack`] to derive the
+    /// extruder from the resolved `filament_map` via [`ToolTopology`], so a
+    /// caller never has to carry both tiers by hand. Supplying it skips the
+    /// derivation.
+    pub extruder_index: Option<u32>,
     /// Layer top print Z in millimetres, when resolution has a layer context.
     ///
     /// A layer-range delta applies only when this is `Some(z)` and the range's
@@ -151,6 +158,30 @@ pub enum ResolutionError {
         /// Scope whose delta stated the denied key.
         scope: ConfigScope,
     },
+    /// An authored `filament_map` entry names no physical extruder.
+    ///
+    /// Canonical OrcaSlicer's map is 1-based (``Print::get_filament_maps``,
+    /// `coInts`), so `0` and any value above `extruder_count` are both invalid.
+    InvalidFilamentMap {
+        /// Zero-based position of the offending entry in the authored map.
+        index: usize,
+        /// The authored 1-based value.
+        value: i64,
+        /// Number of physical extruders the print declares.
+        extruder_count: u32,
+    },
+    /// A multi-extruder print leaves some tool without a physical extruder.
+    ///
+    /// Raised when `tool_count > extruder_count > 1` and no `filament_map`
+    /// links the extra tools, or when an authored map stops short of
+    /// `tool_count` on a multi-extruder print. Falling back to extruder `0`
+    /// would silently print a filament on the wrong nozzle.
+    UnmappedMultiExtruderTools {
+        /// Number of logical tools the print declares.
+        tool_count: u32,
+        /// Number of physical extruders the print declares.
+        extruder_count: u32,
+    },
 }
 
 impl fmt::Display for ResolutionError {
@@ -175,6 +206,21 @@ impl fmt::Display for ResolutionError {
                     scope_denial_label(scope)
                 )
             }
+            Self::InvalidFilamentMap {
+                index,
+                value,
+                extruder_count,
+            } => write!(
+                formatter,
+                "filament_map[{index}] = {value} names no extruder; the map is 1-based and this print declares {extruder_count}"
+            ),
+            Self::UnmappedMultiExtruderTools {
+                tool_count,
+                extruder_count,
+            } => write!(
+                formatter,
+                "{tool_count} tools cannot be mapped onto {extruder_count} extruders without filament_map"
+            ),
         }
     }
 }
@@ -186,6 +232,8 @@ impl std::error::Error for ResolutionError {
             Self::Expansion(error) => Some(error),
             Self::InvalidObjectHeight { .. } => None,
             Self::ScopeDenied { .. } => None,
+            Self::InvalidFilamentMap { .. } => None,
+            Self::UnmappedMultiExtruderTools { .. } => None,
         }
     }
 }
@@ -652,11 +700,216 @@ fn type_mismatch(key: &str, expected: &'static str, value: &ConfigValue) -> Reso
     })
 }
 
+/// Host-computed tool and physical-extruder topology for one authored scope set.
+///
+/// ADR-0075 splits the print into two tiers: a **tool** is a logical filament
+/// slot, an **extruder** is a physical toolhead, and `filament_map` (canonical
+/// OrcaSlicer `coInts`, 1-based) links them. Both counts are derived here from
+/// authored evidence only — explicit scope indices, the authored length of
+/// per-tool / per-extruder arrays, model-referenced tool indices, and an
+/// authored map — so no module manifest or `[config.schema]` whitelist can
+/// change them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolTopology {
+    /// Number of logical tools, at least `1`.
+    pub tool_count: u32,
+    /// Number of physical extruders, at least `1`.
+    pub extruder_count: u32,
+    /// Zero-based extruder index for the tool at the same position.
+    ///
+    /// Always [`Self::tool_count`] entries long, so a reader never has to
+    /// second-guess a short map.
+    pub filament_map: Vec<u32>,
+}
+
+impl ToolTopology {
+    /// Single-tool, single-extruder topology: tool 0 prints on extruder 0.
+    ///
+    /// The honest default for a context that carries no authored topology, and
+    /// the shape canonical OrcaSlicer gives a one-nozzle machine.
+    #[must_use]
+    pub fn single() -> Self {
+        Self {
+            tool_count: 1,
+            extruder_count: 1,
+            filament_map: vec![0],
+        }
+    }
+    /// Return the physical extruder for `tool_index`.
+    ///
+    /// `None` only for an index this topology does not model: a well-formed
+    /// topology maps every tool below its own `tool_count`.
+    #[must_use]
+    pub fn extruder_for_tool(&self, tool_index: u32) -> Option<u32> {
+        match self.filament_map.get(usize::try_from(tool_index).ok()?) {
+            Some(extruder) => Some(*extruder),
+            // Canonical `Print::get_extruder_id` degenerates to extruder 0 on a
+            // single-nozzle machine, so an out-of-range tool still prints on
+            // extruder 0 there.
+            None if self.extruder_count == 1 => Some(0),
+            None => None,
+        }
+    }
+}
+
+impl Default for ToolTopology {
+    fn default() -> Self {
+        Self::single()
+    }
+}
+
+/// Canonical key of the 1-based tool → extruder map.
+const FILAMENT_MAP_KEY: &str = "filament_map";
+
+/// Derive the print's tool and extruder topology from authored evidence.
+///
+/// `referenced_tools` are the tool indices the model references (a paint chain
+/// or an object's `extruder` extension); they raise `tool_count` because a
+/// region on an unreferenced-by-config tool still has to resolve.
+///
+/// # Errors
+///
+/// Returns [`ResolutionError::InvalidFilamentMap`] when an authored map entry
+/// names no extruder (the map is 1-based, so `0` and anything above
+/// `extruder_count` is invalid) or when `filament_map` is not a list of
+/// integers, and [`ResolutionError::UnmappedMultiExtruderTools`] when a
+/// multi-extruder print leaves a tool without a physical extruder.
+pub fn resolve_tool_topology(
+    scoped: &ScopedConfig,
+    referenced_tools: &[u32],
+) -> Result<ToolTopology, ResolutionError> {
+    let mut tool_count = 1_u32;
+    let mut extruder_count = 1_u32;
+    for scope in scoped.scopes() {
+        match scope {
+            ConfigScope::Tool(index) => tool_count = tool_count.max(index.saturating_add(1)),
+            ConfigScope::Extruder(index) => {
+                extruder_count = extruder_count.max(index.saturating_add(1));
+            }
+            _ => {}
+        }
+    }
+    // An array's authored length is count evidence even when only element 0
+    // reached a delta (a list-typed key keeps the whole array; element 0 of an
+    // exploded key lands in `Global`).
+    tool_count = tool_count.max(count_axis(scoped.observed_tool_vector_len));
+    extruder_count = extruder_count.max(count_axis(scoped.observed_extruder_vector_len));
+    for tool_index in referenced_tools {
+        tool_count = tool_count.max(tool_index.saturating_add(1));
+    }
+
+    let Some(authored) = scoped
+        .global()
+        .and_then(|delta| delta.values.get(FILAMENT_MAP_KEY))
+    else {
+        return unauthored_topology(tool_count, extruder_count);
+    };
+
+    let authored = authored_filament_map(authored)?;
+    tool_count = tool_count.max(count_axis(authored.len()));
+    let mut filament_map = Vec::with_capacity(tool_slots(tool_count));
+    for (index, value) in authored.iter().enumerate() {
+        if *value < 1 || *value > i64::from(extruder_count) {
+            return Err(ResolutionError::InvalidFilamentMap {
+                index,
+                value: *value,
+                extruder_count,
+            });
+        }
+        filament_map.push(u32::try_from(*value - 1).unwrap_or(0));
+    }
+    // Canonical falls back to extruder 0 for a tool past the authored map on a
+    // single-nozzle machine, and has no sensible answer on a multi-nozzle one.
+    if filament_map.len() < tool_slots(tool_count) {
+        if extruder_count != 1 {
+            return Err(ResolutionError::UnmappedMultiExtruderTools {
+                tool_count,
+                extruder_count,
+            });
+        }
+        filament_map.resize(tool_slots(tool_count), 0);
+    }
+
+    Ok(ToolTopology {
+        tool_count,
+        extruder_count,
+        filament_map,
+    })
+}
+
+/// Canonical topology when `filament_map` is unauthored.
+fn unauthored_topology(
+    tool_count: u32,
+    extruder_count: u32,
+) -> Result<ToolTopology, ResolutionError> {
+    if extruder_count == 1 {
+        return Ok(ToolTopology {
+            tool_count,
+            extruder_count,
+            filament_map: vec![0; tool_slots(tool_count)],
+        });
+    }
+    if tool_count > extruder_count {
+        return Err(ResolutionError::UnmappedMultiExtruderTools {
+            tool_count,
+            extruder_count,
+        });
+    }
+    Ok(ToolTopology {
+        tool_count,
+        extruder_count,
+        filament_map: (0..tool_count).collect(),
+    })
+}
+
+/// Decode an authored `filament_map` into its 1-based integer entries.
+fn authored_filament_map(value: &ConfigValue) -> Result<Vec<i64>, ResolutionError> {
+    let ConfigValue::List(items) = value else {
+        return Err(filament_map_type_error(value));
+    };
+    items
+        .iter()
+        .map(|item| match item {
+            ConfigValue::Int(entry) => Ok(*entry),
+            // A JSON number array reaches ingestion as floats when the export
+            // writes whole numbers through JSON's number type.
+            ConfigValue::Float(entry) if entry.is_finite() && entry.fract() == 0.0 => {
+                Ok(*entry as i64)
+            }
+            ConfigValue::String(text) => text
+                .trim()
+                .parse::<i64>()
+                .map_err(|_| filament_map_type_error(item)),
+            _ => Err(filament_map_type_error(item)),
+        })
+        .collect()
+}
+
+fn filament_map_type_error(value: &ConfigValue) -> ResolutionError {
+    ResolutionError::Application(ConfigResolutionError::TypeMismatch {
+        key: FILAMENT_MAP_KEY.to_owned(),
+        expected: "List<Int>",
+        actual: config_value_name(value).to_owned(),
+    })
+}
+
+/// Convert an authored axis length into a count.
+fn count_axis(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
+/// Convert a tool count into the length of a [`ToolTopology::filament_map`].
+fn tool_slots(count: u32) -> usize {
+    usize::try_from(count).unwrap_or(usize::MAX)
+}
+
 /// Resolve all applicable deltas in canonical precedence order, then run Phase B.
 ///
 /// Precedence is global, object, the layer-range deltas covering
 /// [`ResolutionTarget::layer_top_z`], modifiers in target order, paint semantics
-/// in lexical order, and finally the selected tool. A delta's presence,
+/// in lexical order, the physical extruder selected by `filament_map`, and
+/// finally the selected tool: `Global < Object < LayerRange < Modifier <
+/// PaintSemantic < Extruder(e) < Tool(f)` (ADR-0075). A delta's presence,
 /// including a value equal to the default, is always an override.
 ///
 /// Every delta is validated against the registry's admission set for its scope
@@ -711,6 +964,12 @@ pub fn resolve_scope_stack(
         apply_delta(registry, &mut config, &scope, scoped.delta(&scope))?;
     }
 
+    let extruder_index = target_extruder_index(scoped, target)?;
+    if let Some(extruder_index) = extruder_index {
+        let scope = ConfigScope::Extruder(extruder_index);
+        apply_delta(registry, &mut config, &scope, scoped.delta(&scope))?;
+    }
+
     if let Some(tool_index) = target.tool_index {
         let scope = ConfigScope::Tool(tool_index);
         apply_delta(registry, &mut config, &scope, scoped.delta(&scope))?;
@@ -718,7 +977,13 @@ pub fn resolve_scope_stack(
 
     seed_registry_defaults(registry, &mut config)?;
 
-    expand_automatic_values(registry, &mut config, expansion, target.tool_index)?;
+    expand_automatic_values(
+        registry,
+        &mut config,
+        expansion,
+        target.tool_index,
+        extruder_index,
+    )?;
     // Canonical `DynamicPrintConfig::normalize_fdm` raises an explicitly-set
     // `resolution` below 1 µm to 1 µm ("Resolution will be above 1um"). Applied
     // here, after every scope has landed, so the value the appendix discloses and
@@ -731,6 +996,40 @@ pub fn resolve_scope_stack(
         );
     }
     Ok(config)
+}
+
+/// Resolve the physical extruder a target's selected tool prints on (ADR-0075).
+///
+/// An explicit [`ResolutionTarget::extruder_index`] is authoritative. Otherwise
+/// the index is derived here from the resolved `filament_map`, in this order:
+///
+/// 1. no `tool_index` on the target → `None` (no tool, no extruder tier);
+/// 2. no per-extruder statement anywhere in the authored scope set → `None`,
+///    because a print with no extruder tier has nothing to apply there and must
+///    resolve exactly as it did before the tier existed;
+/// 3. otherwise [`resolve_tool_topology`] on this target's tool, which
+///    re-derives the map on each call.
+///
+/// So the runtime does **not** generally pass `extruder_index`: its producers
+/// pass `None` and the index is derived per resolution, which is what keeps the
+/// cached target key tool-only (see the packet's Step 2 deviations). The
+/// derivation runs only when step 2 holds, so a print without per-extruder
+/// statements pays nothing.
+fn target_extruder_index(
+    scoped: &ScopedConfig,
+    target: &ResolutionTarget,
+) -> Result<Option<u32>, ResolutionError> {
+    if target.extruder_index.is_some() {
+        return Ok(target.extruder_index);
+    }
+    let Some(tool_index) = target.tool_index else {
+        return Ok(None);
+    };
+    if !scoped.has_extruder_scope() {
+        return Ok(None);
+    }
+    let topology = resolve_tool_topology(scoped, &[tool_index])?;
+    Ok(topology.extruder_for_tool(tool_index))
 }
 
 /// Return the zero-based range index carried by a layer-range scope.

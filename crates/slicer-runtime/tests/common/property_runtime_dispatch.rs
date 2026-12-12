@@ -522,7 +522,7 @@ fn run_selection(
         .commit_region_map(Arc::new(map))
         .map_err(|error| format!("region map fixture rejected: {error}"))?;
     let plan = plan_for(layers, declared.clone());
-    build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .map_err(|error| format!("neutral stage selection index rejected: {error}"))?;
     let index = blackboard
         .layer_selection_index()

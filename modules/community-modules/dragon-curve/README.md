@@ -140,11 +140,14 @@ authored coloring:
 }
 ```
 
-`filament_density` is **required to see any colour at all**: `derive_tool_count`
-(`crates/slicer-wasm-host/src/host.rs`) sources the printer's tool count from
-that key alone, and a config without it reports a single tool, so every dragon
-maps to tool 0 and no tool change is ever emitted. Omitting it is the single
-most likely reason this example appears not to work.
+`filament_density` is **optional**. Since ADR-0075 the host service
+`tool-count()` is computed from the print's own topology (authored per-tool
+scope indices, per-tool / per-extruder array lengths and the `filament_map`),
+not from any module's declaration, so a config without it still reports the
+real tool count and colouring still lands. It is set above because a real
+profile carries it, not because the example needs it to work. If a slice emits
+no `T` lines, look at `color_map` and at whether you actually passed the
+`filament_density` array — a single scalar names one tool.
 
 Confirm colouring landed:
 
@@ -180,7 +183,7 @@ should list `com.example.dragon-curve` with `"provenance": "external"`.
 | `line_width` | float | 0.0 | Mirrored. Spacing is `line_width / (sparse_infill_density/100)`. `0` means *auto* and falls back to 0.45 mm. |
 | `tiling_depth` | int | 10 | Fold depth of each dragon. Each has `2^depth` segments; clamped to 16. |
 | `color_map` | float-list | `[0.0, 1.0, 2.0, 3.0]` | Tool-index sequence indexed by **dragon instance**, wrapped into `[0, tool_count)`. Empty disables coloring. |
-| `filament_density` | float-list | `[1.24]` | Not read by this module, but must be declared: it is the host's sole tool-count source. |
+| `filament_density` | float | `1.24` | Not read by this module and not required: `tool-count()` is host-computed since ADR-0075. Declared so a profile's per-filament value has somewhere to land. Scalar since ADR-0075; the authored per-filament vector lives on the tool tier. |
 
 `sparse_infill_density`, `line_width` and `tiling_depth` are overridable per
 region.

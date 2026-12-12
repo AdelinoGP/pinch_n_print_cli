@@ -70,6 +70,7 @@ pub fn build_live_execution_plan(
     sorted_stages: Vec<SortedStageModules>,
     modules: Vec<LiveModuleBinding>,
     resolved: &ResolvedConfig,
+    scoped: Option<&slicer_ir::ScopedConfigTiers>,
     global_layers: Arc<Vec<GlobalLayer>>,
     region_plans: Arc<HashMap<RegionKey, RegionPlan>>,
     diagnostics: &mut Vec<LoadDiagnostic>,
@@ -77,7 +78,18 @@ pub fn build_live_execution_plan(
     let module_bindings: Vec<ExecutionModuleBinding> = modules
         .into_iter()
         .map(|b| {
-            let config_view = bind_module_config_view(&b.module, resolved);
+            // ADR-0075: a module's own bound view carries its declared-key
+            // projection of the per-tool / per-extruder tier plus the topology,
+            // so every leg (not only Layer, which also holds a
+            // `LayerSelection`) can answer `config-view.for-tool` and
+            // `host-services.tool-count` exactly. `with_scoped_tiers` projects
+            // each child through the *declared* list the bound view was built
+            // with, not through the keys that survived the root filter.
+            let base = bind_module_config_view(&b.module, resolved);
+            let config_view = match scoped {
+                Some(tiers) => Arc::new(base.with_scoped_tiers(tiers)),
+                None => base,
+            };
             ExecutionModuleBinding {
                 module: b.module,
                 config_view,

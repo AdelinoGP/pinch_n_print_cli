@@ -388,6 +388,7 @@ fn observation_with_alias_owner(
         region_map: Some(&selection_map),
         support_plan: None,
         perimeters: std::slice::from_ref(&perimeter),
+        scoped_config: None,
     })
     .expect("SDK transport selection index");
     // exhaustive: stage borrow input has no Default

@@ -13,12 +13,12 @@ use slicer_macros::slicer_module;
 // Test support types (minimal mock types for testing macro expansion)
 // ============================================================================
 
-/// Mock ConfigView for testing (mirrors the SDK ConfigView concept)
-pub struct ConfigView {
+/// Mock `ConfigView` for testing (mirrors the SDK `ConfigView` concept)
+pub struct MockConfigView {
     values: std::collections::HashMap<String, ConfigValue>,
 }
 
-impl ConfigView {
+impl MockConfigView {
     pub fn new() -> Self {
         Self {
             values: std::collections::HashMap::new(),
@@ -39,7 +39,7 @@ impl ConfigView {
     }
 }
 
-impl Default for ConfigView {
+impl Default for MockConfigView {
     fn default() -> Self {
         Self::new()
     }
@@ -183,7 +183,7 @@ pub struct MockWallLoop {
 /// The LayerModule trait that modules implement and the macro transforms.
 /// This mirrors the SDK's LayerModule trait with all stage method defaults.
 pub trait LayerModule: Sized {
-    fn from_config(config: &ConfigView) -> Result<Self, ModuleError>;
+    fn from_config(config: &MockConfigView) -> Result<Self, ModuleError>;
 
     fn run_infill(
         &self,
@@ -191,7 +191,7 @@ pub trait LayerModule: Sized {
         _regions: &[SliceRegionView],
         _paint: &PaintRegionLayerView,
         _output: &mut InfillOutputBuilder,
-        _config: &ConfigView,
+        _config: &MockConfigView,
     ) -> Result<(), ModuleError> {
         Ok(())
     }
@@ -201,7 +201,7 @@ pub trait LayerModule: Sized {
         _layer_index: u32,
         _regions: &[SliceRegionView],
         _output: &mut PerimeterOutputBuilder,
-        _config: &ConfigView,
+        _config: &MockConfigView,
     ) -> Result<(), ModuleError> {
         Ok(())
     }
@@ -211,7 +211,7 @@ pub trait LayerModule: Sized {
         _layer_index: u32,
         _regions: &[PerimeterRegionView],
         _output: &mut PerimeterOutputBuilder,
-        _config: &ConfigView,
+        _config: &MockConfigView,
     ) -> Result<(), ModuleError> {
         Ok(())
     }
@@ -221,7 +221,7 @@ pub trait LayerModule: Sized {
         _layer_index: u32,
         _regions: &[PerimeterRegionView],
         _output: &mut InfillOutputBuilder,
-        _config: &ConfigView,
+        _config: &MockConfigView,
     ) -> Result<(), ModuleError> {
         Ok(())
     }
@@ -232,7 +232,7 @@ pub trait LayerModule: Sized {
         _regions: &[SliceRegionView],
         _paint: &PaintRegionLayerView,
         _output: &mut InfillOutputBuilder,
-        _config: &ConfigView,
+        _config: &MockConfigView,
     ) -> Result<(), ModuleError> {
         Ok(())
     }
@@ -243,7 +243,7 @@ pub trait LayerModule: Sized {
         _regions: &[SliceRegionView],
         _paint: &PaintRegionLayerView,
         _output: &mut SupportOutputBuilder,
-        _config: &ConfigView,
+        _config: &MockConfigView,
     ) -> Result<(), ModuleError> {
         Ok(())
     }
@@ -253,7 +253,7 @@ pub trait LayerModule: Sized {
         _layer_index: u32,
         _regions: &[SliceRegionView],
         _output: &mut SupportOutputBuilder,
-        _config: &ConfigView,
+        _config: &MockConfigView,
     ) -> Result<(), ModuleError> {
         Ok(())
     }
@@ -264,7 +264,7 @@ pub trait LayerModule: Sized {
         _regions: &[PerimeterRegionView],
         _output: &mut GcodeOutputBuilder,
         _collection: &mut LayerCollectionBuilder,
-        _config: &ConfigView,
+        _config: &MockConfigView,
     ) -> Result<(), ModuleError> {
         Ok(())
     }
@@ -280,7 +280,7 @@ pub struct TestModule2 {
 
 #[slicer_module]
 impl LayerModule for TestModule2 {
-    fn from_config(config: &ConfigView) -> Result<Self, ModuleError> {
+    fn from_config(config: &MockConfigView) -> Result<Self, ModuleError> {
         let density = config.get_float("density").unwrap_or(0.15);
         Ok(TestModule2 { density })
     }
@@ -294,7 +294,7 @@ impl TestModule2 {
 
 #[test]
 fn test_02_macro_preserves_impl_methods() {
-    let config = ConfigView::new().with_float("density", 0.25);
+    let config = MockConfigView::new().with_float("density", 0.25);
     let module = TestModule2::from_config(&config).unwrap();
     assert!((module.get_density() - 0.25).abs() < 0.001);
 }
@@ -307,7 +307,7 @@ pub struct TestModule3;
 
 #[slicer_module]
 impl LayerModule for TestModule3 {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
+    fn from_config(_config: &MockConfigView) -> Result<Self, ModuleError> {
         Ok(TestModule3)
     }
 }
@@ -326,7 +326,7 @@ pub struct InfillModule;
 
 #[slicer_module]
 impl LayerModule for InfillModule {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
+    fn from_config(_config: &MockConfigView) -> Result<Self, ModuleError> {
         Ok(InfillModule)
     }
 
@@ -336,7 +336,7 @@ impl LayerModule for InfillModule {
         _regions: &[SliceRegionView],
         _paint: &PaintRegionLayerView,
         output: &mut InfillOutputBuilder,
-        _config: &ConfigView,
+        _config: &MockConfigView,
     ) -> Result<(), ModuleError> {
         output.push_sparse_path(MockPath { z: 1.0 }).unwrap();
         Ok(())
@@ -357,7 +357,7 @@ pub struct PerimeterModule;
 
 #[slicer_module]
 impl LayerModule for PerimeterModule {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
+    fn from_config(_config: &MockConfigView) -> Result<Self, ModuleError> {
         Ok(PerimeterModule)
     }
 
@@ -366,7 +366,7 @@ impl LayerModule for PerimeterModule {
         _layer_index: u32,
         _regions: &[SliceRegionView],
         _output: &mut PerimeterOutputBuilder,
-        _config: &ConfigView,
+        _config: &MockConfigView,
     ) -> Result<(), ModuleError> {
         Ok(())
     }
@@ -386,7 +386,7 @@ pub struct LifecycleOnlyModule;
 
 #[slicer_module]
 impl LayerModule for LifecycleOnlyModule {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
+    fn from_config(_config: &MockConfigView) -> Result<Self, ModuleError> {
         Ok(LifecycleOnlyModule)
     }
 }
@@ -405,14 +405,14 @@ pub struct SignatureModule;
 
 #[slicer_module]
 impl LayerModule for SignatureModule {
-    fn from_config(config: &ConfigView) -> Result<Self, ModuleError> {
+    fn from_config(config: &MockConfigView) -> Result<Self, ModuleError> {
         let _ = config.get_float("test");
         Ok(SignatureModule)
     }
 }
 #[test]
 fn test_08_method_signatures_preserved() {
-    let config = ConfigView::new().with_float("test", 1.0);
+    let config = MockConfigView::new().with_float("test", 1.0);
     let module = SignatureModule::from_config(&config).unwrap();
 
     let start_result: Result<SignatureModule, ModuleError> = SignatureModule::from_config(&config);
@@ -430,7 +430,7 @@ pub struct NamedModule;
 
 #[slicer_module]
 impl LayerModule for NamedModule {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
+    fn from_config(_config: &MockConfigView) -> Result<Self, ModuleError> {
         Ok(NamedModule)
     }
 }
@@ -448,7 +448,7 @@ pub struct WitExportModule;
 
 #[slicer_module]
 impl LayerModule for WitExportModule {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
+    fn from_config(_config: &MockConfigView) -> Result<Self, ModuleError> {
         Ok(WitExportModule)
     }
 }
@@ -467,7 +467,7 @@ pub struct PerimetersPostProcessModule;
 
 #[slicer_module]
 impl LayerModule for PerimetersPostProcessModule {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
+    fn from_config(_config: &MockConfigView) -> Result<Self, ModuleError> {
         Ok(PerimetersPostProcessModule)
     }
 
@@ -476,7 +476,7 @@ impl LayerModule for PerimetersPostProcessModule {
         _layer_index: u32,
         _regions: &[PerimeterRegionView],
         _output: &mut PerimeterOutputBuilder,
-        _config: &ConfigView,
+        _config: &MockConfigView,
     ) -> Result<(), ModuleError> {
         Ok(())
     }
@@ -499,7 +499,7 @@ pub struct SupportModule;
 
 #[slicer_module]
 impl LayerModule for SupportModule {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
+    fn from_config(_config: &MockConfigView) -> Result<Self, ModuleError> {
         Ok(SupportModule)
     }
 
@@ -509,7 +509,7 @@ impl LayerModule for SupportModule {
         _regions: &[SliceRegionView],
         _paint: &PaintRegionLayerView,
         _output: &mut SupportOutputBuilder,
-        _config: &ConfigView,
+        _config: &MockConfigView,
     ) -> Result<(), ModuleError> {
         Ok(())
     }
@@ -529,7 +529,7 @@ pub struct SupportPostprocessModule;
 
 #[slicer_module]
 impl LayerModule for SupportPostprocessModule {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
+    fn from_config(_config: &MockConfigView) -> Result<Self, ModuleError> {
         Ok(SupportPostprocessModule)
     }
 
@@ -538,7 +538,7 @@ impl LayerModule for SupportPostprocessModule {
         _layer_index: u32,
         _regions: &[SliceRegionView],
         _output: &mut SupportOutputBuilder,
-        _config: &ConfigView,
+        _config: &MockConfigView,
     ) -> Result<(), ModuleError> {
         Ok(())
     }
@@ -561,7 +561,7 @@ pub struct PathOptModule;
 
 #[slicer_module]
 impl LayerModule for PathOptModule {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
+    fn from_config(_config: &MockConfigView) -> Result<Self, ModuleError> {
         Ok(PathOptModule)
     }
 
@@ -571,7 +571,7 @@ impl LayerModule for PathOptModule {
         _regions: &[PerimeterRegionView],
         _output: &mut GcodeOutputBuilder,
         _collection: &mut LayerCollectionBuilder,
-        _config: &ConfigView,
+        _config: &MockConfigView,
     ) -> Result<(), ModuleError> {
         Ok(())
     }
@@ -594,7 +594,7 @@ pub struct SlicePostprocessModule;
 
 #[slicer_module]
 impl LayerModule for SlicePostprocessModule {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
+    fn from_config(_config: &MockConfigView) -> Result<Self, ModuleError> {
         Ok(SlicePostprocessModule)
     }
 
@@ -604,7 +604,7 @@ impl LayerModule for SlicePostprocessModule {
         _regions: &[SliceRegionView],
         _paint: &PaintRegionLayerView,
         _output: &mut InfillOutputBuilder,
-        _config: &ConfigView,
+        _config: &MockConfigView,
     ) -> Result<(), ModuleError> {
         Ok(())
     }
@@ -627,7 +627,7 @@ pub struct InfillPostprocessModule;
 
 #[slicer_module]
 impl LayerModule for InfillPostprocessModule {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
+    fn from_config(_config: &MockConfigView) -> Result<Self, ModuleError> {
         Ok(InfillPostprocessModule)
     }
 
@@ -636,7 +636,7 @@ impl LayerModule for InfillPostprocessModule {
         _layer_index: u32,
         _regions: &[PerimeterRegionView],
         _output: &mut InfillOutputBuilder,
-        _config: &ConfigView,
+        _config: &MockConfigView,
     ) -> Result<(), ModuleError> {
         Ok(())
     }
@@ -657,7 +657,7 @@ fn test_18_detects_infill_postprocess_stage() {
 
 #[test]
 fn test_19_stage_method_callable() {
-    let config = ConfigView::new();
+    let config = MockConfigView::new();
     let module = InfillModule::from_config(&config).unwrap();
     let regions: Vec<SliceRegionView> = vec![];
     let paint = PaintRegionLayerView;

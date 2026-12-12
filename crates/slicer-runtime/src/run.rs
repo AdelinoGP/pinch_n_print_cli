@@ -31,8 +31,8 @@ use std::sync::{atomic::AtomicBool, Arc, Mutex};
 use std::time::Instant;
 
 use slicer_config::resolution::{
-    query_z_grid, resolve_scope_stack, resolved_target_key, ResolutionTarget,
-    ResolvedObjectLayerConfig,
+    query_z_grid, resolve_scope_stack, resolve_tool_topology, resolved_target_key,
+    ResolutionTarget, ResolvedObjectLayerConfig, ToolTopology,
 };
 use slicer_config::{
     ConfigIngestor, ConfigSchemaRegistry, ConfigScope, ExpansionContext, IngestionWarning,
@@ -49,12 +49,15 @@ use slicer_sdk::traits::LayerPlanningObject;
 /// retain the default tool 0 behavior.
 ///
 /// Callers must pass a typed resolved config map, not the authored source map.
-/// Also derives [`SupportToolSelection::tool_count`] from that map using the
-/// `filament_density` list length.
+/// `tool_count` is the host-computed topology count (ADR-0075): the print's
+/// tool count is authored evidence the config map cannot carry on its own, so
+/// it is supplied by [`slicer_config::resolution::resolve_tool_topology`]
+/// rather than guessed from one key's list length.
 ///
 /// [`SupportToolSelection::tool_count`]: crate::layer_executor::SupportToolSelection::tool_count
 pub fn parse_support_tool_selection<K>(
     config_source: &std::collections::HashMap<K, ConfigValue>,
+    tool_count: u32,
 ) -> crate::layer_executor::SupportToolSelection
 where
     K: std::borrow::Borrow<str> + Eq + std::hash::Hash,
@@ -66,14 +69,8 @@ where
             .unwrap_or(0),
         _ => 0,
     };
-    // `filament_density` is documented "one entry per filament … indexed by
-    // extruder/tool id" and is the repo's only per-tool count carrier. A bare
-    // scalar resolves to a one-element list (same rule as `extract_float_list`),
-    // and an absent key means a single-tool machine.
-    let tool_count = match config_source.get("filament_density") {
-        Some(ConfigValue::List(items)) => u32::try_from(items.len()).unwrap_or(u32::MAX).max(1),
-        _ => 1,
-    };
+    // A topology always declares at least one tool.
+    let tool_count = tool_count.max(1);
     // Canonical `support_interface_not_for_body` (`PrintConfig.cpp` coBool,
     // default true; `ToolOrdering::collect_extruders` + `GCode::process_layer`
     // in `ToolOrdering.cpp` / `GCode.cpp`). Bool wins; Int/String spellings
@@ -167,13 +164,14 @@ fn belt_config_from_source(
 
 fn resolved_host_options(
     config: &ResolvedConfig,
+    tool_count: u32,
 ) -> (bool, crate::layer_executor::SupportToolSelection) {
     let map = config.to_config_map();
     let relative = match map.get("use_relative_e_distances") {
         Some(ConfigValue::Bool(value)) => *value,
         _ => DEFAULT_USE_RELATIVE_E_DISTANCES,
     };
-    (relative, parse_support_tool_selection(&map))
+    (relative, parse_support_tool_selection(&map, tool_count))
 }
 
 /// Build the `(claim, holder)` list validated at startup: the global defaults
@@ -390,11 +388,34 @@ fn merge_model_scopes(
 }
 
 struct RuntimeResolvedScopes {
+    /// Host-computed tool/extruder topology (ADR-0075).
+    topology: ToolTopology,
     default_config: ResolvedConfig,
     target_configs: std::collections::BTreeMap<String, ResolvedConfig>,
+    /// One resolved config per logical tool, for `0..topology.tool_count`.
     tool_configs: std::collections::BTreeMap<u32, ResolvedConfig>,
+    /// One resolved config per physical extruder, for `0..topology.extruder_count`.
+    extruder_configs: std::collections::BTreeMap<u32, ResolvedConfig>,
     object_layer_configs: Vec<ResolvedObjectLayerConfig>,
     expansion_context: ExpansionContext,
+}
+
+/// The tool index an object-level `extruder` names, when it names one.
+///
+/// `extruder` is a 0-based host runtime key: it is used exactly, never rebased.
+/// Reading it from the object's authored data here — rather than from a resolved
+/// config — matches `slicer_core::algos::region_mapping::resolve_region_tool_index`,
+/// which reads the same source: a region's tool identity is needed to *select*
+/// the target config, so it cannot come from one. The authored value survives
+/// resolution too — `extruder` is a `HOST_RUNTIME_KEYS` row, so the registry
+/// declares it whether or not a module does, `merge_model_scopes`' strict
+/// ingestion keeps it in the object delta, and the resolved target carries it in
+/// `extensions["extruder"]` for `dispatch` / `LayerSelection` to read.
+fn model_tool_reference(values: &std::collections::HashMap<String, ConfigValue>) -> Option<u32> {
+    match values.get("extruder") {
+        Some(ConfigValue::Int(tool)) if *tool >= 0 => u32::try_from(*tool).ok(),
+        _ => None,
+    }
 }
 
 fn resolve_runtime_scopes(
@@ -412,6 +433,48 @@ fn resolve_runtime_scopes(
             _ => None,
         })
         .collect();
+    // ADR-0075: a tool the model references has to resolve even when no
+    // `tool_config:` statement exists for it — otherwise the region lookup finds
+    // no target and silently inherits the print-wide config. Painting, a
+    // per-object `extruder`, and a per-modifier `extruder` all reference a tool.
+    let mut referenced_tools: BTreeSet<u32> = configured_tools.clone();
+    let mut per_object: Vec<Vec<String>> = Vec::with_capacity(mesh.objects.len());
+    for object in &mesh.objects {
+        let mut paint_semantics = BTreeSet::new();
+        let mut painted_tools = BTreeSet::new();
+        if let Some(paint_data) = &object.paint_data {
+            for layer in &paint_data.layers {
+                if layer.facet_values.iter().any(Option::is_some) || !layer.strokes.is_empty() {
+                    paint_semantics.insert(paint_semantic_name(&layer.semantic));
+                }
+                for value in layer.facet_values.iter().flatten() {
+                    if let PaintValue::ToolIndex(tool_index) = value {
+                        painted_tools.insert(*tool_index);
+                    }
+                }
+            }
+        }
+        for modifier in &object.modifier_volumes {
+            match modifier.kind() {
+                ModifierKind::SupportEnforcer => {
+                    paint_semantics.insert("support_enforcer".to_owned());
+                }
+                ModifierKind::SupportBlocker => {
+                    paint_semantics.insert("support_blocker".to_owned());
+                }
+                ModifierKind::ParameterModifier => {}
+                ModifierKind::NegativePart => {}
+            }
+            referenced_tools.extend(model_tool_reference(&modifier.config_delta.fields));
+        }
+        referenced_tools.extend(painted_tools);
+        referenced_tools.extend(model_tool_reference(&object.config.data));
+        per_object.push(paint_semantics.into_iter().collect());
+    }
+    let referenced_tools: Vec<u32> = referenced_tools.into_iter().collect();
+    let topology = resolve_tool_topology(scoped, &referenced_tools)
+        .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?;
+
     let seed_context = seed_expansion_context(registry, scoped)?;
     let preliminary_default = resolve_scope_stack(
         registry,
@@ -420,8 +483,12 @@ fn resolve_runtime_scopes(
         &seed_context,
     )
     .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?;
+    // Pass 1: every tool and extruder resolved against the *seeded* context,
+    // whose base maps are empty. Those configs supply the absolute base values
+    // (`nozzle_diameter` per extruder, geometry per tool) that Pass 2 expands
+    // every automatic value against.
     let mut preliminary_tools = BTreeMap::new();
-    for &tool_index in &configured_tools {
+    for tool_index in 0..topology.tool_count {
         let target = ResolutionTarget {
             tool_index: Some(tool_index),
             ..ResolutionTarget::default()
@@ -432,7 +499,23 @@ fn resolve_runtime_scopes(
                 .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?,
         );
     }
-    let expansion_context = build_expansion_context(&preliminary_default, &preliminary_tools)?;
+    let mut preliminary_extruders = BTreeMap::new();
+    for extruder_index in 0..topology.extruder_count {
+        let target = ResolutionTarget {
+            extruder_index: Some(extruder_index),
+            ..ResolutionTarget::default()
+        };
+        preliminary_extruders.insert(
+            extruder_index,
+            resolve_scope_stack(registry, scoped, &target, &seed_context)
+                .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?,
+        );
+    }
+    let expansion_context = build_expansion_context(
+        &preliminary_default,
+        &preliminary_tools,
+        &preliminary_extruders,
+    )?;
 
     // Resolve every modifier once before composing target subsets. Parameter
     // modifiers are resolved again below as applicable target combinations;
@@ -460,7 +543,7 @@ fn resolve_runtime_scopes(
     .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?;
 
     let mut tool_configs = BTreeMap::new();
-    for &tool_index in &configured_tools {
+    for tool_index in 0..topology.tool_count {
         let target = ResolutionTarget {
             tool_index: Some(tool_index),
             ..ResolutionTarget::default()
@@ -471,9 +554,21 @@ fn resolve_runtime_scopes(
                 .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?,
         );
     }
+    let mut extruder_configs = BTreeMap::new();
+    for extruder_index in 0..topology.extruder_count {
+        let target = ResolutionTarget {
+            extruder_index: Some(extruder_index),
+            ..ResolutionTarget::default()
+        };
+        extruder_configs.insert(
+            extruder_index,
+            resolve_scope_stack(registry, scoped, &target, &expansion_context)
+                .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?,
+        );
+    }
 
     let mut target_configs = BTreeMap::new();
-    for object in &mesh.objects {
+    for (object, paint_semantics) in mesh.objects.iter().zip(&per_object) {
         let mut modifiers: Vec<_> = object
             .modifier_volumes
             .iter()
@@ -495,38 +590,15 @@ fn resolve_runtime_scopes(
         modifiers.sort_by_key(|(priority, reverse_index, _)| (*priority, *reverse_index));
         let modifier_ids: Vec<String> = modifiers.into_iter().map(|(_, _, id)| id).collect();
 
-        let mut paint_semantics = BTreeSet::new();
-        let mut painted_tools = BTreeSet::new();
-        if let Some(paint_data) = &object.paint_data {
-            for layer in &paint_data.layers {
-                if layer.facet_values.iter().any(Option::is_some) || !layer.strokes.is_empty() {
-                    paint_semantics.insert(paint_semantic_name(&layer.semantic));
-                }
-                for value in layer.facet_values.iter().flatten() {
-                    if let PaintValue::ToolIndex(tool_index) = value {
-                        painted_tools.insert(*tool_index);
-                    }
-                }
-            }
-        }
-        for modifier in &object.modifier_volumes {
-            match modifier.kind() {
-                ModifierKind::SupportEnforcer => {
-                    paint_semantics.insert("support_enforcer".to_owned());
-                }
-                ModifierKind::SupportBlocker => {
-                    paint_semantics.insert("support_blocker".to_owned());
-                }
-                ModifierKind::ParameterModifier => {}
-                ModifierKind::NegativePart => {}
-            }
-        }
-
-        let paint_semantics: Vec<String> = paint_semantics.into_iter().collect();
+        // Every tool the print declares has a precomputed target: a region's
+        // tool identity (paint, modifier `extruder`, object `extruder`) is only
+        // honoured when the map holds the matching key. `topology.tool_count`
+        // already covers `configured_tools ∪ painted_tools ∪ referenced tools`,
+        // so iterating it cannot miss one.
         let mut target_tools: Vec<Option<u32>> = vec![None];
-        target_tools.extend(configured_tools.union(&painted_tools).copied().map(Some));
+        target_tools.extend((0..topology.tool_count).map(Some));
         for modifiers in ordered_subsets(&modifier_ids) {
-            for paints in ordered_subsets(&paint_semantics) {
+            for paints in ordered_subsets(paint_semantics) {
                 for &tool_index in &target_tools {
                     let target = ResolutionTarget {
                         object_id: object.id.clone(),
@@ -534,6 +606,10 @@ fn resolve_runtime_scopes(
                         paint_semantics: paints.clone(),
                         tool_index,
                         layer_top_z: None,
+                        // ADR-0075: the physical extruder is derived from the
+                        // resolved `filament_map` inside `resolve_scope_stack`,
+                        // so the cached target key keeps its tool-index shape.
+                        extruder_index: None,
                     };
                     let config = resolve_scope_stack(registry, scoped, &target, &expansion_context)
                         .map_err(|error| {
@@ -604,9 +680,11 @@ fn resolve_runtime_scopes(
     });
 
     Ok(RuntimeResolvedScopes {
+        topology,
         default_config,
         target_configs,
         tool_configs,
+        extruder_configs,
         object_layer_configs,
         expansion_context,
     })
@@ -619,14 +697,26 @@ fn resolve_runtime_scopes(
 /// `append_config_startup_diagnostics`, so the fallback remains observable.
 /// Scheduler resolution in this composition root uses the retained
 /// `ScopedConfig` directly. This transitional module/prepass transport is
-/// therefore prefix-free: object, paint, and tool scope prefixes were decoded
-/// by the single manifest-first ingestion and are not forwarded for the
+/// therefore prefix-free: object, paint, tool and extruder scope prefixes were
+/// decoded by the single manifest-first ingestion and are not forwarded for the
 /// prepass compatibility adapter to decode again.
+///
+/// `SCOPED_PREFIXES` mirrors the wire prefixes `decode_wire_key`
+/// (`crates/slicer-config/src/ingestion.rs`) recognises. That decoder spells
+/// them inline rather than exporting a list, so a scope prefix added there must
+/// be added here too — a missing one leaks raw scoped keys into the prefix-free
+/// transport, and this module's `debug_assert` cannot catch it because it reads
+/// the same list.
 fn typed_module_config_source(
     source: &std::collections::HashMap<ConfigKey, ConfigValue>,
     typed_global: &std::collections::HashMap<ConfigKey, ConfigValue>,
 ) -> std::collections::HashMap<ConfigKey, ConfigValue> {
-    const SCOPED_PREFIXES: [&str; 3] = ["object_config:", "paint_config:", "tool_config:"];
+    const SCOPED_PREFIXES: [&str; 4] = [
+        "object_config:",
+        "paint_config:",
+        "tool_config:",
+        "extruder_config:",
+    ];
 
     let mut compatibility: std::collections::HashMap<_, _> = source
         .iter()
@@ -684,6 +774,7 @@ fn seed_expansion_context(
     Ok(ExpansionContext {
         nozzle_diameter_mm,
         tool_bases: std::collections::BTreeMap::new(),
+        extruder_bases: std::collections::BTreeMap::new(),
     })
 }
 
@@ -731,6 +822,7 @@ fn absolute_config_number(value: &ConfigValue) -> Option<f64> {
 fn build_expansion_context(
     global: &slicer_ir::ResolvedConfig,
     per_tool: &std::collections::BTreeMap<u32, slicer_ir::ResolvedConfig>,
+    per_extruder: &std::collections::BTreeMap<u32, slicer_ir::ResolvedConfig>,
 ) -> Result<ExpansionContext, SliceRunError> {
     let global_values = global.to_config_map();
     let nozzle_diameter_mm = global_values
@@ -748,21 +840,29 @@ fn build_expansion_context(
         )));
     }
 
+    let bases_of = |config: &slicer_ir::ResolvedConfig| {
+        config
+            .to_config_map()
+            .into_iter()
+            .filter_map(|(key, value)| absolute_config_number(&value).map(|value| (key, value)))
+            .collect::<std::collections::BTreeMap<String, f64>>()
+    };
     let tool_bases = per_tool
         .iter()
-        .map(|(&tool_index, config)| {
-            let bases = config
-                .to_config_map()
-                .into_iter()
-                .filter_map(|(key, value)| absolute_config_number(&value).map(|value| (key, value)))
-                .collect();
-            (tool_index, bases)
-        })
+        .map(|(&tool_index, config)| (tool_index, bases_of(config)))
+        .collect();
+    // ADR-0075 pass 2: the extruder tier's own absolute bases. `nozzle_diameter`
+    // is declared per extruder, so `nozzle_diameter = ["0.4", "0.6"]` expands a
+    // tool on extruder 1 against 0.6 mm even though the print-wide value is 0.4.
+    let extruder_bases = per_extruder
+        .iter()
+        .map(|(&extruder_index, config)| (extruder_index, bases_of(config)))
         .collect();
 
     Ok(ExpansionContext {
         nozzle_diameter_mm,
         tool_bases,
+        extruder_bases,
     })
 }
 
@@ -1263,6 +1363,34 @@ fn freeze_selected_preparation_bindings(
     Ok(())
 }
 
+/// Project the resolved two-tier config into the shape the layer selection
+/// hands to `config-view.for-tool` / `for-extruder` (ADR-0075).
+///
+/// Each tier's `ResolvedConfig::to_config_map` is the raw source; the selection
+/// re-filters it through the calling module's own declared-read whitelist, so
+/// nothing undeclared can reach a child view.
+fn scoped_selection_sources(
+    topology: &ToolTopology,
+    tool_configs: &BTreeMap<u32, ResolvedConfig>,
+    extruder_configs: &BTreeMap<u32, ResolvedConfig>,
+) -> slicer_ir::ScopedConfigTiers {
+    let project = |configs: &BTreeMap<u32, ResolvedConfig>| {
+        configs
+            .iter()
+            .map(|(index, config)| (*index, config.to_config_map()))
+            .collect()
+    };
+    slicer_ir::ScopedConfigTiers {
+        topology: slicer_ir::ConfigTopology {
+            tool_count: topology.tool_count,
+            extruder_count: topology.extruder_count,
+            filament_map: topology.filament_map.clone(),
+        },
+        tools: project(tool_configs),
+        extruders: project(extruder_configs),
+    }
+}
+
 fn run_pipeline_fork(
     opts: &SliceRunOptions,
     channel: &ProgressChannel,
@@ -1271,15 +1399,21 @@ fn run_pipeline_fork(
     registry: &slicer_config::ConfigSchemaRegistry,
     scoped_config: &slicer_config::ScopedConfig,
     expansion_context: &ExpansionContext,
+    topology: &ToolTopology,
+    tool_configs: &BTreeMap<u32, ResolvedConfig>,
+    extruder_configs: &BTreeMap<u32, ResolvedConfig>,
     profile: Option<&Arc<ProfileAggregator>>,
     lifecycle: &crate::preparation_lifecycle::PrintPreparationScope,
     #[cfg(feature = "report")] dag_snapshot: Option<crate::report::ReportDagSnapshot>,
 ) -> Result<crate::pipeline::PipelineOutput, SliceRunError> {
     let sink_arc = Arc::clone(&channel.sink);
+    let scoped_selection = scoped_selection_sources(topology, tool_configs, extruder_configs);
     let expansion_authority = ConfigExpansionAuthority {
         registry,
         scoped: scoped_config,
         expansion: expansion_context,
+        topology: Some(topology),
+        scoped_selection: Some(&scoped_selection),
     };
 
     // Profiling needs the adapter even under `--no-progress-events`: it is the
@@ -1319,7 +1453,16 @@ fn run_pipeline_fork(
     // Claim selection affects dispatch, not the reconciled config schema.
     // Packet 06's projection emits effective values for every non-omitted
     // registered key, including keys declared only by a claim-losing module.
-    let config_block = registry.config_block_map(&config.default_resolved_config);
+    //
+    // ADR-0075: the two-tier projection restores the authored per-index shape
+    // of every `vector_scope` key. A single-tool/single-extruder print renders
+    // byte-identically to the plain registry projection.
+    let config_block = registry.config_block_map_with_scopes(
+        &config.default_resolved_config,
+        extruder_configs,
+        tool_configs,
+        topology,
+    );
 
     let result = match (opts.report.as_ref(), progress_pi.as_ref()) {
         #[cfg(feature = "report")]
@@ -2068,9 +2211,13 @@ fn run_slice_shared(
 
     let config_bounds = ConfigBoundsIndex::from_modules(loaded.bindings.iter().map(|b| &b.module));
     let RuntimeResolvedScopes {
+        topology,
         default_config: mut default_resolved_config,
         target_configs: mut resolved_configs_map,
         tool_configs: per_tool_configs_map,
+        // ADR-0075: the per-extruder tier feeds the CONFIG_BLOCK's
+        // `vector_scope = Extruder` reconstruction below.
+        extruder_configs: per_extruder_configs_map,
         object_layer_configs,
         expansion_context,
     } = resolve_runtime_scopes(&registry, &scoped_config, mesh_ir.as_ref())?;
@@ -2345,10 +2492,19 @@ fn run_slice_shared(
         })
         .collect();
 
+    // ADR-0075: every leg — PrePass, PostPass and finalization, not only Layer,
+    // which also caches a `LayerSelection` — must see the host-computed topology
+    // and the per-tool / per-extruder child views. The projection therefore runs
+    // before the plan binds each module's declared-filtered config view, and the
+    // same value feeds every `ConfigExpansionAuthority` below.
+    let scoped_selection =
+        scoped_selection_sources(&topology, &per_tool_configs_map, &per_extruder_configs_map);
+
     let plan = build_live_execution_plan(
         loaded.sorted_stages,
         loaded.bindings,
         &default_resolved_config,
+        Some(&scoped_selection),
         Arc::new(Vec::new()),
         Arc::new(std::collections::HashMap::new()),
         &mut loaded.diagnostics,
@@ -2360,7 +2516,8 @@ fn run_slice_shared(
         Some(ConfigValue::String(value)) => GcodeFlavor::from_config_str(value),
         _ => GcodeFlavor::Marlin,
     };
-    let (relative, support_tools) = resolved_host_options(&default_resolved_config);
+    let (relative, support_tools) =
+        resolved_host_options(&default_resolved_config, topology.tool_count);
     // Canonical `gcode_add_line_number` (`PrintConfig.cpp` coBool default 0).
     // `extract_bool` also accepts an `Int` 0/1, the hand-written-JSON spelling
     // `is_declared_bool_key` cannot classify; an absent or mistyped value keeps
@@ -2394,11 +2551,12 @@ fn run_slice_shared(
             .unwrap_or_default(),
         None => Vec::new(),
     };
-    let nozzle_diameter_mm = match config_source.get("nozzle_diameter") {
-        Some(ConfigValue::Float(value)) => *value as f32,
-        Some(ConfigValue::Int(value)) => *value as f32,
-        _ => 0.4,
-    };
+    // ADR-0075: `nozzle_diameter` is a host runtime key resolved per extruder.
+    // The expansion context already carries the print-wide absolute value the
+    // registry seeded, so this seam reads that instead of re-parsing the raw
+    // authored spelling — the list shape `["0.4", "0.6"]` has no single scalar
+    // answer at the source map, and the raw read silently produced `0.4` for it.
+    let nozzle_diameter_mm = expansion_context.nozzle_diameter_mm as f32;
     // Canonical `Flow::support_material_flow` fallback chain: authored value →
     // object `line_width` → nozzle diameter.
     let support_line_width_mm = resolve_support_line_width_mm(
@@ -2416,8 +2574,11 @@ fn run_slice_shared(
         .iter()
         .map(|(&tool, cfg)| (tool, cfg.filament_diameter))
         .collect();
-    let stats_filament_density = default_resolved_config.filament_density.clone();
     let stats_first_layer_height_mm = default_resolved_config.initial_layer_print_height as f32;
+    // The print-wide density is captured before `default_resolved_config` moves
+    // into the pipeline config; the per-tool values stay in
+    // `per_tool_configs_map` (ADR-0075).
+    let stats_global_filament_density = default_resolved_config.filament_density;
 
     let pipeline_config = PipelineConfig {
         cancel_flag: opts.cancel_flag.clone(),
@@ -2485,6 +2646,8 @@ fn run_slice_shared(
                 registry: &registry,
                 scoped: &scoped_config,
                 expansion: &expansion_context,
+                topology: Some(&topology),
+                scoped_selection: Some(&scoped_selection),
             }),
             None,
             Some(lifecycle.as_ref()),
@@ -2503,6 +2666,8 @@ fn run_slice_shared(
                 registry: &registry,
                 scoped: &scoped_config,
                 expansion: &expansion_context,
+                topology: Some(&topology),
+                scoped_selection: Some(&scoped_selection),
             }),
             None,
             Some(lifecycle.as_ref()),
@@ -2520,6 +2685,9 @@ fn run_slice_shared(
             &registry,
             &scoped_config,
             &expansion_context,
+            &topology,
+            &per_tool_configs_map,
+            &per_extruder_configs_map,
             profile.as_ref(),
             lifecycle.as_ref(),
             #[cfg(feature = "report")]
@@ -2648,21 +2816,27 @@ fn run_slice_shared(
             _ => estimate_print(&ir, &estimator_limits, &stats_tool_diameters),
         };
         // Weight is summed per tool, each priced with its own filament's
-        // density (Orca `filament_density` is `coFloats`, one entry per
-        // filament — canonical reads it as `filament_density.get_at(m_id)` in
-        // `Extruder::filament_density`). A single-density config prices every
-        // tool identically, so single-material output is unchanged.
-        let weight_grams = (!stats_filament_density.is_empty()).then(|| {
+        // density (canonical `Extruder::filament_density` reads
+        // `filament_density.get_at(m_id)` in `Extruder.cpp`). ADR-0075 keeps the
+        // per-filament values on the tool tier, so the density comes from
+        // `tool_configs[t]` and falls back to the print-wide scalar. When
+        // neither is configured there is no weight at all — never `0` and never
+        // a fabricated default density.
+        let global_density = stats_global_filament_density;
+        let density_configured = global_density.is_some()
+            || per_tool_configs_map
+                .values()
+                .any(|config| config.filament_density.is_some());
+        let weight_grams = density_configured.then(|| {
             estimate
                 .extruded_volume_mm3
                 .iter()
                 .map(|(tool, volume)| {
-                    let density = stats_filament_density
-                        .get(*tool as usize)
-                        .or_else(|| stats_filament_density.first())
-                        .copied()
-                        .unwrap_or_default();
-                    (volume / 1000.0) * density
+                    let density = per_tool_configs_map
+                        .get(tool)
+                        .and_then(|config| config.filament_density)
+                        .or(global_density);
+                    density.map_or(0.0, |density| (volume / 1000.0) * density)
                 })
                 .sum::<f64>()
         });
@@ -2981,6 +3155,11 @@ pub struct PrepassContext {
     /// visual-debug model `PostPass::GCodeEmit` seam can consume the normal
     /// resolver's map instead of re-resolving (or silently defaulting) it.
     pub tool_configs: std::collections::BTreeMap<u32, slicer_ir::ResolvedConfig>,
+    /// Per-extruder resolved configs this context produced, keyed by extruder
+    /// index (ADR-0075). The physical tier below [`Self::tool_configs`]; kept
+    /// alongside it so a caller reading the two-tier topology never has to
+    /// re-resolve a nozzle-specific value.
+    pub extruder_configs: std::collections::BTreeMap<u32, slicer_ir::ResolvedConfig>,
 }
 
 /// Load modules, resolve config, build the live execution plan, and run
@@ -3076,9 +3255,11 @@ pub fn prepare_prepass_context(
 
     let config_bounds = ConfigBoundsIndex::from_modules(loaded.bindings.iter().map(|b| &b.module));
     let RuntimeResolvedScopes {
+        topology,
         default_config: default_resolved_config,
         target_configs: resolved_configs_map,
         tool_configs: per_tool_configs_map,
+        extruder_configs: per_extruder_configs_map,
         object_layer_configs,
         expansion_context,
     } = resolve_runtime_scopes(&registry, &scoped_config, mesh_ir.as_ref())?;
@@ -3109,10 +3290,17 @@ pub fn prepare_prepass_context(
         })
         .collect();
 
+    // ADR-0075: the same tier projection the first driver installs, resolved
+    // before the plan so this fork's PrePass / PostPass / finalization modules
+    // also get the host-computed topology and child views.
+    let scoped_selection =
+        scoped_selection_sources(&topology, &per_tool_configs_map, &per_extruder_configs_map);
+
     let mut plan = build_live_execution_plan(
         loaded.sorted_stages,
         loaded.bindings,
         &default_resolved_config,
+        Some(&scoped_selection),
         Arc::new(Vec::new()),
         Arc::new(std::collections::HashMap::new()),
         &mut loaded.diagnostics,
@@ -3136,13 +3324,19 @@ pub fn prepare_prepass_context(
             registry: &registry,
             scoped: &scoped_config,
             expansion: &expansion_context,
+            topology: Some(&topology),
+            scoped_selection: Some(&scoped_selection),
         },
     )
     .map_err(|e| SliceRunError(format!("prepass failed: {e}")))?;
 
     crate::layer_executor::promote_global_layers(&mut plan, &blackboard);
-    crate::layer_executor::build_and_commit_layer_selection_index(&plan, &mut blackboard)
-        .map_err(|e| SliceRunError(format!("layer selection construction failed: {e}")))?;
+    crate::layer_executor::build_and_commit_layer_selection_index(
+        &plan,
+        &mut blackboard,
+        Some(&scoped_selection),
+    )
+    .map_err(|e| SliceRunError(format!("layer selection construction failed: {e}")))?;
 
     let layer_runner = WasmRuntimeDispatcher::new(Arc::clone(&engine));
 
@@ -3153,6 +3347,7 @@ pub fn prepare_prepass_context(
         layer_runner,
         default_resolved_config: Arc::new(default_resolved_config),
         tool_configs: per_tool_configs_map,
+        extruder_configs: per_extruder_configs_map,
     })
 }
 
@@ -3161,7 +3356,7 @@ mod tests {
     use super::{
         add_line_numbers, emit_host_support_diagnostics, parse_feature_filament_selection,
         parse_post_process_scripts, parse_support_tool_selection, resolve_support_line_width_mm,
-        run_post_process_scripts,
+        run_post_process_scripts, typed_module_config_source,
     };
     use slicer_ir::resolved_config::ResolvedFloatOrPercent;
     use slicer_ir::{ConfigValue, Diagnostic, DiagnosticSeverity, ResolvedConfig};
@@ -3181,6 +3376,61 @@ mod tests {
         // `getline` + `"\n"` write loop; empty input stays empty.
         assert_eq!(add_line_numbers("G28"), "N1 G28\n");
         assert_eq!(add_line_numbers(""), "");
+    }
+
+    /// The module/prepass transport is prefix-free: every raw scope prefix the
+    /// ingestion decoder (`decode_wire_key`) decodes must be dropped here, not
+    /// forwarded for the prepass compatibility adapter to decode a second time.
+    ///
+    /// The extruder tier is the one that regresses silently: this filter and its
+    /// `debug_assert` read the same list, so a prefix missing from both leaks
+    /// straight through with no debug-build complaint.
+    #[test]
+    fn typed_module_config_source_drops_every_scope_prefix() {
+        let source = HashMap::from([
+            ("sparse_infill_density".to_string(), ConfigValue::Float(0.2)),
+            (
+                "object_config:obj-a:wall_loops".to_string(),
+                ConfigValue::Int(5),
+            ),
+            (
+                "paint_config:fuzzy_skin:wall_loops".to_string(),
+                ConfigValue::Int(6),
+            ),
+            (
+                "tool_config:1:line_width".to_string(),
+                ConfigValue::Float(0.65),
+            ),
+            (
+                "extruder_config:0:nozzle_diameter".to_string(),
+                ConfigValue::Float(0.6),
+            ),
+        ]);
+        let typed_global = HashMap::from([("line_width".to_string(), ConfigValue::Float(0.45))]);
+
+        let compatibility = typed_module_config_source(&source, &typed_global);
+
+        assert_eq!(
+            compatibility.get("sparse_infill_density"),
+            Some(&ConfigValue::Float(0.2)),
+            "an ordinary global key must still reach the module transport"
+        );
+        assert_eq!(
+            compatibility.get("line_width"),
+            Some(&ConfigValue::Float(0.45)),
+            "the typed global overlay must still reach the module transport"
+        );
+        assert!(
+            !compatibility.contains_key("extruder_config:0:nozzle_diameter"),
+            "extruder-scope keys must never cross the prefix-free transport; got {compatibility:?}"
+        );
+        for leaked in ["object_config:", "paint_config:", "tool_config:"] {
+            assert!(
+                !compatibility.keys().any(|key| key.starts_with(leaked)),
+                "{leaked}* must stay out of the module transport; got {:?}",
+                compatibility.keys().collect::<Vec<_>>()
+            );
+        }
     }
 
     /// Script text that appends `marker` to the file path the runner appends as
@@ -3444,6 +3694,7 @@ mod tests {
                 1u32,
                 std::collections::BTreeMap::from([("nozzle_diameter".to_owned(), 0.6)]),
             )]),
+            ..slicer_config::ExpansionContext::default()
         };
 
         let mut ingestor = slicer_config::ConfigIngestor::new(&registry);
@@ -3515,10 +3766,7 @@ mod tests {
                         "support_interface_filament".into(),
                         ConfigValue::String("3".into()),
                     ),
-                    (
-                        "filament_density".into(),
-                        ConfigValue::List(vec![ConfigValue::Float(1.24); 3]),
-                    ),
+                    ("filament_density".into(), ConfigValue::Float(1.24)),
                 ]),
             )
             .unwrap();
@@ -3537,7 +3785,7 @@ mod tests {
             },
         )
         .unwrap();
-        let (relative, tools) = super::resolved_host_options(&config);
+        let (relative, tools) = super::resolved_host_options(&config, 3);
         assert!(!relative, "authored string 0 must select absolute E");
         assert_eq!(tools.support_tool, 1);
         assert_eq!(tools.interface_tool, 2);
@@ -3600,11 +3848,11 @@ mod tests {
         {
             source.insert((*key).to_string(), ConfigValue::Int(index as i64 + 1));
         }
-        // Six tools so every 1-based selector is in range.
-        source.insert(
-            "filament_density".into(),
-            ConfigValue::List(vec![ConfigValue::Float(1.24); 6]),
-        );
+        // The tool count is supplied explicitly below; `filament_density` is
+        // only here so the fixture carries a configured host key. It is a
+        // scalar since ADR-0075 — the authored per-filament vector lives on the
+        // tool tier, not on this key.
+        source.insert("filament_density".into(), ConfigValue::Float(1.24));
         ingestor
             .ingest_delta(slicer_config::ConfigScope::Global, &source)
             .unwrap();
@@ -3624,7 +3872,7 @@ mod tests {
             },
         )
         .unwrap();
-        let (_, tools) = super::resolved_host_options(&config);
+        let (_, tools) = super::resolved_host_options(&config, 6);
         assert_eq!(tools.feature_filaments.sparse, Some(0));
         assert_eq!(tools.feature_filaments.internal_solid, Some(1));
         assert_eq!(tools.feature_filaments.top_surface, Some(2));
@@ -3665,7 +3913,7 @@ mod tests {
     #[test]
     fn parse_support_tool_selection_rebases_valid_orca_filament_indices() {
         let absent = HashMap::<String, ConfigValue>::new();
-        let selection = parse_support_tool_selection(&absent);
+        let selection = parse_support_tool_selection(&absent, 1);
         assert_eq!(selection.support_tool, 0);
         assert_eq!(selection.interface_tool, 0);
 
@@ -3676,7 +3924,7 @@ mod tests {
             "support_interface_filament".to_string(),
             ConfigValue::Int(0),
         );
-        let selection = parse_support_tool_selection(&zero);
+        let selection = parse_support_tool_selection(&zero, 1);
         assert_eq!(selection.support_tool, 0);
         assert_eq!(selection.interface_tool, 0);
 
@@ -3687,7 +3935,7 @@ mod tests {
             "support_interface_filament".to_string(),
             ConfigValue::Int(3),
         );
-        let selection = parse_support_tool_selection(&configured);
+        let selection = parse_support_tool_selection(&configured, 3);
         assert_eq!(selection.support_tool, 1);
         assert_eq!(selection.interface_tool, 2);
     }
@@ -3700,7 +3948,7 @@ mod tests {
             "support_interface_filament".to_string(),
             ConfigValue::Int(i64::from(u32::MAX) + 2),
         );
-        let selection = parse_support_tool_selection(&invalid);
+        let selection = parse_support_tool_selection(&invalid, 1);
         assert_eq!(selection.support_tool, 0);
         assert_eq!(selection.interface_tool, 0);
 
@@ -3710,7 +3958,7 @@ mod tests {
             "support_interface_filament".to_string(),
             ConfigValue::Int(i64::MIN),
         );
-        let selection = parse_support_tool_selection(&extreme);
+        let selection = parse_support_tool_selection(&extreme, 1);
         assert_eq!(selection.support_tool, 0);
         assert_eq!(selection.interface_tool, 0);
     }
@@ -3720,7 +3968,7 @@ mod tests {
         // Absent key means canonical default true; a default profile never
         // changes assignment (both tools 0, single tool).
         let absent = HashMap::<String, ConfigValue>::new();
-        let selection = parse_support_tool_selection(&absent);
+        let selection = parse_support_tool_selection(&absent, 1);
         assert!(selection.support_interface_not_for_body);
         assert_eq!(selection.support_tool, 0);
 
@@ -3742,7 +3990,7 @@ mod tests {
                 ConfigValue::Int(2),
             );
             cfg.insert("support_interface_not_for_body".to_string(), value);
-            let selection = parse_support_tool_selection(&cfg);
+            let selection = parse_support_tool_selection(&cfg, 2);
             assert!(!selection.support_interface_not_for_body);
             assert_eq!(selection.support_tool, 1);
             assert_eq!(selection.interface_tool, 1);
@@ -3761,7 +4009,7 @@ mod tests {
             "support_interface_filament".to_string(),
             ConfigValue::Int(2),
         );
-        let selection = parse_support_tool_selection(&colliding);
+        let selection = parse_support_tool_selection(&colliding, 2);
         assert!(selection.support_interface_not_for_body);
         assert_eq!(selection.interface_tool, 1);
         assert_eq!(selection.support_tool, 0);
@@ -3773,7 +4021,7 @@ mod tests {
             "filament_density".to_string(),
             ConfigValue::List(vec![ConfigValue::Float(1.24), ConfigValue::Float(1.24)]),
         );
-        let selection = parse_support_tool_selection(&implicit);
+        let selection = parse_support_tool_selection(&implicit, 2);
         assert_eq!(selection.support_tool, 0);
 
         // No advancement on a single-tool machine.
@@ -3783,7 +4031,7 @@ mod tests {
             "support_interface_filament".to_string(),
             ConfigValue::Int(2),
         );
-        let selection = parse_support_tool_selection(&single);
+        let selection = parse_support_tool_selection(&single, 1);
         assert_eq!(selection.support_tool, 1);
     }
 
@@ -3820,7 +4068,7 @@ mod tests {
         );
         configured.insert("inner_wall_filament_id".to_string(), ConfigValue::Int(2));
         configured.insert("outer_wall_filament_id".to_string(), ConfigValue::Int(1));
-        let selection = parse_support_tool_selection(&configured);
+        let selection = parse_support_tool_selection(&configured, 3);
         assert_eq!(selection.tool_count, 3);
         let features = selection.feature_filaments;
         assert_eq!(features.sparse, Some(1));
@@ -3871,7 +4119,7 @@ mod tests {
             "outer_wall_filament_id".to_string(),
             ConfigValue::Int(i64::MAX),
         );
-        let selection = parse_support_tool_selection(&clamped);
+        let selection = parse_support_tool_selection(&clamped, 2);
         assert_eq!(selection.tool_count, 2);
         assert_eq!(selection.feature_filaments.sparse, Some(1));
         assert_eq!(selection.feature_filaments.outer_wall, Some(1));

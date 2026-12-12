@@ -119,18 +119,25 @@ default = [0.0, 1.0, 2.0, 3.0]
 display = "Color Map"
 group   = "Dragon Curve"
 
-# Not read by this module directly, but it MUST be declared here.
+# Not read by this module directly, and optional.
 #
-# `derive_tool_count` (`crates/slicer-wasm-host/src/host.rs`) derives the
-# printer's tool count from `filament_density` — the only per-tool-count
-# carrier in ResolvedConfig — and that list only reaches a module's config
-# view when the module declares the key. Undeclared means the host service
-# `tool-count()` returns the single-tool default of 1, every segment maps to
-# tool 0, and authored coloring silently does nothing. Verified: without this
-# entry a three-filament slice produced zero tool changes.
+# `host-services.tool-count()` has been host-computed since ADR-0075: it counts
+# authored scope indices and per-tool array lengths, so it answers a real count
+# whether or not a module declares any per-filament key. The old
+# `derive_tool_count` stand-in that read this declaration is gone, so leaving it
+# out no longer collapses every dragon onto tool 0.
+#
+# It stays declared because it is a genuine per-filament key a host profile
+# may set, and because a module can only read a key it declares (`config-view`
+# is pre-filtered to this schema).
+#
+# ADR-0075 made the host key a scalar (`float`): the authored per-filament
+# vector now lives on the tool tier (`tool_configs[t]`), so the module
+# declaration must be `float` or `assemble_registry` rejects it with
+# `TypeDisagreement`.
 [config.schema.filament_density]
-type    = "float-list"
-default = [1.24]
+type    = "float"
+default = 1.24
 display = "Filament Density"
 group   = "Filament"
 

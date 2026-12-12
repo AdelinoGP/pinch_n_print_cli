@@ -49,6 +49,17 @@ impl std::fmt::Display for LayerSelectionBuildError {
     }
 }
 impl std::error::Error for LayerSelectionBuildError {}
+/// Resolved per-tool / per-extruder config plus the host-computed topology a
+/// module's child `config-view` resources are projected from (ADR-0075).
+///
+/// The topology is authored-evidence derived (see
+/// [`slicer_config::resolution::ToolTopology`]) and answers
+/// `host-services.tool-count` / `extruder-count` / `extruder-for-tool`. The two
+/// maps hold each tier's *resolved* config; selection projects them through the
+/// calling module's own declared-read whitelist, so a child view can never leak
+/// a key the module did not declare.
+pub use slicer_ir::ScopedConfigTiers as ScopedConfigSources;
+
 /// Immutable committed snapshot and static bindings for whole-print construction.
 pub struct LayerSelectionIndexInput<'a> {
     /// Schema stage roster, normally [`STAGES`].
@@ -65,6 +76,13 @@ pub struct LayerSelectionIndexInput<'a> {
     pub support_plan: Option<&'a SupportPlanIR>,
     /// Perimeter products already committed at construction.
     pub perimeters: &'a [PerimeterIR],
+    /// Host-computed topology plus the per-tool / per-extruder config sources
+    /// child views are projected from (ADR-0075).
+    ///
+    /// `None` means this run carries no two-tier authority; every selection then
+    /// reports the single-tool machine and attaches no child views, exactly as
+    /// a print authored before the tier existed did.
+    pub scoped_config: Option<&'a ScopedConfigSources>,
 }
 /// Static binding authority, independent of native/WASM provenance.
 pub struct LayerSelectionModuleInput<'a> {
@@ -104,6 +122,12 @@ pub struct LayerSelection {
     pub slice_regions: Vec<SlicedRegion>,
     /// Exact full-origin authority for existing and later perimeter products.
     pub perimeter_configs: HashMap<OriginId, Arc<ConfigView>>,
+    /// Host-computed topology for this invocation (ADR-0075).
+    ///
+    /// Dispatch reads it for the `host-services` accessors and for the
+    /// authored-coloring range check, so both agree with the child views on
+    /// `invocation_config`.
+    pub tool_topology: slicer_ir::ConfigTopology,
 }
 /// One selected model or explicitly tagged non-region context.
 #[derive(Debug)]
@@ -221,7 +245,10 @@ pub fn build_layer_selection_index(
                 stage_id: module.stage_id.into(),
             }));
         }
-        let invocation = Arc::new(module.invocation_config.clone());
+        let invocation = Arc::new(attach_scoped_views(
+            module.invocation_config,
+            input.scoped_config,
+        ));
         let mut configs = HashMap::new();
         for layer in input.global_layers {
             let selection = build_layer(
@@ -315,6 +342,22 @@ fn config_for(
         })
         .clone())
 }
+
+/// Project the invocation view and, when this run carries two-tier authority,
+/// its per-tool and per-extruder child views (ADR-0075).
+///
+/// Delegates to [`ConfigView::with_scoped_tiers`], which projects every child
+/// through the *declared* read list the parent view was built with — the calling
+/// module's whitelist — so asking for a tool can never widen what the module may
+/// read, and a declared key is not lost just because the print has no print-wide
+/// value for it.
+fn attach_scoped_views(base: &ConfigView, scoped: Option<&ScopedConfigSources>) -> ConfigView {
+    match scoped {
+        Some(tiers) => base.with_scoped_tiers(tiers),
+        None => base.clone(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_layer(
     input: &LayerSelectionIndexInput<'_>,
@@ -337,6 +380,11 @@ fn build_layer(
         targets: Vec::new(),
         slice_regions: Vec::new(),
         perimeter_configs: HashMap::new(),
+        tool_topology: input
+            .scoped_config
+            .map_or_else(slicer_ir::ConfigTopology::single, |scoped| {
+                scoped.topology.clone()
+            }),
     };
     if module
         .paint_semantics
@@ -722,6 +770,7 @@ mod tests {
                 region_map,
                 support_plan,
                 perimeters: &[],
+                scoped_config: None,
             })
         };
         let index = build(Some(&map), Some(&empty_plan)).unwrap();
@@ -845,6 +894,7 @@ mod tests {
                 region_map: None,
                 support_plan: None,
                 perimeters: &[],
+                scoped_config: None,
             })
             .unwrap_err();
             assert_eq!(
@@ -872,6 +922,7 @@ mod tests {
             region_map: None,
             support_plan: None,
             perimeters: &[],
+            scoped_config: None,
         })
         .unwrap();
         assert!(!gated_index.selection_for(0, "gated").unwrap().invoke);
@@ -938,6 +989,7 @@ mod tests {
             region_map: None,
             support_plan: Some(&plan),
             perimeters: &[],
+            scoped_config: None,
         })
         .unwrap();
         let selected = support_index.selection_for(7, "support").unwrap();
@@ -1004,6 +1056,7 @@ mod tests {
             region_map: None,
             support_plan: None,
             perimeters: &[],
+            scoped_config: None,
         })
         .unwrap();
         assert!(!no_support.selection_for(7, "support").unwrap().invoke);
@@ -1066,6 +1119,7 @@ mod tests {
             region_map: Some(&map),
             support_plan: None,
             perimeters: &[],
+            scoped_config: None,
         })
         .unwrap();
         let selection = merged.selection_for(0, "walls").unwrap();
@@ -1113,6 +1167,7 @@ mod tests {
             region_map: Some(&map),
             support_plan: None,
             perimeters: &perimeters,
+            scoped_config: None,
         })
         .unwrap_err();
         assert_eq!(
@@ -1141,6 +1196,7 @@ mod tests {
             region_map: Some(&map),
             support_plan: None,
             perimeters: &perimeters,
+            scoped_config: None,
         })
         .unwrap();
         assert_eq!(

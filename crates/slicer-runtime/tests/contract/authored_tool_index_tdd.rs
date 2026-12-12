@@ -264,7 +264,7 @@ fn committed_tool_index(tool_index: Option<u32>, tool_count: u32) -> u32 {
     blackboard
         .commit_region_map(Arc::new(region_map))
         .expect("commit exact painted region map");
-    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("commit layer selection index");
 
     let runner = InfillStagingRunner {

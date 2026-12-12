@@ -115,7 +115,7 @@ display = "Bridge Speed"
 group   = "Bridging"
 # ADR-0069: the feedrate table is built once per whole print, so no sub-print
 # scope has a consumer that could honour a narrower statement.
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.bridge_line_width]
 type    = "float_or_percent"
@@ -171,6 +171,7 @@ group   = "Bridging"
 
 [config.schema.nozzle_diameter]
 type    = "float"
+vector_scope = "extruder"
 default = 0.4
 min     = 0.1
 max     = 2.0

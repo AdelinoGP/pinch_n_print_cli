@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-11-27). Settled in [ticket 125](../specs/orca-feature-gap/issues/125-rule-per-tool-config-model.md) (orca-feature-gap); not yet implemented (queued for spec-packet authoring in [ticket 171](../specs/orca-feature-gap/issues/171-author-packet-two-tier-extruder-and-tool-config-model.md)).
+Accepted (2026-11-27). Settled in [ticket 125](../specs/orca-feature-gap/issues/125-rule-per-tool-config-model.md) (orca-feature-gap); **implemented** by packet [`orca-feature-gaps_54_two-tier-extruder-and-tool-config-model`](../spec_packets/orca-feature-gaps_54_two-tier-extruder-and-tool-config-model/packet.spec.md) (authored under [ticket 171](../specs/orca-feature-gap/issues/171-author-packet-two-tier-extruder-and-tool-config-model.md)). Landed: `ConfigScope::Extruder(u32)` and the `extruder_config:<u32>:<key>` wire key, reconciled `vector_scope` with tolerant-ingestor array explosion, host-computed `tool_count` / `extruder_count` / `filament_map` topology (`resolve_tool_topology`), scalar `ResolvedConfig::filament_density` with the `RegionMapIR` `4.0.0` bump, `nozzle_diameter` and `filament_map` promoted to `HOST_RUNTIME_KEYS`, unified unpainted-region tool identity in `execute_region_mapping_inner`, and the `config-view.for-tool` / `for-extruder` plus `host-services.{tool-count,extruder-count,extruder-for-tool}` surface across WIT, the native SDK and the guest macros.
 
 Extends [ADR-0067](./0067-unified-config-schema-registry.md) (adds reconciled `vector_scope` schema metadata), [ADR-0068](./0068-config-scope-is-a-wire-encoding.md) (adds `ConfigScope::Extruder(u32)` and `extruder_config:<u32>:<key>`), and [ADR-0069](./0069-scope-eligibility-is-a-per-key-deny-list.md) (adds `"extruder"` to `ALLOWED_DENIED_SCOPES`).
 

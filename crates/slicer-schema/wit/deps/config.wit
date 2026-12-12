@@ -10,6 +10,18 @@ interface config-types {
         string-val(string), float-list(list<f64>), string-list(list<string>),
         percent-val(f64), float-or-percent-val(float-or-percent),
     }
+    /// Read-only, pre-filtered config surface for one module invocation.
+    ///
+    /// Every method — including the child views below — sees only keys in the
+    /// calling module's manifest `[config.schema]` whitelist. A child view is
+    /// projected through that same whitelist, and it is flat: calling
+    /// `for-tool` or `for-extruder` on a child returns `none`.
+    ///
+    /// ADR-0075 makes the config two-tier: a *tool* is a logical filament slot,
+    /// an *extruder* is a physical toolhead, and `filament_map` links them.
+    /// `for-tool` / `for-extruder` expose the per-slot values (for example
+    /// `nozzle_diameter` per extruder, `filament_density` per tool) that a
+    /// single flat view cannot express.
     resource config-view {
         get:        func(key: string) -> option<config-value>;
         get-bool:   func(key: string) -> option<bool>;
@@ -17,5 +29,18 @@ interface config-types {
         get-int:    func(key: string) -> option<s64>;
         get-string: func(key: string) -> option<string>;
         keys:       func() -> list<string>;
+
+        /// Whole numeric vector for `key`, or `none` when unset or not a list.
+        get-float-list: func(key: string) -> option<list<f64>>;
+        /// Whole string vector for `key`, or `none` when unset or not a list.
+        get-string-list: func(key: string) -> option<list<string>>;
+
+        /// Config view for logical tool `tool-index`, or `none` when this view
+        /// carries no such slot (out of range, or already a child view).
+        for-tool: func(tool-index: u32) -> option<config-view>;
+        /// Config view for physical extruder `extruder-index`, or `none` when
+        /// this view carries no such slot (out of range, or already a child
+        /// view).
+        for-extruder: func(extruder-index: u32) -> option<config-view>;
     }
 }

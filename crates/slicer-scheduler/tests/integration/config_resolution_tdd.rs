@@ -247,6 +247,37 @@ fn resolver_per_tool_rejects_non_numeric_index() {
     );
 }
 
+/// Part C, extruder tier (ADR-0075): a non-numeric extruder index violates the
+/// `extruder_config:<u32>:<key>` shape, and the resolved diagnostic names that
+/// shape rather than the generic fallback.
+#[test]
+fn resolver_per_extruder_rejects_non_numeric_index() {
+    let mut source: HashMap<String, ConfigValue> = HashMap::new();
+    source.insert(
+        "extruder_config:bogus:nozzle_diameter".to_string(),
+        ConfigValue::Float(0.6),
+    );
+    let bounds = ConfigBoundsIndex::empty();
+    let error = resolve(
+        &source,
+        &bounds,
+        &ResolutionTarget {
+            tool_index: Some(1),
+            extruder_index: Some(0),
+            ..ResolutionTarget::default()
+        },
+    )
+    .expect_err("a non-numeric extruder index must be rejected");
+    assert_eq!(
+        error,
+        ResolutionError::Application(ConfigResolutionError::TypeMismatch {
+            key: "extruder_config:bogus:nozzle_diameter".to_owned(),
+            expected: "extruder_config:<u32>:<key>",
+            actual: "malformed scoped config key".to_owned(),
+        })
+    );
+}
+
 /// AC-3: Per-object overrides are applied independently; non-overridden objects
 /// inherit the global value.
 #[test]

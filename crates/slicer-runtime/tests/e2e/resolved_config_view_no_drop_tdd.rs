@@ -197,6 +197,10 @@ fn synthesize_population(registry: &ConfigSchemaRegistry) -> serde_json::Value {
     // would try to execute it. Author the empty script list so the key is
     // still populated (recognized) without side effects.
     object.insert("post_process".to_owned(), serde_json::json!([]));
+    // ADR-0075: `filament_map` is a 1-based Orca `int-list`, so the type-neutral
+    // `[0]` fallback names no extruder and resolution rejects it fatally. The
+    // identity map for a single-extruder print is `[1]` (tool 0 → extruder 1).
+    object.insert("filament_map".to_owned(), serde_json::json!([1]));
     serde_json::Value::Object(object)
 }
 

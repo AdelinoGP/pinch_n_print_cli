@@ -9,6 +9,25 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+/// Which index axis an authored OrcaSlicer array on a scalar key explodes into
+/// (ADR-0075).
+///
+/// Schema metadata only: it is reconciled by `slicer_config::assemble_registry`
+/// across host and module declarers.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum VectorScope {
+    /// Not a per-index vector.
+    #[default]
+    None,
+    /// Per-filament / per-tool vector.
+    Tool,
+    /// Per-extruder (physical toolhead) vector.
+    Extruder,
+}
+
 /// A single config field entry parsed from a module manifest `[config.schema]`
 /// table entry.
 ///
@@ -79,6 +98,10 @@ pub struct ConfigFieldEntry {
     /// config-schema wire shape is unchanged.
     #[serde(skip)]
     pub omit_from_config_block: bool,
+    /// Array explosion axis (ADR-0075). [`VectorScope::None`] means unstated.
+    /// Skipped in serialization so the config-schema wire shape is unchanged.
+    #[serde(default, skip)]
+    pub vector_scope: VectorScope,
 }
 
 /// Full config schema for a module, holding all field entries.
@@ -86,4 +109,40 @@ pub struct ConfigFieldEntry {
 pub struct ConfigSchema {
     /// Parsed field entries keyed by field name.
     pub entries: BTreeMap<String, ConfigFieldEntry>,
+}
+
+/// Legacy config-key spellings and the canonical key each resolves to.
+///
+/// This table is the single alias authority. It lives in `slicer-ir` because
+/// the per-tool / per-extruder child views ([`crate::ConfigView::with_scoped_tiers`])
+/// must resolve a module's declared legacy spelling against a tier source that
+/// holds only the canonical name, and `slicer-config` depends on this crate
+/// rather than the other way round. `slicer_config::CONFIG_KEY_ALIASES` and
+/// `slicer_config::canonical_config_key` re-export it, so ingestion,
+/// canonicalization and both-spellings conflict detection
+/// (`slicer_scheduler::config_resolution::reject_alias_conflicts`) keep one
+/// authority.
+///
+/// Entries are `(legacy, canonical)`. Supplying **both** spellings in one
+/// source is rejected rather than silently resolved: with a `HashMap` source
+/// there is no defined ordering between the two keys, so last-writer-wins
+/// would make the resolved value depend on hash iteration order —
+/// non-deterministic across runs.
+pub const CONFIG_KEY_ALIASES: [(&str, &str); 2] = [
+    ("first_layer_line_width", "initial_layer_line_width"),
+    // Renamed to the canonical OrcaSlicer spelling (`PrintConfig.cpp`'s
+    // `support_threshold_angle`); the old in-tree name stays accepted so
+    // existing profiles and 3MF project settings keep resolving.
+    ("support_overhang_angle", "support_threshold_angle"),
+];
+
+/// Resolve a legacy key spelling to its canonical key.
+#[must_use]
+pub fn canonical_config_key(key: &str) -> &str {
+    for (legacy, canonical) in CONFIG_KEY_ALIASES {
+        if key == legacy {
+            return canonical;
+        }
+    }
+    key
 }

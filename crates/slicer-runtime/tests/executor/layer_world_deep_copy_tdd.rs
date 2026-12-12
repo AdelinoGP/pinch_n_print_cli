@@ -294,7 +294,7 @@ fn layer_world_builder_commit_preserves_entities_tool_changes_and_z_hops() {
     blackboard
         .commit_region_map(Arc::new(region_map))
         .expect("commit seeded perimeter authority");
-    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+    slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
         .expect("commit layer selection index");
     let runner = SeedingRunner {
         inner: &dispatcher,

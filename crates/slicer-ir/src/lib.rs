@@ -31,7 +31,7 @@ pub mod slice_ir;
 pub mod stage_io;
 pub mod validation;
 
-pub use config_schema::{ConfigFieldEntry, ConfigSchema};
+pub use config_schema::{ConfigFieldEntry, ConfigSchema, VectorScope};
 pub use entity_id::LayerEntityIdGen;
 pub use feedrate::FeedrateConfig;
 pub use imex::{ImexConfig, ImexError, ImexMode, ImexPlan, ImexRole, ImexToolLayout};
@@ -43,7 +43,7 @@ pub use resolved_config::{
     RESOLUTION_FLOOR_MM,
 };
 pub use sequential_print::{PrintSequence, SequentialPrintConfig, SequentialPrintConfigError};
-pub use slice_ir::{AggregatedRegionSplitEntry, RegionSplitValueType};
+pub use slice_ir::{AggregatedRegionSplitEntry, RegionSplitValueType, ScopedConfigTiers};
 pub use stage_io::{
     BlackboardError, BlackboardPrepassSlot, Diagnostic, DiagnosticSeverity, FinalizationError,
     FinalizationOutput, LayerArenaError, LayerArenaSlot, LayerStageCommit, LayerStageError,
@@ -69,6 +69,7 @@ pub use slice_ir::{
     // Config types
     ConfigId,
     ConfigKey,
+    ConfigTopology,
     ConfigValue,
     ConfigView,
     EntitySpeedProfile,

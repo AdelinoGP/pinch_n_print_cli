@@ -366,8 +366,15 @@ pub const CURRENT_SUPPORT_ANALYSIS_IR_SCHEMA_VERSION: SemVer = SemVer {
 /// `RegionMapIR.configs`, and `SupportType`'s serde representation changed
 /// breakingly to the canonical four-value `s_keys_map_SupportType` spellings —
 /// the old `Traditional` / `Tree` tokens no longer deserialize.
+///
+/// Bumped to 4.0.0 by ADR-0075: `ResolvedConfig::filament_density` changed from
+/// a per-filament `Vec<f64>` to the print-wide `Option<f64>` scalar, which is a
+/// breaking layout change for every interned `configs` entry and every
+/// `RegionPlan.paint_overrides` payload. The archived `3.0.0` layout still
+/// decodes through a `LegacyResolvedConfig` that keeps the vector and lifts
+/// `first().copied()` into the scalar.
 pub const CURRENT_REGION_MAP_IR_SCHEMA_VERSION: SemVer = SemVer {
-    major: 3,
+    major: 4,
     minor: 0,
     patch: 0,
 };
@@ -1011,7 +1018,7 @@ impl std::hash::Hash for ConfigValue {
 /// the host wires a config view for a compiled module; use
 /// [`ConfigView::new`] or [`ConfigView::from_map`] for test fixtures that
 /// simulate an already-filtered view.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigView {
     // Private map. External construction goes through `from_map` /
     // `from_declared`; reads go through the typed accessors below. This
@@ -1019,6 +1026,100 @@ pub struct ConfigView {
     // contract at the Rust boundary, so consumers cannot mutate a
     // view after the host synthesises it.
     fields: HashMap<ConfigKey, ConfigValue>,
+    // Per-tool child views (ADR-0075). Each child is projected through the
+    // *same* declared-read whitelist as its parent, so a module that read the
+    // root view can never reach a key it did not declare by asking for a
+    // tool. Empty for a view with no tool tier, and always empty on a child
+    // (see [`ConfigView::with_scoped_views`]) so `for_tool` cannot nest.
+    #[serde(default)]
+    tool_views: BTreeMap<u32, ConfigView>,
+    // Per-extruder child views (ADR-0075), same whitelisting rule.
+    #[serde(default)]
+    extruder_views: BTreeMap<u32, ConfigView>,
+    // Host-computed topology this view was projected from (ADR-0075). Carried
+    // on the view so every leg that holds a module config view — not only the
+    // layer leg, which also holds a `LayerSelection` — can answer
+    // `host-services.tool-count` / `extruder-count` / `extruder-for-tool`
+    // exactly. `ConfigTopology::default()` is *not* the single-tool machine —
+    // it is zero tools, zero extruders, and an empty `filament_map` — so every
+    // reporting consumer normalises it: `HostExecutionContext::tool_count` /
+    // `extruder_count` (`crates/slicer-wasm-host/src/host.rs`) and
+    // `ConfigView::with_scoped_views` clamp with `.max(1)`, and
+    // `ConfigTopology::single()` is the floor a producer can state explicitly.
+    #[serde(default)]
+    topology: ConfigTopology,
+    // The keys this view was authorized to read — the module's manifest
+    // `[config.schema]` list, or (for a fixture built with `from_map`) the keys
+    // it carries. Kept because it is *not* the same set as `fields`: a declared
+    // key with no print-wide value is absent from `fields` yet must still reach
+    // the per-tool child a module asks for (ADR-0075). Skipped in
+    // serialization, so the IR wire shape is unchanged.
+    #[serde(skip)]
+    declared: Vec<String>,
+}
+
+impl PartialEq for ConfigView {
+    /// Value equality: the declared-read bookkeeping is not part of a view's
+    /// value, so a fixture built with [`ConfigView::from_map`] still compares
+    /// equal to the live projection of the same keys.
+    fn eq(&self, other: &Self) -> bool {
+        self.fields == other.fields
+            && self.tool_views == other.tool_views
+            && self.extruder_views == other.extruder_views
+            && self.topology == other.topology
+    }
+}
+
+/// Host-computed tool/extruder topology carried alongside a [`ConfigView`].
+///
+/// Mirrors `slicer_config::resolution::ToolTopology`; the IR copy exists because
+/// `slicer-config` depends on `slicer-ir` and not the other way round.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigTopology {
+    /// Number of logical tools, at least `1` once authored evidence exists.
+    pub tool_count: u32,
+    /// Number of physical extruders, at least `1`.
+    pub extruder_count: u32,
+    /// Zero-based extruder index for the tool at the same position.
+    pub filament_map: Vec<u32>,
+}
+
+impl ConfigTopology {
+    /// Single-tool, single-extruder topology: tool 0 prints on extruder 0.
+    #[must_use]
+    pub fn single() -> Self {
+        Self {
+            tool_count: 1,
+            extruder_count: 1,
+            filament_map: vec![0],
+        }
+    }
+
+    /// Physical extruder for `tool_index`, or `None` when this topology does not
+    /// model that tool and the machine has more than one extruder.
+    #[must_use]
+    pub fn extruder_for_tool(&self, tool_index: u32) -> Option<u32> {
+        match self.filament_map.get(usize::try_from(tool_index).ok()?) {
+            Some(extruder) => Some(*extruder),
+            None if self.extruder_count == 1 => Some(0),
+            None => None,
+        }
+    }
+}
+
+/// Resolved per-tool / per-extruder config plus its topology.
+///
+/// This is the raw material [`ConfigView::with_scoped_tiers`] projects a
+/// module's `for-tool` / `for-extruder` children from. It is plain data (no
+/// whitelist) — the whitelist is applied per module at projection time.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScopedConfigTiers {
+    /// Host-computed topology for the print.
+    pub topology: ConfigTopology,
+    /// Resolved config per logical tool, by tool index.
+    pub tools: BTreeMap<u32, HashMap<String, ConfigValue>>,
+    /// Resolved config per physical extruder, by extruder index.
+    pub extruders: BTreeMap<u32, HashMap<String, ConfigValue>>,
 }
 
 impl ConfigView {
@@ -1027,6 +1128,10 @@ impl ConfigView {
     pub fn new() -> Self {
         Self {
             fields: HashMap::new(),
+            tool_views: BTreeMap::new(),
+            extruder_views: BTreeMap::new(),
+            topology: ConfigTopology::default(),
+            declared: Vec::new(),
         }
     }
 
@@ -1035,7 +1140,17 @@ impl ConfigView {
     /// [`ConfigView::from_declared`].
     #[must_use]
     pub fn from_map(fields: HashMap<ConfigKey, ConfigValue>) -> Self {
-        Self { fields }
+        Self {
+            declared: {
+                let mut declared: Vec<String> = fields.keys().cloned().collect();
+                declared.sort();
+                declared
+            },
+            fields,
+            tool_views: BTreeMap::new(),
+            extruder_views: BTreeMap::new(),
+            topology: ConfigTopology::default(),
+        }
     }
 
     /// Build a config view pre-filtered to `declared` keys — the only
@@ -1052,13 +1167,177 @@ impl ConfigView {
     where
         I: IntoIterator<Item = &'a str>,
     {
+        let declared: Vec<String> = declared.into_iter().map(str::to_owned).collect();
         let mut fields = HashMap::new();
-        for key in declared {
+        for key in &declared {
             if let Some(value) = source.get(key) {
-                fields.insert(key.to_string(), value.clone());
+                fields.insert(key.clone(), value.clone());
             }
         }
-        Self { fields }
+        Self {
+            fields,
+            tool_views: BTreeMap::new(),
+            extruder_views: BTreeMap::new(),
+            topology: ConfigTopology::default(),
+            declared,
+        }
+    }
+
+    /// Project one tier source through this view's declared reads.
+    ///
+    /// Mirrors `slicer_scheduler::execution_plan::project_declared_config_view`
+    /// (canonical aliases resolved for declared legacy spellings, `prefix:*`
+    /// declarations expanded) without needing the `ResolvedConfig` step: a tier
+    /// source is already a resolved key/value map. A declared key absent from
+    /// this tier yields no entry, so `for-tool(i).get(key)` is `None` exactly
+    /// when that tool has no value for it.
+    fn project_declared_tier(
+        source: &HashMap<String, ConfigValue>,
+        declared: &[String],
+    ) -> ConfigView {
+        let mut expanded = source.clone();
+        for declared_key in declared {
+            let canonical = crate::config_schema::canonical_config_key(declared_key);
+            if canonical != declared_key {
+                if let Some(value) = source.get(canonical).cloned() {
+                    expanded.insert(declared_key.clone(), value);
+                }
+            }
+        }
+        let mut effective: Vec<&str> = Vec::new();
+        for declared_key in declared {
+            if let Some(prefix) = declared_key.strip_suffix('*') {
+                for source_key in expanded.keys() {
+                    if source_key.starts_with(prefix) {
+                        effective.push(source_key.as_str());
+                    }
+                }
+            } else {
+                effective.push(declared_key.as_str());
+            }
+        }
+        ConfigView::from_declared(&expanded, effective)
+    }
+
+    /// Attach the per-tool and per-extruder child views (ADR-0075).
+    ///
+    /// Both maps must already be filtered to the *same* declared-read
+    /// whitelist as `self`; the host builds them through
+    /// [`ConfigView::from_declared`] with the calling module's manifest keys.
+    /// A child view is stored flat — [`ConfigView::for_tool`] and
+    /// [`ConfigView::for_extruder`] return `None` on it — so a module cannot
+    /// walk from a tool to an extruder to another tool.
+    #[must_use]
+    pub fn with_scoped_views(
+        mut self,
+        tool_views: BTreeMap<u32, ConfigView>,
+        extruder_views: BTreeMap<u32, ConfigView>,
+    ) -> Self {
+        // The caller attaches exactly one child per modelled slot, so the map
+        // lengths are the counts. Clamp to the single-tool machine so a reader
+        // never sees 0 and an authored `filament_map` is not silently narrowed.
+        let tool_count = u32::try_from(tool_views.len()).unwrap_or(u32::MAX).max(1);
+        let extruder_count = u32::try_from(extruder_views.len())
+            .unwrap_or(u32::MAX)
+            .max(1);
+        if self.topology.tool_count == 0 {
+            self.topology.tool_count = tool_count;
+        }
+        if self.topology.extruder_count == 0 {
+            self.topology.extruder_count = extruder_count;
+        }
+        if self.topology.filament_map.is_empty() {
+            // Fallback only: `with_topology` supplies the authored map. Without
+            // it, model tool↔extruder 1:1 over the extruders we know about.
+            self.topology.filament_map = (0..self.topology.tool_count)
+                .map(|tool| tool.min(self.topology.extruder_count.saturating_sub(1)))
+                .collect();
+        }
+        self.tool_views = tool_views;
+        self.extruder_views = extruder_views;
+        self
+    }
+
+    /// Attach the exact host-computed topology this view was projected from.
+    #[must_use]
+    pub fn with_topology(mut self, topology: ConfigTopology) -> Self {
+        self.topology = topology;
+        self
+    }
+
+    /// The host-computed topology this view was projected from.
+    ///
+    /// All-zero when the view carries no two-tier authority at all; callers that
+    /// must report a count normalise with `.max(1)`.
+    #[must_use]
+    pub fn topology(&self) -> &ConfigTopology {
+        &self.topology
+    }
+
+    /// Project per-tool / per-extruder children from `tiers` through *this*
+    /// view's declared-read whitelist and attach them with the exact topology.
+    ///
+    /// This is the one production projection path: the host calls it once per
+    /// module config view, so `for-tool` can never be wider than the module's
+    /// own manifest `[config.schema]`.
+    ///
+    /// The whitelist is the declared list the view was built with
+    /// ([`ConfigView::from_declared`]), not the keys the root happens to hold.
+    /// The two differ exactly where it matters: a declared key with no
+    /// print-wide value — `filament_density` is a scalar `Option<f64>` and
+    /// `to_config_map` omits it when unauthored — is absent from the root yet
+    /// present on `tool_config:1:filament_density`, and filtering by the root's
+    /// keys would hide it from `for-tool(1)`. Children also get the same
+    /// canonical-alias and `prefix:*` wildcard expansion the root received.
+    #[must_use]
+    pub fn with_scoped_tiers(&self, tiers: &ScopedConfigTiers) -> Self {
+        let project = |source: &HashMap<String, ConfigValue>| {
+            ConfigView::project_declared_tier(source, &self.declared)
+        };
+        self.clone()
+            .with_scoped_views(
+                tiers
+                    .tools
+                    .iter()
+                    .map(|(tool, source)| (*tool, project(source)))
+                    .collect(),
+                tiers
+                    .extruders
+                    .iter()
+                    .map(|(extruder, source)| (*extruder, project(source)))
+                    .collect(),
+            )
+            .with_topology(tiers.topology.clone())
+    }
+
+    /// Per-tool child view for `tool_index`, or `None` when this view has no
+    /// tool tier entry for that index (out of range, or a child view).
+    #[must_use]
+    pub fn for_tool(&self, tool_index: u32) -> Option<&ConfigView> {
+        self.tool_views.get(&tool_index)
+    }
+
+    /// Per-extruder child view for `extruder_index`, or `None` when this view
+    /// has no extruder tier entry for that index (out of range, or a child
+    /// view).
+    #[must_use]
+    pub fn for_extruder(&self, extruder_index: u32) -> Option<&ConfigView> {
+        self.extruder_views.get(&extruder_index)
+    }
+
+    /// The tool indices this view actually carries a child view for, ascending.
+    ///
+    /// Child maps are keyed by index, not by position: a caller that wants to
+    /// visit every child iterates these, because a positional `0..len` walk
+    /// would drop every child of a sparse map (ADR-0075).
+    pub fn tool_view_indices(&self) -> impl Iterator<Item = u32> + '_ {
+        self.tool_views.keys().copied()
+    }
+
+    /// The extruder indices this view actually carries a child view for,
+    /// ascending. The counterpart of [`ConfigView::tool_view_indices`].
+    pub fn extruder_view_indices(&self) -> impl Iterator<Item = u32> + '_ {
+        self.extruder_views.keys().copied()
     }
 
     /// Typed read: return the raw `ConfigValue` for `key`, if present.
@@ -1138,6 +1417,52 @@ impl ConfigView {
             ConfigValue::String(s) => Some(s.as_str()),
             _ => None,
         }
+    }
+
+    /// Typed read: numeric list, or `None` if missing/other type.
+    ///
+    /// Unlike the scalar reads this does **not** apply the first-element
+    /// envelope: a list read must see the whole vector. `Int` elements read as
+    /// floats for the same reason [`ConfigView::get_float`] accepts an integer
+    /// — `1` and `1.0` are two spellings of one number (ticket 131), and a
+    /// per-filament vector may be authored either way.
+    ///
+    /// A vector whose *declared* type is scalar is never visible here: the
+    /// registry explosion splits it into scalar per-index values, so a module
+    /// asking for a list only sees keys it genuinely declares as lists.
+    #[must_use]
+    pub fn get_float_list(&self, key: &str) -> Option<Vec<f64>> {
+        let ConfigValue::List(items) = self.fields.get(key)? else {
+            return None;
+        };
+        items
+            .iter()
+            .map(|item| match item {
+                ConfigValue::Float(f) => Some(if f.is_subnormal() { 0.0 } else { *f }),
+                ConfigValue::Int(i) => Some(*i as f64),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Typed read: string list, or `None` if missing/other type.
+    ///
+    /// Canonical vector wire (`coStrings`) is a `List` of `String`s; any other
+    /// element type makes the whole read `None` rather than silently dropping
+    /// entries, so a caller cannot mistake a truncated list for the authored
+    /// one.
+    #[must_use]
+    pub fn get_string_list(&self, key: &str) -> Option<Vec<String>> {
+        let ConfigValue::List(items) = self.fields.get(key)? else {
+            return None;
+        };
+        items
+            .iter()
+            .map(|item| match item {
+                ConfigValue::String(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Read-time resolver for `percent` / `float_or_percent` config values,
@@ -1269,6 +1594,21 @@ impl ConfigView {
     pub fn require_string(&self, key: &str) -> Result<&str, ConfigReadError> {
         self.get_string(key)
             .ok_or_else(|| ConfigReadError::new(key, "string"))
+    }
+
+    /// Required read: numeric list, or an error naming `key` if missing /
+    /// other type. Mirrors [`ConfigView::get_float_list`] exactly, so a
+    /// mistyped or absent vector fails closed instead of reading as empty.
+    pub fn require_float_list(&self, key: &str) -> Result<Vec<f64>, ConfigReadError> {
+        self.get_float_list(key)
+            .ok_or_else(|| ConfigReadError::new(key, "float list"))
+    }
+
+    /// Required read: string list, or an error naming `key` if missing /
+    /// other type. Mirrors [`ConfigView::get_string_list`] exactly.
+    pub fn require_string_list(&self, key: &str) -> Result<Vec<String>, ConfigReadError> {
+        self.get_string_list(key)
+            .ok_or_else(|| ConfigReadError::new(key, "string list"))
     }
 
     /// Required absolute-value read: resolves `percent` /

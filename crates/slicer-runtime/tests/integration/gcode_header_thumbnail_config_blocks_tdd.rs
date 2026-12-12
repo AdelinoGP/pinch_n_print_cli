@@ -1134,3 +1134,140 @@ fn empty_config_view_still_emits_sentinels() {
         "CONFIG_BLOCK_END must appear even with default config"
     );
 }
+
+// ────────────────────────────────────────────────────────────────────────────
+// ADR-0075: two-tier CONFIG_BLOCK reconstruction
+// ────────────────────────────────────────────────────────────────────────────
+
+/// Core-module root the real slice path loads, so `nozzle_diameter` and
+/// `filament_density` are declared by the same registry production uses.
+fn core_modules_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/core-modules")
+        .canonicalize()
+        .expect("core-modules directory must resolve")
+}
+
+/// Run the real slice path — the one that computes the CONFIG_BLOCK through
+/// `config_block_map_with_scopes` — and return the emitted g-code.
+fn slice_config_block(overrides: HashMap<ConfigKey, ConfigValue>) -> String {
+    let mesh = Arc::new(load_model(&stl_fixture_path()).expect("the box STL fixture must load"));
+    let outcome = slicer_runtime::run::run_slice_with_collector(
+        slicer_runtime::run::SliceRunOptions {
+            mesh,
+            model_label: "config-block-vector-fixture".to_string(),
+            module_dirs: vec![core_modules_dir()],
+            no_default_module_paths: true,
+            config_overrides: overrides,
+            ..slicer_runtime::run::SliceRunOptions::default()
+        },
+        None,
+    )
+    .expect("the real slice path must accept a two-tier vector config");
+    outcome.gcode_text
+}
+
+/// The authored per-index value of `key` inside the emitted CONFIG_BLOCK, or
+/// `None` when the key was not emitted at all.
+fn config_block_value(gcode: &str, key: &str) -> Option<String> {
+    let block = region_between(gcode, "; CONFIG_BLOCK_START", "; CONFIG_BLOCK_END");
+    let prefix = format!("; {key} = ");
+    block
+        .lines()
+        .find_map(|line| line.strip_prefix(prefix.as_str()).map(str::to_owned))
+}
+
+/// AC-10 (ADR-0075): a multi-tool / multi-extruder print reconstructs the
+/// comma-separated per-index value for every `vector_scope` key from the tool
+/// and extruder tiers, while a single-tool print keeps the scalar shape.
+#[test]
+fn multi_tool_config_block_reconstructs_vector_scope_values() {
+    // Canonical OrcaSlicer writes both keys as coFloats arrays:
+    // `filament_density` is per filament (`Extruder::filament_density`) and
+    // `nozzle_diameter` is per extruder. Two entries on each declares two
+    // tools on two extruders.
+    let multi = slice_config_block(HashMap::from([
+        (
+            "filament_density".to_string(),
+            ConfigValue::List(vec![
+                ConfigValue::String("1.24".to_string()),
+                ConfigValue::String("1.27".to_string()),
+            ]),
+        ),
+        (
+            "nozzle_diameter".to_string(),
+            ConfigValue::List(vec![
+                ConfigValue::String("0.4".to_string()),
+                ConfigValue::String("0.6".to_string()),
+            ]),
+        ),
+    ]));
+
+    assert_eq!(
+        config_block_value(&multi, "filament_density").as_deref(),
+        Some("1.24,1.27"),
+        "a two-filament print must render both tools' densities"
+    );
+    assert_eq!(
+        config_block_value(&multi, "nozzle_diameter").as_deref(),
+        Some("0.4,0.6"),
+        "a two-extruder print must render both extruders' nozzles"
+    );
+
+    // Single tool, single extruder: byte-identical to the pre-ADR-0075 scalar
+    // shape, never a one-element list.
+    let single = slice_config_block(HashMap::from([
+        (
+            "filament_density".to_string(),
+            ConfigValue::String("1.24".to_string()),
+        ),
+        (
+            "nozzle_diameter".to_string(),
+            ConfigValue::String("0.4".to_string()),
+        ),
+    ]));
+    assert_eq!(
+        config_block_value(&single, "filament_density").as_deref(),
+        Some("1.24"),
+        "a single-tool print must keep the scalar density"
+    );
+    assert_eq!(
+        config_block_value(&single, "nozzle_diameter").as_deref(),
+        Some("0.4"),
+        "a single-extruder print must keep the scalar nozzle"
+    );
+}
+
+/// AC-10 (ADR-0075): a `vector_scope` key no tier resolved stays absent.
+///
+/// The multi-tool path reconstructs the comma-separated shape only for keys
+/// that actually have per-index values. Padding the slots would emit
+/// `; filament_density = 0,0` for a print that never authored a density — a
+/// line the single-tool path omits, and a fabricated value for a key the
+/// emitter's weight estimate treats as "unconfigured" (`None`).
+#[test]
+fn multi_tool_config_block_omits_unresolved_vector_scope_keys() {
+    // Two tools, declared by an explicit per-tool delta; `filament_density`
+    // is declared by the registry but authored nowhere.
+    let gcode = slice_config_block(HashMap::from([(
+        "tool_config:1:line_width".to_string(),
+        ConfigValue::Float(0.5),
+    )]));
+
+    assert_eq!(
+        config_block_value(&gcode, "filament_density"),
+        None,
+        "an unauthored per-tool key must not be padded into `; filament_density = 0,0`"
+    );
+    // The declared-but-unset key is not the only one at risk: nothing else
+    // gained a fabricated zero either.
+    let block = region_between(&gcode, "; CONFIG_BLOCK_START", "; CONFIG_BLOCK_END");
+    assert!(
+        !block
+            .lines()
+            .any(|line| line.starts_with("; filament_density =")),
+        "the block must not carry a padded filament_density line; block head:
+{}",
+        &block[..block.len().min(600)]
+    );
+}

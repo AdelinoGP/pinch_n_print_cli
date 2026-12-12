@@ -320,12 +320,12 @@ impl PostpassModule for MachineGcodeEmit {
         //  - the `!m_spiral_vase` clause is not wired: this port has no spiral
         //    mode (`spiral_mode` is an unimplemented queue key). When spiral
         //    lands it must extend this gate.
-        //  - `is_multi_extruder` is `nozzle_diameter.size() > 1` in canonical; no
-        //    extruder-count key reaches a `PostPass` module here, so the stand-in
-        //    is "this print performs a toolchange".
-        let multi_tool = commands
-            .iter()
-            .any(|cmd| matches!(cmd, GCodeCommand::ToolChange { .. }));
+        //  - `is_multi_extruder` is `nozzle_diameter.size() > 1` in canonical
+        //    (`Print::extruder_count` / `GCode::process_layer`). ADR-0075 closes
+        //    `DEV-168` clause (c): the host now answers the extruder count
+        //    through `host-services.extruder-count`, so this reads the real
+        //    machine instead of inferring it from toolchanges in the stream.
+        let multi_tool = slicer_sdk::host::extruder_count() > 1;
         let structure_suppresses_timelapse = !multi_tool
             && matches!(
                 config.get("printer_structure"),

@@ -256,7 +256,7 @@ fn prev_layer_boundary_reaches_live_perimeters_guest_view() {
         fields.clone(),
     )]));
     let config_handle = ctx
-        .push_config_view(ConfigViewData { fields })
+        .push_config_view(ConfigViewData::new(fields))
         .expect("config resource");
     let region_handle = ctx
         .push_slice_region(

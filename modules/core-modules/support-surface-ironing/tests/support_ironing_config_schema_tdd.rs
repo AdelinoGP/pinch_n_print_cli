@@ -73,7 +73,7 @@ default = 30.0
 min = 1.0
 display = "Ironing Speed"
 group = "Support"
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.support_ironing_flow]
 type = "percent"

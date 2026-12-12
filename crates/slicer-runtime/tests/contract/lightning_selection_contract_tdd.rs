@@ -56,6 +56,7 @@ fn selection_predicate_is_false_for_a_targetless_layer() {
             region_map: None,
             support_plan: None,
             perimeters: &[],
+            scoped_config: None,
         },
     )
     .expect("a committed schedule with no slices is a valid selection input");

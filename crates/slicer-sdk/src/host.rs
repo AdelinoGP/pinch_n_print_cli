@@ -62,6 +62,8 @@ package slicer:common {
         simplify-polygon: func(polygon: polygon, tolerance-mm: f32) -> polygon;
         now-us: func() -> u64;
         tool-count: func() -> u32;
+        extruder-count: func() -> u32;
+        extruder-for-tool: func(tool-index: u32) -> option<u32>;
     }
 }
 
@@ -1181,19 +1183,169 @@ pub fn now_us() -> u64 {
 /// rather than clamping or erroring. Passing this range check is therefore
 /// necessary but not sufficient for the authored tool to survive.
 ///
-/// Off-wasm (native unit tests, host-side helper runs) there is no host to ask,
-/// so this returns `1` — a single-tool machine, the honest default for a
-/// context with no configured filament list.
+/// The count is host-computed (ADR-0075) from authored evidence, so a module
+/// does **not** have to declare `filament_density` to get a truthful answer.
+///
+/// Off-wasm (native integrated dispatch) the host installs a
+/// [`with_tool_topology`] scope around the invocation; with no scope installed
+/// this returns `1` — a single-tool machine, the honest default for a context
+/// with no configured filament list.
 #[must_use]
 pub fn tool_count() -> u32 {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        1
+        TOOL_TOPOLOGY.with(|scope| scope.borrow().as_ref().map_or(1, |t| t.tool_count))
     }
     #[cfg(target_arch = "wasm32")]
     {
         __sdk_host_services_import::slicer::common::host_services::tool_count()
     }
+}
+
+/// Returns the number of physical extruders for this print, minimum 1.
+///
+/// Distinct from [`tool_count`]: several logical tools may share one extruder.
+/// Canonical OrcaSlicer `Print::extruder_count`.
+///
+/// Off-wasm this reads the [`with_tool_topology`] scope and defaults to `1`.
+#[must_use]
+pub fn extruder_count() -> u32 {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        TOOL_TOPOLOGY.with(|scope| scope.borrow().as_ref().map_or(1, |t| t.extruder_count))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        __sdk_host_services_import::slicer::common::host_services::extruder_count()
+    }
+}
+
+/// Returns the physical extruder index that prints logical tool `tool_index`.
+///
+/// `None` for a tool this print does not model when the machine has more than
+/// one extruder. On a single-extruder machine every tool maps to extruder 0,
+/// matching canonical `Print::get_extruder_id`. This is the canonical
+/// `filament_map` lookup, so a caller never has to reimplement the fallback.
+///
+/// Off-wasm this reads the [`with_tool_topology`] scope and defaults to the
+/// single-extruder answer.
+#[must_use]
+pub fn extruder_for_tool(tool_index: u32) -> Option<u32> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        TOOL_TOPOLOGY.with(|scope| match scope.borrow().as_ref() {
+            Some(topology) => topology.extruder_for_tool(tool_index),
+            // No scope installed: the single-extruder machine, matching the
+            // `tool_count` / `extruder_count` defaults.
+            None => ToolTopology::single().extruder_for_tool(tool_index),
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        __sdk_host_services_import::slicer::common::host_services::extruder_for_tool(tool_index)
+    }
+}
+
+// ── Native tool topology scope ──────────────────────────────────────────
+
+/// Host-computed tool/extruder topology for one native module invocation.
+///
+/// Mirrors the two `host-services` accessors a WASM guest reaches through the
+/// boundary, so a natively-linked module can call [`tool_count`],
+/// [`extruder_count`] and [`extruder_for_tool`] unchanged.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolTopology {
+    /// Number of logical tools, at least `1`.
+    pub tool_count: u32,
+    /// Number of physical extruders, at least `1`.
+    pub extruder_count: u32,
+    /// Zero-based extruder index for the tool at the same position.
+    pub filament_map: Vec<u32>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ToolTopology {
+    /// Single-tool, single-extruder topology: tool 0 prints on extruder 0.
+    #[must_use]
+    pub fn single() -> Self {
+        Self {
+            tool_count: 1,
+            extruder_count: 1,
+            filament_map: vec![0],
+        }
+    }
+
+    /// Physical extruder for `tool_index`, or `None` when this topology does
+    /// not model that tool and the machine has more than one extruder.
+    #[must_use]
+    pub fn extruder_for_tool(&self, tool_index: u32) -> Option<u32> {
+        match self.filament_map.get(usize::try_from(tool_index).ok()?) {
+            Some(extruder) => Some(*extruder),
+            None if self.extruder_count == 1 => Some(0),
+            None => None,
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Default for ToolTopology {
+    fn default() -> Self {
+        Self::single()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    /// Innermost installed topology for this thread, if any.
+    static TOOL_TOPOLOGY: std::cell::RefCell<Option<ToolTopology>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Install `topology` for the duration of `run` on this thread.
+///
+/// The previous value is restored on normal return *and* on unwind, so a
+/// panicking module cannot leak its topology into the next invocation. Native
+/// integrated dispatch wraps every module invocation in this scope, mirroring
+/// what the WASM boundary gives a guest for free.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn with_tool_topology<R>(topology: ToolTopology, run: impl FnOnce() -> R) -> R {
+    struct Restore(Option<ToolTopology>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            TOOL_TOPOLOGY.with(|scope| *scope.borrow_mut() = previous);
+        }
+    }
+    let previous = TOOL_TOPOLOGY.with(|scope| scope.borrow_mut().replace(topology));
+    let _restore = Restore(previous);
+    run()
+}
+
+/// Install `topology` for the duration of `run` on this thread.
+///
+/// WASM guests read the host through `host-services`, so this is a pass-through
+/// there; it exists so the same call compiles on both legs and a module never
+/// has to branch on the target.
+#[cfg(target_arch = "wasm32")]
+pub fn with_tool_topology<R>(_topology: ToolTopology, run: impl FnOnce() -> R) -> R {
+    run()
+}
+
+/// Host-computed tool/extruder topology for one WASM module invocation.
+///
+/// On `wasm32` the topology lives in the host and is reached through
+/// `host-services`; this mirrored type exists so a module can name the shape
+/// without a target-conditional import.
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolTopology {
+    /// Number of logical tools, at least `1`.
+    pub tool_count: u32,
+    /// Number of physical extruders, at least `1`.
+    pub extruder_count: u32,
+    /// Zero-based extruder index for the tool at the same position.
+    pub filament_map: Vec<u32>,
 }
 
 // ── Test support ────────────────────────────────────────────────────────

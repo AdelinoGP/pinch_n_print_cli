@@ -456,9 +456,12 @@ fn macro_config_adapter_is_shared_across_worlds() {
     let src = macro_src();
     let preamble = top_level_fn(&src, "fn emit_world_preamble(");
     // A per-world copy under any name still has to match the WIT config variant
-    // and build an IR view, so each of these must stay unique.
+    // and build an IR view, so each of these must stay unique. The definition
+    // marker carries its argument list so it matches the hydrating adapter only:
+    // `fn __slicer_adapt_config_flat(` is a distinct helper and is asserted on
+    // its own below.
     for marker in [
-        "fn __slicer_adapt_config",
+        "fn __slicer_adapt_config(",
         "__SlicerWitConfigValue::BoolVal(",
         "::slicer_ir::ConfigView::from_map(",
     ] {
@@ -472,6 +475,18 @@ fn macro_config_adapter_is_shared_across_worlds() {
             "`{marker}` must belong to emit_world_preamble"
         );
     }
+    // The hydrating adapter delegates the flat single-view adaptation to exactly
+    // one helper, so a per-world copy of the helper is caught the same way.
+    let flat = "fn __slicer_adapt_config_flat(";
+    assert_eq!(
+        src.matches(flat).count(),
+        1,
+        "`{flat}` must appear once, not once per world"
+    );
+    assert!(
+        preamble.contains(flat),
+        "`{flat}` must belong to emit_world_preamble"
+    );
 }
 
 // ── Guest-to-host `PaintValue` guards ───────────────────────────────────

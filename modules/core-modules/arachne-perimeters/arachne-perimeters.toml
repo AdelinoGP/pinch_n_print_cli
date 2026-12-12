@@ -69,6 +69,7 @@ group   = "Quality"
 
   [config.schema.nozzle_diameter]
   type        = "float"
+  vector_scope = "extruder"
   default     = 0.4
   min         = 0.01
   unit        = "mm"
@@ -473,7 +474,7 @@ base_key = "outer_wall_speed"
 default = 0.0
 display = "Overhang 1/4 Speed"
 group   = "Speed"
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.overhang_2_4_speed]
 type    = "float_or_percent"
@@ -481,7 +482,7 @@ base_key = "outer_wall_speed"
 default = 0.0
 display = "Overhang 2/4 Speed"
 group   = "Speed"
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.overhang_3_4_speed]
 type    = "float_or_percent"
@@ -489,7 +490,7 @@ base_key = "outer_wall_speed"
 default = 0.0
 display = "Overhang 3/4 Speed"
 group   = "Speed"
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.overhang_4_4_speed]
 type    = "float_or_percent"
@@ -497,7 +498,7 @@ base_key = "outer_wall_speed"
 default = 0.0
 display = "Overhang 4/4 Speed"
 group   = "Speed"
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 # Region-split activation. Declaring `material` registers it in the
 # cross-manifest aggregate at plan-build time. `paint_only` is deliberately

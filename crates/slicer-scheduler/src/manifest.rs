@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 use slicer_ir::resolved_config::HostConfigKey;
-use slicer_ir::{ConfigValue, ModuleId, SemVer, StageId};
+use slicer_ir::{ConfigValue, ModuleId, SemVer, StageId, VectorScope};
 use toml::Value;
 
 /// Filename of the per-bundle SHA-256 install audit record (UpstreamSyncMap ticket 11, P3.7).
@@ -1607,6 +1607,31 @@ fn parse_config_field_entry(
                 .collect()
         })
         .unwrap_or_default();
+    let vector_scope = match table.get("vector_scope") {
+        Some(value) => match value.as_str() {
+            Some("none") => VectorScope::None,
+            Some("tool") => VectorScope::Tool,
+            Some("extruder") => VectorScope::Extruder,
+            _ => {
+                return Err(config_field_type_error(
+                    manifest_path,
+                    field_key,
+                    "vector_scope",
+                    "one of \"none\", \"tool\" or \"extruder\"",
+                ))
+            }
+        },
+        None => VectorScope::None,
+    };
+    // A list field is already a whole vector; there is nothing to explode.
+    if vector_scope != VectorScope::None && field_type.ends_with("-list") {
+        return Err(config_field_type_error(
+            manifest_path,
+            field_key,
+            "vector_scope",
+            "\"none\" or absent on a list-typed field",
+        ));
+    }
     // `config_block = false` marks a field as omitted from the resolved
     // config block; absent means the field is emitted (the default).
     let config_block = table
@@ -1640,6 +1665,7 @@ fn parse_config_field_entry(
         base_key,
         denied_scopes,
         omit_from_config_block: !config_block,
+        vector_scope,
     })
 }
 
@@ -1989,6 +2015,7 @@ fn build_host_key_entries() -> Vec<serde_json::Value> {
             default: row.default.map(|value| value.to_owned()),
             meta: row.meta,
             denied_scopes: row.denied_scopes,
+            vector_scope: row.vector_scope,
         };
         push(
             host_key.key,
@@ -2134,7 +2161,7 @@ mod tests {
         ConfigSchemaCapabilities, DiagnosticLevel, LoadErrorKind, LoadedModuleBuilder,
         CONFIG_SCHEMA_WIRE_VERSION,
     };
-    use slicer_ir::SemVer;
+    use slicer_ir::{SemVer, VectorScope};
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
@@ -2477,6 +2504,7 @@ denied_scopes = ["object", "layer_range"]
                 base_key: None,
                 denied_scopes: Vec::new(),
                 omit_from_config_block: false,
+                vector_scope: VectorScope::None,
             },
         );
         let module = synthetic_module("com.test.allkeys", ConfigSchema { entries });

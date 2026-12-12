@@ -237,6 +237,9 @@ fn commit_with_authority(
             registry,
             scoped,
             expansion: &expansion,
+            // Compatibility fixture: no topology, so the resolver derives the
+            // extruder from the authored scopes exactly as before ADR-0075.
+            topology: None,
         }),
     )
     .expect("commit_region_mapping_builtin with layer-range authority must succeed");

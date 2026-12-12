@@ -105,3 +105,12 @@ nozzle_height                    = { default = 2.5,  owner = "resolved_config.rs
 extruder_clearance_radius        = { default = 40.0, owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloat `extruder_clearance_radius`, default 40 mm, min 0; per-hull inflation radius" }
 extruder_clearance_height_to_rod = { default = 40.0, owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloat `extruder_clearance_height_to_rod`, default 40 mm, min 0; vertical limit when a later instance overlaps in Y" }
 extruder_clearance_height_to_lid = { default = 120.0, owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloat `extruder_clearance_height_to_lid`, default 120 mm, min 0; vertical limit when no later instance overlaps in Y" }
+
+# ADR-0075: the two-tier extruder/tool host keys. `nozzle_diameter` carries an
+# array explosion axis (`vector_scope = "extruder"`), so an authored
+# `["0.4", "0.6"]` becomes per-extruder `Extruder(0)` / `Extruder(1)` values
+# before any consumer reads it; the scalar default is the single-extruder
+# machine. Both rows are asserted against `HOST_RUNTIME_KEYS` by
+# `host_runtime_keys_match_constants` (host_keys_doc_lock_tdd.rs).
+nozzle_diameter                  = { default = 0.4, type = "float", range = "0.01 to 2.0", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloats (one per extruder), default 0.4 mm; `vector_scope = \"extruder\"`, carried in `ResolvedConfig::extensions`" }
+filament_map                     = { default = [], type = "int-list", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical 1-based `int-list` tool -> extruder map; emptied = unauthored, so absence stays distinguishable from an authored map and defaults from the topology" }

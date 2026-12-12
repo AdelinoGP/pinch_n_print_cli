@@ -565,6 +565,7 @@ pub fn run_pure_builder(
         region_map: Some(map),
         support_plan: None,
         perimeters: &[],
+        scoped_config: None,
     })
 }
 
@@ -584,7 +585,7 @@ pub fn run_runtime_seam(
         .commit_region_map(Arc::new(map))
         .expect("selection region-map fixture must be accepted");
     let plan = plan_fixture(scene, module_order);
-    let result = build_and_commit_layer_selection_index(&plan, &mut blackboard);
+    let result = build_and_commit_layer_selection_index(&plan, &mut blackboard, None);
     (blackboard, result)
 }
 

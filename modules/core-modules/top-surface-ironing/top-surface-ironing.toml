@@ -52,7 +52,7 @@ display = "Ironing Speed"
 group   = "TopSurface"
 # ADR-0069: the feedrate table is built once per whole print, so no sub-print
 # scope has a consumer that could honour a narrower statement.
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.ironing_flow]
 # Canonical domain: coPercent, default 10 (10 = 10%), min 0, max 100 —

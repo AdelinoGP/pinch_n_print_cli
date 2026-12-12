@@ -259,6 +259,55 @@ fn host_runtime_keys_match_constants() {
         slicer_runtime::run::DEFAULT_POST_PROCESS,
         "host-keys.toml post_process != run::DEFAULT_POST_PROCESS"
     );
+    // ADR-0075: the two-tier extruder/tool rows mirror their live
+    // `HOST_RUNTIME_KEYS` declarations rather than a hand-copied value, so the
+    // generated doc-15 rows cannot drift from the registry.
+    let rows = slicer_ir::resolved_config::HOST_RUNTIME_KEYS;
+    let nozzle = rows
+        .iter()
+        .find(|row| row.key == "nozzle_diameter")
+        .expect("HOST_RUNTIME_KEYS must declare nozzle_diameter");
+    assert_eq!(
+        t["nozzle_diameter"]["type"].as_str().unwrap(),
+        nozzle.field_type,
+        "host-keys.toml nozzle_diameter type != HOST_RUNTIME_KEYS field_type"
+    );
+    assert_eq!(
+        doc_num(&t["nozzle_diameter"]),
+        nozzle
+            .default
+            .expect("nozzle_diameter has a default")
+            .parse::<f64>()
+            .expect("nozzle_diameter default is numeric"),
+        "host-keys.toml nozzle_diameter default != HOST_RUNTIME_KEYS default"
+    );
+    assert_eq!(
+        nozzle.vector_scope,
+        slicer_ir::VectorScope::Extruder,
+        "nozzle_diameter must explode per extruder (ADR-0075)"
+    );
+    let filament_map = rows
+        .iter()
+        .find(|row| row.key == "filament_map")
+        .expect("HOST_RUNTIME_KEYS must declare filament_map");
+    assert_eq!(
+        t["filament_map"]["type"].as_str().unwrap(),
+        filament_map.field_type,
+        "host-keys.toml filament_map type != HOST_RUNTIME_KEYS field_type"
+    );
+    assert_eq!(
+        t["filament_map"]["default"]
+            .as_array()
+            .expect("filament_map doc default must be a list")
+            .len(),
+        0,
+        "host-keys.toml filament_map default must render as the empty, unauthored map"
+    );
+    assert!(
+        filament_map.default.is_none(),
+        "filament_map must carry no registry default, so absence stays distinguishable \
+         from an authored map"
+    );
 }
 
 #[test]

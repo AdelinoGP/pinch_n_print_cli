@@ -209,6 +209,7 @@ fn run_pure(
         region_map: Some(map),
         support_plan: None,
         perimeters: &[],
+        scoped_config: None,
     })
 }
 
@@ -227,7 +228,7 @@ fn run_runtime(
         .commit_region_map(Arc::new(map))
         .expect("control region map must be accepted");
     let plan = plan_for(semantics);
-    let result = build_and_commit_layer_selection_index(&plan, &mut blackboard);
+    let result = build_and_commit_layer_selection_index(&plan, &mut blackboard, None);
     (blackboard, result)
 }
 

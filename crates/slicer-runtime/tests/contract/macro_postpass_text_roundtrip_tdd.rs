@@ -143,6 +143,110 @@ fn macro_authored_guest_round_trips_text_with_default_prefix() {
     assert_eq!(out, ";; task-109 guest: G1 X0 Y0\n");
 }
 
+/// ADR-0075 (AC-9), WASM leg: the per-tool child views must reach a real
+/// guest, not only the host-side `ConfigView` helpers.
+///
+/// The guest reads `config.for_tool(1)` from the `ConfigView` the macro's
+/// `__slicer_adapt_config` hydrates. That hydration loops
+/// `host::tool_count()` and calls the WIT `config-view.for-tool(i)`, so this
+/// test only passes if all four links hold in a compiled component: the
+/// `host-services.tool-count` answer, the WIT `for-tool` resource call, the
+/// flat child adaptation, and the guest-side `slicer_ir::ConfigView` accessor.
+#[test]
+fn macro_authored_guest_reads_a_per_tool_child_view() {
+    let engine = wasm_cache::shared_engine();
+    let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&engine));
+    let component = wasm_cache::compiled_guest("sdk-postpass-text-guest");
+
+    let mut root_fields: HashMap<String, ConfigValue> = HashMap::new();
+    root_fields.insert(
+        "postpass_text_prefix".to_string(),
+        ConfigValue::String("[root] ".to_string()),
+    );
+    let mut tool_fields: HashMap<String, ConfigValue> = HashMap::new();
+    tool_fields.insert(
+        "postpass_text_prefix".to_string(),
+        ConfigValue::String("[tool1] ".to_string()),
+    );
+    let view = ConfigView::from_map(root_fields)
+        .with_scoped_views(
+            std::collections::BTreeMap::from([(1u32, ConfigView::from_map(tool_fields))]),
+            std::collections::BTreeMap::new(),
+        )
+        .with_topology(slicer_ir::ConfigTopology {
+            tool_count: 2,
+            extruder_count: 1,
+            filament_map: vec![0, 0],
+        });
+
+    let module = make_module_with_config("com.test.sdk-postpass-text-per-tool", component, view);
+    let bb = Blackboard::new(empty_mesh_ir(), 0);
+
+    let stage: StageId = "PostPass::TextPostProcess".to_string();
+    let out = text_of(
+        dispatcher
+            .run_text_postprocess(
+                &stage,
+                &module.as_live(),
+                postpass_input(&bb),
+                "G1 X0 Y0
+"
+                .to_string(),
+            )
+            .expect("macro-emitted glue must round-trip text successfully"),
+    );
+
+    assert_eq!(
+        out, "[tool1] G1 X0 Y0
+",
+        "the guest saw no tool-1 child view, so the per-tool tier did not cross          the WASM boundary (host-services.tool-count, config-view.for-tool, or          the macro's hydration loop)"
+    );
+}
+
+/// Control for the test above (and for AC-N5 on the WASM leg): a print with a
+/// single tool has no child views, so the guest must fall back to the root
+/// view instead of inventing a per-tool one.
+#[test]
+fn macro_authored_guest_sees_no_child_view_on_a_single_tool_print() {
+    let engine = wasm_cache::shared_engine();
+    let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&engine));
+    let component = wasm_cache::compiled_guest("sdk-postpass-text-guest");
+
+    let mut root_fields: HashMap<String, ConfigValue> = HashMap::new();
+    root_fields.insert(
+        "postpass_text_prefix".to_string(),
+        ConfigValue::String("[root] ".to_string()),
+    );
+    let view = ConfigView::from_map(root_fields).with_topology(slicer_ir::ConfigTopology {
+        tool_count: 1,
+        extruder_count: 1,
+        filament_map: vec![0],
+    });
+
+    let module = make_module_with_config("com.test.sdk-postpass-text-single-tool", component, view);
+    let bb = Blackboard::new(empty_mesh_ir(), 0);
+
+    let stage: StageId = "PostPass::TextPostProcess".to_string();
+    let out = text_of(
+        dispatcher
+            .run_text_postprocess(
+                &stage,
+                &module.as_live(),
+                postpass_input(&bb),
+                "G1 X0 Y0
+"
+                .to_string(),
+            )
+            .expect("macro-emitted glue must round-trip text successfully"),
+    );
+
+    assert_eq!(
+        out,
+        "[root] G1 X0 Y0
+"
+    );
+}
+
 #[test]
 fn macro_authored_guest_round_trips_typed_config_string_value() {
     // Supplying a declared-key config entry must reach the trait

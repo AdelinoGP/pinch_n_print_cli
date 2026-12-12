@@ -57,7 +57,7 @@ fn resolve_authored(authored: f64) -> f32 {
             )]
             .into_iter()
             .collect(),
-            layer_ranges: Default::default(),
+            ..ScopedConfig::default()
         },
         &ResolutionTarget::default(),
         &ExpansionContext {

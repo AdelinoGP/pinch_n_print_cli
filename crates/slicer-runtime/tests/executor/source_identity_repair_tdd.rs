@@ -792,7 +792,7 @@ fn drive_lock_ordinary(
         compiled_stage("Layer::InfillPostProcess", vec![plain_module(post_id)]),
     ]);
     let mut board = board_with_slice(&plan, empty_slice());
-    build_and_commit_layer_selection_index(&plan, &mut board).expect("selection index");
+    build_and_commit_layer_selection_index(&plan, &mut board, None).expect("selection index");
     let runner = ScriptedRunner::default();
     runner.push(
         infill_id,
@@ -860,7 +860,7 @@ fn drive_infill_capture(replacement: InfillIR) -> Result<Vec<CapturedIr>, Captur
         compiled_stage("Layer::InfillPostProcess", vec![plain_module(post_id)]),
     ]);
     let mut board = board_with_slice(&plan, empty_slice());
-    build_and_commit_layer_selection_index(&plan, &mut board).expect("selection index");
+    build_and_commit_layer_selection_index(&plan, &mut board, None).expect("selection index");
     let runner = ScriptedRunner::default();
     runner.push(
         infill_id,
@@ -960,7 +960,7 @@ fn drive_perimeter_capture(
         compiled_stage("Layer::PerimetersPostProcess", vec![plain_module(post_id)]),
     ]);
     let mut board = board_with_slice(&plan, empty_slice());
-    build_and_commit_layer_selection_index(&plan, &mut board).expect("selection index");
+    build_and_commit_layer_selection_index(&plan, &mut board, None).expect("selection index");
     let runner = ScriptedRunner::default();
     runner.push(pre_id, LayerStageCommit::Perimeters(original));
     runner.push(
@@ -1060,7 +1060,7 @@ fn drive_slice_postprocess_scripted(
     ]);
     let slice = chained_slice_shared_pair();
     let mut board = board_with_slice(&plan, slice);
-    build_and_commit_layer_selection_index(&plan, &mut board).expect("selection index");
+    build_and_commit_layer_selection_index(&plan, &mut board, None).expect("selection index");
     let scripted = ScriptedRunner::default();
     scripted.push(
         update_id,
@@ -1153,7 +1153,7 @@ fn leg_r6_slice_update_missing_chain_rejected() -> Result<(), String> {
         vec![plain_module(update_id)],
     )]);
     let mut board = board_with_slice(&plan, chained_slice_shared_pair());
-    build_and_commit_layer_selection_index(&plan, &mut board).expect("selection index");
+    build_and_commit_layer_selection_index(&plan, &mut board, None).expect("selection index");
     let runner = ScriptedRunner::default();
     runner.push(
         update_id,
@@ -1200,7 +1200,7 @@ fn leg_r6_native_slice_update_chain_b() -> Result<(), String> {
         compiled_stage("Layer::Infill", vec![observer_module]),
     ]);
     let mut board = board_with_slice(&plan, chained_slice_shared_pair());
-    build_and_commit_layer_selection_index(&plan, &mut board).expect("selection index");
+    build_and_commit_layer_selection_index(&plan, &mut board, None).expect("selection index");
     let mut handles = Handles::new();
     install_native(
         &mut handles,
@@ -1320,7 +1320,7 @@ fn drive_partition(
         compiled_stage("Layer::Infill", vec![observer_module.clone()]),
     ]);
     let mut board = board_with_slice(&plan, slice);
-    build_and_commit_layer_selection_index(&plan, &mut board).expect("selection index");
+    build_and_commit_layer_selection_index(&plan, &mut board, None).expect("selection index");
     let scripted = ScriptedRunner::default();
     scripted.push(
         &producer_id,
@@ -1751,7 +1751,7 @@ fn drive_support_carrier() -> Result<(), String> {
             "support plan commit rejected the nonempty-chain absent-source carrier: {error:?}"
         ));
     }
-    build_and_commit_layer_selection_index(&plan, &mut board).expect("selection index");
+    build_and_commit_layer_selection_index(&plan, &mut board, None).expect("selection index");
     let index = Arc::clone(board.layer_selection_index().expect("index"));
     let selection = index
         .selection_for(LAYER, probe_id)
@@ -1928,7 +1928,7 @@ fn leg_r8_chain_distinct_plan_entries() -> Result<(), String> {
              boundary rejected two entries differing only by ordered chain: {error:?}"
         ));
     }
-    build_and_commit_layer_selection_index(&plan, &mut board).expect("selection index");
+    build_and_commit_layer_selection_index(&plan, &mut board, None).expect("selection index");
     let index = Arc::clone(board.layer_selection_index().expect("index"));
     let selection = index
         .selection_for(LAYER, "com.test.r8.chain-distinct")
@@ -2105,7 +2105,7 @@ fn drive_r8_renderer(
     board
         .commit_support_plan(Arc::new(support.clone()))
         .map_err(|error| format!("production renderer plan commit: {error:?}"))?;
-    build_and_commit_layer_selection_index(&plan, &mut board).expect("selection index");
+    build_and_commit_layer_selection_index(&plan, &mut board, None).expect("selection index");
     let index = Arc::clone(board.layer_selection_index().expect("index"));
     let selection = index
         .selection_for(LAYER, bundle.module.module_id())
@@ -2811,7 +2811,7 @@ fn drive_raft(tag: &str, extra_absent_chain: i64) -> Result<Vec<SeenRegion>, Str
         compiled_stage("Layer::InfillPostProcess", vec![observer_module.clone()]),
     ]);
     let mut board = board_with_slice(&plan, chained_slice_derived_pair());
-    build_and_commit_layer_selection_index(&plan, &mut board).expect("selection index");
+    build_and_commit_layer_selection_index(&plan, &mut board, None).expect("selection index");
     let mut handles = Handles::new();
     install_native(
         &mut handles,
@@ -2966,7 +2966,7 @@ fn leg_r9_lightning_generator_guest() -> Result<(), String> {
     board
         .replace_slice_ir(Arc::new(slices))
         .expect("generation slices");
-    build_and_commit_layer_selection_index(&plan, &mut board)
+    build_and_commit_layer_selection_index(&plan, &mut board, None)
         .expect("generated lightning selection index");
     for (leg, native) in [("native", true), ("wasm", false)] {
         let mut map = region_map_for(&slice, Some("lightning-infill"));
@@ -3139,7 +3139,8 @@ fn leg_r9_raft_module_both_transports() -> Result<(), String> {
                 ..Default::default()
             }))
             .expect("AC-R9 explicit print-wide raft plan");
-        build_and_commit_layer_selection_index(&plan, &mut board).expect("raft module selection");
+        build_and_commit_layer_selection_index(&plan, &mut board, None)
+            .expect("raft module selection");
         let mut handles = Handles::from([(
             module.module_id().clone(),
             (

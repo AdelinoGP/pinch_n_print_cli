@@ -186,6 +186,7 @@ fn run_native(fx: &Fixture) -> Vec<(OriginId, ConfigView)> {
         region_map: Some(&fx.map),
         support_plan: None,
         perimeters: std::slice::from_ref(&fx.perimeter),
+        scoped_config: None,
     })
     .expect("complete full-identity postprocess selection");
     // exhaustive: production dispatch input pins all current products and indexed selection.

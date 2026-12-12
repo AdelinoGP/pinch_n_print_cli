@@ -403,9 +403,7 @@ impl super::FrozenPreparationBinding {
             // A foreign resource may enter the call, but must expose neither
             // its configuration nor product data. read_input rejects it at the
             // actual resource boundary, identically to the native reader.
-            _ => crate::host::ConfigViewData {
-                fields: Default::default(),
-            },
+            _ => crate::host::ConfigViewData::new(Default::default()),
         };
         let trap =
             |error: wasmtime::Error| match error.downcast_ref::<super::PreparationInputError>() {

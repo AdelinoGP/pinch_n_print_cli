@@ -617,7 +617,7 @@ fn side_table_remap() {
     );
     assert_eq!(
         retracts(a_instance),
-        vec![(0.8, 40.0)],
+        vec![(0.8, 2400.0)],
         "A's instance must emit the retract anchored on its own last entity"
     );
 }
@@ -1418,7 +1418,7 @@ fn no_anchor_aliasing() {
         .expect("object A's retract must be emitted");
     assert_eq!(
         retracts(&commands[..first_retract + 1]),
-        vec![(0.8, 40.0)],
+        vec![(0.8, 2400.0)],
         "the first retract in the stream is object A's own"
     );
     match first_retract
@@ -1440,13 +1440,13 @@ fn no_anchor_aliasing() {
     let b_marker = index_of_raw(commands, ";OBJECT:obj-b");
     assert_eq!(
         retracts(&commands[..b_marker]),
-        vec![(0.8, 40.0), (0.8, 1800.0)],
+        vec![(0.8, 2400.0), (0.8, 1800.0)],
         "object A's instance must contain exactly one entity retract before the \
          transition, then the boundary retract at the canonical defaults"
     );
     assert_eq!(
         retracts(&commands[b_marker..]),
-        vec![(0.4, 25.0)],
+        vec![(0.4, 1500.0)],
         "object B's retract still fires inside B's instance, after B's own entity"
     );
     let b_partitioned = partition_instance_rows(
@@ -2425,9 +2425,9 @@ fn layer_change_retract_and_zhop_reach_every_instance() {
     );
 
     // Emitter level: both instances actually emit the deferred motion. The
-    // fixture's retract is the only one with speed 40 (the inter-object block's
-    // boundary retract now reads `retraction_speed`'s 30 mm/s → 1800 mm/min), so
-    // the filter isolates the row-end event.
+    // fixture's retract is the only one at F2400 (its 40 mm/s x 60; the
+    // inter-object block's boundary retract reads `retraction_speed`'s 30 mm/s →
+    // 1800 mm/min), so the filter isolates the row-end event.
     let gcode = emitter("by object")
         .emit_gcode_for(&rows, &[object(OBJECT_A), object(OBJECT_B)])
         .expect("by-object emission");
@@ -2438,17 +2438,17 @@ fn layer_change_retract_and_zhop_reach_every_instance() {
     let row_end_retracts = |segment: &[GCodeCommand]| -> Vec<(f32, f32)> {
         retracts(segment)
             .into_iter()
-            .filter(|(_, speed)| *speed == 40.0)
+            .filter(|(_, speed)| *speed == 2400.0)
             .collect()
     };
     assert_eq!(
         row_end_retracts(a_segment),
-        vec![(0.8, 40.0)],
+        vec![(0.8, 2400.0)],
         "object A's export must carry the layer-change retract"
     );
     assert_eq!(
         row_end_retracts(b_segment),
-        vec![(0.8, 40.0)],
+        vec![(0.8, 2400.0)],
         "object B's export must carry the layer-change retract too"
     );
 
@@ -2500,7 +2500,7 @@ fn layer_change_retract_and_zhop_reach_every_instance() {
     let a_row_end_retract = a_segment
         .iter()
         .position(
-            |command| matches!(command, GCodeCommand::Retract { speed, .. } if *speed == 40.0),
+            |command| matches!(command, GCodeCommand::Retract { speed, .. } if *speed == 2400.0),
         )
         .expect("object A's segment must carry the row-end retract");
     assert!(
@@ -2538,7 +2538,7 @@ fn layer_change_retract_and_zhop_reach_every_instance() {
         .expect("by-layer emission");
     assert_eq!(
         retracts(&by_layer.commands),
-        vec![(0.8, 40.0)],
+        vec![(0.8, 2400.0)],
         "by-layer must carry the fixture's single row-end retract, unchanged"
     );
     assert_eq!(

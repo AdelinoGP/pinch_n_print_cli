@@ -588,6 +588,7 @@ impl WasmRuntimeDispatcher {
         mesh_ir: Arc<slicer_ir::MeshIR>,
         held_claims_map: std::collections::HashMap<crate::marshal::OriginId, Vec<String>>,
         effective_config_view: slicer_ir::ConfigView,
+        tool_topology: slicer_ir::ConfigTopology,
         config_fields_per_region: std::collections::HashMap<
             crate::marshal::OriginId,
             std::collections::HashMap<String, host::ConfigValueStorage>,
@@ -649,6 +650,7 @@ impl WasmRuntimeDispatcher {
             // This dispatch path requires selection; other context builders
             // retain legacy non-indexed accessor behavior.
             ctx.indexed_delivery = true;
+            ctx.set_scoped_config(tool_topology.clone());
             ctx.set_profiling_enabled(self.engine.profiling_enabled());
             let empty = std::mem::replace(call_store.data_mut().ordinary_mut(), ctx);
             LayerCallStore {
@@ -3063,10 +3065,16 @@ impl PrepassStageRunner for WasmRuntimeDispatcher {
                     message: "native entry family does not match prepass runner".to_string(),
                 });
             };
-            let response = match entry(
-                &crate::marshal::native::build_native_prepass_request(stage_export, &input, module),
-                Some(&self.layer_planning_objects),
-            ) {
+            let response = match with_native_tool_topology(module, || {
+                entry(
+                    &crate::marshal::native::build_native_prepass_request(
+                        stage_export,
+                        &input,
+                        module,
+                    ),
+                    Some(&self.layer_planning_objects),
+                )
+            }) {
                 Ok(response) => response,
                 // WIT `module-error.fatal` contract: `fatal = false` is a
                 // degraded success. The host logs it and continues with no
@@ -3220,12 +3228,70 @@ impl PrepassStageRunner for WasmRuntimeDispatcher {
     }
 }
 
+/// Install `topology` as the native module's host-computed tool topology for
+/// one invocation (ADR-0075).
+///
+/// The single place a native entry's `slicer_sdk::host::{tool_count,
+/// extruder_count, extruder_for_tool}` answer is installed. Callers pass the
+/// exact topology the equivalent WASM leg hands its `HostExecutionContext`, so
+/// the two legs cannot report different counts: a module's bound config view
+/// for most legs, the layer selection's own topology on the Layer leg.
+pub(crate) fn with_native_topology<R>(
+    topology: &slicer_ir::ConfigTopology,
+    run: impl FnOnce() -> R,
+) -> R {
+    slicer_sdk::host::with_tool_topology(
+        slicer_sdk::host::ToolTopology {
+            tool_count: topology.tool_count.max(1),
+            extruder_count: topology.extruder_count.max(1),
+            filament_map: if topology.filament_map.is_empty() {
+                vec![0]
+            } else {
+                topology.filament_map.clone()
+            },
+        },
+        run,
+    )
+}
+
+/// Install the module's host-computed tool topology for one native invocation.
+///
+/// A natively-linked module reads `slicer_sdk::host::tool_count` /
+/// `extruder_count` / `extruder_for_tool` exactly like a WASM guest, so every
+/// native entry — prepass, finalization and both postpass forms — runs inside
+/// the same scope. The topology comes from the module's own bound config view,
+/// which the plan carries; a module with no two-tier authority reports the
+/// single-tool machine.
+fn with_native_tool_topology<R>(module: &CompiledModuleLive<'_>, run: impl FnOnce() -> R) -> R {
+    with_native_topology(module.config_view.topology(), run)
+}
+
+/// Topology a native Layer entry runs under (ADR-0075).
+///
+/// The WASM Layer leg installs `selection.tool_topology` on its
+/// `HostExecutionContext` (`dispatch_layer_call` → `set_scoped_config`), so the
+/// native leg reads the same field rather than the module's bound view. The two
+/// differ exactly when a `LayerSelection` was built from a
+/// `ScopedConfigSources` that `build_live_execution_plan` never saw; reading the
+/// module view there made a native module report a single-tool machine for a
+/// multi-tool print the WASM module saw correctly.
+///
+/// The module view is the fallback only for a selection that carries no topology
+/// at all (`ConfigTopology::default()`, all zeros) — a production selection is
+/// filled with `ConfigTopology::single()` at minimum by `build_layer`.
+fn native_layer_topology<'a>(
+    selection: &'a crate::selection::LayerSelection,
+    module: &'a CompiledModuleLive<'_>,
+) -> &'a slicer_ir::ConfigTopology {
+    if selection.tool_topology.tool_count > 0 {
+        &selection.tool_topology
+    } else {
+        module.config_view.topology()
+    }
+}
+
 fn build_dispatch_authored_coloring_context(
     selection: &crate::selection::LayerSelection,
-    config_fields_per_region: &HashMap<
-        crate::marshal::OriginId,
-        HashMap<String, host::ConfigValueStorage>,
-    >,
 ) -> crate::marshal::AuthoredColoringContext {
     let mut granted_regions = std::collections::HashSet::new();
     let mut region_tools = HashMap::new();
@@ -3253,10 +3319,9 @@ fn build_dispatch_authored_coloring_context(
         }
     }
     let context = crate::marshal::AuthoredColoringContext {
-        tool_count: host::derive_tool_count(
-            config_fields_per_region.values(),
-            &host::config_view_to_data(&selection.invocation_config).fields,
-        ),
+        // Host-computed, not config-derived: the range check must not depend on
+        // whether this module happened to declare a per-tool key (ADR-0075).
+        tool_count: selection.tool_topology.tool_count,
         granted_regions,
         region_tools,
     };
@@ -3436,8 +3501,7 @@ impl WasmRuntimeDispatcher {
                 );
             }
         }
-        let authored_coloring_ctx =
-            build_dispatch_authored_coloring_context(selection, &config_fields_per_region);
+        let authored_coloring_ctx = build_dispatch_authored_coloring_context(selection);
         let transport = crate::marshal::transport::assemble_layer_transport_for_stage(
             selection,
             layer.index,
@@ -3472,6 +3536,7 @@ impl WasmRuntimeDispatcher {
                 &transport,
                 layer.is_raft,
             );
+            let topology = native_layer_topology(selection, module);
             let response = if let Some((binding, owner)) = prepared {
                 match binding.with_native_plan(owner, |frozen_entry| {
                     let NativeStageEntry::Layer(frozen_entry) = frozen_entry else {
@@ -3480,7 +3545,7 @@ impl WasmRuntimeDispatcher {
                             "native entry family does not match layer runner",
                         ));
                     };
-                    frozen_entry(&request)
+                    with_native_topology(topology, || frozen_entry(&request))
                 }) {
                     Ok(response) => response,
                     // WIT `module-error.fatal` contract: a prepared native
@@ -3510,7 +3575,7 @@ impl WasmRuntimeDispatcher {
                     }
                 }
             } else {
-                match entry(&request) {
+                match with_native_topology(topology, || entry(&request)) {
                     Ok(response) => response,
                     // WIT `module-error.fatal` contract: `fatal = false` is a
                     // degraded success. The host logs it and continues with no
@@ -3569,6 +3634,7 @@ impl WasmRuntimeDispatcher {
                     input.mesh.clone(),
                     held_claims_map,
                     effective_config_view,
+                    selection.tool_topology.clone(),
                     config_fields_per_region,
                     layer.index,
                     layer.z,
@@ -3721,12 +3787,14 @@ impl FinalizationStageRunner for WasmRuntimeDispatcher {
                     message: "native entry family does not match finalization runner".to_string(),
                 });
             };
-            let response = match entry(&crate::marshal::native::build_native_finalization_request(
-                stage_export,
-                &input,
-                module,
-                layers,
-            )) {
+            let response = match with_native_tool_topology(module, || {
+                entry(&crate::marshal::native::build_native_finalization_request(
+                    stage_export,
+                    &input,
+                    module,
+                    layers,
+                ))
+            }) {
                 Ok(response) => response,
                 // WIT `module-error.fatal` contract: `fatal = false` means the
                 // host logs and continues with no module-injected output, so
@@ -3831,12 +3899,14 @@ impl PostpassStageRunner for WasmRuntimeDispatcher {
                     message: "native entry family does not match postpass runner".to_string(),
                 });
             };
-            let response = match entry(&crate::marshal::native::build_native_postpass_request(
-                stage_export,
-                &input,
-                module,
-                NativePostpassInput::Gcode(commands.clone()),
-            )) {
+            let response = match with_native_tool_topology(module, || {
+                entry(&crate::marshal::native::build_native_postpass_request(
+                    stage_export,
+                    &input,
+                    module,
+                    NativePostpassInput::Gcode(commands.clone()),
+                ))
+            }) {
                 Ok(response) => response,
                 // WIT `module-error.fatal` contract: `fatal = false` means the
                 // host logs and continues with no module-injected output; the
@@ -3930,12 +4000,14 @@ impl PostpassStageRunner for WasmRuntimeDispatcher {
                     message: "native entry family does not match postpass runner".to_string(),
                 });
             };
-            let response = match entry(&crate::marshal::native::build_native_postpass_request(
-                stage_export,
-                &input,
-                module,
-                NativePostpassInput::Text(text),
-            )) {
+            let response = match with_native_tool_topology(module, || {
+                entry(&crate::marshal::native::build_native_postpass_request(
+                    stage_export,
+                    &input,
+                    module,
+                    NativePostpassInput::Text(text),
+                ))
+            }) {
                 Ok(response) => response,
                 // WIT `module-error.fatal` contract: `fatal = false` means the
                 // host logs and continues. No module-injected text replaces the

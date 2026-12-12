@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use slicer_ir::config_schema::ConfigFieldEntry;
+use slicer_ir::config_schema::{ConfigFieldEntry, VectorScope};
 use slicer_ir::feedrate::{FeedrateConfig, SPEED_DENIED_SCOPES, SPEED_KEYS, SPEED_META};
 use slicer_ir::resolved_config::{
     HostConfigKey, HostKeyMeta, HostRuntimeKey, ResolvedConfig, HOST_RUNTIME_KEYS, SCOPE_PRINT,
@@ -21,7 +21,8 @@ pub use ingestion::{
     ScopedConfig, CONFIG_KEY_ALIASES,
 };
 pub use resolution::{
-    query_z_grid, resolve_scope_stack, ResolutionError, ResolutionTarget, ResolvedObjectLayerConfig,
+    query_z_grid, resolve_scope_stack, resolve_tool_topology, ResolutionError, ResolutionTarget,
+    ResolvedObjectLayerConfig, ToolTopology,
 };
 
 const HOST_PROVENANCE: &str = "host";
@@ -34,6 +35,7 @@ const ALLOWED_DENIED_SCOPES: &[&str] = &[
     "layer_range",
     "modifier",
     "paint_semantic",
+    "extruder",
     "tool",
 ];
 
@@ -42,6 +44,7 @@ const PER_REGION_SCOPES: &[&str] = &[
     "layer_range",
     "modifier",
     "paint_semantic",
+    "extruder",
     "tool",
 ];
 
@@ -103,6 +106,8 @@ pub struct RegistryEntry {
     pub values: Option<Vec<String>>,
     /// Union of scopes in which the key cannot be stated.
     pub denied_scopes: Vec<String>,
+    /// Reconciled array explosion axis (ADR-0075).
+    pub vector_scope: VectorScope,
     /// Whether the key is usable during claim selection.
     pub selector: bool,
     /// Whether the key is omitted from the resolved config block.
@@ -156,6 +161,7 @@ impl HostChannels {
                     default: Some(default),
                     meta,
                     denied_scopes: SPEED_DENIED_SCOPES[index],
+                    vector_scope: VectorScope::None,
                 }
             })
             .collect();
@@ -261,6 +267,19 @@ pub enum RegistryLoadError {
         /// Sorted provenance labels for all contributors.
         declarers: Vec<String>,
     },
+    /// Declarations disagree on the array explosion axis (ADR-0075).
+    VectorScopeDisagreement {
+        /// Configuration key with the disagreement.
+        key: String,
+        /// Provenance of the authoritative declaration.
+        first_provenance: String,
+        /// Axis stated by the authoritative declaration.
+        first: VectorScope,
+        /// Provenance of the conflicting declaration.
+        second_provenance: String,
+        /// Conflicting axis.
+        second: VectorScope,
+    },
     /// A selector remains statable at one or more per-region scopes.
     SelectorStatablePerRegion {
         /// Selector key with an invalid eligibility policy.
@@ -308,6 +327,19 @@ impl fmt::Display for RegistryLoadError {
                     "enum domain disagreement for {key} ({declarers:?})"
                 )
             }
+            Self::VectorScopeDisagreement {
+                key,
+                first_provenance,
+                first,
+                second_provenance,
+                second,
+            } => {
+                write!(
+                    formatter,
+                    "vector_scope disagreement for {key}: {first_provenance} states \
+                     {first:?}, {second_provenance} states {second:?}"
+                )
+            }
             Self::SelectorStatablePerRegion { key } => {
                 write!(formatter, "selector {key} is statable per region")
             }
@@ -343,6 +375,7 @@ pub(crate) fn scope_denial_label(scope: &ConfigScope) -> &'static str {
         ConfigScope::LayerRange { .. } => "layer_range",
         ConfigScope::Modifier { .. } => "modifier",
         ConfigScope::PaintSemantic(_) => "paint_semantic",
+        ConfigScope::Extruder(_) => "extruder",
         ConfigScope::Tool(_) => "tool",
     }
 }
@@ -430,6 +463,89 @@ impl ConfigSchemaRegistry {
 
         block
     }
+
+    /// Project the two-tier print into the resolved config block (ADR-0075).
+    ///
+    /// Builds on [`Self::config_block_map`] for the print-wide projection, then
+    /// restores the authored per-index shape of every `vector_scope` key:
+    ///
+    /// - a [`VectorScope::Tool`] key becomes one `ConfigValue::List` entry per
+    ///   tool when `topology.tool_count > 1`;
+    /// - a [`VectorScope::Extruder`] key becomes one entry per extruder when
+    ///   `topology.extruder_count > 1`.
+    ///
+    /// Each slot reads that index's own resolved config, falling back to the
+    /// print-wide value and then to the previous slot. A single-tool,
+    /// single-extruder print therefore renders byte-identically to
+    /// [`Self::config_block_map`], which is the pre-ADR-0075 output.
+    ///
+    /// Canonical parity: `append_full_config` (`GCode.cpp`) writes the authored
+    /// `coFloats` array, and `ConfigOptionFloats::serialize` renders it
+    /// comma-separated — the shape this reconstruction reproduces.
+    #[must_use]
+    pub fn config_block_map_with_scopes(
+        &self,
+        default: &ResolvedConfig,
+        extruders: &BTreeMap<u32, ResolvedConfig>,
+        tools: &BTreeMap<u32, ResolvedConfig>,
+        topology: &ToolTopology,
+    ) -> BTreeMap<String, ConfigValue> {
+        let mut block = self.config_block_map(default);
+        let default_values = default.to_config_map();
+
+        for (key, entry) in &self.entries {
+            if entry.omit_from_config_block {
+                continue;
+            }
+            let (count, scoped) = match entry.vector_scope {
+                VectorScope::None => continue,
+                VectorScope::Tool => (topology.tool_count, tools),
+                VectorScope::Extruder => (topology.extruder_count, extruders),
+            };
+            if count <= 1 {
+                continue;
+            }
+            let mut slots: Vec<Option<ConfigValue>> =
+                Vec::with_capacity(usize::try_from(count).unwrap_or(0));
+            let mut previous = default_values.get(key).cloned();
+            for index in 0..count {
+                let value = scoped
+                    .get(&index)
+                    .and_then(|config| config.to_config_map().get(key).cloned())
+                    .or_else(|| previous.clone());
+                if let Some(value) = &value {
+                    previous = Some(value.clone());
+                }
+                slots.push(value);
+            }
+            // A `vector_scope` key that no tier resolved is absent from the
+            // print, so it stays out of the block. Padding the slots with a
+            // fabricated `0` would put `; filament_density = 0,0` in a
+            // multi-tool header for a key the single-tool path omits — and a
+            // bool key's placeholder would be a float.
+            let Some(first) = slots.iter().flatten().next().cloned() else {
+                continue;
+            };
+            // The wire shape is a comma-separated scalar per index, so a hole
+            // is filled from its neighbours (leading holes from the first known
+            // value, interior and trailing gaps from the last) rather than
+            // shortened: the list length must stay the tool/extruder count.
+            let mut filled: Vec<ConfigValue> = Vec::with_capacity(slots.len());
+            let mut last = first;
+            for slot in slots {
+                match slot {
+                    Some(value) => {
+                        last = value.clone();
+                        filled.push(value);
+                    }
+                    None => filled.push(last.clone()),
+                }
+            }
+            block.insert(key.clone(), ConfigValue::List(filled));
+        }
+
+        block
+    }
 }
 
 /// Machine- and tool-specific values used while expanding automatic settings.
@@ -439,6 +555,13 @@ pub struct ExpansionContext {
     pub nozzle_diameter_mm: f64,
     /// Absolute base values keyed first by tool index, then by config key.
     pub tool_bases: BTreeMap<u32, BTreeMap<String, f64>>,
+    /// Absolute base values keyed first by extruder index, then by config key.
+    ///
+    /// The extruder tier sits below the tool tier (ADR-0075), so a per-tool
+    /// base wins and a per-extruder base wins over the print-wide value: the
+    /// lookup order in [`ExpansionResolver::required_base`] is tool, extruder,
+    /// merged source, then [`ExpansionContext::nozzle_diameter_mm`].
+    pub extruder_bases: BTreeMap<u32, BTreeMap<String, f64>>,
 }
 
 /// Failure raised while expanding a relative or automatic configuration value.
@@ -511,6 +634,7 @@ struct ExpansionResolver<'a> {
     source: BTreeMap<String, ConfigValue>,
     context: &'a ExpansionContext,
     tool_index: Option<u32>,
+    extruder_index: Option<u32>,
     expanded: BTreeMap<String, ConfigValue>,
     visiting: BTreeSet<String>,
 }
@@ -568,6 +692,19 @@ impl ExpansionResolver<'_> {
         if let Some(value) = self
             .tool_index
             .and_then(|tool| self.context.tool_bases.get(&tool))
+            .and_then(|bases| bases.get(base_key))
+            .copied()
+        {
+            return validate_base(key, base_key, value);
+        }
+
+        // The extruder tier is the hardware default a tool inherits
+        // (ADR-0075): `nozzle_diameter` is declared per extruder, so a
+        // two-nozzle print expands `line_width = 0` against the active
+        // extruder's nozzle.
+        if let Some(value) = self
+            .extruder_index
+            .and_then(|extruder| self.context.extruder_bases.get(&extruder))
             .and_then(|bases| bases.get(base_key))
             .copied()
         {
@@ -677,11 +814,17 @@ fn validate_base(key: &str, base_key: &str, value: f64) -> Result<f64, Expansion
 /// Expansion is transactional: all replacements are resolved against the
 /// original merged snapshot and committed only after every required base has
 /// been found and validated.
+///
+/// `extruder_index` is the resolved physical extruder of `tool_index`
+/// (ADR-0075), so a base key authored per extruder — `nozzle_diameter` — is
+/// read from [`ExpansionContext::extruder_bases`] before the print-wide
+/// fallbacks.
 pub fn expand_automatic_values(
     registry: &ConfigSchemaRegistry,
     config: &mut ResolvedConfig,
     context: &ExpansionContext,
     tool_index: Option<u32>,
+    extruder_index: Option<u32>,
 ) -> Result<(), ExpansionError> {
     let source = config.to_config_map().into_iter().collect();
     let mut resolver = ExpansionResolver {
@@ -689,6 +832,7 @@ pub fn expand_automatic_values(
         source,
         context,
         tool_index,
+        extruder_index,
         expanded: BTreeMap::new(),
         visiting: BTreeSet::new(),
     };
@@ -737,6 +881,7 @@ struct Declaration {
     max: Option<f64>,
     values: Option<Vec<String>>,
     denied_scopes: Vec<String>,
+    vector_scope: VectorScope,
     selector: bool,
     omit_from_config_block: bool,
     base_key: Option<String>,
@@ -749,9 +894,9 @@ struct Declaration {
 /// config row.
 ///
 /// Both host row types derive their wire type, enum domain, bounds, denial
-/// roster, and omission flag from the row's [`HostKeyMeta`]; they differ only
-/// in provenance, default representation, and whether the key is a selector.
-/// Those three are supplied by the caller.
+/// and omission flag from the row's [`HostKeyMeta`]; they differ in
+/// provenance, default representation, and whether the key is a selector, which
+/// the caller supplies together with the row's denial roster and array axis.
 fn declaration_from_host_parts(
     provenance: &str,
     field_type: &'static str,
@@ -759,6 +904,7 @@ fn declaration_from_host_parts(
     selector: bool,
     meta: HostKeyMeta,
     denied_scopes: &[&str],
+    vector_scope: VectorScope,
 ) -> Declaration {
     let field_type = meta.wire_type.unwrap_or(field_type);
     let values = if field_type == "enum" || !meta.values.is_empty() {
@@ -785,6 +931,7 @@ fn declaration_from_host_parts(
             .iter()
             .map(|scope| (*scope).to_owned())
             .collect(),
+        vector_scope,
         selector,
         omit_from_config_block: meta.omit_from_config_block,
         base_key: None,
@@ -802,6 +949,7 @@ fn host_declaration(row: &HostConfigKey, provenance: &str) -> Declaration {
         false,
         row.meta,
         row.denied_scopes,
+        row.vector_scope,
     )
 }
 
@@ -813,6 +961,7 @@ fn runtime_declaration(row: &HostRuntimeKey) -> Declaration {
         row.selector,
         row.meta,
         row.denied_scopes,
+        row.vector_scope,
     )
 }
 
@@ -827,6 +976,7 @@ fn module_declaration(module: &ModuleDeclaration, field: &ConfigFieldEntry) -> D
         max: field.max,
         values: field.values.clone(),
         denied_scopes: field.denied_scopes.clone(),
+        vector_scope: field.vector_scope,
         selector: field.selector,
         omit_from_config_block: field.omit_from_config_block,
         base_key: field.base_key.clone(),
@@ -889,6 +1039,43 @@ fn validate_selectors(key: &str, declarations: &[Declaration]) -> Result<(), Reg
         }
     }
     Ok(())
+}
+
+/// Reconcile the array explosion axis of one key (ADR-0075).
+///
+/// A host declaration is authoritative, including [`VectorScope::None`]: every
+/// other host declaration must match it, and a module may only leave the axis
+/// unstated or repeat it. Module-only keys require all stated axes to agree. A
+/// module's [`VectorScope::None`] is always "unstated".
+fn reconcile_vector_scope(
+    key: &str,
+    declarations: &[Declaration],
+) -> Result<VectorScope, RegistryLoadError> {
+    let authority = declarations
+        .iter()
+        .find(|declaration| declaration.is_host)
+        .or_else(|| {
+            declarations
+                .iter()
+                .find(|declaration| declaration.vector_scope != VectorScope::None)
+        });
+    let Some(authority) = authority else {
+        return Ok(VectorScope::None);
+    };
+    let conflict = declarations.iter().find(|declaration| {
+        declaration.vector_scope != authority.vector_scope
+            && (declaration.is_host || declaration.vector_scope != VectorScope::None)
+    });
+    match conflict {
+        Some(conflict) => Err(RegistryLoadError::VectorScopeDisagreement {
+            key: key.to_owned(),
+            first_provenance: authority.provenance.clone(),
+            first: authority.vector_scope,
+            second_provenance: conflict.provenance.clone(),
+            second: conflict.vector_scope,
+        }),
+        None => Ok(authority.vector_scope),
+    }
 }
 
 fn effective_bound<I>(values: I, maximum: bool) -> Option<f64>
@@ -1101,6 +1288,8 @@ pub fn assemble_registry(
             }
         }
 
+        let vector_scope = reconcile_vector_scope(&key, &key_declarations)?;
+
         let module_declarations: Vec<&Declaration> = key_declarations
             .iter()
             .filter(|declaration| !declaration.is_host)
@@ -1179,6 +1368,7 @@ pub fn assemble_registry(
                 max: effective_max,
                 values: selected_values(&key_declarations, &module_declarations),
                 denied_scopes,
+                vector_scope,
                 selector: key_declarations
                     .iter()
                     .any(|declaration| declaration.selector),

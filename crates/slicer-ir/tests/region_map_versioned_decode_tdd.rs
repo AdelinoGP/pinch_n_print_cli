@@ -4,11 +4,12 @@
 //!
 //! # Contract this target pins
 //!
-//! - `CURRENT_REGION_MAP_IR_SCHEMA_VERSION` is 3.0.0, and the frozen
-//!   pre-change Postcard fixture (recorded at revision `6ba38c34`, before the
-//!   reverted fixed-field addition) decodes through the plain
-//!   `postcard`/serde `RegionMapIR` shape unchanged: same field count, same
-//!   field order, no remainder bytes, no version upgrade.
+//! - `CURRENT_REGION_MAP_IR_SCHEMA_VERSION` is 4.0.0 (ADR-0075 made
+//!   `ResolvedConfig::filament_density` a scalar), and the frozen pre-change
+//!   Postcard fixture (recorded at revision `6ba38c34`, before the reverted
+//!   fixed-field addition) still decodes through the archived `3.0.0` layout:
+//!   same field count, same field order, no remainder bytes, and the lift
+//!   stamps the current version.
 //! - The frozen fixture's expected values come from the hand-authored
 //!   `region_map_v3_0_0.expected.json` companion — never from this test, the
 //!   current encoder, or the production decoder.
@@ -240,7 +241,11 @@ impl From<LegacyResolvedConfig> for ResolvedConfig {
                 normal: value,
                 stealth: value,
             }),
-            filament_density: legacy.filament_density,
+            // ADR-0075: the global config carries the print-wide scalar. The
+            // frozen 3.0.0 layout stored the per-filament vector, and the
+            // first entry is the print-wide value canonical
+            // `Extruder::filament_density` reads for tool 0.
+            filament_density: legacy.filament_density.first().copied(),
             extensions: legacy.extensions,
             ..ResolvedConfig::default()
         }
@@ -264,7 +269,10 @@ struct LegacyRegionMapIR {
 impl From<LegacyRegionMapIR> for RegionMapIR {
     fn from(legacy: LegacyRegionMapIR) -> Self {
         RegionMapIR {
-            schema_version: legacy.schema_version,
+            // Lifting the archived layout stamps the version this binary
+            // writes. The frozen fixture's own `schema_version` stays 3.0.0:
+            // it describes the bytes, not the in-memory map.
+            schema_version: CURRENT_REGION_MAP_IR_SCHEMA_VERSION,
             entries: legacy
                 .entries
                 .into_iter()
@@ -476,6 +484,15 @@ fn frozen_region_map_3_0_0_fixture_decodes_unchanged_with_absent_extension_defau
         .expect(
             "frozen 3.0.0 Postcard fixture must decode through the archived ResolvedConfig layout",
         );
+    assert_eq!(
+        legacy.schema_version,
+        SemVer {
+            major: 3,
+            minor: 0,
+            patch: 0,
+        },
+        "the archived fixture bytes declare themselves as 3.0.0"
+    );
     let decoded: RegionMapIR = legacy.into();
     assert!(
         remainder.is_empty(),
@@ -483,21 +500,31 @@ fn frozen_region_map_3_0_0_fixture_decodes_unchanged_with_absent_extension_defau
         remainder.len()
     );
 
+    // ADR-0075 major bump: `ResolvedConfig::filament_density` changed from
+    // `Vec<f64>` to `Option<f64>`, a breaking layout change for every interned
+    // config and paint_overrides payload.
     assert_eq!(
         CURRENT_REGION_MAP_IR_SCHEMA_VERSION,
+        SemVer {
+            major: 4,
+            minor: 0,
+            patch: 0,
+        },
+        "the filament_density scalar migration is a major bump"
+    );
+    assert_eq!(
+        expected.schema_version.to_sem_ver(),
         SemVer {
             major: 3,
             minor: 0,
             patch: 0,
         },
-        "the frozen fixture revision is the unchanged 3.0.0 layout"
+        "the frozen companion still records the 3.0.0 bytes it was captured from"
     );
     assert_eq!(
-        decoded.schema_version,
-        expected.schema_version.to_sem_ver(),
-        "the decoded map must carry the version the companion records"
+        decoded.schema_version, CURRENT_REGION_MAP_IR_SCHEMA_VERSION,
+        "the archived 3.0.0 layout must lift to the current version"
     );
-    assert_eq!(decoded.schema_version, CURRENT_REGION_MAP_IR_SCHEMA_VERSION);
 
     assert_eq!(decoded.configs.len(), expected.configs.len());
     for config in &expected.configs {
@@ -720,5 +747,56 @@ fn distinct_extension_values_are_interned_separately_and_equal_ones_dedupe() {
             .filament_max_volumetric_speed(),
         Ok(12.0),
         "each interner id must retain its own literal extension magnitude"
+    );
+}
+
+/// ADR-0075 round-trip: the current layout preserves the scalar
+/// `filament_density`, and an unconfigured (absent) density stays `None`
+/// instead of becoming `Some(0.0)` — which would price every tool at zero
+/// grams and emit a weight line for a config that authored no density.
+// test-quality: encode/decode roundtrip pair — postcard::to_allocvec / postcard::take_from_bytes preserve the Option<f64> filament_density.
+#[test]
+fn current_layout_roundtrip_preserves_scalar_filament_density() {
+    let mut region_map = RegionMapIR::default();
+    let dense = region_map.intern_config(ResolvedConfig {
+        filament_density: Some(1.27),
+        ..ResolvedConfig::default()
+    });
+    let plain = region_map.intern_config(ResolvedConfig::default());
+
+    let bytes = postcard::to_allocvec(&region_map)
+        .expect("a scalar-density RegionMapIR is Postcard-serializable");
+    let (decoded, remainder) = postcard::take_from_bytes::<RegionMapIR>(&bytes)
+        .expect("the current-layout round-trip bytes must decode");
+    assert!(
+        remainder.is_empty(),
+        "the round-trip payload must decode without remainder bytes; {} byte(s) left over",
+        remainder.len()
+    );
+    assert_eq!(decoded, region_map, "the round-trip must preserve the map");
+    assert_eq!(decoded.schema_version, CURRENT_REGION_MAP_IR_SCHEMA_VERSION);
+
+    assert_eq!(
+        decoded.configs[dense.0 as usize].filament_density,
+        Some(1.27),
+        "an authored density must survive the round-trip as a scalar"
+    );
+    assert_eq!(
+        decoded.configs[plain.0 as usize].filament_density, None,
+        "an unconfigured density must stay absent, never Some(0.0)"
+    );
+
+    // The config map follows the field: present as a Float, absent otherwise.
+    assert_eq!(
+        decoded.configs[dense.0 as usize]
+            .to_config_map()
+            .get("filament_density"),
+        Some(&ConfigValue::Float(1.27))
+    );
+    assert!(
+        !decoded.configs[plain.0 as usize]
+            .to_config_map()
+            .contains_key("filament_density"),
+        "an unconfigured density must not appear in the config map"
     );
 }

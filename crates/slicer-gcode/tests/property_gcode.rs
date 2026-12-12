@@ -1634,7 +1634,7 @@ fn emission_resolved_config() -> slicer_ir::ResolvedConfig {
         filament_diameter: 1.75,
         initial_layer_print_height: 0.25,
         retract_length: 2.0,
-        filament_density: Vec::new(),
+        filament_density: None,
         ..slicer_ir::ResolvedConfig::default()
     }
 }

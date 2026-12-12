@@ -171,5 +171,21 @@ interface host-services {
     /// A module that authors a per-path tool index range-checks it against this
     /// value (`tool-index` must be `< tool-count`); an out-of-range index is
     /// rejected rather than clamped.
+    ///
+    /// Host-computed from authored evidence (explicit scope indices, authored
+    /// per-tool array lengths, model-referenced tool indices), so no module
+    /// manifest or `[config.schema]` whitelist can change it. A module does
+    /// **not** need to declare `filament_density` to get a truthful answer.
     tool-count: func() -> u32;
+    /// Number of physical extruders for this print, minimum 1.
+    ///
+    /// Distinct from `tool-count`: several logical tools may share one
+    /// extruder. Canonical OrcaSlicer `Print::extruder_count`.
+    extruder-count: func() -> u32;
+    /// Physical extruder index for logical tool `tool-index`.
+    ///
+    /// Returns `none` for a tool this print does not model when the machine has
+    /// more than one extruder. On a single-extruder machine every tool maps to
+    /// extruder 0, matching canonical `Print::get_extruder_id`.
+    extruder-for-tool: func(tool-index: u32) -> option<u32>;
 }

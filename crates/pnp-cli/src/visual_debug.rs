@@ -2785,7 +2785,6 @@ fn run_model_source(
     // `slicer-gcode`'s serializer reads), which `prepare_prepass_context`
     // consumes below.
     let config_source_raw = config_source.clone();
-    let support_tools = slicer_runtime::run::parse_support_tool_selection(&config_source_raw);
 
     // The model-wide XY extent, captured before `mesh` is moved into the
     // prepass context below.
@@ -2835,6 +2834,15 @@ fn run_model_source(
         true,
     )
     .map_err(|e| VisualDebugError::CaptureFailed(e.to_string()))?;
+
+    // ADR-0075: the print's tool count is host-computed topology, not a raw
+    // `filament_density` list length. `prepare_prepass_context` resolved one
+    // config per tool, so its map length *is* the tool count for this run.
+    let tool_count = u32::try_from(ctx.tool_configs.len())
+        .unwrap_or(u32::MAX)
+        .max(1);
+    let support_tools =
+        slicer_runtime::run::parse_support_tool_selection(&config_source_raw, tool_count);
 
     // Phase 2 (ADR-0041): resolve every requested layer selector
     // (`Index`/`Range`/z-only `Detail`) against the real, just-committed

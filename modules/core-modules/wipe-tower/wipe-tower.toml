@@ -107,7 +107,7 @@ group    = "Printer"
 description = "Printer bed polygon as [x0, y0, x1, y1, ...] in mm"
 # ADR-0069: printer geometry is consumed once per whole print; no sub-print
 # scope has a consumer that could honour a narrower statement.
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.retract_length]
 type    = "float"
@@ -145,38 +145,38 @@ description = "Absorb tool-change purge volume into object extrusions of the inc
 type          = "bool"
 display       = "Belt Printer"
 group         = "Printer"
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.belt_slice_rotation]
 type          = "string"
 values        = ["none", "x", "y", "z"]
 display       = "Belt Slice Rotation"
 group         = "Printer"
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.belt_slice_rotation_angle]
 type          = "float"
 display       = "Belt Slice Rotation Angle"
 group         = "Printer"
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.belt_z_shift]
 type          = "float"
 display       = "Belt Z Shift"
 group         = "Printer"
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.belt_support_floor_offset]
 type          = "float"
 display       = "Belt Support Floor Offset"
 group         = "Printer"
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.belt_purge_tower_enabled]
 type          = "bool"
 display       = "Belt Purge Tower Enabled"
 group         = "Printer"
-denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [hints]
 estimated-ms-per-layer = 10

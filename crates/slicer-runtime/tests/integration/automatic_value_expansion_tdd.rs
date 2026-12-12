@@ -519,3 +519,143 @@ fn runtime_expands_global_object_tool_and_paint_before_delivery() {
         "painted modifier-child interning branch must be covered"
     );
 }
+
+/// AC-4 (ADR-0075): `nozzle_diameter` is authored per extruder, and an Orca
+/// `coFloats` array explodes into `Global` (element 0) and `Extruder(1)`
+/// (element 1). Pass-2 expansion turns the print's `line_width = 0` into
+/// 1.125 x *that extruder's own nozzle*, so the two nozzles produce two
+/// distinct widths from one authored array.
+#[test]
+fn per_extruder_nozzle_diameter_drives_distinct_line_widths() {
+    let mesh = fixture_mesh();
+    let module_dirs = vec![core_modules_dir()];
+    let source = HashMap::from([
+        (
+            "nozzle_diameter".to_string(),
+            ConfigValue::List(vec![
+                ConfigValue::String("0.4".to_string()),
+                ConfigValue::String("0.6".to_string()),
+            ]),
+        ),
+        ("line_width".to_string(), ConfigValue::Float(0.0)),
+        // A concrete wall generator keeps the bound core modules on the same
+        // path every other fixture in this file uses.
+        (
+            "wall_generator".to_string(),
+            ConfigValue::String("classic".to_string()),
+        ),
+    ]);
+
+    let context = prepare_prepass_context(mesh, source, Vec::new(), &module_dirs, true, false)
+        .expect("a two-extruder nozzle array must resolve");
+
+    assert_eq!(
+        context.extruder_configs.len(),
+        2,
+        "two authored nozzles must declare two physical extruders"
+    );
+    // The production expression is asserted alongside an independent literal
+    // oracle, because a formula compared only against itself cannot fail. `0` on
+    // the wire means "1.125 x the nozzle": 1.125 x 0.4 = 0.45 mm and
+    // 1.125 x 0.6 = 0.675 mm. The literal comparison allows 1e-6 because the
+    // emitter must land on the same f64 the formula produces, and `1.125 * 0.6`
+    // is `0.6749999999999999` rather than a hand-rounded 0.675.
+    for (extruder, nozzle, expected_width) in [(0u32, 0.4_f64, 0.45_f64), (1u32, 0.6, 0.675)] {
+        let width = 1.125_f64 * nozzle;
+        let config = context
+            .extruder_configs
+            .get(&extruder)
+            .unwrap_or_else(|| panic!("extruder {extruder} must have a resolved config"));
+        assert_eq!(
+            config.to_config_map().get("nozzle_diameter"),
+            Some(&ConfigValue::Float(nozzle)),
+            "extruder {extruder} must carry its own authored nozzle"
+        );
+        assert_eq!(
+            config.line_width, width,
+            "extruder {extruder}: line_width = 0 must expand 1.125 x the {nozzle} mm nozzle"
+        );
+        assert!(
+            (config.line_width - expected_width).abs() < 1e-6,
+            "extruder {extruder}: line_width = 0 on a {nozzle} mm nozzle must be {expected_width} mm; got {}",
+            config.line_width
+        );
+    }
+
+    // The fixture mesh paints every facet tool 1. On a two-extruder print with
+    // no authored `filament_map`, tools map 1:1, so tool 1 inherits extruder 1's
+    // nozzle for its own expansion.
+    let tool_one = context
+        .tool_configs
+        .get(&1)
+        .expect("the painted tool must have a resolved config");
+    assert_eq!(
+        tool_one.line_width,
+        1.125_f64 * 0.6,
+        "tool 1 prints on extruder 1 and must expand against 0.6 mm"
+    );
+    let tool_zero = context
+        .tool_configs
+        .get(&0)
+        .expect("the topology declares tool 0");
+    assert_eq!(
+        tool_zero.line_width,
+        1.125_f64 * 0.4,
+        "tool 0 prints on extruder 0 and must expand against 0.4 mm"
+    );
+}
+
+/// ADR-0075 topology from an authored `filament_density` array.
+///
+/// The key is a scalar (`float`, `VectorScope::Tool`) since Step 4, so ingestion
+/// records the authored array's length in `observed_tool_vector_len` and the
+/// array itself explodes into `Global` + `Tool(1..)`. Either way the authored
+/// length is the tool-count evidence, so a three-filament print declares three
+/// tools — which is what makes `support_filament = 3` in range instead of being
+/// clamped to tool 0.
+#[test]
+fn three_filament_density_entries_still_declare_three_tools() {
+    let mesh = fixture_mesh();
+    let module_dirs = vec![core_modules_dir()];
+    let source = HashMap::from([
+        (
+            "filament_density".to_string(),
+            ConfigValue::List(vec![
+                ConfigValue::Float(1.24),
+                ConfigValue::Float(1.27),
+                ConfigValue::Float(1.31),
+            ]),
+        ),
+        // Orca's 1-based spelling: the third filament.
+        ("support_filament".to_string(), ConfigValue::Int(3)),
+        (
+            "wall_generator".to_string(),
+            ConfigValue::String("classic".to_string()),
+        ),
+    ]);
+
+    let context = prepare_prepass_context(mesh, source, Vec::new(), &module_dirs, true, false)
+        .expect("a three-filament print must resolve");
+
+    assert_eq!(
+        context.tool_configs.len(),
+        3,
+        "the authored filament_density length must still declare three tools"
+    );
+    assert_eq!(
+        context.extruder_configs.len(),
+        1,
+        "nothing authored a second physical extruder"
+    );
+
+    // The production call site feeds exactly this pair into the parser.
+    let tool_count = u32::try_from(context.tool_configs.len()).expect("three tools fit u32");
+    let selection = slicer_runtime::run::parse_support_tool_selection(
+        &context.default_resolved_config.to_config_map(),
+        tool_count,
+    );
+    assert_eq!(
+        selection.support_tool, 2,
+        "support_filament = 3 must rebase to tool 2, not be rejected as out of range"
+    );
+}

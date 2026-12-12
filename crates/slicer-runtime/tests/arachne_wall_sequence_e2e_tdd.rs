@@ -175,7 +175,7 @@ fn live_arachne_layer_one_sandwich_reaches_path_optimizer_unchanged() {
         blackboard
             .commit_region_map(Arc::new(map))
             .expect("region map fixture must be accepted");
-        slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard)
+        slicer_runtime::build_and_commit_layer_selection_index(&plan, &mut blackboard, None)
             .expect("live fixture selection index must be accepted");
 
         let layers = execute_per_layer(&plan, &blackboard, &runner, &Default::default())
