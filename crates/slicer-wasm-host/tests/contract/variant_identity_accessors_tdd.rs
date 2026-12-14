@@ -150,7 +150,6 @@ fn native_config_witness(
         infill: Some(slicer_sdk::builders::InfillOutputBuilder::new()),
         perimeters: None,
         support: None,
-        slice_postprocess: None,
         path_optimization: None,
         anchored_events: None,
     })

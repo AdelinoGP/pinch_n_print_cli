@@ -15,7 +15,6 @@ wit/
     ir-types.wit                # package slicer:ir-handles  — interface ir-handles (unversioned)
     common.wit                  # package slicer:common      — interfaces module-errors, host-services, profiling (unversioned)
     prepass-types.wit                                                   # package slicer:prepass-types (unversioned)
-    layer-slice-postprocess/layer-slice-postprocess.wit                  # package slicer:layer-slice-postprocess@1.0.0
     layer-perimeters/layer-perimeters.wit                                # package slicer:layer-perimeters@1.0.0
     layer-perimeters-postprocess/layer-perimeters-postprocess.wit         # package slicer:layer-perimeters-postprocess@1.0.0
     layer-infill/layer-infill.wit                                        # package slicer:layer-infill@1.0.0
@@ -25,6 +24,7 @@ wit/
     layer-path-optimization/layer-path-optimization.wit                  # package slicer:layer-path-optimization@1.0.0
     prepass-mesh-analysis/prepass-mesh-analysis.wit                      # package slicer:prepass-mesh-analysis@1.0.0
     prepass-layer-planning/prepass-layer-planning.wit                    # package slicer:prepass-layer-planning@3.0.0
+    prepass-slice-postprocess/prepass-slice-postprocess.wit              # package slicer:prepass-slice-postprocess@1.0.0
     prepass-seam-planning/prepass-seam-planning.wit                      # package slicer:prepass-seam-planning@1.0.0
     prepass-support-geometry/prepass-support-geometry.wit                # package slicer:prepass-support-geometry@1.0.0
     postpass-gcode-postprocess/postpass-gcode-postprocess.wit          # package slicer:postpass-gcode-postprocess@1.0.0

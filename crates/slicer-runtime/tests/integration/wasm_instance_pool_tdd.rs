@@ -87,11 +87,7 @@ fn shared_memory_artifacts_are_rejected_when_parallel_safety_is_declared() {
 
 #[test]
 fn parallel_pools_hand_out_distinct_slots_until_exhausted_then_reuse_released_slot() {
-    let module = loaded_module(
-        "com.example.parallel-leases",
-        "Layer::SlicePostProcess",
-        true,
-    );
+    let module = loaded_module("com.example.parallel-leases", "Layer::Perimeters", true);
 
     let pool = build_wasm_instance_pool(
         module.id(),

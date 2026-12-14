@@ -220,48 +220,6 @@ fn perimeter_postprocess_identity_isolation_across_dispatches() {
 }
 
 #[test]
-fn slice_postprocess_commit_preserves_distinct_region_identities() {
-    let mut fx = dispatch_fixture::for_stage("Layer::SlicePostProcess")
-        .with_region_map(map_for_count(3, 0))
-        .with_slice(ir_builders::slice_ir::with_count(3).at_z(0.2).build())
-        .build();
-
-    fx.run_layer(&default_layer()).unwrap();
-
-    let slice = fx
-        .arena
-        .slice()
-        .expect("slice populated after post-process merge");
-    assert_eq!(
-        slice.regions.len(),
-        3,
-        "all three source regions preserved (not flattened)"
-    );
-    let observed: Vec<(String, u64)> = slice
-        .regions
-        .iter()
-        .map(|r| (r.object_id.clone(), r.region_id))
-        .collect();
-    let expected: Vec<(String, u64)> = vec![
-        ("obj-0".into(), 0),
-        ("obj-1".into(), 1),
-        ("obj-2".into(), 2),
-    ];
-    assert_eq!(
-        observed, expected,
-        "identities preserved in input order after merge"
-    );
-    for r in &slice.regions {
-        assert_eq!(r.polygons.len(), 1);
-        assert_eq!(
-            r.polygons[0].contour.points.len(),
-            3,
-            "guest polygon replacement applied per region"
-        );
-    }
-}
-
-#[test]
 fn support_postprocess_commit_preserves_distinct_region_identities() {
     let mut fx = dispatch_fixture::for_stage("Layer::SupportPostProcess")
         .with_region_map(map_for_count(2, 0))
@@ -287,21 +245,6 @@ fn support_postprocess_commit_preserves_distinct_region_identities() {
         support.entries[1].paths[0].points[0].x, 1.0,
         "region 1 has 1 polygon"
     );
-}
-
-#[test]
-fn slice_postprocess_identity_preservation_deterministic() {
-    let mut results = Vec::new();
-    for _ in 0..3 {
-        let mut fx = dispatch_fixture::for_stage("Layer::SlicePostProcess")
-            .with_region_map(map_for_count(4, 0))
-            .with_slice(ir_builders::slice_ir::with_count(4).at_z(0.2).build())
-            .build();
-        fx.run_layer(&default_layer()).unwrap();
-        results.push(fx.arena.take_slice().unwrap());
-    }
-    assert_eq!(results[0], results[1]);
-    assert_eq!(results[1], results[2]);
 }
 
 #[test]
@@ -616,18 +559,5 @@ fn slice_postprocess_rejects_unknown_region_key() {
     assert!(
         msg.contains("unknown region") && msg.contains("does-not-exist"),
         "diagnostic should explain mapping failure: {msg}"
-    );
-}
-
-#[test]
-fn empty_slice_postprocess_does_not_populate_arena() {
-    // The test guest's run_slice_postprocess is a no-op, so slice slot stays empty.
-    let mut fx = dispatch_fixture::for_stage("Layer::SlicePostProcess").build();
-
-    fx.run_layer(&default_layer())
-        .expect("Layer::SlicePostProcess dispatch+commit should succeed");
-    assert!(
-        fx.arena.slice().is_none(),
-        "slice slot should be empty for no-op"
     );
 }

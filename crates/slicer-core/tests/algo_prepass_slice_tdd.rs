@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 
 use slicer_core::algos::prepass_slice::{
-    classify_unsupported_bridge_areas, execute_prepass_slice_single_layer,
+    batch_slice_objects_by_layer, classify_unsupported_bridge_areas,
+    execute_prepass_slice_single_layer, execute_prepass_slice_single_layer_with_cache,
+    PrepassSliceCache,
 };
 use slicer_core::polygon_ops::{difference, intersection};
 use slicer_ir::{
@@ -528,4 +530,116 @@ fn prepass_slice_closing_radius_gate_applies_only_when_positive() {
         expolygon_bounds_units(&positive_polygons[0]),
         expected_bounds_units(0.0, 0.0, 2.05, 1.0,)
     );
+}
+
+/// A slab (x 0..10, y 0..10, z 2..3) on a pillar (x 4..6, y 0..10, z 0..2):
+/// the first slab layer overhangs the pillar on both sides.
+fn slab_on_pillar_mesh() -> MeshIR {
+    let mut vertices = Vec::with_capacity(16);
+    let mut indices = Vec::with_capacity(72);
+    for (x_min, x_max, z_min, z_max) in
+        [(4.0_f32, 6.0_f32, 0.0_f32, 2.0_f32), (0.0, 10.0, 2.0, 3.0)]
+    {
+        let base = vertices.len() as u32;
+        vertices.extend([
+            p3(x_min, 0.0, z_min),
+            p3(x_max, 0.0, z_min),
+            p3(x_max, 10.0, z_min),
+            p3(x_min, 10.0, z_min),
+            p3(x_min, 0.0, z_max),
+            p3(x_max, 0.0, z_max),
+            p3(x_max, 10.0, z_max),
+            p3(x_min, 10.0, z_max),
+        ]);
+        for index in [
+            0_u32, 1, 2, 0, 2, 3, // bottom
+            4, 6, 5, 4, 7, 6, // top
+            0, 4, 5, 0, 5, 1, // front
+            1, 5, 6, 1, 6, 2, // right
+            2, 6, 7, 2, 7, 3, // back
+            3, 7, 4, 3, 4, 0, // left
+        ] {
+            indices.push(base + index);
+        }
+    }
+    MeshIR {
+        schema_version: sv(1, 0, 0),
+        objects: vec![ObjectMesh {
+            id: "slab".to_string(),
+            mesh: IndexedTriangleSet { vertices, indices },
+            transform: identity_transform(),
+            ..Default::default()
+        }],
+        build_volume: build_volume(),
+    }
+}
+
+/// Packet 60, AC-11 (second half): `PrePass::Slice` leaves bridges
+/// unclassified. Bridge classification moved to the start of
+/// `PrePass::ShellClassification` (D3), so slicing a layer that genuinely
+/// overhangs the one below must still write `is_bridge == false` and empty
+/// `bridge_areas` on every region.
+///
+/// Drives the production composition `execute_prepass_slice_all_layers` uses
+/// (`batch_slice_objects_by_layer` + `execute_prepass_slice_single_layer_with_cache`
+/// per plan layer). The fixture precondition runs the classifier itself on the
+/// same layers and proves the overhang layer *would* be a bridge, so the
+/// assertion is not vacuous.
+#[test]
+fn slice_leaves_bridges_unclassified() {
+    let mesh = slab_on_pillar_mesh();
+    // Layer 9 spans z 1.8..2.0 (pillar), layer 10 spans z 2.0..2.2 (slab).
+    let layers: Vec<GlobalLayer> = (0..15_u32)
+        .map(|i| make_global_layer(i, 0.2 * (i + 1) as f32, "slab"))
+        .collect();
+    let raw = batch_slice_objects_by_layer(&mesh, &layers);
+    let slices: Vec<_> = layers
+        .iter()
+        .map(|layer| {
+            let cache = PrepassSliceCache {
+                raw_polygons: raw.get(&layer.index).expect("raw layer"),
+            };
+            execute_prepass_slice_single_layer_with_cache(&mesh, layer, None, &cache)
+                .expect("slice layer")
+        })
+        .collect();
+
+    // Precondition: the classifier flags the first slab layer against the
+    // pillar below (two 4 x 10 mm overhangs).
+    let mut probe = slices[10].regions[0].clone();
+    classify_unsupported_bridge_areas(
+        &mut probe,
+        &slices[10].regions[0].polygons,
+        Some(&slices[9].regions[0].polygons),
+        0.4,
+    );
+    assert!(
+        probe.is_bridge,
+        "fixture precondition: layer 10 overhangs layer 9 and is a bridge when classified"
+    );
+    let probe_mm2: f64 = probe
+        .bridge_areas
+        .iter()
+        .map(expolygon_area_units2)
+        .sum::<f64>()
+        / 1.0e8;
+    assert!(
+        (probe_mm2 - 80.0).abs() < 0.8,
+        "fixture precondition: two 4 x 10 mm overhangs, got {probe_mm2:.3} mm2"
+    );
+
+    for slice in &slices {
+        for region in &slice.regions {
+            assert!(
+                !region.is_bridge,
+                "PrePass::Slice must not classify bridges (layer {})",
+                slice.global_layer_index
+            );
+            assert!(
+                region.bridge_areas.is_empty(),
+                "PrePass::Slice must leave bridge_areas empty (layer {})",
+                slice.global_layer_index
+            );
+        }
+    }
 }

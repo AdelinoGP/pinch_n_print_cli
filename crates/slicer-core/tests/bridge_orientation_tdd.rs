@@ -9,7 +9,8 @@
 //! exact-minimum-cost candidates).
 
 use slicer_core::algos::prepass_slice::{
-    detect_bridging_direction_deg, floating_edges_of_gated_area, update_external_bridge_orientation,
+    classify_unsupported_bridge_areas, detect_bridging_direction_deg, floating_edges_of_gated_area,
+    update_external_bridge_orientation,
 };
 use slicer_ir::{ExPolygon, Point2, Polygon, SlicedRegion};
 
@@ -265,5 +266,68 @@ fn empty_bridge_areas_leave_orientation_untouched() {
     assert_eq!(
         region.bridge_orientation_deg, SENTINEL,
         "empty gated areas must be a no-op on the orientation field"
+    );
+}
+
+/// AC-7 (packet 60 Step 4 regression): the anchor edges of a bridge classified
+/// by [`classify_unsupported_bridge_areas`] must still be absorbed by
+/// [`floating_edges_of_gated_area`].
+///
+/// Canonical `PrintObject::detect_surfaces_type` diffs the current layer
+/// against the lower set inflated by `ClipperSafetyOffset` (10 nm) and then
+/// `BridgeDetector.hpp::detect_bridging_direction` expands the anchors by
+/// `SCALED_EPSILON` (100 nm). Because `100 nm > 10 nm` every classified anchor
+/// edge sits strictly inside the grown anchors and is absorbed.
+///
+/// PnP's `SCALED_EPSILON_MM` safety offset is one workspace unit (100 nm), so
+/// an anchor growth of exactly one NET unit would put those edges *on* the
+/// grown-anchor boundary instead of inside it — `clip_polylines` keeps
+/// on-boundary spans, so the 20 mm anchor-adjacent edge of the bridge would
+/// join the floating candidate set, outvote the real 4 mm span, and flip the
+/// reported orientation from 90 deg to 0 deg (Calicat Z=3.2 and layers
+/// 63..75).
+#[test]
+fn classified_bridge_anchor_edges_stay_absorbed() {
+    // 20 x 4 mm bridge span across the gap between two anchor sides; each
+    // anchor runs the span's full 20 mm width, so only the two 4 mm sides are
+    // genuinely unsupported.
+    let current = vec![rect(0.0, 0.0, 20.0, 4.0)];
+    let lower = vec![rect(-2.0, -2.0, 22.0, 0.0), rect(-2.0, 4.0, 22.0, 6.0)];
+
+    let mut region = SlicedRegion {
+        infill_areas: current.clone(),
+        ..Default::default()
+    };
+    classify_unsupported_bridge_areas(&mut region, &current, Some(&lower), 0.4);
+    assert!(
+        region.is_bridge && !region.bridge_areas.is_empty(),
+        "the 20x4 mm gap between the two anchors must classify as a bridge"
+    );
+
+    let segments = floating_edges_of_gated_area(&region.bridge_areas, &lower);
+    let horizontal_mm: f64 = segments
+        .iter()
+        .filter(|(from, to)| from.y == to.y)
+        .map(|(from, to)| to.x.abs_diff(from.x) as f64 / 10_000.0)
+        .sum();
+    assert!(
+        horizontal_mm < 1e-9,
+        "the two 20 mm anchor-adjacent edges must be absorbed as floating \
+         candidates, but {horizontal_mm:.4} mm of horizontal boundary survived \
+         (surviving edges: {})",
+        segments.len()
+    );
+    assert_eq!(
+        segments.len(),
+        2,
+        "only the two 4 mm unsupported sides may float, got {} segments",
+        segments.len()
+    );
+
+    assert_eq!(
+        detect_bridging_direction_deg(&region.bridge_areas, &lower),
+        90.0,
+        "a 20x4 mm span anchored on its two 20 mm sides must orient along the \
+         short span (90 deg)"
     );
 }

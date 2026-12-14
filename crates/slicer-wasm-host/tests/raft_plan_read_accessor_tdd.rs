@@ -273,7 +273,6 @@ fn native_infill_entry(
         infill: Some(infill),
         perimeters: None,
         support: None,
-        slice_postprocess: None,
         path_optimization: None,
         anchored_events: None,
     })

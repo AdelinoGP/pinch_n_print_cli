@@ -49,7 +49,10 @@ fn canonical_wit_resolves() {
         .unwrap_or_else(|e| panic!("wit_parser failed to resolve {}: {e}", dir.display()));
 
     let required = [
-        ("slicer:layer-slice-postprocess", "slice-postprocess-module"),
+        (
+            "slicer:prepass-slice-postprocess",
+            "slice-postprocess-module",
+        ),
         ("slicer:layer-perimeters", "perimeters-module"),
         (
             "slicer:layer-perimeters-postprocess",
@@ -199,7 +202,7 @@ fn no_flat_copies() {
 #[test]
 fn stage_packages_are_not_self_contained() {
     let stage_dirs = [
-        "layer-slice-postprocess",
+        "prepass-slice-postprocess",
         "layer-perimeters",
         "layer-perimeters-postprocess",
         "layer-infill",

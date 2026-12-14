@@ -55,7 +55,7 @@ pub const PROPERTY_ID: &str = "H-RUNTIME-SELECTION";
 /// Exact registry test name.
 pub const TEST_NAME: &str = "proptest_runtime_selection_authority";
 /// Neutral module-backed layer stage: no fill/support/non-region claim gates.
-pub const NEUTRAL_STAGE: &str = "Layer::SlicePostProcess";
+pub const NEUTRAL_STAGE: &str = "Layer::PerimetersPostProcess";
 /// Module id used for the unbound-pair lookup.
 pub const UNBOUND_MODULE_ID: &str = "com.pbt.runtime-selection-unbound";
 /// Object used on even layers; adjacent layers use a different object so the

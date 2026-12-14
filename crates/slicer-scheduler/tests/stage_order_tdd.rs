@@ -65,3 +65,56 @@ fn prepass_stages_precede_layer_stages_precede_postpass_stages() {
          first PostPass:: stage (idx {first_postpass_idx})"
     );
 }
+
+/// ADR-0077 (packet 60): the `PrePass::` block follows the canonical order
+/// exactly, with `PrePass::SliceTransform` immediately after
+/// `PrePass::Slice` and `PrePass::SlicePostProcess` last before Tier 2. The
+/// retired `Layer::SlicePostProcess` must not appear.
+#[test]
+fn prepass_order_matches_adr_0077() {
+    const ADR_0077_PREPASS_ORDER: &[&str] = &[
+        "PrePass::MeshAnalysis",
+        "PrePass::LayerPlanning",
+        "PrePass::RegionMapping",
+        "PrePass::Slice",
+        "PrePass::SliceTransform",
+        "PrePass::OverhangAnnotation",
+        "PrePass::ShellClassification",
+        "PrePass::PaintSegmentation",
+        "PrePass::SupportAnalysis",
+        "PrePass::SupportGeometry",
+        "PrePass::SeamPlanning",
+        "PrePass::SlicePostProcess",
+    ];
+
+    let actual: Vec<&str> = STAGE_ORDER
+        .iter()
+        .copied()
+        .filter(|stage| stage.starts_with("PrePass::"))
+        .collect();
+    assert_eq!(
+        actual, ADR_0077_PREPASS_ORDER,
+        "the PrePass:: sequence must match ADR-0077"
+    );
+
+    let position = |stage: &str| {
+        STAGE_ORDER
+            .iter()
+            .position(|entry| *entry == stage)
+            .unwrap_or_else(|| panic!("{stage} must be present in STAGE_ORDER"))
+    };
+    assert_eq!(
+        position("PrePass::SliceTransform"),
+        position("PrePass::Slice") + 1,
+        "SliceTransform must sit immediately after PrePass::Slice"
+    );
+    assert_eq!(
+        position("PrePass::SlicePostProcess"),
+        position("Layer::PaintRegionAnnotation") - 1,
+        "SlicePostProcess must be the last PrePass stage, immediately before Tier 2"
+    );
+    assert!(
+        !STAGE_ORDER.contains(&"Layer::SlicePostProcess"),
+        "the retired Layer::SlicePostProcess must not reappear in STAGE_ORDER"
+    );
+}

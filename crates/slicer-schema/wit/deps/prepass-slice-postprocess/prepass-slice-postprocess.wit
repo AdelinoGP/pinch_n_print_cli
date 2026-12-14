@@ -1,0 +1,72 @@
+package slicer:prepass-slice-postprocess@1.0.0;
+
+interface slice-postprocess-types {
+    use slicer:ir-handles/ir-handles@1.0.0.{paint-value};
+    use slicer:types/geometry.{ex-polygon};
+
+    type object-id = string;
+    type region-id = string;
+
+    /// Exact region identity: layer, object, region and ordered variant chain.
+    record region-key {
+        global-layer-index: u32,
+        object-id: object-id,
+        region-id: region-id,
+        variant-chain: list<tuple<string, paint-value>>,
+    }
+
+    /// One whole-print slice region as seen by a slice-mutating module.
+    record slice-region {
+        global-layer-index: u32,
+        object-id: object-id,
+        region-id: region-id,
+        variant-chain: list<tuple<string, paint-value>>,
+        z: f32,
+        polygons: list<ex-polygon>,
+        infill-areas: list<ex-polygon>,
+        uncompensated-polygons: option<list<ex-polygon>>,
+    }
+
+    /// One vertex Z update carried through the contract for ticket 228.
+    record path-z-update {
+        key: region-key,
+        path-index: u32,
+        vertex-index: u32,
+        z: f32,
+    }
+
+    resource slice-postprocess-output {
+        set-polygons: func(key: region-key, polygons: list<ex-polygon>) -> result<_, string>;
+        set-uncompensated-polygons: func(key: region-key, polygons: list<ex-polygon>) -> result<_, string>;
+        set-path-z: func(update: path-z-update) -> result<_, string>;
+    }
+
+    resource slice-postprocess-view {
+        regions: func() -> list<slice-region>;
+    }
+}
+
+interface slice-postprocess {
+    use slicer:prepass-types/prepass-types.{layer-plan-view, mesh-object-view};
+    use slicer:config/config-types.{config-view};
+    use slicer:common/module-errors.{module-error};
+    use slice-postprocess-types.{slice-postprocess-output, slice-postprocess-view};
+
+    run: func(
+        objects: list<mesh-object-view>,
+        layer-plan: layer-plan-view,
+        output: slice-postprocess-output,
+        config: config-view,
+        regions: slice-postprocess-view,
+    ) -> result<_, module-error>;
+}
+
+world slice-postprocess-module {
+    import slicer:common/host-services;
+    import slicer:common/profiling;
+    import slicer:config/config-types;
+    import slicer:ir-handles/ir-handles@1.0.0;
+    import slicer:prepass-types/prepass-types;
+    import slice-postprocess-types;
+    export slice-postprocess;
+}

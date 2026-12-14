@@ -8,16 +8,21 @@ use slicer_ir::{
     Point3WithWidth, Polygon, SemVer, SliceIR, SlicedRegion, StageId,
 };
 use slicer_runtime::instance_pool::{build_wasm_instance_pool, WasmArtifactMetadata};
+use slicer_runtime::slice_postprocess_commit::{apply_slice_mutator_output, SliceMutatorStage};
 use slicer_runtime::{
     Blackboard, CompiledModuleBuilder, CompiledModuleLive, LayerArena, LayerStageRunner,
-    LoadedModuleBuilder, WasmInstancePool, WasmRuntimeDispatcher,
+    LoadedModuleBuilder, PrepassStageOutput, PrepassStageRunner, WasmInstancePool,
+    WasmRuntimeDispatcher,
 };
 use slicer_sdk::builders::SupportOutputBuilder;
 use slicer_sdk::error::ModuleError;
 use slicer_sdk::native::NativePrepassResponse;
-use slicer_sdk::native::{NativeLayerRequest, NativeLayerResponse, NativeStageEntry};
+use slicer_sdk::native::{
+    NativeLayerRequest, NativeLayerResponse, NativePrepassRequest, NativeStageEntry,
+};
 use slicer_sdk::prepass_builders::{
-    LayerPlanOutput, MeshAnalysisOutput, SeamPlanningOutput, SupportGeometryOutput,
+    LayerPlanOutput, MeshAnalysisOutput, SeamPlanningOutput, SlicePostProcessOutput,
+    SupportGeometryOutput,
 };
 use slicer_sdk::prepass_types::{
     FacetAnnotation, FacetClass, LayerProposal, RegionLayerProposal, ScoredSeamCandidate,
@@ -114,7 +119,6 @@ fn native_support_entry(_: &NativeLayerRequest) -> Result<NativeLayerResponse, M
             output: support,
             collection: slicer_sdk::LayerCollectionBuilder::new(),
         }),
-        slice_postprocess: None,
         path_optimization: None,
         anchored_events: None,
     })
@@ -545,6 +549,7 @@ fn native_prepass_commit_preserves_seam_candidate_reason() {
         layer_plan: None,
         paint_segmentation: None,
         seam_planning: Some(output),
+        slice_postprocess: None,
         support_geometry: None,
     };
     let slicer_core::PrepassStageOutput::SeamPlan(plan) =
@@ -574,6 +579,7 @@ fn native_prepass_commit_rejects_invalid_region_id() {
         layer_plan: None,
         paint_segmentation: None,
         seam_planning: Some(output),
+        slice_postprocess: None,
         support_geometry: None,
     };
     let error = commit_native_prepass_response(&response, "PrePass::SeamPlanning").unwrap_err();
@@ -587,6 +593,7 @@ fn empty_native_prepass_response() -> NativePrepassResponse {
         layer_plan: None,
         paint_segmentation: None,
         seam_planning: None,
+        slice_postprocess: None,
         support_geometry: None,
     }
 }
@@ -698,6 +705,7 @@ fn native_prepass_commit_preserves_layer_support_and_mesh_outputs() {
         layer_plan: Some(layers),
         paint_segmentation: None,
         seam_planning: None,
+        slice_postprocess: None,
         support_geometry: Some(support),
     };
     let slicer_core::PrepassStageOutput::LayerPlan(plan) =
@@ -743,4 +751,212 @@ fn native_prepass_commit_preserves_layer_support_and_mesh_outputs() {
     assert_eq!(entry.region_id, 2);
     assert_eq!(entry.roles.len(), 0);
     assert!(entry.skeleton.is_some());
+}
+
+// ---------------------------------------------------------------------------
+// Packet 60, AC-N4: `PrePass::SliceTransform` WASM vs native parity
+// ---------------------------------------------------------------------------
+
+/// The known replacement geometry the test guest writes: a 10 mm square.
+fn slice_transform_square() -> Vec<ExPolygon> {
+    let s = 10.0_f32;
+    vec![ExPolygon {
+        contour: Polygon {
+            points: vec![
+                Point2::from_mm(0.0, 0.0),
+                Point2::from_mm(s, 0.0),
+                Point2::from_mm(s, s),
+                Point2::from_mm(0.0, s),
+            ],
+        },
+        holes: Vec::new(),
+    }]
+}
+
+/// One layer-0 region with a triangle, the shape the test guest replaces.
+fn slice_transform_fixture() -> SliceIR {
+    SliceIR {
+        schema_version: slicer_ir::CURRENT_SLICE_IR_SCHEMA_VERSION,
+        global_layer_index: 0,
+        z: 0.2,
+        regions: vec![SlicedRegion {
+            object_id: "parity-object".to_string(),
+            region_id: 0,
+            polygons: vec![ExPolygon {
+                contour: Polygon {
+                    points: vec![
+                        Point2::from_mm(0.0, 0.0),
+                        Point2::from_mm(4.0, 0.0),
+                        Point2::from_mm(0.0, 4.0),
+                    ],
+                },
+                holes: Vec::new(),
+            }],
+            ..Default::default()
+        }],
+    }
+}
+
+/// Native mirror of `dispatch-prepass-slice-transform-guest`: record the read
+/// polygons as the un-compensated footprint, then replace the polygons with
+/// the 10 mm square. Same filter (`slice_guest_target_layer`, default 0).
+fn native_slice_transform(
+    req: &NativePrepassRequest,
+    _planning: Option<&[slicer_sdk::traits::LayerPlanningObject]>,
+) -> Result<NativePrepassResponse, ModuleError> {
+    let target = req.config.get_int("slice_guest_target_layer").unwrap_or(0);
+    let regions = req
+        .slice_regions
+        .as_ref()
+        .expect("SliceTransform request carries the slice view");
+    let mut output = SlicePostProcessOutput::new();
+    for region in regions
+        .regions
+        .iter()
+        .filter(|region| i64::from(region.key.global_layer_index) == target)
+    {
+        output
+            .set_uncompensated_polygons(region.key.clone(), region.polygons.clone())
+            .map_err(|error| ModuleError::fatal(2, error))?;
+        output
+            .set_polygons(region.key.clone(), slice_transform_square())
+            .map_err(|error| ModuleError::fatal(2, error))?;
+    }
+    // exhaustive: test-only native prepass response; only the slice slot is populated by this leg.
+    Ok(NativePrepassResponse {
+        mesh_analysis: None,
+        layer_plan: None,
+        paint_segmentation: None,
+        seam_planning: None,
+        slice_postprocess: Some(output),
+        support_geometry: None,
+    })
+}
+
+/// AC-N4: the real WASM `dispatch-prepass-slice-transform-guest` and a native
+/// entry mirroring its builder calls must commit identical `SliceIR` through
+/// the production `apply_slice_mutator_output` path.
+#[test]
+fn slice_postprocess_prepass_parity() {
+    let slice = slice_transform_fixture();
+    let engine = wasm_cache::shared_engine();
+    let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&engine));
+
+    let module_id = "com.test.slice-transform-parity".to_string();
+    let config = ConfigView::default();
+    let wasm_module = CompiledModuleBuilder::new(module_id.clone())
+        .config_view(Arc::new(config.clone()))
+        .build();
+    let native_module = CompiledModuleBuilder::new(module_id)
+        .config_view(Arc::new(config))
+        .build();
+
+    let component = wasm_cache::compiled_guest("dispatch-prepass-slice-transform-guest");
+    let pool = Arc::new(
+        build_wasm_instance_pool(
+            wasm_module.module_id(),
+            "PrePass::SliceTransform",
+            true,
+            1,
+            WasmArtifactMetadata {
+                uses_shared_memory: false,
+            },
+        )
+        .expect("build instance pool"),
+    );
+    let wasm_live = CompiledModuleLive::new(
+        wasm_module.module_id(),
+        pool,
+        Some(component),
+        wasm_module.claims(),
+        Arc::clone(wasm_module.config_view()),
+    );
+    let native_live = CompiledModuleLive::new(
+        native_module.module_id(),
+        WasmInstancePool::placeholder(),
+        None,
+        native_module.claims(),
+        Arc::clone(native_module.config_view()),
+    )
+    .with_native_entry(NativeStageEntry::Prepass(native_slice_transform));
+
+    let mut wasm_blackboard = Blackboard::new(Arc::new(slicer_ir::MeshIR::default()), 1);
+    wasm_blackboard
+        .commit_slice_ir(Arc::new(vec![slice.clone()]))
+        .expect("commit wasm slice");
+    let mut native_blackboard = Blackboard::new(Arc::new(slicer_ir::MeshIR::default()), 1);
+    native_blackboard
+        .commit_slice_ir(Arc::new(vec![slice.clone()]))
+        .expect("commit native slice");
+
+    let stage: StageId = "PrePass::SliceTransform".to_string();
+    let wasm_output = PrepassStageRunner::run_stage(
+        &dispatcher,
+        &stage,
+        &wasm_live,
+        crate::common::prepass_input(&wasm_blackboard),
+    )
+    .expect("wasm prepass dispatch");
+    let native_output = PrepassStageRunner::run_stage(
+        &dispatcher,
+        &stage,
+        &native_live,
+        crate::common::prepass_input(&native_blackboard),
+    )
+    .expect("native prepass dispatch");
+
+    let PrepassStageOutput::SlicePostProcess {
+        polygon_updates,
+        path_z_updates,
+        uncompensated_updates,
+    } = wasm_output
+    else {
+        panic!("wasm leg must produce a slice-postprocess output, got {wasm_output:?}");
+    };
+    apply_slice_mutator_output(
+        &mut wasm_blackboard,
+        SliceMutatorStage::SliceTransform,
+        polygon_updates,
+        path_z_updates,
+        uncompensated_updates,
+    )
+    .expect("wasm SliceTransform commit");
+
+    let PrepassStageOutput::SlicePostProcess {
+        polygon_updates,
+        path_z_updates,
+        uncompensated_updates,
+    } = native_output
+    else {
+        panic!("native leg must produce a slice-postprocess output, got {native_output:?}");
+    };
+    apply_slice_mutator_output(
+        &mut native_blackboard,
+        SliceMutatorStage::SliceTransform,
+        polygon_updates,
+        path_z_updates,
+        uncompensated_updates,
+    )
+    .expect("native SliceTransform commit");
+
+    // The comparison is non-vacuous: both legs wrote the guest's known square
+    // and preserved the read geometry as the un-compensated footprint.
+    let committed = wasm_blackboard.slice_ir().expect("wasm SliceIR");
+    let region = &committed[0].regions[0];
+    assert_eq!(region.polygons, slice_transform_square());
+    assert_eq!(
+        region.infill_areas, region.polygons,
+        "SliceTransform commit must sync infill_areas"
+    );
+    assert_eq!(
+        region.uncompensated_polygons.as_deref(),
+        Some(slice.regions[0].polygons.as_slice()),
+        "the guest must record the read polygons as the un-compensated footprint"
+    );
+
+    assert_eq!(
+        wasm_blackboard.slice_ir(),
+        native_blackboard.slice_ir(),
+        "WASM and native SliceTransform legs must commit identical SliceIR"
+    );
 }

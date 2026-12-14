@@ -139,7 +139,6 @@ impl LayerCallState for HostExecutionContext {
         match stage {
             "Layer::Infill" => register!(layer_infill),
             "Layer::InfillPostProcess" => register!(layer_infill_postprocess),
-            "Layer::SlicePostProcess" => register!(layer_slice_postprocess),
             "Layer::Perimeters" => register!(layer_perimeters),
             "Layer::PerimetersPostProcess" => register!(layer_perimeters_postprocess),
             "Layer::Support" => register!(layer_support),
@@ -333,6 +332,10 @@ impl host::prepass_seam_planning::slicer::prepass_seam_planning::seam_planning_t
 {
 }
 impl host::prepass_seam_planning::slicer::prepass_types::prepass_types::Host
+    for HostExecutionContext
+{
+}
+impl host::prepass_slice_postprocess::slicer::prepass_slice_postprocess::slice_postprocess_types::Host
     for HostExecutionContext
 {
 }
@@ -805,80 +808,6 @@ impl WasmRuntimeDispatcher {
                         layer_index as i32,
                         &region_handles,
                         &prior_infill,
-                        own(output),
-                        own(config_handle),
-                    )
-                    .map_err(mk_call_err)?;
-                Ok((call_result, store, mem_initial_bytes))
-            }
-            "Layer::SlicePostProcess" => {
-                let component = wasm_component.ok_or_else(|| DispatchError {
-                    module_id: module_id.to_string(),
-                    stage_id: stage_id.clone(),
-                    export_name: export_name.to_string(),
-                    phase: DispatchPhase::MissingComponent,
-                    reason: "no compiled WASM component available".to_string(),
-                })?;
-                let linker = T::linker(engine, stage_id).map_err(mk_linker_err)?;
-                let ctx = HostExecutionContextBuilder::new(
-                    module_id.to_string(),
-                    envelope_floor,
-                    envelope_height,
-                )
-                .mesh_ir(Some(mesh_ir))
-                .build();
-                let mut store = new_layer_store(ctx);
-                store.data_mut().set_held_claims_per_region(held_claims_map);
-                let default_config_fields =
-                    host::config_view_to_data(&effective_config_view).fields;
-                store
-                    .data_mut()
-                    .set_config_fields_per_region(config_fields_per_region);
-                store
-                    .data_mut()
-                    .set_default_config_fields(default_config_fields);
-                let config_handle = store
-                    .data_mut()
-                    .push_config_view(host::config_view_to_data(&effective_config_view))
-                    .map_err(|e| DispatchError {
-                        module_id: module_id.to_string(),
-                        stage_id: stage_id.clone(),
-                        export_name: export_name.to_string(),
-                        phase: DispatchPhase::ContextCreation,
-                        reason: format!("failed to push config resource: {e}"),
-                    })?;
-                let bindings = host::layer_slice_postprocess::LayerModule::instantiate(
-                    &mut store, component, &linker,
-                )
-                .map_err(mk_inst_err)?;
-                let mem_initial_bytes = store.data().mem_tracker.current_bytes;
-                let region_handles = push_slice_regions(
-                    &mut store,
-                    transport,
-                    slice_ir,
-                    layer_z,
-                    surface_classification,
-                    layer,
-                    false,
-                    stage_id == "Layer::Infill",
-                )
-                .map_err(mk_ctx_err)?;
-                let paint_data = build_paint_layer_data(None, layer_index, layer.is_raft);
-                let paint = store
-                    .data_mut()
-                    .push_paint_region_layer_view(paint_data)
-                    .map_err(mk_ctx_err)?;
-                let output = store
-                    .data_mut()
-                    .push_slice_postprocess_builder()
-                    .map_err(mk_ctx_err)?;
-                let call_result = bindings
-                    .slicer_layer_slice_postprocess_slice_postprocess()
-                    .call_run(
-                        &mut store,
-                        layer_index as i32,
-                        &region_handles,
-                        own(paint),
                         own(output),
                         own(config_handle),
                     )
@@ -1619,6 +1548,76 @@ impl WasmRuntimeDispatcher {
                         own(output),
                         own(config_handle),
                         own(region_input),
+                    )
+                    .map_err(mk_call_err)?;
+                Ok((call_result, store))
+            }
+            // Both slice-mutator stage ids instantiate the one shared world
+            // (packet 60, D6); the guest's macro glue picks its SDK method.
+            "PrePass::SliceTransform" | "PrePass::SlicePostProcess" => {
+                let component = wasm_component.ok_or_else(|| DispatchError {
+                    module_id: module_id.to_string(),
+                    stage_id: stage_id.clone(),
+                    export_name: export_name.to_string(),
+                    phase: DispatchPhase::MissingComponent,
+                    reason: "no compiled WASM component available".to_string(),
+                })?;
+                let mut linker = wasmtime::component::Linker::<HostExecutionContext>::new(engine);
+                add_wasi_to_linker(&mut linker);
+                host::prepass_slice_postprocess::PrepassModule::add_to_linker::<
+                    _,
+                    wasmtime::component::HasSelf<_>,
+                >(&mut linker, |ctx| ctx)
+                .map_err(mk_linker_err)?;
+                let ctx = host::HostExecutionContextBuilder::new(module_id.to_string(), 0.0, 0.0)
+                    .mesh_ir(Some(mesh_ir.clone()))
+                    .build();
+                let mut store = self.new_call_store(ctx);
+                let config_handle = store
+                    .data_mut()
+                    .push_config_view(host::config_view_to_data(config_view))
+                    .map_err(|e| DispatchError {
+                        module_id: module_id.to_string(),
+                        stage_id: stage_id.clone(),
+                        export_name: export_name.to_string(),
+                        phase: DispatchPhase::ContextCreation,
+                        reason: format!("failed to push config resource: {e}"),
+                    })?;
+                let bindings = host::prepass_slice_postprocess::PrepassModule::instantiate(
+                    &mut store,
+                    component.wasmtime_component(),
+                    &linker,
+                )
+                .map_err(mk_inst_err)?;
+                let mesh_object_views: Vec<_> = mesh_ir
+                    .objects
+                    .iter()
+                    .map(host::object_mesh_to_wit_mesh_object_view)
+                    .collect();
+                let layer_plan_view = layer_plan
+                    .as_deref()
+                    .map(host::project_layer_plan_view)
+                    .unwrap_or_else(|| host::prepass::LayerPlanView { layers: Vec::new() });
+                let regions = crate::marshal::in_::project_slice_postprocess_view(
+                    slice_ir.as_deref().map_or(&[], Vec::as_slice),
+                );
+                let regions = store
+                    .data_mut()
+                    .push_prepass_slice_postprocess_view(regions)
+                    .map_err(mk_ctx_err)?;
+                let output = store
+                    .data_mut()
+                    .push_prepass_slice_postprocess_output()
+                    .map_err(mk_ctx_err)?;
+                let call_result = bindings
+                    .slicer_prepass_slice_postprocess_slice_postprocess()
+                    .call_run(
+                        &mut store,
+                        &mesh_object_views,
+                        &layer_plan_view,
+                        own(output),
+                        own(config_handle),
+                        own(regions),
                     )
                     .map_err(mk_call_err)?;
                 Ok((call_result, store))
@@ -3181,6 +3180,19 @@ impl PrepassStageRunner for WasmRuntimeDispatcher {
             ));
         }
 
+        if stage_id == "PrePass::SliceTransform" || stage_id == "PrePass::SlicePostProcess" {
+            return crate::marshal::out::harvest_prepass_slice_postprocess_from(
+                ctx.prepass_slice_polygon_updates,
+                ctx.prepass_slice_uncompensated_updates,
+                ctx.prepass_slice_path_z_updates,
+            )
+            .map_err(|message| slicer_ir::PrepassRunnerError::FatalModule {
+                stage_id: stage_id.clone(),
+                module_id: module.module_id.clone(),
+                message,
+            });
+        }
+
         if stage_id == "PrePass::SupportGeometry" {
             let ir = harvest_support_plan_ir(stage_id, module_id_str, ctx).map_err(|msg| {
                 slicer_ir::PrepassRunnerError::FatalModule {
@@ -4503,119 +4515,6 @@ pub fn deconstruct_layer_ctx(
                 None
             };
             Ok(Some(LayerStageCommit::PerimetersPostProcess(ir)))
-        }
-        "Layer::SlicePostProcess" => {
-            let sp = &ctx.slice_postprocess_output;
-            if sp.polygon_updates.is_empty()
-                && sp.path_z_updates.is_empty()
-                && sp.segment_annotations_updates.is_empty()
-            {
-                return Ok(None);
-            }
-            // Flatten WIT RegionKey → slicer_ir::RegionKey for polygon updates.
-            let polygon_updates: Vec<(slicer_ir::RegionKey, Vec<slicer_ir::ExPolygon>)> = sp
-                .polygon_updates
-                .iter()
-                .filter_map(|(wit_key, polys)| {
-                    let region_id = wit_key.region_id.parse::<u64>().ok()?;
-                    let ir_key = slicer_ir::RegionKey {
-                        global_layer_index: layer_index,
-                        object_id: wit_key.object_id.clone(),
-                        region_id,
-                        variant_chain: wit_key
-                            .variant_chain
-                            .iter()
-                            .map(|(name, value)| {
-                                (
-                                    name.clone(),
-                                    crate::marshal::leaf::convert_paint_value(value),
-                                )
-                            })
-                            .collect(),
-                    };
-                    let ir_polys: Vec<slicer_ir::ExPolygon> = polys
-                        .iter()
-                        .map(|ep| slicer_ir::ExPolygon {
-                            contour: slicer_ir::Polygon {
-                                points: ep
-                                    .contour
-                                    .points
-                                    .iter()
-                                    .map(|p| slicer_ir::Point2 { x: p.x, y: p.y })
-                                    .collect(),
-                            },
-                            holes: ep
-                                .holes
-                                .iter()
-                                .map(|h| slicer_ir::Polygon {
-                                    points: h
-                                        .points
-                                        .iter()
-                                        .map(|p| slicer_ir::Point2 { x: p.x, y: p.y })
-                                        .collect(),
-                                })
-                                .collect(),
-                        })
-                        .collect();
-                    Some((ir_key, ir_polys))
-                })
-                .collect();
-            // Flatten WIT RegionKey → slicer_ir::RegionKey for path-Z updates.
-            let path_z_updates: Vec<(slicer_ir::RegionKey, u32, u32, f32)> = sp
-                .path_z_updates
-                .iter()
-                .filter_map(|(wit_key, path_idx, vertex_idx, z)| {
-                    let region_id = wit_key.region_id.parse::<u64>().ok()?;
-                    let ir_key = slicer_ir::RegionKey {
-                        global_layer_index: layer_index,
-                        object_id: wit_key.object_id.clone(),
-                        region_id,
-                        variant_chain: wit_key
-                            .variant_chain
-                            .iter()
-                            .map(|(name, value)| {
-                                (
-                                    name.clone(),
-                                    crate::marshal::leaf::convert_paint_value(value),
-                                )
-                            })
-                            .collect(),
-                    };
-                    Some((ir_key, *path_idx, *vertex_idx, *z))
-                })
-                .collect();
-            // Same key flattening for segment-annotation updates.
-            let segment_annotations_updates = sp
-                .segment_annotations_updates
-                .iter()
-                .filter_map(|(wit_key, entries)| {
-                    let region_id = wit_key.region_id.parse::<u64>().ok()?;
-                    let ir_key = slicer_ir::RegionKey {
-                        global_layer_index: layer_index,
-                        object_id: wit_key.object_id.clone(),
-                        region_id,
-                        variant_chain: wit_key
-                            .variant_chain
-                            .iter()
-                            .map(|(name, value)| {
-                                (
-                                    name.clone(),
-                                    crate::marshal::leaf::convert_paint_value(value),
-                                )
-                            })
-                            .collect(),
-                    };
-                    Some((
-                        ir_key,
-                        crate::marshal::leaf::convert_segment_annotations(entries),
-                    ))
-                })
-                .collect();
-            Ok(Some(LayerStageCommit::SlicePostProcess {
-                polygon_updates,
-                path_z_updates,
-                segment_annotations_updates,
-            }))
         }
         "Layer::PathOptimization" => {
             // The deferred groups carry no anchor — `apply` stamps the real

@@ -143,7 +143,6 @@ fn manifest_at(path: &Path) -> Value {
 /// (crate-internal) constant.
 const LAYER_STAGE_ORDER: &[&str] = &[
     "Layer::PaintRegionAnnotation",
-    "Layer::SlicePostProcess",
     "Layer::Perimeters",
     "Layer::PerimetersPostProcess",
     "Layer::Infill",

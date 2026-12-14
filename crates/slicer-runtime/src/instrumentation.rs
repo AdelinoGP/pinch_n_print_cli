@@ -48,8 +48,12 @@ pub enum TierKind {
 /// Emits both `IrWriteRead` (overlapping write/read paths) and
 /// `ExplicitRequires` (manifest `requires_modules`) reasons, matching the
 /// `LoadedModule`-side helper's coverage.
-pub fn compute_serial_edges_from_compiled(modules: &[CompiledModuleStatic]) -> Vec<SerialEdge> {
+pub fn compute_serial_edges_from_compiled(
+    stage: &str,
+    modules: &[CompiledModuleStatic],
+) -> Vec<SerialEdge> {
     let mut edges: Vec<SerialEdge> = Vec::new();
+    let shared_path_chain = slicer_scheduler::dag::stage_allows_shared_path_chain(stage);
     for writer in modules {
         for reader in modules {
             if writer.module_id() == reader.module_id() {
@@ -57,6 +61,18 @@ pub fn compute_serial_edges_from_compiled(modules: &[CompiledModuleStatic]) -> V
             }
             for written_path in &writer.ir_write_mask().paths {
                 if reader.ir_read_mask().paths.contains(written_path) {
+                    let mutual = reader.ir_write_mask().paths.contains(written_path)
+                        && writer.ir_read_mask().paths.contains(written_path);
+                    if mutual
+                        && shared_path_chain
+                        && !slicer_scheduler::dag::shared_path_chain_emits(
+                            stage,
+                            writer.module_id(),
+                            reader.module_id(),
+                        )
+                    {
+                        continue;
+                    }
                     edges.push(SerialEdge {
                         from: writer.module_id().to_string(),
                         to: reader.module_id().to_string(),
@@ -75,6 +91,28 @@ pub fn compute_serial_edges_from_compiled(modules: &[CompiledModuleStatic]) -> V
                     from: required.clone(),
                     to: module.module_id().to_string(),
                     reason: EdgeReason::ExplicitRequires,
+                });
+            }
+        }
+        for after in module.after() {
+            if modules.iter().any(|m| m.module_id() == after.as_str()) {
+                edges.push(SerialEdge {
+                    from: after.clone(),
+                    to: module.module_id().to_string(),
+                    reason: EdgeReason::SoftOrdering {
+                        declaration: String::from("after"),
+                    },
+                });
+            }
+        }
+        for before in module.before() {
+            if modules.iter().any(|m| m.module_id() == before.as_str()) {
+                edges.push(SerialEdge {
+                    from: module.module_id().to_string(),
+                    to: before.clone(),
+                    reason: EdgeReason::SoftOrdering {
+                        declaration: String::from("before"),
+                    },
                 });
             }
         }
@@ -99,6 +137,7 @@ fn reason_tag(r: &EdgeReason) -> u8 {
     match r {
         EdgeReason::IrWriteRead { .. } => 0,
         EdgeReason::ExplicitRequires => 1,
+        EdgeReason::SoftOrdering { .. } => 2,
     }
 }
 

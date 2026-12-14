@@ -18,7 +18,8 @@
 use std::sync::Arc;
 
 use slicer_ir::{
-    LayerPlanIR, RegionMapIR, SeamPlanIR, SupportGeometryIR, SupportPlanIR, SurfaceClassificationIR,
+    ExPolygon, LayerPlanIR, RegionKey, RegionMapIR, SeamPlanIR, SupportGeometryIR, SupportPlanIR,
+    SurfaceClassificationIR,
 };
 
 /// One committed output produced by a prepass stage invocation.
@@ -48,6 +49,33 @@ pub enum PrepassStageOutput {
     /// let the prepass dispatcher surface the drained output so tests and
     /// future consumers can observe what reached the host.
     MeshAnalysisAuxiliary(Arc<MeshAnalysisAuxiliary>),
+    /// Host-side updates drained from a `PrePass::SliceTransform` or
+    /// `PrePass::SlicePostProcess` module's `slice-postprocess-output`
+    /// builder (packet 60, D2). Both stage ids share this variant; the
+    /// stage id the executor is running selects the commit semantics.
+    /// Every list preserves the guest's call order.
+    SlicePostProcess {
+        /// Per-region replacement `polygons`, keyed by exact region identity.
+        polygon_updates: Vec<(RegionKey, Vec<ExPolygon>)>,
+        /// Per-vertex path-Z updates. Carried through the contract for
+        /// ticket 228; `SlicedRegion` has no path/Z carrier yet.
+        path_z_updates: Vec<SlicePathZUpdate>,
+        /// Per-region replacement un-compensated footprint.
+        uncompensated_updates: Vec<(RegionKey, Vec<ExPolygon>)>,
+    },
+}
+
+/// One vertex Z update emitted through `slice-postprocess-output.set-path-z`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SlicePathZUpdate {
+    /// Exact region identity (layer, object, region, variant chain).
+    pub key: RegionKey,
+    /// Path index within the region.
+    pub path_index: u32,
+    /// Vertex index within the path.
+    pub vertex_index: u32,
+    /// New Z in millimetres.
+    pub z: f32,
 }
 
 /// Raw mesh-analysis output drained from a guest's

@@ -25,7 +25,6 @@ pub struct SupportOutputBuilder;
 pub struct GcodeOutputBuilder;
 pub struct LayerCollectionBuilder;
 pub struct PaintRegionLayerView;
-pub struct SlicePostprocessBuilder;
 pub struct MeshObjectView;
 pub struct ObjectId(pub String);
 pub struct PaintSegmentationObjectView;
@@ -453,7 +452,6 @@ macro_rules! world_roster {
 }
 
 world_roster!(
-    WorldSlicePostprocess => run_slice_postprocess,
     WorldPerimeters => run_perimeters,
     WorldWallPostprocess => run_wall_postprocess,
     WorldInfill => run_infill,
@@ -465,6 +463,8 @@ world_roster!(
     WorldMeshAnalysis => run_mesh_analysis,
     WorldLayerPlanning => run_layer_planning,
     WorldSeamPlanning => run_seam_planning,
+    WorldSliceTransform => run_slice_transform,
+    WorldPrepassSlicePostprocess => run_prepass_slice_postprocess,
     WorldSupportGeometry => run_support_geometry,
     WorldFinalization => run_finalization,
     WorldGcodePostprocess => run_gcode_postprocess,

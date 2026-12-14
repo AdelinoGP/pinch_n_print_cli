@@ -278,7 +278,6 @@ fn variant_grants_cover_native_and_wasm_boundaries() {
             infill: Some(output),
             perimeters: None,
             support: None,
-            slice_postprocess: None,
             path_optimization: None,
             anchored_events: None,
         })

@@ -33,7 +33,7 @@ to describe what a module imports and exports.
 The canonical source lives under `crates/slicer-schema/wit/` in an umbrella layout where
 `root.wit` is the anchor package and `deps/` holds the shared dependency packages plus one
 directory for each versioned stage package. The delivered surface has 16 versioned stage
-packages: 9 layer, 4 prepass, 2 postpass, and 1 finalization — plus the versioned
+packages: 8 layer, 5 prepass, 2 postpass, and 1 finalization — plus the versioned
 **specialist query package** `slicer:support-queries@1.0.0` (see
 `### Shared core and specialist query ownership` below). `PrePass::PaintSegmentation`
 is host-built-in and has no WIT package. The shared prepass view records live in the flat,
@@ -49,7 +49,6 @@ crates/slicer-schema/wit/
     common.wit         # package slicer:common      — interfaces module-errors, host-services, profiling
     prepass-types.wit                     # package slicer:prepass-types (unversioned)
     support-queries/support-queries.wit                      # package slicer:support-queries@1.0.0 (specialist)
-    layer-slice-postprocess/layer-slice-postprocess.wit                    # package slicer:layer-slice-postprocess@1.0.0
     layer-perimeters/layer-perimeters.wit                                  # package slicer:layer-perimeters@1.0.0
     layer-perimeters-postprocess/layer-perimeters-postprocess.wit           # package slicer:layer-perimeters-postprocess@1.0.0
     layer-infill/layer-infill.wit                                            # package slicer:layer-infill@2.0.0
@@ -60,6 +59,7 @@ crates/slicer-schema/wit/
     layer-anchored-events/layer-anchored-events.wit                            # package slicer:layer-anchored-events@1.0.0
     prepass-mesh-analysis/prepass-mesh-analysis.wit                          # package slicer:prepass-mesh-analysis@1.0.0
     prepass-layer-planning/prepass-layer-planning.wit                        # package slicer:prepass-layer-planning@3.0.0
+    prepass-slice-postprocess/prepass-slice-postprocess.wit                  # package slicer:prepass-slice-postprocess@1.0.0 (two stage ids)
     prepass-seam-planning/prepass-seam-planning.wit                          # package slicer:prepass-seam-planning@1.0.0
     prepass-support-geometry/prepass-support-geometry.wit                    # package slicer:prepass-support-geometry@2.1.0
     postpass-gcode-postprocess/postpass-gcode-postprocess.wit          # package slicer:postpass-gcode-postprocess@1.0.0
@@ -226,8 +226,9 @@ only when the canonical stage lookup and the IR compatibility check both pass.
 
 | Canonical stage package | Module declaration | Host IR schema | Module IR range | Load result |
 |-------------------------|--------------------|----------------|-----------------|-------------|
-| `slicer:layer-perimeters@1.0.0` | `[stage] id = "Layer::Perimeters"` | `4.10.0` (global `SliceIR`) | `>=1.0.0, <5.0.0` | Typed package instantiation, then allowed |
-| `slicer:prepass-mesh-analysis@1.0.0` | `[stage] id = "PrePass::MeshAnalysis"` | `4.10.0` (global `SliceIR`) | `>=1.0.0, <5.0.0` | Typed package instantiation, then allowed |
+| `slicer:layer-perimeters@1.0.0` | `[stage] id = "Layer::Perimeters"` | `4.11.0` (global `SliceIR`) | `>=1.0.0, <5.0.0` | Typed package instantiation, then allowed |
+| `slicer:prepass-slice-postprocess@1.0.0` | `[stage] id = "PrePass::SliceTransform"` (or `PrePass::SlicePostProcess`) | `4.11.0` (global `SliceIR`) | `>=1.0.0, <5.0.0` | Typed package instantiation, then allowed |
+| `slicer:prepass-mesh-analysis@1.0.0` | `[stage] id = "PrePass::MeshAnalysis"` | `4.11.0` (global `SliceIR`) | `>=1.0.0, <5.0.0` | Typed package instantiation, then allowed |
 
 Startup checks:
 
@@ -848,12 +849,11 @@ from region top/bottom metadata**:
 
 ## Per-stage layer WIT packages
 
-The nine layer stages each have one versioned package, one world, and one exported
+The eight layer stages each have one versioned package, one world, and one exported
 `run` function. A module implements only the package selected by its `[stage] id`:
 
 | Stage | Source package | Package identity |
 |-------|----------------|------------------|
-| `Layer::SlicePostProcess` | `deps/layer-slice-postprocess/layer-slice-postprocess.wit` | `slicer:layer-slice-postprocess@1.0.0` |
 | `Layer::Perimeters` | `deps/layer-perimeters/layer-perimeters.wit` | `slicer:layer-perimeters@1.0.0` |
 | `Layer::PerimetersPostProcess` | `deps/layer-perimeters-postprocess/layer-perimeters-postprocess.wit` | `slicer:layer-perimeters-postprocess@1.0.0` |
 | `Layer::Infill` | `deps/layer-infill/layer-infill.wit` | `slicer:layer-infill@2.0.0` |
@@ -944,9 +944,10 @@ not a canonical-parity claim; the recorded Gate A/B outcomes remain unchanged.
 
 ## Per-stage prepass WIT packages
 
-The four module-implementable prepass stages each have one versioned package. Their
-output resources live in imported `<iface>-types` interfaces, while the exported
-interface contains the single `run` function:
+The six module-implementable prepass stages use five versioned packages (the two
+slice-mutator stages share one). Their output resources live in imported
+`<iface>-types` interfaces, while the exported interface contains the single
+`run` function:
 
 | Stage | Source package | Package identity |
 |-------|----------------|------------------|
@@ -954,6 +955,16 @@ interface contains the single `run` function:
 | `PrePass::LayerPlanning` | `deps/prepass-layer-planning/prepass-layer-planning.wit` | `slicer:prepass-layer-planning@3.0.0` |
 | `PrePass::SeamPlanning` | `deps/prepass-seam-planning/prepass-seam-planning.wit` | `slicer:prepass-seam-planning@1.0.0` |
 | `PrePass::SupportGeometry` | `deps/prepass-support-geometry/prepass-support-geometry.wit` | `slicer:prepass-support-geometry@2.1.0` |
+| `PrePass::SliceTransform` | `deps/prepass-slice-postprocess/prepass-slice-postprocess.wit` | `slicer:prepass-slice-postprocess@1.0.0` |
+| `PrePass::SlicePostProcess` | `deps/prepass-slice-postprocess/prepass-slice-postprocess.wit` | `slicer:prepass-slice-postprocess@1.0.0` |
+
+The two slice-mutator stage ids deliberately share one package, interface,
+world and qualified export (`slicer:prepass-slice-postprocess/slice-postprocess@1.0.0#run`);
+the manifest `[stage].id` selects placement, and the SDK method differs
+(`run_slice_transform` vs `run_prepass_slice_postprocess`). The package's view is
+whole-print (`SlicePostProcessView`: every committed region across every layer,
+object and variant chain) and its output builder is `SlicePostProcessOutput`
+(`set_polygons`, `set_uncompensated_polygons`, `set_path_z`).
 
 The `prepass-support-geometry` identity moved from `1.0.0` to `2.0.0` with the
 full-source-variant-chain migration: six view records carry the ordered
@@ -1196,11 +1207,34 @@ now legacy" above).
 
 At ingestion, `ingest_manifest` in `crates/slicer-scheduler/src/manifest.rs`
 requires `[module].id`/`version`, `[stage].id`, `[ir-access].reads`/`writes`,
-`[claims].holds`/`requires`, all five `[compatibility]` fields, and
+`[claims].holds`/`requires`, the five required `[compatibility]` fields
+(`after` / `before` are optional), and
 `hints.layer-parallel-safe`. `[config.schema]`, `[[region_split]]`, and the
 top-level `paint_only` metadata are optional; their field entries and
 declarations are parsed when present. Other TOML keys are tolerated but are
 not stored by the manifest loader.
+
+`[stage].id` is validated against `VALID_STAGES` (`crates/slicer-schema/src/lib.rs`),
+the set derived from the `STAGES` table. It contains the two whole-print
+slice-mutator stages `PrePass::SliceTransform` and `PrePass::SlicePostProcess`
+(both resolving to `slicer:prepass-slice-postprocess@1.0.0`) and no longer
+contains the retired `Layer::SlicePostProcess`; a manifest declaring the retired
+id fails startup with `SchedulerError::UnknownStage`.
+
+`[compatibility].after` and `[compatibility].before` are **soft** intra-stage
+ordering hints: the named module must be loaded on the same stage for the edge
+to exist, an unloaded or cross-stage name is ignored without error, and a
+declaration that closes a cycle fails validation with
+`SchedulerError::CyclicDependency`. `[module].priority` is an unsigned integer
+tie-break among modules with no edge between them: lower runs first, equal
+priorities fall back to module id, and an edge always wins over priority.
+Core modules (`com.core.` prefix) must declare a priority `< 1000` (default `0`);
+community modules must declare `>= 1000` (default `COMMUNITY_PRIORITY_FLOOR`,
+`crates/slicer-schema/src/lib.rs`, value `1000`). An out-of-range value is
+rejected at manifest load (`crates/slicer-scheduler/src/manifest.rs`,
+`LoadErrorKind::CorePriorityOutOfRange` or `CommunityPriorityOutOfRange`).
+The two PrePass slice-mutator stages use these hints plus the shared-path
+scheduler exemption to order several modules that each read and write `SliceIR`.
 
 Declaring `[[region_split]]` registers paint semantics in the cross-manifest
 aggregate; `paint_only = true` is a separate opt-in that makes the declaration
@@ -1225,6 +1259,7 @@ Full annotated example for a TPMS infill module:
 [module]
 id           = "com.community.tpms-infill"  # reverse-domain, globally unique (parsed)
 version      = "1.2.0"                       # semver (parsed)
+priority     = 1500                          # optional tie-break (parsed); core < 1000, community >= 1000
 display-name = "TPMS Infill"                 # informational
 description  = "Schwartz-D and Fischer-Koch-S triply periodic minimal surface infill"  # informational
 author       = "community"                   # informational
@@ -1366,6 +1401,8 @@ authoritatively, so `should_emit` returns the configured truth in real runs.
 [compatibility]
 incompatible-with = []            # module IDs or globs that cannot coexist in same region
 requires          = []            # module IDs that must be present and enabled
+after             = []            # soft intra-stage order: run after these loaded modules
+before            = []            # soft intra-stage order: run before these loaded modules
 min-host-version  = "0.5.0"
 min-ir-schema     = "1.2.0"      # inclusive
 max-ir-schema     = "2.0.0"      # exclusive upper bound

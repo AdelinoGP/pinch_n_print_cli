@@ -368,14 +368,14 @@ fn write_conflict_orderable_is_true_when_read_establishes_dag_edge() {
 /// as *input* to validation.
 ///
 /// The audit below is a literal fixture, not dispatch evidence: it models what
-/// a real `Layer::SlicePostProcess` dispatch of `earlier` would have recorded
+/// a real `Layer::Perimeters` dispatch of `earlier` would have recorded
 /// through its WIT view calls. The test therefore claims exactly what it
 /// checks: given these recorded accesses against these declared
 /// `ir_reads`/`ir_writes`, validation must flag the undeclared ones. It makes
 /// no claim that this host collected them.
 #[test]
 fn validates_undeclared_runtime_access_and_cross_stage_dependency_rules() {
-    let earlier = loaded_module("com.example.earlier", "Layer::SlicePostProcess")
+    let earlier = loaded_module("com.example.earlier", "Layer::Perimeters")
         .with_reads(&["MeshIR", "SliceIR.regions.polygons"])
         .with_writes(&["SliceIR"])
         .with_requires_modules(&["com.example.later"]);
@@ -386,7 +386,7 @@ fn validates_undeclared_runtime_access_and_cross_stage_dependency_rules() {
         .with_writes(&["SurfaceClassificationIR"]);
 
     // Input to `validate_startup_dag`, not evidence collected by it: the
-    // runtime reads/writes a real `Layer::SlicePostProcess` dispatch of
+    // runtime reads/writes a real `Layer::Perimeters` dispatch of
     // `earlier` would have recorded.
     //
     // - reads: `MeshIR` and `SliceIR.regions.polygons` (both declared), plus
@@ -419,7 +419,7 @@ fn validates_undeclared_runtime_access_and_cross_stage_dependency_rules() {
     let request = DagValidationRequest {
         modules: vec![earlier.clone().build(), later.clone().build()],
         stage_dags: vec![
-            stage_dag("Layer::SlicePostProcess", &[earlier.clone()]),
+            stage_dag("Layer::Perimeters", &[earlier.clone()]),
             stage_dag("Layer::Support", &[later]),
         ],
         host_ir_schema_version: semver(1, 0, 0),
@@ -474,7 +474,7 @@ fn validates_undeclared_runtime_access_and_cross_stage_dependency_rules() {
 
 #[test]
 fn validates_transitive_dependencies_that_reach_later_stages() {
-    let alpha = loaded_module("com.example.alpha", "Layer::SlicePostProcess")
+    let alpha = loaded_module("com.example.alpha", "Layer::Perimeters")
         .with_requires_modules(&["com.example.beta"]);
     let beta = loaded_module("com.example.beta", "PrePass::LayerPlanning")
         .with_requires_modules(&["com.example.gamma"]);
@@ -487,7 +487,7 @@ fn validates_transitive_dependencies_that_reach_later_stages() {
             gamma.clone().build(),
         ],
         stage_dags: vec![
-            stage_dag("Layer::SlicePostProcess", &[alpha]),
+            stage_dag("Layer::Perimeters", &[alpha]),
             stage_dag("PrePass::LayerPlanning", &[beta]),
             stage_dag("Layer::Support", &[gamma]),
         ],

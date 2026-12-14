@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 
 use slicer_ir::{
-    ExPolygon, ExtrusionPath3D, PaintSemantic, PaintValue, Point3, Point3WithWidth, RegionKey,
-    SeamPosition, WallLoop,
+    ExPolygon, ExtrusionPath3D, PaintSemantic, PaintValue, Point3, Point3WithWidth, SeamPosition,
+    WallLoop,
 };
 
 /// Boundary paint map for a region: semantic -> per-polygon -> per-point paint values.
@@ -645,98 +645,6 @@ impl std::fmt::Debug for SupportOutputBuilder {
             .field("support_paths", &self.support_paths.len())
             .field("interface_paths", &self.interface_paths.len())
             .field("raft_paths", &self.raft_paths.len())
-            .finish()
-    }
-}
-
-/// Builder for slice postprocess output.
-///
-/// Matches WIT `resource slice-postprocess-builder` from ir-types.wit.
-pub struct SlicePostprocessBuilder {
-    polygon_updates: Vec<(RegionKey, Vec<ExPolygon>)>,
-    path_z_updates: Vec<(RegionKey, u32, u32, f32)>,
-    segment_annotations_updates: Vec<(RegionKey, SegmentAnnotationsMap)>,
-}
-
-impl SlicePostprocessBuilder {
-    /// Create a new SlicePostprocessBuilder.
-    pub fn new() -> Self {
-        Self {
-            polygon_updates: Vec::new(),
-            path_z_updates: Vec::new(),
-            segment_annotations_updates: Vec::new(),
-        }
-    }
-
-    /// Set polygons for a region.
-    pub fn set_polygons(&mut self, region: RegionKey, polys: Vec<ExPolygon>) -> Result<(), String> {
-        self.polygon_updates.push((region, polys));
-        Ok(())
-    }
-
-    /// Set path Z for a specific vertex.
-    pub fn set_path_z(
-        &mut self,
-        region: RegionKey,
-        path_idx: u32,
-        vertex_idx: u32,
-        z: f32,
-    ) -> Result<(), String> {
-        self.path_z_updates.push((region, path_idx, vertex_idx, z));
-        Ok(())
-    }
-
-    /// Set boundary paint for a region.
-    ///
-    /// The segment_annotations map is keyed by `PaintSemantic`. For each semantic,
-    /// the outer Vec has one entry per polygon in the region's `polygons`,
-    /// and the inner Vec has one entry per contour point in that polygon's
-    /// outer contour. Each entry is `Some(PaintValue)` if the point is inside
-    /// a painted region, or `None` if unpainted.
-    pub fn set_segment_annotations(
-        &mut self,
-        region: RegionKey,
-        segment_annotations: SegmentAnnotationsMap,
-    ) -> Result<(), String> {
-        self.segment_annotations_updates
-            .push((region, segment_annotations));
-        Ok(())
-    }
-
-    /// Get all boundary paint updates (for testing).
-    #[doc(hidden)]
-    pub fn segment_annotations_updates(&self) -> &[(RegionKey, SegmentAnnotationsMap)] {
-        &self.segment_annotations_updates
-    }
-
-    /// Get all polygon updates (for testing and macro drain-back).
-    #[doc(hidden)]
-    pub fn polygon_updates(&self) -> &[(RegionKey, Vec<ExPolygon>)] {
-        &self.polygon_updates
-    }
-
-    /// Get all path-z updates (for testing and macro drain-back).
-    #[doc(hidden)]
-    pub fn path_z_updates(&self) -> &[(RegionKey, u32, u32, f32)] {
-        &self.path_z_updates
-    }
-}
-
-impl Default for SlicePostprocessBuilder {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl std::fmt::Debug for SlicePostprocessBuilder {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SlicePostprocessBuilder")
-            .field("polygon_updates", &self.polygon_updates.len())
-            .field("path_z_updates", &self.path_z_updates.len())
-            .field(
-                "segment_annotations_updates",
-                &self.segment_annotations_updates.len(),
-            )
             .finish()
     }
 }

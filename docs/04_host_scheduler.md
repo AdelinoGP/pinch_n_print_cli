@@ -82,6 +82,9 @@ pub struct LoadedModule {
     pub requires_claims:       Vec<String>, // from manifest [claims].requires
     pub incompatible_with:     Vec<String>, // from manifest [compatibility].incompatible-with
     pub requires_modules:      Vec<ModuleId>, // from manifest [compatibility].requires
+    pub after:                 Vec<ModuleId>, // from manifest [compatibility].after
+    pub before:                Vec<ModuleId>, // from manifest [compatibility].before
+    pub priority:              u32,          // from manifest [module].priority
     pub min_host_version:      SemVer,      // from manifest [compatibility].min-host-version
     pub min_ir_schema:         SemVer,      // from manifest [compatibility].min-ir-schema
     pub max_ir_schema:         SemVer,      // from manifest [compatibility].max-ir-schema
@@ -112,6 +115,9 @@ Manifest keys are kebab-case and table-scoped. `LoadedModule` stores normalized 
 | `[claims].requires`                    | `requires_claims`        |
 | `[compatibility].incompatible-with`    | `incompatible_with`      |
 | `[compatibility].requires`             | `requires_modules`       |
+| `[compatibility].after`                | `after`                  |
+| `[compatibility].before`               | `before`                 |
+| `[module].priority`                    | `priority`               |
 
 #### Preparation metadata naming exception (Normative)
 
@@ -266,16 +272,17 @@ ordering checks. In declaration order:
 pub const STAGE_ORDER: &[&str] = &[
     "PrePass::MeshAnalysis",
     "PrePass::LayerPlanning",
-    "PrePass::SeamPlanning",         // optional; runs when a seam-planner module is loaded
-    "PrePass::PaintSegmentation",
-    "PrePass::RegionMapping",        // host-built-in, not a module stage
+    "PrePass::RegionMapping",        // host-built-in; cross-product variant expansion
     "PrePass::Slice",                // host-built-in
+    "PrePass::SliceTransform",       // module; pre-analysis whole-print slice mutations
     "PrePass::OverhangAnnotation",   // host-built-in; derives overhang from the committed SliceIR
     "PrePass::ShellClassification",  // host-built-in; annotates the committed SliceIR
+    "PrePass::PaintSegmentation",    // host-built-in; splits the committed SliceIR into variant chains
     "PrePass::SupportAnalysis",      // host-built-in; derives support candidates from the colour-resolved SliceIR
     "PrePass::SupportGeometry",      // host built-in always runs; guest optional
+    "PrePass::SeamPlanning",         // optional; runs when a seam-planner module is loaded
+    "PrePass::SlicePostProcess",     // module; post-segmentation slice mutations, last in PrePass
     "Layer::PaintRegionAnnotation",  // host-built-in; a module claiming this stage runs instead of the host
-    "Layer::SlicePostProcess",
     "Layer::Perimeters",
     "Layer::PerimetersPostProcess",
     "Layer::Infill",
@@ -301,15 +308,18 @@ Two caveats a reader must know:
   fallback. When no module claims it on a layer,
   `LayerCollectionIR.ordered_entities` keeps the order produced by upstream
   per-layer stages (no reorder).
-- **Declared vs. executed order.** The list above is the declared order the
-  scheduler validates against. The prepass host built-ins actually *execute* in
-  a different sequence (`Slice` → `OverhangAnnotation` → `ShellClassification` →
-  `PaintSegmentation` → `SupportAnalysis` → `SupportGeometry`) — see
-  `01_system_architecture.md` §"PrePass Stage Order", which documents the
-  executed chain and the known divergence between the two. `PrePass::SupportAnalysis`
-  runs strictly after the Slice/paint stages (it derives support candidates from
-  the committed, colour-resolved `SliceIR`) and before `PrePass::SupportGeometry`
-  (which consumes that analysis), matching its declared `STAGE_ORDER` position.
+- **Declared vs. executed order.** The runtime driver executes the same PrePass
+  sequence: host built-ins at their declared positions, the optional module
+  stages interleaved where their prerequisites are committed (`SliceTransform`
+  after `Slice`; `SupportGeometry`'s guest half and `SeamPlanning` after
+  RegionMap and Slice; `SlicePostProcess` last). The observed `on_stage_start`
+  stream equals the `STAGE_ORDER` PrePass prefix;
+  `prepass_stage_order_matches_stage_order`
+  (`crates/slicer-runtime/tests/executor/prepass_stage_order_tdd.rs`) asserts
+  that equality. `PrePass::SupportAnalysis` runs strictly after the
+  Slice/paint stages (it derives support candidates from the committed,
+  colour-resolved `SliceIR`) and before `PrePass::SupportGeometry` (which
+  consumes that analysis), matching its declared `STAGE_ORDER` position.
 
 `PrePass::OverhangAnnotation` — populates `SurfaceClassificationIR.overhang_quartile_polygons` by diffing consecutive-layer footprints, mirroring OrcaSlicer's `detect_overhangs_for_lift` (`PrintObject.cpp`) which diffs consecutive `lslices`. It runs **strictly after `PrePass::Slice`** and reads the committed `SliceIR` (each object's final per-layer region polygons) rather than re-slicing the mesh — the object meshes are sliced exactly once, in `PrePass::Slice`. Host built-in (`host:overhang_annotation`). Since packet 193 the same host built-in additionally writes
 `SurfaceClassificationIR.prev_layer_boundaries` — a
@@ -324,49 +334,37 @@ DAG edge moves.
 
 ### Intra-Stage DAG (within one stage)
 
-```rust
-pub fn build_intra_stage_dag(
-    stage: StageId,
-    modules: &[LoadedModule],
-) -> Result<Vec<ModuleNode>, SchedulerError> {
-    let stage_modules: Vec<_> = modules.iter()
-        .filter(|m| m.stage == stage)
-        .collect();
+`build_intra_stage_dag` (`crates/slicer-scheduler/src/dag.rs`) adds three edge
+families:
 
-    let mut nodes: HashMap<ModuleId, ModuleNode> = stage_modules.iter()
-        .map(|m| (m.id.clone(), ModuleNode {
-            module_id: m.id.clone(),
-            ir_reads:  m.ir_reads.iter().cloned().collect(),
-            ir_writes: m.ir_writes.iter().cloned().collect(),
-            edges_to:  vec![],
-        }))
-        .collect();
+1. **`EdgeReason::IrWriteRead`** — a module's declared write path is read by a
+   same-stage peer. The four shared-path stages (`PrePass::SliceTransform`,
+   `PrePass::SlicePostProcess`, `PostPass::GCodePostProcess`,
+   `PostPass::TextPostProcess`) are recognized by `stage_allows_shared_path_chain`
+   and handled by `shared_path_chain_emits`
+   (`crates/slicer-scheduler/src/dag.rs`) instead of the ordinary
+   per-direction edge: the two PrePass slice-mutator stages emit **no**
+   synthetic edge between a mutual read-modify-write pair (soft ordering plus
+   the priority tie-break own the order, so a transitive `after`/`before`
+   chain with inverted priorities cannot deadlock), while the two PostPass
+   filter stages keep one directed chain edge (core module first, then lexical
+   by module id).
+2. **`EdgeReason::ExplicitRequires`** — the consumer manifest lists the
+   producer in `[compatibility].requires`.
+3. **`EdgeReason::SoftOrdering { declaration }`** — `[compatibility].after`
+   and `[compatibility].before` add an intra-stage edge only when the named
+   module is loaded on the same stage. A name that is not loaded, or that
+   lives on another stage, is ignored without error; a declaration that closes
+   a cycle fails validation with `SchedulerError::CyclicDependency`.
 
-    // Auto-derive edges: if A writes what B reads, A → B
-    let ids: Vec<_> = nodes.keys().cloned().collect();
-    for a_id in &ids {
-        for b_id in &ids {
-            if a_id == b_id { continue; }
-            let a_writes = nodes[a_id].ir_writes.clone();
-            let b_reads  = nodes[b_id].ir_reads.clone();
-            if a_writes.iter().any(|w| b_reads.contains(w)) {
-                nodes.get_mut(a_id).unwrap().edges_to.push(b_id.clone());
-            }
-        }
-    }
-
-    // Explicit requires edges from manifests
-    for m in &stage_modules {
-        for req in &m.requires_modules {
-            if nodes.contains_key(req) {
-                nodes.get_mut(req).unwrap().edges_to.push(m.id.clone());
-            }
-        }
-    }
-
-    Ok(nodes.into_values().collect())
-}
-```
+`topological_sort` (`crates/slicer-scheduler/src/topology.rs`) drains the ready
+set by `(priority, module id)`. Priority is a tie-break among modules with no
+edge between them; it never overrides an edge. Core modules (`com.core.`
+prefix) default to `0` and must stay below `COMMUNITY_PRIORITY_FLOOR`
+(`crates/slicer-schema/src/lib.rs`, `1000`);
+community modules default to the floor and must be `>= 1000`. An out-of-range
+priority is rejected at manifest load (`crates/slicer-scheduler/src/manifest.rs`,
+`LoadErrorKind::CorePriorityOutOfRange` / `CommunityPriorityOutOfRange`).
 
 ### Per-Layer Region-Split Dispatch Filter (Normative — Packet 92, ADR-0071)
 
@@ -1555,6 +1553,8 @@ must not run their own ad-hoc presence checks for these slots.
 | `PrePass::MeshAnalysis`            | — (no prerequisites)                                                      |
 | `PrePass::LayerPlanning`           | `SurfaceClassification`                                                   |
 | `PrePass::Slice`                   | `SurfaceClassification`, `LayerPlan`, `RegionMap`                         |
+| `PrePass::SliceTransform`          | `LayerPlan`, `RegionMap`, `SliceIR` — whole-print pre-analysis slice mutations; commit synchronizes `infill_areas` for updated regions. |
+| `PrePass::SlicePostProcess`        | `LayerPlan`, `RegionMap`, `SliceIR` — whole-print post-segmentation slice mutations; commit re-clips the four fill buckets. |
 | `PrePass::OverhangAnnotation`      | `SurfaceClassification`, `LayerPlan` — reads the committed `SliceIR` and writes `overhang_quartile_polygons` into `SurfaceClassificationIR`. Runs after `PrePass::Slice`. |
 | `PrePass::ShellClassification`     | `SurfaceClassification`, `LayerPlan`, `RegionMap`, `SliceIR`              |
 | `PrePass::SeamPlanning`            | `LayerPlan`, `SliceIR`, `RegionMap` — reads the committed `LayerPlan` plus per-region `SliceIR` geometry and annotations (projected via `SeamPlanningView`, packet 178); writes `SeamPlanIR`. Dispatch occurs only after these products are committed. |
@@ -1569,11 +1569,13 @@ the prepass without invoking any module. This guard short-circuits before
 dispatch so module-side error handling for "the IR I need wasn't committed"
 is unnecessary.
 
-Bridge classification runs inside `PrePass::Slice`:
-`classify_unsupported_bridge_areas` applies canonical
-`PrintObject::detect_surfaces_type`'s whole-set rule —
+Bridge classification runs inside `PrePass::ShellClassification`:
+`classify_unsupported_bridge_areas`
+(`crates/slicer-runtime/src/slice_postprocess_prepass.rs`) applies canonical
+`PrintObject::detect_surfaces_type` (`PrintObject.cpp`)'s whole-set rule —
 `opening_ex(diff(current_raw, safety_offset(previous_raw)), 0.1 x external_perimeter_width)`
-— to each region. A missing previous layer clears the candidates; an existing
+— to each region, against the committed slices after `PrePass::SliceTransform`.
+A missing previous layer clears the candidates; an existing
 empty layer leaves the whole cross-section unsupported. `ShellClassification`
 does not subtract a second lower layer. Cross-layer internal-bridge
 qualification runs only after the `ShellClassification` shell state is
@@ -1604,7 +1606,7 @@ geometry falls back to `0°`.
 
 #### Layer::PaintRegionAnnotation Stage (packet 64)
 
-`Layer::PaintRegionAnnotation` sits first in the per-layer stage order, ahead of `Layer::SlicePostProcess`. The host handler `run_paint_annotation` (`crates/slicer-runtime/src/layer_executor.rs`) is a **no-op stub** since packet 95: `PrePass::PaintSegmentation` writes `segment_annotations` (and per-variant geometry) directly into the committed `SliceIR` during prepass. The stage boundary is retained for plan wiring; any WASM module claiming `Layer::PaintRegionAnnotation` in its manifest runs instead of the host built-in, providing a full override contract. When no module claims the stage, the host built-in (no-op) handles it.
+`Layer::PaintRegionAnnotation` sits first in the per-layer stage order. The host handler `run_paint_annotation` (`crates/slicer-runtime/src/layer_executor.rs`) is a **no-op stub** since packet 95: `PrePass::PaintSegmentation` writes `segment_annotations` (and per-variant geometry) directly into the committed `SliceIR` during prepass. The stage boundary is retained for plan wiring; any WASM module claiming `Layer::PaintRegionAnnotation` in its manifest runs instead of the host built-in, providing a full override contract. When no module claims the stage, the host built-in (no-op) handles it.
 
 The annotation loop processes contour points in **parallel chunks of
 32** (`par_chunks(32)`, rayon). Results are byte-identical to serial
@@ -2196,18 +2198,19 @@ slice command
   ├─ execute_prepass()
     │    ├─ PrePassMeshAnalysis          → SurfaceClassificationIR   → Blackboard
     │    ├─ PrePassLayerPlanning         → LayerPlanIR               → Blackboard
-    │    ├─ PrePassSeamPlanning          → SeamPlanIR                → Blackboard  (optional guest)
     │    ├─ PrePassRegionMapping         → RegionMapIR               → Blackboard
     │    ├─ PrePassSlice                 → SliceIR                   → Blackboard
+    │    ├─ PrePassSliceTransform        → SliceIR (pre-analysis mutations) → Blackboard  (module seam)
     │    ├─ PrePassOverhangAnnotation    → SurfaceClassificationIR (overhang_quartile_polygons, from SliceIR) → Blackboard  (after Slice)
-    │    ├─ PrePassShellClassification   → SliceIR (shell indices, solid fill) → Blackboard
+    │    ├─ PrePassShellClassification   → SliceIR (shell indices, solid fill, bridges) → Blackboard
     │    ├─ PrePassPaintSegmentation     → SliceIR (per-variant regions)       → Blackboard
     │    ├─ PrePassSupportAnalysis       → SupportAnalysisIR                   → Blackboard
     │    ├─ PrePassSupportGeometry       → SupportGeometryIR+SupportPlanIR      → Blackboard  (guest optional)
+    │    ├─ PrePassSeamPlanning          → SeamPlanIR                → Blackboard  (optional guest)
+    │    └─ PrePassSlicePostProcess      → SliceIR (post-segmentation mutations, fill buckets re-clipped) → Blackboard  (module seam, last)
   ├─ execute_per_layer()  [rayon::par_iter]
   │    └─ per layer (parallel):
   │         ├─ LayerPaintRegionAnnotation  (host-built-in; WASM override)
-  │         ├─ LayerSlicePostProcess
   │         ├─ LayerPerimeters
   │         ├─ LayerPerimetersPostProcess
   │         ├─ LayerInfill

@@ -48,7 +48,6 @@ pub struct NativeLayerResponse {
     /// Accumulated support output, if the stage emits one.
     pub support: Option<NativeSupportOutput>,
     /// Accumulated slice-postprocess output, if the stage emits one.
-    pub slice_postprocess: Option<builders::SlicePostprocessBuilder>,
     /// Accumulated path-optimization output, if the stage emits one.
     pub path_optimization: Option<NativePathOptimizationOutput>,
     /// Anchored event collection emitted by the module, if any.
@@ -90,6 +89,9 @@ pub struct NativePrepassRequest {
     pub paint_objects: Option<Vec<crate::prepass_types::PaintSegmentationObjectView>>,
     /// Seam planning view, when this stage plans seams.
     pub seam_regions: Option<crate::prepass_types::SeamPlanningView>,
+    /// Whole-print slice view, when this stage is `PrePass::SliceTransform`
+    /// or `PrePass::SlicePostProcess`.
+    pub slice_regions: Option<crate::prepass_types::SlicePostProcessView>,
     /// Shared configuration view across the native seam.
     pub config: ConfigView,
     /// Identifier of the stage this entry is bound to.
@@ -106,6 +108,9 @@ pub struct NativePrepassResponse {
     pub paint_segmentation: Option<prepass_builders::PaintSegmentationOutput>,
     /// Accumulated seam-planning output, if the stage emits one.
     pub seam_planning: Option<prepass_builders::SeamPlanningOutput>,
+    /// Accumulated slice-postprocess output, if the stage is
+    /// `PrePass::SliceTransform` or `PrePass::SlicePostProcess`.
+    pub slice_postprocess: Option<prepass_builders::SlicePostProcessOutput>,
     /// Accumulated support-geometry output, if the stage emits one.
     pub support_geometry: Option<prepass_builders::SupportGeometryOutput>,
 }

@@ -797,7 +797,7 @@ fn typed_modifier_kind_mesh_ir_minor_contract() {
 ///
 /// Asserts that:
 ///   (a) CURRENT_SURFACE_CLASSIFICATION_SCHEMA_VERSION == SemVer { 2, 0, 0 }
-///   (b) CURRENT_SLICE_IR_SCHEMA_VERSION == SemVer { 4, 10, 0 }
+///   (b) CURRENT_SLICE_IR_SCHEMA_VERSION == SemVer { 4, 11, 0 }
 ///   (c) SurfaceClassificationIR::default().schema_version == CURRENT_SURFACE_CLASSIFICATION_SCHEMA_VERSION
 ///   (d) SliceIR::default().schema_version == CURRENT_SLICE_IR_SCHEMA_VERSION
 ///
@@ -839,14 +839,18 @@ fn bridge_detector_schema_versions_are_constant_sourced() {
     //       and `SlicedRegion.raft_fill` raft-substrate carriers.
     //       minor bump to 4.10.0 — additive
     //       `SlicedRegion.internal_bridge_angles_deg` carrier.
+    //       minor bump to 4.11.0 (packet 60) — additive
+    //       `SlicedRegion.uncompensated_polygons` carrier for canonical's
+    //       `lslices_elfoot_uncompensated` footprint. `#[serde(default)]`
+    //       keeps 4.10.0 documents decoding with `None`.
     assert_eq!(
         slicer_ir::CURRENT_SLICE_IR_SCHEMA_VERSION,
         slicer_ir::SemVer {
             major: 4,
-            minor: 10,
+            minor: 11,
             patch: 0
         },
-        "CURRENT_SLICE_IR_SCHEMA_VERSION must be (4, 10, 0)"
+        "CURRENT_SLICE_IR_SCHEMA_VERSION must be (4, 11, 0)"
     );
 
     // (c)
@@ -863,6 +867,25 @@ fn bridge_detector_schema_versions_are_constant_sourced() {
         slice_ir.schema_version,
         slicer_ir::CURRENT_SLICE_IR_SCHEMA_VERSION,
         "SliceIR::default() schema_version must equal the constant"
+    );
+}
+
+/// AC-N3 (packet 60): adding `SlicedRegion.uncompensated_polygons` is an
+/// additive minor bump, so a document written before the field existed must
+/// decode with `None` rather than failing or materialising an empty footprint.
+///
+/// The document below is hand-written JSON (the schema contract), not a frozen
+/// binary fixture; `crates/slicer-ir/tests/fixtures/` holds no `SliceIR` or
+/// `SlicedRegion` pin.
+#[test]
+fn sliced_region_without_uncompensated_polygons_decodes_as_none() {
+    let decoded: SlicedRegion = serde_json::from_str(
+        r#"{"object_id":"o","region_id":1,"polygons":[],"infill_areas":[],"nonplanar_surface":null,"effective_layer_height":0.2}"#,
+    )
+    .expect("a document predating the additive field must decode");
+    assert_eq!(
+        decoded.uncompensated_polygons, None,
+        "the absent additive field must default to None, never to an empty footprint"
     );
 }
 

@@ -142,10 +142,12 @@ fn disconnected_components_follow_kahn_queue_ordering_deterministically() {
 fn node(module_id: &str, edges_to: &[&str]) -> ModuleNode {
     use slicer_scheduler::instrumentation::EdgeReason;
     use slicer_scheduler::EdgeTo;
+    // exhaustive: test helper constructs the full five-field node.
     ModuleNode {
         module_id: module_id.to_string(),
         ir_reads: Vec::new(),
         ir_writes: Vec::new(),
+        priority: 0,
         edges_to: edges_to
             .iter()
             .map(|to| EdgeTo {

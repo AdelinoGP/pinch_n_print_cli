@@ -295,7 +295,18 @@ pub fn split_modifier_sub_regions_for_prepass(
             footprints.push((object.id.clone(), footprint));
         }
     }
+    // Packet 60 (D2): keep the object's reference footprint intact across the
+    // modifier split, as for the paint split. Only a layer that carries an
+    // un-compensated footprint needs the pre-split snapshot.
+    let reference = working
+        .regions
+        .iter()
+        .any(|region| region.uncompensated_polygons.is_some())
+        .then(|| working.clone());
     split_regions_by_modifier_footprints(&mut working, footprints)?;
+    if let Some(reference) = &reference {
+        working.carry_reference_footprint_from(reference);
+    }
     *slice = working;
     Ok(())
 }

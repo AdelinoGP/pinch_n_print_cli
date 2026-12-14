@@ -365,6 +365,46 @@ pub struct SeamPlanningView {
     pub regions: Vec<SeamPlanningRegionInput>,
 }
 
+/// One whole-print slice region supplied to a `PrePass::SliceTransform` or
+/// `PrePass::SlicePostProcess` module (WIT `slice-region`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SlicePostProcessRegionInput {
+    /// Exact region identity: layer, object, region and ordered variant chain.
+    /// Pass it back unchanged to the output builder to address this region.
+    pub key: slicer_ir::RegionKey,
+    /// Slice-plane Z in millimetres.
+    pub z: f32,
+    /// Committed region polygons in IR coordinates.
+    pub polygons: Vec<ExPolygon>,
+    /// Committed region infill areas in IR coordinates.
+    pub infill_areas: Vec<ExPolygon>,
+    /// Un-compensated footprint, present only on layers a prior slice
+    /// mutator recorded one for.
+    pub uncompensated_polygons: Option<Vec<ExPolygon>>,
+}
+
+/// Read-only whole-print view of the committed `SliceIR` for slice-mutating
+/// prepass modules: one flat list across every layer, object and region.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SlicePostProcessView {
+    /// Every committed region in the print.
+    pub regions: Vec<SlicePostProcessRegionInput>,
+}
+
+/// One vertex Z update emitted through `SlicePostProcessOutput::set_path_z`
+/// (WIT `path-z-update`). Carried through the contract for ticket 228.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PathZUpdate {
+    /// Exact region identity.
+    pub key: slicer_ir::RegionKey,
+    /// Path index within the region.
+    pub path_index: u32,
+    /// Vertex index within the path.
+    pub vertex_index: u32,
+    /// New Z in millimetres.
+    pub z: f32,
+}
+
 /// One full source origin active for an `(object, layer)` pair.
 ///
 /// A source origin is the exact `(region_id, ordered variant_chain)` identity:

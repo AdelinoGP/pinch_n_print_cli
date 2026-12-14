@@ -127,6 +127,16 @@ pub struct LoadedModule {
     pub(crate) incompatible_with: Vec<String>,
     /// Required peer modules.
     pub(crate) requires_modules: Vec<ModuleId>,
+    /// Soft ordering: run after these same-stage modules when they are loaded
+    /// (`compatibility.after`). Missing names are ignored.
+    pub(crate) after: Vec<ModuleId>,
+    /// Soft ordering: run before these same-stage modules when they are loaded
+    /// (`compatibility.before`). Missing names are ignored.
+    pub(crate) before: Vec<ModuleId>,
+    /// Deterministic tie-break among modules with no edge between them
+    /// (`module.priority`; lower runs first). Core ids default to `0`,
+    /// community ids to `COMMUNITY_PRIORITY_FLOOR`.
+    pub(crate) priority: u32,
     /// Minimum host version accepted by the module.
     pub(crate) min_host_version: SemVer,
     /// Inclusive minimum IR schema version.
@@ -219,6 +229,21 @@ impl LoadedModule {
     /// Required peer modules.
     pub fn requires_modules(&self) -> &[ModuleId] {
         &self.requires_modules
+    }
+
+    /// Same-stage modules this module must run after when they are loaded.
+    pub fn after(&self) -> &[ModuleId] {
+        &self.after
+    }
+
+    /// Same-stage modules this module must run before when they are loaded.
+    pub fn before(&self) -> &[ModuleId] {
+        &self.before
+    }
+
+    /// Deterministic tie-break among modules with no edge between them.
+    pub fn priority(&self) -> u32 {
+        self.priority
     }
 
     /// Minimum host version accepted by the module.
@@ -318,6 +343,9 @@ pub struct LoadedModuleBuilder {
     requires_claims: Vec<String>,
     incompatible_with: Vec<String>,
     requires_modules: Vec<ModuleId>,
+    after: Vec<ModuleId>,
+    before: Vec<ModuleId>,
+    priority: u32,
     min_host_version: SemVer,
     min_ir_schema: SemVer,
     max_ir_schema: SemVer,
@@ -350,6 +378,9 @@ impl LoadedModuleBuilder {
             requires_claims: Vec::new(),
             incompatible_with: Vec::new(),
             requires_modules: Vec::new(),
+            after: Vec::new(),
+            before: Vec::new(),
+            priority: 0,
             min_host_version: SemVer::default(),
             min_ir_schema: SemVer::default(),
             max_ir_schema: SemVer::default(),
@@ -396,6 +427,24 @@ impl LoadedModuleBuilder {
     /// Set required peer modules.
     pub fn requires_modules(mut self, requires_modules: Vec<ModuleId>) -> Self {
         self.requires_modules = requires_modules;
+        self
+    }
+
+    /// Set same-stage soft `after` ordering declarations.
+    pub fn after(mut self, after: Vec<ModuleId>) -> Self {
+        self.after = after;
+        self
+    }
+
+    /// Set same-stage soft `before` ordering declarations.
+    pub fn before(mut self, before: Vec<ModuleId>) -> Self {
+        self.before = before;
+        self
+    }
+
+    /// Set the deterministic tie-break priority (lower runs first).
+    pub fn priority(mut self, priority: u32) -> Self {
+        self.priority = priority;
         self
     }
 
@@ -492,6 +541,9 @@ impl LoadedModuleBuilder {
             requires_claims: self.requires_claims,
             incompatible_with: self.incompatible_with,
             requires_modules: self.requires_modules,
+            after: self.after,
+            before: self.before,
+            priority: self.priority,
             min_host_version: self.min_host_version,
             min_ir_schema: self.min_ir_schema,
             max_ir_schema: self.max_ir_schema,
@@ -601,6 +653,25 @@ pub enum LoadErrorKind {
     /// semantic to filter on, and the host would otherwise skip the module on
     /// every layer. See ADR-0071.
     PaintOnlyWithoutRegionSplit,
+    /// A `com.core.*` module declared `module.priority >= COMMUNITY_PRIORITY_FLOOR`.
+    /// Core modules must sort before community modules.
+    CorePriorityOutOfRange {
+        /// The offending module id.
+        module: String,
+        /// The priority value supplied in the manifest.
+        given_priority: u32,
+        /// The exclusive upper bound for core priorities.
+        floor: u32,
+    },
+    /// A community module declared `module.priority < COMMUNITY_PRIORITY_FLOOR`.
+    CommunityPriorityOutOfRange {
+        /// The offending module id.
+        module: String,
+        /// The priority value supplied in the manifest.
+        given_priority: u32,
+        /// The minimum allowed priority for community modules.
+        floor: u32,
+    },
     /// An installed plugin bundle's SHA-256 audit record did not match the files on disk (P3.7).
     AuditModified,
 }
@@ -831,6 +902,8 @@ pub(crate) fn ingest_manifest_text(
         });
     }
 
+    let priority = parse_module_priority(&root, manifest_path, &module_id)?;
+
     let module = LoadedModuleBuilder::new(
         module_id,
         version,
@@ -867,6 +940,17 @@ pub(crate) fn ingest_manifest_text(
         manifest_path,
         "compatibility.requires",
     )?)
+    .after(optional_string_array(
+        &root,
+        manifest_path,
+        "compatibility.after",
+    )?)
+    .before(optional_string_array(
+        &root,
+        manifest_path,
+        "compatibility.before",
+    )?)
+    .priority(priority)
     .min_host_version(required_semver(
         &root,
         manifest_path,
@@ -1866,6 +1950,84 @@ fn required_string_array(
     Ok(values)
 }
 
+/// Read an optional string-array key. Absent key → empty list; present with a
+/// non-array or non-string member → a `Schema` error naming the field.
+fn optional_string_array(
+    root: &Value,
+    manifest_path: &Path,
+    field: &'static str,
+) -> Result<Vec<String>, LoadError> {
+    if get_value(root, field).is_none() {
+        return Ok(Vec::new());
+    }
+    required_string_array(root, manifest_path, field)
+}
+
+/// Parse and validate `module.priority`.
+///
+/// Core modules (`com.core.*`) must sort before community modules, so their
+/// priority must be `< COMMUNITY_PRIORITY_FLOOR`; community modules must be
+/// `>= COMMUNITY_PRIORITY_FLOOR`. Absent key defaults to `0` for core and the
+/// floor for community.
+fn parse_module_priority(
+    root: &Value,
+    manifest_path: &Path,
+    module_id: &str,
+) -> Result<u32, LoadError> {
+    let is_core = module_id.starts_with("com.core.");
+    let floor = slicer_schema::COMMUNITY_PRIORITY_FLOOR;
+    let Some(value) = get_value(root, "module.priority") else {
+        return Ok(if is_core { 0 } else { floor });
+    };
+    let Some(integer) = value.as_integer() else {
+        return Err(type_error(
+            manifest_path,
+            "module.priority",
+            "unsigned integer",
+        ));
+    };
+    let Ok(priority) = u32::try_from(integer) else {
+        return Err(type_error(
+            manifest_path,
+            "module.priority",
+            "unsigned integer",
+        ));
+    };
+
+    if is_core && priority >= floor {
+        return Err(LoadError {
+            path: manifest_path.to_path_buf(),
+            field: Some(String::from("module.priority")),
+            kind: LoadErrorKind::CorePriorityOutOfRange {
+                module: module_id.to_owned(),
+                given_priority: priority,
+                floor,
+            },
+            message: format!(
+                "core module '{module_id}' priority {priority} must be below the \
+                 community floor of {floor}"
+            ),
+        });
+    }
+    if !is_core && priority < floor {
+        return Err(LoadError {
+            path: manifest_path.to_path_buf(),
+            field: Some(String::from("module.priority")),
+            kind: LoadErrorKind::CommunityPriorityOutOfRange {
+                module: module_id.to_owned(),
+                given_priority: priority,
+                floor,
+            },
+            message: format!(
+                "community module '{module_id}' priority {priority} is below the \
+                 minimum floor of {floor}"
+            ),
+        });
+    }
+
+    Ok(priority)
+}
+
 fn required_semver(
     root: &Value,
     manifest_path: &Path,
@@ -2207,16 +2369,11 @@ mod tests {
 
     #[test]
     fn loaded_module_builder_round_trips_minimal_fields() {
-        let module = builder(
-            "com.test.module",
-            "Layer::SlicePostProcess",
-            "fixtures/test.wasm",
-        )
-        .build();
+        let module = builder("com.test.module", "Layer::Perimeters", "fixtures/test.wasm").build();
 
         assert_eq!(module.id, "com.test.module");
         assert_eq!(module.version.major, 1);
-        assert_eq!(module.stage, "Layer::SlicePostProcess");
+        assert_eq!(module.stage, "Layer::Perimeters");
         assert_eq!(module.wasm_path, PathBuf::from("fixtures/test.wasm"));
         assert!(module.ir_reads.is_empty());
         assert!(module.ir_writes.is_empty());

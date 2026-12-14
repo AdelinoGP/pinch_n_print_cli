@@ -64,6 +64,7 @@ fn slice_ir() -> SliceIR {
                 internal_bridge_angles_deg: Vec::new(),
                 internal_solid_fill: Vec::new(),
                 raft_fill: Vec::new(),
+                uncompensated_polygons: None,
             }
         }],
     }

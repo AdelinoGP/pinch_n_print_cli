@@ -61,7 +61,7 @@ pub use smooth_outward::{
 };
 pub use stage_io::{
     FacetAnnotationRecord, FacetClassRecord, MeshAnalysisAuxiliary, PrepassStageOutput,
-    SurfaceGroupRecord,
+    SlicePathZUpdate, SurfaceGroupRecord,
 };
 pub use triangle_mesh_slicer::slice_mesh_ex;
 #[cfg(feature = "host-algos")]

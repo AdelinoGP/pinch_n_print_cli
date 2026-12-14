@@ -20,11 +20,10 @@ use std::collections::HashMap;
 use slicer_ir::{PaintSemantic, PaintValue, WallLoop};
 
 use crate::builders::{
-    InfillOutputBuilder, PerimeterOutputBuilder, RegionOrigin, SlicePostprocessBuilder,
-    SupportOutputBuilder,
+    InfillOutputBuilder, PerimeterOutputBuilder, RegionOrigin, SupportOutputBuilder,
 };
 use crate::error::ModuleError;
-use crate::prepass_builders::{SeamPlanningOutput, SupportGeometryOutput};
+use crate::prepass_builders::{SeamPlanningOutput, SlicePostProcessOutput, SupportGeometryOutput};
 
 /// `module-error` code for a paint value that cannot cross the WIT boundary.
 pub const UNREPRESENTABLE_PAINT_VALUE_CODE: u32 = 12;
@@ -148,28 +147,58 @@ pub fn check_seam_planning_output(output: &SeamPlanningOutput) -> Result<(), Mod
         .try_for_each(|entry| check_chain(&entry.variant_chain))
 }
 
+/// `module-error` code the WASM glue reports when a host output-builder
+/// call returns `Err` (the prepass `push-*` / `set-*` contract).
+pub const OUTPUT_BUILDER_REJECTED_CODE: u32 = 11;
+
+/// Host rejection for an empty `region-key.object-id` on
+/// `slice-postprocess-output`.
+pub const SLICE_POSTPROCESS_EMPTY_OBJECT_ID_MESSAGE: &str =
+    "slice-postprocess-output: object-id must be non-empty";
+
+/// Host rejection for a non-finite `path-z-update.z` on
+/// `slice-postprocess-output`.
+pub const SLICE_POSTPROCESS_NON_FINITE_Z_MESSAGE: &str =
+    "slice-postprocess-output: path-z must be finite";
+
+/// Check a prepass slice-postprocess output (`PrePass::SliceTransform` /
+/// `PrePass::SlicePostProcess`) the way the WASM leg would: in drain order
+/// (polygons, uncompensated polygons, path-Z), each call's variant chain
+/// (code 12), then the host builder's own cheap rejections (empty
+/// object-id, non-finite Z; code 11). Region/path/vertex existence is
+/// checked by the host commit, which holds the `SliceIR`.
+pub fn check_prepass_slice_postprocess_output(
+    output: &SlicePostProcessOutput,
+) -> Result<(), ModuleError> {
+    let rejected = |message: &str| ModuleError::fatal(OUTPUT_BUILDER_REJECTED_CODE, message);
+    let check_key = |key: &slicer_ir::RegionKey| -> Result<(), ModuleError> {
+        check_chain(&key.variant_chain)?;
+        if key.object_id.is_empty() {
+            return Err(rejected(SLICE_POSTPROCESS_EMPTY_OBJECT_ID_MESSAGE));
+        }
+        Ok(())
+    };
+    for (key, _) in output.polygon_updates() {
+        check_key(key)?;
+    }
+    for (key, _) in output.uncompensated_updates() {
+        check_key(key)?;
+    }
+    for update in output.path_z_updates() {
+        check_key(&update.key)?;
+        if !update.z.is_finite() {
+            return Err(rejected(SLICE_POSTPROCESS_NON_FINITE_Z_MESSAGE));
+        }
+    }
+    Ok(())
+}
+
 /// Check every variant chain a support-geometry output sends to the host.
 pub fn check_support_geometry_output(output: &SupportGeometryOutput) -> Result<(), ModuleError> {
     output
         .entries()
         .iter()
         .try_for_each(|entry| check_chain(&entry.variant_chain))
-}
-
-/// Check every region key and segment-annotation value a slice-postprocess
-/// output sends to the host, in the WASM drain's order.
-pub fn check_slice_postprocess_output(output: &SlicePostprocessBuilder) -> Result<(), ModuleError> {
-    for (key, _) in output.polygon_updates() {
-        check_chain(&key.variant_chain)?;
-    }
-    for (key, ..) in output.path_z_updates() {
-        check_chain(&key.variant_chain)?;
-    }
-    for (key, annotations) in output.segment_annotations_updates() {
-        check_chain(&key.variant_chain)?;
-        wire_segment_annotations(annotations)?;
-    }
-    Ok(())
 }
 
 /// Check every origin and wall feature flag a perimeter output sends to the
@@ -401,31 +430,67 @@ mod tests {
     }
 
     #[test]
-    fn slice_postprocess_polygon_and_path_z_keys_are_checked() {
-        let key = |variant_chain| RegionKey {
+    fn prepass_slice_postprocess_output_is_checked() {
+        use crate::prepass_types::PathZUpdate;
+        let key = |object_id: &str, variant_chain| RegionKey {
             global_layer_index: 0,
-            object_id: "obj".to_string(),
+            object_id: object_id.to_string(),
             region_id: 0,
             variant_chain,
         };
-        let mut clean = SlicePostprocessBuilder::new();
+        let mut clean = SlicePostProcessOutput::new();
         clean
-            .set_polygons(key(representable_chain()), Vec::new())
+            .set_polygons(key("obj", representable_chain()), Vec::new())
             .unwrap();
         clean
-            .set_path_z(key(representable_chain()), 0, 0, 0.2)
+            .set_uncompensated_polygons(key("obj", representable_chain()), Vec::new())
             .unwrap();
-        assert_eq!(check_slice_postprocess_output(&clean), Ok(()));
-
-        let mut polygons = SlicePostprocessBuilder::new();
-        polygons
-            .set_polygons(key(custom_chain()), Vec::new())
+        clean
+            .set_path_z(PathZUpdate {
+                key: key("obj", representable_chain()),
+                z: 0.2,
+                ..Default::default()
+            })
             .unwrap();
-        assert_fatal(check_slice_postprocess_output(&polygons), CHAIN, "polygons");
+        assert_eq!(check_prepass_slice_postprocess_output(&clean), Ok(()));
 
-        let mut path_z = SlicePostprocessBuilder::new();
-        path_z.set_path_z(key(custom_chain()), 0, 0, 0.2).unwrap();
-        assert_fatal(check_slice_postprocess_output(&path_z), CHAIN, "path_z");
+        let mut chain = SlicePostProcessOutput::new();
+        chain
+            .set_uncompensated_polygons(key("obj", custom_chain()), Vec::new())
+            .unwrap();
+        assert_fatal(
+            check_prepass_slice_postprocess_output(&chain),
+            CHAIN,
+            "uncompensated",
+        );
+
+        let mut empty_id = SlicePostProcessOutput::new();
+        empty_id
+            .set_polygons(key("", representable_chain()), Vec::new())
+            .unwrap();
+        assert_eq!(
+            check_prepass_slice_postprocess_output(&empty_id),
+            Err(ModuleError::fatal(
+                OUTPUT_BUILDER_REJECTED_CODE,
+                SLICE_POSTPROCESS_EMPTY_OBJECT_ID_MESSAGE
+            ))
+        );
+
+        let mut nan_z = SlicePostProcessOutput::new();
+        nan_z
+            .set_path_z(PathZUpdate {
+                key: key("obj", representable_chain()),
+                z: f32::NAN,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            check_prepass_slice_postprocess_output(&nan_z),
+            Err(ModuleError::fatal(
+                OUTPUT_BUILDER_REJECTED_CODE,
+                SLICE_POSTPROCESS_NON_FINITE_Z_MESSAGE
+            ))
+        );
     }
 
     type PerimeterPush = fn(&mut PerimeterOutputBuilder, HashMap<String, PaintValue>);

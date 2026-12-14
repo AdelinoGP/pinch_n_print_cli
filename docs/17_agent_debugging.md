@@ -322,8 +322,9 @@ pnp_cli dag stages --module-dir modules/core-modules --no-default-module-paths
 ### `dag stage <id>`
 
 Full detail for one stage — every module's claims, IR access masks,
-`requires_modules`, and the intra-stage serial edges with flattened
-reasons (`"ir_write_read: <path>"` or `"explicit_requires"`).
+`requires_modules`, `after` / `before` soft-order declarations, priority, and
+the intra-stage serial edges with flattened reasons (`"ir_write_read: <path>"`,
+`"explicit_requires"`, `"soft_ordering:after"`, or `"soft_ordering:before"`).
 
 <!-- VERIFY: the stage-detail output also carries a `config_keys` field,
      but `run_dag_stage` (`crates/slicer-scheduler/src/dag_cli.rs`)
@@ -337,6 +338,28 @@ pnp_cli dag stage "Layer::Infill" --module-dir modules/core-modules
 Stage ids are the canonical scheduler ids (with `PrePass::`, `Layer::`,
 `PostPass::` prefixes — same as `STAGE_ORDER` in
 `crates/slicer-scheduler/src/execution_plan.rs`).
+
+### Slice-mutator diagnosis (packet 60 / ADR-0077)
+
+The two whole-print slice-mutation seams are `PrePass::SliceTransform` (runs
+immediately after `PrePass::Slice`, before overhang/shell/paint/support/seam
+analysis) and `PrePass::SlicePostProcess` (last PrePass stage, before Tier 2).
+Both are module-targetable and can be inspected without a special tool:
+
+- `pnp_cli dag stage "PrePass::SliceTransform"` (and the `SlicePostProcess`
+  id) shows each module's declared `SliceIR` access, `after` / `before` soft
+  hints, priority, and the flattened serial-edge reasons. A `soft_ordering:*`
+  row explains an order that priority alone would not produce.
+- `pnp_cli visual-debug` accepts both ids as Blackboard-read
+  `CapturedIr::Slice` taps; the capture is the committed whole-print `SliceIR`
+  after that stage, so a wrong polygon is attributable to the stage that
+  produced it. See `docs/19_visual_debug.md` §"Supported And Rejected Taps".
+
+A mutual `SliceIR` read-modify-write pair on these stages has no synthetic
+`IrWriteRead` edge (`stage_allows_shared_path_chain` in
+`crates/slicer-scheduler/src/dag.rs`); if two modules run in an unexpected
+order, check their `after` / `before` declarations and `priority` before
+suspecting the topological sort.
 
 ### `dag depends <module-id>`
 

@@ -61,3 +61,61 @@ fn anchored_events_stage_is_fully_declared() {
         .expect("anchored-events export must be declared")
         .is_empty());
 }
+
+/// Packet 60, AC-1 (schema leg): both slice-mutator stage ids are declared,
+/// resolve to the one shared package / interface / world / qualified export,
+/// and keep distinct, unambiguous SDK methods.
+#[test]
+fn prepass_slice_mutator_stages_share_one_package_and_export() {
+    const PACKAGE: &str = "slicer:prepass-slice-postprocess@1.0.0";
+    const EXPORT: &str = "slicer:prepass-slice-postprocess/slice-postprocess@1.0.0#run";
+    for (stage_id, method) in [
+        ("PrePass::SliceTransform", "run_slice_transform"),
+        ("PrePass::SlicePostProcess", "run_prepass_slice_postprocess"),
+    ] {
+        assert!(
+            slicer_schema::VALID_STAGES.contains(&stage_id),
+            "{stage_id} must be in VALID_STAGES"
+        );
+        let spec = slicer_schema::stage_by_id(stage_id)
+            .unwrap_or_else(|| panic!("{stage_id} must have a STAGES row"));
+        assert_eq!(spec.method, method, "{stage_id}: method");
+        assert_eq!(
+            spec.tier_id,
+            slicer_schema::TIER_PREPASS,
+            "{stage_id}: tier"
+        );
+        assert_eq!(spec.trait_name, "PrepassModule", "{stage_id}: trait");
+        assert_eq!(
+            slicer_schema::package_for_stage_id(stage_id),
+            Some(PACKAGE),
+            "{stage_id}: package"
+        );
+        assert_eq!(
+            slicer_schema::interface_for_stage_id(stage_id),
+            Some("slice-postprocess"),
+            "{stage_id}: interface"
+        );
+        assert_eq!(
+            slicer_schema::wit_world_for_stage_id(stage_id),
+            Some("slice-postprocess-module"),
+            "{stage_id}: world"
+        );
+        assert_eq!(
+            slicer_schema::qualified_export_for_stage_id(stage_id).as_deref(),
+            Some(EXPORT),
+            "{stage_id}: qualified export"
+        );
+        assert_eq!(
+            slicer_schema::stage_by_method(method).map(|s| s.stage_id),
+            Some(stage_id),
+            "{method} must resolve to {stage_id} only"
+        );
+    }
+    // The retired per-layer method no longer resolves to any stage; the two
+    // whole-print stages use their own distinct method names above.
+    assert!(
+        slicer_schema::stage_by_method("run_slice_postprocess").is_none(),
+        "the retired Layer::SlicePostProcess method must not resolve"
+    );
+}

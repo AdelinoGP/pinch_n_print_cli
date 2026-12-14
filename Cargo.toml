@@ -49,12 +49,13 @@ members = [
     "crates/slicer-wasm-host/test-guests/sdk-prepass-guest",
     "crates/slicer-wasm-host/test-guests/custom-paint-seam-guest",
     "crates/slicer-wasm-host/test-guests/custom-paint-support-plan-guest",
-    "crates/slicer-wasm-host/test-guests/custom-paint-slice-postprocess-guest",
     "crates/slicer-wasm-host/test-guests/custom-paint-perimeters-guest",
     "crates/slicer-wasm-host/test-guests/custom-paint-support-guest",
     "crates/slicer-wasm-host/test-guests/custom-paint-perimeters-postprocess-guest",
     "crates/slicer-wasm-host/test-guests/custom-paint-infill-postprocess-guest",
     "crates/slicer-wasm-host/test-guests/custom-paint-support-postprocess-guest",
+    "crates/slicer-wasm-host/test-guests/dispatch-prepass-slice-transform-guest",
+    "crates/slicer-wasm-host/test-guests/dispatch-prepass-slice-postprocess-guest",
     "xtask",
 ]
 # `vendor/openrscad` is a separate workspace on purpose: it is a pinned third-party

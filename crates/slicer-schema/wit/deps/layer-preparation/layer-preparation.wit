@@ -503,13 +503,6 @@ interface prepare {
     prepare-print: func(input: print-preparation-input, output: prepared-plan-output) -> result<_, module-error>;
 }
 
-world prepared-slice-postprocess-module {
-    include slicer:layer-slice-postprocess/slice-postprocess-module@1.0.0;
-    import preparation-types;
-    import plan-access;
-    export prepare;
-}
-
 world prepared-perimeters-module {
     include slicer:layer-perimeters/perimeters-module@1.0.0;
     import preparation-types;

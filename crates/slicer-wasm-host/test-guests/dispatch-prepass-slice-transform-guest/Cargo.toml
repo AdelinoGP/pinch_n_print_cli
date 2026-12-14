@@ -1,5 +1,5 @@
 [package]
-name = "custom-paint-slice-postprocess-guest"
+name = "dispatch-prepass-slice-transform-guest"
 version = "0.1.0"
 edition = "2021"
 

@@ -9,9 +9,7 @@ pub use crate::host;
 pub use crate::host::{ClipOperation, LogLevel, OffsetJoinType};
 
 // Module traits and types
-pub use crate::builders::{
-    InfillOutputBuilder, PerimeterOutputBuilder, SlicePostprocessBuilder, SupportOutputBuilder,
-};
+pub use crate::builders::{InfillOutputBuilder, PerimeterOutputBuilder, SupportOutputBuilder};
 pub use crate::error::ModuleError;
 pub use crate::layer_collection_builder::LayerCollectionBuilder;
 pub use crate::traits::{
@@ -27,14 +25,15 @@ pub use crate::postpass_types::{GcodeCommand, GcodeOutputCommand};
 // Prepass types and builders
 pub use crate::prepass_builders::{
     LayerPlanOutput, MeshAnalysisOutput, PaintRegionEntry, PaintSegmentationOutput,
-    SeamPlanningOutput, SupportGeometryOutput,
+    SeamPlanningOutput, SlicePostProcessOutput, SupportGeometryOutput,
 };
 pub use crate::prepass_types::{
     Diagnostic, DiagnosticSeverity, FacetAnnotation, FacetClass, LayerPlanView, LayerPlanViewEntry,
     LayerProposal, MeshObjectView, ObjectId, PaintLayerView, PaintSegmentationObjectView,
-    PaintStrokeView, PaintValueView, RaftPlan, RegionId as PrepassRegionId, RegionLayerProposal,
-    RegionSegmentationView, RegionSegmentationViewEntry, ScoredSeamCandidate, SeamPlanEntry,
-    SeamPlanningRegionInput, SeamPlanningView, SeamReason, SupportAnalysisCandidate,
+    PaintStrokeView, PaintValueView, PathZUpdate, RaftPlan, RegionId as PrepassRegionId,
+    RegionLayerProposal, RegionSegmentationView, RegionSegmentationViewEntry, ScoredSeamCandidate,
+    SeamPlanEntry, SeamPlanningRegionInput, SeamPlanningView, SeamReason,
+    SlicePostProcessRegionInput, SlicePostProcessView, SupportAnalysisCandidate,
     SupportAnalysisGeometryEntry, SupportAnalysisView, SupportFamilyAssignment,
     SupportGeometryView, SupportGeometryViewEntry, SupportPlanEntry, SurfaceGroupProposal,
 };

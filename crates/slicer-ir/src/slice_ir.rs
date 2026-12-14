@@ -268,9 +268,14 @@ pub const CURRENT_SURFACE_CLASSIFICATION_SCHEMA_VERSION: SemVer = SemVer {
 /// carrier (one bridge line direction per `internal_bridge_areas` polygon).
 /// `#[serde(default)]` keeps 4.9.0 fixtures deserializing with an empty
 /// vector, which consumers read as "fall back to `bridge_orientation_deg`".
+/// Minor bump to 4.11.0 (packet 60) adds the additive
+/// `SlicedRegion.uncompensated_polygons` carrier for canonical's
+/// `lslices_elfoot_uncompensated` footprint. `#[serde(default)]` keeps 4.10.0
+/// fixtures deserializing with `None`, which readers treat as
+/// "fall back to `polygons`".
 pub const CURRENT_SLICE_IR_SCHEMA_VERSION: SemVer = SemVer {
     major: 4,
-    minor: 10,
+    minor: 11,
     patch: 0,
 };
 
@@ -2723,6 +2728,15 @@ pub struct SlicedRegion {
     /// carries `is_raft = true`. Empty on every model layer.
     #[serde(default)]
     pub raft_fill: Vec<ExPolygon>,
+    /// Un-compensated footprint of this region (packet 60), mirroring
+    /// canonical `lslices_elfoot_uncompensated`: `Some` only on an
+    /// elephant-foot-compensated layer, `None` everywhere else. The effective
+    /// object footprint on a layer is the union of each region's
+    /// `uncompensated_polygons` when present, else its `polygons` — use
+    /// [`SliceIR::object_reference_footprint`] rather than reading the field
+    /// directly.
+    #[serde(default)]
+    pub uncompensated_polygons: Option<Vec<ExPolygon>>,
 }
 
 impl SlicedRegion {
@@ -2757,6 +2771,81 @@ impl Default for SliceIR {
             global_layer_index: 0,
             z: 0.0,
             regions: Vec::new(),
+        }
+    }
+}
+
+impl SliceIR {
+    /// Effective reference footprint of `object_id` on this layer.
+    ///
+    /// Canonical `PrintObject::detect_surfaces_type` and
+    /// `detect_overhangs_for_lift` diff against `layer->lslices`, which on a
+    /// compensated layer is the un-compensated footprint. Per region, that is
+    /// `uncompensated_polygons` when present, else `polygons`. The returned
+    /// polygons are the union of those choices (as a polygon set; callers pass
+    /// them to a clipper operation, which unions them).
+    #[must_use]
+    pub fn object_reference_footprint(&self, object_id: &str) -> Vec<ExPolygon> {
+        let mut footprint = Vec::new();
+        for region in self
+            .regions
+            .iter()
+            .filter(|region| region.object_id == object_id)
+        {
+            match &region.uncompensated_polygons {
+                Some(polygons) => footprint.extend(polygons.iter().cloned()),
+                None => footprint.extend(region.polygons.iter().cloned()),
+            }
+        }
+        footprint
+    }
+
+    /// Re-attach `before`'s reference footprint to this layer after its
+    /// regions were re-partitioned (paint segmentation, modifier sub-region
+    /// split), so [`Self::object_reference_footprint`] is unchanged by the
+    /// split (packet 60, D2).
+    ///
+    /// Only objects that carried an `uncompensated_polygons` value in
+    /// `before` are touched; every other object already has a footprint equal
+    /// to its (re-partitioned) `polygons`. For a touched object, the whole
+    /// pre-split footprint goes on one carrier region (the first base region
+    /// with an empty `variant_chain`, else the object's first region) and every
+    /// other region of that object gets `Some(vec![])`, so the union is
+    /// exactly the pre-split footprint. An object with no region left on this
+    /// layer has nothing to carry.
+    pub fn carry_reference_footprint_from(&mut self, before: &SliceIR) {
+        let mut carried: Vec<&str> = Vec::new();
+        for region in &before.regions {
+            if region.uncompensated_polygons.is_some()
+                && !carried.contains(&region.object_id.as_str())
+            {
+                carried.push(region.object_id.as_str());
+            }
+        }
+        for object_id in carried {
+            let footprint = before.object_reference_footprint(object_id);
+            let carrier = self
+                .regions
+                .iter()
+                .position(|region| region.object_id == object_id && region.variant_chain.is_empty())
+                .or_else(|| {
+                    self.regions
+                        .iter()
+                        .position(|region| region.object_id == object_id)
+                });
+            let Some(carrier) = carrier else {
+                continue;
+            };
+            for (index, region) in self.regions.iter_mut().enumerate() {
+                if region.object_id != object_id {
+                    continue;
+                }
+                region.uncompensated_polygons = Some(if index == carrier {
+                    footprint.clone()
+                } else {
+                    Vec::new()
+                });
+            }
         }
     }
 }

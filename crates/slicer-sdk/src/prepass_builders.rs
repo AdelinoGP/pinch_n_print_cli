@@ -291,6 +291,87 @@ impl std::fmt::Debug for SeamPlanningOutput {
     }
 }
 
+/// Output builder shared by `PrePass::SliceTransform` and
+/// `PrePass::SlicePostProcess` (WIT `slice-postprocess-output`).
+///
+/// Each list records the module's calls verbatim, in call order.
+pub struct SlicePostProcessOutput {
+    polygon_updates: Vec<(slicer_ir::RegionKey, Vec<slicer_ir::ExPolygon>)>,
+    uncompensated_updates: Vec<(slicer_ir::RegionKey, Vec<slicer_ir::ExPolygon>)>,
+    path_z_updates: Vec<super::prepass_types::PathZUpdate>,
+}
+
+impl SlicePostProcessOutput {
+    /// Create a new empty output.
+    pub fn new() -> Self {
+        Self {
+            polygon_updates: Vec::new(),
+            uncompensated_updates: Vec::new(),
+            path_z_updates: Vec::new(),
+        }
+    }
+
+    /// Replace a region's polygons.
+    pub fn set_polygons(
+        &mut self,
+        key: slicer_ir::RegionKey,
+        polygons: Vec<slicer_ir::ExPolygon>,
+    ) -> Result<(), String> {
+        self.polygon_updates.push((key, polygons));
+        Ok(())
+    }
+
+    /// Record a region's un-compensated footprint.
+    pub fn set_uncompensated_polygons(
+        &mut self,
+        key: slicer_ir::RegionKey,
+        polygons: Vec<slicer_ir::ExPolygon>,
+    ) -> Result<(), String> {
+        self.uncompensated_updates.push((key, polygons));
+        Ok(())
+    }
+
+    /// Record a per-vertex path Z update.
+    pub fn set_path_z(&mut self, update: super::prepass_types::PathZUpdate) -> Result<(), String> {
+        self.path_z_updates.push(update);
+        Ok(())
+    }
+
+    /// Recorded `set_polygons` calls, in call order.
+    #[doc(hidden)]
+    pub fn polygon_updates(&self) -> &[(slicer_ir::RegionKey, Vec<slicer_ir::ExPolygon>)] {
+        &self.polygon_updates
+    }
+
+    /// Recorded `set_uncompensated_polygons` calls, in call order.
+    #[doc(hidden)]
+    pub fn uncompensated_updates(&self) -> &[(slicer_ir::RegionKey, Vec<slicer_ir::ExPolygon>)] {
+        &self.uncompensated_updates
+    }
+
+    /// Recorded `set_path_z` calls, in call order.
+    #[doc(hidden)]
+    pub fn path_z_updates(&self) -> &[super::prepass_types::PathZUpdate] {
+        &self.path_z_updates
+    }
+}
+
+impl Default for SlicePostProcessOutput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Debug for SlicePostProcessOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SlicePostProcessOutput")
+            .field("polygon_updates", &self.polygon_updates.len())
+            .field("uncompensated_updates", &self.uncompensated_updates.len())
+            .field("path_z_updates", &self.path_z_updates.len())
+            .finish()
+    }
+}
+
 /// Output builder for support geometry stage.
 ///
 /// Collects support plan entries produced by `PrepassModule::run_support_geometry`.

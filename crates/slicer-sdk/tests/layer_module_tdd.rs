@@ -649,17 +649,6 @@ impl LayerModule for AllStagesLayerModule {
         Ok(())
     }
 
-    fn run_slice_postprocess(
-        &self,
-        _layer_index: u32,
-        _regions: &[SliceRegionView],
-        _paint: &PaintRegionLayerView,
-        _output: &mut SlicePostprocessBuilder,
-        _config: &ConfigView,
-    ) -> Result<(), ModuleError> {
-        Ok(())
-    }
-
     fn run_support(
         &self,
         _layer_index: u32,
@@ -745,15 +734,6 @@ fn layer_module_stage_signatures_match_wit() {
             &perimeter_regions,
             &[],
             &mut InfillOutputBuilder::new(),
-            &config
-        )
-        .is_ok());
-    assert!(module
-        .run_slice_postprocess(
-            0,
-            &slice_regions,
-            &paint,
-            &mut SlicePostprocessBuilder::new(),
             &config
         )
         .is_ok());
@@ -1277,7 +1257,6 @@ fn test_30_prelude_exports_all_types() {
         let _: PerimeterRegionView;
         let _: InfillOutputBuilder;
         let _: PerimeterOutputBuilder;
-        let _: SlicePostprocessBuilder;
         let _: SupportOutputBuilder;
         let _: PaintRegionLayerView;
     }
@@ -1409,22 +1388,6 @@ fn test_35_layer_module_defaults_do_not_panic() {
     assert!(infill_postprocess_output.solid_path_origins().is_empty());
     assert!(infill_postprocess_output.ironing_path_origins().is_empty());
     assert!(infill_postprocess_output.raft_fill_origins().is_empty());
-
-    let mut slice_postprocess_output = SlicePostprocessBuilder::new();
-    assert!(module
-        .run_slice_postprocess(
-            0,
-            &slice_regions,
-            &paint,
-            &mut slice_postprocess_output,
-            &config
-        )
-        .is_ok());
-    assert!(slice_postprocess_output
-        .segment_annotations_updates()
-        .is_empty());
-    assert!(slice_postprocess_output.polygon_updates().is_empty());
-    assert!(slice_postprocess_output.path_z_updates().is_empty());
 
     let mut support_output = SupportOutputBuilder::new();
     let mut support_collection = slicer_sdk::LayerCollectionBuilder::new();

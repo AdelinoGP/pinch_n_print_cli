@@ -29,7 +29,7 @@ use slicer_wasm_host::selection::{
 };
 
 /// Neutral module-backed layer stage used by every witness.
-const NEUTRAL_STAGE: &str = "Layer::SlicePostProcess";
+const NEUTRAL_STAGE: &str = "Layer::PerimetersPostProcess";
 /// The single bound module.
 const CONTROL_MODULE: &str = "com.pbt.selection-control";
 /// Object identity shared by the chain-variant regions.

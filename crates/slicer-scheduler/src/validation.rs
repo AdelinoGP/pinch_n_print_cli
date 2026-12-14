@@ -864,7 +864,7 @@ fn validate_host_version(request: &DagValidationRequest, report: &mut DagValidat
 
 fn validate_cycles(request: &DagValidationRequest, report: &mut DagValidationReport) {
     for stage_dag in &request.stage_dags {
-        if let Err(cycle) = topological_sort(&stage_dag.nodes) {
+        if let Err(cycle) = crate::topology::topological_sort(&stage_dag.nodes) {
             report.push_error(
                 DagValidationPass::CycleDetection,
                 SchedulerError::CyclicDependency { cycle },
@@ -909,8 +909,19 @@ fn validate_write_conflicts(request: &DagValidationRequest, report: &mut DagVali
                             || field.starts_with("SupportPlanIR.")
                             || field == "SupportIR"
                             || field.starts_with("SupportIR."));
-                    let orderable =
-                        left_transforms_right || right_transforms_left || aggregation_orderable;
+                    // Multi-mutator PrePass stages intentionally emit no
+                    // synthetic `IrWriteRead` edge between a mutual RMW pair
+                    // (D4). Their order is a validated tie-break over
+                    // `requires` / `after` / `before` edges, so the pair is
+                    // orderable rather than an unresolvable write conflict.
+                    let mutual_rmw_on_slice_stage =
+                        crate::dag::is_prepass_slice_mutator_stage(&stage_dag.stage)
+                            && left.ir_reads.contains(&field)
+                            && right.ir_reads.contains(&field);
+                    let orderable = left_transforms_right
+                        || right_transforms_left
+                        || aggregation_orderable
+                        || mutual_rmw_on_slice_stage;
                     if orderable {
                         continue;
                     }
@@ -1223,53 +1234,6 @@ fn semver_lt(left: SemVer, right: SemVer) -> bool {
     (left.major, left.minor, left.patch) < (right.major, right.minor, right.patch)
 }
 
-fn topological_sort(nodes: &[ModuleNode]) -> Result<Vec<ModuleId>, Vec<ModuleId>> {
-    let mut in_degree: BTreeMap<ModuleId, usize> = nodes
-        .iter()
-        .map(|node| (node.module_id.clone(), 0usize))
-        .collect();
-
-    for node in nodes {
-        for edge in &node.edges_to {
-            if let Some(degree) = in_degree.get_mut(&edge.to) {
-                *degree += 1;
-            }
-        }
-    }
-
-    let mut queue: VecDeque<ModuleId> = in_degree
-        .iter()
-        .filter(|(_, degree)| **degree == 0)
-        .map(|(module_id, _)| module_id.clone())
-        .collect();
-    let mut sorted = Vec::with_capacity(nodes.len());
-
-    while let Some(module_id) = queue.pop_front() {
-        sorted.push(module_id.clone());
-        if let Some(node) = nodes.iter().find(|node| node.module_id == module_id) {
-            for edge in &node.edges_to {
-                if let Some(degree) = in_degree.get_mut(&edge.to) {
-                    *degree -= 1;
-                    if *degree == 0 {
-                        queue.push_back(edge.to.clone());
-                    }
-                }
-            }
-        }
-    }
-
-    if sorted.len() == nodes.len() {
-        Ok(sorted)
-    } else {
-        let visited: BTreeSet<_> = sorted.into_iter().collect();
-        Err(nodes
-            .iter()
-            .map(|node| node.module_id.clone())
-            .filter(|module_id| !visited.contains(module_id))
-            .collect())
-    }
-}
-
 fn compute_reachability(nodes: &[ModuleNode]) -> BTreeMap<ModuleId, BTreeSet<ModuleId>> {
     let adjacency: BTreeMap<ModuleId, Vec<ModuleId>> = nodes
         .iter()
@@ -1387,8 +1351,66 @@ fn sorted_stage_dags<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{DagValidationPass, DagValidationReport, SchedulerError};
-    use crate::manifest::DiagnosticLevel;
+    use std::path::PathBuf;
+
+    use slicer_ir::SemVer;
+
+    use super::{DagValidationPass, DagValidationReport, DagValidationRequest, SchedulerError};
+    use crate::manifest::{DiagnosticLevel, LoadedModuleBuilder};
+
+    fn semver(major: u32, minor: u32, patch: u32) -> SemVer {
+        SemVer {
+            major,
+            minor,
+            patch,
+        }
+    }
+
+    /// AC-N1 (packet 60): `Layer::SlicePostProcess` is retired, so a manifest
+    /// declaring it must be rejected by stage-id validation with the typed
+    /// `SchedulerError::UnknownStage`, not silently accepted.
+    #[test]
+    fn retired_layer_slice_postprocess_is_unknown_stage() {
+        let module = LoadedModuleBuilder::new(
+            "com.test.retired-slice-postprocess",
+            semver(1, 0, 0),
+            "Layer::SlicePostProcess",
+            slicer_schema::TIER_LAYER,
+            PathBuf::from("fixtures/retired-slice-postprocess.wasm"),
+        )
+        .min_host_version(semver(0, 1, 0))
+        .min_ir_schema(semver(1, 0, 0))
+        .max_ir_schema(semver(2, 0, 0))
+        .layer_parallel_safe(true)
+        .build();
+        // exhaustive: test fixture names every request field it validates.
+        let request = DagValidationRequest {
+            modules: vec![module],
+            stage_dags: Vec::new(),
+            host_ir_schema_version: semver(1, 0, 0),
+            host_version: semver(0, 1, 0),
+            claim_holders: Vec::new(),
+            access_audits: Vec::new(),
+        };
+
+        let mut report = DagValidationReport::default();
+        super::validate_stage_ids(&request, &super::stage_order_index(), &mut report);
+
+        let (pass, module, declared_stage) = report
+            .errors
+            .iter()
+            .find_map(|diagnostic| match &diagnostic.detail {
+                SchedulerError::UnknownStage {
+                    module,
+                    declared_stage,
+                } => Some((diagnostic.pass, module.clone(), declared_stage.clone())),
+                _ => None,
+            })
+            .expect("the retired stage id must be rejected as UnknownStage");
+        assert_eq!(pass, DagValidationPass::StageIdValidation);
+        assert_eq!(module, "com.test.retired-slice-postprocess");
+        assert_eq!(declared_stage, "Layer::SlicePostProcess");
+    }
 
     #[test]
     fn report_groups_errors_and_warnings_by_severity() {

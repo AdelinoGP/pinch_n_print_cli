@@ -11,14 +11,10 @@
 //!   pairs previous/replacement regions by `(object_id, region_id)` only.
 //! - `LayerStageCommit::PerimetersPostProcess` reattach pairs incoming
 //!   regions against the original perimeter by `(object_id, region_id)` only.
-//! - `LayerStageCommit::SlicePostProcess` apply positions regions by
-//!   `(object_id, region_id)` only.
 //! - `LayerStageCommit::Infill` raft attach finds slice regions by
 //!   `(object_id, region_id)` only.
 //! - `sync_perimeter_infill_areas_into_slice` uses the pair-keyed
 //!   `perimeter_region_index` (`crates/slicer-wasm-host/src/dispatch.rs`).
-//! - `marshal/native.rs` fabricates `variant_chain: Vec::new()` for the
-//!   native `Layer::SlicePostProcess` conversion.
 //!
 //! Guest legs (R7 infill-linker, R9 lightning generator) are real artifact
 //! calls; when the artifact is stale the leg fails with the exact typed
@@ -57,7 +53,7 @@ use slicer_runtime::{
     ExecutionPlan, LayerArena, LayerStageError, LayerStageInput, LayerStageRunner,
     WasmArtifactMetadata, WasmComponent, WasmInstancePool, WasmRuntimeDispatcher,
 };
-use slicer_sdk::builders::{InfillOutputBuilder, SlicePostprocessBuilder, SupportOutputBuilder};
+use slicer_sdk::builders::{InfillOutputBuilder, SupportOutputBuilder};
 use slicer_sdk::error::ModuleError;
 use slicer_sdk::native::{
     NativeLayerRequest, NativeLayerResponse, NativeStageEntry, NativeSupportOutput,
@@ -401,14 +397,12 @@ struct SeenRegion {
     object_id: String,
     region_id: u64,
     chain: Vec<(String, PaintValue)>,
-    polygons: Vec<Vec<(i64, i64)>>,
     raft_fill: Vec<Vec<(i64, i64)>>,
     sparse_infill_area: Vec<Vec<(i64, i64)>>,
 }
 
 #[derive(Clone)]
 struct ProbeCall {
-    stage: &'static str,
     regions: Vec<SeenRegion>,
 }
 
@@ -466,7 +460,6 @@ fn seen_region(region: &SliceRegionView) -> SeenRegion {
         object_id: region.object_id().to_string(),
         region_id: *region.region_id(),
         chain: region.variant_chain().to_vec(),
-        polygons: poly_vertices(region.polygons()),
         raft_fill: poly_vertices(region.raft_fill()),
         sparse_infill_area: poly_vertices(region.sparse_infill_area()),
     }
@@ -484,7 +477,6 @@ fn record_request(request: &NativeLayerRequest) -> Result<(), ModuleError> {
             .expect("registered probe"),
     );
     state.lock().unwrap().calls.push(ProbeCall {
-        stage: request.stage_export,
         regions: request.regions.iter().map(seen_region).collect(),
     });
     Ok(())
@@ -496,7 +488,6 @@ fn empty_native_response() -> NativeLayerResponse {
         infill: None,
         perimeters: None,
         support: None,
-        slice_postprocess: None,
         path_optimization: None,
         anchored_events: None,
     }
@@ -546,38 +537,6 @@ fn raft_producer_entry(request: &NativeLayerRequest) -> Result<NativeLayerRespon
     Ok(response)
 }
 
-/// Real native `Layer::SlicePostProcess` producer: replaces the polygons of the
-/// delivered region whose chain matches `target_tool` (source identity from the
-/// delivered view), or of a pair-matching key with the target chain when no
-/// delivered region matches (missing-chain control).
-fn slice_postprocess_entry(
-    request: &NativeLayerRequest,
-) -> Result<NativeLayerResponse, ModuleError> {
-    record_request(request)?;
-    let target = chain_material(request.config.require_int("target_tool")? as u32);
-    let delivered = request.regions.iter().find(|region| {
-        region.object_id() == "model" && region.variant_chain() == target.as_slice()
-    });
-    let (object_id, region_id) = delivered
-        .map(|region| (region.object_id().to_string(), *region.region_id()))
-        .unwrap_or_else(|| ("model".to_string(), LAYER as u64));
-    let mut builder = SlicePostprocessBuilder::new();
-    builder.set_polygons(
-        RegionKey {
-            global_layer_index: request.layer_index,
-            object_id,
-            region_id,
-            variant_chain: target,
-        },
-        rect(1.0, 1.0, 9.0, 9.0),
-    )?;
-    let mut response = empty_native_response();
-    response.slice_postprocess = Some(builder);
-    Ok(response)
-}
-
-/// Real native `Layer::Support` producer: one support path per delivered
-/// carrier region, tagged with that region's full origin.
 fn support_emit_entry(request: &NativeLayerRequest) -> Result<NativeLayerResponse, ModuleError> {
     record_request(request)?;
     let mut builder = SupportOutputBuilder::new();
@@ -1047,222 +1006,6 @@ fn leg_r6_perimeter_reattach_chain_a_positive_twin() -> Result<(), String> {
     }
 }
 
-fn drive_slice_postprocess_scripted(
-    target_chain: Vec<(String, PaintValue)>,
-) -> Result<Vec<SeenRegion>, String> {
-    let update_id = "com.test.r6.slice-post.update";
-    let observer = Probe::new();
-    let observer_id = "com.test.r6.slice-post.observer";
-    let observer_module = observer.module(observer_id, &[], &[]);
-    let plan = execution_plan(vec![
-        compiled_stage("Layer::SlicePostProcess", vec![plain_module(update_id)]),
-        compiled_stage("Layer::Infill", vec![observer_module.clone()]),
-    ]);
-    let slice = chained_slice_shared_pair();
-    let mut board = board_with_slice(&plan, slice);
-    build_and_commit_layer_selection_index(&plan, &mut board, None).expect("selection index");
-    let scripted = ScriptedRunner::default();
-    scripted.push(
-        update_id,
-        LayerStageCommit::SlicePostProcess {
-            polygon_updates: vec![(
-                RegionKey {
-                    global_layer_index: LAYER,
-                    object_id: "model".to_string(),
-                    region_id: 7,
-                    variant_chain: target_chain,
-                },
-                rect(1.0, 1.0, 9.0, 9.0),
-            )],
-            path_z_updates: Vec::new(),
-            segment_annotations_updates: Vec::new(),
-        },
-    );
-    let runner = MixedRunner {
-        scripted,
-        dispatcher: WasmRuntimeDispatcher::new(wasm_cache::shared_engine()),
-    };
-    let mut handles = Handles::new();
-    install_native(
-        &mut handles,
-        "Layer::Infill",
-        &observer_module,
-        observer_entry,
-    );
-    execute_per_layer(&plan, &board, &runner, &handles)
-        .map_err(|error| format!("ordinary driver failed: {error}"))?;
-    let calls = observer.calls();
-    let last = calls
-        .last()
-        .ok_or_else(|| "slice-postprocess observer had no native call".to_string())?;
-    if last.stage != "Layer::Infill" {
-        return Err(format!(
-            "slice-postprocess observer was invoked at unexpected stage '{}'",
-            last.stage
-        ));
-    }
-    Ok(last.regions.clone())
-}
-
-/// AC-R6 negative: a post-process update addressed to the chain-B source must
-/// rewrite the chain-B region; the pair-positional apply rewrites the first
-/// pair-matching (chain-A) region instead, rewriting identity.
-fn leg_r6_slice_update_chain_b_identity() -> Result<(), String> {
-    let regions = drive_slice_postprocess_scripted(chain_material(2))?;
-    let mut problems = Vec::new();
-    let region_a = regions.iter().find(|r| r.chain == chain_material(1));
-    let region_b = regions.iter().find(|r| r.chain == chain_material(2));
-    match region_a {
-        Some(region) => {
-            let expected = vec![rect_vertices(0.0, 0.0, 10.0, 10.0)];
-            if region.polygons != expected {
-                problems.push(format!(
-                    "chain-A region must be untouched by a chain-B update; pair-positional apply \
-                     rewrote it: actual={:?} expected={expected:?}",
-                    region.polygons
-                ));
-            }
-        }
-        None => problems.push("chain-A region absent after commit".to_string()),
-    }
-    match region_b {
-        Some(region) => {
-            let expected = vec![rect_vertices(1.0, 1.0, 9.0, 9.0)];
-            if region.polygons != expected {
-                problems.push(format!(
-                    "chain-B region must receive the chain-B update: actual={:?} expected={expected:?}",
-                    region.polygons
-                ));
-            }
-        }
-        None => problems.push("chain-B region absent after commit".to_string()),
-    }
-    if problems.is_empty() {
-        Ok(())
-    } else {
-        Err(problems.join("; "))
-    }
-}
-
-/// AC-R6 negative: an update keyed to a chain absent from the slice has no
-/// full-source region; it must be rejected, never resolved to a pair sibling.
-fn leg_r6_slice_update_missing_chain_rejected() -> Result<(), String> {
-    let update_id = "com.test.r6.slice-missing.update";
-    let plan = execution_plan(vec![compiled_stage(
-        "Layer::SlicePostProcess",
-        vec![plain_module(update_id)],
-    )]);
-    let mut board = board_with_slice(&plan, chained_slice_shared_pair());
-    build_and_commit_layer_selection_index(&plan, &mut board, None).expect("selection index");
-    let runner = ScriptedRunner::default();
-    runner.push(
-        update_id,
-        LayerStageCommit::SlicePostProcess {
-            polygon_updates: vec![(
-                RegionKey {
-                    global_layer_index: LAYER,
-                    object_id: "model".to_string(),
-                    region_id: 7,
-                    variant_chain: chain_material(3),
-                },
-                rect(1.0, 1.0, 9.0, 9.0),
-            )],
-            path_z_updates: Vec::new(),
-            segment_annotations_updates: Vec::new(),
-        },
-    );
-    match execute_per_layer(&plan, &board, &runner, &Handles::new()) {
-        Err(error) if error.to_string().contains("unknown region") => Ok(()),
-        Err(error) => Err(format!(
-            "missing-chain update must be rejected as an unknown full-source region; got error: \
-             {error}"
-        )),
-        Ok(_) => Err(
-            "missing-chain (chain-C) SlicePostProcess update was accepted by the pair-positional \
-             apply and rewrote a pair sibling; expected unknown-region rejection"
-                .to_string(),
-        ),
-    }
-}
-
-/// AC-R6 native transport negative: the native `Layer::SlicePostProcess`
-/// conversion fabricates an empty chain, so a chain-B update addressed through
-/// the native producer must not land on the chain-A sibling.
-fn leg_r6_native_slice_update_chain_b() -> Result<(), String> {
-    let producer = Probe::new();
-    let producer_id = "com.test.r6.native-slice.producer";
-    let producer_module = producer.module(producer_id, &[], &[("target_tool", 2)]);
-    let observer = Probe::new();
-    let observer_id = "com.test.r6.native-slice.observer";
-    let observer_module = observer.module(observer_id, &[], &[]);
-    let plan = execution_plan(vec![
-        compiled_stage("Layer::SlicePostProcess", vec![producer_module]),
-        compiled_stage("Layer::Infill", vec![observer_module]),
-    ]);
-    let mut board = board_with_slice(&plan, chained_slice_shared_pair());
-    build_and_commit_layer_selection_index(&plan, &mut board, None).expect("selection index");
-    let mut handles = Handles::new();
-    install_native(
-        &mut handles,
-        "Layer::SlicePostProcess",
-        &plan.per_layer_stages[0].modules[0],
-        slice_postprocess_entry,
-    );
-    install_native(
-        &mut handles,
-        "Layer::Infill",
-        &plan.per_layer_stages[1].modules[0],
-        observer_entry,
-    );
-    let runner = WasmRuntimeDispatcher::new(wasm_cache::shared_engine());
-    execute_per_layer(&plan, &board, &runner, &handles)
-        .map_err(|error| format!("native transport driver failed: {error}"))?;
-    if producer.calls().is_empty() {
-        return Err(
-            "native SlicePostProcess producer was not invoked (nonempty input guard)".into(),
-        );
-    }
-    let calls = observer.calls();
-    let last = calls
-        .last()
-        .ok_or_else(|| "native slice-postprocess observer had no call".to_string())?;
-    let mut problems = Vec::new();
-    let region_a = last.regions.iter().find(|r| r.chain == chain_material(1));
-    let region_b = last.regions.iter().find(|r| r.chain == chain_material(2));
-    match region_a {
-        Some(region) => {
-            let expected = vec![rect_vertices(0.0, 0.0, 10.0, 10.0)];
-            if region.polygons != expected {
-                problems.push(format!(
-                    "native chain-B update must not rewrite chain A; conversion dropped the \
-                     delivered chain and the pair-positional apply hit the sibling: actual={:?} \
-                     expected={expected:?}",
-                    region.polygons
-                ));
-            }
-        }
-        None => problems.push("chain-A region absent from observer input".to_string()),
-    }
-    match region_b {
-        Some(region) => {
-            let expected = vec![rect_vertices(1.0, 1.0, 9.0, 9.0)];
-            if region.polygons != expected {
-                problems.push(format!(
-                    "native chain-B region must receive the chain-B update: actual={:?} \
-                     expected={expected:?}",
-                    region.polygons
-                ));
-            }
-        }
-        None => problems.push("chain-B region absent from observer input".to_string()),
-    }
-    if problems.is_empty() {
-        Ok(())
-    } else {
-        Err(problems.join("; "))
-    }
-}
-
 #[test]
 fn runtime_commit_joins_use_full_source_identity() {
     summarize(
@@ -1287,18 +1030,6 @@ fn runtime_commit_joins_use_full_source_identity() {
             (
                 "r6_perimeter_reattach_chain_a_positive_twin",
                 leg_r6_perimeter_reattach_chain_a_positive_twin(),
-            ),
-            (
-                "r6_slice_update_chain_b_identity",
-                leg_r6_slice_update_chain_b_identity(),
-            ),
-            (
-                "r6_slice_update_missing_chain_rejected",
-                leg_r6_slice_update_missing_chain_rejected(),
-            ),
-            (
-                "r6_native_slice_update_chain_b",
-                leg_r6_native_slice_update_chain_b(),
             ),
         ],
     );

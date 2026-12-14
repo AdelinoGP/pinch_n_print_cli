@@ -183,7 +183,6 @@ fn native_entry(request: &NativeLayerRequest) -> Result<NativeLayerResponse, Mod
         infill: None,
         perimeters: None,
         support: None,
-        slice_postprocess: None,
         path_optimization: None,
         anchored_events: None,
     };

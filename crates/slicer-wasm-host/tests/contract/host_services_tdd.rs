@@ -661,7 +661,6 @@ fn native_layer_entry_reads_the_selection_topology() {
             infill: Some(InfillOutputBuilder::new()),
             perimeters: None,
             support: None,
-            slice_postprocess: None,
             path_optimization: None,
             anchored_events: None,
         })

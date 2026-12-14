@@ -367,6 +367,7 @@ fn execute_prepass_with_instrumentation_collecting(
             };
             let runtime_reads: Vec<String> = runner.last_runtime_reads();
             let batch_calls: Vec<(String, u32)> = runner.last_batch_calls();
+            let mut diagnostics: Vec<slicer_ir::Diagnostic> = runner.last_diagnostics();
             // Drain module log messages (already forwarded to the human `log`
             // facade inside the dispatcher; this clears the thread-local stash)
             // and forward each onto the structured stream as a `module_log`
@@ -402,9 +403,13 @@ fn execute_prepass_with_instrumentation_collecting(
                     module_id: module.module_id().to_string(),
                     claims: module.claims().to_vec(),
                 });
-            } else if let Err(e) =
-                commit_stage_output(&stage.stage_id, module.module_id(), blackboard, output)
-            {
+            } else if let Err(e) = commit_stage_output(
+                &stage.stage_id,
+                module.module_id(),
+                blackboard,
+                output,
+                &mut diagnostics,
+            ) {
                 instrumentation.on_module_error(
                     &stage.stage_id,
                     None,
@@ -420,7 +425,6 @@ fn execute_prepass_with_instrumentation_collecting(
             // Always record the audit when there is a runtime_reads vector,
             // even if the output is None (read-performing modules that produce
             // no IR output still have their reads audited).
-            let diagnostics: Vec<slicer_ir::Diagnostic> = runner.last_diagnostics();
             if let Some(ir_path) = ir_path {
                 let audit_index = audits.len();
                 audits.push(ModuleAccessAudit {
@@ -520,6 +524,7 @@ fn execute_prepass_with_instrumentation_collecting(
                 &aggregation_module,
                 blackboard,
                 PrepassStageOutput::SupportPlan(Arc::new(plan)),
+                &mut Vec::new(),
             ) {
                 instrumentation.on_stage_end(&stage.stage_id, None);
                 return Err(e);
@@ -545,6 +550,8 @@ fn ir_path_for_prepass_output(output: &PrepassStageOutput) -> Option<String> {
         PrepassStageOutput::SupportGeometry(_) => Some(String::from("SupportGeometryIR")),
         // MeshAnalysisAuxiliary is auxiliary data, not a primary IR commit.
         PrepassStageOutput::MeshAnalysisAuxiliary(_) => None,
+        // Both slice-mutator stages rewrite the committed SliceIR (packet 60, D2).
+        PrepassStageOutput::SlicePostProcess { .. } => Some(String::from("SliceIR")),
     }
 }
 
@@ -887,15 +894,18 @@ fn execute_prepass_with_builtins_configured_instr_collecting(
     }
 
     // Region-mapping runs after `PrePass::LayerPlanning` (user-or-none),
-    // per canonical `STAGE_ORDER` in `docs/04_host_scheduler.md:111-119`.
-    // The host built-in fallbacks honor the guard-based fallback contract at
-    // `docs/04_host_scheduler.md:704`.
+    // per the canonical `STAGE_ORDER` (docs/04_host_scheduler.md). The host
+    // built-in fallbacks honor the guard-based fallback contract there.
     //
-    // Phase-1: early stages that don't require RegionMap.
+    // Phase-1: early stages that don't require RegionMap. The two slice-mutator
+    // stages are excluded explicitly: `SliceTransform` runs inside the built-in
+    // sequence after `PrePass::Slice`, and `SlicePostProcess` runs last.
     let early_stages: Vec<_> = plan
         .prepass_stages
         .iter()
-        .filter(|s| !stage_requires_region_map(&s.stage_id))
+        .filter(|s| {
+            !is_slice_mutator_stage_id(&s.stage_id) && !stage_requires_region_map(&s.stage_id)
+        })
         .collect();
     let mut audits = Vec::new();
     if !early_stages.is_empty() {
@@ -963,6 +973,16 @@ fn execute_prepass_with_builtins_configured_instr_collecting(
                 .map_err(|source| PrepassExecutionError::Slice { source })
         },
     )?;
+    // PrePass::SliceTransform modules run on the just-sliced geometry, before
+    // any whole-print consumer derives overhangs, shells or support from it.
+    audits.extend(run_slice_mutator_stage(
+        plan,
+        "PrePass::SliceTransform",
+        blackboard,
+        runner,
+        instrumentation,
+        wasm_handles,
+    )?);
     // PrePass::OverhangAnnotation — host built-in. Runs strictly AFTER Slice:
     // it derives each object's unsupported area from the committed SliceIR by
     // diffing consecutive-layer footprints (OrcaSlicer's
@@ -1105,11 +1125,15 @@ fn execute_prepass_with_builtins_configured_instr_collecting(
                 .map_err(|source| PrepassExecutionError::SupportGeometry { source })
         },
     )?;
-    // Phase-2: late stages that require RegionMap.
+    // Phase-2: late stages that require RegionMap. The two slice-mutator
+    // stages are excluded: SliceTransform ran inside the built-in sequence and
+    // SlicePostProcess runs after this batch.
     let late_stages: Vec<_> = plan
         .prepass_stages
         .iter()
-        .filter(|s| stage_requires_region_map(&s.stage_id))
+        .filter(|s| {
+            !is_slice_mutator_stage_id(&s.stage_id) && stage_requires_region_map(&s.stage_id)
+        })
         .collect();
     if !late_stages.is_empty() {
         let late_plan = ExecutionPlan {
@@ -1126,7 +1150,69 @@ fn execute_prepass_with_builtins_configured_instr_collecting(
         )?;
         audits.extend(late_audits);
     }
+    // PrePass::SlicePostProcess modules run last: only Tier-2 consumers see
+    // their mutations.
+    audits.extend(run_slice_mutator_stage(
+        plan,
+        "PrePass::SlicePostProcess",
+        blackboard,
+        runner,
+        instrumentation,
+        wasm_handles,
+    )?);
     Ok(audits)
+}
+
+fn is_slice_mutator_stage_id(stage_id: &str) -> bool {
+    matches!(
+        stage_id,
+        "PrePass::SliceTransform" | "PrePass::SlicePostProcess"
+    )
+}
+
+/// Run the modules of one named `PrePass::SliceTransform` /
+/// `PrePass::SlicePostProcess` stage through the existing per-stage loop.
+///
+/// The loop already brackets instrumentation, builds `PrepassStageInput`,
+/// records audits and calls `commit_stage_output` after every module (so
+/// module N+1 sees module N's commit). Selecting the stage's compiled bucket
+/// and delegating keeps that single implementation authoritative.
+fn run_slice_mutator_stage(
+    plan: &ExecutionPlan,
+    stage_id: &'static str,
+    blackboard: &mut Blackboard,
+    runner: &dyn PrepassStageRunner,
+    instrumentation: &(dyn PipelineInstrumentation + Sync),
+    wasm_handles: &HashMap<
+        ModuleId,
+        (
+            Arc<WasmInstancePool>,
+            Option<Arc<WasmComponent>>,
+            Option<slicer_sdk::native::NativeStageEntry>,
+        ),
+    >,
+) -> Result<Vec<ModuleAccessAudit>, PrepassExecutionError> {
+    let stages: Vec<_> = plan
+        .prepass_stages
+        .iter()
+        .filter(|stage| stage.stage_id == stage_id)
+        .cloned()
+        .collect();
+    if stages.is_empty() {
+        return Ok(Vec::new());
+    }
+    let stage_plan = ExecutionPlan {
+        prepass_stages: stages,
+        ..plan.clone()
+    };
+    execute_prepass_with_instrumentation_collecting(
+        &stage_plan,
+        blackboard,
+        runner,
+        instrumentation,
+        wasm_handles,
+        None,
+    )
 }
 
 /// Run one host-built-in prepass stage behind the shared instrument bracket.
@@ -1220,6 +1306,11 @@ fn required_slots(stage_id: &StageId) -> &'static [BlackboardPrepassSlot] {
             BlackboardPrepassSlot::SupportGeometry,
         ],
         "PrePass::SupportAnalysis" => &[BlackboardPrepassSlot::SliceIR],
+        "PrePass::SliceTransform" | "PrePass::SlicePostProcess" => &[
+            BlackboardPrepassSlot::LayerPlan,
+            BlackboardPrepassSlot::RegionMap,
+            BlackboardPrepassSlot::SliceIR,
+        ],
         "PrePass::RegionMapping" => &[BlackboardPrepassSlot::LayerPlan],
         // Host-only built-ins. `PrePass::Slice` does NOT self-list (it writes
         // SliceIR; no user-module satisfaction path exists). `PrePass::ShellClassification`
@@ -1250,8 +1341,49 @@ fn commit_stage_output(
     module_id: &ModuleId,
     blackboard: &mut Blackboard,
     output: PrepassStageOutput,
+    diagnostics: &mut Vec<slicer_ir::Diagnostic>,
 ) -> Result<(), PrepassExecutionError> {
+    if let PrepassStageOutput::SlicePostProcess {
+        polygon_updates,
+        path_z_updates,
+        uncompensated_updates,
+    } = output
+    {
+        let stage = match stage_id.as_str() {
+            "PrePass::SliceTransform" => {
+                crate::slice_postprocess_commit::SliceMutatorStage::SliceTransform
+            }
+            "PrePass::SlicePostProcess" => {
+                crate::slice_postprocess_commit::SliceMutatorStage::SlicePostProcess
+            }
+            other => {
+                return Err(PrepassExecutionError::FatalModule {
+                    stage_id: stage_id.clone(),
+                    module_id: module_id.clone(),
+                    message: format!("slice-postprocess-output is not valid on stage '{other}'"),
+                });
+            }
+        };
+        return match crate::slice_postprocess_commit::apply_slice_mutator_output(
+            blackboard,
+            stage,
+            polygon_updates,
+            path_z_updates,
+            uncompensated_updates,
+        ) {
+            Ok(commit_diagnostics) => {
+                diagnostics.extend(commit_diagnostics);
+                Ok(())
+            }
+            Err(error) => Err(PrepassExecutionError::FatalModule {
+                stage_id: stage_id.clone(),
+                module_id: module_id.clone(),
+                message: error.to_string(),
+            }),
+        };
+    }
     let result = match output {
+        PrepassStageOutput::SlicePostProcess { .. } => unreachable!("handled above"),
         PrepassStageOutput::None => Ok(()),
         PrepassStageOutput::SurfaceClassification(ir) => {
             blackboard.commit_surface_classification(ir)

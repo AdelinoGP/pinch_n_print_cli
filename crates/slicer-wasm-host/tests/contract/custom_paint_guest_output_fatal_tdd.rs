@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use slicer_ir::{
     ConfigValue, ConfigView, ExPolygon, GlobalLayer, LayerPlanIR, LayerStageCommit, MeshIR,
-    PaintSemantic, PaintValue, Point2, Polygon, RegionKey, RegionMapIR, RegionPlan, SliceIR,
-    SlicedRegion, SupportAnalysisIR, SupportGeometryIR,
+    PaintValue, Point2, Polygon, RegionKey, RegionMapIR, RegionPlan, SliceIR, SlicedRegion,
+    SupportAnalysisIR, SupportGeometryIR,
 };
 use slicer_ir::{
     ExtrusionPath3D, ExtrusionRole, LoopType, PerimeterIR, PerimeterRegion, Point3WithWidth,
@@ -40,7 +40,6 @@ const CHAIN_FATAL: &str = "module error (code=12, fatal=true): \
      custom paint values cannot cross the WIT boundary as variant-chain identity";
 const WALL_FLAG_FATAL: &str = "module error (code=12, fatal=true): \
      custom paint values cannot cross the WIT boundary as wall feature flags";
-const ANNOTATION_FATAL: &str = "module error (code=12, fatal=true): custom paint values cannot cross the WIT boundary as segment annotations";
 
 const OWN_ERROR: &str = "module error (code=77, fatal=true): custom-paint guest failure";
 
@@ -309,56 +308,6 @@ fn support_plan_variant_chain() {
             other => panic!("{leg}: expected a support plan, got {other:?}"),
         }
         assert_fatal(run("custom"), CHAIN_FATAL, leg);
-    }
-}
-
-#[test]
-fn slice_postprocess_polygons_and_path_z_keys() {
-    const GUEST: &str = "custom-paint-slice-postprocess-guest";
-    for (leg, native) in LEGS {
-        let entry = || {
-            native.then(
-                custom_paint_slice_postprocess_guest::CustomPaintSlicePostprocessGuest::__slicer_native_entry,
-            )
-        };
-        let run = |case| run_layer("Layer::SlicePostProcess", GUEST, case, entry());
-        match run("control") {
-            Ok(Some(LayerStageCommit::SlicePostProcess {
-                polygon_updates,
-                path_z_updates,
-                segment_annotations_updates,
-            })) => {
-                assert_eq!(polygon_updates.len(), 1, "{leg}");
-                assert_eq!(polygon_updates[0].0.variant_chain, control_chain(), "{leg}");
-                assert_eq!(path_z_updates.len(), 1, "{leg}");
-                assert_eq!(path_z_updates[0].0.variant_chain, control_chain(), "{leg}");
-                // Segment-annotation updates reach the commit on both legs.
-                assert_eq!(segment_annotations_updates.len(), 1, "{leg}");
-                let (key, annotations) = &segment_annotations_updates[0];
-                assert_eq!(key.variant_chain, control_chain(), "{leg}");
-                assert_eq!(
-                    annotations,
-                    &HashMap::from([(
-                        PaintSemantic::Custom("probe".into()),
-                        vec![vec![
-                            Some(PaintValue::Flag(true)),
-                            Some(PaintValue::ToolIndex(2)),
-                            None,
-                        ]],
-                    )]),
-                    "{leg}"
-                );
-            }
-            other => panic!("{leg}: expected slice updates, got {other:?}"),
-        }
-        for case in ["polygons", "path_z", "annotation_key"] {
-            assert_fatal(run(case), CHAIN_FATAL, &format!("{leg}/{case}"));
-        }
-        assert_fatal(
-            run("annotation_value"),
-            ANNOTATION_FATAL,
-            &format!("{leg}/annotation_value"),
-        );
     }
 }
 
@@ -646,22 +595,6 @@ fn support_geometry_paint_error_precedes_module_error() {
             )
         };
         assert_paint_error_wins(run, "custom", leg);
-    }
-}
-
-#[test]
-fn slice_postprocess_paint_error_precedes_module_error() {
-    for (leg, native) in LEGS {
-        let run = |case: &str| {
-            let entry = native.then(custom_paint_slice_postprocess_guest::CustomPaintSlicePostprocessGuest::__slicer_native_entry);
-            run_layer(
-                "Layer::SlicePostProcess",
-                "custom-paint-slice-postprocess-guest",
-                case,
-                entry,
-            )
-        };
-        assert_paint_error_wins(run, "polygons", leg);
     }
 }
 

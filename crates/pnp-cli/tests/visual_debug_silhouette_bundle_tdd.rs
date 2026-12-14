@@ -349,7 +349,7 @@ fn one_image_per_tap_view_group_and_unique_filenames() {
     // Two *identical* silhouette specs over two taps: duplicate specs collapse
     // into one (tap, view) group, so exactly two images may exist.
     let req = silhouette_request(
-        vec!["Layer::Slice", "Layer::SlicePostProcess"],
+        vec!["Layer::Slice", "PrePass::SlicePostProcess"],
         vec![LayerSelector::Range { start: 0, end: 2 }],
         config,
         vec![json!({"view": "front"}), json!({"view": "front"})],
@@ -378,12 +378,12 @@ fn one_image_per_tap_view_group_and_unique_filenames() {
     // key `run_model_source` already sorts its merged captures by. `Layer::
     // Slice` is a Blackboard-read tap id with no STAGE_ORDER entry (the
     // scheduler stage is `PrePass::Slice`), so it takes the `usize::MAX`
-    // position and sorts after `Layer::SlicePostProcess`, which is a real
+    // position and sorts after `PrePass::SlicePostProcess`, which is a real
     // STAGE_ORDER member. Deterministic, and consistent with the per-capture
     // manifest order elsewhere in the bundle.
     assert_eq!(
         taps,
-        vec!["Layer::SlicePostProcess", "Layer::Slice"],
+        vec!["PrePass::SlicePostProcess", "Layer::Slice"],
         "groups are ordered by STAGE_ORDER position, then tap"
     );
 

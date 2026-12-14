@@ -257,7 +257,7 @@ fn generate_slicer_module_impl(
                 ::slicer_sdk::paint_wire::check_infill_output(&output)?;
                 result?;
                 Ok(::slicer_sdk::native::NativeLayerResponse {
-                      infill: Some(output), perimeters: None, support: None, slice_postprocess: None, path_optimization: None, anchored_events: None,
+                      infill: Some(output), perimeters: None, support: None, path_optimization: None, anchored_events: None,
                 })
             },
             "run_perimeters" => quote! {
@@ -270,7 +270,7 @@ fn generate_slicer_module_impl(
                 ::slicer_sdk::paint_wire::check_perimeter_output(&output)?;
                 result?;
                 Ok(::slicer_sdk::native::NativeLayerResponse {
-                      infill: None, perimeters: Some(output), support: None, slice_postprocess: None, path_optimization: None, anchored_events: None,
+                      infill: None, perimeters: Some(output), support: None, path_optimization: None, anchored_events: None,
                 })
             },
             "run_wall_postprocess" => quote! {
@@ -283,7 +283,7 @@ fn generate_slicer_module_impl(
                 ::slicer_sdk::paint_wire::check_perimeter_output(&output)?;
                 result?;
                 Ok(::slicer_sdk::native::NativeLayerResponse {
-                      infill: None, perimeters: Some(output), support: None, slice_postprocess: None, path_optimization: None, anchored_events: None,
+                      infill: None, perimeters: Some(output), support: None, path_optimization: None, anchored_events: None,
                 })
             },
             "run_infill_postprocess" => quote! {
@@ -297,20 +297,7 @@ fn generate_slicer_module_impl(
                 ::slicer_sdk::paint_wire::check_infill_output(&output)?;
                 result?;
                 Ok(::slicer_sdk::native::NativeLayerResponse {
-                      infill: Some(output), perimeters: None, support: None, slice_postprocess: None, path_optimization: None, anchored_events: None,
-                })
-            },
-            "run_slice_postprocess" => quote! {
-                let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
-                let paint = req.paint.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing paint".to_string()))?;
-                let mut output = ::slicer_sdk::builders::SlicePostprocessBuilder::new();
-                let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_slice_postprocess(
-                    &module, req.layer_index, &req.regions, paint, &mut output, &req.config,
-                );
-                ::slicer_sdk::paint_wire::check_slice_postprocess_output(&output)?;
-                result?;
-                Ok(::slicer_sdk::native::NativeLayerResponse {
-                      infill: None, perimeters: None, support: None, slice_postprocess: Some(output), path_optimization: None, anchored_events: None,
+                      infill: Some(output), perimeters: None, support: None, path_optimization: None, anchored_events: None,
                 })
             },
             "run_support" => quote! {
@@ -323,7 +310,7 @@ fn generate_slicer_module_impl(
                 )?;
                 ::slicer_sdk::paint_wire::check_support_output(&output)?;
                 Ok(::slicer_sdk::native::NativeLayerResponse {
-                      infill: None, perimeters: None, support: Some(::slicer_sdk::native::NativeSupportOutput { output, collection }), slice_postprocess: None, path_optimization: None, anchored_events: None,
+                      infill: None, perimeters: None, support: Some(::slicer_sdk::native::NativeSupportOutput { output, collection }), path_optimization: None, anchored_events: None,
                 })
             },
             "run_support_postprocess" => quote! {
@@ -335,7 +322,7 @@ fn generate_slicer_module_impl(
                 ::slicer_sdk::paint_wire::check_support_output(&output)?;
                 result?;
                 Ok(::slicer_sdk::native::NativeLayerResponse {
-                      infill: None, perimeters: None, support: Some(::slicer_sdk::native::NativeSupportOutput { output, collection: ::slicer_sdk::layer_collection_builder::LayerCollectionBuilder::new() }), slice_postprocess: None, path_optimization: None, anchored_events: None,
+                      infill: None, perimeters: None, support: Some(::slicer_sdk::native::NativeSupportOutput { output, collection: ::slicer_sdk::layer_collection_builder::LayerCollectionBuilder::new() }), path_optimization: None, anchored_events: None,
                 })
             },
             "run_path_optimization" => quote! {
@@ -352,7 +339,7 @@ fn generate_slicer_module_impl(
                     &module, req.layer_index, regions, &mut output, &mut collection, &req.config,
                 )?;
                 Ok(::slicer_sdk::native::NativeLayerResponse {
-                     infill: None, perimeters: None, support: None, slice_postprocess: None,
+                     infill: None, perimeters: None, support: None,
                      path_optimization: Some(::slicer_sdk::native::NativePathOptimizationOutput { output, collection }),
                      anchored_events: None,
                 })
@@ -367,7 +354,7 @@ fn generate_slicer_module_impl(
                     &module, req.layer_index, regions, &mut collection, &req.config,
                 )?;
                 Ok(::slicer_sdk::native::NativeLayerResponse {
-                     infill: None, perimeters: None, support: None, slice_postprocess: None,
+                     infill: None, perimeters: None, support: None,
                      path_optimization: None, anchored_events: Some(collection),
                 })
             },
@@ -401,7 +388,7 @@ fn generate_slicer_module_impl(
                 let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
                 let mut output = ::slicer_sdk::prepass_builders::MeshAnalysisOutput::new();
                 <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_mesh_analysis(&module, objects, &mut output, &req.config)?;
-                Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: Some(output), layer_plan: None, paint_segmentation: None, seam_planning: None, support_geometry: None })
+                Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: Some(output), layer_plan: None, paint_segmentation: None, seam_planning: None, slice_postprocess: None, support_geometry: None })
             },
             "run_layer_planning" => quote! {
                 let object_ids = req.object_ids.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing object ids".to_string()))?;
@@ -414,7 +401,7 @@ fn generate_slicer_module_impl(
                 let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
                 let mut output = ::slicer_sdk::prepass_builders::LayerPlanOutput::new();
                 <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_layer_planning(&module, objects, &mut output, &req.config)?;
-                Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: Some(output), paint_segmentation: None, seam_planning: None, support_geometry: None })
+                Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: Some(output), paint_segmentation: None, seam_planning: None, slice_postprocess: None, support_geometry: None })
             },
             "run_seam_planning" => quote! {
                 let objects = req.mesh_objects.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing mesh objects".to_string()))?;
@@ -425,7 +412,31 @@ fn generate_slicer_module_impl(
                 let result = <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_seam_planning(&module, objects, layer_plan, &mut output, &req.config, regions);
                 ::slicer_sdk::paint_wire::check_seam_planning_output(&output)?;
                 result?;
-                Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: Some(output), support_geometry: None })
+                Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: Some(output), slice_postprocess: None, support_geometry: None })
+            },
+            // `PrePass::SliceTransform` and `PrePass::SlicePostProcess` share
+            // one WIT world and one response field; only the method differs.
+            "run_slice_transform" => quote! {
+                let objects = req.mesh_objects.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing mesh objects".to_string()))?;
+                let layer_plan = req.layer_plan.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing layer plan".to_string()))?;
+                let regions = req.slice_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing slice regions".to_string()))?;
+                let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
+                let mut output = ::slicer_sdk::prepass_builders::SlicePostProcessOutput::new();
+                let result = <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_slice_transform(&module, objects, layer_plan, &mut output, &req.config, regions);
+                ::slicer_sdk::paint_wire::check_prepass_slice_postprocess_output(&output)?;
+                result?;
+                Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: None, slice_postprocess: Some(output), support_geometry: None })
+            },
+            "run_prepass_slice_postprocess" => quote! {
+                let objects = req.mesh_objects.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing mesh objects".to_string()))?;
+                let layer_plan = req.layer_plan.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing layer plan".to_string()))?;
+                let regions = req.slice_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing slice regions".to_string()))?;
+                let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
+                let mut output = ::slicer_sdk::prepass_builders::SlicePostProcessOutput::new();
+                let result = <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_prepass_slice_postprocess(&module, objects, layer_plan, &mut output, &req.config, regions);
+                ::slicer_sdk::paint_wire::check_prepass_slice_postprocess_output(&output)?;
+                result?;
+                Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: None, slice_postprocess: Some(output), support_geometry: None })
             },
             "run_support_geometry" => quote! {
                 let objects = req.mesh_objects.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing mesh objects".to_string()))?;
@@ -438,7 +449,7 @@ fn generate_slicer_module_impl(
                 let result = <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_support_geometry_with_analysis(&module, objects, layer_plan, regions, analysis, support, &mut output, &req.config);
                 ::slicer_sdk::paint_wire::check_support_geometry_output(&output)?;
                 result?;
-                Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: None, support_geometry: Some(output) })
+                Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: None, slice_postprocess: None, support_geometry: Some(output) })
             },
             _ => quote! { unreachable!() },
         };
@@ -711,9 +722,6 @@ fn generate_slicer_module_impl(
             }
         }
         Some(StageGlueKind::Finalization) => build_finalization_world_glue(self_ty),
-        Some(StageGlueKind::LayerSlicePostprocess) => {
-            build_layer_slice_postprocess_glue(self_ty, preparation)
-        }
         Some(StageGlueKind::LayerPerimeters) => build_layer_perimeters_glue(self_ty, preparation),
         Some(StageGlueKind::LayerPerimetersPostprocess) => {
             build_layer_perimeters_postprocess_glue(self_ty, preparation)
@@ -735,6 +743,9 @@ fn generate_slicer_module_impl(
         Some(StageGlueKind::PrepassMeshAnalysis) => build_prepass_mesh_analysis_glue(self_ty),
         Some(StageGlueKind::PrepassLayerPlanning) => build_prepass_layer_planning_glue(self_ty),
         Some(StageGlueKind::PrepassSeamPlanning) => build_prepass_seam_planning_glue(self_ty),
+        Some(StageGlueKind::PrepassSlicePostprocess) => {
+            build_prepass_slice_postprocess_glue(self_ty, stage_method_literal)
+        }
         Some(StageGlueKind::PrepassSupportGeometry) => build_prepass_support_geometry_glue(self_ty),
         None => quote! {},
     };
@@ -767,7 +778,6 @@ enum StageGlueKind {
     Postpass,
     /// `slicer:finalization-layer-finalization` — layer finalization.
     Finalization,
-    LayerSlicePostprocess,
     LayerPerimeters,
     LayerPerimetersPostprocess,
     LayerInfill,
@@ -779,6 +789,10 @@ enum StageGlueKind {
     PrepassMeshAnalysis,
     PrepassLayerPlanning,
     PrepassSeamPlanning,
+    /// `slicer:prepass-slice-postprocess@1.0.0` — shared by
+    /// `PrePass::SliceTransform` and `PrePass::SlicePostProcess`; the
+    /// detected stage method picks the SDK entry point.
+    PrepassSlicePostprocess,
     PrepassSupportGeometry,
 }
 
@@ -792,7 +806,6 @@ fn resolve_stage_glue(stage_id: &str, trait_ident: Option<&str>) -> Option<Stage
     match stage_id {
         "PostPass::TextPostProcess" | "PostPass::GCodePostProcess" => Some(StageGlueKind::Postpass),
         "PostPass::LayerFinalization" => Some(StageGlueKind::Finalization),
-        "Layer::SlicePostProcess" => Some(StageGlueKind::LayerSlicePostprocess),
         "Layer::Perimeters" => Some(StageGlueKind::LayerPerimeters),
         "Layer::PerimetersPostProcess" => Some(StageGlueKind::LayerPerimetersPostprocess),
         "Layer::Infill" => Some(StageGlueKind::LayerInfill),
@@ -804,6 +817,8 @@ fn resolve_stage_glue(stage_id: &str, trait_ident: Option<&str>) -> Option<Stage
         "PrePass::MeshAnalysis" => Some(StageGlueKind::PrepassMeshAnalysis),
         "PrePass::LayerPlanning" => Some(StageGlueKind::PrepassLayerPlanning),
         "PrePass::SeamPlanning" => Some(StageGlueKind::PrepassSeamPlanning),
+        "PrePass::SliceTransform" => Some(StageGlueKind::PrepassSlicePostprocess),
+        "PrePass::SlicePostProcess" => Some(StageGlueKind::PrepassSlicePostprocess),
         "PrePass::SupportGeometry" => Some(StageGlueKind::PrepassSupportGeometry),
         _ => {
             let _ = trait_ident;
@@ -859,7 +874,6 @@ fn emit_world_preamble(world_name: &str, _world_namespace: &str, inline_wit: &st
     const PREPARATION_WIT: &str =
         include_str!("../../slicer-schema/wit/deps/layer-preparation/layer-preparation.wit");
     const LAYER_WITS: &[&str] = &[
-        include_str!("../../slicer-schema/wit/deps/layer-slice-postprocess/layer-slice-postprocess.wit"),
         include_str!("../../slicer-schema/wit/deps/layer-perimeters/layer-perimeters.wit"),
         include_str!("../../slicer-schema/wit/deps/layer-perimeters-postprocess/layer-perimeters-postprocess.wit"),
         include_str!("../../slicer-schema/wit/deps/layer-infill/layer-infill.wit"),
@@ -3026,6 +3040,223 @@ fn build_prepass_seam_planning_glue(self_ty: &syn::Type) -> TokenStream2 {
     }
 }
 
+/// Real export glue for the shared `slice-postprocess-module` world.
+///
+/// `PrePass::SliceTransform` and `PrePass::SlicePostProcess` export the same
+/// WIT interface; `stage_method` (`run_slice_transform` or
+/// `run_prepass_slice_postprocess`) selects which SDK trait method the one
+/// `run` export calls.
+fn build_prepass_slice_postprocess_glue(self_ty: &syn::Type, stage_method: &str) -> TokenStream2 {
+    let wit_inline = include_str!(
+        "../../slicer-schema/wit/deps/prepass-slice-postprocess/prepass-slice-postprocess.wit"
+    );
+    let preamble = emit_world_preamble("slice-postprocess-module", "slice_postprocess", wit_inline);
+    let profile_install = profile_install_stmt();
+    let call = if stage_method == "run_slice_transform" {
+        quote! {
+            <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_slice_transform(
+                &module, &sdk_objects, &sdk_layer_plan, &mut sdk_output, &ir_config, &sdk_regions,
+            )
+        }
+    } else {
+        quote! {
+            <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_prepass_slice_postprocess(
+                &module, &sdk_objects, &sdk_layer_plan, &mut sdk_output, &ir_config, &sdk_regions,
+            )
+        }
+    };
+    let helpers = {
+        let mesh = prepass_mesh_helpers();
+        let geometry = prepass_geometry_helpers();
+        let paint = ir_to_wit_paint_helpers(quote! { PaintValue });
+        quote! {
+            #mesh
+            #geometry
+            #paint
+
+            fn __slicer_wit_paint_value_to_ir(value: PaintValue) -> ::slicer_ir::PaintValue {
+                match value {
+                    PaintValue::Flag(v) => ::slicer_ir::PaintValue::Flag(v),
+                    PaintValue::Scalar(v) => ::slicer_ir::PaintValue::Scalar(v),
+                    PaintValue::ToolIndex(v) => ::slicer_ir::PaintValue::ToolIndex(v),
+                }
+            }
+
+            fn __slicer_slice_region_from_wit(
+                region: SliceRegion,
+            ) -> ::std::result::Result<
+                ::slicer_sdk::prepass_types::SlicePostProcessRegionInput,
+                ::slicer_sdk::error::ModuleError,
+            > {
+                let region_id = region.region_id.parse::<::slicer_ir::RegionId>().map_err(|e| {
+                    ::slicer_sdk::error::ModuleError::fatal(
+                        1,
+                        ::std::format!(
+                            "slice-postprocess-view: invalid region-id '{}': {e}",
+                            region.region_id
+                        ),
+                    )
+                })?;
+                Ok(::slicer_sdk::prepass_types::SlicePostProcessRegionInput {
+                    key: ::slicer_ir::RegionKey {
+                        global_layer_index: region.global_layer_index,
+                        object_id: region.object_id,
+                        region_id,
+                        variant_chain: region
+                            .variant_chain
+                            .into_iter()
+                            .map(|(semantic, value)| (semantic, __slicer_wit_paint_value_to_ir(value)))
+                            .collect(),
+                    },
+                    z: region.z,
+                    polygons: region.polygons.into_iter().map(__slicer_expolygon_from_wit).collect(),
+                    infill_areas: region
+                        .infill_areas
+                        .into_iter()
+                        .map(__slicer_expolygon_from_wit)
+                        .collect(),
+                    uncompensated_polygons: region.uncompensated_polygons.map(|polygons| {
+                        polygons.into_iter().map(__slicer_expolygon_from_wit).collect()
+                    }),
+                })
+            }
+
+            fn __slicer_ir_polygon_to_wit(polygon: &::slicer_ir::Polygon) -> Polygon {
+                Polygon {
+                    points: polygon.points.iter().map(|p| Point2 { x: p.x, y: p.y }).collect(),
+                }
+            }
+
+            fn __slicer_ir_expolygons_to_wit(polygons: &[::slicer_ir::ExPolygon]) -> ::std::vec::Vec<ExPolygon> {
+                polygons
+                    .iter()
+                    .map(|ep| ExPolygon {
+                        contour: __slicer_ir_polygon_to_wit(&ep.contour),
+                        holes: ep.holes.iter().map(__slicer_ir_polygon_to_wit).collect(),
+                    })
+                    .collect()
+            }
+
+            fn __slicer_ir_slice_key_to_wit(
+                key: &::slicer_ir::RegionKey,
+            ) -> ::std::result::Result<RegionKey, ::slicer_sdk::error::ModuleError> {
+                Ok(RegionKey {
+                    global_layer_index: key.global_layer_index,
+                    object_id: key.object_id.clone(),
+                    region_id: key.region_id.to_string(),
+                    variant_chain: __slicer_ir_variant_chain_to_wit(&key.variant_chain)?,
+                })
+            }
+        }
+    };
+    let arm = quote! {
+        let ir_config = __slicer_adapt_config(&config);
+        let module = match <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&ir_config) {
+            Ok(m) => m,
+            Err(e) => return Err(__slicer_error_out(e)),
+        };
+        let sdk_objects: ::std::vec::Vec<::slicer_sdk::prepass_types::MeshObjectView> = objects
+            .into_iter()
+            .map(__slicer_mesh_object_from_wit)
+            .collect();
+        let sdk_layer_plan = ::slicer_sdk::prepass_types::LayerPlanView {
+            layers: layer_plan.layers.iter().map(|e| ::slicer_sdk::prepass_types::LayerPlanViewEntry {
+                global_layer_index: e.global_layer_index,
+                z: e.z,
+                effective_layer_height: e.effective_layer_height,
+            }).collect(),
+        };
+        let sdk_regions = ::slicer_sdk::prepass_types::SlicePostProcessView {
+            regions: match regions
+                .regions()
+                .into_iter()
+                .map(__slicer_slice_region_from_wit)
+                .collect::<::std::result::Result<::std::vec::Vec<_>, _>>()
+            {
+                Ok(regions) => regions,
+                Err(e) => return Err(__slicer_error_out(e)),
+            },
+        };
+        let mut sdk_output = ::slicer_sdk::prepass_builders::SlicePostProcessOutput::new();
+        let out = #call;
+        // Same precedence as the native leg: output checks, then the
+        // module's own result.
+        if let Err(e) = ::slicer_sdk::paint_wire::check_prepass_slice_postprocess_output(&sdk_output) {
+            return Err(__slicer_error_out(e));
+        }
+        for (__slicer_key, __slicer_polygons) in sdk_output.polygon_updates() {
+            let __slicer_key = match __slicer_ir_slice_key_to_wit(__slicer_key) {
+                Ok(key) => key,
+                Err(e) => return Err(__slicer_error_out(e)),
+            };
+            if let Err(e) = output.set_polygons(&__slicer_key, &__slicer_ir_expolygons_to_wit(__slicer_polygons)) {
+                return Err(ModuleError { code: 11, message: e, fatal: true });
+            }
+        }
+        for (__slicer_key, __slicer_polygons) in sdk_output.uncompensated_updates() {
+            let __slicer_key = match __slicer_ir_slice_key_to_wit(__slicer_key) {
+                Ok(key) => key,
+                Err(e) => return Err(__slicer_error_out(e)),
+            };
+            if let Err(e) = output.set_uncompensated_polygons(&__slicer_key, &__slicer_ir_expolygons_to_wit(__slicer_polygons)) {
+                return Err(ModuleError { code: 11, message: e, fatal: true });
+            }
+        }
+        for __slicer_update in sdk_output.path_z_updates() {
+            let __slicer_key = match __slicer_ir_slice_key_to_wit(&__slicer_update.key) {
+                Ok(key) => key,
+                Err(e) => return Err(__slicer_error_out(e)),
+            };
+            let __slicer_wit_update = PathZUpdate {
+                key: __slicer_key,
+                path_index: __slicer_update.path_index,
+                vertex_index: __slicer_update.vertex_index,
+                z: __slicer_update.z,
+            };
+            if let Err(e) = output.set_path_z(&__slicer_wit_update) {
+                return Err(ModuleError { code: 11, message: e, fatal: true });
+            }
+        }
+        match out {
+            Ok(()) => Ok(()),
+            Err(e) => Err(__slicer_error_out(e)),
+        }
+    };
+    quote! {
+        #[cfg(target_arch = "wasm32")]
+        #[doc(hidden)]
+        mod __slicer_prepass_slice_postprocess_world_export {
+            use super::#self_ty;
+            use slicer::common::module_errors::ModuleError;
+            use slicer::config::config_types::ConfigView;
+            use slicer::ir_handles::ir_handles::PaintValue;
+            use slicer::prepass_types::prepass_types::{
+                LayerPlanView, MeshObjectView, PaintLayerView, PaintStrokeView, PaintValueView,
+            };
+            use slicer::prepass_slice_postprocess::slice_postprocess_types::{
+                PathZUpdate, RegionKey, SlicePostprocessOutput, SlicePostprocessView, SliceRegion,
+            };
+            use slicer::types::geometry::{ExPolygon, Point2, Polygon};
+            #preamble
+            #helpers
+            struct __SlicerPrepassSlicePostprocessComponent;
+            impl exports::slicer::prepass_slice_postprocess::slice_postprocess::Guest for __SlicerPrepassSlicePostprocessComponent {
+                fn run(
+                    objects: Vec<MeshObjectView>,
+                    layer_plan: LayerPlanView,
+                    output: SlicePostprocessOutput,
+                    config: ConfigView,
+                    regions: SlicePostprocessView,
+                ) -> Result<(), ModuleError> {
+                    #profile_install
+                    #arm
+                }
+            }
+            export!(__SlicerPrepassSlicePostprocessComponent);
+        }
+    }
+}
+
 fn build_prepass_support_geometry_glue(self_ty: &syn::Type) -> TokenStream2 {
     let wit_inline = include_str!(
         "../../slicer-schema/wit/deps/prepass-support-geometry/prepass-support-geometry.wit"
@@ -3362,7 +3593,7 @@ fn layer_per_stage_aliases(stage: &str) -> TokenStream2 {
                 QuartileBand as WitQuartileBand,
                 SegmentAnnotationsEntry as WitSegmentAnnotationsEntry,
                 SegmentAnnotationsPolygon as WitSegmentAnnotationsPolygon,
-                SlicePostprocessBuilder, SliceRegionView,
+                SliceRegionView,
                 SurfaceGroup as WitSurfaceGroup, SupportOutputBuilder,
             };
             use self::slicer::support_queries::support_queries::{
@@ -3388,7 +3619,7 @@ fn layer_per_stage_aliases(stage: &str) -> TokenStream2 {
                 QuartileBand as WitQuartileBand,
                 SegmentAnnotationsEntry as WitSegmentAnnotationsEntry,
                 SegmentAnnotationsPolygon as WitSegmentAnnotationsPolygon,
-                SlicePostprocessBuilder, SliceRegionView,
+                SliceRegionView,
                 SurfaceGroup as WitSurfaceGroup, SupportOutputBuilder,
             };
             use self::slicer::support_queries::support_queries::{
@@ -3418,7 +3649,7 @@ fn layer_per_stage_aliases(stage: &str) -> TokenStream2 {
                 QuartileBand as WitQuartileBand,
                 SegmentAnnotationsEntry as WitSegmentAnnotationsEntry,
                 SegmentAnnotationsPolygon as WitSegmentAnnotationsPolygon,
-                SlicePostprocessBuilder, SliceRegionView,
+                SliceRegionView,
                 SurfaceGroup as WitSurfaceGroup, SupportOutputBuilder,
             };
             use self::slicer::types::geometry::{
@@ -4038,22 +4269,6 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
         }
     };
 
-    let slice_postprocess_helpers = quote! {
-        #ir_expolygon_helpers
-        #paint_helpers
-
-        fn __slicer_ir_region_key_to_wit(
-            k: &::slicer_ir::RegionKey,
-        ) -> ::std::result::Result<WitRegionKey, ::slicer_sdk::error::ModuleError> {
-            Ok(WitRegionKey {
-                variant_chain: __slicer_ir_variant_chain_to_wit(&k.variant_chain)?,
-                layer_index: k.global_layer_index as i32,
-                object_id: k.object_id.clone(),
-                region_id: k.region_id.to_string(),
-            })
-        }
-    };
-
     let perimeter_helpers = quote! {
         #ir_role_and_path_helpers
         #ir_expolygon_helpers
@@ -4122,51 +4337,6 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
                     .collect::<::std::result::Result<_, _>>()?,
                 boundary_type: __slicer_ir_boundarytype_to_wit(&w.boundary_type),
             })
-        }
-    };
-
-    let drain_slice_postprocess = quote! {
-        fn __slicer_drain_slice_postprocess(
-            sdk: &::slicer_sdk::builders::SlicePostprocessBuilder,
-            wit: &SlicePostprocessBuilder,
-        ) -> ::std::result::Result<(), ::slicer_sdk::error::ModuleError> {
-            for (key, polys) in sdk.polygon_updates() {
-                let wit_polys: ::std::vec::Vec<WitExPolygon> =
-                    polys.iter().map(__slicer_ir_expolygon_to_wit).collect();
-                let wit_key = __slicer_ir_region_key_to_wit(key)?;
-                let _ = wit.set_polygons(&wit_key, &wit_polys);
-            }
-            for (key, path_idx, vertex_idx, z) in sdk.path_z_updates() {
-                let wit_key = __slicer_ir_region_key_to_wit(key)?;
-                let _ = wit.set_path_z(&wit_key, *path_idx, *vertex_idx, *z);
-            }
-            for (key, annotations) in sdk.segment_annotations_updates() {
-                let wit_key = __slicer_ir_region_key_to_wit(key)?;
-                let entries: ::std::vec::Vec<__SlicerWitAnnotationEntry> =
-                    ::slicer_sdk::paint_wire::wire_segment_annotations(annotations)?
-                        .into_iter()
-                        .map(|(semantic, polygons)| __SlicerWitAnnotationEntry {
-                            semantic: match semantic {
-                                ::slicer_ir::PaintSemantic::Material => __SlicerWitAnnotationSemantic::Material,
-                                ::slicer_ir::PaintSemantic::FuzzySkin => __SlicerWitAnnotationSemantic::FuzzySkin,
-                                ::slicer_ir::PaintSemantic::SupportEnforcer => __SlicerWitAnnotationSemantic::SupportEnforcer,
-                                ::slicer_ir::PaintSemantic::SupportBlocker => __SlicerWitAnnotationSemantic::SupportBlocker,
-                                ::slicer_ir::PaintSemantic::Custom(tag) => __SlicerWitAnnotationSemantic::Custom(tag),
-                            },
-                            polygons: polygons
-                                .into_iter()
-                                .map(|values| __SlicerWitAnnotationPolygon {
-                                    values: values
-                                        .into_iter()
-                                        .map(|value| value.map(__slicer_wire_paint_value))
-                                        .collect(),
-                                })
-                                .collect(),
-                        })
-                        .collect();
-                let _ = wit.set_segment_annotations(&wit_key, &entries);
-            }
-            Ok(())
         }
     };
 
@@ -4446,8 +4616,6 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
                 SegmentAnnotationsEntry as __SlicerWitAnnotationEntry,
                 SegmentAnnotationsPolygon as __SlicerWitAnnotationPolygon,
             };
-            #slice_postprocess_helpers
-            #drain_slice_postprocess
         },
         "layer_perimeters" => quote! {
             use self::slicer::ir_handles::ir_handles::{
@@ -4593,66 +4761,6 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
             }
         },
         _ => quote! {},
-    }
-}
-
-fn build_layer_slice_postprocess_glue(self_ty: &syn::Type, preparation: bool) -> TokenStream2 {
-    let wit_inline = include_str!(
-        "../../slicer-schema/wit/deps/layer-slice-postprocess/layer-slice-postprocess.wit"
-    );
-    let preamble = emit_layer_world_preamble(
-        "slice-postprocess-module",
-        "slice_postprocess",
-        wit_inline,
-        preparation,
-    );
-    let preparation_glue = build_preparation_glue(
-        self_ty,
-        "__SlicerLayerSlicePostprocessComponent",
-        preparation,
-    );
-    let profile_install = profile_install_stmt();
-    let aliases = layer_per_stage_aliases("layer_slice_postprocess");
-    let helpers = layer_light_helpers("layer_slice_postprocess");
-    let stage_helpers = layer_stage_helpers("layer_slice_postprocess");
-    let arm = quote! {
-        let layer_index = layer_index as u32;
-        let ir_config = __slicer_adapt_config(&config);
-        let module = match <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&ir_config) {
-            Ok(m) => m, Err(e) => return Err(__slicer_error_out(e)),
-        };
-        let sdk_regions = __slicer_adapt_slice_regions(&regions);
-        let sdk_paint = __slicer_adapt_paint_layer(&paint);
-        let mut sdk_output = ::slicer_sdk::builders::SlicePostprocessBuilder::new();
-        let out = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_slice_postprocess(
-            &module, layer_index, &sdk_regions, &sdk_paint, &mut sdk_output, &ir_config,
-        );
-        if let Err(e) = __slicer_drain_slice_postprocess(&sdk_output, &output) {
-            return Err(__slicer_error_out(e));
-        }
-        match out { Ok(()) => Ok(()), Err(e) => Err(__slicer_error_out(e)) }
-    };
-    let arm = prepared_stage_arm(arm, preparation);
-    quote! {
-        #[cfg(target_arch = "wasm32")]
-        #[doc(hidden)]
-        mod __slicer_layer_slice_postprocess_world_export {
-            use super::#self_ty;
-            use slicer::common::module_errors::ModuleError;
-            use slicer::config::config_types::ConfigView;
-            #preamble
-            #aliases
-            #helpers #stage_helpers
-            struct __SlicerLayerSlicePostprocessComponent;
-            impl exports::slicer::layer_slice_postprocess::slice_postprocess::Guest for __SlicerLayerSlicePostprocessComponent {
-                fn run(layer_index: i32, regions: Vec<SliceRegionView>, paint: PaintRegionLayerView, output: SlicePostprocessBuilder, config: ConfigView) -> Result<(), ModuleError> {
-                    #profile_install
-                    #arm
-                }
-            }
-            #preparation_glue
-            export!(__SlicerLayerSlicePostprocessComponent);
-        }
     }
 }
 

@@ -159,7 +159,8 @@ side as two separate bundles. `frame: "plate"` plus silhouette is also rejected
 ### Supported And Rejected Taps
 
 Supported in this release: `Layer::Slice`, `PrePass::PaintSegmentation`,
-`Layer::PaintRegionAnnotation`, `Layer::SlicePostProcess` (all `CapturedIr::Slice`),
+`Layer::PaintRegionAnnotation`, `PrePass::SliceTransform`,
+`PrePass::SlicePostProcess` (all `CapturedIr::Slice`),
 `PrePass::SupportGeometry`, `PrePass::RegionMapping`, `PrePass::OverhangAnnotation`,
 `PostPass::LayerFinalization`, and `PostPass::GCodeEmit`. Every other tap is
 rejected with a named reason rather than rendered empty — including
@@ -300,7 +301,7 @@ schema, and a G-code layer with no `;Z:` marker still serializes
 
 Entry ordering is deterministic but mildly surprising: `Layer::Slice` is not a
 `STAGE_ORDER` member (the scheduler stage is `PrePass::Slice`), so a
-`Layer::Slice` entry sorts **after** `Layer::SlicePostProcess`. That is observed,
+`Layer::Slice` entry sorts **after** `PrePass::SlicePostProcess`. That is observed,
 correct ordering — not an unsorted manifest.
 
 ### Filenames
@@ -826,8 +827,9 @@ what ran for the selected taps:
 - **Blackboard-read prepass taps** — `PrePass::MeshAnalysis`,
   `PrePass::SeamPlanning`, `PrePass::SupportGeometry`,
   `PrePass::PaintSegmentation`, `PrePass::RegionMapping`,
-  `PrePass::OverhangAnnotation`, `Layer::Slice`, and
-  `Layer::PaintRegionAnnotation`/`Layer::SlicePostProcess` read a committed,
+  `PrePass::OverhangAnnotation`, `PrePass::SliceTransform`,
+  `PrePass::SlicePostProcess`, `Layer::Slice`, and
+  `Layer::PaintRegionAnnotation` read a committed,
   whole-print Blackboard slot after the prepass. They run the prepass only,
   with no per-layer arena execution.
 - **Per-layer arena taps** — `Layer::Perimeters` through

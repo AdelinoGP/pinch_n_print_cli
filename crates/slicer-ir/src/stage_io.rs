@@ -598,23 +598,6 @@ pub enum LayerStageCommit {
         /// Additional physical rows owned by that anchor layer.
         anchored_events: Vec<crate::OrderedEventCollection>,
     },
-    /// `Layer::SlicePostProcess`: mutate the existing arena `SliceIR` in place.
-    SlicePostProcess {
-        /// Per-region polygon replacements `(region_key, replacement_polygons)`.
-        polygon_updates: Vec<(crate::RegionKey, Vec<crate::ExPolygon>)>,
-        /// Per-region path-Z updates `(region_key, path_idx, vertex_idx, new_z)`.
-        path_z_updates: Vec<(crate::RegionKey, u32, u32, f32)>,
-        /// Per-region boundary-paint replacements `(region_key, annotations)`.
-        /// Each semantic present replaces that semantic's entry in the
-        /// region's `segment_annotations`; absent semantics are untouched.
-        /// Applied after `polygon_updates`, so the shape is validated against
-        /// the region's final polygons.
-        #[allow(clippy::type_complexity)]
-        segment_annotations_updates: Vec<(
-            crate::RegionKey,
-            std::collections::HashMap<crate::PaintSemantic, Vec<Vec<Option<crate::PaintValue>>>>,
-        )>,
-    },
     /// `Layer::PathOptimization`: apply the entity-order proposal, then
     /// accumulate the g-code side-effects onto the deferred queues.
     PathOptimization(PathOptimizationCommit),
@@ -631,7 +614,7 @@ impl LayerStageCommit {
     /// corresponding row in `slicer-schema::STAGES`. `None` for the test-only
     /// `SeedLayerCollection`, which has no production stage.
     ///
-    /// The non-`None` set is exactly the nine `world-layer` stages — a property
+    /// The non-`None` set is exactly the eight `world-layer` stages — a property
     /// pinned by a meta-test so the enum and `STAGES` cannot drift (ADR-0020).
     pub fn stage_id(&self) -> Option<&'static str> {
         Some(match self {
@@ -643,7 +626,6 @@ impl LayerStageCommit {
             Self::SupportWithAnchoredEvents { .. } => "Layer::Support",
             Self::SupportPostProcess(_) => "Layer::SupportPostProcess",
             Self::SupportPostProcessWithAnchoredEvents { .. } => "Layer::SupportPostProcess",
-            Self::SlicePostProcess { .. } => "Layer::SlicePostProcess",
             Self::PathOptimization(_) => "Layer::PathOptimization",
             Self::AnchoredEvents(_) => "Layer::AnchoredEvents",
             Self::SeedLayerCollection(_) => return None,

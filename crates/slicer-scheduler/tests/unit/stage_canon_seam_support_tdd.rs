@@ -107,11 +107,13 @@ fn support_write_stage(module_ids: &[&str]) -> StageDag {
         stage: "PrePass::SupportGeometry".to_string(),
         nodes: module_ids
             .iter()
+            // exhaustive: stage fixture constructs the full five-field node.
             .map(|module_id| ModuleNode {
                 module_id: (*module_id).to_string(),
                 edges_to: Vec::new(),
                 ir_reads: Vec::new(),
                 ir_writes: vec!["SupportPlanIR".to_string(), "SupportIR".to_string()],
+                priority: 0,
             })
             .collect(),
     }
@@ -184,11 +186,13 @@ fn genuine_write_conflict_still_rejected_after_aggregation_recognition() {
             stage: "PrePass::SupportGeometry".to_string(),
             nodes: module_ids
                 .iter()
+                // exhaustive: stage fixture constructs the full five-field node.
                 .map(|module_id| ModuleNode {
                     module_id: (*module_id).to_string(),
                     edges_to: Vec::new(),
                     ir_reads: Vec::new(),
                     ir_writes: vec!["SharedIR.field".to_string()],
+                    priority: 0,
                 })
                 .collect(),
         }],

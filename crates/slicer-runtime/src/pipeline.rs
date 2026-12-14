@@ -541,19 +541,19 @@ pub(crate) fn run_pipeline_until_preparation(
     // the full serial-edge explainer up front, even for stages where no
     // modules fire on this run.
     for stage in &plan.prepass_stages {
-        let edges = compute_serial_edges_from_compiled(&stage.modules);
+        let edges = compute_serial_edges_from_compiled(&stage.stage_id, &stage.modules);
         instrumentation.record_edges(&stage.stage_id, TierKind::PrePass, &edges);
     }
     for stage in &plan.per_layer_stages {
-        let edges = compute_serial_edges_from_compiled(&stage.modules);
+        let edges = compute_serial_edges_from_compiled(&stage.stage_id, &stage.modules);
         instrumentation.record_edges(&stage.stage_id, TierKind::PerLayer, &edges);
     }
     if let Some(stage) = plan.layer_finalization_stage.as_ref() {
-        let edges = compute_serial_edges_from_compiled(&stage.modules);
+        let edges = compute_serial_edges_from_compiled(&stage.stage_id, &stage.modules);
         instrumentation.record_edges(&stage.stage_id, TierKind::PostPass, &edges);
     }
     for stage in &plan.postpass_stages {
-        let edges = compute_serial_edges_from_compiled(&stage.modules);
+        let edges = compute_serial_edges_from_compiled(&stage.stage_id, &stage.modules);
         instrumentation.record_edges(&stage.stage_id, TierKind::PostPass, &edges);
     }
 

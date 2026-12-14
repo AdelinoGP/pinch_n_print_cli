@@ -6,7 +6,7 @@
 //!    against a standalone semantic-set model over the generated scene, and
 //! 2. the real committed selection index built by
 //!    `slicer_runtime::build_and_commit_layer_selection_index` for a neutral
-//!    module-backed layer stage (`Layer::SlicePostProcess`, empty claims).
+//!    module-backed layer stage (`Layer::PerimetersPostProcess`, empty claims).
 //!
 //! The model is deliberately not a wrapper: it recomputes
 //! `allow = S.is_empty() || slice.is_absent() || S ∩ names(slice) != ∅` from the
@@ -47,7 +47,7 @@ pub const PROPERTY_ID: &str = "H-RUNTIME-DISPATCH";
 /// Exact registry test name.
 pub const TEST_NAME: &str = "proptest_runtime_semantic_dispatch";
 /// Neutral module-backed layer stage: no fill/support/non-region claim gates.
-pub const NEUTRAL_STAGE: &str = "Layer::SlicePostProcess";
+pub const NEUTRAL_STAGE: &str = "Layer::PerimetersPostProcess";
 /// The single binding used by the real-selection fixture.
 pub const MODULE_ID: &str = "com.pbt.runtime-dispatch";
 /// Every generated region shares this object; ids stay unique per region index.

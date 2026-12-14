@@ -359,6 +359,7 @@ fn reason_key(reason: &EdgeReason) -> String {
     match reason {
         EdgeReason::IrWriteRead { writer_path } => format!("ir-write-read:{writer_path}"),
         EdgeReason::ExplicitRequires => String::from("explicit-requires"),
+        EdgeReason::SoftOrdering { declaration } => format!("soft-ordering:{declaration}"),
     }
 }
 

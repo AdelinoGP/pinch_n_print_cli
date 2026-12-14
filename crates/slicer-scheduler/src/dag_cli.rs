@@ -147,6 +147,7 @@ fn flatten_reason(reason: &EdgeReason) -> String {
             format!("ir_write_read: {writer_path}")
         }
         EdgeReason::ExplicitRequires => "explicit_requires".to_string(),
+        EdgeReason::SoftOrdering { declaration } => format!("soft_ordering: {declaration}"),
     }
 }
 
@@ -233,6 +234,7 @@ pub fn run_dag_stage(producers: &[&dyn Producer], id: &StageId) -> Option<StageO
                 let tag = |r: &EdgeReason| match r {
                     EdgeReason::IrWriteRead { .. } => 0u8,
                     EdgeReason::ExplicitRequires => 1u8,
+                    EdgeReason::SoftOrdering { .. } => 2u8,
                 };
                 tag(&a.reason).cmp(&tag(&b.reason))
             })

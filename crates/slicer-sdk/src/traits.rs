@@ -8,20 +8,18 @@
 
 use std::sync::Arc;
 
-use crate::builders::{
-    InfillOutputBuilder, PerimeterOutputBuilder, SlicePostprocessBuilder, SupportOutputBuilder,
-};
+use crate::builders::{InfillOutputBuilder, PerimeterOutputBuilder, SupportOutputBuilder};
 use crate::error::ModuleError;
 use crate::layer_collection_builder::LayerCollectionBuilder;
 use crate::postpass_builders::GcodeOutputBuilder;
 use crate::postpass_types::GcodeCommand;
 use crate::prepass_builders::{
     LayerPlanOutput, MeshAnalysisOutput, PaintSegmentationOutput, SeamPlanningOutput,
-    SupportGeometryOutput,
+    SlicePostProcessOutput, SupportGeometryOutput,
 };
 use crate::prepass_types::{
     LayerPlanView, MeshObjectView, ObjectId, PaintSegmentationObjectView, RegionSegmentationView,
-    SeamPlanningView, SupportAnalysisView, SupportGeometryView,
+    SeamPlanningView, SlicePostProcessView, SupportAnalysisView, SupportGeometryView,
 };
 use crate::views::{PerimeterRegionView, SliceRegionView};
 use slicer_ir::{
@@ -449,29 +447,6 @@ pub trait LayerModule: Sized {
         Ok(())
     }
 
-    /// Run slice post-processing for a layer.
-    ///
-    /// Per docs/03_wit_and_manifest.md (world-layer.wit):
-    /// ```wit
-    /// export run-slice-postprocess: func(
-    ///     layer-index: layer-idx,
-    ///     regions: list<slice-region-view>,
-    ///     paint: paint-region-layer-view,
-    ///     output: slice-postprocess-builder,
-    ///     config: config-view,
-    /// ) -> result<_, module-error>;
-    /// ```
-    fn run_slice_postprocess(
-        &self,
-        _layer_index: u32,
-        _regions: &[SliceRegionView],
-        _paint: &PaintRegionLayerView,
-        _output: &mut SlicePostprocessBuilder,
-        _config: &ConfigView,
-    ) -> Result<(), ModuleError> {
-        Ok(())
-    }
-
     /// Run support generation for a layer.
     ///
     /// Per docs/03_wit_and_manifest.md (world-layer.wit):
@@ -681,6 +656,47 @@ pub trait PrepassModule: Sized {
         _output: &mut SeamPlanningOutput,
         _config: &ConfigView,
         _region_input: &SeamPlanningView,
+    ) -> Result<(), ModuleError> {
+        Ok(())
+    }
+
+    /// `PrePass::SliceTransform`: rewrite committed slice geometry before
+    /// paint segmentation (packet 60, ADR-0077). Shares the
+    /// `slicer:prepass-slice-postprocess@1.0.0` world with
+    /// [`run_prepass_slice_postprocess`](Self::run_prepass_slice_postprocess);
+    /// the manifest `stage` selects which method runs. Default does nothing.
+    ///
+    /// ```wit
+    /// run: func(
+    ///     objects: list<mesh-object-view>,
+    ///     layer-plan: layer-plan-view,
+    ///     output: slice-postprocess-output,
+    ///     config: config-view,
+    ///     regions: slice-postprocess-view,
+    /// ) -> result<_, module-error>;
+    /// ```
+    fn run_slice_transform(
+        &self,
+        _objects: &[MeshObjectView],
+        _layer_plan: &LayerPlanView,
+        _output: &mut SlicePostProcessOutput,
+        _config: &ConfigView,
+        _regions: &SlicePostProcessView,
+    ) -> Result<(), ModuleError> {
+        Ok(())
+    }
+
+    /// `PrePass::SlicePostProcess`: rewrite committed slice geometry after
+    /// shell classification (packet 60, ADR-0077). Same WIT world and
+    /// signature as [`run_slice_transform`](Self::run_slice_transform).
+    /// Default does nothing.
+    fn run_prepass_slice_postprocess(
+        &self,
+        _objects: &[MeshObjectView],
+        _layer_plan: &LayerPlanView,
+        _output: &mut SlicePostProcessOutput,
+        _config: &ConfigView,
+        _regions: &SlicePostProcessView,
     ) -> Result<(), ModuleError> {
         Ok(())
     }

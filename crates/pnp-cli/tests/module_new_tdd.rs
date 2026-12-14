@@ -118,10 +118,23 @@ fn stage_infill_postprocess() {
 }
 
 #[test]
+fn stage_slice_transform() {
+    let tmp = run_new("slice-tx", "PrePass::SliceTransform").unwrap();
+    let lib = fs::read_to_string(tmp.path().join("slice-tx/src/lib.rs")).unwrap();
+    assert!(lib.contains("run_slice_transform"));
+    let manifest = fs::read_to_string(tmp.path().join("slice-tx/slice-tx.toml")).unwrap();
+    assert!(manifest.contains("slicer:prepass-slice-postprocess/slice-postprocess@1.0.0#run"));
+}
+
+#[test]
 fn stage_slice_postprocess() {
-    let tmp = run_new("slice-pp", "Layer::SlicePostProcess").unwrap();
+    // Packet 60 retired `Layer::SlicePostProcess`; the surviving stage with
+    // this name is the whole-print PrePass seam.
+    let tmp = run_new("slice-pp", "PrePass::SlicePostProcess").unwrap();
     let lib = fs::read_to_string(tmp.path().join("slice-pp/src/lib.rs")).unwrap();
-    assert!(lib.contains("run_slice_postprocess"));
+    assert!(lib.contains("run_prepass_slice_postprocess"));
+    let manifest = fs::read_to_string(tmp.path().join("slice-pp/slice-pp.toml")).unwrap();
+    assert!(manifest.contains("slicer:prepass-slice-postprocess/slice-postprocess@1.0.0#run"));
 }
 
 #[test]

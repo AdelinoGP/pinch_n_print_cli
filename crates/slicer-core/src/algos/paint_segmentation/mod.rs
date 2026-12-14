@@ -787,6 +787,36 @@ pub fn execute_paint_segmentation(
     slice_ir: Arc<Vec<slicer_ir::SliceIR>>,
     region_map: Arc<slicer_ir::RegionMapIR>,
 ) -> Result<Arc<Vec<slicer_ir::SliceIR>>, PaintSegmentationError> {
+    let partitioned = partition_painted_regions(mesh, Arc::clone(&slice_ir), region_map)?;
+    // Packet 60 (D2): the split rebuilds regions from defaults, which would
+    // drop `uncompensated_polygons`. Re-attach each object's pre-split
+    // reference footprint so `PrePass::SupportAnalysis` (which runs after this
+    // stage) still diffs against canonical's `lslices`.
+    if !slice_ir
+        .iter()
+        .flat_map(|slice| &slice.regions)
+        .any(|region| region.uncompensated_polygons.is_some())
+    {
+        return Ok(partitioned);
+    }
+    let mut carried = partitioned.as_ref().clone();
+    for slice in &mut carried {
+        if let Some(before) = slice_ir
+            .iter()
+            .find(|before| before.global_layer_index == slice.global_layer_index)
+        {
+            slice.carry_reference_footprint_from(before);
+        }
+    }
+    Ok(Arc::new(carried))
+}
+
+/// The paint-segmentation partition itself; see [`execute_paint_segmentation`].
+fn partition_painted_regions(
+    mesh: Arc<slicer_ir::MeshIR>,
+    slice_ir: Arc<Vec<slicer_ir::SliceIR>>,
+    region_map: Arc<slicer_ir::RegionMapIR>,
+) -> Result<Arc<Vec<slicer_ir::SliceIR>>, PaintSegmentationError> {
     // ---- AC-N2: short-circuit checks ----------------------------------------
     if mesh.objects.is_empty() {
         return Ok(slice_ir.clone());

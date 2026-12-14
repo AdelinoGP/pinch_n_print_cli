@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-12-02). Settled in [148 — Rule the home of the slice-mutating passes](../specs/orca-feature-gap/issues/148-rule-slice-mutating-pass-home.md) (orca-feature-gap, re-grounded by [155](../specs/orca-feature-gap/issues/155-reground-layer-preparation-and-feedrate-on-map-and-open-tickets.md) and [158](../specs/orca-feature-gap/issues/158-triage-draft-packets-for-drift-and-phase2-batching.md)). Not yet implemented; platform work is queued in [225 — Author packet: PrePass slice-postprocess seams, multi-mutator soft ordering, bridge relocation, and STAGE_ORDER reconciliation](../specs/orca-feature-gap/issues/225-author-packet-prepass-slice-postprocess-seams-and-scheduler-ordering.md).
+Accepted (2026-12-02). Settled in [148 — Rule the home of the slice-mutating passes](../specs/orca-feature-gap/issues/148-rule-slice-mutating-pass-home.md) (orca-feature-gap, re-grounded by [155](../specs/orca-feature-gap/issues/155-reground-layer-preparation-and-feedrate-on-map-and-open-tickets.md) and [158](../specs/orca-feature-gap/issues/158-triage-draft-packets-for-drift-and-phase2-batching.md)). Implemented by [`orca-feature-gaps_60_prepass-slice-postprocess-seams`](../spec_packets/orca-feature-gaps_60_prepass-slice-postprocess-seams/packet.spec.md).
 
 Retires Tier-2 `Layer::SlicePostProcess` (`slicer:layer-slice-postprocess@1.0.0`, `LayerStageCommit::SlicePostProcess`) and supersedes the host-built-in slice-mutator placement in pre-realignment draft packets `orca-feature-gaps_43`, `_49`, `_50`, `_51`, and `_52`.
 
@@ -32,6 +32,7 @@ Additionally, `STAGE_ORDER` (`crates/slicer-scheduler/src/execution_plan.rs`) di
 4. **Canonical un-EFC reference footprint (`lslices_elfoot_uncompensated`).**
    - `SliceIR` carries an optional un-EFC reference footprint populated only on elephant-foot-compensated layers (`None` otherwise, zero overhead on default slices). `com.core.slice-compensation` writes EFC-shrunk printable `polygons` alongside the pre-EFC (post-conical-overhang, post-XY) reference footprint; `com.core.polyhole` updates both printable polygons and the reference footprint (matching canonical `PrintObject::_transform_hole_to_polyholes` updating both `layerm->slices` and `layer->lslices`).
    - `PrePass::OverhangAnnotation`, `PrePass::ShellClassification` (Pass 1 and `classify_unsupported_bridge_areas`), and `PrePass::SupportAnalysis` read the un-EFC reference footprint when present and fall back to `region.polygons` when absent.
+   - The footprint is carried on `SlicedRegion.uncompensated_polygons: Option<Vec<ExPolygon>>` (`#[serde(default)]`, schema 4.11.0), so 4.10.0 documents decode with `None` and every reader falls back to `polygons` (packet 60, D2).
 5. **Single-source bridge classification and `infill_areas` synchronization.**
    - `classify_unsupported_bridge_areas` moves out of `PrePass::Slice` (`crates/slicer-core/src/algos/prepass_slice.rs`) into `PrePass::ShellClassification` (`crates/slicer-runtime/src/slice_postprocess_prepass.rs`), so unsupported-bottom bridges are computed once from post-`SliceTransform` slices — matching canonical `PrintObject::detect_surfaces_type` (`PrintObject.cpp`).
    - Committing a `PrePass::SliceTransform` module synchronizes `region.infill_areas` with the updated `region.polygons`.

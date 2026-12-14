@@ -1179,3 +1179,76 @@ pub fn collect_postpass_output(
 
     Ok(Some(collected))
 }
+
+// ── Prepass slice-postprocess harvest (packet 60, D2/D6) ─────────────────────
+
+/// Lift one WIT `region-key` from `slice-postprocess-output` into the exact IR
+/// region identity.
+fn slice_postprocess_key_to_ir(
+    key: &crate::host::prepass_slice_postprocess::RegionKey,
+) -> Result<slicer_ir::RegionKey, String> {
+    let region_id = crate::host::parse_canonical_region_id(&key.region_id).map_err(|reason| {
+        format!(
+            "slice-postprocess-output: region '{}'/'{}' has invalid identity: invalid region-id: {reason}",
+            key.object_id, key.region_id
+        )
+    })?;
+    Ok(slicer_ir::RegionKey {
+        global_layer_index: key.global_layer_index,
+        object_id: key.object_id.clone(),
+        region_id,
+        variant_chain: key
+            .variant_chain
+            .iter()
+            .map(|(semantic, value)| (semantic.clone(), convert_paint_value(value)))
+            .collect(),
+    })
+}
+
+/// Pure core of the `PrePass::SliceTransform` / `PrePass::SlicePostProcess`
+/// harvest: the guest's `set-*` calls, in call order, become
+/// [`slicer_core::PrepassStageOutput::SlicePostProcess`]. No geometry or index
+/// validation against `SliceIR` happens here; the commit owns that.
+#[allow(clippy::type_complexity)]
+pub fn harvest_prepass_slice_postprocess_from(
+    polygon_updates: Vec<(
+        crate::host::prepass_slice_postprocess::RegionKey,
+        Vec<crate::host::ExPolygon>,
+    )>,
+    uncompensated_updates: Vec<(
+        crate::host::prepass_slice_postprocess::RegionKey,
+        Vec<crate::host::ExPolygon>,
+    )>,
+    path_z_updates: Vec<crate::host::prepass_slice_postprocess::PathZUpdate>,
+) -> Result<slicer_core::PrepassStageOutput, String> {
+    let lift = |updates: Vec<(
+        crate::host::prepass_slice_postprocess::RegionKey,
+        Vec<crate::host::ExPolygon>,
+    )>|
+     -> Result<Vec<(slicer_ir::RegionKey, Vec<slicer_ir::ExPolygon>)>, String> {
+        updates
+            .iter()
+            .map(|(key, polygons)| {
+                Ok((
+                    slice_postprocess_key_to_ir(key)?,
+                    wit_to_ir_expolygons(polygons),
+                ))
+            })
+            .collect()
+    };
+    Ok(slicer_core::PrepassStageOutput::SlicePostProcess {
+        polygon_updates: lift(polygon_updates)?,
+        uncompensated_updates: lift(uncompensated_updates)?,
+        path_z_updates: path_z_updates
+            .iter()
+            .map(|update| {
+                Ok(slicer_core::SlicePathZUpdate {
+                    key: slice_postprocess_key_to_ir(&update.key)?,
+                    path_index: update.path_index,
+                    vertex_index: update.vertex_index,
+                    z: update.z,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?,
+    })
+}

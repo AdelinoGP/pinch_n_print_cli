@@ -52,7 +52,6 @@ fn required_contract_for_stage(
             &["MeshIR", "SurfaceClassificationIR", "LayerPlanIR"],
             &["PaintRegionIR"],
         )),
-        "Layer::SlicePostProcess" => Some((&["SliceIR", "PaintRegionIR"], &["SliceIR"])),
         "Layer::Perimeters" => Some((&["SliceIR", "PaintRegionIR"], &["PerimeterIR"])),
         "Layer::PerimetersPostProcess" => Some((&["PerimeterIR"], &["PerimeterIR"])),
         "Layer::Infill" => Some((&["SliceIR"], &["InfillIR"])),
@@ -233,13 +232,6 @@ fn core_module_reads_are_restricted_to_upstream_ir_root_set() {
             "PrePass::LayerPlanning" => &["MeshIR", "SurfaceClassificationIR"],
             "PrePass::SeamPlanning" => &["MeshIR", "SurfaceClassificationIR", "LayerPlanIR"],
             "PrePass::PaintSegmentation" => &["MeshIR", "SurfaceClassificationIR", "LayerPlanIR"],
-            "Layer::SlicePostProcess" => &[
-                "SliceIR",
-                "PaintRegionIR",
-                "LayerPlanIR",
-                "SurfaceClassificationIR",
-                "RegionMapIR",
-            ],
             "Layer::Perimeters" => &[
                 "SliceIR",
                 "PaintRegionIR",

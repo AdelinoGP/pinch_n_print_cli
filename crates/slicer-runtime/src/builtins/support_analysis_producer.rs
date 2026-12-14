@@ -69,10 +69,12 @@ pub fn commit_support_analysis_builtin(
             // reads `object.layers()[layer_id - 1]->lslices` -- the union of
             // *all* regions of the layer below, at object level -- and diffs
             // each of the current layer's regions against it. So we accumulate
-            // (a) the per-(object, layer) region polygon slices that become that
-            // union (zero-clone on single-region layers) and (b) one work item
-            // per (layer, object, region) borrowing its polygons from `slices`.
-            let mut object_layer_slices: BTreeMap<(String, u32), Vec<&[ExPolygon]>> =
+            // (a) the per-(object, layer) reference footprint that becomes that
+            // union (`SliceIR::object_reference_footprint`: the un-compensated
+            // outline on an elephant-foot-compensated layer, else the region
+            // polygons; packet 60, D8) and (b) one work item per (layer,
+            // object, region) borrowing its printable polygons from `slices`.
+            let mut object_layer_footprints: BTreeMap<(String, u32), Vec<ExPolygon>> =
                 BTreeMap::new();
             let surface_classification = blackboard.surface_classification().cloned();
             // Parallel eligibility pre-pass. `derive_needs_support` is a pure
@@ -131,13 +133,13 @@ pub fn commit_support_analysis_builtin(
                     if slice.global_layer_index > top.0 {
                         *top = (slice.global_layer_index, region.polygons.as_slice());
                     }
-                    // Feed the layer-major detection state: this region's
-                    // polygons join its object's layer union, and the region
-                    // itself becomes one unit of contact-detection work.
-                    object_layer_slices
+                    // Feed the layer-major detection state: the object's
+                    // reference footprint on this layer (taken once per
+                    // object and layer) becomes its lower-layer union, and the
+                    // region itself becomes one unit of contact-detection work.
+                    object_layer_footprints
                         .entry((region.object_id.clone(), slice.global_layer_index))
-                        .or_default()
-                        .push(region.polygons.as_slice());
+                        .or_insert_with(|| slice.object_reference_footprint(&region.object_id));
                     // The pre-pass visits regions in exactly this order (flat
                     // map over `slices` × `regions` with the same empty filter).
                     let needs_support = needs_support_by_region[needs_support_index];
@@ -185,24 +187,12 @@ pub fn commit_support_analysis_builtin(
                     // object's whole layer below, unioned once in parallel
                     // (SA-2), and every region of the layer above is diffed
                     // against that same union.
-                    let layer_union_work: Vec<((String, u32), Vec<&[ExPolygon]>)> =
-                        object_layer_slices.into_iter().collect();
+                    let layer_union_work: Vec<((String, u32), Vec<ExPolygon>)> =
+                        object_layer_footprints.into_iter().collect();
                     let object_layer_union: BTreeMap<(String, u32), Vec<ExPolygon>> =
                         layer_union_work
                             .into_par_iter()
-                            .map(|(key, region_slices)| {
-                                let unioned = if region_slices.len() == 1 {
-                                    union_ex(region_slices[0])
-                                } else {
-                                    let total: usize = region_slices.iter().map(|s| s.len()).sum();
-                                    let mut combined = Vec::with_capacity(total);
-                                    for s in region_slices {
-                                        combined.extend_from_slice(s);
-                                    }
-                                    union_ex(&combined)
-                                };
-                                (key, unioned)
-                            })
+                            .map(|(key, footprint)| (key, union_ex(&footprint)))
                             .collect();
 
                     // F-19: sliced support-enforcer / support-blocker modifier volumes.

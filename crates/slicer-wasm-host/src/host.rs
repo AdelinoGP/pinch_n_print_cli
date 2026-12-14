@@ -382,9 +382,6 @@ pub struct InfillOutputBuilderData;
 /// Backing data for a `perimeter-output-builder` resource handle.
 pub struct PerimeterOutputBuilderData;
 
-/// Backing data for a `slice-postprocess-builder` resource handle.
-pub struct SlicePostprocessBuilderData;
-
 /// Backing data for a `gcode-output-builder` resource handle.
 pub struct GcodeOutputBuilderData;
 
@@ -468,26 +465,6 @@ pub struct SupportQueryViewData {
 // ── Bindgen: Per-stage worlds ──────────────────────────────────────────
 
 #[allow(missing_docs)]
-pub mod layer_slice_postprocess {
-    wasmtime::component::bindgen!({
-        path: "../slicer-schema/wit",
-        world: "slicer:layer-slice-postprocess/slice-postprocess-module",
-        imports: {
-            default: trappable,
-        },
-        with: {
-            "slicer:types/geometry": super::layer_perimeters::slicer::types::geometry,
-            "slicer:config/config-types": super::layer_perimeters::slicer::config::config_types,
-            "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
-            "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
-            "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
-        },
-    });
-    pub use self::SlicePostprocessModule as LayerModule;
-}
-
-#[allow(missing_docs)]
 pub mod layer_perimeters {
     wasmtime::component::bindgen!({
         path: "../slicer-schema/wit",
@@ -515,7 +492,6 @@ pub mod layer_perimeters {
             "slicer:ir-handles/ir-handles@1.0.0.perimeter-region-view": super::PerimeterRegionData,
             "slicer:ir-handles/ir-handles@1.0.0.infill-output-builder": super::InfillOutputBuilderData,
             "slicer:ir-handles/ir-handles@1.0.0.perimeter-output-builder": super::PerimeterOutputBuilderData,
-            "slicer:ir-handles/ir-handles@1.0.0.slice-postprocess-builder": super::SlicePostprocessBuilderData,
             "slicer:ir-handles/ir-handles@1.0.0.gcode-output-builder": super::GcodeOutputBuilderData,
             "slicer:ir-handles/ir-handles@1.0.0.layer-collection-builder": super::LayerCollectionBuilderData,
             "slicer:ir-handles/ir-handles@1.0.0.support-output-builder": super::SupportOutputBuilderData,
@@ -749,6 +725,33 @@ pub mod prepass_seam_planning {
     pub use self::SeamPlanningModule as PrepassModule;
 }
 
+/// Shared world for `PrePass::SliceTransform` and `PrePass::SlicePostProcess`
+/// (packet 60, D6): both stage ids instantiate this one binding.
+#[allow(missing_docs)]
+pub mod prepass_slice_postprocess {
+    wasmtime::component::bindgen!({
+        path: "../slicer-schema/wit",
+        world: "slicer:prepass-slice-postprocess/slice-postprocess-module",
+        imports: {
+            default: trappable,
+        },
+        with: {
+            "slicer:types/geometry": super::layer_perimeters::slicer::types::geometry,
+            "slicer:config/config-types": super::layer_perimeters::slicer::config::config_types,
+            "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
+            "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
+            "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
+            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:prepass-types/prepass-types": super::prepass_seam_planning::slicer::prepass_types::prepass_types,
+        },
+    });
+    pub use self::slicer::prepass_slice_postprocess::slice_postprocess_types::{
+        HostSlicePostprocessOutput, HostSlicePostprocessView, PathZUpdate, RegionKey,
+        SlicePostprocessOutput, SlicePostprocessView, SliceRegion,
+    };
+    pub use self::SlicePostprocessModule as PrepassModule;
+}
+
 #[allow(missing_docs)]
 pub mod prepass_support_geometry {
     wasmtime::component::bindgen!({
@@ -804,12 +807,12 @@ pub use layer_perimeters::slicer::types::geometry::{
 pub use layer_perimeters::LayerModule;
 pub use layer_perimeters::LayerModule as LayerPerimetersModule;
 pub use layer_perimeters_postprocess::LayerModule as LayerPerimetersPostprocessModule;
-pub use layer_slice_postprocess::LayerModule as LayerSlicePostprocessModule;
 pub use layer_support::LayerModule as LayerSupportModule;
 pub use layer_support_postprocess::LayerModule as LayerSupportPostprocessModule;
 pub use prepass_layer_planning::PrepassModule as PrepassLayerPlanningModule;
 pub use prepass_mesh_analysis::PrepassModule as PrepassMeshAnalysisModule;
 pub use prepass_seam_planning::PrepassModule as PrepassSeamPlanningModule;
+pub use prepass_slice_postprocess::PrepassModule as PrepassSlicePostprocessModule;
 pub use prepass_support_geometry::PrepassModule as PrepassSupportGeometryModule;
 
 // Keep the shared converter paths available until the per-stage dispatch
@@ -905,6 +908,16 @@ pub struct SeamPlanningOutputData;
 pub struct SeamPlanningViewData {
     /// Active region inputs projected from the committed SliceIR.
     pub regions: Vec<prepass_seam_planning::SeamPlanningRegionInput>,
+}
+/// Table-entry tag for the prepass `slice-postprocess-output` builder.
+///
+/// Calls land on `HostExecutionContext::prepass_slice_*_updates`; this struct
+/// only gives the resource handle a table entry.
+pub struct SlicePostprocessOutputData;
+/// Backing data for the prepass `slice-postprocess-view` resource.
+pub struct SlicePostprocessViewData {
+    /// Every committed region of the whole print, projected from `SliceIR`.
+    pub regions: Vec<prepass_slice_postprocess::SliceRegion>,
 }
 /// Table-entry tag for the `support-geometry-output` builder resource.
 ///
@@ -1407,6 +1420,20 @@ pub struct HostExecutionContext {
     /// Empty for all non-prepass stages.
     pub(crate) seam_plan_entries: Vec<prepass_seam_planning::SeamPlanEntry>,
 
+    /// `set-polygons` calls collected from a `PrePass::SliceTransform` /
+    /// `PrePass::SlicePostProcess` invocation, in call order.
+    pub(crate) prepass_slice_polygon_updates: Vec<(
+        prepass_slice_postprocess::RegionKey,
+        Vec<prepass_slice_postprocess::slicer::types::geometry::ExPolygon>,
+    )>,
+    /// `set-uncompensated-polygons` calls, in call order.
+    pub(crate) prepass_slice_uncompensated_updates: Vec<(
+        prepass_slice_postprocess::RegionKey,
+        Vec<prepass_slice_postprocess::slicer::types::geometry::ExPolygon>,
+    )>,
+    /// `set-path-z` calls, in call order.
+    pub(crate) prepass_slice_path_z_updates: Vec<prepass_slice_postprocess::PathZUpdate>,
+
     /// Support-plan entries collected during a prepass
     /// `run-support-geometry` invocation. Stored as raw
     /// `prepass_support_geometry::SupportPlanEntry` records so the harvest helper can convert
@@ -1671,6 +1698,9 @@ impl HostExecutionContextBuilder {
             mesh_analysis_annotations: Vec::new(),
             mesh_analysis_surface_groups: Vec::new(),
             seam_plan_entries: Vec::new(),
+            prepass_slice_polygon_updates: Vec::new(),
+            prepass_slice_uncompensated_updates: Vec::new(),
+            prepass_slice_path_z_updates: Vec::new(),
             support_plan_entries: Vec::new(),
             config_fields_per_region: HashMap::new(),
             indexed_delivery: false,
@@ -2248,13 +2278,6 @@ impl HostExecutionContext {
         self.host_get_ordered_entities_call_count
     }
 
-    /// Push a slice-postprocess-builder resource and return its handle.
-    pub fn push_slice_postprocess_builder(
-        &mut self,
-    ) -> wasmtime::Result<Resource<SlicePostprocessBuilderData>> {
-        Ok(self.table.push(SlicePostprocessBuilderData)?)
-    }
-
     /// Push a paint-region-layer-view resource and return its handle.
     pub fn push_paint_region_layer_view(
         &mut self,
@@ -2307,6 +2330,25 @@ impl HostExecutionContext {
         &mut self,
         data: SeamPlanningViewData,
     ) -> wasmtime::Result<Resource<prepass_seam_planning::SeamPlanningView>> {
+        let rep = self.table.push(data)?;
+        Ok(Resource::new_own(rep.rep()))
+    }
+
+    /// Push a prepass `slice-postprocess-output` builder resource. Guest
+    /// `set-*` calls land on the `prepass_slice_*_updates` fields.
+    pub fn push_prepass_slice_postprocess_output(
+        &mut self,
+    ) -> wasmtime::Result<Resource<prepass_slice_postprocess::SlicePostprocessOutput>> {
+        let rep = self.table.push(SlicePostprocessOutputData)?;
+        Ok(Resource::new_own(rep.rep()))
+    }
+
+    /// Push a prepass `slice-postprocess-view` resource holding the
+    /// whole-print committed `SliceIR` projection.
+    pub fn push_prepass_slice_postprocess_view(
+        &mut self,
+        data: SlicePostprocessViewData,
+    ) -> wasmtime::Result<Resource<prepass_slice_postprocess::SlicePostprocessView>> {
         let rep = self.table.push(data)?;
         Ok(Resource::new_own(rep.rep()))
     }
@@ -4320,48 +4362,6 @@ impl ir::HostPerimeterOutputBuilder for HostExecutionContext {
     }
 }
 
-impl ir::HostSlicePostprocessBuilder for HostExecutionContext {
-    fn set_polygons(
-        &mut self,
-        _self_: Resource<SlicePostprocessBuilderData>,
-        region: RegionKey,
-        polys: Vec<ExPolygon>,
-    ) -> wasmtime::Result<Result<(), String>> {
-        self.slice_postprocess_output
-            .polygon_updates
-            .push((region, polys));
-        Ok(Ok(()))
-    }
-    fn set_path_z(
-        &mut self,
-        _self_: Resource<SlicePostprocessBuilderData>,
-        region: RegionKey,
-        path_idx: u32,
-        vertex_idx: u32,
-        z: f32,
-    ) -> wasmtime::Result<Result<(), String>> {
-        self.slice_postprocess_output
-            .path_z_updates
-            .push((region, path_idx, vertex_idx, z));
-        Ok(Ok(()))
-    }
-    fn set_segment_annotations(
-        &mut self,
-        _self_: Resource<SlicePostprocessBuilderData>,
-        region: RegionKey,
-        annotations: Vec<SegmentAnnotationsEntry>,
-    ) -> wasmtime::Result<Result<(), String>> {
-        self.slice_postprocess_output
-            .segment_annotations_updates
-            .push((region, annotations));
-        Ok(Ok(()))
-    }
-    fn drop(&mut self, rep: Resource<SlicePostprocessBuilderData>) -> wasmtime::Result<()> {
-        self.table.delete(rep)?;
-        Ok(())
-    }
-}
-
 impl ir::HostGcodeOutputBuilder for HostExecutionContext {
     fn push_move(
         &mut self,
@@ -5017,7 +5017,83 @@ mod prepass_impls {
     use super::prepass_layer_planning as plp;
     use super::prepass_mesh_analysis as pma;
     use super::prepass_seam_planning as psp;
+    use super::prepass_slice_postprocess as pspp;
     use super::prepass_support_geometry as psg;
+
+    /// Cheap identity check shared by every `slice-postprocess-output`
+    /// call. The messages are the SDK's, so the native leg's
+    /// `check_prepass_slice_postprocess_output` reports the same text.
+    fn check_slice_postprocess_key(key: &pspp::RegionKey) -> Option<String> {
+        key.object_id.is_empty().then(|| {
+            String::from(slicer_sdk::paint_wire::SLICE_POSTPROCESS_EMPTY_OBJECT_ID_MESSAGE)
+        })
+    }
+
+    impl pspp::HostSlicePostprocessOutput for HostExecutionContext {
+        fn set_polygons(
+            &mut self,
+            _handle: Resource<pspp::SlicePostprocessOutput>,
+            key: pspp::RegionKey,
+            polygons: Vec<pspp::slicer::types::geometry::ExPolygon>,
+        ) -> wasmtime::Result<Result<(), String>> {
+            if let Some(reason) = check_slice_postprocess_key(&key) {
+                return Ok(Err(reason));
+            }
+            self.prepass_slice_polygon_updates.push((key, polygons));
+            Ok(Ok(()))
+        }
+        fn set_uncompensated_polygons(
+            &mut self,
+            _handle: Resource<pspp::SlicePostprocessOutput>,
+            key: pspp::RegionKey,
+            polygons: Vec<pspp::slicer::types::geometry::ExPolygon>,
+        ) -> wasmtime::Result<Result<(), String>> {
+            if let Some(reason) = check_slice_postprocess_key(&key) {
+                return Ok(Err(reason));
+            }
+            self.prepass_slice_uncompensated_updates
+                .push((key, polygons));
+            Ok(Ok(()))
+        }
+        fn set_path_z(
+            &mut self,
+            _handle: Resource<pspp::SlicePostprocessOutput>,
+            update: pspp::PathZUpdate,
+        ) -> wasmtime::Result<Result<(), String>> {
+            if let Some(reason) = check_slice_postprocess_key(&update.key) {
+                return Ok(Err(reason));
+            }
+            if !update.z.is_finite() {
+                return Ok(Err(String::from(
+                    slicer_sdk::paint_wire::SLICE_POSTPROCESS_NON_FINITE_Z_MESSAGE,
+                )));
+            }
+            self.prepass_slice_path_z_updates.push(update);
+            Ok(Ok(()))
+        }
+        fn drop(&mut self, rep: Resource<pspp::SlicePostprocessOutput>) -> wasmtime::Result<()> {
+            let typed: Resource<SlicePostprocessOutputData> = Resource::new_own(rep.rep());
+            self.table.delete(typed)?;
+            Ok(())
+        }
+    }
+
+    impl pspp::HostSlicePostprocessView for HostExecutionContext {
+        fn regions(
+            &mut self,
+            self_: Resource<pspp::SlicePostprocessView>,
+        ) -> wasmtime::Result<Vec<pspp::SliceRegion>> {
+            self.runtime_reads.push(String::from("SliceIR"));
+            let typed: Resource<SlicePostprocessViewData> = Resource::new_own(self_.rep());
+            Ok(self.table.get(&typed)?.regions.clone())
+        }
+
+        fn drop(&mut self, rep: Resource<pspp::SlicePostprocessView>) -> wasmtime::Result<()> {
+            let typed: Resource<SlicePostprocessViewData> = Resource::new_own(rep.rep());
+            self.table.delete(typed)?;
+            Ok(())
+        }
+    }
 
     impl pma::HostMeshAnalysisOutput for HostExecutionContext {
         fn push_facet_annotation(

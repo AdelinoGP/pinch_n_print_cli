@@ -156,7 +156,7 @@ fn cross_stage_requires_modules_do_not_create_intra_stage_edges() {
 
 #[test]
 fn modules_without_dependencies_remain_as_isolated_nodes() {
-    let stage = String::from("Layer::SlicePostProcess");
+    let stage = String::from("PrePass::SliceTransform");
     let modules = vec![
         loaded_module(
             "com.example.annotator",

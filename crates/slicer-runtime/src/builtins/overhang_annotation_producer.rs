@@ -8,9 +8,10 @@
 //! # Overhang from slices (not a second mesh pass)
 //!
 //! This stage runs **after** `PrePass::Slice` and derives each object's
-//! per-layer footprints from the committed `SliceIR` region polygons, then
+//! per-layer reference footprints (`SliceIR::object_reference_footprint`) from
+//! the committed `SliceIR`, then
 //! diffs consecutive layers — matching OrcaSlicer's `detect_overhangs_for_lift`
-//! (`PrintObject.cpp:880-908`), which diffs consecutive `lslices`. There is no
+//! (`PrintObject.cpp`), which diffs consecutive `lslices`. There is no
 //! second mesh-slicing pass here; the object meshes are sliced exactly once,
 //! in `PrePass::Slice`.
 //!
@@ -136,22 +137,23 @@ pub fn commit_overhang_annotation_builtin(
     let mut overhang_areas: HashMap<String, HashMap<u32, Vec<ExPolygon>>> = HashMap::new();
     let mut prev_layer_boundaries: HashMap<String, HashMap<u32, Vec<ExPolygon>>> = HashMap::new();
     for object in &mesh.objects {
-        // This object's per-layer footprint, in plan order: the concatenated
-        // region polygons it owns in each committed `SliceIR` (empty where the
-        // object is not active). `difference_ex` unions the subject internally,
-        // so overlapping sibling regions need no explicit pre-union. Keyed by
-        // each slice's `global_layer_index` — the same key the WIT marshal uses
-        // to hand overhang anchors to layer-tier modules.
+        // This object's per-layer reference footprint, in plan order:
+        // `SliceIR::object_reference_footprint`, canonical `layer->lslices`
+        // (`PrintObject::detect_overhangs_for_lift` diffs `lslices` against the
+        // lower layer's `lslices`). On an elephant-foot-compensated layer that
+        // is the un-compensated outline, else the concatenated region polygons
+        // (packet 60, D8); empty where the object is not active.
+        // `difference_ex` unions the subject internally, so overlapping
+        // sibling regions need no explicit pre-union. Keyed by each slice's
+        // `global_layer_index` — the same key the WIT marshal uses to hand
+        // overhang anchors to layer-tier modules.
         let layer_footprints: Vec<(u32, Vec<ExPolygon>)> = slice_ir
             .iter()
             .map(|slice| {
-                let footprint: Vec<ExPolygon> = slice
-                    .regions
-                    .iter()
-                    .filter(|region| region.object_id == object.id)
-                    .flat_map(|region| region.polygons.iter().cloned())
-                    .collect();
-                (slice.global_layer_index, footprint)
+                (
+                    slice.global_layer_index,
+                    slice.object_reference_footprint(&object.id),
+                )
             })
             .collect();
 

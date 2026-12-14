@@ -49,13 +49,11 @@ const WASM_MARKER: &str = "PREPARATION-LIFECYCLE-WASM";
 // coverage. Each expansion is a distinct, single-stage module.
 mod compile_shapes {
     use slicer_ir::{ConfigView, InfillRegion};
-    use slicer_sdk::builders::SlicePostprocessBuilder;
     use slicer_sdk::builders::{InfillOutputBuilder, PerimeterOutputBuilder, SupportOutputBuilder};
     use slicer_sdk::error::ModuleError;
     use slicer_sdk::preparation::{LayerPreparation, PreparedPlanOutput, PrintPreparationInput};
     use slicer_sdk::traits::LayerModule;
     use slicer_sdk::views::{PerimeterRegionView, SliceRegionView};
-    use slicer_sdk::PaintRegionLayerView;
 
     macro_rules! pair {
         ($prepared:ident, $plain:ident, $method:ident, $($arg:ident: $ty:ty),*) => {
@@ -76,9 +74,6 @@ mod compile_shapes {
             }
         };
     }
-    pair!(SlicePrepared, SlicePlain, run_slice_postprocess,
-        _index: u32, _regions: &[SliceRegionView], _paint: &PaintRegionLayerView,
-        _out: &mut SlicePostprocessBuilder, _config: &ConfigView);
     pair!(WallPrepared, WallPlain, run_wall_postprocess,
         _index: u32, _regions: &[PerimeterRegionView],
         _out: &mut PerimeterOutputBuilder, _config: &ConfigView);
@@ -91,20 +86,17 @@ mod compile_shapes {
 
     pub fn stages() -> std::collections::BTreeSet<&'static str> {
         let prepared = [
-            SlicePrepared::__slicer_stage_name(),
             WallPrepared::__slicer_stage_name(),
             InfillPrepared::__slicer_stage_name(),
             SupportPrepared::__slicer_stage_name(),
         ];
         let plain = [
-            SlicePlain::__slicer_stage_name(),
             WallPlain::__slicer_stage_name(),
             InfillPlain::__slicer_stage_name(),
             SupportPlain::__slicer_stage_name(),
         ];
         // These typed values force the prepared native sidecars to compile too.
         let entries = [
-            SlicePrepared::__slicer_prepared_native_entry(),
             WallPrepared::__slicer_prepared_native_entry(),
             InfillPrepared::__slicer_prepared_native_entry(),
             SupportPrepared::__slicer_prepared_native_entry(),

@@ -91,17 +91,6 @@ pub struct StageSpec {
 pub const STAGES: &[StageSpec] = &[
     // ── Layer tier (TIER_LAYER) ───────────────────────────────────────
     StageSpec {
-        method: "run_slice_postprocess",
-        stage_id: "Layer::SlicePostProcess",
-        wit_export: "run",
-        tier_id: TIER_LAYER,
-        trait_name: "LayerModule",
-        wit_dir: "layer-slice-postprocess",
-        wit_package: "slicer:layer-slice-postprocess@1.0.0",
-        wit_interface: "slice-postprocess",
-        wit_world: "slice-postprocess-module",
-    },
-    StageSpec {
         method: "run_perimeters",
         stage_id: "Layer::Perimeters",
         wit_export: "run",
@@ -234,6 +223,30 @@ pub const STAGES: &[StageSpec] = &[
         wit_package: "slicer:prepass-seam-planning@1.0.0",
         wit_interface: "seam-planning",
         wit_world: "seam-planning-module",
+    },
+    // Both slice-mutator stages share one WIT package/world/interface; the
+    // manifest `stage` field selects placement (ADR-0077, packet 60).
+    StageSpec {
+        method: "run_slice_transform",
+        stage_id: "PrePass::SliceTransform",
+        wit_export: "run",
+        tier_id: TIER_PREPASS,
+        trait_name: "PrepassModule",
+        wit_dir: "prepass-slice-postprocess",
+        wit_package: "slicer:prepass-slice-postprocess@1.0.0",
+        wit_interface: "slice-postprocess",
+        wit_world: "slice-postprocess-module",
+    },
+    StageSpec {
+        method: "run_prepass_slice_postprocess",
+        stage_id: "PrePass::SlicePostProcess",
+        wit_export: "run",
+        tier_id: TIER_PREPASS,
+        trait_name: "PrepassModule",
+        wit_dir: "prepass-slice-postprocess",
+        wit_package: "slicer:prepass-slice-postprocess@1.0.0",
+        wit_interface: "slice-postprocess",
+        wit_world: "slice-postprocess-module",
     },
     StageSpec {
         method: "run_support_geometry",
@@ -542,8 +555,9 @@ pub const VALID_STAGES: &[&str] = &[
     "PrePass::LayerPlanning",
     "PrePass::PaintSegmentation",
     "PrePass::SeamPlanning",
+    "PrePass::SliceTransform",
+    "PrePass::SlicePostProcess",
     "PrePass::SupportGeometry",
-    "Layer::SlicePostProcess",
     "Layer::Perimeters",
     "Layer::PerimetersPostProcess",
     "Layer::Infill",
@@ -593,7 +607,7 @@ pub const RECOGNIZED_CLAIMS: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::path::Path;
 
     /// Assert that `values` is nonempty and pairwise distinct.
@@ -625,26 +639,58 @@ mod tests {
             .filter(|s| !s.wit_package.is_empty())
             .collect();
         assert!(!wit_backed.is_empty(), "no WIT-backed rows in STAGES");
-        let column = |get: fn(&StageSpec) -> &'static str| -> Vec<&'static str> {
-            wit_backed.iter().map(|s| get(s)).collect()
-        };
 
-        // Uniqueness.
+        // Uniqueness. The two PrePass slice-mutator rows intentionally share
+        // one WIT package/world/interface/qualified export (packet 60, D6);
+        // every other pair of rows must differ in each column.
+        const SHARED_SLICE_STAGES: [&str; 2] =
+            ["PrePass::SliceTransform", "PrePass::SlicePostProcess"];
+        let assert_distinct_allowing_shared_pair =
+            |column: &str, values: Vec<(String, &'static str)>| {
+                let mut by_value: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+                for (value, stage_id) in values.iter() {
+                    by_value.entry(value.as_str()).or_default().push(*stage_id);
+                }
+                for (value, stage_ids) in by_value {
+                    if stage_ids.len() > 1 {
+                        assert!(
+                            stage_ids
+                                .iter()
+                                .all(|id| SHARED_SLICE_STAGES.contains(id)),
+                            "`{column}` value `{value}` repeats across non-shared rows: {stage_ids:?}"
+                        );
+                    }
+                }
+            };
         let stage_ids: Vec<&str> = STAGES.iter().map(|s| s.stage_id).collect();
         assert_distinct("stage_id", &stage_ids);
         let methods: Vec<&str> = STAGES.iter().map(|s| s.method).collect();
         assert_distinct("method", &methods);
-        assert_distinct("wit_dir", &column(|s| s.wit_dir));
-        assert_distinct("wit_package", &column(|s| s.wit_package));
-        assert_distinct("wit_world", &column(|s| s.wit_world));
-        let qualified: Vec<String> = wit_backed
+        for (column, get) in [
+            (
+                "wit_dir",
+                (|s: &StageSpec| s.wit_dir) as fn(&StageSpec) -> &'static str,
+            ),
+            ("wit_package", |s: &StageSpec| s.wit_package),
+            ("wit_world", |s: &StageSpec| s.wit_world),
+        ] {
+            assert_distinct_allowing_shared_pair(
+                column,
+                wit_backed
+                    .iter()
+                    .map(|s| (get(s).to_string(), s.stage_id))
+                    .collect(),
+            );
+        }
+        let qualified: Vec<(String, &'static str)> = wit_backed
             .iter()
             .map(|s| {
-                qualified_export_for_stage_id(s.stage_id)
-                    .unwrap_or_else(|| panic!("no qualified export for {}", s.stage_id))
+                let export = qualified_export_for_stage_id(s.stage_id)
+                    .unwrap_or_else(|| panic!("no qualified export for {}", s.stage_id));
+                (export, s.stage_id)
             })
             .collect();
-        assert_distinct("qualified export", &qualified);
+        assert_distinct_allowing_shared_pair("qualified export", qualified);
 
         // Every tier is covered, and no row names a tier outside the four.
         let tiers = [TIER_LAYER, TIER_PREPASS, TIER_FINALIZATION, TIER_POSTPASS];

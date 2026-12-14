@@ -382,7 +382,6 @@ fn stage_fn_signature(stage: &str) -> &'static str {
         "Layer::Perimeters" => "fn run_perimeters(\n        &self,\n        _layer_index: u32,\n        _regions: &[SliceRegionView],\n        _paint: &PaintRegionLayerView,\n        _output: &mut PerimeterOutputBuilder,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
         "Layer::PerimetersPostProcess" => "fn run_wall_postprocess(\n        &self,\n        _layer_index: u32,\n        _regions: &[PerimeterRegionView],\n        _output: &mut PerimeterOutputBuilder,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
         "Layer::InfillPostProcess" => "fn run_infill_postprocess(\n        &self,\n        _layer_index: u32,\n        _regions: &[PerimeterRegionView],\n        _prior_infill: &[InfillRegion],\n        _output: &mut InfillOutputBuilder,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
-        "Layer::SlicePostProcess" => "fn run_slice_postprocess(\n        &self,\n        _layer_index: u32,\n        _regions: &[SliceRegionView],\n        _paint: &PaintRegionLayerView,\n        _output: &mut SlicePostprocessBuilder,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
         "Layer::Support" => "fn run_support(\n        &self,\n        _layer_index: u32,\n        _regions: &[SliceRegionView],\n        _paint: &PaintRegionLayerView,\n        _output: &mut SupportOutputBuilder,\n        _collection: &mut LayerCollectionBuilder,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
         "Layer::SupportPostProcess" => "fn run_support_postprocess(\n        &self,\n        _layer_index: u32,\n        _regions: &[SliceRegionView],\n        _output: &mut SupportOutputBuilder,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
         "Layer::PathOptimization" => "fn run_path_optimization(\n        &self,\n        _layer_index: u32,\n        _regions: &[PerimeterRegionView],\n        _output: &mut GcodeOutputBuilder,\n        _collection: &mut LayerCollectionBuilder,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
@@ -390,6 +389,8 @@ fn stage_fn_signature(stage: &str) -> &'static str {
         "PrePass::LayerPlanning" => "fn run_layer_planning(\n        &self,\n        _objects: &[slicer_sdk::traits::LayerPlanningObject],\n        _output: &mut LayerPlanOutput,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
         "PrePass::PaintSegmentation" => "fn run_paint_segmentation(\n        &self,\n        _objects: &[PaintSegmentationObjectView],\n        _output: &mut PaintSegmentationOutput,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
         "PrePass::SeamPlanning" => "fn run_seam_planning(\n        &self,\n        _objects: &[MeshObjectView],\n        _layer_plan: &LayerPlanView,\n        _output: &mut SeamPlanningOutput,\n        _config: &ConfigView,\n        _region_input: &SeamPlanningView,\n    ) -> Result<(), ModuleError>",
+        "PrePass::SliceTransform" => "fn run_slice_transform(\n        &self,\n        _objects: &[MeshObjectView],\n        _layer_plan: &LayerPlanView,\n        _output: &mut SlicePostProcessOutput,\n        _config: &ConfigView,\n        _regions: &SlicePostProcessView,\n    ) -> Result<(), ModuleError>",
+        "PrePass::SlicePostProcess" => "fn run_prepass_slice_postprocess(\n        &self,\n        _objects: &[MeshObjectView],\n        _layer_plan: &LayerPlanView,\n        _output: &mut SlicePostProcessOutput,\n        _config: &ConfigView,\n        _regions: &SlicePostProcessView,\n    ) -> Result<(), ModuleError>",
         "PrePass::SupportGeometry" => "fn run_support_geometry(\n        &self,\n        _objects: &[MeshObjectView],\n        _layer_plan: &LayerPlanView,\n        _region_segmentation: &RegionSegmentationView,\n        _support_geometry: &SupportGeometryView,\n        _output: &mut SupportGeometryOutput,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
         "PostPass::LayerFinalization" => "fn run_finalization(\n        &self,\n        _layers: &[LayerCollectionView],\n        _output: &mut FinalizationOutputBuilder,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
         "PostPass::GCodePostProcess" => "fn run_gcode_postprocess(\n        &self,\n        _commands: &[GcodeCommand],\n        _output: &mut GcodeOutputBuilder,\n        _config: &ConfigView,\n    ) -> Result<(), ModuleError>",
@@ -623,7 +624,6 @@ mod tests {
             ("Layer::Perimeters", "LayerModule"),
             ("Layer::PerimetersPostProcess", "LayerModule"),
             ("Layer::InfillPostProcess", "LayerModule"),
-            ("Layer::SlicePostProcess", "LayerModule"),
             ("Layer::Support", "LayerModule"),
             ("Layer::SupportPostProcess", "LayerModule"),
             ("Layer::PathOptimization", "LayerModule"),
@@ -756,8 +756,8 @@ mod tests {
             checked += 1;
         }
         assert_eq!(
-            checked, 16,
-            "all 16 WASM-dispatched stages must be covered; a drop here means \
+            checked, 17,
+            "all 17 WASM-dispatched stages must be covered; a drop here means \
              the loop stopped exercising stages rather than the scaffold \
              getting better",
         );

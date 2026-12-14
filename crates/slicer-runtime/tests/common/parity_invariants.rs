@@ -910,6 +910,7 @@ fn prepass_variant_name(output: &PrepassStageOutput) -> &'static str {
         PrepassStageOutput::RegionMap(_) => "RegionMap",
         PrepassStageOutput::SupportGeometry(_) => "SupportGeometry",
         PrepassStageOutput::MeshAnalysisAuxiliary(_) => "MeshAnalysisAuxiliary",
+        PrepassStageOutput::SlicePostProcess { .. } => "SlicePostProcess",
     }
 }
 

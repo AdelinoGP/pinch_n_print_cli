@@ -112,7 +112,6 @@ fn verify_artifact(artifact: &std::path::Path, prepared: bool) -> (bool, String)
 
 fn shape_parameters(method: &str) -> &'static str {
     match method {
-        "run_slice_postprocess" => "_layer: u32, _regions: &[SliceRegionView], _paint: &PaintRegionLayerView, _output: &mut SlicePostprocessBuilder, _config: &slicer_ir::ConfigView",
         "run_perimeters" => "_layer: u32, _regions: &[SliceRegionView], _paint: &PaintRegionLayerView, _output: &mut PerimeterOutputBuilder, _config: &slicer_ir::ConfigView",
         "run_wall_postprocess" => "_layer: u32, _regions: &[PerimeterRegionView], _output: &mut PerimeterOutputBuilder, _config: &slicer_ir::ConfigView",
         "run_infill" => "_layer: u32, _regions: &[SliceRegionView], _paint: &PaintRegionLayerView, _output: &mut InfillOutputBuilder, _config: &slicer_ir::ConfigView",

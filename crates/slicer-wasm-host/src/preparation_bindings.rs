@@ -22,25 +22,6 @@ pub mod perimeters {
     });
 }
 
-/// Composed slice postprocessing binding.
-pub mod slice_postprocess {
-    wasmtime::component::bindgen!({
-        path: "../slicer-schema/wit",
-        world: "slicer:layer-preparation/prepared-slice-postprocess-module",
-        imports: { default: trappable, },
-        with: {
-            "slicer:types/geometry": crate::host::layer_perimeters::slicer::types::geometry,
-            "slicer:config/config-types": crate::host::layer_perimeters::slicer::config::config_types,
-            "slicer:common/host-services": crate::host::layer_perimeters::slicer::common::host_services,
-            "slicer:common/profiling": crate::host::layer_perimeters::slicer::common::profiling,
-            "slicer:common/module-errors": crate::host::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": crate::host::layer_perimeters::slicer::ir_handles::ir_handles,
-            "slicer:layer-preparation/preparation-types@1.0.0": super::perimeters::slicer::layer_preparation::preparation_types,
-            "slicer:layer-preparation/plan-access@1.0.0": super::perimeters::slicer::layer_preparation::plan_access,
-        },
-    });
-}
-
 /// Composed perimeter postprocessing binding.
 pub mod perimeters_postprocess {
     wasmtime::component::bindgen!({
@@ -843,9 +824,6 @@ mod tests {
         for stage in &expected {
             // Each arm names a generated concrete type; removing its binding breaks compilation.
             let compiled = match stage.wit_world {
-                "slice-postprocess-module" => {
-                    std::any::type_name::<slice_postprocess::PreparedSlicePostprocessModule>()
-                }
                 "perimeters-module" => {
                     std::any::type_name::<perimeters::PreparedPerimetersModule>()
                 }

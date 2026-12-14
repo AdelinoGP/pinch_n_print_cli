@@ -84,62 +84,74 @@ the authoritative normalized form).
 
 #### PrePass Stage Order
 
-Ten `PrePass::*` stages are declared in the following scheduler order. The retired
+Twelve `PrePass::*` stages are declared in the following scheduler order. The retired
 `PrePass::MeshSegmentation` is not among them: `split_triangle_strokes` in
 `crates/slicer-model-io/src/loader.rs` already normalizes sub-facet paint
-strokes at load time. `SeamPlanning` and `SupportGeometry`'s guest half run only when a
-corresponding module is loaded; the rest always run.
+strokes at load time. Module-targetable stages run when a corresponding module
+is loaded (`PrePass::LayerPlanning`, `PrePass::SliceTransform`,
+`PrePass::SeamPlanning`, `PrePass::SlicePostProcess`, and the guest half of
+`PrePass::SupportGeometry`); the host built-ins always run.
 
 ```text
 1. PrePass::MeshAnalysis
 2. PrePass::LayerPlanning
-3. PrePass::SeamPlanning         (guest; runs when a seam-planner module is loaded)
-4. PrePass::PaintSegmentation    (host-built-in; validated here, executes after ShellClassification — reads the annotated SliceIR, writes via replace_slice_ir)
-5. PrePass::RegionMapping        (host-built-in; cross-product variant expansion)
-6. PrePass::Slice                (host-built-in; produces SliceIR)
-7. PrePass::OverhangAnnotation   (host-built-in; runs AFTER Slice — derives overhang from the committed SliceIR)
-8. PrePass::ShellClassification  (host-built-in; annotates the committed SliceIR)
+3. PrePass::RegionMapping        (host-built-in; cross-product variant expansion)
+4. PrePass::Slice                (host-built-in; produces SliceIR)
+5. PrePass::SliceTransform        (module; whole-print slice mutations before analysis)
+6. PrePass::OverhangAnnotation   (host-built-in; runs AFTER Slice — derives overhang from the committed SliceIR)
+7. PrePass::ShellClassification  (host-built-in; annotates the committed SliceIR)
+8. PrePass::PaintSegmentation    (host-built-in; splits the annotated SliceIR into variant chains)
 9. PrePass::SupportAnalysis      (host-built-in; shared host-owned support analysis)
 10. PrePass::SupportGeometry      (host-built-in always runs; guest optional)
+11. PrePass::SeamPlanning         (guest; runs when a seam-planner module is loaded)
+12. PrePass::SlicePostProcess     (module; post-segmentation slice mutations, last in PrePass)
 ```
 
 **Operational order:** `STAGE_ORDER` is the scheduler's validation and
-plan-grouping order. The runtime splits prepass execution around host-built-in
+plan-grouping order, and the runtime driver's `on_stage_start` stream matches
+its `PrePass::` prefix. The runtime splits prepass execution around host-built-in
 prerequisites: it runs stages that do not require `RegionMapIR`, commits region
-mapping, slices the whole print, runs the dependent host built-ins, and then
-dispatches late stages such as seam planning. This is why the declared list is
-not a literal call trace. Lightning planning is selected module preparation,
-not a host PrePass stage.
+mapping, slices the whole print, runs `PrePass::SliceTransform` against the
+just-sliced geometry, then the dependent host built-ins, the late stages such as
+seam planning, and `PrePass::SlicePostProcess` last. Lightning planning is
+selected module preparation, not a host PrePass stage.
 
 **Note (packet 178):** `PrePass::SeamPlanning` requires `SliceIR` and
 `RegionMap` as prerequisites; the scheduler still routes it before `Layer::*`
 dispatch but only after those products are committed.
 
-Stages 1–2 are the classic mesh-analysis and layer-planning pipeline.
-`PrePass::SeamPlanning` (stage 3) is a guest stage claimed by
-`seam-planner-default`. `PrePass::RegionMapping` (stage 5) performs
-
-`PrePass::SeamPlanning` reads per-region `SliceIR` polygons via `SeamPlanningView` to compute the active-region `SeamPlanIR`.
-
-`SeamPlanningView` records are projected deterministically in ascending
+`PrePass::SeamPlanning` reads per-region `SliceIR` polygons via `SeamPlanningView`
+to compute the active-region `SeamPlanIR`. `SeamPlanningView` records are
+projected deterministically in ascending
 `(global_layer_index, object_id, region_id, variant_chain)` order — the full
 `RegionKey` order, `variant_chain` last — and map iteration must not determine
 seam-plan order: no map iteration may choose which record the planner sees
 first (packet 178). Exactly one `SeamPlanIR.entries` record is produced per
 active `(global_layer_index, object_id, region_id, variant_chain)` key.
 
-cross-product expansion: each `(layer, object, active_region)` is split into one
-`RegionPlan` per canonical **variant chain** (see §"Variant-Chain Region
-Splitting" below). `PrePass::Slice` (stage 6) then produces `SliceIR`.
-`PrePass::OverhangAnnotation` (stage 7) runs **after Slice** and populates
-per-layer quartile band polygons into `SurfaceClassificationIR` by diffing
-consecutive-layer `SliceIR` footprints (OrcaSlicer's `detect_overhangs_for_lift`
-shape) — never re-slicing the mesh — so Tier 2 consumers can read pre-classified
-overhang data without cross-layer access. `PrePass::ShellClassification`
-(stage 8) refines the freshly committed `SliceIR` with shell indices and
-polygon-precise top/bottom solid fill. `PrePass::PaintSegmentation` (stage 4
-in validation order)
-executes after ShellClassification — it needs the annotated `SliceIR` — and writes
+`PrePass::LayerPlanning` and `PrePass::RegionMapping` produce the layer plan and
+variant chains; `PrePass::Slice` (stage 4) produces `SliceIR`.
+`PrePass::SliceTransform` (stage 5) is a whole-print module seam that runs
+immediately after Slice and before every analysis consumer, so a module on it
+mutates the polygons that overhang, shell, paint, support and seam analysis
+read. Its commit replaces the updated regions' polygons and synchronizes
+`infill_areas` for exactly those regions (`apply_slice_mutator_output` in
+`crates/slicer-runtime/src/slice_postprocess_commit.rs`). Several modules may run
+on the stage: the scheduler exempts mutual `SliceIR` read-modify-write pairs
+from synthetic `IrWriteRead` edges and orders them by the manifest soft hints
+(`compatibility.after` / `compatibility.before`) and the
+`(module.priority, module id)` tie-break (`stage_allows_shared_path_chain` in
+`crates/slicer-scheduler/src/dag.rs`).
+
+`PrePass::OverhangAnnotation` (stage 6) runs **after Slice and SliceTransform**
+and populates per-layer quartile band polygons into `SurfaceClassificationIR`
+by diffing consecutive-layer `SliceIR` footprints (OrcaSlicer's
+`detect_overhangs_for_lift` (`PrintObject.cpp`) shape) — never re-slicing the mesh — so Tier 2
+consumers can read pre-classified overhang data without cross-layer access.
+`PrePass::ShellClassification` (stage 7) refines the transformed `SliceIR` with
+shell indices and polygon-precise top/bottom solid fill.
+`PrePass::PaintSegmentation` (stage 8 in scheduler order) executes after
+ShellClassification — it needs the annotated `SliceIR` — and writes
 per-variant polygons back via `replace_slice_ir`. `PaintRegionIR` is deleted.
 Seam paint is delivery-only: it does not participate in MMU or cell
 decomposition. Seam-only inputs must still pass through the annotation writer
@@ -153,10 +165,21 @@ after analysis so it can consume the fully-split, colour-resolved `SliceIR`.
 There is no obsolete grid-MST fallback in this chain: a missing or declined
 family plan remains degraded rather than silently generating fallback filler.
 
-Bridge classification runs in `PrePass::Slice`:
-`classify_unsupported_bridge_areas` applies canonical `detect_surfaces_type`'s
-whole-set rule (`opening_ex(diff(current_raw, safety_offset(previous_raw)),
-0.1 x external_perimeter_width)`) per region. Missing layers clear candidates;
+`PrePass::SlicePostProcess` (stage 12) is the second whole-print module seam. It
+runs after `PrePass::PaintSegmentation`, `PrePass::SupportAnalysis`,
+`PrePass::SupportGeometry` and `PrePass::SeamPlanning`, immediately before
+Tier 2, so only Tier-2 consumers see its changes. Its commit
+(`apply_slice_mutator_output` with the `SlicePostProcess` stage semantics)
+re-clips each updated region's `top_solid_fill`, `bottom_solid_fill`,
+`bridge_areas` and `internal_solid_fill` from the pre-commit per-object layer
+union onto the new polygons, then synchronizes `infill_areas`; untouched
+regions stay byte-identical.
+
+Bridge classification runs in `PrePass::ShellClassification`:
+`classify_unsupported_bridge_areas` applies canonical `detect_surfaces_type`
+(`PrintObject.cpp`)'s whole-set rule (`opening_ex(diff(current_raw, safety_offset(previous_raw)),
+0.1 x external_perimeter_width)`) per region, against the committed slices after
+`PrePass::SliceTransform`. Missing layers clear candidates;
 an existing empty layer leaves the whole cross-section unsupported.
 `ShellClassification` consumes the classified bridge areas plus previous-layer
 contours and writes `bridge_orientation_deg`; empty classified areas leave the
@@ -191,6 +214,37 @@ PrePass::LayerPlanning
            Assign non-planar shells to surface groups.
            Align mixed-height objects on sync planes (catch-up rows only
            where an object misses one; see "Catch-Up Layer Semantics").
+
+PrePass::SliceTransform  [module-targetable; shared WIT package slicer:prepass-slice-postprocess@1.0.0]
+  Input:  SliceIR (committed by PrePass::Slice)
+          LayerPlanIR + RegionMapIR
+          MeshObjectView + config
+  Output: SliceIR (per-region polygon replacements, optional un-compensated footprint)
+  Purpose: Whole-print pre-analysis slice mutations — conical overhangs, XY and
+           elephant-foot compensation, polyhole conversion, pre-analysis community
+           transforms. Runs immediately after PrePass::Slice and before
+           OverhangAnnotation, ShellClassification, PaintSegmentation, SupportAnalysis,
+           SupportGeometry and SeamPlanning, so every analysis consumer reads the
+           transformed geometry. Commit replaces polygons and synchronizes infill_areas
+           for exactly the updated regions. Several modules may run on the stage: the
+           scheduler suppresses synthetic IrWriteRead edges between mutual SliceIR
+           read-modify-write pairs and orders them by compatibility.after /
+           compatibility.before and (module.priority, module id).
+
+PrePass::SlicePostProcess  [module-targetable; same shared WIT package]
+  Input:  SliceIR (post segmentation / paint)
+          LayerPlanIR + RegionMapIR
+          MeshObjectView + config
+  Output: SliceIR (per-region polygon replacements, optional un-compensated footprint)
+          path_z_updates are carried through the contract but have no SlicedRegion
+          carrier yet; a non-empty list is rejected with a typed non-fatal diagnostic.
+  Purpose: Post-segmentation slice mutations — interlocking beams, non-planar Z
+           deformation, post-analysis community transforms. Runs last in PrePass,
+           immediately before Tier 2. Commit re-clips top_solid_fill,
+           bottom_solid_fill, bridge_areas and internal_solid_fill from the
+           pre-commit per-object layer union onto each updated region's new
+           polygons, then synchronizes infill_areas; untouched regions stay
+           byte-identical. Only Tier-2 consumers see the change.
 
 PrePass::OverhangAnnotation  [introduced P106; host built-in host:overhang_annotation; runs AFTER PrePass::Slice]
   Input:  SliceIR (committed by PrePass::Slice) + LayerPlanIR + SurfaceClassificationIR
@@ -381,12 +435,10 @@ Layer::PaintRegionAnnotation  [host hook; currently a no-op after PrePass annota
            compatibility. `PrePass::PaintSegmentation` is the active producer
            of variant geometry and `segment_annotations`.
 
-Layer::SlicePostProcess
-  Input:  SliceIR
-  Output: SliceIR (modified)
-  Purpose: Non-planar surface projection onto layer polygons.
-           Sub-layer anti-aliasing vertex Z deformation.
-           Modifier region polygon subtraction/addition.
+Layer::SlicePostProcess  [retired by packet 60 / ADR-0077]
+  The Tier-2 slice-mutation seam is gone. Whole-print slice mutation lives in the
+  PrePass seams PrePass::SliceTransform and PrePass::SlicePostProcess; no per-layer
+  stage mutates SliceIR. See the PrePass stage blocks above.
 
 Layer::Perimeters
    Input:  SliceIR (including paint data from PrePass::PaintSegmentation)
@@ -798,9 +850,10 @@ declares reads/writes that contradict this table, the manifest is incorrect.
 | `PrePass::RegionMapping` (host-built-in) | `LayerPlanIR`, loaded modules, resolved config                     | `RegionMapIR`                                                       |
 | `PrePass::SupportAnalysis`              | `SliceIR`, `LayerPlanIR`, `SurfaceClassificationIR`, `RegionMapIR` | `SupportAnalysisIR` (host-owned, immutable, cached exact-Z results) |
 | `PrePass::SupportGeometry` (optional)   | `MeshIR`, `LayerPlanIR`, `RegionMapIR`, `SupportGeometryIR`        | `SupportGeometryIR` (host-committed), `SupportPlanIR` (guest-emitted) |
-| `PrePass::Slice` (host-built-in)            | `MeshIR`, `LayerPlanIR`                                            | `SliceIR`                                                           |
+| `PrePass::Slice` (host-built-in)            | `MeshIR`, `LayerPlanIR`, `RegionMapIR`                             | `SliceIR`                                                           |
+| `PrePass::SliceTransform` (module seam)  | `SliceIR`, `LayerPlanIR`, `RegionMapIR`, `MeshIR`                  | `SliceIR` (per-region polygon replacements; `infill_areas` synced)  |
+| `PrePass::SlicePostProcess` (module seam)| `SliceIR`, `LayerPlanIR`, `RegionMapIR`, `MeshIR`                  | `SliceIR` (polygon replacements; fill buckets re-clipped)           |
 | `Layer::PaintRegionAnnotation` (host no-op) | `SliceIR` (current layer)                                      | none (reserved boundary; a WASM module claiming the stage runs instead of the host built-in) |
-| `Layer::SlicePostProcess`                | `SliceIR`, `PaintRegionLayerView`                                  | `SliceIR` (polygon edits)                                           |
 | `Layer::Perimeters`                      | `SliceIR`, `PaintRegionLayerView`                                  | `PerimeterIR` (`feature_flags`, seam candidates, boundary metadata) |
 | `Layer::PerimetersPostProcess`           | `PerimeterIR`                                                      | `PerimeterIR` (seam/geometry refinements)                           |
 | `Layer::Infill`                          | `SliceIR` (infill areas and context)                               | `InfillIR`                                                          |
@@ -818,15 +871,16 @@ declares reads/writes that contradict this table, the manifest is incorrect.
 
 `X` indicates the consumer stage depends on data written by the producer stage.
 
-| Producer \ Consumer   | MeshAnalysis | LayerPlanning | PaintSegmentation | SupportGeometry | RegionMapping | Slice | SlicePostProcess | Perimeters | Infill | Support | PathOptimization | LayerFinalization | GCodeEmit |
-|-----------------------|--------------|---------------|-------------------|-----------------|---------------|-------|------------------|------------|--------|---------|------------------|-------------------|-----------|
-| MeshAnalysis          |              | `X`           | `X`               | `X`             |               |       |                  |            |        | `X`     |                  |                   |           |
-| LayerPlanning         |              |               | `X`               | `X`             | `X`           | `X`   |                  |            |        |         |                  |                   |           |
-| PaintSegmentation     |              |               |                   | `X`             |               |       | `X`              | `X`        |        | `X`     |                  |                   |           |
-| SupportGeometry       |              |               |                   |                 |               |       |                  |            |        | `X`     |                  |                   |           |
-| RegionMapping         |              |               |                   |                 |               | `X`   | `X`              | `X`        | `X`    | `X`     | `X`              |                   |           |
-| Slice                 |              |               |                   |                   |               |       | `X`              | `X`        | `X`    | `X`     |                  |                   |           |
-| SlicePostProcess      |              |               |                   |                   |               |       |                  | `X`        |        |         |                  |                   |           |
+| Producer \ Consumer   | MeshAnalysis | LayerPlanning | PaintSegmentation | SupportGeometry | RegionMapping | Slice | SliceTransform | SlicePostProcess | Perimeters | Infill | Support | PathOptimization | LayerFinalization | GCodeEmit |
+|-----------------------|--------------|---------------|-------------------|-----------------|---------------|-------|----------------|------------------|------------|--------|---------|------------------|-------------------|-----------|
+| MeshAnalysis          |              | `X`           | `X`               | `X`             |               |       |                |                  |            |        | `X`     |                  |                   |           |
+| LayerPlanning         |              |               | `X`               | `X`             | `X`           | `X`   | `X`            | `X`              |            |        |         |                  |                   |           |
+| PaintSegmentation     |              |               |                   | `X`             |               |       |                | `X`              | `X`        |        | `X`     |                  |                   |           |
+| SupportGeometry       |              |               |                   |                 |               |       |                |                  |            |        | `X`     |                  |                   |           |
+| RegionMapping         |              |               |                   |                 |               | `X`   | `X`            | `X`              | `X`        | `X`    | `X`     | `X`              |                   |           |
+| Slice                 |              |               |                   |                 |               |       | `X`            | `X`              | `X`        | `X`    | `X`     |                  |                   |           |
+| SliceTransform        |              |               |                   |                 |               |       |                | `X`              | `X`        | `X`    | `X`     |                  |                   |           |
+| SlicePostProcess      |              |               |                   |                 |               |       |                |                  | `X`        | `X`    | `X`     |                  |                   |           |
 | Perimeters            |              |               |                   |                   |               |       |                  |            |        |         | `X`              |                   |           |
 | PerimetersPostProcess |              |               |                   |                   |               |       |                  |            |        |         | `X`              |                   |           |
 | Infill                |              |               |                   |                   |               |       |                  |            |        |         | `X`              |                   |           |

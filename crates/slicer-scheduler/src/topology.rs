@@ -15,6 +15,10 @@ pub fn topological_sort(nodes: &[ModuleNode]) -> Result<Vec<ModuleId>, Vec<Modul
         .iter()
         .map(|node| (node.module_id.clone(), 0usize))
         .collect();
+    let priorities: BTreeMap<ModuleId, u32> = nodes
+        .iter()
+        .map(|node| (node.module_id.clone(), node.priority))
+        .collect();
 
     let adjacency: BTreeMap<ModuleId, BTreeSet<ModuleId>> = nodes
         .iter()
@@ -37,14 +41,18 @@ pub fn topological_sort(nodes: &[ModuleNode]) -> Result<Vec<ModuleId>, Vec<Modul
         }
     }
 
-    let mut ready: BTreeSet<ModuleId> = in_degree
+    // Ready set ordered by `(priority, module id)`: priority is only a
+    // tie-break among modules with no edge between them; it never overrides
+    // an edge because a module only becomes ready once every predecessor has
+    // been emitted.
+    let mut ready: BTreeSet<(u32, ModuleId)> = in_degree
         .iter()
         .filter(|(_, degree)| **degree == 0)
-        .map(|(module_id, _)| module_id.clone())
+        .map(|(module_id, _)| (priorities[module_id], module_id.clone()))
         .collect();
     let mut sorted = Vec::with_capacity(nodes.len());
 
-    while let Some(module_id) = ready.pop_first() {
+    while let Some((_, module_id)) = ready.pop_first() {
         sorted.push(module_id.clone());
 
         if let Some(downstream_ids) = adjacency.get(&module_id) {
@@ -52,7 +60,7 @@ pub fn topological_sort(nodes: &[ModuleNode]) -> Result<Vec<ModuleId>, Vec<Modul
                 if let Some(degree) = in_degree.get_mut(downstream_id) {
                     *degree -= 1;
                     if *degree == 0 {
-                        ready.insert(downstream_id.clone());
+                        ready.insert((priorities[downstream_id], downstream_id.clone()));
                     }
                 }
             }

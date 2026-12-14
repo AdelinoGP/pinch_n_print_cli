@@ -780,5 +780,6 @@ fn fmt_reason(r: &EdgeReason) -> String {
     match r {
         EdgeReason::IrWriteRead { writer_path } => format!("IrWriteRead: {writer_path}"),
         EdgeReason::ExplicitRequires => "ExplicitRequires".to_string(),
+        EdgeReason::SoftOrdering { declaration } => format!("SoftOrdering: {declaration}"),
     }
 }

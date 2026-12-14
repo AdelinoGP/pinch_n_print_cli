@@ -99,10 +99,10 @@ fn macro_skips_placeholder_shim_for_postpass_text_stage() {
         src.contains("if stage_export_name_literal.is_empty() || real_glue_world.is_some()"),
         "macro must suppress the placeholder shim whenever real world glue is selected"
     );
+    let compact: String = src.split_whitespace().collect();
     assert!(
-        src.contains(
-            r#"if stage_id_literal == "PostPass::TextPostProcess" {
-                build_postpass_text_glue(self_ty)"#
+        compact.contains(
+            r#"ifstage_id_literal=="PostPass::TextPostProcess"{build_postpass_text_glue(self_ty)"#
         ),
         "macro must route the text stage through its per-stage builder"
     );

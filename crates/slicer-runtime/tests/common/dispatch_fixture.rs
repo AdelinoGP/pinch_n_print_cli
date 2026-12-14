@@ -248,7 +248,8 @@ fn make_default_bundle(
     let guest_name = match stage_id {
         "PrePass::MeshAnalysis" => "prepass-guest",
         "PrePass::LayerPlanning" => "prepass-layer-planning-guest",
-        "Layer::SlicePostProcess" => "dispatch-layer-slice-postprocess-guest",
+        "PrePass::SliceTransform" => "dispatch-prepass-slice-transform-guest",
+        "PrePass::SlicePostProcess" => "dispatch-prepass-slice-postprocess-guest",
         "Layer::Perimeters" => "dispatch-layer-perimeters-guest",
         "Layer::PerimetersPostProcess" => "dispatch-layer-perimeters-postprocess-guest",
         "Layer::InfillPostProcess" => "dispatch-layer-infill-postprocess-guest",

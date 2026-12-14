@@ -55,7 +55,6 @@ fn native_commit(input: OrderedEventCollection) -> LayerStageCommit {
         infill: None,
         perimeters: None,
         support: None,
-        slice_postprocess: None,
         path_optimization: None,
         anchored_events: Some(builder),
     };
@@ -120,7 +119,6 @@ fn native_support_postprocess_preserves_geometry_and_anchored_events() {
             output,
             collection: builder,
         }),
-        slice_postprocess: None,
         path_optimization: None,
         anchored_events: None,
     };

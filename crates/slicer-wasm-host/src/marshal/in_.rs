@@ -185,6 +185,62 @@ pub fn project_seam_planning_view(
     host::SeamPlanningViewData { regions }
 }
 
+/// Whole-print region order shared by both slice-mutator legs: ascending
+/// `global_layer_index`, then `(object_id, region_id, variant_chain)` within a
+/// layer. The WASM projection ([`project_slice_postprocess_view`]) and the
+/// native request (`marshal::native::build_native_prepass_request`) both walk
+/// this order, so the two legs present an identical list.
+pub(crate) fn slice_postprocess_region_order(
+    slices: &[slicer_ir::SliceIR],
+) -> Vec<(&slicer_ir::SliceIR, &slicer_ir::SlicedRegion)> {
+    let mut ordered_slices: Vec<&slicer_ir::SliceIR> = slices.iter().collect();
+    ordered_slices.sort_by_key(|slice| slice.global_layer_index);
+    let mut out = Vec::new();
+    for slice in ordered_slices {
+        let mut regions: Vec<&slicer_ir::SlicedRegion> = slice.regions.iter().collect();
+        regions.sort_by(|left, right| {
+            left.object_id
+                .cmp(&right.object_id)
+                .then(left.region_id.cmp(&right.region_id))
+                .then(left.variant_chain.cmp(&right.variant_chain))
+        });
+        out.extend(regions.into_iter().map(|region| (slice, region)));
+    }
+    out
+}
+
+/// Project the whole committed `SliceIR` into the `slice-postprocess-view`
+/// for `PrePass::SliceTransform` / `PrePass::SlicePostProcess` (packet 60,
+/// D6): every layer and every region, with `z`, `polygons`, `infill_areas`
+/// and `uncompensated_polygons`.
+///
+/// `SlicedRegion` has no un-compensated footprint carrier yet (packet 60
+/// Step 3 adds it), so `uncompensated_polygons` is always `None` here.
+pub fn project_slice_postprocess_view(
+    slices: &[slicer_ir::SliceIR],
+) -> host::SlicePostprocessViewData {
+    let regions = slice_postprocess_region_order(slices)
+        .into_iter()
+        .map(
+            |(slice, region)| host::prepass_slice_postprocess::SliceRegion {
+                global_layer_index: slice.global_layer_index,
+                object_id: region.object_id.clone(),
+                region_id: region.region_id.to_string(),
+                variant_chain: region
+                    .variant_chain
+                    .iter()
+                    .map(|(semantic, value)| (semantic.clone(), ir_to_wit_paint_value(value)))
+                    .collect(),
+                z: slice.z,
+                polygons: ir_to_wit_expolygons(&region.polygons),
+                infill_areas: ir_to_wit_expolygons(&region.infill_areas),
+                uncompensated_polygons: None,
+            },
+        )
+        .collect();
+    host::SlicePostprocessViewData { regions }
+}
+
 /// Project committed SOURCE origins plus `RegionMapIR` configuration into the
 /// deterministic WIT `RegionSegmentationView`.
 ///
@@ -1396,6 +1452,7 @@ mod tests {
             layer_plan: Some(output),
             paint_segmentation: None,
             seam_planning: None,
+            slice_postprocess: None,
             support_geometry: None,
         }
     }

@@ -127,7 +127,6 @@ fn validate_prepare_signature(
 
 indices! {
     Perimeters, perimeters, PreparedPerimetersModuleIndices, PerimetersModuleIndices, layer_perimeters, "perimeters-module";
-    SlicePostprocess, slice_postprocess, PreparedSlicePostprocessModuleIndices, SlicePostprocessModuleIndices, layer_slice_postprocess, "slice-postprocess-module";
     PerimetersPostprocess, perimeters_postprocess, PreparedPerimetersPostprocessModuleIndices, PerimetersPostprocessModuleIndices, layer_perimeters_postprocess, "perimeters-postprocess-module";
     Infill, infill, PreparedInfillModuleIndices, InfillModuleIndices, layer_infill, "infill-module";
     InfillPostprocess, infill_postprocess, PreparedInfillPostprocessModuleIndices, InfillPostprocessModuleIndices, layer_infill_postprocess, "infill-postprocess-module";
@@ -183,7 +182,6 @@ pub(super) fn linker(
             wasmtime::Error::msg(format!("unsupported preparation stage: {stage_id}"))
         })?;
     match stage.wit_world {
-        "slice-postprocess-module" => ordinary!(layer_slice_postprocess, SlicePostprocessModule),
         "perimeters-module" => ordinary!(layer_perimeters, PerimetersModule),
         "perimeters-postprocess-module" => {
             ordinary!(layer_perimeters_postprocess, PerimetersPostprocessModule)

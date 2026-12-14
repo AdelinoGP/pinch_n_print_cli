@@ -7,11 +7,11 @@
 //! `prepare_prepass_context`), with no `LayerArena`, no `LayerStageRunner`,
 //! and no module dispatch involved at all.
 //!
-//! This test now covers all nine Blackboard-read taps assigned through
-//! packet 161 Step 4: the four SliceIR-family taps (`Layer::Slice`,
-//! `PrePass::PaintSegmentation`, `Layer::PaintRegionAnnotation`,
-//! `Layer::SlicePostProcess`) plus five composite taps
-//! (`PrePass::MeshAnalysis`, `PrePass::OverhangAnnotation`,
+//! This test now covers all ten Blackboard-read taps assigned through
+//! packet 161 Step 4 and packet 60: the five SliceIR-family taps
+//! (`Layer::Slice`, `PrePass::SliceTransform`, `PrePass::PaintSegmentation`,
+//! `Layer::PaintRegionAnnotation`, `PrePass::SlicePostProcess`) plus five
+//! composite taps (`PrePass::MeshAnalysis`, `PrePass::OverhangAnnotation`,
 //! `PrePass::SeamPlanning`, `PrePass::SupportGeometry`,
 //! `PrePass::RegionMapping`). A later step extends this same test with the
 //! remaining two PostPass taps (`PostPass::LayerFinalization`,
@@ -252,14 +252,15 @@ fn seeded_region_map() -> RegionMapIR {
     region_map
 }
 
-/// The four SliceIR-family taps assigned to packet 161 Step 3 — pinned as a
-/// fixed sub-list so the composite-tap additions below are visibly
-/// deliberate rather than a silent scope drift.
+/// The five SliceIR-family taps assigned to packet 161 Step 3 and packet 60 —
+/// pinned as a fixed sub-list so the composite-tap additions below are
+/// visibly deliberate rather than a silent scope drift.
 const SLICE_FAMILY_TAPS: &[&str] = &[
     "Layer::Slice",
+    "PrePass::SliceTransform",
     "PrePass::PaintSegmentation",
     "Layer::PaintRegionAnnotation",
-    "Layer::SlicePostProcess",
+    "PrePass::SlicePostProcess",
 ];
 
 /// Pins, for every SliceIR-family Blackboard-read tap implemented in this
@@ -300,7 +301,7 @@ fn blackboard_tap_capture_contracts() {
         .commit_region_map(Arc::new(region_map.clone()))
         .expect("commit_region_map on a fresh slot must succeed");
 
-    // All nine Blackboard-read taps are in scope as of this step — assert
+    // All ten Blackboard-read taps are in scope as of this step — assert
     // the fixed tap set is exactly what this step implements before
     // exercising it, so a future step's additions are visible as a
     // deliberate, reviewed change to this list rather than a silent scope
@@ -309,9 +310,10 @@ fn blackboard_tap_capture_contracts() {
         BLACKBOARD_TAP_STAGE_IDS,
         &[
             "Layer::Slice",
+            "PrePass::SliceTransform",
+            "PrePass::SlicePostProcess",
             "PrePass::PaintSegmentation",
             "Layer::PaintRegionAnnotation",
-            "Layer::SlicePostProcess",
             "PrePass::MeshAnalysis",
             "PrePass::OverhangAnnotation",
             "PrePass::SeamPlanning",
@@ -330,7 +332,7 @@ fn blackboard_tap_capture_contracts() {
     };
 
     let output =
-        execute_blackboard_taps(&blackboard, &request).expect("all nine taps are documented");
+        execute_blackboard_taps(&blackboard, &request).expect("all ten taps are documented");
 
     // One capture per requested tap, all for the single requested layer.
     assert_eq!(output.captures.len(), BLACKBOARD_TAP_STAGE_IDS.len());

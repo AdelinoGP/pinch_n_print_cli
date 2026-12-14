@@ -67,11 +67,12 @@ const GCODE_SILHOUETTE_NO_TAPS_REASON: &str =
 
 const SILHOUETTE_TAP_STAGE_IDS: &[&str] = &[
     "Layer::Slice",
+    "PrePass::SliceTransform",
+    "PrePass::SlicePostProcess",
     "PrePass::PaintSegmentation",
     "PrePass::RegionMapping",
     "PrePass::OverhangAnnotation",
     "Layer::PaintRegionAnnotation",
-    "Layer::SlicePostProcess",
     "PrePass::SupportGeometry",
     "PostPass::LayerFinalization",
     "PostPass::GCodeEmit",

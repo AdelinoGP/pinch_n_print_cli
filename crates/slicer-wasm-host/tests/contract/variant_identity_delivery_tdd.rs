@@ -238,7 +238,6 @@ fn native_width_witness(
         infill: Some(output),
         perimeters: None,
         support: None,
-        slice_postprocess: None,
         path_optimization: None,
         anchored_events: None,
     })

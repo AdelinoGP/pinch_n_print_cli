@@ -54,15 +54,6 @@ const DELIVERED_WORLDS: &[DeliveredWorld] = &[
         component: "__SlicerFinalizationComponent",
     },
     DeliveredWorld {
-        stage_id: "Layer::SlicePostProcess",
-        glue_kind: "LayerSlicePostprocess",
-        builder: "build_layer_slice_postprocess_glue",
-        package: "layer-slice-postprocess",
-        interface: "slice-postprocess",
-        world: "slice-postprocess-module",
-        component: "__SlicerLayerSlicePostprocessComponent",
-    },
-    DeliveredWorld {
         stage_id: "Layer::Perimeters",
         glue_kind: "LayerPerimeters",
         builder: "build_layer_perimeters_glue",
@@ -151,6 +142,26 @@ const DELIVERED_WORLDS: &[DeliveredWorld] = &[
         interface: "seam-planning",
         world: "seam-planning-module",
         component: "__SlicerPrepassSeamPlanningComponent",
+    },
+    // Both slice-mutator stages share one package, world and component; the
+    // builder picks the SDK method from the detected stage (packet 60, D6).
+    DeliveredWorld {
+        stage_id: "PrePass::SliceTransform",
+        glue_kind: "PrepassSlicePostprocess",
+        builder: "build_prepass_slice_postprocess_glue",
+        package: "prepass-slice-postprocess",
+        interface: "slice-postprocess",
+        world: "slice-postprocess-module",
+        component: "__SlicerPrepassSlicePostprocessComponent",
+    },
+    DeliveredWorld {
+        stage_id: "PrePass::SlicePostProcess",
+        glue_kind: "PrepassSlicePostprocess",
+        builder: "build_prepass_slice_postprocess_glue",
+        package: "prepass-slice-postprocess",
+        interface: "slice-postprocess",
+        world: "slice-postprocess-module",
+        component: "__SlicerPrepassSlicePostprocessComponent",
     },
     DeliveredWorld {
         stage_id: "PrePass::SupportGeometry",
@@ -575,7 +586,6 @@ fn macro_propagates_every_paint_conversion_error() {
     let src = macro_src();
     for name in [
         "__slicer_ir_variant_chain_to_wit",
-        "__slicer_ir_region_key_to_wit",
         "__slicer_ir_wallloop_to_wit",
         "__slicer_support_plan_from_view",
         "::slicer_sdk::paint_wire::wire_variant_chain",
@@ -630,12 +640,11 @@ fn macro_propagates_every_paint_conversion_error() {
     }
 }
 
-// test-quality: source guard — the glue is wasm32-only; protects the drain-to-`module-error` path of all seven layer worlds that drain
+// test-quality: source guard — the glue is wasm32-only; protects the drain-to-`module-error` path of the layer worlds that drain
 #[test]
 fn macro_returns_every_layer_drain_error_to_the_host() {
     let src = macro_src();
     for name in [
-        "__slicer_drain_slice_postprocess",
         "__slicer_drain_perimeter",
         "__slicer_drain_infill",
         "__slicer_drain_support",
@@ -661,10 +670,13 @@ fn macro_native_adapters_check_every_paint_bearing_output() {
     for (builder, check) in [
         ("InfillOutputBuilder", "check_infill_output"),
         ("PerimeterOutputBuilder", "check_perimeter_output"),
-        ("SlicePostprocessBuilder", "check_slice_postprocess_output"),
         ("SupportOutputBuilder", "check_support_output"),
         ("SeamPlanningOutput", "check_seam_planning_output"),
         ("SupportGeometryOutput", "check_support_geometry_output"),
+        (
+            "SlicePostProcessOutput",
+            "check_prepass_slice_postprocess_output",
+        ),
     ] {
         let constructor = format!("{builder}::new();");
         let arms: Vec<&str> = adapters

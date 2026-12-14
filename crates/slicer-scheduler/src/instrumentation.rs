@@ -29,6 +29,12 @@ pub enum EdgeReason {
     },
     /// The `to` module's manifest lists the `from` module in `requires_modules`.
     ExplicitRequires,
+    /// A soft same-stage ordering declaration (`compatibility.after` /
+    /// `compatibility.before`) produced this edge.
+    SoftOrdering {
+        /// Which declaration produced the edge: `"after"` or `"before"`.
+        declaration: String,
+    },
 }
 
 /// One serial edge between two modules in the same stage.
@@ -49,9 +55,19 @@ pub struct SerialEdge {
 /// appear twice (once per reason). Callers that want a per-pair grouping can
 /// fold by `(from, to)` themselves.
 ///
+/// A mutual read-modify-write pair follows [`crate::dag::shared_path_policy`]:
+/// the two PrePass slice-mutator stages emit no `IrWriteRead` edge, the two
+/// PostPass filter stages emit one core-first chain edge, and every other
+/// stage keeps the ordinary per-direction edge.
+///
 /// Order is deterministic: edges are sorted by `(from, to, reason_tag)`.
 pub fn compute_serial_edges_for_stage(modules: &[LoadedModule]) -> Vec<SerialEdge> {
     let mut edges: Vec<SerialEdge> = Vec::new();
+    let stage = modules
+        .first()
+        .map(|module| module.stage.as_str())
+        .unwrap_or("");
+    let shared_path_chain = crate::dag::stage_allows_shared_path_chain(stage);
 
     for writer in modules {
         for reader in modules {
@@ -60,6 +76,14 @@ pub fn compute_serial_edges_for_stage(modules: &[LoadedModule]) -> Vec<SerialEdg
             }
             for written_path in &writer.ir_writes {
                 if reader.ir_reads.contains(written_path) {
+                    let mutual = reader.ir_writes.contains(written_path)
+                        && writer.ir_reads.contains(written_path);
+                    if mutual
+                        && shared_path_chain
+                        && !crate::dag::shared_path_chain_emits(stage, &writer.id, &reader.id)
+                    {
+                        continue;
+                    }
                     edges.push(SerialEdge {
                         from: writer.id.clone(),
                         to: reader.id.clone(),
@@ -79,6 +103,28 @@ pub fn compute_serial_edges_for_stage(modules: &[LoadedModule]) -> Vec<SerialEdg
                     from: required.clone(),
                     to: module.id.clone(),
                     reason: EdgeReason::ExplicitRequires,
+                });
+            }
+        }
+        for after in &module.after {
+            if modules.iter().any(|m| &m.id == after) {
+                edges.push(SerialEdge {
+                    from: after.clone(),
+                    to: module.id.clone(),
+                    reason: EdgeReason::SoftOrdering {
+                        declaration: String::from("after"),
+                    },
+                });
+            }
+        }
+        for before in &module.before {
+            if modules.iter().any(|m| &m.id == before) {
+                edges.push(SerialEdge {
+                    from: module.id.clone(),
+                    to: before.clone(),
+                    reason: EdgeReason::SoftOrdering {
+                        declaration: String::from("before"),
+                    },
                 });
             }
         }
@@ -104,6 +150,7 @@ fn reason_tag(r: &EdgeReason) -> u8 {
     match r {
         EdgeReason::IrWriteRead { .. } => 0,
         EdgeReason::ExplicitRequires => 1,
+        EdgeReason::SoftOrdering { .. } => 2,
     }
 }
 
@@ -120,6 +167,22 @@ mod tests {
         ir_writes: &[&str],
         requires_modules: &[&str],
     ) -> LoadedModule {
+        module_on_stage(
+            "Layer::Perimeters",
+            id,
+            ir_reads,
+            ir_writes,
+            requires_modules,
+        )
+    }
+
+    fn module_on_stage(
+        stage: &str,
+        id: &str,
+        ir_reads: &[&str],
+        ir_writes: &[&str],
+        requires_modules: &[&str],
+    ) -> LoadedModule {
         LoadedModuleBuilder::new(
             id,
             SemVer {
@@ -127,7 +190,7 @@ mod tests {
                 minor: 0,
                 patch: 0,
             },
-            "Layer::Perimeters",
+            stage,
             slicer_schema::TIER_LAYER,
             PathBuf::from(format!("fixtures/{id}.wasm")),
         )
@@ -204,5 +267,57 @@ mod tests {
         let modules = vec![module("b", &[], &[], &["does-not-exist"])];
         let edges = compute_serial_edges_for_stage(&modules);
         assert!(edges.is_empty());
+    }
+
+    /// The shared-path policy gate also drives this builder: PrePass mutator
+    /// pairs emit no synthetic edge, PostPass filter pairs keep one core-first
+    /// chain edge.
+    #[test]
+    fn shared_path_policy_orders_serial_edges() {
+        let prepass = vec![
+            module_on_stage(
+                "PrePass::SliceTransform",
+                "com.example.a",
+                &["SliceIR"],
+                &["SliceIR"],
+                &[],
+            ),
+            module_on_stage(
+                "PrePass::SliceTransform",
+                "com.example.b",
+                &["SliceIR"],
+                &["SliceIR"],
+                &[],
+            ),
+        ];
+        assert!(
+            compute_serial_edges_for_stage(&prepass).is_empty(),
+            "a PrePass slice-mutator mutual pair must emit no IrWriteRead edge"
+        );
+
+        let postpass = vec![
+            module_on_stage(
+                "PostPass::TextPostProcess",
+                "com.example.plugin",
+                &["GCodeIR.text"],
+                &["GCodeIR.text"],
+                &[],
+            ),
+            module_on_stage(
+                "PostPass::TextPostProcess",
+                "com.core.emitter",
+                &["GCodeIR.text"],
+                &["GCodeIR.text"],
+                &[],
+            ),
+        ];
+        let edges = compute_serial_edges_for_stage(&postpass);
+        assert_eq!(edges.len(), 1, "expected one core-first chain edge");
+        assert_eq!(edges[0].from, "com.core.emitter");
+        assert_eq!(edges[0].to, "com.example.plugin");
+        assert!(matches!(
+            &edges[0].reason,
+            EdgeReason::IrWriteRead { writer_path } if writer_path == "GCodeIR.text"
+        ));
     }
 }

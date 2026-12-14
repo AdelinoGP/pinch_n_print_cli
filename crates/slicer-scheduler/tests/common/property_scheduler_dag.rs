@@ -220,10 +220,12 @@ pub fn checked_nodes(graph: &SmallGraph) -> Result<Vec<ModuleNode>, String> {
                 .collect();
             edges_to.sort_by(|left, right| left.to.cmp(&right.to));
 
+            // exhaustive: property oracle constructs the full five-field node.
             ModuleNode {
                 module_id: module_id_for(value),
                 ir_reads: reads,
                 ir_writes: writes,
+                priority: 0,
                 edges_to,
             }
         })
@@ -268,10 +270,12 @@ pub fn pure_nodes(graph: &SmallGraph) -> Result<Vec<ModuleNode>, String> {
                 .map(|&target| module_id_for(graph.node_ids[target]))
                 .collect();
             destinations.sort();
+            // exhaustive: property oracle constructs the full five-field node.
             ModuleNode {
                 module_id: module_id_for(value),
                 ir_reads: Vec::new(),
                 ir_writes: Vec::new(),
+                priority: 0,
                 edges_to: destinations
                     .into_iter()
                     .map(|to| EdgeTo {

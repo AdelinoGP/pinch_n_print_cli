@@ -1122,13 +1122,16 @@ fn ordered_entities_assembly_is_deterministic_across_repeated_runs() {
 // ============================================================================
 
 /// AC-4 / TASK-134 regression guard: a catch-up ActiveRegion passing through
-/// all nine per-layer stages keeps is_catchup_layer=true and catchup_z_bottom=B
-/// unchanged on the source layer surface seen by every stage.
+/// all seven module-driven per-layer stages keeps is_catchup_layer=true and
+/// catchup_z_bottom=B unchanged on the source layer surface seen by every
+/// stage.
 ///
-/// The nine per-layer stages are (docs/04 Â§Full Lifecycle):
-///   Layer::Slice â†’ Layer::SlicePostProcess â†’ Layer::Perimeters â†’
-///   Layer::PerimetersPostProcess â†’ Layer::Infill â†’ Layer::InfillPostProcess â†’
-///   Layer::Support â†’ Layer::SupportPostProcess â†’ Layer::PathOptimization
+/// The module-driven per-layer stages are (docs/04 §Full Lifecycle):
+///   Layer::Perimeters → Layer::PerimetersPostProcess → Layer::Infill →
+///   Layer::InfillPostProcess → Layer::Support → Layer::SupportPostProcess →
+///   Layer::PathOptimization. `Layer::Slice` is a host built-in and does not
+///   call the stage runner; the retired `Layer::SlicePostProcess` has no Tier-2
+///   seam left.
 ///
 /// Catch-up metadata is computed once in PrePass::LayerPlanning and must
 /// never be recomputed in Tier 2. This test proves the metadata is not
@@ -1160,10 +1163,6 @@ fn catchup_metadata_remains_stable_across_all_per_layer_stages() {
     // structure to stay compatible with both HEAD and post-module_region_index
     // builds: we use struct-literal only for the fields that are pub.
     let per_layer_stages = vec![
-        compiled_stage(
-            "Layer::SlicePostProcess",
-            &["com.example.slice-postprocess"],
-        ),
         compiled_stage("Layer::Perimeters", &["com.example.perimeters"]),
         compiled_stage(
             "Layer::PerimetersPostProcess",
@@ -1208,27 +1207,25 @@ fn catchup_metadata_remains_stable_across_all_per_layer_stages() {
         panic!("execution failed: {e:?}");
     }
 
-    // Assert: all eight module-driven stages saw identical catch-up metadata on
+    // Assert: all seven module-driven stages saw identical catch-up metadata on
     // the source GlobalLayer.active_regions surface.
     //
     // NOTE: we assert on the source GlobalLayer (layer.z=0.6, is_catchup=true,
     // catchup_z_bottom=0.3) NOT on downstream IR types.  PerimeterIR, InfillIR,
     // SupportIR, and LayerCollectionIR do not define is_catchup_layer or
-    // catchup_z_bottom â€” those fields exist only on GlobalLayer.active_regions.
+    // catchup_z_bottom — those fields exist only on GlobalLayer.active_regions.
     // SlicedRegion.effective_layer_height is separately tested in
     // layer_slice_tdd.rs.
     //
-    // The nine per-layer stages per docs/04 Â§Full Lifecycle are:
-    //   Layer::Slice â†’ SlicePostProcess â†’ Perimeters â†’ PerimetersPostProcess â†’
-    //   Infill â†’ InfillPostProcess â†’ Support â†’ SupportPostProcess â†’ PathOptimization
-    // Layer::Slice is host-built-in and runs before the module loop via
-    // execute_layer_slice; it does NOT call run_stage().  All eight module-driven
-    // stages DO call run_stage() and are recorded here.
+    // `Layer::Slice` is host-built-in and runs before the module loop via
+    // execute_layer_slice; it does NOT call run_stage(). The retired
+    // `Layer::SlicePostProcess` had the eighth runner slot and is gone. The
+    // seven remaining module-driven stages are recorded here.
     let recordings = runner.recordings();
     assert_eq!(
         recordings.len(),
-        8,
-        "all eight module-driven per-layer stages should be invoked"
+        7,
+        "all seven module-driven per-layer stages should be invoked"
     );
     for (i, rec) in recordings.iter().enumerate() {
         let stage_name = format!("stage[{i}]");

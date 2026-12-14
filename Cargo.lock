@@ -929,16 +929,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "custom-paint-slice-postprocess-guest"
-version = "0.1.0"
-dependencies = [
- "slicer-ir",
- "slicer-schema",
- "slicer-sdk",
- "wit-bindgen 0.60.0",
-]
-
-[[package]]
 name = "custom-paint-support-guest"
 version = "0.1.0"
 dependencies = [
@@ -1128,6 +1118,26 @@ dependencies = [
  "libc",
  "redox_users 0.4.6",
  "winapi",
+]
+
+[[package]]
+name = "dispatch-prepass-slice-postprocess-guest"
+version = "0.1.0"
+dependencies = [
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
+name = "dispatch-prepass-slice-transform-guest"
+version = "0.1.0"
+dependencies = [
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
 ]
 
 [[package]]
@@ -4306,7 +4316,6 @@ dependencies = [
  "custom-paint-perimeters-guest",
  "custom-paint-perimeters-postprocess-guest",
  "custom-paint-seam-guest",
- "custom-paint-slice-postprocess-guest",
  "custom-paint-support-guest",
  "custom-paint-support-plan-guest",
  "custom-paint-support-postprocess-guest",

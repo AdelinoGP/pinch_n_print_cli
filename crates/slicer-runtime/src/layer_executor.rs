@@ -956,7 +956,6 @@ fn prepare_dispatch_region_views(arena: &mut LayerArena, stage_id: &str, blackbo
             arena.ensure_prepared_perimeter_source_regions(surface);
         }
         "Layer::Infill"
-        | "Layer::SlicePostProcess"
         | "Layer::Support"
         | "Layer::AnchoredEvents"
         | "Layer::SupportPostProcess" => {
@@ -1609,11 +1608,11 @@ pub const SUPPORTED_TAP_STAGE_IDS: &[&str] = &[
 // [`execute_blackboard_taps`]).
 
 /// SliceIR-family Blackboard-read taps this packet supports
-/// (`docs/specs/visual-pipeline-debug.md` Stage Tap Inventory). All four read
+/// (`docs/specs/visual-pipeline-debug.md` Stage Tap Inventory). All of them read
 /// the same committed `Vec<SliceIR>` slot; the tap id is capture identity
-/// only — it does not change which fields are cloned. `Layer::PaintRegionAnnotation`
-/// and `Layer::SlicePostProcess` are the pre/post pair for the same post-edit
-/// annotation view (mirrors the `Layer::Perimeters`/`Layer::PerimetersPostProcess`
+/// only — it does not change which fields are cloned. `PrePass::SliceTransform`
+/// and `PrePass::SlicePostProcess` are the pre/post pair for the same
+/// post-edit annotation view (mirrors the `Layer::Perimeters`/`Layer::PerimetersPostProcess`
 /// pairing in [`SUPPORTED_TAP_STAGE_IDS`]).
 ///
 /// Packet 161 Step 4 adds five more Blackboard-read taps, each sourcing a
@@ -1631,9 +1630,10 @@ pub const SUPPORTED_TAP_STAGE_IDS: &[&str] = &[
 ///   (`CapturedIr::RegionMapping`).
 pub const BLACKBOARD_TAP_STAGE_IDS: &[&str] = &[
     "Layer::Slice",
+    "PrePass::SliceTransform",
+    "PrePass::SlicePostProcess",
     "PrePass::PaintSegmentation",
     "Layer::PaintRegionAnnotation",
-    "Layer::SlicePostProcess",
     "PrePass::MeshAnalysis",
     "PrePass::OverhangAnnotation",
     "PrePass::SeamPlanning",
@@ -1693,8 +1693,9 @@ pub enum CapturedIr {
     /// Blackboard-read SliceIR-family tap (packet 161, Step 3): one
     /// whole-print `SliceIR` entry, selected by `global_layer_index`, from
     /// the committed `Vec<SliceIR>` Blackboard slot. Covers
-    /// `Layer::Slice`, `PrePass::PaintSegmentation`,
-    /// `Layer::PaintRegionAnnotation`, and `Layer::SlicePostProcess` (see
+    /// `Layer::Slice`, `PrePass::SliceTransform`,
+    /// `PrePass::SlicePostProcess`, `PrePass::PaintSegmentation` and
+    /// `Layer::PaintRegionAnnotation` (see
     /// [`BLACKBOARD_TAP_STAGE_IDS`]).
     Slice(SliceIR),
     /// Blackboard-read composite tap (packet 161, Step 4): the whole-print
@@ -2350,9 +2351,10 @@ pub fn execute_blackboard_taps(
         for tap in &request.stage_ids {
             let captured_ir = match tap.as_str() {
                 "Layer::Slice"
+                | "PrePass::SliceTransform"
+                | "PrePass::SlicePostProcess"
                 | "PrePass::PaintSegmentation"
-                | "Layer::PaintRegionAnnotation"
-                | "Layer::SlicePostProcess" => CapturedIr::Slice(ir.clone()),
+                | "Layer::PaintRegionAnnotation" => CapturedIr::Slice(ir.clone()),
                 "PrePass::MeshAnalysis" | "PrePass::OverhangAnnotation" => {
                     let sc = blackboard.surface_classification().ok_or(
                         CaptureExecutionError::TapSourceUnavailable {
@@ -2434,14 +2436,6 @@ pub fn execute_blackboard_taps(
     })
 }
 
-/// Maps a per-layer stage ID to the canonical IR field path it writes.
-///
-/// This mirrors the `ir_path_for_prepass_output` pattern: each stage
-/// produces exactly one primary IR type, and this mapping records that
-/// write in the runtime audit. `Layer::Slice` is a host-built-in and
-/// is excluded (no audit). `Layer::SlicePostProcess` only merges into the
-/// existing `SliceIR` without creating a primary IR object; it is also
-/// excluded.
 /// Maps a layer stage ID to the coarse IR write path used as fallback
 /// when the stage has no narrow runtime_writes instrumentation.
 ///
@@ -2449,13 +2443,10 @@ pub fn execute_blackboard_taps(
 /// empty (non-instrumented stage). Each stage in the per-layer pipeline
 /// produces exactly one primary IR type, and this mapping records that
 /// write in the runtime audit. `Layer::Slice` is a host-built-in and
-/// is excluded (no audit). `Layer::SlicePostProcess` only merges into the
-/// existing `SliceIR` without creating a primary IR object; it is also
-/// excluded.
+/// is excluded (no audit).
 pub fn ir_path_for_layer_stage(stage_id: &StageId) -> Option<String> {
     match stage_id.as_str() {
-        "Layer::Slice" => None,            // host-built-in, not audited
-        "Layer::SlicePostProcess" => None, // merges into existing SliceIR, not a primary commit
+        "Layer::Slice" => None, // host-built-in, not audited
         "Layer::Perimeters" | "Layer::PerimetersPostProcess" => Some(String::from("PerimeterIR")),
         "Layer::Infill" | "Layer::InfillPostProcess" => Some(String::from("InfillIR")),
         "Layer::Support" | "Layer::SupportPostProcess" => Some(String::from("SupportIR")),
@@ -3796,12 +3787,6 @@ pub(crate) fn apply(
     commit: LayerStageCommit,
     ctx: &StageApplyContext<'_>,
 ) -> Result<(), slicer_ir::LayerStageError> {
-    let mk_validation_err = |what: &str, reason: String| slicer_ir::LayerStageError::FatalModule {
-        stage_id: ctx.stage_id.to_string(),
-        module_id: ctx.module_id.to_string(),
-        message: format!("invalid {what} output: {reason}"),
-    };
-
     match commit {
         LayerStageCommit::SeedLayerCollection(lc) => {
             let _ = arena.take_layer_collection(); // clear any auto-assembled one
@@ -4040,147 +4025,6 @@ pub(crate) fn apply(
                 LayerStageCommit::AnchoredEvents(anchored_events),
                 ctx,
             )?;
-        }
-        LayerStageCommit::SlicePostProcess {
-            polygon_updates,
-            path_z_updates,
-            segment_annotations_updates,
-        } => {
-            let mut existing =
-                arena
-                    .take_slice()
-                    .ok_or_else(|| slicer_ir::LayerStageError::FatalModule {
-                        stage_id: ctx.stage_id.to_string(),
-                        module_id: ctx.module_id.to_string(),
-                        message: "Layer::SlicePostProcess has no staged SliceIR to merge into; \
-                          Layer::Slice must commit per-region slice output first"
-                            .into(),
-                    })?;
-
-            for (i, (key, polys)) in polygon_updates.iter().enumerate() {
-                // Full-source join: the ordered chain is part of the target
-                // identity, so a chain-B update can never resolve to a
-                // pair-matching chain-A sibling. An update keyed to a chain
-                // absent from the slice has no full-source region and is
-                // rejected (unknown region) rather than borrowed.
-                let ridx = existing
-                    .regions
-                    .iter()
-                    .position(|r| {
-                        r.object_id == key.object_id
-                            && r.region_id == key.region_id
-                            && r.variant_chain == key.variant_chain
-                    })
-                    .ok_or_else(|| {
-                        mk_validation_err(
-                            "slice postprocess",
-                            format!(
-                                "polygon_update[{i}] targets unknown region \
-                             (object_id='{}', region_id='{}')",
-                                key.object_id, key.region_id,
-                            ),
-                        )
-                    })?;
-                existing.regions[ridx].polygons = polys.clone();
-            }
-
-            // After the polygon replacements, so each annotation is shaped
-            // against the region's final polygons: one entry per polygon, one
-            // value per outer-contour vertex (the `SlicedRegion` contract).
-            for (i, (key, annotations)) in segment_annotations_updates.into_iter().enumerate() {
-                let region = existing
-                    .regions
-                    .iter_mut()
-                    .find(|r| {
-                        r.object_id == key.object_id
-                            && r.region_id == key.region_id
-                            && r.variant_chain == key.variant_chain
-                    })
-                    .ok_or_else(|| {
-                        mk_validation_err(
-                            "slice postprocess",
-                            format!(
-                                "segment_annotations_update[{i}] targets unknown region (object_id='{}', region_id='{}')",
-                                key.object_id, key.region_id,
-                            ),
-                        )
-                    })?;
-                for (semantic, polygons) in &annotations {
-                    if polygons.len() != region.polygons.len() {
-                        return Err(mk_validation_err(
-                            "slice postprocess",
-                            format!(
-                                "segment_annotations_update[{i}] {semantic:?}: {} polygon entries for region ({}, {}) with {} polygons",
-                                polygons.len(),
-                                key.object_id,
-                                key.region_id,
-                                region.polygons.len(),
-                            ),
-                        ));
-                    }
-                    for (p, (values, polygon)) in polygons.iter().zip(&region.polygons).enumerate()
-                    {
-                        if values.len() != polygon.contour.points.len() {
-                            return Err(mk_validation_err(
-                                "slice postprocess",
-                                format!(
-                                    "segment_annotations_update[{i}] {semantic:?}: polygon {p} has {} values for {} contour points",
-                                    values.len(),
-                                    polygon.contour.points.len(),
-                                ),
-                            ));
-                        }
-                    }
-                }
-                region.segment_annotations.extend(annotations);
-            }
-
-            for (i, (key, path_idx, vertex_idx, _z)) in path_z_updates.iter().enumerate() {
-                let ridx = existing
-                    .regions
-                    .iter()
-                    .position(|r| {
-                        r.object_id == key.object_id
-                            && r.region_id == key.region_id
-                            && r.variant_chain == key.variant_chain
-                    })
-                    .ok_or_else(|| {
-                        mk_validation_err(
-                            "slice postprocess",
-                            format!(
-                                "path_z_update[{i}] targets unknown region \
-                             (object_id='{}', region_id='{}')",
-                                key.object_id, key.region_id,
-                            ),
-                        )
-                    })?;
-                let region = &existing.regions[ridx];
-                let poly_count = region.polygons.len();
-                let poly = region.polygons.get(*path_idx as usize).ok_or_else(|| {
-                    mk_validation_err(
-                        "slice postprocess",
-                        format!(
-                            "path_z_update[{i}]: polygon index {path_idx} out of range \
-                             for region ({}, {}) with {poly_count} polygons",
-                            key.object_id, key.region_id,
-                        ),
-                    )
-                })?;
-                if (*vertex_idx as usize) >= poly.contour.points.len() {
-                    return Err(mk_validation_err(
-                        "slice postprocess",
-                        format!(
-                            "path_z_update[{i}]: vertex index {vertex_idx} out of range \
-                             for contour with {} points",
-                            poly.contour.points.len(),
-                        ),
-                    ));
-                }
-            }
-
-            arena
-                .set_slice(existing)
-                .map_err(|e| slicer_ir::LayerStageError::ArenaCommit { source: e })?;
         }
         LayerStageCommit::PathOptimization(c) => {
             // Apply the entity-order proposal first — it permutes the staged

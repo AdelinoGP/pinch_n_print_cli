@@ -63,7 +63,7 @@ pub static SHELL_CLASSIFICATION_PRODUCER: BuiltinProducer = BuiltinProducer {
 /// committed layer plan, in plan order. Reads `MeshIR`, `LayerPlanIR`, and
 /// `RegionMapIR` (all immutable) from the blackboard; the stage still waits on
 /// `SurfaceClassification` because `PrePass::Slice`'s stage ordering requires
-/// it, but bridge classification is geometric and no longer reads facet data.
+/// it. Bridges are left unclassified (`PrePass::ShellClassification` owns them).
 /// Used by [`commit_slice_builtin`].
 pub fn execute_prepass_slice_all_layers(
     blackboard: &Blackboard,
@@ -84,28 +84,16 @@ pub fn execute_prepass_slice_all_layers(
     // batch (`raw_polygons_by_layer`) is built: each layer produces an
     // independent `SliceIR` from immutable inputs. Rayon's ordered `collect`
     // preserves plan order and short-circuits on the first `Err`, so the result
-    // is bit-identical to a sequential `.iter()`.
-    //
-    // Each layer also receives the *previous* global layer's raw cross-sections
-    // (position `i-1` in plan order, which is the layer physically below), so
-    // the whole-set classifier computes its unsupported region as
-    // `diff(current, safety_offset(previous))` — reading only the already-built
-    // immutable batch, so the parallelism is unaffected.
+    // is bit-identical to a sequential `.iter()`. Bridge classification is not
+    // part of this stage (packet 60, D3); it runs at the start of
+    // `PrePass::ShellClassification` on the committed, post-transform slices.
     use rayon::prelude::*;
     layer_plan
         .global_layers
         .par_iter()
-        .enumerate()
-        .map(|(i, gl)| {
+        .map(|gl| {
             let raw_polygons = raw_polygons_by_layer.get(&gl.index).unwrap_or(&empty_cache);
-            let prev_raw_polygons = i
-                .checked_sub(1)
-                .map(|prev_i| layer_plan.global_layers[prev_i].index)
-                .and_then(|prev_index| raw_polygons_by_layer.get(&prev_index));
-            let cache = slicer_core::algos::prepass_slice::PrepassSliceCache {
-                raw_polygons,
-                prev_raw_polygons,
-            };
+            let cache = slicer_core::algos::prepass_slice::PrepassSliceCache { raw_polygons };
             slicer_core::algos::prepass_slice::execute_prepass_slice_single_layer_with_cache(
                 mesh.as_ref(),
                 gl,

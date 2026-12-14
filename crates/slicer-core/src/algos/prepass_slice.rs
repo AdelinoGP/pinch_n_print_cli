@@ -173,6 +173,90 @@ pub fn classify_unsupported_bridge_areas(
     region.bridge_areas = bridged;
 }
 
+/// Whole-print unsupported-bottom classification over committed slices
+/// (packet 60, D3).
+///
+/// Runs [`classify_unsupported_bridge_areas`] on every region of `slices`
+/// with canonical `PrintObject::detect_surfaces_type`'s inputs: the current
+/// layer's printable slices (the union of the object's `region.polygons`, i.e.
+/// post-`slice_closing_radius` geometry, canonical `layerm->slices`) against
+/// the previous layer's reference footprint
+/// ([`SliceIR::object_reference_footprint`], canonical `lower_layer->lslices`),
+/// clipped to `region.infill_areas`.
+///
+/// `slices` must be in layer-plan order, one entry per global layer, as
+/// `PrePass::Slice` commits them; "previous layer" is the preceding entry. An
+/// object absent from the preceding entry (or the first entry) is canonical's
+/// `lower_layer == nullptr` case and is never a bridge.
+///
+/// The external-perimeter width comes from the region's `RegionMapIR` entry
+/// through [`resolve_external_perimeter_width_mm`]; a region with no entry
+/// (or no map) takes [`DEFAULT_LINE_WIDTH_MM`], the same fallback
+/// `PrePass::Slice` used before the relocation.
+pub fn classify_unsupported_bridges_in_slices(
+    slices: &mut [SliceIR],
+    region_map: Option<&RegionMapIR>,
+) {
+    use rayon::prelude::*;
+
+    // Immutable per-layer inputs, built before any write so the per-layer
+    // classification below reads only this snapshot and is order-independent.
+    // `current_by_layer[i]` is the union input of layer `i`'s printable slices
+    // per object; `footprint_by_layer[i]` is layer `i`'s reference footprint.
+    let mut current_by_layer: Vec<HashMap<ObjectId, Vec<ExPolygon>>> =
+        Vec::with_capacity(slices.len());
+    let mut footprint_by_layer: Vec<HashMap<ObjectId, Vec<ExPolygon>>> =
+        Vec::with_capacity(slices.len());
+    for slice in slices.iter() {
+        let mut current: HashMap<ObjectId, Vec<ExPolygon>> = HashMap::new();
+        for region in &slice.regions {
+            current
+                .entry(region.object_id.clone())
+                .or_default()
+                .extend(region.polygons.iter().cloned());
+        }
+        let footprint = current
+            .keys()
+            .map(|object_id| {
+                (
+                    object_id.clone(),
+                    slice.object_reference_footprint(object_id),
+                )
+            })
+            .collect();
+        current_by_layer.push(current);
+        footprint_by_layer.push(footprint);
+    }
+
+    slices.par_iter_mut().enumerate().for_each(|(i, slice)| {
+        let global_layer_index = slice.global_layer_index;
+        let previous = i.checked_sub(1).map(|prev| &footprint_by_layer[prev]);
+        for region in &mut slice.regions {
+            let external_perimeter_width_mm = region_map
+                .and_then(|rm| {
+                    let key = RegionKey {
+                        global_layer_index,
+                        object_id: region.object_id.clone(),
+                        region_id: region.region_id,
+                        variant_chain: region.variant_chain.clone(),
+                    };
+                    rm.entries
+                        .contains_key(&key)
+                        .then(|| resolve_external_perimeter_width_mm(rm.config_for(&key)))
+                })
+                .unwrap_or(DEFAULT_LINE_WIDTH_MM);
+            let current = current_by_layer[i]
+                .get(&region.object_id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let lower = previous
+                .and_then(|map| map.get(&region.object_id))
+                .map(Vec::as_slice);
+            classify_unsupported_bridge_areas(region, current, lower, external_perimeter_width_mm);
+        }
+    });
+}
+
 // ============================================================================
 // detect_bridging_direction_deg
 // ============================================================================
@@ -184,10 +268,33 @@ pub fn classify_unsupported_bridge_areas(
 /// polyline-difference below is expressed as an intersection against the
 /// complement of the grown anchors via [`clip_polylines`], which pre-inflates
 /// its clip universe by 1 unit — shrinking the anchor holes back by 1 unit.
-/// Growing by one extra unit makes the NET anchor growth exactly
-/// `SCALED_EPSILON` (1 unit), so boundary-coincident anchor edges are
-/// absorbed exactly as canonical.
-const BRIDGE_ANCHOR_GROWTH_MM: f32 = 2.0e-4;
+/// Growing by two extra units makes the NET anchor growth exactly 2 units
+/// (200 nm).
+///
+/// The invariant that matters is canonical's `anchor_growth > safety_offset`:
+/// canonical grows by 100 nm while
+/// [`classify_unsupported_bridge_areas`] inflates the lower set by
+/// `ClipperSafetyOffset` = 10 nm, a 10:1 ratio that leaves every classified
+/// anchor edge 90 nm *strictly inside* the grown anchors. Here both quantities
+/// are expressed in the same constant, so the growth must be strictly greater
+/// than the one-unit [`SCALED_EPSILON_MM`] safety offset; otherwise the
+/// anchor-adjacent boundary of `bridge_areas` lands exactly *on* the grown
+/// anchor boundary, `clip_polylines` keeps that on-boundary span (which it
+/// must, to honour AC-5's "collinear with a clip edge counts as inside"), and
+/// the 20 mm anchor edges of a Calicat-style bridge are scored as floating
+/// candidates that outvote the genuine span — flipping
+/// `bridge_orientation_deg` from canonical 90° to 0° (Calicat Z=3.2 and
+/// layers 63..75, packet 60 Step 4 regression).
+///
+/// Two NET units is also the fixpoint on Calicat: at one NET unit Z=3.2 keeps
+/// 32 floating candidates and scores 0°, while at two it scores canonical 90°
+/// (matching OrcaSlicer's `;TYPE:Bridge` rows) and layers 63..75 drop from 8
+/// candidates to 4. Those four are the square rim's own sides, where
+/// `sum|dx| == sum|dy|` exactly, so their winner is decided by ADR-0061's
+/// smallest-quantized-angle tie-break (0°) rather than by this growth. A third
+/// unit (`4.0e-4`) was measured and changes neither those layers nor
+/// Z=3.2's 90°, so this stays at the smallest value satisfying the invariant.
+const BRIDGE_ANCHOR_GROWTH_MM: f32 = 3.0e-4;
 
 /// Quantization key multiplier for candidate-normal dedup, matching
 /// canonical's `ceil(atan2(n.y, n.x) * 1000.0)` (radians x 1000, ceiled).
@@ -593,8 +700,8 @@ pub fn min_cost_bridging_candidate(
 /// and the RAW previous-layer contours (packet 235 Step 2, AC-6).
 ///
 /// Invoked from `commit_shell_classification_builtin`: `region.bridge_areas`
-/// was written by [`classify_unsupported_bridge_areas`] during
-/// `PrePass::Slice`, and `lower_layer_slices` are the committed lower-layer
+/// was written by [`classify_unsupported_bridges_in_slices`] at the start of
+/// that same stage, and `lower_layer_slices` are the committed lower-layer
 /// polygons used as anchors. This call overwrites the field's initial value
 /// (0.0) with the floating-edge normal-cost minimisation.
 ///
@@ -769,13 +876,6 @@ pub fn batch_slice_objects_by_layer(
 pub struct PrepassSliceCache<'a> {
     /// This layer's raw (pre-closing-radius) slice polygons, keyed by object id.
     pub raw_polygons: &'a HashMap<ObjectId, Vec<ExPolygon>>,
-    /// The *previous* global layer's raw slice polygons, keyed by object id.
-    /// `None` for the first layer in plan order (no predecessor). The
-    /// whole-set classifier derives this layer's unsupported region as
-    /// `diff(raw_polygons, safety_offset(prev_raw_polygons))`, and a missing
-    /// entry for an object means "no lower layer" — canonical demotes that
-    /// bottom to `stBottom`, so it is never a bridge.
-    pub prev_raw_polygons: Option<&'a HashMap<ObjectId, Vec<ExPolygon>>>,
 }
 
 // ============================================================================
@@ -829,7 +929,7 @@ fn execute_prepass_slice_single_layer_impl(
                 object_id: active.object_id.clone(),
             })?;
 
-        let (slice_closing_radius_mm, external_perimeter_width_mm) = if let Some(rm) = region_map {
+        let slice_closing_radius_mm = if let Some(rm) = region_map {
             let key = RegionKey {
                 global_layer_index: layer.index,
                 object_id: active.object_id.clone(),
@@ -855,17 +955,11 @@ fn execute_prepass_slice_single_layer_impl(
                 );
             }
             match entry {
-                Some(_) => {
-                    let cfg = rm.config_for(&key);
-                    (
-                        cfg.slice_closing_radius,
-                        resolve_external_perimeter_width_mm(cfg),
-                    )
-                }
-                None => (0.0_f32, DEFAULT_LINE_WIDTH_MM),
+                Some(_) => rm.config_for(&key).slice_closing_radius,
+                None => 0.0_f32,
             }
         } else {
-            (0.0_f32, DEFAULT_LINE_WIDTH_MM)
+            0.0_f32
         };
 
         let raw_polygons = match cache.and_then(|c| c.raw_polygons.get(&active.object_id)) {
@@ -880,12 +974,12 @@ fn execute_prepass_slice_single_layer_impl(
             }
         };
         let polygons = if slice_closing_radius_mm > 0.0 {
-            apply_slice_closing_radius(raw_polygons.clone(), slice_closing_radius_mm)
+            apply_slice_closing_radius(raw_polygons, slice_closing_radius_mm)
         } else {
-            raw_polygons.clone()
+            raw_polygons
         };
 
-        let mut sliced_region = SlicedRegion {
+        let sliced_region = SlicedRegion {
             object_id: active.object_id.clone(),
             region_id: active.region_id,
             polygons: polygons.clone(),
@@ -906,28 +1000,17 @@ fn execute_prepass_slice_single_layer_impl(
             internal_bridge_areas: Vec::new(),
             internal_bridge_angles_deg: Vec::new(),
             raft_fill: Vec::new(),
+            uncompensated_polygons: None,
         };
 
-        // Canonical `PrintObject::detect_surfaces_type`: every bottom area the
-        // previous layer does not cover is a bridge. The classifier needs the
-        // raw (pre-closing-radius) cross-sections, so it reads `raw_polygons`
-        // while clipping against the region's printable area. A missing
-        // previous layer is canonical's `lower_layer == nullptr` case and
-        // yields no bridge. The committed lower-layer diff that used to run in
-        // `PrePass::ShellClassification` is gone: it subtracted the closed
-        // region polygons, not canonical's raw slices, and this classifier
-        // already performs the canonical difference.
-        let previous_raw = cache
-            .and_then(|c| c.prev_raw_polygons)
-            .and_then(|m| m.get(&active.object_id))
-            .map(Vec::as_slice);
-        classify_unsupported_bridge_areas(
-            &mut sliced_region,
-            &raw_polygons,
-            previous_raw,
-            external_perimeter_width_mm,
-        );
-
+        // Bridges are not classified here (packet 60, D3): canonical
+        // `PrintObject::detect_surfaces_type` diffs the post-closing slices
+        // against the lower layer's reference footprint, and a
+        // `PrePass::SliceTransform` module may still rewrite both. The
+        // classification runs once, at the start of
+        // `PrePass::ShellClassification`
+        // (`classify_unsupported_bridges_in_slices`), so `PrePass::Slice`
+        // leaves `is_bridge == false` and `bridge_areas` empty.
         regions.push(sliced_region);
     }
 

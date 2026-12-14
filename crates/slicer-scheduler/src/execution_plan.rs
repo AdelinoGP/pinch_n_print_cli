@@ -19,19 +19,23 @@ use crate::region_split::{aggregate_region_splits, AggregatedRegionSplitEntry};
 pub const STAGE_ORDER: &[&str] = &[
     "PrePass::MeshAnalysis",
     "PrePass::LayerPlanning",
-    "PrePass::SeamPlanning",
-    "PrePass::PaintSegmentation",
     "PrePass::RegionMapping",
     "PrePass::Slice",
+    // SliceTransform runs on the just-sliced geometry, before any whole-print
+    // consumer derives overhangs, shells or support from it.
+    "PrePass::SliceTransform",
     // OverhangAnnotation derives overhang from the committed slices
     // (OrcaSlicer's `detect_overhangs_for_lift` diffs consecutive `lslices`),
     // so it runs strictly AFTER Slice — never re-slicing the mesh.
     "PrePass::OverhangAnnotation",
     "PrePass::ShellClassification",
+    "PrePass::PaintSegmentation",
     "PrePass::SupportAnalysis",
     "PrePass::SupportGeometry",
+    "PrePass::SeamPlanning",
+    // SlicePostProcess runs last in the prepass: only Tier-2 consumers see it.
+    "PrePass::SlicePostProcess",
     "Layer::PaintRegionAnnotation",
-    "Layer::SlicePostProcess",
     "Layer::Perimeters",
     "Layer::PerimetersPostProcess",
     "Layer::Infill",
@@ -882,6 +886,12 @@ pub struct CompiledModuleStatic {
     /// `compute_serial_edges_from_compiled` can emit
     /// `EdgeReason::ExplicitRequires` rows alongside `IrWriteRead`.
     pub(crate) requires_modules: Vec<ModuleId>,
+    /// Soft same-stage modules to run after (`compatibility.after`).
+    pub(crate) after: Vec<ModuleId>,
+    /// Soft same-stage modules to run before (`compatibility.before`).
+    pub(crate) before: Vec<ModuleId>,
+    /// Deterministic tie-break among modules with no edge between them.
+    pub(crate) priority: u32,
     /// Pre-computed per-layer dispatch set. Empty for every module that did
     /// not opt into `paint_only = true` — including modules that declare
     /// `[[region_split]]` semantics (declaration activates the semantic in
@@ -924,6 +934,21 @@ impl CompiledModuleStatic {
         &self.requires_modules
     }
 
+    /// Soft same-stage modules this module runs after.
+    pub fn after(&self) -> &[ModuleId] {
+        &self.after
+    }
+
+    /// Soft same-stage modules this module runs before.
+    pub fn before(&self) -> &[ModuleId] {
+        &self.before
+    }
+
+    /// Deterministic tie-break among modules with no edge between them.
+    pub fn priority(&self) -> u32 {
+        self.priority
+    }
+
     /// Pre-computed per-layer dispatch set. Empty for modules without
     /// `paint_only = true`; exactly the declared semantic names for
     /// paint-only modules.
@@ -947,6 +972,9 @@ pub struct CompiledModuleBuilder {
     config_view: Arc<ConfigView>,
     claims: Vec<String>,
     requires_modules: Vec<ModuleId>,
+    after: Vec<ModuleId>,
+    before: Vec<ModuleId>,
+    priority: u32,
     region_split_semantics: std::collections::HashSet<String>,
 }
 
@@ -960,6 +988,9 @@ impl CompiledModuleBuilder {
             config_view: Arc::new(ConfigView::default()),
             claims: Vec::new(),
             requires_modules: Vec::new(),
+            after: Vec::new(),
+            before: Vec::new(),
+            priority: 0,
             region_split_semantics: std::collections::HashSet::new(),
         }
     }
@@ -994,6 +1025,24 @@ impl CompiledModuleBuilder {
         self
     }
 
+    /// Set the manifest-declared soft `after` ordering.
+    pub fn after(mut self, after: Vec<ModuleId>) -> Self {
+        self.after = after;
+        self
+    }
+
+    /// Set the manifest-declared soft `before` ordering.
+    pub fn before(mut self, before: Vec<ModuleId>) -> Self {
+        self.before = before;
+        self
+    }
+
+    /// Set the deterministic tie-break priority.
+    pub fn priority(mut self, priority: u32) -> Self {
+        self.priority = priority;
+        self
+    }
+
     /// Set the pre-computed per-layer dispatch set. Leave empty for a
     /// module that must run on every layer; only `paint_only = true`
     /// modules carry their declared semantic names here (ADR-0071).
@@ -1011,6 +1060,9 @@ impl CompiledModuleBuilder {
             config_view: self.config_view,
             claims: self.claims,
             requires_modules: self.requires_modules,
+            after: self.after,
+            before: self.before,
+            priority: self.priority,
             region_split_semantics: self.region_split_semantics,
         }
     }
@@ -1316,6 +1368,53 @@ pub fn build_execution_plan(
     let mut layer_finalization_stage = None;
     let mut postpass_stages = Vec::new();
 
+    // ── Cross-stage soft-ordering diagnostics (packet 60, D4) ───────────
+    // `compatibility.after` / `.before` are intra-stage only (docs/04
+    // §Fixed Stage Order): `build_intra_stage_dag` adds an edge only when both
+    // module ids share a stage. A declaration naming a module loaded on a
+    // *different* stage therefore changes nothing, and this pass records why,
+    // at `Info` — the declaring author needs to see it, but it is never a
+    // warning or an error. A declaration naming a module that is not loaded at
+    // all stays silent (AC-8(b)).
+    //
+    // Declarers are visited in `module_id` order so the appended diagnostics do
+    // not depend on `HashMap` iteration order.
+    let mut soft_order_declarers: Vec<&ExecutionModuleBinding> =
+        request.module_bindings.iter().collect();
+    soft_order_declarers.sort_by(|a, b| a.module.id.cmp(&b.module.id));
+    for binding in soft_order_declarers {
+        for (field, targets) in [
+            ("compatibility.after", &binding.module.after),
+            ("compatibility.before", &binding.module.before),
+        ] {
+            for target_id in targets {
+                let Some(target) = bindings_by_module_id.get(target_id) else {
+                    continue;
+                };
+                if target.module.stage == binding.module.stage {
+                    // Same stage: the DAG carries the edge, so there is no
+                    // ignored declaration to report.
+                    continue;
+                }
+                diagnostics.push(LoadDiagnostic {
+                    level: DiagnosticLevel::Info,
+                    path: binding.module.wasm_path.clone(),
+                    field: Some(String::from(field)),
+                    message: format!(
+                        "module '{}' on stage '{}' ignores soft-ordering declaration '{}' \
+                         targeting '{}' on different stage '{}' (soft ordering is intra-stage \
+                         only)",
+                        binding.module.id,
+                        binding.module.stage,
+                        field,
+                        target.module.id,
+                        target.module.stage,
+                    ),
+                });
+            }
+        }
+    }
+
     for sorted_stage in &request.sorted_stages {
         let mut modules = Vec::with_capacity(sorted_stage.module_ids.len());
 
@@ -1346,6 +1445,9 @@ pub fn build_execution_plan(
                 config_view: Arc::clone(&binding.config_view),
                 claims: binding.module.claims.clone(),
                 requires_modules: binding.module.requires_modules.clone(),
+                after: binding.module.after.clone(),
+                before: binding.module.before.clone(),
+                priority: binding.module.priority,
                 // Dispatch transparency is derived from `paint_only`, not from
                 // the mere presence of `[[region_split]]` declarations: a
                 // module may declare a semantic (activating it in the
@@ -1387,13 +1489,11 @@ pub fn build_execution_plan(
         .any(|s| s.stage_id == paint_stage_id)
     {
         // Insert before the first stage in STAGE_ORDER that comes after
-        // PaintRegionAnnotation (SlicePostProcess, then Perimeters, then
-        // any later Layer stage).
+        // PaintRegionAnnotation (Perimeters, then any later Layer stage).
         let insert_at = per_layer_stages
             .iter()
             .position(|s| {
-                s.stage_id == "Layer::SlicePostProcess"
-                    || s.stage_id == "Layer::Perimeters"
+                s.stage_id == "Layer::Perimeters"
                     || s.stage_id == "Layer::PerimetersPostProcess"
                     || s.stage_id == "Layer::Infill"
                     || s.stage_id == "Layer::InfillPostProcess"

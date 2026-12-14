@@ -226,17 +226,6 @@ pub trait LayerModule: Sized {
         Ok(())
     }
 
-    fn run_slice_postprocess(
-        &self,
-        _layer_index: u32,
-        _regions: &[SliceRegionView],
-        _paint: &PaintRegionLayerView,
-        _output: &mut InfillOutputBuilder,
-        _config: &MockConfigView,
-    ) -> Result<(), ModuleError> {
-        Ok(())
-    }
-
     fn run_support(
         &self,
         _layer_index: u32,
@@ -587,39 +576,6 @@ fn test_16_detects_path_optimization_stage() {
 }
 
 // ============================================================================
-// Test 17: Macro detects run_slice_postprocess stage
-// ============================================================================
-
-pub struct SlicePostprocessModule;
-
-#[slicer_module]
-impl LayerModule for SlicePostprocessModule {
-    fn from_config(_config: &MockConfigView) -> Result<Self, ModuleError> {
-        Ok(SlicePostprocessModule)
-    }
-
-    fn run_slice_postprocess(
-        &self,
-        _layer_index: u32,
-        _regions: &[SliceRegionView],
-        _paint: &PaintRegionLayerView,
-        _output: &mut InfillOutputBuilder,
-        _config: &MockConfigView,
-    ) -> Result<(), ModuleError> {
-        Ok(())
-    }
-}
-
-#[test]
-fn test_17_detects_slice_postprocess_stage() {
-    assert!(SlicePostprocessModule::__slicer_has_stage_function());
-    assert_eq!(
-        SlicePostprocessModule::__slicer_stage_name(),
-        "Layer::SlicePostProcess"
-    );
-}
-
-// ============================================================================
 // Test 18: Macro detects run_infill_postprocess stage
 // ============================================================================
 
@@ -693,7 +649,6 @@ macro_rules! stage_roster {
 }
 
 stage_roster!(
-    RosterSlicePostprocess => run_slice_postprocess,
     RosterPerimeters => run_perimeters,
     RosterWallPostprocess => run_wall_postprocess,
     RosterInfill => run_infill,
@@ -706,6 +661,8 @@ stage_roster!(
     RosterLayerPlanning => run_layer_planning,
     RosterPaintSegmentation => run_paint_segmentation,
     RosterSeamPlanning => run_seam_planning,
+    RosterSliceTransform => run_slice_transform,
+    RosterPrepassSlicePostprocess => run_prepass_slice_postprocess,
     RosterSupportGeometry => run_support_geometry,
     RosterFinalization => run_finalization,
     RosterGcodePostprocess => run_gcode_postprocess,

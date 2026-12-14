@@ -415,8 +415,9 @@ impl SliceRegionView {
     /// Layer::InfillPostProcess stages this getter returns the
     /// **post-partition clipped** polygon (pairwise-disjoint with
     /// `bottom_solid_fill`, `internal_solid_fill`, `bridge_areas`, and
-    /// `sparse_infill_area`). At earlier stages (PrePass, `Layer::Slice`,
-    /// `Layer::SlicePostProcess`, `Layer::Perimeters` before the commit
+    /// `sparse_infill_area`). At earlier stages (PrePass,
+    /// `PrePass::SliceTransform`, `PrePass::SlicePostProcess`,
+    /// `Layer::Perimeters` before the commit
     /// hook) it returns the raw `PrePass::ShellClassification` projection.
     pub fn top_solid_fill(&self) -> &[ExPolygon] {
         &self.top_solid_fill
@@ -551,8 +552,8 @@ impl SliceRegionView {
     /// union(bridge_areas, bottom_solid_fill, top_solid_fill)`. Fill modules
     /// holding `claim:sparse-fill` emit `SparseInfill` paths over this
     /// polygon and no others. Empty at all earlier stages (PrePass,
-    /// `Layer::Slice`, `Layer::SlicePostProcess`) and when the entire
-    /// wall-inset is covered by solid/bridge fill.
+    /// `PrePass::SliceTransform`, `PrePass::SlicePostProcess`) and when the
+    /// entire wall-inset is covered by solid/bridge fill.
     pub fn sparse_infill_area(&self) -> &[ExPolygon] {
         &self.sparse_infill_area
     }

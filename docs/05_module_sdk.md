@@ -316,7 +316,8 @@ PrePass modules implement the `PrepassModule` trait. The `#[slicer_module]`
 macro routes the module's stage to the matching trait method. Existing prepass
 stages each have a default trait method so a module only needs to override the
 one for its own stage (`run_mesh_analysis`, `run_layer_planning`,
-`run_paint_segmentation`, and `run_seam_planning` default to `Ok(())`;
+`run_paint_segmentation`, `run_seam_planning`, `run_slice_transform` and
+`run_prepass_slice_postprocess` default to `Ok(())`;
 `run_support_geometry` defaults to `Err(ModuleError::from_str(...))` — see
 `crates/slicer-sdk/src/traits.rs::PrepassModule`).
 
@@ -330,7 +331,22 @@ claim it (the host runs its own implementation).
 | `PrePass::LayerPlanning`          | `run_layer_planning`                          | `LayerPlanOutput`           |
 | `PrePass::PaintSegmentation`      | `run_paint_segmentation`                      | `PaintSegmentationOutput`   |
 | `PrePass::SeamPlanning`           | `run_seam_planning`                           | `SeamPlanningOutput`        |
+| `PrePass::SliceTransform`         | `run_slice_transform`                         | `SlicePostProcessOutput`    |
+| `PrePass::SlicePostProcess`       | `run_prepass_slice_postprocess`               | `SlicePostProcessOutput`    |
 | `PrePass::SupportGeometry`        | `run_support_geometry`                        | `SupportGeometryOutput`     |
+
+`PrePass::SliceTransform` and `PrePass::SlicePostProcess` share one WIT world
+(`slicer:prepass-slice-postprocess@1.0.0`); only the manifest `[stage].id` and
+the SDK method differ. Both receive a whole-print `SlicePostProcessView` (one
+flat list of committed regions across every layer, object and variant chain)
+and write through `SlicePostProcessOutput`
+(`crates/slicer-sdk/src/prepass_builders.rs`): `set_polygons`,
+`set_uncompensated_polygons`, and `set_path_z`. A `SliceTransform` commit
+synchronizes `infill_areas` for updated regions; a `SlicePostProcess` commit
+also re-clips `top_solid_fill`, `bottom_solid_fill`, `bridge_areas` and
+`internal_solid_fill`. `set_path_z` is carried through the contract but has no
+`SlicedRegion` carrier yet; a non-empty list produces a typed non-fatal
+diagnostic and the polygon updates still commit.
 
 Example: a `PrePass::SupportGeometry` module that emits one branch entry
 per overhanging facet.
@@ -481,7 +497,9 @@ blocks in the same crate that target the same world will fail to link with
 duplicate-symbol errors.
 
 Workaround: when one trait permits multiple stages (e.g. `PrepassModule`
-permits `run_mesh_analysis`, `run_paint_segmentation`, `run_layer_planning`, `run_seam_planning`, `run_support_geometry`), author one
+permits `run_mesh_analysis`, `run_paint_segmentation`, `run_layer_planning`,
+`run_seam_planning`, `run_slice_transform`, `run_prepass_slice_postprocess`,
+`run_support_geometry`), author one
 sibling crate per stage. Each sibling overrides only the one stage method it
 implements and relies on the trait's default `Ok(())` bodies for the rest. The test guest `crates/slicer-wasm-host/test-guests/sdk-prepass-guest/` is a reference exemplar: a standalone crate (empty `[workspace]` table; lists `slicer-sdk`, `slicer-ir`, `slicer-schema`, `wit-bindgen` as deps) with a `#[slicer_module] impl PrepassModule for ...` block overriding `from_config` plus the prepass stage method(s) it implements.
 
@@ -812,8 +830,10 @@ A `begin_region` chain that no emitted item uses is not an error, and a failing
 Two `RegionKey` uses are exceptions and raise no error. A finalization
 `RegionKey` is not checked: the finalization WIT `region-key` has no
 `variant-chain` field, so the WASM glue silently drops the whole chain, while
-the native builder keeps it. `SlicePostprocessBuilder` segment-annotation
-updates are drained by neither leg.
+the native builder keeps it. The retired Tier-2 `SlicePostprocessBuilder`
+segment-annotation path is gone with `Layer::SlicePostProcess`; the whole-print
+`SlicePostProcessOutput` carries only polygons, the un-compensated footprint
+and path-Z updates.
 See `docs/02_ir_schemas.md` § "`PaintValue::Custom` on module outputs".
 
 ## PerimeterOutputBuilder failure modes

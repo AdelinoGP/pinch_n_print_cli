@@ -30,7 +30,7 @@ use slicer_wasm_host::selection::{
 };
 
 /// Neutral module-backed layer stage used by every real-selection witness.
-const NEUTRAL_STAGE: &str = "Layer::SlicePostProcess";
+const NEUTRAL_STAGE: &str = "Layer::PerimetersPostProcess";
 /// The single module bound in the real fixtures.
 const CONTROL_MODULE: &str = "com.pbt.dispatch-control";
 /// Object identity of every control region.

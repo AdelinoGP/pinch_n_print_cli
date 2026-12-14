@@ -1,9 +1,13 @@
 //! Host built-in `PrePass::ShellClassification`.
 //!
 //! Ports the two-pass OrcaSlicer surface classification:
+//! 0. **Unsupported-bottom bridges** — `classify_unsupported_bridges_in_slices`
+//!    (packet 60, D3) writes `bridge_areas` / `is_bridge` from the committed
+//!    slices before anything below reads them.
 //! 1. **Pass 1 (depth 0)** — per-region polygon `diff` against the next
-//!    active layer (for top exposure) and previous active layer (for bottom
-//!    exposure) in that region's own timeline. The diff polygons become the
+//!    active layer (for top exposure) and the previous active layer's object
+//!    reference footprint (for bottom exposure; `SliceIR::object_reference_footprint`,
+//!    canonical `lower_layer->lslices`) in that region's own timeline. The diff polygons become the
 //!    layer-0 `top_solid_fill` / `bottom_solid_fill` AFTER canonical's opening,
 //!    `opening_ex(diff, external_perimeter_width / 10)` with `jtMiter` and miter
 //!    limit 3, which strips the slivers that coincident-edge subtraction
@@ -135,6 +139,20 @@ pub fn commit_shell_classification_builtin(
 
     let mut new_vec: Vec<SliceIR> = old_arc.as_ref().clone();
 
+    // Unsupported-bottom bridges (packet 60, D3), computed once and first:
+    // canonical `PrintObject::detect_surfaces_type` diffs each region's
+    // post-closing slices against the lower layer's reference footprint
+    // (`SliceIR::object_reference_footprint`, canonical `lower_layer->lslices`)
+    // and opens the result by a tenth of the external-perimeter width. It must
+    // precede the shell passes, `convert_small_sparse_islands` (which reads
+    // `region.bridge_areas`) and `update_external_bridge_orientation`, and it
+    // reads the committed slices, so any `PrePass::SliceTransform` edit is
+    // already in its inputs.
+    slicer_core::algos::prepass_slice::classify_unsupported_bridges_in_slices(
+        &mut new_vec,
+        Some(region_map.as_ref()),
+    );
+
     // Build per-region timelines: ordered Vec<usize> of slice indices where the
     // (object, region) pair appears. Slices retain their `global_layer_index`
     // ordering by construction (built per the layer plan), so iteration order
@@ -198,12 +216,11 @@ pub fn commit_shell_classification_builtin(
     // counts as solid support for the layer above.
     convert_small_sparse_islands(&mut new_vec, region_map.as_ref());
 
-    // Bridge classification already ran in `PrePass::Slice` against the raw
-    // previous cross-section (canonical `detect_surfaces_type`'s difference).
-    // This stage only re-derives the orientation from the classified areas and
-    // the committed lower-layer polygons; it must not subtract a second lower
-    // layer, which here would be the closed region polygons rather than the
-    // raw slices.
+    // Bridge classification ran at the top of this stage (canonical
+    // `detect_surfaces_type`'s difference against the lower reference
+    // footprint). This block only re-derives the orientation from the
+    // classified areas and the committed lower-layer polygons; it must not
+    // subtract a second lower layer.
     let mut object_layers: HashMap<ObjectId, HashSet<u32>> = HashMap::new();
     let mut lower_layer_polygons: HashMap<(ObjectId, u32), Vec<ExPolygon>> = HashMap::new();
     for slice in &new_vec {
@@ -492,10 +509,14 @@ fn compute_region_updates(
                 .get(pos + 1)
                 .map(|&up_idx| clone_region_polys(&snapshot[up_idx], object_id, region_id))
                 .unwrap_or_default();
+            // Canonical `detect_surfaces_type` diffs this region's printable
+            // slices against `lower_layer->lslices`, the lower layer's
+            // reference footprint: on an elephant-foot-compensated layer that
+            // is the un-compensated outline (packet 60, D8).
             let lower_polys = if pos == 0 {
                 Vec::new()
             } else {
-                clone_region_polys(&snapshot[timeline[pos - 1]], object_id, region_id)
+                snapshot[timeline[pos - 1]].object_reference_footprint(object_id)
             };
 
             let mut update = RegionUpdate::default();

@@ -20,7 +20,6 @@ fn empty_native_infill_response() -> NativeLayerResponse {
         infill: Some(slicer_sdk::builders::InfillOutputBuilder::new()),
         perimeters: None,
         support: None,
-        slice_postprocess: None,
         path_optimization: None,
         anchored_events: None,
     }
@@ -172,7 +171,6 @@ fn raft_only_output_is_not_the_empty_case_on_either_leg() {
         infill: Some(builder),
         perimeters: None,
         support: None,
-        slice_postprocess: None,
         path_optimization: None,
         anchored_events: None,
     };

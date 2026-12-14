@@ -1832,6 +1832,30 @@ pub fn build_native_prepass_request(
                     })
                     .collect(),
             });
+    // Same whole-print order and paint normalisation as the WASM leg's
+    // `project_slice_postprocess_view`.
+    let slice_regions = input.slice_ir.as_deref().map(|slices| {
+        slicer_sdk::prepass_types::SlicePostProcessView {
+            regions: crate::marshal::in_::slice_postprocess_region_order(slices)
+                .into_iter()
+                .map(
+                    |(slice, region)| slicer_sdk::prepass_types::SlicePostProcessRegionInput {
+                        key: slicer_ir::RegionKey {
+                            global_layer_index: slice.global_layer_index,
+                            object_id: region.object_id.clone(),
+                            region_id: region.region_id,
+                            variant_chain: normalize_host_variant_chain(&region.variant_chain),
+                        },
+                        z: slice.z,
+                        polygons: region.polygons.clone(),
+                        infill_areas: region.infill_areas.clone(),
+                        // No IR carrier until packet 60 Step 3.
+                        uncompensated_polygons: None,
+                    },
+                )
+                .collect(),
+        }
+    });
     NativePrepassRequest {
         mesh_objects: Some(mesh_objects),
         object_ids: Some(
@@ -1850,6 +1874,7 @@ pub fn build_native_prepass_request(
         // object view: facet paint, identity transform, and layer participation.
         paint_objects: Some(paint_objects),
         seam_regions,
+        slice_regions,
         config: (*module.config_view).clone(),
         stage_export,
     }
@@ -2132,6 +2157,27 @@ pub fn commit_native_prepass_response_with_inputs(
                         .collect(),
                 }),
             ))
+        }
+        "PrePass::SliceTransform" | "PrePass::SlicePostProcess" => {
+            let Some(output) = response.slice_postprocess.as_ref() else {
+                return Err(format!(
+                    "native prepass response missing slice-postprocess output for stage {stage_export}"
+                ));
+            };
+            Ok(slicer_core::PrepassStageOutput::SlicePostProcess {
+                polygon_updates: output.polygon_updates().to_vec(),
+                uncompensated_updates: output.uncompensated_updates().to_vec(),
+                path_z_updates: output
+                    .path_z_updates()
+                    .iter()
+                    .map(|update| slicer_core::SlicePathZUpdate {
+                        key: update.key.clone(),
+                        path_index: update.path_index,
+                        vertex_index: update.vertex_index,
+                        z: update.z,
+                    })
+                    .collect(),
+            })
         }
         "PrePass::PaintSegmentation" => Ok(slicer_core::PrepassStageOutput::None),
         _ => Err(format!(
@@ -2605,71 +2651,6 @@ pub fn commit_native_layer_response_with_authored(
                 Ok(ir.map(|value| LayerStageCommit::Perimeters(value)))
             }
         }
-        "Layer::SlicePostProcess" => {
-            let Some(builder) = response.slice_postprocess.as_ref() else {
-                return Ok(None);
-            };
-            if builder.polygon_updates().is_empty()
-                && builder.path_z_updates().is_empty()
-                && builder.segment_annotations_updates().is_empty()
-            {
-                return Ok(None);
-            }
-            let polygon_updates = builder
-                .polygon_updates()
-                .iter()
-                .map(|(key, polys)| {
-                    let region_id = key.region_id;
-                    Ok((
-                        slicer_ir::RegionKey {
-                            global_layer_index: layer_index,
-                            object_id: key.object_id.clone(),
-                            region_id,
-                            variant_chain: key.variant_chain.clone(),
-                        },
-                        polys.clone(),
-                    ))
-                })
-                .collect::<Result<Vec<_>, String>>()?;
-            let path_z_updates = builder
-                .path_z_updates()
-                .iter()
-                .map(|(key, path_idx, vertex_idx, z)| {
-                    let region_id = key.region_id;
-                    Ok((
-                        slicer_ir::RegionKey {
-                            global_layer_index: layer_index,
-                            object_id: key.object_id.clone(),
-                            region_id,
-                            variant_chain: key.variant_chain.clone(),
-                        },
-                        *path_idx,
-                        *vertex_idx,
-                        *z,
-                    ))
-                })
-                .collect::<Result<Vec<_>, String>>()?;
-            let segment_annotations_updates = builder
-                .segment_annotations_updates()
-                .iter()
-                .map(|(key, annotations)| {
-                    (
-                        slicer_ir::RegionKey {
-                            global_layer_index: layer_index,
-                            object_id: key.object_id.clone(),
-                            region_id: key.region_id,
-                            variant_chain: key.variant_chain.clone(),
-                        },
-                        annotations.clone(),
-                    )
-                })
-                .collect();
-            Ok(Some(LayerStageCommit::SlicePostProcess {
-                polygon_updates,
-                path_z_updates,
-                segment_annotations_updates,
-            }))
-        }
         "Layer::PathOptimization" => {
             let Some(path) = response.path_optimization.as_ref() else {
                 return Ok(None);
@@ -2782,7 +2763,6 @@ mod untagged_origin_tests {
     #[test]
     fn fallback_is_the_last_view_of_the_list_the_stage_world_adapts() {
         for stage in [
-            "Layer::SlicePostProcess",
             "Layer::Perimeters",
             "Layer::Infill",
             "Layer::Support",

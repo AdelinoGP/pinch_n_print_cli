@@ -1,0 +1,31 @@
+[module]
+id           = "com.test.soft-ordering"
+version      = "0.1.0"
+display-name = "Soft Ordering"
+description  = "Fixture: valid soft ordering declarations and community priority"
+author       = "test"
+license      = "MIT"
+priority     = 1500
+
+[stage]
+id = "PrePass::SliceTransform"
+
+[ir-access]
+reads  = ["SliceIR"]
+writes = ["SliceIR"]
+
+[claims]
+holds    = []
+requires = []
+
+[compatibility]
+incompatible-with = []
+requires          = []
+after             = ["com.test.soft-ordering-peer"]
+before            = ["com.test.soft-ordering-later"]
+min-host-version  = "0.1.0"
+min-ir-schema     = "1.0.0"
+max-ir-schema     = "5.0.0"
+
+[hints]
+layer-parallel-safe = true

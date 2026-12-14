@@ -31,6 +31,7 @@ pub mod run;
 /// Sequential-print clearance validation (packet 57, `print_sequence = "by object"`).
 pub mod sequential_print;
 pub mod slice_postprocess;
+pub mod slice_postprocess_commit;
 pub mod slice_postprocess_prepass;
 pub mod visual_debug_render;
 pub mod visual_debug_style;
