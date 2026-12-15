@@ -26,7 +26,9 @@ fn _touch_closure_cache_len() {
 ///   `--summary-from <FILE>` Skip the test run entirely; just parse `<FILE>`
 ///                           (or `target/test-output.log` if `<FILE>` is `-`)
 ///                           and print the digest. Useful for re-summarizing an
-///                           existing log without re-running tests.
+///                           existing log without re-running tests. The exit
+///                           code follows the log's own verdict: `0` green,
+///                           `1` red (`2` when the file is missing).
 ///   (neither flag)          Live-stream `cargo test` output to the terminal,
 ///                           tee'd to the log file (original behaviour).
 ///
@@ -88,14 +90,14 @@ pub fn test_command(ws_root: &Path, passthrough: &[String]) -> i32 {
             );
             return 2;
         }
-        print_summary(&log_path, false);
+        let verdict = print_summary(&log_path, None);
         let log_display = log_path
             .to_string_lossy()
             .trim_start_matches(r"\\?\")
             .replace('\\', "/");
         println!();
         println!("Source log: {log_display}");
-        return 0;
+        return if verdict { 0 } else { 1 };
     }
 
     let accelerated_wrapper = if accelerated {
@@ -285,7 +287,7 @@ pub fn test_command(ws_root: &Path, passthrough: &[String]) -> i32 {
     };
 
     if summary {
-        print_summary(&log_path, ran);
+        print_summary(&log_path, Some(ran));
         println!();
         println!("Full output written to: {log_display}");
         println!("Inspect with: grep \"^test result:\" {log_display}   (summaries)");
@@ -815,52 +817,10 @@ where
     }
 }
 
-/// Print a compact, LLM-friendly digest of the test log.
-///
-/// Emits, in order:
-///   1. Every `test result: ...` summary line (one per test binary).
-///   2. Failure detail: every `FAILED` test name plus its
-///      `---- <name> stdout ----` block (panic messages / captured output).
-///      Skipped entirely on a green run.
-///   3. A final `PASS` / `FAIL` verdict line.
-fn print_summary(log_path: &Path, succeeded: bool) {
-    let content = match fs::read_to_string(log_path) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("xtask test: could not read log for summary: {e}");
-            return;
-        }
-    };
-    let lines: Vec<&str> = content.lines().collect();
-
-    // 1. Summary lines.
-    let mut summaries: Vec<&str> = Vec::new();
-    for line in &lines {
-        if line.starts_with("test result:") {
-            summaries.push(line);
-        }
-    }
-    if summaries.is_empty() {
-        println!("(no `test result:` lines found — build may have failed before tests ran)");
-    } else {
-        for s in &summaries {
-            println!("{s}");
-        }
-    }
-
-    // 2. Failure detail blocks.
-    //
-    // libtest's per-test failure block looks like:
-    //
-    //   ---- test_name stdout ----
-    //   <captured stdout/stderr from the test body>
-    //   <...>
-    //
-    //   (blank line ends the block)
-    //
-    // Failures also emit `FAILED` on the test-name line earlier, but the block
-    // is the useful part. We collect each block header + its body up to the
-    // next blank line, then print them.
+/// Collect libtest's per-test failure blocks (`---- <name> stdout ----` plus
+/// its body) and the flat list of body lines, so panic detection can skip
+/// lines already captured inside a block.
+fn collect_failure_blocks(lines: &[&str]) -> (Vec<(String, Vec<String>)>, Vec<String>) {
     let mut blocks: Vec<(String, Vec<String>)> = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -882,41 +842,125 @@ fn print_summary(log_path: &Path, succeeded: bool) {
             i += 1;
         }
     }
-
-    // Also catch panic-location lines that libtest prints outside a captured
-    // stdout block (e.g. `thread 'main' panicked at ...` from a process-level
-    // panic, not a per-test failure). Skip lines already captured in a block
-    // body so we don't duplicate them.
     let in_block: Vec<String> = blocks.iter().flat_map(|(_, b)| b.iter()).cloned().collect();
-    let bare_panics: Vec<&str> = collect_bare_panics(&lines, &in_block);
+    (blocks, in_block)
+}
 
+/// Whether one libtest `test result:` line reports zero failed tests. Parsed
+/// from the semicolon-separated counters: `1 passed; 0 failed` is green while
+/// `11 passed; 1 failed` is red.
+fn summary_reports_zero_failed(line: &str) -> bool {
+    line.split(';').any(|part| {
+        part.trim()
+            .strip_suffix(" failed")
+            .is_some_and(|count| count.trim().parse::<u64>().is_ok_and(|n| n == 0))
+    })
+}
+
+/// Whether a test log is green. `run_succeeded` is the child's status on the
+/// `--summary` path; `None` means decide from the log alone (`--summary-from`).
+///
+/// A log with no `test result:` line is never green: cargo failed before any
+/// test binary reported, and a verdict needs a measurement.
+fn log_is_green(content: &str, run_succeeded: Option<bool>) -> bool {
+    let lines: Vec<&str> = content.lines().collect();
+    let (blocks, in_block) = collect_failure_blocks(&lines);
+    let bare_panics = collect_bare_panics(&lines, &in_block);
+    let process_details = collect_process_failure_details(&lines);
+    let has_failure_evidence =
+        !blocks.is_empty() || !bare_panics.is_empty() || !process_details.is_empty();
+
+    match run_succeeded {
+        // The child's own status is the authority when a run happened; the log
+        // can only add failure evidence to it.
+        Some(ran) => ran && !has_failure_evidence,
+        None => {
+            let summaries: Vec<&str> = lines
+                .iter()
+                .copied()
+                .filter(|line| line.starts_with("test result:"))
+                .collect();
+            !summaries.is_empty()
+                && summaries
+                    .iter()
+                    .all(|line| summary_reports_zero_failed(line))
+                && !has_failure_evidence
+        }
+    }
+}
+
+/// Render a compact, LLM-friendly digest of the test log to `out` and return
+/// the verdict it printed. Pure in `content` — no I/O beyond `out` — so the
+/// printed `VERDICT:` line and the returned value cannot disagree.
+///
+/// Emits, in order:
+///   1. Every `test result: ...` summary line (one per test binary).
+///   2. Failure detail: every `FAILED` test name plus its
+///      `---- <name> stdout ----` block (panic messages / captured output).
+///      Skipped entirely on a green run.
+///   3. A final `PASS` / `FAIL` verdict line.
+fn render_summary(content: &str, succeeded: Option<bool>, out: &mut dyn std::io::Write) -> bool {
+    let lines: Vec<&str> = content.lines().collect();
+
+    // 1. Summary lines.
+    let summaries: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|line| line.starts_with("test result:"))
+        .collect();
+    if summaries.is_empty() {
+        let _ = writeln!(
+            out,
+            "(no `test result:` lines found — build may have failed before tests ran)"
+        );
+    } else {
+        for s in &summaries {
+            let _ = writeln!(out, "{s}");
+        }
+    }
+
+    // 2. Failure detail blocks.
+    let (blocks, in_block) = collect_failure_blocks(&lines);
+    let bare_panics = collect_bare_panics(&lines, &in_block);
     let process_details = collect_process_failure_details(&lines);
     let has_failures = !blocks.is_empty() || !bare_panics.is_empty() || !process_details.is_empty();
     if has_failures {
-        println!();
-        println!("---- failure detail ----");
+        let _ = writeln!(out);
+        let _ = writeln!(out, "---- failure detail ----");
         for (header, body) in &blocks {
-            println!("{header}");
+            let _ = writeln!(out, "{header}");
             for b in body {
-                println!("{b}");
+                let _ = writeln!(out, "{b}");
             }
-            println!();
+            let _ = writeln!(out);
         }
         for p in &bare_panics {
-            println!("{p}");
+            let _ = writeln!(out, "{p}");
         }
         for detail in &process_details {
-            println!("{detail}");
+            let _ = writeln!(out, "{detail}");
         }
     }
 
-    // 3. Final verdict.
-    println!();
-    if succeeded && !has_failures {
-        println!("VERDICT: PASS");
-    } else {
-        println!("VERDICT: FAIL");
-    }
+    // 3. Final verdict — the same decision this function returns.
+    let verdict = log_is_green(content, succeeded);
+    let _ = writeln!(out);
+    let _ = writeln!(out, "VERDICT: {}", if verdict { "PASS" } else { "FAIL" });
+    verdict
+}
+
+/// Read a test log and render its summary to stdout, returning the verdict.
+/// Keeps the file read and the unreadable-log arm here; the report itself is
+/// `render_summary`.
+fn print_summary(log_path: &Path, succeeded: Option<bool>) -> bool {
+    let content = match fs::read_to_string(log_path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("xtask test: could not read log for summary: {e}");
+            return false;
+        }
+    };
+    render_summary(&content, succeeded, &mut std::io::stdout())
 }
 
 /// Collect bare panic-location lines that libtest prints outside a captured
@@ -978,6 +1022,31 @@ mod tests {
 
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|arg| (*arg).to_string()).collect()
+    }
+
+    /// Fixture root with cleanup. Never gated on existence: a missing fixture
+    /// must fail the test, not skip it.
+    struct TempDir(std::path::PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock before unix epoch")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "pnp-xtask-summary-{tag}-{}-{nonce}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&path).expect("create temporary test directory");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]
@@ -1205,6 +1274,74 @@ mod tests {
         ];
 
         assert!(collect_process_failure_details(&lines).is_empty());
+    }
+
+    /// AC-9: `--summary-from`'s exit code follows the log's own verdict. Driven
+    /// through `test_command` with "-", which reads <ws>/target/test-output.log
+    /// (a fixture path here — never the real log this test run tees into).
+    #[test]
+    fn summary_from_exit_code_follows_the_verdict() {
+        let temp = TempDir::new("exit-code");
+        let target = temp.0.join("target");
+        std::fs::create_dir_all(&target).expect("create target dir");
+        let log = target.join("test-output.log");
+
+        std::fs::write(
+            &log,
+            "test result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n",
+        )
+        .expect("write red log");
+        assert_eq!(
+            super::test_command(&temp.0, &strings(&["--summary-from", "-"])),
+            1,
+            "a red log must exit 1"
+        );
+
+        std::fs::write(
+            &log,
+            "test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n",
+        )
+        .expect("write green log");
+        assert_eq!(
+            super::test_command(&temp.0, &strings(&["--summary-from", "-"])),
+            0,
+            "a clean log must exit 0"
+        );
+    }
+
+    /// AC-8: the summary's printed verdict and its returned value are one
+    /// decision derived from the log. A log with no `test result:` line is
+    /// never green (the build failed before any test binary reported).
+    #[test]
+    fn summary_verdict_is_derived_from_the_log() {
+        let green = "test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n";
+        let red = "test result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n";
+        let cases: [(&str, &str, bool); 4] = [
+            ("green", green, true),
+            ("red", red, false),
+            ("empty", "", false),
+            (
+                "build failure",
+                "error: could not compile `demo` (bin \"demo\") due to 1 previous error\n",
+                false,
+            ),
+        ];
+        for (name, content, expected) in cases {
+            assert_eq!(
+                super::log_is_green(content, None),
+                expected,
+                "{name}: log_is_green must derive the verdict from the log"
+            );
+            let mut sink: Vec<u8> = Vec::new();
+            let verdict = super::render_summary(content, None, &mut sink);
+            let text = String::from_utf8(sink).expect("utf8 sink");
+            assert_eq!(verdict, expected, "{name}: render_summary verdict: {text}");
+            assert_eq!(
+                text.lines().any(|line| line == "VERDICT: PASS"),
+                expected,
+                "{name}: VERDICT: PASS must appear exactly when the verdict is true: {text}"
+            );
+        }
     }
 
     #[test]

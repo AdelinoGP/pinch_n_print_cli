@@ -514,14 +514,11 @@ fn collect_enforced_files(ws: &Path, filters: &[String]) -> Vec<PathBuf> {
     files
 }
 
-fn scan_source(file_label: &str, src: &str) -> Vec<Violation> {
-    let file = match syn::parse_file(src) {
-        Ok(file) => file,
-        Err(error) => {
-            eprintln!("xtask: cannot parse {file_label}: {error}");
-            return Vec::new();
-        }
-    };
+fn scan_source(file_label: &str, src: &str) -> Result<Vec<Violation>, String> {
+    // An unparseable file contributes no findings, so the caller must be able
+    // to tell "read, found nothing" from "could not read". The label rides in
+    // the payload so the caller can print one line per unreadable file.
+    let file = syn::parse_file(src).map_err(|error| format!("{file_label}: {error}"))?;
     let lines: Vec<&str> = src.lines().collect();
 
     let mut visitor = TestVisitor {
@@ -554,75 +551,117 @@ fn scan_source(file_label: &str, src: &str) -> Vec<Violation> {
     }
 
     visitor.violations.sort_by_key(|v| (v.line, v.rule));
-    visitor.violations
+    Ok(visitor.violations)
 }
 
-/// Scan every collected file. `None` means the scan collected zero files: a
-/// poisoned workspace root or a path filter that matches nothing. The caller
-/// turns that into the loud zero-file error; it is never a green result.
-fn scan_violations(ws: &Path, path_filters: &[String]) -> Option<Vec<Violation>> {
+/// Why a scan produced no verdict. `NoFiles` is the poisoned-root case; the
+/// `Debug` derive is load-bearing, because the existing self-tests call
+/// `scan_violations(..).expect(..)` and `Result::expect` requires `E: Debug`.
+#[derive(Debug, PartialEq, Eq)]
+enum ScanFailure {
+    NoFiles,
+    Unparseable(Vec<String>),
+}
+
+/// Scan every collected file. `Err(ScanFailure::NoFiles)` means the scan
+/// collected zero files: a poisoned workspace root or a path filter that
+/// matches nothing. `Err(ScanFailure::Unparseable(..))` means at least one
+/// enforced file could not be parsed, so the scan is incomplete. The caller
+/// turns both into a loud refusal; neither is ever a green result.
+fn scan_violations(ws: &Path, path_filters: &[String]) -> Result<Vec<Violation>, ScanFailure> {
     let files = collect_enforced_files(ws, path_filters);
     if files.is_empty() {
-        return None;
+        return Err(ScanFailure::NoFiles);
     }
     let mut violations = Vec::new();
+    let mut unparseable: Vec<String> = Vec::new();
     for path in &files {
         let relative = path.strip_prefix(ws).unwrap_or(path);
         let label = normalized_path(relative);
         match fs::read_to_string(path) {
-            Ok(source) => violations.extend(scan_source(&label, &source)),
+            Ok(source) => match scan_source(&label, &source) {
+                Ok(found) => violations.extend(found),
+                Err(line) => unparseable.push(line),
+            },
             Err(error) => eprintln!("xtask: cannot read {}: {error}", label),
         }
     }
+    // A parse failure means the scan is incomplete, so neither the findings nor
+    // a finding-count summary would be an opinion about the tree.
+    if !unparseable.is_empty() {
+        return Err(ScanFailure::Unparseable(unparseable));
+    }
     violations.sort_by(|l, r| l.file.cmp(&r.file).then(l.line.cmp(&r.line)));
-    Some(violations)
+    Ok(violations)
 }
 
 pub(crate) fn run(ws: &Path, report: bool, path_filters: &[String]) -> i32 {
-    let Some(violations) = scan_violations(ws, path_filters) else {
-        // A scan that saw nothing proves nothing; exit 0 here would be the
-        // false green of a poisoned workspace root (perf-vs-orca ticket 71).
-        // This guard fires in report mode too: report mode downgrades real
-        // findings, never a missing scan.
-        let scope = if path_filters.is_empty() {
-            String::from("no path filters")
-        } else {
-            format!("path filters {}", path_filters.join(", "))
-        };
-        eprintln!(
-            "check-test-quality: error: scan collected zero files from workspace root {} ({scope}); \
-             refusing to pass. If this root or path is not the checkout you meant, this xtask \
-             binary may have been built in another checkout — purge its cached build units \
-             (target/debug/xtask.exe, deps/xtask-*, .fingerprint/xtask-*) and rebuild.",
-            ws.display()
-        );
-        return 1;
-    };
-    for violation in &violations {
-        println!(
-            "{}:{}: {} {}",
-            violation.file, violation.line, violation.rule, violation.detail
-        );
-    }
-    let files_with = violations
-        .iter()
-        .map(|v| v.file.as_str())
-        .collect::<BTreeSet<_>>()
-        .len();
-    println!(
-        "check-test-quality: {} finding(s) in {} file(s) [{} mode]",
-        violations.len(),
-        files_with,
-        if TEST_QUALITY_ENFORCED {
-            "enforce"
-        } else {
-            "report"
+    run_with(ws, report, path_filters, &mut std::io::stdout())
+}
+
+/// `run` against an injected report writer. The gate's verdict and its evidence
+/// share one channel, so a caller (or a unit test) can read exactly what the
+/// gate reported without capturing stdio.
+fn run_with(ws: &Path, report: bool, path_filters: &[String], out: &mut dyn std::io::Write) -> i32 {
+    match scan_violations(ws, path_filters) {
+        Ok(violations) => {
+            for violation in &violations {
+                let _ = writeln!(
+                    out,
+                    "{}:{}: {} {}",
+                    violation.file, violation.line, violation.rule, violation.detail
+                );
+            }
+            let files_with = violations
+                .iter()
+                .map(|v| v.file.as_str())
+                .collect::<BTreeSet<_>>()
+                .len();
+            let _ = writeln!(
+                out,
+                "check-test-quality: {} finding(s) in {} file(s) [{} mode]",
+                violations.len(),
+                files_with,
+                if TEST_QUALITY_ENFORCED {
+                    "enforce"
+                } else {
+                    "report"
+                }
+            );
+            if violations.is_empty() || report || !TEST_QUALITY_ENFORCED {
+                0
+            } else {
+                1
+            }
         }
-    );
-    if violations.is_empty() || report || !TEST_QUALITY_ENFORCED {
-        0
-    } else {
-        1
+        Err(ScanFailure::NoFiles) => {
+            // A scan that saw nothing proves nothing; exit 0 here would be the
+            // false green of a poisoned workspace root (perf-vs-orca ticket 71).
+            // This guard fires in report mode too: report mode downgrades real
+            // findings, never a missing scan.
+            let scope = if path_filters.is_empty() {
+                String::from("no path filters")
+            } else {
+                format!("path filters {}", path_filters.join(", "))
+            };
+            eprintln!(
+                "check-test-quality: error: scan collected zero files from workspace root {} ({scope}); \
+                 refusing to pass. If this root or path is not the checkout you meant, this xtask \
+                 binary may have been built in another checkout — purge its cached build units \
+                 (target/debug/xtask.exe, deps/xtask-*, .fingerprint/xtask-*) and rebuild.",
+                ws.display()
+            );
+            1
+        }
+        Err(ScanFailure::Unparseable(lines)) => {
+            // A parse failure means the scan is incomplete, so a finding count
+            // would not be an opinion about the tree. Refuse before the
+            // report/enforce fallthrough.
+            for line in &lines {
+                let _ = writeln!(out, "check-test-quality: error: cannot parse {line}");
+            }
+            1
+        }
     }
 }
 
@@ -632,7 +671,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use super::{matches_filter, run, scan_source, scan_violations};
+    use super::{matches_filter, run, run_with, scan_source, scan_violations, ScanFailure};
 
     struct TempDir(PathBuf);
 
@@ -697,6 +736,82 @@ mod tests {
     fn minimal_clean_workspace_still_passes() {
         let temp = minimal_clean_workspace();
         assert_eq!(run(&temp.0, false, &[]), 0);
+    }
+
+    /// A workspace whose only enforced file is invalid Rust.
+    fn unparseable_workspace() -> TempDir {
+        let temp = TempDir::new("unparseable");
+        let tests = temp.0.join("crates").join("demo").join("tests");
+        fs::create_dir_all(&tests).expect("create tests dir");
+        fs::write(tests.join("broken.rs"), "fn broken( {\n").expect("write unparseable sample");
+        temp
+    }
+
+    /// AC-6: a file the scanner cannot parse contributes no findings — the scan
+    /// must report `Unparseable` and the gate must fail, in both channels.
+    #[test]
+    fn check_test_quality_refuses_to_pass_on_an_unparseable_file() {
+        let temp = unparseable_workspace();
+        let failure = scan_violations(&temp.0, &[])
+            .expect_err("an unparseable enforced file must fail the scan");
+        let ScanFailure::Unparseable(lines) = failure else {
+            panic!("expected ScanFailure::Unparseable, got {failure:?}");
+        };
+        assert_eq!(
+            lines.len(),
+            1,
+            "one payload entry per unreadable file: {lines:?}"
+        );
+        assert!(
+            lines[0].starts_with("crates/demo/tests/broken.rs: "),
+            "the payload must carry `<label>: <error>`, got {:?}",
+            lines[0]
+        );
+
+        let mut sink: Vec<u8> = Vec::new();
+        let code = run_with(&temp.0, false, &[], &mut sink);
+        let text = String::from_utf8(sink).expect("utf8 sink");
+        assert_eq!(
+            code, 1,
+            "an unparseable enforced file must fail the gate: {text}"
+        );
+        let refusals: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("cannot parse"))
+            .collect();
+        assert_eq!(refusals.len(), 1, "exactly one refusal line: {text}");
+        assert!(
+            refusals[0].starts_with(
+                "check-test-quality: error: cannot parse crates/demo/tests/broken.rs: "
+            ),
+            "the refusal must name the file: {text}"
+        );
+        assert!(
+            text.contains(&lines[0]),
+            "the sink must carry the same `<label>: <error>` payload as the scan: {text}"
+        );
+        assert!(
+            !text.contains("finding(s)"),
+            "a refusal must not report a finding summary: {text}"
+        );
+    }
+
+    /// AC-N2 (check-test-quality half): `--report` downgrades findings, never a
+    /// scan that could not read its input.
+    #[test]
+    fn report_mode_does_not_hide_an_unparseable_file() {
+        let temp = unparseable_workspace();
+        let mut sink: Vec<u8> = Vec::new();
+        let code = run_with(&temp.0, true, &[], &mut sink);
+        let text = String::from_utf8(sink).expect("utf8 sink");
+        assert_eq!(
+            code, 1,
+            "report mode must not hide an unparseable file: {text}"
+        );
+        assert!(
+            text.contains("check-test-quality: error: cannot parse crates/demo/tests/broken.rs: "),
+            "report mode must still name the unparseable file: {text}"
+        );
     }
 
     #[test]
@@ -764,7 +879,7 @@ mod tests {
             #[test]
             fn t() { assert!(true); }
         "#;
-        let violations = scan_source("fixture.rs", src);
+        let violations = scan_source("fixture.rs", src).expect("scan fixture parses");
         assert!(
             violations
                 .iter()
@@ -779,7 +894,7 @@ mod tests {
             #[test]
             fn t() { let x = make(); assert!(x == x); }
         "#;
-        let violations = scan_source("fixture.rs", src);
+        let violations = scan_source("fixture.rs", src).expect("scan fixture parses");
         assert!(
             violations.iter().any(|v| v.rule == "R1"),
             "got {violations:?}"
@@ -795,7 +910,7 @@ mod tests {
                 assert_eq!(run(fixture_path()), 1);
             }
         "#;
-        let violations = scan_source("fixture.rs", src);
+        let violations = scan_source("fixture.rs", src).expect("scan fixture parses");
         assert!(
             violations.iter().any(|v| v.rule == "R3"),
             "got {violations:?}"
@@ -804,6 +919,7 @@ mod tests {
 
     fn r3_lines(src: &str) -> Vec<usize> {
         scan_source("fixture.rs", src)
+            .expect("scan fixture parses")
             .iter()
             .filter(|v| v.rule == "R3")
             .map(|v| v.line)
@@ -881,7 +997,7 @@ fn t() {
             #[test]
             fn t() { std::thread::sleep(std::time::Duration::from_millis(1)); }
         "#;
-        let violations = scan_source("fixture.rs", src);
+        let violations = scan_source("fixture.rs", src).expect("scan fixture parses");
         assert!(
             violations.iter().any(|v| v.rule == "R8"),
             "got {violations:?}"
@@ -894,7 +1010,7 @@ fn t() {
             #[test] fn same() { assert_eq!(1, 1); }
             #[test] fn same() { assert_eq!(2, 2); }
         "#;
-        let violations = scan_source("fixture.rs", src);
+        let violations = scan_source("fixture.rs", src).expect("scan fixture parses");
         assert!(
             violations.iter().any(|v| v.rule == "R6"),
             "got {violations:?}"
@@ -911,7 +1027,9 @@ fn t() {
                 assert!(v.iter().all(|x| *x > 0));
             }
         "#;
-        assert!(scan_source("fixture.rs", src).is_empty());
+        assert!(scan_source("fixture.rs", src)
+            .expect("scan fixture parses")
+            .is_empty());
     }
 
     #[test]
@@ -920,7 +1038,7 @@ fn t() {
             #[test]
             fn t() { assert!(true); } // test-quality:
         "#;
-        let violations = scan_source("fixture.rs", src);
+        let violations = scan_source("fixture.rs", src).expect("scan fixture parses");
         assert!(
             violations.iter().any(|v| v.rule == "R1"),
             "got {violations:?}"
@@ -936,7 +1054,7 @@ fn t() {
                 let _ = prelude::Everything;
             }
         "#;
-        let violations = scan_source("fixture.rs", src);
+        let violations = scan_source("fixture.rs", src).expect("scan fixture parses");
         assert!(violations.iter().all(|v| v.rule != "R1"));
         // The bare-expression body still triggers R4-free scan: no assert-like
         // statement exists but this waiver covers the witness form; R4 is a
@@ -951,7 +1069,7 @@ fn t() {
             "debug_assert_eq!(x, x, \"with a message {}\", 1);",
         ] {
             let src = format!("#[test]\nfn t() {{ {body} }}");
-            let violations = scan_source("fixture.rs", &src);
+            let violations = scan_source("fixture.rs", &src).expect("scan fixture parses");
             assert!(
                 violations.iter().any(|v| v.rule == "R1"),
                 "{body}: got {violations:?}"
@@ -969,7 +1087,7 @@ fn t() {
             "assert_ne!(x, x);",
         ] {
             let src = format!("#[test]\nfn t() {{ {body} }}");
-            let violations = scan_source("fixture.rs", &src);
+            let violations = scan_source("fixture.rs", &src).expect("scan fixture parses");
             assert!(
                 violations.iter().all(|v| v.rule != "R1"),
                 "{body}: got {violations:?}"

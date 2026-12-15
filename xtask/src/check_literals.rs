@@ -170,14 +170,11 @@ fn scan_source(
     src: &str,
     mode: ScanMode,
     watch: &BTreeSet<String>,
-) -> Vec<Violation> {
-    let file = match syn::parse_file(src) {
-        Ok(file) => file,
-        Err(error) => {
-            eprintln!("xtask: cannot parse {file_label}: {error}");
-            return Vec::new();
-        }
-    };
+) -> Result<Vec<Violation>, String> {
+    // An unparseable file contributes no findings, so the caller must be able
+    // to tell "read, found nothing" from "could not read". The label rides in
+    // the payload so the caller can print one line per unreadable file.
+    let file = syn::parse_file(src).map_err(|error| format!("{file_label}: {error}"))?;
     let mut visitor = LiteralVisitor {
         file_label,
         lines: src.lines().collect(),
@@ -188,7 +185,7 @@ fn scan_source(
         violations: Vec::new(),
     };
     visitor.visit_file(&file);
-    visitor.violations
+    Ok(visitor.violations)
 }
 
 struct WatchlistVisitor {
@@ -309,6 +306,13 @@ fn collect_enforced_files(ws: &Path, filters: &[String]) -> Vec<(PathBuf, ScanMo
 }
 
 pub(crate) fn run(ws: &Path, report: bool, path_filters: &[String]) -> i32 {
+    run_with(ws, report, path_filters, &mut std::io::stdout())
+}
+
+/// `run` against an injected report writer. The gate's verdict and its evidence
+/// share one channel, so a caller (or a unit test) can read exactly what the
+/// gate reported without capturing stdio.
+fn run_with(ws: &Path, report: bool, path_filters: &[String], out: &mut dyn std::io::Write) -> i32 {
     let watchlist = derive_watchlist(ws);
     let files = collect_enforced_files(ws, path_filters);
     if files.is_empty() {
@@ -329,17 +333,31 @@ pub(crate) fn run(ws: &Path, report: bool, path_filters: &[String]) -> i32 {
         return 1;
     }
     let mut violations = Vec::new();
+    let mut unparseable: Vec<String> = Vec::new();
     for (path, mode) in &files {
         let relative = path.strip_prefix(ws).unwrap_or(path);
         let label = normalized_path(relative);
         match fs::read_to_string(path) {
-            Ok(source) => violations.extend(scan_source(&label, &source, *mode, &watchlist)),
+            Ok(source) => match scan_source(&label, &source, *mode, &watchlist) {
+                Ok(found) => violations.extend(found),
+                Err(line) => unparseable.push(line),
+            },
             Err(error) => eprintln!("xtask: cannot read {}: {error}", label),
         }
     }
+    // A parse failure means the scan is incomplete, so neither the findings nor
+    // a "0 violation(s)" summary would be an opinion about the tree. Refuse
+    // before either is printed, and before the report-mode fallthrough.
+    if !unparseable.is_empty() {
+        for line in &unparseable {
+            let _ = writeln!(out, "check-literals: error: cannot parse {line}");
+        }
+        return 1;
+    }
     violations.sort_by(|left, right| left.file.cmp(&right.file).then(left.line.cmp(&right.line)));
     for violation in &violations {
-        println!(
+        let _ = writeln!(
+            out,
             "{}:{}: exhaustive literal of watched type `{}`",
             violation.file, violation.line, violation.type_name
         );
@@ -349,7 +367,8 @@ pub(crate) fn run(ws: &Path, report: bool, path_filters: &[String]) -> i32 {
         .map(|violation| violation.file.as_str())
         .collect::<BTreeSet<_>>()
         .len();
-    println!(
+    let _ = writeln!(
+        out,
         "check-literals: {} violation(s) in {} file(s) (watchlist: {} types)",
         violations.len(),
         files_with_violations,
@@ -369,7 +388,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use super::{matches_filter, run, scan_source, watchlist_from_source, ScanMode};
+    use super::{matches_filter, run, run_with, scan_source, watchlist_from_source, ScanMode};
 
     struct TempDir(PathBuf);
 
@@ -431,6 +450,63 @@ mod tests {
     fn minimal_clean_workspace_still_passes() {
         let temp = minimal_clean_workspace();
         assert_eq!(run(&temp.0, false, &[]), 0);
+    }
+
+    /// A workspace whose only enforced file is invalid Rust. It lives under
+    /// `crates/<x>/tests/` (WholeFile scope) on purpose: `derive_watchlist`
+    /// also parses `crates/*/src` and silently skips parse errors there, so a
+    /// `src/` fixture would plant a second, out-of-scope unparseable file.
+    fn unparseable_workspace() -> TempDir {
+        let temp = TempDir::new("unparseable");
+        let tests = temp.0.join("crates").join("demo").join("tests");
+        fs::create_dir_all(&tests).expect("create tests dir");
+        fs::write(tests.join("broken.rs"), "fn broken( {\n").expect("write unparseable sample");
+        temp
+    }
+
+    /// AC-5: a file the scanner cannot parse contributes no findings — it must
+    /// fail the gate instead of shrinking the scan silently.
+    #[test]
+    fn check_literals_refuses_to_pass_on_an_unparseable_file() {
+        let temp = unparseable_workspace();
+        let mut sink: Vec<u8> = Vec::new();
+        let code = run_with(&temp.0, false, &[], &mut sink);
+        let text = String::from_utf8(sink).expect("utf8 sink");
+        assert_eq!(
+            code, 1,
+            "an unparseable enforced file must fail the gate: {text}"
+        );
+        assert_eq!(
+            text.lines().count(),
+            1,
+            "exactly one refusal line, got {text:?}"
+        );
+        assert!(
+            text.starts_with("check-literals: error: cannot parse crates/demo/tests/broken.rs: "),
+            "the refusal must name the file: {text}"
+        );
+        assert!(
+            !text.contains("0 violation(s)"),
+            "a refusal must not report a clean summary: {text}"
+        );
+    }
+
+    /// AC-N2 (check-literals half): `--report` changes the exit code for
+    /// findings, not for a scan that could not read its input.
+    #[test]
+    fn report_mode_does_not_hide_an_unparseable_file() {
+        let temp = unparseable_workspace();
+        let mut sink: Vec<u8> = Vec::new();
+        let code = run_with(&temp.0, true, &[], &mut sink);
+        let text = String::from_utf8(sink).expect("utf8 sink");
+        assert_eq!(
+            code, 1,
+            "report mode must not hide an unparseable file: {text}"
+        );
+        assert!(
+            text.contains("check-literals: error: cannot parse crates/demo/tests/broken.rs: "),
+            "report mode must still name the unparseable file: {text}"
+        );
     }
 
     #[test]
@@ -501,13 +577,18 @@ mod tests {
             }
         "#;
 
-        assert!(scan_source("fixture.rs", source, ScanMode::WholeFile, &watched()).is_empty());
+        assert!(
+            scan_source("fixture.rs", source, ScanMode::WholeFile, &watched())
+                .expect("scan fixture parses")
+                .is_empty()
+        );
     }
 
     #[test]
     fn scan_flags_exhaustive_watched_literals() {
         let source = "fn check() {\n    let _ = Watched { a: 1, b: 2 };\n}\n";
-        let violations = scan_source("fixture.rs", source, ScanMode::WholeFile, &watched());
+        let violations = scan_source("fixture.rs", source, ScanMode::WholeFile, &watched())
+            .expect("scan fixture parses");
 
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].line, 2);
@@ -526,7 +607,8 @@ mod tests {
                 fn make() -> Self { Self { a: 1, b: 2 } }
             }
         "#;
-        let violations = scan_source("fixture.rs", source, ScanMode::WholeFile, &watched());
+        let violations = scan_source("fixture.rs", source, ScanMode::WholeFile, &watched())
+            .expect("scan fixture parses");
 
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].type_name, "Watched");
@@ -543,7 +625,8 @@ mod tests {
                 fn check() { let _ = Watched { a: 1, b: 2 }; }
             }
         "#;
-        let violations = scan_source("fixture.rs", source, ScanMode::CfgTestOnly, &watched());
+        let violations = scan_source("fixture.rs", source, ScanMode::CfgTestOnly, &watched())
+            .expect("scan fixture parses");
 
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].type_name, "Watched");
@@ -552,7 +635,8 @@ mod tests {
     #[test]
     fn scan_requires_waiver_reason() {
         let source = "// exhaustive:   \nfn check() { let _ = Watched { a: 1, b: 2 }; }\n";
-        let violations = scan_source("fixture.rs", source, ScanMode::WholeFile, &watched());
+        let violations = scan_source("fixture.rs", source, ScanMode::WholeFile, &watched())
+            .expect("scan fixture parses");
 
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].line, 2);
@@ -567,7 +651,8 @@ mod tests {
     let _ = vec![Watched { a: 1, ..base }];
 }
 "#;
-        let violations = scan_source("fixture.rs", source, ScanMode::WholeFile, &watched());
+        let violations = scan_source("fixture.rs", source, ScanMode::WholeFile, &watched())
+            .expect("scan fixture parses");
 
         assert_eq!(violations.len(), 3);
         assert_eq!(violations[0].line, 2);
@@ -583,7 +668,8 @@ mod tests {
     assert_eq!(value, Watched { field: 0..2 });
 }
 "#;
-        let violations = scan_source("fixture.rs", source, ScanMode::WholeFile, &watched());
+        let violations = scan_source("fixture.rs", source, ScanMode::WholeFile, &watched())
+            .expect("scan fixture parses");
 
         assert_eq!(violations.len(), 0);
     }
