@@ -179,6 +179,7 @@ impl FrozenPreparationBinding {
 
 #[cfg(test)]
 pub(crate) fn test_binding() -> FrozenPreparationBinding {
+    // exhaustive: FrozenPreparationBinding has no Default; the test constructor pins every binding field explicitly
     FrozenPreparationBinding {
         module_id: "test.module".into(),
         stage_id: "layer".into(),

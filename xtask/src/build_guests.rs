@@ -4,7 +4,6 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const EXIT_FRESH: i32 = 0;
 pub const EXIT_STALE: i32 = 1;
@@ -1397,7 +1396,6 @@ struct FingerprintEntry {
 
 #[derive(Debug, Clone)]
 pub struct FreshnessSnapshot {
-    pub newest_mtime: SystemTime,
     pub fingerprint: String,
     entries: Vec<FingerprintEntry>,
 }
@@ -1721,12 +1719,8 @@ fn input_fingerprint_bytes(path: &Path) -> Vec<u8> {
 
 fn snapshot_from_paths(ws_root: &Path, paths: &[PathBuf]) -> FreshnessSnapshot {
     let mut entries = Vec::with_capacity(paths.len());
-    let mut newest_mtime = UNIX_EPOCH;
 
     for path in paths {
-        if let Some(mtime) = file_mtime(path) {
-            newest_mtime = newest_mtime.max(mtime);
-        }
         let bytes = input_fingerprint_bytes(path);
         entries.push(FingerprintEntry {
             path: relative_input_path(ws_root, path),
@@ -1736,7 +1730,6 @@ fn snapshot_from_paths(ws_root: &Path, paths: &[PathBuf]) -> FreshnessSnapshot {
 
     FreshnessSnapshot {
         fingerprint: fingerprint_entries(&entries),
-        newest_mtime,
         entries,
     }
 }
@@ -1783,7 +1776,6 @@ fn compute_guest_freshness(
     entries.extend(extra_entries);
     Ok(FreshnessSnapshot {
         fingerprint: fingerprint_entries(&entries),
-        newest_mtime: guest.newest_mtime.max(closure.newest_mtime),
         entries,
     })
 }
@@ -1874,11 +1866,6 @@ fn metadata_matches(path: &Path, expected: &str) -> bool {
     fs::read_to_string(path)
         .map(|actual| actual.trim() == expected)
         .unwrap_or(false)
-}
-
-/// Return the mtime of a single file, or `None` if it doesn't exist.
-pub fn file_mtime(path: &Path) -> Option<SystemTime> {
-    fs::metadata(path).ok().and_then(|m| m.modified().ok())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2645,6 +2632,7 @@ fn build_stale_command_core<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     struct TempDir(PathBuf);
 
@@ -3050,6 +3038,58 @@ mod tests {
         assert!(
             metadata_path.exists(),
             "sidecar must exist after successful verification"
+        );
+    }
+
+    /// AC-8: freshness is content-only. Rewriting an input with byte-identical
+    /// content must leave both the content fingerprint and the freshness
+    /// verdict unchanged, even when the file's mtime moves.
+    #[test]
+    fn freshness_ignores_mtime_when_input_bytes_are_unchanged() {
+        let temp = TempDir::new();
+        let guest_dir = temp.0.join("guest");
+        fs::create_dir_all(guest_dir.join("src")).expect("create src");
+        let manifest_path = guest_dir.join("Cargo.toml");
+        fs::write(&manifest_path, "[package]\nname = \"ac8\"\n").expect("write manifest");
+        let input_path = guest_dir.join("src/lib.rs");
+        fs::write(&input_path, "pub fn unchanged() {}\n").expect("write src");
+        let wit = "package slicer:layer-infill@2.0.0 { interface infill { run: func() -> string; } } package root:component { world root { export slicer:layer-infill/infill@2.0.0; } }";
+        let artifact_rel = wit_artifact(&temp, "ac8", wit);
+        let spec = GuestSpec {
+            crate_name: "ac8".to_string(),
+            lib_name: "ac8".to_string(),
+            manifest_path,
+            guest_dir,
+            artifact_path: artifact_rel,
+            tree: GuestTree::TestGuest,
+            stage_id: None,
+        };
+        let mut ctx = fresh_ctx(&temp, &spec);
+        let probes = VersionProbes::probe();
+        let before = compute_guest_freshness(&spec, &temp.0, &mut ClosureCache::new(), &probes)
+            .expect("compute pre-rewrite freshness")
+            .fingerprint;
+
+        let original = fs::read(&input_path).expect("read guest input");
+        fs::write(&input_path, &original).expect("rewrite identical bytes");
+        std::fs::File::options()
+            .write(true)
+            .open(&input_path)
+            .expect("open guest input")
+            .set_modified(SystemTime::now() + std::time::Duration::from_secs(60))
+            .expect("move mtime forward");
+
+        let after = compute_guest_freshness(&spec, &temp.0, &mut ClosureCache::new(), &probes)
+            .expect("compute post-rewrite freshness")
+            .fingerprint;
+        assert_eq!(
+            after, before,
+            "a byte-identical rewrite must not change the content fingerprint"
+        );
+        let reason = stale_reason(&spec, &temp.0, &mut ctx);
+        assert!(
+            reason.is_none(),
+            "a byte-identical rewrite must keep the guest fresh, got {reason:?}"
         );
     }
 
@@ -5810,6 +5850,7 @@ mod shared_target_tests {
 #[cfg(test)]
 mod lock_divergence_tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     /// Build a synthetic `Cargo.lock` body from (name, version) pairs.
     /// Never read a real lockfile in these tests — the `[[package]]` shape is

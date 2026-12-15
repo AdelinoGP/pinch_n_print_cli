@@ -716,6 +716,7 @@ pub fn apply_to_gcode(
 
 #[cfg(test)]
 pub(crate) fn fixture_config() -> BeltConfig {
+    // exhaustive: committed belt fixture whose field list must stay compiler-enforced for crates/slicer-ir/src/belt/tests.rs
     BeltConfig {
         belt_printer: true,
         infinite_y: true,

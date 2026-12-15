@@ -14,11 +14,11 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use proc_macro2::TokenTree;
+use proc_macro2::{Span, TokenTree};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
-use syn::{Expr, ExprField, ExprIf, ItemFn, Member, PathArguments, Stmt, Token};
+use syn::{Expr, ExprField, ItemFn, Member, PathArguments, Stmt, Token};
 use walkdir::WalkDir;
 
 #[derive(Debug)]
@@ -48,14 +48,16 @@ struct TestVisitor<'a> {
     fn_stack: Vec<FnContext>,
 }
 
-/// Per-`fn` state for the R3 fixture-skip rule: a silent-exit guard is only a
-/// *silent skip* when the fn it belongs to reaches no assertion afterwards.
+/// Per-`fn` state for the R3 fixture-skip rule. A silent-exit guard is an R3
+/// finding when it sits in a `#[test]` fn and its condition mentions a fixture
+/// lookup. The presence or absence of assertions elsewhere in the fn is not an
+/// input: the canonical false green this rule catches asserts *after* the
+/// guard, so the assertion count and the finding are independent.
 #[derive(Default)]
 struct FnContext {
     is_test: bool,
-    has_assert: bool,
-    /// `(line, condition-mentions-fixture)` for silent-exit if-arms, resolved
-    /// when the fn closes.
+    /// `(line, condition-mentions-fixture)` for silent-exit guards (`if` arms
+    /// and `let … else` diverge blocks), resolved when the fn closes.
     silent_exits: Vec<(usize, bool)>,
 }
 impl<'a> TestVisitor<'a> {
@@ -182,7 +184,6 @@ impl<'ast> Visit<'ast> for TestVisitor<'_> {
         let is_test = item.attrs.iter().any(|attr| attr.path().is_ident("test"));
         self.fn_stack.push(FnContext {
             is_test,
-            has_assert: false,
             silent_exits: Vec::new(),
         });
         syn::visit::visit_item_fn(self, item);
@@ -193,12 +194,38 @@ impl<'ast> Visit<'ast> for TestVisitor<'_> {
 
     fn visit_stmt(&mut self, stmt: &'ast Stmt) {
         match stmt {
-            // R3: silent-exit `if` arm inside a test-reaching fn; resolved at
-            // fn close against whether any assertion follows (docs/22 §2.6).
+            // R3: silent-exit `if` arm inside a `#[test]` fn; resolved at fn
+            // close against the fixture mention and the waiver (docs/22 §2.6).
             Stmt::Expr(Expr::If(iff), None) => {
                 if silent_exit_arm(&iff.then_branch) {
                     let line = iff.span().start().line;
-                    let mentions = self.cond_mentions_fixture(iff);
+                    let mentions = self.cond_mentions_fixture(iff.span());
+                    if let Some(ctx) = self.fn_stack.last_mut() {
+                        ctx.silent_exits.push((line, mentions));
+                    }
+                }
+            }
+            // R3: the same silent-exit predicate applied to a `let … else`
+            // diverge block; reported at the `let`'s first line so a waiver on
+            // a preceding line sits inside has_waiver's two-line window.
+            Stmt::Local(local) => {
+                let is_silent = local
+                    .init
+                    .as_ref()
+                    .and_then(|init| init.diverge.as_ref())
+                    .and_then(|(_, diverge)| match &**diverge {
+                        Expr::Block(block) => Some(&block.block),
+                        _ => None,
+                    })
+                    .is_some_and(silent_exit_arm);
+                if is_silent {
+                    let line = local.span().start().line;
+                    let mention_span = local
+                        .init
+                        .as_ref()
+                        .map(|init| init.expr.span())
+                        .unwrap_or_else(|| local.span());
+                    let mentions = self.cond_mentions_fixture(mention_span);
                     if let Some(ctx) = self.fn_stack.last_mut() {
                         ctx.silent_exits.push((line, mentions));
                     }
@@ -212,11 +239,6 @@ impl<'ast> Visit<'ast> for TestVisitor<'_> {
                         "R8",
                         "std::thread::sleep in test code (use a gated/bench target or an explicit join)".to_owned(),
                     );
-                }
-                if let Some(ctx) = self.fn_stack.last_mut() {
-                    if expr_is_assert(expr) {
-                        ctx.has_assert = true;
-                    }
                 }
             }
             _ => {}
@@ -234,16 +256,8 @@ impl<'ast> Visit<'ast> for TestVisitor<'_> {
             .last()
             .map(|s| s.ident.to_string())
             .unwrap_or_default();
-        if name.starts_with("assert") {
-            if group_is_single_true_stream(&mac.tokens) {
-                self.flag_if_unwaived(mac.span().start().line, "R1", "assert!(true)".to_owned());
-            }
-            // An assert! in any form marks the enclosing fn as asserting
-            // (R3 resolution: a guard *before* real coverage is a skip; a
-            // guard inside a fn that later asserts is ordinary control flow).
-            if let Some(ctx) = self.fn_stack.last_mut() {
-                ctx.has_assert = true;
-            }
+        if name.starts_with("assert") && group_is_single_true_stream(&mac.tokens) {
+            self.flag_if_unwaived(mac.span().start().line, "R1", "assert!(true)".to_owned());
         }
         // R1: `assert_eq!(X, X)` has no `==` token for the scan below to see.
         if name == "assert_eq" || name == "debug_assert_eq" {
@@ -269,22 +283,7 @@ impl<'ast> Visit<'ast> for TestVisitor<'_> {
                 "self-comparison of the same local".to_owned(),
             );
         }
-        if let Some(ctx) = self.fn_stack.last_mut() {
-            ctx.has_assert = true;
-        }
         syn::visit::visit_expr_binary(self, bin);
-    }
-
-    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
-        if matches!(
-            call.method.to_string().as_str(),
-            "expect" | "unwrap" | "unwrap_err"
-        ) {
-            if let Some(ctx) = self.fn_stack.last_mut() {
-                ctx.has_assert = true;
-            }
-        }
-        syn::visit::visit_expr_method_call(self, call);
     }
 }
 
@@ -344,21 +343,15 @@ impl TestVisitor<'_> {
     }
 }
 
-/// Expression-position `assert!` (`assert!(cond);` is Stmt::Macro, but
-/// `let _ = assert!(..)`-style or `if cond { assert!(..); }` nested forms
-/// surface as Expr::Macro).
-fn expr_is_assert(expr: &Expr) -> bool {
-    matches!(expr, Expr::Macro(mac)
-        if mac.mac.path.segments.last().map(|s| s.ident.to_string().starts_with("assert")).unwrap_or(false))
-}
-
 impl TestVisitor<'_> {
-    /// The fixture condition is recognized from the source text of the `if`
-    /// header (condition spans source lines, and the parse tree's condition
-    /// tokens are not re-rendered cheaply). Words: the fixture-lookup calls
-    /// this codebase actually uses for optional fixtures.
-    fn cond_mentions_fixture(&self, iff: &ExprIf) -> bool {
-        let start = iff.span().start().line;
+    /// The fixture condition is recognized from the source text of the guard
+    /// header (the parse tree's condition tokens are not re-rendered cheaply).
+    /// The window is the span's start line and the line after it (1-based
+    /// `L..=L+1`), never the line before — every in-tree calibration depends on
+    /// that direction. Words: the fixture-lookup calls this codebase actually
+    /// uses for optional fixtures.
+    fn cond_mentions_fixture(&self, span: Span) -> bool {
+        let start = span.start().line;
         let window: String = self
             .lines
             .get(start.saturating_sub(1)..=(start).min(self.lines.len().saturating_sub(1)))
@@ -986,6 +979,101 @@ fn t() {
         }
         assert!(has_manifest(entry));
     }
+}
+"#;
+        assert_eq!(r3_lines(src), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn r3_fires_regardless_of_whether_the_fn_asserts() {
+        // AC-7: the canonical false green asserts *after* the guard, so the
+        // finding cannot depend on whether the enclosing fn asserts at all.
+        // The no-assert fn pins the other direction: a per-fn assertion flag
+        // cannot satisfy both fixtures.
+        let asserting = r#"#[test]
+fn t() {
+    if !path.exists() { return; }
+    assert_eq!(run(&fixture), 1);
+}
+"#;
+        let non_asserting = r#"#[test]
+fn t() {
+    if !path.exists() { return; }
+    println!("did not run the fixture");
+}
+"#;
+        assert_eq!(r3_lines(asserting), vec![3]);
+        assert_eq!(r3_lines(non_asserting), vec![3]);
+    }
+
+    #[test]
+    fn flags_silent_fixture_skip_in_let_else() {
+        let bare_return = r#"#[test]
+fn t() {
+    let Some(fixture) = load_fixture() else {
+        eprintln!("SKIP: no fixture");
+        return;
+    };
+    assert_eq!(run(&fixture), 1);
+}
+"#;
+        assert_eq!(r3_lines(bare_return), vec![3]);
+
+        let logged_continue = r#"#[test]
+fn t() {
+    for fixture in fixtures {
+        let Some(fixture) = load_fixture() else {
+            eprintln!("SKIP: no fixture");
+            continue;
+        };
+        assert_eq!(run(&fixture), 1);
+    }
+}
+"#;
+        assert_eq!(r3_lines(logged_continue), vec![4]);
+    }
+
+    #[test]
+    fn let_else_finding_honours_the_two_line_waiver() {
+        let waived = r#"#[test]
+fn t() {
+    // test-quality: intentional env-gated skip — FIXTURE_ROOT dispatch
+    let Some(fixture) = load_fixture() else { return; };
+    assert_eq!(run(&fixture), 1);
+}
+"#;
+        assert_eq!(r3_lines(waived), Vec::<usize>::new());
+
+        let distant_waiver = r#"// test-quality: intentional env-gated skip — FIXTURE_ROOT dispatch
+#[test]
+fn t() {
+    let Some(fixture) = load_fixture() else { return; };
+    assert_eq!(run(&fixture), 1);
+}
+"#;
+        assert_eq!(r3_lines(distant_waiver), vec![4]);
+    }
+
+    #[test]
+    fn does_not_flag_loud_or_unrelated_let_else_arms() {
+        // Each negative names load_fixture() on the `let` line so the window's
+        // fixture-mention test is true; only silent_exit_arm (or, for the
+        // helper fn, the is_test gate) keeps it clean.
+        let src = r#"#[test]
+fn t() {
+    let Some(x) = load_fixture() else { panic!("fixture missing") };
+    let Some(p) = load_fixture() else { generate(&p); return; };
+    for item in items {
+        let Some(x) = load_fixture() else { continue; };
+        assert_eq!(x, item);
+    }
+    let Some(x) = load_fixture() else { return Err(missing) };
+    assert_eq!(x, 1);
+}
+
+fn helper() {
+    let Some(fixture) = load_fixture() else { return; };
+    assert_eq!(run(&fixture), 1);
 }
 "#;
         assert_eq!(r3_lines(src), Vec::<usize>::new());

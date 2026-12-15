@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::visit::Visit;
-use syn::{ExprStruct, Fields, File, ItemImpl, ItemMod, ItemStruct, Type, Visibility};
+use syn::{
+    Attribute, ExprStruct, Fields, File, ImplItem, Item, ItemImpl, ItemStruct, Meta, Token, Type,
+    Visibility,
+};
 use walkdir::WalkDir;
 
 pub(crate) struct Violation {
@@ -29,19 +32,43 @@ struct LiteralVisitor<'a> {
     violations: Vec<Violation>,
 }
 
+/// True when the item exists only in a test build: some `#[cfg]` attribute
+/// carries a predicate that cannot hold unless `test` is set.
+fn attrs_are_test_gated(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("cfg")
+            && attr
+                .parse_args::<Meta>()
+                .map(|meta| meta_is_test_only(&meta))
+                .unwrap_or(false)
+    })
+}
+
+/// The `#[cfg]` predicate lattice: `test` is test-only; `all(..)` is test-only
+/// when any nested predicate is; `any(..)` only when every nested predicate is
+/// (and there is at least one); `cfg_attr` and name-value forms never are.
+fn meta_is_test_only(meta: &Meta) -> bool {
+    match meta {
+        Meta::Path(path) => path.is_ident("test"),
+        Meta::List(list) if list.path.is_ident("all") || list.path.is_ident("any") => {
+            let Ok(nested) = list
+                .parse_args_with(syn::punctuated::Punctuated::<Meta, Token![,]>::parse_terminated)
+            else {
+                return false;
+            };
+            if list.path.is_ident("all") {
+                nested.iter().any(meta_is_test_only)
+            } else {
+                !nested.is_empty() && nested.iter().all(meta_is_test_only)
+            }
+        }
+        Meta::List(_) | Meta::NameValue(_) => false,
+    }
+}
+
 impl<'a> LiteralVisitor<'a> {
     fn in_scope(&self) -> bool {
         matches!(self.mode, ScanMode::WholeFile) || self.cfg_test_depth > 0
-    }
-
-    fn cfg_test_module(item: &ItemMod) -> bool {
-        item.attrs.iter().any(|attr| {
-            attr.path().is_ident("cfg")
-                && attr
-                    .parse_args::<syn::Ident>()
-                    .map(|ident| ident == "test")
-                    .unwrap_or(false)
-        })
     }
 
     fn scan_macro_tokens(&mut self, tokens: TokenStream) {
@@ -88,12 +115,48 @@ impl<'a> LiteralVisitor<'a> {
 }
 
 impl<'ast> Visit<'ast> for LiteralVisitor<'_> {
-    fn visit_item_mod(&mut self, item: &'ast ItemMod) {
-        let is_cfg_test = matches!(self.mode, ScanMode::CfgTestOnly) && Self::cfg_test_module(item);
+    fn visit_item(&mut self, item: &'ast Item) {
+        let is_cfg_test = matches!(self.mode, ScanMode::CfgTestOnly)
+            && match item {
+                Item::Const(item) => attrs_are_test_gated(&item.attrs),
+                Item::Enum(item) => attrs_are_test_gated(&item.attrs),
+                Item::ExternCrate(item) => attrs_are_test_gated(&item.attrs),
+                Item::Fn(item) => attrs_are_test_gated(&item.attrs),
+                Item::ForeignMod(item) => attrs_are_test_gated(&item.attrs),
+                Item::Impl(item) => attrs_are_test_gated(&item.attrs),
+                Item::Macro(item) => attrs_are_test_gated(&item.attrs),
+                Item::Mod(item) => attrs_are_test_gated(&item.attrs),
+                Item::Static(item) => attrs_are_test_gated(&item.attrs),
+                Item::Struct(item) => attrs_are_test_gated(&item.attrs),
+                Item::Trait(item) => attrs_are_test_gated(&item.attrs),
+                Item::TraitAlias(item) => attrs_are_test_gated(&item.attrs),
+                Item::Type(item) => attrs_are_test_gated(&item.attrs),
+                Item::Union(item) => attrs_are_test_gated(&item.attrs),
+                Item::Use(item) => attrs_are_test_gated(&item.attrs),
+                _ => false,
+            };
         if is_cfg_test {
             self.cfg_test_depth += 1;
         }
-        syn::visit::visit_item_mod(self, item);
+        syn::visit::visit_item(self, item);
+        if is_cfg_test {
+            self.cfg_test_depth -= 1;
+        }
+    }
+
+    fn visit_impl_item(&mut self, item: &'ast ImplItem) {
+        let is_cfg_test = matches!(self.mode, ScanMode::CfgTestOnly)
+            && match item {
+                ImplItem::Const(item) => attrs_are_test_gated(&item.attrs),
+                ImplItem::Fn(item) => attrs_are_test_gated(&item.attrs),
+                ImplItem::Type(item) => attrs_are_test_gated(&item.attrs),
+                ImplItem::Macro(item) => attrs_are_test_gated(&item.attrs),
+                _ => false,
+            };
+        if is_cfg_test {
+            self.cfg_test_depth += 1;
+        }
+        syn::visit::visit_impl_item(self, item);
         if is_cfg_test {
             self.cfg_test_depth -= 1;
         }
@@ -630,6 +693,73 @@ mod tests {
 
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].type_name, "Watched");
+    }
+
+    #[test]
+    fn scan_flags_cfg_test_fn_and_impl_items() {
+        let source = r#"#[cfg(test)]
+fn helper() -> Watched {
+    Watched { a: 1, b: 2 }
+}
+#[cfg(test)]
+impl Watched {
+    fn make() -> Self {
+        Self { a: 1, b: 2 }
+    }
+}
+fn production() -> Watched {
+    Watched { a: 1, b: 2 }
+}
+"#;
+        let violations = scan_source("fixture.rs", source, ScanMode::CfgTestOnly, &watched())
+            .expect("fixture parses");
+        assert_eq!(violations.len(), 2);
+        assert_eq!(violations[0].line, 3);
+        assert_eq!(violations[0].type_name, "Watched");
+        assert_eq!(violations[1].line, 8);
+        assert_eq!(violations[1].type_name, "Watched");
+    }
+
+    #[test]
+    fn scan_treats_cfg_all_test_as_test_scope_and_any_or_not_test_as_production() {
+        let source = r#"#[cfg(all(test, feature = "host-algos"))]
+mod t {
+    fn f() -> Watched { Watched { a: 1, b: 2 } }
+}
+#[cfg(any(test, feature = "test"))]
+mod p {
+    fn f() -> Watched { Watched { a: 1, b: 2 } }
+}
+#[cfg(all(not(target_arch = "wasm32"), not(test)))]
+fn q() -> Watched { Watched { a: 1, b: 2 } }
+"#;
+        let violations = scan_source("fixture.rs", source, ScanMode::CfgTestOnly, &watched())
+            .expect("fixture parses");
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 3);
+        assert_eq!(violations[0].type_name, "Watched");
+    }
+
+    #[test]
+    fn scan_ignores_ungated_production_items() {
+        let source = r#"pub fn make() -> Watched { Watched { a: 1, b: 2 } }
+impl Watched { pub fn build() -> Self { Self { a: 1, b: 2 } } }
+fn bare() -> Watched { Watched { a: 1, b: 2 } }
+"#;
+        let cfg_test = scan_source("fixture.rs", source, ScanMode::CfgTestOnly, &watched())
+            .expect("fixture parses");
+        assert_eq!(cfg_test.len(), 0, "gated scan must exempt production items");
+
+        let whole_file = scan_source("fixture.rs", source, ScanMode::WholeFile, &watched())
+            .expect("fixture parses");
+        assert_eq!(
+            whole_file.len(),
+            3,
+            "whole-file scan must see all three literals"
+        );
+        assert_eq!(whole_file[0].line, 1);
+        assert_eq!(whole_file[1].line, 2);
+        assert_eq!(whole_file[2].line, 3);
     }
 
     #[test]
