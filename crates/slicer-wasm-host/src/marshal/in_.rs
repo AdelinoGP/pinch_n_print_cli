@@ -1334,6 +1334,7 @@ mod tests {
 
     #[test]
     fn base_interface_role_round_trips_both_legs() {
+        // exhaustive: WIT SupportPlanEntry has no Default; the fixture pins every field explicitly
         let wit_entry = SupportPlanEntry {
             global_layer_index: 3,
             object_id: "object-a".into(),
@@ -1371,6 +1372,7 @@ mod tests {
     fn layer_plan_rejects_host_reserved_modifier_region_ids() {
         let proposal = LayerProposal {
             z: 0.2,
+            // exhaustive: WIT RegionLayerProposal has no Default; the fixture pins every field explicitly
             active_regions: vec![RegionLayerProposal {
                 object_id: "object-a".into(),
                 region_id: (1_u64 << 63).to_string(),
@@ -1391,6 +1393,7 @@ mod tests {
     fn layer_plan_accepts_ordinary_ids_that_need_no_modifier_children() {
         let proposal = LayerProposal {
             z: 0.2,
+            // exhaustive: WIT RegionLayerProposal has no Default; the fixture pins every field explicitly
             active_regions: vec![RegionLayerProposal {
                 object_id: "object-a".into(),
                 region_id: ((1_u64 << 63) - 1).to_string(),
@@ -1415,6 +1418,7 @@ mod tests {
         seq.iter()
             .map(|&(z, is_raft)| LayerProposal {
                 z,
+                // exhaustive: WIT RegionLayerProposal has no Default; the fixture pins every field explicitly
                 active_regions: vec![RegionLayerProposal {
                     object_id: "object-a".into(),
                     region_id: "1".into(),
@@ -1438,8 +1442,7 @@ mod tests {
                         object_id: "object-a".into(),
                         region_id: "1".into(),
                         effective_layer_height: 0.2,
-                        is_catchup: false,
-                        catchup_z_bottom: 0.0,
+                        ..Default::default()
                     }],
                     is_raft,
                     is_sync_layer: false,

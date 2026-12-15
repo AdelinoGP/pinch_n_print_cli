@@ -171,7 +171,7 @@ third-party upstream source, and the latter contains no `#[test]` fn or
 |---|---|---|---|
 | R1 | `assert!(true)`; `x == x` self-comparison; `assert_eq!(P, P)` / `debug_assert_eq!` of one plain path | none — retire instead | yes (macro-path + token scan; argument parse for `assert_eq!`) |
 | R2 | `#[test] fn` with an empty body | none — retire instead | planned (first crate waves) |
-| R3 | `if` arm on a fixture-lookup condition inside a `#[test]` fn that ends in a bare `return` after at most print/log macros, or in a `continue` after at least one | intentional env-gated skip (name the gate) | yes (guard conditions matching `exists`/`is_file`/`fixture`/`metadata`/`try_open`/`read_to_string`) |
+| R3 | `if` arm or `let ... else` diverge block on a fixture-lookup condition inside a `#[test]` fn that ends in a bare `return` after at most print/log macros, or in a `continue` after at least one | intentional env-gated skip (name the gate) | yes (`Stmt::Local` diverge blocks and `if` arms share `silent_exit_arm`; guard conditions matching `exists`/`is_file`/`fixture`/`metadata`/`try_open`/`read_to_string`) |
 | R4 | body ends in a bare `is_ok()`/`is_some()`/`let _ =` with no value assertion | compile witness (name the surface) | planned (review-guided until then) |
 | R5 | count literal compared against a same-test enumerated roster | documented wire-format pin (name the format) | planned (review-guided until then) |
 | R6 | same test-fn name twice in one file | none — one registration wins; keep the intentional one | yes (target-level duplicate registration is a wave review item) |
@@ -184,10 +184,16 @@ a right-hand ident preceded by `.` is a field access, not a self-comparison
 absence-of-output guards in non-test helpers
 (`assert_no_bundle_written`'s `if !output.exists() { return; }`) are
 negative-path control flow — R3 fires only inside `#[test]` fns; a `continue`
-with no log is a directory-walk filter, not a skip; `let ... else`
-and `return Ok(())` skips are not detected and stay review-guided; and
-`std::thread::sleep` is an associated-function call (`Expr::Call` with a
-`...::sleep` path), never a method call.
+with no log is a directory-walk filter, not a skip, and a valued `return
+Err(...)` is not a silent exit — both calibrations carry over unchanged from
+the `if` arm to the `let ... else` diverge block (`Stmt::Local`), which reuses
+`silent_exit_arm` rather than re-deriving the predicate; `return Ok(())` skips
+are not detected and stay review-guided; `xtask/src/properties/executor.rs`'s
+`property_child_fixture` env-gated guard is a blind spot of the six-word
+fixture list (its condition names an environment variable, not a fixture
+lookup), not a waivered form; and `std::thread::sleep` is an
+associated-function call (`Expr::Call` with a `...::sleep` path), never a
+method call.
 
 R7 stays review-guided: a predicate run over a value the test itself built is
 syntactically indistinguishable from a legitimate unit test of that predicate,

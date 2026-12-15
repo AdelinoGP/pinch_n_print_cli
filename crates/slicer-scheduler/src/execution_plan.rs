@@ -835,6 +835,7 @@ impl ExecutionPlan {
             }
         }
 
+        // exhaustive: test-only constructor must track every ExecutionPlan field
         ExecutionPlan {
             prepass_stages,
             per_layer_stages,
