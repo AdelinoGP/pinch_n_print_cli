@@ -23,7 +23,7 @@ const INTEGRATION_BRANCH = "rust-audit-remediation";
 
 const DEEPSEEK = {
   instanceId: "opencode",
-  model: "ollama-cloud/deepseek-v4.1-flash",
+  model: "ollama-cloud/deepseek-v4.1-flash:1214",
   options: [{ id: "variant", value: "max" }],
 } as const;
 const CLAUDE = {
