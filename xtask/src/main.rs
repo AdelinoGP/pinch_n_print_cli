@@ -96,7 +96,9 @@ SUBCOMMANDS:
                           Full output is still written to the log file.
     test --summary-from F  Skip the test run; just parse file F (or
                           target/test-output.log if F is `-`) and print the
-                          digest. No freshness gate (no test run).
+                          digest. No freshness gate (no test run). The exit
+                          code follows the log's own verdict: 0 green, 1 red
+                          (2 when the file is missing).
 
 OPTIONS:
     -h, --help            Print this message.

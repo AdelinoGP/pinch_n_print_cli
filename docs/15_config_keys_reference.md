@@ -628,6 +628,8 @@ Generated keys whose numeric or boolean default differs from the matching key in
 `docs/ORCA_CONFIG_REFERENCE.md` (the upstream snapshot). Everything else matches
 upstream or has no upstream equivalent.
 
+If `docs/ORCA_CONFIG_REFERENCE.md` is missing or parses to zero key rows, `cargo xtask gen-config-docs --check` exits 2 instead of rendering the no-deviation line `_No numeric default deviates from the OrcaSlicer reference._`.
+
 <!-- BEGIN GENERATED: orca-deviations (cargo xtask gen-config-docs) -->
 | Key | Owner | Pinch 'n Print default | OrcaSlicer default |
 |---|---|---|---|

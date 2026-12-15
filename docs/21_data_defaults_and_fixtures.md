@@ -34,7 +34,7 @@ stale cached xtask binary resolving a foreign checkout's dead root
 (perf-vs-orca tickets 71/70 — "0 violations / watchlist: 0 types" while the
 real watchlist was 159). The workspace root is resolved at runtime by walking
 up from the current directory for a directory holding both `Cargo.toml` and
-`crates/`, never from the binary's compile-time path.
+`crates/`, never from the binary's compile-time path. A file that cannot be parsed refuses to pass the same way: the scan would see fewer findings than exist, so `check-literals` and `check-test-quality` emit a `cannot parse` error naming the file and exit 1, including under `--report` (report mode downgrades findings, never a scan that could not read its input).
 
 ```rust
 // OK — functional record update from Default

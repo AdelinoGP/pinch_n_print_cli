@@ -117,7 +117,7 @@ Two shared facts every step relies on. `xtask` is a binary-only crate (`xtask/sr
 
 - Objective: the canonical-home lint covers both trees and stops accepting a key written twice.
 - Surface:
-  - `xtask/src/sync_agents.rs`: new `fn duplicate_frontmatter_keys(content: &str) -> Vec<(usize, String)>`, first block line counted as line 1, keys reported in file order.
+  - `xtask/src/sync_agents.rs`: new `fn duplicate_frontmatter_keys(content: &str) -> Vec<(usize, String)>`, file line numbers with the opening `---` counted as line 1 (the harness-marker lint's convention), keys reported in file order.
   - `xtask/src/sync_agents.rs::canonical_home_violations`: new `fn canonical_home_violations(ws: &Path) -> Vec<String>` holding the body `lint_canonical_home` has today, plus the two new lints. `lint_canonical_home` keeps its `(ws: &Path) -> i32` signature, prints what it returns and maps empty/non-empty to `0`/`1`. Its three existing test call sites assert only on the code, so they need no edit, while AC-12/AC-N1 read the returned lines (D7).
   - In `canonical_home_violations`: call the duplicate scan for each `SKILL.md` and each agent body; add a `.agents/agents/*.md` walk mirroring the skills walk, requiring `name`, `description`, and `name` equal to the file stem. Leave `parse_frontmatter`'s signature alone so `sync_skills` / `sync_agents` are untouched.
 - Verify: `cargo test -p xtask --bin xtask -- sync_agents 2>&1 | tee target/test-output.log | tail -5`
@@ -133,3 +133,4 @@ Two shared facts every step relies on. `xtask` is a binary-only crate (`xtask/sr
   - `cargo xtask sync-agents` to regenerate the gitignored `CLAUDE.md` mirror from the edited `AGENTS.md`.
 - Verify: `cargo xtask check-deviations --check; echo "exit=$?"` (it runs `gen_config_docs::run` in check mode, so it is the real-tree proof for Steps 8 and 10)
 - Done when: every §Docs impact grep matches, `cargo xtask gen-config-docs --check` exits `0`, `cargo xtask sync-agents --check` exits `0`, `cargo xtask check-literals` and `cargo xtask check-test-quality` both exit `0` over the real tree, and `cargo xtask build-guests --check` exits `0` — the last is the proof that the new refusals did not redden a clean tree.
+- Pre-existing out-of-scope failure (recorded at review iteration 1): `cargo xtask check-deviations --check` exits `2` with `docs/DEVIATION_LOG.md:22: duplicate deviation ID 'DEV-209'`. Both `DEV-209` rows already exist at the packet base commit, and `xtask/src/check_deviations.rs` is untouched by this packet, so the duplicate is not caused by the packet and is left for a separate ledger cleanup. `cargo xtask gen-config-docs --check` — the real-tree proof this verify line exists for — exits `0` when run directly.

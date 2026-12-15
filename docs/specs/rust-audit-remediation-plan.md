@@ -303,3 +303,4 @@ record frozen counts.
 
 | # | closed ids | commit | verification |
 |---|---|---|---|
+| 1 | MR-002, MR-003, MR-005, MR-006, MR-013, MR-015, MR-017 | a55a98138b21681c35441ae7726d8201e6b84e7a | `cargo build --workspace`; `cargo check --workspace --all-targets`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test -p xtask --bin xtask`; `cargo xtask check-fmt`; `cargo xtask check-literals`; `cargo xtask check-test-quality`; `cargo xtask build-guests --check`; `cargo xtask gen-config-docs --check`; `cargo xtask sync-agents --check`; `cargo xtask dist --edition developer --plan`; `cargo xtask sync-agents` |

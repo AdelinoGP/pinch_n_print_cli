@@ -45,6 +45,11 @@ const SPD_END: &str = "<!-- END GENERATED: host-speeds -->";
 const DEV_BEGIN: &str = "<!-- BEGIN GENERATED: orca-deviations (cargo xtask gen-config-docs) -->";
 const DEV_END: &str = "<!-- END GENERATED: orca-deviations -->";
 
+/// The upstream reference snapshot every deviation is compared against.
+/// Named as a workspace-relative path in errors so the message is portable and
+/// greppable, independent of the checkout location.
+const ORCA_REFERENCE_PATH: &str = "docs/ORCA_CONFIG_REFERENCE.md";
+
 /// Format a TOML scalar default the way a reader expects (floats keep a decimal).
 fn fmt_scalar(v: &toml::Value) -> Option<String> {
     match v {
@@ -272,12 +277,15 @@ fn host_rows(ws: &Path) -> Result<Vec<KeyRow>, String> {
 }
 
 /// Parse the OrcaSlicer reference's 8-column tables into key -> numeric default.
-fn orca_defaults(ws: &Path) -> BTreeMap<String, f64> {
-    let path = ws.join("docs/ORCA_CONFIG_REFERENCE.md");
-    let text = match fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(_) => return BTreeMap::new(),
-    };
+///
+/// A missing or zero-key snapshot is an error, not an empty map: rendering the
+/// no-deviation sentence from "no reference data" is indistinguishable from
+/// "every default matches upstream", which is exactly the false green this
+/// fallible signature removes.
+fn orca_defaults(ws: &Path) -> Result<BTreeMap<String, f64>, String> {
+    let path = ws.join(ORCA_REFERENCE_PATH);
+    let text = fs::read_to_string(&path)
+        .map_err(|e| format!("{ORCA_REFERENCE_PATH}: unable to read reference: {e}"))?;
     let mut map = BTreeMap::new();
     for line in text.lines() {
         // Rows look like: | "key" | UI label | coFloat | 60 | mm | mode | desc | ✅ |
@@ -297,7 +305,13 @@ fn orca_defaults(ws: &Path) -> BTreeMap<String, f64> {
             map.entry(key).or_insert(n); // first (canonical) table wins
         }
     }
-    map
+    if map.is_empty() {
+        return Err(format!(
+            "{ORCA_REFERENCE_PATH}: parsed zero co* reference rows; a missing or non-numeric \
+             reference is not \"no deviations\""
+        ));
+    }
+    Ok(map)
 }
 
 fn render_table(rows: &[KeyRow], with_owner: bool, owner_header: &str) -> String {
@@ -417,7 +431,13 @@ pub fn run(ws: &Path, check_only: bool) -> i32 {
             return 2;
         }
     };
-    let orca = orca_defaults(ws);
+    let orca = match orca_defaults(ws) {
+        Ok(map) => map,
+        Err(e) => {
+            eprintln!("xtask gen-config-docs: {e}");
+            return 2;
+        }
+    };
 
     let all: Vec<&KeyRow> = modules.iter().chain(hosts.iter()).collect();
 
@@ -482,6 +502,136 @@ pub fn run(ws: &Path, check_only: bool) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// Fixture root with cleanup. Never gated on existence: a missing fixture
+    /// must fail the test, not skip it.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system clock before unix epoch")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "pnp-xtask-genconfigdocs-{tag}-{}-{nonce}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).expect("create temporary test directory");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// One Orca reference row `orca_defaults` parses: `| "key" | label | coType |
+    /// number | unit | mode | desc | … |`, matching `outer_wall_speed`'s 60.0.
+    const MATCHING_ORCA_ROW: &str =
+        "| \"outer_wall_speed\" | Outer wall speed | coFloat | 60 | mm/s | comAdvanced | … | ✅ |\n";
+
+    fn matching_orca_map() -> BTreeMap<String, f64> {
+        [("outer_wall_speed".to_string(), 60.0)]
+            .into_iter()
+            .collect()
+    }
+
+    /// Write every input `run` reads before the Orca arm, then build doc 15 with
+    /// the module's own `splice` + `render_table` + `render_deviations` so all
+    /// three generated blocks are byte-identical to what `run` recomputes.
+    /// `reference` is the file content (`None` leaves it absent) and `orca` is
+    /// the map used to render the deviation block.
+    fn fixture(reference: Option<&str>, orca: &BTreeMap<String, f64>) -> TempDir {
+        let temp = TempDir::new("fixture");
+        fs::create_dir_all(temp.0.join("modules/core-modules")).expect("create module root");
+        let config_dir = temp.0.join("docs/config");
+        fs::create_dir_all(&config_dir).expect("create docs/config");
+        fs::write(
+            config_dir.join("host-keys.toml"),
+            "[speeds]\nouter_wall_speed = { default = 60.0, range = \">= 0\" }\n",
+        )
+        .expect("write host keys");
+        if let Some(content) = reference {
+            fs::write(temp.0.join("docs/ORCA_CONFIG_REFERENCE.md"), content)
+                .expect("write orca reference");
+        }
+
+        let modules = module_rows(&temp.0).expect("fixture module rows");
+        let hosts = host_rows(&temp.0).expect("fixture host rows");
+        let all: Vec<&KeyRow> = modules.iter().chain(hosts.iter()).collect();
+        let doc =
+            format!("{MOD_BEGIN}\n{MOD_END}\n\n{SPD_BEGIN}\n{SPD_END}\n\n{DEV_BEGIN}\n{DEV_END}\n");
+        let doc = splice(
+            &doc,
+            MOD_BEGIN,
+            MOD_END,
+            &render_table(&modules, true, "Module"),
+        )
+        .expect("splice module block");
+        let doc = splice(
+            &doc,
+            SPD_BEGIN,
+            SPD_END,
+            &render_table(&hosts, true, "Source"),
+        )
+        .expect("splice host block");
+        let doc = splice(&doc, DEV_BEGIN, DEV_END, &render_deviations(&all, orca))
+            .expect("splice deviation block");
+        fs::write(temp.0.join("docs/15_config_keys_reference.md"), doc).expect("write doc 15");
+        temp
+    }
+
+    /// AC-10: a missing reference snapshot must not render as "no deviations".
+    /// The positive control — the same fixture with one matching `coFloat` row —
+    /// proves every earlier `run` arm is satisfied, so exit 2 can only be the
+    /// Orca arm.
+    #[test]
+    fn gen_config_docs_refuses_to_pass_on_a_missing_orca_reference() {
+        let temp = fixture(None, &BTreeMap::new());
+        let error = orca_defaults(&temp.0)
+            .expect_err("an absent Orca reference must be an error, not an empty map");
+        assert!(
+            error.contains("docs/ORCA_CONFIG_REFERENCE.md"),
+            "the error must name the reference file: {error}"
+        );
+        assert_eq!(
+            run(&temp.0, true),
+            2,
+            "a missing Orca reference must refuse in --check mode"
+        );
+
+        let control = fixture(Some(MATCHING_ORCA_ROW), &matching_orca_map());
+        assert_eq!(
+            run(&control.0, true),
+            0,
+            "the same fixture with one matching reference row must be current"
+        );
+    }
+
+    /// AC-N3: a present but zero-key reference map is a shape drift, not a
+    /// result — it must not collapse into the no-deviation sentinel.
+    #[test]
+    fn gen_config_docs_distinguishes_absent_reference_from_no_deviations() {
+        let non_co_reference =
+            "| \"layer_height\" | Layer height | int | 0.2 | mm | comAdvanced | … | ✅ |\n";
+        let temp = fixture(Some(non_co_reference), &BTreeMap::new());
+        let error = orca_defaults(&temp.0)
+            .expect_err("a reference with no co* rows parses to zero keys and must be an error");
+        assert!(
+            error.contains("docs/ORCA_CONFIG_REFERENCE.md"),
+            "the error must name the reference file: {error}"
+        );
+        assert_eq!(
+            run(&temp.0, true),
+            2,
+            "a reference with no co* rows parses to zero keys and must refuse"
+        );
+    }
 
     #[test]
     fn float_formatting_keeps_decimal_for_whole_numbers() {
@@ -554,10 +704,14 @@ mod tests {
         let table = render_deviations(&refs, &orca);
         assert!(table.contains("enable_prime_tower"));
 
-        // ...and an agreeing boolean must not be reported.
+        // ...and an agreeing boolean must render the real no-deviation body,
+        // not an empty string (AC-11's exact-sentinel pin).
         let mut orca_agrees = BTreeMap::new();
         orca_agrees.insert("enable_prime_tower".to_string(), 1.0);
-        assert!(!render_deviations(&refs, &orca_agrees).contains("enable_prime_tower"));
+        assert_eq!(
+            render_deviations(&refs, &orca_agrees),
+            "_No numeric default deviates from the OrcaSlicer reference._\n"
+        );
     }
 
     #[test]

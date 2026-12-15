@@ -141,6 +141,13 @@ fn plan_edition_for_mode_with_features(
     accelerated: bool,
     extra_features: &[String],
 ) -> Result<DistPlan, String> {
+    // Discovery first, and its own refusal: `editions::load_editions` also
+    // discovers guests, so a guard after it could never run (the callee's Err
+    // returns first) and would pin the callee's refusal under this gate's name.
+    let (guests, skips) = build_guests::discover_guests(ws_root);
+    if let Some(message) = build_guests::fatal_skip_error(&skips) {
+        return Err(message);
+    }
     let editions = editions::load_editions(ws_root)?;
     let spec = editions.get(edition).ok_or_else(|| {
         let available = editions
@@ -154,7 +161,6 @@ fn plan_edition_for_mode_with_features(
         )
     })?;
 
-    let (guests, _skips) = build_guests::discover_guests(ws_root);
     let mut core: Vec<GuestSpec> = guests
         .into_iter()
         .filter(|g| g.tree == GuestTree::Core)
@@ -599,9 +605,71 @@ fn write_accelerated_metadata(dist_dir: &Path, edition: &str, profile: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    /// Fixture root with cleanup. Never gated on existence: a missing fixture
+    /// must fail the test, not skip it.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system clock before unix epoch")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "pnp-xtask-dist-{tag}-{}-{nonce}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).expect("create temporary test directory");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// AC-4 (dist half): the packaging plan must refuse a fatal discovery skip
+    /// at its own gate. The fixture's editions config is deliberately malformed,
+    /// so "invalid integrated_modules" surfacing means the guard ran too late
+    /// (after `editions::load_editions`) or not at all.
+    #[test]
+    fn dist_plan_refuses_a_fatal_discovery_skip() {
+        let temp = TempDir::new("broken-guest");
+        let broken_dir = temp.0.join("crates/slicer-wasm-host/test-guests/broken");
+        fs::create_dir_all(&broken_dir).expect("create broken guest dir");
+        fs::write(
+            broken_dir.join("Cargo.toml"),
+            "[package]\nname = \"broken\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("write broken manifest");
+        let config_dir = temp.0.join("dist");
+        fs::create_dir_all(&config_dir).expect("create dist dir");
+        fs::write(
+            config_dir.join("editions.toml"),
+            "[edition.developer]\nintegrate_all = false\n",
+        )
+        .expect("write malformed editions config");
+
+        let expected = build_guests::fatal_skip_error(&build_guests::discover_guests(&temp.0).1)
+            .expect("fixture must carry a fatal discovery skip");
+        let error = plan_edition(&temp.0, "developer")
+            .expect_err("a fatal discovery skip must refuse the edition plan");
+        assert_eq!(
+            error, expected,
+            "the refusal must be discovery's own message, not a config error"
+        );
+        assert!(
+            !error.contains("invalid integrated_modules"),
+            "the config error means the guard ran after load_editions: {error}"
+        );
     }
 
     fn core_stems() -> BTreeSet<String> {

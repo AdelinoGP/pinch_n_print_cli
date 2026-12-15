@@ -2507,7 +2507,12 @@ remain separate workspaces.
   `.component.wasm` artifact and compares its embedded WIT world against the
   canonical WIT for its stage, answering freshness by exit code: `0` fresh,
   `1` stale (embedded world drift), `3` infrastructure error when
-  `wasm-tools` is unavailable. The check has a second staleness source:
+  `wasm-tools` is unavailable, the canonical WIT set is unreadable/empty, zero guests are discovered, or a guest manifest fails its shape predicate during discovery (a fatal skip). Skip lines are informational only for directories
+  on the `NON_GUEST_DIRS` roster in `xtask/src/build_guests.rs` — today the
+  single sanctioned non-guest is
+  `crates/slicer-wasm-host/test-guests/witness` — never for a manifest under a
+  guest walk root that stopped matching the guest contract. The check has a
+  second staleness source:
   **guest-lockfile divergence**, where two guest lockfiles resolve different
   versions of the same crate within one semver-compatibility line. It prints one
   deterministic line per diverging crate naming `--sync-locks` as the remedy, and
