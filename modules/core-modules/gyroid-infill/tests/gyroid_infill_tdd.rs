@@ -1444,3 +1444,174 @@ fn external_bridge_flow_is_read() {
         paths[0].points[0].flow_factor
     );
 }
+
+/// Packet 05 (MX-008, AC-6): the thick internal bridge's flow factor is
+/// canonical's round-thread area over the emitted bead. With
+/// `bridge_line_width = 0.6` the resolved bridge width differs from the
+/// 0.4 mm nozzle — the case no pre-existing fixture exercises (they all set
+/// `bridge_line_width = 0.0`, where the buggy and canonical argument lists
+/// are numerically identical). Canonical `LayerRegion::bridging_flow` feeds
+/// `Flow::bridging_flow` the round-thread base (the resolved bridge width,
+/// or the nozzle when unset); the pre-fix code feeds the literal nozzle as
+/// the thread base, yielding PI*0.4*0.4/(4*0.6*0.2) = 1.04720 instead of
+/// PI*0.6*0.6/(4*0.6*0.2) = 2.35619. The region carries
+/// `internal_bridge_areas`, so the arm under test is the internal one and
+/// reads `internal_bridge_flow` / `thick_internal_bridges` — `bridge_flow` /
+/// `thick_bridges` reach only the external arm, which is empty here.
+#[test]
+fn thick_bridge_thread_base_is_the_resolved_bridge_width() {
+    let sq = square_polygon(0.0, 0.0, 10.0);
+    let mut region = SliceRegionViewBuilder::new()
+        .object_id("obj1")
+        .region_id(1)
+        .z(0.3)
+        .effective_layer_height(0.2)
+        .add_polygon(sq.clone())
+        .bridge_areas(vec![sq.clone()])
+        .internal_bridge_areas(vec![sq])
+        .build();
+    region.set_held_claims(vec!["claim:bridge-fill".into()]);
+
+    let run = |thick: bool, flow_ratio: f64| {
+        let config = ConfigViewBuilder::new()
+            .float("sparse_infill_density", 20.0)
+            .float("infill_direction", 0.0)
+            .float("sparse_infill_speed", 50.0)
+            .float("line_width", 0.4)
+            .float("bridge_line_width", 0.6)
+            .float("initial_layer_line_width", 0.0)
+            .float_or_percent("bridge_density", 100.0, true)
+            .float("bridge_flow", 1.0)
+            .bool("thick_bridges", false)
+            .float_or_percent("internal_bridge_density", 100.0, true)
+            .float("internal_bridge_flow", flow_ratio)
+            .bool("thick_internal_bridges", thick)
+            .build();
+        let module = GyroidInfill::from_config(&config).unwrap();
+        let mut output = InfillOutputBuilder::new();
+        module
+            .run_infill(
+                0,
+                std::slice::from_ref(&region),
+                &empty_paint_view(),
+                &mut output,
+                &config,
+            )
+            .unwrap();
+        output.solid_paths().to_vec()
+    };
+
+    let thick = run(true, 1.0);
+    let flat = run(false, 1.0);
+    assert!(!thick.is_empty() && !flat.is_empty());
+
+    // The emitted bead is the resolved bridge width, not the nozzle:
+    // canonical's round-thread factor is the thread area over the bead
+    // actually emitted, so the fixture must show 0.6 on the wire.
+    assert!(
+        (thick[0].points[0].width - 0.6).abs() < 1e-4,
+        "emitted bead must be the resolved bridge_line_width 0.6, got {}",
+        thick[0].points[0].width
+    );
+
+    let expected = std::f32::consts::PI * 0.6 * 0.6 / (4.0 * 0.6 * 0.2);
+    assert!(
+        (thick[0].points[0].flow_factor - expected).abs() < 1e-3,
+        "thick bridge thread base must be the resolved bridge width 0.6: expected {expected}, got {}",
+        thick[0].points[0].flow_factor
+    );
+    let pre_fix = std::f32::consts::PI * 0.4 * 0.4 / (4.0 * 0.6 * 0.2);
+    assert!(
+        (thick[0].points[0].flow_factor - pre_fix).abs() > 1e-3,
+        "flow factor must not be the pre-fix literal-nozzle value {pre_fix}, got {}",
+        thick[0].points[0].flow_factor
+    );
+
+    // Holding internal_bridge_flow = 1.0 isolates spacing: the thick arm's
+    // spacing is canonical_bridging_flow(0.6, 1.0, 0.4).spacing_mm = 0.65 mm
+    // against the flat arm's line_width_to_spacing(0.6, 0.2) = 0.557 mm, so
+    // the thick run emits fewer waves.
+    assert!(
+        thick.len() < flat.len(),
+        "thick bridge spacing (0.65) is coarser than the flat spacing (0.557), so fewer waves: thick={}, flat={}",
+        thick.len(),
+        flat.len()
+    );
+}
+
+/// Packet 05 (MX-008, AC-N3): the flat and unset-width bridge paths are
+/// unchanged by the round-thread base fix. The helper's non-thick arm
+/// returns the flow ratio as-is, so `thick_internal_bridges = false` with
+/// `internal_bridge_flow = 0.7` emits exactly 0.7 even at
+/// `bridge_line_width = 0.6`; and with `bridge_line_width = 0.0` (the unset
+/// sentinel) the thick arm's thread base falls back to the 0.4 mm nozzle,
+/// keeping PI*0.4*0.4/(4*0.4*0.2) = 1.5708. Both must hold before and after
+/// the fix.
+#[test]
+fn flat_and_unset_bridge_width_paths_are_unchanged() {
+    let sq = square_polygon(0.0, 0.0, 10.0);
+    let mut region = SliceRegionViewBuilder::new()
+        .object_id("obj1")
+        .region_id(1)
+        .z(0.3)
+        .effective_layer_height(0.2)
+        .add_polygon(sq.clone())
+        .bridge_areas(vec![sq.clone()])
+        .internal_bridge_areas(vec![sq])
+        .build();
+    region.set_held_claims(vec!["claim:bridge-fill".into()]);
+
+    let run = |bridge_line_width: f64, thick: bool, flow_ratio: f64| {
+        let config = ConfigViewBuilder::new()
+            .float("sparse_infill_density", 20.0)
+            .float("infill_direction", 0.0)
+            .float("sparse_infill_speed", 50.0)
+            .float("line_width", 0.4)
+            .float("bridge_line_width", bridge_line_width)
+            .float("initial_layer_line_width", 0.0)
+            .float_or_percent("bridge_density", 100.0, true)
+            .float("bridge_flow", 1.0)
+            .bool("thick_bridges", false)
+            .float_or_percent("internal_bridge_density", 100.0, true)
+            .float("internal_bridge_flow", flow_ratio)
+            .bool("thick_internal_bridges", thick)
+            .build();
+        let module = GyroidInfill::from_config(&config).unwrap();
+        let mut output = InfillOutputBuilder::new();
+        module
+            .run_infill(
+                0,
+                std::slice::from_ref(&region),
+                &empty_paint_view(),
+                &mut output,
+                &config,
+            )
+            .unwrap();
+        output.solid_paths().to_vec()
+    };
+
+    // Flat arm: the non-thick branch returns the ratio unchanged, so the
+    // emitted factor is exactly the configured 0.7 whatever the bridge
+    // line width.
+    let flat = run(0.6, false, 0.7);
+    assert!(!flat.is_empty());
+    for path in &flat {
+        assert_eq!(
+            path.points[0].flow_factor, 0.7f32,
+            "flat bridge must carry internal_bridge_flow exactly, got {}",
+            path.points[0].flow_factor
+        );
+    }
+
+    // Unset-width thick arm: bridge_line_width = 0.0 is the auto sentinel,
+    // so the round-thread base falls back to the 0.4 mm nozzle and the
+    // emitted bead falls back to the 0.4 mm line width.
+    let unset = run(0.0, true, 1.0);
+    assert!(!unset.is_empty());
+    let expected_unset = std::f32::consts::PI * 0.4 * 0.4 / (4.0 * 0.4 * 0.2);
+    assert!(
+        (unset[0].points[0].flow_factor - expected_unset).abs() < 1e-3,
+        "unset bridge_line_width must fall back to the nozzle thread base: expected {expected_unset}, got {}",
+        unset[0].points[0].flow_factor
+    );
+}
