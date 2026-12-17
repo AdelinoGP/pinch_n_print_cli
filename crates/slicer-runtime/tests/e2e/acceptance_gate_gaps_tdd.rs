@@ -6,13 +6,14 @@
 
 #![allow(missing_docs)]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
 use slicer_ir::{
-    BoundingBox3, IndexedTriangleSet, MeshIR, ObjectMesh, Point3, RegionKey, SemVer, Transform3d,
+    BoundingBox3, ConfigValue, IndexedTriangleSet, MeshIR, ObjectMesh, Point3, RegionKey, SemVer,
+    Transform3d,
 };
 use slicer_runtime::progress_events::{
     JsonLinesEmitter, ProgressError, ProgressEvent, ProgressEventType, ProgressPhase,
@@ -458,11 +459,11 @@ fn required_event_set_is_present_for_a_minimal_run() {
     // is called with `plan.global_layers.len()`), so the bound below is a value
     // this run produced.
     //
-    // `SliceOutcome.layer_count` is deliberately NOT the bound: it is a
-    // best-effort G-code marker proxy (`count_layer_change_markers`), and its
-    // `"; layer"` prefix match also counts the CONFIG_BLOCK header's own
-    // `; layer_change_gcode` and `; layer_height` comment lines. Measured on
-    // this fixture: 7 for a 5-layer slice.
+    // `SliceOutcome.layer_count` is still not the global-layer bound: it is
+    // `PrintMetadata.layer_count` from the final `GCodeIR`, and a by-object
+    // print sums per-instance rows there. It no longer derives from G-code
+    // comment text, so CONFIG_BLOCK comments cannot inflate it; on this
+    // single-object fixture it reads 5, the same value `slice_stats` reports.
     let announced_layers = events
         .iter()
         .find(|event| {
@@ -509,8 +510,12 @@ fn required_event_set_is_present_for_a_minimal_run() {
         "expected exactly one layer_complete for each of the {announced_layers} \
          announced layers, in index order; event histogram: {histogram}"
     );
-    // The marker proxy counts every sliced layer's `;LAYER_CHANGE` plus the
-    // CONFIG_BLOCK comment lines, so it can overshoot but never undershoot.
+    // `SliceOutcome.layer_count` is `PrintMetadata.layer_count` — the same
+    // field `slice_stats.layer_count` reports — and equals the announced
+    // global count on this single-object fixture. The `>=` shape is retained
+    // for by-object prints, whose per-instance rows can sum above the global
+    // layer count; tightening this bound to equality is
+    // `slice_outcome_layer_count_matches_slice_stats`'s job, not this test's.
     assert!(
         outcome.layer_count >= announced_layers,
         "SliceOutcome.layer_count ({}) must be at least the announced global \
@@ -530,6 +535,100 @@ fn required_event_set_is_present_for_a_minimal_run() {
         events.last().map(|event| event.event),
         Some(ProgressEventType::SliceComplete),
         "slice_complete must be the last event; events: {histogram}"
+    );
+}
+
+/// AC-8 (packet 02 step 6): `SliceOutcome.layer_count` is
+/// `PrintMetadata.layer_count` from the final `GCodeIR` — the same value the
+/// `slice_stats` event reports — not a count of G-code comment lines. On the
+/// 1.0 mm cube at 0.2 mm layers both read 5; the deleted marker counter read
+/// 7 for this fixture (5 `;LAYER_CHANGE` markers plus the CONFIG_BLOCK
+/// header's own `; layer_*` comment lines).
+#[test]
+fn slice_outcome_layer_count_matches_slice_stats() {
+    let collector = Arc::new(Mutex::new(SliceEventCollector::new()));
+    let outcome = run_slice_with_collector(
+        SliceRunOptions {
+            mesh: cube_mesh(),
+            model_label: "acceptance-gate-cube".to_string(),
+            module_dirs: vec![core_modules_dir()],
+            no_default_module_paths: true,
+            progress_events: true,
+            ..SliceRunOptions::default()
+        },
+        Some(Arc::clone(&collector)),
+    )
+    .expect("the minimal cube slice must succeed");
+
+    let guard = collector.lock().expect("slice event collector mutex");
+    let events = guard.events();
+    let histogram = event_histogram(events);
+
+    let stats_layer_count = events
+        .iter()
+        .find(|event| event.event == ProgressEventType::SliceStats)
+        .and_then(|event| event.layer_count)
+        .expect("a successful slice must emit slice_stats carrying layer_count");
+    assert_eq!(
+        stats_layer_count, 5,
+        "the 1.0 mm fixture at 0.2 mm layers must report 5 layers in slice_stats; \
+         event histogram: {histogram}"
+    );
+    assert_eq!(
+        outcome.layer_count, stats_layer_count,
+        "SliceOutcome.layer_count must equal the slice_stats layer_count \
+         (PrintMetadata.layer_count), got {} vs {stats_layer_count}; \
+         event histogram: {histogram}",
+        outcome.layer_count
+    );
+    assert_eq!(
+        outcome.layer_count, 5,
+        "SliceOutcome.layer_count must read 5 on this fixture, got {}",
+        outcome.layer_count
+    );
+}
+
+/// AC-N5 (packet 02 step 6): `SliceOutcome.layer_count` is independent of
+/// CONFIG_BLOCK comment text. Two slices of the same model — one with
+/// `layer_change_gcode` set to a template whose emitted text begins with
+/// "; layer" (lines the deleted marker counter would have counted as extra
+/// layers), one without — must report the same layer_count.
+#[test]
+fn layer_count_ignores_config_block_comment_text() {
+    let slice = |config_overrides: HashMap<String, ConfigValue>| {
+        run_slice_with_collector(
+            SliceRunOptions {
+                mesh: cube_mesh(),
+                model_label: "acceptance-gate-cube".to_string(),
+                module_dirs: vec![core_modules_dir()],
+                no_default_module_paths: true,
+                progress_events: true,
+                config_overrides,
+                ..SliceRunOptions::default()
+            },
+            None,
+        )
+        .expect("the cube slice must succeed")
+    };
+
+    let baseline = slice(HashMap::new());
+    let mut overrides = HashMap::new();
+    overrides.insert(
+        "layer_change_gcode".to_string(),
+        ConfigValue::String("; layer custom [layer_num]".to_string()),
+    );
+    let with_template = slice(overrides);
+
+    assert_eq!(
+        baseline.layer_count, with_template.layer_count,
+        "layer_count must not depend on comment text: baseline {} vs \
+         layer_change_gcode-template {}",
+        baseline.layer_count, with_template.layer_count
+    );
+    assert_eq!(
+        baseline.layer_count, 5,
+        "the baseline slice must report 5 layers, got {}",
+        baseline.layer_count
     );
 }
 

@@ -124,6 +124,58 @@ fn paint_with_plan_at_anchor_z(
     }))
 }
 
+/// Packet 02 step 5: a square-region fixture with an explicit region id, so
+/// one dispatch can carry two regions whose plan entries match by exact
+/// (object, region, chain) identity.
+fn make_square_region_with_id(size_mm: f32, z: f32, region_id: u64) -> SliceRegionView {
+    SliceRegionViewBuilder::new()
+        .object_id("obj1")
+        .region_id(region_id)
+        .z(z)
+        .add_polygon(square_polygon(0.0, 0.0, size_mm))
+        .build()
+}
+
+/// Packet 02 step 5: multi-entry sibling of `paint_with_plan_at_anchor_z` —
+/// one plan entry per (region_id, anchor_z_mm) pair, each declaring its own
+/// print plane, so a single dispatch can handle several entries. Body ids are
+/// suffixed with the region id so provenance distinguishes the entries.
+fn paint_with_plan_entries_at_anchor_z(
+    layer_index: u32,
+    entries: &[(u64, f32)],
+) -> PaintRegionLayerView {
+    let entries: Vec<slicer_ir::SupportPlanEntry> = entries
+        .iter()
+        .map(|(region_id, anchor_z_mm)| {
+            // exhaustive: support-plan identity fixture; SupportPlanEntry has no Default impl and FRU would let a new plan field default silently
+            slicer_ir::SupportPlanEntry {
+                global_layer_index: layer_index as i32,
+                object_id: "obj1".into(),
+                region_id: *region_id,
+                family_id: "traditional".into(),
+                roles: vec![SupportPlanRoleRegion {
+                    role: SupportPlanRole::SupportBody,
+                    regions: vec![square_polygon(0.0, 0.0, 10.0)],
+                }],
+                demand_ids: vec!["test-demand".into()],
+                body_ids: vec![format!("test-body-{region_id}")],
+                anchor_layer_index: layer_index,
+                anchor_z: slicer_ir::mm_to_units(*anchor_z_mm),
+                skeleton: None,
+                capabilities: vec![],
+                provenance: vec!["test".into()],
+                decline_reason: None,
+                // Chainless source, as in `paint_with_plan_at_anchor_z`.
+                variant_chain: Vec::new(),
+            }
+        })
+        .collect();
+    PaintRegionLayerView::new(layer_index).with_support_plan(Arc::new(SupportPlanIR {
+        entries,
+        ..Default::default()
+    }))
+}
+
 fn paint_with_interface_plan() -> PaintRegionLayerView {
     // exhaustive: interface-rendering fixture; SupportPlanEntry has no Default impl
     let entry = slicer_ir::SupportPlanEntry {
@@ -790,5 +842,226 @@ fn configured_support_speeds_emit_exact_feedrates() {
     assert!(
         interface_feeds.iter().all(|feed| *feed == 2400.0),
         "support_interface_speed=40 must emit F2400, got {interface_feeds:?}"
+    );
+}
+
+/// AC-7 (packet 02 step 5): two off-grid plan entries for two regions in one
+/// dispatch produce ONE anchored proposal. Pre-fix the second entry's
+/// `set_anchored_event_collection` call aborted the dispatch with
+/// `ModuleError` 336 ("set-anchored-event-collection called twice within one
+/// anchored-events dispatch"). Region z 0.3 mm = 3000 units; anchor_z 0.26 mm
+/// = 2600 units, so |2600 - 3000| = 400 > COORDINATE_TOLERANCE_UNITS (10) and
+/// both entries route off-grid.
+#[test]
+fn two_off_grid_entries_propose_one_collection() {
+    let config = make_config(true, 2.5, 0.0, 50.0, 0.4);
+    let module = TraditionalSupport::from_config(&config).unwrap();
+    let layer_index = 0u32;
+    let region_z_mm = 0.3f32;
+    let off_grid_z_mm = 0.26f32;
+    let off_grid_z = slicer_ir::mm_to_units(off_grid_z_mm);
+
+    let regions = vec![
+        make_square_region_with_id(10.0, region_z_mm, 1),
+        make_square_region_with_id(10.0, region_z_mm, 2),
+    ];
+    let paint =
+        paint_with_plan_entries_at_anchor_z(layer_index, &[(1, off_grid_z_mm), (2, off_grid_z_mm)]);
+    let mut output = SupportOutputBuilder::new();
+    let mut builder = slicer_sdk::LayerCollectionBuilder::new();
+
+    module
+        .run_support(
+            layer_index,
+            &regions,
+            &paint,
+            &mut output,
+            &mut builder,
+            &config,
+        )
+        .expect("two off-grid entries in one dispatch must not abort");
+
+    let proposal = builder
+        .anchored_proposal()
+        .expect("one anchored proposal for the whole dispatch");
+    assert_eq!(proposal.anchor_global_layer_index, layer_index);
+
+    // events.len() equals the sum of both entries' off-grid paths: run each
+    // entry alone in its own dispatch and add the two counts.
+    let single_count = |region_id: u64| {
+        let regions = vec![make_square_region_with_id(10.0, region_z_mm, region_id)];
+        let paint = paint_with_plan_entries_at_anchor_z(layer_index, &[(region_id, off_grid_z_mm)]);
+        let mut output = SupportOutputBuilder::new();
+        let mut builder = slicer_sdk::LayerCollectionBuilder::new();
+        module
+            .run_support(
+                layer_index,
+                &regions,
+                &paint,
+                &mut output,
+                &mut builder,
+                &config,
+            )
+            .unwrap();
+        builder.anchored_proposal().unwrap().events.len()
+    };
+    let expected = single_count(1) + single_count(2);
+    assert!(expected > 0, "each off-grid entry must render paths");
+    assert_eq!(
+        proposal.events.len(),
+        expected,
+        "the merged proposal carries exactly the sum of both entries' off-grid paths"
+    );
+
+    // local_id values are 0..events.len() with no duplicates — load-bearing
+    // for commit_ordered_event_collections' physical-Z-then-local_id sort.
+    let mut ids: Vec<u64> = proposal.events.iter().map(|event| event.local_id).collect();
+    ids.sort_unstable();
+    let expected_ids: Vec<u64> = (0..proposal.events.len() as u64).collect();
+    assert_eq!(
+        ids, expected_ids,
+        "local_id must be a dense 0..n running id across entries"
+    );
+
+    // Every event keeps its entry's declared plane and anchor layer, and both
+    // entries contributed (provenance names both region ids).
+    for event in &proposal.events {
+        assert_eq!(event.anchor_global_layer_index, layer_index);
+        match &event.geometry {
+            slicer_ir::AnchoredGeometryContract::Planar { z } => assert_eq!(*z, off_grid_z),
+            other => panic!("expected Planar geometry, got {other:?}"),
+        }
+    }
+    let sources: std::collections::BTreeSet<&str> = proposal
+        .events
+        .iter()
+        .map(|event| event.provenance.source_plan_entry.as_str())
+        .collect();
+    assert_eq!(
+        sources.len(),
+        2,
+        "both plan entries must contribute events, got {sources:?}"
+    );
+}
+
+/// AC-N4 control (packet 02 step 5): a dispatch whose entries are all
+/// on-grid proposes nothing — `anchored_proposal()` stays None and the
+/// on-grid push route through `SupportOutputBuilder` is unchanged.
+#[test]
+fn anchored_proposal_omitted_for_on_grid_only_support() {
+    let config = make_config(true, 2.5, 0.0, 50.0, 0.4);
+    let module = TraditionalSupport::from_config(&config).unwrap();
+    let layer_index = 0u32;
+    let region_z_mm = 0.3f32;
+
+    let regions = vec![
+        make_square_region_with_id(10.0, region_z_mm, 1),
+        make_square_region_with_id(10.0, region_z_mm, 2),
+    ];
+    // Both entries declare the region's own plane: on-grid.
+    let paint =
+        paint_with_plan_entries_at_anchor_z(layer_index, &[(1, region_z_mm), (2, region_z_mm)]);
+    let mut output = SupportOutputBuilder::new();
+    let mut builder = slicer_sdk::LayerCollectionBuilder::new();
+
+    module
+        .run_support(
+            layer_index,
+            &regions,
+            &paint,
+            &mut output,
+            &mut builder,
+            &config,
+        )
+        .unwrap();
+
+    assert!(
+        builder.anchored_proposal().is_none(),
+        "an all-on-grid dispatch must propose no anchored collection"
+    );
+    assert!(
+        !output.support_paths().is_empty(),
+        "on-grid entries still render through SupportOutputBuilder"
+    );
+}
+
+/// AC-N4 control (packet 02 step 5): one off-grid plus one on-grid entry in
+/// one dispatch — the single proposal carries exactly the off-grid entry's
+/// events, anchored to `layer_index`, with no on-grid path inside it.
+#[test]
+fn anchored_proposal_emitted_once_for_single_off_grid_entry() {
+    let config = make_config(true, 2.5, 0.0, 50.0, 0.4);
+    let module = TraditionalSupport::from_config(&config).unwrap();
+    let layer_index = 0u32;
+    let region_z_mm = 0.3f32;
+    let off_grid_z_mm = 0.26f32;
+    let off_grid_z = slicer_ir::mm_to_units(off_grid_z_mm);
+
+    let regions = vec![
+        make_square_region_with_id(10.0, region_z_mm, 1),
+        make_square_region_with_id(10.0, region_z_mm, 2),
+    ];
+    // Region 1 off-grid; region 2 on-grid (declares its own plane).
+    let paint =
+        paint_with_plan_entries_at_anchor_z(layer_index, &[(1, off_grid_z_mm), (2, region_z_mm)]);
+    let mut output = SupportOutputBuilder::new();
+    let mut builder = slicer_sdk::LayerCollectionBuilder::new();
+
+    module
+        .run_support(
+            layer_index,
+            &regions,
+            &paint,
+            &mut output,
+            &mut builder,
+            &config,
+        )
+        .unwrap();
+
+    let proposal = builder
+        .anchored_proposal()
+        .expect("the off-grid entry proposes exactly once");
+    assert_eq!(proposal.anchor_global_layer_index, layer_index);
+    assert!(!proposal.events.is_empty());
+    for event in &proposal.events {
+        // No on-grid path inside: every event sits on the off-grid plane and
+        // names the off-grid entry (region 1) in its provenance.
+        match &event.geometry {
+            slicer_ir::AnchoredGeometryContract::Planar { z } => assert_eq!(*z, off_grid_z),
+            other => panic!("expected Planar geometry, got {other:?}"),
+        }
+        assert!(
+            event.provenance.source_plan_entry.starts_with("obj1:1:"),
+            "only the off-grid entry may contribute, got {}",
+            event.provenance.source_plan_entry
+        );
+    }
+    // The on-grid entry rendered through the unchanged output route.
+    assert!(
+        !output.support_paths().is_empty(),
+        "the on-grid entry still renders through SupportOutputBuilder"
+    );
+
+    // The proposal carries exactly the off-grid entry's events: same count as
+    // a dispatch holding only that entry.
+    let regions_only_off_grid = vec![make_square_region_with_id(10.0, region_z_mm, 1)];
+    let paint_only_off_grid =
+        paint_with_plan_entries_at_anchor_z(layer_index, &[(1, off_grid_z_mm)]);
+    let mut output_only = SupportOutputBuilder::new();
+    let mut builder_only = slicer_sdk::LayerCollectionBuilder::new();
+    module
+        .run_support(
+            layer_index,
+            &regions_only_off_grid,
+            &paint_only_off_grid,
+            &mut output_only,
+            &mut builder_only,
+            &config,
+        )
+        .unwrap();
+    assert_eq!(
+        proposal.events.len(),
+        builder_only.anchored_proposal().unwrap().events.len(),
+        "the merged proposal carries exactly the off-grid entry's events"
     );
 }

@@ -230,6 +230,70 @@ fn threemf_custom_paint_file(vertices_xml: &str, triangle_xml: &str) -> NamedTem
     f
 }
 
+/// Two-file 3MF whose object XML reaches the loader through a `p:path`
+/// sub-model reference instead of inline in `3D/3dmodel.model`: the main model
+/// carries an object whose only content is a `<component p:path>` pointing at
+/// `3D/Objects/part.model`, and that sub-model file carries the mesh object
+/// (id 2) built from `triangle_xml` against a four-vertex table. This is the
+/// shape that routes the same triangle XML through `parse_sub_model_objects`
+/// rather than `parse_3mf_model_xml`.
+fn threemf_submodel_file(triangle_xml: &str) -> NamedTempFile {
+    use std::io::Cursor;
+    let main_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06">
+  <resources>
+    <object id="1" type="model">
+      <components>
+        <component objectid="2" p:path="/3D/Objects/part.model" />
+      </components>
+    </object>
+  </resources>
+  <build>
+    <item objectid="1" />
+  </build>
+</model>"#;
+    let sub_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="2" type="model">
+      <mesh>
+        <vertices>
+          <vertex x="0" y="0" z="0" />
+          <vertex x="1" y="0" z="0" />
+          <vertex x="1" y="1" z="0" />
+          <vertex x="0" y="1" z="0" />
+        </vertices>
+        <triangles>
+{triangle_xml}
+        </triangles>
+      </mesh>
+    </object>
+  </resources>
+</model>"#
+    );
+
+    let mut buf = Vec::new();
+    {
+        let cursor = Cursor::new(&mut buf);
+        let mut zip_writer = zip::ZipWriter::new(cursor);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        zip_writer.start_file("3D/3dmodel.model", options).unwrap();
+        zip_writer.write_all(main_xml.as_bytes()).unwrap();
+        zip_writer
+            .start_file("3D/Objects/part.model", options)
+            .unwrap();
+        zip_writer.write_all(sub_xml.as_bytes()).unwrap();
+        zip_writer.finish().unwrap();
+    }
+
+    let mut f = tempfile::Builder::new().suffix(".3mf").tempfile().unwrap();
+    f.write_all(&buf).unwrap();
+    f.flush().unwrap();
+    f
+}
+
 // ---------------------------------------------------------------------------
 // 3MF paint_fuzzy_skin tests
 // ---------------------------------------------------------------------------
@@ -543,7 +607,10 @@ fn load_3mf_extracts_mmu_color() {
 
 /// `paint_color` accepts states up to canonical `EnforcerBlockerType::ExtruderMax`
 /// (32), including inside subdivided facets, and maps state N to
-/// `ToolIndex(N - 1)`.
+/// `ToolIndex(N - 1)`. A subdivided facet's per-leaf strokes are authoritative:
+/// the shared decoder clears the coarse per-facet dominant after a non-empty
+/// stroke set (packet 02 step 4), so the `"1FC4443"` triangle reports `None`
+/// in `facet_values` while its four strokes carry the leaf tools.
 #[test]
 fn load_3mf_paint_color_accepts_up_to_32_states() {
     let vertices_xml = r#"          <vertex x="0" y="0" z="0" />
@@ -570,7 +637,9 @@ fn load_3mf_paint_color_accepts_up_to_32_states() {
         vec![
             Some(PaintValue::ToolIndex(16)),
             Some(PaintValue::ToolIndex(31)),
-            Some(PaintValue::ToolIndex(0)),
+            // The subdivided facet's coarse dominant is cleared: its paint
+            // lives only in the per-leaf strokes below.
+            None,
         ]
     );
     let mut stroke_values: Vec<PaintValue> =
@@ -664,8 +733,23 @@ fn load_3mf_invalid_paint_hex_rejects() {
     );
 }
 
+// NOTE (packet 02, step 4, ADR-0064): `load_3mf_subdivision_dominant_state`
+// is retired in favour of `load_3mf_subdivided_only_paint_keeps_material_strokes`
+// below. Both drove the same `paint_color="401"` fixture; the old test pinned
+// the pre-fix contract (coarse per-facet dominant `Some(ToolIndex(0))`), which
+// the shared decoder's subdivided-colour reset deliberately replaces — the
+// per-leaf strokes are now the facet's only Material authority. Keeping both
+// would assert the same three facts twice with contradictory expectations.
+
+/// AC-6 (packet 02): a 3MF whose ONLY painted facet is a subdivided
+/// `paint_color` keeps its paint. `"401"` is a root split into a state-0 leaf
+/// and a state-1 leaf, so the single stroke carries ToolIndex(0). The
+/// subdivided-colour reset clears the coarse per-facet dominant, so the
+/// facet's Material authority lives only in the per-leaf strokes — and
+/// `build_paint_data` must still push the Material layer when every
+/// `color_states` entry was cleared.
 #[test]
-fn load_3mf_subdivision_dominant_state() {
+fn load_3mf_subdivided_only_paint_keeps_material_strokes() {
     let vertices_xml = r#"          <vertex x="0" y="0" z="0" />
           <vertex x="1" y="0" z="0" />
           <vertex x="1" y="1" z="0" />
@@ -676,21 +760,95 @@ fn load_3mf_subdivision_dominant_state() {
     let paint_data = mesh_ir.objects[0]
         .paint_data
         .as_ref()
-        .expect("paint data should exist");
-    let material_layer = paint_data
+        .expect("paint_data must be Some: the subdivided facet's strokes are its paint");
+    let material = paint_data
         .layers
         .iter()
         .find(|l| l.semantic == PaintSemantic::Material)
-        .expect("Material layer should exist");
-    assert_eq!(material_layer.facet_values.len(), 1);
-    assert!(
-        matches!(
-            material_layer.facet_values[0],
-            Some(PaintValue::ToolIndex(0))
-        ),
-        "expected dominant state to map to ToolIndex(0) (0-based), got {:?}",
-        material_layer.facet_values[0]
+        .expect("Material layer must be present even when every color_state was cleared");
+    assert_eq!(
+        material.facet_values[0], None,
+        "the subdivided-colour reset clears the coarse per-facet dominant, got {:?}",
+        material.facet_values[0]
     );
+    assert!(
+        !material.strokes.is_empty(),
+        "the subdivided facet's per-leaf strokes must survive the reset"
+    );
+    for stroke in &material.strokes {
+        assert_eq!(
+            stroke.value,
+            PaintValue::ToolIndex(0),
+            "every leaf of paint_color=\"401\" is state 1, got {:?}",
+            stroke.value
+        );
+    }
+}
+
+/// AC-N3 (packet 02): a painted triangle naming a vertex outside the table
+/// must not panic the main path. `paint_supports="441"` is a root split into
+/// two state-1 leaves (subdivided, dominant state 1 = enforcer), so the main
+/// path used to index `mc.vertices[7]` unchecked and panic; the shared decoder
+/// now skips the stroke decode while the facet keeps the `Some(Flag(true))`
+/// its attribute parsing produced. The same object XML reached through a
+/// `p:path` sub-model reference must return the same layer set, and an
+/// unpainted out-of-range triangle loads exactly as before (mesh-index
+/// validation stays out of scope).
+#[test]
+fn load_3mf_painted_triangle_out_of_range_vertex_does_not_panic() {
+    let vertices_xml = r#"          <vertex x="0" y="0" z="0" />
+          <vertex x="1" y="0" z="0" />
+          <vertex x="1" y="1" z="0" />
+          <vertex x="0" y="1" z="0" />"#;
+    let painted_triangle = r#"          <triangle v1="7" v2="1" v3="2" paint_supports="441" />"#;
+
+    // Main path: the object XML inline in 3D/3dmodel.model.
+    let f = threemf_custom_paint_file(vertices_xml, painted_triangle);
+    let main_ir = load_model(f.path()).expect("out-of-range painted triangle must not panic");
+    let main_paint = main_ir.objects[0]
+        .paint_data
+        .as_ref()
+        .expect("paint_data must be Some");
+
+    // Sub-model path: the same object XML via a p:path reference.
+    let g = threemf_submodel_file(painted_triangle);
+    let sub_ir = load_model(g.path()).expect("sub-model leg must load too");
+    let sub_paint = sub_ir.objects[0]
+        .paint_data
+        .as_ref()
+        .expect("paint_data must be Some on the sub-model leg");
+
+    // Both paths decode through one helper, so the layer sets are identical.
+    assert_eq!(
+        main_paint.layers, sub_paint.layers,
+        "main path and p:path sub-model path must return the same FacetPaintData layer set"
+    );
+
+    // The facet keeps the per-facet value its attribute parsing produced and
+    // decodes no stroke (the vertex bound skips the decode).
+    let layer = main_paint
+        .layers
+        .iter()
+        .find(|l| l.semantic == PaintSemantic::SupportEnforcer)
+        .expect("SupportEnforcer layer must be present");
+    assert_eq!(
+        layer.facet_values[0],
+        Some(PaintValue::Flag(true)),
+        "the out-of-range facet keeps its per-facet support value"
+    );
+    assert!(
+        layer.strokes.is_empty(),
+        "an out-of-range triangle decodes no stroke, got {:?}",
+        layer.strokes
+    );
+
+    // Unpainted control: the same out-of-range indices with no paint load
+    // exactly as before — no mesh-index validation is added.
+    let h = threemf_custom_paint_file(
+        vertices_xml,
+        r#"          <triangle v1="7" v2="1" v3="2" />"#,
+    );
+    load_model(h.path()).expect("unpainted out-of-range triangle loads as before");
 }
 
 // NOTE (packet 89, Step 6): two retired-benchy load tests that previously sat
@@ -777,6 +935,9 @@ fn load_3mf_cube_4color_material_spans_4_tool_indices() {
         .iter()
         .find(|l| l.semantic == PaintSemantic::Material)
         .expect("no Material layer");
+    // Both paint channels count (packet 02 step 4): a subdivided facet's tool
+    // lives only in `strokes` after the decoder's colour reset, so the span
+    // is the union of `facet_values` and `stroke.value` ToolIndex values.
     let indices: std::collections::HashSet<u32> = mat
         .facet_values
         .iter()
@@ -787,6 +948,13 @@ fn load_3mf_cube_4color_material_spans_4_tool_indices() {
                 None
             }
         })
+        .chain(mat.strokes.iter().filter_map(|s| {
+            if let PaintValue::ToolIndex(n) = &s.value {
+                Some(*n)
+            } else {
+                None
+            }
+        }))
         .collect();
     assert_eq!(
         indices.len(),
@@ -871,9 +1039,13 @@ fn load_3mf_cube_4color_facet_coverage() {
         .count();
     let none: usize = mat.facet_values.iter().filter(|v| v.is_none()).count();
     assert_eq!(facet_painted + none, 12, "all facets accounted for");
-    assert!(
-        facet_painted >= 6,
-        "solid-painted facets must carry per-facet Material values, got {facet_painted}"
+    assert_eq!(
+        facet_painted, 7,
+        "the 7 solid-painted facets carry per-facet Material values, got {facet_painted}"
+    );
+    assert_eq!(
+        none, 5,
+        "the 4 subdivided facets (colour reset moves them to strokes) plus the 1 unpainted facet are None, got {none}"
     );
     assert!(
         !mat.strokes.is_empty(),

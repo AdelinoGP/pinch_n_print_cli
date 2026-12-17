@@ -2335,6 +2335,126 @@ four records maps to AC-5, and defect disposition maps to AC-N3, both carried by
 with 64/512/64 accepted cases and zero rejects, and the one confirmed SUT defect is fixed with a
 red/green regression.
 
+## H-RUNTIME-TOOL-DOMINANCE
+
+Registry record: `id = "H-RUNTIME-TOOL-DOMINANCE"`, `package = "slicer-runtime"`,
+`target_kind = "lib"`, `target_name = "slicer_runtime"`,
+`test_name = "layer_executor::property_tests::proptest_dominant_tool_index_is_permutation_invariant"`,
+`production_symbol = "slicer_runtime::layer_executor::dominant_tool_index"`,
+`production_path = "crates/slicer-runtime/src/layer_executor.rs"`,
+`features = ["slicer-runtime/property_testing"]`, `requires_host_algos = true`,
+`requires_scad = false`, `generator_version = 1`,
+`charter = "docs/testing/properties.md#h-runtime-tool-dominance"`.
+
+### Stable property ID
+
+`H-RUNTIME-TOOL-DOMINANCE` — the paint-derived dominant tool is a function of the input
+multiset alone: most occurrences wins, equal counts resolve to the lowest tool index, and
+`None` when no flag carries a tool.
+
+### Owner
+
+Package `slicer-runtime`; library target `slicer_runtime`, submodule
+`layer_executor::property_tests`
+(`crates/slicer-runtime/src/layer_executor/property_tests.rs`), test
+`proptest_dominant_tool_index_is_permutation_invariant`. Production surface:
+`slicer_runtime::layer_executor::dominant_tool_index`
+(`crates/slicer-runtime/src/layer_executor.rs`), a private fn reached through the module's
+own child module. The inline deterministic controls live in
+`layer_executor::dominant_tool_index_tests` (same file) and run under a plain
+`cargo test -p slicer-runtime --lib -- dominant_tool_index`.
+
+### Contract
+
+Per the doc comment on `dominant_tool_index`: across one wall loop's
+`WallFeatureFlags::tool_index` values, the tool with the most occurrences wins; equal counts
+resolve to the lowest tool index; `None` when no flag carries a tool. The answer must be
+identical for every permutation of the same multiset (insertion order, hash seeding and
+thread count cannot influence it), the returned tool must be present in the input, and it
+must carry the maximum count. ADR-0078 records the rule and its lowest-index direction.
+
+### Domain
+
+Profiles carry `max_flags` and `max_tools`: routine `8 / 4`, extended `32 / 8`, with
+`cases = 64 / 512` and `max_default_size_range = 32 / 128`. Generated flag multisets have
+length `0..=max_flags` (empty and all-`None` draws are in scope and must answer `None`) over
+tools `0..max_tools`, each flag independently `None` with probability 1/2. Measured Windows
+wall time from this packet's pilot run (archived under `target/evidence/step-3-pilot-*.log`
+with per-run `context.json`): 0.03 s routine libtest wall (64 cases) and 0.26 s extended
+libtest wall (512 cases); the whole registry-backed command including the lane-wide census
+measured 79.6 s routine and 98.5 s extended (see Execution).
+
+### Strategy
+
+The generator draws the flag multiset, up to four shuffle seeds (each seed drives a
+deterministic splitmix64 Fisher-Yates shuffle of the same multiset), and two distinct
+mutation tools (`incumbent = (challenger + delta) % max_tools` with
+`delta in 1..max_tools`, so the pair is distinct by construction and no rejection budget is
+ever consumed). The generator is total: any rejection is an exhausted run, not a filtered
+case. `max_tools >= 2` is asserted up front because the mutation control needs two distinct
+tools.
+
+### Oracle
+
+`oracle` (`crates/slicer-runtime/src/layer_executor/property_tests.rs`): an independent
+`BTreeMap` fold that finds the maximum count first and then takes the smallest tool among
+those reaching it — deliberately not production's single `max_by_key((count, Reverse(tool)))`
+pass — and it never calls `dominant_tool_index`. Per case the body asserts oracle equality,
+membership of the returned tool in the input (`None` only when no flag carries a tool),
+permutation invariance across the drawn shuffle sequence, the tie control (a drawn multiset
+whose maximum count is shared by two or more tools returns the lowest tied index and never
+the highest; a counter asserts at least one tie was exercised so the control cannot pass
+vacuously), and the mutation control (base `[challenger, incumbent, incumbent]` strictly
+elects the incumbent; changing exactly one flag tool gives
+`[challenger, challenger, incumbent]`, which strictly elects the challenger, and the answer
+must follow the new maximum).
+
+### Tolerance
+
+Exact equality on `Option<u64>`. No numeric tolerance applies; tool indices are exact
+integers.
+
+### Shrinking
+
+May simplify: multiset length and elements (`Some` shrinks to `None`), shuffle seeds, and
+the mutation tool pair. Must remain valid: the contract is total over every multiset, so
+every shrink step is checked against the same oracle and controls with no mode filter.
+Shrink limits are profile-bounded (`max_shrink_iters` 64/128, `max_shrink_time_ms = 0`);
+completion is reported `null`/unknown.
+
+### Execution
+
+Both tiers run `in_process` with `timeout_ms = 0`, chacha, zero rejection budgets and a
+total generator. The registry-backed command is
+`cargo xtask test --summary --properties --property H-RUNTIME-TOOL-DOMINANCE --tier routine|extended`;
+`--seed <u64>` replays a retained stream. Under a plain
+`cargo test -p slicer-runtime --features property_testing --lib -- --exact layer_executor::property_tests::proptest_dominant_tool_index_is_permutation_invariant`
+the body fails loudly with `missing_property_context` — the intended plain-run result, not
+a skipped test. Measured Windows runs from this packet's pilot (run tokens archived under
+`target/evidence/step-3-pilot-*-context.json`): routine 64/64 accepted cases, 0 rejected
+test calls, 0.03 s libtest wall, 79.6 s whole-command wall including the lane-wide census;
+extended 512/512 accepted cases, 0 rejected test calls, 0.26 s libtest wall, 98.5 s
+whole-command wall.
+
+### Failure record
+
+`PropertyRun` writes the context/case/failure artifacts under
+`target/property-testing/<run-token>/H-RUNTIME-TOOL-DOMINANCE/` with the tier-bearing
+reproduction command
+(`cargo xtask test --summary --properties --property H-RUNTIME-TOOL-DOMINANCE --tier <routine|extended> --seed <seed>`),
+full context, concrete/debug input, direct reproduction and shrink status. Committed
+regressions are named concrete inputs, never seeds; the deterministic control home is the
+inline `dominant_tool_index_tests` module in `crates/slicer-runtime/src/layer_executor.rs`.
+
+### Acceptance
+
+This charter maps to AC-4 and AC-N2 of packet
+`rust-audit-remediation_02_live-bugs-and-soundness`. The target is actually executed with
+`--exact --nocapture` through the registry lane (never compile-only); the oracle is checked
+every case; the tie and mutation controls run inside the recorded test body on every tier
+run; the inline `dominant_tool_index_tests` controls pin the four concrete multisets; and
+the full `cargo test -p slicer-runtime --lib` suite stays green.
+
 ## Direct-domain charters (packet `proptest-openrscad_02_pbt-domains`)
 
 These five records certify the shared direct-input helpers in

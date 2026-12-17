@@ -39,8 +39,7 @@ use slicer_config::{
     RegistryWarning, ScopedConfig,
 };
 use slicer_ir::{
-    ConfigKey, ConfigValue, MeshIR, ModifierKind, PaintSemantic, PaintValue, ResolvedConfig,
-    StageId,
+    ConfigKey, ConfigValue, MeshIR, ModifierKind, PaintSemantic, ResolvedConfig, StageId,
 };
 use slicer_sdk::traits::LayerPlanningObject;
 
@@ -418,6 +417,47 @@ fn model_tool_reference(values: &std::collections::HashMap<String, ConfigValue>)
     }
 }
 
+/// Every tool index an object's paint references, unioned across BOTH paint
+/// channels: the per-facet `facet_values` and the sub-facet `strokes`.
+///
+/// The union is load-bearing because the 3MF decoder's subdivided-colour
+/// reset (`decode_facet_paint` in `slicer_model_io::loader`) clears a
+/// subdivided facet's coarse per-facet dominant and leaves its tool only in
+/// `strokes` — a reader that walks `facet_values` alone silently loses that
+/// tool. This is the one definition every host reader uses (ADR-0075
+/// referenced-tool resolution in `resolve_runtime_scopes`, the MMU wipe-tower
+/// auto-enable via `paint_references_multiple_tools`), so the readers cannot
+/// drift apart again.
+fn painted_tool_indices(object: &slicer_ir::ObjectMesh) -> std::collections::BTreeSet<u32> {
+    let mut tools = std::collections::BTreeSet::new();
+    if let Some(paint_data) = &object.paint_data {
+        for layer in &paint_data.layers {
+            for value in layer.facet_values.iter().flatten() {
+                if let slicer_ir::PaintValue::ToolIndex(tool) = value {
+                    tools.insert(*tool);
+                }
+            }
+            for stroke in &layer.strokes {
+                if let slicer_ir::PaintValue::ToolIndex(tool) = &stroke.value {
+                    tools.insert(*tool);
+                }
+            }
+        }
+    }
+    tools
+}
+
+/// Whether the model's paint references two or more distinct tool indices —
+/// the condition for the MMU wipe-tower auto-enable in `run_slice_shared`.
+/// Pure so the branch condition is unit-testable without a slice.
+fn paint_references_multiple_tools(mesh: &slicer_ir::MeshIR) -> bool {
+    let mut tools = std::collections::BTreeSet::new();
+    for object in &mesh.objects {
+        tools.extend(painted_tool_indices(object));
+    }
+    tools.len() >= 2
+}
+
 fn resolve_runtime_scopes(
     registry: &slicer_config::ConfigSchemaRegistry,
     scoped: &ScopedConfig,
@@ -441,19 +481,14 @@ fn resolve_runtime_scopes(
     let mut per_object: Vec<Vec<String>> = Vec::with_capacity(mesh.objects.len());
     for object in &mesh.objects {
         let mut paint_semantics = BTreeSet::new();
-        let mut painted_tools = BTreeSet::new();
         if let Some(paint_data) = &object.paint_data {
             for layer in &paint_data.layers {
                 if layer.facet_values.iter().any(Option::is_some) || !layer.strokes.is_empty() {
                     paint_semantics.insert(paint_semantic_name(&layer.semantic));
                 }
-                for value in layer.facet_values.iter().flatten() {
-                    if let PaintValue::ToolIndex(tool_index) = value {
-                        painted_tools.insert(*tool_index);
-                    }
-                }
             }
         }
+        let painted_tools = painted_tool_indices(object);
         for modifier in &object.modifier_volumes {
             match modifier.kind() {
                 ModifierKind::SupportEnforcer => {
@@ -1045,7 +1080,11 @@ impl Default for SliceRunOptions {
 pub struct SliceOutcome {
     /// The final G-code text.
     pub gcode_text: String,
-    /// Number of layers sliced (best-effort: derived from gcode markers).
+    /// Number of layers sliced: `PrintMetadata.layer_count` from the final
+    /// `GCodeIR` — the same value the `slice_stats` event reports. For a
+    /// by-object print this sums per-instance rows, so it can exceed the
+    /// global-layer count; `0` when no postpass stashed a final IR (a real
+    /// slice always does, on both postpass exits).
     pub layer_count: u32,
     /// Wall-clock time of the pipeline in milliseconds.
     pub wallclock_ms: u64,
@@ -2080,23 +2119,10 @@ fn run_slice_shared(
     // default (false) and are unaffected. (The wipe-tower module is fully
     // implemented and wired; it was simply gated off by the resolved-config
     // default of `false` with no auto-enable signal.)
-    if !config_source.contains_key("enable_prime_tower") {
-        use std::collections::BTreeSet;
-        let mut tools: BTreeSet<u32> = BTreeSet::new();
-        for object in &mesh_ir.objects {
-            if let Some(pd) = &object.paint_data {
-                for layer in &pd.layers {
-                    for fv in layer.facet_values.iter().flatten() {
-                        if let slicer_ir::PaintValue::ToolIndex(n) = fv {
-                            tools.insert(*n);
-                        }
-                    }
-                }
-            }
-        }
-        if tools.len() >= 2 {
-            config_source.insert("enable_prime_tower".to_string(), ConfigValue::Bool(true));
-        }
+    if !config_source.contains_key("enable_prime_tower")
+        && paint_references_multiple_tools(&mesh_ir)
+    {
+        config_source.insert("enable_prime_tower".to_string(), ConfigValue::Bool(true));
     }
 
     // Discover and plan every module under --module-dir.
@@ -2794,9 +2820,6 @@ fn run_slice_shared(
 
     let wallclock_ms = t0.elapsed().as_millis() as u64;
 
-    // Derive layer_count: count layer-change markers in gcode (best-effort proxy).
-    let layer_count = count_layer_change_markers(pipeline_output.gcode_text.as_bytes());
-
     // slice_stats + slice_complete (packet 169 Step 3): slice_stats is
     // emitted whenever the slice produced a G-code artifact (including
     // degraded-but-successful runs), strictly before the success-only,
@@ -2806,7 +2829,15 @@ fn run_slice_shared(
     // `GCodePostProcess` proved kinematic invariance and the estimator inputs
     // match; otherwise fall back to full `estimate_print`.
     let cached_estimate = crate::postpass::take_final_gcode_estimate();
-    let stats = crate::postpass::take_final_gcode_ir().map(|ir| {
+    // Packet 02 step 6: take the final GCodeIR once — `take_final_gcode_ir`
+    // is a take(), so a second call would return None. `SliceOutcome.layer_count`
+    // and the slice_stats computation both read `PrintMetadata.layer_count`
+    // from this one owned value; 0 when the stash is empty
+    // (`stash_final_gcode_ir` runs on both postpass exits, so a real slice
+    // never hits the 0 case).
+    let final_ir = crate::postpass::take_final_gcode_ir();
+    let layer_count = final_ir.as_ref().map_or(0, |ir| ir.metadata.layer_count);
+    let stats = final_ir.map(|ir| {
         let estimate = match cached_estimate {
             Some((est, limits, diameters))
                 if limits == estimator_limits && diameters == stats_tool_diameters =>
@@ -3093,27 +3124,6 @@ fn shell_quote(path: &Path) -> String {
     }
     quoted.push('\'');
     quoted
-}
-
-/// Fast byte-slice counter matching
-/// `gcode_text.lines().filter(|l| l.starts_with(";LAYER_CHANGE") || l.starts_with("; layer")).count()`.
-fn count_layer_change_markers(bytes: &[u8]) -> u32 {
-    const LAYER_CHANGE: &[u8] = b";LAYER_CHANGE";
-    const LAYER_COMMENT: &[u8] = b"; layer";
-    let mut count = 0u32;
-    let mut pos = 0usize;
-    let len = bytes.len();
-    while pos < len {
-        let rest = &bytes[pos..];
-        if rest.starts_with(LAYER_CHANGE) || rest.starts_with(LAYER_COMMENT) {
-            count += 1;
-        }
-        match rest.iter().position(|&b| b == b'\n') {
-            Some(nl) => pos += nl + 1,
-            None => break,
-        }
-    }
-    count
 }
 
 /// Assembled scheduler/runtime context after prepass execution, ready for a
@@ -3655,6 +3665,85 @@ mod tests {
             1,
             "model ingestion must not manufacture defaults"
         );
+    }
+
+    /// AC-9 (packet 02 step 4): paint-derived tool discovery reads BOTH paint
+    /// channels. A subdivided-only Material paint moves its tool out of
+    /// `facet_values` (the decoder's colour reset clears the per-facet state)
+    /// and leaves it only in `strokes`, so every host reader must union the
+    /// two channels or silently lose the tool — ADR-0075 referenced-tool
+    /// resolution, the MMU wipe-tower auto-enable, and the region-split
+    /// Material axis all read this union.
+    #[test]
+    fn subdivided_only_paint_tools_are_discovered_by_host_readers() {
+        fn strokes_only_object(id: &str, tools: &[u32]) -> slicer_ir::ObjectMesh {
+            slicer_ir::ObjectMesh {
+                id: id.into(),
+                paint_data: Some(slicer_ir::FacetPaintData {
+                    layers: vec![slicer_ir::PaintLayer {
+                        semantic: slicer_ir::PaintSemantic::Material,
+                        facet_values: vec![None],
+                        strokes: tools
+                            .iter()
+                            .map(|tool| slicer_ir::PaintStroke {
+                                triangles: vec![[slicer_ir::Point3::default(); 3]],
+                                semantic: slicer_ir::PaintSemantic::Material,
+                                value: slicer_ir::PaintValue::ToolIndex(*tool),
+                            })
+                            .collect(),
+                    }],
+                }),
+                ..Default::default()
+            }
+        }
+
+        fn resolve_tool_count(mesh: &slicer_ir::MeshIR) -> u32 {
+            let registry = nozzle_registry(Some("0.4"));
+            let mut scoped = global_nozzle(Some(0.4));
+            super::merge_model_scopes(&registry, &mut scoped, mesh).unwrap();
+            super::resolve_runtime_scopes(&registry, &scoped, mesh)
+                .expect("strokes-only paint must resolve")
+                .topology
+                .tool_count
+        }
+
+        // Two-tool strokes-only object: the union must see both tools.
+        let object = strokes_only_object("object", &[0, 2]);
+        assert_eq!(
+            super::painted_tool_indices(&object),
+            std::collections::BTreeSet::from([0, 2]),
+            "painted_tool_indices must union facet_values with stroke values"
+        );
+        let mesh = slicer_ir::MeshIR {
+            objects: vec![object],
+            ..Default::default()
+        };
+        assert!(
+            super::paint_references_multiple_tools(&mesh),
+            "the wipe-tower predicate must see both stroke-carried tools"
+        );
+        assert_eq!(
+            resolve_tool_count(&mesh),
+            3,
+            "tools 0 and 2 must lift tool_count 1 -> 3 with no tool_config: statement"
+        );
+
+        // Single-tool control keeps ONLY ToolIndex(1): resolve_tool_topology
+        // starts at tool_count = 1 and raises via referenced_tool.saturating_add(1),
+        // so a lone ToolIndex(0) would leave the count at 1 and assert nothing
+        // about the union; {1} makes the union lift it 1 -> 2 while the
+        // multi-tool predicate stays false.
+        let object = strokes_only_object("object", &[1]);
+        assert_eq!(
+            super::painted_tool_indices(&object),
+            std::collections::BTreeSet::from([1])
+        );
+        let mesh = slicer_ir::MeshIR {
+            objects: vec![object],
+            ..Default::default()
+        };
+        assert!(!super::paint_references_multiple_tools(&mesh));
+        assert_eq!(resolve_tool_count(&mesh), 2);
     }
 
     #[test]

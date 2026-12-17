@@ -857,6 +857,46 @@ isolation = "in_process"
 timeout_ms = 0
 bounds = { max_regions = 4, max_abs_units = 4096, max_cells = 2048 }
 
+[[property]]
+id = "H-RUNTIME-TOOL-DOMINANCE"
+package = "slicer-runtime"
+target_kind = "lib"
+target_name = "slicer_runtime"
+test_name = "layer_executor::property_tests::proptest_dominant_tool_index_is_permutation_invariant"
+production_symbol = "slicer_runtime::layer_executor::dominant_tool_index"
+production_path = "crates/slicer-runtime/src/layer_executor.rs"
+features = ["slicer-runtime/property_testing"]
+requires_host_algos = true
+requires_scad = false
+generator_version = 1
+charter = "docs/testing/properties.md#h-runtime-tool-dominance"
+
+[property.routine]
+cases = 64
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 32
+max_shrink_iters = 64
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_flags = 8, max_tools = 4 }
+
+[property.extended]
+cases = 512
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 128
+max_shrink_iters = 128
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_flags = 32, max_tools = 8 }
+
 # Packet `proptest-openrscad_09_pbt-geometry`. Direct geometry and mesh owners.
 # Bounds are the measured Windows profiles in
 # docs/testing/proptest-geometry-evidence.md; every bound is read before any

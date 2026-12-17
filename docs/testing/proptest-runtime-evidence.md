@@ -1,9 +1,13 @@
 # Property-testing evidence: runtime dispatch, selection authority, modifier transactions and fill partition
 
 Packet: `proptest-openrscad_08_pbt-runtime`. This document is the execution evidence surface for
-the four H-RUNTIME records (`H-RUNTIME-DISPATCH`, `H-RUNTIME-SELECTION`,
+the four H-RUNTIME records packet 08 measured (`H-RUNTIME-DISPATCH`, `H-RUNTIME-SELECTION`,
 `H-RUNTIME-MODIFIERS`, `H-RUNTIME-PARTITION`) and the G-FAMILY evidence surface those records
-support.
+support. Packet `rust-audit-remediation_02` step 3 added a fifth H-RUNTIME record,
+`H-RUNTIME-TOOL-DOMINANCE`; its rows below are this packet's own pilot measurements (archived
+under `target/evidence/step-3-*.log` with per-run `context.json` under
+`target/property-testing/<run-token>/H-RUNTIME-TOOL-DOMINANCE/`), and packet 08's lane labels are
+restated as the measured set they name rather than the present record set.
 It mirrors the structure of the scheduler evidence file and records provenance, the
 pre-implementation baseline, compile and execution measurements, independent oracle models, the
 defect and regression ledger, the Windows delivery obligation, rejected-call and shrink status,
@@ -30,8 +34,9 @@ seed. Every number below comes from an archived log under `target/evidence/` and
   zero local/global/flat-map rejection budgets.
 - `dev` profile; `CARGO_TARGET_DIR` unset, so the default workspace `target/` is used.
 - Features: `["slicer-runtime/property_testing"]` plus the `slicer-core/host-algos` union that
-  runtime's normal core dependency already requires. All four records carry
-  `requires_host_algos = true`, `requires_scad = false` and `generator_version = 1`.
+  runtime's normal core dependency already requires. All five H-RUNTIME records now carry
+  `requires_host_algos = true`, `requires_scad = false` and `generator_version = 1` (packet 08
+  measured four; `H-RUNTIME-TOOL-DOMINANCE` joins them with the same flags).
 - `cargo xtask build-guests --check` exited `0` (`EXIT_FRESH`) before the guest-dependent
   baselines and before every property lane below, so no guest-staleness explanation is available
   for any runtime result here.
@@ -80,19 +85,53 @@ and extended columns are fresh-seed runs; the replay column is `--tier routine -
 | `H-RUNTIME-SELECTION` | `property_runtime` 20.637 s | 2.19 s | 2.79 s | 2.15 s |
 | `H-RUNTIME-MODIFIERS` | `slicer_runtime` lib 15.068 s | 22.31 s | 64.46 s | 20.97 s |
 | `H-RUNTIME-PARTITION` | `slicer_runtime` lib 15.068 s | 13.79 s | 48.07 s | 13.31 s |
+| `H-RUNTIME-TOOL-DOMINANCE` | `slicer_runtime` lib (shared target — this packet took no separate clean-compile measurement; the pilot's whole-command wall below includes the first `property_testing` compile) | 0.03 s | 0.26 s | 0.03 s |
+
+The four rows above are packet 08's measurements and are left as measured. The
+`H-RUNTIME-TOOL-DOMINANCE` row is packet `rust-audit-remediation_02` step 3's own pilot: libtest
+walls from `target/evidence/step-3-pilot-routine.log` (0.03 s) and
+`target/evidence/step-3-pilot-extended.log` (0.26 s), run tokens
+`e887f89d77171bdda858297c593248ed` (routine, seed 14325363317099086777) and
+`2322c220cc21a1a94ad88e0c2d16fbb6` (extended, seed 1511610485501376837), each with its per-run
+`context.json` under `target/property-testing/<run-token>/H-RUNTIME-TOOL-DOMINANCE/`; the seed-37
+replay is `target/evidence/step-7-replay-seed37.log` (`VERDICT: PASS`, libtest wall 0.03 s).
 
 Whole-lane wall (xtask preflights, discovery, execution, summary; the `WALL_SECONDS` line is in
 each archived log):
 
 | Lane | Wall | Log |
 |---|---:|---|
-| four-record routine | 57.144 s | `target/evidence/step7-routine-all.log` |
-| four-record extended | 133.735 s | `target/evidence/step7-extended-all.log` |
-| four-record routine, `--seed 37` | 55.524 s | `target/evidence/step7-routine-seed37.log` |
-| combined `--properties --tier routine` (all 19 records) | 72.966 s | `target/evidence/step7-incremental-routine.log` |
+| four-record routine (packet 08's measured set) | 57.144 s | `target/evidence/step7-routine-all.log` |
+| four-record extended (packet 08's measured set) | 133.735 s | `target/evidence/step7-extended-all.log` |
+| four-record routine, `--seed 37` (packet 08's measured set) | 55.524 s | `target/evidence/step7-routine-seed37.log` |
+| combined `--properties --tier routine` (all 19 records — packet 08's registry at the time) | 72.966 s | `target/evidence/step7-incremental-routine.log` |
+| packet 02 single-record routine (`H-RUNTIME-TOOL-DOMINANCE`; whole xtask command incl. preflights and the first `property_testing` compile) | 79.583 s | `target/evidence/step-3-pilot-routine.log` |
+| packet 02 single-record extended (`H-RUNTIME-TOOL-DOMINANCE`; whole xtask command incl. preflights) | 98.472 s | `target/evidence/step-3-pilot-extended.log` |
+| packet 02 single-record routine replay, `--seed 37` (`H-RUNTIME-TOOL-DOMINANCE`; incl. a pnp_cli rebuild and recompile) | 278.750 s | `target/evidence/step-7-replay-seed37.log` |
+| packet 02 combined `--properties --tier routine` (all 90 core-lane records on the present 94-record registry) | 357.919 s — **FAIL** (exit 101), see the note below | `target/evidence/step-7-combined-routine.log` |
+
+**Packet 02 combined-lane result (2026-12-17).** The re-run executed all 90 core-lane record
+invocations: 88 printed `test result: ok` and two packet-16 slicer-gcode records failed — `H-GCODE-FEEDRATE`
+(`proptest_feedrate_resolution`, its deterministic witnesses) and `H-GCODE-EMIT`
+(`proptest_emission_state_sequence`: `command 8: Move f Some(30000.0) does not match the feedrate
+oracle Some(19500.0)`, reproduced identically on an independent re-run,
+`target/evidence/step-7-diag-hgcode-emit.log`). Attribution: `git log 847ead9f..HEAD` lists only
+this packet's six step commits, and `git diff 847ead9f..HEAD` is empty for `crates/slicer-gcode`,
+`crates/slicer-ir`, `crates/slicer-config`, `crates/slicer-schema`, `crates/slicer-helpers`,
+`crates/slicer-sdk` and `Cargo.lock` — the SUT, the oracle and the lockfile are byte-identical to
+this packet's base, so the failure pre-dates this packet and is out of its scope (owner: packet
+16's H-GCODE records). It is recorded here rather than fixed: this packet's goal names four
+specific defects and none of them is a slicer-gcode feedrate defect. `H-RUNTIME-TOOL-DOMINANCE`
+itself passed inside the combined lane, and its census registration was clean
+(`property_census: lane=core targets=52 status=0`).
 
 The combined routine lane is the CI selection check: it discovered and executed all four H-RUNTIME
-records dynamically, plus the fifteen pre-existing records, and printed `VERDICT: PASS`. The
+records dynamically, plus the fifteen pre-existing records, and printed `VERDICT: PASS` (packet
+08's run). Packet `rust-audit-remediation_02` step 7 re-ran the same command on the present
+90-core-record registry: `H-RUNTIME-TOOL-DOMINANCE` passed and its census registration was clean,
+but the lane overall printed `VERDICT: FAIL` on the two pre-existing slicer-gcode records
+detailed in the note below — see the lane table above and
+`target/evidence/step-7-combined-routine.log`). The
 `properties-windows` CI job runs exactly this command
 (`cargo xtask test --summary --properties --tier routine`), so the local Windows execution below
 is the job command; the hosted job outcome is a separate delivery item, not a substitute for it.
@@ -102,8 +141,10 @@ The registry-backed invocation is
 `--seed <u64>` for replay. Lib records run through `--lib --exact <full libtest name>`; integration
 records use their `property_runtime` target identity. Exact libtest identities observed:
 `proptest_runtime_semantic_dispatch`, `proptest_runtime_selection_authority`,
-`region_partition::property_tests::proptest_runtime_modifier_transactions` and
-`region_partition::property_tests::proptest_runtime_fill_partition`.
+`region_partition::property_tests::proptest_runtime_modifier_transactions`,
+`region_partition::property_tests::proptest_runtime_fill_partition` and (packet
+`rust-audit-remediation_02` step 3)
+`layer_executor::property_tests::proptest_dominant_tool_index_is_permutation_invariant`.
 
 ## Independent models
 
@@ -153,10 +194,29 @@ The conditional empty-W/no-wall fallback versus the nonempty-inset clipping rule
 written. Using a Clipper Boolean result as the oracle would assume the SUT's partition arithmetic;
 using the SUT's own role polygons as the expectation would make precedence errors self-consistent.
 
+### H-RUNTIME-TOOL-DOMINANCE
+
+Packet `rust-audit-remediation_02` step 3 (`crates/slicer-runtime/src/layer_executor/property_tests.rs`).
+The oracle is an independent `BTreeMap` fold over the drawn flag multiset: it counts per-tool
+occurrences, finds the maximum count first, and then takes the smallest tool among those reaching
+it — deliberately not production's single `max_by_key` pass — and it never calls
+`dominant_tool_index`. Per case the checker asserts oracle equality, membership of the returned
+tool in the input (`None` only when no flag carries a tool), permutation invariance across the
+drawn shuffle sequence (deterministic splitmix64 Fisher-Yates, so a retained case reproduces its
+exact shuffles), the tie control (when the maximum count is shared by two or more tools the answer
+must be the lowest tied index and never the highest, with a `ties_seen > 0` non-vacuity assert),
+and the mutation control (changing one flag's tool so a different tool strictly wins must move the
+answer to the new maximum; `incumbent != challenger` by construction, so no rejection budget is
+ever consumed). Using the production function as its own oracle would make every tie-break
+defect invisible, which is why the fold takes the maximum first and the minimum tool second.
+
 ### Shrink audits
 
-Each record has one fixed-seed (`0x5eed_c0de`) `simplify()` audit that builds the same strategy the
-registry entrypoint uses and runs the same case checker. Every audit requires its structural
+Packet 08's four records each have one fixed-seed (`0x5eed_c0de`) `simplify()` audit that builds
+the same strategy the registry entrypoint uses and runs the same case checker (`H-RUNTIME-TOOL-DOMINANCE`
+has no fixed-seed `simplify()` audit; its shrinking is pinned by the committed registry profile —
+`max_shrink_iters` 64/128 — and by the tie and mutation controls, which are deterministic and
+`no_shrink`-shaped). Every packet-08 audit requires its structural
 witness tags to be reached and at least one simplification to occur; the audit walks at most 128
 trees and 64 simplification steps, so a run at the cap is never described as minimal.
 
@@ -190,7 +250,8 @@ deterministic control inputs and have no shrink interaction.
 
 The required foundation `properties-windows` job runs
 `cargo xtask test --summary --properties --tier routine` on a Windows runner. That exact command
-was executed locally on this Windows host and passed all nineteen registered records, including the
+was executed locally on this Windows host and passed all nineteen registered records (packet 08's
+registry at the time — the present registry holds more; see the header note), including the
 two library identities `region_partition::property_tests::proptest_runtime_modifier_transactions`
 and `region_partition::property_tests::proptest_runtime_fill_partition`
 (`target/evidence/step7-incremental-routine-full.log`, 72.966 s wall).
@@ -216,13 +277,19 @@ rejected test calls, `call_counts_complete` and `shrink_completed`. Observed:
 
 | Lane | Accepted cases | Rejected test calls | `call_counts_complete` | `shrink_completed` |
 |---|---|---|---|---|
-| routine, all four | 64 each | 0 each | `true` each | `null` each |
-| extended, all four | 512 each | 0 each | `true` each | `null` each |
-| routine seed 37, all four | 64 each | 0 each | `true` each | `null` each |
-| combined routine (19 records) | 64 each | 0 each | `true` each | `null` each |
+| routine, all four (packet 08's measured set) | 64 each | 0 each | `true` each | `null` each |
+| extended, all four (packet 08's measured set) | 512 each | 0 each | `true` each | `null` each |
+| routine seed 37, all four (packet 08's measured set) | 64 each | 0 each | `true` each | `null` each |
+| combined routine (19 records — packet 08's registry at the time) | 64 each | 0 each | `true` each | `null` each |
+| packet 02 routine (`H-RUNTIME-TOOL-DOMINANCE`, run token `e887f89d…`) | 64 | 0 | `true` | `null` |
+| packet 02 extended (`H-RUNTIME-TOOL-DOMINANCE`, run token `2322c220…`) | 512 | 0 | `true` | `null` |
 
 Logs: `target/evidence/step7-routine-all-full.log`, `step7-extended-all-full.log`,
-`step7-routine-seed37-full.log`, `step7-incremental-routine-full.log`.
+`step7-routine-seed37-full.log`, `step7-incremental-routine-full.log` (packet 08's four-record and
+combined lanes) and `target/evidence/step-3-pilot-routine-full.log`,
+`step-3-pilot-extended-full.log` (packet 02's `H-RUNTIME-TOOL-DOMINANCE` lanes; the
+`PNP_PROPERTY_EVENT` end lines carry `accepted_cases` 64/512, `rejected_test_calls` 0,
+`call_counts_complete` true, `shrink_completed` null, `outcome` passed).
 
 - Accepted cases equal the committed profile case count, so every required case ran.
 - The committed rejection budgets are zero and every generator is total; a nonzero rejection count
@@ -244,6 +311,8 @@ rg -n '^## H-RUNTIME-|paint_allows_layer|transaction|empty.*inset' docs/testing/
 ```
 
 The first check resolves the G-FAMILY purpose, the Windows delivery obligation, the
-`source_revision` provenance token, every H-RUNTIME table row and the hook-local `rollback` ledger
-row. The second resolves all four charter headings, the `paint_allows_layer` contract, the
-transaction paragraphs and the conditional `empty ... inset` policy statement.
+`source_revision` provenance token, every H-RUNTIME table row (including packet 02's
+`H-RUNTIME-TOOL-DOMINANCE` rows) and the hook-local `rollback` ledger row. The second resolves all
+five H-RUNTIME charter headings (packet 08's four plus `H-RUNTIME-TOOL-DOMINANCE`), the
+`paint_allows_layer` contract, the transaction paragraphs and the conditional `empty ... inset`
+policy statement.
