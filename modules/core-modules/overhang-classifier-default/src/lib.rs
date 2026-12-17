@@ -525,11 +525,15 @@ fn estimate_curled_up_height(
 }
 
 /// Signed discrete curvature (1/mm) at `curr`, given its polyline neighbors.
+/// The sign is significant: `estimate_curled_up_height`'s `curvature > 0.01`
+/// gate is canonical's convex-turn test, not a magnitude test, so a concave
+/// (right) turn must return a negative value and earn no bonus.
 /// Not a verbatim port of OrcaSlicer's `estimate_points_properties` (that
 /// function lives outside the ~150 live lines this port scoped from
 /// `SupportSpotsGenerator.cpp` and has its own AABB-tree-based distance
 /// annotation infrastructure) — this is a standard angle-over-arc-length
-/// discrete curvature estimate, functionally equivalent for the purpose of
+/// discrete curvature estimate whose arc-length normaliser is this port's
+/// (ADR-0032), functionally equivalent for the purpose of
 /// [`estimate_curled_up_height`]'s convex-turn bonus term.
 fn discrete_curvature(prev: (f32, f32), curr: (f32, f32), next: (f32, f32)) -> f32 {
     let d1 = (curr.0 - prev.0, curr.1 - prev.1);
@@ -542,7 +546,7 @@ fn discrete_curvature(prev: (f32, f32), curr: (f32, f32), next: (f32, f32)) -> f
     let cross = d1.0 * d2.1 - d1.1 * d2.0;
     let dot = d1.0 * d2.0 + d1.1 * d2.1;
     let angle = cross.atan2(dot);
-    angle.abs() / ((len1 + len2) / 2.0)
+    angle / ((len1 + len2) / 2.0)
 }
 
 /// Nearest reference point to `(x, y)` in `points` (each `(x, y, curled_height)`),
