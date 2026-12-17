@@ -1600,168 +1600,26 @@ fn parse_sub_model_objects(
                                 }
                             }
 
-                            if let Some(hex) = &color_hex {
-                                if is_subdivided(hex) && color_state.is_some_and(|s| s != 0) {
-                                    let v1_idx = v1.unwrap_or(0) as usize;
-                                    let v2_idx = v2.unwrap_or(0) as usize;
-                                    let v3_idx = v3.unwrap_or(0) as usize;
-                                    if v1_idx < mc.vertices.len()
-                                        && v2_idx < mc.vertices.len()
-                                        && v3_idx < mc.vertices.len()
-                                    {
-                                        let tri_verts = [
-                                            mc.vertices[v1_idx],
-                                            mc.vertices[v2_idx],
-                                            mc.vertices[v3_idx],
-                                        ];
-                                        let strokes = decode_strokes_for_channel(
-                                            hex,
-                                            tri_verts,
-                                            color_byte_offset,
-                                            |s| {
-                                                if s == 0 {
-                                                    None
-                                                } else {
-                                                    Some((
-                                                        PaintSemantic::Material,
-                                                        PaintValue::ToolIndex(s.saturating_sub(1)),
-                                                    ))
-                                                }
-                                            },
-                                        )?;
-                                        if !strokes.is_empty() {
-                                            mc.color_strokes.extend(strokes);
-                                            // Subdivided facet: the per-leaf strokes are the
-                                            // authoritative paint and tile the whole facet.
-                                            // Clear the coarse per-facet dominant so phase3 does
-                                            // not ALSO project a half-face line that conflicts
-                                            // with the strokes and creates a spurious colour
-                                            // boundary / wall along the facet's triangle diagonal.
-                                            color_state = None;
-                                        }
-                                    }
-                                }
-                            }
-                            if let Some(hex) = &support_hex {
-                                if is_subdivided(hex) && support_state.is_some_and(|s| s != 0) {
-                                    let v1_idx = v1.unwrap_or(0) as usize;
-                                    let v2_idx = v2.unwrap_or(0) as usize;
-                                    let v3_idx = v3.unwrap_or(0) as usize;
-                                    if v1_idx < mc.vertices.len()
-                                        && v2_idx < mc.vertices.len()
-                                        && v3_idx < mc.vertices.len()
-                                    {
-                                        let tri_verts = [
-                                            mc.vertices[v1_idx],
-                                            mc.vertices[v2_idx],
-                                            mc.vertices[v3_idx],
-                                        ];
-                                        let strokes = decode_strokes_for_channel(
-                                            hex,
-                                            tri_verts,
-                                            support_byte_offset,
-                                            |s| match s {
-                                                1 => Some((
-                                                    PaintSemantic::SupportEnforcer,
-                                                    PaintValue::Flag(true),
-                                                )),
-                                                2 => Some((
-                                                    PaintSemantic::SupportBlocker,
-                                                    PaintValue::Flag(true),
-                                                )),
-                                                _ => None,
-                                            },
-                                        )?;
-                                        for stroke in strokes {
-                                            if stroke.semantic == PaintSemantic::SupportEnforcer {
-                                                mc.support_strokes_enforcer.push(stroke);
-                                            } else {
-                                                mc.support_strokes_blocker.push(stroke);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if let Some(hex) = &seam_hex {
-                                if is_subdivided(hex) && seam_state.is_some_and(|s| s != 0) {
-                                    let v1_idx = v1.unwrap_or(0) as usize;
-                                    let v2_idx = v2.unwrap_or(0) as usize;
-                                    let v3_idx = v3.unwrap_or(0) as usize;
-                                    if v1_idx < mc.vertices.len()
-                                        && v2_idx < mc.vertices.len()
-                                        && v3_idx < mc.vertices.len()
-                                    {
-                                        let tri_verts = [
-                                            mc.vertices[v1_idx],
-                                            mc.vertices[v2_idx],
-                                            mc.vertices[v3_idx],
-                                        ];
-                                        let strokes = decode_strokes_for_channel(
-                                            hex,
-                                            tri_verts,
-                                            seam_byte_offset,
-                                            |s| match s {
-                                                1 => Some((
-                                                    PaintSemantic::Custom(
-                                                        "seam_enforcer".to_string(),
-                                                    ),
-                                                    PaintValue::Flag(true),
-                                                )),
-                                                2 => Some((
-                                                    PaintSemantic::Custom(
-                                                        "seam_blocker".to_string(),
-                                                    ),
-                                                    PaintValue::Flag(true),
-                                                )),
-                                                _ => None,
-                                            },
-                                        )?;
-                                        for stroke in strokes {
-                                            if matches!(
-                                                &stroke.semantic,
-                                                PaintSemantic::Custom(t) if t == "seam_enforcer"
-                                            ) {
-                                                mc.seam_strokes_enforcer.push(stroke);
-                                            } else {
-                                                mc.seam_strokes_blocker.push(stroke);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if let Some(hex) = &fuzzy_hex {
-                                if is_subdivided(hex) && fuzzy_state.is_some_and(|s| s != 0) {
-                                    let v1_idx = v1.unwrap_or(0) as usize;
-                                    let v2_idx = v2.unwrap_or(0) as usize;
-                                    let v3_idx = v3.unwrap_or(0) as usize;
-                                    if v1_idx < mc.vertices.len()
-                                        && v2_idx < mc.vertices.len()
-                                        && v3_idx < mc.vertices.len()
-                                    {
-                                        let tri_verts = [
-                                            mc.vertices[v1_idx],
-                                            mc.vertices[v2_idx],
-                                            mc.vertices[v3_idx],
-                                        ];
-                                        let strokes = decode_strokes_for_channel(
-                                            hex,
-                                            tri_verts,
-                                            fuzzy_byte_offset,
-                                            |s| {
-                                                if s == 0 {
-                                                    None
-                                                } else {
-                                                    Some((
-                                                        PaintSemantic::FuzzySkin,
-                                                        PaintValue::Flag(true),
-                                                    ))
-                                                }
-                                            },
-                                        )?;
-                                        mc.fuzzy_strokes.extend(strokes);
-                                    }
-                                }
-                            }
+                            color_state = decode_facet_paint(
+                                mc,
+                                &FacetPaintAttrs {
+                                    v1,
+                                    v2,
+                                    v3,
+                                    color_hex: color_hex.as_deref(),
+                                    color_byte_offset,
+                                    color_state,
+                                    support_hex: support_hex.as_deref(),
+                                    support_byte_offset,
+                                    support_state,
+                                    seam_hex: seam_hex.as_deref(),
+                                    seam_byte_offset,
+                                    seam_state,
+                                    fuzzy_hex: fuzzy_hex.as_deref(),
+                                    fuzzy_byte_offset,
+                                    fuzzy_state,
+                                },
+                            )?;
                             mc.indices.push(v1.ok_or_else(|| {
                                 ModelLoadError::ThreeMfParse("triangle missing v1".into())
                             })?);
@@ -2085,135 +1943,26 @@ fn parse_3mf_model_xml(
                                 }
                             }
 
-                            if let Some(hex) = &color_hex {
-                                if is_subdivided(hex) && color_state.is_some_and(|s| s != 0) {
-                                    let v1_idx = v1.unwrap_or(0) as usize;
-                                    let v2_idx = v2.unwrap_or(0) as usize;
-                                    let v3_idx = v3.unwrap_or(0) as usize;
-                                    let tri_verts = [
-                                        mc.vertices[v1_idx],
-                                        mc.vertices[v2_idx],
-                                        mc.vertices[v3_idx],
-                                    ];
-                                    let strokes = decode_strokes_for_channel(
-                                        hex,
-                                        tri_verts,
-                                        color_byte_offset,
-                                        |s| {
-                                            if s == 0 {
-                                                None
-                                            } else {
-                                                Some((
-                                                    PaintSemantic::Material,
-                                                    PaintValue::ToolIndex(s.saturating_sub(1)),
-                                                ))
-                                            }
-                                        },
-                                    )?;
-                                    mc.color_strokes.extend(strokes);
-                                }
-                            }
-                            if let Some(hex) = &support_hex {
-                                if is_subdivided(hex) && support_state.is_some_and(|s| s != 0) {
-                                    let v1_idx = v1.unwrap_or(0) as usize;
-                                    let v2_idx = v2.unwrap_or(0) as usize;
-                                    let v3_idx = v3.unwrap_or(0) as usize;
-                                    let tri_verts = [
-                                        mc.vertices[v1_idx],
-                                        mc.vertices[v2_idx],
-                                        mc.vertices[v3_idx],
-                                    ];
-                                    let strokes = decode_strokes_for_channel(
-                                        hex,
-                                        tri_verts,
-                                        support_byte_offset,
-                                        |s| match s {
-                                            1 => Some((
-                                                PaintSemantic::SupportEnforcer,
-                                                PaintValue::Flag(true),
-                                            )),
-                                            2 => Some((
-                                                PaintSemantic::SupportBlocker,
-                                                PaintValue::Flag(true),
-                                            )),
-                                            _ => None,
-                                        },
-                                    )?;
-                                    for stroke in strokes {
-                                        if stroke.semantic == PaintSemantic::SupportEnforcer {
-                                            mc.support_strokes_enforcer.push(stroke);
-                                        } else {
-                                            mc.support_strokes_blocker.push(stroke);
-                                        }
-                                    }
-                                }
-                            }
-                            if let Some(hex) = &seam_hex {
-                                if is_subdivided(hex) && seam_state.is_some_and(|s| s != 0) {
-                                    let v1_idx = v1.unwrap_or(0) as usize;
-                                    let v2_idx = v2.unwrap_or(0) as usize;
-                                    let v3_idx = v3.unwrap_or(0) as usize;
-                                    let tri_verts = [
-                                        mc.vertices[v1_idx],
-                                        mc.vertices[v2_idx],
-                                        mc.vertices[v3_idx],
-                                    ];
-                                    let strokes = decode_strokes_for_channel(
-                                        hex,
-                                        tri_verts,
-                                        seam_byte_offset,
-                                        |s| match s {
-                                            1 => Some((
-                                                PaintSemantic::Custom("seam_enforcer".to_string()),
-                                                PaintValue::Flag(true),
-                                            )),
-                                            2 => Some((
-                                                PaintSemantic::Custom("seam_blocker".to_string()),
-                                                PaintValue::Flag(true),
-                                            )),
-                                            _ => None,
-                                        },
-                                    )?;
-                                    for stroke in strokes {
-                                        if matches!(
-                                            &stroke.semantic,
-                                            PaintSemantic::Custom(t) if t == "seam_enforcer"
-                                        ) {
-                                            mc.seam_strokes_enforcer.push(stroke);
-                                        } else {
-                                            mc.seam_strokes_blocker.push(stroke);
-                                        }
-                                    }
-                                }
-                            }
-                            if let Some(hex) = &fuzzy_hex {
-                                if is_subdivided(hex) && fuzzy_state.is_some_and(|s| s != 0) {
-                                    let v1_idx = v1.unwrap_or(0) as usize;
-                                    let v2_idx = v2.unwrap_or(0) as usize;
-                                    let v3_idx = v3.unwrap_or(0) as usize;
-                                    let tri_verts = [
-                                        mc.vertices[v1_idx],
-                                        mc.vertices[v2_idx],
-                                        mc.vertices[v3_idx],
-                                    ];
-                                    let strokes = decode_strokes_for_channel(
-                                        hex,
-                                        tri_verts,
-                                        fuzzy_byte_offset,
-                                        |s| {
-                                            if s == 0 {
-                                                None
-                                            } else {
-                                                Some((
-                                                    PaintSemantic::FuzzySkin,
-                                                    PaintValue::Flag(true),
-                                                ))
-                                            }
-                                        },
-                                    )?;
-                                    mc.fuzzy_strokes.extend(strokes);
-                                }
-                            }
+                            color_state = decode_facet_paint(
+                                mc,
+                                &FacetPaintAttrs {
+                                    v1,
+                                    v2,
+                                    v3,
+                                    color_hex: color_hex.as_deref(),
+                                    color_byte_offset,
+                                    color_state,
+                                    support_hex: support_hex.as_deref(),
+                                    support_byte_offset,
+                                    support_state,
+                                    seam_hex: seam_hex.as_deref(),
+                                    seam_byte_offset,
+                                    seam_state,
+                                    fuzzy_hex: fuzzy_hex.as_deref(),
+                                    fuzzy_byte_offset,
+                                    fuzzy_state,
+                                },
+                            )?;
 
                             mc.indices.push(v1.ok_or_else(|| {
                                 ModelLoadError::ThreeMfParse("triangle missing v1".into())
@@ -2501,7 +2250,7 @@ impl MeshCollector {
             });
         }
 
-        if self.color_states.iter().any(|s| s.is_some()) {
+        if self.color_states.iter().any(|s| s.is_some()) || !self.color_strokes.is_empty() {
             layers.push(PaintLayer {
                 semantic: PaintSemantic::Material,
                 facet_values: self
@@ -2769,6 +2518,150 @@ fn walk_triangle_selector_strokes(
 /// place two midpoint vertices at the same coordinate.
 fn is_degenerate_triangle(tri: &[Point3; 3]) -> bool {
     tri[0] == tri[1] || tri[1] == tri[2] || tri[0] == tri[2]
+}
+
+/// Per-triangle paint attributes collected during attribute parsing, handed to
+/// [`decode_facet_paint`]. Both 3MF parsers (`parse_3mf_model_xml` and
+/// `parse_sub_model_objects`) collect the same shape, so the subdivided-stroke
+/// decode lives in exactly one place and the two paths cannot drift apart
+/// again (packet 02 step 4).
+struct FacetPaintAttrs<'a> {
+    v1: Option<u32>,
+    v2: Option<u32>,
+    v3: Option<u32>,
+    color_hex: Option<&'a str>,
+    color_byte_offset: usize,
+    color_state: Option<u32>,
+    support_hex: Option<&'a str>,
+    support_byte_offset: usize,
+    support_state: Option<u32>,
+    seam_hex: Option<&'a str>,
+    seam_byte_offset: usize,
+    seam_state: Option<u32>,
+    fuzzy_hex: Option<&'a str>,
+    fuzzy_byte_offset: usize,
+    fuzzy_state: Option<u32>,
+}
+
+/// Decode one triangle's subdivided paint channels into strokes — the single
+/// definition both 3MF parsers call.
+///
+/// - The vertex triple must resolve and every index must be `< mc.vertices.len()`
+///   before any `mc.vertices[...]` read, so untrusted XML can never panic the
+///   loader with an index out of bounds; an out-of-range painted triangle
+///   keeps its per-facet dominant state and simply decodes no stroke.
+/// - Each channel decodes through [`decode_strokes_for_channel`] with the same
+///   per-channel `map_state` closures and the same stashing conditions as
+///   before (`is_subdivided(hex)` and a non-zero dominant state).
+/// - After a non-empty subdivided `paint_color` stroke set the coarse
+///   per-facet dominant is cleared — the per-leaf strokes are authoritative
+///   and tile the whole facet — and the cleared state is reported back so the
+///   caller pushes `None` into `color_states`.
+///
+/// Returns the (possibly cleared) `color_state` for the caller to push.
+fn decode_facet_paint(
+    mc: &mut MeshCollector,
+    attrs: &FacetPaintAttrs<'_>,
+) -> Result<Option<u32>, ModelLoadError> {
+    let (Some(v1), Some(v2), Some(v3)) = (attrs.v1, attrs.v2, attrs.v3) else {
+        return Ok(attrs.color_state);
+    };
+    let (v1_idx, v2_idx, v3_idx) = (v1 as usize, v2 as usize, v3 as usize);
+    if v1_idx >= mc.vertices.len() || v2_idx >= mc.vertices.len() || v3_idx >= mc.vertices.len() {
+        return Ok(attrs.color_state);
+    }
+    let tri_verts = [
+        mc.vertices[v1_idx],
+        mc.vertices[v2_idx],
+        mc.vertices[v3_idx],
+    ];
+
+    let mut color_state = attrs.color_state;
+    if let Some(hex) = attrs.color_hex {
+        if is_subdivided(hex) && color_state.is_some_and(|s| s != 0) {
+            let strokes =
+                decode_strokes_for_channel(hex, tri_verts, attrs.color_byte_offset, |s| {
+                    if s == 0 {
+                        None
+                    } else {
+                        Some((
+                            PaintSemantic::Material,
+                            PaintValue::ToolIndex(s.saturating_sub(1)),
+                        ))
+                    }
+                })?;
+            if !strokes.is_empty() {
+                mc.color_strokes.extend(strokes);
+                // Subdivided facet: the per-leaf strokes are the authoritative
+                // paint and tile the whole facet. Clear the coarse per-facet
+                // dominant so phase3 does not ALSO project a half-face line
+                // that conflicts with the strokes and creates a spurious
+                // colour boundary / wall along the facet's triangle diagonal.
+                color_state = None;
+            }
+        }
+    }
+    if let Some(hex) = attrs.support_hex {
+        if is_subdivided(hex) && attrs.support_state.is_some_and(|s| s != 0) {
+            let strokes = decode_strokes_for_channel(
+                hex,
+                tri_verts,
+                attrs.support_byte_offset,
+                |s| match s {
+                    1 => Some((PaintSemantic::SupportEnforcer, PaintValue::Flag(true))),
+                    2 => Some((PaintSemantic::SupportBlocker, PaintValue::Flag(true))),
+                    _ => None,
+                },
+            )?;
+            for stroke in strokes {
+                if stroke.semantic == PaintSemantic::SupportEnforcer {
+                    mc.support_strokes_enforcer.push(stroke);
+                } else {
+                    mc.support_strokes_blocker.push(stroke);
+                }
+            }
+        }
+    }
+    if let Some(hex) = attrs.seam_hex {
+        if is_subdivided(hex) && attrs.seam_state.is_some_and(|s| s != 0) {
+            let strokes =
+                decode_strokes_for_channel(hex, tri_verts, attrs.seam_byte_offset, |s| match s {
+                    1 => Some((
+                        PaintSemantic::Custom("seam_enforcer".to_string()),
+                        PaintValue::Flag(true),
+                    )),
+                    2 => Some((
+                        PaintSemantic::Custom("seam_blocker".to_string()),
+                        PaintValue::Flag(true),
+                    )),
+                    _ => None,
+                })?;
+            for stroke in strokes {
+                if matches!(
+                    &stroke.semantic,
+                    PaintSemantic::Custom(t) if t == "seam_enforcer"
+                ) {
+                    mc.seam_strokes_enforcer.push(stroke);
+                } else {
+                    mc.seam_strokes_blocker.push(stroke);
+                }
+            }
+        }
+    }
+    if let Some(hex) = attrs.fuzzy_hex {
+        if is_subdivided(hex) && attrs.fuzzy_state.is_some_and(|s| s != 0) {
+            let strokes =
+                decode_strokes_for_channel(hex, tri_verts, attrs.fuzzy_byte_offset, |s| {
+                    if s == 0 {
+                        None
+                    } else {
+                        Some((PaintSemantic::FuzzySkin, PaintValue::Flag(true)))
+                    }
+                })?;
+            mc.fuzzy_strokes.extend(strokes);
+        }
+    }
+    Ok(color_state)
 }
 
 /// Decode a TriangleSelector hex-encoded paint channel into [`PaintStroke`] values.

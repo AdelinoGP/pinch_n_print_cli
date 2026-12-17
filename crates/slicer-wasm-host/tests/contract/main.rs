@@ -39,6 +39,7 @@ mod prepass_layer_planning_v2_tdd;
 mod prepass_output_builder_validation_tdd;
 mod production_guest_smoke_tdd;
 mod region_eligibility_tdd;
+mod runtime_dispatcher_sync_tdd;
 mod sdk_view_transport_parity_tdd;
 mod seam_plan_harvest_custom_paint_value_tdd;
 mod set_current_origin_routes_to_correct_bucket_tdd;

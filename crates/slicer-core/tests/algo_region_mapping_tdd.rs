@@ -8,8 +8,8 @@ use slicer_core::algos::region_mapping::{
 };
 use slicer_ir::{
     is_modifier_namespace_id, ActiveRegion, ConfigValue, FacetPaintData, GlobalLayer,
-    IndexedTriangleSet, LayerPlanIR, ObjectMesh, PaintLayer, PaintSemantic, PaintValue, Point3,
-    RegionKey, RegionMapIR, ResolvedConfig, SemVer,
+    IndexedTriangleSet, LayerPlanIR, ObjectMesh, PaintLayer, PaintSemantic, PaintStroke,
+    PaintValue, Point3, RegionKey, RegionMapIR, ResolvedConfig, SemVer,
 };
 use slicer_scheduler::manifest::RegionSplitValueType;
 use slicer_scheduler::region_split::AggregatedRegionSplitEntry;
@@ -95,6 +95,40 @@ fn painted_object(object_id: &str, paints: &[(&str, Vec<PaintValue>)]) -> Object
             semantic: semantic_for(sem_name),
             facet_values: values.iter().cloned().map(Some).collect(),
             strokes: Vec::new(),
+        })
+        .collect();
+
+    let mut obj = ObjectMesh {
+        id: object_id.to_string(),
+        ..Default::default()
+    };
+    if !layers.is_empty() {
+        obj.paint_data = Some(FacetPaintData { layers });
+    }
+    obj
+}
+
+/// Strokes-carrying sibling of `painted_object`: every value lives in
+/// `strokes` (one `PaintStroke` per value, same semantic as the layer) and
+/// every `facet_values` entry is `None` — the shape a subdivided-only paint
+/// takes after the decoder's colour reset (packet 02 step 4, AC-9).
+fn stroked_object(object_id: &str, paints: &[(&str, Vec<PaintValue>)]) -> ObjectMesh {
+    let layers: Vec<PaintLayer> = paints
+        .iter()
+        .map(|(sem_name, values)| {
+            let semantic = semantic_for(sem_name);
+            PaintLayer {
+                semantic: semantic.clone(),
+                facet_values: vec![None],
+                strokes: values
+                    .iter()
+                    .map(|value| PaintStroke {
+                        triangles: vec![[Point3::default(); 3]],
+                        semantic: semantic.clone(),
+                        value: value.clone(),
+                    })
+                    .collect(),
+            }
         })
         .collect();
 
@@ -912,6 +946,58 @@ fn region_mapping_paint_scan() {
     assert_eq!(actual, expected, "variant_chains mismatch");
 }
 
+/// AC-9 (packet 02 step 4): the Material axis must expand from `strokes`
+/// alone. Two distinct ToolIndex values carried only by strokes (every
+/// `facet_values` entry `None`) must yield the same three chains the
+/// facet_values path yields for the same value set — empty plus one per
+/// value.
+#[test]
+fn region_mapping_paint_scan_reads_stroke_values() {
+    let plan = single_region_plan("obj_a");
+    let stage_invocations: Vec<(slicer_ir::StageId, Vec<slicer_ir::ModuleInvocation>)> = vec![];
+    let projection = RegionMappingPlanProjection {
+        stage_invocations: &stage_invocations,
+    };
+    let configs = no_paint_configs();
+    let agg = aggregated(&["material"]);
+
+    let objects = vec![stroked_object(
+        "obj_a",
+        &[(
+            "material",
+            vec![PaintValue::ToolIndex(0), PaintValue::ToolIndex(2)],
+        )],
+    )];
+
+    let region_map = execute_region_mapping_with_cap(
+        &plan,
+        &projection,
+        &configs,
+        &agg,
+        &objects,
+        DEFAULT_REGION_MAP_CAP,
+    )
+    .expect("region mapping must succeed");
+
+    // 1 layer × 1 region × (1 empty + 2 single-value) chains = 3 entries.
+    assert_eq!(region_map.entries.len(), 3);
+
+    let expected: HashSet<Vec<(String, PaintValue)>> = [
+        vec![],
+        vec![("material".to_string(), PaintValue::ToolIndex(0))],
+        vec![("material".to_string(), PaintValue::ToolIndex(2))],
+    ]
+    .into_iter()
+    .collect();
+
+    let actual: HashSet<Vec<(String, PaintValue)>> = region_map
+        .entries
+        .keys()
+        .map(|k| k.variant_chain.clone())
+        .collect();
+    assert_eq!(actual, expected, "variant_chains mismatch");
+}
+
 /// Per-tool geometry: a `ConfigScope::Tool(n)` override resolved through
 /// `resolve_scope_stack` binds to the painted variant chain whose material
 /// entry carries `ToolIndex(n)`, at highest precedence (OrcaSlicer
@@ -1622,6 +1708,40 @@ fn region_mapping_no_scalar_in_variant_chain() {
     let configs = no_paint_configs();
     let agg = aggregated(&["material"]);
     let objects = vec![painted_object(
+        "obj_a",
+        &[("material", vec![PaintValue::Scalar(0.5)])],
+    )];
+
+    let result = execute_region_mapping_with_cap(
+        &plan,
+        &projection,
+        &configs,
+        &agg,
+        &objects,
+        DEFAULT_REGION_MAP_CAP,
+    );
+
+    match result {
+        Err(RegionMappingError::ScalarInRegionSplitFacetValue { scalar_bits, .. }) => {
+            assert_eq!(scalar_bits, 0.5_f32.to_bits(), "expected scalar=0.5");
+        }
+        other => panic!("expected ScalarInRegionSplitFacetValue, got {:?}", other),
+    }
+}
+
+/// AC-9 (packet 02 step 4): the `PaintValue::Scalar` rejection fires on
+/// stroke-carried values too, with the same `scalar_bits` the facet-value
+/// case asserts.
+#[test]
+fn region_mapping_no_scalar_in_stroke_values() {
+    let plan = single_region_plan("obj_a");
+    let stage_invocations: Vec<(slicer_ir::StageId, Vec<slicer_ir::ModuleInvocation>)> = vec![];
+    let projection = RegionMappingPlanProjection {
+        stage_invocations: &stage_invocations,
+    };
+    let configs = no_paint_configs();
+    let agg = aggregated(&["material"]);
+    let objects = vec![stroked_object(
         "obj_a",
         &[("material", vec![PaintValue::Scalar(0.5)])],
     )];

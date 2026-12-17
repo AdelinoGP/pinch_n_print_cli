@@ -32,7 +32,7 @@ These were written as output decoration. They are not decoration any more.
 | --- | --- | --- |
 | `crates/slicer-gcode/src/m73.rs` | producer's own crate | matches `GCodeCommand::Raw { text }` where `text == ";LAYER_CHANGE"` to place M73 progress |
 | `crates/pnp-cli/src/visual_debug_gcode.rs` | `pnp-cli` | `line.starts_with(";LAYER_CHANGE")` and `line.strip_prefix(";Z:")` to build a layer table and populate `layer_z` from standalone G-code |
-| `crates/slicer-runtime/src/run.rs` | `slicer-runtime` | `l.starts_with(";LAYER_CHANGE")` to derive `layer_count` as a best-effort proxy for the `slice_stats` event |
+| `crates/slicer-runtime/src/run.rs` — RETIRED 2026-12-17 (packet `rust-audit-remediation_02`, see the amendment below) | `slicer-runtime` | `l.starts_with(";LAYER_CHANGE")` to derive `layer_count` as a best-effort proxy for the `slice_stats` event — retired: `count_layer_change_markers` was deleted and `SliceOutcome.layer_count` no longer derives from marker text |
 | `modules/core-modules/machine-gcode-emit` (packet 187, implemented) | a WASM guest | on `Raw(";LAYER_CHANGE")`, looks ahead at most two commands for a `Raw` starting with `";Z:"`, to splice `before_layer_change_gcode` / `time_lapse_gcode` / `layer_change_gcode` after the boundary's `;HEIGHT:` marker; a `;LAYER_CHANGE` not followed by a `;Z:` within two commands emits one `ERR_MALFORMED_LAYER_MARKER` warning and continues with the prior layer's Z (warn-and-pass, per the 2026-08-01 amendment) |
 
 So the marker set is already a three-crate interface today, and packet 187 makes
@@ -159,11 +159,13 @@ changed to "landed". The format and all four obligations are unchanged.
   `visual_debug_gcode.rs` and `run.rs` see serialized lines. A change that
   alters serialization without altering the `Raw` text (or vice versa) breaks
   one class and not the other. Both classes are in scope of obligation 1.
-- **`run.rs`'s `layer_count` derivation is knowingly loose** — it accepts either
-  `;LAYER_CHANGE` or `; layer` and is commented as a best-effort proxy. It is
-  listed as a consumer because it *is* one, not because its precision is part of
-  the contract. Do not tighten the marker format on its behalf, and do not treat
-  its tolerance as licence to emit either spelling.
+- **`run.rs`'s `layer_count` derivation is knowingly loose** — RETIRED 2026-12-17
+  (packet `rust-audit-remediation_02`, see the amendment below): `run.rs` no
+  longer derives `layer_count` from marker text. Original text preserved for
+  history: it accepts either `;LAYER_CHANGE` or `; layer` and is commented as a
+  best-effort proxy. It is listed as a consumer because it *is* one, not because
+  its precision is part of the contract. Do not tighten the marker format on its
+  behalf, and do not treat its tolerance as licence to emit either spelling.
 - **The `;Z:` payload is source text, not a number to re-render.** Its value is
   whatever `format_xyz(layer_z, gcode_xy_decimals)` produced. A consumer that
   parses it to `f32` and re-renders would emit `0.20000000298023224` for
@@ -210,6 +212,28 @@ the emitter stays the sole producer. Obligation 3 has no malformed case to
 surface here. The consumer uses only the marker count, so a stream without
 markers is a valid by-layer or single-instance stream, and the site does not fire.
 The layer-marker triple and its consumer table above are unchanged.
+
+## Amendment — 2026-12-17 (packet `rust-audit-remediation_02_live-bugs-and-soundness`)
+
+Packet `rust-audit-remediation_02` step 6 deleted `count_layer_change_markers`
+from `crates/slicer-runtime/src/run.rs`: `run_slice_shared` now takes the final
+`GCodeIR` once (`crate::postpass::take_final_gcode_ir`) and derives
+`SliceOutcome.layer_count` as `PrintMetadata.layer_count` — the same field
+`slice_stats.layer_count` reports. `run.rs` therefore **no longer derives**
+anything from the layer-marker stream and retires from the consumer table above;
+the table row and the "knowingly loose `layer_count` derivation" consequence
+bullet are marked RETIRED in place.
+
+**What stands.** Obligations 1–4 are unchanged, the layer-marker triple
+(`;LAYER_CHANGE` / `;Z:` / `;HEIGHT:`) is unchanged, and the `;OBJECT:<id>`
+section above is unchanged. The remaining layer-marker consumers are `m73.rs`,
+`visual_debug_gcode.rs` and `machine-gcode-emit`; prose elsewhere in this ADR
+that counted `run.rs` among them (the Context count sentences, the Decision's
+"all four consumers" sentence, and the 2026-08-05 amendment's two-class bullet)
+is superseded by this amendment. `SliceOutcome.layer_count` being
+`PrintMetadata.layer_count` also means a by-object print sums per-instance rows
+there, exactly as `slice_stats.layer_count` already documented — the marker
+stream was never the authority for that number.
 
 ## Alternatives considered
 

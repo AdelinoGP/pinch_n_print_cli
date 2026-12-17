@@ -207,6 +207,15 @@ impl LayerModule for TraditionalSupport {
         // Neutral: the host emitter selects `support_speed` /
         // `support_interface_speed` as the per-role base (ticket 168).
         let speed_factor = 1.0;
+
+        // Packet 02 step 5: off-grid paths from EVERY handled plan entry in
+        // this dispatch accumulate here, in role-then-path order, so they can
+        // be proposed as ONE anchored collection per dispatch (the builder
+        // rejects a second proposal). `local_id` is the running position in
+        // this vec, which keeps ids unique across entries for
+        // `commit_ordered_event_collections`' physical-Z-then-local_id sort.
+        let mut off_grid_entities: Vec<slicer_ir::AnchoredEntity> = Vec::new();
+
         for region in regions {
             let z = region.z();
             // Canonical `SupportParameters` derives the interface *pitch* as
@@ -285,11 +294,6 @@ impl LayerModule for TraditionalSupport {
                 } else {
                     z
                 };
-
-                // Off-grid paths accumulate here in role order so they can be
-                // proposed as ONE anchored collection per dispatch (the
-                // builder rejects a second proposal).
-                let mut off_grid_entities: Vec<slicer_ir::AnchoredEntity> = Vec::new();
 
                 output.begin_region(
                     region.object_id(),
@@ -433,20 +437,27 @@ impl LayerModule for TraditionalSupport {
                         }
                     }
                 }
-                // Packet 239c Step 4: propose the whole off-grid batch as one
-                // atomic anchored collection through 239b's drain: declared
-                // plane `entry.anchor_z`, anchor index
-                // `entry.anchor_layer_index` (the nearest object layer).
-                if !off_grid_entities.is_empty() {
-                    anchored_collection
-                        .set_anchored_event_collection(slicer_ir::OrderedEventCollection {
-                            anchor_global_layer_index: entry.anchor_layer_index,
-                            events: off_grid_entities,
-                            runtime_hooks: slicer_ir::AnchoredEventRuntimeHooks::default(),
-                        })
-                        .map_err(|e| ModuleError::non_fatal(336, e))?;
-                }
             }
+        }
+
+        // Packet 239c Step 4 + packet 02 step 5: propose the whole dispatch's
+        // off-grid batch as ONE atomic anchored collection through 239b's
+        // drain, after every region and entry has accumulated into
+        // `off_grid_entities`. The declared plane stays per entity
+        // (`entry.anchor_z`); the collection anchor is `layer_index` — every
+        // handled entry already satisfies `entry.anchor_layer_index ==
+        // layer_index`, which is what the plan-entry filter above guarantees.
+        // The builder rejects a second proposal, so this must stay the only
+        // call in the dispatch; the `non_fatal(336)` mapping remains the
+        // contract defence.
+        if !off_grid_entities.is_empty() {
+            anchored_collection
+                .set_anchored_event_collection(slicer_ir::OrderedEventCollection {
+                    anchor_global_layer_index: layer_index,
+                    events: off_grid_entities,
+                    runtime_hooks: slicer_ir::AnchoredEventRuntimeHooks::default(),
+                })
+                .map_err(|e| ModuleError::non_fatal(336, e))?;
         }
 
         Ok(())

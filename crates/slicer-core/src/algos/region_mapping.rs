@@ -724,6 +724,28 @@ fn scan_paint_data(
                     .or_default()
                     .insert(OrdPaintValue(value.clone()));
             }
+            // The sub-facet `strokes` channel carries the same namespace key
+            // as its layer (packet 02 step 4, AC-9): a subdivided-only paint
+            // moves its values out of `facet_values` (the decoder's colour
+            // reset) and leaves them only in `strokes`, so the axis must
+            // expand from both channels or the object loses its tool axis.
+            for stroke in &layer.strokes {
+                let stroke_key = paint_semantic_namespace_key(&stroke.semantic);
+                if !aggregated.contains_key(&stroke_key) {
+                    continue;
+                }
+                if let PaintValue::Scalar(s) = &stroke.value {
+                    return Err(RegionMappingError::ScalarInRegionSplitFacetValue {
+                        object_id: obj.id.clone(),
+                        semantic: stroke_key,
+                        scalar_bits: s.to_bits(),
+                    });
+                }
+                per_semantic
+                    .entry(stroke_key)
+                    .or_default()
+                    .insert(OrdPaintValue(stroke.value.clone()));
+            }
         }
 
         if per_semantic.is_empty() {

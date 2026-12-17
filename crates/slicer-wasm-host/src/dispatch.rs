@@ -492,22 +492,22 @@ pub struct WasmRuntimeDispatcher {
     /// Accumulated runtime reads from postpass dispatch calls.
     /// Populated by `run_gcode_postprocess` and `run_text_postprocess`,
     /// consumed by `take_runtime_reads`.
-    postpass_runtime_reads: std::cell::RefCell<Vec<Vec<String>>>,
+    postpass_runtime_reads: std::sync::Mutex<Vec<Vec<String>>>,
     /// Accumulated batched host-service calls from postpass dispatch calls,
     /// one inner `Vec` per call. Populated by `dispatch_postpass_gcode_call` /
     /// `dispatch_postpass_text_call`, consumed by `take_batch_calls`.
     /// A parallel stash rather than a wider tuple return, so the existing
     /// `(Result, Vec<String>)` dispatch signatures are untouched.
-    postpass_batch_calls: std::cell::RefCell<Vec<Vec<(String, u32)>>>,
+    postpass_batch_calls: std::sync::Mutex<Vec<Vec<(String, u32)>>>,
     /// Accumulated profile marks from postpass dispatch calls, one inner `Vec`
     /// per call. Postpass runs on the caller's thread through `&mut self`
     /// accessors, so it uses a field rather than the thread-local the
     /// layer/prepass paths use — same split as `postpass_batch_calls`.
-    postpass_profile_marks: std::cell::RefCell<Vec<Vec<crate::profiling::ProfileMark>>>,
+    postpass_profile_marks: std::sync::Mutex<Vec<Vec<crate::profiling::ProfileMark>>>,
     /// Total fuel consumed per postpass dispatch call, in call order. One entry
     /// per call including calls that consumed nothing, so the vector lines up
     /// index-for-index with the postpass invocations.
-    postpass_call_fuel: std::cell::RefCell<Vec<u64>>,
+    postpass_call_fuel: std::sync::Mutex<Vec<u64>>,
 }
 
 impl WasmRuntimeDispatcher {
@@ -516,10 +516,10 @@ impl WasmRuntimeDispatcher {
         Self {
             engine,
             layer_planning_objects: Arc::from([]),
-            postpass_runtime_reads: std::cell::RefCell::new(Vec::new()),
-            postpass_batch_calls: std::cell::RefCell::new(Vec::new()),
-            postpass_profile_marks: std::cell::RefCell::new(Vec::new()),
-            postpass_call_fuel: std::cell::RefCell::new(Vec::new()),
+            postpass_runtime_reads: std::sync::Mutex::new(Vec::new()),
+            postpass_batch_calls: std::sync::Mutex::new(Vec::new()),
+            postpass_profile_marks: std::sync::Mutex::new(Vec::new()),
+            postpass_call_fuel: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -551,11 +551,15 @@ impl WasmRuntimeDispatcher {
     /// per-dispatcher stashes `take_profile_marks` / `take_call_fuel` drain.
     fn stash_postpass_profile(&self, store: &mut wasmtime::Store<HostExecutionContext>) {
         self.postpass_call_fuel
-            .borrow_mut()
+            .lock()
+            .expect("postpass call-fuel capture mutex poisoned")
             .push(call_fuel_consumed(store));
         let marks: Vec<crate::profiling::ProfileMark> =
             std::mem::take(&mut store.data_mut().profile_marks);
-        self.postpass_profile_marks.borrow_mut().push(marks);
+        self.postpass_profile_marks
+            .lock()
+            .expect("postpass profile-marks capture mutex poisoned")
+            .push(marks);
     }
 
     /// Move a finished postpass call's batched host-service records into the
@@ -566,7 +570,10 @@ impl WasmRuntimeDispatcher {
             return;
         }
         let calls: Vec<(String, u32)> = std::mem::take(&mut ctx.batch_calls);
-        self.postpass_batch_calls.borrow_mut().push(calls);
+        self.postpass_batch_calls
+            .lock()
+            .expect("postpass batch-calls capture mutex poisoned")
+            .push(calls);
     }
 
     // ── Typed layer-world dispatch ─────────────────────────────────────
@@ -3967,7 +3974,10 @@ impl PostpassStageRunner for WasmRuntimeDispatcher {
             commands,
         );
         if !reads.is_empty() {
-            self.postpass_runtime_reads.borrow_mut().push(reads);
+            self.postpass_runtime_reads
+                .lock()
+                .expect("postpass runtime-read capture mutex poisoned")
+                .push(reads);
         }
         match result {
             Ok(Some(new_commands)) => {
@@ -4064,7 +4074,10 @@ impl PostpassStageRunner for WasmRuntimeDispatcher {
             &text,
         );
         if !reads.is_empty() {
-            self.postpass_runtime_reads.borrow_mut().push(reads);
+            self.postpass_runtime_reads
+                .lock()
+                .expect("postpass runtime-read capture mutex poisoned")
+                .push(reads);
         }
         match result {
             Ok(result_text) => Ok(slicer_ir::PostpassOutput::TextSuccess { text: result_text }),
@@ -4084,11 +4097,19 @@ impl PostpassStageRunner for WasmRuntimeDispatcher {
     }
 
     fn take_runtime_reads(&mut self) -> Vec<Vec<String>> {
-        self.postpass_runtime_reads.borrow_mut().drain(..).collect()
+        self.postpass_runtime_reads
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain(..)
+            .collect()
     }
 
     fn take_batch_calls(&mut self) -> Vec<Vec<(String, u32)>> {
-        self.postpass_batch_calls.borrow_mut().drain(..).collect()
+        self.postpass_batch_calls
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain(..)
+            .collect()
     }
 
     fn last_log_messages(&self) -> Vec<(String, String)> {
@@ -4096,17 +4117,21 @@ impl PostpassStageRunner for WasmRuntimeDispatcher {
     }
 
     fn take_profile_marks(&mut self) -> Vec<Vec<crate::profiling::ProfileMark>> {
-        self.postpass_profile_marks.borrow_mut().drain(..).collect()
+        self.postpass_profile_marks
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain(..)
+            .collect()
     }
 
     fn take_call_fuel(&mut self) -> Vec<u64> {
-        self.postpass_call_fuel.borrow_mut().drain(..).collect()
+        self.postpass_call_fuel
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain(..)
+            .collect()
     }
 }
-
-// Safety: WasmRuntimeDispatcher is Sync because WasmEngine (wrapping wasmtime::Engine)
-// is Send+Sync, and all mutable state is created per-call (not shared).
-unsafe impl Sync for WasmRuntimeDispatcher {}
 
 // ── Layer-envelope helper (no LayerArena) ─────────────────────────────────────
 

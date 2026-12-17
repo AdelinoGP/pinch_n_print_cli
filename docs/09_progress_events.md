@@ -109,6 +109,13 @@ The host must emit at minimum:
    `slice_complete`; the abort is signalled by that absence plus the non-zero
    process exit code.
 
+`SliceOutcome.layer_count` (the `run_slice` return value, not an event) is
+`PrintMetadata.layer_count` — the same field `slice_stats.layer_count` reports
+(packet `rust-audit-remediation_02` step 6; the deleted marker counter read 7
+for a 5-layer fixture). `0` means no final `GCodeIR` was stashed;
+`stash_final_gcode_ir` runs on both postpass exits, so a successful slice never
+reports `0`.
+
 ## Determinism Rules
 
 - Event order must be deterministic within a layer.
