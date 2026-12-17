@@ -1337,6 +1337,8 @@ fn agg_wall_leakage_measurement_beats_baseline() {
 /// so the derived bound below tracks the profile rather than a constant.
 const PLANNER_DEFAULT_LINE_WIDTH_MM: f32 = 0.4;
 /// See [`PLANNER_DEFAULT_LINE_WIDTH_MM`].
+const PLANNER_DEFAULT_LAYER_HEIGHT_MM: f32 = 0.2;
+/// See [`PLANNER_DEFAULT_LINE_WIDTH_MM`].
 const PLANNER_DEFAULT_BASE_PATTERN_SPACING_MM: f32 = 2.5;
 
 /// Numeric config lookup with the planner's own fallback semantic: `Float` or
@@ -1843,11 +1845,29 @@ fn agg_column_continuity_measurement_beats_baseline() {
     );
 }
 
-/// `offset_to_slice` exactly as the planner's agg arm computes it at the
-/// fixture's 0.4 mm line width: `mm_to_units(0.4) / 2 + OFFSET_TO_SLICE_EPSILON`
-/// (`SupportPlanner::plan_candidate`, `RasterizerMode::Agg` arm, in
-/// `modules/core-modules/traditional-support-planner/src/lib.rs`). PnP units.
-const CONTROL_OFFSET_TO_SLICE_UNITS: i64 = 2001;
+/// `offset_to_slice` exactly as the planner's agg arm computes it from the
+/// config the run actually used: the resolved support flow spacing halved plus
+/// `OFFSET_TO_SLICE_EPSILON` (`SupportPlanner::plan_candidate`,
+/// `RasterizerMode::Agg` arm, in
+/// `modules/core-modules/traditional-support-planner/src/lib.rs`). Mirrors
+/// [`macro_block_extent`]'s derive-from-the-config shape -- the module is a
+/// WASM guest crate and is not a dependency of `slicer-runtime`, so the
+/// resolution arithmetic is mirrored here. PnP units.
+fn control_offset_to_slice_units(config: &HashMap<String, ConfigValue>) -> i64 {
+    let line_width_mm = config_f32(config, "line_width", PLANNER_DEFAULT_LINE_WIDTH_MM);
+    let layer_height_mm = config_f32(config, "layer_height", PLANNER_DEFAULT_LAYER_HEIGHT_MM);
+    let support_line_width_mm = match config.get("support_line_width") {
+        Some(ConfigValue::Float(value)) if *value > 0.0 => *value as f32,
+        Some(ConfigValue::Int(value)) if *value > 0 => *value as f32,
+        // Absent or the auto sentinel 0.0: the resolution chain falls through
+        // to the object line width (positive at the tracked profile, so the
+        // nozzle and 0.4-literal arms are unreachable here).
+        _ => line_width_mm,
+    };
+    // Canonical `Flow::rounded_rectangle_extrusion_spacing`.
+    let spacing_mm = support_line_width_mm - layer_height_mm * (1.0 - std::f32::consts::PI / 4.0);
+    slicer_ir::mm_to_units(spacing_mm) / 2 + 1
+}
 
 /// Per-layer / aggregate numbers of the review-finding F-I1 control experiment.
 #[derive(Debug)]
@@ -1873,7 +1893,7 @@ struct ControlComparison {
 ///
 /// ```text
 /// CONTROL(layer) = difference(
-///     offset(legacy_body(layer), 0.2001 mm, Miter),
+///     offset(legacy_body(layer), 0.1786 mm, Miter),
 ///     offset(occupancy(layer), support_object_xy_distance, Miter))
 /// ```
 ///
@@ -1902,7 +1922,7 @@ fn compare_control_vs_agg() -> Result<ControlComparison, String> {
     let agg = compute_agg_metrics()?;
     let config = matched_config_for(true, BASELINE_SUPPORT_TYPE);
     let xy_distance = xy_distance_mm(&config);
-    let offset_to_slice_mm = CONTROL_OFFSET_TO_SLICE_UNITS as f32 / 10_000.0;
+    let offset_to_slice_mm = control_offset_to_slice_units(&config) as f32 / 10_000.0;
     let printable_layers: BTreeSet<i32> = legacy.occupancy_by_layer.keys().copied().collect();
     let empty: Vec<ExPolygon> = Vec::new();
 
@@ -1995,6 +2015,32 @@ fn compare_control_vs_agg() -> Result<ControlComparison, String> {
 /// layers with symdiff > 1e-3 mm^2     = 27 of 27
 /// ```
 ///
+/// Re-measured 2026-12-17 with the agg arm's `offset_to_slice` derived from the
+/// resolved support flow spacing instead of the object line width (MX-003,
+/// packet 05 step 3): 1786 units at the tracked profile
+/// (`control_offset_to_slice_units`), so the CONTROL grow is 0.1786 mm. Drop
+/// counts are unchanged; the areas move with the smaller control grow and with
+/// drift since 2026-11-10 (the legacy area itself moved 2346.55 -> 2345.90 mm^2
+/// with the legacy arm untouched, so part of the area delta predates this step):
+///
+/// ```text
+/// legacy   drops=3  area=2345.90 mm^2
+/// control  drops=1  area=2629.05 mm^2
+/// agg      drops=6  area=3424.20 mm^2
+/// grid contribution   (agg - control)    =  795.15 mm^2  (+30.24 % of control)
+/// offset contribution (control - legacy) =  283.15 mm^2
+/// max per-layer symdiff(control, agg) =  99.1998 mm^2
+/// layers with symdiff > 1e-3 mm^2     = 27 of 27
+/// ```
+///
+/// Provenance (docs/spec_packets/README.md gotcha 9): HEAD
+/// 4bd2a75df02d7365dda594aa701ddabf6cddf994 with uncommitted paths
+/// modules/core-modules/traditional-support-planner/src/lib.rs and
+/// crates/slicer-runtime/tests/integration/support_agg_rasterizer_tdd.rs; cargo
+/// test profile (dev, unoptimized + debuginfo), default features, CARGO_TARGET_DIR
+/// unset (default target/; guests in target/guests plus the in-tree
+/// traditional-support-planner.wasm, mtime-verified newer than src/lib.rs).
+///
 /// Interpretation. The drop counts are a fixture-phase effect: the pre-t139
 /// top planes cut exactly through this fixture's slot roofs, which is what
 /// produced the clean `agg drops=0`. At the canonical planes the control
@@ -2039,9 +2085,33 @@ fn agg_printed_area_exceeds_global_offset_control() {
         cmp.compared_layers > 0,
         "no body layers to compare ({cmp:?})"
     );
-    // Re-measured under canonical mid-layer sampling (DEV-202): the control
-    // removes two of the three legacy drops (3 -> 1), and agg records six. Both
-    // are pinned records of the canonical-sampling fixture, not thresholds.
+    // The derived control offset at the tracked profile (orca-matched-config.json
+    // carries line_width 0.4, layer_height 0.2 and no support_line_width, so the
+    // auto sentinel falls through to line_width): canonical rounded-rectangle
+    // spacing 0.4 - 0.2 * (1 - PI/4) = 0.35707963 mm -> mm_to_units 3571 ->
+    // 3571 / 2 + 1 = 1786 units (0.1786 mm). Pinned as an exact equality so a
+    // profile or resolution change is loud, mirroring macro_block_extent's
+    // assert_consistent.
+    let config = matched_config_for(true, BASELINE_SUPPORT_TYPE);
+    assert_eq!(
+        control_offset_to_slice_units(&config),
+        1786,
+        "the derived control offset at the tracked profile moved; re-derive it \
+         against orca-matched-config.json and update the diagram and record table"
+    );
+    // Re-measured 2026-12-17 against that derived offset (the agg arm's
+    // offset_to_slice now derives from the resolved support flow spacing
+    // instead of the object line width, MX-003): the control still removes two
+    // of the three legacy drops (3 -> 1) and agg still records six, so both drop
+    // pins survive as exact equalities, not relaxed bounds.
+    // Provenance (docs/spec_packets/README.md gotcha 9): HEAD
+    // 4bd2a75df02d7365dda594aa701ddabf6cddf994 with uncommitted paths
+    // modules/core-modules/traditional-support-planner/src/lib.rs and
+    // crates/slicer-runtime/tests/integration/support_agg_rasterizer_tdd.rs;
+    // cargo test profile (dev, unoptimized + debuginfo), default features,
+    // CARGO_TARGET_DIR unset (default target/; guest artifacts in target/guests
+    // and the in-tree traditional-support-planner.wasm, mtime-verified newer
+    // than src/lib.rs at measurement time).
     assert_eq!(
         cmp.control_drops, 1,
         "the offset_to_slice control's canonical-sampling drop count moved ({cmp:?})"

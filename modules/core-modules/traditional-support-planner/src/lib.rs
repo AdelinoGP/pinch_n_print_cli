@@ -49,7 +49,9 @@ const ISLAND_SAMPLE_INSET_MM: f32 = -0.0001;
 const OFFSET_TO_PROPAGATE: i64 = -1;
 /// Canonical `expansion_to_slice` is `scaled_spacing / 2 + 5` orca nm on the
 /// support extrusion flow. The `+5` is 0.05 PnP units, rounded UP to `1` (the
-/// conservative direction: the printed area may never under-cover).
+/// conservative direction: the printed area may never under-cover). The agg
+/// arm feeds the base from `support_flow_spacing_mm` -- the resolved support
+/// flow spacing from `from_config` -- matching canonical's input.
 const OFFSET_TO_SLICE_EPSILON: i64 = 1;
 
 /// Which area-propagation path the traditional planner uses.
@@ -620,7 +622,7 @@ impl SupportPlanner {
                     // `contours_simplified` asserts the in-cell bound in release
                     // builds too, so both offsets are clamped into it first.
                     let max_offset = agg_raster::max_in_cell_offset(grid.params().pixel_size);
-                    let offset_to_slice = (mm_to_units(self.line_width_mm) / 2
+                    let offset_to_slice = (mm_to_units(self.support_flow_spacing_mm) / 2
                         + OFFSET_TO_SLICE_EPSILON)
                         .clamp(0, max_offset);
                     let offset_to_propagate = OFFSET_TO_PROPAGATE.clamp(-max_offset, 0);
