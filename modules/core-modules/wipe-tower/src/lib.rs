@@ -215,6 +215,12 @@ impl WipeTower {
     /// configurable fallback. `wipe_tower_enabled` is additionally a typed
     /// host `ResolvedConfig` field, whose own default travels through
     /// `to_config_map` (`false`, matching the pre-migration literal).
+    ///
+    /// `printable_area` is parsed here exactly once — at construction — and the
+    /// resulting polygon is consumed once per whole print by `run_finalization`,
+    /// which never re-reads the key; see the `printable_area` `denied_scopes`
+    /// comment in `modules/core-modules/wipe-tower/wipe-tower.toml` (ADR-0069
+    /// states the per-key rule; the comment applies it to this key).
     pub fn from_config(config: &ConfigView) -> Result<Self, ModuleError> {
         // Required read (config-scope-resolution plan): declared in the
         // manifest, so a bound view always holds it.
@@ -236,14 +242,18 @@ impl WipeTower {
         let retract_length = config.require_float("retract_length")? as f32;
 
         // Parse printable_area from config (interleaved [x0,y0,x1,y1,...] or
-        // Orca point strings — see `float_list_from_config`).
-        // Default to a 250×250 mm rectangle if not provided.
+        // Orca point strings — see `float_list_from_config`). The polygon parse
+        // is the only judge of usability: a present-but-unusable list (empty,
+        // odd length, fewer than three vertices) and an absent key both fall
+        // back to the module's declared 250×250 mm default bed. The bed polygon
+        // is parsed here, at construction, and consumed once per whole print —
+        // the `printable_area` `denied_scopes` comment in
+        // `modules/core-modules/wipe-tower/wipe-tower.toml` applies ADR-0069's
+        // per-key deny-list rule to this key.
         let default_bed = || vec![(0.0, 0.0), (250.0, 0.0), (250.0, 250.0), (0.0, 250.0)];
         let printable_area = match float_list_from_config(config, "printable_area") {
-            Some(raw) if raw.len() >= 6 && raw.len().is_multiple_of(2) => {
-                parse_printable_area(&raw).unwrap_or_else(|_| default_bed())
-            }
-            _ => default_bed(),
+            Some(raw) => parse_printable_area(&raw).unwrap_or_else(|_| default_bed()),
+            None => default_bed(),
         };
 
         // `flush_volumes_matrix` / `flush_multiplier`: the manifest default of a
@@ -370,7 +380,10 @@ impl WipeTower {
         Ok(())
     }
 
-    /// Depth (y-extent, mm) of the purge box emitted for a single tool change.
+    /// Emitted depth (y-extent, in millimetres) of the purge box for a single
+    /// tool change: `rows * line_width`, where `rows = trunc(volume /
+    /// cross_section) + 1` is the scan-line row count `generate_purge_paths`
+    /// lays down (canonical `WipeTower2::get_wipe_depth`'s `int(...) + 1`).
     ///
     /// This is the `y_max - y_min` of the scan-line box `generate_purge_paths`
     /// lays down, and both call it so the validated footprint and the emitted
@@ -385,7 +398,8 @@ impl WipeTower {
         if cross_section <= 0.0 {
             return 0.0;
         }
-        self.effective_purge_volume(tc.from_tool, tc.to_tool, 0.0) / cross_section
+        let volume = self.effective_purge_volume(tc.from_tool, tc.to_tool, 0.0);
+        ((volume / cross_section).trunc() + 1.0) * self.line_width
     }
 
     /// Largest [`purge_depth_for`](Self::purge_depth_for) any purge box in
@@ -418,29 +432,11 @@ impl WipeTower {
         max_depth
     }
 
-    /// Generate purge paths for a single tool change.
-    ///
-    /// Returns `(ExtrusionPath3D, RegionKey)` pairs in the order:
-    /// 1. Travel-to-tower entity (zero E)
-    /// 2. Rectilinear scan-line wall entities
-    /// 3. Prime entity (positive E equal to purge volume)
-    ///
-    /// The retract that physically must precede `T<n>` is synthesized
-    /// host-side in `crates/slicer-runtime/src/gcode_emit.rs` because
-    /// `insert_entity_at` positions module entities AFTER the tool-change
-    /// reference index, while a correct retract must come BEFORE it. The host
-    /// emitter consults `resolved_config.retract_length` for the negative-E
-    /// amount; this module's `retract_length` field is retained for future
-    /// builder primitives that can place a real `TravelRetract` from the
-    /// module side (see packet 58 tool-rotation scheduling contract follow-up (i), DEV-054 closed).
-    ///
-    /// The purge volume is per filament pair: `tc` selects the
-    /// `flush_volumes_matrix` entry for this tool change (see
-    /// [`WipeTower::purge_volume_for`]), minus any volume absorbed by
-    /// `flush_into_*` targets.
-    ///
     /// Compute how much purge volume (mm³) is absorbed by flush-into targets
-    /// (objects, infill, support) following tool change `tc` on this layer.
+    /// (objects, infill, support) following tool change `tc` on this layer:
+    /// the extruded volume of every entity after the tool change's anchor that
+    /// belongs to the incoming tool and holds an eligible role, scanned until
+    /// the first entity of any other tool.
     fn absorbed_flush_volume(
         &self,
         entities: &[PrintEntity],
@@ -484,6 +480,31 @@ impl WipeTower {
         absorbed
     }
 
+    /// Generate purge paths for a single tool change.
+    ///
+    /// Returns `(ExtrusionPath3D, RegionKey)` pairs in the order:
+    /// 1. Travel-to-tower entity (zero E)
+    /// 2. Rectilinear scan-line wall entities — `rows = trunc(purge_volume /
+    ///    cross_section) + 1` full-width rows at `line_width` pitch (canonical
+    ///    `WipeTower2::get_wipe_depth`'s `int(...) + 1` rounding), so one tool
+    ///    change lays down `rows * cross_section` mm³ exactly once, with no
+    ///    second extrusion source.
+    ///
+    /// The retract that physically must precede `T<n>` is synthesized
+    /// host-side in `crates/slicer-gcode/src/emit.rs` (`emit_instance`, via
+    /// `retract_length_for_tool`) because `insert_entity_at` positions module
+    /// entities AFTER the tool-change reference index, while a correct retract
+    /// must come BEFORE it. The host emitter consults
+    /// `resolved_config.retract_length` for the negative-E amount; this
+    /// module's `retract_length` field is retained for future builder
+    /// primitives that can place a real `TravelRetract` from the module side
+    /// (see packet 58 tool-rotation scheduling contract follow-up (i), DEV-054
+    /// closed).
+    ///
+    /// The purge volume is per filament pair: `tc` selects the
+    /// `flush_volumes_matrix` entry for this tool change (see
+    /// [`WipeTower::purge_volume_for`]), minus any volume absorbed by
+    /// `flush_into_*` targets.
     fn generate_purge_paths(
         &self,
         z: f32,
@@ -539,11 +560,17 @@ impl WipeTower {
         pairs.push((travel_path, region_key.clone()));
 
         // ── 2. Rectilinear scan-line wall entities ───────────────────────────
-        let purge_depth = purge_volume / cross_section;
+        // The volume quotient is a row count, not a millimetre extent:
+        // `cross_section` is mm³ per full-width row, so `rows` is dimensionless
+        // and the depth is that many row pitches (canonical
+        // `WipeTower2::get_wipe_depth`, `WipeTower2.cpp`: `int(...) + 1` rows,
+        // one more than `ceil` on an exact quotient).
+        let rows = (purge_volume / cross_section).trunc() + 1.0;
+        let depth = rows * self.line_width;
         let x_min = self.tower_x;
         let x_max = self.tower_x + self.tower_width;
         let y_min = self.tower_y;
-        let y_max = self.tower_y + purge_depth;
+        let y_max = y_min + depth;
 
         let mut y = y_min + self.line_width / 2.0;
         let mut forward = true;
@@ -589,49 +616,6 @@ impl WipeTower {
             forward = !forward;
             y += self.line_width;
         }
-
-        // ── 3. Prime entity ──────────────────────────────────────────────────
-        // A single straight-line entity that fits within the tower width, whose
-        // cumulative positive E delta contributes to the purge volume budget.
-        // The path is capped at tower_width to stay within the bed footprint.
-        // E = length * line_width * flow; length = purge_volume / (line_width * layer_height),
-        // but capped at tower_width so the geometry stays within the tower rectangle.
-        let prime_length_full = if layer_height > 0.0 {
-            purge_volume / (self.line_width * layer_height)
-        } else {
-            0.0
-        };
-        // Clamp to tower width so prime entity stays within the tower footprint.
-        let prime_length = prime_length_full.min(self.tower_width);
-        let prime_path = ExtrusionPath3D {
-            points: vec![
-                Point3WithWidth {
-                    x: self.tower_x,
-                    y: self.tower_y,
-                    z,
-                    width: self.line_width,
-                    flow_factor: 0.0, // first point: no extrusion
-                    overhang_quartile: None,
-                    dist_to_top_mm: 0.0,
-                    overhang_distance_mm: None,
-                },
-                Point3WithWidth {
-                    x: self.tower_x + prime_length,
-                    y: self.tower_y,
-                    z,
-                    width: self.line_width,
-                    flow_factor: 1.0,
-                    overhang_quartile: None,
-                    dist_to_top_mm: 0.0,
-                    overhang_distance_mm: None,
-                },
-            ],
-            role: ExtrusionRole::WipeTower,
-            speed_factor: 1.0,
-            tool_index: None,
-            order_lock: None,
-        };
-        pairs.push((prime_path, region_key.clone()));
 
         if let Some(belt_floor) = self.belt_floor {
             let mut clipped = Vec::with_capacity(pairs.len());
@@ -679,8 +663,9 @@ impl WipeTower {
     /// Canonical (`WipeTower2::extract_wipe_volumes`) builds `wipe_volumes[from][to]`
     /// from `flush_volumes_matrix` scaled by `flush_multiplier`, and feeds it to
     /// `plan_toolchange`, where it sets the depth of that toolchange's purge box.
-    /// This port routes the same value into the scan-line depth and the prime
-    /// entity's extruded length.
+    /// This port routes the same value into the scan-line row count of
+    /// `generate_purge_paths`; one tool change lays down one volume, with no
+    /// second extrusion source.
     ///
     /// Recorded divergences from canonical:
     /// - **No matrix means `prime_volume`, not zero.** Canonical always has a
@@ -771,30 +756,30 @@ impl FinalizationModule for WipeTower {
         Self::from_config(config)
     }
 
+    /// Consumes the bed polygon parsed at construction (`self.printable_area`,
+    /// see `WipeTower::from_config`) — the key is never re-read here; the
+    /// polygon is consumed once per whole print per the `printable_area`
+    /// `denied_scopes` comment in `modules/core-modules/wipe-tower/wipe-tower.toml`.
     fn run_finalization(
         &self,
         layers: &[LayerCollectionView],
         output: &mut FinalizationOutputBuilder,
-        config: &ConfigView,
+        _config: &ConfigView,
     ) -> Result<(), ModuleError> {
         if !self.enabled || (self.belt_floor.is_some() && self.belt_purge_tower_enabled) {
             return Ok(());
         }
 
-        // Parse printable_area from config for bounds checking.
-        let bed_polygon: Vec<(f32, f32)> = match float_list_from_config(config, "printable_area") {
-            Some(raw) => parse_printable_area(&raw)?,
-            None => self.printable_area.clone(),
-        };
-
         // Validate the 4 corners of the tower's real bounding rectangle against
-        // the bed polygon: `tower_width` wide by the deepest purge box any tool
-        // change in this print will lay down (`max_purge_depth`). The depth is
-        // NOT the width — the box is `purge_volume / (line_width · layer_height
-        // · tower_width)` deep, which is what `generate_purge_paths` emits and
-        // what canonical means by `WipeTower::get_depth` as distinct from
-        // `WipeTower::width`. Validating a `width × width` square instead
-        // rejected towers that fit (ticket 129).
+        // the bed polygon parsed at construction: `tower_width` wide by the
+        // deepest purge box any tool change in this print will lay down
+        // (`max_purge_depth`). The depth is NOT the width — the box is
+        // `rows * line_width` deep with `rows = trunc(purge_volume / (line_width
+        // · layer_height · tower_width)) + 1`, which is what
+        // `generate_purge_paths` emits and what canonical means by
+        // `WipeTower::get_depth` as distinct from `WipeTower::width`.
+        // Validating a `width × width` square instead rejected towers that fit
+        // (ticket 129).
         //
         // `None` means no layer carries a tool change, so no tower geometry is
         // emitted at all; a print with no tool changes has no footprint to place
@@ -807,7 +792,7 @@ impl FinalizationModule for WipeTower {
                 (self.tower_x, self.tower_y + max_depth),
             ];
             for (cx, cy) in &tower_corners {
-                if !point_in_polygon(*cx, *cy, &bed_polygon) {
+                if !point_in_polygon(*cx, *cy, &self.printable_area) {
                     return Err(ModuleError::fatal(
                         3,
                         format!(
@@ -1012,7 +997,7 @@ mod tests {
     ///   the module's generate_purge_paths returns at least one entity with
     ///   ExtrusionRole::WipeTower. This verifies that when the gcode emitter
     ///   sees a WipeTower entity it will emit `;TYPE:Prime tower`
-    ///   (verified separately in gcode_emit.rs unit tests).
+    ///   (verified separately in `crates/slicer-gcode/src/emit.rs` unit tests).
     #[test]
     fn emits_prime_tower_role_marker() {
         let config = default_config();
@@ -1043,12 +1028,15 @@ mod tests {
             );
         }
 
-        // At least 3 entities: travel, ≥1 scan line, prime.
+        // 16 pairs: one travel plus 15 scan rows — rows = trunc(70 / cs) + 1
+        // with cs = 0.4 * 0.2 * 60 in f32 (70 / cs = 14.583333). The pre-fix
+        // burst (travel + 36 rows + the second volume source) yielded 38.
         // (The retract is synthesized host-side by the gcode emitter; the
         // module no longer emits a marker retract entity — packet-58 Fix G.)
-        assert!(
-            pairs.len() >= 3,
-            "AC4 FAIL: expected at least 3 entities (travel + scan lines + prime), got {}",
+        assert_eq!(
+            pairs.len(),
+            16,
+            "AC4 FAIL: expected 16 pairs (one travel + 15 scan rows), got {}",
             pairs.len()
         );
     }
@@ -1113,8 +1101,8 @@ mod tests {
     // `flush_volumes_matrix` / `flush_multiplier` replace the flat `prime_volume`
     // with canonical's per-filament-pair volume
     // (`WipeTower2::extract_wipe_volumes` -> `plan_toolchange`). The observable
-    // behaviour here is the depth of the purge box: the scan-line count and the
-    // prime entity's extruded length both scale with the selected volume.
+    // behaviour here is the depth of the purge box: the scan-line row count
+    // scales with the selected volume.
 
     /// Config identical to `default_config` plus a 2x2 flush matrix and an
     /// explicit multiplier. `[0][1]` = 480 mm^3, so at multiplier 0.5 the
@@ -1150,9 +1138,10 @@ mod tests {
     }
 
     /// Number of scan-line entities in a purge burst: total pairs minus the
-    /// leading travel entity and the trailing prime entity.
+    /// leading travel entity — the burst is travel plus scan rows only
+    /// (packet 04 removed the second volume source).
     fn scan_line_count(pairs: &[(ExtrusionPath3D, RegionKey)]) -> usize {
-        pairs.len().saturating_sub(2)
+        pairs.len().saturating_sub(1)
     }
 
     fn tool_change(from_tool: u32, to_tool: u32) -> slicer_ir::ToolChange {
@@ -1210,21 +1199,26 @@ mod tests {
             high.purge_volume_for(tc.from_tool, tc.to_tool),
         ));
 
-        // cross_section = line_width * layer_height * tower_width = 0.4*0.2*60 = 4.8 mm^2.
-        // depth = volume / cross_section; lines are spaced `line_width` apart
-        // starting at line_width/2.
-        let expected = |volume: f32| {
-            let depth = volume / 4.8;
-            let mut y = 0.2 / 2.0;
-            let mut n = 0;
-            while y < depth {
-                n += 1;
-                y += 0.4;
-            }
-            n
-        };
-        assert_eq!(low_lines, expected(240.0), "multiplier 0.5 -> 240 mm^3");
-        assert_eq!(high_lines, expected(480.0), "multiplier 1.0 -> 480 mm^3");
+        // Row form (packet 04): cross_section = line_width * layer_height *
+        // tower_width is mm^3 per full-width row, so the volume quotient is a
+        // row count and the burst emits `trunc(volume / cross_section) + 1`
+        // rows (canonical `WipeTower2::get_wipe_depth`'s `int(...) + 1`).
+        // Measured in f32 at this fixture: 240 / cs = 49.999996 and
+        // 480 / cs = 99.99999 — both land just below an integer and truncate
+        // down, so the +1 gives 50 and 100 rows. The pre-fix millimetre walk
+        // emitted 125 rows for 240 mm^3, which this pin rejects.
+        let cross_section = 0.4f32 * 0.2f32 * 60.0f32;
+        let expected = |volume: f32| ((volume / cross_section).trunc() + 1.0) as usize;
+        assert_eq!(
+            low_lines,
+            expected(240.0),
+            "multiplier 0.5 -> 240 mm^3 -> 50 rows"
+        );
+        assert_eq!(
+            high_lines,
+            expected(480.0),
+            "multiplier 1.0 -> 480 mm^3 -> 100 rows"
+        );
         assert!(
             high_lines > low_lines,
             "raising flush_multiplier must deepen the purge box: {} vs {}",
@@ -1310,8 +1304,8 @@ mod tests {
     // the filament the extruder extrudes for detection during the change
     // (canonical `GCode.cpp` toolchange path:
     // `wipe_volume = std::max(0.f, wipe_volume - grab_length * 2.4)`). The
-    // reduction lands in `purge_volume_for`, so both consumers — the purge
-    // box's scan-line depth and the prime entity's extruded length — shrink.
+    // reduction lands in `purge_volume_for`, so the purge box's scan-line row
+    // count shrinks with it.
 
     /// `default_config` plus a `grab_length` value.
     fn config_with_grab_length(grab: f64) -> ConfigView {
@@ -1421,8 +1415,8 @@ mod tests {
     }
 
     /// `grab_length` is the only thing that changes between these two towers,
-    /// and it changes the emitted geometry: the purge box's scan-line count
-    /// and the prime entity's extruded length both shrink.
+    /// and it changes the emitted geometry: the purge box's scan-line row
+    /// count shrinks with it.
     #[test]
     fn grab_length_reduces_emitted_purge_geometry() {
         let baseline = WipeTower::from_config(&default_config()).expect("valid config");
@@ -1444,48 +1438,21 @@ mod tests {
             grabbed.purge_volume_for(tc.from_tool, tc.to_tool),
         );
 
+        // Row form (packet 04): cs = line_width * layer_height * tower_width is
+        // mm^3 per full-width row, so the burst emits trunc(volume / cs) + 1
+        // rows. default_config's 70 mm^3 -> trunc(14.583333) + 1 = 15 rows;
+        // grab_length 5.0 removes 5 * 2.4 = 12 mm^3, leaving 58 mm^3 ->
+        // trunc(12.083333) + 1 = 13 rows (both quotients far from an integer,
+        // so the f32 ulp in cs cannot move them).
         let baseline_lines = scan_line_count(&baseline_pairs);
         let grabbed_lines = scan_line_count(&grabbed_pairs);
+        assert_eq!(baseline_lines, 15, "default 70 mm^3 -> 15 scan rows");
+        assert_eq!(grabbed_lines, 13, "grab 5.0 -> 58 mm^3 -> 13 scan rows");
         assert!(
             grabbed_lines < baseline_lines,
             "grab_length must shallow the purge box: {} vs {}",
             grabbed_lines,
             baseline_lines
-        );
-
-        // Prime entity is the last pair; its length is
-        // purge_volume / (line_width * layer_height), capped at tower_width.
-        // With the default 70 mm^3 both volumes cap at 60, so use a small
-        // prime_volume where the uncapped length differs: 3.0 -> 37.5 mm,
-        // grab 1.0 -> volume 0.6 -> 7.5 mm.
-        let prime_length = |pairs: &[(ExtrusionPath3D, RegionKey)]| {
-            let (path, _) = pairs.last().expect("travel + scan lines + prime");
-            let (a, b) = (path.points[0], path.points[1]);
-            ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt()
-        };
-        let small_baseline =
-            WipeTower::from_config(&config_with_grab_and_prime(0.0, 3.0)).expect("valid config");
-        let small_grabbed =
-            WipeTower::from_config(&config_with_grab_and_prime(1.0, 3.0)).expect("valid config");
-        let baseline_prime = prime_length(&small_baseline.generate_purge_paths(
-            0.2,
-            0.2,
-            0,
-            &tc,
-            small_baseline.purge_volume_for(tc.from_tool, tc.to_tool),
-        ));
-        let grabbed_prime = prime_length(&small_grabbed.generate_purge_paths(
-            0.2,
-            0.2,
-            0,
-            &tc,
-            small_grabbed.purge_volume_for(tc.from_tool, tc.to_tool),
-        ));
-        assert!(
-            grabbed_prime < baseline_prime,
-            "grab_length must shorten the prime entity: {} vs {}",
-            grabbed_prime,
-            baseline_prime
         );
     }
 }

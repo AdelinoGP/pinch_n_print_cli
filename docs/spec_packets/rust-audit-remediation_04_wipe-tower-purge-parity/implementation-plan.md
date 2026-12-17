@@ -64,10 +64,15 @@ tower_width`, `rows = (purge_volume / cross_section).trunc() + 1`, `depth = rows
     `purge_depth = purge_volume / cross_section` with `rows = (purge_volume / cross_section).trunc() + 1.0`
     and `let depth = rows * self.line_width;` then bound the row loop with `y < y_min + depth`. Delete
     the prime-entity block (`prime_length_full`, `prime_length`, `prime_path` and its push) and the
-    doc-comment lines that describe a three-part burst; the surviving pair order is travel then scan
-    rows. The doc block's retract paragraph cites `crates/slicer-runtime/src/gcode_emit.rs`, which does
-    not exist — the synthesis lives in `crates/slicer-gcode/src/emit.rs` (`emit_instance`, via
-    `retract_length_for_tool`); repoint it while rewriting the block.
+    inline comment lines that describe a three-part burst; the surviving pair order is travel then scan
+    rows. The three-part-burst doc comment (enumerating "1. Travel-to-tower", "2. Rectilinear
+    scan-line wall entities", "3. Prime entity") currently sits above `absorbed_flush_volume`, not on
+    `generate_purge_paths` (which carries the enumeration as inline body comments) — re-verify the
+    attachment when editing and rewrite the block where it sits. Its retract paragraph cites
+    `crates/slicer-runtime/src/gcode_emit.rs`, which does not exist — the synthesis lives in
+    `crates/slicer-gcode/src/emit.rs` (`emit_instance`, via `retract_length_for_tool`); repoint it
+    while rewriting the block, and repoint the same stale citation in `emits_prime_tower_role_marker`'s
+    doc comment ("verified separately in gcode_emit.rs unit tests") in the same pass.
   - `modules/core-modules/wipe-tower/src/lib.rs` `WipeTower::purge_depth_for`: return the same
     `((volume / cross_section).trunc() + 1.0) * self.line_width`, and state in its doc comment that
     it is the emitted depth in millimetres. Leave `WipeTower::max_purge_depth` untouched — it already
@@ -78,8 +83,9 @@ tower_width`, `rows = (purge_volume / cross_section).trunc() + 1`, `depth = rows
     `rg -U 'prime\s+entity' modules/core-modules/wipe-tower/src/lib.rs` returns nothing after Step 3.
 - New contract: none. `generate_purge_paths` and `purge_depth_for` stay private; no public signature
   changes.
-- Fallout: the `generate_purge_paths` doc block enumerates "1. Travel-to-tower", "2. Rectilinear
-  scan-line wall entities", "3. Prime entity"; the third item and the volume claims attached to it go,
+- Fallout: the three-part-burst doc comment above `absorbed_flush_volume` enumerates
+  "1. Travel-to-tower", "2. Rectilinear scan-line wall entities", "3. Prime entity"; the third item
+  and the volume claims attached to it go,
   while `;TYPE:Prime tower` survives because every remaining pair keeps `ExtrusionRole::WipeTower`
   (`crates/slicer-gcode/src/emit.rs`).
 - Verify: the Step 1 tests (`cargo test -p wipe-tower --test finalization_live_tdd 2>&1 | tee

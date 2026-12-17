@@ -63,13 +63,22 @@ re-run green; the current `summary.txt` contains only `batch=controls`, `batch=r
 `Properties (Windows)` in `H-WIPE-TOWER`: the 64-case random sample missed the rare
 `Positive × Grid × Boundary` combination, so the `boundary_rows > 0` population assertion panicked
 after all 64 accepted cases had passed
-(`target/ci-evidence/final-4554c031/properties-windows/test-output.log`). The assertion is replaced
-by a deterministic live-profile boundary witness in `proptest_generate_purge_paths`, which builds
-`Positive`/`Grid`/`Boundary`, calls the real `run_check`, and asserts the strict-`<` flag before the
-random run; `wipe_tower_controls` retains the independent row-count ladder. The clean repair head
+(`target/ci-evidence/final-4554c031/properties-windows/test-output.log`). At the repair head `834b46bb`
+the assertion was replaced by a deterministic live-profile boundary witness in
+`proptest_generate_purge_paths`, which built `Positive`/`Grid`/`Boundary`, called the real `run_check`,
+and asserted the strict-`<` flag before the random run; `wipe_tower_controls` retained the independent
+row-count ladder. The clean repair head
 `834b46bb` passed the registry lane (64 accepted observations, `VERDICT: PASS`;
 `target/evidence/proptest-rollout/H-WIPE-TOWER-repair/runner-clean.log`) and the four required
 Windows jobs in run `46072440736`; the full workspace ceremony at `834b46bb` also passed (§10.2).
+
+**2026-12-17 update — packet `rust-audit-remediation_04_wipe-tower-purge-parity`.** Step 6 of that
+packet retired the strict-`<` boundary witness and the strict-`<` row ladder described above: with
+`depth = rows * line_width` the last row always sits `line_width/2` below `y_max`, so no input can land
+a row exactly on `y_max`. They are replaced by the integer-quotient class (exact-integral `row_count`,
+`rows = row_count + 1`, one more than `ceil`) and the closed emitted-volume window
+`[purge_volume - tol, purge_volume + cross_section + tol]`. The paragraph above now describes the state
+at `834b46bb`, not the current code; the archived run indexes and CI links are unchanged.
 
 ## 3. Family and inventory matrix
 
@@ -642,7 +651,7 @@ production-defect-blind pattern remains; it is not a line-by-line claim beyond t
 | Severity | File | Finding | Disposition |
 |---|---|---|---|
 | **Medium** | `layer-planner-default/src/property_tests.rs` | The four `model_*` plane builders transcribe the production merge (`merge_raft_sequences`, `merge_same_height`, `merge_different_heights`, `raft_top`), including the f32 `1e-6` dedup and catch-up guards. `compare_planes` checks the merge against its own copy. | **Resolved by explicit disposition:** `// test-quality:` characterisation-pin waiver added above the model builders; the `M-LAYERS-SEQ`/`M-LAYERS-MERGE` Oracle charters now state the limitation and credit the independent native-top model plus the deterministic A/B, raft, mixed and exact-end witnesses instead. G13 is closed as a recorded limitation, not as independent correctness. |
-| **Medium** | `wipe-tower/src/property_tests.rs` | The `boundary_rows > 0` population assertion required a rare `Positive × Grid × Boundary` random combination; the 64-case sample missed it in Windows run `46068735871`, so the test failed after all 64 cases passed. | **Fixed:** `proptest_generate_purge_paths` now builds a deterministic live-profile `Positive`/`Grid`/`Boundary` case and checks it through the real `run_check` before the random run; the population counter is still reported but no longer asserted, and `wipe_tower_controls` keeps the strict-`<` row ladder. Repair head `834b46bb` passes the registry lane and Windows CI. |
+| **Medium** | `wipe-tower/src/property_tests.rs` | The `boundary_rows > 0` population assertion required a rare `Positive × Grid × Boundary` random combination; the 64-case sample missed it in Windows run `46068735871`, so the test failed after all 64 cases passed. | **Fixed at `834b46bb`:** `proptest_generate_purge_paths` built a deterministic live-profile `Positive`/`Grid`/`Boundary` case and checked it through the real `run_check` before the random run; the population counter was still reported but no longer asserted, and `wipe_tower_controls` kept the strict-`<` row ladder. Repair head `834b46bb` passed the registry lane and Windows CI. **Superseded 2026-12-17** by packet `rust-audit-remediation_04_wipe-tower-purge-parity` step 6: the strict-`<` witness and row ladder are retired (no input can land a row on `y_max` under `depth = rows * line_width`); the integer-quotient class and the closed emitted-volume window replace them — see the dated note in §2. |
 | Low | `classic-perimeters/src/property_tests.rs` | `mode_counts` and `single_band_cases` counted generated input cases, not nonempty SUT output. | **Fixed:** the counters now increment only inside the `!output.is_empty()` branch. |
 | Low | `infill-linker/src/property_tests.rs` | Two terminal assertions (`chain_only + chain_connect + orchestrate == cases`, `queries + empty_graphs > 0`) hold for every successful callback. | **Fixed:** both removed; the deterministic per-mode witnesses and per-case checkers remain. |
 | Low ×3 | `path-optimization-default/src/property_tests.rs` | Decorative `witness_*` counters, self-built `.no_shrink()` selector probes with mislabelled waivers, and a probe-bound map mirrored by literal assertions. | **Fixed:** witness counters removed from the assertion loops (still reported); selector probes removed; probe-map literal equality removed while the bound-key presence check remains. The real strategies are covered by `shrink_probe`/`shrink_transitions`. |
