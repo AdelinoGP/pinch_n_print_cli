@@ -86,6 +86,7 @@ use proptest::prelude::*;
 use proptest::strategy::{BoxedStrategy, ValueTree};
 use proptest::test_runner::{TestCaseError, TestCaseResult, TestRunner};
 
+use slicer_core::flow::line_width_to_spacing;
 use slicer_sdk::prelude::{
     host, ClipOperation, ExPolygon, PaintValue, Point2, Polygon, SupportAnalysisGeometryEntry,
     SupportAnalysisView, SupportFamilyAssignment,
@@ -3227,6 +3228,7 @@ fn planner(line_width_mm: f32) -> SupportPlanner {
         independent_support_layer_height: false,
         support_object_xy_distance: 0.0,
         line_width_mm,
+        support_flow_spacing_mm: line_width_to_spacing(line_width_mm, 0.2).unwrap_or(line_width_mm),
         support_base_pattern_spacing_mm: 2.0,
         support_area_rasterizer: RasterizerMode::LegacySemantic,
         belt_floor: None,

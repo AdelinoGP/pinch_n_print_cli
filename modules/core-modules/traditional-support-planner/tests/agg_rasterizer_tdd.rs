@@ -698,6 +698,11 @@ fn seeded_defaults() -> ConfigView {
         "independent_support_layer_height".into(),
         ConfigValue::Bool(true),
     );
+    // Packet 05 (MX-003): the support flow's width inputs are required reads
+    // since step 2; seed every fixture view at their manifest defaults.
+    values.insert("layer_height".into(), ConfigValue::Float(0.2));
+    values.insert("nozzle_diameter".into(), ConfigValue::Float(0.4));
+    values.insert("support_line_width".into(), ConfigValue::Float(0.0));
     ConfigView::from_map(values)
 }
 
@@ -737,6 +742,11 @@ fn rasterizer_config_map(value: &str) -> HashMap<ConfigKey, ConfigValue> {
         ConfigValue::Float(2.5),
     );
     values.insert("line_width".into(), ConfigValue::Float(0.4));
+    // Packet 05 (MX-003): required-read seeds at their manifest defaults;
+    // `agg_config` overrides `support_line_width` afterwards.
+    values.insert("layer_height".into(), ConfigValue::Float(0.2));
+    values.insert("nozzle_diameter".into(), ConfigValue::Float(0.4));
+    values.insert("support_line_width".into(), ConfigValue::Float(0.0));
     values
 }
 
