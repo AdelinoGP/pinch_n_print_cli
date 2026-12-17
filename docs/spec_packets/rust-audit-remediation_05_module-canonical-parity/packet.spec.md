@@ -646,3 +646,40 @@ function names below — they are stable across revisions.
   is a third, uncensused plumbing gap in the same family. Leave it to the ticket that owns
   the width-context model; record the observation on that ticket rather than widening this
   packet.
+
+## Deviations
+
+Recorded at closure (step 10). No step changed the packet's scope, no
+`docs/DEVIATION_LOG.md` row was filed (the first open question's option (b) was not
+chosen; the two non-canonical `SupportGridParams` inputs remain `[FWD]`), and
+`test-properties.toml` is unchanged.
+
+- Steps 2, 5 and 8 — property-lane invocation (packet defect in the plan's verify
+  commands): the literal
+  `cargo test -p <crate> --features property_testing --lib -- property_tests::`
+  commands cannot pass as written, because the `proptest_*` bodies call
+  `PropertyRun::new`, which requires `PNP_PROPERTY_CONTEXT` — set only by the
+  registry-backed lane — and panic `missing_property_context` otherwise (the panic
+  message names the registry command). The affected properties were run and passed
+  through the registry lane instead: step 2's `M-SUPPORT-*` properties, step 5's
+  `M-FUZZY-REPEATABILITY` / `M-FUZZY-SPAN-PRESERVATION` / `M-FUZZY-DISPLACEMENT` at
+  `--tier routine` (VERDICT: PASS), and step 10's five closure properties at
+  `--tier extended`.
+- Step 8 — the plan-literal `cargo test -p overhang-classifier-default` stops after
+  the failing `--lib` target and never reaches `basic_tdd`; the step's three required
+  REDs were captured in one run with `--no-fail-fast` (same tests, no weakening) so
+  AC-7, AC-N4 and AC-8 all appear together.
+- Pre-existing out-of-scope failure (recorded at closure, mirroring packet
+  `rust-audit-remediation_01_ci-gate-fail-closed`, which recorded the same gate): 
+  `cargo xtask check-deviations --check` exits `2` on
+  `docs/DEVIATION_LOG.md:22: duplicate deviation ID 'DEV-209'`. Both `DEV-209` rows
+  (line 20, packet `support-generation-remediation_07_organic-tree-engine`,
+  2026-12-07; line 22, wayfinder ticket 179 export statistics, 2026-11-30) already
+  exist at this packet's base commit
+  `14fd322f9db5b098374cd1366e92d43b0b5a09ff`, and no commit of this packet touches
+  `docs/DEVIATION_LOG.md` or the checker (`git diff 14fd322f..HEAD --
+  docs/DEVIATION_LOG.md` is empty). Packet 01 left the duplicate for a separate
+  ledger cleanup; this packet does the same — renumbering either row would alter
+  another workstream's recorded deviation and its citations in
+  `docs/07_implementation_status.md`. The real-tree proof this verify line exists
+  for, `cargo xtask gen-config-docs --check`, exits `0`.
