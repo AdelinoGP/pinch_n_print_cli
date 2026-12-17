@@ -5,6 +5,12 @@
 //   lane B  = pinch_n_print_cli_3   (packets 02,10,12,14,11,15,16,17,19)
 //   landing = pinch_n_print_cli     (integration branch only; no cargo target dir)
 //
+// Model routing:
+//   Mistral 5 Flash Max (acpRegistry_mistral_vibe/mistral-5-0-flash, thinking=max)
+//     prepare, plan, implement, verify, fix, close, squash, ledger pin, land, bootstrap.
+//   Gemini 4 Neon Medium (antigravity/gemini-4-neon, thought_level=medium)
+//     cold adversarial review; fallback for non-review steps only.
+//
 // Each packet run mirrors `.agents/skills/swarm/SKILL.md`:
 //   prepare -> plan (cold packet audit) -> implement step-by-step on one thread ->
 //   workspace verify -> cold adversarial review -> fix loop -> close docs -> squash ->
@@ -21,17 +27,19 @@ const LANE_B = "D:/slicerProject/pinch_n_print_cli_3";
 const INTEGRATION = "D:/slicerProject/pinch_n_print_cli";
 const INTEGRATION_BRANCH = "rust-audit-remediation";
 
-const DEEPSEEK = {
-  instanceId: "opencode",
-  model: "ollama-cloud/deepseek-v4.1-flash:1214",
-  options: [{ id: "variant", value: "max" }],
+const MISTRAL_IMPLEMENTER = {
+  instanceId: "acpRegistry_mistral_vibe",
+  model: "mistral-5-0-flash",
+  options: [
+    { id: "mode", value: "auto-approve" },
+    { id: "thinking", value: "max" },
+  ],
 } as const;
-const CLAUDE = {
-  instanceId: "claudeAgent",
-  model: "claude-opus-5-5",
-  options: [{ id: "effort", value: "high" }],
+const GEMINI_REVIEWER = {
+  instanceId: "antigravity",
+  model: "gemini-4-neon",
+  options: [{ id: "thought_level", value: "medium" }],
 } as const;
-const CLAUDE_ALT = { instanceId: "antigravity", model: "claude-opus-5-5" } as const;
 
 const { workflow, agent, invoke, within, title, tags, stop } = T3;
 
@@ -306,7 +314,7 @@ const COMMON_RULES = [
 const packetWorkflow = workflow(
   "rust-audit-packet",
   {
-    version: 1,
+    version: 2,
     payload: PacketPayload,
     returns: PacketReport,
     resumeAfter: ["10 minutes", "30 minutes", "2 hours"],
@@ -325,7 +333,7 @@ const packetWorkflow = workflow(
     // 1. Prepare a clean packet branch off the latest integration tree.
     const prep = yield* agent.try("prepare", {
       project: input.lane,
-      model: DEEPSEEK,
+      model: MISTRAL_IMPLEMENTER,
       title: `packet ${meta.id} prepare`,
       runtimeMode: "full-access",
       timeout: "20 minutes",
@@ -369,9 +377,9 @@ const packetWorkflow = workflow(
     const baseSha = prep.value.baseSha;
 
     // 2. Plan: cold packet audit + ordered step ledger.
-    let planAttempt = yield* agent.try("plan-claude", {
+    let planAttempt = yield* agent.try("plan-mistral", {
       project: input.lane,
-      model: CLAUDE,
+      model: MISTRAL_IMPLEMENTER,
       title: `packet ${meta.id} plan`,
       runtimeMode: "full-access",
       timeout: "45 minutes",
@@ -379,21 +387,10 @@ const packetWorkflow = workflow(
       brief: plannerBrief(input, meta, dir, mode),
     });
     if (planAttempt.outcome === "failed") {
-      planAttempt = yield* agent.try("plan-claude-alt", {
+      planAttempt = yield* agent.try("plan-gemini", {
         project: input.lane,
-        model: CLAUDE_ALT,
-        title: `packet ${meta.id} plan fallback (antigravity)`,
-        runtimeMode: "full-access",
-        timeout: "45 minutes",
-        returns: PacketPlan,
-        brief: plannerBrief(input, meta, dir, mode),
-      });
-    }
-    if (planAttempt.outcome === "failed") {
-      planAttempt = yield* agent.try("plan-deepseek", {
-        project: input.lane,
-        model: DEEPSEEK,
-        title: `packet ${meta.id} plan fallback (deepseek)`,
+        model: GEMINI_REVIEWER,
+        title: `packet ${meta.id} plan fallback (gemini)`,
         runtimeMode: "full-access",
         timeout: "45 minutes",
         returns: PacketPlan,
@@ -441,7 +438,7 @@ const packetWorkflow = workflow(
         implThread === undefined
           ? yield* agent.try(`impl-${i + 1}`, {
               project: input.lane,
-              model: DEEPSEEK,
+              model: MISTRAL_IMPLEMENTER,
               title: `packet ${meta.id} impl`,
               runtimeMode: "full-access",
               timeout: stepTimeout,
@@ -480,7 +477,7 @@ const packetWorkflow = workflow(
     // 4. Workspace verification.
     let verifyAttempt = yield* agent.try("verify-initial", {
       project: input.lane,
-      model: DEEPSEEK,
+      model: MISTRAL_IMPLEMENTER,
       title: `packet ${meta.id} verify`,
       runtimeMode: "full-access",
       timeout: "4 hours",
@@ -488,10 +485,10 @@ const packetWorkflow = workflow(
       brief: verifierBrief(input, meta, plan, baseSha, "initial"),
     });
     if (verifyAttempt.outcome === "failed") {
-      verifyAttempt = yield* agent.try("verify-initial-retry", {
+      verifyAttempt = yield* agent.try("verify-initial-gemini", {
         project: input.lane,
-        model: DEEPSEEK,
-        title: `packet ${meta.id} verify fallback`,
+        model: GEMINI_REVIEWER,
+        title: `packet ${meta.id} verify fallback (gemini)`,
         runtimeMode: "full-access",
         timeout: "4 hours",
         returns: VerificationSummary,
@@ -523,37 +520,15 @@ const packetWorkflow = workflow(
 
     for (let iter = 1; iter <= maxIterations; iter++) {
       iterations = iter;
-      let reviewAttempt = yield* agent.try(`review-${iter}`, {
+      const reviewAttempt = yield* agent.try(`review-${iter}`, {
         project: input.lane,
-        model: CLAUDE,
+        model: GEMINI_REVIEWER,
         title: `packet ${meta.id} review ${iter}`,
         runtimeMode: "full-access",
         timeout: "1 hour",
         returns: PacketReviewVerdict,
         brief: reviewerBrief(input, meta, plan, dir, baseSha, verification, iter, maxIterations),
       });
-      if (reviewAttempt.outcome === "failed") {
-        reviewAttempt = yield* agent.try(`review-${iter}-claude-alt`, {
-          project: input.lane,
-          model: CLAUDE_ALT,
-          title: `packet ${meta.id} review ${iter} fallback (antigravity)`,
-          runtimeMode: "full-access",
-          timeout: "1 hour",
-          returns: PacketReviewVerdict,
-          brief: reviewerBrief(input, meta, plan, dir, baseSha, verification, iter, maxIterations),
-        });
-      }
-      if (reviewAttempt.outcome === "failed") {
-        reviewAttempt = yield* agent.try(`review-${iter}-deepseek`, {
-          project: input.lane,
-          model: DEEPSEEK,
-          title: `packet ${meta.id} review ${iter} fallback (deepseek)`,
-          runtimeMode: "full-access",
-          timeout: "1 hour",
-          returns: PacketReviewVerdict,
-          brief: reviewerBrief(input, meta, plan, dir, baseSha, verification, iter, maxIterations),
-        });
-      }
       if (reviewAttempt.outcome === "failed") {
         finalReview = {
           verdict: "BLOCKED",
@@ -580,7 +555,7 @@ const packetWorkflow = workflow(
         implThread === undefined
           ? yield* agent.try(`fix-${iter}`, {
               project: input.lane,
-              model: DEEPSEEK,
+              model: MISTRAL_IMPLEMENTER,
               title: `packet ${meta.id} fix ${iter}`,
               runtimeMode: "full-access",
               timeout: stepTimeout,
@@ -607,7 +582,7 @@ const packetWorkflow = workflow(
 
       const reVerify = yield* agent.try(`verify-${iter}`, {
         project: input.lane,
-        model: DEEPSEEK,
+        model: MISTRAL_IMPLEMENTER,
         title: `packet ${meta.id} verify ${iter}`,
         runtimeMode: "full-access",
         timeout: "4 hours",
@@ -639,7 +614,7 @@ const packetWorkflow = workflow(
     // 6. Close docs, squash checkpoints, pin the ledger row.
     let closeAttempt = yield* agent.try("close-docs", {
       project: input.lane,
-      model: DEEPSEEK,
+      model: MISTRAL_IMPLEMENTER,
       title: `packet ${meta.id} close`,
       runtimeMode: "full-access",
       timeout: "30 minutes",
@@ -647,9 +622,9 @@ const packetWorkflow = workflow(
       brief: closeBrief(input, meta, plan, dir),
     });
     if (closeAttempt.outcome === "failed") {
-      closeAttempt = yield* agent.try("close-docs-claude", {
+      closeAttempt = yield* agent.try("close-docs-gemini", {
         project: input.lane,
-        model: CLAUDE,
+        model: GEMINI_REVIEWER,
         title: `packet ${meta.id} close fallback`,
         runtimeMode: "full-access",
         timeout: "30 minutes",
@@ -678,7 +653,7 @@ const packetWorkflow = workflow(
 
     let squashAttempt = yield* agent.try("squash", {
       project: input.lane,
-      model: DEEPSEEK,
+      model: MISTRAL_IMPLEMENTER,
       title: `packet ${meta.id} squash`,
       runtimeMode: "full-access",
       timeout: "20 minutes",
@@ -686,9 +661,9 @@ const packetWorkflow = workflow(
       brief: squashBrief(input, meta, baseSha),
     });
     if (squashAttempt.outcome === "failed") {
-      squashAttempt = yield* agent.try("squash-claude", {
+      squashAttempt = yield* agent.try("squash-gemini", {
         project: input.lane,
-        model: CLAUDE,
+        model: GEMINI_REVIEWER,
         title: `packet ${meta.id} squash fallback`,
         runtimeMode: "full-access",
         timeout: "20 minutes",
@@ -719,7 +694,7 @@ const packetWorkflow = workflow(
 
     let pinAttempt = yield* agent.try("ledger-pin", {
       project: input.lane,
-      model: DEEPSEEK,
+      model: MISTRAL_IMPLEMENTER,
       title: `packet ${meta.id} ledger pin`,
       runtimeMode: "full-access",
       timeout: "20 minutes",
@@ -727,9 +702,9 @@ const packetWorkflow = workflow(
       brief: ledgerPinBrief(meta, packetCommit),
     });
     if (pinAttempt.outcome === "failed") {
-      pinAttempt = yield* agent.try("ledger-pin-claude", {
+      pinAttempt = yield* agent.try("ledger-pin-gemini", {
         project: input.lane,
-        model: CLAUDE,
+        model: GEMINI_REVIEWER,
         title: `packet ${meta.id} ledger pin fallback`,
         runtimeMode: "full-access",
         timeout: "20 minutes",
@@ -966,7 +941,7 @@ function ledgerPinBrief(meta: { id: string; slug: string }, packetCommit: string
 const landingWorkflow = workflow(
   "rust-audit-landing",
   {
-    version: 1,
+    version: 2,
     payload: LandingPayload,
     returns: LandingResult,
     resumeAfter: ["10 minutes", "30 minutes", "2 hours"],
@@ -997,9 +972,9 @@ const landingWorkflow = workflow(
         "Return LandingResult exactly; list every conflicted path in `conflicts`.",
       ].join("\n");
 
-    let attempt = yield* agent.try("land-deepseek", {
+    let attempt = yield* agent.try("land-mistral", {
       project: input.integrationPath,
-      model: DEEPSEEK,
+      model: MISTRAL_IMPLEMENTER,
       title: `land packet ${input.packetId}`,
       runtimeMode: "full-access",
       timeout: "2 hours",
@@ -1011,9 +986,9 @@ const landingWorkflow = workflow(
     const firstFailure =
       attempt.outcome === "done" ? attempt.value.notes : attempt.reason;
 
-    const retry = yield* agent.try("land-claude", {
+    const retry = yield* agent.try("land-gemini", {
       project: input.integrationPath,
-      model: CLAUDE,
+      model: GEMINI_REVIEWER,
       title: `land packet ${input.packetId} (senior)`,
       runtimeMode: "full-access",
       timeout: "2 hours",
@@ -1156,7 +1131,7 @@ function runLane(
 workflow(
   "rust-audit-program",
   {
-    version: 1,
+    version: 2,
     payload: ProgramPayload,
     returns: ProgramReport,
     resumeAfter: ["10 minutes", "30 minutes", "2 hours"],
@@ -1175,7 +1150,7 @@ workflow(
     // 0. Bootstrap: the integration checkout must already be on the integration branch.
     const boot = yield* agent.try("bootstrap", {
       project: integration,
-      model: DEEPSEEK,
+      model: MISTRAL_IMPLEMENTER,
       title: "rust-audit bootstrap",
       runtimeMode: "full-access",
       timeout: "20 minutes",
@@ -1306,7 +1281,7 @@ workflow(
     if (runFinalVerify) {
       const verifyAttempt = yield* agent.try("final-verify", {
         project: laneB,
-        model: DEEPSEEK,
+        model: MISTRAL_IMPLEMENTER,
         title: "rust-audit final verify",
         runtimeMode: "full-access",
         timeout: "6 hours",
