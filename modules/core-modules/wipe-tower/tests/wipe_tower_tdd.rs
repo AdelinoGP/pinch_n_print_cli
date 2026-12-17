@@ -305,7 +305,7 @@ fn make_extrusion_entity(
 
 /// One tool change (0 -> 1) at z 0.2 on a 20 mm wide tower with 0.4 mm lines,
 /// followed by 200 mm of incoming-tool extrusion (16 mm^3) in `role`. Returns
-/// the number of tower entities: one travel, the scan rows, one prime.
+/// the number of tower entities: one travel plus the scan rows.
 fn tower_entities_after_one_change(
     role: ExtrusionRole,
     flag: Option<&str>,
@@ -347,9 +347,12 @@ fn tower_entities_after_one_change(
         .count()
 }
 
-// The scan box is `volume / (0.4 * 0.2 * 20)` deep, i.e. `volume / 1.6` mm,
-// with rows every 0.4 mm starting 0.2 mm in: 15 mm^3 gives 23 rows, 4 mm^3
-// gives 6, 54 mm^3 gives 84. Each total below adds the travel and the prime.
+// Row form (packet 04): `cross_section = 0.4 * 0.2 * 20` mm^3 per full-width
+// row, so the scan box is `rows * 0.4` mm deep with
+// `rows = (volume / cross_section).trunc() + 1`. Measured in f32
+// (cross_section = 1.6000001): 15 mm^3 -> 9.374999 -> 10 rows, 4 mm^3 ->
+// 2.4999998 -> 3 rows, 54 mm^3 -> 33.749996 -> 34 rows. Each total below adds
+// the travel only.
 
 /// Flush-into never absorbs the minimum purge: the tool change still visits the
 /// tower with `filament_minimal_purge_on_wipe_tower` (canonical default 15).
@@ -362,14 +365,14 @@ fn flush_into_leaves_the_minimal_purge_on_the_tower() {
     ] {
         assert_eq!(
             tower_entities_after_one_change(role, Some(flag), 10.0, None),
-            25,
-            "{flag}: 16 mm^3 absorbs the 10 mm^3 purge down to the 15 mm^3 minimum"
+            11,
+            "{flag}: 16 mm^3 absorbs the 10 mm^3 purge down to the 15 mm^3 minimum -> 10 rows + travel"
         );
     }
 }
 
 /// Flush-into subtracts from the planned purge, then the minimum applies:
-/// `max(15, 70 - 16) = 54`.
+/// `max(15, 70 - 16) = 54` mm^3 -> trunc(54 / 1.6) + 1 = 34 rows + travel.
 #[test]
 fn flush_into_subtracts_before_the_minimum_applies() {
     assert_eq!(
@@ -379,36 +382,37 @@ fn flush_into_subtracts_before_the_minimum_applies() {
             70.0,
             None
         ),
-        86
+        35
     );
 }
 
 /// The minimum is per filament, indexed by the incoming tool, and a short list
 /// falls back to its first entry (canonical `ConfigOptionVector::get_at`). It
 /// applies with or without flush-into, and a zero minimum still visits the
-/// tower with a travel and a zero-length prime.
+/// tower with a travel and one zero-budget floor row
+/// (rows = trunc(0 / 1.6) + 1 = 1).
 #[test]
 fn minimal_purge_is_read_for_the_incoming_tool() {
     let infill = || ExtrusionRole::SparseInfill;
     let flush = Some("flush_into_infill");
     assert_eq!(
         tower_entities_after_one_change(infill(), flush, 10.0, Some(&[100.0, 4.0])),
-        8,
-        "tool 1 reads the second entry"
+        4,
+        "tool 1 reads the second entry: max(10 - 16, 4) = 4 mm^3 -> 3 rows + travel"
     );
     assert_eq!(
         tower_entities_after_one_change(infill(), flush, 10.0, Some(&[4.0])),
-        8,
-        "a one-entry list covers every tool"
+        4,
+        "a one-entry list covers every tool: 4 mm^3 -> 3 rows + travel"
     );
     assert_eq!(
         tower_entities_after_one_change(infill(), None, 10.0, None),
-        25,
-        "the default minimum raises a 10 mm^3 purge without flush-into"
+        11,
+        "the default minimum raises a 10 mm^3 purge without flush-into: 15 mm^3 -> 10 rows + travel"
     );
     assert_eq!(
         tower_entities_after_one_change(infill(), flush, 10.0, Some(&[0.0])),
         2,
-        "a zero minimum still visits the tower"
+        "a zero minimum still visits the tower: travel + one zero-budget floor row"
     );
 }

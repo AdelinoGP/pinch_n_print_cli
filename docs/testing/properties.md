@@ -9444,7 +9444,7 @@ Registry record: `id = "H-WIPE-TOWER"`, `package = "wipe-tower"`, `target_kind =
 `production_symbol = "wipe_tower::WipeTower::generate_purge_paths"`,
 `production_path = "modules/core-modules/wipe-tower/src/lib.rs"`,
 `features = ["wipe-tower/property_testing"]`, `requires_host_algos = false`, `requires_scad = false`,
-`generator_version = 1`, `charter = "docs/testing/properties.md#h-wipe-tower"`.
+`generator_version = 2`, `charter = "docs/testing/properties.md#h-wipe-tower"`.
 
 ### Stable property ID
 
@@ -9460,55 +9460,87 @@ from `src/lib.rs` under stacked `#[cfg(test)]` / `#[cfg(feature = "property_test
 
 ### Contract
 
-For one tool change, `generate_purge_paths(z, layer_height, layer_index, tc)` returns, in order: one
-zero-flow travel pair at `(tower_x, tower_y)`; a sequence of rectilinear scan pairs at
-`y = tower_y + line_width/2 + k*line_width` while `y < y_max`, alternating `x_min -> x_max` and
-`x_max -> x_min`, each with two points, flow `1.0` and width `line_width`; and one prime pair from
-`(tower_x, tower_y)` (flow `0.0`) to `(tower_x + min(purge_volume/(line_width*layer_height), tower_width),
-tower_y)` (flow `1.0`). Every pair carries role `WipeTower`, region `__wipe_tower__`, `region_id = 0`, an
+For one tool change, `generate_purge_paths(z, layer_height, layer_index, tc, purge_volume)` returns, in
+order: one zero-flow travel pair at `(tower_x, tower_y)`; then exactly `rows` rectilinear scan pairs at
+`y = tower_y + line_width/2 + k*line_width` for `k = 0..rows-1`, alternating `x_min -> x_max` and
+`x_max -> x_min`, each with two points, flow `1.0` and width `line_width`. There is no prime entity and
+no second extrusion source (packet `rust-audit-remediation_04_wipe-tower-purge-parity`, step 2).
+
+The volume quotient is a row count, not a millimetre extent: `cross_section = line_width *
+layer_height * tower_width` is the mm³ one full-width row carries, `row_count = purge_volume /
+cross_section` is dimensionless, `rows = trunc(row_count) + 1` (canonical `WipeTower2::get_wipe_depth`,
+`WipeTower2.cpp`: `int(...) + 1` rows, one more than `ceil` on an exact quotient), and the emitted depth
+is `depth = rows * line_width` — the **row pitch** (`line_width`) times the row count, with `y_max =
+tower_y + depth`. One tool change therefore lays down `rows * cross_section` mm³ exactly once.
+
+Every pair carries role `WipeTower`, region `__wipe_tower__`, `region_id = 0`, an
 empty chain, the argument layer index, `speed_factor = 1.0`, `tool_index = None` and `order_lock = None`.
 `cross_section = line_width * layer_height * tower_width <= 0` yields an empty vector; a zero purge volume
-with a positive cross-section yields the zero-length travel and prime pair and no scan rows. **Bed
+with a positive cross-section yields `rows = 1`: the travel pair plus exactly one full-width floor row at
+`y = tower_y + line_width/2`. **Bed
 containment is not part of this seam** (packet `## Deviations` item 2): the production `bed_shape` check
 lives in `WipeTower::run_finalization`; the property uses a convex bed only as an independent scene witness.
-Canonical `WipeTower::tool_change`/`toolchange_Wipe`/`finish_layer` has no direct equivalent; this is a PnP
-rectilinear generator, not a canonical-parity claim.
+Canonical `WipeTower2::get_wipe_depth` (`WipeTower2.cpp`) supplies the `int(...) + 1` row rounding this
+contract mirrors; canonical `WipeTower::tool_change`/`toolchange_Wipe`/`finish_layer` has no direct
+equivalent otherwise — this is a PnP rectilinear generator, not a canonical-parity claim.
 
 ### Domain
 
 `line_width` a power of two in `[1/8, 2]` mm, `tower_width` a 1/16 mm multiple, `tower_x`/`tower_y`/`z` on
 the 1/16 mm grid inside `max_abs_mm`, `layer_height` a 1/16 mm multiple (with 0.2 mm, the module default and
-off-grid, as a labelled classified control), `purge_volume` in `[0, max_purge_volume_mm3]`, a bounded
+off-grid, as a labelled inexact-cross-section control witness), `purge_volume` in `[0, max_purge_volume_mm3]`, a bounded
 `global_layer_index`, and a `ToolChange` fixture. Zero `line_width`/`tower_width`/`purge_volume`/
-`layer_height` are separate labelled zero modes. `no_shrink` pins the zero/positive, row-count class and
-bed-shape modes; sizes shrink.
+`layer_height` are separate labelled zero modes. `no_shrink` pins the zero/positive, volume-mode, row-edge
+and bed-shape modes; sizes shrink.
+
+Retired at `generator_version = 2` (packet `rust-audit-remediation_04_wipe-tower-purge-parity`): the
+strict-`<` row-boundary class — with `depth = rows * line_width` the last row always sits `line_width/2`
+below `y_max`, so no input can land a row exactly on `y_max` and no regression input exists to name the
+mode (ADR-0064 retire-if-unjustified). In its place the **integer-quotient class** — `row_count` exactly
+integral, so `rows = row_count + 1`, one more than `ceil` — is a labelled population; it is exactly the
+set of witnesses whose emitted volume lands on the closed upper bound of the volume clause below.
 
 ### Strategy
 
-Construction-first cases with a row-count ladder (zero, one, many, near-boundary), a `n_upper =
-ceil(purge_depth/line_width) + 1` exhaustion guard checked before the model iterates, and strict
-`y += line_width` progress. Non-vacuity counters cover positive cross-sections, empty cross-sections, each
-zero mode, row counts, exact/classified row counts, both bed shapes and the volume ceiling.
+Construction-first cases with a deterministic row-count ladder in `wipe_tower_controls` (floor row, one
+row, exact-integer quotients, deep stacks), an `n_upper = trunc(row_count) + 2` exhaustion guard checked
+before the model iterates, and strict `y += line_width` progress. The volume construction caps `units` so
+`row_count = units * line_width/2` stays below `max_scan_lines - 1` (one unit of margin absorbs the
+arbitrary fractional mode, whose fraction can be exactly 1, plus f32 rounding slop). Non-vacuity counters
+cover positive cross-sections, empty cross-sections, each zero mode, one-row and deep row stacks, both bed
+shapes and the volume ceiling; the integer-quotient population is reported and pinned deterministically by
+the ladder rather than by a random-population assert.
 
 ### Oracle
 
-An independent rational/geometric model: the travel/scan/prime sequence and alternating x-order from the
-documented formulas; the scan-row count from an f64 rational quotient (exact `ceil` only when the f32
-additions are exact, otherwise a classified within-one observation, never claimed exact); tower-rectangle
-containment within a derived envelope; positive scan-segment lengths; capped prime length; exact region keys;
-and independent half-plane containment against a convex rectangle or right triangle. The generator is never
+An independent model that mirrors the generator's f32 operation order (each `+`, `*` and `/` computed in
+`f64` and narrowed once, which equals the f32 operation): the travel/scan sequence and alternating x-order
+from the documented formulas; the scan-row count from the closed form `trunc(row_count) + 1`, self-checked
+against the model's own bounded walk — the two always agree on this domain (the walk margin is
+`line_width/2`, far above the f32 ulp), so the observed count must equal the closed form exactly;
+tower-rectangle containment within a derived envelope; positive scan-segment lengths; exact region keys;
+independent half-plane containment against a convex rectangle or right triangle; and the **emitted-volume
+clause**: the summed `Σ segments len * mean(width) * layer_height * flow_factor` must lie in the closed
+window `[purge_volume - tol, purge_volume + cross_section + tol]` — the volume that `rows =
+floor(purge_volume / cross_section) + 1` rows carry. The generator is never
 called to derive an expected value.
 
 ### Tolerance
 
-Exact counts/keys/roles/flows on the exact sub-domain; a derived f32 envelope for rectangle containment; a
-classified `+-1` count on non-exact/boundary witnesses (never presented as exact); no optimality or
-tessellation claim.
+Exact counts/keys/roles/flows on the whole generated domain (no ±1 class exists any more); a derived f32
+envelope for rectangle containment; `tol = 1e-3` mm³ on the emitted-volume window. The window is closed at
+both ends on purpose: the upper end is reached exactly by exact-integer quotients (`8.0 / 0.5 = 16.0` → 17
+rows → `emitted = 8.5 = 8.0 + 0.5`) and by every zero-volume witness (`purge_volume = 0` → `rows = 1` →
+`emitted = cross_section = 0 + cross_section`), so a strict `<` on it rejects correct output; the lower end
+is approached but never reached (`floor(q) + 1` rows always exceed `q` rows) and carries `tol` only because
+the oracle sums up to `max_scan_lines` f32 products. The clause is skipped only when `cross_section <= 0`
+(the zero-dimension scale modes emit nothing); `ScaleMode::ZeroVolume` keeps a positive cross-section and is
+not skipped. No optimality or tessellation claim.
 
 ### Shrinking
 
-Scan rows/volume/dimensions simplify; the zero/positive mode, the row-count class and the convex-bed mode
-survive via `no_shrink`. A real shrink/complicate probe re-validates.
+Scan rows/volume/dimensions simplify; the zero/positive mode, the volume mode, the row-edge mode and the
+convex-bed mode survive via `no_shrink`. A real shrink/complicate probe re-validates.
 
 ### Execution
 
@@ -9529,11 +9561,18 @@ file header and the evidence doc.
 
 ### Acceptance
 
-Maps to AC-11, AC-N3 and AC-N4. Passes over 64 routine and 256 extended cases with zero rejects and **no
-confirmed SUT defect**. `wipe_tower_controls` rejects a scan row outside the rectangle, an off-by-one row
-count, an over-wide prime segment, a false positive-length claim and a concave-bed containment assertion --
-each by the same checker. The concave-bed control is explicitly a test-oracle demonstration, not a
-production-rejection claim. The `wipe_tower_tdd` and `bed_bounds_tdd` baselines pass unchanged.
+Maps to AC-5 of packet `rust-audit-remediation_04_wipe-tower-purge-parity`. Passes over 64 routine and 256
+extended cases with `generator_version = 2`, zero rejects and `accepted_cases` equal to `cases`. The
+emitted-volume clause is a closed window (see Tolerance): a strict `<` upper end is rejected by the
+honest exact-quotient witness and by every zero-volume witness, and a model that predicts the pre-fix
+extent (rows derived as `purge_volume / cross_section` millimetres rather than rows) reports its volume
+outside `[purge_volume - tol, purge_volume + cross_section + tol]`. `wipe_tower_controls` rejects a scan
+row outside the rectangle, an off-by-one row count, a half-open volume window on both the exact-quotient
+witness and the zero-volume floor-row witness, an integer-quotient row count claimed without the
+canonical +1 extra row, and a concave-bed containment assertion -- each by the same checker. The
+concave-bed control is explicitly a test-oracle demonstration, not a
+production-rejection claim. The `wipe_tower_tdd`, `bed_bounds_tdd` and `finalization_live_tdd` baselines
+pass.
 ## H-SKIRT-BRIM
 
 Registry record: `id = "H-SKIRT-BRIM"`, `package = "skirt-brim"`, `target_kind = "lib"`,

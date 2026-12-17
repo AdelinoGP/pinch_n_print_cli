@@ -1,6 +1,6 @@
 ---
 packet: rust-audit-remediation_04_wipe-tower-purge-parity
-status: draft
+status: implemented
 ---
 
 # Wipe-tower purge parity: one volume per tool change, one bed-polygon policy
@@ -69,8 +69,9 @@ module source at authoring time.
 
 ## Depends on
 
-- `rust-audit-remediation_01_ci-gate-fail-closed` (`draft`): no Rust code symbol is consumed. The
-  implementation must wait until that packet lands so the gates it hardens fail closed:
+- `rust-audit-remediation_01_ci-gate-fail-closed` (`implemented` — status re-derived at planning time
+  from its `packet.spec.md` front matter and the remediation-plan ledger row 1, commit `a55a981`): no
+  Rust code symbol is consumed. That packet has landed, so the gates it hardens fail closed:
   `build-guests --check`, `--sync-locks`, `dist`, `editions`, `check-literals`,
   `check-test-quality`, `gen-config-docs --check`, `sync-agents --check` and `test --summary-from`.
   This packet's verification leans on `build-guests --check` and `gen-config-docs --check` (the
@@ -351,3 +352,48 @@ directly in the fork's working tree at `D:\slicerProject\Orca(pnp_gui)\src\libsl
   predates this packet. Decide whether to file it as its own `docs/DEVIATION_LOG.md` row during this
   packet or to leave it for a by-object-emission follow-up; either way the tower must not import
   canonical's `volume_to_length` term.
+
+## Deviations
+
+- **D-1 (planning preflight; packet docs only, no scope change):** `implementation-plan.md` Step 2
+  located the three-part-burst doc comment and its retract paragraph on `WipeTower::generate_purge_paths`.
+  Re-checked against the live tree: that doc comment sits at
+  `modules/core-modules/wipe-tower/src/lib.rs:421-443` attached to `absorbed_flush_volume` (its `fn` at
+  :444); `generate_purge_paths` (:487) carries no doc comment and enumerates the three parts as inline
+  body comments. The plan wording was corrected to name the actual location. The substance is unchanged
+  and was re-verified: the retract paragraph's citation of the nonexistent
+  `crates/slicer-runtime/src/gcode_emit.rs` is real (:428-433) and is repointed to
+  `crates/slicer-gcode/src/emit.rs` (`emit_instance`, via `retract_length_for_tool`) in the same pass,
+  together with a second stale bare `gcode_emit.rs` mention in `emits_prime_tower_role_marker`'s doc
+  comment (:1015) that the plan did not previously name.
+- **D-2 (planning preflight; ledger fact re-derived, no scope change):** the `Depends on` section froze
+  packet 01's status as `draft`. Re-derived at planning time:
+  `rust-audit-remediation_01_ci-gate-fail-closed` is `implemented` (remediation-plan ledger row 1,
+  commit `a55a98138b21681c35441ae7726d8201e6b84e7a`), so the dependency is satisfied and this packet is
+  not blocked. The label was updated in place.
+- **Preflight re-validation record (no fix needed):** both M2 self-validated census rows were re-read
+  against the live module source before locking acceptance criteria — `MR-001` (`generate_purge_paths`'s
+  `purge_depth = purge_volume / cross_section` used as a millimetre extent, then divided by `line_width`
+  a second time, plus the full-budget prime entity) and `MR-010` (`from_config`'s `raw.len() >= 6`
+  pre-guard fallback versus `run_finalization`'s propagating re-parse of the same key) — both CONFIRMED
+  exactly as described. Every cited symbol, file, test binary (`wipe_tower_tdd`, `bed_bounds_tdd`,
+  `finalization_live_tdd`, `slicer_module_binding_tdd`; the `slicer-runtime` `executor` and `contract`
+  buckets, with `finalization_live_tdd` and `integrated_parity_wipe_tower_tdd` registered in their
+  `main.rs`) and prerequisite resolves; every AC is drivable by its named test binary or property lane;
+  negative cases exist for both enforcement changes (AC-N1 off-default-bed rejection, AC-4's
+  load-bearing rejection fixture with a prove-it-fails-again done-when, AC-N2 zero cross-section). All
+  derived numbers in the ACs and plan (row counts, depths, error-message substrings, flush-into count
+  moves, the property ladder, the benchy before/after volumes) were re-derived arithmetically and match.
+  The orca-gap 54/60 history checks gate packets 14 and 18, not this packet; for the record both are
+  present in history (`git log --all --grep='packet 54'` -> `b3e95d8d`; `--grep='packet 60'` ->
+  `0a5641b0`).
+- **D-3 (landing remediation; pre-existing ledger defect, no packet scope change):** the first
+  landing attempt stopped at Step 7 because `cargo xtask check-deviations --check` exited 2 on
+  duplicate `DEV-209`. History showed wayfinder-179 claimed that ID first; the later organic-tree
+  row was renumbered to `DEV-211` in cleanup commit `47420cd8`, with its packet reference and
+  generated doc 07 updated by `cargo xtask check-deviations`. The seven packet checkpoints were
+  replayed onto that clean base; original tip `50841c67` is preserved at tag
+  `rust-audit-p04-pre-landing-20261217`. `cargo xtask check-deviations --check` now exits 0. Packet
+  16's draft `DEV-211` placeholder is not yet filed; its implementation plan explicitly re-derives the
+  ID at filing and renumbers the placeholder if another packet claimed it first. No acceptance
+  criterion, test, or generated file was weakened or hand-edited.
