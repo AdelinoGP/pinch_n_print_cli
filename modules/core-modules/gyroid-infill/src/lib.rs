@@ -455,8 +455,16 @@ impl LayerModule for GyroidInfill {
                 // `Fill::params.spacing`): thick bridges use the round-thread
                 // diameter and its spacing; flat bridges use the resolved
                 // width and `line_width_to_spacing`. `bridging_flow` takes the
-                // *base* diameter (bridge line width, or the nozzle when it is
-                // the auto sentinel) and applies the flow ratio itself.
+                // *base* diameter and applies the flow ratio itself: canonical
+                // passes `has_bridge_width ? bridge_width : nozzle_diameter`
+                // as that base — the `thread_base_width` binding below — and
+                // normalises the round thread's area against the flat bead
+                // actually emitted, which is `bridge_width`, not
+                // `thread_base_width`: the pre-ratio base can differ from the
+                // emitted bead when the bridge width is unset (nozzle base vs
+                // the line-width bead `resolve_role_width` falls back to).
+                // Matches rectilinear-infill and wave-overhangs, which already
+                // pass (thread_base_width, bridge_width).
                 let (spacing_base_mm, thread_base_width) = if thick_bridge {
                     let base_width = if region_width_context.bridge_line_width > 0.0 {
                         bridge_width
@@ -478,8 +486,8 @@ impl LayerModule for GyroidInfill {
                 let flow_factor = bridging_flow(
                     flow_ratio,
                     thick_bridge,
-                    region_width_context.nozzle_diameter,
                     thread_base_width,
+                    bridge_width,
                     layer_height,
                 );
                 let role = if is_internal_bridge {
