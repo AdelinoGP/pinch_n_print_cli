@@ -122,6 +122,26 @@ Zero rejection budgets are honest for this property because its generator is tot
 than silently consuming budget. Both bound pairs permit empty, singleton, repeated-anchor,
 missing-anchor, and reordered cases.
 
+### Packet `rust-audit-remediation_07_mesh-input-hardening` pilots (H-MESH-BOUNDARY, H-IO-3MF-LIMITS)
+
+Measured on the Windows development machine through the registry lane
+(`cargo xtask test --summary --properties --property <ID> --tier routine`), warm builds, `dev`
+profile, Proptest 1.11.0, `generator_version = 1`, features `["slicer-core/property_testing"]`
+and `["slicer-model-io/property_testing"]` respectively (both records carry
+`requires_host_algos = false`, proven by the lane run commands carrying no host-algos feature).
+
+| Pilot | property | cases | accepted_cases | accepted_test_calls | rejected_test_calls | call_counts_complete | shrink_completed | libtest wall | run token |
+|---|---|---:|---:|---:|---:|---|---|---:|---|
+| routine | `H-MESH-BOUNDARY` | 64 | 64 | 64 | 0 | true | null | 0.07s | `cd47eeb99d0bd2fa4cccc084f3dfba43` |
+| routine | `H-IO-3MF-LIMITS` | 64 | 64 | 64 | 0 | true | null | 0.47s | `362e4fcc45aa7a1b331ac4e5808683a7` |
+
+Both pilots reported `accepted_cases` equal to `cases`, `rejected_test_calls = 0`,
+`call_counts_complete = true` and `shrink_completed = null`, with runner statistics
+"successes: 64, local rejects: 0, global rejects: 0", `completion_eligible = true`,
+`outcome = "passed"`, and lane census `property_census: lane=core targets=52 status=0` (no
+`unregistered_property_test`, no `missing_property_execution`). Each pilot's charter (above)
+carries the same numbers in its Execution subheading.
+
 ### Direct-domain pilots (packet `proptest-openrscad_02_pbt-domains`)
 
 Measured on the Windows development machine on 2026-11-10, rustc 1.96.0, `dev` profile,
@@ -3354,13 +3374,90 @@ Maps to AC-3 and AC-N1. The control must reject a setback equal to the chord, a 
 
 ## H-MESH-BOUNDARY
 
-Registered in `test-properties.toml` (package `slicer-core`, target
-`property_geometry`, test `proptest_mesh_boundary_totality`, production symbol
-`slicer_core::triangle_mesh_slicer::slice_mesh_ex`). The full charter in the
-established shape — Registry record paragraph, the eleven `###` subheadings and
-the measured-profile entry — lands with this packet's docs step; until then
-this heading is the approved-matrix entry the fail-closed property census
-requires for the registered record.
+Registry record: `id = "H-MESH-BOUNDARY"`, `package = "slicer-core"`, `target_kind = "test"`,
+`target_name = "property_geometry"`, `test_name = "proptest_mesh_boundary_totality"`,
+`production_symbol = "slicer_core::triangle_mesh_slicer::slice_mesh_ex"`,
+`production_path = "crates/slicer-core/src/triangle_mesh_slicer.rs"`,
+`features = ["slicer-core/property_testing"]`, `requires_host_algos = false`,
+`requires_scad = false`, `generator_version = 1`,
+`charter = "docs/testing/properties.md#h-mesh-boundary"`.
+
+### Stable property ID
+
+`H-MESH-BOUNDARY` — totality of `slice_mesh_ex` over arbitrary index tables and plane vectors, and
+the exact accept/reject predicate of `slicer_ir::validate_mesh`, judged by an independent
+three-clause oracle. Registered by packet `rust-audit-remediation_07_mesh-input-hardening` (AC-9).
+
+### Owner
+
+Package `slicer-core`; standalone target `property_geometry`, body
+`property_geometry_common::mesh_boundary::run_property` in
+`crates/slicer-core/tests/property_geometry_common/mesh_boundary.rs`. Production surfaces
+`slicer_core::triangle_mesh_slicer::slice_mesh_ex` and `slicer_ir::validate_mesh`
+(`crates/slicer-ir/src/validation.rs`).
+
+### Contract
+
+`slice_mesh_ex` returns exactly `zs.len()` layers for every drawn `(mesh, zs)` and never panics,
+whatever the index table and plane vector contain. `validate_mesh` returns `Ok` if and only if the
+index table is a triangle multiple, every index is inside the vertex table, and every vertex is
+finite — three clauses, in that order, each with its own `MeshValidationError` variant. A mesh whose
+every vertex is non-finite yields no geometry at any plane.
+
+### Domain
+
+Profiles carry `max_indices = 32`, `max_planes = 6` and `max_coord_mm = 8` in both tiers. Index
+tables are arbitrary `u32` values, deliberately not masked into range, so the out-of-range branch is
+genuinely exercised; plane vectors mix finite, duplicate, descending, signed-zero, `NaN` and
+`±INFINITY` entries; vertex coordinates mix finite and non-finite values.
+
+### Strategy
+
+One generator of `(vertices, indices, zs)` with a weighted `prop_oneof!` over valid tables (every
+clause holds by construction), hostile tables (out-of-range indices, trailing partial triples,
+non-finite vertices) and all-non-finite meshes. Deterministic witnesses pin the exact variants — a
+len-7 table, an index exactly one past the vertex table, a `NaN` at vertex ordinal 2 — plus the
+empty conventions and the all-`NaN` no-geometry case.
+
+### Oracle
+
+Wholly independent of the SUT: the expected `validate_mesh` verdict is the three-clause predicate
+computed directly from the drawn table, and the expected layer count is `zs.len()`. The checker
+asserts the iff in both directions and that an all-non-finite mesh emits no geometry at any plane.
+No production validator or slicer call participates in forming the expectation.
+
+### Tolerance
+
+None — layer counts are exact integers and the verdict is a boolean. Geometry content is not
+compared; totality and the verdict predicate are the contract.
+
+### Shrinking
+
+Index tables, plane vectors and coordinates shrink within their ranges; the deterministic witnesses
+are fixed and cannot be shrunk away. `shrink_completed` is reported `null` (proptest 1.11 cannot
+report whether minimization finished).
+
+### Execution
+
+Both tiers run `in_process`, chacha, `timeout_ms = 0`, zero rejection budgets, features
+`["slicer-core/property_testing"]` only — `requires_host_algos = false` is proven by the lane run,
+whose command carries no host-algos feature. The routine pilot recorded 64 accepted cases, 64
+accepted test calls, 0 rejected test calls, `call_counts_complete = true`, `shrink_completed = null`,
+libtest wall 0.07s (run token `cd47eeb99d0bd2fa4cccc084f3dfba43`), with census
+`property_census: lane=core targets=52 status=0`.
+
+### Failure record
+
+A failing case is written by the harness under the run's artifact directory with the full
+`PNP_PROPERTY_CONTEXT`; the deterministic witnesses name the exact variant each hostile shape must
+produce, so a regression names the broken clause rather than a bare mismatch.
+
+### Acceptance
+
+Maps to AC-9 and pins the AC-1..AC-N3 validator contract at property scale. The deterministic
+witnesses exercise both directions of the iff (accept and each reject variant) on every run, the
+generator's weighted branches exercise valid and hostile tables through `run.check`, and the lane
+census must report no `unregistered_property_test` and no `missing_property_execution`.
 
 ## H-MESH-SLICE
 
@@ -3391,8 +3488,12 @@ A box interior cross-section is the rectangle `[x0,x0+w] × [y0,y0+d]`; a prism 
 the XY triangle `(x0,y0), (x0+w,y0), (x0,y0+d)` extruded over `z0..=z0+h`. A plane exactly at the
 bottom is empty (horizontal facets are ignored) and a plane exactly at the top yields the full
 section (upper-edge ownership). Empty `zs` returns an empty layer vector; an empty mesh yields one
-empty layer per plane. Unsorted or duplicate planes, invalid indices and open meshes are outside any
-rejection contract and are never fed.
+empty layer per plane. Duplicate and descending planes and open meshes stay legal, a triangle whose
+indices are not all in range is skipped, and `slice_mesh_ex` stays total, returning exactly
+`zs.len()` layers either way. `sort_slice_planes` is all-or-nothing and rejects any plane list containing a non-finite plane
+with `SlicePlaneError::NonFinitePlane { index, z_mm }` naming the caller's index, and an `Err`
+returns no plane vector at all. It returns finite lists in ascending order with duplicates preserved;
+a descending list is normalized, not rejected.
 
 ### Domain
 
@@ -3570,6 +3671,8 @@ carrying `(a→b)` joins face B carrying `(b→a)`. Vertex-only contact does not
 traversed in the same direction does not join. Components are seeded in ascending first-face order,
 each component's faces appear in ascending original face index, and every component is emitted,
 including a single-triangle fragment. Every input face appears in exactly one output component.
+A malformed face is not an error: a face whose three indices are not all inside the vertex table is skipped
+rather than indexed, so it neither panics the partition nor silently joins a component.
 
 ### Domain
 
@@ -3626,7 +3729,9 @@ extra/missing face.
 Maps to AC-6 and AC-N1. The oracle asserts the **oriented face partition** only: per-component vertex
 compaction and unreferenced-vertex dropping are production implementation choices, not claimed
 contract, so no vertex-array or `concat(split(m)) == m` identity is asserted. No repair or decimation
-geometry-preservation claim is made, and no malformed-index error contract exists.
+geometry-preservation claim is made. Malformed indices are handled by the skip contract stated in
+Contract above — `split_connected_components` has no error channel and stays total — so no
+malformed-index error contract is claimed either way.
 
 ## H-BOOL-SCAD
 
@@ -9511,13 +9616,93 @@ stale box to be refreshed. The named regressions
 
 ## H-IO-3MF-LIMITS
 
-Registered in `test-properties.toml` (package `slicer-model-io`, target
-`property_io`, test `proptest_three_mf_member_limits`, production symbol
-`slicer_model_io::load_model_with_options`). The full charter in the
-established shape — Registry record paragraph, the eleven `###` subheadings and
-the measured-profile entry — lands with this packet's docs step; until then
-this heading is the approved-matrix entry the fail-closed property census
-requires for the registered record.
+Registry record: `id = "H-IO-3MF-LIMITS"`, `package = "slicer-model-io"`, `target_kind = "test"`,
+`target_name = "property_io"`, `test_name = "proptest_three_mf_member_limits"`,
+`production_symbol = "slicer_model_io::load_model_with_options"`,
+`production_path = "crates/slicer-model-io/src/loader.rs"`,
+`features = ["slicer-model-io/property_testing"]`, `requires_host_algos = false`,
+`requires_scad = false`, `generator_version = 1`,
+`charter = "docs/testing/properties.md#h-io-3mf-limits"`.
+
+### Stable property ID
+
+`H-IO-3MF-LIMITS` — the 3MF archive byte caps of `load_model_with_options` over drawn member sizes
+and drawn caps, judged by a pure arithmetic oracle. Registered by packet
+`rust-audit-remediation_07_mesh-input-hardening` (AC-10).
+
+### Owner
+
+Package `slicer-model-io`; standalone target `property_io`, body in-file in
+`crates/slicer-model-io/tests/property_io.rs` (that target has no aggregator module). Production
+surface `slicer_model_io::load_model_with_options` with `ModelLoadLimits` /
+`ModelLoadOptions` (`crates/slicer-model-io/src/limits.rs`).
+
+### Contract
+
+Acceptance is exactly: every member's uncompressed size is at most `max_3mf_member_bytes` and the
+sum of all member sizes is at most `max_3mf_total_bytes`. A member one byte over the cap is always
+rejected with `ModelLoadError::ThreeMfMemberTooLarge`; `0` and `usize::MAX` caps are rejected as
+`InvalidLoadOptions` before format detection and are never drawn.
+
+### Domain
+
+Profiles carry `max_member_bytes = 4096`, `max_members = 3` and `max_cap = 2048` in both tiers.
+Every archive member is the same minimal valid model document padded with a trailing XML comment to
+a drawn uncompressed size; `members[0]` is always `3D/3dmodel.model` and further members are
+unreferenced `3D/Objects/partN.model` files, which `load_3mf` reads through the capped reader (their
+bytes count) but never parses (no `p:path` references them). Every document parses to exactly one
+valid object and the sidecar member is absent, so the only reachable load failure is a cap
+violation; caps are drawn inside `1..=max_cap`.
+
+### Strategy
+
+A weighted `prop_oneof!` over five branches: accept-biased (one small member under caps raised to
+cover it), reject-biased (one cap pinned to a single byte), uniform, member-boundary (members
+snapped to exactly the member cap and one byte over it, total cap at the sum) and total-boundary
+(members snapped under the member cap, total cap snapped to exactly the sum, one under, one over).
+All shaping is deterministic `prop_map` post-processing of independently drawn values — no
+`prop_filter` anywhere, so the zero rejection budgets hold — and the boundary pair (exactly at the
+cap, one byte over) is generator coverage, not a hand-written case.
+
+### Oracle
+
+Pure arithmetic over the drawn case, never consulting the reader: accept iff every member size is at
+most the member cap and the sum of all sizes is at most the total cap. This is exact for the domain
+because `load_3mf` reads members in archive order against a running remaining total that starts at
+the total cap and every size is strictly positive, so all reads succeed iff both clauses hold. The
+reject direction additionally asserts the error is `ThreeMfMemberTooLarge`, the only failure mode
+reachable in this domain.
+
+### Tolerance
+
+None — sizes and caps are exact integers and the verdict is a boolean.
+
+### Shrinking
+
+Raw draws shrink within their ranges and the deterministic branch shaping keeps every shrunk case
+admissible and inside the registry bounds. `shrink_completed` is reported `null`.
+
+### Execution
+
+Both tiers run `in_process`, chacha, `timeout_ms = 0`, zero rejection budgets, features
+`["slicer-model-io/property_testing"]` only — `requires_host_algos = false` is proven by the lane
+run, whose command carries no host-algos feature. The routine pilot recorded 64 accepted cases, 64
+accepted test calls, 0 rejected test calls, `call_counts_complete = true`, `shrink_completed = null`,
+libtest wall 0.47s (run token `362e4fcc45aa7a1b331ac4e5808683a7`), with census
+`property_census: lane=core targets=52 status=0`.
+
+### Failure record
+
+A failing case is written by the harness under the run's artifact directory with the full
+`PNP_PROPERTY_CONTEXT`; the checker's message names the drawn sizes, both caps and the oracle
+verdict, so a regression names the broken clause (member cap, total cap, or a non-cap failure).
+
+### Acceptance
+
+Maps to AC-10. The run asserts at least one accepting and at least one rejecting archive executed
+through the property (run-level `Cell` counters checked after `run.check`), so both directions of
+the iff are exercised, and the lane census must report no `unregistered_property_test` and no
+`missing_property_execution`.
 
 ## H-WIPE-TOWER
 

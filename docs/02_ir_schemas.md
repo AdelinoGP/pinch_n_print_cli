@@ -124,6 +124,38 @@ build volume; `ObjectMesh` carries mesh, transform, object config, modifier
 volumes, optional paint data, and the cached world-space Z extent. Paint layers
 remain parallel to the mesh triangles, with `None` meaning unpainted.
 
+### Loader validation contract (packet `rust-audit-remediation_07_mesh-input-hardening`)
+
+`IndexedTriangleSet` keeps its plain-struct contract — both serde derives, `Default`, the field
+order and the field names are unchanged, and the literal `IndexedTriangleSet { vertices, indices }`
+still constructs — so validation is opt-in: `IndexedTriangleSet::try_new` and
+`IndexedTriangleSet::validate` (`crates/slicer-ir/src/slice_ir.rs`) both delegate to
+`slicer_ir::validate_mesh` (`crates/slicer-ir/src/validation.rs`), the single owner. The validator
+rejects a mesh whose index table is not a triangle multiple
+(`MeshValidationError::IndexCountNotTriangleMultiple { len }`), rejects any index outside the
+vertex table (`IndexOutOfRange { triangle, index, vertex_count }`), and rejects any vertex with a
+non-finite coordinate (`NonFiniteVertex { index }`), in that order; an empty set is valid.
+
+**The loader rejects; the slicer skips.** Every `slicer-model-io` loader gates the set it produces
+through the validator before it becomes an `ObjectMesh`: an invalid mesh aborts the load as
+`ModelLoadError::Mesh(MeshValidationError)`, and the loader never drops the offending face, because
+`FacetPaintData.layers` is positionally aligned with facets. The slicer side stays total instead:
+`slicer_core::slice_mesh_ex` and `slicer_helpers::split_connected_components` skip a triangle whose
+indices are not all in range, and `slice_mesh_ex` returns exactly `zs.len()` layers either way.
+
+3MF archive reads are bounded by `slicer_model_io::ModelLoadLimits`
+(`crates/slicer-model-io/src/limits.rs`), carried by `ModelLoadOptions` into
+`load_model_with_options`: `max_3mf_member_bytes` defaults to 512 MiB per member and
+`max_3mf_total_bytes` to 1 GiB accumulated per load, both in uncompressed bytes, and `0` and
+`usize::MAX` are not "unlimited" (`ModelLoadError::InvalidLoadOptions`, checked before format
+detection). Exceeding a cap is `ModelLoadError::ThreeMfMemberTooLarge { member, byte_len, limit }`;
+the sidecar, project-settings, project-classification and layer-range reads enforce the same caps
+through crate-private `*_with_limits` seams.
+
+No `MeshIR` field is added, removed or retyped by this contract, so
+`CURRENT_MESH_IR_SCHEMA_VERSION` is unchanged and no WIT world changes; `try_new`, `validate`,
+`MeshValidationError`, `sort_slice_planes` and `SlicePlaneError` are host-only Rust surface.
+
 ### ObjectId derivation (reproducibility contract)
 
 `ObjectId` is minted **only** by `path_object_id` in
