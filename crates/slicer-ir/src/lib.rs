@@ -20,6 +20,8 @@ pub mod entity_id;
 pub mod feedrate;
 /// IMEX / iXex multi-gantry parallel printing (ticket 09, P1.0–P1.3).
 pub mod imex;
+/// Layer-row index ownership: identity lookup and the synthetic-insert shift (packet 11).
+pub mod layer_index;
 pub mod paint_policy;
 pub mod polygon_predicate;
 pub mod prepared_regions;
@@ -37,6 +39,7 @@ pub use config_schema::{ConfigFieldEntry, ConfigSchema, VectorScope};
 pub use entity_id::LayerEntityIdGen;
 pub use feedrate::FeedrateConfig;
 pub use imex::{ImexConfig, ImexError, ImexMode, ImexPlan, ImexRole, ImexToolLayout};
+pub use layer_index::{find_slice, find_slice_mut, renumber_rows_for_insert, LayerRowIndexError};
 pub use polygon_predicate::{point_in_contour_winding, point_in_polygon_winding};
 pub use prepared_regions::PreparedRegionData;
 pub use region_id::{
