@@ -61,14 +61,74 @@ enum VertexPlaneRelation {
     Above,
 }
 
+/// Errors returned by [`sort_slice_planes`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SlicePlaneError {
+    /// A plane value is not finite (`NaN` or infinite).
+    NonFinitePlane {
+        /// The caller's index of the offending plane in the input slice.
+        index: usize,
+        /// The offending plane value, in millimeters.
+        z_mm: f32,
+    },
+}
+
+impl std::fmt::Display for SlicePlaneError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NonFinitePlane { index, z_mm } => {
+                write!(f, "slice plane at index {index} is not finite: {z_mm} mm")
+            }
+        }
+    }
+}
+
+impl std::error::Error for SlicePlaneError {}
+
+/// Sorts a slice-plane list ascending, preserving duplicates, or rejects the
+/// whole list.
+///
+/// All-or-nothing: on the first non-finite plane this returns
+/// `Err(SlicePlaneError::NonFinitePlane { index, z_mm })` naming the caller's
+/// index — checked before any sorting, so the index is the caller's, not a
+/// post-sort position — and returns no vector at all for that call. A rejected
+/// list is never filtered down to its finite entries. A descending input is
+/// normalized, not rejected. Finite inputs come back sorted ascending by
+/// `f32::total_cmp` with duplicates preserved (a `-0.0`/`0.0` pair keeps both,
+/// ordered `-0.0` first).
+///
+/// This is how a caller establishes the ascending-and-finite precondition
+/// [`slice_mesh_ex`] documents for its `zs` argument.
+pub fn sort_slice_planes(zs: &[f32]) -> Result<Vec<f32>, SlicePlaneError> {
+    for (index, &z) in zs.iter().enumerate() {
+        if !z.is_finite() {
+            return Err(SlicePlaneError::NonFinitePlane { index, z_mm: z });
+        }
+    }
+    let mut sorted = zs.to_vec();
+    sorted.sort_unstable_by(f32::total_cmp);
+    Ok(sorted)
+}
+
 /// Converts a 3D triangle mesh into 2D ExPolygon layers at specified Z heights.
+///
+/// # Precondition and totality
+///
+/// `zs` is expected to be ascending and finite — the precondition
+/// [`sort_slice_planes`] establishes; call it to prove the precondition.
+/// The function is total regardless: it returns exactly `zs.len()` layers for
+/// any plane vector and any index table. Out-of-range indices, trailing
+/// partial index triples and triangles with a non-finite vertex coordinate are
+/// skipped, and non-finite or unsorted planes yield deterministic but
+/// unspecified layer contents rather than a panic, so a malformed mesh or
+/// plane list never panics inside the slicer.
 ///
 /// # Arguments
 /// * `mesh` - The input triangle mesh (vertices and indices)
 /// * `zs` - List of Z heights to slice at (in millimeters)
 ///
 /// # Returns
-/// A vector of layers, where each layer is a vector of ExPolygons
+/// A vector of exactly `zs.len()` layers, where each layer is a vector of ExPolygons
 pub fn slice_mesh_ex(mesh: &IndexedTriangleSet, zs: &[f32]) -> Vec<Vec<ExPolygon>> {
     if zs.is_empty() || mesh.vertices.is_empty() || mesh.indices.is_empty() {
         return vec![vec![]; zs.len()];
@@ -148,6 +208,9 @@ fn slice_make_lines_for_indices(
 
     // Iterate over all triangles
     for chunk in indices.chunks(3) {
+        // A trailing partial triple is skipped: IndexedTriangleSet::try_new
+        // rejects such a table at the load boundary, and the slicer stays
+        // total by skipping it here — the loader rejects, the slicer skips.
         if chunk.len() < 3 {
             continue;
         }
@@ -156,10 +219,28 @@ fn slice_make_lines_for_indices(
         let idx1 = chunk[1] as usize;
         let idx2 = chunk[2] as usize;
 
-        // Get triangle vertices
-        let v0 = &vertices[idx0];
-        let v1 = &vertices[idx1];
-        let v2 = &vertices[idx2];
+        // Resolve the indices through get(): a triangle whose three indices
+        // are not all inside the vertex table is skipped instead of panicking
+        // (the loader rejects such tables via IndexedTriangleSet::try_new; the
+        // slicer skips). The guard depends on `vertices` only, never on chunk
+        // position, so slice_mesh_ex_parallel's chunking stays bit-for-bit
+        // identical to the serial path.
+        let (Some(v0), Some(v1), Some(v2)) =
+            (vertices.get(idx0), vertices.get(idx1), vertices.get(idx2))
+        else {
+            continue;
+        };
+
+        // Skip a triangle with any non-finite coordinate before the plane
+        // loop: f32::min/f32::max would propagate a NaN z into the plane
+        // search, and Point2::from_mm's narrowing cast would turn a NaN or
+        // infinite x/y into ring vertices at the origin or the grid ends.
+        if [v0, v1, v2]
+            .iter()
+            .any(|v| !v.x.is_finite() || !v.y.is_finite() || !v.z.is_finite())
+        {
+            continue;
+        }
 
         // Find min and max Z of the triangle
         let min_z = v0.z.min(v1.z).min(v2.z);
@@ -170,12 +251,16 @@ fn slice_make_lines_for_indices(
             continue;
         }
 
-        // Find which layers this triangle intersects
-        let min_layer_idx = match zs.binary_search_by(|z| z.partial_cmp(&min_z).unwrap()) {
+        // Find which layers this triangle intersects. total_cmp is total over
+        // f32, so a NaN plane can no longer panic the search; on a
+        // precondition-violating (unsorted or non-finite) zs the resulting
+        // layer range is deterministic but unspecified — sort_slice_planes is
+        // the precondition's owner.
+        let min_layer_idx = match zs.binary_search_by(|z| z.total_cmp(&min_z)) {
             Ok(idx) => idx,
             Err(idx) => idx,
         };
-        let max_layer_idx = match zs.binary_search_by(|z| z.partial_cmp(&max_z).unwrap()) {
+        let max_layer_idx = match zs.binary_search_by(|z| z.total_cmp(&max_z)) {
             Ok(idx) => idx,
             Err(idx) => idx.min(zs.len() - 1),
         };
