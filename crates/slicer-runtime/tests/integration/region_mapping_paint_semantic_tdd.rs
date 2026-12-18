@@ -198,10 +198,7 @@ fn region_overlap_applies_override() {
     ]);
 
     let mut paint_semantic_configs: BTreeMap<PaintSemantic, ResolvedConfig> = BTreeMap::new();
-    paint_semantic_configs.insert(
-        PaintSemantic::Custom("fuzzy_skin".to_string()),
-        fuzzy_config,
-    );
+    paint_semantic_configs.insert(PaintSemantic::FuzzySkin, fuzzy_config);
 
     let plan = empty_execution_plan();
     let si = plan_stage_invocations(&plan);
@@ -222,11 +219,7 @@ fn region_overlap_applies_override() {
         },
     );
 
-    let object = object_with_paint(
-        "obj-a",
-        PaintSemantic::Custom("fuzzy_skin".to_string()),
-        PaintValue::Flag(true),
-    );
+    let object = object_with_paint("obj-a", PaintSemantic::FuzzySkin, PaintValue::Flag(true));
     let objects = vec![object];
 
     let rm = execute_region_mapping_inner(
@@ -254,8 +247,7 @@ fn region_overlap_applies_override() {
         .get(&fuzzy_key)
         .expect("entry for obj-a layer 5 with fuzzy_skin variant chain must exist");
     assert!(
-        rp.paint_overrides
-            .contains_key(&PaintSemantic::Custom("fuzzy_skin".to_string())),
+        rp.paint_overrides.contains_key(&PaintSemantic::FuzzySkin),
         "paint_overrides must contain fuzzy_skin"
     );
     assert_eq!(

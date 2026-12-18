@@ -111,3 +111,51 @@ fn from_builtin_key_accepts_only_the_registry_spelling() {
         );
     }
 }
+
+#[test]
+fn serde_decode_rejects_a_builtin_key_collision() {
+    // AC-N2: a colliding `Custom` name fails to decode instead of aliasing
+    // the built-in, for every built-in registry key.
+    for (key, _) in EXPECTED_BUILTIN_KEYS {
+        let json = format!(r#"{{"Custom":"{key}"}}"#);
+        let err = serde_json::from_str::<PaintSemantic>(&json)
+            .expect_err("a colliding Custom name must not decode");
+        assert!(
+            err.to_string().contains(key),
+            "decode error for {json} must name the collision: {err}"
+        );
+    }
+
+    // AC-N2: a community name still decodes to `Custom` verbatim.
+    let decoded = serde_json::from_str::<PaintSemantic>(r#"{"Custom":"seam_enforcer"}"#)
+        .expect("a community name must decode");
+    assert_eq!(decoded, PaintSemantic::Custom("seam_enforcer".to_string()));
+
+    // AC-N2: serialize-then-decode of a hand-built colliding `Custom`
+    // round-trips to Err, not to the built-in it aliases. `Serialize` is
+    // unchanged, and the hand-built value is never formatted through `key()`.
+    let serialized = serde_json::to_value(PaintSemantic::Custom("material".to_string()))
+        .expect("Serialize still emits the derived shape");
+    let err = serde_json::from_value::<PaintSemantic>(serialized)
+        .expect_err("re-decoding a colliding Custom must fail, not alias Material");
+    assert!(
+        err.to_string().contains("material"),
+        "round-trip decode error must name the collision: {err}"
+    );
+
+    // The manual `Deserialize` must not disturb the built-in unit variants:
+    // each still decodes from its derived wire spelling.
+    for (json, variant) in [
+        (r#""Material""#, PaintSemantic::Material),
+        (r#""FuzzySkin""#, PaintSemantic::FuzzySkin),
+        (r#""SupportEnforcer""#, PaintSemantic::SupportEnforcer),
+        (r#""SupportBlocker""#, PaintSemantic::SupportBlocker),
+    ] {
+        let decoded = serde_json::from_str::<PaintSemantic>(json)
+            .unwrap_or_else(|e| panic!("built-in {json} must still decode: {e}"));
+        assert_eq!(
+            decoded, variant,
+            "built-in decode must be unchanged for {json}"
+        );
+    }
+}

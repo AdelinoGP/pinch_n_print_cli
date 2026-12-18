@@ -16,6 +16,8 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Deserializer};
+
 use crate::slice_ir::{PaintSemantic, PaintValue};
 
 /// Canonical snake_case key for every built-in `PaintSemantic`, in declaration
@@ -101,6 +103,44 @@ impl fmt::Display for CustomSemanticError {
 }
 
 impl std::error::Error for CustomSemanticError {}
+
+/// Serde mirror of [`PaintSemantic`] used only by the manual [`Deserialize`]
+/// impl below. Variant names and order are identical to `PaintSemantic`, so
+/// the wire format is unchanged; [`TryFrom`] then routes the `Custom` arm
+/// through [`PaintSemantic::custom`], so a decoded name that collides with a
+/// built-in registry key is rejected instead of aliasing the built-in.
+#[derive(Deserialize)]
+enum PaintSemanticRepr {
+    Material,
+    FuzzySkin,
+    SupportEnforcer,
+    SupportBlocker,
+    Custom(String),
+}
+
+impl TryFrom<PaintSemanticRepr> for PaintSemantic {
+    type Error = CustomSemanticError;
+
+    fn try_from(repr: PaintSemanticRepr) -> Result<Self, Self::Error> {
+        match repr {
+            PaintSemanticRepr::Material => Ok(PaintSemantic::Material),
+            PaintSemanticRepr::FuzzySkin => Ok(PaintSemantic::FuzzySkin),
+            PaintSemanticRepr::SupportEnforcer => Ok(PaintSemantic::SupportEnforcer),
+            PaintSemanticRepr::SupportBlocker => Ok(PaintSemantic::SupportBlocker),
+            PaintSemanticRepr::Custom(name) => PaintSemantic::custom(name),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PaintSemantic {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let repr = PaintSemanticRepr::deserialize(deserializer)?;
+        PaintSemantic::try_from(repr).map_err(serde::de::Error::custom)
+    }
+}
 
 /// Host-to-guest degradation: `PaintValue::Custom` has no WIT counterpart and
 /// becomes `ToolIndex(0)`. The single owner of the rule for both legs; every
