@@ -23,6 +23,9 @@ pub mod imex;
 /// Layer-row index ownership: identity lookup and the synthetic-insert shift (packet 11).
 pub mod layer_index;
 pub mod paint_policy;
+/// Canonical `PaintSemantic` key registry and paint-value wire normalization
+/// (packet 14, paint-semantic-ssot).
+pub mod paint_wire;
 pub mod polygon_predicate;
 pub mod prepared_regions;
 /// Region-id namespace ownership: strides, encodes, and decodes (packet 10).
@@ -40,6 +43,7 @@ pub use entity_id::LayerEntityIdGen;
 pub use feedrate::FeedrateConfig;
 pub use imex::{ImexConfig, ImexError, ImexMode, ImexPlan, ImexRole, ImexToolLayout};
 pub use layer_index::{find_slice, find_slice_mut, renumber_rows_for_insert, LayerRowIndexError};
+pub use paint_wire::{degrade_paint_value, CustomSemanticError, BUILTIN_PAINT_SEMANTIC_KEYS};
 pub use polygon_predicate::{point_in_contour_winding, point_in_polygon_winding};
 pub use prepared_regions::PreparedRegionData;
 pub use region_id::{

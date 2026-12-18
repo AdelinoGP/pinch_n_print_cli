@@ -157,3 +157,10 @@ Because the variant stays public, a hand-written `PaintSemantic::Custom("materia
 ## Open questions
 
 None.
+
+## Deviations
+
+Recorded during planner preflight sanity-check against the live tree (branch `pkt/14-paint-semantic-ssot`):
+
+1. **`implementation-plan.md` Step 3 — `region_mapping.rs` call-site count corrected from two to three.** The plan said "the two call sites use `semantic.key()`" for the private `paint_semantic_namespace_key` being deleted. The live tree has three call sites: the per-layer `facet_values` loop, the per-stroke `strokes` loop, and the `execute_region_mapping_inner` paint_overrides `configured` projection (the exact function AC-6 pins). A worker following "two" would have left the third site unmigrated. Fixed in the plan; no scope change — all three sites were always in scope via AC-6.
+2. **`implementation-plan.md` Step 3 — `mod.rs` "today" line pins re-based.** The three `compose_variants::semantic_name` call-site pins read 861/942/956; the live tree has them at 728/809/823 (the `paint.layers.retain` declared-axis filter, the parent axis-order projection, and the per-region `by_value` join — descriptions unchanged and verified against disk). Line pins are navigation hints per AGENTS.md §In-Tree Citation Style; re-based to reduce worker search friction. No scope change.
