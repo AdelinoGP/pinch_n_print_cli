@@ -308,11 +308,8 @@ fn record_region(out: &mut Observations, path: &str, region: &PreparationRegion)
     out.line(format!("{path}.annotations count={}", annotations.len()));
     for (semantic, polygons) in annotations {
         let semantic = match semantic {
-            PaintSemantic::Material => "material".into(),
-            PaintSemantic::FuzzySkin => "fuzzy_skin".into(),
-            PaintSemantic::SupportEnforcer => "support_enforcer".into(),
-            PaintSemantic::SupportBlocker => "support_blocker".into(),
             PaintSemantic::Custom(name) => format!("custom({name:?})"),
+            builtin => builtin.key().to_owned(),
         };
         out.line(format!(
             "{path}.annotations semantic={semantic} polygons={}",

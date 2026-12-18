@@ -2334,20 +2334,6 @@ fn run_postpass_taps(
     ))
 }
 
-/// Canonical stable string name for a [`slicer_ir::PaintSemantic`], mirroring
-/// `slicer_core`'s `compose_variants::semantic_name`. Used only for JSON
-/// serialization of `segment_annotations` map keys in
-/// [`capture_ir_to_json`].
-fn paint_semantic_name(semantic: &slicer_ir::PaintSemantic) -> String {
-    match semantic {
-        slicer_ir::PaintSemantic::Material => "material".to_owned(),
-        slicer_ir::PaintSemantic::FuzzySkin => "fuzzy_skin".to_owned(),
-        slicer_ir::PaintSemantic::SupportEnforcer => "support_enforcer".to_owned(),
-        slicer_ir::PaintSemantic::SupportBlocker => "support_blocker".to_owned(),
-        slicer_ir::PaintSemantic::Custom(name) => name.clone(),
-    }
-}
-
 /// Serialize a [`slicer_runtime::CapturedIr`] to a JSON value, or `None` on
 /// serialization failure.
 ///
@@ -2364,7 +2350,7 @@ fn paint_semantic_name(semantic: &slicer_ir::PaintSemantic) -> String {
 /// carry an empty `segment_annotations` map.
 ///
 /// The `Slice` variant is therefore rebuilt with `segment_annotations` keys
-/// normalized to their canonical string names via [`paint_semantic_name`]
+/// normalized to their canonical string names via [`slicer_ir::PaintSemantic::key`]
 /// (the same mapping the rest of the codebase uses to name variants); every
 /// other `CapturedIr` variant serializes through its derived `Serialize`
 /// unchanged. The field list mirrors `SlicedRegion`/`SliceIR` in
@@ -2404,7 +2390,7 @@ fn capture_ir_to_json(ir: &slicer_runtime::CapturedIr) -> Option<serde_json::Val
         let mut annotations = serde_json::Map::new();
         for (semantic, per_layer) in &region.segment_annotations {
             annotations.insert(
-                paint_semantic_name(semantic),
+                semantic.key().to_owned(),
                 serde_json::to_value(per_layer).ok()?,
             );
         }

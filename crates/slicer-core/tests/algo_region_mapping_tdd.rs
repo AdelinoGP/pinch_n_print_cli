@@ -72,17 +72,11 @@ fn empty_aggregated() -> BTreeMap<String, AggregatedRegionSplitEntry> {
 
 /// Convert a canonical semantic name into the matching `PaintSemantic` variant.
 ///
-/// Mirrors the kernel's `paint_semantic_namespace_key`: `material`,
-/// `fuzzy_skin`, `support_enforcer`, `support_blocker` map to their built-in
-/// variants; everything else becomes `PaintSemantic::Custom(name)`.
+/// Delegates to the registry owner `PaintSemantic::from_builtin_key`: the four
+/// built-in keys map to their built-in variants; everything else becomes
+/// `PaintSemantic::Custom(name)`.
 fn semantic_for(name: &str) -> PaintSemantic {
-    match name {
-        "material" => PaintSemantic::Material,
-        "fuzzy_skin" => PaintSemantic::FuzzySkin,
-        "support_enforcer" => PaintSemantic::SupportEnforcer,
-        "support_blocker" => PaintSemantic::SupportBlocker,
-        other => PaintSemantic::Custom(other.to_string()),
-    }
+    PaintSemantic::from_builtin_key(name).unwrap_or_else(|| PaintSemantic::Custom(name.to_string()))
 }
 
 /// Construct a synthetic `ObjectMesh` whose `paint_data` carries one `PaintLayer`

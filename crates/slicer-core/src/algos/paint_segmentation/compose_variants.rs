@@ -47,17 +47,6 @@ pub struct SemanticOutput {
     pub per_layer: Vec<Vec<ExPolygon>>,
 }
 
-/// Returns a stable string name for a `PaintSemantic`.
-pub(super) fn semantic_name(s: &PaintSemantic) -> String {
-    match s {
-        PaintSemantic::Material => "material".to_owned(),
-        PaintSemantic::FuzzySkin => "fuzzy_skin".to_owned(),
-        PaintSemantic::SupportEnforcer => "support_enforcer".to_owned(),
-        PaintSemantic::SupportBlocker => "support_blocker".to_owned(),
-        PaintSemantic::Custom(name) => name.clone(),
-    }
-}
-
 /// Variant-chain key type.
 ///
 /// Each element is `(semantic_name, PaintValue)`, in the caller's
@@ -112,11 +101,11 @@ pub fn compose_variants(
     let mut by_semantic: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     let mut axes: Vec<String> = Vec::new();
     for (index, output) in semantic_outputs.iter().enumerate() {
-        let name = semantic_name(&output.semantic);
-        if !by_semantic.contains_key(&name) {
-            axes.push(name.clone());
+        let name = output.semantic.key();
+        if !by_semantic.contains_key(name) {
+            axes.push(name.to_owned());
         }
-        by_semantic.entry(name).or_default().push(index);
+        by_semantic.entry(name.to_owned()).or_default().push(index);
     }
     let mut subsets: Vec<Vec<usize>> = vec![Vec::new()];
     for name in &axes {
@@ -179,7 +168,7 @@ pub fn compose_variants(
                 .iter()
                 .map(|&i| {
                     (
-                        semantic_name(&semantic_outputs[i].semantic),
+                        semantic_outputs[i].semantic.key().to_owned(),
                         semantic_outputs[i].value.clone(),
                     )
                 })

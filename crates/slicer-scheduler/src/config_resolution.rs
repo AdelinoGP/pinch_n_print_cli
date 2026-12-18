@@ -615,16 +615,12 @@ impl UnknownSemanticWarning {
 /// Map a [`PaintSemantic`] to the snake_case string used in the
 /// `paint_config:<semantic>:<key>` namespace.
 ///
-/// Built-in variants serialize as `material`/`fuzzy_skin`/`support_enforcer`/
-/// `support_blocker`; `Custom(s)` serializes as the raw `s`.
+/// The spelling is owned by [`PaintSemantic::key`] (the `slicer_ir::paint_wire`
+/// registry); this delegate only allocates the `String` the namespace grammar
+/// needs. It stays `pub` because `slicer_scheduler` and `slicer_runtime` both
+/// re-export it.
 pub fn paint_semantic_namespace_key(s: &PaintSemantic) -> String {
-    match s {
-        PaintSemantic::Material => "material".to_string(),
-        PaintSemantic::FuzzySkin => "fuzzy_skin".to_string(),
-        PaintSemantic::SupportEnforcer => "support_enforcer".to_string(),
-        PaintSemantic::SupportBlocker => "support_blocker".to_string(),
-        PaintSemantic::Custom(name) => name.clone(),
-    }
+    s.key().to_string()
 }
 
 /// Validate per-object `support_layer_height_mm` settings against each
