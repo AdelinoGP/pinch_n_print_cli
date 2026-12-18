@@ -428,11 +428,15 @@ fn rotate_wall_loop(
     loop_: &slicer_sdk::prelude::WallLoop,
     start_idx: usize,
 ) -> slicer_sdk::prelude::WallLoop {
-    debug_assert_eq!(
-        loop_.width_profile.widths.len(),
-        loop_.path.points.len(),
-        "width_profile.widths must have the same length as path.points"
-    );
+    // Fail closed on a paired-array mismatch: return the loop untouched
+    // rather than trapping on a debug_assert_eq! or indexing past the shorter
+    // parallel array. The emission loop in `run_wall_postprocess` records the
+    // non-fatal code-8 diagnostic for the same mismatch.
+    if loop_.width_profile.widths.len() != loop_.path.points.len()
+        || loop_.feature_flags.len() != loop_.path.points.len()
+    {
+        return loop_.clone();
+    }
 
     // Closure-aware rotation: wall loops carry an explicit closing repeat.
     // Rotate the N effective points, then re-append the new first as the
@@ -742,6 +746,7 @@ impl LayerModule for SeamPlacer {
         // `layer_executor::commit_layer_outputs` for multi-region prints.
         let mut degraded_error = None;
         let mut empty_wall_loop_error = None;
+        let mut parallel_array_mismatch_error = None;
         for region in regions {
             output.begin_region(
                 region.object_id(),
@@ -871,6 +876,34 @@ impl LayerModule for SeamPlacer {
             }
 
             for (wall_index, loop_) in wall_loops.iter().enumerate() {
+                // Fail closed on a paired-array mismatch before rotating:
+                // record a non-fatal code-8 diagnostic exactly once (same
+                // is_none() guard shape as empty_wall_loop_error); rotate_wall_loop
+                // returns the loop untouched for the same mismatch.
+                if parallel_array_mismatch_error.is_none() {
+                    let points = loop_.path.points.len();
+                    let mismatch = if loop_.width_profile.widths.len() != points {
+                        Some(slicer_ir::ParallelVecLengthMismatch {
+                            left: loop_.width_profile.widths.len(),
+                            right: points,
+                        })
+                    } else if loop_.feature_flags.len() != points {
+                        Some(slicer_ir::ParallelVecLengthMismatch {
+                            left: loop_.feature_flags.len(),
+                            right: points,
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(mismatch) = mismatch {
+                        parallel_array_mismatch_error = Some(ModuleError::non_fatal(
+                            8,
+                            format!(
+                                "wall loop {wall_index} has mismatched parallel arrays: {mismatch}"
+                            ),
+                        ));
+                    }
+                }
                 let emitted_loop = match seam_target {
                     Some((_, target_wall_index, start_idx)) if wall_index == target_wall_index => {
                         rotate_wall_loop(loop_, start_idx)
@@ -909,7 +942,10 @@ impl LayerModule for SeamPlacer {
             }
         }
 
-        empty_wall_loop_error.or(degraded_error).map_or(Ok(()), Err)
+        empty_wall_loop_error
+            .or(parallel_array_mismatch_error)
+            .or(degraded_error)
+            .map_or(Ok(()), Err)
     }
 }
 
@@ -949,6 +985,69 @@ mod tests {
         let rotated = rotate_wall_loop(&wall, 1);
         assert_eq!(rotated.path.points, wall.path.points);
         assert_eq!(rotated.width_profile.widths, wall.width_profile.widths);
+    }
+
+    /// AC-9 (packet 11, step 10): a loop whose `width_profile.widths`
+    /// disagrees with `path.points` must be returned untouched — no
+    /// `debug_assert_eq!` trap, no unchecked indexing, no silently re-shaped
+    /// parallel array.
+    #[test]
+    fn rotate_wall_loop_leaves_a_mismatched_width_profile_untouched() {
+        use slicer_ir::{LoopType, Point3WithWidth, WallBoundaryType};
+        let mut wall = slicer_sdk::test_support::fixtures::wall_loop_base(
+            LoopType::Outer,
+            WallBoundaryType::ExteriorSurface,
+        );
+        // Closed loop with an explicit closing repeat: 3 points, first == last.
+        wall.path.points = [0.0f32, 5.0, 0.0]
+            .iter()
+            .map(|&x| Point3WithWidth {
+                x,
+                y: 0.0,
+                z: 0.2,
+                width: 0.4,
+                ..Default::default()
+            })
+            .collect();
+        assert!(wall.path.is_closed());
+        // Mismatch: two widths against three points.
+        wall.width_profile.widths = vec![0.4, 0.5];
+        wall.feature_flags = vec![Default::default(); 3];
+        let rotated = rotate_wall_loop(&wall, 1);
+        assert_eq!(rotated.path.points, wall.path.points);
+        assert_eq!(rotated.width_profile.widths, wall.width_profile.widths);
+        assert_eq!(rotated.feature_flags, wall.feature_flags);
+    }
+
+    /// AC-9 (packet 11, step 10): the same fail-closed rule for
+    /// `feature_flags` — short flags against a correct width profile must
+    /// leave the loop untouched instead of indexing past the shorter array
+    /// or re-shaping it.
+    #[test]
+    fn rotate_wall_loop_leaves_mismatched_feature_flags_untouched() {
+        use slicer_ir::{LoopType, Point3WithWidth, WallBoundaryType};
+        let mut wall = slicer_sdk::test_support::fixtures::wall_loop_base(
+            LoopType::Outer,
+            WallBoundaryType::ExteriorSurface,
+        );
+        wall.path.points = [0.0f32, 5.0, 0.0]
+            .iter()
+            .map(|&x| Point3WithWidth {
+                x,
+                y: 0.0,
+                z: 0.2,
+                width: 0.4,
+                ..Default::default()
+            })
+            .collect();
+        assert!(wall.path.is_closed());
+        // Widths correct (3), feature_flags short (2 against 3 points).
+        wall.width_profile.widths = vec![0.4, 0.5, 0.6];
+        wall.feature_flags = vec![Default::default(); 2];
+        let rotated = rotate_wall_loop(&wall, 1);
+        assert_eq!(rotated.path.points, wall.path.points);
+        assert_eq!(rotated.width_profile.widths, wall.width_profile.widths);
+        assert_eq!(rotated.feature_flags, wall.feature_flags);
     }
 
     #[test]

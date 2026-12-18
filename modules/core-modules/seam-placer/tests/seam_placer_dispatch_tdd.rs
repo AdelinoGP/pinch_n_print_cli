@@ -259,3 +259,62 @@ fn seam_candidate_missing_from_any_wall_is_non_fatal_and_preserves_walls() {
         "wall must be emitted pristine (un-rotated) when the seam can't be placed"
     );
 }
+
+/// AC-9 (packet 11, step 10): a closed wall loop whose `width_profile.widths`
+/// is short must not be rotated into a re-shaped parallel array. The module
+/// records a non-fatal code-8 diagnostic naming the wall index and both
+/// lengths, and still emits the loop untouched so the region's walls reach
+/// the output (HIGH-2 wall preservation).
+#[test]
+fn mismatched_parallel_arrays_report_non_fatal_code_8() {
+    let config = empty_seam_config();
+    let module = SeamPlacer::from_config(&config).expect("module init must succeed");
+    // Closed loop with an explicit closing repeat; the seam candidate sits on
+    // vertex 1, so rotation of wall 0 is attempted.
+    let mut wall = ir_wall(0.2, &[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (0.0, 0.0)]);
+    // Mismatch: two widths against four points.
+    wall.width_profile.widths = vec![0.4, 0.5];
+    let input_points = wall.path.points.clone();
+    let input_widths = wall.width_profile.widths.clone();
+    let regions = vec![sdk_region(
+        "obj-a",
+        0,
+        vec![wall],
+        vec![ir_candidate(1.0, 0.0, 0.2, 0.10, SeamReason::Aligned)],
+    )];
+    let mut output = PerimeterOutputBuilder::new();
+
+    let result = module.run_wall_postprocess(0, &regions, &mut output, &config);
+    let err = result.expect_err("mismatched parallel arrays must surface a diagnostic");
+    assert!(!err.fatal, "code 8 is a non-fatal diagnostic");
+    assert_eq!(err.code, 8, "mismatched parallel arrays report code 8");
+    assert!(
+        err.message.contains("wall loop 0"),
+        "message must name the wall index, got: {:?}",
+        err.message
+    );
+    assert!(
+        err.message.contains("length 2") && err.message.contains("length 4"),
+        "message must name both lengths, got: {:?}",
+        err.message
+    );
+
+    // The wall still reaches the output, untouched (element .2 of the entry
+    // whose .1 is the wall index).
+    let rotated = output.rotated_wall_loops();
+    assert_eq!(
+        rotated.len(),
+        1,
+        "the mismatched wall must still be emitted"
+    );
+    let (_, wall_index, emitted_loop) = &rotated[0];
+    assert_eq!(*wall_index, 0);
+    assert_eq!(
+        emitted_loop.path.points, input_points,
+        "the emitted loop must keep the input points"
+    );
+    assert_eq!(
+        emitted_loop.width_profile.widths, input_widths,
+        "the emitted loop must keep the input widths, not a re-shaped array"
+    );
+}
