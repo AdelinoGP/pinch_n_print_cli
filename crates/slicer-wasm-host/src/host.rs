@@ -3354,7 +3354,7 @@ pub fn paint_region_ir_to_layer_data(_ir: &(), layer_index: u32) -> PaintRegionL
     }
 }
 
-// ir_to_wit_paint_semantic, paint_semantic_to_string, ir_to_wit_paint_value_view,
+// ir_to_wit_paint_semantic, ir_to_wit_paint_value_view,
 // ir_to_wit_paint_stroke_view, ir_to_wit_paint_layer_view moved to marshal/leaf.rs (packet 113).
 // Re-exported above via pub(crate) use crate::marshal::leaf::*.
 

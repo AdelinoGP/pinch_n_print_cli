@@ -107,17 +107,6 @@ pub fn ir_to_wit_paint_semantic(s: &slicer_ir::PaintSemantic) -> PaintSemantic {
     }
 }
 
-/// Convert a slicer-ir `PaintSemantic` to a string key for paint segmentation views.
-pub fn paint_semantic_to_string(s: &slicer_ir::PaintSemantic) -> String {
-    match s {
-        slicer_ir::PaintSemantic::Material => "material".to_string(),
-        slicer_ir::PaintSemantic::FuzzySkin => "fuzzy-skin".to_string(),
-        slicer_ir::PaintSemantic::SupportEnforcer => "support-enforcer".to_string(),
-        slicer_ir::PaintSemantic::SupportBlocker => "support-blocker".to_string(),
-        slicer_ir::PaintSemantic::Custom(tag) => tag.clone(),
-    }
-}
-
 /// Convert a slicer-ir `PaintValue` to a WIT `PaintValueView` variant.
 /// `PaintValue::Custom` has no WIT view counterpart; it is represented as
 /// ToolIndex(0) on the view path (the Custom variant only exists on the input path).
@@ -149,7 +138,7 @@ pub fn ir_to_wit_paint_stroke_view(
                 z: point.z,
             })
             .collect(),
-        semantic: paint_semantic_to_string(&stroke.semantic),
+        semantic: stroke.semantic.key().to_owned(),
         value: ir_to_wit_paint_value_view(&stroke.value),
     }
 }
@@ -160,7 +149,7 @@ pub fn ir_to_wit_paint_layer_view(
 ) -> crate::host::prepass::PaintLayerView {
     use crate::host::prepass::PaintLayerView;
     PaintLayerView {
-        semantic: paint_semantic_to_string(&layer.semantic),
+        semantic: layer.semantic.key().to_owned(),
         facet_values: layer
             .facet_values
             .iter()
@@ -472,25 +461,37 @@ pub fn convert_paint_value(v: &PaintValue) -> slicer_ir::PaintValue {
 }
 
 /// Convert a WIT `PaintSemantic` to the slicer-ir `PaintSemantic`.
-pub fn convert_paint_semantic(s: &PaintSemantic) -> slicer_ir::PaintSemantic {
+///
+/// A `Custom` name that collides with a built-in registry key is rejected:
+/// every formatter rendered both as the same string, so the colliding variant
+/// silently aliased the built-in — the defect the `slicer_ir::paint_wire`
+/// registry exists to remove. The rejection rides the crate-boundary
+/// `Result<_, String>` idiom (ADR-0021), naming the collision via
+/// `CustomSemanticError`'s `Display`.
+pub fn convert_paint_semantic(s: &PaintSemantic) -> Result<slicer_ir::PaintSemantic, String> {
     match s {
-        PaintSemantic::Material => slicer_ir::PaintSemantic::Material,
-        PaintSemantic::FuzzySkin => slicer_ir::PaintSemantic::FuzzySkin,
-        PaintSemantic::SupportEnforcer => slicer_ir::PaintSemantic::SupportEnforcer,
-        PaintSemantic::SupportBlocker => slicer_ir::PaintSemantic::SupportBlocker,
-        PaintSemantic::Custom(tag) => slicer_ir::PaintSemantic::Custom(tag.clone()),
+        PaintSemantic::Material => Ok(slicer_ir::PaintSemantic::Material),
+        PaintSemantic::FuzzySkin => Ok(slicer_ir::PaintSemantic::FuzzySkin),
+        PaintSemantic::SupportEnforcer => Ok(slicer_ir::PaintSemantic::SupportEnforcer),
+        PaintSemantic::SupportBlocker => Ok(slicer_ir::PaintSemantic::SupportBlocker),
+        PaintSemantic::Custom(tag) => {
+            slicer_ir::PaintSemantic::custom(tag.clone()).map_err(|e| e.to_string())
+        }
     }
 }
 
 /// Convert WIT segment-annotation entries (guest output) to the slicer-ir map.
 pub fn convert_segment_annotations(
     entries: &[crate::host::SegmentAnnotationsEntry],
-) -> std::collections::HashMap<slicer_ir::PaintSemantic, Vec<Vec<Option<slicer_ir::PaintValue>>>> {
+) -> Result<
+    std::collections::HashMap<slicer_ir::PaintSemantic, Vec<Vec<Option<slicer_ir::PaintValue>>>>,
+    String,
+> {
     entries
         .iter()
         .map(|entry| {
-            (
-                convert_paint_semantic(&entry.semantic),
+            Ok((
+                convert_paint_semantic(&entry.semantic)?,
                 entry
                     .polygons
                     .iter()
@@ -502,7 +503,7 @@ pub fn convert_segment_annotations(
                             .collect()
                     })
                     .collect(),
-            )
+            ))
         })
         .collect()
 }

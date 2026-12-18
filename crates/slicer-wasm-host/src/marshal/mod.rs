@@ -25,8 +25,7 @@ pub use leaf::{
     ir_to_wit_extrusion_path, ir_to_wit_extrusion_role, ir_to_wit_paint_layer_view,
     ir_to_wit_paint_semantic, ir_to_wit_paint_stroke_view, ir_to_wit_paint_value,
     ir_to_wit_paint_value_view, ir_to_wit_wall_feature_flag, ir_to_wit_wall_loop,
-    ir_to_wit_wall_loop_type, paint_semantic_to_string, validate_finite, wit_to_ir_expolygon,
-    wit_to_ir_expolygons,
+    ir_to_wit_wall_loop_type, validate_finite, wit_to_ir_expolygon, wit_to_ir_expolygons,
 };
 pub use origin::{MarshalError, OriginBucket, OriginId};
 pub use prepared::{prepare_perimeter_source_regions, prepare_regions, prepare_slice_regions};

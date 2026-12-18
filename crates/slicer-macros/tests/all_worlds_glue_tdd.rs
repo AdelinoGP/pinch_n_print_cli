@@ -797,3 +797,22 @@ fn region_id_parse_has_no_zero_alias() {
         );
     }
 }
+
+// test-quality: source guard — the glue is wasm32-only; protects the registry-owner rule for WIT→IR paint-semantic conversion (packet 14 AC-N6)
+#[test]
+fn macro_generated_paint_semantic_converters_reject_a_builtin_key() {
+    let src = macro_src();
+    let constructions = calls(&src, "::slicer_ir::PaintSemantic::Custom");
+    assert!(
+        constructions.is_empty(),
+        "no generated converter may construct ::slicer_ir::PaintSemantic::Custom( directly; found {} occurrence(s)",
+        constructions.len()
+    );
+    let custom_calls = calls(&src, "::slicer_ir::PaintSemantic::custom");
+    assert_eq!(
+        custom_calls.len(),
+        3,
+        "exactly the three generated WIT→IR converters must route Custom through ::slicer_ir::PaintSemantic::custom(; found {} occurrence(s)",
+        custom_calls.len()
+    );
+}

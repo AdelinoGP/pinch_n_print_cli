@@ -21,6 +21,12 @@
 #![warn(unused_imports)]
 #![warn(unused_must_use)]
 
+// Lets this crate's own source spell `::slicer_sdk::…` paths exactly the way
+// the `slicer-macros`-generated guest glue does (e.g. the fully-qualified
+// return type of `paint_wire::custom_semantic_error`), so source review can
+// compare the two spellings side by side.
+extern crate self as slicer_sdk;
+
 pub mod belt_floor;
 pub mod builders;
 pub mod config_predicates;
