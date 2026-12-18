@@ -2325,6 +2325,20 @@ for wipe-tower or purge slices (packet 41). `SyntheticLayerData` carries
 the new layer's Z plus its extrusion paths — defined in
 `crates/slicer-sdk/src/traits.rs` (`pub z: f32`, `pub paths: Vec<ExtrusionPath3D>`).
 
+Record-level consequence (rust-audit-remediation_11_layer-and-parallel-vec-invariants):
+the insert is deferred to `apply_to`, where every row at or after the insertion
+position shifts up by one — the row's `global_layer_index` and each shifted
+entity `region_key.global_layer_index` are re-stamped by
+`slicer_ir::layer_index::renumber_rows_for_insert`, and the new row takes
+`predecessor + 1`. An operation recorded after the insert is resolved against the pre-insert
+indices the guest was handed: `apply_to` folds the insert
+positions applied so far (`RecordedLayerAddress::resolve`, a chronological
+fold) before looking a row up, so a later `modify_entity`, `insert_entity_at`,
+`set_entity_order` or `sort_layer_by` still targets the layer the guest named.
+Intentional index sharing between an anchored solo off-grid row and its upper
+`Model` row (ADR-0059) is preserved by the shift (`[0, 1, 2, 2]` becomes
+`[0, 1, 2, 3, 3]`).
+
 ### `push_entity_to_layer` (canonical finalization surface, packet 16)
 
 ```rust

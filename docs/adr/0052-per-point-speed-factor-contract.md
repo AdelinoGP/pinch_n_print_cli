@@ -323,3 +323,31 @@ closure evidence from `docs/spec_packets/_OLD/config-scope-resolution_10_remaini
 [review remediation](../spec_packets/_OLD/config-scope-resolution_10_remaining-automatic-values.md#review-remediation)
 rather than freezing their mutable status here. No commit is authorized by
 this amendment.
+
+## Amendment — 2026-12-18 (rust-audit-remediation_11_layer-and-parallel-vec-invariants)
+
+### Synthetic-insert shift, pre-insert addressing, and preserved anchored sharing
+
+`MergeOp::InsertSynthLayer` (`FinalizationOutputBuilder::apply_to` in
+`crates/slicer-sdk/src/traits.rs`) now shifts every row at or after the insert
+position up by one: the row's `global_layer_index` and each shifted
+`PrintEntity.region_key.global_layer_index` are re-stamped by
+`slicer_ir::layer_index::renumber_rows_for_insert`, which pre-validates every
+touched index with `checked_add` (no wrap, no partial shift, no duplicate) and
+returns the index the inserted row takes (`predecessor + 1`). Recorded merge
+ops are addressed by pre-insert index: a recorded `layer`/`idx` field is
+resolved through the inserts applied so far (`RecordedLayerAddress::resolve`, a
+chronological fold over the insert positions) before any row lookup, so an
+operation recorded after an insert still targets the layer the guest named.
+Intentional index sharing between an anchored solo off-grid row and its upper
+`Model` row ([ADR-0059](./0059-support-families-and-anchored-entities.md)) is preserved: the shift moves both rows of
+the pair up by one together (`[0, 1, 2, 2]` becomes `[0, 1, 2, 3, 3]`), it does
+not renumber to dense positions.
+
+The five-variant `MergeOp` basis of the 2026-08-05 stale-row replacement above
+— `ModifyEntity`, `SortLayer`, `InsertSynthLayer`, `InsertEntityAt`,
+`SetEntityOrder`, none of which removes an entity — remains authoritative, and
+so does every Decision and Consequences clause of this record, including the
+2026-09-30 amendment: the shift re-stamps row and entity-key indices but adds
+no variant, removes no variant, reorders no variant, and changes no
+speed-factor contract.

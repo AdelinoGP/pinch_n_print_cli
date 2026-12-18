@@ -2184,6 +2184,21 @@ A module in `PostPass::LayerFinalization` receives a mutable view of the
 full layer sequence. A module in any per-layer stage receives only the
 current layer and cannot see or modify any other layer's `LayerCollectionIR`.
 
+**`global_layer_index` is a row identity, not a `Vec` position
+(rust-audit-remediation_11_layer-and-parallel-vec-invariants):** a synthetic
+insert (`MergeOp::InsertSynthLayer` in `FinalizationOutputBuilder::apply_to`,
+`crates/slicer-sdk/src/traits.rs`) shifts every row at or after its insertion
+position up by one — the row's `global_layer_index` and each shifted
+`PrintEntity.region_key.global_layer_index` are re-stamped by
+`slicer_ir::layer_index::renumber_rows_for_insert`, which pre-validates every
+touched index with `checked_add` (no wrap, no partial shift, no duplicate) and
+returns the index the inserted row takes (`predecessor + 1`). Two rows may
+intentionally share an index: `synthesize_anchored_rows` gives a solo off-grid
+row the following `Model` row's index (ADR-0059), and the shift-by-one
+preserves that sharing (`[0, 1, 2, 2]` becomes `[0, 1, 2, 3, 3]`) rather than
+renumbering to dense positions. Row lookups resolve by `global_layer_index`
+identity, never by `Vec` position.
+
 <!-- VERIFY: LayerCollectionIR.global_layer_index and the positive raft band
      are both `u32`-indexed in crates/slicer-ir/src/slice_ir.rs. SupportPlanEntry
      retains `i32` for historical reasons because deterministic negative
