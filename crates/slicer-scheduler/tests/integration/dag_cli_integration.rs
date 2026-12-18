@@ -302,16 +302,19 @@ fn diagnose_clean_core_modules_returns_pass_true_exit_zero() {
 }
 
 #[test]
-fn diagnose_malformed_manifest_exits_two() {
-    // A malformed manifest *file* inside an otherwise-readable module root
-    // still goes through ingest_manifest's hard LoadError path (unaffected
-    // by the nonexistent-root graceful-skip fix below), so this stays a
-    // deterministic exit 2 per the spec exit-code contract.
+fn diagnose_malformed_manifest_is_skipped_with_error_diagnostic_exits_one() {
+    // Packet 09 step 2: a malformed manifest *file* inside an
+    // otherwise-readable module root no longer reaches the loader's hard Err
+    // path — TomlParse is not one of the three ADR-mandated fatal kinds, so
+    // the disk loop records an Error diagnostic plus a skipped row and keeps
+    // scanning. `module diagnose` therefore exits 1 (Error-level diagnostic
+    // present), not 2 (loader itself failed); exit 2 now requires one of the
+    // ADR-fatal kinds or an integrated-registration failure.
     let tmp = std::env::temp_dir().join("dag_cli_unreadable");
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
     // Drop a malformed TOML and a same-stem .wasm so the discovery loop
-    // ingests it and load_modules_from_roots fails with TomlParse / Schema.
+    // ingests it and the scan records a TomlParse diagnostic for it.
     std::fs::write(tmp.join("bad.toml"), "this is not valid toml = [").unwrap();
     std::fs::write(tmp.join("bad.wasm"), &[0u8; 4]).unwrap();
 
@@ -326,10 +329,35 @@ fn diagnose_malformed_manifest_exits_two() {
         .expect("spawn");
     assert_eq!(
         output.status.code(),
-        Some(2),
-        "expected exit 2 for malformed module dir\nstdout: {}\nstderr: {}",
+        Some(1),
+        "expected exit 1 (diagnosed skip) for a malformed manifest file\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let json: Value = serde_json::from_str(&stdout).expect("json");
+    assert_eq!(json["pass"].as_bool(), Some(false));
+    assert_eq!(json["modules_loaded"].as_u64(), Some(0));
+    let diagnostics = json["diagnostics"].as_array().unwrap();
+    assert_eq!(
+        diagnostics.len(),
+        1,
+        "expected exactly one diagnostic for the malformed manifest: {diagnostics:?}"
+    );
+    assert_eq!(diagnostics[0]["level"].as_str(), Some("error"));
+    assert!(
+        diagnostics[0]["file"]
+            .as_str()
+            .unwrap_or("")
+            .contains("bad.toml"),
+        "the diagnostic must name the malformed manifest: {diagnostics:?}"
+    );
+    assert!(
+        diagnostics[0]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("failed to parse TOML"),
+        "the diagnostic must carry the TomlParse reason: {diagnostics:?}"
     );
 }
 

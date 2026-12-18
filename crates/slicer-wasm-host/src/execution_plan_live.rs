@@ -154,6 +154,17 @@ pub struct ManifestFirstLiveLoadOutput {
 pub enum LiveModuleLoadError {
     /// Manifest discovery/ingestion failed fatally.
     Load(LoadError),
+    /// A loaded module requires a module that was skipped during ingestion
+    /// (packet 09 step 3, AC-2): a skip is only tolerable when nothing
+    /// loaded names the skipped id in `compatibility.requires`.
+    SkippedRequiredModule {
+        /// The skipped module's id.
+        module_id: ModuleId,
+        /// Sorted ids of the loaded modules that require it.
+        required_by: Vec<ModuleId>,
+        /// The ingestion failure that caused the skip.
+        reason: LoadError,
+    },
     /// Loaded config declarations could not be reconciled into one registry.
     Registry(RegistryLoadError),
     /// An authored config value could not be ingested according to the registry.
@@ -193,6 +204,23 @@ impl std::fmt::Display for LiveModuleLoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Load(e) => write!(f, "module discovery failed: {e:?}"),
+            Self::SkippedRequiredModule {
+                module_id,
+                required_by,
+                reason,
+            } => {
+                let requirers = required_by
+                    .iter()
+                    .map(|id| format!("'{id}'"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                write!(
+                    f,
+                    "module '{module_id}' was skipped during manifest ingestion but is required by {requirers}: {}: {}",
+                    reason.path.display(),
+                    reason.message
+                )
+            }
             Self::Registry(e) => write!(f, "config registry assembly failed: {e}"),
             Self::ConfigIngestion(e) => write!(f, "config ingestion failed: {e}"),
             Self::LayerRangeIngestion(e) => write!(f, "layer range ingestion failed: {e}"),
@@ -381,6 +409,14 @@ pub fn load_live_modules_for_plan_with_integrated(
 /// through the same registry immediately after the flat config; a denied,
 /// invalid, or conflicting range fails the load loudly instead of being
 /// dropped.
+///
+/// Fail-closed rule (packet 09 step 3): after the scan returns, a skipped
+/// module whose id a loaded module names in `compatibility.requires` fails
+/// the load with [`LiveModuleLoadError::SkippedRequiredModule`] naming both,
+/// so an operator can fix the TOML from the message alone. The rule
+/// deliberately does not escalate an unrequired skip — it stays an `Error`
+/// diagnostic on the report — and integrated (tier-5) failures never reach
+/// this check because they are fatal upstream in the scan itself.
 pub fn load_live_modules_for_plan_manifest_first(
     search_roots: &[PathBuf],
     host_parallelism: usize,
@@ -392,6 +428,37 @@ pub fn load_live_modules_for_plan_manifest_first(
 ) -> Result<ManifestFirstLiveLoadOutput, Box<LiveModuleLoadError>> {
     // Manifest discovery is deliberately independent of authored config.
     let mut report = load_modules_from_roots_with_integrated(search_roots, integrated)?;
+
+    // Fail closed only when a loaded module names a skipped one in
+    // `compatibility.requires` (packet 09 step 3, AC-2/AC-N2). Skips whose
+    // manifest never named itself (`module_id: None`) cannot be required by
+    // name and stay diagnostics only; an unrequired skip never escalates.
+    let mut skipped_required: Vec<(ModuleId, Vec<ModuleId>, LoadError)> = Vec::new();
+    for skip in &report.skipped {
+        let Some(skip_id) = skip.module_id.clone() else {
+            continue;
+        };
+        let mut required_by: Vec<ModuleId> = report
+            .modules
+            .iter()
+            .filter(|m| m.requires_modules().iter().any(|r| r == &skip_id))
+            .map(|m| m.id().to_owned())
+            .collect();
+        if required_by.is_empty() {
+            continue;
+        }
+        required_by.sort();
+        skipped_required.push((skip_id, required_by, skip.reason.clone()));
+    }
+    // Deterministic: the first failure ordered by the skipped module id.
+    skipped_required.sort_by(|a, b| a.0.cmp(&b.0));
+    if let Some((module_id, required_by, reason)) = skipped_required.into_iter().next() {
+        return Err(Box::new(LiveModuleLoadError::SkippedRequiredModule {
+            module_id,
+            required_by,
+            reason,
+        }));
+    }
 
     let declarations = report
         .modules

@@ -39,7 +39,6 @@ fn make_echo_bundle(config: ConfigView) -> TestModuleBundle {
             patch: 0,
         },
         "Layer::InfillPostProcess",
-        slicer_schema::TIER_LAYER,
         std::path::PathBuf::from("/dev/null"),
     )
     .min_host_version(SemVer {
@@ -758,7 +757,6 @@ fn linker_bundle() -> TestModuleBundle {
             patch: 0,
         },
         "Layer::InfillPostProcess",
-        slicer_schema::TIER_LAYER,
         wasm_path.clone(),
     )
     .ir_reads(vec!["SliceIR".to_string(), "InfillIR".to_string()])

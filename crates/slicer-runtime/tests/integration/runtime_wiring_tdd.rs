@@ -44,7 +44,6 @@ fn make_dummy_compiled_module(stage_id: &str, module_id: &str) -> CompiledModule
         module_id,
         semver(1, 0, 0),
         stage_id,
-        String::new(),
         PathBuf::from(format!("fixtures/{module_id}.wasm")),
     )
     .min_host_version(semver(0, 1, 0))

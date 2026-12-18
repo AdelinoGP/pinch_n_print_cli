@@ -3131,14 +3131,84 @@ pub fn bed_extent_mm(bed_shape: &[f64]) -> Option<(f32, f32, f32, f32)> {
     Some((min_x as f32, max_x as f32, min_y as f32, max_y as f32))
 }
 
-/// How far a model's XY footprint spills past the plate, in millimetres.
+/// Why a `bed_shape` slice cannot describe a plate.
 ///
-/// Returns `None` when the model fits. Nothing in the pipeline knows the
+/// Classified by `bed_overflow_mm` before any overflow arithmetic, so a
+/// malformed plate is its own answer instead of reading as "fits" (packet 09,
+/// INV-06).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BedShapeDefect {
+    /// Fewer than six coordinates (fewer than three points).
+    TooFewPoints,
+    /// An odd coordinate count (a dangling half-point).
+    OddCoordinateCount,
+    /// A non-finite coordinate component.
+    NonFinite,
+    /// A zero-area polygon (`max_x <= min_x || max_y <= min_y`).
+    Degenerate,
+}
+
+/// The classified answer to "does this model fit this plate".
+///
+/// Returned by `bed_overflow_mm` instead of the pre-packet-09
+/// `Option<(f32, f32)>`, whose `None` conflated "the model fits" with "the
+/// plate could not be classified" (INV-06).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BedOverflow {
+    /// The model fits the plate.
+    Fits,
+    /// The model spills past the plate.
+    Exceeds {
+        /// Millimetres past the plate in X.
+        x_mm: f32,
+        /// Millimetres past the plate in Y.
+        y_mm: f32,
+    },
+    /// The plate polygon is malformed, so fit cannot be determined.
+    Undetermined {
+        /// Why the plate polygon cannot describe a plate.
+        reason: BedShapeDefect,
+    },
+}
+
+/// How far a model's XY footprint spills past the plate, classified.
+///
+/// Returns `BedOverflow::Undetermined` when the `bed_shape` slice cannot
+/// describe a plate — a malformed plate is never reported as `Fits`
+/// (packet 09, INV-06). Returns `BedOverflow::Fits` when the model fits
+/// (including a mesh with no finite world AABB, which cannot spill — the same
+/// reading the pre-classification `None` gave), and `BedOverflow::Exceeds`
+/// with the millimetre spill otherwise. Nothing in the pipeline knows the
 /// printer volume — `MeshIR::build_volume` is the *model* AABB, not the plate
-/// — so without this a too-large model slices silently and prints off the bed.
+/// — so without this a too-large model slices silently and prints off the
+/// bed. The AABB-overflow arithmetic itself is unchanged from the
+/// pre-classification `Option<(f32, f32)>` return.
 #[must_use]
-pub fn bed_overflow_mm(mesh: &MeshIR, bed_shape: &[f64]) -> Option<(f32, f32)> {
-    let (bed_min_x, bed_max_x, bed_min_y, bed_max_y) = bed_extent_mm(bed_shape)?;
+pub fn bed_overflow_mm(mesh: &MeshIR, bed_shape: &[f64]) -> BedOverflow {
+    // Classify the plate slice first, in the order packet 09 step 11
+    // prescribes, so each malformed input maps to exactly one defect.
+    if bed_shape.len() < 6 {
+        return BedOverflow::Undetermined {
+            reason: BedShapeDefect::TooFewPoints,
+        };
+    }
+    if !bed_shape.len().is_multiple_of(2) {
+        return BedOverflow::Undetermined {
+            reason: BedShapeDefect::OddCoordinateCount,
+        };
+    }
+    if bed_shape.iter().any(|component| !component.is_finite()) {
+        return BedOverflow::Undetermined {
+            reason: BedShapeDefect::NonFinite,
+        };
+    }
+    let Some((bed_min_x, bed_max_x, bed_min_y, bed_max_y)) = bed_extent_mm(bed_shape) else {
+        // Length, parity and finiteness are validated above, so the only
+        // remaining `bed_extent_mm` rejection is the degenerate polygon.
+        return BedOverflow::Undetermined {
+            reason: BedShapeDefect::Degenerate,
+        };
+    };
     let mut lo_x = f32::INFINITY;
     let mut hi_x = f32::NEG_INFINITY;
     let mut lo_y = f32::INFINITY;
@@ -3152,11 +3222,20 @@ pub fn bed_overflow_mm(mesh: &MeshIR, bed_shape: &[f64]) -> Option<(f32, f32)> {
         }
     }
     if !lo_x.is_finite() || !lo_y.is_finite() {
-        return None;
+        // No finite model geometry: there is nothing to spill, which reads as
+        // Fits exactly as the pre-classification `None` did.
+        return BedOverflow::Fits;
     }
     let over_x = (bed_min_x - lo_x).max(hi_x - bed_max_x).max(0.0);
     let over_y = (bed_min_y - lo_y).max(hi_y - bed_max_y).max(0.0);
-    (over_x > 0.0 || over_y > 0.0).then_some((over_x, over_y))
+    if over_x > 0.0 || over_y > 0.0 {
+        BedOverflow::Exceeds {
+            x_mm: over_x,
+            y_mm: over_y,
+        }
+    } else {
+        BedOverflow::Fits
+    }
 }
 
 /// Translation applied by [`place_bare_mesh_on_bed`], in millimetres.

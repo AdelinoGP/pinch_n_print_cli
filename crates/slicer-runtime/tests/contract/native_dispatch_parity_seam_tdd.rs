@@ -186,7 +186,6 @@ fn wasm_live<'a>(
             patch: 0,
         },
         "Layer::Infill",
-        String::new(),
         std::path::PathBuf::from("/dev/null"),
     )
     .min_host_version(SemVer {

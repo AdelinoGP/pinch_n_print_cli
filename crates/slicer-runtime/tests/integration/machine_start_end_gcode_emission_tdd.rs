@@ -94,7 +94,9 @@ fn try_slice_with_raw(raw: HashMap<ConfigKey, ConfigValue>) -> Result<String, Pi
     );
 
     // 2. Build the config bounds index from all loaded modules.
-    let config_bounds = ConfigBoundsIndex::from_modules(loaded.bindings.iter().map(|b| &b.module));
+    let config_bounds =
+        ConfigBoundsIndex::try_from_modules(loaded.bindings.iter().map(|b| &b.module))
+            .expect("fixture schemas reconcile");
 
     // 3. Load the mesh.
     let mesh_ir = Arc::new(load_model(&stl_fixture_path()).expect("fixture STL load must succeed"));

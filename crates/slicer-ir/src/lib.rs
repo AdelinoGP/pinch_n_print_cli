@@ -52,7 +52,10 @@ pub use resolved_config::{
     RESOLUTION_FLOOR_MM,
 };
 pub use sequential_print::{PrintSequence, SequentialPrintConfig, SequentialPrintConfigError};
-pub use slice_ir::{AggregatedRegionSplitEntry, RegionSplitValueType, ScopedConfigTiers};
+pub use slice_ir::{
+    parse_canonical_region_id, AggregatedRegionSplitEntry, RegionIdParseError,
+    RegionSplitValueType, ScopedConfigTiers,
+};
 pub use stage_io::{
     BlackboardError, BlackboardPrepassSlot, Diagnostic, DiagnosticSeverity, FinalizationError,
     FinalizationOutput, LayerArenaError, LayerArenaSlot, LayerStageCommit, LayerStageError,

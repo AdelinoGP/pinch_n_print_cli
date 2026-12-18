@@ -284,30 +284,24 @@ fn live_module(
             .compile_component(&std::fs::read(&wasm_path).expect("read live guest"))
             .expect("compile live guest"),
     );
-    let loaded = slicer_runtime::manifest::LoadedModuleBuilder::new(
-        id,
-        semver(),
-        stage,
-        slicer_schema::TIER_LAYER,
-        wasm_path,
-    )
-    .min_host_version(SemVer {
-        major: 0,
-        minor: 1,
-        patch: 0,
-    })
-    .min_ir_schema(SemVer {
-        major: 1,
-        minor: 0,
-        patch: 0,
-    })
-    .max_ir_schema(SemVer {
-        major: 5,
-        minor: 0,
-        patch: 0,
-    })
-    .layer_parallel_safe(true)
-    .build();
+    let loaded = slicer_runtime::manifest::LoadedModuleBuilder::new(id, semver(), stage, wasm_path)
+        .min_host_version(SemVer {
+            major: 0,
+            minor: 1,
+            patch: 0,
+        })
+        .min_ir_schema(SemVer {
+            major: 1,
+            minor: 0,
+            patch: 0,
+        })
+        .max_ir_schema(SemVer {
+            major: 5,
+            minor: 0,
+            patch: 0,
+        })
+        .layer_parallel_safe(true)
+        .build();
     let pool = Arc::new(
         build_wasm_instance_pool(
             loaded.id(),

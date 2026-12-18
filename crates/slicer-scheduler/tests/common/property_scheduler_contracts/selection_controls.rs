@@ -76,23 +76,17 @@ fn version() -> SemVer {
 }
 
 fn module(id: &str, stage: &str, claims: &[&str]) -> LoadedModule {
-    LoadedModuleBuilder::new(
-        id,
-        version(),
-        stage,
-        slicer_schema::TIER_LAYER,
-        PathBuf::from(format!("{id}.wasm")),
-    )
-    .claims(claims.iter().map(|claim| (*claim).to_owned()).collect())
-    .min_host_version(version())
-    .min_ir_schema(version())
-    .max_ir_schema(SemVer {
-        major: 2,
-        minor: 0,
-        patch: 0,
-    })
-    .layer_parallel_safe(true)
-    .build()
+    LoadedModuleBuilder::new(id, version(), stage, PathBuf::from(format!("{id}.wasm")))
+        .claims(claims.iter().map(|claim| (*claim).to_owned()).collect())
+        .min_host_version(version())
+        .min_ir_schema(version())
+        .max_ir_schema(SemVer {
+            major: 2,
+            minor: 0,
+            patch: 0,
+        })
+        .layer_parallel_safe(true)
+        .build()
 }
 
 fn strings(values: &[&str]) -> Vec<String> {

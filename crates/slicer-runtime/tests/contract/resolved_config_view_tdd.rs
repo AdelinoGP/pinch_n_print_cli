@@ -90,7 +90,6 @@ fn module_with_schema(
         id,
         sem(),
         "PrePass::MeshAnalysis",
-        slicer_schema::TIER_PREPASS,
         PathBuf::from("fixtures/mod.wasm"),
     )
     .min_host_version(SemVer {
@@ -112,7 +111,8 @@ fn module_with_schema(
 /// Resolve `source` against `module`'s declaration through the real
 /// registry-typed scope stack (ingestion → seeding → Phase-B expansion).
 fn resolve_for(module: &LoadedModule, source: HashMap<String, ConfigValue>) -> ResolvedConfig {
-    let bounds = ConfigBoundsIndex::from_modules(std::iter::once(module));
+    let bounds = ConfigBoundsIndex::try_from_modules(std::iter::once(module))
+        .expect("fixture schemas reconcile");
     resolve_config(
         &source,
         &bounds,
@@ -317,7 +317,7 @@ fn resolved_binding_preserves_module_encapsulation() {
 
     // Resolve against BOTH declarations so `alpha` has a registry default and
     // `support_family` is a registered host key.
-    let bounds = ConfigBoundsIndex::from_modules([&a, &b]);
+    let bounds = ConfigBoundsIndex::try_from_modules([&a, &b]).expect("fixture schemas reconcile");
     let resolved = resolve_config(
         &source,
         &bounds,

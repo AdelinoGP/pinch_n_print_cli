@@ -161,21 +161,15 @@ fn module_bundle(module_id: &str, stage: &str, wasm_name: &str) -> TestModuleBun
     );
     let claims = manifest_holds(wasm_name);
 
-    let loaded = LoadedModuleBuilder::new(
-        module_id,
-        semver(0, 1, 0),
-        stage,
-        slicer_schema::TIER_LAYER,
-        wasm_path.clone(),
-    )
-    .ir_reads(vec!["SliceIR".to_string(), "InfillIR".to_string()])
-    .ir_writes(vec!["InfillIR".to_string()])
-    .claims(claims.clone())
-    .min_host_version(semver(0, 1, 0))
-    .min_ir_schema(semver(3, 0, 0))
-    .max_ir_schema(semver(5, 0, 0))
-    .layer_parallel_safe(true)
-    .build();
+    let loaded = LoadedModuleBuilder::new(module_id, semver(0, 1, 0), stage, wasm_path.clone())
+        .ir_reads(vec!["SliceIR".to_string(), "InfillIR".to_string()])
+        .ir_writes(vec!["InfillIR".to_string()])
+        .claims(claims.clone())
+        .min_host_version(semver(0, 1, 0))
+        .min_ir_schema(semver(3, 0, 0))
+        .max_ir_schema(semver(5, 0, 0))
+        .layer_parallel_safe(true)
+        .build();
 
     let pool = Arc::new(
         build_wasm_instance_pool(

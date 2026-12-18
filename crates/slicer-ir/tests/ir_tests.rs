@@ -1054,3 +1054,46 @@ fn config_for_works_on_default_region_map_with_default_config_id() {
         "config_for(&key) on a default RegionMapIR with ConfigId::default() must return ResolvedConfig::default()"
     );
 }
+
+/// AC-10 (packet 09, step 13): one region-id rule, with the canonical
+/// spelling as the only accepted form. `slicer_ir::parse_canonical_region_id`
+/// accepts exactly the decimal `u64` spelling that round-trips through
+/// `to_string` — leading zeros, signs, whitespace, hex and floats all fail —
+/// and every rejection's `Display` quotes the offending input with the host's
+/// established wording, so no operator-visible text moves when the host
+/// delegates to this parser (AC-N6).
+///
+/// RED (pre-fix): the parser does not exist yet, so this test fails to
+/// compile until step 13 adds it — an add-then-fill RED, the same shape
+/// `config_bounds_enforcement_tdd.rs` uses for capacity-rejecting builders.
+#[test]
+fn canonical_region_id_accepts_only_the_canonical_spelling() {
+    assert_eq!(parse_canonical_region_id("0"), Ok(0));
+    assert_eq!(
+        parse_canonical_region_id("18446744073709551615"),
+        Ok(u64::MAX),
+        "the largest decimal u64 is canonical — the namespace range check is a separate rule"
+    );
+    for rejected in [
+        "",
+        "00",
+        "007",
+        "+7",
+        " 7",
+        "7 ",
+        "-1",
+        "0x7",
+        "7.0",
+        "18446744073709551616",
+    ] {
+        let error = parse_canonical_region_id(rejected)
+            .expect_err("a non-canonical spelling must be rejected");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "expected canonical decimal u64 string with no leading zeros, got '{rejected}'"
+            ),
+            "the error Display must quote the rejected input {rejected:?} with the host's wording"
+        );
+    }
+}

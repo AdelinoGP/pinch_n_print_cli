@@ -3553,24 +3553,22 @@ pub fn ir_simplify_polygon(points: Vec<slicer_ir::Point2>) -> Vec<slicer_ir::Poi
 
 /// Parse a guest-supplied region-id string into its canonical `u64`.
 ///
-/// The canonical host form is a decimal `u64` with no leading zeros; any other
-/// spelling is rejected as a fatal contract error. This is the single owner of
-/// the rule — `dispatch.rs`'s harvest cores call it rather than re-implementing
-/// it (packet 75, Phase 2 / TASK-217). It enforces spelling *and* namespace
-/// range: after the round-trip spelling check,
+/// The canonical form is a decimal `u64` with no leading zeros; any other
+/// spelling is rejected as a fatal contract error. The spelling rule itself
+/// is owned by `slicer_ir::parse_canonical_region_id`: both sides of the WIT
+/// boundary need one rule (packet 09, INC-01), so the guest glue's
+/// `__slicer_parse_region_id` delegates to the same parser and a spelling
+/// verdict can never diverge across the boundary. This wrapper keeps the
+/// host's namespace-range half — after the shared spelling check,
 /// `slicer_ir::validate_guest_region_id` rejects the host's staging marker,
-/// the one value no guest may supply. Kept host-side (not in `slicer-ir`) so a
-/// host-only boundary validator does not force a guest rebuild.
+/// the one value no guest may supply. ADR-0003 does not forbid moving the
+/// spelling rule into `slicer-ir`: the parser names no `wit_bindgen` type
+/// (a `&str` -> `Result<u64, _>` decode), so it is not one of the per-world
+/// conversions ADR-0003 keeps generated inside each guest. `dispatch.rs`'s
+/// harvest cores call this wrapper rather than re-implementing the rule
+/// (packet 75, Phase 2 / TASK-217).
 pub(crate) fn parse_canonical_region_id(raw: &str) -> Result<u64, String> {
-    let parsed = raw.parse::<u64>().map_err(|_| {
-        format!("expected canonical decimal u64 string with no leading zeros, got '{raw}'")
-    })?;
-
-    if parsed.to_string() != raw {
-        return Err(format!(
-            "expected canonical decimal u64 string with no leading zeros, got '{raw}'"
-        ));
-    }
+    let parsed = slicer_ir::parse_canonical_region_id(raw).map_err(|error| error.to_string())?;
 
     slicer_ir::validate_guest_region_id(parsed).map_err(|e| e.to_string())?;
 

@@ -734,7 +734,6 @@ fn loaded_module(id: &str, stage: &str) -> slicer_runtime::LoadedModule {
         id,
         semver(1, 0, 0),
         stage,
-        slicer_schema::TIER_LAYER,
         PathBuf::from(format!("fixtures/{id}.wasm")),
     )
     .ir_reads(match stage {
@@ -1298,7 +1297,6 @@ fn paint_annotation_stage_is_always_in_plan_before_perimeters() {
             patch: 0,
         },
         "Layer::Perimeters",
-        slicer_schema::TIER_LAYER,
         PathBuf::from("fixtures/com.example.perimeters.wasm"),
     )
     .ir_reads(vec!["SliceIR.regions".into()])

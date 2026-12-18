@@ -271,13 +271,19 @@ not a formatting preference — read the file, not the console.
     `from_declarations` — unaffected by the rename, but both are
     `required-features = ["property_testing"]` targets: a default
     `cargo test -p slicer-scheduler` never compiles them (AGENTS.md §Feature-gated test files
-    report green when they don't compile). Run
-    `cargo test -p slicer-scheduler --features property_testing --test property_config --test property_config_contracts`
-    explicitly.
+    report green when they don't compile). Run them explicitly, each through its own
+    runner: `property_config.rs` enforces the registry property context
+    (`missing_property_context` under a plain `cargo test` is the intended result), so run
+    it via `cargo xtask test --summary --properties --property H-CONFIG-BOUNDS --tier routine`;
+    `property_config_contracts.rs` is registry-context-independent, so run it via
+    `cargo test -p slicer-scheduler --features property_testing --test property_config_contracts`.
   - Adding a private `host_only_registry()` and a new `Result` return does not touch any
     struct literal, so `cargo xtask check-literals` stays quiet.
 - Verify: `cargo test -p slicer-scheduler --test scheduler_integration 2>&1 | tee target/test-output.log`
-  then `cargo test -p slicer-scheduler --features property_testing --test property_config --test property_config_contracts 2>&1 | tee target/test-output.log`
+  then `cargo xtask test --summary --properties --property H-CONFIG-BOUNDS --tier routine 2>&1 | tee target/test-output.log`
+  (registry-backed runner for `property_config.rs`; a plain `cargo test` of that binary fails
+  by design with `missing_property_context`)
+  then `cargo test -p slicer-scheduler --features property_testing --test property_config_contracts 2>&1 | tee target/test-output.log`
   then `cargo check --workspace --all-targets 2>&1 | tee target/test-output.log` (AC-5: the
   two `crates/slicer-runtime/src/run.rs` bounds sites do not compile unless they propagate)
 - Done when: AC-4 and AC-5 pass — `rg -n 'panic!\("loaded module config schemas must reconcile' crates/`
@@ -878,7 +884,8 @@ not a formatting preference — read the file, not the console.
   - `cargo check --workspace --all-targets`
   - `cargo clippy --workspace --all-targets -- -D warnings`
   - `cargo test -p slicer-scheduler --test scheduler_integration --test scheduler_unit --test scheduler_contract 2>&1 | tee target/test-output.log`
-  - `cargo test -p slicer-scheduler --features property_testing --test property_config --test property_config_contracts 2>&1 | tee target/test-output.log`
+  - `cargo xtask test --summary --properties --property H-CONFIG-BOUNDS --tier routine 2>&1 | tee target/test-output.log` (registry-backed runner for `property_config.rs`; plain `cargo test` of that binary fails by design with `missing_property_context`)
+  - `cargo test -p slicer-scheduler --features property_testing --test property_config_contracts 2>&1 | tee target/test-output.log`
   - `cargo test -p slicer-gcode 2>&1 | tee target/test-output.log`
   - `cargo test -p slicer-model-io --test bed_placement_tdd 2>&1 | tee target/test-output.log`
   - `cargo test -p slicer-ir --test ir_tests 2>&1 | tee target/test-output.log`

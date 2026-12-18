@@ -163,7 +163,9 @@ pub fn run_pipeline_capturing_perimeters(
     let mut loaded =
         load_live_modules_for_plan_with_config(&search_roots, num_cpus_guess(), &config_source)
             .map_err(|e| PerimeterHarnessError(format!("failed to load modules: {e}")))?;
-    let config_bounds = ConfigBoundsIndex::from_modules(loaded.bindings.iter().map(|b| &b.module));
+    let config_bounds =
+        ConfigBoundsIndex::try_from_modules(loaded.bindings.iter().map(|b| &b.module))
+            .expect("fixture schemas reconcile");
     let scoped = ingest_resolution_config(&config_source, &config_bounds)
         .map_err(|e| PerimeterHarnessError(format!("config ingestion failed: {e:?}")))?;
     let expansion = ExpansionContext {

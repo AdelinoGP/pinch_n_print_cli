@@ -217,7 +217,6 @@ fn loaded_module(id: &str, stage: &str, layer_parallel_safe: bool) -> LoadedModu
         id,
         semver(1, 0, 0),
         stage,
-        String::new(),
         PathBuf::from(format!("fixtures/{id}.wasm")),
     )
     .min_host_version(semver(0, 1, 0))

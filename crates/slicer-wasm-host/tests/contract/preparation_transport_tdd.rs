@@ -1315,7 +1315,6 @@ fn preparation_permissions_are_separate() {
             "permission-boundary",
             Default::default(),
             "Layer::Perimeters",
-            "perimeters-module",
             "unused.wasm",
         )
         .ir_reads(vec!["SliceIR.regions.polygons".into()])

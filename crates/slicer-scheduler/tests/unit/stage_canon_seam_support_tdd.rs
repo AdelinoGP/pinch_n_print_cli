@@ -29,7 +29,6 @@ fn module(id: &str, stage: &str, writes: &[&str]) -> slicer_scheduler::LoadedMod
             patch: 0,
         },
         stage.to_string(),
-        String::new(),
         PathBuf::from(format!("fixtures/{id}.wasm")),
     )
     .ir_writes(writes.iter().map(|s| s.to_string()).collect())

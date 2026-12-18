@@ -217,6 +217,10 @@ impl LayerModule for SupportSurfaceIroning {
             // (empty object_id / family_id), and the native leg diverges from
             // the wasm leg — which recovers an origin anyway via the host's
             // `touch_slice_region` fallback on the first view accessor call.
+            // This is the region's ONE `begin_region` call:
+            // `SupportOutputBuilder::begin_region`'s contract is "call once per
+            // region before pushing that region's support output", and it must
+            // cover empty regions too (they push nothing but still iterate).
             output.begin_region(
                 region.object_id(),
                 *region.region_id(),
@@ -228,16 +232,16 @@ impl LayerModule for SupportSurfaceIroning {
             if polygons.is_empty() {
                 continue;
             }
-            output.begin_region(
-                region.object_id().as_str(),
-                *region.region_id(),
-                region.variant_chain(),
-            );
 
             for expoly in polygons {
                 let paths = self.fill_expolygon(expoly, z, speed_factor);
                 for path in paths {
-                    let _ = output.push_support_path(path);
+                    // A rejected push (e.g. a capacity-limited builder) is
+                    // fatal, never discarded: dropping it would silently lose
+                    // ironing output (MX-012).
+                    output
+                        .push_support_path(path)
+                        .map_err(|message| ModuleError::fatal(2, message))?;
                 }
             }
         }

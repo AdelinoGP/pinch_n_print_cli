@@ -313,12 +313,12 @@ fn validate_modifier_deltas(
                 continue;
             };
             if entry.denied_scopes.iter().any(|scope| scope == "modifier") {
-                return Err(SliceRunError(format!(
+                return Err(SliceRunError::config_ingestion(format!(
                     "modifier config ingestion failed: ScopeDenied {{ key: \"{key}\", scope: Modifier }}"
                 )));
             }
             if let Some(value) = first_out_of_bounds_value(value, entry.min, entry.max) {
-                return Err(SliceRunError(format!(
+                return Err(SliceRunError::config_ingestion(format!(
                     "modifier config ingestion failed: BoundsViolation {{ key: \"{key}\", value: {value}, min: {:?}, max: {:?}, scope: Modifier }}",
                     entry.min, entry.max
                 )));
@@ -340,7 +340,9 @@ fn merge_model_scopes(
     for object in &mesh.objects {
         model_ingestor
             .ingest_delta(ConfigScope::Object(object.id.clone()), &object.config.data)
-            .map_err(|error| SliceRunError(format!("object config ingestion failed: {error}")))?;
+            .map_err(|error| {
+                SliceRunError::config_ingestion(format!("object config ingestion failed: {error}"))
+            })?;
         for modifier in &object.modifier_volumes {
             let scope = ConfigScope::Modifier {
                 object_id: object.id.clone(),
@@ -361,7 +363,9 @@ fn merge_model_scopes(
             model_ingestor
                 .ingest_delta(scope, &values)
                 .map_err(|error| {
-                    SliceRunError(format!("modifier config ingestion failed: {error}"))
+                    SliceRunError::config_ingestion(format!(
+                        "modifier config ingestion failed: {error}"
+                    ))
                 })?;
         }
     }
@@ -507,8 +511,9 @@ fn resolve_runtime_scopes(
         per_object.push(paint_semantics.into_iter().collect());
     }
     let referenced_tools: Vec<u32> = referenced_tools.into_iter().collect();
-    let topology = resolve_tool_topology(scoped, &referenced_tools)
-        .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?;
+    let topology = resolve_tool_topology(scoped, &referenced_tools).map_err(|error| {
+        SliceRunError::config_resolution(format!("config resolution failed: {error}"))
+    })?;
 
     let seed_context = seed_expansion_context(registry, scoped)?;
     let preliminary_default = resolve_scope_stack(
@@ -517,7 +522,9 @@ fn resolve_runtime_scopes(
         &ResolutionTarget::default(),
         &seed_context,
     )
-    .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?;
+    .map_err(|error| {
+        SliceRunError::config_resolution(format!("config resolution failed: {error}"))
+    })?;
     // Pass 1: every tool and extruder resolved against the *seeded* context,
     // whose base maps are empty. Those configs supply the absolute base values
     // (`nozzle_diameter` per extruder, geometry per tool) that Pass 2 expands
@@ -530,8 +537,9 @@ fn resolve_runtime_scopes(
         };
         preliminary_tools.insert(
             tool_index,
-            resolve_scope_stack(registry, scoped, &target, &seed_context)
-                .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?,
+            resolve_scope_stack(registry, scoped, &target, &seed_context).map_err(|error| {
+                SliceRunError::config_resolution(format!("config resolution failed: {error}"))
+            })?,
         );
     }
     let mut preliminary_extruders = BTreeMap::new();
@@ -542,8 +550,9 @@ fn resolve_runtime_scopes(
         };
         preliminary_extruders.insert(
             extruder_index,
-            resolve_scope_stack(registry, scoped, &target, &seed_context)
-                .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?,
+            resolve_scope_stack(registry, scoped, &target, &seed_context).map_err(|error| {
+                SliceRunError::config_resolution(format!("config resolution failed: {error}"))
+            })?,
         );
     }
     let expansion_context = build_expansion_context(
@@ -564,8 +573,11 @@ fn resolve_runtime_scopes(
                 modifier_ids: vec![modifier.id.clone()],
                 ..ResolutionTarget::default()
             };
-            resolve_scope_stack(registry, scoped, &target, &expansion_context)
-                .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?;
+            resolve_scope_stack(registry, scoped, &target, &expansion_context).map_err(
+                |error| {
+                    SliceRunError::config_resolution(format!("config resolution failed: {error}"))
+                },
+            )?;
         }
     }
 
@@ -575,7 +587,9 @@ fn resolve_runtime_scopes(
         &ResolutionTarget::default(),
         &expansion_context,
     )
-    .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?;
+    .map_err(|error| {
+        SliceRunError::config_resolution(format!("config resolution failed: {error}"))
+    })?;
 
     let mut tool_configs = BTreeMap::new();
     for tool_index in 0..topology.tool_count {
@@ -585,8 +599,11 @@ fn resolve_runtime_scopes(
         };
         tool_configs.insert(
             tool_index,
-            resolve_scope_stack(registry, scoped, &target, &expansion_context)
-                .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?,
+            resolve_scope_stack(registry, scoped, &target, &expansion_context).map_err(
+                |error| {
+                    SliceRunError::config_resolution(format!("config resolution failed: {error}"))
+                },
+            )?,
         );
     }
     let mut extruder_configs = BTreeMap::new();
@@ -597,8 +614,11 @@ fn resolve_runtime_scopes(
         };
         extruder_configs.insert(
             extruder_index,
-            resolve_scope_stack(registry, scoped, &target, &expansion_context)
-                .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?,
+            resolve_scope_stack(registry, scoped, &target, &expansion_context).map_err(
+                |error| {
+                    SliceRunError::config_resolution(format!("config resolution failed: {error}"))
+                },
+            )?,
         );
     }
 
@@ -648,7 +668,9 @@ fn resolve_runtime_scopes(
                     };
                     let config = resolve_scope_stack(registry, scoped, &target, &expansion_context)
                         .map_err(|error| {
-                            SliceRunError(format!("config resolution failed: {error}"))
+                            SliceRunError::config_resolution(format!(
+                                "config resolution failed: {error}"
+                            ))
                         })?;
                     target_configs.insert(
                         resolved_target_key(&object.id, &modifiers, &paints, tool_index),
@@ -667,8 +689,9 @@ fn resolve_runtime_scopes(
             paint_semantics: vec![semantic.clone()],
             ..ResolutionTarget::default()
         };
-        let config = resolve_scope_stack(registry, scoped, &target, &expansion_context)
-            .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?;
+        let config = resolve_scope_stack(registry, scoped, &target, &expansion_context).map_err(
+            |error| SliceRunError::config_resolution(format!("config resolution failed: {error}")),
+        )?;
         target_configs.insert(format!("{RESOLVED_PAINT_PREFIX}{semantic}"), config);
     }
     for (&tool_index, config) in &tool_configs {
@@ -695,7 +718,9 @@ fn resolve_runtime_scopes(
         })
         .collect();
     let object_layer_configs = query_z_grid(registry, scoped, &object_heights, &expansion_context)
-        .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?;
+        .map_err(|error| {
+            SliceRunError::config_resolution(format!("config resolution failed: {error}"))
+        })?;
     // Positional layer-planning contract (`validate_layer_planning_object_configs`):
     // object configs pair with `mesh.objects` index-wise at dispatch, so
     // restore mesh order here — the z-grid query iterates its sorted
@@ -788,20 +813,20 @@ fn seed_expansion_context(
         // An authored entry is authoritative: a non-absolute authored value
         // is still a hard error, never a silent fallback.
         Some(authored) => absolute_config_number(authored).ok_or_else(|| {
-            SliceRunError(
+            SliceRunError::config_resolution(
                 "automatic value expansion failed: unknown base key nozzle_diameter required by line_width"
                     .to_string(),
             )
         })?,
         None => registry_numeric_default(registry, "nozzle_diameter").ok_or_else(|| {
-            SliceRunError(
+            SliceRunError::config_resolution(
                 "automatic value expansion failed: unknown base key nozzle_diameter required by line_width"
                     .to_string(),
             )
         })?,
     };
     if !nozzle_diameter_mm.is_finite() || nozzle_diameter_mm <= 0.0 {
-        return Err(SliceRunError(format!(
+        return Err(SliceRunError::config_resolution(format!(
             "automatic value expansion failed: base key nozzle_diameter required by line_width must be positive and finite, got {nozzle_diameter_mm}"
         )));
     }
@@ -864,13 +889,13 @@ fn build_expansion_context(
         .get("nozzle_diameter")
         .and_then(absolute_config_number)
         .ok_or_else(|| {
-            SliceRunError(
+            SliceRunError::config_resolution(
                 "automatic value expansion failed: unknown base key nozzle_diameter required by line_width"
                     .to_string(),
             )
         })?;
     if !nozzle_diameter_mm.is_finite() || nozzle_diameter_mm <= 0.0 {
-        return Err(SliceRunError(format!(
+        return Err(SliceRunError::config_resolution(format!(
             "automatic value expansion failed: base key nozzle_diameter required by line_width must be positive and finite, got {nozzle_diameter_mm}"
         )));
     }
@@ -1110,16 +1135,103 @@ pub struct SliceOutcome {
     pub region_map: Option<Arc<slicer_ir::RegionMapIR>>,
 }
 
+/// Machine-readable class of a [`SliceRunError`], chosen at the construction
+/// site that knows which boundary failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SliceRunErrorKind {
+    /// The model source could not be ingested into `MeshIR`.
+    ModelIngestion,
+    /// Authored configuration could not be ingested (parse, scope, or bounds).
+    ConfigIngestion,
+    /// Authored configuration was rejected while being resolved.
+    ConfigResolution,
+    /// Module discovery, manifest ingestion, or live loading failed.
+    ModuleLoading,
+    /// The execution plan or its DAG validation could not be assembled.
+    PlanAssembly,
+    /// A pipeline stage, prepass, or post-process step failed mid-run.
+    Execution,
+    /// A visual-capture request or capture step failed.
+    VisualCapture,
+    /// The class was genuinely lost at an error-collapse boundary.
+    Internal,
+}
+
 /// Error returned by `run_slice`.
 ///
 /// Wraps the underlying cause as a formatted string so the library does not
-/// require `anyhow` as a public dependency.
+/// require `anyhow` as a public dependency, and carries a machine-readable
+/// [`SliceRunErrorKind`] so callers can classify the failure without parsing
+/// the message.
 #[derive(Debug)]
-pub struct SliceRunError(pub String);
+pub struct SliceRunError {
+    kind: SliceRunErrorKind,
+    message: String,
+}
+
+impl SliceRunError {
+    /// Build an error of `kind` carrying the operator-facing `message`.
+    pub fn new(kind: SliceRunErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    /// The machine-readable class of this failure.
+    pub fn kind(&self) -> SliceRunErrorKind {
+        self.kind
+    }
+
+    /// The operator-facing message; identical to the pre-class text.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// [`SliceRunErrorKind::ModelIngestion`].
+    pub fn model_ingestion(message: impl Into<String>) -> Self {
+        Self::new(SliceRunErrorKind::ModelIngestion, message)
+    }
+
+    /// [`SliceRunErrorKind::ConfigIngestion`].
+    pub fn config_ingestion(message: impl Into<String>) -> Self {
+        Self::new(SliceRunErrorKind::ConfigIngestion, message)
+    }
+
+    /// [`SliceRunErrorKind::ConfigResolution`].
+    pub fn config_resolution(message: impl Into<String>) -> Self {
+        Self::new(SliceRunErrorKind::ConfigResolution, message)
+    }
+
+    /// [`SliceRunErrorKind::ModuleLoading`].
+    pub fn module_loading(message: impl Into<String>) -> Self {
+        Self::new(SliceRunErrorKind::ModuleLoading, message)
+    }
+
+    /// [`SliceRunErrorKind::PlanAssembly`].
+    pub fn plan_assembly(message: impl Into<String>) -> Self {
+        Self::new(SliceRunErrorKind::PlanAssembly, message)
+    }
+
+    /// [`SliceRunErrorKind::Execution`].
+    pub fn execution(message: impl Into<String>) -> Self {
+        Self::new(SliceRunErrorKind::Execution, message)
+    }
+
+    /// [`SliceRunErrorKind::VisualCapture`].
+    pub fn visual_capture(message: impl Into<String>) -> Self {
+        Self::new(SliceRunErrorKind::VisualCapture, message)
+    }
+
+    /// [`SliceRunErrorKind::Internal`].
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self::new(SliceRunErrorKind::Internal, message)
+    }
+}
 
 impl std::fmt::Display for SliceRunError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 
@@ -1127,13 +1239,13 @@ impl std::error::Error for SliceRunError {}
 
 impl From<String> for SliceRunError {
     fn from(s: String) -> Self {
-        SliceRunError(s)
+        SliceRunError::internal(s)
     }
 }
 
 impl From<&str> for SliceRunError {
     fn from(s: &str) -> Self {
-        SliceRunError(s.to_string())
+        SliceRunError::internal(s)
     }
 }
 
@@ -1148,7 +1260,7 @@ impl From<SliceRunError> for PreparationVisualCaptureError {
 fn into_slice_run_error(error: PreparationVisualCaptureError) -> SliceRunError {
     match error {
         PreparationVisualCaptureError::Slice(error) => error,
-        other => SliceRunError(other.to_string()),
+        other => SliceRunError::internal(other.to_string()),
     }
 }
 
@@ -1289,23 +1401,29 @@ fn freeze_selected_preparation_bindings(
                         .then(|| registration.manifest_toml.to_owned())
                 })
                 .ok_or_else(|| {
-                    SliceRunError(format!("selected native manifest missing: {}", module.id()))
+                    SliceRunError::module_loading(format!(
+                        "selected native manifest missing: {}",
+                        module.id()
+                    ))
                 })?
         } else {
             std::fs::read_to_string(module.wasm_path().with_extension("toml")).map_err(|error| {
-                SliceRunError(format!("selected manifest {}: {error}", module.id()))
+                SliceRunError::module_loading(format!("selected manifest {}: {error}", module.id()))
             })?
         };
         let declaration = slicer_scheduler::preparation::parse_preparation_declaration(&manifest)
             .map_err(|error| {
-            SliceRunError(format!(
+            SliceRunError::module_loading(format!(
                 "selected preparation declaration {}: {error}",
                 module.id()
             ))
         })?;
         let (binding, artifact_identity) = if native {
             let entry = live.native_entry.ok_or_else(|| {
-                SliceRunError(format!("selected native entry missing: {}", module.id()))
+                SliceRunError::module_loading(format!(
+                    "selected native entry missing: {}",
+                    module.id()
+                ))
             })?;
             let artifact = match lifecycle
                 .prepared_native
@@ -1323,7 +1441,9 @@ fn freeze_selected_preparation_bindings(
                     std::env::current_exe()
                         .and_then(std::fs::read)
                         .map_err(|error| {
-                            SliceRunError(format!("selected native artifact identity: {error}"))
+                            SliceRunError::module_loading(format!(
+                                "selected native artifact identity: {error}"
+                            ))
                         })?;
                 native_identity = Some(fingerprint(&executable));
             }
@@ -1337,13 +1457,16 @@ fn freeze_selected_preparation_bindings(
             )
         } else {
             let component = live.wasm_component.as_ref().ok_or_else(|| {
-                SliceRunError(format!("selected component missing: {}", module.id()))
+                SliceRunError::module_loading(format!(
+                    "selected component missing: {}",
+                    module.id()
+                ))
             })?;
             let compiled = component
                 .wasmtime_component()
                 .serialize()
                 .map_err(|error| {
-                    SliceRunError(format!(
+                    SliceRunError::module_loading(format!(
                         "selected component identity {}: {error}",
                         module.id()
                     ))
@@ -1365,7 +1488,10 @@ fn freeze_selected_preparation_bindings(
             artifact_identity,
             consumer_stage: module.stage().into(),
             binding: binding.map_err(|error| {
-                SliceRunError(format!("freeze selected module {}: {error}", module.id()))
+                SliceRunError::module_loading(format!(
+                    "freeze selected module {}: {error}",
+                    module.id()
+                ))
             })?,
         });
     }
@@ -1556,7 +1682,7 @@ fn run_pipeline_fork(
         }
         #[cfg(not(feature = "report"))]
         (Some(_), _) => {
-            return Err(SliceRunError(
+            return Err(SliceRunError::internal(
                 "--report support not compiled (build with default features or --features report)"
                     .to_string(),
             ));
@@ -1591,7 +1717,7 @@ fn run_pipeline_fork(
                 now_unix_ms(),
             ));
         }
-        SliceRunError(format!("{e}"))
+        SliceRunError::internal(format!("{e}"))
     })
 }
 
@@ -1798,7 +1924,7 @@ fn validate_preparation_visual_request(
             });
         }
         if crate::layer_executor::POSTPASS_TAP_STAGE_IDS.contains(&tap.as_str()) {
-            return Err(VisualError::Slice(SliceRunError(format!(
+            return Err(VisualError::Slice(SliceRunError::visual_capture(format!(
                 "preparation visual capture: whole-print postpass tap '{tap}' is not forwarded by \
                  the Step 12 truncated capture path; Step 13 must route it through the existing \
                  whole-print closure (seam: crates/slicer-runtime/src/pipeline.rs::\
@@ -1902,10 +2028,12 @@ fn run_slice_shared(
     // Parse user-facing JSON config (empty map when not supplied).
     let mut config_source = match opts.config_path.as_ref() {
         Some(path) => {
-            let text = std::fs::read_to_string(path)
-                .map_err(|e| SliceRunError(format!("failed to read --config file: {e}")))?;
-            parse_cli_config_source(&text)
-                .map_err(|e| SliceRunError(format!("failed to parse --config: {e}")))?
+            let text = std::fs::read_to_string(path).map_err(|e| {
+                SliceRunError::config_ingestion(format!("failed to read --config file: {e}"))
+            })?;
+            parse_cli_config_source(&text).map_err(|e| {
+                SliceRunError::config_ingestion(format!("failed to parse --config: {e}"))
+            })?
         }
         None => std::collections::HashMap::new(),
     };
@@ -1960,7 +2088,7 @@ fn run_slice_shared(
     // `machine_start_gcode` and other custom G-code templates.
     let imex_plan = {
         let imex_cfg = ResolvedConfig::imex_config_from_source(&config_source)
-            .map_err(|e| SliceRunError(format!("{e}")))?;
+            .map_err(|e| SliceRunError::config_ingestion(format!("{e}")))?;
         let plate_mode = match config_source.get("imex_parallel_mode") {
             Some(ConfigValue::String(s)) => s.clone(),
             _ => String::new(),
@@ -1996,7 +2124,7 @@ fn run_slice_shared(
         };
         let plan =
             slicer_ir::imex::resolve_imex_plan(&imex_cfg, &plate_mode, &plate_head_map, &bed_shape)
-                .map_err(|e| SliceRunError(format!("{e}")))?;
+                .map_err(|e| SliceRunError::config_resolution(format!("{e}")))?;
         for w in &plan.warnings {
             eprintln!("warning: {w}");
         }
@@ -2025,8 +2153,8 @@ fn run_slice_shared(
     // emitter's back-transform and the belt-floor-aware modules read the same
     // frame. `belt_printer = 0` is a no-op.
     let mesh_ir = {
-        let belt =
-            belt_config_from_source(&config_source).map_err(|e| SliceRunError(format!("{e}")))?;
+        let belt = belt_config_from_source(&config_source)
+            .map_err(|e| SliceRunError::config_ingestion(format!("{e}")))?;
         // A raft is a stack of flat layers under the part; on a belt the first
         // slicing layers are tilted planes that meet the belt only along a
         // strip, so a raft has nothing to stand on. Upstream refuses it in
@@ -2038,7 +2166,7 @@ fn run_slice_shared(
                 _ => 0,
             };
             if raft > 0 {
-                return Err(SliceRunError(format!(
+                return Err(SliceRunError::config_ingestion(format!(
                     "support_raft_layers={raft}: rafts are not available on belt printers (belt_printer=1)"
                 ))
                 .into());
@@ -2146,14 +2274,20 @@ fn run_slice_shared(
     // overlap belongs to the scheduler's config-aware arbitration below.
     let extension_modules =
         slicer_scheduler::load_modules_from_roots_with_integrated(&[], &extension_registrations)
-            .map_err(|error| SliceRunError(format!("invalid extension registration: {error:?}")))?;
+            .map_err(|error| {
+                SliceRunError::module_loading(format!("invalid extension registration: {error:?}"))
+            })?;
     let builtins = slicer_scheduler::load_modules_from_roots_with_integrated(&[], &integrated_regs)
-        .map_err(|error| SliceRunError(format!("invalid integrated registration: {error:?}")))?;
+        .map_err(|error| {
+            SliceRunError::module_loading(format!("invalid integrated registration: {error:?}"))
+        })?;
     let extension_winners = slicer_scheduler::load_modules_from_roots_with_integrated(
         &search_roots,
         &extension_registrations,
     )
-    .map_err(|error| SliceRunError(format!("extension provenance discovery: {error:?}")))?;
+    .map_err(|error| {
+        SliceRunError::module_loading(format!("extension provenance discovery: {error:?}"))
+    })?;
     let suppressed: std::collections::HashSet<_> = builtins
         .modules
         .iter()
@@ -2200,7 +2334,7 @@ fn run_slice_shared(
         &native_entries,
     )
     .map_err(|e| {
-        SliceRunError(format!(
+        SliceRunError::module_loading(format!(
             "failed to load modules from {} root(s) {:?}: {e}",
             search_roots.len(),
             search_roots
@@ -2235,7 +2369,12 @@ fn run_slice_shared(
         );
     }
 
-    let config_bounds = ConfigBoundsIndex::from_modules(loaded.bindings.iter().map(|b| &b.module));
+    let config_bounds = ConfigBoundsIndex::try_from_modules(
+        loaded.bindings.iter().map(|b| &b.module),
+    )
+    .map_err(|error| {
+        SliceRunError::module_loading(format!("config registry assembly failed: {error}"))
+    })?;
     let RuntimeResolvedScopes {
         topology,
         default_config: mut default_resolved_config,
@@ -2248,7 +2387,7 @@ fn run_slice_shared(
         expansion_context,
     } = resolve_runtime_scopes(&registry, &scoped_config, mesh_ir.as_ref())?;
     validate_support_layer_heights(&resolved_configs_map)
-        .map_err(|e| SliceRunError(format!("{e}")))?;
+        .map_err(|e| SliceRunError::config_resolution(format!("{e}")))?;
 
     // Build-volume height gate. Canonical rejects the same condition in
     // `Print::validate` (`Print.cpp`); here it runs on the object's world-space
@@ -2262,7 +2401,7 @@ fn run_slice_shared(
             .unwrap_or(&default_resolved_config)
             .printable_height;
         slicer_model_io::loader::validate_printable_height(object, printable_height)
-            .map_err(|e| SliceRunError(format!("{e}")))?;
+            .map_err(|e| SliceRunError::config_resolution(format!("{e}")))?;
     }
 
     // Sequential-print mode (`print_sequence = "by object"`). Canonical runs
@@ -2274,9 +2413,11 @@ fn run_slice_shared(
     // prepass capture, not model G-code emission.
     let sequential = default_resolved_config
         .sequential_print_config()
-        .map_err(|error| SliceRunError(format!("sequential print config: {error}")))?;
+        .map_err(|error| {
+            SliceRunError::config_resolution(format!("sequential print config: {error}"))
+        })?;
     crate::sequential_print::validate_sequential_print_clearance(&mesh_ir.objects, &sequential)
-        .map_err(|error| SliceRunError(format!("{error}")))?;
+        .map_err(|error| SliceRunError::config_resolution(format!("{error}")))?;
 
     // Prime tower off under by-object printing. Canonical
     // `DynamicPrintConfig::normalize_fdm_2` (`src/libslic3r/PrintConfig.cpp`) clears
@@ -2376,7 +2517,9 @@ fn run_slice_shared(
                         crate::progress_events::VALIDATION_DAG_CONSTRUCTION_CODE,
                         &msg,
                     );
-                    return Err(PreparationVisualCaptureError::Slice(SliceRunError(msg)));
+                    return Err(PreparationVisualCaptureError::Slice(
+                        SliceRunError::plan_assembly(msg),
+                    ));
                 }
             }
         }
@@ -2434,7 +2577,9 @@ fn run_slice_shared(
                 .join("; ");
             let msg = format!("startup DAG claim-holder validation failed: {detail}");
             emit_validation_failure(crate::progress_events::VALIDATION_CLAIM_HOLDER_CODE, &msg);
-            return Err(PreparationVisualCaptureError::Slice(SliceRunError(msg)));
+            return Err(PreparationVisualCaptureError::Slice(
+                SliceRunError::plan_assembly(msg),
+            ));
         }
 
         let version_errors: Vec<_> = report
@@ -2456,7 +2601,9 @@ fn run_slice_shared(
                 .join("; ");
             let msg = format!("startup DAG version-compatibility validation failed: {detail}");
             emit_validation_failure(crate::progress_events::VALIDATION_VERSION_COMPAT_CODE, &msg);
-            return Err(PreparationVisualCaptureError::Slice(SliceRunError(msg)));
+            return Err(PreparationVisualCaptureError::Slice(
+                SliceRunError::plan_assembly(msg),
+            ));
         }
 
         for diag in &report.errors {
@@ -2535,7 +2682,7 @@ fn run_slice_shared(
         Arc::new(std::collections::HashMap::new()),
         &mut loaded.diagnostics,
     )
-    .map_err(|e| SliceRunError(format!("failed to build execution plan: {e}")))?;
+    .map_err(|e| SliceRunError::plan_assembly(format!("failed to build execution plan: {e}")))?;
 
     let engine = Arc::clone(&loaded.engine);
     let flavor = match expanded_global_source.get("gcode_flavor") {
@@ -2561,7 +2708,7 @@ fn run_slice_shared(
     // saying so.
     let post_process_scripts = parse_post_process_scripts(&config_source)?;
     if !post_process_scripts.is_empty() && opts.output_path.is_none() {
-        return Err(PreparationVisualCaptureError::Slice(SliceRunError(
+        return Err(PreparationVisualCaptureError::Slice(SliceRunError::config_ingestion(
             "post_process requires an output file: the configured scripts rewrite the exported G-code in place, so this run needs --output".to_string(),
         )));
     }
@@ -2681,7 +2828,7 @@ fn run_slice_shared(
             true,
             None,
         )
-        .map_err(|error| SliceRunError(error.to_string()))
+        .map_err(|error| SliceRunError::internal(error.to_string()))
     } else if matches!(completion, SliceCompletion::PreparationVisual { .. }) {
         crate::pipeline::run_pipeline_until_preparation(
             pipeline_config,
@@ -2701,7 +2848,7 @@ fn run_slice_shared(
             false,
             visual_completion.as_mut(),
         )
-        .map_err(|error| SliceRunError(error.to_string()))
+        .map_err(|error| SliceRunError::internal(error.to_string()))
     } else {
         run_pipeline_fork(
             &opts,
@@ -2743,7 +2890,7 @@ fn run_slice_shared(
         // Cleanup belongs to the run, not the lifetime of an outlet-held Arc.
         let cleanup = lifecycle.dispose_after_run();
         if pipeline_result.is_ok() {
-            cleanup.map_err(|error| SliceRunError(error.to_string()))?;
+            cleanup.map_err(|error| SliceRunError::internal(error.to_string()))?;
         }
         // Preserve an original failed/cancelled pipeline outcome even if cleanup
         // reports an invariant violation.
@@ -2753,9 +2900,11 @@ fn run_slice_shared(
         match pipeline_result {
             Ok(Some(_)) => {
                 let _ = lifecycle.dispose_after_run();
-                return Err(PreparationVisualCaptureError::Slice(SliceRunError(
-                    "preparation visual capture: pipeline completed a non-visual output".into(),
-                )));
+                return Err(PreparationVisualCaptureError::Slice(
+                    SliceRunError::visual_capture(
+                        "preparation visual capture: pipeline completed a non-visual output",
+                    ),
+                ));
             }
             Ok(None) => {
                 if let Some(error) = visual.error.take() {
@@ -2803,7 +2952,7 @@ fn run_slice_shared(
         let Some(pipeline_output) = pipeline_result? else {
             let capture = lifecycle
                 .snapshot_and_dispose()
-                .map_err(|error| SliceRunError(error.to_string()))?;
+                .map_err(|error| SliceRunError::internal(error.to_string()))?;
             return Ok(SliceRunResult::PreparationOnly(capture));
         };
         pipeline_output
@@ -2908,7 +3057,7 @@ fn run_slice_shared(
         pipeline_output.gcode_text
     } else {
         let output_path = opts.output_path.as_ref().ok_or_else(|| {
-            SliceRunError(
+            SliceRunError::config_ingestion(
                 "post_process requires an output file: the configured scripts rewrite the exported G-code in place, so this run needs --output".to_string(),
             )
         })?;
@@ -2970,12 +3119,12 @@ fn parse_post_process_scripts(
             .enumerate()
             .map(|(index, item)| match item {
                 ConfigValue::String(script) => Ok(script.clone()),
-                _ => Err(SliceRunError(format!(
+                _ => Err(SliceRunError::config_ingestion(format!(
                     "post_process entry {index} must be a string"
                 ))),
             })
             .collect(),
-        Some(_) => Err(SliceRunError(
+        Some(_) => Err(SliceRunError::config_ingestion(
             "post_process must be a string or a list of strings".to_string(),
         )),
     }
@@ -2999,14 +3148,14 @@ fn run_post_process_scripts(
     if let Some(parent) = working_copy.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|e| {
-                SliceRunError(format!(
+                SliceRunError::execution(format!(
                     "failed to create the output directory for post-processing: {e}"
                 ))
             })?;
         }
     }
     std::fs::write(&working_copy, text).map_err(|e| {
-        SliceRunError(format!(
+        SliceRunError::execution(format!(
             "failed to write the post-processing working copy {}: {e}",
             working_copy.display()
         ))
@@ -3023,7 +3172,7 @@ fn run_post_process_scripts(
             }
         }
         std::fs::read_to_string(&working_copy).map_err(|e| {
-            SliceRunError(format!(
+            SliceRunError::execution(format!(
                 "post-processing left {} unreadable: {e}",
                 working_copy.display()
             ))
@@ -3084,7 +3233,7 @@ fn run_post_process_script(
         .env("SLIC3R_PP_OUTPUT_NAME", output_path)
         .output()
         .map_err(|e| {
-            SliceRunError(format!(
+            SliceRunError::execution(format!(
                 "failed to start post-processing script {script}: {e}"
             ))
         })?;
@@ -3099,10 +3248,10 @@ fn run_post_process_script(
         if !stderr.is_empty() {
             message.push_str(&format!("\nOutput:\n{stderr}"));
         }
-        return Err(SliceRunError(message));
+        return Err(SliceRunError::execution(message));
     }
     if !working_copy.exists() {
-        return Err(SliceRunError(format!(
+        return Err(SliceRunError::execution(format!(
             "Post-processing script {script} failed.\nThe script deleted or renamed {} instead of modifying it in place.",
             working_copy.display()
         )));
@@ -3227,7 +3376,7 @@ pub fn prepare_prepass_context(
         &native_entries,
     )
     .map_err(|e| {
-        SliceRunError(format!(
+        SliceRunError::module_loading(format!(
             "failed to load modules from {} root(s) {:?}: {e}",
             search_roots.len(),
             search_roots
@@ -3263,7 +3412,12 @@ pub fn prepare_prepass_context(
         );
     }
 
-    let config_bounds = ConfigBoundsIndex::from_modules(loaded.bindings.iter().map(|b| &b.module));
+    let config_bounds = ConfigBoundsIndex::try_from_modules(
+        loaded.bindings.iter().map(|b| &b.module),
+    )
+    .map_err(|error| {
+        SliceRunError::module_loading(format!("config registry assembly failed: {error}"))
+    })?;
     let RuntimeResolvedScopes {
         topology,
         default_config: default_resolved_config,
@@ -3315,7 +3469,7 @@ pub fn prepare_prepass_context(
         Arc::new(std::collections::HashMap::new()),
         &mut loaded.diagnostics,
     )
-    .map_err(|e| SliceRunError(format!("failed to build execution plan: {e}")))?;
+    .map_err(|e| SliceRunError::plan_assembly(format!("failed to build execution plan: {e}")))?;
 
     let engine = Arc::clone(&loaded.engine);
     let prepass_runner = WasmRuntimeDispatcher::new(Arc::clone(&engine))
@@ -3338,7 +3492,7 @@ pub fn prepare_prepass_context(
             scoped_selection: Some(&scoped_selection),
         },
     )
-    .map_err(|e| SliceRunError(format!("prepass failed: {e}")))?;
+    .map_err(|e| SliceRunError::execution(format!("prepass failed: {e}")))?;
 
     crate::layer_executor::promote_global_layers(&mut plan, &blackboard);
     crate::layer_executor::build_and_commit_layer_selection_index(
@@ -3346,7 +3500,9 @@ pub fn prepare_prepass_context(
         &mut blackboard,
         Some(&scoped_selection),
     )
-    .map_err(|e| SliceRunError(format!("layer selection construction failed: {e}")))?;
+    .map_err(|e| {
+        SliceRunError::plan_assembly(format!("layer selection construction failed: {e}"))
+    })?;
 
     let layer_runner = WasmRuntimeDispatcher::new(Arc::clone(&engine));
 
@@ -3545,9 +3701,11 @@ mod tests {
         let error = run_post_process_scripts("G1 X0 Y0\n", &output, &scripts)
             .expect_err("a script that cannot run must fail the slice");
         assert!(
-            error.0.contains("definitely-not-a-real-command-pnp-92"),
+            error
+                .message()
+                .contains("definitely-not-a-real-command-pnp-92"),
             "the failure must name the script, got: {}",
-            error.0
+            error.message()
         );
         assert!(
             !dir.path().join("artifact.gcode.pp").exists(),
@@ -3567,9 +3725,9 @@ mod tests {
         let error = run_post_process_scripts("G1 X0 Y0\n", &output, &scripts)
             .expect_err("a script that deletes the artifact must fail the slice");
         assert!(
-            error.0.contains("deleted"),
+            error.message().contains("deleted"),
             "the failure must say the artifact was deleted, got: {}",
-            error.0
+            error.message()
         );
     }
 
@@ -4412,7 +4570,7 @@ mod tests {
         let error = super::seed_expansion_context(&registry, &global_nozzle(None))
             .expect_err("absent authored value and absent registry default must error");
         assert!(
-            error.0.contains("nozzle_diameter"),
+            error.message().contains("nozzle_diameter"),
             "the missing-base error must name nozzle_diameter, got {error:?}"
         );
     }

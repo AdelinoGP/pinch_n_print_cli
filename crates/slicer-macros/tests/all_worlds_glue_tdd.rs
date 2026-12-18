@@ -696,3 +696,104 @@ fn macro_native_adapters_check_every_paint_bearing_output() {
         }
     }
 }
+
+// test-quality: source guard — the glue is wasm32-only; protects the single region-id rule across all six layer-world parse sites
+/// AC-11 (packet 09, step 13): the guest glue no longer aliases a malformed
+/// region id to region 0, at all six of its region-id parse sites.
+///
+/// A source guard is the correct form here because the glue is emitted inside
+/// `#[cfg(target_arch = "wasm32")] mod __slicer_<stage>_world_export`, which a
+/// host test cannot compile or reach — this file exists precisely to witness
+/// the wasm32-only glue from the host side. The waiver above is required:
+/// `docs/22_test_quality.md` §2.5 names the source-grep assertion as a
+/// false-green pattern whose legitimate use must be waived by name, and §5's
+/// `cargo xtask check-test-quality` fails an unwaived finding. The guard also
+/// fits §2.5's legitimate form (a): it pins the absence of the retired
+/// `parse().unwrap_or(0)` spelling until the wasm32 glue has a behavioural
+/// witness, which is what `closure_api_is_fully_removed` is cited for.
+///
+/// RED (pre-fix, recorded in target/test-output.step13-red.log): the six
+/// `parse().unwrap_or(..)` falls are live, `__slicer_parse_region_id` is
+/// emitted only inside `build_finalization_world_glue`, and none of the four
+/// containing items routes through it.
+#[test]
+fn region_id_parse_has_no_zero_alias() {
+    let src = macro_src();
+
+    // (a) No region-id parse falls back anywhere in the file. The six live
+    // sites were every `.parse()` there was, so a survivor of any spelling
+    // fails here.
+    for retired in [
+        "parse().unwrap_or(0)",
+        "parse().unwrap_or(*region_id)",
+        ".parse()",
+    ] {
+        assert!(
+            !src.contains(retired),
+            "the retired region-id fallback `{retired}` must not survive in the glue"
+        );
+    }
+
+    // (b) `__slicer_parse_region_id` is emitted in the shared layer
+    // stage-helper stream as well as in the finalization world glue, and
+    // each copy's body delegates to the one canonical parser owned by
+    // slicer-ir.
+    for (item, header) in [
+        ("layer stage-helper stream", "fn layer_stage_helpers("),
+        (
+            "finalization world glue",
+            "fn build_finalization_world_glue(",
+        ),
+    ] {
+        let text = top_level_fn(&src, header);
+        assert!(
+            text.contains("fn __slicer_parse_region_id"),
+            "{item} must emit `__slicer_parse_region_id`"
+        );
+        assert!(
+            !calls(text, "::slicer_ir::parse_canonical_region_id").is_empty(),
+            "{item}'s `__slicer_parse_region_id` body must delegate to \
+             `slicer_ir::parse_canonical_region_id`"
+        );
+    }
+
+    // (c) Each of the six containing items routes through the helper, counted
+    // with the file's existing `calls` helper over `top_level_fn` extracts:
+    // a deleted call fails here, a seventh fallback fails on (a).
+    for (header, expected) in [
+        ("fn layer_light_helpers(", 2usize),
+        ("fn layer_glue_helpers(", 2usize),
+        ("fn layer_stage_helpers(", 1usize),
+        ("fn build_layer_infill_postprocess_glue(", 1usize),
+    ] {
+        let text = top_level_fn(&src, header);
+        let routed = calls(text, "__slicer_parse_region_id").len();
+        assert_eq!(
+            routed, expected,
+            "{header} must route exactly {expected} region-id parse site(s) through \
+             `__slicer_parse_region_id`, found {routed}"
+        );
+    }
+
+    // The two `__slicer_adapt_*_regions` helpers are fallible: a malformed id
+    // propagates as a `ModuleError` instead of aliasing to region 0.
+    for (header, definition) in [
+        ("fn layer_light_helpers(", "fn __slicer_adapt_slice_regions"),
+        (
+            "fn layer_glue_helpers(",
+            "fn __slicer_adapt_perimeter_regions",
+        ),
+    ] {
+        let text = top_level_fn(&src, header);
+        let start = text
+            .find(definition)
+            .unwrap_or_else(|| panic!("missing {definition} in {header}"));
+        let signature = &text[start..start + 400];
+        assert!(
+            signature.contains("::std::result::Result<")
+                && signature.contains("::slicer_sdk::error::ModuleError"),
+            "{definition} must return `Result<Vec<_>, ModuleError>` so a malformed \
+             region id is fatal, not aliased"
+        );
+    }
+}

@@ -42,6 +42,59 @@ pub type RegionId = u64;
 /// Stage identifier
 pub type StageId = String;
 
+/// A region-id string that is not the canonical decimal `u64` spelling.
+/// Carries the offending input so the boundary diagnostic can quote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegionIdParseError {
+    /// The rejected input, verbatim.
+    input: String,
+}
+
+impl RegionIdParseError {
+    /// The rejected input, verbatim.
+    pub fn input(&self) -> &str {
+        &self.input
+    }
+}
+
+impl std::fmt::Display for RegionIdParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "expected canonical decimal u64 string with no leading zeros, got '{}'",
+            self.input
+        )
+    }
+}
+
+impl std::error::Error for RegionIdParseError {}
+
+/// Parse a region-id string into its canonical [`RegionId`] form.
+///
+/// The canonical spelling is a decimal `u64` that round-trips through
+/// `to_string`: leading zeros (`"01"`), signs (`"+7"`, `"-1"`), surrounding
+/// whitespace (`" 7"`, `"7 "`), hex (`"0x7"`) and floats (`"7.0"`) all fail,
+/// and so does any value outside `u64`. This is the one region-id spelling
+/// rule shared by both sides of the WIT boundary (packet 09, INC-01): the
+/// host wrapper in `slicer-wasm-host` and the guest glue's
+/// `__slicer_parse_region_id` both delegate here, so a spelling verdict can
+/// never diverge across the boundary. Namespace range — the host's staging
+/// marker, the one value no guest may supply — is a separate rule,
+/// [`crate::validate_guest_region_id`], which the host applies after this
+/// parse; this function deliberately accepts every canonically-spelled
+/// `u64`, including `u64::MAX`.
+pub fn parse_canonical_region_id(raw: &str) -> Result<RegionId, RegionIdParseError> {
+    let parsed = raw.parse::<u64>().map_err(|_| RegionIdParseError {
+        input: raw.to_string(),
+    })?;
+    if parsed.to_string() != raw {
+        return Err(RegionIdParseError {
+            input: raw.to_string(),
+        });
+    }
+    Ok(parsed)
+}
+
 // ============================================================================
 // Region-Split Types
 // ============================================================================

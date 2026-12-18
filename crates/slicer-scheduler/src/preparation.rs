@@ -307,7 +307,6 @@ max-ir-schema = "2.0.0"
                 patch: 0,
             },
             "PostPass::LayerFinalization",
-            slicer_schema::TIER_LAYER,
             PathBuf::from("fixtures/fixture.wasm"),
         )
         .claims(Vec::new())

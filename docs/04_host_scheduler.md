@@ -87,7 +87,7 @@ pub struct LoadedModule {
     pub priority:              u32,          // from manifest [module].priority
     pub min_host_version:      SemVer,      // from manifest [compatibility].min-host-version
     pub min_ir_schema:         SemVer,      // from manifest [compatibility].min-ir-schema
-    pub max_ir_schema:         SemVer,      // from manifest [compatibility].max-ir-schema
+    pub max_ir_schema:         Option<SemVer>, // from manifest [compatibility].max-ir-schema; absent means no upper bound (packet 09)
     pub config_schema:         ConfigSchema,
     pub layer_parallel_safe:   bool,
     pub wasm_path:             PathBuf,
@@ -139,7 +139,7 @@ consumes them at resolution (see "Config scope admission (ADR-0069)" below).
 
 The manifest naming is canonical for author-facing docs and examples. Runtime field names are internal and must not appear in user-facing manifest examples.
 
-Ingestion scans all module search paths and deserializes every `.toml`. TOML schema errors produce a structured `LoadError` with file path and field name. No module is silently skipped.
+Ingestion scans all module search paths and deserializes every `.toml`. No module is silently skipped, but ingestion failures are two-tier (packet 09, BUG-11): an **external** manifest that fails ingestion is recorded as an `Error`-level diagnostic plus a `SkippedModule` row (whose `reason` is the structured `LoadError` with file path and field name) and the scan continues — a bad disk manifest no longer aborts the scan; an **integrated** (embedded) manifest that fails is fatal, because it is a build-time invariant rather than user input. Two hard failures remain by design: the integrated tier-5 failure above, and a disk manifest that violates one of the three ADR-mandated fatal invariants (`CorePriorityMismatch`, `CommunityPriorityBelowFloor`, `PaintOnlyWithoutRegionSplit`). A skipped module that a loaded module declares in `compatibility.requires` fails the live load with `LiveModuleLoadError::SkippedRequiredModule` naming both modules and the ingest reason, so a required module cannot silently go missing; a skip that nothing requires stays a reported diagnostic and never escalates.
 
 Ingestion is generalized over manifest source: a module may come from a disk
 file or embedded TOML. `LoadedModule` carries a `ModuleProvenance` marker

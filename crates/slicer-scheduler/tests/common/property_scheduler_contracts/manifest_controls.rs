@@ -481,7 +481,6 @@ fn scheduler_aggregate_does_not_validate_builder_declarations() {
         "com.test.builder-below-floor",
         semver(0, 1, 0),
         "Layer::Infill",
-        String::new(),
         PathBuf::from("fixtures/builder-below-floor.wasm"),
     )
     .region_splits(vec![RegionSplitDeclaration {
@@ -508,7 +507,6 @@ fn scheduler_aggregate_does_not_validate_builder_declarations() {
         "com.test.builder-invalid",
         semver(0, 1, 0),
         "Layer::Infill",
-        String::new(),
         PathBuf::from("fixtures/builder-invalid.wasm"),
     )
     .region_splits(vec![

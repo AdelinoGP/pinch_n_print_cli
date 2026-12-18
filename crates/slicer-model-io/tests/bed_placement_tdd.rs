@@ -9,7 +9,9 @@
 use slicer_ir::{
     BoundingBox3, IndexedTriangleSet, MeshIR, ObjectConfig, ObjectMesh, Point3, SemVer,
 };
-use slicer_model_io::{bed_center_mm, bed_overflow_mm, place_bare_mesh_on_bed};
+use slicer_model_io::{
+    bed_center_mm, bed_overflow_mm, place_bare_mesh_on_bed, BedOverflow, BedShapeDefect,
+};
 use std::collections::HashMap;
 
 fn p3(x: f32, y: f32, z: f32) -> Point3 {
@@ -500,6 +502,21 @@ fn unusable_bed_shapes_are_rejected_rather_than_guessed() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// Packet 09 steps 10-11 (INV-06): malformed bed_shape classification
+//
+// `bed_overflow_mm` (crates/slicer-model-io/src/loader.rs) used to return
+// `Option<(f32, f32)>`: `None` meant both "the model fits" and "the plate
+// could not be classified" (`bed_extent_mm` returns `None` for a malformed
+// `bed_shape` and the `?` propagated it). A malformed plate therefore read
+// as Fits — the conflation INV-06 pins. Step 11 changed the return type to
+// `BedOverflow { Fits, Exceeds { x_mm, y_mm }, Undetermined { reason:
+// BedShapeDefect } }`; the tests below assert the real classification
+// directly. The step-10 failing-first RED, recorded against the pre-fix
+// `Option` API through a local mirror, is preserved in
+// target/test-output.step10-red.log.
+// ---------------------------------------------------------------------------
+
 /// A model larger than the plate must be reported, not silently sliced.
 #[test]
 fn oversized_model_reports_bed_overflow() {
@@ -510,10 +527,20 @@ fn oversized_model_reports_bed_overflow() {
     )]);
     place_bare_mesh_on_bed(&mut mesh, (125.0, 125.0)).expect("placeable");
 
-    let (over_x, over_y) = bed_overflow_mm(&mesh, &square).expect("must report overflow");
-    // 400 mm wide on a 250 mm bed, centred: 75 mm past each edge.
-    assert!((over_x - 75.0).abs() < 1e-3, "over_x was {over_x}");
-    assert!((over_y - 25.0).abs() < 1e-3, "over_y was {over_y}");
+    // AC-N5 rewrite (packet 09 steps 10-11): the pre-step-10 assertion
+    // (`.expect("must report overflow")` plus the 75/25 tolerance checks) is
+    // re-encoded against the real `BedOverflow::Exceeds` classification —
+    // the same live values and the same 1e-3 tolerance, now also pinning the
+    // `Exceeds` variant itself.
+    match bed_overflow_mm(&mesh, &square) {
+        BedOverflow::Exceeds { x_mm, y_mm } => {
+            // 400 mm wide on a 250 mm bed, centred: 75 mm past each X edge
+            // and 25 mm past each Y edge.
+            assert!((x_mm - 75.0).abs() < 1e-3, "over_x was {x_mm}");
+            assert!((y_mm - 25.0).abs() < 1e-3, "over_y was {y_mm}");
+        }
+        other => panic!("expected the Exceeds classification, got {other:?}"),
+    }
 }
 
 /// A model that fits reports no overflow.
@@ -526,7 +553,122 @@ fn fitting_model_reports_no_overflow() {
     )]);
     place_bare_mesh_on_bed(&mut mesh, (125.0, 125.0)).expect("placeable");
 
-    assert_eq!(bed_overflow_mm(&mesh, &square), None);
+    // AC-N5 rewrite (packet 09 steps 10-11): the pre-step-10 assertion
+    // (`assert_eq!(bed_overflow_mm(&mesh, &square), None)`) is re-encoded
+    // against the real `BedOverflow::Fits` classification.
+    assert_eq!(
+        bed_overflow_mm(&mesh, &square),
+        BedOverflow::Fits,
+        "a model that fits must classify as Fits, never Exceeds or Undetermined"
+    );
+}
+
+/// A unit-cube mesh at the origin for the malformed-plate tests: the plate
+/// classification must not depend on the model, so a minimal modelled
+/// `MeshIR` is enough.
+fn unit_cube_mesh() -> MeshIR {
+    mesh_of(vec![object(
+        "unit-cube",
+        vec![
+            p3(0.0, 0.0, 0.0),
+            p3(1.0, 0.0, 0.0),
+            p3(0.0, 1.0, 0.0),
+            p3(0.0, 0.0, 1.0),
+        ],
+    )])
+}
+
+/// AC-8: a plate polygon that is not a plate is `Undetermined`, not `Fits`.
+///
+/// The four malformed `bed_shape` inputs map one-to-one onto the
+/// `BedShapeDefect` classification arms: even length < 6 -> `TooFewPoints`,
+/// odd length -> `OddCoordinateCount`, a non-finite component -> `NonFinite`,
+/// and a zero-area polygon -> `Degenerate`. Each input must produce
+/// `BedOverflow::Undetermined { reason }` with the matching variant — never
+/// `BedOverflow::Fits`.
+///
+/// RED (pre-fix, recorded in target/test-output.step10-red.log): the live
+/// `bed_extent_mm` rejected all four inputs, so `bed_overflow_mm` returned
+/// `None` and the step-10 mirror read it as `Fits` — the assertion failed
+/// for all four inputs with the live `Fits` reading against the expected
+/// `Undetermined`, which is exactly the misclassification this criterion
+/// pins.
+#[test]
+fn malformed_bed_shape_is_undetermined() {
+    let mesh = unit_cube_mesh();
+    let cases: [(&str, Vec<f64>, BedShapeDefect); 4] = [
+        (
+            "even length < 6",
+            vec![0.0, 0.0, 10.0, 0.0],
+            BedShapeDefect::TooFewPoints,
+        ),
+        (
+            "odd coordinate count",
+            vec![0.0, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0],
+            BedShapeDefect::OddCoordinateCount,
+        ),
+        (
+            "non-finite component",
+            vec![0.0, 0.0, f64::NAN, 0.0, 10.0, 10.0],
+            BedShapeDefect::NonFinite,
+        ),
+        (
+            "degenerate zero-area polygon",
+            vec![5.0, 5.0, 5.0, 5.0, 5.0, 5.0],
+            BedShapeDefect::Degenerate,
+        ),
+    ];
+
+    for (label, bed_shape, reason) in cases {
+        assert_eq!(
+            bed_overflow_mm(&mesh, &bed_shape),
+            BedOverflow::Undetermined { reason },
+            "malformed bed_shape ({label}) must classify as Undetermined, never Fits"
+        );
+    }
+}
+
+/// AC-N5: the two real answers are unchanged — a 20x20 footprint on a
+/// 250x250 plate classifies as `BedOverflow::Fits`, and the same footprint on
+/// a 10x10 plate classifies as `BedOverflow::Exceeds { x_mm, y_mm }`
+/// carrying the same numeric values the pre-fix `Option<(f32, f32)>` `Some`
+/// arm reported.
+#[test]
+fn bed_overflow_classifies_fits_and_exceeds() {
+    let plate_250 = vec![0.0, 0.0, 250.0, 0.0, 250.0, 250.0, 0.0, 250.0];
+    let plate_10 = vec![0.0, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0];
+    // The 20x20 footprint the pre-step-10 `fitting_model_reports_no_overflow`
+    // fixture uses.
+    let footprint = || {
+        mesh_of(vec![object(
+            "footprint",
+            vec![p3(0.0, 0.0, 0.0), p3(20.0, 0.0, 0.0), p3(0.0, 20.0, 5.0)],
+        )])
+    };
+
+    // 250x250 plate: the footprint fits.
+    let mut fits_mesh = footprint();
+    place_bare_mesh_on_bed(&mut fits_mesh, (125.0, 125.0)).expect("placeable");
+    assert_eq!(
+        bed_overflow_mm(&fits_mesh, &plate_250),
+        BedOverflow::Fits,
+        "a 20x20 footprint on a 250x250 plate must classify as Fits"
+    );
+
+    // 10x10 plate, footprint centred on the plate centre (5, 5): the model
+    // spans (-5, -5)-(15, 15), so it spills 5 mm past each edge — the pre-fix
+    // `Some` arm reported (5.0, 5.0) and `Exceeds { x_mm, y_mm }` must carry
+    // those same values.
+    let mut exceeds_mesh = footprint();
+    place_bare_mesh_on_bed(&mut exceeds_mesh, (5.0, 5.0)).expect("placeable");
+    assert_eq!(
+        bed_overflow_mm(&exceeds_mesh, &plate_10),
+        BedOverflow::Exceeds {
+            x_mm: 5.0,
+            y_mm: 5.0
+        },
+        "a 20x20 footprint on a 10x10 plate must classify as Exceeds with the pre-fix Some values"
+    );
 }
 
 // ---------------------------------------------------------------------------

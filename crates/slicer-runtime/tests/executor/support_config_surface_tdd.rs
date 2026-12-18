@@ -181,7 +181,6 @@ fn bundle(engine: &Arc<WasmEngine>, values: HashMap<String, ConfigValue>) -> Tes
         "com.core.tree-support-planner",
         semver(),
         "PrePass::SupportGeometry",
-        slicer_schema::TIER_PREPASS,
         path,
     )
     .ir_reads(vec![
