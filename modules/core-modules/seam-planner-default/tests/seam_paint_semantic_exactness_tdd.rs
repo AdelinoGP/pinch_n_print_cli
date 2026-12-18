@@ -57,6 +57,7 @@ fn candidates_for_value(
         Some(&annotations),
         0,
     )
+    .expect("counts agree")
     .remove(0)
 }
 
