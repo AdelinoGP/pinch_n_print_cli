@@ -610,7 +610,13 @@ fn load_stl(reader: &mut (impl Read + Seek)) -> Result<IndexedTriangleSet, Model
 
     for v in &stl.vertices {
         let key = [v[0].to_bits(), v[1].to_bits(), v[2].to_bits()];
-        let idx = vertices.len() as u32;
+        let idx = u32::try_from(vertices.len()).map_err(|_| {
+            ModelLoadError::StlParse(format!(
+                "STL vertex count {} exceeds the u32 index limit {}",
+                vertices.len(),
+                u32::MAX
+            ))
+        })?;
         vertex_map.entry(key).or_insert_with(|| {
             vertices.push(Point3 {
                 x: v[0],
@@ -621,15 +627,36 @@ fn load_stl(reader: &mut (impl Read + Seek)) -> Result<IndexedTriangleSet, Model
         });
     }
 
-    for tri in &stl.faces {
+    for (face_ordinal, tri) in stl.faces.iter().enumerate() {
         for &vi in &tri.vertices {
-            let v = &stl.vertices[vi];
+            let v = stl.vertices.get(vi).ok_or_else(|| {
+                ModelLoadError::StlParse(format!(
+                    "STL face {face_ordinal} references vertex index {vi} outside the {} vertex table",
+                    stl.vertices.len()
+                ))
+            })?;
             let key = [v[0].to_bits(), v[1].to_bits(), v[2].to_bits()];
-            indices.push(vertex_map[&key]);
+            let mapped = vertex_map.get(&key).ok_or_else(|| {
+                ModelLoadError::StlParse(format!(
+                    "STL face {face_ordinal} vertex index {vi} is missing from the dedup map"
+                ))
+            })?;
+            indices.push(*mapped);
         }
     }
 
     Ok(IndexedTriangleSet { vertices, indices })
+}
+
+/// Checked `base + index` for merging two index tables.
+///
+/// The one owner of the "merge two index tables" arithmetic, used by
+/// [`load_obj`] and [`resolve_object`]: adding a component's indices to an
+/// accumulated vertex offset must not wrap (release) or panic (debug) when the
+/// combined table exceeds the u32 index range. Returns `None` on overflow so
+/// each caller maps it to its own format's parse error.
+fn checked_vertex_offset(base: u32, index: u32) -> Option<u32> {
+    base.checked_add(index)
 }
 
 // ---------------------------------------------------------------------------
@@ -645,9 +672,15 @@ fn load_obj(path: &Path) -> Result<IndexedTriangleSet, ModelLoadError> {
     let mut indices = Vec::new();
 
     // Merge all meshes into a single ITS (like OrcaSlicer does)
-    for model in &models {
+    for (model_ordinal, model) in models.iter().enumerate() {
         let m = &model.mesh;
-        let vertex_offset = vertices.len() as u32;
+        let vertex_offset = u32::try_from(vertices.len()).map_err(|_| {
+            ModelLoadError::ObjParse(format!(
+                "OBJ model {model_ordinal} merges at vertex offset {} beyond the u32 index limit {}",
+                vertices.len(),
+                u32::MAX
+            ))
+        })?;
 
         // tobj stores positions as flat [x0, y0, z0, x1, y1, z1, ...]
         for chunk in m.positions.as_chunks::<3>().0 {
@@ -659,7 +692,12 @@ fn load_obj(path: &Path) -> Result<IndexedTriangleSet, ModelLoadError> {
         }
 
         for &idx in &m.indices {
-            indices.push(vertex_offset + idx);
+            let merged = checked_vertex_offset(vertex_offset, idx).ok_or_else(|| {
+                ModelLoadError::ObjParse(format!(
+                    "OBJ model {model_ordinal} index {idx} overflows the u32 range at vertex offset {vertex_offset}"
+                ))
+            })?;
+            indices.push(merged);
         }
     }
 
@@ -1019,9 +1057,24 @@ fn resolve_object(
                 // NormalPart: merge into solid mesh as before.
                 let comp_facet_count = comp_mesh.indices.len() / 3;
 
-                let offset = merged_vertices.len() as u32;
+                let offset = u32::try_from(merged_vertices.len()).map_err(|_| {
+                    ModelLoadError::ThreeMfParse(format!(
+                        "3MF component object {} merges at vertex offset {} beyond the u32 index limit {}",
+                        comp.objectid,
+                        merged_vertices.len(),
+                        u32::MAX
+                    ))
+                })?;
                 merged_vertices.extend(comp_mesh.vertices);
-                merged_indices.extend(comp_mesh.indices.iter().map(|&i| i + offset));
+                for &i in &comp_mesh.indices {
+                    let merged_index = checked_vertex_offset(offset, i).ok_or_else(|| {
+                        ModelLoadError::ThreeMfParse(format!(
+                            "3MF component object {} index {i} overflows the u32 range at vertex offset {offset}",
+                            comp.objectid
+                        ))
+                    })?;
+                    merged_indices.push(merged_index);
+                }
 
                 // Per-semantic alignment: every layer in merged_paint must end up with
                 // facet_values.len() == accumulated_facet_count + comp_facet_count.
@@ -3901,6 +3954,55 @@ mod tests {
             reassembled.world_z_extent, parent.world_z_extent,
             "recomputed extent must equal the reused parent extent for a single solid"
         );
+    }
+
+    /// AC-8 (packet 07 step 6), second half: `load_obj` on a merged
+    /// (multi-model) fixture still produces the same indices after the
+    /// checked-offset refactor. The fixture is two `o` models whose faces
+    /// reference the file-global vertex ordinals; tobj re-bases each model's
+    /// indices and `load_obj` merges them with the accumulated vertex offset,
+    /// so the merged table is [0,1,2] then [3,4,5]. Pinned as literals so any
+    /// change to the merge arithmetic that alters representable output fails
+    /// here. Lives in the ungated `mod tests` so a plain `--lib` run executes
+    /// it (the property_tests module below is feature-gated out of plain runs).
+    #[test]
+    fn load_obj_merged_fixture_keeps_the_same_indices() {
+        use std::io::Write;
+        let mut f = tempfile::Builder::new().suffix(".obj").tempfile().unwrap();
+        write!(
+            f,
+            "o first\nv 0.0 0.0 0.0\nv 1.0 0.0 0.0\nv 0.0 1.0 0.0\nf 1 2 3\no second\nv 10.0 0.0 0.0\nv 11.0 0.0 0.0\nv 10.0 1.0 0.0\nf 4 5 6\n"
+        )
+        .unwrap();
+        f.flush().unwrap();
+
+        let its = load_obj(f.path()).expect("merged OBJ loads");
+        assert_eq!(its.vertices.len(), 6, "two models of three vertices each");
+        assert_eq!(
+            its.indices,
+            vec![0, 1, 2, 3, 4, 5],
+            "the second model's indices are offset by the first model's vertex count"
+        );
+        assert_eq!(
+            its.vertices[3],
+            Point3 {
+                x: 10.0,
+                y: 0.0,
+                z: 0.0
+            },
+            "the second model's vertices follow the first model's in the merged table"
+        );
+    }
+
+    /// AC-8 (packet 07 step 6), first half: the merge arithmetic is checked at
+    /// the u32 boundary — `None` on overflow instead of wrapping (release) or
+    /// panicking (debug) — testable at `u32::MAX` without a four-billion-vertex
+    /// fixture.
+    #[test]
+    fn checked_vertex_offset_is_checked_at_the_u32_boundary() {
+        assert_eq!(checked_vertex_offset(u32::MAX - 1, 5), None);
+        assert_eq!(checked_vertex_offset(u32::MAX - 5, 5), Some(u32::MAX));
+        assert_eq!(checked_vertex_offset(0, 0), Some(0));
     }
 }
 
