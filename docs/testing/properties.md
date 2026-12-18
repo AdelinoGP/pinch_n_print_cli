@@ -3352,6 +3352,16 @@ never used as a byte oracle and production smoothing is unmodified.
 Maps to AC-3 and AC-N1. The control must reject a setback equal to the chord, a rounded-up setback
 `3536`, a missing chamfer and an unchanged tiny CW ring, while the real SUT passes the same checker.
 
+## H-MESH-BOUNDARY
+
+Registered in `test-properties.toml` (package `slicer-core`, target
+`property_geometry`, test `proptest_mesh_boundary_totality`, production symbol
+`slicer_core::triangle_mesh_slicer::slice_mesh_ex`). The full charter in the
+established shape — Registry record paragraph, the eleven `###` subheadings and
+the measured-profile entry — lands with this packet's docs step; until then
+this heading is the approved-matrix entry the fail-closed property census
+requires for the registered record.
+
 ## H-MESH-SLICE
 
 Registry record: `id = "H-MESH-SLICE"`, `package = "slicer-core"`, `target_kind = "test"`,

@@ -18,6 +18,7 @@ pub mod controls_shrink;
 pub mod controls_slice_query;
 pub mod controls_vertex_plane_hole;
 pub mod envelopes;
+pub mod mesh_boundary;
 pub mod mesh_query;
 pub mod mesh_slice;
 pub mod offset;
