@@ -7,13 +7,15 @@
 //! structured diagnostic.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use slicer_ir::LayerStageCommit;
 use slicer_ir::SliceIR;
 use slicer_runtime::{
-    execute_per_layer, execute_prepass_slice_single_layer, Blackboard, CompiledModuleLive,
-    ExecutionPlan, LayerSliceError, LayerStageError, LayerStageInput, LayerStageRunner,
+    execute_per_layer, execute_prepass_slice_single_layer, Blackboard, CompiledModule,
+    CompiledModuleBuilder, CompiledModuleLive, CompiledStage, ExecutionPlan, IrAccessMask,
+    LayerSliceError, LayerStageError, LayerStageInput, LayerStageRunner, LoadedModuleBuilder,
 };
 
 /// Test helper: seeds `blackboard.slice_ir` with a `Vec<SliceIR>` built from the
@@ -33,8 +35,8 @@ fn seed_slice_ir(blackboard: &mut Blackboard, plan: &ExecutionPlan) {
         .expect("commit_slice_ir");
 }
 use slicer_ir::{
-    ActiveRegion, BoundingBox3, GlobalLayer, IndexedTriangleSet, MeshIR, ObjectConfig, ObjectMesh,
-    Point3, ResolvedConfig, StageId, Transform3d,
+    ActiveRegion, BoundingBox3, ConfigView, GlobalLayer, IndexedTriangleSet, MeshIR, ObjectConfig,
+    ObjectMesh, Point3, ResolvedConfig, SemVer, StageId, Transform3d,
 };
 
 fn unit_tetra() -> IndexedTriangleSet {
@@ -430,4 +432,111 @@ fn layer_slice_builtin_preserves_effective_layer_height_for_catchup_regions() {
         slice.regions[0].effective_layer_height, 0.3,
         "SlicedRegion.effective_layer_height must preserve the catch-up layer height H=0.3"
     );
+}
+
+// ── AC-4 (packet 11, step 6): slice resolution by identity, not Vec position ──
+
+fn semver(major: u32, minor: u32, patch: u32) -> SemVer {
+    SemVer {
+        major,
+        minor,
+        patch,
+    }
+}
+
+fn compiled_module(stage_id: &str, module_id: &str) -> CompiledModule {
+    let loaded = LoadedModuleBuilder::new(
+        module_id,
+        semver(1, 0, 0),
+        stage_id,
+        slicer_schema::TIER_LAYER,
+        PathBuf::from(format!("fixtures/{module_id}.wasm")),
+    )
+    .ir_reads(vec![String::from("SliceIR.regions")])
+    .ir_writes(Vec::new())
+    .min_host_version(semver(0, 1, 0))
+    .min_ir_schema(semver(1, 0, 0))
+    .max_ir_schema(semver(2, 0, 0))
+    .layer_parallel_safe(true)
+    .build();
+    let config_view = Arc::new(ConfigView::from_map(HashMap::new()));
+    CompiledModuleBuilder::new(loaded.id().to_string())
+        .ir_read_mask(IrAccessMask {
+            paths: loaded.ir_reads().to_vec(),
+        })
+        .ir_write_mask(IrAccessMask {
+            paths: loaded.ir_writes().to_vec(),
+        })
+        .config_view(config_view)
+        .build()
+}
+
+fn compiled_stage(stage_id: &str, module_ids: &[&str]) -> CompiledStage {
+    CompiledStage {
+        stage_id: String::from(stage_id),
+        modules: module_ids
+            .iter()
+            .map(|module_id| compiled_module(stage_id, module_id))
+            .collect(),
+    }
+}
+
+struct IdentityRecordingRunner {
+    seen: std::sync::Mutex<Vec<(u32, Option<u32>)>>,
+}
+
+impl LayerStageRunner for IdentityRecordingRunner {
+    fn run_stage(
+        &self,
+        _stage_id: &StageId,
+        layer: &GlobalLayer,
+        _module: &CompiledModuleLive<'_>,
+        input: LayerStageInput<'_>,
+    ) -> Result<Option<LayerStageCommit>, LayerStageError> {
+        self.seen
+            .lock()
+            .unwrap()
+            .push((layer.index, input.slice.map(|s| s.global_layer_index)));
+        Ok(None)
+    }
+}
+
+#[test]
+fn slice_resolution_uses_global_layer_index_not_vec_position() {
+    // Two layers whose indices (0 and 2) differ from their positions in the
+    // committed two-entry Vec: position 1 carries global_layer_index 2.
+    let mesh = Arc::new(tetra_mesh_ir("obj-a"));
+    let layer0 = layer_at(0, 0.2, "obj-a");
+    let layer2 = layer_at(2, 0.6, "obj-a");
+    let plan = ExecutionPlan {
+        global_layers: Arc::new(vec![layer0.clone(), layer2.clone()]),
+        per_layer_stages: vec![compiled_stage("Layer::Mock", &["com.example.mock"])],
+        ..Default::default()
+    };
+
+    // layer_count must cover the largest index (2): commit_layer_output
+    // rejects layer_index >= layer_outputs.len().
+    let mut blackboard = Blackboard::new(Arc::clone(&mesh), 3);
+    let slice0 = execute_prepass_slice_single_layer(mesh.as_ref(), &layer0, None).expect("slice 0");
+    let slice2 = execute_prepass_slice_single_layer(mesh.as_ref(), &layer2, None).expect("slice 2");
+    assert_eq!(slice0.global_layer_index, 0);
+    assert_eq!(slice2.global_layer_index, 2);
+    // Commit the two slices at positions 0 and 1 — NOT padded up to index 2.
+    blackboard
+        .commit_slice_ir(Arc::new(vec![slice0, slice2]))
+        .expect("commit_slice_ir");
+
+    let runner = IdentityRecordingRunner {
+        seen: std::sync::Mutex::new(Vec::new()),
+    };
+    let layers = execute_per_layer(&plan, &blackboard, &runner, &Default::default())
+        .expect("identity lookup must resolve layer 2's slice at position 1");
+    assert_eq!(layers.len(), 2);
+
+    // Called exactly once per layer, each time with that layer's own
+    // identity-keyed slice. Layers execute on rayon threads, so sort by layer
+    // index before comparing the recorded pairs.
+    let mut seen = runner.seen.lock().unwrap().clone();
+    seen.sort_by_key(|(layer_index, _)| *layer_index);
+    assert_eq!(seen.as_slice(), &[(0, Some(0)), (2, Some(2))]);
 }

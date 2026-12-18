@@ -20,10 +20,12 @@ use slicer_runtime::{execute_prepass_slice_single_layer, Blackboard, ExecutionPl
 /// Seed `blackboard.slice_ir` from the global-layer list in `plan`.
 ///
 /// Calls `execute_prepass_slice_single_layer` for every global layer and
-/// commits a `Vec<SliceIR>` to the blackboard. The Vec is sized to hold
-/// `max(layer.index) + 1` entries so that `slice_vec[layer.index]` is valid
-/// for all layers in the plan â€” matching the invariant assumed by
-/// `execute_single_layer` (`slice_vec.get(layer.index as usize)`).
+/// commits a `Vec<SliceIR>` to the blackboard. The Vec is still sized to
+/// `max(layer.index) + 1` with default-filled padding entries — harmless
+/// legacy sizing, not a load-bearing invariant: the layer executor resolves a
+/// layer's slice by `global_layer_index` identity
+/// (`slicer_ir::layer_index::find_slice`), never by Vec position, so the
+/// padding no longer has to line up with layer indices.
 ///
 /// Panics on failure â€” callers are unit tests, so a panic is the right signal.
 pub fn seed_slice_ir(blackboard: &mut Blackboard, plan: &ExecutionPlan) {

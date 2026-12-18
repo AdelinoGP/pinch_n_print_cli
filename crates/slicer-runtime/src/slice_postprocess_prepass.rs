@@ -169,10 +169,20 @@ pub fn commit_shell_classification_builtin(
     let per_region_updates: Vec<Vec<RegionEdit>> = timelines
         .iter()
         .map(|((object_id, region_id), timeline)| {
-            let (k_top, k_bot) =
-                resolve_shell_counts(region_map.as_ref(), object_id, *region_id, timeline);
-            let params =
-                resolve_opening_params(region_map.as_ref(), object_id, *region_id, timeline);
+            let (k_top, k_bot) = resolve_shell_counts(
+                region_map.as_ref(),
+                object_id,
+                *region_id,
+                timeline,
+                &new_vec,
+            );
+            let params = resolve_opening_params(
+                region_map.as_ref(),
+                object_id,
+                *region_id,
+                timeline,
+                &new_vec,
+            );
             compute_region_updates(
                 &new_vec, object_id, *region_id, timeline, k_top, k_bot, params,
             )
@@ -739,12 +749,13 @@ fn resolve_opening_params(
     object_id: &ObjectId,
     region_id: RegionId,
     timeline: &[usize],
+    slices: &[SliceIR],
 ) -> ShellClassificationParams {
     let Some(&first_idx) = timeline.first() else {
         return ShellClassificationParams::default();
     };
     let key = RegionKey {
-        global_layer_index: first_idx as u32,
+        global_layer_index: slices[first_idx].global_layer_index,
         object_id: object_id.clone(),
         region_id,
         variant_chain: Vec::new(),
@@ -1234,7 +1245,7 @@ fn gate_internal_bridge_sites_clustered(
             continue;
         };
         let key = RegionKey {
-            global_layer_index: first_idx as u32,
+            global_layer_index: slices[first_idx].global_layer_index,
             object_id: object_id.clone(),
             region_id: *region_id,
             variant_chain: Vec::new(),
@@ -1977,13 +1988,14 @@ fn resolve_shell_counts(
     object_id: &ObjectId,
     region_id: RegionId,
     timeline: &[usize],
+    slices: &[SliceIR],
 ) -> (u8, u8) {
     // Use the first timeline entry's RegionKey to pick up the per-region
     // resolved config. Saturating cast u32 → u8 captures pathological shell
     // counts > 255 without overflow.
     if let Some(&first_idx) = timeline.first() {
         let key = RegionKey {
-            global_layer_index: first_idx as u32,
+            global_layer_index: slices[first_idx].global_layer_index,
             object_id: object_id.clone(),
             region_id,
             variant_chain: Vec::new(),
@@ -2395,7 +2407,8 @@ mod tests {
             );
         }
 
-        let auto_params = resolve_opening_params(&region_map, &"auto".into(), 0, &[0]);
+        let slices = [slice_with(0, vec![])];
+        let auto_params = resolve_opening_params(&region_map, &"auto".into(), 0, &[0], &slices);
         assert!(
             (auto_params.opening_radius_mm - 0.04).abs() < 1e-6,
             "auto sentinel must resolve to line_width / 10 = 0.04, got {}",
@@ -2407,7 +2420,8 @@ mod tests {
             auto_params.shell_width_mm
         );
 
-        let explicit_params = resolve_opening_params(&region_map, &"explicit".into(), 0, &[0]);
+        let explicit_params =
+            resolve_opening_params(&region_map, &"explicit".into(), 0, &[0], &slices);
         assert!(
             (explicit_params.opening_radius_mm - 0.062).abs() < 1e-6,
             "an absolute outer_wall_line_width must win, got {}",
@@ -2417,6 +2431,64 @@ mod tests {
             (explicit_params.shell_width_mm - 0.4).abs() < 1e-6,
             "the opening radius must not leak into Pass 2, got {}",
             explicit_params.shell_width_mm
+        );
+    }
+
+    /// AC-5 (packet 11, step 6): the region-map key must carry the slice's own
+    /// `global_layer_index`, not its Vec position. Position 1 holds the slice
+    /// with identity 9, so the entry keyed 9 must resolve — a position-as-index
+    /// key (1) misses it and falls back to 3/3 and the default params.
+    #[test]
+    fn region_map_keys_use_the_slice_global_layer_index_not_its_position() {
+        let slices = vec![slice_with(4, vec![]), slice_with(9, vec![])];
+        assert_eq!(slices[1].global_layer_index, 9);
+        let object_id: ObjectId = "o".into();
+        let region_id: RegionId = 0;
+
+        let mut region_map = RegionMapIR::default();
+        let mut config = slicer_ir::ResolvedConfig {
+            line_width: 0.8,
+            top_shell_layers: 5,
+            bottom_shell_layers: 2,
+            ..Default::default()
+        };
+        config
+            .extensions
+            .insert("outer_wall_line_width".into(), ConfigValue::Float(0.0));
+        let config_id = region_map.intern_config(config);
+        region_map.entries.insert(
+            RegionKey {
+                global_layer_index: 9,
+                object_id: object_id.clone(),
+                region_id,
+                variant_chain: Vec::new(),
+            },
+            slicer_ir::RegionPlan {
+                config: config_id,
+                ..Default::default()
+            },
+        );
+
+        // The timeline's first entry is the Vec POSITION of the index-9 slice.
+        let timeline = [1usize];
+        let (k_top, k_bot) =
+            resolve_shell_counts(&region_map, &object_id, region_id, &timeline, &slices);
+        assert_eq!(
+            (k_top, k_bot),
+            (5, 2),
+            "the RegionMapIR entry keyed 9 must win over the 3/3 fallback"
+        );
+
+        let params = resolve_opening_params(&region_map, &object_id, region_id, &timeline, &slices);
+        assert!(
+            (params.opening_radius_mm - 0.08).abs() < 1e-6,
+            "opening radius must come from the entry keyed 9, got {}",
+            params.opening_radius_mm
+        );
+        assert!(
+            (params.shell_width_mm - 0.8).abs() < 1e-6,
+            "shell width must come from the entry keyed 9, got {}",
+            params.shell_width_mm
         );
     }
 
