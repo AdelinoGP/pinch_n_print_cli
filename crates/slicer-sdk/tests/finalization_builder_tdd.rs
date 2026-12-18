@@ -86,6 +86,14 @@ fn make_entity(entity_id: u64, role: ExtrusionRole) -> PrintEntity {
     }
 }
 
+/// Build a `PrintEntity` whose `region_key.global_layer_index` carries the
+/// index of the row it lives on (the consistent pre-insert fixture shape).
+fn make_entity_on_layer(entity_id: u64, role: ExtrusionRole, layer_index: u32) -> PrintEntity {
+    let mut entity = make_entity(entity_id, role);
+    entity.region_key.global_layer_index = layer_index;
+    entity
+}
+
 /// Build a `LayerCollectionIR` pre-seeded with the given entities.
 fn make_layer(global_layer_index: u32, z: f32, entities: Vec<PrintEntity>) -> LayerCollectionIR {
     LayerCollectionIR {
@@ -372,25 +380,28 @@ fn sort_layer_by_priority_and_entity_id() {
 }
 
 // =============================================================================
-// AC-4: insert_synthetic_layer_after_inserts_at_position (migrated to SyntheticLayerData)
+// AC-1 (packet 11, step 8): insert_synthetic_layer_after_inserts_at_position
 // =============================================================================
 
 /// With 3 layers, after insert_synthetic_layer_after(0, SyntheticLayerData { z, paths })
-/// and apply_to, the vec becomes [layers[0], synth, layers[1], layers[2]].
+/// and apply_to, the vec becomes [layers[0], synth, layers[1], layers[2]] and every
+/// row from the insert position on is renumbered up by one (BUG-08): the four
+/// `global_layer_index` values are [0, 1, 2, 3] — strictly increasing and pairwise
+/// distinct — and each entity's `region_key.global_layer_index` carries its own
+/// row's index. The pre-insert prefix (layers[0]) is not rewritten.
 /// The synth layer's entity_id namespace does not collide with neighbors.
 #[test]
 fn insert_synthetic_layer_after_inserts_at_position() {
     let mut layers = make_layers(3);
-    // Give layers[0] an entity with id=1, layers[1] id=2, layers[2] id=3
-    layers[0]
-        .ordered_entities
-        .push(make_entity(1, ExtrusionRole::OuterWall));
-    layers[1]
-        .ordered_entities
-        .push(make_entity(2, ExtrusionRole::OuterWall));
-    layers[2]
-        .ordered_entities
-        .push(make_entity(3, ExtrusionRole::OuterWall));
+    // Give layers[0] an entity with id=1, layers[1] id=2, layers[2] id=3, each
+    // entity's region_key carrying its own row's global_layer_index.
+    for (i, entity_id) in [1u64, 2, 3].into_iter().enumerate() {
+        layers[i].ordered_entities.push(make_entity_on_layer(
+            entity_id,
+            ExtrusionRole::OuterWall,
+            i as u32,
+        ));
+    }
 
     // Synth layer specifies z and one path; host stamps entity_ids.
     let synth_path = make_path(ExtrusionRole::Ironing);
@@ -409,15 +420,52 @@ fn insert_synthetic_layer_after_inserts_at_position() {
         .expect("apply_to should succeed");
 
     assert_eq!(layers.len(), 4, "should have 4 layers after insertion");
-    assert_eq!(layers[0].global_layer_index, 0);
-    // The inserted synth layer is at index 1; its z should match what was specified
+    // The inserted synth layer sits at slot 1 with the specified z.
     assert!(
         (layers[1].z - 0.15).abs() < 1e-6,
         "synth layer z should be 0.15, got {}",
         layers[1].z
     );
-    assert_eq!(layers[2].global_layer_index, 1);
-    assert_eq!(layers[3].global_layer_index, 2);
+
+    // BUG-08: the insert renumbers every subsequent row — [0, 1, 2, 3] in order,
+    // strictly increasing and pairwise distinct (no duplicate at the seam).
+    let indices: Vec<u32> = layers.iter().map(|l| l.global_layer_index).collect();
+    assert_eq!(
+        indices,
+        vec![0, 1, 2, 3],
+        "global_layer_index values must renumber to [0, 1, 2, 3], got {:?}",
+        indices
+    );
+    assert!(
+        indices.windows(2).all(|w| w[0] < w[1]),
+        "indices must be strictly increasing, got {:?}",
+        indices
+    );
+    let distinct: std::collections::HashSet<u32> = indices.iter().copied().collect();
+    assert_eq!(
+        distinct.len(),
+        indices.len(),
+        "indices must be pairwise distinct, got {:?}",
+        indices
+    );
+
+    // The entities of the inserted row and of both shifted rows each carry their
+    // own row's global_layer_index in entity.region_key.global_layer_index.
+    for row in &layers[1..] {
+        for entity in &row.ordered_entities {
+            assert_eq!(
+                entity.region_key.global_layer_index, row.global_layer_index,
+                "entity {} region_key must carry its own row's index {}",
+                entity.entity_id, row.global_layer_index
+            );
+        }
+    }
+    // The pre-insert prefix was not rewritten: layers[0] and its entity keep 0.
+    assert_eq!(layers[0].global_layer_index, 0);
+    assert_eq!(
+        layers[0].ordered_entities[0].region_key.global_layer_index, 0,
+        "the pre-insert prefix must not be renumbered"
+    );
 
     // Verify entity_id namespaces don't collide between synth and its neighbors
     let synth_ids: std::collections::HashSet<u64> = layers[1]
@@ -444,6 +492,255 @@ fn insert_synthetic_layer_after_inserts_at_position() {
         synth_ids.is_disjoint(&neighbor2_ids),
         "synth entity_ids must not collide with layers[2]"
     );
+}
+
+/// AC-2 (packet 11, step 8): a merge op recorded after an insert addresses the
+/// pre-insert layer it named. Three rows z = 0.1/0.2/0.3 (indices [0, 1, 2]);
+/// record insert_synthetic_layer_after(0, …) and THEN insert_entity_at(2, …)
+/// and modify_entity(1, entity 2, SetSpeedFactor(0.25)). After apply_to the
+/// inserted entity is in the z == 0.3 row (original index 2, now index 3) — not
+/// the z == 0.1 row — and the 0.25 factor landed on the entity that was in the
+/// z == 0.2 row (now index 2).
+#[test]
+fn recorded_ops_address_pre_insert_layers_after_a_synthetic_insert() {
+    let mut layers = vec![
+        make_layer(
+            0,
+            0.1,
+            vec![make_entity_on_layer(1, ExtrusionRole::OuterWall, 0)],
+        ),
+        make_layer(
+            1,
+            0.2,
+            vec![make_entity_on_layer(2, ExtrusionRole::OuterWall, 1)],
+        ),
+        make_layer(
+            2,
+            0.3,
+            vec![make_entity_on_layer(3, ExtrusionRole::OuterWall, 2)],
+        ),
+    ];
+
+    let mut builder = FinalizationOutputBuilder::new();
+    builder
+        .insert_synthetic_layer_after(
+            0,
+            SyntheticLayerData {
+                z: 0.15,
+                paths: vec![make_path(ExtrusionRole::Ironing)],
+            },
+        )
+        .expect("record synth insert");
+    builder
+        .insert_entity_at(
+            2,
+            0,
+            make_path(ExtrusionRole::OuterWall),
+            0,
+            make_region_key(),
+        )
+        .expect("record insert_entity_at");
+    builder
+        .modify_entity(1, 2, EntityMutation::SetSpeedFactor(0.25))
+        .expect("record modify_entity");
+
+    builder
+        .apply_to(&mut layers)
+        .expect("apply_to should succeed: recorded ops address pre-insert layers");
+
+    // The inserted entity is in the z == 0.3 row (original index 2, now index 3).
+    let z03 = layers
+        .iter()
+        .find(|l| (l.z - 0.3).abs() < 1e-6)
+        .expect("z == 0.3 row exists");
+    assert_eq!(
+        z03.global_layer_index, 3,
+        "the original third row must be renumbered to index 3"
+    );
+    assert_eq!(
+        z03.ordered_entities.len(),
+        2,
+        "insert_entity_at(2, …) must land on the pre-insert layer 2 (z == 0.3)"
+    );
+    // …and not in the z == 0.1 row.
+    let z01 = layers
+        .iter()
+        .find(|l| (l.z - 0.1).abs() < 1e-6)
+        .expect("z == 0.1 row exists");
+    assert_eq!(
+        z01.ordered_entities.len(),
+        1,
+        "the z == 0.1 row must not receive the inserted entity"
+    );
+
+    // The 0.25 factor landed on the entity that was in the z == 0.2 row (now index 2).
+    let z02 = layers
+        .iter()
+        .find(|l| (l.z - 0.2).abs() < 1e-6)
+        .expect("z == 0.2 row exists");
+    assert_eq!(z02.global_layer_index, 2);
+    assert_eq!(z02.ordered_entities.len(), 1);
+    assert_eq!(z02.ordered_entities[0].entity_id, 2);
+    assert!(
+        (z02.ordered_entities[0].path.speed_factor - 0.25).abs() < 1e-6,
+        "modify_entity(1, entity 2, …) must land on the pre-insert layer 1 (z == 0.2), got {}",
+        z02.ordered_entities[0].path.speed_factor
+    );
+}
+
+/// AC-2 (packet 11, step 8), two inserts composing: record
+/// insert_synthetic_layer_after(0, A) then insert_synthetic_layer_after(1, B)
+/// then modify_entity(2, entity 3, SetSpeedFactor(0.35)) on the same three-row
+/// fixture. After apply_to the row order is [0.1, A, 0.2, B, 0.3] — B at slot 3,
+/// directly after the original second row, so the second recorded insert landed
+/// where the guest asked — the 0.35 factor is on the z == 0.3 row at slot 4, and
+/// B's entity at slot 3 still carries its pre-insert path.speed_factor. The
+/// count-form resolve (recorded + count of positions at or below it) returns 3
+/// for the recorded 2 and would write the factor onto B; the chronological fold
+/// returns 4.
+#[test]
+fn recorded_ops_compose_across_two_synthetic_inserts() {
+    let mut layers = vec![
+        make_layer(
+            0,
+            0.1,
+            vec![make_entity_on_layer(1, ExtrusionRole::OuterWall, 0)],
+        ),
+        make_layer(
+            1,
+            0.2,
+            vec![make_entity_on_layer(2, ExtrusionRole::OuterWall, 1)],
+        ),
+        make_layer(
+            2,
+            0.3,
+            vec![make_entity_on_layer(3, ExtrusionRole::OuterWall, 2)],
+        ),
+    ];
+
+    // Distinct z and a marker speed_factor on each synthetic path.
+    let path_a = ExtrusionPath3D {
+        speed_factor: 0.7,
+        ..make_path(ExtrusionRole::Ironing)
+    };
+    let path_b = ExtrusionPath3D {
+        speed_factor: 0.8,
+        ..make_path(ExtrusionRole::Ironing)
+    };
+
+    let mut builder = FinalizationOutputBuilder::new();
+    builder
+        .insert_synthetic_layer_after(
+            0,
+            SyntheticLayerData {
+                z: 0.15,
+                paths: vec![path_a],
+            },
+        )
+        .expect("record insert A");
+    builder
+        .insert_synthetic_layer_after(
+            1,
+            SyntheticLayerData {
+                z: 0.25,
+                paths: vec![path_b],
+            },
+        )
+        .expect("record insert B");
+    builder
+        .modify_entity(2, 3, EntityMutation::SetSpeedFactor(0.35))
+        .expect("record modify_entity");
+
+    builder
+        .apply_to(&mut layers)
+        .expect("apply_to should succeed: two inserts compose chronologically");
+
+    // Row order by z: [0.1, A(0.15), 0.2, B(0.25), 0.3] — B at slot 3, directly
+    // after the original second row.
+    let zs: Vec<f32> = layers.iter().map(|l| l.z).collect();
+    assert_eq!(
+        zs,
+        vec![0.1f32, 0.15, 0.2, 0.25, 0.3],
+        "row order must be [0.1, A, 0.2, B, 0.3], got {:?}",
+        zs
+    );
+    assert!((layers[3].z - 0.25).abs() < 1e-6, "B sits at slot 3");
+    assert_eq!(layers[3].global_layer_index, 3);
+
+    // The 0.35 factor is on the z == 0.3 row at slot 4 (index 4).
+    assert!((layers[4].z - 0.3).abs() < 1e-6);
+    assert_eq!(layers[4].global_layer_index, 4);
+    assert_eq!(layers[4].ordered_entities[0].entity_id, 3);
+    assert!(
+        (layers[4].ordered_entities[0].path.speed_factor - 0.35).abs() < 1e-6,
+        "modify_entity(2, entity 3, …) must land on the original third row (z == 0.3), got {}",
+        layers[4].ordered_entities[0].path.speed_factor
+    );
+
+    // B's entity at slot 3 still carries its pre-insert path.speed_factor (0.8),
+    // not the 0.35 the count-form resolve would have written onto it.
+    assert_eq!(layers[3].ordered_entities.len(), 1);
+    assert!(
+        (layers[3].ordered_entities[0].path.speed_factor - 0.8).abs() < 1e-6,
+        "B's entity must keep its pre-insert speed_factor 0.8, got {}",
+        layers[3].ordered_entities[0].path.speed_factor
+    );
+}
+
+/// AC-3 (packet 11, step 8): a synthetic insert preserves intentional index
+/// sharing between rows. Four rows modelling the synthesize_anchored_rows shape
+/// — indices [0, 1, 2, 2], the third row being a solo off-grid row that adopted
+/// the fourth row's index (ADR-0059) — become [0, 1, 2, 3, 3] after
+/// insert_synthetic_layer_after(1, …): the pair that shared an index still
+/// shares one, the rows that differed still differ, the inserted row's index is
+/// 2, and rows[0] is still 0. Renumbering to dense positions would break
+/// ADR-0059 by giving the anchored pair distinct indices.
+#[test]
+fn synthetic_insert_preserves_intentional_anchored_index_sharing() {
+    let mut layers = vec![
+        make_layer(0, 0.1, vec![]),
+        make_layer(1, 0.2, vec![]),
+        // Solo off-grid row that adopted the fourth row's index (ADR-0059).
+        make_layer(2, 0.3, vec![]),
+        make_layer(2, 0.4, vec![]),
+    ];
+
+    let mut builder = FinalizationOutputBuilder::new();
+    builder
+        .insert_synthetic_layer_after(
+            1,
+            SyntheticLayerData {
+                z: 0.25,
+                paths: vec![make_path(ExtrusionRole::Ironing)],
+            },
+        )
+        .expect("record synth insert");
+
+    builder
+        .apply_to(&mut layers)
+        .expect("apply_to should succeed");
+
+    let indices: Vec<u32> = layers.iter().map(|l| l.global_layer_index).collect();
+    assert_eq!(
+        indices,
+        vec![0, 1, 2, 3, 3],
+        "the anchored pair must keep sharing one index after the shift, got {:?}",
+        indices
+    );
+    // The pair that shared an index still shares one…
+    assert_eq!(layers[3].global_layer_index, layers[4].global_layer_index);
+    // …the rows that differed still differ…
+    assert_ne!(layers[0].global_layer_index, layers[1].global_layer_index);
+    assert_ne!(layers[1].global_layer_index, layers[2].global_layer_index);
+    assert_ne!(layers[2].global_layer_index, layers[3].global_layer_index);
+    // …the inserted row's index is 2…
+    assert!(
+        (layers[2].z - 0.25).abs() < 1e-6,
+        "the inserted row sits at slot 2"
+    );
+    assert_eq!(layers[2].global_layer_index, 2);
+    // …and rows[0] is still 0.
+    assert_eq!(layers[0].global_layer_index, 0);
 }
 
 // =============================================================================
@@ -574,6 +871,66 @@ fn insert_synthetic_layer_out_of_bounds_errors() {
         layers.len(),
         3,
         "layer count should remain 3 after failed insert"
+    );
+    // The shift cannot run before the bounds check: no row is renumbered.
+    let indices: Vec<u32> = layers.iter().map(|l| l.global_layer_index).collect();
+    assert_eq!(
+        indices,
+        vec![0, 1, 2],
+        "a rejected insert must not renumber any row, got {:?}",
+        indices
+    );
+
+    // The same check AFTER a successful insert, with a fresh fixture and
+    // builder. The vec has grown to 4 rows, so a bound tested against the
+    // recorded idx alone (3 >= 4 is false) would let the resolved position 4
+    // reach layers.insert out of bounds; the bound must test the resolved
+    // position and return Err instead of panicking.
+    let mut layers = make_layers(3);
+    let mut builder = FinalizationOutputBuilder::new();
+    builder
+        .insert_synthetic_layer_after(
+            0,
+            SyntheticLayerData {
+                z: 0.15,
+                paths: vec![],
+            },
+        )
+        .expect("record first insert");
+    builder
+        .insert_synthetic_layer_after(
+            3,
+            SyntheticLayerData {
+                z: 0.35,
+                paths: vec![],
+            },
+        )
+        .expect("record second insert");
+
+    let result = builder.apply_to(&mut layers);
+    assert!(
+        result.is_err(),
+        "the second insert must be rejected against the resolved position, not the recorded idx"
+    );
+    let msg = result.unwrap_err().to_string();
+    assert!(
+        msg.contains("synthetic") && msg.contains('3'),
+        "error message should still name the recorded idx, got: {:?}",
+        msg
+    );
+    // On that Err the vec is the post-first-insert state: the first insert's
+    // shift stands and the rejected second insert moved nothing.
+    assert_eq!(
+        layers.len(),
+        4,
+        "the first insert stands and the rejected second insert moved nothing"
+    );
+    let indices: Vec<u32> = layers.iter().map(|l| l.global_layer_index).collect();
+    assert_eq!(
+        indices,
+        vec![0, 1, 2, 3],
+        "on Err the vec must hold the post-first-insert rows [0, 1, 2, 3], got {:?}",
+        indices
     );
 }
 
@@ -1000,6 +1357,13 @@ fn modify_entity_set_point_speed_factors_length_mismatch_errors() {
         make_entity_with_n_points(2, ExtrusionRole::InnerWall, 4),
     ];
     let mut layers = vec![make_layer(0, 0.2, entities)];
+    // Whole-entity factor atomicity pin: capture every path.speed_factor before
+    // the rejected mutation so the assertion below can prove none changed.
+    let speed_factors_before: Vec<f32> = layers[0]
+        .ordered_entities
+        .iter()
+        .map(|e| e.path.speed_factor)
+        .collect();
 
     let mut builder = FinalizationOutputBuilder::new();
     builder
@@ -1036,6 +1400,19 @@ fn modify_entity_set_point_speed_factors_length_mismatch_errors() {
         layers[0].speed_profiles.is_empty(),
         "no partial EntitySpeedProfile row may be written on error, got {}",
         layers[0].speed_profiles.len()
+    );
+
+    // Whole-entity factor atomicity: the targeted entity (entity_id == 2 at
+    // ordered_entities[1]) as well as ordered_entities[0] keep their
+    // path.speed_factor — the rejection writes nothing anywhere.
+    let speed_factors_after: Vec<f32> = layers[0]
+        .ordered_entities
+        .iter()
+        .map(|e| e.path.speed_factor)
+        .collect();
+    assert_eq!(
+        speed_factors_after, speed_factors_before,
+        "a rejected SetPointSpeedFactors must not change any path.speed_factor"
     );
 }
 
