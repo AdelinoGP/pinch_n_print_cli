@@ -648,6 +648,15 @@ let simple:  Polygon        = host::simplify_polygon(&poly, 0.05);
 // `offset_polygons`, `simplify_polygon`, and `now_us` use host imports on
 // wasm32; native builds retain local implementations. An unknown object id
 // propagates as a dispatch failure, never as `None` or an empty result.
+//
+// `simplify_polygon` honours its tolerance on every path, native and wasm
+// alike: a positive tolerance runs Douglas-Peucker, while a zero, negative
+// or NaN tolerance takes the exact collinear drop — both branches owned by
+// `slicer_core::polygon_ops::simplify_polygon_mm`, so the native arm, the
+// wasm arm (through the host) and the host impl cannot drift apart. The
+// batch form `host::simplify_polygon_batch` applies the same rule per item,
+// each request carrying its own tolerance, and returns one result per
+// request in request order.
 
 // Timing
 let t0 = host::now_us();

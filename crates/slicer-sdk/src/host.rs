@@ -596,11 +596,14 @@ fn offset_polygons_with_optional_miter_limit(
     }
 }
 
-/// Simplifies a polygon by removing collinear vertices, mirroring the
-/// host's `simplify_polygon` impl in `wit_host.rs`. The `tolerance_mm`
-/// parameter is reserved for a future Douglas-Peucker variant; today it
-/// is ignored — the call is no longer a no-op clone, it actually drops
-/// collinear vertices.
+/// Simplifies a polygon ring to a Douglas-Peucker tolerance given in
+/// millimetres, mirroring the host's `simplify_polygon` impl.
+///
+/// `tolerance_mm > 0.0` runs Douglas-Peucker; zero, negative and `NaN`
+/// tolerances take the exact collinear drop. Both branches live in the
+/// shared owner `slicer_core::polygon_ops::simplify_polygon_mm`, so the
+/// native arm, the wasm arm (through the host) and the host impl cannot
+/// drift apart.
 #[must_use]
 pub fn simplify_polygon(polygon: &Polygon, tolerance_mm: f32) -> Polygon {
     #[cfg(target_arch = "wasm32")]
@@ -613,41 +616,7 @@ pub fn simplify_polygon(polygon: &Polygon, tolerance_mm: f32) -> Polygon {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = tolerance_mm;
-        let mut points = polygon.points.clone();
-        if points.len() < 3 {
-            return Polygon { points };
-        }
-        let mut changed = true;
-        while changed {
-            changed = false;
-            let n = points.len();
-            if n < 3 {
-                break;
-            }
-            let mut keep = vec![true; n];
-            for i in 0..n {
-                let prev = points[(i + n - 1) % n];
-                let curr = points[i];
-                let next = points[(i + 1) % n];
-                // Cross product of (curr - prev) × (next - curr) on i64 lattice.
-                let cross = (curr.x - prev.x) as i128 * (next.y - curr.y) as i128
-                    - (curr.y - prev.y) as i128 * (next.x - curr.x) as i128;
-                if cross == 0 {
-                    keep[i] = false;
-                    changed = true;
-                }
-            }
-            if changed {
-                points = points
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(i, _)| keep[*i])
-                    .map(|(_, p)| p)
-                    .collect();
-            }
-        }
-        Polygon { points }
+        slicer_core::polygon_ops::simplify_polygon_mm(polygon, tolerance_mm)
     }
 }
 

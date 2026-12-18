@@ -14,6 +14,7 @@ use slicer_sdk::host;
 use slicer_sdk::host::{
     test_support, ClipOperation, HostUnavailable, LogLevel, MeshSource, OffsetJoinType,
 };
+use slicer_sdk::host_batch::{simplify_polygon_batch, SimplifyRequest};
 
 // ── Logging ──────────────────────────────────────────────────────────────
 
@@ -214,8 +215,8 @@ fn offset_polygons_with_miter_limit_clamps_sharp_miter_corners() {
     );
 }
 
-// KEEP-review (core-cross): distinct inline collinear-drop impl (tolerance reserved for a future DP variant), kept separate from core expolygons_simplify (RDP).
-// KEEP-review (sdk-builders-and-test-support): native SDK simplify_polygon is a separate copy of the wasm-host simplify_polygon_collinear contract (crates/slicer-wasm-host/src/host.rs); keep both families — a native-path regression (collinear vertex retained / len<3 input altered) slips past the wasm-host tests
+// KEEP-review (core-cross): native-arm witness for the shared owner — since packet 12 step 2 the SDK arm delegates to slicer_core::polygon_ops::simplify_polygon_mm instead of carrying a distinct inline collinear drop.
+// KEEP-review (sdk-builders-and-test-support): keep this native-path test beside the wasm-host family — a native-path regression (collinear vertex retained / len<3 input altered) slips past the wasm-host tests
 #[test]
 fn simplify_polygon_drops_collinear_vertices() {
     // Square with an extra collinear vertex on the bottom edge.
@@ -240,8 +241,8 @@ fn simplify_polygon_drops_collinear_vertices() {
     );
 }
 
-// KEEP-review (core-cross): len<3 early-return witness for the distinct inline simplify.
-// KEEP-review (sdk-builders-and-test-support): native SDK simplify_polygon is a separate copy of the wasm-host simplify_polygon_collinear contract (crates/slicer-wasm-host/src/host.rs); keep both families — a native-path regression (collinear vertex retained / len<3 input altered) slips past the wasm-host tests
+// KEEP-review (core-cross): len<3 early-return witness for the shared owner's native arm (simplify_polygon_mm returns short rings unchanged).
+// KEEP-review (sdk-builders-and-test-support): keep this native-path test beside the wasm-host family — a native-path regression (collinear vertex retained / len<3 input altered) slips past the wasm-host tests
 #[test]
 fn simplify_polygon_short_input_returned_as_is() {
     let poly = Polygon {
@@ -249,6 +250,107 @@ fn simplify_polygon_short_input_returned_as_is() {
     };
     let simplified = host::simplify_polygon(&poly, 0.0);
     assert_eq!(simplified.points, poly.points);
+}
+
+// ── simplify_polygon / simplify_polygon_batch (packet 12, INC-06) ─────────
+
+/// The AC-1 ring: a 100000-unit square with a 200-unit (0.02 mm) bump above
+/// the midpoint of its bottom edge.
+fn bump_ring() -> Polygon {
+    Polygon {
+        points: vec![
+            Point2 { x: 0, y: 0 },
+            Point2 { x: 50_000, y: 200 },
+            Point2 { x: 100_000, y: 0 },
+            Point2 {
+                x: 100_000,
+                y: 100_000,
+            },
+            Point2 { x: 0, y: 100_000 },
+        ],
+    }
+}
+
+#[test]
+fn simplify_polygon_honours_a_positive_tolerance() {
+    let ring = bump_ring();
+    // 0.05 mm = 500 units: the 200-unit bump is inside the tolerance and is
+    // retired; the four corners survive in input order. An implementation
+    // that ignores the tolerance (collinear drop only) returns all five.
+    let at_positive = host::simplify_polygon(&ring, 0.05);
+    assert_eq!(
+        at_positive.points,
+        vec![
+            Point2 { x: 0, y: 0 },
+            Point2 { x: 100_000, y: 0 },
+            Point2 {
+                x: 100_000,
+                y: 100_000
+            },
+            Point2 { x: 0, y: 100_000 },
+        ],
+        "a positive tolerance must run Douglas-Peucker, not the collinear drop"
+    );
+    // 0.0 takes the exact collinear drop, which keeps all five vertices of
+    // this ring (none is collinear) — the pre-packet behaviour.
+    let at_zero = host::simplify_polygon(&ring, 0.0);
+    assert_eq!(
+        at_zero.points,
+        vec![
+            Point2 { x: 0, y: 0 },
+            Point2 { x: 50_000, y: 200 },
+            Point2 { x: 100_000, y: 0 },
+            Point2 {
+                x: 100_000,
+                y: 100_000
+            },
+            Point2 { x: 0, y: 100_000 },
+        ],
+        "a zero tolerance must keep the exact collinear drop"
+    );
+}
+
+#[test]
+fn simplify_polygon_batch_honours_each_items_tolerance() {
+    let ring = bump_ring();
+    let requests = vec![
+        SimplifyRequest {
+            polygon: ring.clone(),
+            tolerance_mm: 0.05,
+        },
+        SimplifyRequest {
+            polygon: ring.clone(),
+            tolerance_mm: 0.0,
+        },
+        SimplifyRequest {
+            polygon: ring.clone(),
+            tolerance_mm: 0.001,
+        },
+    ];
+    let results = simplify_polygon_batch(&requests);
+    assert_eq!(
+        results.len(),
+        requests.len(),
+        "one result per request, in input order"
+    );
+    // [4, 5, 5] vertices in request order: 0.05 retires the bump, while 0.0
+    // and 0.001 keep all five vertices.
+    let counts: Vec<usize> = results.iter().map(|p| p.points.len()).collect();
+    assert_eq!(
+        counts,
+        vec![4, 5, 5],
+        "each item must honour its own tolerance, positionally"
+    );
+    // Each batch element equals the singular call on the same ring and
+    // tolerance.
+    for (request, result) in requests.iter().zip(results.iter()) {
+        let singular = host::simplify_polygon(&request.polygon, request.tolerance_mm);
+        assert_eq!(
+            result.points, singular.points,
+            "batch result must equal the singular result for tolerance_mm {}",
+            request.tolerance_mm
+        );
+    }
 }
 
 // ── Time ─────────────────────────────────────────────────────────────────

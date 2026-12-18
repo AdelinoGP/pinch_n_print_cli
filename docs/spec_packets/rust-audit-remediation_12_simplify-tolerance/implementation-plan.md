@@ -7,7 +7,7 @@ Two facts every step depends on:
 - `slicer_core::polygon_ops` is **not** gated behind `host-algos` (ADR-0049's Context: `clipper2-rust` compiles to wasm32, and `polygon_ops` is the ungated polygon math). `crates/slicer-sdk/Cargo.toml` depends on `slicer-core` unconditionally and adds `host-algos` only under `cfg(not(target_arch = "wasm32"))`, so the native arm can call the owner directly.
 - `cargo xtask build-guests --check` answers by **exit code**: `0` fresh, `1` stale, `3` infrastructure error. Never grep for `STALE:` to decide freshness.
 
-Two neighbour packets edit the same files with additive changes in different functions, so a rebase against either is textual: `rust-audit-remediation_08_numeric-and-allocator-hardening` edits `signed_area_points` and its tests in `crates/slicer-core/src/polygon_ops.rs`, and `rust-audit-remediation_10_transform-and-coord-ssot` edits `result_width_mm` in `crates/slicer-sdk/src/host_batch.rs`. Packet 10 keeps `slicer_ir::UNITS_PER_MM` as the factor owner this packet's conversion reads, so the two agree by construction; neither renames it.
+Two neighbour packets edit the same files with additive changes in different functions, so a rebase against either is textual: `rust-audit-remediation_08_numeric-and-allocator-hardening` edits `signed_area_points` and its tests in `crates/slicer-core/src/polygon_ops.rs`, and `rust-audit-remediation_10_transform-and-coord-ssot` edits `result_width_mm` in `crates/slicer-sdk/src/host_batch.rs`. Status re-derived at planning time: packet 10 has already landed in this branch (its `result_width_mm` edit is in the tree), so no rebase against it is needed; packet 08 was still `draft` (re-derive before dispatch) and is the only pending neighbour. Packet 10 kept `slicer_ir::UNITS_PER_MM` as the factor owner this packet's conversion reads, so the two agree by construction; neither renames it.
 
 ## Step 1: One owner in `slicer-core::polygon_ops`
 
@@ -99,7 +99,7 @@ Two neighbour packets edit the same files with additive changes in different fun
 
 - Objective: bring the two contract documents in line and prove the closure.
 - Surface:
-  - `docs/05_module_sdk.md` §Host Service Wrappers: the `simplify_polygon` sample gains a positive tolerance, and the surrounding paragraph states the branch rule plus the batch form's per-item tolerance.
+  - `docs/05_module_sdk.md` §Host Service Wrappers: the `simplify_polygon` sample already passes a positive tolerance (`0.05`) today — keep that literal — and the surrounding paragraph gains the branch rule plus the batch form's per-item tolerance.
   - `docs/03_wit_and_manifest.md` §`host-api.wit` `simplify-polygon` bullet: the argument is implemented, and the bullet names `slicer_core::polygon_ops::simplify_polygon_mm` as its owner.
 - Fallout: none — both are prose edits with no generated region (`cargo xtask gen-config-docs --check` does not read them).
 - Verify: the Docs impact greps in `packet.spec.md`, then the full Verification section in order, finishing with `cargo xtask test --summary --workspace`.

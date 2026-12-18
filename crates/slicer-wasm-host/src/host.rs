@@ -2659,42 +2659,6 @@ fn expolygon_vertex_count(polygons: &[ExPolygon]) -> u64 {
         .sum()
 }
 
-/// Collinearity-based simplification: remove points that are collinear with
-/// their neighbors. The WIT signature's `tolerance_mm` is reserved for future
-/// Douglas-Peucker support; this uses exact collinearity and ignores it.
-fn simplify_polygon_collinear(polygon: Polygon) -> Polygon {
-    let mut points = polygon.points;
-    if points.len() < 3 {
-        return Polygon { points };
-    }
-    let mut changed = true;
-    while changed {
-        changed = false;
-        let n = points.len();
-        if n < 3 {
-            break;
-        }
-        let mut keep = vec![true; n];
-        for i in 0..n {
-            let a = &points[i];
-            let b = &points[(i + 1) % n];
-            let c = &points[(i + 2) % n];
-            let cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-            if cross == 0 {
-                keep[(i + 1) % n] = false;
-                changed = true;
-            }
-        }
-        points = points
-            .into_iter()
-            .enumerate()
-            .filter(|(i, _)| keep[*i])
-            .map(|(_, p)| p)
-            .collect();
-    }
-    Polygon { points }
-}
-
 pub(crate) fn raycast_z_down_against(
     object: &slicer_ir::ObjectMesh,
     x: f32,
@@ -3023,9 +2987,23 @@ impl hs::Host for HostExecutionContext {
     fn simplify_polygon(
         &mut self,
         polygon: Polygon,
-        _tolerance_mm: f32,
+        tolerance_mm: f32,
     ) -> wasmtime::Result<Polygon> {
-        Ok(simplify_polygon_collinear(polygon))
+        let ring = slicer_ir::Polygon {
+            points: polygon
+                .points
+                .iter()
+                .map(|p| slicer_ir::Point2 { x: p.x, y: p.y })
+                .collect(),
+        };
+        let simplified = slicer_core::polygon_ops::simplify_polygon_mm(&ring, tolerance_mm);
+        Ok(Polygon {
+            points: simplified
+                .points
+                .iter()
+                .map(|p| Point2 { x: p.x, y: p.y })
+                .collect(),
+        })
     }
 
     fn offset_polygons_batch(
@@ -3090,7 +3068,25 @@ impl hs::Host for HostExecutionContext {
         let (results, _mode) = crate::batch::map_batch(
             &requests,
             |r| r.polygon.points.len() as u64,
-            |r| simplify_polygon_collinear(r.polygon.clone()),
+            |r| {
+                let ring = slicer_ir::Polygon {
+                    points: r
+                        .polygon
+                        .points
+                        .iter()
+                        .map(|p| slicer_ir::Point2 { x: p.x, y: p.y })
+                        .collect(),
+                };
+                let simplified =
+                    slicer_core::polygon_ops::simplify_polygon_mm(&ring, r.tolerance_mm);
+                Polygon {
+                    points: simplified
+                        .points
+                        .iter()
+                        .map(|p| Point2 { x: p.x, y: p.y })
+                        .collect(),
+                }
+            },
         );
         Ok(results)
     }
@@ -6328,11 +6324,12 @@ mod tests {
         assert_eq!(restored[0].entity_id, 99);
     }
 
-    /// Cross-crate pin: the native `slicer_sdk::host::simplify_polygon` copy
-    /// and this host's `simplify_polygon_collinear` must agree exactly,
-    /// including surviving vertex order. Each crate's own tests can stay green
-    /// while the two copies drift apart; a native-path regression (collinear
-    /// vertex retained, or a short input altered) fails here instead.
+    /// Cross-crate pin: the native `slicer_sdk::host::simplify_polygon` arm
+    /// and this host's `Host::simplify_polygon` impl must agree exactly at
+    /// tolerance 0.0 (the exact collinear drop), including surviving vertex
+    /// order. Each crate's own tests can stay green while the two paths drift
+    /// apart; a native-path regression (collinear vertex retained, or a short
+    /// input altered) fails here instead.
     #[test]
     fn sdk_native_simplify_polygon_matches_wasm_host_collinear_drop() {
         fn sdk_points(points: &[(i64, i64)]) -> Vec<(i64, i64)> {
@@ -6349,9 +6346,15 @@ mod tests {
         }
 
         fn host_points(points: &[(i64, i64)]) -> Vec<(i64, i64)> {
-            let polygon = simplify_polygon_collinear(Polygon {
-                points: points.iter().map(|&(x, y)| Point2 { x, y }).collect(),
-            });
+            let mut ctx = HostExecutionContextBuilder::new("test-mod", 0.0, 0.0).build();
+            let polygon = hs::Host::simplify_polygon(
+                &mut ctx,
+                Polygon {
+                    points: points.iter().map(|&(x, y)| Point2 { x, y }).collect(),
+                },
+                0.0,
+            )
+            .expect("host simplify_polygon must succeed");
             polygon.points.iter().map(|p| (p.x, p.y)).collect()
         }
 
@@ -6413,5 +6416,116 @@ mod tests {
             vec![(0, 0), (100_000, 0), (100_000, 100_000), (0, 100_000)]
         );
         assert_eq!(host_points(&primary), sdk_points(&primary));
+    }
+
+    /// Cross-crate pin at positive tolerances (packet 12, AC-10): the native
+    /// `slicer_sdk::host::simplify_polygon` arm and this host's
+    /// `Host::simplify_polygon` impl must agree vertex-for-vertex on a fixed
+    /// ring table at four tolerances, and each ring carries one literal
+    /// expected output so the pin is not merely two implementations agreeing.
+    #[test]
+    fn sdk_native_simplify_polygon_matches_wasm_host_rdp() {
+        fn sdk_points(points: &[(i64, i64)], tolerance_mm: f32) -> Vec<(i64, i64)> {
+            let polygon = slicer_sdk::host::simplify_polygon(
+                &slicer_ir::Polygon {
+                    points: points
+                        .iter()
+                        .map(|&(x, y)| slicer_ir::Point2 { x, y })
+                        .collect(),
+                },
+                tolerance_mm,
+            );
+            polygon.points.iter().map(|p| (p.x, p.y)).collect()
+        }
+
+        fn host_points(points: &[(i64, i64)], tolerance_mm: f32) -> Vec<(i64, i64)> {
+            let mut ctx = HostExecutionContextBuilder::new("test-mod", 0.0, 0.0).build();
+            let polygon = hs::Host::simplify_polygon(
+                &mut ctx,
+                Polygon {
+                    points: points.iter().map(|&(x, y)| Point2 { x, y }).collect(),
+                },
+                tolerance_mm,
+            )
+            .expect("host simplify_polygon must succeed");
+            polygon.points.iter().map(|p| (p.x, p.y)).collect()
+        }
+
+        let rings: Vec<(&str, Vec<(i64, i64)>)> = vec![
+            (
+                "bump ring",
+                vec![
+                    (0, 0),
+                    (50_000, 200),
+                    (100_000, 0),
+                    (100_000, 100_000),
+                    (0, 100_000),
+                ],
+            ),
+            (
+                "densified square",
+                vec![
+                    (0, 0),
+                    (25_000, 0),
+                    (50_000, 0),
+                    (75_000, 0),
+                    (100_000, 0),
+                    (100_000, 50_000),
+                    (100_000, 100_000),
+                    (50_000, 100_000),
+                    (0, 100_000),
+                    (0, 50_000),
+                ],
+            ),
+            (
+                "spiral",
+                vec![
+                    (0, 0),
+                    (40_000, 0),
+                    (40_000, 40_000),
+                    (10_000, 40_000),
+                    (10_000, 10_000),
+                    (30_000, 10_000),
+                    (30_000, 30_000),
+                    (20_000, 30_000),
+                    (20_000, 20_000),
+                ],
+            ),
+            ("collapsing ring", vec![(0, 0), (10, 0), (10, 10), (0, 10)]),
+        ];
+        let tolerances = [0.00005f32, 0.001, 0.05, 1.0];
+
+        for (label, ring) in &rings {
+            for &tolerance_mm in &tolerances {
+                assert_eq!(
+                    sdk_points(ring, tolerance_mm),
+                    host_points(ring, tolerance_mm),
+                    "case {label} at tolerance_mm {tolerance_mm}: native SDK and wasm-host simplified polygons diverged"
+                );
+            }
+        }
+
+        // One literal expected output per ring, so the pin is not only an
+        // agreement of two implementations that could drift together.
+        assert_eq!(
+            sdk_points(&rings[0].1, 0.05),
+            vec![(0, 0), (100_000, 0), (100_000, 100_000), (0, 100_000)],
+            "bump ring at 0.05 mm must retire the 200-unit bump"
+        );
+        assert_eq!(
+            host_points(&rings[1].1, 0.05),
+            vec![(0, 0), (100_000, 0), (100_000, 100_000), (0, 100_000)],
+            "densified square at 0.05 mm must collapse to its four corners"
+        );
+        assert_eq!(
+            sdk_points(&rings[2].1, 0.00005),
+            rings[2].1,
+            "spiral at 0.00005 mm (epsilon 0.5 units) must keep all nine vertices"
+        );
+        assert_eq!(
+            host_points(&rings[3].1, 1.0),
+            vec![(0, 0)],
+            "collapsing ring at 1.0 mm must simplify to fewer than three vertices"
+        );
     }
 }

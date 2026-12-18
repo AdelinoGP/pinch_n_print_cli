@@ -1,6 +1,6 @@
 ---
 packet: rust-audit-remediation_12_simplify-tolerance
-status: draft
+status: implemented
 ---
 
 # Honour `simplify_polygon`'s tolerance with Douglas-Peucker
@@ -53,7 +53,7 @@ Per `docs/specs/rust-audit-remediation-plan.md` §4 (`INC-06` row) this is a can
 
 ## Depends on
 
-- `rust-audit-remediation_01_ci-gate-fail-closed` (`draft`): the guest-freshness gate and the `check-literals` / `check-test-quality` gates must fail closed before this packet's `cargo xtask build-guests --check` and `cargo xtask test` runs can be trusted, and this packet's Step 6 measurement runs through the `cargo xtask test --properties` lane that packet hardens (`--summary-from`). No Rust code symbol is consumed: the dependency is gate behaviour, not an export. Implementation must wait for it to land; authoring does not.
+- `rust-audit-remediation_01_ci-gate-fail-closed` (status re-derived at planning time: `implemented`; re-check its `packet.spec.md` before dispatch — do not trust any status frozen here): the guest-freshness gate and the `check-literals` / `check-test-quality` gates must fail closed before this packet's `cargo xtask build-guests --check` and `cargo xtask test` runs can be trusted, and this packet's Step 6 measurement runs through the `cargo xtask test --properties` lane that packet hardens (`--summary-from`). No Rust code symbol is consumed: the dependency is gate behaviour, not an export. It had not landed when this packet was authored; it has since closed (remediation-plan ledger row 1), so the dependency is satisfied at planning time.
 
 ## Design notes
 
@@ -220,3 +220,11 @@ No ADR is added or amended: ADR-0033's four-layer bridge shape (WIT func → hos
 - `[FWD]` **Measured property profiles.** Step 6 records the `routine` and `extended` wall times on the Windows development machine into the charter's Execution section, following the launcher pattern in `docs/testing/properties.md` §Measured profiles. The registry's profile keys are fixed by this packet (both tiers, `in_process`, chacha, `timeout_ms = 0`, zero rejection budgets, bounds `max_vertices = 32`, `max_abs_units = 200000`, `max_batch_items = 8`); only the measured durations are filled in from the run.
 - `[FWD]` **Whether to wire `tree-support-planner` onto the host service.** D5 keeps `douglas_peucker_open` for this packet. Retiring it later is a measured perf decision (per-ring WIT crossings inside prepass's hottest item, against an `f32` mm tolerance round trip), so it needs its own A/B rather than a correctness packet's judgement.
 - `[FWD]` **Whether `crates/slicer-wasm-host/src/host.rs::ir_simplify_polygon` should gain the tolerance branch.** It is an IR-level collinear helper outside `INC-06`'s location and has no tolerance parameter; folding it onto `simplify_polygon_mm` belongs with the helper-dedup work that owns the duplicated-helper inventory.
+
+## Deviations
+
+Recorded by the Swarm Planner during the pre-dispatch sanity-check against the live tree (branch `pkt/12-simplify-tolerance`, clean working tree). Every cited symbol, file, test binary, and prerequisite resolved; every acceptance criterion is drivable by its named test binary; negative cases exist for the enforcement change (AC-2, AC-N1..AC-N4). No fix changed scope. Ledger facts below were re-derived at planning time, not quoted.
+
+1. **Stale dependency status (frozen ledger fact).** `Depends on` froze `rust-audit-remediation_01_ci-gate-fail-closed` as `draft`. Re-derived: its `packet.spec.md` reads `status: implemented` and the remediation-plan ledger records its closing row, so the gate-hardening dependency is already satisfied and implementation need not wait. The section now instructs re-checking the status before dispatch instead of trusting a frozen value.
+2. **Stale neighbour note (frozen ledger fact).** `implementation-plan.md` presented packets 08 and 10 as two pending rebase partners. Re-derived: packet 10 (`transform-and-coord-ssot`) is already merged into this branch — `result_width_mm` is present in `crates/slicer-sdk/src/host_batch.rs` and `slicer_ir::UNITS_PER_MM` remains the `f64` factor owner in `crates/slicer-ir/src/slice_ir.rs` — so no rebase against it is needed; packet 08 was still `draft` at planning time and remains the only pending neighbour. The plan text was corrected.
+3. **Stale `docs/05_module_sdk.md` sample description.** `implementation-plan.md` Step 7 said the `simplify_polygon` sample "gains a positive tolerance"; the live sample already passes `0.05` (§Host Service Wrappers). Step 7 now keeps that literal and scopes the edit to the surrounding prose (branch rule plus per-item batch tolerance), which is what the Docs impact section already required. No scope change.

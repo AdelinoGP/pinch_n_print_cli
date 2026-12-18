@@ -9879,3 +9879,145 @@ the registry-backed command; see §Measured profiles.
 Maps to AC-10's owner round-trips, randomized: every generated case round-trips exactly
 (paint encode → both decodes; modifier mint → base decode; empty chain → unchanged), and the
 representable-limit boundary is witnessed from the minting side every run.
+
+## H-SIMPLIFY-PARITY
+
+Registry record: `id = "H-SIMPLIFY-PARITY"`, `package = "slicer-wasm-host"`,
+`target_kind = "test"`, `target_name = "property_host_services"`,
+`test_name = "proptest_simplify_polygon_parity"`,
+`production_symbol = "slicer_core::polygon_ops::simplify_polygon_mm"`,
+`production_path = "crates/slicer-core/src/polygon_ops.rs"`,
+`features = ["slicer-wasm-host/property_testing"]`, `requires_host_algos = true`,
+`requires_scad = false`, `generator_version = 1`,
+`charter = "docs/testing/properties.md#h-simplify-parity"`.
+
+### Stable property ID
+
+`H-SIMPLIFY-PARITY` — the simplify-polygon branch rule and the two-form
+(native SDK arm vs host WIT impl) agreement, randomized. Packet
+`rust-audit-remediation_12_simplify-tolerance`, census row INC-06.
+
+### Owner
+
+Package `slicer-wasm-host`; target `property_host_services`; test
+`proptest_simplify_polygon_parity`. Production surface:
+`slicer_core::polygon_ops::simplify_polygon_mm`
+(`crates/slicer-core/src/polygon_ops.rs`), reached through
+`slicer_sdk::host::simplify_polygon` and
+`slicer_sdk::host_batch::simplify_polygon_batch` on the native side and
+`hs::Host::simplify_polygon` / `hs::Host::simplify_polygon_batch` (driven
+through a real `HostExecutionContext`) on the host WIT side. Model:
+`crates/slicer-wasm-host/tests/property_host_services_common/parity.rs`.
+Controls: `simplify_polygon_parity_controls_reject_wrong_branches` (same
+target, AC-N4).
+
+### Contract
+
+`tolerance_mm > 0.0` runs ring Douglas-Peucker: every input vertex lands
+within `tolerance_mm + 1` unit of the output ring, and the output is a
+subsequence of the input starting at the input's first vertex. Any other
+tolerance — zero, negative, `-0.0`, `NaN`, `-infinity` — is the exact
+collinear drop: repeat-until-stable removal of every vertex exactly
+collinear with its two current ring neighbours. Per case the native SDK arm
+and the host WIT impl return byte-equal results from both the singular and
+the batch forms, and every batch result equals the singular result for its
+own item, positionally, on both forms.
+
+### Domain
+
+`max_vertices = 32`, `max_abs_units = 200000`, `max_batch_items = 8` (both
+tiers). Rings of up to 32 vertices on the ±200000-unit lattice, walked as
+random points, exact straight continuations, duplicates and reversal spikes;
+1–8 batch items, each with its own ring and its own tolerance drawn from a
+menu covering `0.0`, `-0.0`, `-1.0`, `NaN`, `-infinity`, `0.00005`, `0.0002`,
+`0.001`, `0.01`, `0.05`, `0.2`, `1.0`, `1.0e30` and `+infinity` mm.
+
+### Strategy
+
+A total generator, so the zero rejection budgets are honest (no
+`prop_assume`, no filter): each ring is a walk of up to `max_vertices`
+steps — random point, straight continuation (`2b − a`), duplicate, or
+reversal spike (`2a − b`) — where a derived point that would leave the
+declared coordinate bound falls back to the random point, keeping the bound
+honest. Deterministic witnesses run before the generated cases: the AC-1
+bump ring at 0.05/0.0/0.001 mm, the collinear ring at 0.0/−1.0/NaN, the
+900-unit bump at 0.0/0.2, the sub-unit ring at 0.00005/0.0002, the reversal
+spike at 0.05/0.0, the projection-beyond-endpoint ring at 0.01, a
+collapsing triangle, degenerate rings (empty, 1, 2, identical points),
+extreme tolerances (−inf, MIN_POSITIVE, 1e30, +inf, MAX) and the
+plate-extreme i64 ring.
+
+### Oracle
+
+`property_host_services_common::parity`, written from the definitions: an
+independent collinear filter (i128 cross product with each coordinate cast
+before subtracting, simultaneous repeat-until-stable marking) for the
+non-positive branch; a clamped point-to-segment distance for the
+`tolerance_mm + 1` unit bound over the closed output ring; an
+index-subsequence walk for order and start-vertex preservation. No oracle
+runs a reference Douglas-Peucker. The cross-form checks compare the native
+SDK arm against the host WIT impl on plain coordinate lists, so the WIT
+types a guest receives are what gets compared.
+
+### Tolerance
+
+Exact vertex-list equality across the two forms and against the collinear
+model. The positive branch allows `tolerance_mm + 1` unit of slack over the
+exact Douglas-Peucker bound to cover f64 square-root rounding; coordinates
+are cast to f64 before subtracting, so at the declared lattice scale the
+rounding is orders of magnitude below one unit. The bound holds because
+every dropped vertex was within epsilon of its range chord and that chord
+is a final ring segment (its endpoints are kept with no kept index between
+them; the range ending at the duplicated closing vertex becomes the ring's
+closing segment after the pop), and the degenerate-chord fallback drops only
+when every point is within epsilon of the kept endpoint, which is on the
+ring.
+
+### Shrinking
+
+Proptest shrinks the item list, the ring walk and the tolerance menu index;
+the witnesses are deterministic. Shrink completion is reported `null`
+(Proptest 1.11 cannot report whether minimization finished).
+
+### Execution
+
+Both tiers, `in_process`, chacha, `timeout_ms = 0`, zero rejection budgets,
+`cases = 64 / 1024`, `max_default_size_range = 32 / 256`,
+`max_shrink_iters = 64 / 256`, bounds `max_vertices = 32`,
+`max_abs_units = 200000`, `max_batch_items = 8`. Measured on Windows on
+2026-12-18 (rustc 1.96.0, dev profile, warm binaries) through the
+registry-backed command `cargo xtask test --properties --property
+H-SIMPLIFY-PARITY --tier <tier> --seed 37`, each tier run twice against the
+committed record: routine libtest wall 0.05–0.07 s across the two runs
+(64/64 accepted, 0 rejected in each), extended libtest wall 0.67–0.74 s
+(1024/1024 accepted, 0 rejected in each). Every run reported `call_counts_complete = true`,
+`rejected_test_calls = 0` and `shrink_completed = null`; the lane-wide census
+reported `targets=53 status=0` with this target
+`discovered={"proptest_simplify_polygon_parity"}`
+`registered=["proptest_simplify_polygon_parity"]`.
+
+### Failure record
+
+Artifacts under `target/property-testing/<run-token>/H-SIMPLIFY-PARITY/`.
+Root-cause regression destination: the `slicer-core` `polygon_ops::tests`
+literals (AC-1…AC-4, AC-N1…AC-N3) or the cross-crate pins
+`sdk_native_simplify_polygon_matches_wasm_host_collinear_drop` /
+`sdk_native_simplify_polygon_matches_wasm_host_rdp`, never a seed.
+
+### Acceptance
+
+Maps to AC-13 and AC-N4 of packet
+`rust-audit-remediation_12_simplify-tolerance`: per case the two forms agree
+byte-for-byte on singular and batch results, batch equals singular
+positionally, the non-positive branch is exactly the collinear drop, and the
+positive branch keeps every input vertex within tolerance + 1 unit on a
+subsequence starting at the input's first vertex. The control
+`simplify_polygon_parity_controls_reject_wrong_branches` proves the oracle
+rejects three deliberate mutants — collinear drop applied at a positive
+tolerance, DP with the unclamped infinite-line distance, and a batch
+returned in reverse order — each caught by a different independent rule
+(the distance bound twice, the positional check once), so the green is not
+vacuous; the same control table must also pass with the real
+implementations on both sides. This checks the simplify seam only — not
+`ir_simplify_polygon`, planner routing, or G-code output, which this packet
+expects to move nothing.
