@@ -1071,6 +1071,18 @@ optional non-planar surface, effective height, segment paint annotations, shell
 depths, shell/bridge fill polygons, and its paint `variant_chain`. The removed
 `external_contour` field is not part of the current schema.
 
+Addressing (rust-audit-remediation_11_layer-and-parallel-vec-invariants): a
+region is addressed by its full source origin `(object_id, region_id, ordered
+variant_chain)` through `SliceIR::find_region` / `SliceIR::find_region_mut`
+(the key is built by `SlicedRegion::source_key` and compared exactly and
+order-sensitively by `SlicedRegion::matches_source_key`; an empty chain is a
+real identity, never a wildcard) — never by a two-field `(object_id,
+region_id)` key and never through a namespace decode (a minted modifier
+sub-region id or paint-variant id matches only its own id, never its base). A
+slice is addressed by its own `global_layer_index` through
+`slicer_ir::layer_index::find_slice` / `find_slice_mut`, never by `Vec`
+position.
+
 `SlicedRegion.internal_solid_fill: Vec<ExPolygon>` is a `#[serde(default)]` dense-interior polygon carrier authored by shell classification. `SlicedRegion.internal_bridge_areas: Vec<ExPolygon>` is a `#[serde(default)]` qualification carrier authored by the host's internal-bridge gate and mirrored into module views; `SlicedRegion.internal_bridge_angles_deg: Vec<f32>` (`#[serde(default)]`, schema 4.10.0) is index-aligned with it. All three are additive, region-owned, and preserved through region partition/restore (the two internal-bridge carriers are split and restored polygon by polygon, never unioned, so the pairing survives).
 
 `SlicedRegion.uncompensated_polygons: Option<Vec<ExPolygon>>` (`#[serde(default)]`, schema 4.11.0) is the canonical un-compensated reference footprint (`lslices_elfoot_uncompensated`). It is `Some` only on an elephant-foot-compensated layer and `None` everywhere else, so a 4.10.0 document decodes with `None`. Readers must use `SliceIR::object_reference_footprint` (`crates/slicer-ir/src/slice_ir.rs`), which unions each region's `uncompensated_polygons` when present and falls back to `polygons`; `PrePass::OverhangAnnotation`, `PrePass::ShellClassification` and `PrePass::SupportAnalysis` are its three readers. `PrePass::PaintSegmentation` re-attaches the pre-split footprint after rebuilding variant regions, so support analysis running after paint still sees the reference geometry.
@@ -1909,7 +1921,16 @@ Each entry carries:
 - `skeleton: Option<SupportPlanSkeleton>` — optional structural skeleton
   metadata for organic families. Its parallel `points` and `wall_counts` lists
   have identical lengths; each count is `0` for a plain node or at least `1`
-  when that point requires extra walls.
+  when that point requires extra walls. The paired-vector rule is owned by
+  `SupportPlanSkeleton::{try_new, validate, points_with_wall_counts}`
+  (rust-audit-remediation_11_layer-and-parallel-vec-invariants) rather than
+  assumed unconditionally at decode time: `try_new` is the sanctioned
+  producer, `validate` the checked reader for skeletons built by struct
+  literal or deserialization (a malformed document still decodes — no schema
+  version moves — and then fails `validate`), and `points_with_wall_counts`
+  pairs the two lists by zip so a reader cannot index past the shorter one;
+  the host marshal ingress sites call `validate` and map the typed
+  `ParallelVecLengthMismatch` into their own error prefixes.
 - `capabilities: Vec<String>` and `provenance: Vec<String>` — capability
   declarations and provenance attribution.
 - `decline_reason: Option<SupportPlanDeclineReason>` — a structured
@@ -2198,6 +2219,17 @@ row the following `Model` row's index (ADR-0059), and the shift-by-one
 preserves that sharing (`[0, 1, 2, 2]` becomes `[0, 1, 2, 3, 3]`) rather than
 renumbering to dense positions. Row lookups resolve by `global_layer_index`
 identity, never by `Vec` position.
+
+**`speed_profiles` length rule (rust-audit-remediation_11_layer-and-parallel-vec-invariants):**
+each `EntitySpeedProfile` row's `factors` list is parallel to its entity's
+`path.points`, and that length agreement has a single owner in
+`crates/slicer-ir/src/slice_ir.rs`: `EntitySpeedProfile::for_entity` is the
+sanctioned producer and `EntitySpeedProfile::validate_for` the checked reader
+(for profiles built by struct literal or deserialization).
+`FinalizationOutputBuilder::apply_to`'s `SetPointSpeedFactors` arm routes its
+length rejection through `EntitySpeedProfile::validate_for` while keeping its
+existing `Err` shape and atomicity — on a mismatch nothing lands, neither the
+`speed_profiles` row nor the entity's whole-entity `path.speed_factor`.
 
 <!-- VERIFY: LayerCollectionIR.global_layer_index and the positive raft band
      are both `u32`-indexed in crates/slicer-ir/src/slice_ir.rs. SupportPlanEntry

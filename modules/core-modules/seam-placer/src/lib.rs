@@ -876,36 +876,41 @@ impl LayerModule for SeamPlacer {
             }
 
             for (wall_index, loop_) in wall_loops.iter().enumerate() {
-                // Fail closed on a paired-array mismatch before rotating:
-                // record a non-fatal code-8 diagnostic exactly once (same
-                // is_none() guard shape as empty_wall_loop_error); rotate_wall_loop
-                // returns the loop untouched for the same mismatch.
-                if parallel_array_mismatch_error.is_none() {
-                    let points = loop_.path.points.len();
-                    let mismatch = if loop_.width_profile.widths.len() != points {
-                        Some(slicer_ir::ParallelVecLengthMismatch {
-                            left: loop_.width_profile.widths.len(),
-                            right: points,
-                        })
-                    } else if loop_.feature_flags.len() != points {
-                        Some(slicer_ir::ParallelVecLengthMismatch {
-                            left: loop_.feature_flags.len(),
-                            right: points,
-                        })
-                    } else {
-                        None
-                    };
-                    if let Some(mismatch) = mismatch {
-                        parallel_array_mismatch_error = Some(ModuleError::non_fatal(
-                            8,
-                            format!(
-                                "wall loop {wall_index} has mismatched parallel arrays: {mismatch}"
-                            ),
-                        ));
-                    }
-                }
                 let emitted_loop = match seam_target {
                     Some((_, target_wall_index, start_idx)) if wall_index == target_wall_index => {
+                        // Fail closed on a paired-array mismatch before rotating:
+                        // record a non-fatal code-8 diagnostic exactly once (same
+                        // is_none() guard shape as empty_wall_loop_error).
+                        // Only a loop about to be rotated is checked — a loop
+                        // emitted pristine is never indexed through its parallel
+                        // arrays, so flagging it would let the code-8 diagnostic
+                        // mask unrelated diagnostics (scenario_traces_tdd::
+                        // seam_aligned_default_e2e pins that a pristine-emitted
+                        // bare-widths loop must not mask the missing-plan code 6).
+                        if parallel_array_mismatch_error.is_none() {
+                            let points = loop_.path.points.len();
+                            let mismatch = if loop_.width_profile.widths.len() != points {
+                                Some(slicer_ir::ParallelVecLengthMismatch {
+                                    left: loop_.width_profile.widths.len(),
+                                    right: points,
+                                })
+                            } else if loop_.feature_flags.len() != points {
+                                Some(slicer_ir::ParallelVecLengthMismatch {
+                                    left: loop_.feature_flags.len(),
+                                    right: points,
+                                })
+                            } else {
+                                None
+                            };
+                            if let Some(mismatch) = mismatch {
+                                parallel_array_mismatch_error = Some(ModuleError::non_fatal(
+                                    8,
+                                    format!(
+                                        "wall loop {wall_index} has mismatched parallel arrays: {mismatch}"
+                                    ),
+                                ));
+                            }
+                        }
                         rotate_wall_loop(loop_, start_idx)
                     }
                     _ => loop_.clone(),

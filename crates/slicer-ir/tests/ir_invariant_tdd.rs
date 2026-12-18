@@ -16,6 +16,9 @@
 //!     (object_id, region_id, ordered variant_chain) region identity.
 //!   - AC-N5: lookup never decodes a namespace id — a minted modifier or
 //!     paint-variant id matches only itself, never its recovered base.
+//!   - AC-N3: a malformed skeleton still decodes through JSON (both field
+//!     lengths preserved) and then fails `validate()` — no panic, no schema
+//!     version move.
 
 use slicer_ir::region_id::{paint_variant_base_region_id, paint_variant_region_id};
 use slicer_ir::{
@@ -66,6 +69,40 @@ fn support_plan_skeleton_rejects_a_wall_count_mismatch() {
     );
     let pairs: Vec<(&Point3, u32)> = literal.points_with_wall_counts().collect();
     assert_eq!(pairs, vec![(&p0, 1)]);
+}
+
+// ── AC-N3 (packet 11): a malformed skeleton on the wire still decodes and
+// then fails the rule — no panic. Added at step-14 closure: no step 1–13's
+// Verify/Done-when line was assigned this pin (implementation-plan gap), and
+// the packet's Verification section requires its targeted command to pass
+// with a non-zero count. It pins behavior Steps 1–2 already implemented, so
+// it passes on first run rather than failing first. ──
+
+#[test]
+fn mismatched_skeleton_round_trips_through_json_and_fails_validate() {
+    // A struct-literal skeleton whose parallel lists disagree — the shape a
+    // malformed wire document carries.
+    let literal = SupportPlanSkeleton {
+        points: vec![point(0.1), point(0.2)],
+        wall_counts: vec![1],
+    };
+
+    // The wire stays compatible: serialization and deserialization both
+    // succeed and preserve both field lengths exactly — no schema version
+    // moves and no decode-time rejection.
+    let json = serde_json::to_string(&literal).expect("serialization succeeds");
+    let decoded: SupportPlanSkeleton = serde_json::from_str(&json)
+        .expect("deserialization succeeds — no panic, no decode-time rejection");
+    assert_eq!(decoded.points.len(), 2, "points length preserved");
+    assert_eq!(decoded.wall_counts.len(), 1, "wall_counts length preserved");
+
+    // The paired-vector rule is enforced by the checked reader, not at decode
+    // time: the decoded skeleton fails validate() with the wall-count side in
+    // `left` and the point side in `right`.
+    assert_eq!(
+        decoded.validate(),
+        Err(ParallelVecLengthMismatch { left: 1, right: 2 })
+    );
 }
 
 #[test]
