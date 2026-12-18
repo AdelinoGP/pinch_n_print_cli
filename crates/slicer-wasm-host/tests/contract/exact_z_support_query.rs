@@ -225,3 +225,92 @@ pub fn prefetch_of_an_unknown_object_leaves_the_query_contract_untouched() {
         "the query path still reports the unknown object"
     );
 }
+
+/// AC-6 (packet 07 step 4): `prefetch_cross_sections` routes its plane list
+/// through `slicer_core::sort_slice_planes`. An unsorted, duplicated,
+/// signed-zero-mixed list still serves the single-Z answer with the object's
+/// z-independent terms built exactly once, and a list containing NaN or
+/// INFINITY leaves every finite plane queryable with the unchanged result and
+/// still builds the terms once.
+///
+/// This is a behaviour pin: it holds before and after the rewiring and fails
+/// against an over-correcting one (a prefetch that rejects unsorted lists, a
+/// sort that filters non-finite planes instead of all-or-nothing rejection, or
+/// a dropped `mm_to_units` dedup).
+#[test]
+pub fn prefetch_normalizes_hostile_plane_lists_and_keeps_finite_planes_queryable() {
+    // (a) Unsorted, duplicated, signed-zero-mixed list: every plane in the
+    // list must answer exactly what the single-Z path computes, and the
+    // prefetch builds the object's z-independent terms exactly once.
+    let zs = [8.0_f32, 4.321, -0.0, 0.0, 4.321, 11.0, 8.0];
+    let single = ExactZQueryService::new(Arc::new(cube_mesh()));
+    let expected: Vec<_> = zs
+        .iter()
+        .map(|z| {
+            single
+                .query("object-a", 7, &[], *z)
+                .expect("single-Z query")
+                .occupancy
+                .clone()
+        })
+        .collect();
+    assert!(
+        expected.iter().any(|occupancy| !occupancy.is_empty()),
+        "the fixture must produce non-empty cross-sections at interior planes (non-vacuous pin)"
+    );
+
+    let batched = ExactZQueryService::new(Arc::new(cube_mesh()));
+    batched.prefetch_cross_sections("object-a", &zs);
+    assert_eq!(
+        batched.geometry_build_count(),
+        1,
+        "the prefetch builds the object's z-independent terms exactly once"
+    );
+    for (z, want) in zs.iter().zip(&expected) {
+        let got = batched
+            .query("object-a", 7, &[], *z)
+            .expect("batched query");
+        assert_eq!(
+            &got.occupancy, want,
+            "prefetched answer at Z={z} must equal the single-Z result"
+        );
+    }
+
+    // (b) A list containing NaN and INFINITY: the prefetch fills nothing new,
+    // but every finite plane stays queryable with the unchanged result, the
+    // terms are still built exactly once, and the query path still refuses
+    // the non-finite planes themselves.
+    let hostile = [4.321_f32, f32::NAN, 8.0, f32::INFINITY, 11.0];
+    let single_hostile = ExactZQueryService::new(Arc::new(cube_mesh()));
+    let batched_hostile = ExactZQueryService::new(Arc::new(cube_mesh()));
+    batched_hostile.prefetch_cross_sections("object-a", &hostile);
+    assert_eq!(
+        batched_hostile.geometry_build_count(),
+        1,
+        "a rejected plane list still builds the object's terms exactly once"
+    );
+    for z in [4.321_f32, 8.0, 11.0] {
+        let want = single_hostile
+            .query("object-a", 7, &[], z)
+            .expect("single-Z query")
+            .occupancy
+            .clone();
+        let got = batched_hostile
+            .query("object-a", 7, &[], z)
+            .expect("finite plane stays queryable");
+        assert_eq!(
+            got.occupancy, want,
+            "finite plane Z={z} must keep the unchanged result"
+        );
+    }
+    assert!(
+        batched_hostile.query("object-a", 7, &[], f32::NAN).is_err(),
+        "the query path still refuses a NaN Z"
+    );
+    assert!(
+        batched_hostile
+            .query("object-a", 7, &[], f32::INFINITY)
+            .is_err(),
+        "the query path still refuses an infinite Z"
+    );
+}

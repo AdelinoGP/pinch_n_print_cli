@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use slicer_core::algos::mesh_cross_section::cross_section_at_z;
-use slicer_core::slice_mesh_ex;
+use slicer_core::{slice_mesh_ex, sort_slice_planes};
 use slicer_ir::{
     mm_to_units, units_to_mm, ExPolygon, MeshIR, ObjectMesh, PaintValue, Point2, Point3, Polygon,
     SliceIR, SupportAnalysisIR,
@@ -269,6 +269,10 @@ impl ExactZQueryService {
     /// 431 of 431 planes equal, polygon for polygon, on the base supports-on
     /// cells.
     ///
+    /// Plane ordering and finiteness are owned by [`sort_slice_planes`]: the
+    /// deduped candidate list is normalized through it, and a list containing
+    /// a non-finite plane is rejected all-or-nothing, filling nothing.
+    ///
     /// Failures are deliberately not surfaced: an unknown object or a poisoned
     /// lock only means the prefetch filled nothing, and the per-query path then
     /// degrades that entry exactly as it does today
@@ -287,34 +291,37 @@ impl ExactZQueryService {
         let Ok(geometry) = self.object_geometry(object_id) else {
             return;
         };
-        let mut pending: Vec<(f32, i64)> = Vec::new();
-        {
+        // Collect the deduped candidate planes, keyed by canonical Z units and
+        // skipping planes the memo already holds.
+        let candidates: Vec<f32> = {
             let Ok(memo) = geometry.cross_sections.lock() else {
                 return;
             };
             let mut seen = std::collections::HashSet::new();
+            let mut candidates = Vec::new();
             for &z in &zs_mm {
-                if !z.is_finite() {
-                    return;
-                }
                 let z_units = mm_to_units(z);
                 if memo.contains_key(&z_units) || !seen.insert(z_units) {
                     continue;
                 }
-                pending.push((z, z_units));
+                candidates.push(z);
             }
-        }
-        if pending.is_empty() {
+            candidates
+        };
+        // `slice_mesh_ex` binary-searches the plane list, so it must be
+        // ascending and finite; sort_slice_planes owns that precondition and
+        // rejects a non-finite list all-or-nothing (filling nothing), which is
+        // what the per-query path degrades to anyway.
+        let Ok(planes) = sort_slice_planes(&candidates) else {
+            return;
+        };
+        if planes.is_empty() {
             return;
         }
-        // `slice_mesh_ex` binary-searches the plane list, so it must be
-        // ascending; the returned layers follow the same order.
-        pending.sort_by(|left, right| {
-            left.0
-                .partial_cmp(&right.0)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        let planes: Vec<f32> = pending.iter().map(|(z, _)| *z).collect();
+        // Rebuild (plane, z_units) from the sorted planes: mm_to_units(plane)
+        // is the same canonical key the dedup used, and the returned layers
+        // follow the sorted order.
+        let pending: Vec<(f32, i64)> = planes.iter().map(|&z| (z, mm_to_units(z))).collect();
         let sections = slice_mesh_ex(&geometry.world_mesh, &planes);
         let Ok(mut memo) = geometry.cross_sections.lock() else {
             return;
