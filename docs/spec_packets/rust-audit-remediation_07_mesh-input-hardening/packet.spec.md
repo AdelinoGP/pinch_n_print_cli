@@ -146,9 +146,13 @@ slicer only has to stay total.
   *unbounded bytes read from an archive*, not about model size policy.
 - Out: any WIT change, any IR field or schema-version bump, and any `DEV` row. See
   Design notes.
-- Out: `slicer-scad`'s conversion. `slicer_scad::conversion` already returns
+- Out: `slicer-scad`'s conversion. The crate-private `convert_mesh`
+  (`crates/slicer-scad/src/conversion.rs`, declared via the private
+  `mod conversion;` in `crates/slicer-scad/src/lib.rs`) already returns
   `Result<IndexedTriangleSet, ConversionFailure>` from a checked converter driven by
-  `ScadLimits`, so its output is validated by construction.
+  `&ScadLimits`, so its output is validated by construction. (The path
+  `slicer_scad::conversion` does not resolve publicly — the module is private; see
+  Deviations.)
 
 ## Depends on
 
@@ -196,10 +200,14 @@ legitimate inputs to *other* code, so validation is opt-in and additive. Locked:
 
 ### `ModelLoadLimits` bounds bytes, nothing else
 
-There is no canonical counterpart to borrow: OrcaSlicer reads 3MF members through
-`libzip` with no size policy, so this is a PnP-invented boundary and
-`OrcaSlicerDocumented/` is **absent from this checkout**, so no canonical citation
-is invented for it. Two fields, both bytes:
+There is no canonical counterpart to borrow: canonical OrcaSlicer extracts 3MF
+members through miniz, allocating by the member's declared uncompressed size with
+no byte cap — verified at `PrusaFileParser::check_3mf_from_prusa`
+(`OrcaSlicerDocumented/src/libslic3r/Format/3mf.cpp`), which calls
+`mz_zip_reader_extract_file_to_mem` sized by `stat.m_uncomp_size` — so this is a
+PnP-invented boundary. `OrcaSlicerDocumented/` is present in this checkout
+(gitignored; see `.gitignore`), and no canonical size policy is cited from it, so
+no canonical citation is invented for these limits. Two fields, both bytes:
 
 | field | default | why |
 |---|---|---|
@@ -523,3 +531,33 @@ documentary, that is a scope question, not a correctness one; see Open questions
   without `slicer-core/host-algos`, set `requires_host_algos = true` (as every
   neighbouring record does) instead of adding a `#![cfg]` gate — a file-level gate
   in that binary is the false-green trap AGENTS.md §Test Discipline describes.
+
+## Deviations
+
+Recorded by the swarm planner during the preflight sanity-check against the live
+tree (implement mode, packet 07). Both fixes are documentation-only: no acceptance
+criterion, verification command, step, or scope item changed, so the packet was not
+blocked.
+
+1. **Stale `OrcaSlicerDocumented/` absence claim and wrong ZIP-library name**
+   (Design notes, "`ModelLoadLimits` bounds bytes, nothing else"). The packet
+   stated that canonical OrcaSlicer reads 3MF members through `libzip` and that
+   `` `OrcaSlicerDocumented/` `` is "absent from this checkout". Against the live
+   tree the directory is present (gitignored, see `.gitignore`) and contains the
+   canonical source, and canonical extracts 3MF members through **miniz**, not
+   libzip — verified at `PrusaFileParser::check_3mf_from_prusa`
+   (`OrcaSlicerDocumented/src/libslic3r/Format/3mf.cpp`), which calls
+   `mz_zip_reader_extract_file_to_mem` sized by the member's declared
+   `stat.m_uncomp_size` with no byte cap. The sentence was corrected to name miniz
+   and cite the function, and to state the directory is present. The substantive
+   decision is unchanged: the two byte limits are PnP-invented and no canonical
+   size policy is cited.
+2. **Non-resolving `slicer_scad::conversion` citation** (Scope, Out bullet). The
+   packet cited `` `slicer_scad::conversion` `` as already returning
+   `Result<IndexedTriangleSet, ConversionFailure>`. That crate-qualified path does
+   not resolve: the module is declared private (`mod conversion;` in
+   `crates/slicer-scad/src/lib.rs`) and the converter is `pub(crate) fn convert_mesh`
+   (`crates/slicer-scad/src/conversion.rs`), carrying exactly the cited signature
+   driven by `&ScadLimits`. The bullet was corrected to cite the crate-private
+   path. The scope decision is unchanged: slicer-scad's output is validated by
+   construction and stays out of scope.
