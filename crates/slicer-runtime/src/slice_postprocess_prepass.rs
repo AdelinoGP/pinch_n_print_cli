@@ -64,7 +64,8 @@ use slicer_core::polygon_ops::{
     difference, expolygon_area, intersection, offset, opening, opening_ex, union, OffsetJoinType,
 };
 use slicer_ir::{
-    ConfigValue, ExPolygon, ObjectId, RegionId, RegionKey, RegionMapIR, ResolvedConfig, SliceIR,
+    ConfigValue, ExPolygon, ObjectId, PaintValue, RegionId, RegionKey, RegionMapIR, ResolvedConfig,
+    SliceIR, SupportSourceKey,
 };
 
 use slicer_ir::BlackboardError;
@@ -153,52 +154,42 @@ pub fn commit_shell_classification_builtin(
         Some(region_map.as_ref()),
     );
 
-    // Build per-region timelines: ordered Vec<usize> of slice indices where the
-    // (object, region) pair appears. Slices retain their `global_layer_index`
-    // ordering by construction (built per the layer plan), so iteration order
-    // is already plan-order.
+    // Build per-region timelines: ordered Vec<usize> of slice indices where
+    // the region appears, keyed by the region's full source identity (the same
+    // key `SliceIR::find_region` matches). Slices retain their
+    // `global_layer_index` ordering by construction (built per the layer plan),
+    // so iteration order is already plan-order.
     let timelines = build_region_timelines(&new_vec, &raft_layer_indices);
 
     // Per-region computation produces a Vec<(slice_idx, RegionUpdate)> tagged
-    // with (object_id, region_id). Reads are against the immutable `new_vec`
-    // snapshot — Pass 1 and Pass 2 both consume the original per-slice
-    // polygons, never the in-flight solid-fill writes, so each region is
-    // independent of the others. This loop stays sequential because the axis is
-    // degenerate on ordinary prints (one timeline; see the module header);
+    // with the region's full source key. Reads are against the immutable
+    // `new_vec` snapshot — Pass 1 and Pass 2 both consume the original
+    // per-slice polygons, never the in-flight solid-fill writes, so each region
+    // is independent of the others. This loop stays sequential because the axis
+    // is degenerate on ordinary prints (one timeline; see the module header);
     // `compute_region_updates` parallelises over the timeline instead.
     let per_region_updates: Vec<Vec<RegionEdit>> = timelines
         .iter()
-        .map(|((object_id, region_id), timeline)| {
-            let (k_top, k_bot) = resolve_shell_counts(
-                region_map.as_ref(),
-                object_id,
-                *region_id,
-                timeline,
-                &new_vec,
-            );
-            let params = resolve_opening_params(
-                region_map.as_ref(),
-                object_id,
-                *region_id,
-                timeline,
-                &new_vec,
-            );
-            compute_region_updates(
-                &new_vec, object_id, *region_id, timeline, k_top, k_bot, params,
-            )
+        .map(|(source_key, timeline)| {
+            let (k_top, k_bot) =
+                resolve_shell_counts(region_map.as_ref(), source_key, timeline, &new_vec);
+            let params =
+                resolve_opening_params(region_map.as_ref(), source_key, timeline, &new_vec);
+            compute_region_updates(&new_vec, source_key, timeline, k_top, k_bot, params)
         })
         .collect();
 
     // Apply updates serially. Each update targets a single SlicedRegion (by
-    // object_id + region_id within the SliceIR at slice_idx); regions from
+    // its full source key within the SliceIR at slice_idx); regions from
     // different timelines never collide.
     for edits in per_region_updates {
         for edit in edits {
-            if let Some(region) = find_region_mut(
-                &mut new_vec[edit.slice_idx],
-                &edit.object_id,
-                edit.region_id,
-            ) {
+            let key = SupportSourceKey {
+                object_id: edit.object_id.clone(),
+                region_id: edit.region_id,
+                variant_chain: edit.variant_chain.clone(),
+            };
+            if let Some(region) = new_vec[edit.slice_idx].find_region_mut(&key) {
                 if let Some(idx) = edit.update.top_shell_index {
                     region.top_shell_index = Some(idx);
                 }
@@ -299,11 +290,14 @@ pub fn commit_shell_classification_builtin(
 // Per-region computation
 // ============================================================================
 
-/// Update batched against a single `(object_id, region_id)` at one slice.
+/// Update batched against a single source region at one slice, keyed by the
+/// region's full source identity so the apply loop can address chain-differing
+/// siblings distinctly.
 struct RegionEdit {
     slice_idx: usize,
     object_id: ObjectId,
     region_id: RegionId,
+    variant_chain: Vec<(String, PaintValue)>,
     update: RegionUpdate,
 }
 
@@ -372,8 +366,7 @@ where
 fn project_shadow<I>(
     seed_fill: &[ExPolygon],
     snapshot: &[SliceIR],
-    object_id: &ObjectId,
-    region_id: RegionId,
+    source_key: &SupportSourceKey,
     timeline: &[usize],
     shrink_mm: f32,
     steps: I,
@@ -385,7 +378,10 @@ where
     let mut out = Vec::new();
     for (depth, n_pos) in steps {
         let n_slice_idx = timeline[n_pos];
-        let neighbor_polys = clone_region_polys(&snapshot[n_slice_idx], object_id, region_id);
+        let neighbor_polys = snapshot[n_slice_idx]
+            .find_region(source_key)
+            .map(|region| region.polygons.clone())
+            .unwrap_or_default();
         let intersected = intersection(&shadow, &neighbor_polys);
         let new_shadow = if shrink_mm > 0.0 {
             offset(&intersected, -shrink_mm, OffsetJoinType::Miter, 0.0)
@@ -480,13 +476,12 @@ fn merge_shadow_contributions(
     received
 }
 
-/// Run Pass 1 + Pass 2 for a single `(object, region)` timeline against the
+/// Run Pass 1 + Pass 2 for a single source region's timeline against the
 /// read-only `snapshot`. Returns one `RegionEdit` per slice that the region
 /// touched. The closure tracks all state in `local`, keyed by slice index.
 fn compute_region_updates(
     snapshot: &[SliceIR],
-    object_id: &ObjectId,
-    region_id: RegionId,
+    source_key: &SupportSourceKey,
     timeline: &[usize],
     k_top: u8,
     k_bot: u8,
@@ -513,11 +508,17 @@ fn compute_region_updates(
         .par_iter()
         .enumerate()
         .filter_map(|(pos, &slice_idx)| {
-            let r_polys = clone_region_polys(&snapshot[slice_idx], object_id, region_id);
+            let region_polys = |slice: &SliceIR| {
+                slice
+                    .find_region(source_key)
+                    .map(|region| region.polygons.clone())
+                    .unwrap_or_default()
+            };
+            let r_polys = region_polys(&snapshot[slice_idx]);
 
             let upper_polys = timeline
                 .get(pos + 1)
-                .map(|&up_idx| clone_region_polys(&snapshot[up_idx], object_id, region_id))
+                .map(|&up_idx| region_polys(&snapshot[up_idx]))
                 .unwrap_or_default();
             // Canonical `detect_surfaces_type` diffs this region's printable
             // slices against `lower_layer->lslices`, the lower layer's
@@ -526,7 +527,7 @@ fn compute_region_updates(
             let lower_polys = if pos == 0 {
                 Vec::new()
             } else {
-                snapshot[timeline[pos - 1]].object_reference_footprint(object_id)
+                snapshot[timeline[pos - 1]].object_reference_footprint(&source_key.object_id)
             };
 
             let mut update = RegionUpdate::default();
@@ -584,8 +585,7 @@ fn compute_region_updates(
                 project_shadow(
                     seed_fill,
                     snapshot,
-                    object_id,
-                    region_id,
+                    source_key,
                     timeline,
                     shell_width_mm,
                     (1..k_top.min((*pos + 1) as u8)).map(|d| (d, *pos - d as usize)),
@@ -618,8 +618,7 @@ fn compute_region_updates(
                 project_shadow(
                     seed_fill,
                     snapshot,
-                    object_id,
-                    region_id,
+                    source_key,
                     timeline,
                     shell_width_mm,
                     (1..k_bot.min(remaining.saturating_add(1) as u8))
@@ -653,8 +652,9 @@ fn compute_region_updates(
         .into_iter()
         .map(|(slice_idx, update)| RegionEdit {
             slice_idx,
-            object_id: object_id.clone(),
-            region_id,
+            object_id: source_key.object_id.clone(),
+            region_id: source_key.region_id,
+            variant_chain: source_key.variant_chain.clone(),
             update,
         })
         .collect()
@@ -746,8 +746,7 @@ fn resolve_shell_external_width_mm(config: &ResolvedConfig) -> f32 {
 /// entry takes both fallbacks.
 fn resolve_opening_params(
     region_map: &RegionMapIR,
-    object_id: &ObjectId,
-    region_id: RegionId,
+    source_key: &SupportSourceKey,
     timeline: &[usize],
     slices: &[SliceIR],
 ) -> ShellClassificationParams {
@@ -756,9 +755,9 @@ fn resolve_opening_params(
     };
     let key = RegionKey {
         global_layer_index: slices[first_idx].global_layer_index,
-        object_id: object_id.clone(),
-        region_id,
-        variant_chain: Vec::new(),
+        object_id: source_key.object_id.clone(),
+        region_id: source_key.region_id,
+        variant_chain: source_key.variant_chain.clone(),
     };
     if !region_map.entries.contains_key(&key) {
         return ShellClassificationParams::default();
@@ -984,17 +983,14 @@ fn build_bridge_depth_layers<'c>(
     timeline: &[usize],
     depth_start: usize,
     timeline_position: usize,
-    object_id: &ObjectId,
-    region_id: RegionId,
+    source_key: &SupportSourceKey,
     density_for: &dyn Fn(&slicer_ir::SlicedRegion, u32) -> f32,
     committed: &dyn Fn(usize) -> Option<&'c [ExPolygon]>,
 ) -> Vec<slicer_core::algos::bridge_over_infill::BridgeDepthLayer> {
     timeline[depth_start..=timeline_position]
         .iter()
         .filter_map(|&lower_idx| {
-            let lower = slices[lower_idx].regions.iter().find(|candidate| {
-                candidate.object_id == *object_id && candidate.region_id == region_id
-            })?;
+            let lower = slices[lower_idx].find_region(source_key)?;
             let density = density_for(lower, slices[lower_idx].global_layer_index);
             let mut not_sparse = lower.top_solid_fill.clone();
             not_sparse.extend(lower.bottom_solid_fill.iter().cloned());
@@ -1142,7 +1138,7 @@ fn dependent_layer_clusters(
 /// undeclared module keys are routed there by the host resolver.
 fn gate_internal_bridge_sites(
     slices: &mut [SliceIR],
-    timelines: &HashMap<(ObjectId, RegionId), Vec<usize>>,
+    timelines: &HashMap<SupportSourceKey, Vec<usize>>,
     region_map: &RegionMapIR,
     object_layers: &HashMap<ObjectId, HashSet<u32>>,
     lower_layer_polygons: &HashMap<(ObjectId, u32), Vec<ExPolygon>>,
@@ -1181,7 +1177,7 @@ type CommitClustering = fn(&[usize], &[usize]) -> Vec<std::ops::Range<usize>>;
 /// the plain sequential loop — and against no grouping at all.
 fn gate_internal_bridge_sites_clustered(
     slices: &mut [SliceIR],
-    timelines: &HashMap<(ObjectId, RegionId), Vec<usize>>,
+    timelines: &HashMap<SupportSourceKey, Vec<usize>>,
     region_map: &RegionMapIR,
     object_layers: &HashMap<ObjectId, HashSet<u32>>,
     lower_layer_polygons: &HashMap<(ObjectId, u32), Vec<ExPolygon>>,
@@ -1194,8 +1190,7 @@ fn gate_internal_bridge_sites_clustered(
     // timeline entry.
     // Qualified polygons and their index-aligned bridge angles.
     type QualifiedSites = (Vec<ExPolygon>, Vec<f32>);
-    let mut qualified_by_entry: HashMap<(usize, ObjectId, RegionId), QualifiedSites> =
-        HashMap::new();
+    let mut qualified_by_entry: HashMap<(usize, SupportSourceKey), QualifiedSites> = HashMap::new();
     let density_for = |region: &slicer_ir::SlicedRegion, layer_index: u32| {
         let exact = RegionKey {
             global_layer_index: layer_index,
@@ -1237,7 +1232,7 @@ fn gate_internal_bridge_sites_clustered(
         }
     }
 
-    for ((object_id, region_id), timeline) in timelines {
+    for (source_key, timeline) in timelines {
         // Resolve this region's flow settings once from its first timeline
         // entry, mirroring `resolve_opening_radius`'s key construction and
         // contains_key guard (`config_for` panics on unknown keys).
@@ -1246,9 +1241,9 @@ fn gate_internal_bridge_sites_clustered(
         };
         let key = RegionKey {
             global_layer_index: slices[first_idx].global_layer_index,
-            object_id: object_id.clone(),
-            region_id: *region_id,
-            variant_chain: Vec::new(),
+            object_id: source_key.object_id.clone(),
+            region_id: source_key.region_id,
+            variant_chain: source_key.variant_chain.clone(),
         };
         let resolved = if region_map.entries.contains_key(&key) {
             Some(region_map.config_for(&key))
@@ -1347,28 +1342,24 @@ fn gate_internal_bridge_sites_clustered(
                 .checked_sub(1)
                 .filter(|lower_index| {
                     object_layers
-                        .get(object_id)
+                        .get(&source_key.object_id)
                         .is_some_and(|layers| layers.contains(lower_index))
                 })?;
-            let lower_fills = lower_layer_polygons.get(&(object_id.clone(), lower_index))?;
+            let lower_fills = lower_layer_polygons
+                .get(&(source_key.object_id.clone(), lower_index))?;
             let empty_solids: Vec<ExPolygon> = Vec::new();
             let lower_solids = lower_layer_solids
-                .get(&(object_id.clone(), lower_index))
+                .get(&(source_key.object_id.clone(), lower_index))
                 .unwrap_or(&empty_solids);
             let layer_index = slices_ro[slice_idx].global_layer_index;
             let print_z = slices_ro[slice_idx].z;
-            let candidate = slices_ro[slice_idx]
-                .regions
-                .iter()
-                .find(|candidate| {
-                    candidate.object_id == *object_id && candidate.region_id == *region_id
-                });
+            let candidate = slices_ro[slice_idx].find_region(source_key);
             let target_flow_height = candidate
                 .and_then(|candidate| {
                     let key = RegionKey {
                         global_layer_index: layer_index,
-                        object_id: object_id.clone(),
-                        region_id: *region_id,
+                        object_id: source_key.object_id.clone(),
+                        region_id: source_key.region_id,
                         variant_chain: candidate.variant_chain.clone(),
                     };
                     let key = if region_map.entries.contains_key(&key) {
@@ -1398,8 +1389,8 @@ fn gate_internal_bridge_sites_clustered(
             else {
                 log::error!(
                     "internal bridge skip object={} region={} layer={} print_z={} reason=invalid_solid_infill_flow",
-                    object_id,
-                    region_id,
+                    source_key.object_id,
+                    source_key.region_id,
                     layer_index,
                     print_z
                 );
@@ -1417,8 +1408,8 @@ fn gate_internal_bridge_sites_clustered(
                 _ => {
                     log::debug!(
                         "internal bridge skip object={} region={} layer={} print_z={} reason=internal_solid_fill_empty",
-                        object_id,
-                        region_id,
+                        source_key.object_id,
+                        source_key.region_id,
                         layer_index,
                         print_z
                     );
@@ -1440,8 +1431,8 @@ fn gate_internal_bridge_sites_clustered(
             if unsupported.is_empty() {
                 log::debug!(
                     "internal bridge skip object={} region={} layer={} print_z={} reason=unsupported_empty",
-                    object_id,
-                    region_id,
+                    source_key.object_id,
+                    source_key.region_id,
                     layer_index,
                     print_z
                 );
@@ -1473,8 +1464,8 @@ fn gate_internal_bridge_sites_clustered(
             if surface_qualifications.is_empty() {
                 log::debug!(
                     "internal bridge skip object={} region={} layer={} print_z={} reason=qualified_empty_or_deep_sparse_clip surfaces={}",
-                    object_id,
-                    region_id,
+                    source_key.object_id,
+                    source_key.region_id,
                     layer_index,
                     print_z,
                     candidate.internal_solid_fill.len()
@@ -1502,9 +1493,7 @@ fn gate_internal_bridge_sites_clustered(
         let mut precomputed: Vec<Option<InternalBridgeLayerResult>> = preps
             .par_iter()
             .map(|prep| {
-                let region = slices_ro[prep.slice_idx].regions.iter().find(|candidate| {
-                    candidate.object_id == *object_id && candidate.region_id == *region_id
-                })?;
+                let region = slices_ro[prep.slice_idx].find_region(source_key)?;
                 let depth_start = slicer_core::algos::bridge_over_infill::depth_window_start(
                     &timeline_zs[..=prep.timeline_position],
                     prep.timeline_position,
@@ -1516,8 +1505,7 @@ fn gate_internal_bridge_sites_clustered(
                     timeline,
                     depth_start,
                     prep.timeline_position,
-                    object_id,
-                    *region_id,
+                    source_key,
                     &density_for,
                     &no_commits,
                 );
@@ -1534,8 +1522,8 @@ fn gate_internal_bridge_sites_clustered(
                     bridge_spacing_mm,
                     internal_bridge_angle,
                     deep_infill_area,
-                    object_id,
-                    *region_id,
+                    &source_key.object_id,
+                    source_key.region_id,
                     prep.layer_index,
                     prep.print_z,
                 )
@@ -1602,9 +1590,7 @@ fn gate_internal_bridge_sites_clustered(
             > = timeline[filled_start..prep.timeline_position]
                 .iter()
                 .filter_map(|&lower_idx| {
-                    let lower = slices_ro[lower_idx].regions.iter().find(|candidate| {
-                        candidate.object_id == *object_id && candidate.region_id == *region_id
-                    })?;
+                    let lower = slices_ro[lower_idx].find_region(source_key)?;
                     Some(
                         slicer_core::algos::bridge_over_infill::BridgeCandidateLayer {
                             print_z: slices_ro[lower_idx].z,
@@ -1640,8 +1626,7 @@ fn gate_internal_bridge_sites_clustered(
                 timeline,
                 depth_start,
                 prep.timeline_position,
-                object_id,
-                *region_id,
+                source_key,
                 &density_for,
                 &committed_on,
             );
@@ -1660,11 +1645,7 @@ fn gate_internal_bridge_sites_clustered(
                 );
             Some(
                 slices_ro[prep.slice_idx]
-                    .regions
-                    .iter()
-                    .find(|candidate| {
-                        candidate.object_id == *object_id && candidate.region_id == *region_id
-                    })
+                    .find_region(source_key)
                     .and_then(|region| {
                         compute_internal_bridge_layer(
                             region,
@@ -1673,8 +1654,8 @@ fn gate_internal_bridge_sites_clustered(
                             bridge_spacing_mm,
                             internal_bridge_angle,
                             deep_infill_area,
-                            object_id,
-                            *region_id,
+                            &source_key.object_id,
+                            source_key.region_id,
                             prep.layer_index,
                             prep.print_z,
                         )
@@ -1757,8 +1738,7 @@ fn gate_internal_bridge_sites_clustered(
             let Some(InternalBridgeLayerResult { qualified, angles }) = computed else {
                 continue;
             };
-            let Some(region) = find_region_mut(&mut slices[slice_idx], object_id, *region_id)
-            else {
+            let Some(region) = slices[slice_idx].find_region_mut(source_key) else {
                 continue;
             };
             // The qualified polygons are the final bridge geometry: they join
@@ -1769,10 +1749,7 @@ fn gate_internal_bridge_sites_clustered(
             region.internal_bridge_areas = qualified.clone();
             region.internal_bridge_angles_deg = angles.clone();
             region.bridge_areas.extend(qualified.iter().cloned());
-            qualified_by_entry.insert(
-                (slice_idx, object_id.clone(), *region_id),
-                (qualified, angles),
-            );
+            qualified_by_entry.insert((slice_idx, source_key.clone()), (qualified, angles));
         }
 
         if extra_bridge_layer {
@@ -1786,7 +1763,7 @@ fn gate_internal_bridge_sites_clustered(
                     continue;
                 }
                 let Some((current_areas, current_angles)) =
-                    qualified_by_entry.get(&(*current_idx, object_id.clone(), *region_id))
+                    qualified_by_entry.get(&(*current_idx, source_key.clone()))
                 else {
                     continue;
                 };
@@ -1803,8 +1780,7 @@ fn gate_internal_bridge_sites_clustered(
                 if current_cleaned.is_empty() {
                     continue;
                 }
-                let Some(upper) = find_region_mut(&mut slices[*upper_idx], object_id, *region_id)
-                else {
+                let Some(upper) = slices[*upper_idx].find_region_mut(source_key) else {
                     continue;
                 };
                 // Canonical converts only the upper layer's stInternal /
@@ -1870,8 +1846,11 @@ fn gate_internal_bridge_sites_clustered(
 fn build_region_timelines(
     slices: &[SliceIR],
     raft_layer_indices: &HashSet<u32>,
-) -> HashMap<(ObjectId, RegionId), Vec<usize>> {
-    let mut timelines: HashMap<(ObjectId, RegionId), Vec<usize>> = HashMap::new();
+) -> HashMap<SupportSourceKey, Vec<usize>> {
+    // Keyed by the region's full source identity — the same key
+    // `SliceIR::find_region` matches — so chain-differing siblings each get
+    // their own timeline instead of merging into one two-field entry.
+    let mut timelines: HashMap<SupportSourceKey, Vec<usize>> = HashMap::new();
     for (idx, slice) in slices.iter().enumerate() {
         // Raft layers may reference the model's regions so the raft module can
         // key its output, but they are not part of the model's shell timeline.
@@ -1880,10 +1859,7 @@ fn build_region_timelines(
             continue;
         }
         for region in &slice.regions {
-            timelines
-                .entry((region.object_id.clone(), region.region_id))
-                .or_default()
-                .push(idx);
+            timelines.entry(region.source_key()).or_default().push(idx);
         }
     }
     timelines
@@ -1985,8 +1961,7 @@ fn convert_small_sparse_islands(slices: &mut [SliceIR], region_map: &slicer_ir::
 
 fn resolve_shell_counts(
     region_map: &slicer_ir::RegionMapIR,
-    object_id: &ObjectId,
-    region_id: RegionId,
+    source_key: &SupportSourceKey,
     timeline: &[usize],
     slices: &[SliceIR],
 ) -> (u8, u8) {
@@ -1996,9 +1971,9 @@ fn resolve_shell_counts(
     if let Some(&first_idx) = timeline.first() {
         let key = RegionKey {
             global_layer_index: slices[first_idx].global_layer_index,
-            object_id: object_id.clone(),
-            region_id,
-            variant_chain: Vec::new(),
+            object_id: source_key.object_id.clone(),
+            region_id: source_key.region_id,
+            variant_chain: source_key.variant_chain.clone(),
         };
         if region_map.entries.contains_key(&key) {
             let resolved = region_map.config_for(&key);
@@ -2026,30 +2001,6 @@ fn upper_convertible_surfaces(region: &slicer_ir::SlicedRegion) -> Vec<ExPolygon
     );
     let st_internal = difference(&region.infill_areas, &not_sparse);
     union(&st_internal, &region.internal_solid_fill)
-}
-
-fn find_region_mut<'a>(
-    slice: &'a mut SliceIR,
-    object_id: &ObjectId,
-    region_id: RegionId,
-) -> Option<&'a mut slicer_ir::SlicedRegion> {
-    slice
-        .regions
-        .iter_mut()
-        .find(|r| &r.object_id == object_id && r.region_id == region_id)
-}
-
-fn clone_region_polys(
-    slice: &SliceIR,
-    object_id: &ObjectId,
-    region_id: RegionId,
-) -> Vec<ExPolygon> {
-    slice
-        .regions
-        .iter()
-        .find(|r| &r.object_id == object_id && r.region_id == region_id)
-        .map(|r| r.polygons.clone())
-        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -2086,6 +2037,27 @@ mod tests {
         }
     }
 
+    /// Ordered `(paint_semantic_name, value)` chain fixture, mirroring the
+    /// slicer-ir invariant tests.
+    fn chain(value: &str) -> Vec<(String, slicer_ir::PaintValue)> {
+        vec![(
+            String::from("seam"),
+            slicer_ir::PaintValue::Custom(String::from(value)),
+        )]
+    }
+
+    fn source_key(
+        object_id: &str,
+        region_id: RegionId,
+        variant_chain: Vec<(String, slicer_ir::PaintValue)>,
+    ) -> slicer_ir::SupportSourceKey {
+        slicer_ir::SupportSourceKey {
+            object_id: String::from(object_id),
+            region_id,
+            variant_chain,
+        }
+    }
+
     fn min_x_mm(polys: &[ExPolygon]) -> f32 {
         let min_unit = polys
             .iter()
@@ -2117,14 +2089,11 @@ mod tests {
             slice_with(2, vec![rect(0.0, 20.0)]),
             slice_with(3, vec![rect(0.0, 20.0)]),
         ];
-        let object_id = String::from("o");
-
         // Zero widths keep the fixture about propagation depth, not geometry:
         // no opening is applied and the shadow never shrinks.
         let edits = compute_region_updates(
             &snapshot,
-            &object_id,
-            0,
+            &source_key("o", 0, Vec::new()),
             &[0, 1, 2, 3],
             0,
             3,
@@ -2238,7 +2207,6 @@ mod tests {
                 slice_with(i, vec![rect(inset, 20.0 - inset)])
             })
             .collect();
-        let object_id = String::from("o");
         let timeline: Vec<usize> = (0..snapshot.len()).collect();
 
         let normalize = |mut edits: Vec<RegionEdit>| {
@@ -2261,8 +2229,7 @@ mod tests {
         // a scheduling-dependent result would show up.
         let baseline = normalize(compute_region_updates(
             &snapshot,
-            &object_id,
-            0,
+            &source_key("o", 0, Vec::new()),
             &timeline,
             3,
             3,
@@ -2271,8 +2238,7 @@ mod tests {
         for _ in 0..8 {
             let again = normalize(compute_region_updates(
                 &snapshot,
-                &object_id,
-                0,
+                &source_key("o", 0, Vec::new()),
                 &timeline,
                 3,
                 3,
@@ -2408,7 +2374,12 @@ mod tests {
         }
 
         let slices = [slice_with(0, vec![])];
-        let auto_params = resolve_opening_params(&region_map, &"auto".into(), 0, &[0], &slices);
+        let auto_params = resolve_opening_params(
+            &region_map,
+            &source_key("auto", 0, Vec::new()),
+            &[0],
+            &slices,
+        );
         assert!(
             (auto_params.opening_radius_mm - 0.04).abs() < 1e-6,
             "auto sentinel must resolve to line_width / 10 = 0.04, got {}",
@@ -2420,8 +2391,12 @@ mod tests {
             auto_params.shell_width_mm
         );
 
-        let explicit_params =
-            resolve_opening_params(&region_map, &"explicit".into(), 0, &[0], &slices);
+        let explicit_params = resolve_opening_params(
+            &region_map,
+            &source_key("explicit", 0, Vec::new()),
+            &[0],
+            &slices,
+        );
         assert!(
             (explicit_params.opening_radius_mm - 0.062).abs() < 1e-6,
             "an absolute outer_wall_line_width must win, got {}",
@@ -2471,15 +2446,15 @@ mod tests {
 
         // The timeline's first entry is the Vec POSITION of the index-9 slice.
         let timeline = [1usize];
-        let (k_top, k_bot) =
-            resolve_shell_counts(&region_map, &object_id, region_id, &timeline, &slices);
+        let key = source_key("o", region_id, Vec::new());
+        let (k_top, k_bot) = resolve_shell_counts(&region_map, &key, &timeline, &slices);
         assert_eq!(
             (k_top, k_bot),
             (5, 2),
             "the RegionMapIR entry keyed 9 must win over the 3/3 fallback"
         );
 
-        let params = resolve_opening_params(&region_map, &object_id, region_id, &timeline, &slices);
+        let params = resolve_opening_params(&region_map, &key, &timeline, &slices);
         assert!(
             (params.opening_radius_mm - 0.08).abs() < 1e-6,
             "opening radius must come from the entry keyed 9, got {}",
@@ -2490,6 +2465,201 @@ mod tests {
             "shell width must come from the entry keyed 9, got {}",
             params.shell_width_mm
         );
+    }
+
+    /// AC-6(ii) (packet 11, step 7): region-map resolution is chain-aware.
+    /// Two regions share `(object_id, region_id)` and differ only by
+    /// `variant_chain`; the RegionMapIR holds an entry for the second chain
+    /// only. The chain-a region must take the 3/3 and
+    /// `ShellClassificationParams::default()` fallbacks, and the chain-b
+    /// region must resolve the entry's own shell counts and opening params.
+    /// Pre-fix both regions were keyed through the same two-field identity
+    /// with an empty chain, so both took the fallback.
+    #[test]
+    fn chain_differing_regions_take_their_own_resolved_config() {
+        let object_id: ObjectId = String::from("o");
+        let region_id: RegionId = 7;
+        let chain_a = chain("a");
+        let chain_b = chain("b");
+
+        // One slice holding both chain-differing siblings.
+        let mut slice = slice_with(0, vec![]);
+        let mut region_a = slice.regions[0].clone();
+        region_a.object_id = object_id.clone();
+        region_a.region_id = region_id;
+        region_a.variant_chain = chain_a.clone();
+        let mut region_b = region_a.clone();
+        region_b.variant_chain = chain_b.clone();
+        slice.regions = vec![region_a, region_b];
+        let slices = vec![slice];
+
+        let mut region_map = RegionMapIR::default();
+        let mut config = slicer_ir::ResolvedConfig {
+            line_width: 0.8,
+            top_shell_layers: 5,
+            bottom_shell_layers: 2,
+            ..Default::default()
+        };
+        config
+            .extensions
+            .insert("outer_wall_line_width".into(), ConfigValue::Float(0.0));
+        let config_id = region_map.intern_config(config);
+        // Entry for the SECOND chain only.
+        region_map.entries.insert(
+            RegionKey {
+                global_layer_index: 0,
+                object_id: object_id.clone(),
+                region_id,
+                variant_chain: chain_b.clone(),
+            },
+            slicer_ir::RegionPlan {
+                config: config_id,
+                ..Default::default()
+            },
+        );
+
+        let timeline = [0usize];
+        let key_a = source_key("o", region_id, chain_a.clone());
+        let key_b = source_key("o", region_id, chain_b.clone());
+        // The chain-a region takes the fallbacks.
+        let (k_top_a, k_bot_a) = resolve_shell_counts(&region_map, &key_a, &timeline, &slices);
+        assert_eq!(
+            (k_top_a, k_bot_a),
+            (3, 3),
+            "the chain-a region must take the 3/3 fallback"
+        );
+        let params_a = resolve_opening_params(&region_map, &key_a, &timeline, &slices);
+        let default = ShellClassificationParams::default();
+        assert!(
+            (params_a.opening_radius_mm - default.opening_radius_mm).abs() < 1e-6
+                && (params_a.shell_width_mm - default.shell_width_mm).abs() < 1e-6,
+            "the chain-a region must take the default opening params"
+        );
+
+        // The chain-b region resolves the entry keyed with its own chain.
+        let (k_top_b, k_bot_b) = resolve_shell_counts(&region_map, &key_b, &timeline, &slices);
+        assert_eq!(
+            (k_top_b, k_bot_b),
+            (5, 2),
+            "the chain-b region must resolve the entry keyed with its chain"
+        );
+        let params_b = resolve_opening_params(&region_map, &key_b, &timeline, &slices);
+        assert!(
+            (params_b.opening_radius_mm - 0.08).abs() < 1e-6,
+            "chain-b opening radius must come from the entry, got {}",
+            params_b.opening_radius_mm
+        );
+        assert!(
+            (params_b.shell_width_mm - 0.8).abs() < 1e-6,
+            "chain-b shell width must come from the entry, got {}",
+            params_b.shell_width_mm
+        );
+    }
+
+    /// AC-6(iii) (packet 11, step 7): the internal-bridge gate addresses each
+    /// region by its full source key. Every layer holds two siblings sharing
+    /// `(object_id, region_id)` and differing only by `variant_chain`; the
+    /// bridge candidate geometry sits on sibling B for L1/L2 and on sibling
+    /// A for L3. Each layer's qualified `internal_bridge_areas` must land on
+    /// the chain-matching sibling only, with the other sibling left empty.
+    /// Pre-fix every lookup resolved through the two-field matcher, which
+    /// always returns the first sibling: sibling B's sites were never
+    /// written, while sibling A's L3 slice was committed twice.
+    #[test]
+    fn chain_differing_siblings_take_their_own_bridge_sites() {
+        let chain_a = chain("a");
+        let chain_b = chain("b");
+        let key_a = source_key("o", 0, chain_a.clone());
+        let key_b = source_key("o", 0, chain_b.clone());
+
+        // Four layers; every slice holds both siblings, A first.
+        let mut snapshot: Vec<SliceIR> = (0..4u32)
+            .map(|i| {
+                let base = slice_with(i, vec![rect(0.0, 20.0)]);
+                let mut region_a = base.regions[0].clone();
+                region_a.variant_chain = chain_a.clone();
+                let mut region_b = region_a.clone();
+                region_b.variant_chain = chain_b.clone();
+                SliceIR {
+                    regions: vec![region_a, region_b],
+                    ..base
+                }
+            })
+            .collect();
+        // Bridge candidates: B on L1/L2 (mirroring dependent_bridge_fixture's
+        // L1/L2 geometry), A on L3.
+        snapshot[1].regions[1].internal_solid_fill = vec![rect(0.0, 8.0)];
+        snapshot[2].regions[1].internal_solid_fill = vec![rect(10.0, 20.0)];
+        snapshot[3].regions[0].internal_solid_fill = vec![rect(0.0, 20.0)];
+
+        let mut region_map = RegionMapIR::default();
+        let config = region_map.intern_config(slicer_ir::ResolvedConfig {
+            sparse_infill_density: 0.2,
+            line_width: 0.4,
+            ..Default::default()
+        });
+        for slice in &snapshot {
+            // Entries for the empty chain and both sibling chains, so config
+            // resolution behaves identically pre- and post-fix and the only
+            // variable under test is the region addressing.
+            for variant_chain in [Vec::new(), chain_a.clone(), chain_b.clone()] {
+                region_map.entries.insert(
+                    RegionKey {
+                        global_layer_index: slice.global_layer_index,
+                        object_id: String::from("o"),
+                        region_id: 0,
+                        variant_chain,
+                    },
+                    slicer_ir::RegionPlan {
+                        config,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+
+        let (bytes, _stats, _bridged) =
+            run_gate_with(&snapshot, &region_map, dependent_layer_clusters, true);
+        let slices: Vec<SliceIR> =
+            serde_json::from_slice(&bytes).expect("deserialize gated slices");
+
+        for slice in &slices {
+            // Every assertion reads through the full source key, never
+            // regions[0], so the assertion itself cannot address the wrong
+            // sibling.
+            let a = slice.find_region(&key_a).expect("sibling A readable");
+            let b = slice.find_region(&key_b).expect("sibling B readable");
+            match slice.global_layer_index {
+                1 | 2 => {
+                    assert!(
+                        !b.internal_bridge_areas.is_empty(),
+                        "L{}: sibling B holds the candidate and must receive the qualified sites",
+                        slice.global_layer_index
+                    );
+                    assert!(
+                        a.internal_bridge_areas.is_empty(),
+                        "L{}: sibling A must stay empty",
+                        slice.global_layer_index
+                    );
+                }
+                3 => {
+                    assert!(
+                        !a.internal_bridge_areas.is_empty(),
+                        "L3: sibling A holds the candidate and must receive the qualified sites"
+                    );
+                    assert!(
+                        b.internal_bridge_areas.is_empty(),
+                        "L3: sibling B must stay empty"
+                    );
+                }
+                other => {
+                    assert!(
+                        a.internal_bridge_areas.is_empty() && b.internal_bridge_areas.is_empty(),
+                        "L{other}: no candidate, so no sites on either sibling"
+                    );
+                }
+            }
+        }
     }
 
     /// The erosion window is a locality bound, not an approximation: clipping
@@ -2781,13 +2951,11 @@ mod tests {
             .enumerate()
             .map(|(i, &width)| slice_with(i as u32, vec![rect(0.0, width)]))
             .collect();
-        let object_id = String::from("o");
         let timeline: Vec<usize> = (0..snapshot.len()).collect();
         let k_top = 4u8;
         let edits = compute_region_updates(
             &snapshot,
-            &object_id,
-            0,
+            &source_key("o", 0, Vec::new()),
             &timeline,
             k_top,
             0,
