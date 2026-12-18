@@ -1,6 +1,6 @@
 ---
 packet: rust-audit-remediation_06_skeletal-sentinel-and-layer-precision
-status: draft
+status: implemented
 ---
 
 # Skeletal edge-length sentinel and layer-plane precision
@@ -257,7 +257,7 @@ Read `OrcaSlicerDocumented/` through a subagent. Cite by function name, never li
 - **AC-N3** The same two-object construction with `obj-A` at `base = 99.2_f32 as f64` and `obj-B` at `base + 1e-5` — `1e-5` mm apart, more than `Z_EPS` *and* more than one `f32` unit in the last place at `99.2` (`7.6293945e-6`), so the two entries narrow to distinct `f32`s — still produces two `LayerProposal`s with distinct `z`; the tolerance must not over-merge. `cargo test -p layer-planner-default --test layer_planning_tdd -- distinct_planes_beyond_z_eps_stay_separate`
 - **AC-7** `merge_raft_sequences` deduplicates raft rows and matches their regions with the same tolerance and precision as the model-layer path: two objects' raft planes differing by `1e-9` mm in `f64` yield one raft `LayerProposal` carrying both, with `is_raft == true`. The assertion covers both halves — a dedup that merges planes the region match still rejects would drop a region, which two independent `1e-6` literals cannot rule out. `cargo test -p layer-planner-default --test layer_planning_tdd -- raft_plane_dedup_matches_model_layer_precision`
 - **AC-8** Every pre-existing fixture in `layer_planning_tdd.rs` still passes unchanged. `test_multi_object_lcm_sync` keeps both objects on the uniform fallback (`layer_zs` empty; 0.2 and 0.3 mm layer steps over a 0.2 mm first layer) and its table `[(0.2, true, [obj-A, obj-B]), (0.4, false, [obj-A]), (0.5, false, [obj-B]), (0.6, false, [obj-A]), (0.8, true, [obj-A, obj-B]), (1.0, false, [obj-A]), (1.1, false, [obj-B]), (1.2, false, [obj-A])]`. `explicit_layer_zs_drive_a_verbatim_variable_schedule` keeps its one object's `layer_zs` of `[0.2, 0.4, 0.5, 0.6, 0.7, 0.8, 1.0]`, the emitted plane list `[0.2, 0.4, 0.5, 0.6, 0.7, 0.8, 1.0]`, and its `effective_layer_height` credits `[0.2, 0.2, 0.1, 0.1, 0.1, 0.1, 0.2]`. `cargo test -p layer-planner-default 2>&1 | tee target/test-output.log`
-- **AC-9** The `M-LAYERS-SEQ` / `M-LAYERS-MERGE` charters still hold after the narrowing change. `cargo test -p layer-planner-default --features property_testing --lib 2>&1 | tee target/test-output.log`
+- **AC-9** The `M-LAYERS-SEQ` / `M-LAYERS-MERGE` charters still hold after the narrowing change. `cargo xtask test --summary --properties --property M-LAYERS-SEQ --property M-LAYERS-MERGE --tier routine` — the registry-backed lane; a bare `cargo test` of registered proptests panics with `missing_property_context` because `PropertyRun::new` (`crates/slicer-sdk/src/test_support/property_testing/run.rs`) requires `PNP_PROPERTY_CONTEXT`, which only the lane sets
 - **AC-10** `cargo xtask build-guests --check` exits `0` after `cargo xtask build-guests --force`, proving the rebuilt `layer-planner-default` artifact embeds the unchanged WIT world and carries a current fingerprint. `cargo xtask build-guests --force && cargo xtask build-guests --check; echo $?`
 
 ## Verification
@@ -267,7 +267,8 @@ Read `OrcaSlicerDocumented/` through a subagent. Cite by function name, never li
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo xtask check-literals`
 - `cargo test -p slicer-core --features host-algos --no-fail-fast 2>&1 | tee target/test-output.log`
-- `cargo test -p layer-planner-default --features property_testing 2>&1 | tee target/test-output.log`
+- `cargo xtask test --summary --properties --property M-LAYERS-SEQ --property M-LAYERS-MERGE --tier routine` (AC-9 charters via the registry-backed lane)
+- `cargo test -p layer-planner-default 2>&1 | tee target/test-output.log` (non-property unit + integration tests)
 - `cargo xtask build-guests --check` (exit code, never a `STALE:` grep)
 - Closure gate, after every command above passes: `cargo xtask test --summary --workspace`
   (required because the packet rewrites a guest artifact; dispatch it to a sub-agent
@@ -290,3 +291,32 @@ Read `OrcaSlicerDocumented/` through a subagent. Cite by function name, never li
   design note's preference and is value-identical on every graph where both
   endpoints resolve; if the implementer finds a fixture where the two differ,
   AC-N2 is the criterion that must stay green either way.
+
+## Deviations
+
+- Review iteration 1 (blocker, packet-defect), fixed in this packet: AC-9 and the
+  Verification block originally specified bare `cargo test -p layer-planner-default
+  --features property_testing [--lib]`, which cannot pass as written — registered
+  proptests panic with `PropertyRunError { kind: "missing_property_context" }`
+  because `PropertyRun::new` requires `PNP_PROPERTY_CONTEXT`, set only by the
+  registry-backed lane (`xtask/src/test.rs`, `xtask/src/properties/executor.rs`;
+  registry records `test-properties.toml` M-LAYERS-SEQ / M-LAYERS-MERGE). AC-9 and
+  Verification now use `cargo xtask test --summary --properties --property
+  M-LAYERS-SEQ --property M-LAYERS-MERGE --tier routine`, and Verification
+  additionally runs `cargo test -p layer-planner-default 2>&1 | tee
+  target/test-output.log` for the non-property unit + integration tests. The AC-9
+  criterion itself (both charters still hold) is unchanged; only the command form
+  was corrected. Evidence: review-iteration-1 fix run — both charters VERDICT: PASS,
+  64/64 accepted cases each, 0 rejects, clean census.
+- Review iteration 1 (warning, assessed, not actioned): propagation.rs's form-1
+  conversion dropped the old `len <= 0.0` arm at sites that divide by the edge
+  length (`generate_all_transition_ends`, `push_upper_end_on_successors`). Every
+  such division is followed by a comparison NaN fails (`>= 0.0`, `<= 1.0`,
+  `> 0.0`), a NaN-ignoring `.min(1.0)` / `.max(0.0)` clamp, or an `f64::EPSILON`
+  floor on the divisor, and `rib_source_foot` zero-guards its locally computed
+  `len_sq` — so no non-finite value can reach `TransitionEnd.pos`,
+  `transition_ratio`, or bead-count writes. The only behavioural delta is for
+  resolvable coincident-vertex edges (hypot == 0.0 with both endpoints resolvable),
+  which implementation-plan.md step 3 explicitly re-scoped when it prescribed the
+  let-else form verbatim; restoring the `len <= 0.0` arm would contradict that
+  prescription, i.e. it is a scope change rather than a warning fix.

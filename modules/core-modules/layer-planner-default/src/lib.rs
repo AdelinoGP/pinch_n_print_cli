@@ -204,16 +204,21 @@ fn raft_top(plans: &[ObjectPlan]) -> f64 {
 }
 
 fn merge_raft_sequences(plans: &[ObjectPlan]) -> Vec<MergedLayer> {
-    let mut all_zs: Vec<f32> = plans
+    // Plane identity is decided in `f64` with the same `same_plane` rule as
+    // `merge_different_heights` (tolerance or equal `f32` narrowing); the
+    // single narrowing to the `f32` wire type happens in the `MergedLayer`
+    // literal below. Narrowing earlier lets two `f64` raft planes less than
+    // `Z_EPS` apart straddle an `f32` rounding midpoint and survive the dedup
+    // as two global raft layers for one physical plane.
+    let mut all_zs: Vec<f64> = plans
         .iter()
         .flat_map(|plan| {
-            (0..plan.raft_layers).map(|index| {
-                (plan.first_layer_height + f64::from(index) * plan.layer_height) as f32
-            })
+            (0..plan.raft_layers)
+                .map(|index| plan.first_layer_height + f64::from(index) * plan.layer_height)
         })
         .collect();
-    all_zs.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    all_zs.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    all_zs.sort_by(f64::total_cmp);
+    all_zs.dedup_by(|a, b| same_plane(*a, *b));
 
     all_zs
         .into_iter()
@@ -223,10 +228,9 @@ fn merge_raft_sequences(plans: &[ObjectPlan]) -> Vec<MergedLayer> {
                 .filter_map(|plan| {
                     (0..plan.raft_layers)
                         .find(|index| {
-                            let object_z = (plan.first_layer_height
-                                + f64::from(*index) * plan.layer_height)
-                                as f32;
-                            (object_z - z).abs() < 1e-6
+                            let object_z =
+                                plan.first_layer_height + f64::from(*index) * plan.layer_height;
+                            same_plane(object_z, z)
                         })
                         .map(|index| RegionLayerProposal {
                             object_id: plan.object_id.clone(),
@@ -242,7 +246,7 @@ fn merge_raft_sequences(plans: &[ObjectPlan]) -> Vec<MergedLayer> {
                 })
                 .collect();
             MergedLayer {
-                z,
+                z: z as f32,
                 regions,
                 is_sync: false,
             }
@@ -316,8 +320,8 @@ fn merge_layer_sequences(plans: &[ObjectPlan], raft_top: f64) -> Vec<MergedLayer
     // fast path below has no schedule concept and would ignore `layer_zs`).
     let all_same_height = plans.iter().all(|p| {
         !p.has_explicit_schedule()
-            && (p.layer_height - plans[0].layer_height).abs() < 1e-6
-            && (p.first_layer_height - plans[0].first_layer_height).abs() < 1e-6
+            && (p.layer_height - plans[0].layer_height).abs() < Z_EPS
+            && (p.first_layer_height - plans[0].first_layer_height).abs() < Z_EPS
     });
 
     if all_same_height {
@@ -353,8 +357,6 @@ fn merge_same_height(plans: &[ObjectPlan], raft_top: f64) -> Vec<MergedLayer> {
             break;
         }
         let z_f64 = raft_top + base_z_f64;
-        // Single terminal `as f32` cast: the Z is computed entirely in `f64`.
-        let z = z_f64 as f32;
         let regions: Vec<RegionLayerProposal> = plans
             .iter()
             .filter(|p| {
@@ -382,8 +384,9 @@ fn merge_same_height(plans: &[ObjectPlan], raft_top: f64) -> Vec<MergedLayer> {
             .collect();
 
         if !regions.is_empty() {
+            // Single terminal `as f32` cast: the Z is computed entirely in `f64`.
             layers.push(MergedLayer {
-                z,
+                z: z_f64 as f32,
                 regions,
                 is_sync: false,
             });
@@ -393,9 +396,24 @@ fn merge_same_height(plans: &[ObjectPlan], raft_top: f64) -> Vec<MergedLayer> {
     layers
 }
 
-/// Plane-matching tolerance in millimetres, shared by the sync grid and the
-/// global-Z dedup.
+/// Plane-matching tolerance in millimetres. Every merge path spells it
+/// `Z_EPS`: the sync grid, the global-Z and raft dedups, the per-object row
+/// and raft-index matches, and `all_same_height`'s uniform-schedule comparison.
 const Z_EPS: f64 = 1e-6;
+
+/// Whether two `f64` plane Zs are one physical plane.
+///
+/// The first clause is the tolerance: two planes less than `Z_EPS` apart are
+/// one plane regardless of what the `f32` wire type does with them — above
+/// ~8.39 mm one `f32` ulp exceeds `Z_EPS`, so narrowing before comparing can
+/// split one physical plane into two global layers. The second clause keeps
+/// the emitted `LayerProposal.z` sequence strictly ascending when the wire
+/// type cannot represent the gap: two planes `>= Z_EPS` apart that narrow to
+/// the same `f32` must still merge, or the run would emit two proposals at
+/// one z.
+fn same_plane(a: f64, b: f64) -> bool {
+    (a - b).abs() < Z_EPS || (a as f32) == (b as f32)
+}
 
 /// Millimetres per internal coordinate unit (1 unit = 100 nm,
 /// `docs/08_coordinate_system.md`). Layer steps are reduced to whole units
@@ -614,16 +632,20 @@ fn merge_different_heights(plans: &[ObjectPlan], raft_top: f64) -> Vec<MergedLay
         })
         .collect();
 
-    // Every plane Z is computed in `f64` and narrowed to `f32` only here.
-    // Narrowing earlier drifts: the `f32` bit pattern of `0.2` is
+    // Plane identity is decided in `f64` (see `same_plane`); the single
+    // narrowing to the `f32` wire type happens in the `MergedLayer` literal
+    // below. Narrowing earlier drifts: the `f32` bit pattern of `0.2` is
     // `0.20000000298...`, so `93 * 0.2` re-widened lands on `18.80000114...`
     // instead of the STL's `f32(18.8) = 18.79999924`, which misses the vertex
-    // in `classify_vertex` (the benchy z=18.8 regression). Canonical
-    // `generate_object_layers` (`Slicing.cpp`) computes layer Z in `coordf_t`.
-    let print_z = |row: &ObjectRow| (raft_top + row.local_z) as f32;
-    let mut all_zs: Vec<f32> = per_object.iter().flatten().map(print_z).collect();
-    all_zs.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    all_zs.dedup_by(|a, b| (*a - *b).abs() < Z_EPS as f32);
+    // in `classify_vertex` (the benchy z=18.8 regression), and two `f64`
+    // planes less than `Z_EPS` apart can narrow to adjacent `f32`s and
+    // survive an `f32` dedup as two global layers for one physical plane.
+    // Canonical `generate_object_layers` (`Slicing.cpp`) computes layer Z in
+    // `coordf_t`.
+    let print_z = |row: &ObjectRow| raft_top + row.local_z;
+    let mut all_zs: Vec<f64> = per_object.iter().flatten().map(print_z).collect();
+    all_zs.sort_by(f64::total_cmp);
+    all_zs.dedup_by(|a, b| same_plane(*a, *b));
 
     let mut cursors = vec![0_usize; plans.len()];
     let mut layers = Vec::with_capacity(all_zs.len());
@@ -635,7 +657,7 @@ fn merge_different_heights(plans: &[ObjectPlan], raft_top: f64) -> Vec<MergedLay
             let Some(row) = per_object[i].get(cursors[i]) else {
                 continue;
             };
-            if (print_z(row) - z).abs() >= Z_EPS as f32 {
+            if !same_plane(print_z(row), z) {
                 continue;
             }
             cursors[i] += 1;
@@ -648,7 +670,7 @@ fn merge_different_heights(plans: &[ObjectPlan], raft_top: f64) -> Vec<MergedLay
         uniform_steps.sort_unstable();
         uniform_steps.dedup();
         layers.push(MergedLayer {
-            z,
+            z: z as f32,
             regions,
             is_sync: on_grid && uniform_steps.len() >= 2,
         });
