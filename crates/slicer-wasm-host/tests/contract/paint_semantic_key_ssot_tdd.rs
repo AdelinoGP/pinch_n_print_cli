@@ -100,3 +100,82 @@ fn convert_paint_semantic_rejects_a_builtin_key_collision() {
         assert_eq!(ok, expected, "built-in tag must map to its IR variant");
     }
 }
+
+// test-quality: source guard — one get_regions lookup cannot observe a one-shot
+// Box::leak, so the leak's absence is pinned at the source; protects the BUG-14
+// fix (packet 14 step 5) that routes the lookup through wit_paint_semantic_key.
+#[test]
+fn get_regions_resolves_the_registry_key_without_leaking() {
+    use slicer_wasm_host::host::layer::slicer::ir_handles::ir_handles::HostPaintRegionLayerView;
+    use slicer_wasm_host::host::PaintSemantic as WitPaintSemantic;
+    use slicer_wasm_host::host::PaintValue as WitPaintValue;
+    use slicer_wasm_host::host::{
+        HostExecutionContextBuilder, PaintRegionLayerData, SemanticRegion,
+    };
+    use std::collections::HashMap;
+    use wasmtime::component::Resource;
+
+    fn own<T>(rep: u32) -> Resource<T> {
+        Resource::new_own(rep)
+    }
+
+    let host_src = std::fs::read_to_string(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/host.rs"),
+    )
+    .expect("read slicer-wasm-host src/host.rs");
+    assert!(
+        !host_src.contains("Box::leak"),
+        "host.rs must not Box::leak a String per get_regions lookup (BUG-14)"
+    );
+
+    // AC-4: the context is built directly; no Store is needed for a table lookup.
+    let mut ctx = HostExecutionContextBuilder::new("paint-key-probe", 0.0, 0.2).build();
+    let region = |object_id: &str| SemanticRegion {
+        object_id: object_id.to_string(),
+        polygons: vec![],
+        value: WitPaintValue::Flag(true),
+    };
+    let data = PaintRegionLayerData {
+        regions_by_semantic: HashMap::from([
+            (
+                "support_enforcer".to_string(),
+                vec![region("enforcer-region")],
+            ),
+            (
+                "third_party_route".to_string(),
+                vec![region("route-region")],
+            ),
+        ]),
+        ..Default::default()
+    };
+    let rep = ctx.push_paint_region_layer_view(data).unwrap().rep();
+
+    // A built-in resolves through the registry spelling.
+    let regions = HostPaintRegionLayerView::get_regions(
+        &mut ctx,
+        own(rep),
+        WitPaintSemantic::SupportEnforcer,
+    )
+    .unwrap();
+    assert_eq!(regions.len(), 1);
+    assert_eq!(regions[0].object_id, "enforcer-region");
+
+    // A Custom name borrows its own payload — the same string the map holds.
+    let regions = HostPaintRegionLayerView::get_regions(
+        &mut ctx,
+        own(rep),
+        WitPaintSemantic::Custom("third_party_route".to_owned()),
+    )
+    .unwrap();
+    assert_eq!(regions.len(), 1);
+    assert_eq!(regions[0].object_id, "route-region");
+
+    // An unregistered name resolves to no regions.
+    let regions = HostPaintRegionLayerView::get_regions(
+        &mut ctx,
+        own(rep),
+        WitPaintSemantic::Custom("unregistered".to_owned()),
+    )
+    .unwrap();
+    assert!(regions.is_empty());
+}

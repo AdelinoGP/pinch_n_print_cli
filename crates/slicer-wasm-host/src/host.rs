@@ -4770,6 +4770,19 @@ impl ir::HostSupportOutputBuilder for HostExecutionContext {
     }
 }
 
+/// Borrow the canonical paint-semantic key for a WIT `PaintSemantic`.
+/// The four built-in arms delegate to the IR registry, so this function
+/// owns no spelling; the `Custom` arm reborrows the payload.
+fn wit_paint_semantic_key(semantic: &PaintSemantic) -> &str {
+    match semantic {
+        PaintSemantic::Material => slicer_ir::PaintSemantic::Material.key(),
+        PaintSemantic::FuzzySkin => slicer_ir::PaintSemantic::FuzzySkin.key(),
+        PaintSemantic::SupportEnforcer => slicer_ir::PaintSemantic::SupportEnforcer.key(),
+        PaintSemantic::SupportBlocker => slicer_ir::PaintSemantic::SupportBlocker.key(),
+        PaintSemantic::Custom(s) => s.as_str(),
+    }
+}
+
 impl ir::HostPaintRegionLayerView for HostExecutionContext {
     fn get_regions(
         &mut self,
@@ -4777,20 +4790,9 @@ impl ir::HostPaintRegionLayerView for HostExecutionContext {
         semantic: PaintSemantic,
     ) -> wasmtime::Result<Vec<SemanticRegion>> {
         let data = self.table.get(&self_)?;
-        let key = match semantic {
-            PaintSemantic::Material => "material",
-            PaintSemantic::FuzzySkin => "fuzzy_skin",
-            PaintSemantic::SupportEnforcer => "support_enforcer",
-            PaintSemantic::SupportBlocker => "support_blocker",
-            PaintSemantic::Custom(ref s) => {
-                // Leak the string so the &str is valid for the HashMap lookup.
-                // The HashMap lookup is immediate; no lingering reference afterward.
-                Box::leak(s.clone().into_boxed_str())
-            }
-        };
         Ok(data
             .regions_by_semantic
-            .get(key)
+            .get(wit_paint_semantic_key(&semantic))
             .cloned()
             .unwrap_or_default())
     }
