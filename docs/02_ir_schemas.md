@@ -290,6 +290,30 @@ opaque string; the IR does not impose a module-id/name format. `PaintValue`
 supports flag, scalar, tool-index, and custom string values. A `PaintStroke`
 carries world-space sub-triangle geometry plus its semantic and value.
 
+#### PaintSemantic key registry (Normative)
+
+`PaintSemantic` names why a facet or stroke is painted, and its snake_case
+wire key has exactly one owner: `BUILTIN_PAINT_SEMANTIC_KEYS` in
+`crates/slicer-ir/src/paint_wire.rs` — four rows in declaration order,
+`("material", Material)`, `("fuzzy_skin", FuzzySkin)`,
+`("support_enforcer", SupportEnforcer)`, `("support_blocker", SupportBlocker)`.
+`PaintSemantic::key()` returns the row string for a built-in and the payload
+verbatim for a community `Custom`; `PaintSemantic::from_builtin_key` accepts
+only those four spellings, so a hyphenated, PascalCase or upper-case spelling
+is never an alias. Every in-tree mapping site — host marshal views, scheduler
+config namespaces, runtime `paint_config:` keys, region-mapping chain names,
+the tree-support-planner consumer — routes through `key()` /
+`from_builtin_key`; no site restates the spelling.
+
+`PaintSemantic::custom(name)` rejects a name that collides with a built-in key
+with `CustomSemanticError` (the name echoes the input, `collides_with` names
+the registry key), so a `Custom` can never impersonate a built-in; community
+names stay opaque and cross verbatim. `Deserialize` is hand-written and
+applies the same rule: decoding a payload whose `Custom` name collides fails,
+while a community name decodes unchanged, so serializing then decoding a
+hand-built colliding `Custom` round-trips to an error. Pinned by
+`crates/slicer-ir/tests/paint_semantic_keys_tdd.rs`.
+
 #### `PaintValue` Eq+Hash invariant (Normative — Packet 91)
 
 `PaintValue` derives `Eq` + `Hash` so it can be used as a `HashMap` key
@@ -325,15 +349,18 @@ error. The error takes precedence over the module's own `Result`, except for
 (`preparation-paint-value`) has a `custom` case and is lossless.
 
 **Host-to-guest views.** The rule does not cover views the host hands to a
-module; those degrade `Custom` to `ToolIndex(0)` on both legs. WASM does it in
-`ir_to_wit_paint_value` (`crates/slicer-wasm-host/src/marshal/leaf.rs`); native
-does it in `normalize_host_paint_value`
-(`crates/slicer-wasm-host/src/marshal/native.rs`) for every host-to-guest view:
-slice and perimeter regions (variant chain, segment annotations, wall feature
-flags), the attached support plan and `SliceIR`, prior infill, finalization
-layer entities, and the prepass seam-planning, region-segmentation, support-geometry and
-support-analysis views. A module that echoes a view's chain back therefore
-emits `ToolIndex(0)` on both legs. Pinned by
+module; those degrade `Custom` to `ToolIndex(0)` on both legs. The single
+owner of that degradation is `slicer_ir::paint_wire::degrade_paint_value`
+(`crates/slicer-ir/src/paint_wire.rs`), and every host-to-guest view
+delegates to it: WASM in `ir_to_wit_paint_value` and
+`ir_to_wit_paint_value_view` (`crates/slicer-wasm-host/src/marshal/leaf.rs`),
+native in `normalize_host_paint_value`
+(`crates/slicer-wasm-host/src/marshal/native.rs`) — for slice and perimeter
+regions (variant chain, segment annotations, wall feature flags), the
+attached support plan and `SliceIR`, prior infill, finalization layer
+entities, and the prepass seam-planning, region-segmentation,
+support-geometry and support-analysis views. A module that echoes a view's
+chain back therefore emits `ToolIndex(0)` on both legs. Pinned by
 `crates/slicer-wasm-host/tests/contract/native_host_view_custom_paint_tdd.rs`.
 
 `SlicePostprocessBuilder::set_segment_annotations` crossed both legs, but the

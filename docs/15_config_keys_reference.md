@@ -996,9 +996,12 @@ Precedence (lowest → highest):
 global < object_config:<id>:<key> < paint_config:<semantic>:<key> < tool_config:<idx>:<key>
 ```
 
-`PaintSemantic` serialisation for `<semantic>`: `material`, `fuzzy_skin`,
-`support_enforcer`, `support_blocker`, or the inner string for
-`PaintSemantic::Custom(s)` (verbatim, hyphen-allowed).
+The `<semantic>` segment is `PaintSemantic::key()` — see `02_ir_schemas.md`
+§ "PaintSemantic key registry (Normative)" for the single owner
+(`BUILTIN_PAINT_SEMANTIC_KEYS` in `crates/slicer-ir/src/paint_wire.rs`): the
+four built-in keys, or the inner string verbatim for a community
+`PaintSemantic::Custom(s)`. Hyphenated and PascalCase spellings are not
+aliases.
 
 ---
 

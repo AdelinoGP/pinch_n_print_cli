@@ -852,6 +852,20 @@ segment-annotation path is gone with `Layer::SlicePostProcess`; the whole-print
 and path-Z updates.
 See `docs/02_ir_schemas.md` § "`PaintValue::Custom` on module outputs".
 
+**A colliding `Custom` paint-semantic name fails with code 14.** A `Custom`
+paint-semantic name that collides with a built-in registry key is rejected on
+both boundary legs: the generated WIT→IR converters route every `Custom`
+through `PaintSemantic::custom`, and the WASM glue propagates the rejection as
+a fatal `ModuleError` code 14
+(`slicer_sdk::paint_wire::COLLIDING_CUSTOM_SEMANTIC_CODE`, projected by
+`slicer_sdk::paint_wire::custom_semantic_error` and carried field-wise by each
+world's `__slicer_error_out` shim; the preparation-input world reports the
+same rejection as `PreparationInputError::InvalidInput`), while the host-side
+guest→host converter `marshal::leaf::convert_paint_semantic` returns an `Err`
+naming the collision. A community name still crosses unchanged on every path.
+The collision rule and the registry it protects are normative in
+`02_ir_schemas.md` § "PaintSemantic key registry (Normative)".
+
 ### Slice-run and finalization error surfaces (Normative — Packet 09)
 
 Two error types a module author meets beyond `ModuleError` gained
