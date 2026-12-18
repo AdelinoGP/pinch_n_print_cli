@@ -15,8 +15,11 @@
 
 use std::collections::BTreeSet;
 
-use slicer_core::skeletal_trapezoidation::{EdgeType, SkeletalTrapezoidationGraph};
-use slicer_core::voronoi::NO_INDEX;
+use slicer_core::beading::Beading;
+use slicer_core::skeletal_trapezoidation::{
+    EdgeType, STHalfEdge, STVertex, SkeletalTrapezoidationGraph,
+};
+use slicer_core::voronoi::{Vertex, NO_INDEX};
 use slicer_ir::{ExPolygon, Point2, Polygon};
 
 fn p(x: i64, y: i64) -> Point2 {
@@ -207,5 +210,90 @@ fn graph_construction_is_deterministic() {
     assert!(
         g1 == g2,
         "two runs on the same input must produce structurally identical graphs"
+    );
+}
+
+/// AC-4 (packet 06): `get_nearest_beding` must relax *through* a twin-less
+/// edge at zero travelled cost. The populated beading sits one resolvable
+/// edge (E_res, the v2<->v3 pair) beyond the twin-less edge E_tl (start_vertex
+/// v1 valid, `twin == NO_INDEX`), which the breadth-first walk crosses via
+/// `E_tl.next == E_res`. With `radius_units = 250` the budget is not consumed
+/// by the unresolvable edge — it contributes 0.0 travelled distance, so the
+/// cumulative distance stays within budget and the lookup must return v3's
+/// beading.
+///
+/// Red against the named mutation: `unwrap_or(f64::INFINITY)` at the three
+/// `edge_length` call sites in `get_nearest_beding` makes the expansion at v1
+/// compute `new_dist = 100 + INFINITY > 250`, pruning E_tl's next-chain
+/// neighbour — the walk never reaches v2/v3 and the lookup returns `None`.
+#[test]
+fn nearest_beding_skips_unresolvable_length() {
+    fn vertex(x: f64, y: f64) -> STVertex {
+        STVertex {
+            position: Vertex { x, y },
+            distance_to_boundary: 0.0,
+            bead_count: None,
+            transition_ratio: 0.0,
+        }
+    }
+
+    fn edge(start_vertex: usize, twin: usize, next: usize) -> STHalfEdge {
+        STHalfEdge {
+            start_vertex,
+            twin,
+            next,
+            ..STHalfEdge::default()
+        }
+    }
+
+    // Invariant required by `get_beding`'s debug_assert: equal-length vecs.
+    let expected = Beading {
+        total_thickness: 40.0,
+        bead_widths: vec![20.0, 20.0],
+        toolpath_locations: vec![10.0, 30.0],
+        left_over: 0.0,
+    };
+
+    let vertices = vec![
+        vertex(0.0, 0.0),   // v0: lookup origin (unpopulated)
+        vertex(100.0, 0.0), // v1: E_a's far end and E_tl's start
+        vertex(200.0, 0.0), // v2: E_res's start (reached via E_tl.next)
+        vertex(300.0, 0.0), // v3: E_res's far end, carries the beading
+    ];
+    let edges = vec![
+        edge(0, 1, NO_INDEX), // 0: E_a v0->v1 (resolvable pair with edge 1, length 100)
+        edge(1, 0, NO_INDEX), // 1: E_a twin v1->v0
+        edge(1, NO_INDEX, 3), // 2: E_tl v1->? TWIN-LESS, next = E_res (edge 3)
+        edge(2, 4, NO_INDEX), // 3: E_res v2->v3 (resolvable pair with edge 4, length 100)
+        edge(3, 3, NO_INDEX), // 4: E_res twin v3->v2 (twin field = edge 3's index)
+    ];
+
+    let graph = SkeletalTrapezoidationGraph {
+        vertices,
+        edges,
+        beading_propagation: vec![None, None, None, Some(expected.clone())],
+        ..Default::default()
+    };
+
+    assert_eq!(
+        graph.edges[2].twin, NO_INDEX,
+        "fixture precondition: edge 2 must be the twin-less edge"
+    );
+
+    // Negative control: a radius smaller than the first hop's length must find
+    // nothing, proving the budget is real and the main assertion is not vacuous.
+    assert!(
+        graph.get_nearest_beding(0, 50.0).is_none(),
+        "with radius_units (50) below the first hop's length (100) the lookup must \
+         return None, or the radius budget is not being respected"
+    );
+
+    let result = graph.get_nearest_beding(0, 250.0);
+    assert_eq!(
+        result,
+        Some(&expected),
+        "the populated beading one resolvable edge beyond the twin-less edge must be \
+         found: the unresolvable edge contributes 0.0 travelled distance (100 + 0 + 100 \
+         <= 250), not INFINITY"
     );
 }

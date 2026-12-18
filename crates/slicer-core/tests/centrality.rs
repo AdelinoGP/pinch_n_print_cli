@@ -222,3 +222,85 @@ fn centrality_stage_two_whisker_dissolve_is_exercised() {
         graph.edges[2].central
     );
 }
+
+/// AC-3 (packet 06): `filter_central` must leave `central == false` on an edge
+/// whose `twin` is `NO_INDEX` even when no radius-based gate explains the
+/// verdict. The twin-less edge starts at v0, whose `distance_to_boundary`
+/// equals v1's (the vertex at its conceptual far end) — both 100.0, above
+/// `CentralityParams::transition_filter_dist` (50.0) — so the outer-edge
+/// filter and the `min_central_distance` floor both pass and only the
+/// unresolvable length can justify non-centrality. The positive control in
+/// the same graph is the resolvable v1<->v2 twin pair, whose radius swing
+/// (dR = 5) is smaller than `length * sin(transitioning_angle_rad / 2)`
+/// (300 * sin(50°) ≈ 229.8) and which must come out central.
+///
+/// Red against the named mutation: a helper body returning
+/// `Some(f64::INFINITY)` for an unresolvable endpoint makes the twin-less
+/// edge central (`INFINITY > EPS` and `dR < INFINITY * cap` both hold),
+/// which is exactly the failure the `Option` removes.
+#[test]
+fn twin_less_edge_is_not_central() {
+    use slicer_core::skeletal_trapezoidation::{STHalfEdge, STVertex};
+    use slicer_core::voronoi::{Vertex, NO_INDEX};
+
+    fn vertex(x: f64, y: f64, distance_to_boundary: f64) -> STVertex {
+        STVertex {
+            position: Vertex { x, y },
+            distance_to_boundary,
+            bead_count: None,
+            transition_ratio: 0.0,
+        }
+    }
+
+    fn edge(start_vertex: usize, twin: usize, r_min: f64, r_max: f64) -> STHalfEdge {
+        STHalfEdge {
+            start_vertex,
+            twin,
+            r_min,
+            r_max,
+            ..Default::default()
+        }
+    }
+
+    let vertices = vec![
+        vertex(0.0, 0.0, 100.0),   // v0: twin-less edge's start (r equal to v1's)
+        vertex(300.0, 0.0, 100.0), // v1: resolvable pair's start
+        vertex(600.0, 0.0, 105.0), // v2: resolvable pair's end (dR = 5 swing)
+    ];
+    let edges = vec![
+        edge(1, 2, 100.0, 105.0),        // 0: v1 -> v2 (resolvable pair with edge 2)
+        edge(0, NO_INDEX, 100.0, 100.0), // 1: v0 -> ? TWIN-LESS (start_vertex valid)
+        edge(2, 0, 100.0, 105.0),        // 2: v2 -> v1 (resolvable pair with edge 0)
+    ];
+
+    let mut graph = SkeletalTrapezoidationGraph {
+        vertices,
+        edges,
+        centrality_filtered: false,
+        rib: RibData::default(),
+        ..Default::default()
+    };
+
+    let params = CentralityParams::new(50.0, 10.0);
+    filter_central(&mut graph, &params, DEFAULT_TRANSITIONING_ANGLE_RAD);
+
+    assert_eq!(
+        graph.edges[1].twin, NO_INDEX,
+        "fixture precondition: edge 1 must be the twin-less edge"
+    );
+    assert!(
+        !graph.edges[1].central,
+        "a twin-less edge must stay non-central even though its start vertex's \
+         distance_to_boundary (100.0) is above transition_filter_dist (50.0) and the \
+         min_central_distance floor (10.0); got central={}",
+        graph.edges[1].central
+    );
+    assert!(
+        graph.edges[0].central && graph.edges[2].central,
+        "positive control: the resolvable v1<->v2 pair (dR=5 < 300*sin(50°)) must be \
+         central under the same params, or the twin-less verdict proves nothing; \
+         got central=({}, {})",
+        graph.edges[0].central,
+        graph.edges[2].central
+    );
+}

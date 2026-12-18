@@ -28,12 +28,12 @@
 #![cfg(feature = "host-algos")]
 
 use slicer_core::beading::factory::{BeadingFactoryParams, BeadingStrategyFactory};
-use slicer_core::beading::Beading;
+use slicer_core::beading::{Beading, BeadingStrategy};
 use slicer_core::skeletal_trapezoidation::{
-    apply_transitions, assign_bead_counts, filter_central, generate_transition_mids,
-    populate_beading_propagation, propagate_beadings_downward, propagate_beadings_upward,
-    CentralityParams, EdgeType, RibData, STHalfEdge, STVertex, SkeletalTrapezoidationGraph,
-    TransitionMiddle,
+    apply_transitions, assign_bead_counts, filter_central, filter_transition_mids,
+    generate_all_transition_ends, generate_transition_mids, populate_beading_propagation,
+    propagate_beadings_downward, propagate_beadings_upward, CentralityParams, EdgeType, RibData,
+    STHalfEdge, STVertex, SkeletalTrapezoidationGraph, TransitionMiddle,
 };
 use slicer_core::voronoi::{Vertex, NO_INDEX};
 use slicer_ir::{ExPolygon, Point2, Polygon};
@@ -959,5 +959,220 @@ fn same_edge_splits_near_rib_insertion() {
     assert_eq!(
         back.twin, forth_idx,
         "rib twin pairing must remain consistent"
+    );
+}
+
+/// Deterministic test strategy with exact transition values, so the
+/// twin-less-edge fixtures below place mids and spill transition ends at
+/// precisely known positions: `get_transition_thickness(bc)` is
+/// `20.0 + 36.0 * bc` (bc=1 -> mid_r 28.0, bc=2 -> mid_r 46.0) and the
+/// transition ramp is a constant 40.0 units anchored at the midpoint
+/// (lower_len = upper_len = 20.0). Mirrors the house `FixedBeadingStrategy`
+/// mock pattern (e.g. `tests/arachne_beading_is_odd_semantics.rs`).
+struct TwinLessFixtureStrategy;
+
+impl BeadingStrategy for TwinLessFixtureStrategy {
+    fn compute(&self, thickness: f64, bead_count: usize) -> Beading {
+        if bead_count == 0 {
+            return Beading {
+                total_thickness: thickness,
+                bead_widths: Vec::new(),
+                toolpath_locations: Vec::new(),
+                left_over: thickness,
+            };
+        }
+        let width = thickness / bead_count as f64;
+        Beading {
+            total_thickness: thickness,
+            bead_widths: vec![width; bead_count],
+            toolpath_locations: vec![0.0; bead_count],
+            left_over: 0.0,
+        }
+    }
+
+    fn optimal_bead_count(&self, _thickness: f64) -> usize {
+        1
+    }
+
+    fn get_transition_thickness(&self, lower_bead_count: usize) -> f64 {
+        20.0 + 36.0 * lower_bead_count as f64
+    }
+
+    fn optimal_thickness(&self, bead_count: usize) -> f64 {
+        bead_count as f64 * 20.0
+    }
+
+    fn type_label(&self) -> &'static str {
+        "TwinLessFixtureStrategy"
+    }
+
+    fn get_split_middle_threshold(&self) -> f64 {
+        1.0
+    }
+
+    fn get_add_middle_threshold(&self) -> f64 {
+        1.0
+    }
+
+    fn get_transitioning_length(&self, _lower_bead_count: usize) -> f64 {
+        40.0
+    }
+}
+
+/// Hand-built graph for the twin-less-edge transition pins (packet 06
+/// AC-N1/AC-N2): one central, resolvable edge (E0/E1 twin pair, v0->v1)
+/// whose bc=2 mid's upper transition end spills past v1 onto its `next`
+/// successor, and one central twin-less edge (E2, `twin == NO_INDEX` with a
+/// valid `start_vertex`) sitting as that successor. Layout:
+///
+/// - v0 (r=10, bc=1) --E0--> v1 (r=50, bc=3): the bead count rises along
+///   E0, so `generate_transition_mids` places two mids on it (lower_bc 1 at
+///   pos 0.45, lower_bc 2 at pos 0.9 with [`TwinLessFixtureStrategy`]).
+/// - E0.next = E2: when the bc=2 mid's upper end spills past v1
+///   (upper_end_fraction = 0.9 + 20/100 = 1.1), `generate_all_transition_ends`
+///   calls `push_upper_end_on_successors`, which walks onto E2 — the only
+///   path by which a twin-less edge could ever receive a TransitionEnd.
+/// - E2 starts at v2 (r=46, bc=2) and has `twin == NO_INDEX`: every length
+///   read on it is unresolvable, so a correct pipeline must leave its
+///   `transition_mids` and `transition_ends` empty while E0 carries both.
+fn twin_less_transition_fixture() -> SkeletalTrapezoidationGraph {
+    fn vertex(x: f64, r: f64, bc: Option<u32>) -> STVertex {
+        STVertex {
+            position: Vertex { x, y: 0.0 },
+            distance_to_boundary: r,
+            bead_count: bc,
+            transition_ratio: 0.0,
+        }
+    }
+    fn edge(start_vertex: usize, twin: usize, next: usize, r_min: f64, r_max: f64) -> STHalfEdge {
+        STHalfEdge {
+            start_vertex,
+            twin,
+            next,
+            r_min,
+            r_max,
+            central: true,
+            ..STHalfEdge::default()
+        }
+    }
+
+    let vertices = vec![
+        vertex(0.0, 10.0, Some(1)),   // v0: E0's start
+        vertex(100.0, 50.0, Some(3)), // v1: E0's end (bead count rises 1 -> 3)
+        vertex(200.0, 46.0, Some(2)), // v2: E2's start (twin-less edge)
+    ];
+    let edges = vec![
+        edge(0, 1, 2, 10.0, 50.0),        // 0: E0 v0->v1, next = E2 (spill target)
+        edge(1, 0, NO_INDEX, 10.0, 50.0), // 1: E0's twin v1->v0
+        edge(2, NO_INDEX, NO_INDEX, 46.0, 46.0), // 2: E2, twin-less
+    ];
+
+    SkeletalTrapezoidationGraph {
+        vertices,
+        edges,
+        centrality_filtered: true,
+        rib: RibData::default(),
+        ..Default::default()
+    }
+}
+
+/// AC-N1: `generate_transition_mids` followed by `generate_all_transition_ends`
+/// leaves `transition_mids` and `transition_ends` empty on a central edge
+/// whose `twin` is `NO_INDEX`, non-empty on the resolvable central edge, and
+/// does not panic. The fixture wires the twin-less edge as the spill target
+/// of the resolvable edge's upper end, so a length helper that returned a
+/// placeholder value (e.g. `Some(0.0)`) for an unresolvable endpoint instead
+/// of `None` would let `push_upper_end_on_successors` write a TransitionEnd
+/// onto the twin-less edge — this test is red against that mutation.
+#[test]
+fn twin_less_edge_gets_no_transition() {
+    let mut graph = twin_less_transition_fixture();
+    let strategy = TwinLessFixtureStrategy;
+
+    generate_transition_mids(&mut graph, &strategy);
+    generate_all_transition_ends(&mut graph, &strategy);
+
+    // Fixture preconditions (loud, not silent): edge 2 is the twin-less edge
+    // and edge 0 is the resolvable central edge that must carry transitions.
+    assert_eq!(
+        graph.edges[2].twin, NO_INDEX,
+        "fixture precondition: edge 2 must be the twin-less edge"
+    );
+    assert_eq!(
+        graph.edges[0].twin, 1,
+        "fixture precondition: edge 0 must be resolvable (twin pair with edge 1)"
+    );
+
+    let twin_less = &graph.edges[2];
+    assert!(
+        twin_less.transition_mids.is_empty(),
+        "a twin-less edge must never carry a TransitionMiddle, got {:?}",
+        twin_less.transition_mids
+    );
+    assert!(
+        twin_less.transition_ends.is_empty(),
+        "a twin-less edge must never carry a TransitionEnd, got {:?}",
+        twin_less.transition_ends
+    );
+
+    let resolvable = &graph.edges[0];
+    assert!(
+        !resolvable.transition_mids.is_empty(),
+        "the resolvable central edge must carry transition mids (guards against a vacuous fixture)"
+    );
+    assert!(
+        !resolvable.transition_ends.is_empty(),
+        "the resolvable central edge must carry transition ends (guards against a vacuous fixture)"
+    );
+}
+
+/// AC-N2: after the full `generate_transition_mids` ->
+/// `generate_all_transition_ends` -> `filter_transition_mids` pipeline, no
+/// edge with `twin == NO_INDEX` carries a `TransitionMiddle` or
+/// `TransitionEnd` — the precondition that makes `filter_transition_mids`
+/// and `dissolve_nearby_transitions`' skip-form equivalent to the old
+/// zero-length behaviour. Red against a length helper that returns
+/// `Some(0.0)` for an unresolvable endpoint: the spill walk would then write
+/// a TransitionEnd onto the twin-less edge, and `filter_transition_mids`
+/// never clears `transition_ends`, so the end would survive the pipeline.
+#[test]
+fn twin_less_edges_never_carry_transitions() {
+    let mut graph = twin_less_transition_fixture();
+    let strategy = TwinLessFixtureStrategy;
+
+    generate_transition_mids(&mut graph, &strategy);
+    generate_all_transition_ends(&mut graph, &strategy);
+    filter_transition_mids(&mut graph, &strategy, 1000.0, 1000.0);
+
+    let twin_less: Vec<usize> = graph
+        .edges
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.twin == NO_INDEX)
+        .map(|(idx, _)| idx)
+        .collect();
+    assert!(
+        !twin_less.is_empty(),
+        "fixture precondition: the graph must contain at least one twin-less edge"
+    );
+    for idx in twin_less {
+        let edge = &graph.edges[idx];
+        assert!(
+            edge.transition_mids.is_empty() && edge.transition_ends.is_empty(),
+            "twin-less edge {idx} must not carry a TransitionMiddle or TransitionEnd \
+             after the full pipeline, got mids={:?} ends={:?}",
+            edge.transition_mids,
+            edge.transition_ends
+        );
+    }
+
+    // Negative control: the pipeline must actually have produced transitions
+    // somewhere, or the twin-less check above proves nothing.
+    assert!(
+        graph
+            .edges
+            .iter()
+            .any(|e| !e.transition_mids.is_empty() || !e.transition_ends.is_empty()),
+        "the pipeline must produce transitions on the resolvable edge, or the twin-less check is vacuous"
     );
 }
