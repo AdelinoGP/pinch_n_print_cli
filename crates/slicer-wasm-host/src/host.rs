@@ -2458,7 +2458,7 @@ pub(crate) fn transform_mesh_point(
     point: &slicer_ir::Point3,
 ) -> slicer_ir::Point3 {
     let matrix = &transform.matrix;
-    if matrix.iter().all(|value| *value == 0.0) {
+    if slicer_ir::Transform3d::is_all_zero_matrix(matrix) {
         return *point;
     }
 
@@ -3399,6 +3399,63 @@ mod region_origin_tests {
     }
 
     #[test]
+    fn touch_slice_region_rejects_the_host_staging_marker_region_id() {
+        let mut ctx =
+            HostExecutionContextBuilder::new("com.test.slice-origin-marker".to_string(), 0.0, 0.2)
+                .build();
+        let handle = ctx
+            .push_slice_region(
+                // exhaustive: rejects the host staging marker with a fully specified fixture
+                SliceRegionData {
+                    object_id: "obj-1".to_string(),
+                    region_id: "18446744073709551615".to_string(),
+                    polygons: Vec::new(),
+                    prev_layer_boundary: Vec::new(),
+                    infill_areas: Vec::new(),
+                    effective_layer_height: 0.2,
+                    z: 0.2,
+                    has_nonplanar: false,
+                    segment_annotations: Vec::new(),
+                    variant_chain: Vec::new(),
+                    needs_support: true,
+                    top_shell_index: None,
+                    bottom_shell_index: None,
+                    top_solid_fill: Vec::new(),
+                    bottom_solid_fill: Vec::new(),
+                    internal_solid_fill: Vec::new(),
+                    is_bridge: false,
+                    bridge_areas: Vec::new(),
+                    internal_bridge_areas: Vec::new(),
+                    internal_bridge_angles_deg: Vec::new(),
+                    bridge_orientation_deg: 0.0,
+                    sparse_infill_area: Vec::new(),
+                    raft_fill: Vec::new(),
+                    held_claims: Vec::new(),
+                    overhang_areas: Vec::new(),
+                    overhang_band_width_mm: 0.0,
+                    overhang_quartile_polygons: Vec::new(),
+                    surface_group: None,
+                },
+            )
+            .expect("push slice region");
+
+        let err = ctx
+            .touch_slice_region(&handle)
+            .expect_err("the host staging marker must be rejected at the guest boundary");
+        let message = err.to_string();
+
+        assert!(
+            message.contains("invalid region-id")
+                && message.contains("MODIFIER_FOOTPRINT_REGION_ID"),
+            "diagnostic must name the rejected staging marker: {message}"
+        );
+        assert!(
+            ctx.current_slice_region.is_none(),
+            "a rejected region-id must not record an origin: {message}"
+        );
+    }
+
+    #[test]
     fn touch_perimeter_region_rejects_noncanonical_region_id_strings() {
         let mut ctx =
             HostExecutionContextBuilder::new("com.test.perimeter-origin".to_string(), 0.0, 0.2)
@@ -3503,7 +3560,10 @@ pub fn ir_simplify_polygon(points: Vec<slicer_ir::Point2>) -> Vec<slicer_ir::Poi
 /// The canonical host form is a decimal `u64` with no leading zeros; any other
 /// spelling is rejected as a fatal contract error. This is the single owner of
 /// the rule — `dispatch.rs`'s harvest cores call it rather than re-implementing
-/// it (packet 75, Phase 2 / TASK-217). Kept host-side (not in `slicer-ir`) so a
+/// it (packet 75, Phase 2 / TASK-217). It enforces spelling *and* namespace
+/// range: after the round-trip spelling check,
+/// `slicer_ir::validate_guest_region_id` rejects the host's staging marker,
+/// the one value no guest may supply. Kept host-side (not in `slicer-ir`) so a
 /// host-only boundary validator does not force a guest rebuild.
 pub(crate) fn parse_canonical_region_id(raw: &str) -> Result<u64, String> {
     let parsed = raw.parse::<u64>().map_err(|_| {
@@ -3515,6 +3575,8 @@ pub(crate) fn parse_canonical_region_id(raw: &str) -> Result<u64, String> {
             "expected canonical decimal u64 string with no leading zeros, got '{raw}'"
         ));
     }
+
+    slicer_ir::validate_guest_region_id(parsed).map_err(|e| e.to_string())?;
 
     Ok(parsed)
 }

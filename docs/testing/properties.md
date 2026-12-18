@@ -279,6 +279,36 @@ Retained-seed replay `--property H-SKIRT-BRIM --tier routine --seed 428559104200
 The 1/8 mm thin-tail case in `H-SKIRT-BRIM` was found by the extended tier and is recorded in
 [proptest-io-gcode-evidence.md](proptest-io-gcode-evidence.md) §7 and §10.
 
+### Transform and region-id owner pilots (packet `rust-audit-remediation_10_transform-and-coord-ssot`)
+
+Measured on the Windows development machine (rustc 1.96.0 (ac68faa20 2026-05-25), `dev`
+profile, workspace `target/`, Proptest 1.11, warm binaries) through the registry-backed
+command `cargo xtask test --summary --properties --tier routine --property <ID> --seed 37`.
+Source state at measurement: `source_revision = 6d130453a443f865e4a8c8a31a94b94215973b0c`,
+dirty paths `["crates/slicer-ir/tests/property_ir.rs", "docs/testing/properties.md",
+"test-properties.toml"]`, `source_state_digest =
+f34b818c87798d16a9896f9e3103237878c0d217b7f11e95f0541f07f7c4ec41` (retained run contexts
+under `target/property-testing/48143ae3373e1baa54030f0a4dab2015/H-TRANSFORM/` and
+`target/property-testing/e9f40dda7527f468fec1296b30211941/H-REGION-IDS/`).
+
+| ID | rustc | routine cases / bounds (committed) | extended cases / bounds (committed) | routine libtest wall | accepted / rejected |
+|---|---|---|---|---:|---|
+| `H-TRANSFORM` | 1.96.0 | 64 / `max_matrix_magnitude = 1000` | 1024 / `max_matrix_magnitude = 1000000` | 0.07 s | 64 / 0 |
+| `H-REGION-IDS` | 1.96.0 | 64 / `max_chain_len = 4`, `max_footprint_points = 8` | 1024 / `max_chain_len = 16`, `max_footprint_points = 32` | 0.04 s | 64 / 0 |
+
+Both runs reported `VERDICT: PASS` with the whole-target census `targets=52 status=0` — no
+`unregistered_property_test`, `missing_property_execution`, or `unapproved_property_record`
+finding — and the census discovery for `slicer-ir/test/property_ir` lists both new tests in
+`discovered` and `registered` with `exempt={}`. Every run reported `accepted_cases = 64`,
+`rejected_test_calls = 0`, `call_counts_complete = true`, and `shrink_completed = null`
+(Proptest 1.11 cannot report whether shrinking finished); the retained per-case observations
+show all 64 cases passed for each property. Extended-tier walls are not claimed from this
+workstation run; the extended profile numbers above are the committed values. The two records
+and the two `proptest_*` tests landed in the same step because the census fails on a
+discovered test with no record and on a record with no executed test, and the `## H-TRANSFORM`
+/ `## H-REGION-IDS` headings above are themselves the approved-ids matrix the census checks
+(`approved_ids` reads this file).
+
 ## Context and event schema
 
 `PNP_PROPERTY_CONTEXT` is one JSON object set on each selected execution child (serialized, never
@@ -9709,3 +9739,143 @@ enclosure, a dropped brim loop and a fabricated rectangle-shape equality, and
 routine `decimation_classified=0`; `max_clearance_dev=0`, `max_bbox_excess=0`, `enclosed_loops` 52-57
 routine / 207-238 extended. The two `skirt_brim_tdd` baselines pass unchanged. No production code changed
 for this family.
+
+## H-TRANSFORM
+
+Registry record: `id = "H-TRANSFORM"`, `package = "slicer-ir"`, `target_kind = "test"`,
+`target_name = "property_ir"`, `test_name = "proptest_transform_identity_equivalence"`,
+`production_symbol = "slicer_ir::Transform3d::effective_matrix"`,
+`production_path = "crates/slicer-ir/src/slice_ir.rs"`,
+`features = ["slicer-ir/property_testing"]`, `requires_host_algos = false`,
+`requires_scad = false`, `generator_version = 1`,
+`charter = "docs/testing/properties.md#h-transform"`.
+
+### Stable property ID
+
+`H-TRANSFORM` — the shared transform reader classifies the three matrix shapes.
+
+### Owner
+
+Package `slicer-ir`; test target `property_ir` with required-features `["property_testing"]`
+(enabled by the record's `features = ["slicer-ir/property_testing"]`); test
+`proptest_transform_identity_equivalence` in `crates/slicer-ir/tests/property_ir.rs`.
+Production surface: `Transform3d::{IDENTITY, is_all_zero_matrix, is_identity_matrix,
+effective_matrix}` (`crates/slicer-ir/src/slice_ir.rs`).
+
+### Contract
+
+`effective_matrix()` returns `IDENTITY.matrix` for the legacy all-zero matrix and the matrix
+unchanged otherwise; `is_identity_matrix` is true for the all-zero matrix or exactly
+`IDENTITY.matrix`; `is_all_zero_matrix` implies `is_identity_matrix`. The property pins the
+cross-function equality `is_identity_matrix(m) == (effective_matrix(m) == IDENTITY.matrix)`
+for every generated matrix — a cross-function comparison against the IDENTITY constant, not a
+self-comparison. It claims nothing about `-0.0` bit patterns beyond the documented predicate
+semantics (signed zeros compare equal, which is why the readers keep early returns rather
+than routing points through a multiply); no compose or multiply behaviour is exercised here.
+
+### Domain
+
+- Matrices: `[f64; 16]` in three structural arms — all-zero (every element a signed zero),
+  identity (diagonal `1.0` built from a signed-zero payload, off-diagonal signed zeros), and
+  arbitrary (finite elements bounded by `max_matrix_magnitude`, fixed up in a total `prop_map`
+  so the arm never degenerates to all-zero).
+- No `prop_assume!` or `prop_filter`: rejection budgets are zero, so every generator is total.
+
+### Strategy
+
+A `mode_locked` three-arm tagged enum, so shrinking cannot move a case between shapes; element
+strategies are the shared `finite_f64` domain (signed-zero range for the first two arms,
+`±max_matrix_magnitude` for the arbitrary arm). Mandatory witnesses on every execution: the
+all-zero matrix, `Transform3d::IDENTITY.matrix`, and a translation matrix (`m[12] = 5.0`,
+`m[15] = 1.0`) each classified through all three readers.
+
+### Oracle
+
+The cross-function equality above plus the per-arm assertions (all-zero decodes to
+`IDENTITY.matrix`; IDENTITY is effective unchanged; any other matrix is effective unchanged).
+Exact array equality throughout; no numeric tolerance exists on this surface.
+
+### Execution
+
+Both tiers, `in_process`, `timeout_ms = 0`, chacha, `cases = 64 / 1024`,
+`max_default_size_range = 32 / 256`, `max_shrink_iters = 64 / 256`, zero rejection budgets.
+Bound `max_matrix_magnitude = 1000 → 1000000`. Measured on Windows through the
+registry-backed command; see §Measured profiles.
+
+### Acceptance
+
+Maps to AC-2's reader classification, randomized at the owner: every generated matrix
+classifies consistently across `is_all_zero_matrix`, `is_identity_matrix`, and
+`effective_matrix`, and the three shapes each appear every run through the structural arms.
+
+## H-REGION-IDS
+
+Registry record: `id = "H-REGION-IDS"`, `package = "slicer-ir"`, `target_kind = "test"`,
+`target_name = "property_ir"`, `test_name = "proptest_region_id_namespace_round_trip"`,
+`production_symbol = "slicer_ir::region_id::paint_variant_region_id"`,
+`production_path = "crates/slicer-ir/src/region_id.rs"`,
+`features = ["slicer-ir/property_testing"]`, `requires_host_algos = false`,
+`requires_scad = false`, `generator_version = 1`,
+`charter = "docs/testing/properties.md#h-region-ids"`.
+
+### Stable property ID
+
+`H-REGION-IDS` — encode/decode round-trips at the region-id namespace owner.
+
+### Owner
+
+Package `slicer-ir`; test target `property_ir` with required-features `["property_testing"]`
+(enabled by the record's `features = ["slicer-ir/property_testing"]`); test
+`proptest_region_id_namespace_round_trip` in `crates/slicer-ir/tests/property_ir.rs`.
+Production surface: `region_id::{try_paint_variant_region_id, paint_variant_base_region_id,
+map_space_region_id, modifier_sub_region_id, modifier_base_region_id}`
+(`crates/slicer-ir/src/region_id.rs`).
+
+### Contract
+
+For a base within `property_oracles::representable_parent_limit()` and a non-empty variant
+chain, `try_paint_variant_region_id` mints an unmarked id (high bit clear, never
+`MODIFIER_FOOTPRINT_REGION_ID`), `paint_variant_base_region_id` recovers `Some(base)`, and
+`map_space_region_id` returns `base`; the empty chain returns the base unchanged through both
+paths; and `modifier_base_region_id(modifier_sub_region_id(base, object, footprint))` is
+`Some(base)` for the same bounded base. No injectivity claim beyond the round-trip: distinct
+chains can share a paint id inside the bounded stride (documented on the encoder), and
+`paint_variant_base_region_id` cannot tell an unmarked base id from a paint-variant id — the
+caller's `variant_chain` decides, which is why the empty chain is a separate arm.
+
+### Domain
+
+- Bases: `0..=representable_parent_limit()` — the modifier-namespace representable limit,
+  which also keeps every paint encode below `2^63` (witnessed at the boundary every run).
+- Chains: `1..=max_chain_len` entries of (`[a-z]{1,4}` semantic, shared `paint_value_cases()`
+  value); the empty chain is a separate structural arm.
+- Modifier inputs: object id `[a-z]{1,8}` and integer-grid footprints with at most
+  `max_footprint_points` total points (shared `footprint_cases`).
+
+### Strategy
+
+A `mode_locked` three-arm tagged enum (painted / empty-chain / modifier), so shrinking cannot
+move a case between arms; mandatory witnesses on every execution: the representable parent
+limit mints through both encoders and round-trips, and the empty chain returns `7` unchanged
+through both paths.
+
+### Oracle
+
+The round-trip pair itself, named as an encode/decode pair in a comment per
+`docs/22_test_quality.md` R7's legitimate form: `try_paint_variant_region_id` encodes,
+`paint_variant_base_region_id` and `map_space_region_id` decode;
+`modifier_sub_region_id`/`modifier_base_region_id` likewise. Exact integer equality
+throughout; no numeric tolerance exists on this surface.
+
+### Execution
+
+Both tiers, `in_process`, `timeout_ms = 0`, chacha, `cases = 64 / 1024`,
+`max_default_size_range = 32 / 256`, `max_shrink_iters = 64 / 256`, zero rejection budgets.
+Bounds `max_chain_len = 4 → 16`, `max_footprint_points = 8 → 32`. Measured on Windows through
+the registry-backed command; see §Measured profiles.
+
+### Acceptance
+
+Maps to AC-10's owner round-trips, randomized: every generated case round-trips exactly
+(paint encode → both decodes; modifier mint → base decode; empty chain → unchanged), and the
+representable-limit boundary is witnessed from the minting side every run.

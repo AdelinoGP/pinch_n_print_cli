@@ -3,8 +3,9 @@
 //! Every case calls `slicer_runtime::sequential_print::validate_sequential_print_clearance`
 //! directly and names the canonical oracle it pins: `Print::sequential_print_clearance_valid`
 //! (`src/libslic3r/Print.cpp`). Geometry is a synthetic axis-aligned box whose base
-//! sits at Z = 0; `Transform3d::default()` (an all-zero matrix) exercises the
-//! shared identity guard in `transform_point3` / `object_world_z_extent`.
+//! sits at Z = 0; an explicit `Transform3d { matrix: [0.0; 16] }` (the legacy
+//! all-zero matrix) exercises the shared identity guard in `transform_point3` /
+//! `object_world_z_extent`.
 
 use slicer_ir::sequential_print::{PrintSequence, SequentialPrintConfig};
 use slicer_ir::{IndexedTriangleSet, ObjectConfig, ObjectId, ObjectMesh, Point3, Transform3d};
@@ -56,7 +57,10 @@ fn object(id: &str, mesh: IndexedTriangleSet) -> ObjectMesh {
     ObjectMesh {
         id: id.to_string(),
         mesh,
-        transform: Transform3d::default(),
+        // The legacy all-zero matrix, stated explicitly: this file's purpose
+        // is exercising the zero-as-identity arm, which `Default` (now the
+        // identity) no longer provides.
+        transform: Transform3d { matrix: [0.0; 16] },
         config: ObjectConfig::default(),
         modifier_volumes: vec![],
         paint_data: None,

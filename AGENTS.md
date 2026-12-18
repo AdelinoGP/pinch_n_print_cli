@@ -128,7 +128,7 @@ Registry: `test-properties.toml`. Charters, profiles, replay and failure artifac
 
 ## Coordinate System Hazard
 
-**1 unit = 100 nm (10⁻⁴ mm)**, NOT 1 nm like OrcaSlicer. Divide OrcaSlicer constants by 100. Use `Point2::from_mm(x, y)` / `mm_to_units()`. Full porting checklist in `docs/08_coordinate_system.md`.
+**1 unit = 100 nm (10⁻⁴ mm)**, NOT 1 nm like OrcaSlicer. Divide OrcaSlicer constants by 100. Use `Point2::from_mm(x, y)` / `mm_to_units()`. `slicer_ir::UNITS_PER_MM` is the sole millimetre-factor definition and `slicer_ir::mm_to_units_truncating` is the named canonical-truncation variant (only where the ported canonical code truncates) — never reach for a bare `10_000.0` or a hand-rolled conversion. Full porting checklist in `docs/08_coordinate_system.md`.
 
 ## Config Key Naming Convention
 

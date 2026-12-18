@@ -49,7 +49,8 @@ fn rect_mm(x0: f32, y0: f32, x1: f32, y1: f32) -> ExPolygon {
     }
 }
 
-/// `Transform3d::default()` is the zero matrix, not the identity.
+/// An explicit identity diagonal, independent of `Transform3d::default()`
+/// (which has been the identity since packet 10 step 3).
 fn identity() -> Transform3d {
     let mut matrix = [0.0_f64; 16];
     matrix[0] = 1.0;

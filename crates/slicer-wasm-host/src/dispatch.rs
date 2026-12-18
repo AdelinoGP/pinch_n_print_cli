@@ -2649,7 +2649,7 @@ pub(crate) fn is_modifier_namespace_id(id: u64) -> bool {
 /// Returns `Some(base_region_id)` iff `region` borrows another region's walls:
 ///   * a paint-variant region (non-empty `variant_chain`) WITHOUT its own
 ///     `PerimeterIR` entry — inverts `paint_segmentation::paint_variant_region_id`
-///     (`base * STRIDE + hash`) by integer division; or
+///     (`base * STRIDE + hash`) via `slicer_ir::paint_variant_base_region_id`; or
 ///   * a modifier sub-region (packet 132): id in the modifier namespace with an
 ///     empty `variant_chain` and no own `PerimeterIR` entry — masks the namespace
 ///     bit and inverts the payload to the base id.
@@ -2669,11 +2669,13 @@ pub fn wall_source_region_id(
         return slicer_ir::modifier_base_region_id(region.region_id);
     }
     // Paint-variant arm (ADR-0028 §Amendment): non-empty variant_chain, no own
-    // perimeter entry → shares the base region's walls.
+    // perimeter entry → shares the base region's walls. A namespace-marked id
+    // is not invertible through the paint path; the modifier arm above already
+    // returned for those, so a `None` here is defensive.
     if region.variant_chain.is_empty() {
         return None;
     }
-    Some(region.region_id / slicer_core::algos::paint_segmentation::PAINT_VARIANT_REGION_ID_STRIDE)
+    slicer_ir::paint_variant_base_region_id(region.region_id)
 }
 
 /// ADR-0028 §Amendment tool-index precedence — pinned HERE, in one function:
@@ -5001,6 +5003,36 @@ mod fatal_policy_tests {
         assert!(
             error.reason.contains("82"),
             "fatal error must carry the guest code 0x52 (82): {error}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod wall_source_region_id_tests {
+    use super::*;
+
+    // PIN, not a red-first driver: the modifier arm already precedes the paint
+    // arm today, so this test is green before and after the step-7 change. It
+    // exists because the paint arm now returns `None` for a namespace-marked id
+    // (`slicer_ir::paint_variant_base_region_id`), which makes the arm ordering
+    // load-bearing: an inverted ordering would route a modifier id through the
+    // paint arm and lose the parent (`None` instead of `Some(parent)`).
+    #[test]
+    fn wall_source_region_id_reads_the_modifier_arm_before_the_paint_arm() {
+        let parent = 11_000_003u64;
+        let child_id = slicer_ir::modifier_sub_region_id(parent, "model", &[]);
+        let region = slicer_ir::SlicedRegion {
+            object_id: "model".to_string(),
+            region_id: child_id,
+            variant_chain: vec![("material".into(), slicer_ir::PaintValue::ToolIndex(2))],
+            ..Default::default()
+        };
+        // The modifier arm wins even with a non-empty variant chain: the exact
+        // parent id, not the paint arm's `None` (or a bare-division quotient).
+        assert_eq!(wall_source_region_id(false, &region), Some(parent));
+        assert_eq!(
+            wall_source_region_id(false, &region),
+            slicer_ir::modifier_base_region_id(child_id),
         );
     }
 }

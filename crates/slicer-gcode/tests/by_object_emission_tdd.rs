@@ -816,9 +816,11 @@ fn transition_rows(object_b_tool: u32) -> Vec<LayerCollectionIR> {
 /// Those values falsify the neighbouring implementations: `(0, 0)` catches a
 /// missing target; the first path point of B's entity is (100, 20); and case 2
 /// separates a transform-applying centre (115, 12) from a transform-ignoring
-/// one (110, 10). Case 1 doubles as the zero-matrix-as-identity check, because
-/// `Transform3d::default()` is an all-zero matrix — multiplying by it would
-/// put the target at (0, 0).
+/// one (110, 10). Case 1 doubles as the zero-matrix-as-identity check: the
+/// fixture states the legacy all-zero matrix explicitly (`Transform3d {
+/// matrix: [0.0; 16] }`, which `Transform3d::default()` no longer produces
+/// now that `Default` is the identity) — multiplying by it would put the
+/// target at (0, 0).
 ///
 /// `transition_config` carries no `z_hop`, so the lift is the canonical fallback
 /// `0.6 + 0.4 = 1.0` (packet 59 AC-6 pins the per-tool and global reads).
@@ -837,12 +839,12 @@ fn inter_object_block() {
         object_with_mesh(
             OBJECT_A,
             mesh_box(0.0, 0.0, 20.0, 20.0),
-            Transform3d::default(),
+            Transform3d { matrix: [0.0; 16] },
         ),
         object_with_mesh(
             OBJECT_B,
             mesh_box(100.0, 0.0, 120.0, 20.0),
-            Transform3d::default(),
+            Transform3d { matrix: [0.0; 16] },
         ),
     ];
     let same_tool_rows = transition_rows(0);
@@ -938,7 +940,7 @@ fn inter_object_block() {
         object_with_mesh(
             OBJECT_A,
             mesh_box(0.0, 0.0, 20.0, 20.0),
-            Transform3d::default(),
+            Transform3d { matrix: [0.0; 16] },
         ),
         object_with_mesh(
             OBJECT_B,
@@ -1094,12 +1096,12 @@ fn inter_object_lift_uses_incoming_tool_z_hop() {
         object_with_mesh(
             OBJECT_A,
             mesh_box(0.0, 0.0, 20.0, 20.0),
-            Transform3d::default(),
+            Transform3d { matrix: [0.0; 16] },
         ),
         object_with_mesh(
             OBJECT_B,
             mesh_box(100.0, 0.0, 120.0, 20.0),
-            Transform3d::default(),
+            Transform3d { matrix: [0.0; 16] },
         ),
     ];
 
@@ -1193,12 +1195,12 @@ fn boundary_retract_uses_retraction_keys() {
         object_with_mesh(
             OBJECT_A,
             mesh_box(0.0, 0.0, 20.0, 20.0),
-            Transform3d::default(),
+            Transform3d { matrix: [0.0; 16] },
         ),
         object_with_mesh(
             OBJECT_B,
             mesh_box(100.0, 0.0, 120.0, 20.0),
-            Transform3d::default(),
+            Transform3d { matrix: [0.0; 16] },
         ),
     ];
 
@@ -1710,17 +1712,17 @@ fn degenerate_instance_is_skipped() {
         object_with_mesh(
             OBJECT_A,
             mesh_box(0.0, 0.0, 20.0, 20.0),
-            Transform3d::default(),
+            Transform3d { matrix: [0.0; 16] },
         ),
         object_with_mesh(
             degenerate,
             mesh_without_triangles(40.0, 0.0, 60.0, 20.0),
-            Transform3d::default(),
+            Transform3d { matrix: [0.0; 16] },
         ),
         object_with_mesh(
             OBJECT_B,
             mesh_box(100.0, 0.0, 120.0, 20.0),
-            Transform3d::default(),
+            Transform3d { matrix: [0.0; 16] },
         ),
     ];
 
@@ -2632,5 +2634,53 @@ fn bridge_bump_owner_follows_the_anchored_entity() {
         raw_values(commands, ";OBJECT:"),
         vec!["obj-a", "obj-b"],
         "the annotation rule must not disturb the instance order"
+    );
+}
+
+/// AC-6 differential leg (packet rust-audit-remediation_10 step 2):
+/// `object_world_xy_centre` is private, so the leg reaches it through
+/// by-object emission. The inter-object travel target must be the incoming
+/// instance's placed bbox centre for the legacy `Transform3d { matrix: [0.0; 16] }`
+/// and for `Transform3d::IDENTITY` alike — and that centre rather than the
+/// instance row centre (`rows_xy_centre` over the same rows is (58, 20): the
+/// entity paths sit at y = 20 and span x 15..101).
+#[test]
+fn object_world_xy_centre_zero_transform_equals_identity() {
+    let travel_target = |b_transform: Transform3d| -> (f32, f32) {
+        let objects = vec![
+            object_with_mesh(
+                OBJECT_A,
+                mesh_box(0.0, 0.0, 20.0, 20.0),
+                Transform3d { matrix: [0.0; 16] },
+            ),
+            object_with_mesh(OBJECT_B, mesh_box(100.0, 0.0, 120.0, 20.0), b_transform),
+        ];
+        let gcode = transition_emitter("by object")
+            .emit_gcode_for(&transition_rows(0), &objects)
+            .expect("by-object emission");
+        let block = block_before(&gcode.commands, ";OBJECT:obj-b", 3);
+        match &block[2] {
+            GCodeCommand::Move {
+                x: Some(x),
+                y: Some(y),
+                z: None,
+                ..
+            } => (*x, *y),
+            other => panic!("expected the block's third command to be an XY Move, got {other:?}"),
+        }
+    };
+
+    let zero_target = travel_target(Transform3d { matrix: [0.0; 16] });
+    let identity_target = travel_target(Transform3d::IDENTITY);
+
+    assert_eq!(
+        zero_target, identity_target,
+        "the zero matrix and the identity diagonal must give the same inter-object travel target"
+    );
+    assert_eq!(
+        zero_target,
+        (110.0, 10.0),
+        "the target is the placed bbox centre ((100 + 120) / 2, (0 + 20) / 2), \
+         not the instance row centre (58, 20) and not (0, 0)"
     );
 }

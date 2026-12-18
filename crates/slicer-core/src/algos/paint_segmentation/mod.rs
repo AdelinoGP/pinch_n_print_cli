@@ -191,148 +191,15 @@ impl From<voronoi_graph::MmuGraphError> for PaintSegmentationError {
     }
 }
 
-/// Multiplier used to stride synthesized painted-chain `region_id`s above any
-/// base region_id observed in production. Base region_ids are typically 0..a
-/// few-hundred; striding by 1_000_000 keeps all painted-chain synthesized ids
-/// well above that floor while leaving room for the per-variant hash.
-///
-/// Wired into `paint_variant_region_id`. See Fix 1 in
-/// `docs/spec_packets/_OLD/95_paint-segmentation-orca-port.md`
-/// (Step 19 dispatch wiring).
-pub const PAINT_VARIANT_REGION_ID_STRIDE: u64 = 1_000_000;
+// Region-id namespace items are owned by `slicer_ir::region_id` (packet 10);
+// re-exported here so every `paint_segmentation::` path keeps resolving.
+pub use slicer_ir::{
+    paint_variant_region_id, try_paint_variant_region_id, PaintedRegionIdOutOfRange,
+    PAINT_VARIANT_REGION_ID_STRIDE,
+};
 
 /// Default nozzle diameter used when a width config carries the auto sentinel.
 const DEFAULT_NOZZLE_DIAMETER_MM: f32 = 0.4;
-
-/// Deterministic content hash of a single `(semantic, value)` chain
-/// entry, used to synthesize a deterministic `region_id` per painted variant chain in
-/// `execute_paint_segmentation`.
-///
-/// The scheme is deliberately simple and stable (no `DefaultHasher` — its seed
-/// is per-process random). For `Material/ToolIndex(N)` it returns `N + 1` so
-/// the four-color cube fixture lands on tidy 1..=4 hashes (multiplied by the
-/// stride to keep them comfortably above base-region floor). For other
-/// variants it XOR-folds the semantic-name bytes with a value-discriminant
-/// prime and the value payload bits. `paint_variant_region_id` bounds the
-/// result to the stride payload so painted ids cannot enter the modifier
-/// namespace.
-fn paint_variant_hash(chain_key: &[(String, slicer_ir::PaintValue)]) -> u64 {
-    // BASE chain (no variants) hashes to 0 by definition.
-    if chain_key.is_empty() {
-        return 0;
-    }
-
-    // Per Option B′: cube_4color paints exactly one `Material/ToolIndex` entry
-    // per chain. Fast-path the common case so it's trivially auditable: the
-    // synthesized region_id is `base * STRIDE + (N + 1)` where N is the tool
-    // index. Other variants fall through to the deterministic XOR-fold.
-    if chain_key.len() == 1 {
-        let (sem_name, value) = &chain_key[0];
-        if sem_name == "material" {
-            if let slicer_ir::PaintValue::ToolIndex(n) = value {
-                return (*n as u64) + 1;
-            }
-        }
-    }
-
-    // Deterministic XOR-fold for arbitrary chains. Primes per discriminant
-    // keep distinct value variants from collapsing onto each other.
-    let mut h: u64 = 0xCBF2_9CE4_8422_2325; // FNV-64 offset basis
-    for (sem_name, value) in chain_key {
-        for chunk in sem_name.as_bytes().chunks(8) {
-            let mut buf = [0u8; 8];
-            buf[..chunk.len()].copy_from_slice(chunk);
-            h ^= u64::from_le_bytes(buf);
-            h = h.wrapping_mul(0x100_0000_01B3); // FNV-64 prime
-        }
-        let (disc_prime, payload): (u64, u64) = match value {
-            slicer_ir::PaintValue::Flag(b) => (0x9E37_79B9_7F4A_7C15, *b as u64),
-            slicer_ir::PaintValue::Scalar(f) => (0xBF58_476D_1CE4_E5B9, (*f).to_bits() as u64),
-            slicer_ir::PaintValue::ToolIndex(n) => (0x94D0_49BB_1331_11EB, *n as u64),
-            slicer_ir::PaintValue::Custom(s) => {
-                let mut fold: u64 = 0;
-                for chunk in s.as_bytes().chunks(8) {
-                    let mut buf = [0u8; 8];
-                    buf[..chunk.len()].copy_from_slice(chunk);
-                    fold ^= u64::from_le_bytes(buf);
-                    fold = fold.wrapping_mul(0x100_0000_01B3);
-                }
-                (0x0A0B_0C0D_0E0F_0101, fold)
-            }
-        };
-        h = h
-            .wrapping_add(disc_prime)
-            .wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        h ^= payload;
-    }
-    // Ensure non-zero (0 is reserved for BASE).
-    if h == 0 {
-        1
-    } else {
-        h
-    }
-}
-
-/// Compute the synthesized `region_id` for a painted variant chain rooted at
-/// `base_region_id`. For the BASE chain (`chain_key.is_empty()`) returns
-/// `base_region_id` unchanged so D14 modifier-volume annotation routing and
-/// downstream consumers that key off the source region's id keep working.
-pub fn paint_variant_region_id(
-    base_region_id: u64,
-    chain_key: &[(String, slicer_ir::PaintValue)],
-) -> u64 {
-    try_paint_variant_region_id(base_region_id, chain_key)
-        .expect("painted variant region id exceeds the non-modifier namespace")
-}
-
-/// The synthesized painted id would leave the non-modifier namespace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PaintedRegionIdOutOfRange {
-    /// Base region id the chain was minted from.
-    pub base_region_id: u64,
-}
-
-impl std::fmt::Display for PaintedRegionIdOutOfRange {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "painted variant region id from base {} exceeds the non-modifier namespace",
-            self.base_region_id
-        )
-    }
-}
-
-impl std::error::Error for PaintedRegionIdOutOfRange {}
-
-/// Checked form of [`paint_variant_region_id`].
-///
-/// Paths that mint from input IR use this form. The panicking wrapper remains
-/// for call sites where a preceding guard proves the base fits (the
-/// region-mapping modifier guard) and for tests that pin historical values.
-pub fn try_paint_variant_region_id(
-    base_region_id: u64,
-    chain_key: &[(String, slicer_ir::PaintValue)],
-) -> Result<u64, PaintedRegionIdOutOfRange> {
-    if chain_key.is_empty() {
-        return Ok(base_region_id);
-    }
-    // Keep the historical values for the common material fast path (for
-    // example, ToolIndex(1) remains payload 2) while bounding arbitrary hash
-    // values below the paint stride. The payload is deliberately finite, so
-    // distinct chains *can* share an id: `ToolIndex(0)` and `ToolIndex(999_999)`
-    // both yield payload 1. The two callers handle that differently and neither
-    // gives hash injectivity. `RegionMapping` keys entries by the full chain, so
-    // both chains coexist as distinct `RegionKey`s. `execute_paint_segmentation`
-    // is the caller that rejects a same-object collision, through
-    // `register_paint_variant_region_id`. Do not restate this as a region-map
-    // rejection; `prepass_regionmap_rejection_controls` pins both behaviours.
-    let hash = ((paint_variant_hash(chain_key) - 1) % (PAINT_VARIANT_REGION_ID_STRIDE - 1)) + 1;
-    base_region_id
-        .checked_mul(PAINT_VARIANT_REGION_ID_STRIDE)
-        .and_then(|payload| payload.checked_add(hash))
-        .filter(|id| *id < (1u64 << 63) && *id != u64::MAX)
-        .ok_or(PaintedRegionIdOutOfRange { base_region_id })
-}
 
 /// Reject a synthesized painted id that is already owned by another chain for
 /// the same object. The bounded hash has a finite payload by design; detecting
@@ -2094,9 +1961,16 @@ struct Phase5BaseFootprint {
 }
 
 /// Recover the owning base region id from a painted variant region id.
+///
+/// A namespace-marked id is not invertible through the paint path, so it keys
+/// its own bucket (`unwrap_or(region_id)`) instead of dividing into an
+/// unrelated number. The modifier arm is unreachable at this stage —
+/// `slicer-runtime::region_partition` splits modifiers after this prepass
+/// commits — but the boundary still fixes the value per the packet's
+/// non-negotiables.
 #[cfg(feature = "host-algos")]
 fn phase5_base_id(region_id: u64) -> u64 {
-    region_id / PAINT_VARIANT_REGION_ID_STRIDE
+    slicer_ir::paint_variant_base_region_id(region_id).unwrap_or(region_id)
 }
 
 /// Read Phase 5 config from `region_map`, guard on `!interlocking_beam`, build
@@ -3449,6 +3323,20 @@ mod driver_v2_tests {
             working, working_snapshot,
             "beam=true must leave working unmodified"
         );
+    }
+
+    /// Step 7 negative case (red first): today `phase5_base_id` is a bare
+    /// division by `PAINT_VARIANT_REGION_ID_STRIDE`, which maps a minted
+    /// modifier id to an unrelated number; after the change a namespace-marked
+    /// id keys its own bucket and is returned unchanged. The modifier id is
+    /// minted through `slicer_ir::modifier_sub_region_id` so the fixture cannot
+    /// drift from the encoder.
+    #[test]
+    #[cfg(feature = "host-algos")]
+    fn phase5_base_id_leaves_a_modifier_id_alone() {
+        let parent = 11_000_003u64;
+        let child_id = slicer_ir::modifier_sub_region_id(parent, "model", &[]);
+        assert_eq!(super::phase5_base_id(child_id), child_id);
     }
 
     /// Ticket 150: Phase 5 must return the eroded interior to BASE instead of

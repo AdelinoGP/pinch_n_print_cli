@@ -263,6 +263,118 @@ fn identity_matrix_placement_updates_build_volume_to_the_world_union() {
     );
 }
 
+/// AC-4 differential leg (packet rust-audit-remediation_10 step 2). The two
+/// writers diverge by design, so each is compared on what it actually
+/// promises:
+///
+/// - `place_bare_mesh_on_bed` shifts a zero-matrix object's vertices and
+///   leaves the matrix zero, while an `IDENTITY` object keeps its vertices
+///   and folds the same shift into `transform.matrix[12..14]` — so the two
+///   runs are compared in **world space**: same `BedPlacement`, same placed
+///   world AABB, same refreshed `mesh.build_volume` (the vertex arrays
+///   themselves differ; `identity_matrix_placement_updates_build_volume_to_the_world_union`
+///   pins that branch).
+/// - `ensure_objects_on_bed` routes both transforms through the identity
+///   reader and shifts vertices in either case, so there the vertex sets are
+///   asserted identical and each run's `transform.matrix` is asserted
+///   unchanged (the shift lives in the vertices for both).
+#[test]
+fn place_bare_mesh_zero_transform_shifts_vertices_like_identity() {
+    let vertices = vec![
+        p3(-500.0, -500.0, -10.0),
+        p3(-490.0, -500.0, -10.0),
+        p3(-500.0, -490.0, 0.0),
+    ];
+
+    // --- place_bare_mesh_on_bed, compared in world space. ------------------
+    let mut zero_mesh = mesh_of(vec![object("place", vertices.clone())]);
+    let mut identity_mesh = mesh_of(vec![object("place", vertices.clone())]);
+    identity_mesh.objects[0].transform = slicer_ir::Transform3d::IDENTITY;
+
+    let zero_placement =
+        place_bare_mesh_on_bed(&mut zero_mesh, (125.0, 125.0)).expect("zero mesh placeable");
+    let identity_placement = place_bare_mesh_on_bed(&mut identity_mesh, (125.0, 125.0))
+        .expect("identity mesh placeable");
+
+    assert_eq!(
+        zero_placement, identity_placement,
+        "both transforms must produce the same BedPlacement"
+    );
+    assert_eq!(
+        (zero_placement.dx, zero_placement.dy, zero_placement.dz),
+        (620.0, 620.0, 10.0),
+        "the shared placement is non-degenerate so an error path cannot pass"
+    );
+
+    let (zero_lo, zero_hi) = world_aabb_transformed(&zero_mesh);
+    let (identity_lo, identity_hi) = world_aabb_transformed(&identity_mesh);
+    assert_eq!(
+        (zero_lo, zero_hi),
+        (identity_lo, identity_hi),
+        "both transforms must place the model at the same world AABB"
+    );
+    assert_eq!((zero_lo.x, zero_lo.y, zero_lo.z), (120.0, 120.0, 0.0));
+    assert_eq!((zero_hi.x, zero_hi.y, zero_hi.z), (130.0, 130.0, 10.0));
+
+    assert_eq!(
+        zero_mesh.build_volume, identity_mesh.build_volume,
+        "both transforms must refresh build_volume to the same world union"
+    );
+    assert_eq!(
+        zero_mesh.build_volume,
+        BoundingBox3 {
+            min: zero_lo,
+            max: zero_hi
+        },
+        "build_volume must be the post-placement world AABB union"
+    );
+
+    // The documented divergence, pinned so the world-space comparison above
+    // cannot pass by both writers taking the same branch: the zero-matrix
+    // object carries the shift in its vertices, the identity object in its
+    // translation column.
+    assert_eq!(
+        zero_mesh.objects[0].transform.matrix, [0.0; 16],
+        "place_bare_mesh_on_bed leaves a zero matrix zero"
+    );
+    assert_eq!(
+        identity_mesh.objects[0].mesh.vertices, vertices,
+        "place_bare_mesh_on_bed leaves an identity object's vertices untouched"
+    );
+
+    // --- ensure_objects_on_bed: vertices carry the shift for both. --------
+    let ensure_vertices = || vec![p3(0.0, 0.0, 5.0), p3(10.0, 0.0, 5.0), p3(0.0, 10.0, 9.0)];
+    let mut zero_ensure = mesh_of(vec![object("ensure", ensure_vertices())]);
+    let mut identity_ensure = mesh_of(vec![object("ensure", ensure_vertices())]);
+    identity_ensure.objects[0].transform = slicer_ir::Transform3d::IDENTITY;
+
+    let zero_moved = slicer_model_io::ensure_objects_on_bed(&mut zero_ensure);
+    let identity_moved = slicer_model_io::ensure_objects_on_bed(&mut identity_ensure);
+
+    assert_eq!(
+        zero_moved, identity_moved,
+        "both transforms must report the same moved list"
+    );
+    assert_eq!(
+        zero_moved,
+        vec![("ensure".to_string(), -5.0)],
+        "the shared move is non-degenerate so an error path cannot pass"
+    );
+    assert_eq!(
+        zero_ensure.objects[0].mesh.vertices, identity_ensure.objects[0].mesh.vertices,
+        "ensure_objects_on_bed shifts vertices for both transforms, so the vertex sets are identical"
+    );
+    assert_eq!(
+        zero_ensure.objects[0].transform.matrix, [0.0; 16],
+        "ensure_objects_on_bed leaves a zero matrix zero (the shift lives in the vertices)"
+    );
+    assert_eq!(
+        identity_ensure.objects[0].transform.matrix,
+        slicer_ir::Transform3d::IDENTITY.matrix,
+        "ensure_objects_on_bed leaves an identity matrix unchanged (the shift lives in the vertices)"
+    );
+}
+
 #[test]
 fn zero_shift_placement_still_refreshes_build_volume() {
     // Formerly failing input: an already-centred identity mesh whose

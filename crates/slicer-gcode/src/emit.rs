@@ -2077,15 +2077,16 @@ pub fn reconcile_finalization_travel(
 /// The placement rule mirrors `object_world_z_extent`
 /// (`crates/slicer-model-io/src/loader.rs`) for X/Y: every vertex is run
 /// through `ObjectMesh::transform`'s 4x4 matrix, and an all-zero matrix is
-/// treated as identity because `Transform3d::default()` is zeros rather than
-/// the identity (see `Transform3d`'s hazard note in
+/// treated as identity through `Transform3d::is_all_zero_matrix` — the legacy
+/// `[0.0; 16]` fixture convention, distinct from the real diagonal
+/// `Transform3d::IDENTITY` (see `Transform3d` in
 /// `crates/slicer-ir/src/slice_ir.rs`).
 ///
 /// `None` when the mesh has no vertices or the resulting bounds are not
 /// finite; the caller then falls back to the instance's row geometry.
 fn object_world_xy_centre(object: &ObjectMesh) -> Option<(f32, f32)> {
     let matrix = &object.transform.matrix;
-    let identity = matrix.iter().all(|value| *value == 0.0);
+    let identity = slicer_ir::Transform3d::is_all_zero_matrix(matrix);
     let mut min_x = f32::INFINITY;
     let mut min_y = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;

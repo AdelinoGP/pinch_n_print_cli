@@ -332,3 +332,117 @@ fn empty_mesh_has_no_world_z_extent() {
         "empty mesh must yield None, got {extent:?}"
     );
 }
+
+/// AC-4 differential leg (packet rust-audit-remediation_10 step 2):
+/// `object_world_z_extent` must return the same `Some((z_min, z_max))` for the
+/// legacy `[0.0; 16]` matrix and for `Transform3d::IDENTITY`, on a fixture
+/// whose vertices are not all `z == 0` and whose extent is non-degenerate so
+/// an error path cannot pass.
+#[test]
+fn zero_transform_extent_equals_identity_transform_extent() {
+    let vertices = vec![
+        Point3 {
+            x: 0.0,
+            y: 0.0,
+            z: 1.5,
+        },
+        Point3 {
+            x: 10.0,
+            y: 10.0,
+            z: 20.0,
+        },
+        Point3 {
+            x: 5.0,
+            y: 2.0,
+            z: 7.25,
+        },
+    ];
+    let zero_obj = make_object(vertices.clone(), [0.0f64; 16]);
+    let identity_obj = make_object(vertices, Transform3d::IDENTITY.matrix);
+
+    let zero_extent = object_world_z_extent(&zero_obj);
+    let identity_extent = object_world_z_extent(&identity_obj);
+
+    assert_eq!(
+        zero_extent, identity_extent,
+        "the legacy zero matrix and the identity diagonal must give the same world Z extent"
+    );
+    let (z_min, z_max) =
+        identity_extent.expect("non-degenerate fixture must yield an extent, not None");
+    assert!(
+        z_max > z_min,
+        "extent must be non-degenerate so an error path cannot pass, got ({z_min}, {z_max})"
+    );
+    assert_eq!(
+        (z_min, z_max),
+        (1.5, 20.0),
+        "the shared extent is the raw vertex Z span (identity convention)"
+    );
+}
+
+/// AC-N2 (packet rust-audit-remediation_10 step 3): a legacy serialized
+/// `ObjectMesh` whose `transform.matrix` is `[0.0; 16]` still deserializes
+/// and still reads as identity through the public reader. `Default` is not
+/// what makes that work — the wire form names its sixteen zeros explicitly,
+/// and `object_world_z_extent` decodes them through
+/// `Transform3d::is_all_zero_matrix`. This is the test that proves flipping
+/// `Default` did not remove the legacy arm.
+#[test]
+fn legacy_zero_matrix_object_mesh_reads_as_identity() {
+    // Legacy wire form recorded before packet 10 flipped `Default`.
+    let legacy_json = r#"{
+        "id": "legacy-zero",
+        "mesh": {
+            "vertices": [
+                { "x": 0.0, "y": 0.0, "z": 1.5 },
+                { "x": 10.0, "y": 10.0, "z": 20.0 },
+                { "x": 5.0, "y": 2.0, "z": 7.25 }
+            ],
+            "indices": []
+        },
+        "transform": {
+            "matrix": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        },
+        "config": { "data": {} },
+        "modifier_volumes": [],
+        "paint_data": null
+    }"#;
+    let legacy: ObjectMesh =
+        serde_json::from_str(legacy_json).expect("legacy zero-matrix ObjectMesh must deserialize");
+
+    let identity_obj = make_object(
+        vec![
+            Point3 {
+                x: 0.0,
+                y: 0.0,
+                z: 1.5,
+            },
+            Point3 {
+                x: 10.0,
+                y: 10.0,
+                z: 20.0,
+            },
+            Point3 {
+                x: 5.0,
+                y: 2.0,
+                z: 7.25,
+            },
+        ],
+        Transform3d::IDENTITY.matrix,
+    );
+
+    assert_eq!(
+        object_world_z_extent(&legacy),
+        object_world_z_extent(&identity_obj),
+        "the deserialized zero matrix must read as identity through object_world_z_extent"
+    );
+    assert_eq!(
+        object_world_z_extent(&legacy),
+        Some((1.5, 20.0)),
+        "the shared extent is non-degenerate so an error path cannot pass"
+    );
+    assert!(
+        Transform3d::is_identity_matrix(&legacy.transform.matrix),
+        "the legacy zero matrix must classify as identity through the shared reader"
+    );
+}

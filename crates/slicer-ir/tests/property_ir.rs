@@ -5,20 +5,22 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use proptest::prelude::*;
 use proptest::strategy::BoxedStrategy;
+use slicer_ir::region_id::map_space_region_id;
 use slicer_ir::region_split_registry::enumerate_canonical_chains;
 use slicer_ir::{
     is_modifier_namespace_id, mm_to_units, modifier_base_region_id, modifier_sub_region_id,
-    modifier_sub_region_id_fits, validate_travel_anchors, ConfigId, ConfigValue,
-    EntitySpeedProfile, ExPolygon, ExtrusionRole, LayerCollectionIR, LayerEntityIdGen, PaintValue,
-    Point2, Point3WithWidth, PrintEntity, RegionKey, RegionMapIR, RegionPlan, ResolvedConfig,
-    SupportEntityIdentity, TravelMove, MODIFIER_FOOTPRINT_REGION_ID,
-    MODIFIER_VARIANT_REGION_ID_STRIDE, UNITS_PER_MM,
+    modifier_sub_region_id_fits, paint_variant_base_region_id, try_paint_variant_region_id,
+    validate_travel_anchors, ConfigId, ConfigValue, EntitySpeedProfile, ExPolygon, ExtrusionRole,
+    LayerCollectionIR, LayerEntityIdGen, PaintValue, Point2, Point3WithWidth, PrintEntity,
+    RegionKey, RegionMapIR, RegionPlan, ResolvedConfig, SupportEntityIdentity, Transform3d,
+    TravelMove, MODIFIER_FOOTPRINT_REGION_ID, MODIFIER_VARIANT_REGION_ID_STRIDE, UNITS_PER_MM,
 };
 use slicer_sdk::coords::SCALING_FACTOR;
 use slicer_sdk::test_support::fixtures::{extrusion_path3d_base, print_entity_base};
 use slicer_sdk::test_support::property_testing::domains::{
-    anchor_cases, entity_layers, finite_f32, id_text, nonfinite_f64, rounding_boundary_mm,
-    scalar_config_values, AnchorDomain, DomainError, EntityDomain, IdTextKind, ScalarConfigDomain,
+    anchor_cases, entity_layers, finite_f32, finite_f64, id_text, nonfinite_f64,
+    rounding_boundary_mm, scalar_config_values, AnchorDomain, DomainError, EntityDomain,
+    IdTextKind, ScalarConfigDomain,
 };
 use slicer_sdk::test_support::property_testing::oracles::first_missing_anchor;
 use slicer_sdk::test_support::property_testing::{
@@ -1757,4 +1759,287 @@ fn proptest_canonical_chain_product() {
         Ok(())
     })
     .expect("canonical chain product charter");
+}
+
+// ============================================================================
+// H-TRANSFORM: the shared reader classifies the three matrix shapes
+// ============================================================================
+
+/// One generated transform case. The variant tag is structural (`mode_locked`),
+/// so shrinking cannot move an all-zero matrix into the arbitrary arm.
+#[derive(Debug, Clone)]
+enum TransformCase {
+    /// Every element is a signed zero: all-zero by the predicate.
+    AllZero([f64; 16]),
+    /// The identity diagonal, built from a signed-zero payload.
+    Identity([f64; 16]),
+    /// Finite bounded elements, fixed up to stay non-all-zero.
+    Arbitrary([f64; 16]),
+}
+
+fn transform_case_tag(case: &TransformCase) -> u8 {
+    match case {
+        TransformCase::AllZero(_) => 0,
+        TransformCase::Identity(_) => 1,
+        TransformCase::Arbitrary(_) => 2,
+    }
+}
+
+fn transform_cases(max_matrix_magnitude: u64) -> BoxedStrategy<TransformCase> {
+    let magnitude = max_matrix_magnitude as f64;
+    let signed_zero = finite_f64(-0.0..=0.0).expect("signed-zero element domain");
+    let element = finite_f64(-magnitude..=magnitude).expect("finite matrix element domain");
+    property_oracles::mode_locked(vec![0_u8, 1, 2], move |mode| match mode {
+        0 => proptest::collection::vec(signed_zero.clone(), 16..=16)
+            .prop_map(|values| TransformCase::AllZero(values.try_into().expect("16 elements")))
+            .boxed(),
+        1 => proptest::collection::vec(signed_zero.clone(), 16..=16)
+            .prop_map(|values| {
+                let zeros: [f64; 16] = values.try_into().expect("16 elements");
+                let mut matrix = [0.0; 16];
+                for (index, zero) in zeros.iter().enumerate() {
+                    // Column-major diagonal positions are 0, 5, 10, 15; adding a
+                    // signed zero to 1.0 is exact, so the diagonal stays 1.0 and
+                    // the off-diagonal keeps its generated sign.
+                    matrix[index] = if index % 5 == 0 { 1.0 + *zero } else { *zero };
+                }
+                TransformCase::Identity(matrix)
+            })
+            .boxed(),
+        _ => proptest::collection::vec(element.clone(), 16..=16)
+            .prop_map(|values| {
+                let mut matrix: [f64; 16] = values.try_into().expect("16 elements");
+                // Total fix-up, not a filter: rejection budgets are zero, so the
+                // arbitrary arm must never degenerate to the all-zero shape the
+                // AllZero arm owns.
+                if Transform3d::is_all_zero_matrix(&matrix) {
+                    matrix[0] = 1.0;
+                }
+                TransformCase::Arbitrary(matrix)
+            })
+            .boxed(),
+    })
+}
+
+#[test]
+fn proptest_transform_identity_equivalence() {
+    let run = PropertyRun::new("H-TRANSFORM", "proptest_transform_identity_equivalence")
+        .expect("use the registry-backed property command");
+    let max_matrix_magnitude = run
+        .bound("max_matrix_magnitude")
+        .expect("matrix magnitude bound");
+
+    // --- mandatory witnesses, on every execution ---------------------------
+    let zero = [0.0; 16];
+    assert!(Transform3d::is_all_zero_matrix(&zero));
+    assert!(Transform3d::is_identity_matrix(&zero));
+    assert_eq!(
+        Transform3d { matrix: zero }.effective_matrix(),
+        Transform3d::IDENTITY.matrix,
+        "the legacy all-zero matrix must decode to IDENTITY"
+    );
+
+    let identity = Transform3d::IDENTITY.matrix;
+    assert!(!Transform3d::is_all_zero_matrix(&identity));
+    assert!(Transform3d::is_identity_matrix(&identity));
+    assert_eq!(
+        Transform3d { matrix: identity }.effective_matrix(),
+        identity,
+        "IDENTITY must be effective unchanged"
+    );
+
+    let mut translation = Transform3d::IDENTITY.matrix;
+    translation[12] = 5.0;
+    translation[15] = 1.0;
+    assert!(!Transform3d::is_all_zero_matrix(&translation));
+    assert!(!Transform3d::is_identity_matrix(&translation));
+    assert_eq!(
+        Transform3d {
+            matrix: translation
+        }
+        .effective_matrix(),
+        translation,
+        "a translation matrix must be effective unchanged"
+    );
+
+    // --- sampled cases -----------------------------------------------------
+    let cases = transform_cases(max_matrix_magnitude);
+    property_oracles::assert_mode_preserved(&cases, "H-TRANSFORM", transform_case_tag);
+    run.check(&cases, |case, _guard| {
+        let (matrix, arm) = match &case {
+            TransformCase::AllZero(matrix) => (*matrix, 0_u8),
+            TransformCase::Identity(matrix) => (*matrix, 1_u8),
+            TransformCase::Arbitrary(matrix) => (*matrix, 2_u8),
+        };
+        let effective = Transform3d { matrix }.effective_matrix();
+        let all_zero = Transform3d::is_all_zero_matrix(&matrix);
+        let identity = Transform3d::is_identity_matrix(&matrix);
+        // Cross-function equality, not a self-comparison: the predicate must
+        // agree with the effective matrix standing at the IDENTITY constant.
+        prop_assert_eq!(
+            identity,
+            effective == Transform3d::IDENTITY.matrix,
+            "is_identity_matrix must agree with effective_matrix() == IDENTITY.matrix"
+        );
+        match arm {
+            0 => {
+                prop_assert!(all_zero, "the all-zero arm must classify as all-zero");
+                prop_assert!(identity, "is_all_zero_matrix must imply is_identity_matrix");
+                prop_assert_eq!(
+                    effective,
+                    Transform3d::IDENTITY.matrix,
+                    "the all-zero matrix must decode to IDENTITY"
+                );
+            }
+            1 => {
+                prop_assert!(!all_zero, "the identity arm is not all-zero");
+                prop_assert!(identity, "the identity diagonal must classify as identity");
+                prop_assert_eq!(
+                    effective,
+                    Transform3d::IDENTITY.matrix,
+                    "IDENTITY must be effective unchanged"
+                );
+            }
+            _ => {
+                prop_assert!(!all_zero, "the arbitrary arm never degenerates to all-zero");
+                prop_assert_eq!(
+                    effective,
+                    matrix,
+                    "any other matrix must be effective unchanged"
+                );
+            }
+        }
+        Ok(())
+    })
+    .expect("transform identity equivalence charter");
+}
+
+// ============================================================================
+// H-REGION-IDS: encode/decode round-trips at the region-id owner
+// ============================================================================
+
+/// One generated region-id case. The variant tag is structural (`mode_locked`),
+/// so shrinking cannot move a painted chain into the empty-chain arm.
+#[derive(Debug, Clone)]
+enum RegionIdCase {
+    /// A non-empty variant chain minted through the paint encoder.
+    Painted {
+        base: u64,
+        chain: Vec<(String, PaintValue)>,
+    },
+    /// The empty chain, which every encoder returns unchanged.
+    EmptyChain { base: u64 },
+    /// A modifier sub-region minted from the same bounded base.
+    Modifier {
+        base: u64,
+        object_id: String,
+        footprint: Vec<ExPolygon>,
+    },
+}
+
+fn region_id_case_tag(case: &RegionIdCase) -> u8 {
+    match case {
+        RegionIdCase::Painted { .. } => 0,
+        RegionIdCase::EmptyChain { .. } => 1,
+        RegionIdCase::Modifier { .. } => 2,
+    }
+}
+
+fn region_id_cases(
+    max_chain_len: usize,
+    max_footprint_points: usize,
+    parent_limit: u64,
+) -> BoxedStrategy<RegionIdCase> {
+    property_oracles::mode_locked(vec![0_u8, 1, 2], move |mode| match mode {
+        0 => (
+            0..=parent_limit,
+            proptest::collection::vec(("[a-z]{1,4}", paint_value_cases()), 1..=max_chain_len),
+        )
+            .prop_map(|(base, chain)| RegionIdCase::Painted { base, chain })
+            .boxed(),
+        1 => (0..=parent_limit)
+            .prop_map(|base| RegionIdCase::EmptyChain { base })
+            .boxed(),
+        _ => (
+            0..=parent_limit,
+            "[a-z]{1,8}",
+            footprint_cases(max_footprint_points),
+        )
+            .prop_map(|(base, object_id, footprint)| RegionIdCase::Modifier {
+                base,
+                object_id,
+                footprint,
+            })
+            .boxed(),
+    })
+}
+
+#[test]
+fn proptest_region_id_namespace_round_trip() {
+    let run = PropertyRun::new("H-REGION-IDS", "proptest_region_id_namespace_round_trip")
+        .expect("use the registry-backed property command");
+    let max_chain_len = usize::try_from(run.bound("max_chain_len").expect("chain length bound"))
+        .expect("chain length bound must fit usize");
+    let max_footprint_points =
+        usize::try_from(run.bound("max_footprint_points").expect("footprint bound"))
+            .expect("footprint bound must fit usize");
+    let parent_limit = property_oracles::representable_parent_limit();
+
+    // --- mandatory witnesses, on every execution ---------------------------
+    // The largest representable parent still mints through both encoders.
+    let boundary_chain = vec![("material".to_string(), PaintValue::ToolIndex(1))];
+    assert!(
+        try_paint_variant_region_id(parent_limit, &boundary_chain).is_ok(),
+        "the representable parent limit must still mint a paint id"
+    );
+    let boundary_footprint =
+        property_oracles::footprint(&[(0, 0), (20, 0), (20, 20), (0, 20)], &[]);
+    assert_eq!(
+        modifier_base_region_id(modifier_sub_region_id(
+            parent_limit,
+            "obj",
+            &boundary_footprint
+        )),
+        Some(parent_limit),
+        "the representable parent limit must round-trip through the modifier encoder"
+    );
+    // The empty chain returns the base unchanged through both paths.
+    assert_eq!(try_paint_variant_region_id(7, &[]), Ok(7));
+    assert_eq!(map_space_region_id(7, &[]), 7);
+
+    // --- sampled cases -----------------------------------------------------
+    let cases = region_id_cases(max_chain_len, max_footprint_points, parent_limit);
+    property_oracles::assert_mode_preserved(&cases, "H-REGION-IDS", region_id_case_tag);
+    run.check(&cases, |case, _guard| {
+        match case {
+            RegionIdCase::Painted { base, chain } => {
+                // encode/decode round-trip pair (docs/22_test_quality.md R7's
+                // legitimate form): try_paint_variant_region_id encodes;
+                // paint_variant_base_region_id and map_space_region_id decode.
+                let id = try_paint_variant_region_id(base, &chain)
+                    .expect("a base within the representable limit always mints");
+                prop_assert!(
+                    !is_modifier_namespace_id(id),
+                    "a paint id must be unmarked: {id}"
+                );
+                prop_assert_ne!(id, MODIFIER_FOOTPRINT_REGION_ID);
+                prop_assert_eq!(paint_variant_base_region_id(id), Some(base));
+                prop_assert_eq!(map_space_region_id(id, &chain), base);
+            }
+            RegionIdCase::EmptyChain { base } => {
+                prop_assert_eq!(try_paint_variant_region_id(base, &[]), Ok(base));
+                prop_assert_eq!(map_space_region_id(base, &[]), base);
+            }
+            RegionIdCase::Modifier {
+                base,
+                object_id,
+                footprint,
+            } => {
+                let minted = modifier_sub_region_id(base, &object_id, &footprint);
+                prop_assert_eq!(modifier_base_region_id(minted), Some(base));
+            }
+        }
+        Ok(())
+    })
+    .expect("region id namespace round trip charter");
 }

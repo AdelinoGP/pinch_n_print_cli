@@ -1429,7 +1429,7 @@ mod scad_placement_tests {
     /// pre-placement coordinates and ratify a broken translation.
     fn world_vertex(object: &slicer_ir::ObjectMesh, vertex: &slicer_ir::Point3) -> (f32, f32, f32) {
         let m = &object.transform.matrix;
-        if m.iter().all(|value| *value == 0.0) {
+        if slicer_ir::Transform3d::is_all_zero_matrix(m) {
             return (vertex.x, vertex.y, vertex.z);
         }
         let (x, y, z) = (vertex.x as f64, vertex.y as f64, vertex.z as f64);
