@@ -12,9 +12,10 @@
 use std::sync::Arc;
 
 use slicer_ir::{
-    ActiveRegion, BoundingBox3, ExPolygon, GlobalLayer, IndexedTriangleSet, LayerPlanIR, MeshIR,
-    ObjectMesh, Point2, Point3, Polygon, RegionKey, RegionMapIR, RegionPlan, SliceIR, SlicedRegion,
-    Transform3d, CURRENT_SLICE_IR_SCHEMA_VERSION,
+    is_modifier_namespace_id, modifier_sub_region_id, ActiveRegion, BoundingBox3, ExPolygon,
+    GlobalLayer, IndexedTriangleSet, LayerPlanIR, MeshIR, ObjectMesh, Point2, Point3, Polygon,
+    RegionKey, RegionMapIR, RegionPlan, ResolvedConfig, SliceIR, SlicedRegion, Transform3d,
+    CURRENT_SLICE_IR_SCHEMA_VERSION,
 };
 use slicer_runtime::{
     commit_shell_classification_builtin, commit_slice_builtin, execute_prepass_slice_all_layers,
@@ -586,5 +587,131 @@ fn minimum_sparse_infill_area_converts_only_the_small_island_of_a_mixed_layer() 
     assert!(
         (converted_area_mm2 - 9.0).abs() < 0.01,
         "the converted island must be the 9 mm^2 one, got {converted_area_mm2} mm^2"
+    );
+}
+
+#[test]
+fn minimum_sparse_infill_area_override_survives_config_interning() {
+    // AC-3 (packet 18 step 2, the BUG-02 consequence): two regions on ONE
+    // layer whose interned configs differ only in `minimum_sparse_infill_area`
+    // must classify independently. Before step 1 generated `ResolvedConfig`'s
+    // identity from the declaration, the field was omitted from the
+    // hand-written PartialEq/Hash, so the two configs interned at ONE ConfigId
+    // and both regions read whichever config interned first — the modifier
+    // sub-region (threshold 0.0, conversion disabled) converted islands it
+    // must not.
+    let object_id = "min-sparse-override";
+    // 3x3 mm = 9 mm^2: below the canonical 15 mm^2 default bar, above 0.
+    let island = mm_square(1.5);
+
+    // Mint the modifier sub-region id through the production path; the
+    // namespace constant must never be restated per-crate (region_id.rs).
+    let modifier_region_id = modifier_sub_region_id(0, object_id, std::slice::from_ref(&island));
+    assert!(
+        is_modifier_namespace_id(modifier_region_id),
+        "the minted id must land in the modifier namespace"
+    );
+
+    let plan = make_plan(1, 0.2, object_id);
+    let mut region_map = RegionMapIR::default();
+
+    // Shell counts of 0 keep the shell passes out of the way (same fixture
+    // shape as classify_one_layer_with_min_sparse_area), so the only thing
+    // that can mark a region solid is the minimum-sparse-area conversion.
+    let base_config = ResolvedConfig {
+        top_shell_layers: 0,
+        bottom_shell_layers: 0,
+        minimum_sparse_infill_area: 15.0,
+        sparse_infill_density: 20.0,
+        ..Default::default()
+    };
+    let base_config_id = region_map.intern_config(base_config);
+
+    let modifier_config = ResolvedConfig {
+        top_shell_layers: 0,
+        bottom_shell_layers: 0,
+        minimum_sparse_infill_area: 0.0,
+        sparse_infill_density: 20.0,
+        ..Default::default()
+    };
+    let modifier_config_id = region_map.intern_config(modifier_config);
+
+    for (region_id, config_id) in [
+        (0, base_config_id),
+        (modifier_region_id, modifier_config_id),
+    ] {
+        region_map.entries.insert(
+            RegionKey {
+                global_layer_index: 0,
+                object_id: object_id.to_string(),
+                region_id,
+                variant_chain: Vec::new(),
+            },
+            RegionPlan {
+                config: config_id,
+                ..Default::default()
+            },
+        );
+    }
+
+    let mesh = cuboid_mesh(object_id, 0.6);
+    let mut bb = seeded_blackboard(mesh, plan, region_map);
+    bb.commit_slice_ir(Arc::new(vec![SliceIR {
+        schema_version: CURRENT_SLICE_IR_SCHEMA_VERSION,
+        global_layer_index: 0,
+        z: 0.2,
+        regions: vec![
+            SlicedRegion {
+                object_id: object_id.to_string(),
+                region_id: 0,
+                polygons: vec![island.clone()],
+                infill_areas: vec![island.clone()],
+                ..Default::default()
+            },
+            SlicedRegion {
+                object_id: object_id.to_string(),
+                region_id: modifier_region_id,
+                polygons: vec![island.clone()],
+                infill_areas: vec![island.clone()],
+                ..Default::default()
+            },
+        ],
+    }]))
+    .expect("commit_slice_ir");
+
+    commit_shell_classification_builtin(&mut bb).expect("PrePass::ShellClassification");
+
+    let classified = bb.slice_ir().expect("classified slice_ir");
+    let base = classified[0]
+        .regions
+        .iter()
+        .find(|r| r.region_id == 0)
+        .expect("base region present");
+    let modifier = classified[0]
+        .regions
+        .iter()
+        .find(|r| r.region_id == modifier_region_id)
+        .expect("modifier sub-region present");
+
+    // Classification outcomes first: pre-fix both regions read whichever
+    // config interned first, so the modifier sub-region converted its island
+    // under the base region's 15.0 threshold.
+    assert!(
+        !base.internal_solid_fill.is_empty(),
+        "base region (minimum_sparse_infill_area = 15.0) must convert its 9 mm^2 island; \
+         got internal_solid_fill = {:?}",
+        base.internal_solid_fill
+    );
+    assert!(
+        modifier.internal_solid_fill.is_empty(),
+        "modifier sub-region (minimum_sparse_infill_area = 0.0, conversion disabled) must stay \
+         sparse; pre-fix it read the base region's interned config and converted — \
+         got internal_solid_fill = {:?}",
+        modifier.internal_solid_fill
+    );
+    assert_ne!(
+        base_config_id, modifier_config_id,
+        "configs differing only in minimum_sparse_infill_area must intern at distinct ConfigIds \
+         (step 1 generated identity); pre-fix they collapsed to one id"
     );
 }

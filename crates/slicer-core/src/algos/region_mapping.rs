@@ -278,9 +278,27 @@ fn ordered_modifier_indices(modifier_volumes: &[ModifierVolume]) -> Vec<usize> {
     order
 }
 
+/// Modifier ids in application order, restricted to the volumes whose delta
+/// can contribute a config override.
+///
+/// The key covers the modifier volumes that can contribute: a volume whose
+/// `config_delta` states no key cannot change a resolved config
+/// ([`ConfigDelta::carries_overrides`]), so it costs no key. That is what makes
+/// the precomputed map a function of the contributable composition rather than
+/// of the authored volume count (packet 18, BUG-06), and this predicate must
+/// match the producer's filter in `slicer_runtime::run::resolve_runtime_scopes`
+/// — both sides of `resolved_target_key` drop the same volumes or lookups
+/// miss.
+///
+/// `ordered_modifier_indices` is deliberately NOT filtered: it also drives
+/// modifier stamping (`stamp_modifier_sub_region_configs`,
+/// `stamp_pre_resolved_sub_region_configs`) and the `region_tool_identity`
+/// walks, which must keep every binding volume — filtering there would drop
+/// authored deltas instead of normalizing the key.
 fn ordered_modifier_ids(modifier_volumes: &[ModifierVolume]) -> Vec<String> {
     ordered_modifier_indices(modifier_volumes)
         .into_iter()
+        .filter(|&index| modifier_volumes[index].config_delta.carries_overrides())
         .map(|index| modifier_volumes[index].id.clone())
         .collect()
 }

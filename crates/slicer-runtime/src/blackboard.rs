@@ -80,7 +80,32 @@ impl std::fmt::Display for LayerSelectionIndexCommitError {
 
 impl std::error::Error for LayerSelectionIndexCommitError {}
 
+/// The kind of write attempted against a blackboard prepass slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlackboardWriteOp {
+    /// A first-time `commit_*` publication of a prepass slot.
+    Commit,
+    /// A `replace_*` refinement of an already-committed prepass slot.
+    Replace,
+}
+
+/// The write phase of a blackboard's lifecycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlackboardWritePhase {
+    /// PrePass: prepass slots may be committed and refined with `replace_*`.
+    PrePass,
+    /// Tier 2: the first per-layer write has happened; the `replace_*` family
+    /// is closed in every build profile.
+    Tier2,
+}
+
 /// Host-owned immutable global IR store plus write-once per-layer output slots.
+///
+/// A blackboard is per-slice: there is no `Blackboard::reset` (`LayerArena::reset`
+/// is a different type), so the PrePass to Tier 2 transition driven by
+/// [`commit_layer_output`](Self::commit_layer_output) and
+/// [`drain_layer_outputs`](Self::drain_layer_outputs) is one-way.
+/// [`commit_support_plan`](Self::commit_support_plan) never moves the phase.
 #[derive(Debug)]
 pub struct Blackboard {
     mesh_ir: Arc<MeshIR>,
@@ -94,6 +119,7 @@ pub struct Blackboard {
     support_geometry: Option<Arc<SupportGeometryIR>>,
     support_analysis: Option<Arc<SupportAnalysisIR>>,
     layer_outputs: Option<Vec<Option<LayerCollectionIR>>>,
+    phase: BlackboardWritePhase,
 }
 
 impl Blackboard {
@@ -112,7 +138,53 @@ impl Blackboard {
             support_geometry: None,
             support_analysis: None,
             layer_outputs: Some((0..layer_count).map(|_| None).collect()),
+            phase: BlackboardWritePhase::PrePass,
         }
+    }
+
+    /// One write-legality authority for every prepass slot.
+    ///
+    /// The rules, in order: a `Commit` on a populated slot is a duplicate
+    /// commit; a `Replace` on an empty slot is a missing required prepass; a
+    /// `Replace` after the first per-layer write (Tier 2) is refused in every
+    /// build profile.
+    ///
+    /// [`commit_support_plan`](Self::commit_support_plan) deliberately never
+    /// calls this: it is the one slot that merges same-schema commits (see its
+    /// doc comment), and a support-plan commit never moves the phase.
+    /// [`commit_prepass`] keeps its own `slot.is_some()` guard as the
+    /// unreachable-after-this-check backstop, not as the policy.
+    fn check_slot_write(
+        &self,
+        slot: BlackboardPrepassSlot,
+        op: BlackboardWriteOp,
+    ) -> Result<(), BlackboardError> {
+        let filled = match slot {
+            BlackboardPrepassSlot::SurfaceClassification => self.surface_classification.is_some(),
+            BlackboardPrepassSlot::LayerPlan => self.layer_plan.is_some(),
+            BlackboardPrepassSlot::SeamPlan => self.seam_plan.is_some(),
+            BlackboardPrepassSlot::SupportPlan => self.support_plan.is_some(),
+            BlackboardPrepassSlot::RegionMap => self.region_map.is_some(),
+            BlackboardPrepassSlot::SliceIR => self.slice_ir.is_some(),
+            BlackboardPrepassSlot::SupportGeometry => self.support_geometry.is_some(),
+            BlackboardPrepassSlot::SupportAnalysis => self.support_analysis.is_some(),
+        };
+        match op {
+            BlackboardWriteOp::Commit => {
+                if filled {
+                    return Err(BlackboardError::DuplicatePrepassCommit { slot });
+                }
+            }
+            BlackboardWriteOp::Replace => {
+                if !filled {
+                    return Err(BlackboardError::MissingRequiredPrepass { slot });
+                }
+                if self.phase == BlackboardWritePhase::Tier2 {
+                    return Err(BlackboardError::ReplaceAfterTier2Write { slot });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Return the host-owned mesh as an `Arc`-backed shared reference.
@@ -164,6 +236,10 @@ impl Blackboard {
         &mut self,
         ir: Arc<SurfaceClassificationIR>,
     ) -> Result<(), BlackboardError> {
+        self.check_slot_write(
+            BlackboardPrepassSlot::SurfaceClassification,
+            BlackboardWriteOp::Commit,
+        )?;
         commit_prepass(
             &mut self.surface_classification,
             ir,
@@ -190,17 +266,17 @@ impl Blackboard {
         &mut self,
         ir: Arc<SurfaceClassificationIR>,
     ) -> Result<(), BlackboardError> {
-        if self.surface_classification.is_none() {
-            return Err(BlackboardError::MissingRequiredPrepass {
-                slot: BlackboardPrepassSlot::SurfaceClassification,
-            });
-        }
+        self.check_slot_write(
+            BlackboardPrepassSlot::SurfaceClassification,
+            BlackboardWriteOp::Replace,
+        )?;
         self.surface_classification = Some(ir);
         Ok(())
     }
 
     /// Commit `LayerPlanIR` exactly once.
     pub fn commit_layer_plan(&mut self, ir: Arc<LayerPlanIR>) -> Result<(), BlackboardError> {
+        self.check_slot_write(BlackboardPrepassSlot::LayerPlan, BlackboardWriteOp::Commit)?;
         commit_prepass(&mut self.layer_plan, ir, BlackboardPrepassSlot::LayerPlan)
     }
 
@@ -215,11 +291,7 @@ impl Blackboard {
     /// Region mapping uses this to surface host-minted modifier sub-regions
     /// after the module-authored plan has been committed but before slicing.
     pub fn replace_layer_plan(&mut self, ir: Arc<LayerPlanIR>) -> Result<(), BlackboardError> {
-        if self.layer_plan.is_none() {
-            return Err(BlackboardError::MissingRequiredPrepass {
-                slot: BlackboardPrepassSlot::LayerPlan,
-            });
-        }
+        self.check_slot_write(BlackboardPrepassSlot::LayerPlan, BlackboardWriteOp::Replace)?;
         self.layer_plan = Some(ir);
         Ok(())
     }
@@ -232,6 +304,7 @@ impl Blackboard {
     /// one plan during harvest/lookup; the error preserves the offending
     /// key. See packet 178 AC-N1.
     pub fn commit_seam_plan(&mut self, ir: Arc<SeamPlanIR>) -> Result<(), BlackboardError> {
+        self.check_slot_write(BlackboardPrepassSlot::SeamPlan, BlackboardWriteOp::Commit)?;
         if let Some(duplicate) = ir.duplicate_region_key() {
             return Err(BlackboardError::DuplicateSeamPlanEntry {
                 region_key: duplicate,
@@ -254,6 +327,16 @@ impl Blackboard {
     /// the `(global_layer_index, object_id, region_id, variant_chain)`
     /// identity, chain compared exactly — are rejected, and the error carries
     /// that exact offending identity.
+    ///
+    /// This is the one prepass slot that merges instead of enforcing
+    /// write-once: with a plan present it extends the existing `entries`,
+    /// re-checks `duplicate_region_identity` on the merged whole, folds
+    /// `raft_plan` through `raft_plan_min`, and returns
+    /// `DuplicatePrepassCommit { slot: SupportPlan }` only when `schema_version`
+    /// differs. Support analysis is family-dispatched, so two same-schema
+    /// commits per slice are legal by design. It deliberately does not route
+    /// through `check_slot_write` and never moves the write phase, so the
+    /// `replace_*` family stays legal across any number of support-plan commits.
     pub fn commit_support_plan(&mut self, ir: Arc<SupportPlanIR>) -> Result<(), BlackboardError> {
         let Some(existing) = self.support_plan.as_ref() else {
             if let Some((global_layer_index, object_id, region_id, variant_chain)) =
@@ -306,6 +389,7 @@ impl Blackboard {
 
     /// Commit `RegionMapIR` exactly once.
     pub fn commit_region_map(&mut self, ir: Arc<RegionMapIR>) -> Result<(), BlackboardError> {
+        self.check_slot_write(BlackboardPrepassSlot::RegionMap, BlackboardWriteOp::Commit)?;
         commit_prepass(&mut self.region_map, ir, BlackboardPrepassSlot::RegionMap)
     }
 
@@ -324,29 +408,22 @@ impl Blackboard {
     ///
     /// [`replace_slice_ir`]: Self::replace_slice_ir
     pub fn commit_slice_ir(&mut self, ir: Arc<Vec<SliceIR>>) -> Result<(), BlackboardError> {
+        self.check_slot_write(BlackboardPrepassSlot::SliceIR, BlackboardWriteOp::Commit)?;
         commit_prepass(&mut self.slice_ir, ir, BlackboardPrepassSlot::SliceIR)
     }
 
     /// Atomically replace the committed `Vec<SliceIR>`.
     ///
     /// Legal only when [`commit_slice_ir`] has run and Tier 2 has not yet
-    /// written any per-layer slot. Used by `PrePass::ShellClassification` to
-    /// install the version annotated with `top_shell_index` / `bottom_shell_index`
-    /// / `top_solid_fill` / `bottom_solid_fill`.
+    /// written any per-layer slot; after the first per-layer write the call is
+    /// refused with [`BlackboardError::ReplaceAfterTier2Write`] in every build
+    /// profile. Used by `PrePass::ShellClassification` to install the version
+    /// annotated with `top_shell_index` / `bottom_shell_index` /
+    /// `top_solid_fill` / `bottom_solid_fill`.
     ///
     /// [`commit_slice_ir`]: Self::commit_slice_ir
     pub fn replace_slice_ir(&mut self, ir: Arc<Vec<SliceIR>>) -> Result<(), BlackboardError> {
-        if self.slice_ir.is_none() {
-            return Err(BlackboardError::MissingRequiredPrepass {
-                slot: BlackboardPrepassSlot::SliceIR,
-            });
-        }
-        debug_assert!(
-            self.layer_outputs
-                .as_ref()
-                .is_some_and(|v| v.iter().all(Option::is_none)),
-            "replace_slice_ir called after Tier 2 wrote a layer slot"
-        );
+        self.check_slot_write(BlackboardPrepassSlot::SliceIR, BlackboardWriteOp::Replace)?;
         self.slice_ir = Some(ir);
         Ok(())
     }
@@ -380,6 +457,10 @@ impl Blackboard {
         &mut self,
         ir: Arc<SupportGeometryIR>,
     ) -> Result<(), BlackboardError> {
+        self.check_slot_write(
+            BlackboardPrepassSlot::SupportGeometry,
+            BlackboardWriteOp::Commit,
+        )?;
         commit_prepass(
             &mut self.support_geometry,
             ir,
@@ -398,6 +479,10 @@ impl Blackboard {
         &mut self,
         ir: Arc<SupportAnalysisIR>,
     ) -> Result<(), BlackboardError> {
+        self.check_slot_write(
+            BlackboardPrepassSlot::SupportAnalysis,
+            BlackboardWriteOp::Commit,
+        )?;
         commit_prepass(
             &mut self.support_analysis,
             ir,
@@ -412,6 +497,11 @@ impl Blackboard {
     }
 
     /// Commit one `LayerCollectionIR` into its write-once layer slot.
+    ///
+    /// The first successful commit moves the blackboard to Tier 2 — a one-way
+    /// transition (a blackboard is per-slice and has no reset) that closes the
+    /// `replace_*` family in every build profile. Error paths do not move the
+    /// phase.
     pub fn commit_layer_output(
         &mut self,
         layer_index: usize,
@@ -435,10 +525,16 @@ impl Blackboard {
         }
 
         *slot = Some(ir);
+        self.phase = BlackboardWritePhase::Tier2;
         Ok(())
     }
 
     /// Drain all committed layer outputs exactly once after the layer loop.
+    ///
+    /// A successful drain moves the blackboard to Tier 2 — a one-way
+    /// transition (a blackboard is per-slice and has no reset) that closes the
+    /// `replace_*` family in every build profile. Error paths (incomplete or
+    /// repeated drain) do not move the phase.
     pub fn drain_layer_outputs(&mut self) -> Result<Vec<LayerCollectionIR>, BlackboardError> {
         let layer_outputs = match self.layer_outputs.take() {
             Some(layer_outputs) => layer_outputs,
@@ -464,6 +560,7 @@ impl Blackboard {
             })
             .collect();
 
+        self.phase = BlackboardWritePhase::Tier2;
         Ok(drained)
     }
 }

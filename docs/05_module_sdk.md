@@ -737,13 +737,20 @@ Scalar reads return `None` on a missing key or a different type:
 and convert into a fatal `ModuleError`, for keys where absence must abort the
 slice rather than fall back silently.
 
-List reads never apply the first-element envelope the scalar reads use, and
-they reject a mixed/incorrect element type outright rather than dropping
-entries — a truncated vector must not read as the authored one. A vector whose
+No read applies a first-element envelope: scalar reads are type-directed, so
+a `List` value answers `None` from `get_bool` / `get_int` / `get_float` /
+`get_string` / `get_abs_value` (and a `ConfigReadError` from the `require_*`
+family), never its element 0, and whole-vector reads (`get_float_list` /
+`get_string_list`) are the only path to a vector. List reads reject a
+mixed/incorrect element type outright rather than dropping entries — a
+truncated vector must not read as the authored one. A vector whose
 declared type is scalar is never visible through them: the registry splits such
 keys into scalar per-index values before dispatch (`vector_scope`, ADR-0075).
 CoStrings list keys are `List` of `String`; numeric lists accept `Int` and
-`Float` elements interchangeably, so `1` and `1.0` both read as `1.0`.
+`Float` elements interchangeably, so `1` and `1.0` both read as `1.0`. The
+native and WIT legs agree — `HostExecutionContext`'s scalar arms match the
+storage variant without consulting an element — so a future change cannot
+reintroduce the envelope on one leg only.
 
 Per-tool and per-extruder tiers arrive as child views, built by the host with
 the same whitelist as the parent:

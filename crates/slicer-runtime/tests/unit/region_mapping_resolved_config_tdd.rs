@@ -348,11 +348,22 @@ fn range_covering_layer_top_z_overrides_region_config_at_object_range_modifier_p
 
     // The modifier volume must have a non-empty cross-section at z = 0.6 for
     // the kernel to mint its sub-region entry.
+    //
+    // Packet 18 (BUG-06): the volume's `config_delta` states the same key this
+    // fixture hand-injects into the scoped Modifier delta below. Production
+    // reaches this state only through `merge_model_scopes`, which ingests the
+    // volume's `config_delta.fields` into `ConfigScope::Modifier`, so the two
+    // always agree there; both sides of `resolved_target_key` now drop
+    // delta-less volumes (`ConfigDelta::carries_overrides`), so an empty volume
+    // delta would filter `mod-A` out of the layer-range resolution input and
+    // the modifier scope could never apply.
     let mut mesh = minimal_mesh();
     mesh.objects[0].modifier_volumes = vec![ModifierVolume::new(
         "mod-A".to_string(),
         modifier_box_mesh(),
-        ConfigDelta::default(),
+        ConfigDelta {
+            fields: HashMap::from([("sparse_infill_density".to_owned(), ConfigValue::Float(0.45))]),
+        },
         0,
         ModifierKind::ParameterModifier,
     )];

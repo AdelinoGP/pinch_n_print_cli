@@ -10,6 +10,7 @@ mod common;
 
 mod blackboard_layer_arena_tdd;
 mod blackboard_support_geometry_slot_tdd;
+mod blackboard_write_phase_tdd;
 mod bridge_detector_tdd;
 mod builtin_producers_tdd;
 mod cancel_flag_tdd;

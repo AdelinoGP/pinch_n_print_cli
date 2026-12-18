@@ -17,7 +17,7 @@ concrete inputs, never seeds.
 | `H-IDS` | `H-IDS` | **Complete for the pure helper.** Allocation sequence, derived representable-parent boundary, namespace/payload/decode/sentinel rules, documented minting assertion observed once deterministically. Runtime and region-map collision obligations are handed to `proptest-openrscad_08_pbt-runtime` and `proptest-openrscad_11_pbt-prepass`. |
 | `H-IR` (anchors) | `H-IR-ANCHORS` | **Extended, identity preserved.** Added the side-table-only missing-anchor witness with a controlled side-table-union mutation that the oracle and validator both reject. |
 | `H-IR` (serde) | `H-IR-SERDE` | **Complete for the selected slice.** Bounded finite Postcard + JSON round trips of entity/travel/side-table/point-bit observations, exact integer `Point2` identity, named legacy-JSON defaults, required-field/null rejections, representation-only Postcard exceptional bits. Not a whole-IR validator. |
-| `H-CONFIG` (interner) | `H-CONFIG-INTERN` | **Complete for the varied axes.** Representation-key equality oracle, hash implication, first-occurrence interner model, idempotence, `config_for_raw` contents, keyed nondefault read. Field families not varied by the generator are listed explicitly in the charter's coverage table. |
+| `H-CONFIG` (interner) | `H-CONFIG-INTERN` | **Complete for the varied axes.** Representation-key equality oracle, hash implication, first-occurrence interner model, idempotence, `config_for_raw` contents, keyed nondefault read. As of generator version 2 (packet `rust-audit-remediation_18_orca-gap-gated`) the declared-roster axis varies every declared field, so no field family is left unvaried; the charter's coverage table states which arm varies each family. |
 | `H-CONFIG` (bounds) | `H-CONFIG-BOUNDS` | **Complete.** Real `ConfigBoundsIndex::check` against an independent all-declarations predicate, inclusive edges, empty intersections, one-sided bounds, first-invalid list index, nonfinite handling, percent-versus-absolute distinction, and four refuted mutants. |
 | `H-CHAINS` | `H-CHAINS` | **Complete.** Complete ordered mixed-radix model, cardinality/product guard before allocation, empty/absent axes, caller value order, duplicate multiplicities, ignored extra keys, five refuted mutants. |
 
@@ -117,7 +117,12 @@ Each family runs mandatory deterministic witnesses on every execution, independe
 - `H-CONFIG-INTERN`: `-0.0` vs `0.0`, two distinct NaN payloads, percent vs absolute
   `FloatOrPercent`, an independently reconstructed equal pair, a nested extension tree of depth
   1 vs 2 (equality, representation and hash), default-seed interning, rank-1 insertion and a
-  keyed nondefault read.
+  keyed nondefault read. Generator version 2 (packet `rust-audit-remediation_18_orca-gap-gated`)
+  adds two deterministic witnesses: a **mutation control** that mutates each name in
+  `ResolvedConfig::FIELD_NAMES` alone on a sequence-cleared default and asserts the result
+  compares unequal to its base with a different `representation_key`, and a **roster-coverage
+  witness** asserting the deterministic arm draws reach `minimum_sparse_infill_area`,
+  `disable_m73` and `printable_height`.
 - `H-CONFIG-BOUNDS`: absent key, present-but-unbounded declaration, one-sided bounds, inclusive
   edges with `next_down`/`next_up` neighbours, a contradictory intersection, empty list, lists
   failing at index 0 and index 2, `Bool`/`String` pass-through, percent max-not-applied versus
@@ -150,7 +155,7 @@ Per-record bounds:
 | `H-COORD` | `max_abs_mm = 25`, `max_abs_units = 250_000` | `max_abs_mm = 100`, `max_abs_units = 1_000_000` |
 | `H-IDS` | `max_allocations = 256`, `max_id_bytes = 64`, `max_footprint_points = 8` | `max_allocations = 4096`, `max_id_bytes = 256`, `max_footprint_points = 32` |
 | `H-IR-SERDE` | `max_entities = 8`, `max_travels = 16`, `max_points = 4`, `max_layers = 4` | `16 / 32 / 8 / 8` |
-| `H-CONFIG-INTERN` | `max_configs = 4`, `max_list_len = 4`, `max_list_depth = 2`, `max_text_bytes = 16`, `max_abs_config_value = 4096` | `8 / 8 / 3 / 32 / 16384` |
+| `H-CONFIG-INTERN` | `max_configs = 4`, `max_list_len = 4`, `max_list_depth = 2`, `max_text_bytes = 16`, `max_abs_config_value = 4096`, `max_declared_mutations = 8` (version 2) | `8 / 8 / 3 / 32 / 16384`, `max_declared_mutations = 16` (version 2) |
 | `H-CONFIG-BOUNDS` | `max_declarations = 4`, `max_list_len = 4`, `max_abs_bound = 1000` | `8 / 8 / 100000` |
 | `H-CHAINS` | `max_semantics = 3`, `max_values_per_semantic = 3`, `max_chains = 64`, `max_text_bytes = 16` | `4 / 4 / 625 / 32` |
 
@@ -187,7 +192,7 @@ registration for these records.
 | `H-IDS` | `proptest_entity_and_modifier_ids` | see table below | 1024 | 0 | `null` (unknown) | `target/evidence/final-extended-H-IDS.log` |
 | `H-CONFIG-BOUNDS` | `proptest_config_scalar_bounds` | see table below | 1024 | 0 | `null` (unknown) | `target/evidence/final-extended-H-CONFIG-BOUNDS.log` |
 | `H-IR-SERDE` | `proptest_ir_serialization_and_defaults` | see table below | 1024 | 0 | `null` (unknown) | `target/evidence/final-extended-H-IR-SERDE.log` |
-| `H-CONFIG-INTERN` | `proptest_config_equality_hash_and_interning` | see table below | 1024 | 0 | `null` (unknown) | `target/evidence/final-extended-H-CONFIG-INTERN.log` |
+| `H-CONFIG-INTERN` | `proptest_config_equality_hash_and_interning` | see table below | 1024 | 0 | `null` (unknown) | `target/evidence/final-extended-H-CONFIG-INTERN.log` (generator version 1 run; version 2 re-measured below) |
 | `H-CHAINS` | `proptest_canonical_chain_product` | see table below | 1024 | 0 | `null` (unknown) | `target/evidence/final-extended-H-CHAINS.log` |
 
 | ID | exact discovered test | libtest wall | verdict |
@@ -197,7 +202,7 @@ registration for these records.
 | `H-IDS` | `proptest_entity_and_modifier_ids` | 0.32s | PASS |
 | `H-CONFIG-BOUNDS` | `proptest_config_scalar_bounds` | 1.42s | PASS |
 | `H-IR-SERDE` | `proptest_ir_serialization_and_defaults` | 6.79s | PASS |
-| `H-CONFIG-INTERN` | `proptest_config_equality_hash_and_interning` | 1.32s | PASS |
+| `H-CONFIG-INTERN` | `proptest_config_equality_hash_and_interning` | 1.32s | PASS (generator version 1 run; version 2 re-measured below) |
 | `H-CHAINS` | `proptest_canonical_chain_product` | 0.36s | PASS |
 
 Every run printed a matching `begin`/`end` controller pair with
@@ -206,6 +211,40 @@ Every run printed a matching `begin`/`end` controller pair with
 extended tier 1024. Shrink completion is reported `null` throughout: proptest 1.11 cannot
 report whether minimization finished, so no retained case is claimed minimal when a shrink
 limit could have hit.
+
+### Packet 18 re-measurement — `H-CONFIG-INTERN` generator version 2 (Windows)
+
+Packet `rust-audit-remediation_18_orca-gap-gated` step 3 widened the generator to the
+declared-field roster (the `ConfigSeed::Declared` arm drawing `max_declared_mutations`
+distinct `ResolvedConfig::FIELD_NAMES` indices per case) and bumped `generator_version` to 2.
+Both tiers were re-executed through the registry lane on the Windows development machine;
+the per-record tables above quote generator version 1 and are kept for provenance. The
+version-2 runs' own `context.json` artifacts record `"generator_version":2`, the new bound,
+and this step's dirty paths:
+
+| Tier | libtest wall | accepted cases | rejected calls | shrink status | verdict | invocation wall | run token |
+|---|---:|---:|---:|---|---|---:|---|
+| routine | 0.06 s | 64 | 0 | `null` (unknown) | PASS | 77 s | `514d6db283e306bcf575b2213c497760` |
+| extended | 1.19 s | 1024 | 0 | `null` (unknown) | PASS | 77 s | `e65cf1e7e8def7bd442830543fd29bd7` |
+
+Both runs printed `"outcome":"passed"`, `"completion_eligible":true`,
+`"call_counts_complete":true` and `"rejected_test_calls":0`, and both censuses reported
+`property_census: lane=core targets=53 status=0` — neither `unregistered_property_test` nor
+`missing_property_execution`. The two runs share one `source_state_digest`
+(`280565177c5f…`) over the final formatted content of this step's five changed files, so the
+recorded evidence matches the committed bytes; an earlier pre-`cargo fmt` measurement round
+(routine 276 s / extended 78 s invocation walls, run tokens `5dc16fd5…` and `875444c1…`)
+passed identically and is superseded by the table above. The invocation wall includes the
+preflight gates and the full-workspace property census on a shared, contended machine; the
+libtest wall is the property itself. The version-2 deterministic witnesses — the mutation
+control over all 77 `ResolvedConfig::FIELD_NAMES` entries and the roster-coverage witness for
+`minimum_sparse_infill_area`, `disable_m73` and `printable_height` — run before sampling on
+every execution and passed in both tiers. Logs: `target/test-output-routine-full.log` and
+`target/test-output-extended-full.log` (the executor's own full output, copied from
+`target/test-output.log` after each run; the file currently holds the extended run), with
+summaries in `target/test-output-routine-summary.log` /
+`target/test-output-extended-summary.log`; run artifacts under
+`target/property-testing/<run-token>/H-CONFIG-INTERN/`.
 
 The combined selections — the packet's `P` command — reported the same per-record counts in
 every tier:
@@ -270,7 +309,10 @@ recorded.
 `--seed 37` replay of all seven records at the routine tier passed with the same accepted-case
 counts. Log: `target/evidence/final-replay-37.log`; the resolved context artifacts record
 `"seed":37`. Seeds are diagnostic artifacts: nothing in the repository encodes a seed as
-regression history.
+regression history. That replay predates `H-CONFIG-INTERN` generator version 2: the retained-seed
+entries that name this record were recorded against version 1, and packet
+`rust-audit-remediation_18_orca-gap-gated` re-ran both tiers at version 2 (see the packet-18
+re-measurement subsection under Execution evidence) rather than reusing the version-1 records.
 
 ## Defect ledger
 
@@ -280,7 +322,7 @@ regression history.
 | `H-IDS` | no production defect | Allocation sequence, derived `P` boundary, namespace/payload/decode and sentinel exclusions held; the minting assertion text was observed for `P+1` and `u64::MAX`. |
 | `H-IR-ANCHORS` | no production defect | The side-table-union mutation was refuted by the oracle and the validator; the existing validator still reads `ordered_entities` alone. |
 | `H-IR-SERDE` | no production defect | All five named JSON defaults, required-field/type/null rejections and finite Postcard/JSON bit preservation held. |
-| `H-CONFIG-INTERN` | no production defect | Bitwise equality agreed with the canonical representation on every pair, hashes agreed for equal values, and interning matched the first-occurrence model. |
+| `H-CONFIG-INTERN` | no production defect | Bitwise equality agreed with the canonical representation on every pair, hashes agreed for equal values, and interning matched the first-occurrence model. Generator version 2 (packet 18) re-confirmed this over the widened declared-roster axis, including the previously omitted `minimum_sparse_infill_area`, `disable_m73` and `printable_height`; the mutation control refutes an eq-always-true or field-omitting implementation deterministically. |
 | `H-CONFIG-BOUNDS` | no production defect | The public API agreed with the all-declarations predicate, including the percent-min-only rule and first-invalid-index reporting. |
 | `H-CHAINS` | no production defect | The helper matched the mixed-radix model exactly, including empty-chain-first, caller value order, duplicate multiplicity and ignored extra keys. |
 
@@ -361,8 +403,11 @@ registered-but-undiscovered test.
 
 - `H-IR-SERDE` certifies a deliberately selected IR slice; it is not a whole-IR validator and
   makes no printable-validity claim.
-- `H-CONFIG-INTERN`'s field-family coverage table names the families the generator does **not**
-  vary; a defect confined to one of those would not be caught by this property alone.
+- `H-CONFIG-INTERN`'s field-family coverage table named the families the generator did **not**
+  vary at generator version 1; a defect confined to one of those would not have been caught by
+  this property alone. Generator version 2 (packet 18) closed that gap: the declared-roster axis
+  varies every declared field, and the mutation control pins each roster mutation against the
+  representation oracle.
 - `H-IDS` certifies the pure helper only. Runtime modifier collision rejection and region-map
   caller behaviour remain obligations of packets `08` and `11`.
 - `H-CONFIG-BOUNDS` is a bounds-only API: absent keys and non-numeric variants pass it by

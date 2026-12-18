@@ -46,7 +46,6 @@ Three ordering facts that are easy to get wrong:
   - `docs/testing/proptest-ir-config-evidence.md`: update the `H-CONFIG-INTERN` rows (coverage summary, generator version, the per-record oracle and shrink tables, the retained-seed table entries that name the record) and record this packet's measured Windows wall time for both tiers.
   - `docs/testing/proptest-rollout-evidence.md`: add `max_declared_mutations` to the `H-CONFIG-INTERN` routine and extended bound columns.
 - Fallout: the registry census fails a record whose `generator_version` disagrees with the charter text and fails a discovered `proptest_*` test with no record, so the record, the charter and the test name land in one step. `docs/testing/properties.md`'s `Contributor handoff` checklist is satisfied in full — independent oracle, non-vacuous witnesses, mutation control, named bound.
-- Verify: `cargo test -p slicer-ir --features property_testing --test property_ir -- --exact proptest_config_equality_hash_and_interning 2>&1 | tee target/test-output.log | tail -5`
 - Verify: `cargo xtask test --summary --properties --property H-CONFIG-INTERN --tier routine`
 - Verify: `cargo xtask test --summary --properties --property H-CONFIG-INTERN --tier extended`
 - Done when: both tiers pass, the census reports neither `unregistered_property_test` nor `missing_property_execution`, and the charter and evidence docs carry this packet's own measurements (never copied from another record).
