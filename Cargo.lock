@@ -4163,6 +4163,7 @@ dependencies = [
  "log",
  "proptest",
  "quick-xml 0.39.2",
+ "serde",
  "serde_json",
  "slicer-ir",
  "slicer-scad",

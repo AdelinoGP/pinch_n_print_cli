@@ -13,6 +13,7 @@ use std::fmt;
 use std::io::{BufReader, Read, Seek};
 use std::path::Path;
 
+use crate::limits::ModelLoadOptions;
 use crate::sidecar::{parse_3mf_sidecar, ParsedSidecar, PartSubtype};
 
 use slicer_ir::{
@@ -43,6 +44,13 @@ pub enum ModelLoadError {
     Io(std::io::Error),
     /// File extension not recognized.
     UnsupportedFormat(String),
+    /// The caller supplied invalid [`ModelLoadOptions`]: a limit was `0` or
+    /// `usize::MAX`, neither of which means "unlimited". Returned before
+    /// format detection, so it is reported even when the path is also wrong.
+    InvalidLoadOptions {
+        /// Human-readable reason naming the offending field.
+        detail: String,
+    },
     /// STL parse error.
     StlParse(String),
     /// OBJ parse error.
@@ -110,6 +118,7 @@ impl fmt::Display for ModelLoadError {
         match self {
             Self::Io(e) => write!(f, "I/O error: {e}"),
             Self::UnsupportedFormat(ext) => write!(f, "unsupported format: {ext}"),
+            Self::InvalidLoadOptions { detail } => write!(f, "invalid load options: {detail}"),
             Self::StlParse(msg) => write!(f, "STL parse error: {msg}"),
             Self::ObjParse(msg) => write!(f, "OBJ parse error: {msg}"),
             Self::ThreeMfParse(msg) => write!(f, "3MF parse error: {msg}"),
@@ -313,10 +322,39 @@ pub fn check_basename_collisions(paths: &[std::path::PathBuf]) -> Result<(), Mod
 /// and with it enabled this returns [`ModelLoadError::ScadOptionsRequired`].
 /// Call `load_scad_model` for explicit SCAD evaluation.
 ///
+/// Delegates to [`load_model_with_options`] with [`ModelLoadOptions::default`].
+///
 /// # Errors
 ///
 /// Returns [`ModelLoadError`] on I/O failure, unsupported format, or parse error.
 pub fn load_model(path: &Path) -> Result<MeshIR, ModelLoadError> {
+    load_model_with_options(path, &ModelLoadOptions::default())
+}
+
+/// Load a model file under explicit [`ModelLoadOptions`], producing a [`MeshIR`].
+///
+/// The limits are validated first — before format detection and before the
+/// file is opened — so a caller who passed nonsense limits is told so even
+/// when the path is also wrong ([`ModelLoadError::InvalidLoadOptions`]).
+/// With default options this is exactly [`load_model`].
+///
+/// Apart from the options check the behaviour is identical to [`load_model`]:
+/// format detection by extension, geometry parsing, vertex deduplication, and
+/// bounding-box computation.
+///
+/// # Errors
+///
+/// Returns [`ModelLoadError`] on invalid options, I/O failure, unsupported
+/// format, or parse error.
+pub fn load_model_with_options(
+    path: &Path,
+    options: &ModelLoadOptions,
+) -> Result<MeshIR, ModelLoadError> {
+    if let Some(detail) = options.limits.first_violation() {
+        return Err(ModelLoadError::InvalidLoadOptions {
+            detail: detail.to_string(),
+        });
+    }
     let format = detect_format(path)?;
     // Refuse SCAD before opening the file: detection is not evaluation, and a
     // path that does not exist must still produce the feature-appropriate SCAD

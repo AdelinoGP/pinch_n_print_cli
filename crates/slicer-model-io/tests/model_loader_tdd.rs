@@ -4,8 +4,11 @@ use std::io::Write;
 use std::path::PathBuf;
 use tempfile::NamedTempFile;
 
-use slicer_ir::{PaintSemantic, PaintValue};
-use slicer_model_io::loader::{detect_format, load_model, ModelFormat, ModelLoadError};
+use slicer_ir::{BoundingBox3, PaintSemantic, PaintValue, Point3};
+use slicer_model_io::loader::{
+    detect_format, load_model, load_model_with_options, ModelFormat, ModelLoadError,
+};
+use slicer_model_io::{ModelLoadLimits, ModelLoadOptions};
 
 // ---------------------------------------------------------------------------
 // Helper: generate a minimal binary STL cube (12 triangles, 8 unique vertices)
@@ -1654,4 +1657,148 @@ fn same_path_repeated_is_not_a_collision() {
     std::fs::write(&a, b"a").expect("write a");
     slicer_model_io::check_basename_collisions(&[a.clone(), a])
         .expect("the same path repeated must not be reported as a collision");
+}
+
+// ---------------------------------------------------------------------------
+// Packet 07 step 5: ModelLoadLimits / ModelLoadOptions / load_model_with_options
+// ---------------------------------------------------------------------------
+
+/// AC-N6: invalid limits are rejected with `ModelLoadError::InvalidLoadOptions`
+/// whose display names the offending field and says the value is not
+/// "unlimited" — and this happens BEFORE format detection, so a `.nope` path
+/// still reports the options failure rather than the format error.
+#[test]
+fn invalid_load_options_are_rejected() {
+    let nope = PathBuf::from("/nonexistent/model.nope");
+    let cube = binary_stl_cube_file();
+
+    let cases: [(&str, ModelLoadLimits); 4] = [
+        (
+            "max_3mf_member_bytes",
+            ModelLoadLimits {
+                max_3mf_member_bytes: 0,
+                ..Default::default()
+            },
+        ),
+        (
+            "max_3mf_member_bytes",
+            ModelLoadLimits {
+                max_3mf_member_bytes: usize::MAX,
+                ..Default::default()
+            },
+        ),
+        (
+            "max_3mf_total_bytes",
+            ModelLoadLimits {
+                max_3mf_total_bytes: 0,
+                ..Default::default()
+            },
+        ),
+        (
+            "max_3mf_total_bytes",
+            ModelLoadLimits {
+                max_3mf_total_bytes: usize::MAX,
+                ..Default::default()
+            },
+        ),
+    ];
+
+    for (field, limits) in cases {
+        let options = ModelLoadOptions { limits };
+        // A real cube path and an unknown-extension path both report the
+        // options failure: the limits are validated before format detection
+        // and before the file is opened.
+        for path in [cube.path().to_path_buf(), nope.clone()] {
+            let err = load_model_with_options(&path, &options).unwrap_err();
+            assert!(
+                matches!(err, ModelLoadError::InvalidLoadOptions { .. }),
+                "{field} on {path:?}: expected InvalidLoadOptions, got {err:?}"
+            );
+            let msg = err.to_string();
+            assert!(
+                msg.contains(field),
+                "{field}: display must name the offending field, got: {msg}"
+            );
+            assert!(
+                msg.contains("unlimited"),
+                "{field}: display must say the value is not 'unlimited', got: {msg}"
+            );
+        }
+    }
+
+    // Negative control: with VALID (default) options the same `.nope` path
+    // reaches format detection and reports the unsupported extension — the
+    // options check precedes detection but does not mask its errors.
+    let err = load_model_with_options(&nope, &ModelLoadOptions::default()).unwrap_err();
+    assert!(
+        matches!(err, ModelLoadError::UnsupportedFormat(_)),
+        "valid options must still reach format detection, got {err:?}"
+    );
+}
+
+/// AC-N9: `load_model` (default limits) produces byte-identical MeshIR for the
+/// three cube fixtures — same object count, vertex counts, index tables,
+/// build_volume and per-object world_z_extent — and is exactly
+/// `load_model_with_options` with default options (the delegation pin).
+///
+/// The expected index tables are pinned literals: the 3MF table is the XML
+/// document order, and the STL/OBJ tables are the loaders' deterministic
+/// first-seen dedup order, so any loader change that reorders them fails here.
+#[test]
+fn load_model_with_default_limits_preserves_cube_fixture_mesh_ir() {
+    let stl_obj_table: &[u32] = &[
+        0, 1, 2, 0, 3, 1, 4, 5, 6, 4, 6, 7, 0, 4, 7, 0, 7, 3, 2, 1, 6, 2, 6, 5, 0, 2, 5, 0, 5, 4,
+        3, 7, 6, 3, 6, 1,
+    ];
+    let threemf_table: &[u32] = &[
+        0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5, 0, 1, 5, 0, 5, 4,
+        3, 7, 6, 3, 6, 2,
+    ];
+    let cases: [(&str, NamedTempFile, &[u32]); 3] = [
+        ("stl", binary_stl_cube_file(), stl_obj_table),
+        ("obj", obj_cube_file(), stl_obj_table),
+        ("3mf", threemf_cube_file(), threemf_table),
+    ];
+
+    for (label, f, expected_indices) in cases {
+        let via_entry =
+            load_model(f.path()).unwrap_or_else(|e| panic!("{label}: load_model failed: {e}"));
+        let via_options = load_model_with_options(f.path(), &ModelLoadOptions::default())
+            .unwrap_or_else(|e| panic!("{label}: load_model_with_options failed: {e}"));
+        assert_eq!(
+            via_entry, via_options,
+            "{label}: load_model must equal load_model_with_options with default options"
+        );
+
+        assert_eq!(via_entry.objects.len(), 1, "{label}: object count");
+        let obj = &via_entry.objects[0];
+        assert_eq!(obj.mesh.vertices.len(), 8, "{label}: vertex count");
+        assert_eq!(obj.mesh.indices.len(), 36, "{label}: index count");
+        assert_eq!(
+            obj.mesh.indices.as_slice(),
+            expected_indices,
+            "{label}: index table must be unchanged"
+        );
+        assert_eq!(
+            via_entry.build_volume,
+            BoundingBox3 {
+                min: Point3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                max: Point3 {
+                    x: 1.0,
+                    y: 1.0,
+                    z: 1.0,
+                },
+            },
+            "{label}: build_volume must be unchanged"
+        );
+        assert_eq!(
+            obj.world_z_extent,
+            Some((0.0, 1.0)),
+            "{label}: world_z_extent must be unchanged"
+        );
+    }
 }
