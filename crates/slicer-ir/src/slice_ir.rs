@@ -2475,11 +2475,15 @@ pub struct SupportGeometryKey {
     pub variant_chain: Vec<(String, PaintValue)>,
 }
 
-/// Source-region identity for `SupportAnalysisIR::family_assignments`.
+/// Source-region identity for `SupportAnalysisIR::family_assignments` and for
+/// region lookup: `SlicedRegion::{source_key, matches_source_key}` and
+/// `SliceIR::{find_region, find_region_mut}`.
 ///
 /// The per-region family assignment must distinguish regions that differ only
 /// by ordered `variant_chain`, so the chain is part of the key. Deliberately
-/// carries no layer coordinate: family assignment is layer-invariant.
+/// carries no layer coordinate: family assignment is layer-invariant. Lookup
+/// compares all three fields exactly and order-sensitively — an empty chain is
+/// an identity, never a wildcard — and never decodes a namespace id.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct SupportSourceKey {
     /// Object the source region belongs to.
@@ -2885,6 +2889,26 @@ impl SlicedRegion {
             .copied()
             .unwrap_or(self.bridge_orientation_deg)
     }
+
+    /// The region's full source identity as a [`SupportSourceKey`]:
+    /// `object_id`, `region_id` and the ordered `variant_chain`.
+    pub fn source_key(&self) -> SupportSourceKey {
+        SupportSourceKey {
+            object_id: self.object_id.clone(),
+            region_id: self.region_id,
+            variant_chain: self.variant_chain.clone(),
+        }
+    }
+
+    /// Exact, order-sensitive match against a full source identity: all three
+    /// fields must be equal. An empty chain is an identity, never a wildcard,
+    /// and no namespace id is ever decoded — a minted modifier or paint-variant
+    /// id matches only itself.
+    pub fn matches_source_key(&self, key: &SupportSourceKey) -> bool {
+        self.object_id == key.object_id
+            && self.region_id == key.region_id
+            && self.variant_chain == key.variant_chain
+    }
 }
 
 /// Slice IR
@@ -2912,6 +2936,23 @@ impl Default for SliceIR {
 }
 
 impl SliceIR {
+    /// Resolve a region by its full source identity — `object_id`, `region_id`
+    /// and ordered `variant_chain` compared exactly via
+    /// [`SlicedRegion::matches_source_key`]. An empty chain is an identity,
+    /// never a wildcard; no namespace id is decoded during lookup.
+    pub fn find_region(&self, key: &SupportSourceKey) -> Option<&SlicedRegion> {
+        self.regions
+            .iter()
+            .find(|region| region.matches_source_key(key))
+    }
+
+    /// Mutable form of [`SliceIR::find_region`].
+    pub fn find_region_mut(&mut self, key: &SupportSourceKey) -> Option<&mut SlicedRegion> {
+        self.regions
+            .iter_mut()
+            .find(|region| region.matches_source_key(key))
+    }
+
     /// Effective reference footprint of `object_id` on this layer.
     ///
     /// Canonical `PrintObject::detect_surfaces_type` and

@@ -11,11 +11,18 @@
 //!     `factors` / point-count length rule under the same convention.
 //!   - AC-N2: `layer_index::renumber_rows_for_insert` owns the synthetic-insert
 //!     shift (row indices and entity `region_key`s) and refuses to wrap `u32`.
+//!   - AC-6 (slicer-ir half): `SliceIR::{find_region, find_region_mut}` and
+//!     `SlicedRegion::{source_key, matches_source_key}` own the full-source
+//!     (object_id, region_id, ordered variant_chain) region identity.
+//!   - AC-N5: lookup never decodes a namespace id — a minted modifier or
+//!     paint-variant id matches only itself, never its recovered base.
 
+use slicer_ir::region_id::{paint_variant_base_region_id, paint_variant_region_id};
 use slicer_ir::{
-    renumber_rows_for_insert, EntitySpeedProfile, ExtrusionPath3D, ExtrusionRole,
-    LayerCollectionIR, LayerRowIndexError, ParallelVecLengthMismatch, Point3, PrintEntity,
-    RegionKey, SupportPlanSkeleton,
+    modifier_base_region_id, modifier_sub_region_id, renumber_rows_for_insert, EntitySpeedProfile,
+    ExPolygon, ExtrusionPath3D, ExtrusionRole, LayerCollectionIR, LayerRowIndexError, PaintValue,
+    ParallelVecLengthMismatch, Point2, Point3, Polygon, PrintEntity, RegionKey, SliceIR,
+    SlicedRegion, SupportPlanSkeleton, SupportSourceKey,
 };
 
 fn point(z: f32) -> Point3 {
@@ -176,4 +183,143 @@ fn renumber_rows_for_insert_rejects_u32_max() {
             .collect::<Vec<_>>(),
         vec![0, 2, 3]
     );
+}
+
+// ── AC-6(i) / AC-N5 (packet 11, step 4): full-source region lookup ──
+
+fn square(x: i64, y: i64, size: i64) -> ExPolygon {
+    ExPolygon {
+        contour: Polygon {
+            points: vec![
+                Point2 { x, y },
+                Point2 { x: x + size, y },
+                Point2 {
+                    x: x + size,
+                    y: y + size,
+                },
+                Point2 { x, y: y + size },
+            ],
+        },
+        holes: Vec::new(),
+    }
+}
+
+fn chain(value: &str) -> Vec<(String, PaintValue)> {
+    vec![("seam".to_string(), PaintValue::Custom(value.to_string()))]
+}
+
+fn source_key(
+    object_id: &str,
+    region_id: u64,
+    variant_chain: Vec<(String, PaintValue)>,
+) -> SupportSourceKey {
+    SupportSourceKey {
+        object_id: object_id.to_string(),
+        region_id,
+        variant_chain,
+    }
+}
+
+fn region(
+    object_id: &str,
+    region_id: u64,
+    variant_chain: Vec<(String, PaintValue)>,
+    polygons: Vec<ExPolygon>,
+) -> SlicedRegion {
+    SlicedRegion {
+        object_id: object_id.to_string(),
+        region_id,
+        variant_chain,
+        polygons,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn find_region_mut_matches_the_full_source_identity() {
+    // Two regions share (object_id, region_id) and differ only by chain.
+    let polygons_a = vec![square(0, 0, 10)];
+    let polygons_b = vec![square(100, 100, 10)];
+    let mut slice = SliceIR {
+        regions: vec![
+            region("object-a", 7, chain("a"), polygons_a.clone()),
+            region("object-a", 7, chain("b"), polygons_b.clone()),
+        ],
+        ..Default::default()
+    };
+    let key_a = source_key("object-a", 7, chain("a"));
+    let key_b = source_key("object-a", 7, chain("b"));
+
+    // Each key mutates the chain-matching region only.
+    slice
+        .find_region_mut(&key_a)
+        .expect("chain-a key matches region a")
+        .is_bridge = true;
+    slice
+        .find_region_mut(&key_b)
+        .expect("chain-b key matches region b")
+        .top_shell_index = Some(2);
+
+    // Reads through find_region see each region's own state, and
+    // clone_region_polys-equivalent reads return each region's own polygons.
+    let region_a = slice.find_region(&key_a).expect("region a readable");
+    let region_b = slice.find_region(&key_b).expect("region b readable");
+    assert!(region_a.is_bridge);
+    assert_eq!(region_a.top_shell_index, None);
+    assert!(!region_b.is_bridge);
+    assert_eq!(region_b.top_shell_index, Some(2));
+    assert_eq!(region_a.polygons, polygons_a);
+    assert_eq!(region_b.polygons, polygons_b);
+
+    // source_key round-trips the full identity.
+    assert_eq!(region_a.source_key(), key_a);
+    assert_eq!(region_b.source_key(), key_b);
+
+    // An empty chain is an exact identity, never a wildcard: the chain-less
+    // key matches neither chain-differing region.
+    let empty_key = source_key("object-a", 7, Vec::new());
+    assert!(slice.find_region(&empty_key).is_none());
+    assert!(slice.find_region_mut(&empty_key).is_none());
+}
+
+#[test]
+fn find_region_mut_never_decodes_a_namespace_id() {
+    // Modifier namespace: the minted sub-region id matches only itself; the
+    // recovered base id must not decode to it.
+    let footprint = vec![square(0, 0, 10)];
+    let sub_id = modifier_sub_region_id(7, "object-a", &footprint);
+    let base_id = modifier_base_region_id(sub_id).expect("minted id is in the modifier namespace");
+    assert_ne!(sub_id, base_id);
+    let mut slice = SliceIR {
+        regions: vec![region("object-a", sub_id, Vec::new(), footprint)],
+        ..Default::default()
+    };
+    assert!(slice
+        .find_region_mut(&source_key("object-a", sub_id, Vec::new()))
+        .is_some());
+    assert!(slice
+        .find_region_mut(&source_key("object-a", base_id, Vec::new()))
+        .is_none());
+
+    // Paint-variant namespace: the same rule for the strided painted id — the
+    // exact id matches, its recovered base does not.
+    let mint_chain = chain("a");
+    let painted_id = paint_variant_region_id(7, &mint_chain);
+    let paint_base = paint_variant_base_region_id(painted_id).expect("painted id is unmarked");
+    assert_ne!(painted_id, paint_base);
+    let mut painted_slice = SliceIR {
+        regions: vec![region(
+            "object-a",
+            painted_id,
+            mint_chain.clone(),
+            vec![square(0, 0, 10)],
+        )],
+        ..Default::default()
+    };
+    assert!(painted_slice
+        .find_region_mut(&source_key("object-a", painted_id, mint_chain.clone()))
+        .is_some());
+    assert!(painted_slice
+        .find_region_mut(&source_key("object-a", paint_base, mint_chain.clone()))
+        .is_none());
 }

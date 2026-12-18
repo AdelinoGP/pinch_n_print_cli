@@ -191,6 +191,7 @@ pub use slice_ir::{
     SupportPlanRoleRegion,
     SupportPlanSkeleton,
     SupportRole,
+    SupportSourceKey,
     SupportType,
     // Surface classification types
     SurfaceClassificationIR,
