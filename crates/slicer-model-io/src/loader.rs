@@ -18,8 +18,8 @@ use crate::sidecar::{parse_3mf_sidecar, ParsedSidecar, PartSubtype};
 
 use slicer_ir::{
     BoundingBox3, ConfigDelta, ConfigValue, FacetPaintData, IndexedTriangleSet, MeshIR,
-    ModifierKind, ModifierVolume, ObjectConfig, ObjectId, ObjectMesh, PaintLayer, PaintSemantic,
-    PaintStroke, PaintValue, Point3, Transform3d,
+    MeshValidationError, ModifierKind, ModifierVolume, ObjectConfig, ObjectId, ObjectMesh,
+    PaintLayer, PaintSemantic, PaintStroke, PaintValue, Point3, Transform3d,
 };
 
 /// Detected model file format.
@@ -57,6 +57,12 @@ pub enum ModelLoadError {
     ObjParse(String),
     /// 3MF parse error.
     ThreeMfParse(String),
+    /// A loader-produced mesh failed `slicer_ir::validate_mesh`. The inner
+    /// error crosses the crate boundary unchanged: downstream consumers match
+    /// the exact `MeshValidationError` variant, so this wrapper never rewrites,
+    /// reorders, or summarises it. The load is rejected whole — the offending
+    /// face is never filtered out (see `checked_mesh`).
+    Mesh(MeshValidationError),
     /// DUPLICATE_INPUT_BASENAME — two distinct model inputs in one job share a
     /// file name. Object ids are derived from the basename, so these inputs would
     /// mint colliding ids. Rename or stage one of the files apart.
@@ -122,6 +128,7 @@ impl fmt::Display for ModelLoadError {
             Self::StlParse(msg) => write!(f, "STL parse error: {msg}"),
             Self::ObjParse(msg) => write!(f, "OBJ parse error: {msg}"),
             Self::ThreeMfParse(msg) => write!(f, "3MF parse error: {msg}"),
+            Self::Mesh(e) => write!(f, "mesh validation error: {e}"),
             Self::DuplicateInputBasename {
                 basename,
                 first,
@@ -181,6 +188,7 @@ impl fmt::Display for ModelLoadError {
 impl std::error::Error for ModelLoadError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::Mesh(e) => Some(e),
             #[cfg(feature = "scad")]
             Self::ScadEvaluation(e) => Some(e),
             _ => None,
@@ -645,7 +653,7 @@ fn load_stl(reader: &mut (impl Read + Seek)) -> Result<IndexedTriangleSet, Model
         }
     }
 
-    Ok(IndexedTriangleSet { vertices, indices })
+    checked_mesh(IndexedTriangleSet { vertices, indices })
 }
 
 /// Checked `base + index` for merging two index tables.
@@ -657,6 +665,20 @@ fn load_stl(reader: &mut (impl Read + Seek)) -> Result<IndexedTriangleSet, Model
 /// each caller maps it to its own format's parse error.
 fn checked_vertex_offset(base: u32, index: u32) -> Option<u32> {
     base.checked_add(index)
+}
+
+/// Validate a loader-produced mesh at the one seam where parsed bytes become
+/// an [`IndexedTriangleSet`], rejecting the whole load on failure.
+///
+/// A caller must never filter the offending face instead of rejecting:
+/// [`FacetPaintData`] layers are positionally aligned with facets and
+/// [`resolve_object`] back-pads paint semantics by component facet count, so
+/// dropping a face would silently misalign every paint value that follows it.
+/// Takes ownership so no large mesh is cloned; the set is validated in place
+/// through [`IndexedTriangleSet::validate`] and handed back unchanged.
+fn checked_mesh(set: IndexedTriangleSet) -> Result<IndexedTriangleSet, ModelLoadError> {
+    set.validate().map_err(ModelLoadError::Mesh)?;
+    Ok(set)
 }
 
 // ---------------------------------------------------------------------------
@@ -705,7 +727,7 @@ fn load_obj(path: &Path) -> Result<IndexedTriangleSet, ModelLoadError> {
         return Err(ModelLoadError::ObjParse("no geometry found".into()));
     }
 
-    Ok(IndexedTriangleSet { vertices, indices })
+    checked_mesh(IndexedTriangleSet { vertices, indices })
 }
 
 // ---------------------------------------------------------------------------
@@ -1355,7 +1377,34 @@ fn load_3mf(reader: &mut (impl Read + Seek)) -> Result<Vec<ThreeMfPart>, ModelLo
         sub_models.insert(name.clone(), read_result);
     }
 
-    parse_3mf_model_xml(&xml_bytes, &sidecar, &sub_models)
+    // Every part mesh — and every modifier volume mesh, so a modifier cannot
+    // smuggle an invalid table past the gate — goes through the validator
+    // before the parts leave the loader. ThreeMfPart is a positional tuple
+    // alias, so it is destructured and rebuilt in the same order.
+    let parts = parse_3mf_model_xml(&xml_bytes, &sidecar, &sub_models)?;
+    let mut checked_parts: Vec<ThreeMfPart> = Vec::with_capacity(parts.len());
+    for (mesh, paint, modifiers, metadata) in parts {
+        let mesh = checked_mesh(mesh)?;
+        let mut checked_modifiers: Vec<ModifierVolume> = Vec::with_capacity(modifiers.len());
+        for modifier in modifiers {
+            let ModifierVolume {
+                id,
+                mesh,
+                config_delta,
+                priority,
+                kind,
+            } = modifier;
+            checked_modifiers.push(ModifierVolume {
+                id,
+                mesh: checked_mesh(mesh)?,
+                config_delta,
+                priority,
+                kind,
+            });
+        }
+        checked_parts.push((mesh, paint, checked_modifiers, metadata));
+    }
+    Ok(checked_parts)
 }
 
 /// Read ALL project-level configuration from a 3MF's
@@ -4003,6 +4052,103 @@ mod tests {
         assert_eq!(checked_vertex_offset(u32::MAX - 1, 5), None);
         assert_eq!(checked_vertex_offset(u32::MAX - 5, 5), Some(u32::MAX));
         assert_eq!(checked_vertex_offset(0, 0), Some(0));
+    }
+
+    /// AC-7 / AC-N3 (packet 07 step 7), loader seam: a 7-index set must reach
+    /// the caller as `ModelLoadError::Mesh(IndexCountNotTriangleMultiple {
+    /// len: 7 })` — the loader neither drops the trailing partial triple nor
+    /// filters the offending face. `load_model` itself can never produce this
+    /// error for OBJ input (tobj `GPU_LOAD_OPTIONS` triangulates), so this unit
+    /// test is the seam that pins it.
+    #[test]
+    fn checked_mesh_rejects_a_trailing_partial_triangle() {
+        let set = IndexedTriangleSet {
+            vertices: vec![
+                Point3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                Point3 {
+                    x: 1.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                Point3 {
+                    x: 0.0,
+                    y: 1.0,
+                    z: 0.0,
+                },
+            ],
+            indices: vec![0, 1, 2, 0, 1, 2, 0],
+        };
+        let err = checked_mesh(set).expect_err("7 indices must not pass the loader gate");
+        assert!(
+            matches!(
+                err,
+                ModelLoadError::Mesh(MeshValidationError::IndexCountNotTriangleMultiple { len: 7 })
+            ),
+            "expected Mesh(IndexCountNotTriangleMultiple {{ len: 7 }}), got {err:?}"
+        );
+    }
+
+    /// Packet 02 AC-N3 regression guard, re-pinned at the parse seam after
+    /// packet 07 step 7 made `load_model` reject out-of-range index tables at
+    /// `checked_mesh`: the shared paint-stroke decoder must still skip the
+    /// stroke decode for a facet whose vertex ordinal is outside the table (no
+    /// unchecked `mc.vertices[7]` panic) while the facet keeps the per-facet
+    /// value its attribute parsing produced. That behaviour is only observable
+    /// before the validator gate, so it is pinned here on
+    /// `parse_3mf_model_xml` directly; the load-level rejection of the same
+    /// fixture is pinned by
+    /// `load_3mf_painted_triangle_out_of_range_vertex_does_not_panic` in
+    /// `tests/model_loader_tdd.rs`.
+    #[test]
+    fn parse_3mf_painted_out_of_range_triangle_keeps_facet_value() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="1" type="model">
+      <mesh>
+        <vertices>
+          <vertex x="0" y="0" z="0" />
+          <vertex x="1" y="0" z="0" />
+          <vertex x="1" y="1" z="0" />
+          <vertex x="0" y="1" z="0" />
+        </vertices>
+        <triangles>
+          <triangle v1="7" v2="1" v3="2" paint_supports="441" />
+        </triangles>
+      </mesh>
+    </object>
+  </resources>
+  <build>
+    <item objectid="1" />
+  </build>
+</model>"#;
+        let sidecar = ParsedSidecar {
+            objects: HashMap::new(),
+            plate_metadata: std::collections::BTreeMap::new(),
+        };
+        let parts = parse_3mf_model_xml(xml.as_bytes(), &sidecar, &HashMap::new())
+            .expect("parsing an out-of-range painted triangle must not panic");
+        let (_, paint, _, _) = &parts[0];
+        let paint = paint.as_ref().expect("paint data must be present");
+        let layer = paint
+            .layers
+            .iter()
+            .find(|l| l.semantic == PaintSemantic::SupportEnforcer)
+            .expect("SupportEnforcer layer must be present");
+        assert_eq!(
+            layer.facet_values[0],
+            Some(PaintValue::Flag(true)),
+            "the out-of-range facet keeps its per-facet support value"
+        );
+        assert!(
+            layer.strokes.is_empty(),
+            "an out-of-range triangle decodes no stroke, got {:?}",
+            layer.strokes
+        );
     }
 }
 

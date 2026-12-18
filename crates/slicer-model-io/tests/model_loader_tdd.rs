@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use tempfile::NamedTempFile;
 
-use slicer_ir::{BoundingBox3, PaintSemantic, PaintValue, Point3};
+use slicer_ir::{BoundingBox3, MeshValidationError, PaintSemantic, PaintValue, Point3};
 use slicer_model_io::loader::{
     detect_format, load_model, load_model_with_options, ModelFormat, ModelLoadError,
 };
@@ -295,6 +295,140 @@ fn threemf_submodel_file(triangle_xml: &str) -> NamedTempFile {
     f.write_all(&buf).unwrap();
     f.flush().unwrap();
     f
+}
+
+// ---------------------------------------------------------------------------
+// Hostile-fixture helpers (packet 07, step 7: the validator gate)
+// ---------------------------------------------------------------------------
+
+/// Binary STL whose single triangle carries a NaN y coordinate on its third
+/// vertex. stl_io parses the NaN bit pattern without complaint, so only the
+/// mesh validator can reject it.
+fn binary_stl_nan_vertex_file() -> NamedTempFile {
+    let mut f = tempfile::Builder::new().suffix(".stl").tempfile().unwrap();
+    // 80-byte header
+    f.write_all(&[0u8; 80]).unwrap();
+    // triangle count: 1
+    f.write_all(&1u32.to_le_bytes()).unwrap();
+    // normal (unused, 3 floats)
+    for _ in 0..3 {
+        f.write_all(&0.0f32.to_le_bytes()).unwrap();
+    }
+    // vertices: (0,0,0), (1,0,0), (0,NaN,0)
+    for v in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, f32::NAN, 0.0]] {
+        for c in v {
+            f.write_all(&c.to_le_bytes()).unwrap();
+        }
+    }
+    // attribute byte count
+    f.write_all(&0u16.to_le_bytes()).unwrap();
+    f.flush().unwrap();
+    f
+}
+
+/// OBJ whose third vertex is NaN and is referenced by the only face. tobj's
+/// `single_index` mode emits only face-referenced vertices, so an unreferenced
+/// NaN vertex would be dropped and the load would succeed — the face reference
+/// is load-bearing.
+fn obj_nan_vertex_file() -> NamedTempFile {
+    let mut f = tempfile::Builder::new().suffix(".obj").tempfile().unwrap();
+    write!(
+        f,
+        r#"v 0.0 0.0 0.0
+v 1.0 0.0 0.0
+v NaN 0.0 0.0
+f 1 2 3
+"#
+    )
+    .unwrap();
+    f.flush().unwrap();
+    f
+}
+
+/// AC-7 (packet 07 step 7): a 3MF `<triangle>` naming a vertex ordinal past
+/// its object's vertex table must fail the load as
+/// `Mesh(IndexOutOfRange)`, not load silently with a bomb index sitting in the
+/// table. Red-first evidence: HEAD loaded this exact fixture as `Ok(1)`.
+#[test]
+fn load_model_rejects_a_3mf_triangle_outside_its_object_vertex_table() {
+    let f = threemf_custom_paint_file(
+        r#"<vertex x="0" y="0" z="0" />
+          <vertex x="1" y="0" z="0" />
+          <vertex x="1" y="1" z="0" />
+          <vertex x="0" y="1" z="0" />"#,
+        r#"<triangle v1="0" v2="1" v3="7" />"#,
+    );
+    let err = load_model(f.path())
+        .expect_err("vertex ordinal 7 against a 4-vertex table must be rejected");
+    match &err {
+        ModelLoadError::Mesh(inner) => {
+            assert!(
+                matches!(
+                    inner,
+                    MeshValidationError::IndexOutOfRange {
+                        triangle: 0,
+                        index: 7,
+                        vertex_count: 4
+                    }
+                ),
+                "expected IndexOutOfRange {{ triangle: 0, index: 7, vertex_count: 4 }}, got {inner:?}"
+            );
+            assert!(
+                err.to_string().contains(&inner.to_string()),
+                "ModelLoadError::Mesh display must delegate to the inner error: {err}"
+            );
+        }
+        other => panic!("expected ModelLoadError::Mesh, got {other:?}"),
+    }
+}
+
+/// AC-7 (packet 07 step 7): an STL carrying a NaN vertex must fail the load as
+/// `Mesh(NonFiniteVertex)` naming the vertex ordinal. stl_io parses the NaN
+/// bit pattern without complaint, so only the validator gate can reject it.
+/// Red-first evidence: HEAD loaded this exact fixture as `Ok(1)` with the NaN
+/// vertex at ordinal 2 in the deduped table.
+#[test]
+fn load_model_rejects_an_stl_with_a_nan_vertex() {
+    let f = binary_stl_nan_vertex_file();
+    let err = load_model(f.path()).expect_err("a NaN vertex must be rejected");
+    match &err {
+        ModelLoadError::Mesh(inner) => {
+            assert!(
+                matches!(inner, MeshValidationError::NonFiniteVertex { index: 2 }),
+                "expected NonFiniteVertex {{ index: 2 }}, got {inner:?}"
+            );
+            assert!(
+                err.to_string().contains(&inner.to_string()),
+                "ModelLoadError::Mesh display must delegate to the inner error: {err}"
+            );
+        }
+        other => panic!("expected ModelLoadError::Mesh, got {other:?}"),
+    }
+}
+
+/// AC-7 (packet 07 step 7): an OBJ whose face references a `v NaN 0 0` vertex
+/// must fail the load as `Mesh(NonFiniteVertex)`. The face reference is
+/// load-bearing: tobj's `single_index` mode emits only face-referenced
+/// vertices, so an unreferenced NaN vertex would be dropped and the load would
+/// succeed. Red-first evidence: HEAD loaded this exact fixture as `Ok(1)` with
+/// the NaN vertex at ordinal 2.
+#[test]
+fn load_model_rejects_an_obj_whose_face_references_a_nan_vertex() {
+    let f = obj_nan_vertex_file();
+    let err = load_model(f.path()).expect_err("a face-referenced NaN vertex must be rejected");
+    match &err {
+        ModelLoadError::Mesh(inner) => {
+            assert!(
+                matches!(inner, MeshValidationError::NonFiniteVertex { index: 2 }),
+                "expected NonFiniteVertex {{ index: 2 }}, got {inner:?}"
+            );
+            assert!(
+                err.to_string().contains(&inner.to_string()),
+                "ModelLoadError::Mesh display must delegate to the inner error: {err}"
+            );
+        }
+        other => panic!("expected ModelLoadError::Mesh, got {other:?}"),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -788,15 +922,20 @@ fn load_3mf_subdivided_only_paint_keeps_material_strokes() {
     }
 }
 
-/// AC-N3 (packet 02): a painted triangle naming a vertex outside the table
-/// must not panic the main path. `paint_supports="441"` is a root split into
-/// two state-1 leaves (subdivided, dominant state 1 = enforcer), so the main
-/// path used to index `mc.vertices[7]` unchecked and panic; the shared decoder
-/// now skips the stroke decode while the facet keeps the `Some(Flag(true))`
-/// its attribute parsing produced. The same object XML reached through a
-/// `p:path` sub-model reference must return the same layer set, and an
-/// unpainted out-of-range triangle loads exactly as before (mesh-index
-/// validation stays out of scope).
+/// Packet 02 AC-N3 regression guard, updated for packet 07 step 7: a painted
+/// triangle naming a vertex outside the table must not panic. `paint_supports="441"`
+/// is a root split into two state-1 leaves (subdivided, dominant state 1 =
+/// enforcer), and the main path used to index `mc.vertices[7]` unchecked and
+/// panic; the shared decoder still skips the stroke decode (pinned at the parse
+/// seam by `loader::tests::parse_3mf_painted_out_of_range_triangle_keeps_facet_value`
+/// in `src/loader.rs`). What changed in packet 07: AC-7 makes `load_model`
+/// reject any 3MF whose triangle references a vertex ordinal outside its
+/// object's vertex list with `ModelLoadError::Mesh(IndexOutOfRange)`, so these
+/// fixtures no longer load at all — on the inline path, the `p:path` sub-model
+/// path, and the unpainted control alike. The no-panic property is preserved
+/// and strengthened: a regression to unchecked vertex indexing in the decoder
+/// would panic during parsing, before the typed error could be returned, and
+/// fail this test.
 #[test]
 fn load_3mf_painted_triangle_out_of_range_vertex_does_not_panic() {
     let vertices_xml = r#"          <vertex x="0" y="0" z="0" />
@@ -805,53 +944,39 @@ fn load_3mf_painted_triangle_out_of_range_vertex_does_not_panic() {
           <vertex x="0" y="1" z="0" />"#;
     let painted_triangle = r#"          <triangle v1="7" v2="1" v3="2" paint_supports="441" />"#;
 
+    // Every leg must return the same typed rejection — and must not panic on
+    // the way there (a panic would unwind through `expect_err` and fail here).
+    let assert_rejected = |path: &std::path::Path, leg: &str| {
+        let err = load_model(path).expect_err(&format!("{leg} must be rejected, not loaded"));
+        match &err {
+            ModelLoadError::Mesh(MeshValidationError::IndexOutOfRange {
+                triangle: 0,
+                index: 7,
+                vertex_count: 4,
+            }) => {}
+            other => panic!(
+                "{leg}: expected Mesh(IndexOutOfRange {{ triangle: 0, index: 7, vertex_count: 4 }}), got {other:?}"
+            ),
+        }
+    };
+
     // Main path: the object XML inline in 3D/3dmodel.model.
     let f = threemf_custom_paint_file(vertices_xml, painted_triangle);
-    let main_ir = load_model(f.path()).expect("out-of-range painted triangle must not panic");
-    let main_paint = main_ir.objects[0]
-        .paint_data
-        .as_ref()
-        .expect("paint_data must be Some");
+    assert_rejected(f.path(), "main path");
 
-    // Sub-model path: the same object XML via a p:path reference.
+    // Sub-model path: the same object XML via a p:path reference — the gate
+    // covers the sub-model leg too.
     let g = threemf_submodel_file(painted_triangle);
-    let sub_ir = load_model(g.path()).expect("sub-model leg must load too");
-    let sub_paint = sub_ir.objects[0]
-        .paint_data
-        .as_ref()
-        .expect("paint_data must be Some on the sub-model leg");
+    assert_rejected(g.path(), "sub-model path");
 
-    // Both paths decode through one helper, so the layer sets are identical.
-    assert_eq!(
-        main_paint.layers, sub_paint.layers,
-        "main path and p:path sub-model path must return the same FacetPaintData layer set"
-    );
-
-    // The facet keeps the per-facet value its attribute parsing produced and
-    // decodes no stroke (the vertex bound skips the decode).
-    let layer = main_paint
-        .layers
-        .iter()
-        .find(|l| l.semantic == PaintSemantic::SupportEnforcer)
-        .expect("SupportEnforcer layer must be present");
-    assert_eq!(
-        layer.facet_values[0],
-        Some(PaintValue::Flag(true)),
-        "the out-of-range facet keeps its per-facet support value"
-    );
-    assert!(
-        layer.strokes.is_empty(),
-        "an out-of-range triangle decodes no stroke, got {:?}",
-        layer.strokes
-    );
-
-    // Unpainted control: the same out-of-range indices with no paint load
-    // exactly as before — no mesh-index validation is added.
+    // Unpainted control: the same out-of-range indices with no paint are
+    // rejected identically. Packet 07 removed the old "loads exactly as
+    // before" contract; the loader rejects, it never filters.
     let h = threemf_custom_paint_file(
         vertices_xml,
         r#"          <triangle v1="7" v2="1" v3="2" />"#,
     );
-    load_model(h.path()).expect("unpainted out-of-range triangle loads as before");
+    assert_rejected(h.path(), "unpainted control");
 }
 
 // NOTE (packet 89, Step 6): two retired-benchy load tests that previously sat
