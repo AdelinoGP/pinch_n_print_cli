@@ -932,7 +932,7 @@ Registry record: `id = "H-CONFIG-INTERN"`, `package = "slicer-ir"`, `target_kind
 `production_symbol = "slicer_ir::RegionMapIR::intern_config"`,
 `production_path = "crates/slicer-ir/src/slice_ir.rs"`,
 `features = ["slicer-ir/property_testing"]`, `requires_host_algos = false`,
-`requires_scad = false`, `generator_version = 1`,
+`requires_scad = false`, `generator_version = 2`,
 `charter = "docs/testing/properties.md#h-config-intern"`.
 
 ### Stable property ID
@@ -972,7 +972,7 @@ Unequal hashes are **never** required for unequal values, and no digest is persi
 
 ### Domain
 
-Two clearly labelled input modes per generated item:
+Three clearly labelled input modes per generated item:
 
 1. **Finite compatible owner fixtures** built from `ResolvedConfig::default()` with explicit
    positive `layer_height`, `initial_layer_print_height` and `line_width`, plus a varied
@@ -983,6 +983,17 @@ Two clearly labelled input modes per generated item:
 2. **Raw representation-contract fixtures** with signed zeros, infinities and distinct/same NaN
    payloads in `layer_height`/`outer_wall_speed`/`arachne_min_feature_size`. These exercise
    Eq/Hash/serde mechanics only and are never claimed to be valid configs.
+3. **Declared-roster fixtures** (`ConfigSeed::Declared { arm }`, added in generator version 2):
+   a fresh `ResolvedConfig::default()` whose `printable_area` and `fill_authored_coloring`
+   sequences are cleared (the charter's total-list budget rule, which the default's
+   eight-element bed already exceeds), then `max_declared_mutations` distinct roster indices —
+   drawn deterministically from the case's `arm` byte by a seeded partial Fisher-Yates over
+   `ResolvedConfig::FIELD_NAMES`, no `rand` — each applied in order through the same
+   `mutate`-style change the roster test uses (`apply_cli_key` for the CLI-bound declarations,
+   a direct field assignment for the four non-CLI ones and the `extensions` bucket). This axis
+   puts every declared field — including the previously omitted `minimum_sparse_infill_area`,
+   `disable_m73` and `printable_height` — into the varied set, so a newly declared field cannot
+   be omitted from `==`/`Hash` without a red property.
 
 `0 < max_abs_config_value ≤ 2^24` (4096 routine / 16384 extended) is checked before narrowing
 into the f32-backed fields; positive/cross-field compatible subsets are chosen explicitly
@@ -990,29 +1001,44 @@ rather than inferred from that magnitude bound. `max_list_len` (4 / 8) bounds th
 generated list elements across one config's extension trees (the extension shape is clamped to
 `breadth^depth` nodes plus the two sequence lengths), and `max_list_depth` (2 / 3) bounds
 nesting, so a per-node branching bound cannot hide exponential allocation.
+`max_declared_mutations` (8 routine / 16 extended) bounds how many distinct roster fields one
+declared-roster fixture mutates; the roster mutations add at most three list elements
+(`printable_area` two, `fill_authored_coloring` one), inside the routine `max_list_len` of 4.
 
 ### Strategy
 
-`ConfigSeed::{Finite, Raw, Repeat, Scalar, Holder}` with structural tags. `Repeat` rebuilds the
-previous configuration from its canonical Postcard bytes, so equal pairs come from an
-independent construction path rather than `clone == clone`; unequal pairs arise from real
+`ConfigSeed::{Finite, Raw, Repeat, Scalar, Holder, Declared}` with structural tags. `Repeat`
+rebuilds the previous configuration from its canonical Postcard bytes, so equal pairs come from
+an independent construction path rather than `clone == clone`; unequal pairs arise from real
 field/value/variant/length changes across the finite and raw arms; `Scalar`/`Holder` push
-bounded `ScalarConfigDomain` values through the real `ResolvedConfig::apply_cli_key` seam.
-Mandatory deterministic witnesses run before sampling: `-0.0` vs `0.0`, two distinct NaN
-payloads, percent vs absolute `FloatOrPercent`, an independently reconstructed equal pair
-(equality and hash agree), `ConfigId(0)` for the default seed, rank-1 insertion + idempotence
-for a nondefault config, and a real keyed plan reading the nondefault config.
+bounded `ScalarConfigDomain` values through the real `ResolvedConfig::apply_cli_key` seam;
+`Declared` (generator version 2) applies `max_declared_mutations` distinct declared-roster
+mutations to a sequence-cleared default, indexing `ResolvedConfig::FIELD_NAMES` by a
+deterministic seeded draw from the case's `arm` byte. The `property_oracles::mode_locked`
+vector grew from `[0, 1, 2, 3, 4, 5]` to `[0, 1, 2, 3, 4, 5, 6]` — existing modes keep their
+indices and behaviour (`5` stays the non-finite fallback arm), but the mode distribution
+changes, which is why `generator_version` bumped to 2 and the retained-seed table records the
+new version. Mandatory deterministic witnesses run before sampling: `-0.0` vs `0.0`, two
+distinct NaN payloads, percent vs absolute `FloatOrPercent`, an independently reconstructed
+equal pair (equality and hash agree), `ConfigId(0)` for the default seed, rank-1 insertion +
+idempotence for a nondefault config, a real keyed plan reading the nondefault config, the
+mutation control (below), and a roster-coverage witness asserting that the deterministic arm
+draws reach `minimum_sparse_infill_area`, `disable_m73` and `printable_height`.
 
 ### Oracle
 
 `property_oracles::{representation_key, struct_eq, hash_of, pool_model, with_*}`.
 `representation_key` is the canonical Postcard encoding of the whole `ResolvedConfig`, used as
-an equality oracle **independent of the handwritten Eq/Hash**. Its premise — that Postcard
+an equality oracle **independent of the declaration-generated Eq/Hash**. Its premise — that Postcard
 preserves scalar float bits and ordered `BTreeMap` content on these structures — is validated
 first, on deliberate signed-zero / NaN-payload / option / list / extension counterexamples, by
 `ir_config_oracle_counterexamples`. `pool_model` computes first-occurrence ranks over those
 keys, seeded with the serialized default. `hash_of` uses `DefaultHasher`, a within-run
-observation, never a persisted digest.
+observation, never a persisted digest. Generator version 2 adds a **mutation control**: for
+every name in `ResolvedConfig::FIELD_NAMES`, a sequence-cleared default mutated in exactly that
+one field must compare unequal to its base and produce a different `representation_key`, so an
+implementation that returns `true` from `eq` regardless of fields — or that omits a declared
+field from `==`/`Hash` — fails the property deterministically, before any sampling.
 
 ### Field-family coverage (reviewed against the live declaration)
 
@@ -1027,12 +1053,16 @@ The generated axes are a deliberate subset, not an exhaustive roster. Dispositio
 | `Vec<f64>` / `Vec<String>` | `printable_area`, `fill_authored_coloring` | varied length and content | `config_map_parity_tests` |
 | `BTreeMap` extensions | `extensions` | varied depth/breadth/content | `config_map_parity_tests::resolution_extension_reaches_the_config_map_and_participates_in_eq`, `filament_max_volumetric_speed_tests::extension_value_participates_in_equality_and_hash` |
 | `u32` / `String` | `wall_loops`, `top_fill_holder` | varied through `apply_cli_key` | `resolved_config_defaults_tdd` |
-| `bool` and enumerated plain fields | `support_enabled`, `wall_generator`, `infill_type`, `support_type` | **not varied here** | read by the handwritten `PartialEq`; covered structurally, not by this property |
-| serialization-only `carrier` field | `flat_bridge_closing_join` | **not varied here** | it exists only to keep the Postcard field order; `flat_bridge_closing_join_is_a_serialization_only_carrier` pins that it is absent from `to_config_map`/`typed_field_keys` and still round-trips |
-| remaining `f32`/`u32`/`Option` support, machine-limit and MMU keys | `support_*`, `machine_max_*`, `mmu_*` | **not varied here** | `machine_limit_config_tests`, `config_map_parity_tests` |
+| `bool` and enumerated plain fields | `support_enabled`, `wall_generator`, `infill_type`, `support_type` | varied by the declared-roster axis (version 2) | `resolved_config_field_roster_participates_in_equality_and_hash` in `resolved_config_eq_hash_cover_tdd` iterates the whole roster |
+| serialization-only `carrier` field | `flat_bridge_closing_join` | varied by the declared-roster axis (version 2) | it exists only to keep the Postcard field order; `flat_bridge_closing_join_is_a_serialization_only_carrier` pins that it is absent from `to_config_map`/`typed_field_keys` and still round-trips |
+| remaining `f32`/`u32`/`Option` support, machine-limit and MMU keys | `support_*`, `machine_max_*`, `mmu_*` | varied by the declared-roster axis (version 2) | `machine_limit_config_tests`, `config_map_parity_tests` |
 
-A defect confined to a field family listed as "not varied here" would not be caught by this
-property; the property's claim is scoped to the varied axes plus the representation contract.
+Every declared field is now varied by at least one arm — the structural arms above plus the
+declared-roster axis, which walks `ResolvedConfig::FIELD_NAMES` — so no field family is
+"not varied here" as of generator version 2. The roster axis mutates one field at a time from
+a sequence-cleared default, which keeps each mutation inside the total-list budget; the
+structural arms keep their deeper extension-tree shapes. The mutation control in the oracle
+section pins that each roster mutation actually moves equality and the representation key.
 
 ### Tolerance
 
@@ -1055,8 +1085,9 @@ asserted in `ir_config_oracle_counterexamples`.
 Both tiers, `in_process`, `timeout_ms = 0`, chacha, `cases = 64 / 1024`,
 `max_default_size_range = 32 / 256`, `max_shrink_iters = 64 / 256`, rejection budgets `0`.
 Bounds `max_configs = 4 → 8`, `max_list_len = 4 → 8`, `max_list_depth = 2 → 3`,
-`max_text_bytes = 16 → 32`, `max_abs_config_value = 4096 → 16384`. Measured on Windows; see
-`docs/testing/proptest-ir-config-evidence.md`.
+`max_text_bytes = 16 → 32`, `max_abs_config_value = 4096 → 16384`,
+`max_declared_mutations = 8 → 16` (declared-roster axis, generator version 2). Measured on
+Windows; see `docs/testing/proptest-ir-config-evidence.md`.
 
 ### Failure record
 

@@ -401,6 +401,15 @@ struct RuntimeResolvedScopes {
     extruder_configs: std::collections::BTreeMap<u32, ResolvedConfig>,
     object_layer_configs: Vec<ResolvedObjectLayerConfig>,
     expansion_context: ExpansionContext,
+    /// Packet 18 (BUG-06): the number of `resolve_scope_stack` calls actually
+    /// performed through the two scope-resolution memos (seed context and
+    /// expansion context), summed — a diagnostic that makes the
+    /// contributable-composition bound observable. No threshold constant and
+    /// no warning: `run.rs` has no channel to carry one, and surfacing it in
+    /// production would be a new finding and a user decision (step-6 plan).
+    /// Read by the AC-6 test `resolve_runtime_scopes_resolution_count_is_independent_of_delta_less_modifiers`.
+    #[allow(dead_code)]
+    resolved_target_count: usize,
 }
 
 /// The tool index an object-level `extruder` names, when it names one.
@@ -462,6 +471,101 @@ fn paint_references_multiple_tools(mesh: &slicer_ir::MeshIR) -> bool {
     tools.len() >= 2
 }
 
+/// Correctness key for the scope-resolution memo (packet 18, BUG-06): one
+/// field per `ResolutionTarget` field this call varies.
+///
+/// Do NOT key the memo on `resolved_target_key`: that encoder takes no
+/// `extruder_index` and excludes `layer_top_z`, so `ResolutionTarget::default()`
+/// and every `ResolutionTarget { extruder_index: Some(e), ..Default::default() }`
+/// encode to the same key and all `topology.extruder_count` extruder lookups
+/// would return `default_config` — the ADR-0075 tier collapses. `MemoKey` is a
+/// correctness key, not the publication key: `target_configs` / `tool_configs` /
+/// `extruder_configs` keep their `resolved_target_key` strings because the
+/// enumeration loop always passes `extruder_index: None` and lets
+/// `resolve_scope_stack` derive the extruder from `filament_map`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct MemoKey {
+    object_id: String,
+    /// Order-sensitive: modifier deltas apply in ascending priority order.
+    modifier_ids: Vec<String>,
+    /// Normalized sort-then-dedup exactly as `resolve_scope_stack` does.
+    paint_semantics: Vec<String>,
+    tool_index: Option<u32>,
+    extruder_index: Option<u32>,
+    /// `f64` is neither `Eq` nor `Hash`, and `layer_top_z` selects layer-range
+    /// deltas, so it rides as bits and cannot be dropped.
+    layer_top_z_bits: Option<u64>,
+}
+
+fn memo_key(target: &ResolutionTarget) -> MemoKey {
+    let mut paint_semantics = target.paint_semantics.clone();
+    paint_semantics.sort();
+    paint_semantics.dedup();
+    MemoKey {
+        object_id: target.object_id.clone(),
+        modifier_ids: target.modifier_ids.clone(),
+        paint_semantics,
+        tool_index: target.tool_index,
+        extruder_index: target.extruder_index,
+        layer_top_z_bits: target.layer_top_z.map(f64::to_bits),
+    }
+}
+
+/// One memoized resolver per expansion context (packet 18, BUG-06).
+///
+/// `resolve_scope_stack` is pure for fixed `(registry, scoped, expansion)`, so
+/// a cache hit and a recomputation are indistinguishable; the memo makes each
+/// distinct target cost exactly one resolution and counts the calls actually
+/// performed. `resolve_runtime_scopes` constructs two instances — one over
+/// `seed_context`, one over `expansion_context` — and must never merge them:
+/// the same `MemoKey`s recur against both contexts, and a shared cache would
+/// hand the final pass the seeded configs and defeat the Phase-B expansion
+/// `build_expansion_context` exists to seed.
+struct ScopeResolutionMemo<'a> {
+    registry: &'a slicer_config::ConfigSchemaRegistry,
+    scoped: &'a slicer_config::ScopedConfig,
+    expansion: &'a slicer_config::ExpansionContext,
+    cache: std::collections::HashMap<MemoKey, ResolvedConfig>,
+    /// The number of `resolve_scope_stack` calls actually performed.
+    resolutions: usize,
+}
+
+impl<'a> ScopeResolutionMemo<'a> {
+    fn new(
+        registry: &'a slicer_config::ConfigSchemaRegistry,
+        scoped: &'a slicer_config::ScopedConfig,
+        expansion: &'a slicer_config::ExpansionContext,
+    ) -> Self {
+        Self {
+            registry,
+            scoped,
+            expansion,
+            cache: std::collections::HashMap::new(),
+            resolutions: 0,
+        }
+    }
+
+    /// Resolve `target`, performing at most one `resolve_scope_stack` call per
+    /// distinct `MemoKey`; `resolutions` counts the calls actually performed.
+    /// The error mapping is byte-identical to the direct call sites.
+    fn resolve(&mut self, target: &ResolutionTarget) -> Result<&ResolvedConfig, SliceRunError> {
+        match self.cache.entry(memo_key(target)) {
+            std::collections::hash_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let config =
+                    resolve_scope_stack(self.registry, self.scoped, target, self.expansion)
+                        .map_err(|error| {
+                            SliceRunError::config_resolution(format!(
+                                "config resolution failed: {error}"
+                            ))
+                        })?;
+                self.resolutions += 1;
+                Ok(entry.insert(config))
+            }
+        }
+    }
+}
+
 fn resolve_runtime_scopes(
     registry: &slicer_config::ConfigSchemaRegistry,
     scoped: &ScopedConfig,
@@ -516,15 +620,12 @@ fn resolve_runtime_scopes(
     })?;
 
     let seed_context = seed_expansion_context(registry, scoped)?;
-    let preliminary_default = resolve_scope_stack(
-        registry,
-        scoped,
-        &ResolutionTarget::default(),
-        &seed_context,
-    )
-    .map_err(|error| {
-        SliceRunError::config_resolution(format!("config resolution failed: {error}"))
-    })?;
+    // Packet 18 (BUG-06): one memo per expansion context, never one shared
+    // map — the same MemoKeys recur against seed_context here and
+    // expansion_context in the final pass, and a shared cache would hand the
+    // final pass the seeded configs.
+    let mut seed_memo = ScopeResolutionMemo::new(registry, scoped, &seed_context);
+    let preliminary_default = seed_memo.resolve(&ResolutionTarget::default())?.clone();
     // Pass 1: every tool and extruder resolved against the *seeded* context,
     // whose base maps are empty. Those configs supply the absolute base values
     // (`nozzle_diameter` per extruder, geometry per tool) that Pass 2 expands
@@ -535,12 +636,7 @@ fn resolve_runtime_scopes(
             tool_index: Some(tool_index),
             ..ResolutionTarget::default()
         };
-        preliminary_tools.insert(
-            tool_index,
-            resolve_scope_stack(registry, scoped, &target, &seed_context).map_err(|error| {
-                SliceRunError::config_resolution(format!("config resolution failed: {error}"))
-            })?,
-        );
+        preliminary_tools.insert(tool_index, seed_memo.resolve(&target)?.clone());
     }
     let mut preliminary_extruders = BTreeMap::new();
     for extruder_index in 0..topology.extruder_count {
@@ -548,18 +644,14 @@ fn resolve_runtime_scopes(
             extruder_index: Some(extruder_index),
             ..ResolutionTarget::default()
         };
-        preliminary_extruders.insert(
-            extruder_index,
-            resolve_scope_stack(registry, scoped, &target, &seed_context).map_err(|error| {
-                SliceRunError::config_resolution(format!("config resolution failed: {error}"))
-            })?,
-        );
+        preliminary_extruders.insert(extruder_index, seed_memo.resolve(&target)?.clone());
     }
     let expansion_context = build_expansion_context(
         &preliminary_default,
         &preliminary_tools,
         &preliminary_extruders,
     )?;
+    let mut memo = ScopeResolutionMemo::new(registry, scoped, &expansion_context);
 
     // Resolve every modifier once before composing target subsets. Parameter
     // modifiers are resolved again below as applicable target combinations;
@@ -568,28 +660,21 @@ fn resolve_runtime_scopes(
     // and bounds contract. No resolved config escapes if any modifier fails.
     for object in &mesh.objects {
         for modifier in &object.modifier_volumes {
+            // Packet 18 (BUG-06): a volume with no keys has none to admit,
+            // type or bound, so the pass restricts to deltas that carry keys.
+            if !modifier.config_delta.carries_overrides() {
+                continue;
+            }
             let target = ResolutionTarget {
                 object_id: object.id.clone(),
                 modifier_ids: vec![modifier.id.clone()],
                 ..ResolutionTarget::default()
             };
-            resolve_scope_stack(registry, scoped, &target, &expansion_context).map_err(
-                |error| {
-                    SliceRunError::config_resolution(format!("config resolution failed: {error}"))
-                },
-            )?;
+            memo.resolve(&target)?;
         }
     }
 
-    let default_config = resolve_scope_stack(
-        registry,
-        scoped,
-        &ResolutionTarget::default(),
-        &expansion_context,
-    )
-    .map_err(|error| {
-        SliceRunError::config_resolution(format!("config resolution failed: {error}"))
-    })?;
+    let default_config = memo.resolve(&ResolutionTarget::default())?.clone();
 
     let mut tool_configs = BTreeMap::new();
     for tool_index in 0..topology.tool_count {
@@ -597,14 +682,7 @@ fn resolve_runtime_scopes(
             tool_index: Some(tool_index),
             ..ResolutionTarget::default()
         };
-        tool_configs.insert(
-            tool_index,
-            resolve_scope_stack(registry, scoped, &target, &expansion_context).map_err(
-                |error| {
-                    SliceRunError::config_resolution(format!("config resolution failed: {error}"))
-                },
-            )?,
-        );
+        tool_configs.insert(tool_index, memo.resolve(&target)?.clone());
     }
     let mut extruder_configs = BTreeMap::new();
     for extruder_index in 0..topology.extruder_count {
@@ -612,14 +690,7 @@ fn resolve_runtime_scopes(
             extruder_index: Some(extruder_index),
             ..ResolutionTarget::default()
         };
-        extruder_configs.insert(
-            extruder_index,
-            resolve_scope_stack(registry, scoped, &target, &expansion_context).map_err(
-                |error| {
-                    SliceRunError::config_resolution(format!("config resolution failed: {error}"))
-                },
-            )?,
-        );
+        extruder_configs.insert(extruder_index, memo.resolve(&target)?.clone());
     }
 
     let mut target_configs = BTreeMap::new();
@@ -634,6 +705,13 @@ fn resolve_runtime_scopes(
                     ModifierKind::SupportEnforcer | ModifierKind::SupportBlocker
                 )
             })
+            // Packet 18, BUG-06: a volume whose delta states no key cannot
+            // change a resolved config, so it contributes no target key — the
+            // map is keyed by contributable composition, not authored volume
+            // count. The consumer side applies the same predicate in
+            // `slicer_core::algos::region_mapping::ordered_modifier_ids`, so
+            // both sides of `resolved_target_key` drop the same volumes.
+            .filter(|(_, modifier)| modifier.config_delta.carries_overrides())
             .map(|(index, modifier)| {
                 (
                     modifier.priority,
@@ -666,12 +744,7 @@ fn resolve_runtime_scopes(
                         // so the cached target key keeps its tool-index shape.
                         extruder_index: None,
                     };
-                    let config = resolve_scope_stack(registry, scoped, &target, &expansion_context)
-                        .map_err(|error| {
-                            SliceRunError::config_resolution(format!(
-                                "config resolution failed: {error}"
-                            ))
-                        })?;
+                    let config = memo.resolve(&target)?.clone();
                     target_configs.insert(
                         resolved_target_key(&object.id, &modifiers, &paints, tool_index),
                         config,
@@ -739,6 +812,9 @@ fn resolve_runtime_scopes(
             .unwrap_or(usize::MAX)
     });
 
+    // Packet 18 (BUG-06): sum the two memos' performed resolutions before the
+    // contexts move into the result (the memos borrow them).
+    let resolved_target_count = seed_memo.resolutions + memo.resolutions;
     Ok(RuntimeResolvedScopes {
         topology,
         default_config,
@@ -747,6 +823,7 @@ fn resolve_runtime_scopes(
         extruder_configs,
         object_layer_configs,
         expansion_context,
+        resolved_target_count,
     })
 }
 
@@ -2385,6 +2462,8 @@ fn run_slice_shared(
         extruder_configs: per_extruder_configs_map,
         object_layer_configs,
         expansion_context,
+        // Packet 18 (BUG-06): diagnostic only — no threshold or warning channel.
+        resolved_target_count: _,
     } = resolve_runtime_scopes(&registry, &scoped_config, mesh_ir.as_ref())?;
     validate_support_layer_heights(&resolved_configs_map)
         .map_err(|e| SliceRunError::config_resolution(format!("{e}")))?;
@@ -3426,6 +3505,8 @@ pub fn prepare_prepass_context(
         extruder_configs: per_extruder_configs_map,
         object_layer_configs,
         expansion_context,
+        // Packet 18 (BUG-06): diagnostic only — no threshold or warning channel.
+        resolved_target_count: _,
     } = resolve_runtime_scopes(&registry, &scoped_config, mesh_ir.as_ref())?;
     let module_config_source = typed_module_config_source(&config_source, &typed_global_config);
     let expanded_global_source =
@@ -3822,6 +3903,336 @@ mod tests {
                 .len(),
             1,
             "model ingestion must not manufacture defaults"
+        );
+    }
+
+    /// AC-5/AC-N3 fixture builder (packet 18, BUG-06): one object, one tool,
+    /// no paint data, `n` delta-less `ParameterModifier` volumes. Written once
+    /// here and reused by the AC-6 resolution-count test in step 6.
+    fn mesh_with_delta_less_modifiers(n: usize) -> slicer_ir::MeshIR {
+        let modifier_volumes = (0..n)
+            .map(|index| {
+                slicer_ir::ModifierVolume::new(
+                    format!("mod-{index}"),
+                    slicer_ir::IndexedTriangleSet::default(),
+                    slicer_ir::ConfigDelta::default(),
+                    0,
+                    slicer_ir::ModifierKind::ParameterModifier,
+                )
+            })
+            .collect();
+        slicer_ir::MeshIR {
+            objects: vec![slicer_ir::ObjectMesh {
+                id: "object".into(),
+                modifier_volumes,
+                world_z_extent: Some((0.0, 1.0)),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    /// Ingest a fixture mesh and resolve its runtime scopes — the same
+    /// merge-then-resolve path `run_slice` takes. Shared with step 6.
+    fn resolve_fixture(
+        registry: &slicer_config::ConfigSchemaRegistry,
+        mesh: &slicer_ir::MeshIR,
+    ) -> super::RuntimeResolvedScopes {
+        let mut scoped = global_nozzle(Some(0.4));
+        super::merge_model_scopes(registry, &mut scoped, mesh)
+            .expect("fixture ingestion must succeed");
+        super::resolve_runtime_scopes(registry, &scoped, mesh)
+            .expect("fixture resolution must succeed")
+    }
+
+    /// AC-5 (packet 18, BUG-06): the resolved-target map is keyed by
+    /// contributable composition, not by authored volume count. A modifier
+    /// whose `config_delta` states no key cannot change a resolved config
+    /// ([`slicer_ir::ConfigDelta::carries_overrides`]), so enumerating a
+    /// target for every subset that includes it stored `2^n` configs that all
+    /// resolve identically. One object, one tool, no paint data: the map must
+    /// hold exactly three keys — the object key, the `\0resolved-target:` key
+    /// for tool 0, and the `\0resolved-tool:0` key — for any delta-less
+    /// modifier count.
+    #[test]
+    fn resolve_runtime_scopes_drops_delta_less_modifier_combinations() {
+        let expected_tool_target =
+            slicer_config::resolution::resolved_target_key("object", &[], &[], Some(0));
+        for n in [4_usize, 8, 12] {
+            let resolved = resolve_fixture(
+                &nozzle_registry(Some("0.4")),
+                &mesh_with_delta_less_modifiers(n),
+            );
+            let keys: Vec<&String> = resolved.target_configs.keys().collect();
+            assert_eq!(
+                keys.len(),
+                3,
+                "n = {n}: delta-less modifiers must not multiply the target map; got {} keys {keys:?}",
+                keys.len()
+            );
+            assert!(
+                keys.iter().any(|key| key.as_str() == "object"),
+                "n = {n}: the object key must be present; got {keys:?}"
+            );
+            assert!(
+                keys.iter().any(|key| **key == expected_tool_target),
+                "n = {n}: the tool-0 resolved-target key must be present; got {keys:?}"
+            );
+            assert!(
+                keys.iter().any(|key| key.as_str() == "\0resolved-tool:0"),
+                "n = {n}: the tool-prefix key must be present; got {keys:?}"
+            );
+        }
+    }
+
+    /// Registry fixture for the AC-N3 carrying modifier: declares
+    /// `nozzle_diameter` and `minimum_sparse_infill_area`. Undeclared keys are
+    /// warn-then-dropped at ingestion (`ConfigIngestor::prepare_entry`) and
+    /// denied by `apply_delta`'s admission gate, so the key the carrying
+    /// modifier states must be declared here or the fixture cannot exercise
+    /// the filter at all.
+    fn modifier_carry_registry() -> slicer_config::ConfigSchemaRegistry {
+        use slicer_config::{HostChannels, ModuleDeclaration};
+        use slicer_ir::config_schema::{ConfigFieldEntry, ConfigSchema};
+
+        let mut schema = ConfigSchema::default();
+        for (key, default) in [
+            ("nozzle_diameter", "0.4"),
+            ("minimum_sparse_infill_area", "15"),
+        ] {
+            schema.entries.insert(
+                key.to_owned(),
+                ConfigFieldEntry {
+                    field_type: "float".to_owned(),
+                    default: Some(default.to_owned()),
+                    ..ConfigFieldEntry::default()
+                },
+            );
+        }
+        slicer_config::assemble_registry(
+            &[ModuleDeclaration {
+                module_id: "dev.pinch.test.modifier-carry".to_owned(),
+                schema,
+                ..ModuleDeclaration::default()
+            }],
+            &HostChannels::from_parts(Vec::new(), Vec::new(), Vec::new()),
+        )
+        .expect("modifier-carry fixture registry must be valid")
+        .registry
+    }
+
+    /// AC-N3 (packet 18, BUG-06): a modifier whose delta carries keys is never
+    /// filtered, and only a delta-less modifier is key-free. One object, one
+    /// tool, no paint data: eleven delta-less `ParameterModifier` volumes, one
+    /// delta-less `NegativePart` volume, and one `ParameterModifier` whose
+    /// `config_delta` states `minimum_sparse_infill_area = 0.0` must produce
+    /// exactly five keys — two modifier subsets (empty, {carrying}) × two tool
+    /// columns (tool-less, tool 0), plus the tool-prefix key — and the key
+    /// built from the carrying modifier must resolve its delta.
+    ///
+    /// AC-N3 fixture (packet 18, BUG-06): one object, one tool, no paint data,
+    /// eleven delta-less `ParameterModifier` volumes, one delta-less
+    /// `NegativePart` volume, and one `ParameterModifier` whose `config_delta`
+    /// states `minimum_sparse_infill_area = 0.0`. Shared with the AC-6
+    /// resolution-count test; the `SupportEnforcer` variant is built by the
+    /// AC-N3 test itself.
+    fn ac_n3_five_key_mesh() -> slicer_ir::MeshIR {
+        let mut modifier_volumes: Vec<slicer_ir::ModifierVolume> = (0..11)
+            .map(|index| {
+                slicer_ir::ModifierVolume::new(
+                    format!("delta-less-{index}"),
+                    slicer_ir::IndexedTriangleSet::default(),
+                    slicer_ir::ConfigDelta::default(),
+                    0,
+                    slicer_ir::ModifierKind::ParameterModifier,
+                )
+            })
+            .collect();
+        modifier_volumes.push(slicer_ir::ModifierVolume::new(
+            "negative-part".into(),
+            slicer_ir::IndexedTriangleSet::default(),
+            slicer_ir::ConfigDelta::default(),
+            0,
+            slicer_ir::ModifierKind::NegativePart,
+        ));
+        modifier_volumes.push(slicer_ir::ModifierVolume::new(
+            "carrying".into(),
+            slicer_ir::IndexedTriangleSet::default(),
+            slicer_ir::ConfigDelta {
+                fields: HashMap::from([(
+                    "minimum_sparse_infill_area".to_owned(),
+                    ConfigValue::Float(0.0),
+                )]),
+            },
+            0,
+            slicer_ir::ModifierKind::ParameterModifier,
+        ));
+        slicer_ir::MeshIR {
+            objects: vec![slicer_ir::ObjectMesh {
+                id: "object".into(),
+                modifier_volumes,
+                world_z_extent: Some((0.0, 1.0)),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    /// The delta-less `NegativePart` stays in the fixture: its explicit
+    /// no-key assertion and the `SupportEnforcer` paint-axis assertion (the
+    /// nine-key extension of this same test) are asserted below, in step 6,
+    /// which owns the memo and the resolution count.
+    #[test]
+    fn resolve_runtime_scopes_keeps_delta_carrying_modifier_targets() {
+        let mesh = ac_n3_five_key_mesh();
+        let resolved = resolve_fixture(&modifier_carry_registry(), &mesh);
+        let carrying = vec!["carrying".to_owned()];
+        let no_modifiers: Vec<String> = Vec::new();
+        let expected_keys: std::collections::BTreeSet<String> = [
+            slicer_config::resolution::resolved_target_key("object", &no_modifiers, &[], None),
+            slicer_config::resolution::resolved_target_key("object", &no_modifiers, &[], Some(0)),
+            slicer_config::resolution::resolved_target_key("object", &carrying, &[], None),
+            slicer_config::resolution::resolved_target_key("object", &carrying, &[], Some(0)),
+            "\0resolved-tool:0".to_owned(),
+        ]
+        .into_iter()
+        .collect();
+        let actual_keys: std::collections::BTreeSet<String> =
+            resolved.target_configs.keys().cloned().collect();
+        assert_eq!(
+            actual_keys, expected_keys,
+            "eleven delta-less parameter modifiers and one delta-less NegativePart must contribute no key; only the carrying modifier's two subsets x two tool columns plus the tool-prefix key remain"
+        );
+
+        for tool_index in [None, Some(0)] {
+            let key = slicer_config::resolution::resolved_target_key(
+                "object",
+                &carrying,
+                &[],
+                tool_index,
+            );
+            let config = resolved
+                .target_configs
+                .get(&key)
+                .expect("the carrying modifier's target must be precomputed");
+            assert_eq!(
+                config.minimum_sparse_infill_area, 0.0,
+                "the key built from the carrying modifier must resolve its delta (tool column {tool_index:?})"
+            );
+        }
+
+        // (iii) Step 6 (packet 18, BUG-06): a SupportEnforcer is dropped from
+        // `modifiers` by kind, so its id reaches no key's modifier segment,
+        // but it still inserts "support_enforcer" into paint_semantics, which
+        // ordered_subsets enumerates: two modifier subsets x two paint subsets
+        // x two tool columns, plus the tool-prefix key = nine keys.
+        let mut enforcer_mesh = ac_n3_five_key_mesh();
+        enforcer_mesh.objects[0]
+            .modifier_volumes
+            .push(slicer_ir::ModifierVolume::new(
+                "enforcer".into(),
+                slicer_ir::IndexedTriangleSet::default(),
+                slicer_ir::ConfigDelta::default(),
+                0,
+                slicer_ir::ModifierKind::SupportEnforcer,
+            ));
+        let enforcer_resolved = resolve_fixture(&modifier_carry_registry(), &enforcer_mesh);
+        let enforcer_paint = vec!["support_enforcer".to_owned()];
+        let no_paints: Vec<String> = Vec::new();
+        let mut expected_nine: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
+        for modifiers in [&no_modifiers, &carrying] {
+            for paints in [&no_paints, &enforcer_paint] {
+                for tool_index in [None, Some(0)] {
+                    expected_nine.insert(slicer_config::resolution::resolved_target_key(
+                        "object", modifiers, paints, tool_index,
+                    ));
+                }
+            }
+        }
+        expected_nine.insert("\0resolved-tool:0".to_owned());
+        let actual_nine: std::collections::BTreeSet<String> =
+            enforcer_resolved.target_configs.keys().cloned().collect();
+        assert_eq!(
+            actual_nine, expected_nine,
+            "a SupportEnforcer contributes its paint axis but no modifier segment: two modifier subsets x two paint subsets x two tool columns plus the tool-prefix key = nine keys"
+        );
+
+        // The paint segment (between the second and third `|` of a
+        // `\0resolved-target:` key) carries the single length-prefixed
+        // `16:support_enforcer,` entry in exactly four of the nine keys.
+        fn paint_segment(key: &str) -> &str {
+            key.split('|').nth(2).unwrap_or("")
+        }
+        let with_enforcer_paint = actual_nine
+            .iter()
+            .filter(|key| paint_segment(key).contains("16:support_enforcer,"))
+            .count();
+        assert_eq!(
+            with_enforcer_paint, 4,
+            "exactly the four keys whose paint subset is support_enforcer must carry its paint segment; got {actual_nine:?}"
+        );
+
+        // (b) The delta-less NegativePart's id appears in no key, and the
+        // SupportEnforcer's id appears in no key's modifier segment (the
+        // segment between the first and second `|` of a `\0resolved-target:`
+        // key) — support kinds are filtered out of `modifiers` before
+        // ordered_subsets.
+        for key in &actual_nine {
+            assert!(
+                !key.contains("negative-part"),
+                "the delta-less NegativePart is key-free; got {key}"
+            );
+            let modifier_segment = key.split('|').nth(1).unwrap_or("");
+            assert!(
+                !modifier_segment.contains("enforcer"),
+                "a SupportEnforcer is filtered out of `modifiers` by kind, so its id reaches no modifier segment; got {key}"
+            );
+        }
+    }
+
+    /// AC-6 (packet 18, BUG-06): the memo makes the resolution cost
+    /// independent of the delta-less modifier count.
+    /// `RuntimeResolvedScopes::resolved_target_count` — the number of
+    /// `resolve_scope_stack` calls actually performed, summed over the seed
+    /// and expansion contexts — must be equal for the `n = 4 / 8 / 12`
+    /// fixtures of AC-5, and for the five-key AC-N3 fixture strictly greater
+    /// than that value and no more than twice it.
+    #[test]
+    fn resolve_runtime_scopes_resolution_count_is_independent_of_delta_less_modifiers() {
+        let count_for = |n: usize| {
+            let resolved = resolve_fixture(
+                &nozzle_registry(Some("0.4")),
+                &mesh_with_delta_less_modifiers(n),
+            );
+            assert_eq!(
+                resolved.target_configs.len(),
+                3,
+                "n = {n}: the target map stays at three keys (AC-5)"
+            );
+            resolved.resolved_target_count
+        };
+        let counts: Vec<usize> = [4_usize, 8, 12].into_iter().map(count_for).collect();
+        assert_eq!(
+            counts[0], counts[1],
+            "n = 4 vs n = 8: the resolution count must not grow with the delta-less modifier count; got {counts:?}"
+        );
+        assert_eq!(
+            counts[1], counts[2],
+            "n = 8 vs n = 12: the resolution count must not grow with the delta-less modifier count; got {counts:?}"
+        );
+
+        let five_key = resolve_fixture(&modifier_carry_registry(), &ac_n3_five_key_mesh());
+        let base = counts[0];
+        assert!(
+            five_key.resolved_target_count > base,
+            "the five-key AC-N3 fixture must perform strictly more resolutions than the three-key fixtures ({} vs {base})",
+            five_key.resolved_target_count
+        );
+        assert!(
+            five_key.resolved_target_count <= 2 * base,
+            "the five-key AC-N3 fixture must perform no more than twice the three-key count ({} vs 2 x {base})",
+            five_key.resolved_target_count
         );
     }
 

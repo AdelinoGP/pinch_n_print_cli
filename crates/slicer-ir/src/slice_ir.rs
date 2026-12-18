@@ -727,6 +727,26 @@ pub struct ConfigDelta {
     pub fields: HashMap<ConfigKey, ConfigValue>,
 }
 
+impl ConfigDelta {
+    /// Whether this delta can change a resolved config at all.
+    ///
+    /// A delta with no key cannot change a resolved config:
+    /// `apply_delta` (`slicer_config::resolution`) returns early on a `None`
+    /// delta and performs no write over an empty key set, so a modifier volume
+    /// carrying an empty delta resolves identically to the same target without
+    /// it. Both the producer and the consumer of `resolved_target_key` must use
+    /// this predicate — the runtime's target enumeration in
+    /// `slicer_runtime::run::resolve_runtime_scopes` and the key construction in
+    /// `slicer_core::algos::region_mapping::ordered_modifier_ids` — so a
+    /// delta-less volume costs no key on either side of the lookup and the
+    /// precomputed map is a function of the contributable composition rather
+    /// than of the authored volume count (packet 18, BUG-06).
+    #[must_use]
+    pub fn carries_overrides(&self) -> bool {
+        !self.fields.is_empty()
+    }
+}
+
 /// Typed kind of a modifier volume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ModifierKind {
@@ -1495,9 +1515,15 @@ impl ConfigView {
     }
 
     /// Typed read: `bool` value, or `None` if missing/other type.
+    ///
+    /// Type-directed (packet 18, INV-08): a `List` value yields `None` — a
+    /// scalar read never consults a list element. Vectors are read only
+    /// through [`ConfigView::get_float_list`] / [`ConfigView::get_string_list`],
+    /// which keeps the native leg agreeing with the WIT leg
+    /// (`HostExecutionContext::config_view_float` in `slicer-wasm-host`).
     #[must_use]
     pub fn get_bool(&self, key: &str) -> Option<bool> {
-        match envelope(self.fields.get(key)?) {
+        match self.fields.get(key)? {
             ConfigValue::Bool(b) => Some(*b),
             // Canonical CLI bool spellings, see [`cli_bool_spelling`].
             ConfigValue::String(text) => cli_bool_spelling(text),
@@ -1506,9 +1532,12 @@ impl ConfigView {
     }
 
     /// Typed read: `i64` value, or `None` if missing/other type.
+    ///
+    /// Type-directed (packet 18, INV-08): a `List` value yields `None` — a
+    /// scalar read never consults a list element.
     #[must_use]
     pub fn get_int(&self, key: &str) -> Option<i64> {
-        match envelope(self.fields.get(key)?) {
+        match self.fields.get(key)? {
             ConfigValue::Int(i) => Some(*i),
             _ => None,
         }
@@ -1526,9 +1555,15 @@ impl ConfigView {
     ///
     /// `Int` IS accepted: a JSON integer is a valid float spelling, and the
     /// module sees the raw source variant (ticket 131).
+    ///
+    /// Type-directed (packet 18, INV-08): a `List` value yields `None` — a
+    /// scalar read never consults a list element, so the native leg answers
+    /// exactly what the WIT leg (`HostExecutionContext::config_view_float`)
+    /// answers for the same storage variant. Vectors are read only through
+    /// [`ConfigView::get_float_list`].
     #[must_use]
     pub fn get_float(&self, key: &str) -> Option<f64> {
-        match envelope(self.fields.get(key)?) {
+        match self.fields.get(key)? {
             ConfigValue::Float(f) => Some(if f.is_subnormal() { 0.0 } else { *f }),
             // A JSON integer is a valid spelling of a float value. `serde_json`
             // hands `1` to `json_to_config_value` as an integer and `1.0` as a
@@ -1559,9 +1594,12 @@ impl ConfigView {
     }
 
     /// Typed read: `String` value, or `None` if missing/other type.
+    ///
+    /// Type-directed (packet 18, INV-08): a `List` value yields `None` — a
+    /// scalar read never consults a list element.
     #[must_use]
     pub fn get_string(&self, key: &str) -> Option<&str> {
-        match envelope(self.fields.get(key)?) {
+        match self.fields.get(key)? {
             ConfigValue::String(s) => Some(s.as_str()),
             _ => None,
         }
@@ -1569,11 +1607,12 @@ impl ConfigView {
 
     /// Typed read: numeric list, or `None` if missing/other type.
     ///
-    /// Unlike the scalar reads this does **not** apply the first-element
-    /// envelope: a list read must see the whole vector. `Int` elements read as
-    /// floats for the same reason [`ConfigView::get_float`] accepts an integer
-    /// — `1` and `1.0` are two spellings of one number (ticket 131), and a
-    /// per-filament vector may be authored either way.
+    /// A list read sees the whole vector — this and
+    /// [`ConfigView::get_string_list`] are the only vector paths, and the
+    /// scalar reads never consult a list element (packet 18, INV-08). `Int`
+    /// elements read as floats for the same reason [`ConfigView::get_float`]
+    /// accepts an integer — `1` and `1.0` are two spellings of one number
+    /// (ticket 131), and a per-filament vector may be authored either way.
     ///
     /// A vector whose *declared* type is scalar is never visible here: the
     /// registry explosion splits it into scalar per-index values, so a module
@@ -1630,7 +1669,9 @@ impl ConfigView {
     ///   percent strings resolvable so canonical-percent keys (e.g.
     ///   `sparse_infill_density`) reach the infill modules from Orca-authored
     ///   3MF sidecars.
-    /// * Any other variant, or a missing key, yields `None`.
+    /// * Any other variant — including a `List`, which a scalar read never
+    ///   consults element-wise (packet 18, INV-08) — or a missing key, yields
+    ///   `None`.
     #[must_use]
     pub fn get_abs_value(&self, key: &str, base: f64) -> Option<f64> {
         let percent = |p: f64| {
@@ -1640,7 +1681,7 @@ impl ConfigView {
                 None
             }
         };
-        match envelope(self.fields.get(key)?) {
+        match self.fields.get(key)? {
             ConfigValue::Percent(p) => percent(*p),
             ConfigValue::FloatOrPercent { value, is_percent } => {
                 if *is_percent {
@@ -1793,18 +1834,6 @@ pub fn cli_bool_spelling(value: &str) -> Option<bool> {
     SPELLINGS
         .iter()
         .find_map(|(spelling, result)| trimmed.eq_ignore_ascii_case(spelling).then_some(*result))
-}
-
-/// Per-filament envelope resolution for typed config reads: canonical vector
-/// wire (`coFloats`/`coInts`/`coStrings`) reaches scalar readers as a `List`
-/// whose first element carries the value — `extract_float_or_first`'s
-/// documented shape leniency. Non-`List` values pass through unchanged.
-#[must_use]
-fn envelope(value: &ConfigValue) -> &ConfigValue {
-    match value {
-        ConfigValue::List(items) => items.first().map_or(value, |first| first),
-        other => other,
-    }
 }
 
 /// Error produced by the `ConfigView::require_*` accessors when a key

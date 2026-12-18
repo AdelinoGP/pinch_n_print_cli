@@ -2178,6 +2178,9 @@ pub struct Blackboard {
 
     // Written by per-layer (one slot per layer, written once, read after join)
     layer_outputs: Option<Vec<Option<LayerCollectionIR>>>,
+
+    // Write-phase authority (PrePass -> Tier2, one-way; see below)
+    phase: BlackboardWritePhase,
 }
 ```
 
@@ -2185,6 +2188,22 @@ The authoritative definition is `Blackboard` in
 `crates/slicer-runtime/src/blackboard.rs`; per-layer slots are
 `Option<Vec<Option<LayerCollectionIR>>>` (not a `SlotVec` type — that name does not
 exist in the codebase).
+
+Write legality is enforced by one authority, `Blackboard::check_slot_write`
+(`crates/slicer-runtime/src/blackboard.rs`), over the slot roster
+`BlackboardPrepassSlot::ALL` (`crates/slicer-ir/src/stage_io.rs`): a second
+`commit_*` on a populated slot is `BlackboardError::DuplicatePrepassCommit`, a
+`replace_*` on an uncommitted slot is `BlackboardError::MissingRequiredPrepass`,
+and the whole `replace_*` family is refused after the first Tier-2 write with
+`BlackboardError::ReplaceAfterTier2Write` in every build profile. The phase
+itself is `BlackboardWritePhase` (`PrePass` / `Tier2`) and the operation kind
+is `BlackboardWriteOp` (`Commit` / `Replace`); the PrePass → Tier2 transition
+is one-way because a blackboard is per-slice and has no reset, and a plain
+`commit_*` is deliberately not phase-gated. `commit_support_plan` is the one
+merging prepass slot — same-schema commits extend `entries` and fold
+`raft_plan` through `raft_plan_min`, and only a `schema_version` mismatch
+returns `DuplicatePrepassCommit` — so the duplicate-commit rule covers the
+other seven slots, and a support-plan commit never moves the phase.
 
 ---
 

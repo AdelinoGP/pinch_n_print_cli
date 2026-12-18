@@ -502,7 +502,7 @@ production_path = "crates/slicer-ir/src/slice_ir.rs"
 features = ["slicer-ir/property_testing"]
 requires_host_algos = false
 requires_scad = false
-generator_version = 1
+generator_version = 2
 charter = "docs/testing/properties.md#h-config-intern"
 
 [property.routine]
@@ -516,7 +516,7 @@ max_shrink_time_ms = 0
 rng_algorithm = "chacha"
 isolation = "in_process"
 timeout_ms = 0
-bounds = { max_configs = 4, max_list_len = 4, max_list_depth = 2, max_text_bytes = 16, max_abs_config_value = 4096 }
+bounds = { max_configs = 4, max_list_len = 4, max_list_depth = 2, max_text_bytes = 16, max_abs_config_value = 4096, max_declared_mutations = 8 }
 
 [property.extended]
 cases = 1024
@@ -529,7 +529,7 @@ max_shrink_time_ms = 0
 rng_algorithm = "chacha"
 isolation = "in_process"
 timeout_ms = 0
-bounds = { max_configs = 8, max_list_len = 8, max_list_depth = 3, max_text_bytes = 32, max_abs_config_value = 16384 }
+bounds = { max_configs = 8, max_list_len = 8, max_list_depth = 3, max_text_bytes = 32, max_abs_config_value = 16384, max_declared_mutations = 16 }
 
 [[property]]
 id = "H-CHAINS"

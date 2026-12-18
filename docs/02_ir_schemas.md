@@ -793,11 +793,15 @@ Reproducibility requirements:
 
 ### ResolvedConfig Hash invariant (Normative — Packet 91)
 
-The declaration macro drives `ResolvedConfig`'s fields, defaults, and
-config-map conversion; `PartialEq`/`Eq` and `Hash` are hand-written. Those
-implementations explicitly cover the declared typed fields and `extensions`.
-Floating-point values, including optional and sequence fields, are compared
-and hashed via `to_bits()` rather than native float equality, so bitwise
+The declaration macro `declare_resolved_config!`
+(`crates/slicer-ir/src/resolved_config.rs`) drives `ResolvedConfig`'s fields,
+defaults, config-map conversion, and its `PartialEq`/`Eq`/`Hash`
+implementations: the macro emits a `ConfigFieldCompare::config_eq` /
+`config_hash` call for every declared field, so the identity covers every
+declared typed field plus `extensions`, and a declared field whose type has
+no `ConfigFieldCompare` impl is a compile error (E0277) at the expansion
+site rather than a silently omitted field. Float-bearing field types compare
+and hash via `to_bits()` rather than native float equality, so bitwise
 equality keeps `a == b ⇒ hash(a) == hash(b)` coherent. This is required for
 the Packet 91 interner that dedupes configs into `RegionMapIR.configs` via
 linear scan keyed by `==`.
@@ -811,13 +815,14 @@ doc), so this is theoretical for real prints.
 
 Tested (property charter [`H-CONFIG-INTERN`](testing/properties.md#h-config-intern)): the
 canonical Postcard encoding of the whole `ResolvedConfig` is used as an equality oracle
-independent of the hand-written `PartialEq`/`Hash`, and the property asserts
+independent of the generated `PartialEq`/`Hash`, and the property asserts
 `actual_eq(a, b) == (representation(a) == representation(b))` plus the implication
 `actual_eq(a, b) ⇒ hash(a) == hash(b)`. The premise that Postcard preserves scalar float bits
 and ordered `BTreeMap` content is validated first on signed-zero, NaN-payload, option, list and
 extension counterexamples. Unequal hashes are never required for unequal values, and no digest
-is persisted. A defect confined to a field family the generator does not vary (see the
-charter's coverage table) would not be caught by that property alone.
+is persisted. The generator varies the declared field roster
+(`max_declared_mutations` roster indices per case), so a defect in any
+declared field is in scope of the generator.
 
 ---
 
@@ -906,10 +911,11 @@ No WIT, CLI-output, or manifest schema version changes.
   (currently `750_000`). Overflow surfaces `RegionMappingError::CapExceeded`
   naming the top-contributing `ObjectId`.
 - `configs.first()` / `configs[0]` is **never a production config source**:
-  because `ResolvedConfig`'s hand-written `PartialEq` compares `extensions`,
-  and `run_slice` injects `slice_has_paint` into every painted job's config
-  source, real configs intern at `ConfigId(1)` and above and `configs[0]`
-  stays the untouched `ResolvedConfig::default()` placeholder (Packet 207).
+  because `ResolvedConfig`'s generated `PartialEq` compares every declared
+  field, `extensions` included, and `run_slice` injects `slice_has_paint`
+  into every painted job's config source, real configs intern at
+  `ConfigId(1)` and above and `configs[0]` stays the untouched
+  `ResolvedConfig::default()` placeholder (Packet 207).
 
 Tested (property charter [`H-CONFIG-INTERN`](testing/properties.md#h-config-intern)): the
 interner is compared case by case against an independent first-occurrence rank model over
@@ -917,7 +923,8 @@ canonical Postcard keys, seeded with the serialized default. Equal-but-independe
 configs reuse an id, re-interning is idempotent, the pool grows exactly as the model predicts,
 `config_for_raw` returns the interned input, and a real `RegionKey`/`RegionPlan` inserted with
 the returned non-default id resolves through `config_for` to that config rather than to index
-zero. `config_for` panics on broken construction invariants, so indexing an invalid id is not
+zero. The generator varies the declared field roster, so an interning difference in any
+declared field is in scope of the property. `config_for` panics on broken construction invariants, so indexing an invalid id is not
 treated as a missing-validator finding.
 
 ### `RegionMappingPlanProjection` (Internal Decoupling Type — Packet 87)
