@@ -129,6 +129,60 @@ mod tests {
         test_serde_roundtrip!(transform);
     }
 
+    // Packet rust-audit-remediation_10 step 1 (AC-2 reader half). Asserts
+    // nothing about `Default` — that is step 3's `transform3d_default_is_the_identity`.
+    #[test]
+    fn identity_readers_distinguish_zero_identity_and_translation() {
+        let zero = [0.0; 16];
+
+        assert!(Transform3d::is_all_zero_matrix(&zero));
+        assert!(!Transform3d::is_all_zero_matrix(
+            &Transform3d::IDENTITY.matrix
+        ));
+
+        // The legacy `[0.0; 16]` fixture convention decodes as identity too.
+        assert!(Transform3d::is_identity_matrix(&zero));
+        assert!(Transform3d::is_identity_matrix(
+            &Transform3d::IDENTITY.matrix
+        ));
+
+        let zero_transform = Transform3d { matrix: zero };
+        assert_eq!(
+            zero_transform.effective_matrix(),
+            Transform3d::IDENTITY.matrix
+        );
+
+        // A real translation: identity diagonal, `m[12] = 5.0`, `m[15] = 1.0`.
+        let mut translation = Transform3d::IDENTITY.matrix;
+        translation[12] = 5.0;
+        translation[15] = 1.0;
+        let translation_transform = Transform3d {
+            matrix: translation,
+        };
+        assert_eq!(translation_transform.effective_matrix(), translation);
+        assert!(!Transform3d::is_all_zero_matrix(&translation));
+        assert!(!Transform3d::is_identity_matrix(&translation));
+    }
+
+    // AC-1 (packet rust-audit-remediation_10 step 3). The only test in the
+    // packet that asserts anything about `Default`: a regression that
+    // restores the derived all-zeros `Default` fails exactly this test.
+    #[test]
+    fn transform3d_default_is_the_identity() {
+        assert_eq!(Transform3d::default(), Transform3d::IDENTITY);
+
+        let m = Transform3d::IDENTITY.matrix;
+        assert_eq!(m[0], 1.0);
+        assert_eq!(m[5], 1.0);
+        assert_eq!(m[10], 1.0);
+        assert_eq!(m[15], 1.0);
+        for (i, v) in m.iter().enumerate() {
+            if i != 0 && i != 5 && i != 10 && i != 15 {
+                assert_eq!(*v, 0.0, "IDENTITY.matrix[{i}] must be 0.0");
+            }
+        }
+    }
+
     #[test]
     fn test_indexed_triangle_set() {
         let triangles = IndexedTriangleSet {

@@ -759,7 +759,7 @@ fn identity_3mf_transform() -> [f64; 16] {
 }
 
 fn apply_transform_to_vertex(v: &Point3, m: &[f64; 16]) -> Point3 {
-    if m.iter().all(|x| *x == 0.0) {
+    if Transform3d::is_all_zero_matrix(m) {
         return *v;
     }
     let x = f64::from(v.x);
@@ -2979,7 +2979,7 @@ pub fn validate_printable_height(
 #[must_use]
 pub fn object_world_z_extent(object: &ObjectMesh) -> Option<(f32, f32)> {
     let m = &object.transform.matrix;
-    let identity = m.iter().all(|v| *v == 0.0);
+    let identity = Transform3d::is_all_zero_matrix(m);
     let mut z_min = f32::INFINITY;
     let mut z_max = f32::NEG_INFINITY;
     for v in &object.mesh.vertices {
@@ -3011,7 +3011,7 @@ pub fn object_world_z_extent(object: &ObjectMesh) -> Option<(f32, f32)> {
 /// [`object_world_z_extent`].
 fn object_world_aabb(object: &ObjectMesh) -> Option<(Point3, Point3)> {
     let m = &object.transform.matrix;
-    let identity = m.iter().all(|v| *v == 0.0);
+    let identity = Transform3d::is_all_zero_matrix(m);
     let mut min = Point3 {
         x: f32::INFINITY,
         y: f32::INFINITY,
@@ -3252,7 +3252,7 @@ pub fn place_bare_mesh_on_bed(mesh: &mut MeshIR, bed_center: (f32, f32)) -> Opti
     if placement.dx != 0.0 || placement.dy != 0.0 || placement.dz != 0.0 {
         for object in &mut mesh.objects {
             let m = &mut object.transform.matrix;
-            if m.iter().all(|v| *v == 0.0) {
+            if Transform3d::is_all_zero_matrix(m) {
                 // Zero matrix is the identity convention, and `assemble_object`
                 // bakes authored transforms into vertices, so shifting vertices
                 // keeps the "world transform lives in the vertices" invariant the
@@ -3425,9 +3425,7 @@ pub fn ensure_objects_on_bed(mesh: &mut MeshIR) -> Vec<(ObjectId, f32)> {
             continue;
         }
         let m = &mut object.transform.matrix;
-        let zero_identity = m.iter().all(|v| *v == 0.0);
-        let real_identity = *m == identity_transform().matrix;
-        if zero_identity || real_identity {
+        if Transform3d::is_identity_matrix(m) {
             // The loader bakes authored transforms into the vertices, so the
             // shift stays in the vertices too.
             for v in &mut object.mesh.vertices {
@@ -3549,6 +3547,98 @@ mod tests {
         assert_eq!(t.matrix[5], 1.0);
         assert_eq!(t.matrix[10], 1.0);
         assert_eq!(t.matrix[15], 1.0);
+    }
+
+    /// AC-4 differential leg (packet rust-audit-remediation_10 step 2) for the
+    /// private loader readers — `apply_transform_to_vertex`,
+    /// `object_world_aabb` and `compute_world_bounding_box_union` are private
+    /// `fn`s with no public path from an integration binary, so they are
+    /// driven here under `--lib`. Each must agree across the legacy
+    /// `[0.0; 16]` matrix and `Transform3d::IDENTITY`, and the shared result
+    /// must be non-degenerate so an error path cannot pass.
+    #[test]
+    fn world_aabb_and_union_treat_a_zero_transform_as_identity() {
+        let zero = [0.0f64; 16];
+        let identity = Transform3d::IDENTITY.matrix;
+
+        // apply_transform_to_vertex returns the input vertex for both.
+        let vertex = Point3 {
+            x: 1.5,
+            y: -2.5,
+            z: 7.0,
+        };
+        assert_eq!(apply_transform_to_vertex(&vertex, &zero), vertex);
+        assert_eq!(apply_transform_to_vertex(&vertex, &identity), vertex);
+
+        // One fixture built twice, zero matrix vs identity diagonal.
+        let make_object = |id: &str, matrix: [f64; 16], vertices: Vec<Point3>| ObjectMesh {
+            id: id.to_string(),
+            mesh: IndexedTriangleSet {
+                vertices,
+                indices: vec![],
+            },
+            transform: Transform3d { matrix },
+            ..Default::default()
+        };
+        let first_vertices = || {
+            vec![
+                Point3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 1.0,
+                },
+                Point3 {
+                    x: 10.0,
+                    y: 4.0,
+                    z: 9.0,
+                },
+            ]
+        };
+        let second_vertices = || {
+            vec![
+                Point3 {
+                    x: 20.0,
+                    y: -3.0,
+                    z: 2.0,
+                },
+                Point3 {
+                    x: 24.0,
+                    y: 5.0,
+                    z: 6.0,
+                },
+            ]
+        };
+
+        // object_world_aabb returns the same (min, max) pair for both.
+        let zero_aabb = object_world_aabb(&make_object("first", zero, first_vertices()));
+        let identity_aabb = object_world_aabb(&make_object("first", identity, first_vertices()));
+        assert_eq!(
+            zero_aabb, identity_aabb,
+            "zero matrix and identity diagonal must give the same world AABB"
+        );
+        let (lo, hi) =
+            identity_aabb.expect("non-degenerate fixture must yield a world AABB, not None");
+        assert_eq!((lo.x, lo.y, lo.z), (0.0, 0.0, 1.0));
+        assert_eq!((hi.x, hi.y, hi.z), (10.0, 4.0, 9.0));
+
+        // compute_world_bounding_box_union over a two-object world equals the
+        // union the identity transforms produce.
+        let union_zero = compute_world_bounding_box_union(&[
+            make_object("first", zero, first_vertices()),
+            make_object("second", zero, second_vertices()),
+        ]);
+        let union_identity = compute_world_bounding_box_union(&[
+            make_object("first", identity, first_vertices()),
+            make_object("second", identity, second_vertices()),
+        ]);
+        assert_eq!(
+            union_zero, union_identity,
+            "zero matrix and identity diagonal must give the same world AABB union"
+        );
+        let union =
+            union_identity.expect("non-degenerate two-object world must yield a union, not None");
+        assert_eq!((union.min.x, union.min.y, union.min.z), (0.0, -3.0, 1.0));
+        assert_eq!((union.max.x, union.max.y, union.max.z), (24.0, 5.0, 9.0));
     }
 
     #[test]

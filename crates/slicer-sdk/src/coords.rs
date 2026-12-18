@@ -8,15 +8,22 @@
 pub const SCALING_FACTOR: i64 = slicer_ir::UNITS_PER_MM as i64;
 
 /// Converts millimeters to scaled integer units.
+///
+/// One-expression delegate to `slicer_ir::mm_to_units` (round half away from
+/// zero), the same way `SCALING_FACTOR` delegates to `slicer_ir::UNITS_PER_MM`;
+/// the conversion rule is owned by slicer-ir, never restated here.
 #[inline(always)]
 #[must_use]
 pub fn mm_to_units(mm: f32) -> i64 {
-    (mm * SCALING_FACTOR as f32).round() as i64
+    slicer_ir::mm_to_units(mm)
 }
 
 /// Converts scaled integer units back to millimeters.
+///
+/// One-expression delegate to `slicer_ir::units_to_mm`, the same way
+/// `SCALING_FACTOR` delegates to `slicer_ir::UNITS_PER_MM`.
 #[inline(always)]
 #[must_use]
 pub fn units_to_mm(units: i64) -> f32 {
-    units as f32 / SCALING_FACTOR as f32
+    slicer_ir::units_to_mm(units)
 }

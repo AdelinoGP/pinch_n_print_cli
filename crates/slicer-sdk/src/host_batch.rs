@@ -532,6 +532,6 @@ mod tests {
             .collect();
         let min = *xs.iter().min().expect("non-empty");
         let max = *xs.iter().max().expect("non-empty");
-        (max - min) as f32 / 10_000.0
+        slicer_ir::units_to_mm(max - min)
     }
 }

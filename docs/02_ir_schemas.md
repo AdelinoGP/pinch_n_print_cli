@@ -75,10 +75,15 @@ Bounds and overflow policy:
   `build_execution_plan`).
 - Region IDs are minted deterministically from a base ID plus a
   per-variant-chain hash (`paint_variant_region_id` in
-  `crates/slicer-core/src/algos/paint_segmentation/mod.rs`) or a
-  stride/hash combination for modifier sub-regions (`region_partition.rs`
-  in `crates/slicer-runtime/src/`); IDs must not be reused for different
-  geometry within a single slice.
+  `crates/slicer-ir/src/region_id.rs`, re-exported through
+  `slicer_core::algos::paint_segmentation`) or a stride/hash combination for
+  modifier sub-regions (`modifier_sub_region_id` in the same
+  `crates/slicer-ir/src/region_id.rs`, called by `region_partition.rs` in
+  `crates/slicer-runtime/src/`); IDs must not be reused for different
+  geometry within a single slice. Modules must not mint region ids: every
+  namespace definition, encode, and decode lives in
+  `crates/slicer-ir/src/region_id.rs`, and guests only ever receive ids the
+  host minted.
 - ID collisions are fatal contract errors.
 
 Tested boundaries (property charter
@@ -550,6 +555,13 @@ zeros, no other whitespace or punctuation). It is not part of the
 public SDK and must NOT be called by modules. Packet 75 deduplicated
 the prior copies and made it `pub(crate)` in one place — any new
 caller must call this symbol rather than re-implementing the parse.
+Besides spelling, it also enforces namespace range: after the
+round-trip spelling check it calls `slicer_ir::validate_guest_region_id`
+(`crates/slicer-ir/src/region_id.rs`), which rejects `u64::MAX` — the
+host's `MODIFIER_FOOTPRINT_REGION_ID` staging marker, the one value no
+guest may supply (packet `rust-audit-remediation_10_transform-and-coord-ssot`).
+The parser remains the sole host validator; the namespace rule itself is
+owned by the slicer-ir module.
 
 ## IR 2 — SurfaceClassificationIR
 
@@ -1235,7 +1247,10 @@ sub_region_id = MODIFIER_VARIANT_REGION_ID_FLAG |
 where `MODIFIER_VARIANT_REGION_ID_STRIDE = 1_000_003` (the next prime above
 paint's `1_000_000`, hence coprime) and
 `MODIFIER_VARIANT_REGION_ID_FLAG = 1 << 63`. The shared
-`slicer_ir::modifier_sub_region_id` helper folds a stable hash of the object ID
+`slicer_ir::region_id::modifier_sub_region_id` helper — with
+`modifier_sub_region_id_fits`, `is_modifier_namespace_id`, and
+`slicer_ir::region_id::modifier_base_region_id` beside it, all in
+`crates/slicer-ir/src/region_id.rs` — folds a stable hash of the object ID
 and the modifier footprint's sliced contour points into a non-zero value below
 the stride. Both the RegionMap kernel and the Tier-2 partition use that helper,
 so the same layer cross-section produces the same ID; the hash never depends on
@@ -1245,8 +1260,8 @@ unpainted parent carries an empty `variant_chain`; a child rooted in a painted
 parent retains that parent's `variant_chain` and uses the painted parent ID in
 the namespace payload. This keeps the full `RegionKey` identity while the base
 and painted parents remain pure outside their own child. The
-`modifier_base_region_id` helper masks the namespace bit before inverting the
-payload to the parent ID. The infill linker reads only
+`slicer_ir::region_id::modifier_base_region_id` helper masks the namespace bit
+before inverting the payload to the parent ID. The infill linker reads only
 `wall_source_region_id` + `tool_index` + the four fill polygons (packet
 132/133). Modifier meshes are sliced per layer before partition-time splitting.
 For overlapping non-support modifier volumes, priority is applied first and

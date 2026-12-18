@@ -3,6 +3,10 @@
 //! All coordinate conversions follow the canonical rules:
 //! - mm → units: `units = round(mm * 10_000.0)` (round half away from zero).
 //! - units → mm: `mm = units / 10_000.0`.
+//! - Exception: where the ported canonical code truncates (canonical
+//!   `Point.hpp::scaled()` computes `coord_t(scale_(mm))` and `coord_t`
+//!   truncates toward zero), use `mm_to_units_truncating` — never round
+//!   there, and never truncate where the rule above applies.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -95,6 +99,25 @@ pub fn mm_to_units(mm: f32) -> i64 {
     (mm * UNITS_PER_MM as f32).round() as i64
 }
 
+/// Convert millimeters to scaled integer units with canonical truncation.
+///
+/// Canonical `Point.hpp::scaled()` computes `coord_t(scale_(mm))`, and
+/// `coord_t` truncates toward zero; this function is that truncation
+/// (`(mm * UNITS_PER_MM) as i64`), named so the rounding rule is explicit
+/// at every call site.
+///
+/// Legitimate only where the ported canonical code truncates: the sole
+/// production caller is `lightning-feasibility-kernel`'s
+/// `domain::solid_spacing_units`, whose own doc justifies the canonical
+/// `coord_t(scale_(spacing))` step. This is **not** a substitute for
+/// [`mm_to_units`]: the two differ exactly at a rounding tie (1/32 mm is
+/// 312.5 units, where this function yields 312 and [`mm_to_units`] yields
+/// 313) and agree everywhere else.
+#[inline]
+pub fn mm_to_units_truncating(mm: f64) -> i64 {
+    (mm * UNITS_PER_MM) as i64
+}
+
 /// Convert scaled integer units to millimeters
 ///
 /// # Arguments
@@ -176,14 +199,81 @@ impl BoundingBox2 {
 
 /// 3D transformation (column-major 4x4 matrix)
 ///
-/// **Hazard:** `Transform3d::default()` is an all-zeros matrix, not the
-/// identity — multiplying by it collapses every point to the origin. Call
-/// sites that need a real transform must override `matrix` explicitly. See
-/// `docs/specs/default-builder-migration.md` §11 Q2.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+/// `Default` is the identity ([`Transform3d::IDENTITY`]). A serialized
+/// legacy `[0.0; 16]` matrix — the fixture convention recorded before this
+/// packet — is still decoded as identity by
+/// [`Transform3d::is_identity_matrix`] and [`Transform3d::effective_matrix`],
+/// so old fixtures keep their meaning through the readers rather than
+/// through `Default`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Transform3d {
     /// 4x4 transformation matrix in column-major order
     pub matrix: [f64; 16],
+}
+
+impl Default for Transform3d {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl Transform3d {
+    /// The column-major 4x4 identity matrix — the canonical "no transform"
+    /// value.
+    ///
+    /// Legacy fixtures recorded before this constant existed wrote the
+    /// all-zero matrix `[0.0; 16]` where identity was meant (historically
+    /// `Transform3d::default()` was all zeros). Readers decode that
+    /// convention through [`Transform3d::is_identity_matrix`] and
+    /// [`Transform3d::effective_matrix`], so old serialized fixtures keep
+    /// their meaning.
+    pub const IDENTITY: Self = Self {
+        matrix: [
+            1.0, 0.0, 0.0, 0.0, //
+            0.0, 1.0, 0.0, 0.0, //
+            0.0, 0.0, 1.0, 0.0, //
+            0.0, 0.0, 0.0, 1.0,
+        ],
+    };
+
+    /// True when every element of `matrix` is zero — the legacy `[0.0; 16]`
+    /// fixture convention for "no transform".
+    ///
+    /// A site whose semantics are "return the input unchanged" must test
+    /// this and keep an *early return*, not route the point through
+    /// [`Transform3d::effective_matrix`] and multiply: `1.0 * -0.0 + 0.0`
+    /// is `+0.0`, so the multiply would rewrite a `-0.0` coordinate's bit
+    /// pattern that the early return preserves.
+    pub fn is_all_zero_matrix(matrix: &[f64; 16]) -> bool {
+        matrix.iter().all(|v| *v == 0.0)
+    }
+
+    /// True when `matrix` means "no transform": either the legacy all-zero
+    /// matrix ([`Transform3d::is_all_zero_matrix`]) or exactly the identity
+    /// diagonal ([`Transform3d::IDENTITY`]).
+    ///
+    /// Same early-return rule as [`Transform3d::is_all_zero_matrix`]: a
+    /// "return the input unchanged" site tests this and returns early,
+    /// because routing `-0.0` through `1.0 * -0.0 + 0.0` yields `+0.0`.
+    pub fn is_identity_matrix(matrix: &[f64; 16]) -> bool {
+        Self::is_all_zero_matrix(matrix) || *matrix == Self::IDENTITY.matrix
+    }
+
+    /// The matrix to compose with: `IDENTITY.matrix` when `self.matrix` is
+    /// the legacy all-zero matrix, otherwise `self.matrix` unchanged.
+    ///
+    /// Use this only where a real matrix must be handed to a compose or a
+    /// multiply. A site whose semantics are "return the input unchanged"
+    /// must instead test [`Transform3d::is_all_zero_matrix`] and keep an
+    /// *early return*, because routing `-0.0` through `1.0 * -0.0 + 0.0`
+    /// yields `+0.0`.
+    pub fn effective_matrix(&self) -> [f64; 16] {
+        if Self::is_all_zero_matrix(&self.matrix) {
+            Self::IDENTITY.matrix
+        } else {
+            self.matrix
+        }
+    }
 }
 
 /// Indexed triangle set (vertices + indices)
@@ -2525,126 +2615,6 @@ pub struct ExPolygon {
     pub holes: Vec<Polygon>,
 }
 
-/// Reserved `SlicedRegion.region_id` marking a **modifier footprint** — the raw
-/// cross-section of a `modifier_part` volume, staged on `SliceIR` so the host
-/// can intersect it with the base region after `Layer::Perimeters` has
-/// partitioned the fill polygons.
-///
-/// A footprint is host-internal bookkeeping, NOT printable geometry. It is the
-/// unclipped modifier volume, which for a modifier that pokes out of the object
-/// extends beyond the object entirely. It must never be handed to a module:
-/// `push_slice_regions` (`crates/slicer-wasm-host/src/dispatch.rs`) filters it
-/// out of every guest view, and `sync_perimeter_infill_areas_into_slice`
-/// (`crates/slicer-runtime/src/region_partition.rs`) skips it before consuming
-/// it in `split_modifier_footprints`.
-///
-/// It lives in `slicer-ir` rather than `slicer-runtime` because the WIT
-/// dispatch layer is what enforces the invariant and cannot depend on the
-/// runtime crate.
-pub const MODIFIER_FOOTPRINT_REGION_ID: RegionId = RegionId::MAX;
-
-/// Modifier `region_id` payload stride (packet 132): beneath the namespace bit,
-/// a minted modifier sub-region stores
-/// `base_region_id * MODIFIER_VARIANT_REGION_ID_STRIDE + hash` (`hash != 0`).
-/// The next prime above paint's stride (`PAINT_VARIANT_REGION_ID_STRIDE =
-/// 1_000_000`) keeps payloads stable while the high bit makes namespace
-/// membership unambiguous for every ordinary region id. `MAX` remains reserved
-/// for the raw modifier-footprint staging marker and is not a sub-region id.
-///
-/// Lives here because both minting sites need it: the Tier-2 geometry split
-/// (`slicer-runtime::region_partition::split_modifier_footprints`) and the
-/// region-map kernel (`slicer-core::algos::region_mapping`, ticket 18), which
-/// re-derives the same ids in prepass so RegionMapIR entries match the arena
-/// `SlicedRegion`s byte-for-byte. `slicer-wasm-host` reads it for the
-/// `is_modifier_namespace_id` predicate; it must never be restated per-crate.
-pub const MODIFIER_VARIANT_REGION_ID_STRIDE: u64 = 1_000_003;
-const MODIFIER_VARIANT_REGION_ID_FLAG: u64 = 1 << 63;
-
-/// Derive the stable modifier sub-region id from the parent region id and the
-/// modifier footprint geometry. The returned id carries the high-bit namespace
-/// marker over a `parent_region_id * STRIDE + hash` payload with `hash != 0`.
-///
-/// FNV-1a over the `object_id` bytes + footprint contour and hole points makes
-/// the id stable for a given modifier cross-section at a layer and distinct
-/// across modifiers within the same parent. The footprint polygons MUST be the
-/// same slice output both sites use — `slicer_core::slice_mesh_ex` on the
-/// modifier mesh at the layer Z, taking the first polygon batch — or the ids
-/// diverge and the RegionMapIR entry stops matching the minted geometry.
-pub fn modifier_sub_region_id(
-    parent_region_id: u64,
-    object_id: &str,
-    footprint_geo: &[ExPolygon],
-) -> u64 {
-    // FNV-1a over object_id bytes + footprint contour and hole points.
-    let mut h: u64 = 0xcbf29ce484222325;
-    let mut mix = |b: u8| {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    };
-    for b in object_id.as_bytes() {
-        mix(*b);
-    }
-    for ep in footprint_geo {
-        for p in &ep.contour.points {
-            for byte in (p.x as u64).to_le_bytes() {
-                mix(byte);
-            }
-            for byte in (p.y as u64).to_le_bytes() {
-                mix(byte);
-            }
-        }
-        for hole in &ep.holes {
-            // Keep hole boundaries distinct from the enclosing contour and
-            // from each other without changing ids for hole-free footprints.
-            mix(0xff);
-            for p in &hole.points {
-                for byte in (p.x as u64).to_le_bytes() {
-                    mix(byte);
-                }
-                for byte in (p.y as u64).to_le_bytes() {
-                    mix(byte);
-                }
-            }
-        }
-    }
-    let hash = (h % (MODIFIER_VARIANT_REGION_ID_STRIDE - 1)) + 1;
-    assert!(
-        modifier_sub_region_id_fits(parent_region_id),
-        "modifier sub-region id payload exceeds its namespace or reserved sentinel"
-    );
-    let payload = parent_region_id
-        .checked_mul(MODIFIER_VARIANT_REGION_ID_STRIDE)
-        .and_then(|base| base.checked_add(hash))
-        .expect("modifier sub-region id payload overflow");
-    debug_assert!(payload < MODIFIER_VARIANT_REGION_ID_FLAG - 1);
-    MODIFIER_VARIANT_REGION_ID_FLAG | payload
-}
-
-/// Return whether `parent_region_id` can safely be used by
-/// [`modifier_sub_region_id`] for every possible footprint hash.
-pub fn modifier_sub_region_id_fits(parent_region_id: u64) -> bool {
-    parent_region_id
-        .checked_mul(MODIFIER_VARIANT_REGION_ID_STRIDE)
-        .and_then(|payload| payload.checked_add(MODIFIER_VARIANT_REGION_ID_STRIDE - 1))
-        .is_some_and(|payload| payload < MODIFIER_VARIANT_REGION_ID_FLAG - 1)
-}
-
-/// ADR-0030: identifies ids in the modifier namespace.
-///
-/// Modifier sub-region ids carry a dedicated high-bit namespace marker. This
-/// is disjoint from base and paint region ids regardless of their numeric
-/// value; the payload retains the stride/hash shape for deterministic inversion.
-/// The all-bits-set value is excluded because it is the raw footprint marker.
-pub fn is_modifier_namespace_id(id: u64) -> bool {
-    id != MODIFIER_FOOTPRINT_REGION_ID && id & MODIFIER_VARIANT_REGION_ID_FLAG != 0
-}
-
-/// Recover the wall-owning parent region id from a modifier sub-region id.
-pub fn modifier_base_region_id(id: u64) -> Option<u64> {
-    is_modifier_namespace_id(id)
-        .then_some((id & !MODIFIER_VARIANT_REGION_ID_FLAG) / MODIFIER_VARIANT_REGION_ID_STRIDE)
-}
-
 /// Sliced region
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SlicedRegion {
@@ -4155,5 +4125,37 @@ mod config_value_percent_tests {
     fn get_int_still_reads_int_and_rejects_float() {
         assert_eq!(view_with("k", ConfigValue::Int(3)).get_int("k"), Some(3));
         assert_eq!(view_with("k", ConfigValue::Float(3.0)).get_int("k"), None);
+    }
+}
+
+#[cfg(test)]
+mod coordinate_conversion_tests {
+    //! Tests for the millimetre↔unit conversion owners (packet
+    //! rust-audit-remediation_10, step 4): the rounding rule, the named
+    //! truncating variant, and the conversion assertions moved here from
+    //! `lightning-feasibility-kernel`'s `polygon.rs`
+    //! (`mm_unit_boundary_matches_the_documented_ratio`) before step 5
+    //! deletes the kernel's copies.
+    use super::{mm_to_units, mm_to_units_truncating, units_to_mm};
+
+    #[test]
+    fn mm_to_units_truncating_matches_canonical_truncation_at_a_tie() {
+        // AC-8: 1/32 mm is exactly 312.5 units in both f32 and f64, so the
+        // truncating and round-half-away-from-zero rules provably differ at
+        // this input rather than restating one another.
+        assert_eq!(mm_to_units_truncating(0.03125), 312);
+        assert_eq!(mm_to_units(0.03125_f32), 313);
+        assert_eq!(mm_to_units_truncating(-0.03125), -312);
+        assert_eq!(mm_to_units(-0.03125_f32), -313);
+
+        // Moved from the kernel's `polygon.rs` before step 5 deletes its
+        // copies; the kernel's truncating `mm_to_units` is rewritten to the
+        // named variant so the rule it relied on stays pinned at the owner.
+        // `units_to_mm` is `slicer_ir::units_to_mm` (f32): 4500/10_000 is
+        // correctly rounded to the nearest f32 of 0.45, so the comparison is
+        // exact rather than approximate.
+        assert_eq!(mm_to_units_truncating(0.45), 4500);
+        assert_eq!(units_to_mm(4500), 0.45);
+        assert_eq!(mm_to_units_truncating(3.0), 30_000);
     }
 }

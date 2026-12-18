@@ -34,10 +34,19 @@ Canonical conversion rules:
 
 - mm → units: `units = round(mm * 10_000.0)` (round half away from zero).
 - units → mm: `mm = units / 10_000.0`.
+- mm → units, truncating (the named exception): `mm_to_units_truncating`
+  truncates `mm * 10_000.0` toward zero instead of rounding. It exists only
+  where the ported canonical code truncates — canonical `Point.hpp::scaled()`
+  computes `coord_t(scale_(mm))` and `coord_t` truncates toward zero — and its
+  single legitimate production use is `lightning-feasibility-kernel`'s
+  `domain::solid_spacing_units`. It is not a substitute for `mm_to_units`: the
+  two differ exactly at a rounding tie (`1/32 mm` is `312.5` units, so
+  `mm_to_units(0.03125_f32) == 313` while `mm_to_units_truncating(0.03125) == 312`,
+  symmetric for negatives).
 
-`UNITS_PER_MM`, `mm_to_units`, and `units_to_mm` are defined in
-`crates/slicer-ir/src/slice_ir.rs`. The SDK re-exports equivalent helpers from
-`crates/slicer-sdk/src/coords.rs`.
+`UNITS_PER_MM`, `mm_to_units`, `mm_to_units_truncating`, and `units_to_mm` are
+defined in `crates/slicer-ir/src/slice_ir.rs`. The SDK re-exports equivalent
+helpers from `crates/slicer-sdk/src/coords.rs`.
 
 The current implementations use `f32` at both conversion boundaries:
 `mm_to_units` rounds the scaled value before casting to `i64`, while
@@ -128,6 +137,12 @@ is identity.
 
 Conventions:
 
+- **Default transform:** `Transform3d::default()` is `Transform3d::IDENTITY`
+  (the canonical column-major diagonal), not the legacy all-zero matrix. A
+  serialized legacy all-zero `matrix` (`[0.0; 16]`) is still decoded as
+  identity by `Transform3d::is_identity_matrix` / `Transform3d::effective_matrix`,
+  so fixtures recorded before this rule keep their meaning; new code uses
+  `Transform3d::IDENTITY` as the canonical "no transform" value.
 - **Layout:** `Transform3d.matrix` is a column-major `f64[16]`. For the affine
   3MF transforms parsed by the loader, translation occupies indices `12`, `13`,
   and `14`. The host transform helper also handles a non-unit homogeneous `w`.
@@ -361,10 +376,12 @@ The dimensional conversion rules are:
 
 Never write raw scaling arithmetic in module code. Use the SDK helpers:
 `mm_to_units`, `units_to_mm`, and `SCALING_FACTOR` are available from
-`slicer_sdk::coords`; their implementation is in
-`crates/slicer-sdk/src/coords.rs`. The authoritative root constant is
-`slicer_ir::UNITS_PER_MM` in `crates/slicer-ir/src/slice_ir.rs`, and the SDK
-factor delegates to it.
+`slicer_sdk::coords`. The authoritative root constant is
+`slicer_ir::UNITS_PER_MM` in `crates/slicer-ir/src/slice_ir.rs`, and
+`SCALING_FACTOR` plus the SDK's `mm_to_units` / `units_to_mm` are
+one-expression delegates to `slicer_ir::{UNITS_PER_MM, mm_to_units, units_to_mm}`
+(defined in `crates/slicer-ir/src/slice_ir.rs`), keeping their signatures, so
+module code never re-implements the factor or the rounding rule.
 
 ---
 

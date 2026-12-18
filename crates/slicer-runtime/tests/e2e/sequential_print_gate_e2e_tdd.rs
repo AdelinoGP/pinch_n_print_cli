@@ -44,8 +44,10 @@ fn single_cube_mesh(root: &Path) -> MeshIR {
 
 /// World-space bounding box over raw mesh vertices, matching what
 /// `slicer_model_io::load_model` records (`compute_bounding_box_union` over the
-/// untransformed mesh). The fixture's transforms are the all-zero
-/// `Transform3d::default()`, which every host reader treats as identity.
+/// untransformed mesh). The fixture's transforms read as identity through the
+/// host readers: `Transform3d::default()` is the identity since packet 10
+/// step 3, and a legacy all-zero matrix still decodes as identity through
+/// `Transform3d::is_all_zero_matrix`.
 fn world_bounding_box(objects: &[ObjectMesh]) -> BoundingBox3 {
     let mut min = Point3 {
         x: f32::INFINITY,

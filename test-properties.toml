@@ -3803,3 +3803,85 @@ rng_algorithm = "chacha"
 isolation = "in_process"
 timeout_ms = 0
 bounds = { max_abs_mm = 64, max_scan_lines = 64, max_line_width_mm = 2, max_purge_volume_mm3 = 64 }
+
+[[property]]
+id = "H-TRANSFORM"
+package = "slicer-ir"
+target_kind = "test"
+target_name = "property_ir"
+test_name = "proptest_transform_identity_equivalence"
+production_symbol = "slicer_ir::Transform3d::effective_matrix"
+production_path = "crates/slicer-ir/src/slice_ir.rs"
+features = ["slicer-ir/property_testing"]
+requires_host_algos = false
+requires_scad = false
+generator_version = 1
+charter = "docs/testing/properties.md#h-transform"
+
+# Windows pilots and exact contexts: docs/testing/properties.md#measured-profiles.
+[property.routine]
+cases = 64
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 32
+max_shrink_iters = 64
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_matrix_magnitude = 1000 }
+
+[property.extended]
+cases = 1024
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 256
+max_shrink_iters = 256
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_matrix_magnitude = 1000000 }
+
+[[property]]
+id = "H-REGION-IDS"
+package = "slicer-ir"
+target_kind = "test"
+target_name = "property_ir"
+test_name = "proptest_region_id_namespace_round_trip"
+production_symbol = "slicer_ir::region_id::paint_variant_region_id"
+production_path = "crates/slicer-ir/src/region_id.rs"
+features = ["slicer-ir/property_testing"]
+requires_host_algos = false
+requires_scad = false
+generator_version = 1
+charter = "docs/testing/properties.md#h-region-ids"
+
+# Windows pilots and exact contexts: docs/testing/properties.md#measured-profiles.
+[property.routine]
+cases = 64
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 32
+max_shrink_iters = 64
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_chain_len = 4, max_footprint_points = 8 }
+
+[property.extended]
+cases = 1024
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 256
+max_shrink_iters = 256
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_chain_len = 16, max_footprint_points = 32 }

@@ -256,8 +256,9 @@ fn scenario_object(
     ObjectMesh {
         id: id.to_string(),
         mesh: closed_unit_cube(x_offset),
-        // A real identity-diagonal matrix: `Transform3d::default()` is the
-        // all-zeros matrix and would collapse the cube to the origin.
+        // An explicit identity-diagonal matrix — the same value
+        // `Transform3d::default()` has returned since packet 10 step 3; the
+        // literal keeps this fixture independent of the default.
         transform: Transform3d {
             matrix: [
                 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,

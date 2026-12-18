@@ -12,7 +12,7 @@ use crate::slice_ir::{ExPolygon, Point2, Polygon};
 /// scale factor by hand.
 #[inline]
 fn units_to_mm(units: i64) -> f64 {
-    units as f64 / 10_000.0
+    units as f64 / crate::UNITS_PER_MM
 }
 
 /// Winding-number point-in-polygon test with millimetre boundary tolerance.
@@ -121,7 +121,7 @@ mod tests {
     use super::*;
 
     fn square(side_mm: f64) -> ExPolygon {
-        let half = (side_mm / 2.0 * 10_000.0) as i64;
+        let half = (side_mm / 2.0 * crate::UNITS_PER_MM) as i64;
         ExPolygon {
             contour: Polygon {
                 points: vec![

@@ -161,8 +161,11 @@ fn contour_area_abs(pts: &[slicer_ir::Point2]) -> f64 {
 }
 
 /// Convert a pair of integer-unit coordinates to millimetres.
-/// 1 unit = 100 nm = 10⁻⁴ mm  →  divide by 10_000.
+/// 1 unit = 100 nm = 10⁻⁴ mm  →  divide by `slicer_ir::UNITS_PER_MM`.
 #[inline]
 fn units_to_mm_pair(x: i64, y: i64) -> (f64, f64) {
-    (x as f64 / 10_000.0, y as f64 / 10_000.0)
+    (
+        x as f64 / slicer_ir::UNITS_PER_MM,
+        y as f64 / slicer_ir::UNITS_PER_MM,
+    )
 }

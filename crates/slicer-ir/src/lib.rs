@@ -23,6 +23,8 @@ pub mod imex;
 pub mod paint_policy;
 pub mod polygon_predicate;
 pub mod prepared_regions;
+/// Region-id namespace ownership: strides, encodes, and decodes (packet 10).
+pub mod region_id;
 pub mod region_split_registry;
 pub mod resolved_config;
 /// Sequential-print (`print_sequence = "by object"`) configuration (packet 57).
@@ -37,6 +39,13 @@ pub use feedrate::FeedrateConfig;
 pub use imex::{ImexConfig, ImexError, ImexMode, ImexPlan, ImexRole, ImexToolLayout};
 pub use polygon_predicate::{point_in_contour_winding, point_in_polygon_winding};
 pub use prepared_regions::PreparedRegionData;
+pub use region_id::{
+    is_modifier_namespace_id, modifier_base_region_id, modifier_sub_region_id,
+    modifier_sub_region_id_fits, paint_variant_base_region_id, paint_variant_region_id,
+    try_paint_variant_region_id, validate_guest_region_id, GuestRegionIdError,
+    PaintedRegionIdOutOfRange, MODIFIER_FOOTPRINT_REGION_ID, MODIFIER_VARIANT_REGION_ID_STRIDE,
+    PAINT_VARIANT_REGION_ID_STRIDE,
+};
 pub use resolved_config::{
     classify_declared_key, is_declared_float_or_percent_key, parse_orca_point_string, BeltConfig,
     BeltConfigError, ConfigResolutionError, DeclaredKeyKind, ResolvedConfig, DEFAULT_RESOLUTION_MM,
@@ -196,8 +205,6 @@ pub use slice_ir::{
     ZHop,
     // Region map types
     DEFAULT_REGION_MAP_CAP,
-    MODIFIER_FOOTPRINT_REGION_ID,
-    MODIFIER_VARIANT_REGION_ID_STRIDE,
     SUPPORT_FAMILY_TRADITIONAL,
     SUPPORT_FAMILY_TREE,
 };
@@ -205,12 +212,9 @@ pub use slice_ir::{
 pub use slice_ir::{
     // ExtrusionLine -> ExtrusionPath3D conversion helper
     extrusion_line_to_extrusion_path3d,
-    is_modifier_namespace_id,
     // Helper functions for Point2 coordinate conversion
     mm_to_units,
-    modifier_base_region_id,
-    modifier_sub_region_id,
-    modifier_sub_region_id_fits,
+    mm_to_units_truncating,
     units_to_mm,
     // Variable-width centerline helper
     variable_width,

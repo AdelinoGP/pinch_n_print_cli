@@ -182,3 +182,29 @@ though collision occupancy and the baseline envelope are object-wide.
   `docs/spec_packets/_OLD/layer-module-preparation_01_shared-selection-prerequisite.md`
   — §"Coordinated WIT/SDK/IR contracts" and §"Additional confirmed support
   identity seams".
+## Amendment — region-id namespace ownership (packet `rust-audit-remediation_10_transform-and-coord-ssot`, landed 2026-12-18)
+
+Append-only amendment. §Context and §Decision above are unchanged; this section
+records only where the namespace code now lives. No other ADR's decision moves
+(ADR-0021, ADR-0022, ADR-0030, ADR-0035, ADR-0036, ADR-0074 all preserved).
+
+- `paint_variant_region_id` — together with `try_paint_variant_region_id`,
+  `PaintedRegionIdOutOfRange`, and `PAINT_VARIANT_REGION_ID_STRIDE` — now lives
+  in `crates/slicer-ir/src/region_id.rs`, re-exported through
+  `slicer_core::algos::paint_segmentation` so every existing path resolves.
+  The §Context sentence's file reference
+  (`crates/slicer-core/src/algos/paint_segmentation/mod.rs`) is superseded by
+  this amendment; the encode itself is unchanged.
+- `map_space_region_id` — the composite decode the §Context sentence describes
+  (folding painted ids back onto the base id while preserving modifier sub-ids
+  and empty chains) — now lives in the same `crates/slicer-ir/src/region_id.rs`,
+  re-exported as `pub(crate) use` through `slicer_wasm_host::selection`, so the
+  §Context reference (`crates/slicer-wasm-host/src/selection.rs`) is likewise
+  superseded; the decode itself is unchanged.
+- The modifier namespace helpers (`modifier_sub_region_id`,
+  `modifier_sub_region_id_fits`, `is_modifier_namespace_id`,
+  `modifier_base_region_id`, `MODIFIER_FOOTPRINT_REGION_ID`,
+  `MODIFIER_VARIANT_REGION_ID_STRIDE`) moved from `slice_ir.rs` into the same
+  module, and `validate_guest_region_id` there rejects the host staging marker
+  `u64::MAX` at the guest boundary. No region id changed value; the ADR-0074
+  recorded baseline is untouched.
