@@ -86,3 +86,10 @@ workspace = true
 name = "property_prepass"
 path = "tests/property_prepass.rs"
 required-features = ["property_testing"]
+
+# Host-services property target (packet `rust-audit-remediation_12_simplify-tolerance`).
+# Gated so a default build never compiles the Proptest harness.
+[[test]]
+name = "property_host_services"
+path = "tests/property_host_services.rs"
+required-features = ["property_testing"]

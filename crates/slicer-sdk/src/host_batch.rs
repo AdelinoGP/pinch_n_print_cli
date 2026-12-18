@@ -68,7 +68,7 @@ pub struct ClipRequest {
 pub struct SimplifyRequest {
     /// Polygon to simplify.
     pub polygon: Polygon,
-    /// Reserved; the current implementation uses exact collinearity.
+    /// Douglas-Peucker tolerance in millimetres; zero or negative keeps exact collinearity.
     pub tolerance_mm: f32,
 }
 

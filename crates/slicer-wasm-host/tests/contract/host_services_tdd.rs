@@ -249,6 +249,130 @@ fn simplify_handles_degenerate_input() {
     assert_eq!(result.len(), 2, "degenerate input should be returned as-is");
 }
 
+// Host trait object: the WIT simplify services honour tolerance_mm
+// (packet 12, AC-7/AC-8). Assertions read the WIT Polygon/Point2 values the
+// guest actually receives (the generated point type has no PartialEq, so
+// comparisons go through its x/y fields as plain tuples).
+
+/// The AC-1 ring as WIT values: a 100000-unit square with a 200-unit
+/// (0.02 mm) bump above the midpoint of its bottom edge.
+fn bump_ring_wit() -> WitPolygon {
+    WitPolygon {
+        points: vec![
+            WitPoint2 { x: 0, y: 0 },
+            WitPoint2 { x: 50_000, y: 200 },
+            WitPoint2 { x: 100_000, y: 0 },
+            WitPoint2 {
+                x: 100_000,
+                y: 100_000,
+            },
+            WitPoint2 { x: 0, y: 100_000 },
+        ],
+    }
+}
+
+/// Read a WIT polygon back as plain coordinate tuples.
+fn wit_points(polygon: &WitPolygon) -> Vec<(i64, i64)> {
+    polygon.points.iter().map(|p| (p.x, p.y)).collect()
+}
+
+#[test]
+fn host_simplify_polygon_honours_a_positive_tolerance() {
+    use slicer_wasm_host::host::layer::slicer::common::host_services as hs;
+
+    let mut ctx = HostExecutionContextBuilder::new("test-mod", 0.0, 0.0).build();
+    let four_corners = vec![(0, 0), (100_000, 0), (100_000, 100_000), (0, 100_000)];
+    let all_five = vec![
+        (0, 0),
+        (50_000, 200),
+        (100_000, 0),
+        (100_000, 100_000),
+        (0, 100_000),
+    ];
+
+    // 0.05 mm = 500 units: the 200-unit bump is inside the tolerance and is
+    // retired; the four corners survive in input order.
+    let at_positive = hs::Host::simplify_polygon(&mut ctx, bump_ring_wit(), 0.05)
+        .expect("host simplify_polygon must succeed");
+    assert_eq!(
+        wit_points(&at_positive),
+        four_corners,
+        "a positive tolerance must run Douglas-Peucker through the host trait object"
+    );
+    // 0.0 takes the exact collinear drop, which keeps all five vertices of
+    // this ring (none is collinear) — the pre-packet behaviour.
+    let at_zero = hs::Host::simplify_polygon(&mut ctx, bump_ring_wit(), 0.0)
+        .expect("host simplify_polygon must succeed");
+    assert_eq!(
+        wit_points(&at_zero),
+        all_five,
+        "a zero tolerance must keep the exact collinear drop"
+    );
+    // 0.001 mm = 10 units: still far outside the 200-unit bump.
+    let at_small = hs::Host::simplify_polygon(&mut ctx, bump_ring_wit(), 0.001)
+        .expect("host simplify_polygon must succeed");
+    assert_eq!(
+        wit_points(&at_small),
+        all_five,
+        "a 10-unit epsilon cannot retire a 200-unit bump"
+    );
+}
+
+#[test]
+fn host_simplify_polygon_batch_honours_each_items_tolerance() {
+    use slicer_wasm_host::host::layer::slicer::common::host_services as hs;
+
+    let mut ctx = HostExecutionContextBuilder::new("test-mod", 0.0, 0.0).build();
+    let ring = bump_ring_wit();
+    let requests = vec![
+        hs::SimplifyRequest {
+            polygon: ring.clone(),
+            tolerance_mm: 0.05,
+        },
+        hs::SimplifyRequest {
+            polygon: ring.clone(),
+            tolerance_mm: 0.0,
+        },
+        hs::SimplifyRequest {
+            polygon: ring.clone(),
+            tolerance_mm: 0.001,
+        },
+    ];
+    let results = hs::Host::simplify_polygon_batch(&mut ctx, requests)
+        .expect("host simplify_polygon_batch must succeed");
+    assert_eq!(results.len(), 3, "one result per request, in input order");
+    // [4, 5, 5] vertices in request order: 0.05 retires the bump, while 0.0
+    // and 0.001 keep all five vertices.
+    let counts: Vec<usize> = results.iter().map(|p| p.points.len()).collect();
+    assert_eq!(
+        counts,
+        vec![4, 5, 5],
+        "each item must honour its own tolerance, positionally"
+    );
+    let all_five = vec![
+        (0, 0),
+        (50_000, 200),
+        (100_000, 0),
+        (100_000, 100_000),
+        (0, 100_000),
+    ];
+    assert_eq!(
+        wit_points(&results[0]),
+        vec![(0, 0), (100_000, 0), (100_000, 100_000), (0, 100_000)],
+        "the 0.05 item must retire the bump"
+    );
+    assert_eq!(
+        wit_points(&results[1]),
+        all_five,
+        "the 0.0 item must keep all five vertices"
+    );
+    assert_eq!(
+        wit_points(&results[2]),
+        all_five,
+        "the 0.001 item must keep all five vertices"
+    );
+}
+
 // â”€â”€ D. Mesh queries â€” explicit diagnostic failures â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 #[test]

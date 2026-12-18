@@ -3885,3 +3885,44 @@ rng_algorithm = "chacha"
 isolation = "in_process"
 timeout_ms = 0
 bounds = { max_chain_len = 16, max_footprint_points = 32 }
+
+[[property]]
+id = "H-SIMPLIFY-PARITY"
+package = "slicer-wasm-host"
+target_kind = "test"
+target_name = "property_host_services"
+test_name = "proptest_simplify_polygon_parity"
+production_symbol = "slicer_core::polygon_ops::simplify_polygon_mm"
+production_path = "crates/slicer-core/src/polygon_ops.rs"
+features = ["slicer-wasm-host/property_testing"]
+requires_host_algos = true
+requires_scad = false
+generator_version = 1
+charter = "docs/testing/properties.md#h-simplify-parity"
+
+# Windows pilots and exact contexts: docs/testing/properties.md#measured-profiles.
+[property.routine]
+cases = 64
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 32
+max_shrink_iters = 64
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_vertices = 32, max_abs_units = 200000, max_batch_items = 8 }
+
+[property.extended]
+cases = 1024
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 256
+max_shrink_iters = 256
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_vertices = 32, max_abs_units = 200000, max_batch_items = 8 }

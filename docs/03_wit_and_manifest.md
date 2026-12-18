@@ -806,6 +806,19 @@ imports live in `crates/slicer-schema/wit/deps/common.wit`, package
     `slicer_sdk::host::extruder_for_tool()`.
   - `offset-polygons` and `offset-request` carry `arc-tolerance-mm: f32` in
     millimeters; the value is passed through unchanged.
+  - `simplify-polygon` carries `tolerance-mm: f32`, and the argument is
+    implemented, not reserved: a positive tolerance runs Douglas-Peucker,
+    while a zero, negative or `NaN` tolerance takes the exact collinear
+    drop. Both branches are owned by
+    `slicer_core::polygon_ops::simplify_polygon_mm`
+    (`crates/slicer-core/src/polygon_ops.rs`), which the host impl and the
+    native SDK arm both delegate to, so the guest, the host and native
+    builds cannot drift apart. SDK wrappers:
+    `slicer_sdk::host::simplify_polygon()` and
+    `slicer_sdk::host_batch::simplify_polygon_batch()`; the batch form
+    (`simplify-polygon-batch`) applies the same rule per item, each
+    `simplify-request` carrying its own `tolerance-mm`, and returns one
+    result per request in request order.
 - `module-errors` — the shared `module-error` record. Every world imports it as
   `slicer:common/module-errors.{module-error}` rather than redefining it.
 - `profiling` — the optional fuel-based profiling marks and scope registration
