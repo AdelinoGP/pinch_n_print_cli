@@ -479,12 +479,7 @@ fn native_region_origin(
 }
 
 fn normalize_host_paint_value(value: &slicer_ir::PaintValue) -> slicer_ir::PaintValue {
-    match value {
-        slicer_ir::PaintValue::Flag(v) => slicer_ir::PaintValue::Flag(*v),
-        slicer_ir::PaintValue::Scalar(v) => slicer_ir::PaintValue::Scalar(*v),
-        slicer_ir::PaintValue::ToolIndex(v) => slicer_ir::PaintValue::ToolIndex(*v),
-        slicer_ir::PaintValue::Custom(_) => slicer_ir::PaintValue::ToolIndex(0),
-    }
+    slicer_ir::paint_wire::degrade_paint_value(value)
 }
 
 fn normalize_host_variant_chain(

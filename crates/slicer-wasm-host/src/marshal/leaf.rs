@@ -84,15 +84,18 @@ pub fn ir_to_wit_expolygons(eps: &[slicer_ir::ExPolygon]) -> Vec<ExPolygon> {
 /// Convert slicer-ir PaintValue to WIT PaintValue.
 /// This is the host-to-guest direction. `PaintValue::Custom` has no WIT
 /// counterpart (`paint-value` in ir-types.wit has only flag/scalar/tool-index)
-/// and is replaced with ToolIndex(0): an open follow-up, see
-/// `docs/02_ir_schemas.md`. Guest outputs are not converted here; a `Custom`
-/// value on one is a fatal error (`slicer_sdk::paint_wire`).
+/// and is degraded first by `slicer_ir::paint_wire::degrade_paint_value`, the
+/// single owner of that rule (see `docs/02_ir_schemas.md`). Guest outputs are
+/// not converted here; a `Custom` value on one is a fatal error
+/// (`slicer_sdk::paint_wire`).
 pub fn ir_to_wit_paint_value(v: &slicer_ir::PaintValue) -> PaintValue {
-    match v {
-        slicer_ir::PaintValue::Flag(b) => PaintValue::Flag(*b),
-        slicer_ir::PaintValue::Scalar(s) => PaintValue::Scalar(*s),
-        slicer_ir::PaintValue::ToolIndex(t) => PaintValue::ToolIndex(*t),
-        slicer_ir::PaintValue::Custom(_) => PaintValue::ToolIndex(0),
+    match slicer_ir::paint_wire::degrade_paint_value(v) {
+        slicer_ir::PaintValue::Flag(b) => PaintValue::Flag(b),
+        slicer_ir::PaintValue::Scalar(s) => PaintValue::Scalar(s),
+        slicer_ir::PaintValue::ToolIndex(t) => PaintValue::ToolIndex(t),
+        slicer_ir::PaintValue::Custom(_) => {
+            unreachable!("degrade_paint_value maps every Custom value away")
+        }
     }
 }
 
@@ -108,17 +111,20 @@ pub fn ir_to_wit_paint_semantic(s: &slicer_ir::PaintSemantic) -> PaintSemantic {
 }
 
 /// Convert a slicer-ir `PaintValue` to a WIT `PaintValueView` variant.
-/// `PaintValue::Custom` has no WIT view counterpart; it is represented as
-/// ToolIndex(0) on the view path (the Custom variant only exists on the input path).
+/// `PaintValue::Custom` has no WIT view counterpart; the single owner
+/// `slicer_ir::paint_wire::degrade_paint_value` degrades it before the match
+/// (the Custom variant only exists on the input path).
 pub fn ir_to_wit_paint_value_view(
     v: &slicer_ir::PaintValue,
 ) -> crate::host::prepass::PaintValueView {
     use crate::host::prepass::PaintValueView;
-    match v {
-        slicer_ir::PaintValue::Flag(b) => PaintValueView::Flag(*b),
-        slicer_ir::PaintValue::Scalar(s) => PaintValueView::Scalar(*s),
-        slicer_ir::PaintValue::ToolIndex(idx) => PaintValueView::ToolIndex(*idx),
-        slicer_ir::PaintValue::Custom(_) => PaintValueView::ToolIndex(0),
+    match slicer_ir::paint_wire::degrade_paint_value(v) {
+        slicer_ir::PaintValue::Flag(b) => PaintValueView::Flag(b),
+        slicer_ir::PaintValue::Scalar(s) => PaintValueView::Scalar(s),
+        slicer_ir::PaintValue::ToolIndex(idx) => PaintValueView::ToolIndex(idx),
+        slicer_ir::PaintValue::Custom(_) => {
+            unreachable!("degrade_paint_value maps every Custom value away")
+        }
     }
 }
 
@@ -240,15 +246,7 @@ pub fn ir_to_wit_wall_feature_flag(f: &slicer_ir::WallFeatureFlags) -> WallFeatu
     let mut custom: Vec<(String, PaintValue)> = f
         .custom
         .iter()
-        .map(|(k, v)| {
-            let pv = match v {
-                slicer_ir::PaintValue::Flag(b) => PaintValue::Flag(*b),
-                slicer_ir::PaintValue::Scalar(s) => PaintValue::Scalar(*s),
-                slicer_ir::PaintValue::ToolIndex(t) => PaintValue::ToolIndex(*t),
-                slicer_ir::PaintValue::Custom(_) => PaintValue::ToolIndex(0),
-            };
-            (k.clone(), pv)
-        })
+        .map(|(k, v)| (k.clone(), ir_to_wit_paint_value(v)))
         .collect();
     custom.sort_by(|a, b| a.0.cmp(&b.0));
     WallFeatureFlag {

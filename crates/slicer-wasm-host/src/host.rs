@@ -5417,7 +5417,8 @@ mod finalization_impls {
     // world's (Phase 3 remap); reused via `use super::*`, not regenerated.
 
     /// Host-to-guest finalization region key. `PaintValue::Custom` has no
-    /// WIT case and is shown as `ToolIndex(0)`, as on every other view.
+    /// WIT case; the single owner `slicer_ir::paint_wire::degrade_paint_value`
+    /// degrades it, as on every other view.
     fn finalization_region_key_ir_to_wit(key: &slicer_ir::RegionKey) -> fm::RegionKey {
         fm::RegionKey {
             layer_index: key.global_layer_index,
@@ -5427,11 +5428,13 @@ mod finalization_impls {
                 .variant_chain
                 .iter()
                 .map(|(name, value)| {
-                    let value = match value {
-                        slicer_ir::PaintValue::Flag(v) => fm::PaintValue::Flag(*v),
-                        slicer_ir::PaintValue::Scalar(v) => fm::PaintValue::Scalar(*v),
-                        slicer_ir::PaintValue::ToolIndex(v) => fm::PaintValue::ToolIndex(*v),
-                        slicer_ir::PaintValue::Custom(_) => fm::PaintValue::ToolIndex(0),
+                    let value = match slicer_ir::paint_wire::degrade_paint_value(value) {
+                        slicer_ir::PaintValue::Flag(v) => fm::PaintValue::Flag(v),
+                        slicer_ir::PaintValue::Scalar(v) => fm::PaintValue::Scalar(v),
+                        slicer_ir::PaintValue::ToolIndex(v) => fm::PaintValue::ToolIndex(v),
+                        slicer_ir::PaintValue::Custom(_) => {
+                            unreachable!("degrade_paint_value maps every Custom value away")
+                        }
                     };
                     (name.clone(), value)
                 })
