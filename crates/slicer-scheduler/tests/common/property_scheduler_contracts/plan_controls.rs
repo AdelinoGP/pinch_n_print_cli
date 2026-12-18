@@ -261,7 +261,6 @@ fn build_module(row: &Declaration) -> LoadedModule {
         row.id,
         semver(1, 0, 0),
         row.stage,
-        slicer_schema::TIER_LAYER,
         PathBuf::from(format!("fixtures/{}.wasm", row.id)),
     )
     .ir_reads(strings(row.ir_reads))

@@ -30,7 +30,6 @@ fn loaded_module(id: &str, ir_reads: &[&str], ir_writes: &[&str]) -> LoadedModul
             patch: 0,
         },
         "Layer::Perimeters",
-        slicer_schema::TIER_LAYER,
         PathBuf::from(format!("fixtures/{id}.wasm")),
     )
     .ir_reads(ir_reads.iter().map(|s| s.to_string()).collect())

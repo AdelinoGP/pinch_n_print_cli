@@ -20,9 +20,10 @@ use slicer_runtime::{
     build_live_execution_plan, load_live_modules_for_plan, parse_cli_config_source,
     ExecutionPlanError, LoadDiagnostic, STAGE_ORDER,
 };
-use slicer_scheduler::{IntegratedModuleRegistration, ModuleProvenance};
+use slicer_scheduler::{IntegratedModuleRegistration, LoadErrorKind, ModuleProvenance};
 use slicer_wasm_host::execution_plan_live::{
-    load_live_modules_for_plan_with_integrated, LiveModuleLoadError,
+    load_live_modules_for_plan_manifest_first, load_live_modules_for_plan_with_integrated,
+    LiveModuleLoadError,
 };
 use tempfile::TempDir;
 
@@ -150,6 +151,23 @@ fn prepass_manifest(id: &str) -> String {
         &[],
         &["SurfaceClassificationIR"],
     )
+}
+
+/// A manifest that is valid everywhere except that it has no `[stage]`
+/// section: ingestion raises `LoadErrorKind::Schema` naming `[stage]`
+/// (packet 09 step 3 AC-2/AC-N2 fixture). Derived from `infill_manifest`
+/// with the section removed and self-checked, so a template change cannot
+/// silently produce a different fixture. `write_module` still pairs it with
+/// a real component `.wasm`, so the failure is the missing section, not
+/// `MissingWasm`.
+fn manifest_missing_stage(id: &str) -> String {
+    let full = infill_manifest(id, &[]);
+    let broken = full.replace("\n[stage]\nid = \"Layer::Infill\"\n", "\n");
+    assert_ne!(
+        broken, full,
+        "infill_manifest template must contain the [stage] section this fixture removes"
+    );
+    broken
 }
 
 /// AC-5 (ADR-0056 / packet 201): an integrated-provenance module that
@@ -924,4 +942,117 @@ fn live_module_loading_rejects_placeholder_stub() {
     let message = error.to_string();
     assert!(message.contains("com.example.placeholder-stub"));
     assert!(message.contains("placeholder"));
+}
+
+/// AC-2 (packet 09 step 3): a skipped module that a loaded module names in
+/// `compatibility.requires` fails the live load with a typed error naming
+/// both. This was the step's failing-first RED: on the pre-step-3 tree the
+/// load returned `Ok` (the skip was only a diagnostic), so the `expect_err`
+/// panicked; the typed match below pins the post-fix contract.
+#[test]
+fn skipped_module_required_by_a_loaded_module_fails_the_live_load() {
+    let dir = TempDir::new().unwrap();
+    write_module(
+        dir.path(),
+        "requirer",
+        &infill_manifest("com.test.requirer", &["com.broken.required"]),
+    );
+    write_module(
+        dir.path(),
+        "broken",
+        &manifest_missing_stage("com.broken.required"),
+    );
+
+    let roots = [PathBuf::from(dir.path())];
+    let error =
+        load_live_modules_for_plan_manifest_first(&roots, 1, &HashMap::new(), &[], false, &[], &[])
+            .expect_err("a skipped module that a loaded module requires must fail the live load");
+
+    match error.as_ref() {
+        LiveModuleLoadError::SkippedRequiredModule {
+            module_id,
+            required_by,
+            reason,
+        } => {
+            assert_eq!(module_id.as_str(), "com.broken.required");
+            assert_eq!(
+                required_by.len(),
+                1,
+                "expected exactly one requirer: {required_by:?}"
+            );
+            assert_eq!(required_by[0].as_str(), "com.test.requirer");
+            assert_eq!(reason.kind, LoadErrorKind::Schema);
+        }
+        other => panic!("expected SkippedRequiredModule, got {other:?}"),
+    }
+
+    // Display names both modules and the ingest reason, so an operator can
+    // fix the TOML from the message alone.
+    let message = error.to_string();
+    assert!(
+        message.contains("com.broken.required"),
+        "error must name the skipped module, got: {message}"
+    );
+    assert!(
+        message.contains("com.test.requirer"),
+        "error must name the requiring module, got: {message}"
+    );
+    assert!(
+        message.contains("[stage]"),
+        "error must carry the ingest reason, got: {message}"
+    );
+}
+
+/// AC-N2 (packet 09 step 3): a skip that nothing requires does not fail the
+/// load — it is reported (the scan's Error diagnostic is threaded into
+/// `out.live.diagnostics`), not swallowed and not escalated. Negative case
+/// for AC-2's fail-closed rule; this guard passes before and after the
+/// step-3 fix.
+#[test]
+fn unrequired_skipped_module_loads_and_is_reported() {
+    let dir = TempDir::new().unwrap();
+    write_module(
+        dir.path(),
+        "standalone",
+        &infill_manifest("com.test.standalone", &[]),
+    );
+    let broken_path = dir.path().join("broken.toml");
+    write_module(
+        dir.path(),
+        "broken",
+        &manifest_missing_stage("com.broken.required"),
+    );
+
+    let roots = [PathBuf::from(dir.path())];
+    let out =
+        load_live_modules_for_plan_manifest_first(&roots, 1, &HashMap::new(), &[], false, &[], &[])
+            .expect("a skip that nothing requires must not fail the live load");
+
+    // Not escalated: the valid module loaded and bound beside the skip.
+    assert!(
+        out.live
+            .bindings
+            .iter()
+            .any(|b| b.module.id() == "com.test.standalone"),
+        "the valid module must load beside the unrequired skip"
+    );
+    // Reported, not swallowed: exactly one Error diagnostic, naming the
+    // broken manifest and the missing section.
+    let errors: Vec<_> = out
+        .live
+        .diagnostics
+        .iter()
+        .filter(|d| d.level == DiagnosticLevel::Error)
+        .collect();
+    assert_eq!(
+        errors.len(),
+        1,
+        "expected exactly one Error diagnostic for the skipped manifest: {errors:?}"
+    );
+    assert_eq!(errors[0].path, broken_path);
+    assert!(
+        errors[0].message.contains("[stage]"),
+        "the diagnostic must name the missing section: {}",
+        errors[0].message
+    );
 }

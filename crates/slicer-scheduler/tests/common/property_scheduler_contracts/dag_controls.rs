@@ -267,7 +267,6 @@ fn module_builder(id: &str, stage: &str, requires_modules: &[&str]) -> LoadedMod
         id,
         semver(1, 0, 0),
         stage,
-        slicer_schema::TIER_LAYER,
         PathBuf::from(format!("fixtures/{id}.wasm")),
     )
     .requires_modules(

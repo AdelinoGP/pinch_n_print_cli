@@ -1108,10 +1108,221 @@ pub struct FinalizationOutputBuilder {
     permuted_layers: std::collections::HashSet<u32>,
 }
 
+/// Which `MergeOp` arm a [`FinalizationApplyError::LayerNotFound`] belongs to.
+///
+/// The two arms spell their layer-not-found message differently
+/// (`insert_entity_at: layer N not found` vs `set_entity_order: layer N not
+/// found`), so the op travels with the error and `Display` prints the arm's
+/// own spelling — the distinction the untyped message already made is
+/// preserved rather than collapsed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApplyOp {
+    /// The `MergeOp::InsertEntityAt` arm.
+    InsertEntityAt,
+    /// The `MergeOp::SetEntityOrder` arm.
+    SetEntityOrder,
+}
+
+impl std::fmt::Display for ApplyOp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ApplyOp::InsertEntityAt => write!(f, "insert_entity_at"),
+            ApplyOp::SetEntityOrder => write!(f, "set_entity_order"),
+        }
+    }
+}
+
+/// A typed failure of [`FinalizationOutputBuilder::apply_to`].
+///
+/// Each variant carries the fields its message interpolates, and `Display`
+/// reproduces the wording the untyped string errors returned, so no
+/// operator-visible text moves when the host seams format the error
+/// (`finalization merge failed: {error}`). Three variants exist because
+/// their failure reaches the caller without a formatted error of their
+/// own: [`LockedEntityBlockViolation`](Self::LockedEntityBlockViolation)
+/// (from `validate_locked_entity_order`),
+/// [`AnnotationUnknownLayer`](Self::AnnotationUnknownLayer) (the annotation
+/// merge's `ok_or`) and [`OrderLockRemap`](Self::OrderLockRemap) (the
+/// `?` on `crate::order_lock::remap_order_locks_to_global`, whose message is
+/// held verbatim because that helper owns tag validity).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FinalizationApplyError {
+    /// `ModifyEntity` targeted an entity_id that is not in the layer.
+    EntityNotFound {
+        /// Global layer index of the target layer.
+        layer: u32,
+        /// The entity_id that was not found.
+        entity_id: u64,
+    },
+    /// `SetPointSpeedFactors` payload length differs from the target
+    /// entity's point count (ADR-0052: `factors.len()` MUST equal
+    /// `path.points.len()`).
+    PointCountMismatch {
+        /// Global layer index of the target layer.
+        layer: u32,
+        /// The entity_id whose profile was rejected.
+        entity_id: u64,
+        /// The entity's point count — the length the payload must have.
+        expected: usize,
+        /// The payload length that was supplied.
+        actual: usize,
+    },
+    /// `SetPathPoints` was given an empty point list.
+    EmptyPathPoints {
+        /// Global layer index of the target layer.
+        layer: u32,
+        /// The entity_id whose points were rejected.
+        entity_id: u64,
+    },
+    /// `SetPathPoints` would leave a loop-role path unclosed.
+    UnclosedLoop {
+        /// Global layer index of the target layer.
+        layer: u32,
+        /// The entity_id whose loop was rejected.
+        entity_id: u64,
+    },
+    /// `SetPathPoints` tried to change the geometry of an order-locked entity.
+    LockedEntityGeometry {
+        /// The entity_id whose locked geometry was targeted.
+        entity_id: u64,
+    },
+    /// A `SortLayer` split or reordered a block of entities sharing an
+    /// order-lock tag (ADR-0062: locked blocks stay contiguous and ordered).
+    LockedEntityBlockViolation {
+        /// The order-lock tag whose block was violated.
+        tag: u64,
+    },
+    /// `InsertSynthLayer` targeted an index outside the layer vec.
+    SyntheticLayerOutOfBounds {
+        /// The requested insertion index.
+        index: u32,
+        /// The layer vec's length at apply time.
+        layer_count: u32,
+    },
+    /// An op targeted a layer index that does not exist; `op` carries which
+    /// arm's spelling the message uses.
+    LayerNotFound {
+        /// The layer index that was not found.
+        layer: u32,
+        /// Which op arm reported the miss.
+        op: ApplyOp,
+    },
+    /// `InsertEntityAt` targeted a position beyond the layer's entity count.
+    PositionOutOfBounds {
+        /// Global layer index of the target layer.
+        layer: u32,
+        /// The requested insertion position.
+        position: u32,
+        /// The layer's entity count at apply time.
+        entity_count: u32,
+    },
+    /// A `SetEntityOrder` permutation's length differs from the entity count.
+    PermutationLengthMismatch {
+        /// The entity count the permutation must have.
+        expected: usize,
+        /// The permutation length that was supplied.
+        actual: usize,
+    },
+    /// A `SetEntityOrder` permutation index is outside `0..entity_count`.
+    PermutationIndexOutOfRange {
+        /// The out-of-range index.
+        index: u32,
+        /// The layer's entity count at apply time.
+        entity_count: u32,
+    },
+    /// A `SetEntityOrder` permutation repeats an index.
+    PermutationDuplicateIndex {
+        /// The duplicated index.
+        index: u32,
+    },
+    /// A recorded annotation targets a layer index that does not exist.
+    AnnotationUnknownLayer {
+        /// The layer index the annotation was keyed by.
+        layer_index: u32,
+    },
+    /// `remap_order_locks_to_global` rejected a tag; the message is held
+    /// verbatim because that helper owns tag validity.
+    OrderLockRemap(String),
+}
+
+impl std::fmt::Display for FinalizationApplyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EntityNotFound { layer, entity_id } => write!(
+                f,
+                "modify_entity: entity_id {entity_id} not found in layer {layer}"
+            ),
+            Self::PointCountMismatch {
+                layer,
+                entity_id,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "modify_entity: SetPointSpeedFactors length mismatch for entity_id {entity_id} \
+                 in layer {layer}: got {actual} factors but the entity has {expected} points"
+            ),
+            Self::EmptyPathPoints { layer, entity_id } => write!(
+                f,
+                "modify_entity: SetPathPoints cannot use an empty point list for entity_id \
+                 {entity_id} in layer {layer}"
+            ),
+            Self::UnclosedLoop { layer, entity_id } => write!(
+                f,
+                "modify_entity: SetPathPoints rejected an unclosed loop for entity_id \
+                 {entity_id} in layer {layer}: a wall mutator dropped the closing repeat"
+            ),
+            Self::LockedEntityGeometry { entity_id } => write!(
+                f,
+                "modify_entity: locked entity_id {entity_id} geometry cannot change"
+            ),
+            Self::LockedEntityBlockViolation { tag } => {
+                write!(f, "locked entity block {tag} was split or reordered")
+            }
+            Self::SyntheticLayerOutOfBounds { index, layer_count } => write!(
+                f,
+                "insert_synthetic_layer: synthetic layer insert idx {index} out of bounds \
+                 (layers.len() = {layer_count})"
+            ),
+            Self::LayerNotFound { layer, op } => write!(f, "{op}: layer {layer} not found"),
+            Self::PositionOutOfBounds {
+                position,
+                entity_count,
+                ..
+            } => write!(
+                f,
+                "position {position} out of bounds; layer has {entity_count} entities"
+            ),
+            Self::PermutationLengthMismatch { expected, actual } => write!(
+                f,
+                "invalid permutation: expected {expected} items, got {actual}"
+            ),
+            Self::PermutationIndexOutOfRange {
+                index,
+                entity_count,
+            } => write!(
+                f,
+                "invalid permutation: index {index} out of range (layer has {entity_count} \
+                 entities)"
+            ),
+            Self::PermutationDuplicateIndex { index } => write!(
+                f,
+                "invalid permutation: index {index} appears more than once"
+            ),
+            Self::AnnotationUnknownLayer { layer_index } => {
+                write!(f, "annotation references unknown layer {layer_index}")
+            }
+            Self::OrderLockRemap(message) => write!(f, "{message}"),
+        }
+    }
+}
+
+impl std::error::Error for FinalizationApplyError {}
+
 fn validate_locked_entity_order(
     before: &[PrintEntity],
     after: &[PrintEntity],
-) -> Result<(), String> {
+) -> Result<(), FinalizationApplyError> {
     for start in 0..before.len() {
         let Some(tag) = before[start].path.order_lock else {
             continue;
@@ -1135,7 +1346,7 @@ fn validate_locked_entity_order(
                 .enumerate()
                 .all(|(i, &p)| after[p].entity_id == ids[i])
         {
-            return Err(format!("locked entity block {tag} was split or reordered"));
+            return Err(FinalizationApplyError::LockedEntityBlockViolation { tag });
         }
     }
     Ok(())
@@ -1506,7 +1717,33 @@ impl FinalizationOutputBuilder {
     /// 3. Apply `ModifyEntity` ops in record order.
     /// 4. Apply `SortLayer` ops in record order.
     /// 5. Apply `InsertSynthLayer` ops in record order.
-    pub fn apply_to(self, layers: &mut Vec<LayerCollectionIR>) -> Result<(), String> {
+    ///
+    /// Failures are typed ([`FinalizationApplyError`]); each variant belongs to
+    /// the op that produces it:
+    /// - `ModifyEntity` → [`EntityNotFound`](FinalizationApplyError::EntityNotFound),
+    ///   [`PointCountMismatch`](FinalizationApplyError::PointCountMismatch),
+    ///   [`EmptyPathPoints`](FinalizationApplyError::EmptyPathPoints),
+    ///   [`UnclosedLoop`](FinalizationApplyError::UnclosedLoop),
+    ///   [`LockedEntityGeometry`](FinalizationApplyError::LockedEntityGeometry)
+    /// - `SortLayer` →
+    ///   [`LockedEntityBlockViolation`](FinalizationApplyError::LockedEntityBlockViolation)
+    /// - `InsertSynthLayer` →
+    ///   [`SyntheticLayerOutOfBounds`](FinalizationApplyError::SyntheticLayerOutOfBounds)
+    /// - `InsertEntityAt` → [`LayerNotFound`](FinalizationApplyError::LayerNotFound)
+    ///   with [`ApplyOp::InsertEntityAt`],
+    ///   [`PositionOutOfBounds`](FinalizationApplyError::PositionOutOfBounds)
+    /// - `SetEntityOrder` → [`LayerNotFound`](FinalizationApplyError::LayerNotFound)
+    ///   with [`ApplyOp::SetEntityOrder`],
+    ///   [`PermutationLengthMismatch`](FinalizationApplyError::PermutationLengthMismatch),
+    ///   [`PermutationIndexOutOfRange`](FinalizationApplyError::PermutationIndexOutOfRange),
+    ///   [`PermutationDuplicateIndex`](FinalizationApplyError::PermutationDuplicateIndex)
+    /// - the annotation merge →
+    ///   [`AnnotationUnknownLayer`](FinalizationApplyError::AnnotationUnknownLayer)
+    /// - the order-lock remap → [`OrderLockRemap`](FinalizationApplyError::OrderLockRemap)
+    pub fn apply_to(
+        self,
+        layers: &mut Vec<LayerCollectionIR>,
+    ) -> Result<(), FinalizationApplyError> {
         // ---- Phase 1 & 2: push entities + priority sort per layer ----------
         //
         // We operate on each layer that has at least one priority_push.
@@ -1636,10 +1873,10 @@ impl FinalizationOutputBuilder {
                             .iter()
                             .position(|l| l.global_layer_index == layer_idx)
                         else {
-                            return Err(format!(
-                                "modify_entity: entity_id {} not found in layer {}",
-                                entity_id, layer_idx
-                            ));
+                            return Err(FinalizationApplyError::EntityNotFound {
+                                layer: layer_idx,
+                                entity_id,
+                            });
                         };
                         let n = {
                             let Some(e) = layers[li]
@@ -1647,24 +1884,21 @@ impl FinalizationOutputBuilder {
                                 .iter()
                                 .find(|e| e.entity_id == entity_id)
                             else {
-                                return Err(format!(
-                                    "modify_entity: entity_id {} not found in layer {}",
-                                    entity_id, layer_idx
-                                ));
+                                return Err(FinalizationApplyError::EntityNotFound {
+                                    layer: layer_idx,
+                                    entity_id,
+                                });
                             };
                             e.path.points.len()
                         };
                         // Atomic: reject before any write, so nothing partial lands.
                         if v.len() != n {
-                            return Err(format!(
-                                "modify_entity: SetPointSpeedFactors length mismatch for \
-                                 entity_id {} in layer {}: got {} factors but the entity \
-                                 has {} points",
+                            return Err(FinalizationApplyError::PointCountMismatch {
+                                layer: layer_idx,
                                 entity_id,
-                                layer_idx,
-                                v.len(),
-                                n
-                            ));
+                                expected: n,
+                                actual: v.len(),
+                            });
                         }
                         // Upsert (ADR-0052): at most one row per entity_id.
                         let sp = &mut layers[li].speed_profiles;
@@ -1698,10 +1932,10 @@ impl FinalizationOutputBuilder {
                                 }
                                 EntityMutation::SetPathPoints(v) => {
                                     if v.is_empty() {
-                                        return Err(format!(
-                                            "modify_entity: SetPathPoints cannot use an empty point list for entity_id {} in layer {}",
-                                            entity_id, layer_idx
-                                        ));
+                                        return Err(FinalizationApplyError::EmptyPathPoints {
+                                            layer: layer_idx,
+                                            entity_id,
+                                        });
                                     }
                                     if e.path.role.is_loop() {
                                         let is_closed = match (v.first(), v.last()) {
@@ -1711,17 +1945,16 @@ impl FinalizationOutputBuilder {
                                             _ => false,
                                         };
                                         if !is_closed {
-                                            return Err(format!(
-                                                "modify_entity: SetPathPoints rejected an unclosed loop for entity_id {} in layer {}: a wall mutator dropped the closing repeat",
-                                                entity_id, layer_idx
-                                            ));
+                                            return Err(FinalizationApplyError::UnclosedLoop {
+                                                layer: layer_idx,
+                                                entity_id,
+                                            });
                                         }
                                     }
                                     if e.path.order_lock.is_some() && e.path.points != v {
-                                        return Err(format!(
-                                            "modify_entity: locked entity_id {} geometry cannot change",
-                                            entity_id
-                                        ));
+                                        return Err(FinalizationApplyError::LockedEntityGeometry {
+                                            entity_id,
+                                        });
                                     }
                                     e.path.points = v;
                                 }
@@ -1729,10 +1962,10 @@ impl FinalizationOutputBuilder {
                                 EntityMutation::SetPointSpeedFactors(_) => unreachable!(),
                             },
                             None => {
-                                return Err(format!(
-                                    "modify_entity: entity_id {} not found in layer {}",
-                                    entity_id, layer_idx
-                                ));
+                                return Err(FinalizationApplyError::EntityNotFound {
+                                    layer: layer_idx,
+                                    entity_id,
+                                });
                             }
                         }
                     }
@@ -1782,11 +2015,10 @@ impl FinalizationOutputBuilder {
                 MergeOp::InsertSynthLayer { idx, data } => {
                     // Validate bounds: idx must be a valid existing position.
                     if idx as usize >= layers.len() {
-                        return Err(format!(
-                            "insert_synthetic_layer: synthetic layer insert idx {} out of bounds (layers.len() = {})",
-                            idx,
-                            layers.len()
-                        ));
+                        return Err(FinalizationApplyError::SyntheticLayerOutOfBounds {
+                            index: idx,
+                            layer_count: layers.len() as u32,
+                        });
                     }
                     // Build a fresh LayerCollectionIR from SyntheticLayerData.
                     // The insertion index in the outer vec (post-insert) is idx + 1.
@@ -1845,15 +2077,19 @@ impl FinalizationOutputBuilder {
                     {
                         Some(l) => l,
                         None => {
-                            return Err(format!("insert_entity_at: layer {} not found", layer_idx));
+                            return Err(FinalizationApplyError::LayerNotFound {
+                                layer: layer_idx,
+                                op: ApplyOp::InsertEntityAt,
+                            });
                         }
                     };
                     let n = layer.ordered_entities.len();
                     if position as usize > n {
-                        return Err(format!(
-                            "position {} out of bounds; layer has {} entities",
-                            position, n
-                        ));
+                        return Err(FinalizationApplyError::PositionOutOfBounds {
+                            layer: layer_idx,
+                            position,
+                            entity_count: n as u32,
+                        });
                     }
                     // Generate next entity_id = max existing + 1, or 1 if empty.
                     let next_id = layer
@@ -1901,32 +2137,33 @@ impl FinalizationOutputBuilder {
                     {
                         Some(l) => l,
                         None => {
-                            return Err(format!("set_entity_order: layer {} not found", layer_idx));
+                            return Err(FinalizationApplyError::LayerNotFound {
+                                layer: layer_idx,
+                                op: ApplyOp::SetEntityOrder,
+                            });
                         }
                     };
                     let n = layer.ordered_entities.len();
                     // Validate: items.len() must equal n.
                     if items.len() != n {
-                        return Err(format!(
-                            "invalid permutation: expected {} items, got {}",
-                            n,
-                            items.len()
-                        ));
+                        return Err(FinalizationApplyError::PermutationLengthMismatch {
+                            expected: n,
+                            actual: items.len(),
+                        });
                     }
                     // Validate: items must be a permutation of 0..n.
                     let mut seen = vec![false; n];
                     for &(idx, _) in &items {
                         if idx as usize >= n {
-                            return Err(format!(
-                                "invalid permutation: index {} out of range (layer has {} entities)",
-                                idx, n
-                            ));
+                            return Err(FinalizationApplyError::PermutationIndexOutOfRange {
+                                index: idx,
+                                entity_count: n as u32,
+                            });
                         }
                         if seen[idx as usize] {
-                            return Err(format!(
-                                "invalid permutation: index {} appears more than once",
-                                idx
-                            ));
+                            return Err(FinalizationApplyError::PermutationDuplicateIndex {
+                                index: idx,
+                            });
                         }
                         seen[idx as usize] = true;
                     }
@@ -1972,7 +2209,9 @@ impl FinalizationOutputBuilder {
             let layer = layers
                 .iter_mut()
                 .find(|l| l.global_layer_index == *layer_index)
-                .ok_or_else(|| format!("annotation references unknown layer {layer_index}"))?;
+                .ok_or(FinalizationApplyError::AnnotationUnknownLayer {
+                    layer_index: *layer_index,
+                })?;
             layer.annotations.push(annotation.clone());
         }
 
@@ -1990,7 +2229,8 @@ impl FinalizationOutputBuilder {
                 crate::order_lock::remap_order_locks_to_global(
                     std::slice::from_mut(&mut entity.path),
                     &mut next_global,
-                )?;
+                )
+                .map_err(FinalizationApplyError::OrderLockRemap)?;
             }
         }
 

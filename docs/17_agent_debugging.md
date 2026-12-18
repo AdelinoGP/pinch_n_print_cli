@@ -402,9 +402,18 @@ other). A provenance-aware shadow warning appears in `diagnostics` (level
   that root is skipped and reported as an `error`-level diagnostic naming
   it, not a hard failure — other roots are still scanned (`discover_manifest_paths`
   failure is pushed into the report's diagnostics and scanning continues).
-- `2` — the module loader itself failed at a hard boundary (`load_modules_from_roots`
-  returned `LoadError` — e.g. a malformed manifest **file** with bad TOML or a
-  missing companion `.wasm`); the command prints the error to stderr and exits.
+  It also includes a malformed external manifest file (bad TOML, a missing
+  `[stage]` section, a missing companion `.wasm`): a malformed external manifest
+  is reported as an `error`-level diagnostic plus a `skipped` row and the scan
+  continues — it is not a hard failure.
+- `2` — the module loader itself failed at a hard boundary
+  (`load_modules_from_roots_with_integrated` returned `LoadError`). Exactly
+  two shapes remain hard failures: an integrated tier-5 registration's own
+  manifest failing ingestion — a build-time invariant, not user input
+  (ADR-0056) — or a disk manifest that violates one of the three
+  ADR-mandated fatal invariants (`CorePriorityMismatch`,
+  `CommunityPriorityBelowFloor`, `PaintOnlyWithoutRegionSplit`); the command
+  prints the error to stderr and exits.
 
 ```
 pnp_cli module diagnose --module-dir modules/core-modules

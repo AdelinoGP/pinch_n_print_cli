@@ -61,11 +61,29 @@ pub fn run_plugin_page_data(
         )
     })?;
 
-    let module = report
-        .modules
-        .iter()
-        .find(|m| m.id() == module_id)
-        .ok_or_else(|| format!("plugin module '{module_id}' not found in search paths"))?;
+    let module = match report.modules.iter().find(|m| m.id() == module_id) {
+        Some(module) => module,
+        None => {
+            // Packet 09 step 3 (AC-3): a module that failed ingestion and was
+            // skipped names its own reason instead of the not-found fallback,
+            // so an operator can fix the manifest from the message alone.
+            if let Some(skipped) = report
+                .skipped
+                .iter()
+                .find(|s| s.module_id.as_deref() == Some(module_id))
+            {
+                let field = skipped.reason.field.as_deref().unwrap_or("manifest");
+                return Err(format!(
+                    "plugin module '{module_id}' was skipped during manifest ingestion: {} ({field}): {}",
+                    skipped.path.display(),
+                    skipped.reason.message
+                ));
+            }
+            return Err(format!(
+                "plugin module '{module_id}' not found in search paths"
+            ));
+        }
+    };
 
     if module.provenance() != ModuleProvenance::External {
         return Err(format!(

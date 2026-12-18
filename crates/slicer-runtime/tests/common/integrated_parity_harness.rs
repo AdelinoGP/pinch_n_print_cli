@@ -153,7 +153,6 @@ where
         wasm_module.module_id().as_str(),
         spec.version,
         &spec.stage,
-        spec.tier,
         PathBuf::from("/dev/null"),
     )
     .min_host_version(spec.version)

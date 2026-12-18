@@ -2268,7 +2268,7 @@ fn consumer_failure(
         Err(error) => error,
     };
     let text = match error {
-        PreparationVisualCaptureError::Slice(inner) => inner.0,
+        PreparationVisualCaptureError::Slice(inner) => inner.message().to_string(),
         other => panic!(
             "case `{}`, mode `{mode}`: the failure must be a real layer-stage failure, got {other:?}",
             case.case_id

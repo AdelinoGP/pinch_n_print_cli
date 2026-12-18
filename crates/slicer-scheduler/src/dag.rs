@@ -46,8 +46,9 @@ pub trait Producer {
     }
     /// Inclusive minimum IR schema version accepted.
     fn min_ir_schema(&self) -> SemVer;
-    /// Exclusive maximum IR schema version accepted.
-    fn max_ir_schema(&self) -> SemVer;
+    /// Exclusive maximum IR schema version accepted; `None` means no upper
+    /// bound (an in-process `LoadedModule` builder that never set one).
+    fn max_ir_schema(&self) -> Option<SemVer>;
 }
 
 // LoadedModule already stores Vec<String> for all list fields — zero allocation.
@@ -86,7 +87,7 @@ impl Producer for LoadedModule {
     fn min_ir_schema(&self) -> SemVer {
         self.min_ir_schema
     }
-    fn max_ir_schema(&self) -> SemVer {
+    fn max_ir_schema(&self) -> Option<SemVer> {
         self.max_ir_schema
     }
 }
@@ -171,8 +172,9 @@ impl Producer for BuiltinProducer {
     fn min_ir_schema(&self) -> SemVer {
         self.min_ir_schema
     }
-    fn max_ir_schema(&self) -> SemVer {
-        self.max_ir_schema
+    fn max_ir_schema(&self) -> Option<SemVer> {
+        // BuiltinProducer always declares an explicit bound at compile time.
+        Some(self.max_ir_schema)
     }
 }
 
@@ -706,7 +708,6 @@ mod tests {
             id,
             semver(1, 0, 0),
             stage,
-            slicer_schema::TIER_LAYER,
             PathBuf::from(format!("fixtures/{id}.wasm")),
         )
         .ir_reads(strings(ir_reads))

@@ -32,7 +32,6 @@ fn module(id: &str, stage: &str, priority: u32, after: &[&str], before: &[&str])
         id,
         semver(1, 0, 0),
         stage,
-        slicer_schema::TIER_PREPASS,
         PathBuf::from(format!("fixtures/{id}.wasm")),
     )
     .ir_reads(vec![String::from("SliceIR")])

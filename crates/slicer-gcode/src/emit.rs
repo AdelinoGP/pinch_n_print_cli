@@ -1663,15 +1663,15 @@ impl DefaultGCodeEmitter {
                 // on it — a duplicate silently aliases one entity's profile
                 // onto another. A fixture sweep once collapsed two entities
                 // onto the same id and only surfaced as a lost distinct
-                // feedrate (packet 185 review); assert the invariant here so
-                // the class of defect fails loudly at the boundary.
-                debug_assert!(
-                    seen_entity_ids.insert(entity.entity_id),
-                    "gcode_emit: duplicate entity_id {} in layer Z={} — \
-                     entity_ids must be unique per layer",
-                    entity.entity_id,
-                    layer.z,
-                );
+                // feedrate (packet 185 review). The typed error is the
+                // boundary (packet 09, INV-05): the layer is rejected rather
+                // than emitting aliased side data.
+                if !seen_entity_ids.insert(entity.entity_id) {
+                    return Err(GCodeEmitError::DuplicateEntityId {
+                        layer_index: layer.global_layer_index,
+                        entity_id: entity.entity_id,
+                    });
+                }
 
                 // Defensive: wall loops are emitted with an explicit closing
                 // repeat (OrcaSlicer convention, see ExtrusionPath3D::is_closed).

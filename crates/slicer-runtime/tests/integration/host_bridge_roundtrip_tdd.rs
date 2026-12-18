@@ -188,7 +188,6 @@ fn bundle(config: HashMap<String, ConfigValue>) -> TestModuleBundle {
         format!("com.test.sdk-host-bridge-{object}"),
         semver(),
         "PrePass::SupportGeometry",
-        slicer_schema::TIER_PREPASS,
         path,
     )
     .ir_reads(Vec::<String>::new())

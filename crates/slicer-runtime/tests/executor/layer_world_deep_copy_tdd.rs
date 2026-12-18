@@ -70,17 +70,11 @@ fn load_layer_guest(engine: &WasmEngine) -> Arc<slicer_runtime::WasmComponent> {
 }
 
 fn make_loaded_module(id: &str, stage: &str) -> LoadedModule {
-    LoadedModuleBuilder::new(
-        id,
-        semver(1, 0, 0),
-        stage,
-        slicer_schema::TIER_LAYER,
-        PathBuf::from("/dev/null"),
-    )
-    .min_host_version(semver(0, 1, 0))
-    .min_ir_schema(semver(1, 0, 0))
-    .max_ir_schema(semver(2, 0, 0))
-    .build()
+    LoadedModuleBuilder::new(id, semver(1, 0, 0), stage, PathBuf::from("/dev/null"))
+        .min_host_version(semver(0, 1, 0))
+        .min_ir_schema(semver(1, 0, 0))
+        .max_ir_schema(semver(2, 0, 0))
+        .build()
 }
 
 fn make_module(

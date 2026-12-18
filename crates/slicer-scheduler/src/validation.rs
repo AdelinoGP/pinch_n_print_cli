@@ -831,8 +831,13 @@ fn validate_missing_dependencies(
 
 fn validate_ir_versions(request: &DagValidationRequest, report: &mut DagValidationReport) {
     for module in &request.modules {
+        // `max_ir_schema` is `Option<SemVer>`: `None` (the in-process builder
+        // default) means no upper bound, so only an explicit `Some(max)` can
+        // reject the host. `min_ir_schema` stays a plain `SemVer`.
         if semver_lt(request.host_ir_schema_version, module.min_ir_schema)
-            || !semver_lt(request.host_ir_schema_version, module.max_ir_schema)
+            || module
+                .max_ir_schema
+                .is_some_and(|max| !semver_lt(request.host_ir_schema_version, max))
         {
             report.push_error(
                 DagValidationPass::IrVersionCompatibility,
@@ -1375,7 +1380,6 @@ mod tests {
             "com.test.retired-slice-postprocess",
             semver(1, 0, 0),
             "Layer::SlicePostProcess",
-            slicer_schema::TIER_LAYER,
             PathBuf::from("fixtures/retired-slice-postprocess.wasm"),
         )
         .min_host_version(semver(0, 1, 0))

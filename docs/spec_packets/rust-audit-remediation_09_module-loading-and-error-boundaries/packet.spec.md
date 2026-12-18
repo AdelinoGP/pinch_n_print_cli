@@ -1,6 +1,6 @@
 ---
 packet: rust-audit-remediation_09_module-loading-and-error-boundaries
-status: draft
+status: implemented
 ---
 
 # Module-loading and error boundaries: ten findings that only fire on the bad path
@@ -1058,7 +1058,12 @@ reads:
 - `cargo test -p slicer-runtime --test plugin_acceptance_tdd 2>&1 | tee target/test-output.log`
 - `cargo test -p slicer-runtime --test executor 2>&1 | tee target/test-output.log`
 - `cargo test -p slicer-runtime --test e2e 2>&1 | tee target/test-output.log`
-- `cargo test -p slicer-scheduler --features property_testing --test property_config --test property_config_contracts 2>&1 | tee target/test-output.log`
+- `cargo xtask test --summary --properties --property H-CONFIG-BOUNDS --tier routine 2>&1 | tee target/test-output.log`
+  (registry-backed runner for `property_config.rs`: `proptest_config_scalar_bounds` requires
+  the registry property context and fails by design with `missing_property_context` under a
+  plain `cargo test`)
+- `cargo test -p slicer-scheduler --features property_testing --test property_config_contracts 2>&1 | tee target/test-output.log`
+  (the contracts binary is registry-context-independent and runs under a plain `cargo test`)
 - `cargo test -p pnp-cli --test layer_range_scope_visual_debug_tdd 2>&1 | tee target/test-output.log`
 - `cargo test -p pnp-cli --bin pnp_cli 2>&1 | tee target/test-output.log`
 - `cargo xtask build-guests` then `cargo xtask build-guests --check` (exit 0; exit 3 is an
@@ -1164,3 +1169,70 @@ reads:
   what the CLI prints for a config the user wrote badly. If the implementation review prefers
   the strictly-literal row, land `bed_overflow_mm` + `warn_if_off_bed` and file
   `read_bed_shape` as its own row.
+
+## Deviations
+
+Recorded at closure (step 17). No `docs/DEVIATION_LOG.md` row was added and no
+DEV id was consumed (highest id re-derived at closure: DEV-211, unchanged).
+The `[FWD]` open questions above remain open; none was absorbed into this
+packet.
+
+- **Step 15 / AC-13 — ModuleLoading fixture realization.** The criterion's
+  prose reads "a slice whose module root holds a malformed manifest (with the
+  module unrequired, so AC-N2's load succeeds) whose *required* module is
+  missing". The implemented fixture (`slice_run_error_tdd.rs::
+  slice_run_error_carries_a_class`, case 2) realizes "required module is
+  missing" as *missing from the loaded set because its own manifest is
+  malformed* — the root holds an unrequired malformed manifest (AC-N2's
+  reported-not-escalated skip) beside a valid module whose
+  `compatibility.requires` names a module that was skipped for a missing
+  `[stage]`, so the live load fails closed with
+  `LiveModuleLoadError::SkippedRequiredModule`. Every AC-13 assertion passes
+  as written (`kind() == SliceRunErrorKind::ModuleLoading`, `message()`
+  contains `"failed to load modules from"`); only the fixture realization of
+  "missing" differs from the most literal reading (a required module absent
+  from disk entirely). That literal reading cannot produce the asserted
+  message: the DAG edge computation drops `requires` pointing at an unloaded
+  id (`slicer-scheduler`'s `requires_pointing_at_missing_module_is_dropped`),
+  and `run_slice` treats the startup DAG's `MissingDependencies` pass as an
+  advisory `eprintln`, so only the skipped-required path reaches the
+  `"failed to load modules from"` wrapper. The interpretation is documented in
+  the test's doc comment.
+- No other step diverged from its acceptance criteria: steps 1–14 and 16
+  closed with every criterion passing as written (checkpoint commits
+  `be59ae23` … `3528d185`), and step 15's remaining criteria (the
+  `SliceRunError`/`SliceRunErrorKind` contract, the site conversions, the
+  message-preservation proof) landed exactly as specified.
+
+### Review iteration 1 addendum (recorded at the review-fix checkpoint)
+
+- **Verification-command correction (review blocker 1).** The §Verification list and
+  implementation-plan Steps 5/17 previously prescribed bare
+  `cargo test -p slicer-scheduler --features property_testing --test property_config --test property_config_contracts`,
+  which fails by design: `property_config.rs::proptest_config_scalar_bounds` enforces the
+  registry property context and panics with `missing_property_context` under a plain
+  `cargo test` (the intended plain-run result per `crates/slicer-sdk/src/test_support/property_testing/run.rs`).
+  All four occurrences now prescribe the registry-backed runner
+  (`cargo xtask test --summary --properties --property H-CONFIG-BOUNDS --tier routine`) for
+  `property_config.rs` plus the plain run of the context-independent
+  `property_config_contracts` binary. Re-run evidence at this checkpoint:
+  registry run `VERDICT: PASS` / exit 0 (`target/review1-r1-propbounds.log`);
+  contracts binary `test result: ok. 5 passed; 0 failed` (exit 0).
+- **Closure-gate flake observed and disclosed (review blocker 2).** The closure gate
+  `cargo xtask test --summary --workspace` was re-run twice at this checkpoint. Run A
+  failed on `slicer-runtime --test executor`:
+  `cube_4color_gcode_output_tdd::cube_fuzzy_painted_face_jitter_present_on_painted_face_only`
+  panicked ("fuzzy face point count (12) is NOT > 2× clean face point count (12)"),
+  `VERDICT: FAIL`, exit 101 (`target/review1-workspace-summary.log`). Run B passed:
+  `VERDICT: PASS`, exit 0, 526 ok result lines, no `panicked at` and no `failures:` block
+  (`target/review1-workspace-summary-run3.log`; sub-agent FACT: PASS). The failing test is
+  outside this packet's diff — `git log 7260f65c..HEAD` lists no commits for
+  `crates/slicer-runtime/tests/executor/cube_4color_gcode_output_tdd.rs`,
+  `modules/core-modules/fuzzy-skin/`, `resources/`, or `crates/slicer-runtime/tests/fixtures/` —
+  and it is non-reproducible outside the full-workspace load: 3/3 isolated runs and 7/7 full
+  `slicer-runtime --test executor` bucket runs pass on this HEAD (with and without
+  `--features slicer-core/host-algos`), while the identical workspace command passed on
+  byte-identical code 45 minutes before run A (step-17 closure run, `VERDICT: PASS`). The
+  intermittent failure is therefore recorded here as an observed pre-existing flake under
+  full-workspace load, not as a packet regression; no test, tolerance, or gate was weakened
+  or skipped to obtain the passing run, and both outcomes are preserved in `target/`.

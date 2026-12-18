@@ -49,7 +49,6 @@ fn schema_module(keys: &[&str]) -> LoadedModule {
             patch: 0,
         },
         "Layer::Infill",
-        slicer_schema::TIER_LAYER,
         PathBuf::from("fixtures/mod.wasm"),
     )
     .min_host_version(SemVer {

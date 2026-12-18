@@ -132,7 +132,8 @@ fn order_lock_finalization_rejects_geometry_change() {
         .expect("record geometry mutation");
     let error = builder
         .apply_to(&mut layers)
-        .expect_err("locked geometry must reject");
+        .expect_err("locked geometry must reject")
+        .to_string();
     assert!(error.contains("locked") && error.contains("geometry"));
     assert_eq!(layers, vec![original.clone()]);
 
@@ -162,7 +163,8 @@ fn order_lock_finalization_rejects_geometry_change() {
         .expect("record sort");
     let error = builder
         .apply_to(&mut layers)
-        .expect_err("reordered block must reject");
+        .expect_err("reordered block must reject")
+        .to_string();
     assert!(error.contains("locked entity block"));
     assert_eq!(layers, vec![original]);
 
@@ -504,7 +506,7 @@ fn modify_entity_unknown_id_errors() {
         result.is_err(),
         "apply_to should return Err for unknown entity_id"
     );
-    let msg = result.unwrap_err();
+    let msg = result.unwrap_err().to_string();
     assert!(
         msg.contains("entity_id"),
         "error message should contain 'entity_id', got: {:?}",
@@ -555,7 +557,7 @@ fn insert_synthetic_layer_out_of_bounds_errors() {
         result.is_err(),
         "apply_to should return Err for out-of-bounds index"
     );
-    let msg = result.unwrap_err();
+    let msg = result.unwrap_err().to_string();
     assert!(
         msg.contains("synthetic"),
         "error message should contain 'synthetic', got: {:?}",
@@ -1009,7 +1011,7 @@ fn modify_entity_set_point_speed_factors_length_mismatch_errors() {
         result.is_err(),
         "apply_to should return Err on a factors/points length mismatch"
     );
-    let msg = result.unwrap_err();
+    let msg = result.unwrap_err().to_string();
     // The message must name both the supplied length (2) and the point count (4).
     // Match on standalone tokens so an unrelated "24" cannot satisfy the check.
     let has_token = |msg: &str, tok: char| {
@@ -1090,5 +1092,189 @@ fn modify_entity_set_point_speed_factors_upsert_replaces_row() {
         vec![0.1f32, 0.2, 0.3, 0.4],
         "submission order wins: the SECOND payload must be the stored one, got {:?}",
         profile.factors
+    );
+}
+
+// =============================================================================
+// Packet 09 / AC-N8: apply_to reports typed failures atomically
+// =============================================================================
+
+/// AC-N8 (packet 09, step 14): `apply_to` returns `FinalizationApplyError`
+/// variants carrying the fixture's fields, the batch stays atomic (the layer
+/// vector is byte-identical to its pre-call state after either error), and
+/// each variant's `Display` reproduces the message wording the pre-typing
+/// tests assert.
+///
+/// RED (pre-fix): `FinalizationApplyError` does not exist — `apply_to`
+/// returns `Result<(), String>` — so this test fails to compile until step 14
+/// lands the typed error (add-then-fill, the same shape step 13's AC-10
+/// used for `parse_canonical_region_id`).
+#[test]
+fn apply_to_reports_typed_failures_atomically() {
+    use slicer_ir::{LayerAnnotation, LayerAnnotationKind};
+    use slicer_sdk::traits::FinalizationApplyError;
+
+    // -- PointCountMismatch: payload length differs from the point count --
+    let mut entity = make_entity(7, ExtrusionRole::OuterWall);
+    entity.path.points = (0..4)
+        .map(|i| slicer_ir::Point3WithWidth {
+            x: i as f32,
+            y: 0.0,
+            z: 0.2,
+            width: 0.4,
+            flow_factor: 1.0,
+            ..Default::default()
+        })
+        .collect();
+    let original = make_layer(0, 0.2, vec![entity]);
+    let mut layers = vec![original.clone()];
+    let mut builder = FinalizationOutputBuilder::new();
+    builder
+        .modify_entity(0, 7, EntityMutation::SetPointSpeedFactors(vec![0.5, 0.6]))
+        .expect("record factors mutation");
+    let error = builder
+        .apply_to(&mut layers)
+        .expect_err("factors/points mismatch must reject");
+    assert_eq!(
+        error,
+        FinalizationApplyError::PointCountMismatch {
+            layer: 0,
+            entity_id: 7,
+            expected: 4,
+            actual: 2,
+        },
+        "all four fields carry the fixture's values"
+    );
+    assert_eq!(
+        layers,
+        vec![original.clone()],
+        "the batch is atomic: no partial EntitySpeedProfile row may land"
+    );
+    assert_eq!(
+        error.to_string(),
+        "modify_entity: SetPointSpeedFactors length mismatch for entity_id 7 in layer 0: \
+         got 2 factors but the entity has 4 points",
+        "Display reproduces the pre-typing message wording"
+    );
+
+    // -- PositionOutOfBounds: insert beyond the layer's entity count --
+    let original = make_layer(0, 0.2, vec![make_entity(1, ExtrusionRole::OuterWall)]);
+    let mut layers = vec![original.clone()];
+    let mut builder = FinalizationOutputBuilder::new();
+    builder
+        .insert_entity_at(
+            0,
+            99,
+            make_path(ExtrusionRole::OuterWall),
+            0,
+            make_region_key(),
+        )
+        .expect("record insert");
+    let error = builder
+        .apply_to(&mut layers)
+        .expect_err("out-of-bounds insert must reject");
+    assert_eq!(
+        error,
+        FinalizationApplyError::PositionOutOfBounds {
+            layer: 0,
+            position: 99,
+            entity_count: 1,
+        }
+    );
+    assert_eq!(
+        layers,
+        vec![original.clone()],
+        "the batch is atomic: the rejected insert leaves the layer untouched"
+    );
+    assert!(
+        error.to_string().contains("position 99 out of bounds"),
+        "Display keeps the substring finalization_builder_insert.rs asserts, got: {error}"
+    );
+
+    // -- LockedEntityBlockViolation: SortLayer reorders a shared order_lock block --
+    let mut first = make_entity(2, ExtrusionRole::OuterWall);
+    let mut second = make_entity(1, ExtrusionRole::OuterWall);
+    first.path.order_lock = Some(8);
+    second.path.order_lock = Some(8);
+    let original = make_layer(
+        0,
+        0.2,
+        vec![first, second, make_entity(3, ExtrusionRole::OuterWall)],
+    );
+    let mut layers = vec![original.clone()];
+    let mut builder = FinalizationOutputBuilder::new();
+    builder
+        .sort_layer_by(0, SortKey::ByEntityId)
+        .expect("record sort");
+    let error = builder
+        .apply_to(&mut layers)
+        .expect_err("reordered locked block must reject");
+    assert_eq!(
+        error,
+        FinalizationApplyError::LockedEntityBlockViolation { tag: 8 },
+        "the u64 tag reaches the variant"
+    );
+    assert_eq!(
+        layers,
+        vec![original.clone()],
+        "the SortLayer arm restores the pre-sort vec before returning"
+    );
+    assert_eq!(
+        error.to_string(),
+        "locked entity block 8 was split or reordered",
+        "Display reproduces the helper's pre-typing message"
+    );
+
+    // -- AnnotationUnknownLayer: annotation recorded for an absent layer --
+    let original = make_layer(0, 0.2, vec![]);
+    let mut layers = vec![original.clone()];
+    let mut builder = FinalizationOutputBuilder::new();
+    builder
+        .push_annotation(
+            99,
+            LayerAnnotation {
+                after_entity_index: 0,
+                kind: LayerAnnotationKind::Comment("hello".to_string()),
+            },
+        )
+        .expect("record annotation");
+    let error = builder
+        .apply_to(&mut layers)
+        .expect_err("unknown-layer annotation must reject");
+    assert_eq!(
+        error,
+        FinalizationApplyError::AnnotationUnknownLayer { layer_index: 99 }
+    );
+    assert_eq!(
+        layers,
+        vec![original.clone()],
+        "the batch is atomic: no annotation lands on any layer"
+    );
+    assert_eq!(
+        error.to_string(),
+        "annotation references unknown layer 99",
+        "Display keeps the substring finalization_annotation_access_tdd.rs asserts"
+    );
+
+    // -- OrderLockRemap: an entity carrying order_lock == Some(0) --
+    let mut entity = make_entity(1, ExtrusionRole::OuterWall);
+    entity.path.order_lock = Some(0);
+    let original = make_layer(0, 0.2, vec![entity]);
+    let mut layers = vec![original.clone()];
+    let error = FinalizationOutputBuilder::new()
+        .apply_to(&mut layers)
+        .expect_err("order-lock tag 0 must reject");
+    assert!(
+        matches!(error, FinalizationApplyError::OrderLockRemap(_)),
+        "expected OrderLockRemap, got {error:?}"
+    );
+    assert_eq!(
+        layers,
+        vec![original.clone()],
+        "the batch is atomic: the rejected remap leaves the entity untouched"
+    );
+    assert!(
+        error.to_string().contains("order-lock tag 0 is invalid"),
+        "Display carries the remap helper's message verbatim, got: {error}"
     );
 }

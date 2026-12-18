@@ -233,7 +233,6 @@ pub fn loaded_module(spec: &ModuleSpec) -> LoadedModule {
         spec.module_id.clone(),
         semver(0, 1, 0),
         PROPERTY_STAGE.to_owned(),
-        String::new(),
         spec.wasm_path.clone(),
     )
     .min_host_version(semver(0, 1, 0))

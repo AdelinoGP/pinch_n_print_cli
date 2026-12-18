@@ -2347,7 +2347,7 @@ pub fn commit_native_finalization_response(
     response
         .output
         .apply_to(&mut candidate)
-        .map_err(|message| format!("finalization merge failed: {message}"))?;
+        .map_err(|error| format!("finalization merge failed: {error}"))?;
     *layers = candidate;
     Ok(slicer_ir::FinalizationOutput::Success)
 }

@@ -198,6 +198,15 @@ fn gcode_emit_error_to_postpass(e: GCodeEmitError) -> PostpassError {
         GCodeEmitError::ToolIndexOutOfRange { tool, max } => PostpassError::GCodeEmit {
             message: format!("tool index {tool} out of range (max plausible {max})"),
         },
+        GCodeEmitError::DuplicateEntityId {
+            layer_index,
+            entity_id,
+        } => PostpassError::GCodeEmit {
+            message: format!(
+                "duplicate entity_id {entity_id} in layer {layer_index}; \
+                 entity_ids must be unique per layer"
+            ),
+        },
     }
 }
 use slicer_wasm_host::{

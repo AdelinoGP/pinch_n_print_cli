@@ -836,6 +836,54 @@ segment-annotation path is gone with `Layer::SlicePostProcess`; the whole-print
 and path-Z updates.
 See `docs/02_ir_schemas.md` § "`PaintValue::Custom` on module outputs".
 
+### Slice-run and finalization error surfaces (Normative — Packet 09)
+
+Two error types a module author meets beyond `ModuleError` gained
+machine-readable classes in packet 09; both keep their operator-facing
+message text unchanged.
+
+**`slicer_runtime::SliceRunError`** is the error `run_slice` returns when a
+stage failure reaches the top of a slice. It carries a private
+`kind: SliceRunErrorKind` plus the message, exposed through `kind()` and
+`message()`; `Display` still prints exactly the message. `SliceRunErrorKind`
+classifies the failure into `ModelIngestion`, `ConfigIngestion`,
+`ConfigResolution`, `ModuleLoading`, `PlanAssembly`, `Execution`,
+`VisualCapture`, or `Internal` (the class is genuinely lost at an
+error-collapse boundary, e.g. a `PipelineError` flattened to its string).
+Per-class constructors (`SliceRunError::config_resolution(..)`,
+`::module_loading(..)`, …) let each construction site name the class it
+knows; `From<String>`/`From<&str>` map to `Internal`.
+
+**`FinalizationOutputBuilder::apply_to`** returns
+`Result<(), FinalizationApplyError>` instead of `Result<(), String>`.
+`FinalizationApplyError` is a typed enum whose `Display` reproduces the
+wording the untyped string errors returned, so no operator-visible text
+moves; the batch stays atomic (the layer vector is unchanged after any
+error). Variants grouped by op:
+
+- `ModifyEntity` arms: `EntityNotFound { layer, entity_id }`,
+  `PointCountMismatch { layer, entity_id, expected, actual }` (ADR-0052:
+  `factors.len()` MUST equal the point count), `EmptyPathPoints`,
+  `UnclosedLoop`, `LockedEntityGeometry { entity_id }`.
+- `SortLayer`: `LockedEntityBlockViolation { tag }` (ADR-0062: locked blocks
+  stay contiguous and ordered).
+- `InsertSynthLayer`: `SyntheticLayerOutOfBounds { index, layer_count }`.
+- `InsertEntityAt` / `SetEntityOrder` arms: `LayerNotFound { layer, op }`
+  (the `ApplyOp` carries which arm's spelling the message uses),
+  `PositionOutOfBounds { layer, position, entity_count }`,
+  `PermutationLengthMismatch { expected, actual }`,
+  `PermutationIndexOutOfRange { index, entity_count }`,
+  `PermutationDuplicateIndex { index }`.
+- Annotation merge and order-lock remap (errors `apply_to` propagates without
+  formatting itself): `AnnotationUnknownLayer { layer_index }` and
+  `OrderLockRemap(String)` (the message is held verbatim because
+  `remap_order_locks_to_global` owns tag validity).
+
+The five record-time signatures under §"Finalization Mutation API
+(`PostPass::LayerFinalization`)" (`push_entity_with_priority`,
+`modify_entity`, `sort_layer_by`, `insert_synthetic_layer_after`,
+`push_entity_to_layer`) keep `Result<(), String>` — only `apply_to` changed.
+
 ## PerimeterOutputBuilder failure modes
 
 The `PerimeterOutputBuilder` (see `crates/slicer-sdk/src/builders.rs`) is the
@@ -862,6 +910,33 @@ max_seam_candidates, max_rotated_wall_loops)`. When a push exceeds its limit
 the method returns `Err("builder at capacity: <collection> (limit=N)")`.
 The default constructor `PerimeterOutputBuilder::new()` sets no limits
 (unbounded).
+
+### `SupportOutputBuilder` capacity limit (Normative — Packet 09)
+
+`SupportOutputBuilder` supports the same lever via
+`SupportOutputBuilder::with_capacity(max_support_paths, max_interface_paths,
+max_raft_paths)`; `SupportOutputBuilder::new()` sets no limits (unbounded),
+so existing support-output behaviour is unchanged. All four pushes check
+their limit before pushing:
+
+| Push | Limited collection | Error at capacity |
+|---|---|---|
+| `push_support_path` | `support_paths` | `"builder at capacity: support_paths (limit=N)"` |
+| `push_interface_path` | `interface_paths` | `"builder at capacity: interface_paths (limit=N)"` |
+| `push_base_interface_path` | `interface_paths` (shared with `push_interface_path`) | `"builder at capacity: interface_paths (limit=N)"` |
+| `push_raft_path` | `raft_paths` | `"builder at capacity: raft_paths (limit=N)"` |
+
+`push_base_interface_path` pushes into the same `interface_paths` /
+`interface_path_origins` vectors as `push_interface_path`, so
+`max_interface_paths` bounds both — a limit enforced on only one of them
+would be a one-call bypass. A module that encounters a capacity error
+**MUST** return it as a fatal `ModuleError`, never discard it:
+`support-surface-ironing`'s `run_support_postprocess` propagates via
+`output.push_support_path(path).map_err(|message| ModuleError::fatal(2, message))?;`
+(pre-packet-09 it bound `let _ = …` and silently dropped every rejected
+path). The contract test
+`crates/slicer-runtime/tests/contract/support_builder_capacity_error_tdd.rs`
+pins both the fatal propagation and the shared-collection limit.
 
 Modules that encounter a capacity error **MUST** return it as a
 `ModuleError` — typically via `map_err(|e| ModuleError::fatal(code, e))?`:

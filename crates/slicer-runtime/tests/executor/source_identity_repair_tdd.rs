@@ -621,21 +621,16 @@ fn guest_bundle(module_id: &str, stage: &str, wasm_name: &str) -> TestModuleBund
     } else {
         vec!["claim:infill-link".to_string()]
     };
-    let loaded = LoadedModuleBuilder::new(
-        module_id,
-        fixture_semver(0, 1, 0),
-        stage,
-        slicer_schema::TIER_LAYER,
-        wasm_path.clone(),
-    )
-    .ir_reads(vec!["SliceIR".to_string(), "InfillIR".to_string()])
-    .ir_writes(vec!["InfillIR".to_string()])
-    .claims(claims.clone())
-    .min_host_version(fixture_semver(0, 1, 0))
-    .min_ir_schema(fixture_semver(3, 0, 0))
-    .max_ir_schema(fixture_semver(5, 0, 0))
-    .layer_parallel_safe(true)
-    .build();
+    let loaded =
+        LoadedModuleBuilder::new(module_id, fixture_semver(0, 1, 0), stage, wasm_path.clone())
+            .ir_reads(vec!["SliceIR".to_string(), "InfillIR".to_string()])
+            .ir_writes(vec!["InfillIR".to_string()])
+            .claims(claims.clone())
+            .min_host_version(fixture_semver(0, 1, 0))
+            .min_ir_schema(fixture_semver(3, 0, 0))
+            .max_ir_schema(fixture_semver(5, 0, 0))
+            .layer_parallel_safe(true)
+            .build();
     let pool = Arc::new(
         build_wasm_instance_pool(
             loaded.id(),
@@ -1701,7 +1696,6 @@ fn guest_bundle_traditional_support() -> TestModuleBundle {
         "com.core.traditional-support",
         fixture_semver(0, 1, 0),
         "Layer::Support",
-        slicer_schema::TIER_LAYER,
         wasm_path.clone(),
     )
     .ir_reads(vec![
@@ -1797,7 +1791,8 @@ fn guest_bundle_r8(stem: &str, overrides: HashMap<String, ConfigValue>) -> TestM
         &wasm_path,
     )
     .expect("real support manifest");
-    let bounds = slicer_runtime::ConfigBoundsIndex::from_modules([&loaded]);
+    let bounds = slicer_runtime::ConfigBoundsIndex::try_from_modules([&loaded])
+        .expect("fixture schemas reconcile");
     let resolved = slicer_runtime::config_resolution::resolve_config(
         &overrides,
         &bounds,

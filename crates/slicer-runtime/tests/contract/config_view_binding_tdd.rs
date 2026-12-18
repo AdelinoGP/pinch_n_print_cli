@@ -41,7 +41,6 @@ fn module_with_config_keys(id: &str, keys: &[&str]) -> LoadedModule {
         id,
         sem(),
         "PrePass::MeshAnalysis",
-        slicer_schema::TIER_PREPASS,
         PathBuf::from("fixtures/mod.wasm"),
     )
     .min_host_version(SemVer {
@@ -70,26 +69,20 @@ fn module_with_config_keys_stage_world(id: &str, keys: &[&str], stage: &str) -> 
             },
         );
     }
-    LoadedModuleBuilder::new(
-        id,
-        sem(),
-        stage,
-        String::new(),
-        PathBuf::from("fixtures/mod.wasm"),
-    )
-    .min_host_version(SemVer {
-        major: 0,
-        minor: 1,
-        patch: 0,
-    })
-    .min_ir_schema(sem())
-    .max_ir_schema(SemVer {
-        major: 2,
-        minor: 0,
-        patch: 0,
-    })
-    .config_schema(ConfigSchema { entries })
-    .build()
+    LoadedModuleBuilder::new(id, sem(), stage, PathBuf::from("fixtures/mod.wasm"))
+        .min_host_version(SemVer {
+            major: 0,
+            minor: 1,
+            patch: 0,
+        })
+        .min_ir_schema(sem())
+        .max_ir_schema(SemVer {
+            major: 2,
+            minor: 0,
+            patch: 0,
+        })
+        .config_schema(ConfigSchema { entries })
+        .build()
 }
 
 fn source() -> HashMap<String, ConfigValue> {

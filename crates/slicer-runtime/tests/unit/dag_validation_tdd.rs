@@ -182,7 +182,6 @@ fn module_requiring_newer_host_than_running_produces_host_version_incompatible_e
         "com.example.future",
         semver(1, 0, 0),
         stage,
-        String::new(),
         PathBuf::from("fixtures/com.example.future.wasm"),
     )
     .ir_writes(vec![String::from("SharedIR.placeholder")])
@@ -573,7 +572,6 @@ impl LoadedModuleBuilder {
             id.clone(),
             semver(1, 0, 0),
             self.stage,
-            String::new(),
             PathBuf::from(format!("fixtures/{id}.wasm")),
         )
         .ir_reads(self.ir_reads)
@@ -700,7 +698,6 @@ fn all_core_module_manifests_accept_current_host_ir_schema() {
                 module_id.clone(),
                 semver(1, 0, 0),
                 stage,
-                String::new(),
                 PathBuf::from(format!("fixtures/{module_id}.wasm")),
             )
             .ir_writes(vec![String::from("SharedIR.placeholder")])

@@ -11,7 +11,6 @@ fn module(id: &str, claims: &[&str]) -> LoadedModule {
             patch: 0,
         },
         "PrePass::SupportGeometry",
-        slicer_schema::TIER_LAYER,
         PathBuf::from(format!("{id}.wasm")),
     )
     .claims(claims.iter().map(|claim| (*claim).into()).collect())

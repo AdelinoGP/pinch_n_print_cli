@@ -21,7 +21,8 @@ pub use layer_config_ranges::{
 pub use loader::{
     assemble_object, bed_center_mm, bed_extent_mm, bed_overflow_mm, check_basename_collisions,
     detect_format, ensure_objects_on_bed, is_project_3mf, load_model, place_bare_mesh_on_bed,
-    read_3mf_plate_metadata, read_3mf_project_settings, BedPlacement, ModelFormat, ModelLoadError,
+    read_3mf_plate_metadata, read_3mf_project_settings, BedOverflow, BedPlacement, BedShapeDefect,
+    ModelFormat, ModelLoadError,
 };
 #[cfg(feature = "scad")]
 pub use loader::{assemble_scad_mesh_ir, load_scad_model, ScadModelLoad};

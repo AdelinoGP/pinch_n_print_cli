@@ -173,7 +173,7 @@ pub use layer_finalization::{
 pub use manifest::{
     build_config_schema_json, load_module_from_paths, load_modules_from_roots, ConfigFieldEntry,
     ConfigSchema, DiagnosticLevel, LoadDiagnostic, LoadError, LoadErrorKind, LoadModulesReport,
-    LoadedModule, LoadedModuleBuilder, ModuleProvenance,
+    LoadedModule, LoadedModuleBuilder, ModuleProvenance, SkippedModule,
 };
 pub use module_search_path::{assemble_search_roots, SLICER_MODULE_PATH_ENV};
 pub use postpass::execute_postpass;
@@ -199,7 +199,7 @@ pub use progress_instrumentation::ProgressPipelineInstrumentation;
 pub use run::{
     prepare_prepass_context, run_slice, run_slice_preparation_capture,
     run_slice_preparation_visual_capture, run_slice_with_runtime_extensions, PrepassContext,
-    SliceOutcome, SliceRunError, SliceRunOptions,
+    SliceOutcome, SliceRunError, SliceRunErrorKind, SliceRunOptions,
 };
 pub use slice_postprocess::{
     execute_slice_postprocess_paint_annotation, paint_annotation_warning_to_progress_event,

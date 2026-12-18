@@ -190,7 +190,6 @@ fn bound_module(
         module.id(),
         module.version(),
         module.stage(),
-        String::new(),
         module.wasm_path().to_path_buf(),
     )
     .ir_reads(module.ir_reads().to_vec())
@@ -233,7 +232,6 @@ fn loaded_module(
         id,
         semver(1, 0, 0),
         stage,
-        String::new(),
         PathBuf::from(format!("fixtures/{id}.wasm")),
     )
     .ir_reads(strings(ir_reads))

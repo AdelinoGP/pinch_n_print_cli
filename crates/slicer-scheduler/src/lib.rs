@@ -52,7 +52,8 @@ pub use manifest::{
     load_modules_from_roots, load_modules_from_roots_with_integrated, sha256_file_hex,
     verify_bundle_audit, ConfigSchemaCapabilities, DiagnosticLevel, IntegratedModuleRegistration,
     LoadDiagnostic, LoadError, LoadErrorKind, LoadModulesReport, LoadedModule, LoadedModuleBuilder,
-    ModuleProvenance, PluginPageDeclaration, RegionSplitDeclaration, PLUGIN_AUDIT_FILENAME,
+    ModuleProvenance, PluginPageDeclaration, RegionSplitDeclaration, SkippedModule,
+    PLUGIN_AUDIT_FILENAME,
 };
 pub use manifest::{ConfigFieldEntry, ConfigSchema, RegionSplitValueType};
 pub use module_search_path::{assemble_search_roots, SLICER_MODULE_PATH_ENV};

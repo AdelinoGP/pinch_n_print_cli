@@ -69,7 +69,6 @@ fn make_bundle(
             patch: 0,
         },
         stage,
-        slicer_schema::TIER_LAYER,
         std::path::PathBuf::from("/dev/null"),
     )
     .min_host_version(SemVer {

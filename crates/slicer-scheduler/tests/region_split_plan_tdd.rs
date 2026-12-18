@@ -42,7 +42,6 @@ fn module(id: &str) -> LoadedModuleBuilder {
         id,
         semver(0, 1, 0),
         "Layer::Infill",
-        String::new(),
         PathBuf::from(format!("fixtures/{id}.wasm")),
     )
     .min_host_version(semver(0, 1, 0))

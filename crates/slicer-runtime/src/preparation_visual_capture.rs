@@ -114,10 +114,10 @@ impl PreparationVisualCapture {
 
 /// Typed failure modes of the preparation visual capture path.
 ///
-/// Separate from [`SliceRunError`], which stays an unwidened `pub String`
-/// tuple: this enum carries the named owner/view/layer identities and the
-/// typed projection reason so callers match by variant, never by parsing a
-/// formatted slice message.
+/// Separate from [`SliceRunError`], which is opaque (private kind/message
+/// fields) rather than a `pub String` tuple: this enum carries the named
+/// owner/view/layer identities and the typed projection reason so callers
+/// match by variant, never by parsing a formatted slice message.
 #[derive(Debug)]
 pub enum PreparationVisualCaptureError {
     /// The request shape is invalid before any module invocation.
@@ -270,9 +270,11 @@ pub(crate) fn postpass_tap_closure_not_forwarded(
     postpass_taps: &[StageId],
 ) -> Option<PreparationVisualCaptureError> {
     let tap = postpass_taps.first()?;
-    Some(PreparationVisualCaptureError::Slice(SliceRunError(
-        format!("preparation visual postpass tap closure is not forwarded: {tap}"),
-    )))
+    Some(PreparationVisualCaptureError::Slice(
+        SliceRunError::visual_capture(format!(
+            "preparation visual postpass tap closure is not forwarded: {tap}"
+        )),
+    ))
 }
 
 #[cfg(test)]
@@ -333,13 +335,13 @@ mod tests {
 
     #[test]
     fn slice_failure_keeps_the_original_unwidened_error() {
-        let error = PreparationVisualCaptureError::Slice(SliceRunError("boom".into()));
+        let error = PreparationVisualCaptureError::Slice(SliceRunError::internal("boom"));
         assert!(error.to_string().contains("boom"));
         let source = std::error::Error::source(&error).expect("slice error is the error source");
         let slice_error = source
             .downcast_ref::<SliceRunError>()
             .expect("unwidened SliceRunError source");
-        assert_eq!(slice_error.0, "boom");
+        assert_eq!(slice_error.message(), "boom");
     }
 
     #[test]
@@ -385,7 +387,7 @@ mod tests {
             panic!("postpass rejection must use the named Slice carrier: {error:?}");
         };
         assert_eq!(
-            slice.0,
+            slice.message(),
             "preparation visual postpass tap closure is not forwarded: PostPass::GCodeEmit"
         );
 

@@ -41,7 +41,6 @@ fn loaded_module(id: &str, stage: &str, reads: &[&str], writes: &[&str]) -> Load
         id,
         semver(1, 0, 0),
         stage,
-        slicer_schema::TIER_LAYER,
         PathBuf::from(format!("fixtures/{id}.wasm")),
     )
     .ir_reads(reads.iter().map(|s| s.to_string()).collect())

@@ -882,22 +882,30 @@ impl PrintPreparationScope {
                     .find(|(index, _)| index == position)
                     .map(|(_, reader)| reader)
                     .ok_or_else(|| {
-                        PreparationVisualCaptureError::Slice(SliceRunError(format!(
+                        PreparationVisualCaptureError::Slice(SliceRunError::visual_capture(
+                            format!(
                             "preparation visual capture: committed reader missing for owner '{}'",
                             frozen.module_id
-                        )))
+                        ),
+                        ))
                     })?;
                 if schedule.is_empty() {
                     schedule = reader.schedule_snapshot().map_err(|error| {
-                        PreparationVisualCaptureError::Slice(SliceRunError(error.to_string()))
+                        PreparationVisualCaptureError::Slice(SliceRunError::internal(
+                            error.to_string(),
+                        ))
                     })?;
                 }
                 let handle = self.store.current(owner).map_err(|failure| {
-                    PreparationVisualCaptureError::Slice(SliceRunError(failure.to_string()))
+                    PreparationVisualCaptureError::Slice(SliceRunError::internal(
+                        failure.to_string(),
+                    ))
                 })?;
                 if let Some((view, reason)) =
                     self.store.projection_failure(owner).map_err(|failure| {
-                        PreparationVisualCaptureError::Slice(SliceRunError(failure.to_string()))
+                        PreparationVisualCaptureError::Slice(SliceRunError::internal(
+                            failure.to_string(),
+                        ))
                     })?
                 {
                     return Err(PreparationVisualCaptureError::ProjectionRejected {
@@ -945,7 +953,7 @@ impl PrintPreparationScope {
             }
         }
         let metadata = self.snapshot_and_dispose().map_err(|failure| {
-            PreparationVisualCaptureError::Slice(SliceRunError(failure.to_string()))
+            PreparationVisualCaptureError::Slice(SliceRunError::internal(failure.to_string()))
         })?;
         diagnostic_accounting.sort_by(|left, right| left.0.cmp(&right.0));
         projection_captures.sort_by(|left, right| {

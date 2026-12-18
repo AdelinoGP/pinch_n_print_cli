@@ -295,7 +295,6 @@ fn observation_with_alias_owner(
             &module_id,
             SemVer::default(),
             "Layer::PathOptimization",
-            "",
             "unused.wasm",
         )
         .config_schema(schema)

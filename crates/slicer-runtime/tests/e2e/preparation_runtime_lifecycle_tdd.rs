@@ -2189,14 +2189,17 @@ fn outlet_retained_scope_cleanup_is_print_scoped() {
                 assert!(!module.fatal);
                 assert!(
                     error
-                        .0
+                        .message()
                         .contains(&failure.failure.as_ref().unwrap().to_string()),
                     "{error:?}"
                 );
             }
             "cancelled" => {
                 let error = result.expect_err("in-flight cancellation remains cancellation");
-                assert!(error.0.contains("layer execution cancelled"), "{error:?}");
+                assert!(
+                    error.message().contains("layer execution cancelled"),
+                    "{error:?}"
+                );
             }
             _ => unreachable!(),
         }
@@ -2889,7 +2892,7 @@ fn trap_poison_and_failure_cleanup() {
         };
         assert!(detail.contains("wasm backtrace"), "{detail}");
         assert!(
-            error.0.contains(detail),
+            error.message().contains(detail),
             "slice lost consumer trap: {error:?}"
         );
         assert_disposed(&events, PATH_ID);
@@ -2923,7 +2926,7 @@ fn trap_poison_and_failure_cleanup() {
                     assert_eq!(detail, "lifecycle fixture preparation trap");
                 }
                 assert!(
-                    error.0.contains(detail),
+                    error.message().contains(detail),
                     "slice lost original trap: {error:?}"
                 );
             } else {
@@ -3050,7 +3053,7 @@ fn cancellation_waits_for_inflight_cleanup() {
     opts.cancel_flag = Some(Arc::new(AtomicBool::new(true)));
     let error = run_slice_with_runtime_extensions(opts, fixture.extensions(vec![]))
         .expect_err("pre-set cancellation");
-    assert!(error.0.contains("cancelled"), "{error:?}");
+    assert!(error.message().contains("cancelled"), "{error:?}");
     assert!(fixture.trace.events.lock().unwrap().is_empty());
 
     // Between identity-sorted owners: path is Ready, anchored must not start.
@@ -3065,7 +3068,7 @@ fn cancellation_waits_for_inflight_cleanup() {
     opts.cancel_flag = Some(flag);
     let error = run_slice_with_runtime_extensions(opts, fixture.extensions(vec![]))
         .expect_err("between-owner cancellation");
-    assert!(error.0.contains("cancelled"), "{error:?}");
+    assert!(error.message().contains("cancelled"), "{error:?}");
     let events = fixture.trace.events.lock().unwrap();
     assert_no_consumer(&events);
     assert!(records(&events)
@@ -3152,7 +3155,10 @@ fn cancellation_waits_for_inflight_cleanup() {
             "active call was interrupted"
         );
         let error = result.expect_err("cancelled slice must not succeed");
-        assert!(error.0.contains("layer execution cancelled"), "{error:?}");
+        assert!(
+            error.message().contains("layer execution cancelled"),
+            "{error:?}"
+        );
         let events = fixture.trace.events.lock().unwrap();
         if phase == PreparationLifecyclePhase::Preparation {
             assert_no_consumer(&events);

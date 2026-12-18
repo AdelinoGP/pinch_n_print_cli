@@ -214,7 +214,6 @@ fn perimeter_module(id: &str) -> LoadedModule {
         id,
         semver(0, 1, 0),
         PERIMETER_STAGE,
-        slicer_schema::TIER_LAYER,
         PathBuf::from("placeholder.wasm"),
     )
     .claims(vec![PERIMETER_GENERATOR_CLAIM.to_owned()])

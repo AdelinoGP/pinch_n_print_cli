@@ -409,8 +409,8 @@ fn resolve_preparation_visual_request(
     }
 
     let selection = blackboard.layer_selection_index().ok_or_else(|| {
-        VisualError::Slice(crate::run::SliceRunError(
-            "preparation visual request: committed layer selection index missing".into(),
+        VisualError::Slice(crate::run::SliceRunError::visual_capture(
+            "preparation visual request: committed layer selection index missing",
         ))
     })?;
     for request in lifecycle.preparation_views() {
@@ -465,7 +465,7 @@ fn execute_preparation_visual_taps(
     use crate::preparation_lifecycle::PreparationVisualCaptureError as VisualError;
 
     let capture_failure = |error: CaptureExecutionError| {
-        VisualError::Slice(crate::run::SliceRunError(error.to_string()))
+        VisualError::Slice(crate::run::SliceRunError::internal(error.to_string()))
     };
 
     let classes =

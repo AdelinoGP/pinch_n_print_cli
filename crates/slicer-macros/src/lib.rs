@@ -2299,19 +2299,7 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
             }
 
             fn __slicer_parse_region_id(raw: &str) -> Result<u64, ::std::string::String> {
-                let parsed = raw.parse::<u64>().map_err(|_| {
-                    format!(
-                        "expected canonical decimal u64 string with no leading zeros, got '{}'",
-                        raw,
-                    )
-                })?;
-                if parsed.to_string() != raw {
-                    return Err(format!(
-                        "expected canonical decimal u64 string with no leading zeros, got '{}'",
-                        raw,
-                    ));
-                }
-                Ok(parsed)
+                ::slicer_ir::parse_canonical_region_id(raw).map_err(|error| error.to_string())
             }
 
             impl exports::slicer::finalization_layer_finalization::layer_finalization::Guest for __SlicerFinalizationComponent {
@@ -3766,7 +3754,10 @@ fn layer_light_helpers(stage: &str) -> TokenStream2 {
 
         fn __slicer_adapt_slice_regions(
             regions: &[SliceRegionView],
-        ) -> ::std::vec::Vec<::slicer_sdk::views::SliceRegionView> {
+        ) -> ::std::result::Result<
+            ::std::vec::Vec<::slicer_sdk::views::SliceRegionView>,
+            ::slicer_sdk::error::ModuleError,
+        > {
             let mut out = ::std::vec::Vec::with_capacity(regions.len());
             for r in regions.iter() {
                 let polys: ::std::vec::Vec<::slicer_ir::ExPolygon> = r
@@ -3781,7 +3772,8 @@ fn layer_light_helpers(stage: &str) -> TokenStream2 {
                     .collect();
                 let segment_annotations =
                     __slicer_segment_annotations_to_ir(&r.segment_annotations());
-                let region_id: ::slicer_ir::RegionId = r.region_id().parse().unwrap_or(0);
+                let region_id: ::slicer_ir::RegionId = __slicer_parse_region_id(&r.region_id())
+                    .map_err(|message| ::slicer_sdk::error::ModuleError::fatal(3, message))?;
                 let mut sdk_view = ::slicer_sdk::views::SliceRegionView::default();
                 sdk_view.set_object_id(r.object_id());
                 sdk_view.set_region_id(region_id);
@@ -3889,7 +3881,7 @@ fn layer_light_helpers(stage: &str) -> TokenStream2 {
                 );
                 out.push(sdk_view);
             }
-            out
+            Ok(out)
         }
 
     };
@@ -3923,7 +3915,8 @@ fn layer_light_helpers(stage: &str) -> TokenStream2 {
                     entries.push(::slicer_ir::SupportPlanEntry {
                         global_layer_index: entry.global_layer_index,
                         object_id: entry.object_id,
-                        region_id: entry.region_id.parse().unwrap_or(*region_id),
+                        region_id: __slicer_parse_region_id(&entry.region_id)
+                            .map_err(|message| ::slicer_sdk::error::ModuleError::fatal(3, message))?,
                         family_id: entry.family_id,
                         demand_ids: entry.demand_ids,
                         body_ids: entry.body_ids,
@@ -4167,12 +4160,16 @@ fn layer_glue_helpers() -> TokenStream2 {
         }
         fn __slicer_adapt_perimeter_regions(
             regions: &[PerimeterRegionView],
-        ) -> ::std::vec::Vec<::slicer_sdk::views::PerimeterRegionView> {
+        ) -> ::std::result::Result<
+            ::std::vec::Vec<::slicer_sdk::views::PerimeterRegionView>,
+            ::slicer_sdk::error::ModuleError,
+        > {
             let mut out = ::std::vec::Vec::with_capacity(regions.len());
             for r in regions.iter() {
                 let walls = r.wall_loops().iter().map(__slicer_wit_wallloop_to_ir).collect();
                 let infill = r.infill_areas().iter().map(__slicer_wit_expolygon_to_ir).collect();
-                let region_id: ::slicer_ir::RegionId = r.region_id().parse().unwrap_or(0);
+                let region_id: ::slicer_ir::RegionId = __slicer_parse_region_id(&r.region_id())
+                    .map_err(|message| ::slicer_sdk::error::ModuleError::fatal(3, message))?;
                 let resolved_seam = r.resolved_seam().map(__slicer_adapt_seam_position);
                 let seam_candidates = r.seam_candidates().iter().map(__slicer_adapt_seam_candidate).collect();
                 let variant_chain = r.variant_chain().iter().map(|(semantic, value)| {
@@ -4193,11 +4190,16 @@ fn layer_glue_helpers() -> TokenStream2 {
                 perimeter_view.set_bridge_areas(r.bridge_areas().iter().map(__slicer_wit_expolygon_to_ir).collect());
                 perimeter_view.set_raft_fill(r.raft_fill().iter().map(__slicer_wit_expolygon_to_ir).collect());
                 perimeter_view.set_tool_index(r.tool_index());
-                perimeter_view.set_wall_source_region_id(r.wall_source_region_id().map(|s| s.parse().unwrap_or(0)));
+                perimeter_view.set_wall_source_region_id(
+                    r.wall_source_region_id()
+                        .map(|s| __slicer_parse_region_id(&s))
+                        .transpose()
+                        .map_err(|message| ::slicer_sdk::error::ModuleError::fatal(3, message))?,
+                );
                 perimeter_view.set_config(__slicer_adapt_config_flat(&r.config()));
                 out.push(perimeter_view);
             }
-            out
+            Ok(out)
         }
     }
 }
@@ -4609,7 +4611,24 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
         }
     };
 
-    match stage {
+    // Packet 09, step 13 (INC-01): one region-id spelling rule, owned by
+    // `slicer-ir`, fatal on the guest side exactly as on the host side. This
+    // stream is spliced into every `build_layer_*_glue` world module
+    // (`#preamble #aliases #helpers #stage_helpers`), so the emitted `fn`
+    // sits in the same scope as the `layer_light_helpers` /
+    // `layer_glue_helpers` bodies and the per-stage arm bodies that call it.
+    // The finalization world keeps its own copy inside
+    // `build_finalization_world_glue` (a different world module, so the two
+    // do not collide).
+    let region_id_parser = quote! {
+        fn __slicer_parse_region_id(
+            raw: &str,
+        ) -> ::std::result::Result<u64, ::std::string::String> {
+            ::slicer_ir::parse_canonical_region_id(raw).map_err(|error| error.to_string())
+        }
+    };
+
+    let stage_specific = match stage {
         "layer_slice_postprocess" => quote! {
             use self::slicer::ir_handles::ir_handles::{
                 PaintSemantic as __SlicerWitAnnotationSemantic, RegionKey as WitRegionKey,
@@ -4736,15 +4755,17 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
             fn __slicer_populate_layer_collection(
                 wit: &LayerCollectionBuilder,
                 sdk: &mut ::slicer_sdk::LayerCollectionBuilder,
-            ) {
+            ) -> ::std::result::Result<(), ::slicer_sdk::error::ModuleError> {
                 let wit_entities: ::std::vec::Vec<WitOrderedEntityView> = wit.get_ordered_entities();
-                let sdk_entities = wit_entities.into_iter().map(|e| ::slicer_sdk::OrderedEntityView {
+                let sdk_entities = wit_entities.into_iter().map(|e| {
+                    Ok(::slicer_sdk::OrderedEntityView {
                     original_index: e.original_index, tool_index: e.tool_index,
                     order_lock: e.order_lock,
                     region_key: ::slicer_ir::RegionKey {
                         global_layer_index: e.region_key.layer_index as u32,
                         object_id: e.region_key.object_id,
-                        region_id: e.region_key.region_id.parse().unwrap_or(0),
+                        region_id: __slicer_parse_region_id(&e.region_key.region_id)
+                            .map_err(|message| ::slicer_sdk::error::ModuleError::fatal(3, message))?,
                         // The in-scope WIT `region-key` variant chain is
                         // threaded through (paint-value converted, order
                         // preserved).
@@ -4756,12 +4777,18 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
                     start_point: __slicer_wit_point3w_to_ir(&e.start_point),
                     end_point: __slicer_wit_point3w_to_ir(&e.end_point),
                     point_count: e.point_count,
-                }).collect();
+                    })
+                }).collect::<::std::result::Result<
+                    ::std::vec::Vec<_>,
+                    ::slicer_sdk::error::ModuleError,
+                >>()?;
                 sdk.set_ordered_entities(sdk_entities);
+                Ok(())
             }
         },
         _ => quote! {},
-    }
+    };
+    quote! { #region_id_parser #stage_specific }
 }
 
 fn build_layer_perimeters_glue(self_ty: &syn::Type, preparation: bool) -> TokenStream2 {
@@ -4781,7 +4808,10 @@ fn build_layer_perimeters_glue(self_ty: &syn::Type, preparation: bool) -> TokenS
         let module = match <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&ir_config) {
             Ok(m) => m, Err(e) => return Err(__slicer_error_out(e)),
         };
-        let sdk_regions = __slicer_adapt_slice_regions(&regions);
+        let sdk_regions = match __slicer_adapt_slice_regions(&regions) {
+            Ok(v) => v,
+            Err(e) => return Err(__slicer_error_out(e)),
+        };
         let sdk_paint = __slicer_adapt_paint_layer(&paint);
         let mut sdk_output = ::slicer_sdk::builders::PerimeterOutputBuilder::new();
         let out = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_perimeters(
@@ -4837,7 +4867,10 @@ fn build_layer_perimeters_postprocess_glue(self_ty: &syn::Type, preparation: boo
         let module = match <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&ir_config) {
             Ok(m) => m, Err(e) => return Err(__slicer_error_out(e)),
         };
-        let sdk_regions = __slicer_adapt_perimeter_regions(&regions);
+        let sdk_regions = match __slicer_adapt_perimeter_regions(&regions) {
+            Ok(v) => v,
+            Err(e) => return Err(__slicer_error_out(e)),
+        };
         let mut sdk_output = ::slicer_sdk::builders::PerimeterOutputBuilder::new();
         let out = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_wall_postprocess(
             &module, layer_index, &sdk_regions, &mut sdk_output, &ir_config,
@@ -4884,7 +4917,10 @@ fn build_layer_infill_glue(self_ty: &syn::Type, preparation: bool) -> TokenStrea
         let module = match <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&ir_config) {
             Ok(m) => m, Err(e) => return Err(__slicer_error_out(e)),
         };
-        let sdk_regions = __slicer_adapt_slice_regions(&regions);
+        let sdk_regions = match __slicer_adapt_slice_regions(&regions) {
+            Ok(v) => v,
+            Err(e) => return Err(__slicer_error_out(e)),
+        };
         // Chain-bearing keys: (object-id, region-id, ordered variant
         // chain) — the exact identity each specialist query is keyed on.
         let keys: ::std::vec::Vec<(::std::string::String, ::slicer_ir::RegionId, ::std::vec::Vec<(::std::string::String, ::slicer_ir::PaintValue)>)> = sdk_regions
@@ -4951,17 +4987,30 @@ fn build_layer_infill_postprocess_glue(self_ty: &syn::Type, preparation: bool) -
         let module = match <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&ir_config) {
             Ok(m) => m, Err(e) => return Err(__slicer_error_out(e)),
         };
-        let sdk_regions = __slicer_adapt_perimeter_regions(&regions);
-        let sdk_prior_infill: ::std::vec::Vec<::slicer_ir::InfillRegion> = prior_infill.iter().map(|r| ::slicer_ir::InfillRegion {
-            object_id: r.object_id.clone(), region_id: r.region_id.parse().unwrap_or(0),
-            variant_chain: r.variant_chain.iter().map(|(semantic, value)| {
-                (semantic.clone(), __slicer_wit_paintvalue_to_ir(value))
-            }).collect(),
-            sparse_infill: r.sparse_infill.iter().map(__slicer_wit_path_to_ir).collect(),
-            solid_infill: r.solid_infill.iter().map(__slicer_wit_path_to_ir).collect(),
-            ironing: r.ironing.iter().map(__slicer_wit_path_to_ir).collect(),
-            internal_bridge_infill: ::std::vec::Vec::new(),
-        }).collect();
+        let sdk_regions = match __slicer_adapt_perimeter_regions(&regions) {
+            Ok(v) => v,
+            Err(e) => return Err(__slicer_error_out(e)),
+        };
+        let sdk_prior_infill: ::std::vec::Vec<::slicer_ir::InfillRegion> = match prior_infill.iter().map(|r| {
+            Ok(::slicer_ir::InfillRegion {
+                object_id: r.object_id.clone(),
+                region_id: __slicer_parse_region_id(&r.region_id)
+                    .map_err(|message| ::slicer_sdk::error::ModuleError::fatal(3, message))?,
+                variant_chain: r.variant_chain.iter().map(|(semantic, value)| {
+                    (semantic.clone(), __slicer_wit_paintvalue_to_ir(value))
+                }).collect(),
+                sparse_infill: r.sparse_infill.iter().map(__slicer_wit_path_to_ir).collect(),
+                solid_infill: r.solid_infill.iter().map(__slicer_wit_path_to_ir).collect(),
+                ironing: r.ironing.iter().map(__slicer_wit_path_to_ir).collect(),
+                internal_bridge_infill: ::std::vec::Vec::new(),
+            })
+        }).collect::<::std::result::Result<
+            ::std::vec::Vec<_>,
+            ::slicer_sdk::error::ModuleError,
+        >>() {
+            Ok(v) => v,
+            Err(e) => return Err(__slicer_error_out(e)),
+        };
         let mut sdk_output = ::slicer_sdk::builders::InfillOutputBuilder::new();
         let out = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_infill_postprocess(
             &module, layer_index, &sdk_regions, &sdk_prior_infill, &mut sdk_output, &ir_config,
@@ -5008,7 +5057,10 @@ fn build_layer_support_glue(self_ty: &syn::Type, preparation: bool) -> TokenStre
         let module = match <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&ir_config) {
             Ok(m) => m, Err(e) => return Err(__slicer_error_out(e)),
         };
-        let sdk_regions = __slicer_adapt_slice_regions(&regions);
+        let sdk_regions = match __slicer_adapt_slice_regions(&regions) {
+            Ok(v) => v,
+            Err(e) => return Err(__slicer_error_out(e)),
+        };
         // Chain-bearing keys: (object-id, region-id, ordered variant
         // chain) — the exact identity the support query is keyed on.
         let keys: ::std::vec::Vec<(::std::string::String, ::slicer_ir::RegionId, ::std::vec::Vec<(::std::string::String, ::slicer_ir::PaintValue)>)> = sdk_regions
@@ -5096,7 +5148,10 @@ fn build_layer_anchored_events_glue(self_ty: &syn::Type, preparation: bool) -> T
         let module = match <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&ir_config) {
             Ok(m) => m, Err(e) => return Err(__slicer_error_out(e)),
         };
-        let sdk_regions = __slicer_adapt_slice_regions(&regions);
+        let sdk_regions = match __slicer_adapt_slice_regions(&regions) {
+            Ok(v) => v,
+            Err(e) => return Err(__slicer_error_out(e)),
+        };
         let mut sdk_collection = ::slicer_sdk::LayerCollectionBuilder::new();
         let out = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_anchored_events(
             &module, layer_index, &sdk_regions, &mut sdk_collection, &ir_config,
@@ -5159,7 +5214,10 @@ fn build_layer_support_postprocess_glue(self_ty: &syn::Type, preparation: bool) 
         let module = match <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&ir_config) {
             Ok(m) => m, Err(e) => return Err(__slicer_error_out(e)),
         };
-        let sdk_regions = __slicer_adapt_slice_regions(&regions);
+        let sdk_regions = match __slicer_adapt_slice_regions(&regions) {
+            Ok(v) => v,
+            Err(e) => return Err(__slicer_error_out(e)),
+        };
         let mut sdk_output = ::slicer_sdk::builders::SupportOutputBuilder::new();
         let out = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_support_postprocess(
             &module, layer_index, &sdk_regions, &mut sdk_output, &ir_config,
@@ -5216,10 +5274,15 @@ fn build_layer_path_optimization_glue(self_ty: &syn::Type, preparation: bool) ->
         let module = match <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&ir_config) {
             Ok(m) => m, Err(e) => return Err(__slicer_error_out(e)),
         };
-        let sdk_regions = __slicer_adapt_perimeter_regions(&regions);
+        let sdk_regions = match __slicer_adapt_perimeter_regions(&regions) {
+            Ok(v) => v,
+            Err(e) => return Err(__slicer_error_out(e)),
+        };
         let mut sdk_output = ::slicer_sdk::postpass_builders::GcodeOutputBuilder::new();
         let mut sdk_collection = ::slicer_sdk::LayerCollectionBuilder::new();
-        __slicer_populate_layer_collection(&collection, &mut sdk_collection);
+        if let Err(e) = __slicer_populate_layer_collection(&collection, &mut sdk_collection) {
+            return Err(__slicer_error_out(e));
+        }
         let out = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_path_optimization(
             &module, layer_index, &sdk_regions, &mut sdk_output, &mut sdk_collection, &ir_config,
         );

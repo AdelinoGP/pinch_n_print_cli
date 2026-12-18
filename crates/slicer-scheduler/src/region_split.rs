@@ -174,7 +174,6 @@ mod tests {
                 patch: 0,
             },
             "Layer::Perimeters",
-            String::new(),
             std::path::PathBuf::from("fixtures/material-only.wasm"),
         )
         .region_splits(vec![crate::manifest::RegionSplitDeclaration {

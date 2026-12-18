@@ -516,6 +516,9 @@ pub struct SupportOutputBuilder {
     support_paths: Vec<ExtrusionPath3D>,
     interface_paths: Vec<(ExtrusionPath3D, bool)>, // (path, is_top_interface)
     raft_paths: Vec<ExtrusionPath3D>,
+    max_support_paths: Option<usize>,
+    max_interface_paths: Option<usize>,
+    max_raft_paths: Option<usize>,
     current_origin: Option<RegionOrigin>,
     support_path_origins: Vec<Option<RegionOrigin>>,
     interface_path_origins: Vec<Option<RegionOrigin>>,
@@ -523,12 +526,42 @@ pub struct SupportOutputBuilder {
 }
 
 impl SupportOutputBuilder {
-    /// Create a new SupportOutputBuilder.
+    /// Create a new SupportOutputBuilder with no capacity limits.
     pub fn new() -> Self {
         Self {
             support_paths: Vec::new(),
             interface_paths: Vec::new(),
             raft_paths: Vec::new(),
+            max_support_paths: None,
+            max_interface_paths: None,
+            max_raft_paths: None,
+            current_origin: None,
+            support_path_origins: Vec::new(),
+            interface_path_origins: Vec::new(),
+            raft_path_origins: Vec::new(),
+        }
+    }
+
+    /// Create a builder with per-collection capacity limits.
+    ///
+    /// When a push exceeds its limit the method returns
+    /// `Err("builder at capacity: <collection> (limit=N)")`.
+    /// Pass `None` for any collection to leave it unbounded.
+    ///
+    /// `push_interface_path` and `push_base_interface_path` share the
+    /// `interface_paths` collection, so `max_interface_paths` bounds both.
+    pub fn with_capacity(
+        max_support_paths: Option<usize>,
+        max_interface_paths: Option<usize>,
+        max_raft_paths: Option<usize>,
+    ) -> Self {
+        Self {
+            support_paths: Vec::new(),
+            interface_paths: Vec::new(),
+            raft_paths: Vec::new(),
+            max_support_paths,
+            max_interface_paths,
+            max_raft_paths,
             current_origin: None,
             support_path_origins: Vec::new(),
             interface_path_origins: Vec::new(),
@@ -561,6 +594,13 @@ impl SupportOutputBuilder {
 
     /// Push a support path.
     pub fn push_support_path(&mut self, path: ExtrusionPath3D) -> Result<(), String> {
+        if let Some(limit) = self.max_support_paths {
+            if self.support_paths.len() >= limit {
+                return Err(format!(
+                    "builder at capacity: support_paths (limit={limit})"
+                ));
+            }
+        }
         self.support_paths.push(path);
         self.support_path_origins.push(self.current_origin.clone());
         Ok(())
@@ -572,6 +612,13 @@ impl SupportOutputBuilder {
         path: ExtrusionPath3D,
         is_top_interface: bool,
     ) -> Result<(), String> {
+        if let Some(limit) = self.max_interface_paths {
+            if self.interface_paths.len() >= limit {
+                return Err(format!(
+                    "builder at capacity: interface_paths (limit={limit})"
+                ));
+            }
+        }
         self.interface_paths.push((path, is_top_interface));
         self.interface_path_origins
             .push(self.current_origin.clone());
@@ -579,11 +626,23 @@ impl SupportOutputBuilder {
     }
 
     /// Push a base-interface path.
+    ///
+    /// Shares the `interface_paths` / `interface_path_origins` collections
+    /// with [`Self::push_interface_path`], so `max_interface_paths` bounds
+    /// this push too — limiting only the other entry point would leave a
+    /// one-call bypass.
     pub fn push_base_interface_path(
         &mut self,
         path: ExtrusionPath3D,
         is_top_interface: bool,
     ) -> Result<(), String> {
+        if let Some(limit) = self.max_interface_paths {
+            if self.interface_paths.len() >= limit {
+                return Err(format!(
+                    "builder at capacity: interface_paths (limit={limit})"
+                ));
+            }
+        }
         self.interface_paths.push((path, is_top_interface));
         self.interface_path_origins
             .push(self.current_origin.clone());
@@ -592,6 +651,11 @@ impl SupportOutputBuilder {
 
     /// Push a raft path.
     pub fn push_raft_path(&mut self, path: ExtrusionPath3D) -> Result<(), String> {
+        if let Some(limit) = self.max_raft_paths {
+            if self.raft_paths.len() >= limit {
+                return Err(format!("builder at capacity: raft_paths (limit={limit})"));
+            }
+        }
         self.raft_paths.push(path);
         self.raft_path_origins.push(self.current_origin.clone());
         Ok(())

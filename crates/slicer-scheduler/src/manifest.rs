@@ -104,9 +104,10 @@ pub struct IntegratedModuleRegistration {
 ///
 /// Construction goes through [`LoadedModuleBuilder`] (call
 /// [`LoadedModuleBuilder::new`] with the four manifest-derived identity
-/// fields, set the optional ones via chained setters, then call
-/// [`LoadedModuleBuilder::build`]). Field reads from outside the crate
-/// go through the `pub fn` accessor methods declared below.
+/// fields `id`, `version`, `stage` and `wasm_path`, set the optional ones
+/// via chained setters, then call [`LoadedModuleBuilder::build`]). Field
+/// reads from outside the crate go through the `pub fn` accessor methods
+/// declared below.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoadedModule {
     /// Reverse-domain module identifier.
@@ -141,8 +142,11 @@ pub struct LoadedModule {
     pub(crate) min_host_version: SemVer,
     /// Inclusive minimum IR schema version.
     pub(crate) min_ir_schema: SemVer,
-    /// Exclusive maximum IR schema version.
-    pub(crate) max_ir_schema: SemVer,
+    /// Exclusive maximum IR schema version; `None` means no upper bound,
+    /// which is what an in-process builder gets when `.max_ir_schema(..)` is
+    /// never called. Manifest ingestion always lands `Some` because
+    /// `compatibility.max-ir-schema` stays a required key.
+    pub(crate) max_ir_schema: Option<SemVer>,
     /// Placeholder config schema payload.
     pub(crate) config_schema: ConfigSchema,
     /// Effective layer parallel safety used by the runtime.
@@ -256,8 +260,9 @@ impl LoadedModule {
         self.min_ir_schema
     }
 
-    /// Exclusive maximum IR schema version.
-    pub fn max_ir_schema(&self) -> SemVer {
+    /// Exclusive maximum IR schema version; `None` means no upper bound (an
+    /// in-process builder that never calls `.max_ir_schema(..)`).
+    pub fn max_ir_schema(&self) -> Option<SemVer> {
         self.max_ir_schema
     }
 
@@ -323,10 +328,8 @@ impl LoadedModule {
 
 /// Builder for [`LoadedModule`]. Required identity fields
 /// (`id`, `version`, `stage`, `wasm_path`) are positional arguments to
-/// [`LoadedModuleBuilder::new`]. Its fourth positional argument is an
-/// ignored legacy slot retained for existing in-tree constructors. Every
-/// other field has a safe empty/zero default and is set via a chained
-/// `with_*`-style setter.
+/// [`LoadedModuleBuilder::new`]. Every other field has a safe empty/zero
+/// default and is set via a chained `with_*`-style setter.
 ///
 /// All setters consume `self` and return `Self`. Call [`Self::build`] to
 /// produce the finished [`LoadedModule`].
@@ -348,7 +351,7 @@ pub struct LoadedModuleBuilder {
     priority: u32,
     min_host_version: SemVer,
     min_ir_schema: SemVer,
-    max_ir_schema: SemVer,
+    max_ir_schema: Option<SemVer>,
     config_schema: ConfigSchema,
     layer_parallel_safe: bool,
     placeholder_wasm: bool,
@@ -359,12 +362,11 @@ pub struct LoadedModuleBuilder {
 }
 
 impl LoadedModuleBuilder {
-    /// Start a new builder from the identity fields and an ignored legacy slot.
+    /// Start a new builder from the four identity fields.
     pub fn new(
         id: impl Into<ModuleId>,
         version: SemVer,
         stage: impl Into<StageId>,
-        _legacy_world: impl Into<String>,
         wasm_path: impl Into<PathBuf>,
     ) -> Self {
         Self {
@@ -383,7 +385,7 @@ impl LoadedModuleBuilder {
             priority: 0,
             min_host_version: SemVer::default(),
             min_ir_schema: SemVer::default(),
-            max_ir_schema: SemVer::default(),
+            max_ir_schema: None,
             config_schema: ConfigSchema::default(),
             layer_parallel_safe: false,
             placeholder_wasm: false,
@@ -460,9 +462,11 @@ impl LoadedModuleBuilder {
         self
     }
 
-    /// Set exclusive maximum IR schema version.
+    /// Set exclusive maximum IR schema version. Stores `Some(v)`; the builder
+    /// default is `None` (no upper bound), so only an explicit call places a
+    /// bound.
     pub fn max_ir_schema(mut self, v: SemVer) -> Self {
-        self.max_ir_schema = v;
+        self.max_ir_schema = Some(v);
         self
     }
 
@@ -676,6 +680,30 @@ pub enum LoadErrorKind {
     AuditModified,
 }
 
+/// One external manifest that failed ingestion without aborting the scan.
+///
+/// A recoverable disk-tier failure lands here instead of returning `Err`:
+/// the scan records an `Error`-level [`LoadDiagnostic`] and keeps going, so
+/// one bad copy in a user-writable search root cannot break a slice that
+/// would otherwise print (ADR-0056's first-root-wins premise). The three
+/// ADR-mandated fatal kinds never land here — they still return `Err` (see
+/// `is_adr_fatal_ingest_kind`), and so do integrated (tier-5) failures.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkippedModule {
+    /// Path of the skipped manifest file.
+    pub path: PathBuf,
+    /// The declaring module id when the manifest parsed far enough to name
+    /// itself, `None` otherwise (unreadable file, invalid TOML, or a missing
+    /// or non-string `[module].id`). The fail-closed check in
+    /// `crates/slicer-wasm-host/src/execution_plan_live.rs`
+    /// (`load_live_modules_for_plan_manifest_first`) matches loaded modules'
+    /// `compatibility.requires` against this id, so a skip that nothing can
+    /// name stays a diagnostic only.
+    pub module_id: Option<ModuleId>,
+    /// The ingestion failure that caused the skip.
+    pub reason: LoadError,
+}
+
 /// Result of scanning one or more module roots.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct LoadModulesReport {
@@ -683,6 +711,16 @@ pub struct LoadModulesReport {
     pub modules: Vec<LoadedModule>,
     /// Structured diagnostics collected during discovery.
     pub diagnostics: Vec<LoadDiagnostic>,
+    /// External manifests that failed ingestion without aborting the scan.
+    ///
+    /// Each row mirrors an `Error`-level entry in [`Self::diagnostics`]; the
+    /// row exists on its own because the fail-closed check in
+    /// `crates/slicer-wasm-host/src/execution_plan_live.rs` needs the skipped
+    /// module's id to decide whether a loaded module requires it, and a
+    /// diagnostic alone carries no id. Only recoverable failures land here:
+    /// the ADR-mandated fatal kinds and integrated (tier-5) failures still
+    /// return `Err` and produce no report at all.
+    pub skipped: Vec<SkippedModule>,
 }
 
 /// Loads a single manifest and its paired `.wasm` path.
@@ -701,14 +739,49 @@ pub fn load_modules_from_roots(search_roots: &[PathBuf]) -> Result<LoadModulesRe
     load_modules_from_roots_with_integrated(search_roots, &[])
 }
 
+/// Whether an ingestion failure kind is fatal by ADR rather than by
+/// convention, and must therefore keep aborting the disk scan with
+/// `Err(LoadError)` instead of being downgraded to an `Error` diagnostic
+/// plus a [`SkippedModule`] row.
+///
+/// One arm per ADR clause:
+/// - `LoadErrorKind::CorePriorityMismatch { .. }` and
+///   `LoadErrorKind::CommunityPriorityBelowFloor { .. }` — ADR-0018 §Decision,
+///   each of which says "a fatal `LoadErrorKind::…`". ADR-0018 spells the
+///   first variant `CoreSemanticPriorityMismatch` while the live enum spells
+///   it `CorePriorityMismatch`; the policy — core priorities are
+///   registry-exact and a mismatch is fatal — is what binds.
+/// - `LoadErrorKind::PaintOnlyWithoutRegionSplit` — ADR-0071 §Decision,
+///   fail-closed because such a module "would be skipped on every layer".
+///
+/// `LoadErrorKind::CorePriorityOutOfRange` — the unrelated `module.priority`
+/// range check — is deliberately not a member: it encodes module execution
+/// order, not a region-split invariant, and no ADR clause marks it fatal.
+/// Every other kind is recoverable: the manifest is still rejected (it never
+/// becomes a loaded module) and the reason is still reported, but the scan
+/// survives a bad copy.
+fn is_adr_fatal_ingest_kind(kind: &LoadErrorKind) -> bool {
+    matches!(
+        kind,
+        LoadErrorKind::CorePriorityMismatch { .. }
+            | LoadErrorKind::CommunityPriorityBelowFloor { .. }
+            | LoadErrorKind::PaintOnlyWithoutRegionSplit
+    )
+}
+
 /// Scans search roots and loads all discovered modules, then ingests the
 /// integrated (natively compiled) module registry as search tier 5 beneath
 /// the disk tiers (ADR-0056).
 ///
-/// The disk loop is identical to the pre-ADR-0056 scan. First-root-wins
-/// dedup by `module.id` is unchanged; when an external module from any disk
-/// tier shadows an integrated module with the same id, a provenance-aware
-/// shadow diagnostic is emitted naming the integrated loser.
+/// A disk manifest that fails ingestion no longer aborts the scan: except
+/// for the ADR-mandated fatal kinds (`is_adr_fatal_ingest_kind`), the failure
+/// is recorded as an `Error`-level diagnostic plus a [`SkippedModule`] row on
+/// the returned report and scanning continues with the next manifest.
+/// First-root-wins dedup by `module.id` is unchanged; when an external module
+/// from any disk tier shadows an integrated module with the same id, a
+/// provenance-aware shadow diagnostic is emitted naming the integrated loser.
+/// Tier 5 keeps its hard `Err`: embedded TOML is a build-time invariant
+/// (ADR-0056), not user input.
 pub fn load_modules_from_roots_with_integrated(
     search_roots: &[PathBuf],
     integrated: &[IntegratedModuleRegistration],
@@ -732,7 +805,30 @@ pub fn load_modules_from_roots_with_integrated(
         };
         for manifest_path in manifest_paths {
             let wasm_path = manifest_path.with_extension("wasm");
-            let result = ingest_manifest(&manifest_path, &wasm_path)?;
+            let result = match ingest_manifest(&manifest_path, &wasm_path) {
+                Ok(result) => result,
+                Err(error) => {
+                    // The three ADR-mandated fatal kinds stay fatal on disk,
+                    // unamended (ADR-0018, ADR-0071); every other failure is
+                    // diagnosed and skipped so one bad copy in a
+                    // user-writable root cannot abort the scan.
+                    if is_adr_fatal_ingest_kind(&error.kind) {
+                        return Err(error);
+                    }
+                    report.diagnostics.push(LoadDiagnostic {
+                        level: DiagnosticLevel::Error,
+                        path: error.path.clone(),
+                        field: error.field.clone(),
+                        message: error.message.clone(),
+                    });
+                    report.skipped.push(SkippedModule {
+                        path: manifest_path.clone(),
+                        module_id: recover_declared_module_id(&manifest_path),
+                        reason: error,
+                    });
+                    continue;
+                }
+            };
 
             if seen_ids.contains_key(&result.module.id) {
                 report.diagnostics.push(LoadDiagnostic {
@@ -756,6 +852,10 @@ pub fn load_modules_from_roots_with_integrated(
 
     // Tier 5: integrated modules registered from embedded manifest TOML.
     // No `.wasm` exists on disk; the synthetic path is the origin label.
+    // Unlike a disk manifest, embedded TOML is a build-time invariant
+    // (ADR-0056: integrated modules are version-locked to the host by
+    // construction), so its ingestion failure stays fatal — the `?` below is
+    // deliberate and must not gain the disk loop's diagnose-and-skip arm.
     for registration in integrated {
         let origin_path = PathBuf::from(registration.origin_label);
         let result = ingest_manifest_text(
@@ -838,6 +938,18 @@ fn ingest_manifest(manifest_path: &Path, wasm_path: &Path) -> Result<IngestedMan
     )
 }
 
+/// Best-effort recovery of the declaring module id from a manifest that
+/// failed ingestion, for [`SkippedModule::module_id`]. Returns `Some` only
+/// when the file is readable, the TOML parses, and `[module].id` is a
+/// string — the manifest parsed far enough to name itself. Any failure
+/// yields `None`, and a skip that nothing can name stays a diagnostic only.
+/// This runs only on the scan loop's error arm, never on the success path.
+fn recover_declared_module_id(manifest_path: &Path) -> Option<ModuleId> {
+    let text = fs::read_to_string(manifest_path).ok()?;
+    let root: Value = text.parse::<Value>().ok()?;
+    root.get("module")?.get("id")?.as_str().map(String::from)
+}
+
 /// Core manifest ingestion over in-memory TOML text (ADR-0056).
 ///
 /// Holds everything from TOML parse to [`LoadedModuleBuilder::build`]. The
@@ -904,76 +1016,70 @@ pub(crate) fn ingest_manifest_text(
 
     let priority = parse_module_priority(&root, manifest_path, &module_id)?;
 
-    let module = LoadedModuleBuilder::new(
-        module_id,
-        version,
-        stage,
-        String::new(),
-        wasm_path.to_path_buf(),
-    )
-    .ir_reads(required_string_array(
-        &root,
-        manifest_path,
-        "ir-access.reads",
-    )?)
-    .ir_writes(required_string_array(
-        &root,
-        manifest_path,
-        "ir-access.writes",
-    )?)
-    .claims(validate_claim_ids(
-        &required_string_array(&root, manifest_path, "claims.holds")?,
-        manifest_path,
-    )?)
-    .requires_claims(required_string_array(
-        &root,
-        manifest_path,
-        "claims.requires",
-    )?)
-    .incompatible_with(required_string_array(
-        &root,
-        manifest_path,
-        "compatibility.incompatible-with",
-    )?)
-    .requires_modules(required_string_array(
-        &root,
-        manifest_path,
-        "compatibility.requires",
-    )?)
-    .after(optional_string_array(
-        &root,
-        manifest_path,
-        "compatibility.after",
-    )?)
-    .before(optional_string_array(
-        &root,
-        manifest_path,
-        "compatibility.before",
-    )?)
-    .priority(priority)
-    .min_host_version(required_semver(
-        &root,
-        manifest_path,
-        "compatibility.min-host-version",
-    )?)
-    .min_ir_schema(required_semver(
-        &root,
-        manifest_path,
-        "compatibility.min-ir-schema",
-    )?)
-    .max_ir_schema(required_semver(
-        &root,
-        manifest_path,
-        "compatibility.max-ir-schema",
-    )?)
-    .config_schema(config_schema)
-    .layer_parallel_safe(layer_parallel_safe)
-    .placeholder_wasm(placeholder_wasm)
-    .provenance(provenance)
-    .region_splits(region_splits)
-    .paint_only(paint_only)
-    .pages(pages)
-    .build();
+    let module = LoadedModuleBuilder::new(module_id, version, stage, wasm_path.to_path_buf())
+        .ir_reads(required_string_array(
+            &root,
+            manifest_path,
+            "ir-access.reads",
+        )?)
+        .ir_writes(required_string_array(
+            &root,
+            manifest_path,
+            "ir-access.writes",
+        )?)
+        .claims(validate_claim_ids(
+            &required_string_array(&root, manifest_path, "claims.holds")?,
+            manifest_path,
+        )?)
+        .requires_claims(required_string_array(
+            &root,
+            manifest_path,
+            "claims.requires",
+        )?)
+        .incompatible_with(required_string_array(
+            &root,
+            manifest_path,
+            "compatibility.incompatible-with",
+        )?)
+        .requires_modules(required_string_array(
+            &root,
+            manifest_path,
+            "compatibility.requires",
+        )?)
+        .after(optional_string_array(
+            &root,
+            manifest_path,
+            "compatibility.after",
+        )?)
+        .before(optional_string_array(
+            &root,
+            manifest_path,
+            "compatibility.before",
+        )?)
+        .priority(priority)
+        .min_host_version(required_semver(
+            &root,
+            manifest_path,
+            "compatibility.min-host-version",
+        )?)
+        .min_ir_schema(required_semver(
+            &root,
+            manifest_path,
+            "compatibility.min-ir-schema",
+        )?)
+        .max_ir_schema(required_semver(
+            &root,
+            manifest_path,
+            "compatibility.max-ir-schema",
+        )?)
+        .config_schema(config_schema)
+        .layer_parallel_safe(layer_parallel_safe)
+        .placeholder_wasm(placeholder_wasm)
+        .provenance(provenance)
+        .region_splits(region_splits)
+        .paint_only(paint_only)
+        .pages(pages)
+        .build();
 
     Ok(IngestedManifest {
         module,
@@ -2339,7 +2445,6 @@ mod tests {
                 patch: 0,
             },
             stage,
-            slicer_schema::TIER_LAYER,
             PathBuf::from(wasm),
         )
     }

@@ -4796,22 +4796,22 @@ fn apply_finalization_pushes(
     // `malformed_finalization_merge_rolls_back_prior_entity_push_on_both_transports`
     // pins.
     if infallible_stream && lock_remap_noop {
-        sdk_builder
-            .apply_to(layers)
-            .map_err(|msg| slicer_ir::FinalizationError::FatalModule {
+        sdk_builder.apply_to(layers).map_err(|error| {
+            slicer_ir::FinalizationError::FatalModule {
                 stage_id: stage_id.clone(),
                 module_id: module_id.to_string(),
-                message: format!("finalization merge failed: {msg}"),
-            })?;
+                message: format!("finalization merge failed: {error}"),
+            }
+        })?;
         return Ok(slicer_ir::FinalizationOutput::Success);
     }
 
     let mut candidate = layers.clone();
-    sdk_builder.apply_to(&mut candidate).map_err(|msg| {
+    sdk_builder.apply_to(&mut candidate).map_err(|error| {
         slicer_ir::FinalizationError::FatalModule {
             stage_id: stage_id.clone(),
             module_id: module_id.to_string(),
-            message: format!("finalization merge failed: {msg}"),
+            message: format!("finalization merge failed: {error}"),
         }
     })?;
 
