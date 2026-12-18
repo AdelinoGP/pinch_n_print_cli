@@ -583,11 +583,9 @@ impl CommittedPreparationInputs {
             for entry in &plan.entries {
                 chain_finite(&entry.variant_chain, "support_plan.entries.variant_chain")?;
                 if let Some(skeleton) = &entry.skeleton {
-                    if skeleton.points.len() != skeleton.wall_counts.len() {
-                        return Err(invalid(
-                            "support_plan.entries.skeleton.wall_counts must align with points",
-                        ));
-                    }
+                    let validation = skeleton.validate();
+                    validation
+                        .map_err(|e| invalid(format!("support_plan.entries.skeleton: {e}")))?;
                     for point in &skeleton.points {
                         point_finite(point, "support_plan.entries.skeleton.points")?;
                     }
