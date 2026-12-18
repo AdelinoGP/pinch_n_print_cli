@@ -3525,6 +3525,46 @@ timeout_ms = 0
 bounds = { max_objects = 4, max_vertices_per_object = 8, max_abs_mm = 64, max_translation_mm = 200 }
 
 [[property]]
+id = "H-IO-3MF-LIMITS"
+package = "slicer-model-io"
+target_kind = "test"
+target_name = "property_io"
+test_name = "proptest_three_mf_member_limits"
+production_symbol = "slicer_model_io::load_model_with_options"
+production_path = "crates/slicer-model-io/src/loader.rs"
+features = ["slicer-model-io/property_testing"]
+requires_host_algos = false
+requires_scad = false
+generator_version = 1
+charter = "docs/testing/properties.md#h-io-3mf-limits"
+
+[property.routine]
+cases = 64
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 32
+max_shrink_iters = 64
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_member_bytes = 4096, max_members = 3, max_cap = 2048 }
+
+[property.extended]
+cases = 512
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 128
+max_shrink_iters = 256
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_member_bytes = 4096, max_members = 3, max_cap = 2048 }
+
+[[property]]
 id = "H-GCODE-FEEDRATE"
 package = "slicer-gcode"
 target_kind = "test"

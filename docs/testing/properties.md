@@ -9508,6 +9508,17 @@ stale box to be refreshed. The named regressions
 `identity_matrix_placement_updates_build_volume_to_the_world_union` and
 `zero_shift_placement_still_refreshes_build_volume` pass, as does the CLI consumer-path test
 `pnp_cli::scad_placement_refreshes_build_volume_to_world_union`, and the model-io baselines pass.
+
+## H-IO-3MF-LIMITS
+
+Registered in `test-properties.toml` (package `slicer-model-io`, target
+`property_io`, test `proptest_three_mf_member_limits`, production symbol
+`slicer_model_io::load_model_with_options`). The full charter in the
+established shape — Registry record paragraph, the eleven `###` subheadings and
+the measured-profile entry — lands with this packet's docs step; until then
+this heading is the approved-matrix entry the fail-closed property census
+requires for the registered record.
+
 ## H-WIPE-TOWER
 
 Registry record: `id = "H-WIPE-TOWER"`, `package = "wipe-tower"`, `target_kind = "lib"`,
