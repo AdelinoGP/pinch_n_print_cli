@@ -16,7 +16,6 @@ use slicer_sdk::host::{offset_polygons, OffsetJoinType};
 pub struct ExPolygonWithOffset {
     pub polygons_outer: Vec<ExPolygon>,
     pub polygons_inner: Vec<ExPolygon>,
-    pub polygons_ccw: Vec<bool>,
 }
 
 impl ExPolygonWithOffset {
@@ -30,7 +29,6 @@ impl ExPolygonWithOffset {
         };
 
         Self {
-            polygons_ccw: polygons_outer.iter().map(is_ccw).collect(),
             polygons_outer,
             polygons_inner,
         }
@@ -64,18 +62,6 @@ pub fn remove_short_polylines(polylines: &[Vec<Point2>], spacing_mm: f32) -> Vec
         .filter(|polyline| polyline_length_units(polyline) >= threshold_units)
         .cloned()
         .collect()
-}
-
-fn is_ccw(expolygon: &ExPolygon) -> bool {
-    expolygon
-        .contour
-        .points
-        .iter()
-        .zip(expolygon.contour.points.iter().cycle().skip(1))
-        .take(expolygon.contour.points.len())
-        .map(|(a, b)| (a.x as i128) * (b.y as i128) - (b.x as i128) * (a.y as i128))
-        .sum::<i128>()
-        > 0
 }
 
 fn polyline_length_units(polyline: &[Point2]) -> f64 {
