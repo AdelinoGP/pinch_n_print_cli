@@ -345,6 +345,191 @@ f 1 2 3
     f
 }
 
+// ---------------------------------------------------------------------------
+// Byte-limit fixtures (packet 07, step 8: capped ZIP member reads)
+// ---------------------------------------------------------------------------
+
+/// Minimal valid model XML (one object, one triangle, one build item), written
+/// as single-line `concat!` pieces so its byte length is independent of the
+/// source file's line endings. Base for the size-padded 3MF fixtures.
+const MINIMAL_MODEL_XML: &str = concat!(
+    r#"<?xml version="1.0"?>"#,
+    r#"<model unit="millimeter">"#,
+    r#"<resources>"#,
+    r#"<object id="1" type="model">"#,
+    r#"<mesh>"#,
+    r#"<vertices>"#,
+    r#"<vertex x="0" y="0" z="0"/>"#,
+    r#"<vertex x="1" y="0" z="0"/>"#,
+    r#"<vertex x="0" y="1" z="0"/>"#,
+    r#"</vertices>"#,
+    r#"<triangles>"#,
+    r#"<triangle v1="0" v2="1" v3="2"/>"#,
+    r#"</triangles>"#,
+    r#"</mesh>"#,
+    r#"</object>"#,
+    r#"</resources>"#,
+    r#"<build>"#,
+    r#"<item objectid="1"/>"#,
+    r#"</build>"#,
+    r#"</model>"#,
+);
+
+/// Pad `xml` with a trailing XML comment to exactly `target` bytes. The
+/// loader's event loop ignores comment events, so the padded document parses
+/// exactly like the unpadded one.
+fn pad_xml_to_size(xml: &str, target: usize) -> Vec<u8> {
+    assert!(
+        xml.len() + 7 <= target,
+        "target {target} too small to pad a {}-byte document",
+        xml.len()
+    );
+    let mut padded = String::with_capacity(target);
+    padded.push_str(xml);
+    padded.push_str("<!--");
+    padded.push_str(&" ".repeat(target - xml.len() - 7));
+    padded.push_str("-->");
+    assert_eq!(padded.len(), target);
+    padded.into_bytes()
+}
+
+/// Build an in-memory 3MF archive carrying `members` and return its bytes.
+fn build_3mf_bytes(members: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    use std::io::Cursor;
+    let mut buf = Vec::new();
+    {
+        let cursor = Cursor::new(&mut buf);
+        let mut writer = zip::ZipWriter::new(cursor);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, bytes) in members {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+    buf
+}
+
+/// Write `bytes` to a temp `.3mf` file.
+fn temp_3mf_file(bytes: &[u8]) -> NamedTempFile {
+    let mut f = tempfile::Builder::new().suffix(".3mf").tempfile().unwrap();
+    f.write_all(bytes).unwrap();
+    f.flush().unwrap();
+    f
+}
+
+/// 3MF whose `3D/3dmodel.model` member is exactly `member_bytes` long.
+fn threemf_sized_model_file(member_bytes: usize) -> NamedTempFile {
+    temp_3mf_file(&build_3mf_bytes(&[(
+        "3D/3dmodel.model",
+        pad_xml_to_size(MINIMAL_MODEL_XML, member_bytes),
+    )]))
+}
+
+/// 3MF with a 512-byte main model and two 1000-byte sub-model members: each
+/// sub-model is under a 1024-byte member cap, but their accumulated total
+/// with the main model exceeds a 2048-byte total cap.
+fn threemf_two_submodel_file() -> NamedTempFile {
+    temp_3mf_file(&build_3mf_bytes(&[
+        ("3D/3dmodel.model", pad_xml_to_size(MINIMAL_MODEL_XML, 512)),
+        (
+            "3D/Objects/a.model",
+            pad_xml_to_size(MINIMAL_MODEL_XML, 1000),
+        ),
+        (
+            "3D/Objects/b.model",
+            pad_xml_to_size(MINIMAL_MODEL_XML, 1000),
+        ),
+    ]))
+}
+
+/// AC-N5 (packet 07 step 8): a 3MF whose `3D/3dmodel.model` member is 4096
+/// bytes must be rejected at `max_3mf_member_bytes = 1024` with
+/// `ThreeMfMemberTooLarge { byte_len: 4096, limit: 1024, .. }` naming that
+/// member, and no partial MeshIR; the same archive at a cap equal to the
+/// member size loads (the cap is inclusive — only OVER the cap is rejected).
+/// Red-first evidence: HEAD loaded this exact fixture as `Ok(1)` with the
+/// same options.
+#[test]
+fn load_3mf_member_over_the_limit_is_rejected() {
+    let f = threemf_sized_model_file(4096);
+    let tight = ModelLoadOptions {
+        limits: ModelLoadLimits {
+            max_3mf_member_bytes: 1024,
+            max_3mf_total_bytes: 1024 * 1024,
+        },
+    };
+    let err = load_model_with_options(f.path(), &tight)
+        .expect_err("a 4096-byte model member must be rejected at a 1024-byte cap");
+    let msg = err.to_string();
+    match &err {
+        ModelLoadError::ThreeMfMemberTooLarge {
+            member,
+            byte_len,
+            limit,
+        } => {
+            assert_eq!(member.as_str(), "3D/3dmodel.model");
+            assert_eq!(*byte_len, 4096);
+            assert_eq!(*limit, 1024);
+        }
+        other => panic!("expected ThreeMfMemberTooLarge, got {other:?}"),
+    }
+    assert!(
+        msg.contains("3D/3dmodel.model") && msg.contains("4096") && msg.contains("1024"),
+        "display must name the member, the byte length and the limit: {msg}"
+    );
+
+    // The same archive at a cap equal to the member size loads.
+    let inclusive = ModelLoadOptions {
+        limits: ModelLoadLimits {
+            max_3mf_member_bytes: 4096,
+            max_3mf_total_bytes: 1024 * 1024,
+        },
+    };
+    let mesh_ir = load_model_with_options(f.path(), &inclusive)
+        .expect("the same archive loads at a 4096-byte cap");
+    assert_eq!(mesh_ir.objects.len(), 1);
+}
+
+/// AC-N7 (packet 07 step 8): two sub-model members each under the member cap
+/// whose accumulated total with the main model exceeds the total cap must be
+/// rejected with an error naming the running total and the limit. Fixture: a
+/// 512-byte main model plus two 1000-byte sub-models against
+/// `max_3mf_member_bytes = 1024` / `max_3mf_total_bytes = 2048`; reading the
+/// second sub-model would project the running total to 2512 > 2048.
+/// Red-first evidence: HEAD loaded this exact fixture as `Ok(1)` with the
+/// same options.
+#[test]
+fn load_3mf_total_bytes_over_the_limit_is_rejected() {
+    let f = threemf_two_submodel_file();
+    let options = ModelLoadOptions {
+        limits: ModelLoadLimits {
+            max_3mf_member_bytes: 1024,
+            max_3mf_total_bytes: 2048,
+        },
+    };
+    let err = load_model_with_options(f.path(), &options)
+        .expect_err("an accumulated total over the cap must be rejected");
+    let msg = err.to_string();
+    match &err {
+        ModelLoadError::ThreeMfMemberTooLarge {
+            member,
+            byte_len,
+            limit,
+        } => {
+            assert_eq!(member.as_str(), "3D/Objects/b.model");
+            assert_eq!(*byte_len, 2512, "byte_len is the projected running total");
+            assert_eq!(*limit, 2048);
+        }
+        other => panic!("expected ThreeMfMemberTooLarge, got {other:?}"),
+    }
+    assert!(
+        msg.contains("2512") && msg.contains("2048"),
+        "display must name the running total and the limit: {msg}"
+    );
+}
+
 /// AC-7 (packet 07 step 7): a 3MF `<triangle>` naming a vertex ordinal past
 /// its object's vertex table must fail the load as
 /// `Mesh(IndexOutOfRange)`, not load silently with a bomb index sitting in the
