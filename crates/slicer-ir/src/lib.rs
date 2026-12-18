@@ -140,6 +140,7 @@ pub use slice_ir::{
     PaintStroke,
 
     PaintValue,
+    ParallelVecLengthMismatch,
     // Perimeter types
     PerimeterIR,
     PerimeterRegion,

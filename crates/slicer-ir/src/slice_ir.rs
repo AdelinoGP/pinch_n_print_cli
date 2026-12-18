@@ -2235,8 +2235,30 @@ pub struct SupportPlanRoleRegion {
     pub regions: Vec<ExPolygon>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("wall-counts length {left} does not match points length {right}")]
+/// Paired-vector length disagreement between a per-point secondary vector
+/// and the point vector it parallels.
+///
+/// `left` is always the wall-count side (e.g. `SupportPlanSkeleton::wall_counts`
+/// or `EntitySpeedProfile::factors`) and `right` always the point side
+/// (e.g. `SupportPlanSkeleton::points` or the target entity's point count) —
+/// the order the host-side diagnostics already print in.
+pub struct ParallelVecLengthMismatch {
+    /// Length of the wall-count-side vector.
+    pub left: usize,
+    /// Length of the point-side vector.
+    pub right: usize,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 /// Optional structural skeleton for a support plan.
+///
+/// The paired-vector rule (`wall_counts` must have the same length as
+/// `points`) is owned here: `try_new` is the sanctioned producer and
+/// `validate` the checked reader for skeletons built by struct literal or
+/// deserialization; `points_with_wall_counts` pairs the two vectors by zip
+/// so a reader cannot index past the shorter one.
 pub struct SupportPlanSkeleton {
     /// Structural skeleton points in model coordinates.
     pub points: Vec<Point3>,
@@ -2244,6 +2266,45 @@ pub struct SupportPlanSkeleton {
     /// This list must have the same length as `points`.
     #[serde(default)]
     pub wall_counts: Vec<u32>,
+}
+
+impl SupportPlanSkeleton {
+    /// Sanctioned producer: builds a skeleton only when `wall_counts` has one
+    /// entry per point. On disagreement the error carries `wall_counts.len()`
+    /// as `left` and `points.len()` as `right`.
+    pub fn try_new(
+        points: Vec<Point3>,
+        wall_counts: Vec<u32>,
+    ) -> Result<Self, ParallelVecLengthMismatch> {
+        if wall_counts.len() != points.len() {
+            return Err(ParallelVecLengthMismatch {
+                left: wall_counts.len(),
+                right: points.len(),
+            });
+        }
+        Ok(Self {
+            points,
+            wall_counts,
+        })
+    }
+
+    /// Checked reader: validates the paired-vector rule on a skeleton that
+    /// may have been built by struct literal or deserialization.
+    pub fn validate(&self) -> Result<(), ParallelVecLengthMismatch> {
+        if self.wall_counts.len() != self.points.len() {
+            return Err(ParallelVecLengthMismatch {
+                left: self.wall_counts.len(),
+                right: self.points.len(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Pairs each point with its wall count by zip, yielding the shorter
+    /// length so a caller cannot index past either vector.
+    pub fn points_with_wall_counts(&self) -> impl Iterator<Item = (&Point3, u32)> {
+        self.points.iter().zip(self.wall_counts.iter().copied())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3912,6 +3973,37 @@ pub struct EntitySpeedProfile {
     pub entity_id: u64,
     /// Per-point speed multipliers, one per point of the entity's path.
     pub factors: Vec<f32>,
+}
+
+impl EntitySpeedProfile {
+    /// Sanctioned producer: builds a profile only when `factors` has one entry
+    /// per point of the target entity. On disagreement the error carries
+    /// `factors.len()` as `left` and `point_count` as `right`.
+    pub fn for_entity(
+        entity_id: u64,
+        point_count: usize,
+        factors: Vec<f32>,
+    ) -> Result<Self, ParallelVecLengthMismatch> {
+        if factors.len() != point_count {
+            return Err(ParallelVecLengthMismatch {
+                left: factors.len(),
+                right: point_count,
+            });
+        }
+        Ok(Self { entity_id, factors })
+    }
+
+    /// Checked reader: validates the profile against the target entity's
+    /// point count.
+    pub fn validate_for(&self, point_count: usize) -> Result<(), ParallelVecLengthMismatch> {
+        if self.factors.len() != point_count {
+            return Err(ParallelVecLengthMismatch {
+                left: self.factors.len(),
+                right: point_count,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// Layer collection IR
