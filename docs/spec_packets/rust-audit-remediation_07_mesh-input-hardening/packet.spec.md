@@ -1,6 +1,6 @@
 ---
 packet: rust-audit-remediation_07_mesh-input-hardening
-status: draft
+status: implemented
 ---
 
 # Mesh, 3MF-archive and Z-plane inputs are validated at the boundary
