@@ -95,6 +95,10 @@ fn min_density_config() -> ConfigView {
     map.insert("bridge_speed".into(), ConfigValue::Float(25.0));
     map.insert("line_width".into(), ConfigValue::Float(0.4));
     map.insert("nozzle_diameter".into(), ConfigValue::Float(0.4));
+    map.insert(
+        "canonical_lightning_width:obj-1".into(),
+        ConfigValue::Float(0.4),
+    );
     map.insert("layer_height".into(), ConfigValue::Float(0.2));
     map.insert(
         "prepared_plan_diagnostic".into(),
@@ -274,10 +278,16 @@ impl FillModule {
                     sparse_infill_density: 50.0,
                     infill_direction: 45.0,
                     layer_height: 0.2,
-                    extensions: std::collections::BTreeMap::from([(
-                        "prepared_plan_diagnostic".into(),
-                        ConfigValue::String("none".into()),
-                    )]),
+                    extensions: std::collections::BTreeMap::from([
+                        (
+                            "prepared_plan_diagnostic".into(),
+                            ConfigValue::String("none".into()),
+                        ),
+                        (
+                            "canonical_lightning_width:obj-1".into(),
+                            ConfigValue::Float(0.4),
+                        ),
+                    ]),
                     ..Default::default()
                 });
                 let mut sources = Vec::new();

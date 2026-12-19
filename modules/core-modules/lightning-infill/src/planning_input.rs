@@ -1,43 +1,146 @@
 //! Typed preparation records -> the lightning kernel's planner inputs.
 //!
-//! This adapter is additive: it supplies the inputs the relocated algorithm
-//! already reads and changes no arithmetic. The planner consumes only
-//! `SliceIR::{global_layer_index, regions}` and, per region, `object_id`,
-//! `region_id`, `variant_chain` and `sparse_infill_area`; every other
+//! This adapter supplies the relocated algorithm's typed inputs and the
+//! host-derived canonical width consumed by kernel geometry and spacing. The
+//! planner consumes only `SliceIR::{global_layer_index, regions}` and, per
+//! region, `object_id`, `region_id`, `variant_chain` and `sparse_infill_area`;
+//! every other
 //! `SlicedRegion` field keeps its default. `SliceIR::z` is carried unread for
 //! layer identity. The fill surfaces are the canonical Lightning input; the
 //! region outline (`polygons`) is not a planning domain because it includes the
 //! wall-interior band.
 //!
-//! The five `ResolvedConfig` scalars the planner reads are print-wide on the
-//! host but per-region on the typed surface, so they must agree across every
-//! committed region config. A disagreement is a named `57412` preparation
-//! failure, never a silent pick.
+//! The remaining `ResolvedConfig` scalars the planner reads are print-wide on
+//! the host but per-region on the typed surface, so density, layer height, and
+//! direction must agree across every committed region config. A disagreement
+//! is a named `57412` preparation failure, never a silent pick. Line width and
+//! nozzle are deliberately absent: each object consumes the host-derived
+//! canonical lightning width instead.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use slicer_core::polygon_ops::{difference, union};
-use slicer_ir::{ExPolygon, ResolvedConfig, SliceIR, SlicedRegion};
+use slicer_ir::{ConfigValue, ConfigView, ExPolygon, ResolvedConfig, SliceIR, SlicedRegion};
 use slicer_sdk::error::ModuleError;
+use slicer_sdk::host::{CanonicalLightningWidths, CANONICAL_LIGHTNING_WIDTH_PREFIX};
 use slicer_sdk::preparation::{PreparationRegion, PreparationRegionConfig, PreparationRegionKey};
 
 /// Module-scoped config-disagreement / unusable-config code (design D3/D2).
 pub(crate) const CONFIG_DISAGREEMENT_CODE: u32 = 57412;
 
-/// The planner's config surface: the four per-region scalars plus the pinned
-/// `sparse_fill_holder` key that makes the host branch unreachable.
+/// Return the resolved-config transport key for one object's canonical width.
+pub(crate) fn canonical_width_transport_key(object_id: &str) -> String {
+    format!("{CANONICAL_LIGHTNING_WIDTH_PREFIX}{object_id}")
+}
+
+/// Collect host transport entries without validating objects that the caller
+/// may never use. Conflicting or wrong-typed entries become NaN so requiring
+/// that object fails closed; unused objects remain lazy.
+pub(crate) fn canonical_widths_from_views<'a>(
+    views: impl IntoIterator<Item = &'a ConfigView>,
+) -> CanonicalLightningWidths {
+    let mut widths = CanonicalLightningWidths::new();
+    for view in views {
+        for (key, value) in view.iter_entries() {
+            let Some(object_id) = key.strip_prefix(CANONICAL_LIGHTNING_WIDTH_PREFIX) else {
+                continue;
+            };
+            let width = match value {
+                ConfigValue::Float(width) if width.is_subnormal() => 0.0,
+                ConfigValue::Float(width) => *width,
+                _ => f64::NAN,
+            };
+            if let Some(existing) = widths.get_mut(object_id) {
+                if existing.to_bits() != width.to_bits() {
+                    *existing = f64::NAN;
+                }
+            } else {
+                widths.insert(object_id.to_owned(), width);
+            }
+        }
+    }
+    widths
+}
+
+/// Construct the typed fatal error for an absent or unusable canonical width.
+pub(crate) fn canonical_width_error(
+    object_id: &str,
+    detail: impl std::fmt::Display,
+) -> ModuleError {
+    ModuleError::fatal(
+        CONFIG_DISAGREEMENT_CODE,
+        format!("object {object_id:?} canonical lightning width: {detail}"),
+    )
+}
+
+/// Require a finite, positive canonical width in millimeters.
+pub(crate) fn validate_canonical_width(object_id: &str, width: f64) -> Result<f64, ModuleError> {
+    if !width.is_finite() || width <= 0.0 {
+        return Err(canonical_width_error(
+            object_id,
+            format!("must be finite and positive, got {width}"),
+        ));
+    }
+    Ok(width)
+}
+
+/// Read and validate one object's width through the native/WASM host wrapper.
+pub(crate) fn require_host_canonical_width(object_id: &str) -> Result<f64, ModuleError> {
+    let width = slicer_sdk::host::canonical_lightning_width(object_id).ok_or_else(|| {
+        canonical_width_error(object_id, "host service returned no width for this object")
+    })?;
+    validate_canonical_width(object_id, width)
+}
+
+/// Read and validate one object's width from planner config extensions.
+pub(crate) fn require_extended_canonical_width(
+    config: &ResolvedConfig,
+    object_id: &str,
+) -> Result<f64, ModuleError> {
+    let key = canonical_width_transport_key(object_id);
+    let width = match config.extensions.get(&key) {
+        Some(ConfigValue::Float(width)) => *width,
+        Some(other) => {
+            return Err(canonical_width_error(
+                object_id,
+                format!("transport key {key:?} must be a float, got {other:?}"),
+            ));
+        }
+        None => {
+            return Err(canonical_width_error(
+                object_id,
+                format!("required transport key {key:?} is absent"),
+            ));
+        }
+    };
+    validate_canonical_width(object_id, width)
+}
+
+/// Narrow a validated width for the kernel/emission f32 surfaces without
+/// allowing a finite f64 to become an infinite or zero f32 silently.
+pub(crate) fn canonical_width_as_f32(object_id: &str, width: f64) -> Result<f32, ModuleError> {
+    let width = validate_canonical_width(object_id, width)? as f32;
+    if !width.is_finite() || width <= 0.0 {
+        return Err(canonical_width_error(
+            object_id,
+            format!("cannot be represented as a finite positive f32: {width}"),
+        ));
+    }
+    Ok(width)
+}
+
+/// The planner's agreeing scalars plus the pinned `sparse_fill_holder` key
+/// that makes the host branch unreachable.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct PlannerScalars {
-    line_width: f64,
     sparse_infill_density: f32,
     layer_height: f64,
     infill_direction: f32,
 }
 
 impl PlannerScalars {
-    fn read(view: &slicer_ir::ConfigView) -> Result<Self, ModuleError> {
+    fn read(view: &ConfigView) -> Result<Self, ModuleError> {
         Ok(Self {
-            line_width: view.require_float("line_width")?,
             // Canonical `sparse_infill_density` is coPercent (20 = 20%); the
             // typed `ResolvedConfig` field carries the percent, and the kernel
             // divides by 100 (wayfinder ticket 107).
@@ -48,9 +151,6 @@ impl PlannerScalars {
     }
 
     fn agree_with(&self, other: &Self) -> Result<(), ModuleError> {
-        if self.line_width.to_bits() != other.line_width.to_bits() {
-            return Err(disagreement("line_width"));
-        }
         if self.sparse_infill_density.to_bits() != other.sparse_infill_density.to_bits() {
             return Err(disagreement("sparse_infill_density"));
         }
@@ -183,12 +283,11 @@ pub(crate) fn build_planner_inputs(
     if !regions.is_empty() && configs.is_empty() {
         return Err(ModuleError::fatal(
             CONFIG_DISAGREEMENT_CODE,
-            "config disagrees across committed regions: line_width (no committed region configs)"
-                .to_string(),
+            "committed region configs are required for non-empty preparation".to_string(),
         ));
     }
     let Some(scalars) = scalars else {
-        // Empty preparation: no regions, no configs, no work.
+        // Empty preparation: no regions, no configs, no work and no width read.
         return Ok((
             Vec::new(),
             ResolvedConfig {
@@ -198,12 +297,27 @@ pub(crate) fn build_planner_inputs(
         ));
     };
 
-    if scalars.line_width == 0.0 {
-        return Err(ModuleError::fatal(
-            CONFIG_DISAGREEMENT_CODE,
-            "line_width is still the automatic sentinel (0.0) after expansion".to_string(),
-        ));
-    }
+    let object_ids: BTreeSet<String> = regions
+        .iter()
+        .map(|region| region.object_id.clone())
+        .chain(configs.iter().map(|config| config.key.object_id.clone()))
+        .collect();
+    let extensions: BTreeMap<String, ConfigValue> =
+        slicer_sdk::host::with_canonical_lightning_widths(
+            canonical_widths_from_views(configs.iter().map(|config| &config.config)),
+            || {
+                object_ids
+                    .iter()
+                    .map(|object_id| {
+                        let width = require_host_canonical_width(object_id)?;
+                        Ok((
+                            canonical_width_transport_key(object_id),
+                            ConfigValue::Float(width),
+                        ))
+                    })
+                    .collect::<Result<_, ModuleError>>()
+            },
+        )?;
 
     let mut layers: BTreeMap<u32, SliceIR> = BTreeMap::new();
     for region in regions {
@@ -236,10 +350,10 @@ pub(crate) fn build_planner_inputs(
         layers.into_values().collect(),
         ResolvedConfig {
             sparse_fill_holder: "lightning-infill".to_string(),
-            line_width: scalars.line_width,
             sparse_infill_density: scalars.sparse_infill_density,
             layer_height: scalars.layer_height,
             infill_direction: scalars.infill_direction,
+            extensions,
             ..Default::default()
         },
     ))
@@ -254,7 +368,12 @@ mod tests {
 
     use super::*;
 
-    fn planner_config(line_width: f64, layer_height: f64) -> slicer_ir::ConfigView {
+    fn planner_config_with_transport(
+        object_id: &str,
+        line_width: f64,
+        layer_height: f64,
+        transport: Option<ConfigValue>,
+    ) -> slicer_ir::ConfigView {
         let mut values = HashMap::new();
         values.insert("line_width".to_string(), ConfigValue::Float(line_width));
         values.insert(
@@ -263,6 +382,9 @@ mod tests {
         );
         values.insert("layer_height".to_string(), ConfigValue::Float(layer_height));
         values.insert("infill_direction".to_string(), ConfigValue::Float(45.0));
+        if let Some(transport) = transport {
+            values.insert(canonical_width_transport_key(object_id), transport);
+        }
         slicer_ir::ConfigView::from_map(values)
     }
 
@@ -307,6 +429,20 @@ mod tests {
         line_width: f64,
         layer_height: f64,
     ) -> PreparationRegionConfig {
+        config_for_with_transport(
+            region,
+            line_width,
+            layer_height,
+            Some(ConfigValue::Float(0.45)),
+        )
+    }
+
+    fn config_for_with_transport(
+        region: &PreparationRegion,
+        line_width: f64,
+        layer_height: f64,
+        transport: Option<ConfigValue>,
+    ) -> PreparationRegionConfig {
         PreparationRegionConfig {
             key: PreparationRegionKey {
                 global_layer_index: region.global_layer_index,
@@ -314,7 +450,12 @@ mod tests {
                 region_id: region.region_id,
                 variant_chain: region.variant_chain.clone(),
             },
-            config: planner_config(line_width, layer_height),
+            config: planner_config_with_transport(
+                &region.object_id,
+                line_width,
+                layer_height,
+                transport,
+            ),
         }
     }
 
@@ -397,7 +538,12 @@ mod tests {
 
         assert_eq!(slices.len(), 1);
         assert_eq!(slices[0].regions.len(), 1);
-        assert_eq!(resolved.line_width, 0.45);
+        assert_eq!(
+            resolved
+                .extensions
+                .get(&canonical_width_transport_key("object-a-region-0")),
+            Some(&ConfigValue::Float(0.45))
+        );
     }
 
     #[test]
@@ -435,35 +581,67 @@ mod tests {
     }
 
     #[test]
-    fn cross_region_scalar_disagreement_names_the_key() {
+    fn cross_region_line_width_difference_is_accepted() {
         let regions = vec![region("obj", 0, 0, 0.2), region("obj", 1, 0, 0.2)];
         let configs = vec![
             config_for(&regions[0], 0.45, 0.2),
             config_for(&regions[1], 0.6, 0.2),
         ];
 
-        let error = build_planner_inputs(&regions, &configs)
-            .expect_err("per-region scalars must agree print-wide");
+        let (slices, resolved) = build_planner_inputs(&regions, &configs)
+            .expect("line width no longer participates in planner agreement");
 
-        assert_eq!(error.code, 57412);
+        assert_eq!(slices.len(), 2);
         assert_eq!(
-            error.message,
-            "config disagrees across committed regions: line_width"
+            resolved
+                .extensions
+                .get(&canonical_width_transport_key("obj")),
+            Some(&ConfigValue::Float(0.45)),
+            "both regions consume the one object-canonical host width"
         );
     }
 
     #[test]
-    fn surviving_zero_line_width_sentinel_is_57412() {
+    fn zero_line_width_sentinel_is_ignored_when_host_width_is_present() {
         let regions = vec![region("obj", 0, 0, 0.2)];
         let configs = vec![config_for(&regions[0], 0.0, 0.2)];
 
-        let error = build_planner_inputs(&regions, &configs)
-            .expect_err("the auto-width sentinel must not reach the kernel");
+        let (_, resolved) = build_planner_inputs(&regions, &configs)
+            .expect("the host width replaces the old zero-sentinel rejection");
 
-        assert_eq!(error.code, 57412);
         assert_eq!(
-            error.message,
-            "line_width is still the automatic sentinel (0.0) after expansion"
+            resolved
+                .extensions
+                .get(&canonical_width_transport_key("obj")),
+            Some(&ConfigValue::Float(0.45))
         );
+    }
+
+    #[test]
+    fn missing_wrong_typed_and_invalid_host_widths_are_fatal() {
+        let regions = vec![region("obj", 0, 0, 0.2)];
+        for transport in [
+            None,
+            Some(ConfigValue::String("0.45".to_string())),
+            Some(ConfigValue::Float(0.0)),
+            Some(ConfigValue::Float(f64::NAN)),
+            Some(ConfigValue::Float(f64::INFINITY)),
+        ] {
+            let configs = vec![config_for_with_transport(&regions[0], 0.45, 0.2, transport)];
+            let error = build_planner_inputs(&regions, &configs)
+                .expect_err("an absent or unusable host width must fail preparation");
+            assert_eq!(error.code, 57412);
+            assert!(error.fatal);
+            assert!(error.message.contains("canonical lightning width"));
+        }
+    }
+
+    #[test]
+    fn empty_preparation_does_not_require_a_host_width() {
+        let (slices, resolved) =
+            build_planner_inputs(&[], &[]).expect("empty preparation remains lazy");
+        assert!(slices.is_empty());
+        assert!(resolved.extensions.is_empty());
+        assert_eq!(resolved.sparse_fill_holder, "lightning-infill");
     }
 }
