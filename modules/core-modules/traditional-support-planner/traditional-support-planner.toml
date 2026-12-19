@@ -152,6 +152,46 @@ max     = 2.0
 display = "Line Width"
 group   = "Support"
 
+# Packet 05 (MX-003): the support extrusion flow's own width inputs. Declared
+# byte-identically to the existing declarers so
+# `ConfigBoundsIndex::from_modules` intersects one shared bound (largest min,
+# smallest max) instead of silently tightening it for the other modules:
+# `support_line_width` and `nozzle_diameter` copied verbatim from
+# tree-support-planner.toml, `layer_height` from traditional-support.toml.
+[config.schema.support_line_width]
+type    = "float_or_percent"
+base_key = "nozzle_diameter"
+default = 0.0
+min     = 0.0
+# Percent semantics: Orca's `support_line_width` (PrintConfig.cpp, coFloatOrPercent)
+# declares min 0 / max 1000 for the percent form (max_literal 10 mm for the bare
+# form), and the scheduler's bounds check applies to the raw percent number
+# ("80%" -> 80). The previous 2.0 rejected every real-world value ("value 80
+# outside allowed range [0, 2]").
+max     = 1000.0
+display = "Support Line Width"
+group   = "Support"
+
+[config.schema.nozzle_diameter]
+type    = "float"
+vector_scope = "extruder"
+default = 0.4
+min     = 0.0
+display = "Nozzle Diameter"
+group   = "Support"
+# ADR-0069: tool-capable — statable at tool scope, denied at every narrower scope.
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.layer_height]
+type    = "float"
+default = 0.2
+min     = 0.01
+max     = 2.0
+unit    = "mm"
+display = "Layer height"
+description = "Typed to match the registry's existing declarers (layer-planner-default, classic-perimeters, wave-overhangs, arachne-perimeters, infill-linker all declare this key as `float` with default 0.2)."
+group   = "Support"
+
 [config.schema.belt_printer]
 type          = "bool"
 display       = "Belt Printer"

@@ -1449,8 +1449,10 @@ record.
 - **Fuzzy-skin spans.** `apply_fuzzy_skin` consumes every input point, flag and profile width
   once in order. An unselected segment, or a selected zero-length segment, copies its endpoint
   exactly and inserts nothing. A selected nonzero segment inserts at least one synthetic sample.
-  Inserted sample metadata is synthetic: flag/profile width come from the segment start, while
-  point width/flow interpolate and overhang annotations reset. The retained contract is exact
+  Inserted sample metadata is synthetic: the inserted sample's flag comes from the segment
+  start, its width and profile width from the segment end (canonical `fuzzy_extrusion_line`,
+  `FuzzySkinMode::Displacement`), its `flow_factor` interpolates, and overhang annotations
+  reset. The retained contract is exact
   preservation of unselected spans and original endpoints plus a measured displacement envelope
   for inserted samples, not universal metadata preservation.
 

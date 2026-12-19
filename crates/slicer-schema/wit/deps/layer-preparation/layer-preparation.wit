@@ -519,6 +519,7 @@ world prepared-perimeters-postprocess-module {
 
 world prepared-infill-module {
     include slicer:layer-infill/infill-module@2.0.0;
+    import slicer:common/host-services;
     import preparation-types;
     import plan-access;
     export prepare;

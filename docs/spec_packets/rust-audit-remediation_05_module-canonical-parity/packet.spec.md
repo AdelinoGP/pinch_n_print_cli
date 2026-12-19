@@ -1,33 +1,38 @@
 ---
 packet: rust-audit-remediation_05_module-canonical-parity
-status: draft
+status: implemented
 ---
 
-# Module canonical parity: four core modules, four wrong inputs
+# Module canonical parity: eight confirmed findings
 
 ## Goal
 
-Four core WASM modules stop substituting an in-scope stand-in for the value canonical
-passes: `traditional-support-planner` derives `expansion_to_slice` from the support
-extrusion flow's scaled spacing, `fuzzy-skin` gives an inserted sample canonical's
-segment-end width on both width channels, `gyroid-infill` feeds `bridging_flow` the
-canonical round-thread base instead of the literal nozzle, and
-`overhang-classifier-default` keeps the sign on discrete curvature so the convex-turn
-bonus fires only on convex turns.
+Eight confirmed findings stop substituting an in-scope stand-in for the value canonical
+passes. The original four remain: `traditional-support-planner` derives
+`expansion_to_slice` from the support extrusion flow's scaled spacing, `fuzzy-skin`
+gives an inserted sample canonical's segment-end width on both width channels,
+`gyroid-infill` feeds `bridging_flow` the canonical round-thread base instead of the
+literal nozzle, and `overhang-classifier-default` keeps the sign on discrete curvature
+so the convex-turn bonus fires only on convex turns. Expanded remediation adds the
+other two canonical `SupportGridParams` inputs, declared and per-region nozzle inputs
+for gyroid and rectilinear infill, and one canonical per-object lightning width shared
+by host planning, kernel geometry, and emission.
 
 ## Why
 
-The census records four `M1` rows, all `CONFIRMED` `FIX` at `gcode_parity_risk: true`.
-Re-reading each against live source at authoring time confirms every one, and each is
-the same class of defect: a formula that is canonical in shape but fed a nearby value
-instead of the canonical input. Nothing here is a redesign — three are one-line to
-one-expression changes, and the fourth is a manifest declaration plus a resolution
-step.
+The census records eight `M1` rows for this packet, all `CONFIRMED` `FIX` at
+`gcode_parity_risk: true`. Re-reading each against live source at authoring time
+confirms every one, and each is the same class of defect: a formula that is canonical
+in shape but fed a nearby value instead of the canonical input. The expanded lightning
+work is intentionally output-changing: it removes literal nozzle fallbacks, enables
+valid mixed-nozzle prints, honours positive `sparse_infill_line_width`, and makes kernel
+spacing and emitted width consume one canonical `W`.
 
-They are one packet because they are one audit finding class over one layer of the
-stack (`modules/core-modules/**`), each independently verifiable, each touching exactly
-one module and one guest. Per the plan's per-packet note for #5 they stay isolated: no
-step mixes two modules, so a fixture diff in one cannot mask a regression in another.
+They are one packet because they are one audit finding class over the module/host
+boundary. The original module fixes stay isolated, and expanded work lands in separate
+grid-fold, gyroid-nozzle, rectilinear-nozzle, canonical-host-service, and lightning
+commits. The host service necessarily crosses the approved WIT/SDK/host/runtime
+allowlist; no step mixes the grid fold with nozzle work or combines module units.
 
 - **`MX-003`** — `SupportPlanner::plan_candidate`'s `RasterizerMode::Agg` arm computes
   `offset_to_slice = mm_to_units(self.line_width_mm) / 2 + OFFSET_TO_SLICE_EPSILON`
@@ -65,6 +70,24 @@ step mixes two modules, so a fixture diff in one cannot mask a regression in ano
   `discrete_curvature` a standard estimate rather than a verbatim port; a magnitude is
   not "functionally equivalent for the convex-turn bonus term", which is the exact
   property that consequence clause claims.
+- **`MX-022`** — `GyroidInfill::from_config` hardcodes `nozzle_diameter: 0.4` and
+  resolves bridge/initial widths against that literal; `run_infill` never reads the
+  declared per-region nozzle. Canonical width and round-thread bases therefore stay
+  wrong for every non-0.4 mm nozzle and for mixed-extruder regions.
+- **`MX-023`** — `RectilinearInfill::from_config` and `run_infill` have the same
+  literal-nozzle and missing per-region-read defect independently of gyroid.
+- **`MX-024`** — `LightningInfill` and its kernel hardcode 0.4 mm nozzle fallbacks,
+  reject valid mixed-width region configs, ignore positive
+  `sparse_infill_line_width` in kernel geometry, and can plan at one width while
+  emitting at another. Canonical `Fill/Lightning/Generator.cpp::Generator::Generator`
+  and `Flow.cpp::{auto_extrusion_width,new_from_config_width}` require one canonical
+  object width derived from raw inputs and the maximum configured nozzle, including
+  configured-but-unused extruders (ADR-0029).
+- **`MX-025`** — `SupportPlanner::plan_candidate` passes base pattern spacing and the
+  object line width to `SupportGrid::new`. Canonical `SupportGridParams` instead uses
+  `grid_resolution = support_base_pattern_spacing + support_flow.spaced()` and
+  `extrusion_width = support_flow.spaced()`, changing raster pixel size, oversampling,
+  macro-block extent, and measured agg output.
 
 ## Scope
 
@@ -81,31 +104,40 @@ step mixes two modules, so a fixture diff in one cannot mask a regression in ano
   sentence in `docs/02_ir_schemas.md` that currently describes the old asymmetry.
 - In: `GyroidInfill::run_infill`'s two `bridging_flow` arguments.
 - In: `discrete_curvature`'s return value.
-- Out: canonical's other two `SupportGridParams` inputs — `grid_resolution =
-  support_base_pattern_spacing + support_flow.spacing()` and `extrusion_width =
-  support_flow.spacing()`. This module feeds `GridParams::from_polygons` the base
-  pattern spacing alone and `self.line_width_mm` respectively. Both are pre-existing
-  and neither is a census row in this program; correcting them moves `pixel_size`,
-  `oversampling` and the macro-block extent that `DEV-166` records and that
-  `MacroBlockExtent::assert_consistent` re-derives, so they need their own landing and
-  their own baseline. See Open questions.
+- In: canonical's other two `SupportGridParams` inputs — `grid_resolution =
+  support_base_pattern_spacing + support_flow.spaced()` and `extrusion_width =
+  support_flow.spaced()` — through one crate-private derivation shared by production
+  and tests, with fresh host-side measurements and `DEV-166` measurement-only updates.
+- In: `nozzle_diameter` declarations copied from `wave-overhangs` into gyroid,
+  rectilinear, and lightning with `group = "Infill"`, `min = 0.1`, and `max = 2.0`;
+  declared from-config reads and exact per-region `get_float` reads for gyroid and
+  rectilinear. Traditional-support-planner's existing declaration stays byte-identical.
+- In: `host-services.canonical-lightning-width(object-id) -> option<f64>`, its
+  raw-pre-expansion slicer-config derivation, resolved-config transport, native and
+  WASM host backing, and lightning planning/kernel/emission consumption. Missing,
+  invalid, or absent width sources are fatal; no silent fallback is permitted.
+- In: dropping lightning `PlannerScalars` line-width/nozzle agreement while preserving
+  density, layer-height, and direction agreements, so valid mixed prints are accepted.
 - Out: `RasterizerMode::Agg`'s design itself — its opt-in default and its
   macro-block-snapping divergence stay exactly as `DEV-166` records them. This packet
   changes no default and enables no mode.
-- Out: the support flow's **width** anywhere outside this arm. `self.line_width_mm`
-  continues to feed `SupportGrid::new`'s `extrusion_width` argument, the
-  `clip_to_territory` bar (`SupportPlanner::clip_to_territory` callers), and the
-  contact-area guards; only `offset_to_slice` reads the new spacing.
+- Out: the support flow's **width** anywhere outside `offset_to_slice` and the expanded
+  `SupportGrid::new` derivation. `self.line_width_mm` continues to feed the
+  `clip_to_territory` bar (`SupportPlanner::clip_to_territory` callers) and the
+  contact-area guards.
 - Out: `docs/02_ir_schemas.md`'s `feature_flags` half of the same paragraph — inserted
   samples keep the segment-start flag, which the `M-FUZZY-SPAN-PRESERVATION` oracle
   already accepts.
-- Out: the `M-FUZZY-*`, `H-OVERHANG-SPEED`, `M-GYROID-*` and `M-SUPPORT-*` property
-  charters. `test-properties.toml` needs no edit: the fuzzy oracle already accepts an
-  inserted width equal to **either** source endpoint
-  (`modules/core-modules/fuzzy-skin/src/property_tests.rs::parse_tail`), and the other
-  records' production symbols are untouched.
+- Out: edits to the `M-FUZZY-*`, `H-OVERHANG-SPEED`, `M-GYROID-*`, `M-RECTILINEAR-*`,
+  `H-LIGHTNING-*`, and `M-SUPPORT-*` property charters. `test-properties.toml` needs no
+  edit: the fuzzy oracle already accepts an inserted width equal to **either** source
+  endpoint (`modules/core-modules/fuzzy-skin/src/property_tests.rs::parse_tail`). The
+  expanded production fixes still run all existing and named registry-backed lanes;
+  no oracle or bound is weakened to accommodate them.
 - Out: correlating the three infill modules' `bridging_flow` call shape behind a shared
-  helper. Packet 17 (`helper-dedup`) owns that; this packet only makes gyroid's call
+  helper and changing `RoleWidthContext` / `resolve_role_width` signatures. Packet 17
+  (`helper-dedup`) owns that work. Its FWD is **ASSIGNED to packet 17, not CLOSED**;
+  this packet only removes the literal nozzle inputs and makes gyroid's existing call
   agree with the other two.
 
 ## Depends on
@@ -113,11 +145,12 @@ step mixes two modules, so a fixture diff in one cannot mask a regression in ano
 - `rust-audit-remediation_01_ci-gate-fail-closed` (`draft`): no Rust code symbol is
   consumed. Implementation must wait until that packet lands so
   `build-guests --check`, `check-literals`, `check-test-quality`, `gen-config-docs
-  --check` and `test --summary` fail closed. Every one of this packet's four fixes
-  changes a guest, and one of them adds manifest keys that only a fail-closed
-  `gen-config-docs --check` catches: a stale `docs/15_config_keys_reference.md` table
-  would otherwise pass silently, and a stale guest would let four module test binaries
-  report green while the artifacts under test are the old code.
+  --check` and `test --summary` fail closed. Every one of this packet's eight fixes
+  changes a guest or its host contract, and several add manifest keys that only a
+  fail-closed `gen-config-docs --check` catches: a stale
+  `docs/15_config_keys_reference.md` table would otherwise pass silently, and a stale
+  guest would let module test binaries report green while the artifacts under test are
+  the old code.
 
 ## Design notes
 
@@ -339,6 +372,110 @@ counter-clockwise-wound square has four convex turns and the same square travers
 clockwise has four concave ones. Canonical's comment names the positive branch "convex
 turns", which is the convention the port must match.
 
+### Expanded remediation — grid fold (MX-025, AC-F1..F3)
+
+`SupportGrid::new` keeps its public shape but gains a crate-private derivation seam so
+production and tests cannot drift:
+
+```
+grid_resolution = support_base_pattern_spacing_mm + support_flow_spacing_mm
+extrusion_width = support_flow_spacing_mm
+```
+
+`SupportPlanner::plan_candidate` supplies those two derived values instead of base
+spacing and `line_width_mm`. The external and property-test call sites use the same
+derivation. AC-1's auto and explicit-0.45 runs derive separate `GridParams` values and
+clamps from their own run inputs; a single fixed `GridParams::from_polygons(2.5, 0.4)`
+is not a valid control. The host `MacroBlockExtent` mirror resolves
+`support_line_width`, `layer_height`, nozzle fallback, and support-flow spacing before
+deriving base-plus-flow/flow, and `assert_consistent` checks that same derivation.
+
+All `MacroBlockExtent`, `agg_column_continuity`, `agg_printed_area`, control/agg drop,
+and `agg_propagated_carry` records are re-measured at the implementation HEAD with
+uncommitted paths, profile, features, and `CARGO_TARGET_DIR` recorded beside them.
+Old WIP numbers are historical, not reusable expected values. Bounds and exact
+assertions are not relaxed. `DEV-166` changes measurements only; its divergence and
+accepted-opt-in wording stays unchanged and no new DEV row is filed.
+
+### Expanded remediation — declared nozzle inputs (MX-022/MX-023, AC-9..AC-13)
+
+The three infill manifests copy the complete `wave-overhangs` nozzle declaration,
+including its extruder vector scope, default, unit, and denied scopes, except that the
+new declarations use `group = "Infill"` and preserve `min = 0.1` / `max = 2.0`.
+Effective registry bounds remain `[0.1, 2.0]`; the expected
+`ModuleDefaultForHostKey` growth is exactly three additional warnings (one per new
+declaration), recorded rather than suppressed.
+Traditional-support-planner's declaration is not edited.
+
+Gyroid and rectilinear each read the declared nozzle once in `from_config`, use that
+value for `nozzle_diameter` and both `require_abs_value` bases, and remove the 0.4
+literal. Each region then uses exactly:
+
+```
+region.config().and_then(|c| c.get_float("nozzle_diameter"))
+```
+
+with the from-config value only as fallback. SDK `resolve_float` and `for_extruder` are
+not substitutes. `ConfigValue::Int` remains a valid float spelling; prohibited
+`slicer-ir` code is not edited. Each module has failing-first evidence for a 0.6 delta,
+byte-identical 0.4 controls, two-extruder `[0.4, 0.6]` discrimination, and the Int
+accessor regression.
+
+### Expanded remediation — canonical lightning width (MX-024, AC-14..AC-23)
+
+Canonical `Generator::Generator` and `Flow.cpp` define the host derivation, with `N` the
+maximum nozzle across **all** configured extruders, including configured-but-unused
+ones:
+
+```
+default = Flow::auto_extrusion_width(frInfill, N)       // 1.125 * N
+W = sparse_infill_line_width.get_abs_value(N)
+if W == 0: W = line_width.get_abs_value(N)
+if W == 0: W = default
+```
+
+Explicit literal widths are base-independent. Thus nozzle 0.6 gives auto 0.675, 150%
+0.9, and literal 0.5; an unused 0.8 extruder wins the maximum and gives auto 0.9 and
+150% 1.2. Mixed `[0.4, 0.6]` resolves against 0.6 on both extruders. The host reads raw
+pre-expansion global-then-object values with registry defaults, not expanded widths
+that have already lost the auto sentinel or the full nozzle vector.
+
+**Object-scope ruling.** The approved service is keyed only by object id, so every
+region of that object consumes the same `W`; regions spanning extruders do not select a
+second width. Raw global and object deltas are the object-level source. The canonical
+first-region configuration cannot be represented by this key for modifier, paint, or
+layer-range overrides; that contract assumption is recorded under Open Questions for
+independent review rather than hidden behind a per-region fallback.
+
+The allowed transport uses `canonical_lightning_width:<object-id>` float extensions.
+`run.rs` computes the complete object map and injects it into the default and every
+resolved config. Lightning's existing wildcard config declaration carries those keys
+through the unchanged scheduler binding. `slicer-wasm-host` retains them when pushing
+config views and answers the new WIT host service. On native workers, lightning
+installs a call-local SDK scope from its own invocation configs before calling the same
+wrapper, so rayon workers and concurrent runs cannot leak widths into one another.
+This requires no slicer-ir, dispatch, selection, execution-plan, preparation-input, or
+private-plan edit.
+
+`build_planner_inputs` resolves each object's `W` through the host wrapper and carries
+it in the planner config extensions. `generate_lightning_trees` may return
+`Result<Arc<KernelPlan>, ModuleError>`; every call site is updated mechanically. The
+kernel reads the object's required `W`, derives spacing from that same value, and
+`run_infill` independently requires the same host value for every emitted point.
+Missing, non-finite, non-positive, or absent sources and invalid flow spacing are typed
+fatal errors. `PlannerScalars` drops line-width/nozzle reading and agreement; density,
+layer-height, and direction agreements remain byte-for-byte in behaviour. Positive
+`sparse_infill_line_width` now reaches both kernel geometry and emission.
+
+The production allowlist is exhaustive: `common.wit`; the layer-preparation world
+import; regenerated slicer-schema bindgen; `slicer-sdk/src/host.rs`;
+`slicer-wasm-host/src/host.rs`; `slicer-runtime/src/run.rs`; one slicer-config raw-read
+`W` helper; and lightning's manifest, `planning_input.rs`, `kernel/mod.rs`,
+`preparation.rs`, and `lib.rs`. Slicer-ir, `slicer-core/src/flow.rs`, selection,
+dispatch, execution-plan files, `preparation_input.rs`, other WIT, `private_plan.rs`,
+`kernel/plan.rs`, and `kernel/generator.rs` are prohibited. `RoleWidthContext` and
+`resolve_role_width` signatures remain unchanged for packet 17.
+
 ### Test isolation
 
 Each module is fixed and verified in its own step, against its own module binary. Do not
@@ -370,9 +507,15 @@ Parity evidence, per key: cite the canonical consumer (file + function) and desc
 - `layer_height` (new): `slicing_params.layer_height` is the flow's height argument in
   `SupportParameters::SupportParameters` (`SupportParameters.hpp`). AC-2 pins the resolve
   at the declared default; AC-N1 pins the degenerate spacing below the correction term.
-- No `docs/DEVIATION_LOG.md` row is filed by this packet: all four findings are fixed to
-  canonical, and `DEV-166` (the `agg` mode's opt-in macro-block divergence) is
-  unchanged by it.
+- `nozzle_diameter` (gyroid/rectilinear/lightning): the declared raw width base and
+  canonical maximum across every configured extruder. AC-9 through AC-22 pin declared,
+  per-region, mixed, unused-extruder, literal, and Int-spelled behaviour.
+- `sparse_infill_line_width` (lightning): canonical `Generator::Generator` gives its
+  positive absolute value first precedence and shares the resulting `W` with flow
+  geometry. AC-14 through AC-22 pin auto, percent, literal, and kernel/emission use.
+- No new `docs/DEVIATION_LOG.md` row is filed by this packet when residual nozzle/width
+  divergence is zero. All eight findings are fixed to canonical; `DEV-166` receives
+  grid-fold measurements only, while its opt-in divergence text is unchanged.
 
 <!-- snippet: orca-delegation -->
 ## OrcaSlicer references
@@ -396,6 +539,14 @@ function names below — they are stable across revisions.
   Borrowed: the flow's height input is the object's layer height.
 - `Flow.cpp` `support_material_flow`: `support_line_width.value > 0 ? support_line_width :
   line_width`. Borrowed: the resolution chain in `from_config` (MX-003).
+- `Fill/Lightning/Generator.cpp` `Generator::Generator`: resolves the infill width from
+  the maximum configured nozzle, positive `sparse_infill_line_width`, object
+  `line_width`, then `Flow::auto_extrusion_width`. Borrowed: one canonical `W` for
+  lightning geometry and emission (MX-024).
+- `Flow.cpp` `auto_extrusion_width` and `new_from_config_width`: auto infill width is
+  `1.125 * nozzle`; manual literals stay literal and percent forms resolve against the
+  supplied nozzle. Borrowed: raw auto/percent/literal evidence and configured-but-unused
+  extruder maximum (MX-024, ADR-0029).
 - `Feature/FuzzySkin/FuzzySkin.cpp` `fuzzy_extrusion_line`: the
   `FuzzySkinMode::Displacement` arm emplaces `(pa + perp * r, p1.w, p1.perimeter_index)`.
   Borrowed: an inserted sample takes the segment-end width on both channels (MX-006).
@@ -436,8 +587,10 @@ function names below — they are stable across revisions.
   offsets from the fixture (`mm_to_units(width - layer_height * (1 - PI/4)) / 2 + 1`) and
   asserts they differ and both sit strictly below
   `agg_raster::max_in_cell_offset(pixel_size)`, so neither fixture is silently
-  clamp-saturated (2082 at this profile, where `0.45` gives 2036 and the fallback chain
-  gives 1786). `0.8` would clamp and must not be used.
+  clamp-saturated. Expanded AC-F1 requires each auto/0.45 run to derive its own
+  base-plus-flow grid and flow-width clamp; the historical 2082 value and any fixed
+  `GridParams::from_polygons(2.5, 0.4)` control are not reused. The analytic offsets
+  1786 and 2036 remain expectations only if runtime re-derivation confirms them.
   `cargo test -p traditional-support-planner --test agg_rasterizer_tdd -- support_line_width_reaches_the_agg_offset`
 - **AC-2** The resolved spacing is canonical's rounded-rectangle spacing, pinned as an
   analytic literal (not a call to `line_width_to_spacing`): at `line_width = 0.4`,
@@ -560,23 +713,98 @@ function names below — they are stable across revisions.
   100) * 0.4)²) == 0.398_72`, so `0.05` against `0.448_72`. Re-derive rather than trusting
   these digits.
 
+- **AC-F1** `SupportGrid::new` receives base-plus-flow grid resolution and flow-spacing
+  extrusion width through one crate-private derivation used by production, external
+  tests, and property tests. AC-1 derives independent auto and 0.45 grid/clamp values
+  per run; no fixed `GridParams::from_polygons(2.5, 0.4)` control remains. Existing
+  analytic offset expectations 1786 and 2036 are retained only if runtime derivation
+  proves them correct.
+- **AC-F2** The host `MacroBlockExtent` mirror resolves support line width, layer
+  height, nozzle fallback, and flow spacing, then derives base-plus-flow/flow;
+  `assert_consistent` validates that derivation. Fresh provenance-pinned measurements
+  replace every affected extent, continuity, area, drop, and propagated-carry record
+  with exact assertions and no relaxed bounds. `DEV-166` changes measurements only.
+- **AC-F3** The census, plan, and packet text atomically record eight packet-05 findings
+  and 132 total / 25 M1 rows at the amended base (re-derive if the base changes), with
+  exactly one new grid row. No issue270/packet66 ownership and no final ledger row is
+  introduced.
+- **AC-9** Gyroid, rectilinear, and lightning declare the complete wave-overhangs
+  nozzle block with `group = "Infill"` and effective bounds `[0.1, 2.0]`. Registry
+  tests record exactly three additional `ModuleDefaultForHostKey` warnings, one per new
+  declaration; the traditional-support-planner declaration remains byte-identical.
+- **AC-10** Gyroid reads its declared nozzle once in `from_config`, uses it for the
+  width context and bridge/initial `require_abs_value` bases, and contains no 0.4
+  nozzle literal or silent fallback.
+- **AC-11** Gyroid per-region nozzle reads use the exact required `get_float` expression
+  with from-config fallback. Failing-first evidence proves a 0.6 output delta,
+  byte-identical 0.4 controls, `[0.4, 0.6]` two-extruder discrimination, and Int-spelled
+  nozzle acceptance.
+- **AC-12** Rectilinear independently satisfies AC-10; no gyroid code or fixture is
+  shared to mask a rectilinear regression.
+- **AC-13** Rectilinear independently satisfies AC-11, including mixed-extruder and
+  Int-spelled evidence.
+- **AC-14** The slicer-config raw-read helper implements canonical
+  `Generator::Generator` / `Flow.cpp` precedence: positive sparse width wins; zero
+  sparse width falls back to object line width; zero line width falls back to
+  `1.125 * max_nozzle`. Auto and percent values resolve against the raw maximum nozzle,
+  not an already-expanded active-extruder width.
+- **AC-15** The maximum includes every configured extruder, even unused ones. Mixed
+  `[0.4, 0.6]` uses 0.6 on both extruders; adding an unused 0.8 extruder changes auto
+  to 0.9 and 150% to 1.2. Regions spanning extruders consume their object's one `W`.
+- **AC-16** Explicit literal sparse/line widths are base-independent: literal 0.5 stays
+  0.5 at nozzle 0.4, 0.6, and 0.8. No literal is recomputed from the nozzle.
+- **AC-17** The host-service transport carries the complete per-object map through
+  default and resolved configs to both native and WASM callers. Native worker-local
+  scopes and WASM `HostExecutionContext` return identical values and cannot leak across
+  concurrent runs. The transport stays inside the approved allowlist.
+- **AC-18** `PlannerScalars` no longer reads or compares line width or nozzle.
+  Different valid line widths/nozzles across regions are accepted, while density,
+  layer-height, and direction disagreements still fail with the existing typed 57412
+  behaviour.
+- **AC-19** `generate_lightning_trees` requires the object's `W` and uses it for both
+  generator geometry and flow spacing. Positive `sparse_infill_line_width` changes the
+  plan; missing/invalid `W` and non-positive flow spacing are fatal rather than mapped
+  to zero. All ten call sites are updated for the `Result` return.
+- **AC-20** `run_infill` requires the same host `W` for every emitted point; planning
+  and emission cannot silently use different widths. Lightning-only-on-extruder-0
+  `should_emit` gating is unchanged, and non-holding regions do not acquire a new
+  width requirement.
+- **AC-21** Single-extruder 0.4 auto and explicit-width lightning goldens remain
+  byte-identical except for the separately approved positive-sparse-width and
+  kernel/emission coherence fixes. Gyroid and rectilinear 0.4 controls are also
+  byte-identical.
+- **AC-22** Focused evidence pins nozzle 0.6 auto 0.675, 150% 0.9, literal 0.5, and the
+  unused-0.8 auto 0.9 / 150% 1.2 cases through the production host derivation, not a
+  test-local reimplementation.
+- **AC-23** Missing, wrong-typed, non-finite, non-positive, and absent-source width
+  inputs produce typed fatal errors in slicer-config, SDK/host, preparation, kernel,
+  and emission as applicable. No prohibited file changes, no new DEV row when residual
+  nozzle/width divergence is zero, and no final ledger pin. Unrelated generator or
+  agreement differences are recorded only under Open Questions.
+- **AC-24** The Step-15 common.wit change is accompanied in the same commit by (a) a byte-identical refresh of modules/community-modules/dragon-curve/wit/deps/common/common.wit from canonical and (b) the rebuilt modules/community-modules/dragon-curve/dragon-curve.wasm produced with the pinned MoonBit toolchain; dragon_curve_wit_snapshot_tdd.rs is unmodified and both its tests pass; no other file under modules/community-modules/ changes.
+
 ## Verification
 
 - `cargo build --workspace`
 - `cargo check --workspace --all-targets`
 - `cargo clippy --workspace --all-targets -- -D warnings`
-- `cargo test -p traditional-support-planner -p fuzzy-skin -p gyroid-infill -p overhang-classifier-default`
-  (every binary in all four modules: `traditional-support-planner`'s `traditional_family_tdd`
-  and `agg_rasterizer_tdd`, `fuzzy-skin`'s `fuzzy_skin_tdd`, `closed_loop_tdd` and
-  `slicer_module_binding_tdd`, `gyroid-infill`'s `gyroid_infill_tdd` and
-  `slicer_module_binding_tdd`, `overhang-classifier-default`'s `basic_tdd` and
-  `slicer_module_binding_tdd`) `2>&1 | tee target/test-output.log`
+- `cargo test -p traditional-support-planner -p fuzzy-skin -p gyroid-infill -p rectilinear-infill -p lightning-infill -p overhang-classifier-default`
+  (every binary in all six modules, including each `slicer_module_binding_tdd`)
+  `2>&1 | tee target/test-output.log`; inspect `target/test-output.log` rather than
+  rerunning to recover truncated output.
 - `cargo xtask build-guests` then `cargo xtask build-guests --check` (exit 0; exit 3 is an
   infrastructure error, not a pass)
 - `cargo test -p slicer-runtime --test integration -- support_agg_rasterizer_tdd::`
+- Slicer-config raw-width/helper tests, SDK native scope/wrapper tests, WASM-host
+  config-transport/host-service tests, and runtime injection/mixed-extruder tests,
+  each tee'd to `target/test-output.log`.
 - `cargo xtask test --summary --properties --property M-SUPPORT-GRID --property
   M-FUZZY-SPAN-PRESERVATION --property M-FUZZY-DISPLACEMENT --property M-GYROID-PHASE
+  --property M-GYROID-CLIP --property M-RECTILINEAR-SCAN --property
+  M-RECTILINEAR-SPACING --property H-LIGHTNING-SEEDS --property H-LIGHTNING-TREES
   --property H-OVERHANG-SPEED --tier extended`
+  (registry-backed commands only; they supply `PNP_PROPERTY_CONTEXT`. Never substitute
+  bare `property_testing` commands lacking that context.)
   (this lane is what runs `overhang-classifier-default`'s `property_overhang_speed` target:
   `H-OVERHANG-SPEED` is that binary's `proptest_overhang_speed_sections`, it is gated
   `required-features = ["property_testing"]` in the module's `Cargo.toml`, and the lane
@@ -584,8 +812,10 @@ function names below — they are stable across revisions.
   overhang-classifier-default` above never compiles it, so this bullet is the only place
   `H-OVERHANG-SPEED` is verified — do not drop it because the module's tests are green)
 - `cargo xtask gen-config-docs` then `cargo xtask gen-config-docs --check`
-- `cargo xtask check-literals`, `cargo xtask check-test-quality`,
-  `cargo xtask check-deviations --check`
+- `cargo xtask check-fmt`, `cargo xtask check-literals`,
+  `cargo xtask check-test-quality`, `cargo xtask check-deviations --check`
+  (re-derive any pre-existing DEV-209 failure on the current base; do not assume the
+  historical WIP note still applies)
 - `cargo xtask test --summary --workspace` (closure gate only, after every narrower command
   above is green, per AGENTS.md §Test Discipline)
 
@@ -599,10 +829,11 @@ function names below — they are stable across revisions.
   `flow_factor` interpolates, and overhang annotations reset. Locate the stale sentence with
   `rg -n 'profile width come from the segment start' docs/02_ir_schemas.md` rather than a
   line pin. `rg -q 'width and profile width from the segment end' docs/02_ir_schemas.md`
-- `docs/15_config_keys_reference.md` — regenerated, never hand-edited: the three new
-  `traditional-support-planner` declarations (`support_line_width`, `nozzle_diameter`,
-  `layer_height`) appear in its per-module generated table.
-  `cargo xtask gen-config-docs --check`
+- `docs/15_config_keys_reference.md` — regenerated, never hand-edited: the original
+  traditional-support-planner declarations, the three new infill nozzle declarations,
+  and lightning's canonical-width wildcard appear in their per-module generated tables.
+  Review the generated diff and explain every row.
+  `cargo xtask gen-config-docs` then `cargo xtask gen-config-docs --check`
 - `docs/testing/properties.md` — no edit required. `M-FUZZY-SPAN-PRESERVATION` §Oracle
   already reads "Inserted flags/profile widths must equal a source endpoint" and its
   §Contract already exempts "Synthetic inserted overhang/flow metadata"; verify the two
@@ -612,37 +843,76 @@ function names below — they are stable across revisions.
   `rg -Uq 'Inserted flags/profile widths must equal a source\s+endpoint' docs/testing/properties.md`
   and
   `rg -Uq 'Synthetic inserted overhang/flow\s+metadata is not claimed preserved' docs/testing/properties.md`
-- `docs/DEVIATION_LOG.md` — no row added or edited. Confirm the ledger did not grow from
-  this packet, and that `DEV-166`'s statement about `agg`'s macro-block extent is still
-  accurate (this packet changes `offset_to_slice`, not `pixel_size` or `oversampling`).
+- `docs/DEVIATION_LOG.md` — no new row. `DEV-166` receives fresh grid-fold measurements
+  only; its divergence and accepted-opt-in text remains unchanged. Confirm the ledger
+  did not otherwise grow from this packet.
   `rg -q 'DEV-166' docs/DEVIATION_LOG.md && cargo xtask check-deviations --check`
 - `docs/07_implementation_status.md` — regenerated by `cargo xtask check-deviations`; never
   hand-edited. `cargo xtask check-deviations --check`
 
 ## Open questions
 
-- `[FWD]` Canonical's other two `SupportGridParams` inputs are still non-canonical in the
-  `agg` arm: `grid_resolution` should be `support_base_pattern_spacing +
-  support_flow.spacing()` (this module passes the base spacing alone) and
-  `extrusion_width` should be the support flow's spacing (this module passes
-  `self.line_width_mm`). They are outside the census, and correcting them moves
-  `pixel_size`, `oversampling` and the macro-block extent that `DEV-166`,
-  `MacroBlockExtent::assert_consistent` and three measured `agg_*` records pin. Resolve by
-  either (a) leaving them and filing a follow-up census row that names both — the
-  recommended path, since the fix is then a self-contained landing with its own baseline —
-  or (b) filing a `docs/DEVIATION_LOG.md` row recording them as a known `agg`-mode gap.
-  Either way do not change them inside this packet's steps.
-- `[FWD]` A cross-module consistency test asserting that `rectilinear-infill`,
-  `wave-overhangs` and `gyroid-infill` all pass the same four arguments to `bridging_flow`
-  is the obvious guard against the same drift recurring. Decide whether it belongs here.
-  Recommended: no — a cross-module check would have to reach into three crates' private
-  call sites, and a source-grep version is a source-grep assertion
-  (`docs/22_test_quality.md` §2.5). Packet 17 (`helper-dedup`) collapses the three call
-  sites onto one owner, which makes the question moot; until then each module's own test
-  pins its own argument list, and AC-6 against AC-N3 does that for gyroid.
-- `[FWD]` `modules/core-modules/gyroid-infill/src/lib.rs`'s `RoleWidthContext` hardcodes
-  `nozzle_diameter: 0.4` with a comment naming it "this module's fixed 0.4 mm nozzle",
-  where `traditional-support-planner` is about to read a declared `nozzle_diameter`. That
-  is a third, uncensused plumbing gap in the same family. Leave it to the ticket that owns
-  the width-context model; record the observation on that ticket rather than widening this
-  packet.
+- `[IN SCOPE—MX-025]` Canonical's other two `SupportGridParams` inputs are fixed by the
+  expanded grid-fold step with fresh baselines. The former option to leave them for a
+  follow-up or file a deviation is superseded; `DEV-166` changes measurements only.
+- `[FWD—ASSIGNED TO PACKET 17, NOT CLOSED]` A cross-module consistency test asserting
+  that `rectilinear-infill`, `wave-overhangs`, and `gyroid-infill` all pass the same four
+  arguments to `bridging_flow` remains packet 17's helper-dedup work. A source-grep
+  assertion is not accepted as a substitute (`docs/22_test_quality.md` §2.5). Packet 05
+  does not change `RoleWidthContext` or `resolve_role_width` signatures.
+- `[IN SCOPE—MX-022/MX-023/MX-024]` The literal 0.4 nozzle inputs in gyroid,
+  rectilinear, and lightning are removed by this packet. Only the wider width-context
+  model and helper dedup remain assigned to packet 17.
+- `[OPEN—OBJECT-SCOPE CONTRACT ASSUMPTION]` Canonical names the first region's sparse
+  width config, while the approved host service is keyed only by object id. This
+  implementation uses raw global-then-object inputs with registry defaults and shares
+  one `W` across every region of the object; it does not silently choose among
+  modifier, paint, layer-range, tool, or extruder region overrides. Independent review
+  must confirm that object-level ruling. No alternate per-region fallback is hidden in
+  the implementation.
+- `[OPEN—PRE-EXISTING, OUT OF SCOPE]` Any unrelated lightning generator or
+  density/layer-height/direction agreement difference observed during implementation is
+  recorded here with evidence only; it does not expand this nozzle/width package.
+
+## Deviations
+
+The original ten-step WIP recorded its property-lane deviations below. Expanded
+remediation supersedes the earlier scope statement: MX-025 brings both grid inputs into
+this packet and updates `DEV-166` measurements only; no new `docs/DEVIATION_LOG.md` row
+is filed, and `test-properties.toml` is unchanged. The bridging FWD remains ASSIGNED to
+packet 17, not CLOSED. The implementation sub-agent does not pin the final ledger; the
+parent does that after independent review.
+
+- Steps 2, 5 and 8 — property-lane invocation (packet defect in the plan's verify
+  commands): the literal
+  `cargo test -p <crate> --features property_testing --lib -- property_tests::`
+  commands cannot pass as written, because the `proptest_*` bodies call
+  `PropertyRun::new`, which requires `PNP_PROPERTY_CONTEXT` — set only by the
+  registry-backed lane — and panic `missing_property_context` otherwise (the panic
+  message names the registry command). The affected properties were run and passed
+  through the registry lane instead: step 2's `M-SUPPORT-*` properties, step 5's
+  `M-FUZZY-REPEATABILITY` / `M-FUZZY-SPAN-PRESERVATION` / `M-FUZZY-DISPLACEMENT` at
+  `--tier routine` (VERDICT: PASS), and step 10's five closure properties at
+  `--tier extended`.
+- Step 8 — the plan-literal `cargo test -p overhang-classifier-default` stops after
+  the failing `--lib` target and never reaches `basic_tdd`; the step's three required
+  REDs were captured in one run with `--no-fail-fast` (same tests, no weakening) so
+  AC-7, AC-N4 and AC-8 all appear together.
+- Pre-existing out-of-scope failure (recorded at closure, mirroring packet
+  `rust-audit-remediation_01_ci-gate-fail-closed`, which recorded the same gate): 
+  `cargo xtask check-deviations --check` exits `2` on
+  `docs/DEVIATION_LOG.md:22: duplicate deviation ID 'DEV-209'`. Both `DEV-209` rows
+  (line 20, packet `support-generation-remediation_07_organic-tree-engine`,
+  2026-12-07; line 22, wayfinder ticket 179 export statistics, 2026-11-30) already
+  exist at this packet's base commit
+  `14fd322f9db5b098374cd1366e92d43b0b5a09ff`, and no commit of this packet touches
+  `docs/DEVIATION_LOG.md` or the checker (`git diff 14fd322f..HEAD --
+  docs/DEVIATION_LOG.md` is empty). Packet 01 left the duplicate for a separate
+  ledger cleanup; this packet does the same — renumbering either row would alter
+  another workstream's recorded deviation and its citations in
+  `docs/07_implementation_status.md`. The real-tree proof this verify line exists
+  for, `cargo xtask gen-config-docs --check`, exits `0`.
+
+  This DEV-209 note is historical WIP evidence, not a current-base waiver. Expanded
+  closure re-derives the checker result and any duplicate on the actual current base;
+  `DEV-166` measurement edits do not assert that the old diff is still empty.

@@ -47,6 +47,20 @@ const OVERSAMPLING_MIN: i64 = 1;
 /// Canonical upper clamp bound on the oversampling factor.
 const OVERSAMPLING_MAX: i64 = 8;
 
+/// Derives the two numeric inputs canonical `SupportGridPattern` consumes from
+/// the planner's base pattern spacing and resolved support-flow spacing.
+/// Keeping this derivation in the constructor path makes production, external
+/// tests, and property tests execute exactly the same base-plus-flow/flow fold.
+pub(crate) fn derive_grid_inputs(
+    support_base_pattern_spacing_mm: f32,
+    support_flow_spacing_mm: f32,
+) -> (f32, f32) {
+    (
+        support_base_pattern_spacing_mm + support_flow_spacing_mm,
+        support_flow_spacing_mm,
+    )
+}
+
 /// Sampling-grid geometry derived from the support polygons.
 ///
 /// Mirrors the state canonical `SupportGridPattern` computes in its constructor
@@ -103,8 +117,10 @@ impl GridParams {
 
     /// Ports the canonical `SupportGridPattern` constructor arithmetic.
     ///
-    /// `support_spacing_mm` is the support base pattern spacing and
-    /// `extrusion_width_mm` the support extrusion width, both in mm.
+    /// `support_spacing_mm` is the already-derived canonical grid resolution
+    /// (base pattern spacing plus support-flow spacing) and
+    /// `extrusion_width_mm` is the resolved support-flow spacing, both in mm.
+    /// Most callers should use [`SupportGrid::new`], which performs that fold.
     pub fn from_polygons(
         support: &[ExPolygon],
         support_spacing_mm: f32,
@@ -835,6 +851,11 @@ pub struct SupportGrid {
 impl SupportGrid {
     /// Builds the grid from support and trimming polygons.
     ///
+    /// The numeric inputs are the configured support base pattern spacing and
+    /// the resolved support-flow spacing. [`derive_grid_inputs`] folds them
+    /// into canonical's `base + flow` grid resolution and `flow` extrusion
+    /// width before [`GridParams::from_polygons`] derives the sampling frame.
+    ///
     /// Mirrors the canonical constructor's `smsGrid` branch: derive the grid,
     /// rasterize both polygon sets, erode the trimming raster
     /// ([`dilate_trimming_region`]) into the seed-fill mask, then run
@@ -847,9 +868,11 @@ impl SupportGrid {
     pub fn new(
         support: &[ExPolygon],
         trimming: &[ExPolygon],
-        support_spacing_mm: f32,
-        extrusion_width_mm: f32,
+        support_base_pattern_spacing_mm: f32,
+        support_flow_spacing_mm: f32,
     ) -> Self {
+        let (support_spacing_mm, extrusion_width_mm) =
+            derive_grid_inputs(support_base_pattern_spacing_mm, support_flow_spacing_mm);
         let params = GridParams::from_polygons(support, support_spacing_mm, extrusion_width_mm);
         let mut support_grid = rasterize_polygons(support, &params);
         let trimming_grid = rasterize_polygons(trimming, &params);

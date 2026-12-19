@@ -64,6 +64,7 @@ package slicer:common {
         tool-count: func() -> u32;
         extruder-count: func() -> u32;
         extruder-for-tool: func(tool-index: u32) -> option<u32>;
+        canonical-lightning-width: func(object-id: object-id) -> option<f64>;
     }
 }
 
@@ -1215,6 +1216,71 @@ pub fn extruder_for_tool(tool_index: u32) -> Option<u32> {
     }
 }
 
+/// Transport prefix for the host-computed per-object lightning widths.
+pub const CANONICAL_LIGHTNING_WIDTH_PREFIX: &str = "canonical_lightning_width:";
+
+/// Complete per-object width map installed for one native module invocation.
+pub type CanonicalLightningWidths = std::collections::BTreeMap<String, f64>;
+
+/// Return the canonical lightning width carried for `object_id`, if any.
+///
+/// Native integrated modules read the innermost [`with_canonical_lightning_widths`]
+/// scope. WASM guests call the same `host-services` function through WIT.
+#[must_use]
+pub fn canonical_lightning_width(object_id: &str) -> Option<f64> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        CANONICAL_LIGHTNING_WIDTHS.with(|scope| {
+            scope
+                .borrow()
+                .as_ref()
+                .and_then(|widths| widths.get(object_id).copied())
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        __sdk_host_services_import::slicer::common::host_services::canonical_lightning_width(
+            object_id,
+        )
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    /// Innermost call-local canonical width map for this native worker.
+    static CANONICAL_LIGHTNING_WIDTHS: RefCell<Option<CanonicalLightningWidths>> =
+        const { RefCell::new(None) };
+}
+
+/// Install a complete per-object width map for the duration of `run` on this
+/// thread. The previous map is restored on normal return and on unwind.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn with_canonical_lightning_widths<R>(
+    widths: CanonicalLightningWidths,
+    run: impl FnOnce() -> R,
+) -> R {
+    struct Restore(Option<CanonicalLightningWidths>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            CANONICAL_LIGHTNING_WIDTHS.with(|scope| *scope.borrow_mut() = previous);
+        }
+    }
+    let previous = CANONICAL_LIGHTNING_WIDTHS.with(|scope| scope.borrow_mut().replace(widths));
+    let _restore = Restore(previous);
+    run()
+}
+
+/// WASM reads the map from `host-services`; this pass-through keeps native
+/// module call sites target-independent.
+#[cfg(target_arch = "wasm32")]
+pub fn with_canonical_lightning_widths<R>(
+    _widths: CanonicalLightningWidths,
+    run: impl FnOnce() -> R,
+) -> R {
+    run()
+}
+
 // ── Native tool topology scope ──────────────────────────────────────────
 
 /// Host-computed tool/extruder topology for one native module invocation.
@@ -1344,5 +1410,53 @@ pub mod test_support {
     /// Uninstall the per-thread mesh source.
     pub fn clear_mesh_source() {
         MESH_SOURCE.with(|cell| *cell.borrow_mut() = None);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod canonical_lightning_width_tests {
+    use super::*;
+
+    fn widths(entries: &[(&str, f64)]) -> CanonicalLightningWidths {
+        entries
+            .iter()
+            .map(|(object_id, width)| ((*object_id).to_owned(), *width))
+            .collect()
+    }
+
+    #[test]
+    fn canonical_width_scope_is_nested_and_restored_after_unwind() {
+        assert_eq!(canonical_lightning_width("object"), None);
+        let outer = widths(&[("object", 0.675), ("other", 0.9)]);
+        with_canonical_lightning_widths(outer, || {
+            assert_eq!(canonical_lightning_width("object"), Some(0.675));
+            assert_eq!(canonical_lightning_width("other"), Some(0.9));
+            with_canonical_lightning_widths(widths(&[("object", 0.5)]), || {
+                assert_eq!(canonical_lightning_width("object"), Some(0.5));
+                assert_eq!(canonical_lightning_width("other"), None);
+            });
+            assert_eq!(canonical_lightning_width("object"), Some(0.675));
+
+            let panicked = std::panic::catch_unwind(|| {
+                with_canonical_lightning_widths(widths(&[("object", 1.2)]), || {
+                    panic!("scope unwind witness");
+                });
+            });
+            assert!(panicked.is_err());
+            assert_eq!(canonical_lightning_width("object"), Some(0.675));
+        });
+        assert_eq!(canonical_lightning_width("object"), None);
+    }
+
+    #[test]
+    fn canonical_width_scope_does_not_leak_across_worker_threads() {
+        with_canonical_lightning_widths(widths(&[("object", 0.675)]), || {
+            std::thread::spawn(|| {
+                assert_eq!(canonical_lightning_width("object"), None);
+            })
+            .join()
+            .expect("worker thread");
+            assert_eq!(canonical_lightning_width("object"), Some(0.675));
+        });
     }
 }

@@ -525,11 +525,15 @@ fn estimate_curled_up_height(
 }
 
 /// Signed discrete curvature (1/mm) at `curr`, given its polyline neighbors.
+/// The sign is significant: `estimate_curled_up_height`'s `curvature > 0.01`
+/// gate is canonical's convex-turn test, not a magnitude test, so a concave
+/// (right) turn must return a negative value and earn no bonus.
 /// Not a verbatim port of OrcaSlicer's `estimate_points_properties` (that
 /// function lives outside the ~150 live lines this port scoped from
 /// `SupportSpotsGenerator.cpp` and has its own AABB-tree-based distance
 /// annotation infrastructure) — this is a standard angle-over-arc-length
-/// discrete curvature estimate, functionally equivalent for the purpose of
+/// discrete curvature estimate whose arc-length normaliser is this port's
+/// (ADR-0032), functionally equivalent for the purpose of
 /// [`estimate_curled_up_height`]'s convex-turn bonus term.
 fn discrete_curvature(prev: (f32, f32), curr: (f32, f32), next: (f32, f32)) -> f32 {
     let d1 = (curr.0 - prev.0, curr.1 - prev.1);
@@ -542,7 +546,7 @@ fn discrete_curvature(prev: (f32, f32), curr: (f32, f32), next: (f32, f32)) -> f
     let cross = d1.0 * d2.1 - d1.1 * d2.0;
     let dot = d1.0 * d2.0 + d1.1 * d2.1;
     let angle = cross.atan2(dot);
-    angle.abs() / ((len1 + len2) / 2.0)
+    angle / ((len1 + len2) / 2.0)
 }
 
 /// Nearest reference point to `(x, y)` in `points` (each `(x, y, curled_height)`),
@@ -777,5 +781,90 @@ impl FinalizationModule for OverhangClassifierDefault {
             prev_wall_points = this_layer_points;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{discrete_curvature, estimate_curled_up_height};
+
+    /// Packet 05 (MX-011, AC-7): discrete curvature keeps its sign. For
+    /// consecutive directions d1 = curr - prev and d2 = next - curr a left
+    /// turn (cross > 0) is positive, so the convex corner returns +PI/2 and
+    /// the mirror concave corner returns -PI/2; the collinear case is exactly
+    /// 0.0. All three fixtures have (len1 + len2) / 2 == 1.0, so the curvature
+    /// is the signed turn angle itself. The pre-fix kernel returned
+    /// `angle.abs() / ...`, flattening the concave case to +PI/2.
+    #[test]
+    fn discrete_curvature_keeps_its_sign() {
+        let prev = (0.0f32, 0.0f32);
+        let curr = (1.0f32, 0.0f32);
+
+        let convex = discrete_curvature(prev, curr, (1.0, 1.0));
+        assert!(
+            (convex - std::f32::consts::FRAC_PI_2).abs() < 1e-5,
+            "convex (left) turn must be +PI/2 over the unit arc length, got {convex}"
+        );
+
+        let concave = discrete_curvature(prev, curr, (1.0, -1.0));
+        assert!(
+            (concave + std::f32::consts::FRAC_PI_2).abs() < 1e-5,
+            "concave (right) turn must be -PI/2 over the unit arc length, got {concave}"
+        );
+
+        let collinear = discrete_curvature(prev, curr, (2.0, 0.0));
+        assert_eq!(
+            collinear, 0.0f32,
+            "collinear continuation must be exactly 0.0, got {collinear}"
+        );
+    }
+
+    /// Packet 05 (MX-011, AC-N4): a concave turn costs exactly the
+    /// swelling-only height, measured through the curvature the pipeline
+    /// actually produces. The curvature must come from `discrete_curvature` —
+    /// a hand-written negative literal never reaches the bonus at HEAD because
+    /// `estimate_curled_up_height`'s `curvature > 0.01` gate already rejects
+    /// it, so only the kernel's own output can pin the sign. `distance = 0.4`
+    /// sits inside the malformation band (0.2 * 0.4, 1.1 * 0.4) = (0.08, 0.44)
+    /// and the `distance.abs() < 3.0 * flow_width` branch contributes
+    /// (0.0 - 0.2 * 0.75).max(0.0) = 0.0, so the height is the swelling term
+    /// plus the convex bonus only.
+    #[test]
+    fn concave_corner_earns_swelling_only_height() {
+        let prev = (0.0f32, 0.0f32);
+        let curr = (1.0f32, 0.0f32);
+        let convex_curvature = discrete_curvature(prev, curr, (1.0, 1.0));
+        let concave_curvature = discrete_curvature(prev, curr, (1.0, -1.0));
+
+        let height = |curvature: f32| estimate_curled_up_height(0.4, curvature, 0.2, 0.4, 0.0);
+        let h_convex = height(convex_curvature);
+        let h_concave = height(concave_curvature);
+        let h_zero = height(0.0);
+
+        assert!(
+            concave_curvature < 0.0,
+            "concave corner must carry negative curvature so the convex-turn bonus cannot fire: concave_curvature={concave_curvature}, convex_curvature={convex_curvature}, h_concave={h_concave}, h_zero={h_zero}, h_convex={h_convex}"
+        );
+        assert_eq!(
+            h_concave, h_zero,
+            "concave corner must earn exactly the swelling-only height (the curvature == 0.0 baseline): h_concave={h_concave}, h_zero={h_zero}, h_convex={h_convex}"
+        );
+        assert!(
+            h_convex > h_concave,
+            "convex corner must earn strictly more than the concave corner: h_convex={h_convex}, h_concave={h_concave}"
+        );
+
+        // Analytic pins, re-derived not trusted: swelling-only
+        // ((0.2 + 0.4) / 2 - 0.2) / 2 = 0.05; convex bonus
+        // sqrt(0.4^2 - (sqrt(1 / (PI/2) / 100) * 0.4)^2) = 0.398_72, so the
+        // convex corner totals 0.448_72 against the concave 0.05.
+        assert!(
+            (h_zero - 0.05f32).abs() < 1e-5,
+            "swelling-only baseline must be 0.05, got {h_zero}"
+        );
+        assert!(
+            (h_convex - 0.448_72f32).abs() < 1e-4,
+            "convex corner must total the swelling term plus the round bonus (0.448_72), got {h_convex}"
+        );
     }
 }

@@ -156,6 +156,7 @@ is the authoritative catalog of their defaults and ranges.
 | `internal_bridge_flow` | float | `1.0` | >= 0.0 | — | `gyroid-infill` |
 | `internal_solid_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `gyroid-infill` |
 | `line_width` | float | `0` | [0.0, 2.0] | — | `gyroid-infill` |
+| `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `gyroid-infill` |
 | `sparse_infill_density` | float | `20.0` | [0.0, 100.0] | — | `gyroid-infill` |
 | `sparse_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `gyroid-infill` |
 | `sparse_infill_speed` | float | `100.0` | >= 1.0 | — | `gyroid-infill` |
@@ -176,6 +177,7 @@ is the authoritative catalog of their defaults and ranges.
 | `initial_layer_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `lightning-infill` |
 | `layer_height` | float | `0.2` | [0.01, 2.0] | — | `lightning-infill` |
 | `line_width` | float | `0` | [0.0, 2.0] | — | `lightning-infill` |
+| `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `lightning-infill` |
 | `prepared_plan_diagnostic` | enum | `"none"` | — (values: none|missing_piece|malformed_piece|unsupported_version|empty_plan|missing_scene) | — | `lightning-infill` |
 | `sparse_infill_density` | float | `20.0` | [0.0, 100.0] | — | `lightning-infill` |
 | `sparse_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `lightning-infill` |
@@ -272,6 +274,7 @@ is the authoritative catalog of their defaults and ranges.
 | `internal_solid_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `rectilinear-infill` |
 | `internal_solid_infill_speed` | float | `100.0` | >= 1.0 | — | `rectilinear-infill` |
 | `line_width` | float | `0` | [0.0, 2.0] | — | `rectilinear-infill` |
+| `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `rectilinear-infill` |
 | `sparse_infill_density` | float | `20.0` | [0.0, 100.0] | — | `rectilinear-infill` |
 | `sparse_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `rectilinear-infill` |
 | `sparse_infill_speed` | float | `100.0` | >= 1.0 | — | `rectilinear-infill` |
@@ -325,13 +328,16 @@ is the authoritative catalog of their defaults and ranges.
 | `belt_z_shift` | float | `—` | — | — | `traditional-support-planner` |
 | `enable_support` | bool | `false` | — | — | `traditional-support-planner` |
 | `independent_support_layer_height` | bool | `true` | — | — | `traditional-support-planner` |
+| `layer_height` | float | `0.2` | [0.01, 2.0] | — | `traditional-support-planner` |
 | `line_width` | float | `0.4` | [0.0, 2.0] | — | `traditional-support-planner` |
+| `nozzle_diameter` | float | `0.4` | >= 0.0 | — | `traditional-support-planner` |
 | `support_area_rasterizer` | enum | `"legacy_semantic"` | — (values: agg|legacy_semantic) | — | `traditional-support-planner` |
 | `support_base_pattern` | string | `"rectilinear"` | — (values: default|rectilinear|rectilinear-grid|honeycomb|lightning|hollow) | — | `traditional-support-planner` |
 | `support_base_pattern_spacing` | float | `2.5` | [0.1, 10.0] | — | `traditional-support-planner` |
 | `support_interface_bottom_layers` | int | `-1` | [-1.0, 10.0] | — | `traditional-support-planner` |
 | `support_interface_top_layers` | int | `2` | [0.0, 10.0] | — | `traditional-support-planner` |
 | `support_layer_height_mm` | float | `0.0` | [0.0, 1.0] | — | `traditional-support-planner` |
+| `support_line_width` | float_or_percent | `0.0` | [0.0, 1000.0] | base `nozzle_diameter` | `traditional-support-planner` |
 | `support_object_xy_distance` | float | `0.35` | [0.0, 10.0] | — | `traditional-support-planner` |
 | `support_overhang_angle` | float | `30.0` | [0.0, 90.0] | — | `traditional-support-planner` |
 | `support_threshold_angle` | float | `30.0` | [0.0, 90.0] | — | `traditional-support-planner` |

@@ -73,6 +73,10 @@ fn integrated_parity_rectilinear_infill() {
         ),
         ("line_width".to_string(), slicer_ir::ConfigValue::Float(0.4)),
         (
+            "nozzle_diameter".to_string(),
+            slicer_ir::ConfigValue::Float(0.4),
+        ),
+        (
             "bridge_line_width".to_string(),
             slicer_ir::ConfigValue::Float(0.0),
         ),

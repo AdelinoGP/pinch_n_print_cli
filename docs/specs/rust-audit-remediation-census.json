@@ -1221,6 +1221,50 @@
       "overlap_or_note": "intentional"
     },
     {
+      "id": "MX-022",
+      "source": "M1",
+      "verdict": "CONFIRMED",
+      "location": "modules/core-modules/gyroid-infill/src/lib.rs::GyroidInfill::from_config and run_infill",
+      "summary": "hardcodes nozzle_diameter=0.4 for role-width and bridging bases and ignores declared per-region nozzle values",
+      "disposition": "FIX",
+      "packet": 5,
+      "gcode_parity_risk": true,
+      "overlap_or_note": "Packet 17 retains ownership of RoleWidthContext/resolve_role_width shape; bridging FWD remains ASSIGNED, not CLOSED"
+    },
+    {
+      "id": "MX-023",
+      "source": "M1",
+      "verdict": "CONFIRMED",
+      "location": "modules/core-modules/rectilinear-infill/src/lib.rs::RectilinearInfill::from_config and run_infill",
+      "summary": "hardcodes nozzle_diameter=0.4 for role-width and bridging bases and ignores declared per-region nozzle values",
+      "disposition": "FIX",
+      "packet": 5,
+      "gcode_parity_risk": true,
+      "overlap_or_note": "Packet 17 retains ownership of RoleWidthContext/resolve_role_width shape; bridging FWD remains ASSIGNED, not CLOSED"
+    },
+    {
+      "id": "MX-024",
+      "source": "M1",
+      "verdict": "CONFIRMED",
+      "location": "modules/core-modules/lightning-infill/src/{lib.rs,planning_input.rs,kernel/mod.rs} and canonical host-service transport",
+      "summary": "removes literal nozzle fallbacks, adds the canonical per-object host service, enables valid mixed prints, and fixes output-changing sparse-width/kernel-emission parity",
+      "disposition": "FIX",
+      "packet": 5,
+      "gcode_parity_risk": true,
+      "overlap_or_note": "Canonical Generator.cpp/Flow.cpp and ADR-0029; output-changing host-service work; no final ledger pin in the implementation worktree"
+    },
+    {
+      "id": "MX-025",
+      "source": "M1",
+      "verdict": "CONFIRMED",
+      "location": "modules/core-modules/traditional-support-planner/src/{lib.rs,agg_raster.rs}::SupportGrid derivation",
+      "summary": "SupportGrid receives base spacing and object line width instead of canonical base-plus-flow grid resolution and flow-spacing extrusion width",
+      "disposition": "FIX",
+      "packet": 5,
+      "gcode_parity_risk": true,
+      "overlap_or_note": "DEV-166 measurements only; divergence and accepted opt-in text unchanged; no new DEV row"
+    },
+    {
       "id": "MR-001",
       "source": "M2",
       "verdict": "CONFIRMED",

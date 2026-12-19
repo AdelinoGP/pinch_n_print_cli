@@ -40,6 +40,8 @@ min-ir-schema     = "1.0.0"
 max-ir-schema     = "5.0.0"
 
 [config.schema]
+"canonical_lightning_width:*" = "float"
+
 [config.schema.sparse_infill_density]
 type    = "float"
 default = 20.0
@@ -72,6 +74,18 @@ default = 100.0
 min     = 1.0
 display = "Sparse Infill Speed"
 group   = "Infill"
+
+[config.schema.nozzle_diameter]
+type    = "float"
+vector_scope = "extruder"
+default = 0.4
+min     = 0.1
+max     = 2.0
+unit    = "mm"
+display = "Nozzle diameter"
+group   = "Infill"
+# ADR-0069: tool-capable — statable at tool scope, denied at every narrower scope.
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
 
 [config.schema.line_width]
 type    = "float"

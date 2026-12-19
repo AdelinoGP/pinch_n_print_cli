@@ -105,6 +105,10 @@ fn lightning_region_map() -> RegionMapIR {
                 "prepared_plan_diagnostic".into(),
                 ConfigValue::String("none".into()),
             ),
+            (
+                "canonical_lightning_width:lightning-object".into(),
+                ConfigValue::Float(0.4),
+            ),
         ]),
         ..ResolvedConfig::default()
     });
@@ -183,7 +187,7 @@ fn module_bundle(module_id: &str, stage: &str, wasm_name: &str) -> TestModuleBun
         )
         .expect("instance pool must build"),
     );
-    let config = slicer_ir::ConfigView::from_map(HashMap::from([
+    let mut config_values = HashMap::from([
         (
             "sparse_infill_density".to_string(),
             ConfigValue::Float(20.0),
@@ -215,7 +219,15 @@ fn module_bundle(module_id: &str, stage: &str, wasm_name: &str) -> TestModuleBun
             "initial_layer_line_width".to_string(),
             ConfigValue::Float(0.0),
         ),
-    ]));
+    ]);
+    if module_id == "com.core.lightning-infill" {
+        config_values.insert("nozzle_diameter".into(), ConfigValue::Float(0.4));
+        config_values.insert(
+            "canonical_lightning_width:lightning-object".into(),
+            ConfigValue::Float(0.4),
+        );
+    }
+    let config = slicer_ir::ConfigView::from_map(config_values);
     let module = CompiledModuleBuilder::new(loaded.id().to_string())
         .config_view(Arc::new(config))
         .claims(claims)

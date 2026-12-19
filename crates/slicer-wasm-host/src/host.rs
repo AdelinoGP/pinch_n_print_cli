@@ -1544,6 +1544,10 @@ pub struct HostExecutionContext {
     /// fall back to these when no explicit region entry exists.
     pub(crate) default_config_fields: HashMap<String, ConfigValueStorage>,
 
+    /// Canonical per-object lightning widths retained from root config views.
+    /// Keyed by bare object id, without the transport prefix.
+    pub(crate) canonical_lightning_widths: HashMap<String, f64>,
+
     /// Host-computed tool/extruder topology for this invocation (ADR-0075).
     ///
     /// Answers the `host-services` `tool-count` / `extruder-count` /
@@ -1706,6 +1710,7 @@ impl HostExecutionContextBuilder {
             indexed_delivery: false,
             indexed_region_origins: HashMap::new(),
             default_config_fields: HashMap::new(),
+            canonical_lightning_widths: HashMap::new(),
             tool_topology: slicer_ir::ConfigTopology::single(),
             raft_plan: None,
             diagnostics: Vec::new(),
@@ -2028,6 +2033,13 @@ impl HostExecutionContext {
         self.tool_topology.extruder_for_tool(tool_index)
     }
 
+    /// Canonical lightning width retained for `object_id`, if this invocation
+    /// carried one. Missing objects and non-float transport values return None.
+    #[must_use]
+    pub fn canonical_lightning_width(&self, object_id: &str) -> Option<f64> {
+        self.canonical_lightning_widths.get(object_id).copied()
+    }
+
     /// WIT `config-view.get-float`: the scalar float for `key`, mirroring
     /// `slicer_ir::ConfigView::get_float` (integer elements read as floats, a
     /// literal non-percent `FloatOrPercent` yields its value).
@@ -2194,6 +2206,19 @@ impl HostExecutionContext {
         // counts (ADR-0075). A flat child never overrides them.
         if !data.flat && data.topology.tool_count > 0 {
             self.tool_topology = data.topology.clone();
+        }
+        if !data.flat {
+            for (key, value) in &data.fields {
+                let Some(object_id) =
+                    key.strip_prefix(slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX)
+                else {
+                    continue;
+                };
+                if let ConfigValueStorage::Float(width) = value {
+                    self.canonical_lightning_widths
+                        .insert(object_id.to_owned(), normalize_subnormal_boundary(*width));
+                }
+            }
         }
         Ok(self.table.push(data)?)
     }
@@ -3291,6 +3316,15 @@ impl hs::Host for HostExecutionContext {
 
     fn extruder_for_tool(&mut self, tool_index: u32) -> wasmtime::Result<Option<u32>> {
         Ok(self.topology_extruder_for_tool(tool_index))
+    }
+
+    fn canonical_lightning_width(
+        &mut self,
+        object_id: hs::ObjectId,
+    ) -> wasmtime::Result<Option<f64>> {
+        Ok(HostExecutionContext::canonical_lightning_width(
+            self, &object_id,
+        ))
     }
 }
 
@@ -6524,6 +6558,49 @@ mod tests {
             host_points(&rings[3].1, 1.0),
             vec![(0, 0)],
             "collapsing ring at 1.0 mm must simplify to fewer than three vertices"
+        );
+    }
+
+    #[test]
+    fn canonical_lightning_width_host_service_reads_root_config_extensions() {
+        let prefix = slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX;
+        let mut ctx = HostExecutionContextBuilder::new("canonical-width-host", 0.0, 0.2).build();
+        let fields = HashMap::from([
+            (format!("{prefix}a"), ConfigValueStorage::Float(0.675)),
+            (format!("{prefix}b"), ConfigValueStorage::Float(0.9)),
+            (
+                format!("{prefix}wrong-type"),
+                ConfigValueStorage::Str("0.5".to_owned()),
+            ),
+        ]);
+        ctx.push_config_view(ConfigViewData::new(fields))
+            .expect("root config view");
+
+        assert_eq!(ctx.canonical_lightning_width("a"), Some(0.675));
+        assert_eq!(ctx.canonical_lightning_width("b"), Some(0.9));
+        assert_eq!(ctx.canonical_lightning_width("missing"), None);
+        assert_eq!(ctx.canonical_lightning_width("wrong-type"), None);
+        assert_eq!(
+            hs::Host::canonical_lightning_width(&mut ctx, "a".to_owned())
+                .expect("WIT host call")
+                .expect("width for object a"),
+            0.675
+        );
+
+        // Flat children neither install nor override the invocation map.
+        ctx.push_config_view(ConfigViewData::child(HashMap::from([(
+            format!("{prefix}a"),
+            ConfigValueStorage::Float(1.2),
+        )])))
+        .expect("child config view");
+        assert_eq!(ctx.canonical_lightning_width("a"), Some(0.675));
+
+        let other =
+            HostExecutionContextBuilder::new("other-canonical-width-host", 0.0, 0.2).build();
+        assert_eq!(
+            other.canonical_lightning_width("a"),
+            None,
+            "one invocation's map must not leak into another"
         );
     }
 }

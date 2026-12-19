@@ -1285,6 +1285,26 @@ fn minimal_layer_collection_only_module_dir(tmp: &Path) -> PathBuf {
             });
         }
     }
+    // Packet 05: canonical-width derivation also runs without an infill
+    // module. Supply lightning's registry default on the copied manifest only;
+    // no lightning module or artifact joins this minimal execution plan.
+    let manifest_path = dest_root
+        .join("machine-gcode-emit")
+        .join("machine-gcode-emit.toml");
+    let mut manifest = fs::read_to_string(&manifest_path).expect("read copied manifest");
+    manifest.push_str(
+        r#"
+[config.schema.sparse_infill_line_width]
+type     = "float_or_percent"
+base_key = "nozzle_diameter"
+default  = 0.0
+min      = 0.0
+max      = 2.0
+display  = "Sparse Infill Line Width"
+group    = "Infill"
+"#,
+    );
+    fs::write(&manifest_path, manifest).expect("seed canonical-width registry default");
     dest_root
 }
 

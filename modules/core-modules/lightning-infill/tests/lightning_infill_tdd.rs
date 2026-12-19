@@ -193,19 +193,34 @@ fn plan_with_segments(segments: Vec<[Point2; 2]>) -> MemoryPlan {
 }
 
 fn make_config(density: f64, speed: f64, line_width: f64) -> ConfigView {
-    ConfigViewBuilder::new()
+    make_config_with_host_width(density, speed, line_width, Some(line_width))
+}
+
+fn make_config_with_host_width(
+    density: f64,
+    speed: f64,
+    line_width: f64,
+    host_width: Option<f64>,
+) -> ConfigView {
+    let builder = ConfigViewBuilder::new()
         // Canonical-percent key (wayfinder ticket 107): fractions in test
         // intent convert to percent at the builder.
         .float("sparse_infill_density", density * 100.0)
         .float("sparse_infill_speed", speed)
+        .float("nozzle_diameter", 0.4)
         // Packet 06 (AC-3): `bridge_line_width` / `initial_layer_line_width`
-        // are contract-required reads (`require_abs_value` over the fixed
-        // 0.4 mm nozzle base); a bound view always holds them at their
-        // resolved default (0.4 at the module's nozzle base).
+        // are contract-required reads against the declared nozzle base.
         .float("bridge_line_width", 0.4)
         .float("initial_layer_line_width", 0.4)
-        .float("line_width", line_width)
-        .build()
+        .float("line_width", line_width);
+    let builder = match host_width {
+        Some(width) => builder.float(
+            format!("{}obj1", slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX),
+            width,
+        ),
+        None => builder,
+    };
+    builder.build()
 }
 
 fn make_square_region(size_mm: f32, z: f32) -> SliceRegionView {
@@ -240,22 +255,23 @@ fn from_config_defaults() {
     // Bound-view fixture (mirrors the `#[cfg(test)] seeded_config` in
     // `modules/core-modules/lightning-infill/src/lib.rs`):
     // Packet 06 (AC-3): `bridge_line_width` / `initial_layer_line_width`
-    // are contract-required reads (`require_abs_value` over the fixed
-    // 0.4 mm nozzle base); a bound view always holds them at their
-    // resolved default (0.4 at the module's nozzle base).
+    // are contract-required reads (`require_abs_value` over the declared
+    // nozzle base); this bound view seeds them with its declared 0.4 mm
+    // nozzle fixture.
     let mut values = HashMap::new();
     values.insert("bridge_line_width".into(), ConfigValue::Float(0.4));
     values.insert("initial_layer_line_width".into(), ConfigValue::Float(0.4));
     // Packet 04 (TASK-565): the host expands the line_width auto-0
     // sentinel (1.125 × nozzle_diameter) before guests see the view, so
     // a bound view already holds the expanded width (0.45 at the
-    // module's fixed 0.4 mm nozzle). Seed the bound value; the
+    // module's declared 0.4 mm nozzle fixture). Seed the bound value; the
     // production auto-expansion lives host-side now.
     values.insert("line_width".into(), ConfigValue::Float(0.45));
     // Declared keys (lightning-infill.toml) seeded at their manifest
     // defaults, mirroring the production `seed_registry_defaults` step.
     // Canonical percent key: 20 = 20%.
     values.insert("sparse_infill_density".into(), ConfigValue::Float(20.0));
+    values.insert("nozzle_diameter".into(), ConfigValue::Float(0.4));
     // Contract-required float-or-percent widths (packet 06).
     values.insert("bridge_line_width".into(), ConfigValue::Float(0.0));
     values.insert("initial_layer_line_width".into(), ConfigValue::Float(0.0));
@@ -263,7 +279,7 @@ fn from_config_defaults() {
     let module = LightningInfill::from_config(&config).unwrap();
     assert!((module.density() - 0.2).abs() < 0.001);
     // Packet 185 (AC-5): absent line_width resolves to the canonical auto
-    // width 1.125 × nozzle_diameter (0.45 at the fixed 0.4 mm nozzle).
+    // width 1.125 × nozzle_diameter (0.45 at the declared 0.4 mm nozzle fixture).
     assert!((module.line_width() - 0.45).abs() < 0.001);
 }
 
@@ -311,10 +327,10 @@ fn paths_have_sparse_infill_role() {
     assert_eq!(output.sparse_paths()[0].role, ExtrusionRole::SparseInfill);
 }
 
-/// Test 5: Empty regions produce no output (but the layer's piece is still required).
+/// Test 5: a non-holding region needs neither a plan nor a canonical width.
 #[test]
-fn empty_regions_no_output() {
-    let config = make_config(0.2, 50.0, 0.4);
+fn non_holding_region_needs_no_plan_or_host_width() {
+    let config = make_config_with_host_width(0.2, 50.0, 0.4, None);
     let module = LightningInfill::from_config(&config).unwrap();
 
     let mut region = SliceRegionView::default();
@@ -327,8 +343,7 @@ fn empty_regions_no_output() {
     region.set_has_nonplanar(false);
 
     let mut output = InfillOutputBuilder::new();
-    // A layer with no trees still publishes its (header-only) piece.
-    let plan = MemoryPlan::with_layer(0, &[]);
+    let plan = MemoryPlan::default();
     let result = run_with_plan(&plan, || {
         module.run_infill(0, &[region], &empty_paint_view(), &mut output, &config)
     });
@@ -358,12 +373,14 @@ fn paths_at_correct_z() {
     }
 }
 
-/// Test 7: All point widths match configured line_width.
+/// Test 7: emitted points use the host canonical width, not the stored role width.
 #[test]
-fn width_matches_config() {
+fn width_matches_canonical_host_width() {
     let line_width = 0.6;
-    let config = make_config(0.2, 50.0, line_width);
+    let canonical_width = 0.675;
+    let config = make_config_with_host_width(0.2, 50.0, line_width, Some(canonical_width));
     let module = LightningInfill::from_config(&config).unwrap();
+    assert!((module.line_width() - line_width as f32).abs() < 0.001);
     let region = make_square_region(10.0, 0.3);
     let mut output = InfillOutputBuilder::new();
     let plan = plan_with_segments(sample_segments());
@@ -375,8 +392,27 @@ fn width_matches_config() {
 
     assert_eq!(output.sparse_paths().len(), 1);
     for point in &output.sparse_paths()[0].points {
-        assert!((point.width - line_width as f32).abs() < 0.001);
+        assert!((point.width - canonical_width as f32).abs() < 0.001);
     }
+}
+
+#[test]
+fn missing_canonical_host_width_is_fatal_for_a_holding_region() {
+    let config = make_config_with_host_width(0.2, 50.0, 0.4, None);
+    let module = LightningInfill::from_config(&config).unwrap();
+    let region = make_square_region(10.0, 0.3);
+    let mut output = InfillOutputBuilder::new();
+    let plan = plan_with_segments(sample_segments());
+
+    let error = run_with_plan(&plan, || {
+        module.run_infill(0, &[region], &empty_paint_view(), &mut output, &config)
+    })
+    .expect_err("a holding region must not emit without its host width");
+
+    assert_eq!(error.code, 57412);
+    assert!(error.fatal);
+    assert!(error.message.contains("obj1"));
+    assert!(output.sparse_paths().is_empty());
 }
 
 /// AC-1: emit each prepared piece segment as one raw SparseInfill path.

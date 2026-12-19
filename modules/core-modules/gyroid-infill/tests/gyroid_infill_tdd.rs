@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 
-use slicer_ir::{ConfigView, ExtrusionRole};
+use slicer_ir::{ConfigValue, ConfigView, ExtrusionRole};
 use slicer_sdk::builders::InfillOutputBuilder;
 use slicer_sdk::test_prelude::*;
 use slicer_sdk::traits::LayerModule;
@@ -27,7 +27,7 @@ fn empty_paint_view() -> slicer_sdk::traits::PaintRegionLayerView {
     slicer_sdk::traits::PaintRegionLayerView::new(0)
 }
 
-fn make_config(density: f64, angle: f64, speed: f64, line_width: f64) -> ConfigView {
+fn config_builder(density: f64, angle: f64, speed: f64, line_width: f64) -> ConfigViewBuilder {
     ConfigViewBuilder::new()
         // Canonical-percent key (wayfinder ticket 107): fractions in test
         // intent convert to percent at the builder.
@@ -35,15 +35,6 @@ fn make_config(density: f64, angle: f64, speed: f64, line_width: f64) -> ConfigV
         .float("infill_direction", angle)
         .float("sparse_infill_speed", speed)
         .float("line_width", line_width)
-        // Required-read baseline (packet 06 5c', item 11): the classified
-        // reads in from_config are now require_*; the view must hold every
-        // key those paths read, at manifest-default values. `bridge_line_width`
-        // and `initial_layer_line_width` are contract-required reads
-        // (`require_abs_value` over the fixed 0.4 nozzle base); a bound view
-        // always holds them at their manifest defaults (0.0, the auto
-        // sentinel for `float_or_percent`).
-        .float("bridge_line_width", 0.0)
-        .float("initial_layer_line_width", 0.0)
         // Wayfinder ticket 127: the canonical bridge density/flow family,
         // seeded at manifest defaults (100% / 1.0 / false / true).
         .float_or_percent("bridge_density", 100.0, true)
@@ -52,7 +43,36 @@ fn make_config(density: f64, angle: f64, speed: f64, line_width: f64) -> ConfigV
         .float_or_percent("internal_bridge_density", 100.0, true)
         .float("internal_bridge_flow", 1.0)
         .bool("thick_internal_bridges", true)
-        .build()
+}
+
+fn with_nozzle(builder: ConfigViewBuilder, nozzle: ConfigValue) -> ConfigViewBuilder {
+    match nozzle {
+        ConfigValue::Float(value) => builder.float("nozzle_diameter", value),
+        ConfigValue::Int(value) => builder.int("nozzle_diameter", value),
+        other => panic!("unsupported nozzle fixture spelling: {other:?}"),
+    }
+}
+
+fn make_config(density: f64, angle: f64, speed: f64, line_width: f64) -> ConfigView {
+    make_config_with_nozzle(density, angle, speed, line_width, ConfigValue::Float(0.4))
+}
+
+fn make_config_with_nozzle(
+    density: f64,
+    angle: f64,
+    speed: f64,
+    line_width: f64,
+    nozzle: ConfigValue,
+) -> ConfigView {
+    // Required-read baseline: bridge/initial widths and the declared nozzle
+    // are seeded at their manifest defaults unless a test overrides them.
+    with_nozzle(
+        config_builder(density, angle, speed, line_width)
+            .float("bridge_line_width", 0.0)
+            .float("initial_layer_line_width", 0.0),
+        nozzle,
+    )
+    .build()
 }
 
 fn make_square_region(size_mm: f32, z: f32) -> SliceRegionView {
@@ -71,6 +91,50 @@ fn make_square_region(size_mm: f32, z: f32) -> SliceRegionView {
     // so should_emit gates correctly (empty held_claims = emit nothing).
     region.set_held_claims(vec!["claim:sparse-fill".into()]);
     region
+}
+
+fn make_bridge_region(size_mm: f32) -> SliceRegionView {
+    let sq = square_polygon(0.0, 0.0, size_mm);
+    let mut region = SliceRegionViewBuilder::new()
+        .object_id("obj1")
+        .region_id(1)
+        .z(0.3)
+        .effective_layer_height(0.2)
+        .add_polygon(sq.clone())
+        .bridge_areas(vec![sq.clone()])
+        .internal_bridge_areas(vec![sq])
+        .build();
+    region.set_held_claims(vec!["claim:bridge-fill".into()]);
+    region
+}
+
+fn run_region(config: &ConfigView, region: &SliceRegionView) -> InfillOutputBuilder {
+    let module = GyroidInfill::from_config(config).expect("planner config is valid");
+    let mut output = InfillOutputBuilder::new();
+    module
+        .run_infill(
+            0,
+            std::slice::from_ref(region),
+            &empty_paint_view(),
+            &mut output,
+            config,
+        )
+        .expect("gyroid emission succeeds");
+    output
+}
+
+/// Stable fingerprint of the complete sparse-path debug representation. The
+/// expected value is captured from the pre-MX-022 production path, making the
+/// 0.4 control a byte-for-byte compatibility check rather than a new oracle.
+fn sparse_fingerprint(output: &InfillOutputBuilder) -> (usize, u64) {
+    let debug = format!("{:?}", output.sparse_paths());
+    let hash = debug
+        .as_bytes()
+        .iter()
+        .fold(0xcbf29ce484222325_u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+        });
+    (debug.len(), hash)
 }
 
 /// Test 1: Default config values when no fields provided.
@@ -92,10 +156,11 @@ fn from_config_defaults() {
     );
     // Packet 04 (TASK-565): the host expands the line_width auto-0 sentinel
     // (1.125 × nozzle_diameter) before guests see the view, so a bound view
-    // already holds the expanded width (0.45 at the module's fixed 0.4 mm
+    // already holds the expanded width (0.45 at the default 0.4 mm
     // nozzle). Seed the bound value; the production auto-expansion lives
     // host-side now.
     values.insert("line_width".into(), slicer_ir::ConfigValue::Float(0.45));
+    values.insert("nozzle_diameter".into(), slicer_ir::ConfigValue::Float(0.4));
     // Declared keys (gyroid-infill.toml) seeded at their manifest defaults,
     // mirroring the production `seed_registry_defaults` step.
     // Canonical percent key: 20 = 20%.
@@ -140,7 +205,7 @@ fn from_config_defaults() {
     let module = GyroidInfill::from_config(&config).unwrap();
     assert!((module.density() - 0.2).abs() < 0.001);
     // Packet 185 (AC-5): a bound view's line_width resolves to the canonical
-    // auto width 1.125 × nozzle_diameter (0.45 at the fixed 0.4 mm nozzle).
+    // auto width 1.125 × nozzle_diameter (0.45 at the default 0.4 mm nozzle).
     assert!((module.line_width() - 0.45).abs() < 0.001);
 }
 
@@ -1091,6 +1156,7 @@ fn bridge_density_scales_waves_and_region_override_wins() {
         .float("infill_direction", 0.0)
         .float("sparse_infill_speed", 50.0)
         .float("line_width", 0.4)
+        .float("nozzle_diameter", 0.4)
         .float("bridge_line_width", 0.0)
         .float("initial_layer_line_width", 0.0)
         .float_or_percent("bridge_density", 50.0, true)
@@ -1158,6 +1224,7 @@ fn internal_bridge_uses_internal_density_and_role() {
             .float("infill_direction", 0.0)
             .float("sparse_infill_speed", 50.0)
             .float("line_width", 0.4)
+            .float("nozzle_diameter", 0.4)
             .float("bridge_line_width", 0.0)
             .float("initial_layer_line_width", 0.0)
             .float_or_percent("bridge_density", 100.0, true)
@@ -1219,6 +1286,7 @@ fn role_line_widths_are_live() {
         .float("infill_direction", 0.0)
         .float("sparse_infill_speed", 50.0)
         .float("line_width", 0.4)
+        .float("nozzle_diameter", 0.4)
         .float("bridge_line_width", 0.0)
         .float("initial_layer_line_width", 0.0)
         .float("sparse_infill_line_width", 0.6)
@@ -1275,6 +1343,7 @@ fn first_layer_uses_initial_layer_line_width() {
         .float("infill_direction", 0.0)
         .float("sparse_infill_speed", 50.0)
         .float("line_width", 0.4)
+        .float("nozzle_diameter", 0.4)
         .float("bridge_line_width", 0.0)
         .float("initial_layer_line_width", 0.7)
         .float_or_percent("bridge_density", 100.0, true)
@@ -1334,6 +1403,7 @@ fn thick_internal_bridge_uses_round_thread_flow() {
             .float("infill_direction", 0.0)
             .float("sparse_infill_speed", 50.0)
             .float("line_width", 0.4)
+            .float("nozzle_diameter", 0.4)
             .float("bridge_line_width", 0.0)
             .float("initial_layer_line_width", 0.0)
             .float_or_percent("bridge_density", 100.0, true)
@@ -1409,6 +1479,7 @@ fn external_bridge_flow_is_read() {
         .float("infill_direction", 0.0)
         .float("sparse_infill_speed", 50.0)
         .float("line_width", 0.4)
+        .float("nozzle_diameter", 0.4)
         .float("bridge_line_width", 0.0)
         .float("initial_layer_line_width", 0.0)
         .float_or_percent("bridge_density", 100.0, true)
@@ -1442,5 +1513,318 @@ fn external_bridge_flow_is_read() {
         (paths[0].points[0].flow_factor - 1.25).abs() < 1e-4,
         "external bridge must carry bridge_flow, got {}",
         paths[0].points[0].flow_factor
+    );
+}
+
+/// Packet 05 (MX-008, AC-6): the thick internal bridge's flow factor is
+/// canonical's round-thread area over the emitted bead. With
+/// `bridge_line_width = 0.6` the resolved bridge width differs from the
+/// 0.4 mm nozzle — the case no pre-existing fixture exercises (they all set
+/// `bridge_line_width = 0.0`, where the buggy and canonical argument lists
+/// are numerically identical). Canonical `LayerRegion::bridging_flow` feeds
+/// `Flow::bridging_flow` the round-thread base (the resolved bridge width,
+/// or the nozzle when unset); the pre-fix code feeds the literal nozzle as
+/// the thread base, yielding PI*0.4*0.4/(4*0.6*0.2) = 1.04720 instead of
+/// PI*0.6*0.6/(4*0.6*0.2) = 2.35619. The region carries
+/// `internal_bridge_areas`, so the arm under test is the internal one and
+/// reads `internal_bridge_flow` / `thick_internal_bridges` — `bridge_flow` /
+/// `thick_bridges` reach only the external arm, which is empty here.
+#[test]
+fn thick_bridge_thread_base_is_the_resolved_bridge_width() {
+    let sq = square_polygon(0.0, 0.0, 10.0);
+    let mut region = SliceRegionViewBuilder::new()
+        .object_id("obj1")
+        .region_id(1)
+        .z(0.3)
+        .effective_layer_height(0.2)
+        .add_polygon(sq.clone())
+        .bridge_areas(vec![sq.clone()])
+        .internal_bridge_areas(vec![sq])
+        .build();
+    region.set_held_claims(vec!["claim:bridge-fill".into()]);
+
+    let run = |thick: bool, flow_ratio: f64| {
+        let config = ConfigViewBuilder::new()
+            .float("sparse_infill_density", 20.0)
+            .float("infill_direction", 0.0)
+            .float("sparse_infill_speed", 50.0)
+            .float("line_width", 0.4)
+            .float("nozzle_diameter", 0.4)
+            .float("bridge_line_width", 0.6)
+            .float("initial_layer_line_width", 0.0)
+            .float_or_percent("bridge_density", 100.0, true)
+            .float("bridge_flow", 1.0)
+            .bool("thick_bridges", false)
+            .float_or_percent("internal_bridge_density", 100.0, true)
+            .float("internal_bridge_flow", flow_ratio)
+            .bool("thick_internal_bridges", thick)
+            .build();
+        let module = GyroidInfill::from_config(&config).unwrap();
+        let mut output = InfillOutputBuilder::new();
+        module
+            .run_infill(
+                0,
+                std::slice::from_ref(&region),
+                &empty_paint_view(),
+                &mut output,
+                &config,
+            )
+            .unwrap();
+        output.solid_paths().to_vec()
+    };
+
+    let thick = run(true, 1.0);
+    let flat = run(false, 1.0);
+    assert!(!thick.is_empty() && !flat.is_empty());
+
+    // The emitted bead is the resolved bridge width, not the nozzle:
+    // canonical's round-thread factor is the thread area over the bead
+    // actually emitted, so the fixture must show 0.6 on the wire.
+    assert!(
+        (thick[0].points[0].width - 0.6).abs() < 1e-4,
+        "emitted bead must be the resolved bridge_line_width 0.6, got {}",
+        thick[0].points[0].width
+    );
+
+    let expected = std::f32::consts::PI * 0.6 * 0.6 / (4.0 * 0.6 * 0.2);
+    assert!(
+        (thick[0].points[0].flow_factor - expected).abs() < 1e-3,
+        "thick bridge thread base must be the resolved bridge width 0.6: expected {expected}, got {}",
+        thick[0].points[0].flow_factor
+    );
+    let pre_fix = std::f32::consts::PI * 0.4 * 0.4 / (4.0 * 0.6 * 0.2);
+    assert!(
+        (thick[0].points[0].flow_factor - pre_fix).abs() > 1e-3,
+        "flow factor must not be the pre-fix literal-nozzle value {pre_fix}, got {}",
+        thick[0].points[0].flow_factor
+    );
+
+    // Holding internal_bridge_flow = 1.0 isolates spacing: the thick arm's
+    // spacing is canonical_bridging_flow(0.6, 1.0, 0.4).spacing_mm = 0.65 mm
+    // against the flat arm's line_width_to_spacing(0.6, 0.2) = 0.557 mm, so
+    // the thick run emits fewer waves.
+    assert!(
+        thick.len() < flat.len(),
+        "thick bridge spacing (0.65) is coarser than the flat spacing (0.557), so fewer waves: thick={}, flat={}",
+        thick.len(),
+        flat.len()
+    );
+}
+
+/// Packet 05 (MX-008, AC-N3): the flat and unset-width bridge paths are
+/// unchanged by the round-thread base fix. The helper's non-thick arm
+/// returns the flow ratio as-is, so `thick_internal_bridges = false` with
+/// `internal_bridge_flow = 0.7` emits exactly 0.7 even at
+/// `bridge_line_width = 0.6`; and with `bridge_line_width = 0.0` (the unset
+/// sentinel) the thick arm's thread base falls back to the 0.4 mm nozzle,
+/// keeping PI*0.4*0.4/(4*0.4*0.2) = 1.5708. Both must hold before and after
+/// the fix.
+#[test]
+fn flat_and_unset_bridge_width_paths_are_unchanged() {
+    let sq = square_polygon(0.0, 0.0, 10.0);
+    let mut region = SliceRegionViewBuilder::new()
+        .object_id("obj1")
+        .region_id(1)
+        .z(0.3)
+        .effective_layer_height(0.2)
+        .add_polygon(sq.clone())
+        .bridge_areas(vec![sq.clone()])
+        .internal_bridge_areas(vec![sq])
+        .build();
+    region.set_held_claims(vec!["claim:bridge-fill".into()]);
+
+    let run = |bridge_line_width: f64, thick: bool, flow_ratio: f64| {
+        let config = ConfigViewBuilder::new()
+            .float("sparse_infill_density", 20.0)
+            .float("infill_direction", 0.0)
+            .float("sparse_infill_speed", 50.0)
+            .float("line_width", 0.4)
+            .float("nozzle_diameter", 0.4)
+            .float("bridge_line_width", bridge_line_width)
+            .float("initial_layer_line_width", 0.0)
+            .float_or_percent("bridge_density", 100.0, true)
+            .float("bridge_flow", 1.0)
+            .bool("thick_bridges", false)
+            .float_or_percent("internal_bridge_density", 100.0, true)
+            .float("internal_bridge_flow", flow_ratio)
+            .bool("thick_internal_bridges", thick)
+            .build();
+        let module = GyroidInfill::from_config(&config).unwrap();
+        let mut output = InfillOutputBuilder::new();
+        module
+            .run_infill(
+                0,
+                std::slice::from_ref(&region),
+                &empty_paint_view(),
+                &mut output,
+                &config,
+            )
+            .unwrap();
+        output.solid_paths().to_vec()
+    };
+
+    // Flat arm: the non-thick branch returns the ratio unchanged, so the
+    // emitted factor is exactly the configured 0.7 whatever the bridge
+    // line width.
+    let flat = run(0.6, false, 0.7);
+    assert!(!flat.is_empty());
+    for path in &flat {
+        assert_eq!(
+            path.points[0].flow_factor, 0.7f32,
+            "flat bridge must carry internal_bridge_flow exactly, got {}",
+            path.points[0].flow_factor
+        );
+    }
+
+    // Unset-width thick arm: bridge_line_width = 0.0 is the auto sentinel,
+    // so the round-thread base falls back to the 0.4 mm nozzle and the
+    // emitted bead falls back to the 0.4 mm line width.
+    let unset = run(0.0, true, 1.0);
+    assert!(!unset.is_empty());
+    let expected_unset = std::f32::consts::PI * 0.4 * 0.4 / (4.0 * 0.4 * 0.2);
+    assert!(
+        (unset[0].points[0].flow_factor - expected_unset).abs() < 1e-3,
+        "unset bridge_line_width must fall back to the nozzle thread base: expected {expected_unset}, got {}",
+        unset[0].points[0].flow_factor
+    );
+}
+
+/// Packet 05 (MX-022): the declared global nozzle is the base for both
+/// float-or-percent width reads. At 150%, a 0.6 mm nozzle must produce 0.9 mm
+/// on the wire; the old literal 0.4 base produces 0.6 mm and fails here.
+#[test]
+fn declared_nozzle_drives_bridge_and_initial_absolute_widths() {
+    let sparse_config = with_nozzle(
+        config_builder(0.2, 0.0, 50.0, 0.4)
+            .float("bridge_line_width", 0.0)
+            .float_or_percent("initial_layer_line_width", 150.0, true),
+        ConfigValue::Float(0.6),
+    )
+    .build();
+    let sparse = run_region(&sparse_config, &make_square_region(10.0, 0.3));
+    assert!(!sparse.sparse_paths().is_empty());
+    for path in sparse.sparse_paths() {
+        for point in &path.points {
+            assert!(
+                (point.width - 0.9).abs() < 1e-4,
+                "initial_layer_line_width=150% at nozzle 0.6 must emit 0.9 mm, got {}",
+                point.width
+            );
+        }
+    }
+
+    let bridge_config = with_nozzle(
+        config_builder(0.2, 0.0, 50.0, 0.4)
+            .float_or_percent("bridge_line_width", 150.0, true)
+            .float("initial_layer_line_width", 0.0),
+        ConfigValue::Float(0.6),
+    )
+    .build();
+    let bridge = run_region(&bridge_config, &make_bridge_region(10.0));
+    assert!(!bridge.solid_paths().is_empty());
+    for path in bridge.solid_paths() {
+        for point in &path.points {
+            assert!(
+                (point.width - 0.9).abs() < 1e-4,
+                "bridge_line_width=150% at nozzle 0.6 must emit 0.9 mm, got {}",
+                point.width
+            );
+        }
+    }
+}
+
+/// Packet 05 (MX-022): two region configs representing extruders [0.4, 0.6]
+/// must discriminate through the exact per-region get_float read. Unset-width
+/// thick internal bridges expose that nozzle as the canonical thread base.
+#[test]
+fn per_region_nozzle_discriminates_mixed_extruders() {
+    let config = make_config_with_nozzle(0.2, 0.0, 50.0, 0.4, ConfigValue::Float(0.4));
+    let mut outputs = Vec::new();
+    for nozzle in [0.4_f32, 0.6_f32] {
+        let mut region = make_bridge_region(10.0);
+        region.set_config(ConfigView::from_map(HashMap::from([(
+            "nozzle_diameter".to_string(),
+            ConfigValue::Float(f64::from(nozzle)),
+        )])));
+        let output = run_region(&config, &region);
+        let paths = output.solid_paths();
+        assert!(!paths.is_empty(), "nozzle {nozzle} emitted no bridge paths");
+        let expected_flow = std::f32::consts::PI * nozzle * nozzle / (4.0 * 0.4 * 0.2);
+        for path in paths {
+            assert_eq!(path.role, ExtrusionRole::InternalBridgeInfill);
+            for point in &path.points {
+                assert!(
+                    (point.flow_factor - expected_flow).abs() < 1e-3,
+                    "region nozzle {nozzle} must drive thread flow {expected_flow}, got {}",
+                    point.flow_factor
+                );
+            }
+        }
+        outputs.push(paths.to_vec());
+    }
+    assert_ne!(
+        outputs[0], outputs[1],
+        "mixed extruders [0.4, 0.6] must not collapse to one literal-nozzle output"
+    );
+}
+
+/// Packet 05 (MX-022): Int is a valid float spelling for the declared nozzle
+/// and must feed the same absolute-width base as Float.
+#[test]
+fn int_nozzle_spelling_drives_percent_width() {
+    let config = with_nozzle(
+        config_builder(0.2, 0.0, 50.0, 0.4)
+            .float("bridge_line_width", 0.0)
+            .float_or_percent("initial_layer_line_width", 50.0, true),
+        ConfigValue::Int(1),
+    )
+    .build();
+    let output = run_region(&config, &make_square_region(10.0, 0.3));
+    assert!(!output.sparse_paths().is_empty());
+    for path in output.sparse_paths() {
+        for point in &path.points {
+            assert!(
+                (point.width - 0.5).abs() < 1e-4,
+                "Int nozzle 1 at 50% must emit 0.5 mm, got {}",
+                point.width
+            );
+        }
+    }
+}
+
+/// Packet 05 (MX-022): a bound view without the newly declared required nozzle
+/// is a config defect, not permission to revive the old 0.4 literal.
+#[test]
+fn missing_nozzle_is_rejected() {
+    let config = config_builder(0.2, 0.0, 50.0, 0.4)
+        .float("bridge_line_width", 0.0)
+        .float("initial_layer_line_width", 0.0)
+        .build();
+    let error = GyroidInfill::from_config(&config)
+        .err()
+        .expect("missing declared nozzle_diameter must be fatal");
+    assert!(error.fatal, "missing nozzle must be a fatal config error");
+}
+
+/// Packet 05 (MX-022): the 0.4 control must remain byte-identical to the
+/// pre-fix production output. The expected fingerprint is captured from that
+/// old path before the production edit and pinned here.
+#[test]
+fn nozzle_04_control_matches_pre_fix_fingerprint() {
+    let config = with_nozzle(
+        config_builder(0.2, 0.0, 50.0, 0.4)
+            .float("bridge_line_width", 0.0)
+            .float_or_percent("initial_layer_line_width", 150.0, true),
+        ConfigValue::Float(0.4),
+    )
+    .build();
+    let output = run_region(&config, &make_square_region(10.0, 0.3));
+    assert!(!output.sparse_paths().is_empty());
+    let fingerprint = sparse_fingerprint(&output);
+    eprintln!("P05-MX022-0.4-CONTROL fingerprint={fingerprint:?}");
+    assert_eq!(
+        fingerprint,
+        (145_855, 9_256_050_781_321_051_196),
+        "the 0.4 nozzle control moved from the pre-MX-022 production output"
     );
 }

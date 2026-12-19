@@ -1,11 +1,14 @@
 # Implementation Plan: module-canonical-parity
 
-Four independent landing units, one per module. Steps 1-3 (traditional-support-planner),
-4-5 (fuzzy-skin), 6-7 (gyroid-infill) and 8-9 (overhang-classifier-default) each stand
-alone: within a unit, the odd step writes the failing-first test and the even step makes it
-green, and every step leaves `cargo check --workspace --all-targets` clean. Land the units
-in any order; do not combine two modules in one commit, and do not let one module's fixture
-diff appear in another's step.
+The original ten steps contain four independent landing units, one per module. Steps
+1-3 (traditional-support-planner), 4-5 (fuzzy-skin), 6-7 (gyroid-infill) and 8-9
+(overhang-classifier-default) each stand alone: within a unit, the odd step writes the
+failing-first test and the even step makes it green. Expanded Steps 11-16 are ordered
+and mandatory: contract/census amendment, grid fold, gyroid nozzle, rectilinear nozzle,
+canonical lightning host service with WIT regeneration and guest rebuild in the same
+commit, then lightning module consumption last. Do not combine two modules in one
+commit, mix grid and nozzle changes, or let one module's fixture diff appear in
+another's step.
 
 Finish Steps 3, 5, 7 and 9 with `cargo xtask build-guests` for the module that changed, then
 `cargo xtask build-guests --check` (exit 0). Guests are not rebuilt by `cargo build` or
@@ -18,7 +21,9 @@ are `control_drops` (Step 3) and the derived control offset (Step 3).
 
 Numbers quoted below are derived at authoring time from declared defaults, not measured.
 Re-derive each against the fixture you actually run before writing an assertion into a
-test.
+test. Where the historical Steps 1-10 conflict with expanded Steps 11-16, the expanded
+contract wins: in particular, Step 12 replaces the old fixed grid/clamp derivation and
+Step 11 supersedes the old implementer-led final-ledger instruction.
 
 ## Step 1: Failing-first tests for `offset_to_slice`'s base
 
@@ -45,9 +50,11 @@ test.
     `mm_to_units(width_mm - layer_height_mm * (1.0 - std::f32::consts::PI / 4.0)) / 2 + 1`,
     the values are `1786` (`0.0`, falling through to `line_width` 0.4), `1786` (`0.4`) and
     `2036` (`0.45`); the last two differ, and all sit strictly below
-    `max_in_cell_offset(pixel_size)` at this profile (`2082`, from the file's existing
-    `GridParams::from_polygons(2.5, 0.4)` path). Without that guard a later `pixel_size`
-    change could clamp both fixtures to one offset and make the area comparison vacuous.
+    `max_in_cell_offset(pixel_size)` at this profile. The historical WIP used 2082 from
+    `GridParams::from_polygons(2.5, 0.4)`; expanded Step 12 supersedes that fixed control
+    with independent per-run base-plus-flow/flow derivations. Without that guard a later
+    `pixel_size` change could clamp both fixtures to one offset and make the area
+    comparison vacuous.
   - Same file — add `sub_correction_support_line_width_still_emits_agg` (AC-N1's external
     half): `agg_config(0.02)` at `layer_height = 0.2` must construct the planner without
     panicking, and `plan_with_config` — which is the existing
@@ -184,9 +191,9 @@ test.
     `mm_to_units(self.line_width_mm) / 2` with `mm_to_units(self.support_flow_spacing_mm) / 2`
     and leave `OFFSET_TO_SLICE_EPSILON`, the `.clamp(0, max_offset)` and the constant's doc
     comment untouched. Update the constant's comment only where it describes which width
-    feeds the base. Nothing else in the arm moves: `SupportGrid::new` keeps
-    `self.support_base_pattern_spacing_mm` and `self.line_width_mm` (out of scope, see
-    `packet.spec.md` §Open questions).
+    feeds the base. The historical WIP kept `SupportGrid::new` on base spacing and
+    `self.line_width_mm`; expanded Step 12 expressly supersedes that limitation and
+    applies the canonical base-plus-flow/flow derivation with fresh measurements.
   - `crates/slicer-runtime/tests/integration/support_agg_rasterizer_tdd.rs` — delete
     `const CONTROL_OFFSET_TO_SLICE_UNITS: i64 = 2001` and add
     `fn control_offset_to_slice_units(config: &HashMap<String, ConfigValue>) -> i64`,
@@ -444,12 +451,10 @@ test.
 - Surface:
   - `docs/02_ir_schemas.md` and `docs/15_config_keys_reference.md` — the edits named in
     `packet.spec.md` §Docs impact. Doc 15 is regenerated, never hand-edited.
-  - No `docs/DEVIATION_LOG.md` row and no `test-properties.toml` change. If Step 3 left
-    canonical's other two `SupportGridParams` inputs non-canonical and you chose option (b)
-    from the packet's first open question, that choice files a row here and its `DEV-###`
-    must be re-derived first (`rg -o '^\| DEV-[0-9]{3}' docs/DEVIATION_LOG.md | sort -u | tail -1`,
-    then take the next free id, and re-check `docs/spec_packets/*/` for drafts proposing the
-    same number).
+  - Historical WIP scope: no `docs/DEVIATION_LOG.md` row and no
+    `test-properties.toml` change. Expanded Step 12 supersedes the grid portion:
+    `DEV-166` receives measurements only, its divergence/accepted-opt-in text stays
+    unchanged, and no new DEV row is filed.
 - Fallout: `cargo xtask gen-config-docs` rewrites doc 15's per-module tables; review the diff
   for rows other than the three new `traditional-support-planner` keys and explain any.
   `cargo xtask check-deviations` rewrites doc 07's Open Deviation Map; with no new row it
@@ -466,10 +471,142 @@ test.
   - `cargo xtask check-deviations --check`
   - `cargo xtask test --summary --properties --property M-SUPPORT-GRID --property M-FUZZY-SPAN-PRESERVATION --property M-FUZZY-DISPLACEMENT --property M-GYROID-PHASE --property H-OVERHANG-SPEED --tier extended`
   - `cargo xtask test --summary --workspace` — closure only, after every command above is
-    green (AGENTS.md §Test Discipline). Dispatch it to a sub-agent and take a `FACT
-    pass/fail` answer rather than absorbing the output.
-- Done when: every command above is green, `packet.spec.md` closes with a `## Deviations`
-  section if any step diverged, and the implementer adds the `docs/specs/rust-audit-remediation-plan.md`
-  §6 Ledger row naming the closing commit and the four census ids (`MX-003`, `MX-006`,
-  `MX-008`, `MX-011`). That row is the implementer's at closure — a packet author never
-  edits the plan.
+    green (AGENTS.md §Test Discipline). The expanded task's no-subagents instruction
+    overrides the historical dispatch sentence: the implementation sub-agent runs this
+    directly and records the actual exit evidence.
+- Done when: every command above is green and `packet.spec.md` closes with a
+  `## Deviations` section if any step diverged. This historical WIP instruction is
+  superseded by expanded Step 11: the implementation sub-agent must not add a final
+  `docs/specs/rust-audit-remediation-plan.md` §6 Ledger row. The parent pins that row
+  after independent review, using all eight census ids (`MX-003`, `MX-006`, `MX-008`,
+  `MX-011`, `MX-022`, `MX-023`, `MX-024`, `MX-025`).
+
+## Step 11: Amend the expanded contract and census atomically
+
+- Objective: record the approved eight-finding contract before any new code edit.
+- Surface: `packet.spec.md`, this plan, `docs/specs/rust-audit-remediation-census.json`,
+  and `docs/specs/rust-audit-remediation-plan.md` only. Re-derive live totals and maximum
+  MX id at edit time. At the prepared base the values are 128 -> 132 findings, 21 -> 25
+  M1, and MX-021 -> MX-025. Use MX-022 gyroid, MX-023 rectilinear, MX-024 canonical
+  lightning host service, and MX-025 grid fold; MX-024 names literal removal, the
+  canonical host service, mixed-print enablement, and output-changing parity fixes.
+- Update packet title/Goal/count text, plan §2 and Queue #5 goal/findings, AC-F1..F3 and
+  AC-9..AC-23, the exact production allowlist, and the object-scope assumption. Keep the
+  bridging FWD ASSIGNED to packet 17, not CLOSED. Do not add issue270/packet66 ownership,
+  a final ledger row, or any production edit in this commit.
+- Verify: parse the census JSON and independently count 132 rows, 25 M1 rows, eight
+  packet-5 rows, and unique ids; inspect `git diff --check` and the four-file diff. Commit
+  this document/census amendment alone.
+
+## Step 12: Fold canonical support-flow inputs into `SupportGrid` (MX-025)
+
+- Objective: satisfy AC-F1/F2 with failing-first evidence and fresh measurements.
+- Surface:
+  - `modules/core-modules/traditional-support-planner/src/agg_raster.rs` and `lib.rs`:
+    add the crate-private base-plus-flow/flow derivation and use it in
+    `SupportPlanner::plan_candidate`; update all three `SupportGrid::new` call sites in
+    production, external tests, and property tests.
+  - `tests/agg_rasterizer_tdd.rs`: replace the single fixed AC-1 grid/clamp with separate
+    per-run auto and 0.45 derivations. Run the new assertion against the old production
+    path first and record RED; never substitute new fixed constants. Preserve analytic
+    offsets 1786/2036 only if runtime derivation confirms them.
+  - `crates/slicer-runtime/tests/integration/support_agg_rasterizer_tdd.rs`: resolve
+    support line width, layer height, nozzle fallback, and flow spacing in
+    `MacroBlockExtent` / `macro_block_extent`; make `assert_consistent` validate the new
+    derivation. Re-measure and provenance-pin every affected extent, continuity, area,
+    control/agg drop, and propagated-carry record with HEAD, uncommitted paths, profile,
+    features, and `CARGO_TARGET_DIR`. No relaxed bounds or reused WIP numbers.
+  - `docs/DEVIATION_LOG.md`: update DEV-166 measurements only. Do not alter its
+    divergence or accepted-opt-in text and add no DEV row.
+- Verify: targeted planner and host integration suites tee'd to
+  `target/test-output.log`, then the full traditional-support-planner suite. Commit grid
+  changes alone; do not include any nozzle edit.
+
+## Step 13: Read declared and per-region nozzle in gyroid (MX-022)
+
+- Objective: satisfy AC-9..AC-11 after the existing MX-008 Step 7 work.
+- Surface: `gyroid-infill.toml`, `src/lib.rs`, `tests/gyroid_infill_tdd.rs`, and only
+  mechanically required fixture seeds in directly affected runtime tests.
+- Add the complete wave-overhangs nozzle block with `group = "Infill"` and
+  `min = 0.1` / `max = 2.0`. Read the declared nozzle once in `from_config`, use it for
+  the width context and both `require_abs_value` bases, and remove the literal. Per
+  region use exactly `region.config().and_then(|c| c.get_float("nozzle_diameter"))`
+  with the from-config value as fallback; never SDK `resolve_float` or `for_extruder`.
+- Capture failing-first evidence before the production fix: 0.6 produces a delta, 0.4
+  controls are byte-identical, two extruders `[0.4, 0.6]` discriminate, and an
+  Int-spelled nozzle reads through `get_float`. Seed required nozzle defaults in existing
+  bound-view fixtures rather than adding a production fallback. Record the expected
+  three additional `ModuleDefaultForHostKey` warnings across the three new declarations.
+- Verify: full gyroid suite tee'd to `target/test-output.log`; inspect the log. Commit
+  gyroid changes alone.
+
+## Step 14: Read declared and per-region nozzle in rectilinear (MX-023)
+
+- Objective: satisfy AC-9 and AC-12/AC-13 independently of gyroid.
+- Surface: `rectilinear-infill.toml`, `src/lib.rs`, its existing test binaries, and only
+  mechanically required fixture seeds in directly affected runtime tests.
+- Apply the same manifest/read contract as Step 13, but with rectilinear's own fixtures
+  and failing-first evidence: 0.6 delta, byte-identical 0.4 controls, two-extruder
+  `[0.4, 0.6]` discrimination, and Int-spelled accessor regression. Do not edit gyroid,
+  traditional-support-planner's declaration, slicer-ir, or flow.rs.
+- Verify: full rectilinear suite tee'd to `target/test-output.log`. Commit rectilinear
+  changes alone.
+
+## Step 15: Add the canonical lightning-width host service (MX-024 host leg)
+
+- Objective: satisfy AC-9 and AC-14..AC-17/AC-22/AC-23 host evidence before lightning
+  module consumption. This commit includes the WIT change, regenerated bindgen, and
+  full guest rebuild.
+- Surface (production allowlist is exhaustive): `common.wit`; the layer-preparation
+  world import; regenerated slicer-schema bindgen; `slicer-sdk/src/host.rs`;
+  `slicer-wasm-host/src/host.rs`; `slicer-runtime/src/run.rs`; one slicer-config
+  raw-read/W helper; and `lightning-infill.toml`. Tests and xtask-generated docs are
+  evidence/generated outputs, not licences to edit prohibited production files.
+  …and, solely to satisfy crates/slicer-schema/tests/dragon_curve_wit_snapshot_tdd.rs, the dragon-curve vendored snapshot refresh modules/community-modules/dragon-curve/wit/deps/common/common.wit (byte-identical copy of canonical common.wit; the recipe's copies of the other four vendored deps produce no diff) and the rebuilt tracked artifact modules/community-modules/dragon-curve/dragon-curve.wasm produced by cd modules/community-modules/dragon-curve && make with the pinned toolchain (wit-bindgen-cli 0.60.0, moon 0.1.20260807 / moonc v0.10.7, wasm-tools 1.250.0 — all verified present). The 'other WIT' prohibition applies to canonical WIT under crates/slicer-schema/wit/ other than common.wit and the layer-preparation world import; the dragon-curve vendored copy is a generated snapshot whose refresh the snapshot test itself prescribes, not an independent WIT edit. No edit to crates/slicer-schema/tests/dragon_curve_wit_snapshot_tdd.rs is permitted.
+- Implement raw global-then-object reads with registry defaults and maximum nozzle over
+  all configured extruders, including unused. Implement canonical sparse -> line ->
+  1.125*max fallback, explicit-literal independence, and typed invalid/missing errors.
+  Record the object-scope assumption from packet.spec.md; do not invent a per-region
+  fallback.
+- Inject `canonical_lightning_width:<object-id>` floats into default and every resolved
+  config. Declare lightning's wildcard and nozzle block. Carry the existing extensions
+  through config views; retain the map in WASM `HostExecutionContext`; answer
+  `canonical-lightning-width(object-id) -> option<f64>`. Add the SDK native call-local
+  scope/wrapper so later lightning workers use the same contract without dispatch edits.
+- Do not edit slicer-ir, flow.rs, selection/dispatch/execution-plan,
+  preparation_input.rs, other WIT, private_plan.rs, kernel/plan.rs, or
+  kernel/generator.rs. Do not change lightning planning/kernel/emission yet.
+- Verify: slicer-config/SDK/WASM-host/runtime host-service tests, then
+  `cargo xtask build-guests` and `cargo xtask build-guests --check` with exit 0 in this
+  same commit. Run `cargo xtask gen-config-docs` and `--check`; never hand-edit doc 15.
+
+## Step 16: Consume one canonical `W` throughout lightning (MX-024 module leg, last)
+
+- Objective: satisfy AC-18..AC-23 and land the final code commit.
+- Surface: only lightning's `planning_input.rs`, `kernel/mod.rs`, `preparation.rs`,
+  `lib.rs`, and their tests/fixtures beyond the Step-15 allowlist.
+- Drop `PlannerScalars` line-width/nozzle reading and agreement; preserve density,
+  layer-height, and direction agreements. Resolve each object's required host `W` in
+  planner input and carry it to the kernel. Make `generate_lightning_trees` return
+  `Result<Arc<KernelPlan>, ModuleError>` and mechanically update all ten call sites and
+  all eight `build_planner_inputs` sites.
+- Remove lightning's from-config 0.4 nozzle literal and kernel
+  `DEFAULT_NOZZLE_DIAMETER_MM`; use the declared nozzle for existing require-abs bases.
+  Kernel geometry and spacing consume the same required `W`; invalid spacing is fatal,
+  not zero. `run_infill` requires that same host `W` for emitted points. Honour positive
+  `sparse_infill_line_width`; preserve should_emit gating and non-holding-region lazy
+  behaviour. Native scopes are call-local and worker-safe; WASM uses the Step-15 host
+  map. Missing/invalid/absent sources are typed fatal errors.
+- Evidence: 0.4 auto/explicit byte-identical controls except approved parity fixes;
+  0.6 auto 0.675 / 150% 0.9 / literal 0.5; mixed `[0.4, 0.6]` uses 0.6 on both; unused
+  0.8 gives auto 0.9 / 150% 1.2; literals are base-independent; mixed valid prints are
+  accepted; missing/invalid/absent sources fail typed. Cite Generator.cpp,
+  Flow.cpp::{auto_extrusion_width,new_from_config_width}, and ADR-0029. No DEV row when
+  residual nozzle/width divergence is zero; unrelated differences go only to Open
+  Questions.
+- Verify: full lightning suite and native/WASM preparation/emission evidence tee'd to
+  `target/test-output.log`, then `cargo xtask build-guests` and `--check` exit 0. This is
+  the last code commit. Run every expanded gate in packet.spec.md §Verification,
+  including registry-backed properties and `cargo xtask test --summary --workspace`
+  last. Do not push, merge, pin the ledger, or spawn subagents; return HEAD, commits,
+  gate evidence, conflicts, and unresolved issues to the parent.

@@ -8,8 +8,8 @@ use super::generator::Generator;
 use super::layer::Layer;
 use super::tree_node::Node;
 use slicer_ir::{
-    mm_to_units, slice_ir::BoundingBox2, ExPolygon, PaintValue, Point2, Polygon, ResolvedConfig,
-    SliceIR, SlicedRegion,
+    mm_to_units, slice_ir::BoundingBox2, ConfigValue, ExPolygon, PaintValue, Point2, Polygon,
+    ResolvedConfig, SliceIR, SlicedRegion,
 };
 
 use super::Polygons;
@@ -931,6 +931,18 @@ fn distance_to_outline(point: Point2, outline: &Polygons) -> f64 {
         .fold(f64::INFINITY, f64::min)
 }
 
+fn canonical_width_config(width: f64) -> ResolvedConfig {
+    let mut config = ResolvedConfig {
+        sparse_fill_holder: String::from("lightning-infill"),
+        ..ResolvedConfig::default()
+    };
+    config.extensions.insert(
+        crate::planning_input::canonical_width_transport_key("cube"),
+        ConfigValue::Float(width),
+    );
+    config
+}
+
 // Orca ref: Generator::generateTrees and Node::realign
 // (OrcaSlicerDocumented/src/libslic3r/Fill/Lightning/Generator.cpp; TreeNode.cpp)
 //
@@ -1026,18 +1038,11 @@ fn lightning_generator_deterministic() {
             },
         )
         .collect();
-    let config = ResolvedConfig {
-        sparse_fill_holder: String::from("lightning-infill"),
-        // Packet 04: the host expands the `line_width = 0` auto sentinel to
-        // `1.125 * nozzle_diameter` (0.45 at the 0.4 default) before the
-        // generator sees it; `resolve_role_width` no longer performs that
-        // fallback, so the fixture carries the expanded width. A raw 0 would
-        // make the generator's spacing zero.
-        line_width: 0.45,
-        ..ResolvedConfig::default()
-    };
-    let first_ir = super::generate_lightning_trees(&slices, &config);
-    let second_ir = super::generate_lightning_trees(&slices, &config);
+    let config = canonical_width_config(0.45);
+    let first_ir = super::generate_lightning_trees(&slices, &config)
+        .expect("the seeded canonical width plans the first run");
+    let second_ir = super::generate_lightning_trees(&slices, &config)
+        .expect("the seeded canonical width plans the second run");
     // The private plan has no `serde` implementation by design (D3); compare
     // its structured entries instead of serialized bytes. This is the same
     // two-run determinism contract over the same data.
@@ -1080,7 +1085,7 @@ fn lightning_generator_deterministic() {
 }
 
 #[test]
-fn lightning_generator_no_overhang_no_trees() {
+fn lightning_generator_uniform_prism_propagates_top_seeded_trees() {
     const LAYER_COUNT: usize = 5;
     let outlines = (0..LAYER_COUNT).map(|_| square(10.0)).collect::<Vec<_>>();
     let slices: Vec<SliceIR> = outlines
@@ -1097,18 +1102,25 @@ fn lightning_generator_no_overhang_no_trees() {
             ..SliceIR::default()
         })
         .collect();
-    let config = ResolvedConfig {
-        sparse_fill_holder: String::from("lightning-infill"),
-        ..ResolvedConfig::default()
-    };
-    let ir = super::generate_lightning_trees(&slices, &config);
-    // Retargeted with the public IR: the private plan has no `schema_version`
-    // field, so there is nothing to assert. Compiling this test against
-    // `KernelPlan` is the version contract; the retired assertion was about a
-    // public schema that no longer exists (D3).
+    let config = canonical_width_config(0.45);
+    let ir = super::generate_lightning_trees(&slices, &config)
+        .expect("the seeded canonical width plans the uniform prism");
+    // The old fixture left `line_width` at zero, collapsing spacing and making
+    // an empty plan vacuous. Canonical `generate_initial_internal_overhangs`
+    // subtracts an empty above-set from the eroded top layer, so a valid width
+    // seeds the top and `generate_trees` propagates it through every uniform
+    // layer below.
+    let layers: BTreeSet<i32> = ir
+        .entries
+        .iter()
+        .map(|entry| entry.global_layer_index)
+        .collect();
+    assert_eq!(layers, BTreeSet::from([0, 1, 2, 3, 4]));
     assert!(
-        ir.entries.is_empty(),
-        "uniform prism with no internal overhangs must not produce spurious trees"
+        ir.entries
+            .iter()
+            .all(|entry| !entry.tree_edge_segments.is_empty()),
+        "every uniform layer carries the top-seeded tree segments"
     );
 }
 
@@ -1175,17 +1187,14 @@ fn source_ordered_chains_remain_distinct_in_generated_lightning() {
             .collect()
     };
 
-    let config = ResolvedConfig {
-        sparse_fill_holder: String::from("lightning-infill"),
-        // Expanded `line_width = 0` auto sentinel, as the host supplies it
-        // (see `lightning_generator_deterministic`).
-        line_width: 0.45,
-        ..ResolvedConfig::default()
-    };
+    let config = canonical_width_config(0.45);
 
-    let combined = super::generate_lightning_trees(&make_slices(true, true), &config);
-    let forward_only = super::generate_lightning_trees(&make_slices(true, false), &config);
-    let reversed_only = super::generate_lightning_trees(&make_slices(false, true), &config);
+    let combined = super::generate_lightning_trees(&make_slices(true, true), &config)
+        .expect("both ordered sources plan");
+    let forward_only = super::generate_lightning_trees(&make_slices(true, false), &config)
+        .expect("the forward source plans alone");
+    let reversed_only = super::generate_lightning_trees(&make_slices(false, true), &config)
+        .expect("the reversed source plans alone");
 
     fn entries_for<'a>(
         ir: &'a super::KernelPlan,
@@ -1274,6 +1283,87 @@ fn source_ordered_chains_remain_distinct_in_generated_lightning() {
         reversed_segments,
         segments(&entries_for(&reversed_only, &chain_reversed)),
         "reversed source payload must not absorb or lose segments when a sibling shares its numbers"
+    );
+}
+
+#[test]
+fn canonical_width_is_required_validated_and_holder_gated() {
+    let slices = vec![SliceIR {
+        global_layer_index: 0,
+        regions: vec![SlicedRegion {
+            object_id: String::from("cube"),
+            region_id: 1,
+            sparse_infill_area: vec![expolygon(square(10.0))],
+            ..SlicedRegion::default()
+        }],
+        ..SliceIR::default()
+    }];
+    let key = crate::planning_input::canonical_width_transport_key("cube");
+    let mut config = ResolvedConfig {
+        sparse_fill_holder: String::from("lightning-infill"),
+        layer_height: 0.2,
+        ..ResolvedConfig::default()
+    };
+
+    for transport in [
+        None,
+        Some(ConfigValue::String("0.45".to_string())),
+        Some(ConfigValue::Float(0.0)),
+        Some(ConfigValue::Float(f64::NAN)),
+        Some(ConfigValue::Float(f64::INFINITY)),
+    ] {
+        config.extensions.clear();
+        if let Some(transport) = transport {
+            config.extensions.insert(key.clone(), transport);
+        }
+        let error = super::generate_lightning_trees(&slices, &config)
+            .expect_err("an absent or invalid canonical width must be fatal");
+        assert_eq!(error.code, 57412);
+        assert!(error.fatal);
+        assert!(error.message.contains("cube"));
+    }
+
+    config.extensions.clear();
+    config.extensions.insert(key, ConfigValue::Float(0.01));
+    let error = super::generate_lightning_trees(&slices, &config)
+        .expect_err("non-positive flow spacing must be fatal");
+    assert!(error.fatal);
+    assert!(error.message.contains("spacing"));
+
+    config.sparse_fill_holder = String::from("rectilinear-infill");
+    config.extensions.clear();
+    let gated = super::generate_lightning_trees(&slices, &config)
+        .expect("the holder gate returns before requiring a width");
+    assert!(gated.entries.is_empty());
+}
+
+#[test]
+fn canonical_width_changes_generator_geometry_and_spacing() {
+    let slices: Vec<SliceIR> = lightning_prism_outlines()
+        .into_iter()
+        .enumerate()
+        .map(|(global_layer_index, outline)| SliceIR {
+            global_layer_index: global_layer_index as u32,
+            regions: vec![SlicedRegion {
+                object_id: String::from("cube"),
+                region_id: 1,
+                sparse_infill_area: vec![expolygon(outline[0].clone())],
+                ..SlicedRegion::default()
+            }],
+            ..SliceIR::default()
+        })
+        .collect();
+
+    let narrow = super::generate_lightning_trees(&slices, &canonical_width_config(0.45))
+        .expect("the 0.45 mm control plans");
+    let wide = super::generate_lightning_trees(&slices, &canonical_width_config(0.9))
+        .expect("the 0.9 mm canonical width plans");
+
+    assert!(!narrow.entries.is_empty());
+    assert!(!wide.entries.is_empty());
+    assert_ne!(
+        narrow.entries, wide.entries,
+        "geometry and flow spacing must both consume the supplied canonical width"
     );
 }
 

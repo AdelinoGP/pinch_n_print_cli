@@ -2,17 +2,20 @@
 //!
 //! The planning algorithm and its two plan types are relocated here from the
 //! host `crates/slicer-core/src/algos/lightning/` directory so the consuming
-//! artifact owns the plan. Planning numeric logic is frozen: the permitted
-//! deltas are file location, the plan-type import, `crate::` helper paths
-//! becoming `slicer_core::`, the error type's name/path, the additive
-//! `planning_input` adapter, and doc comments that named the old public types.
+//! artifact owns the plan. MX-024 supplies one host-derived canonical width to
+//! geometry and flow spacing; invalid widths and spacing are typed fatal errors.
+//! Other numeric logic remains the relocated implementation.
 
 use std::sync::Arc;
 
 use slicer_core::polygon_ops::clip_polylines;
 use slicer_ir::{mm_to_units, ExPolygon, PaintValue, Point2, ResolvedConfig, SliceIR};
+use slicer_sdk::error::ModuleError;
 
 use self::generator::{flatten_expolygons, Generator};
+use crate::planning_input::{
+    canonical_width_as_f32, canonical_width_error, require_extended_canonical_width,
+};
 
 /// One layer's fill outline as a flat list of closed rings.
 ///
@@ -42,8 +45,6 @@ mod property_tests;
 
 pub(crate) use plan::{KernelPlan, PlanEntry};
 
-const DEFAULT_NOZZLE_DIAMETER_MM: f32 = 0.4;
-
 /// OrcaSlicer's lightning defaults, recorded identically by the canonical capture.
 /// PnP exposes no lightning-specific config keys yet, so these are fixed rather than per-profile.
 const ORCA_LIGHTNING_OVERHANG_ANGLE_DEG: f64 = 45.0;
@@ -52,18 +53,18 @@ const ORCA_LIGHTNING_STRAIGHTENING_ANGLE_DEG: f64 = 5.0;
 
 /// Generate the per-object, per-region, per-layer plan for one print.
 ///
-/// The caller supplies the print-wide resolved config. Each `(object_id,
-/// region_id)` present in `slice_ir` gets independent generators for its
-/// `ExPolygon` islands, so regions on the same layer cannot share tree
+/// The caller supplies the resolved config, including each object's canonical
+/// width extension. Each `(object_id, region_id)` present in `slice_ir` gets
+/// independent generators for its `ExPolygon` islands, so regions on the same layer cannot share tree
 /// segments. Per-region holder selection is represented by the single
 /// resolved-config input at this seam; preparation only reaches this driver
 /// after the shared selection predicate passes.
 pub(crate) fn generate_lightning_trees(
     slice_ir: &[SliceIR],
     config: &ResolvedConfig,
-) -> Arc<KernelPlan> {
+) -> Result<Arc<KernelPlan>, ModuleError> {
     if config.sparse_fill_holder != "lightning-infill" {
-        return Arc::new(KernelPlan::default());
+        return Ok(Arc::new(KernelPlan::default()));
     }
 
     let layer_indices: Vec<u32> = slice_ir
@@ -114,19 +115,22 @@ pub(crate) fn generate_lightning_trees(
             .iter()
             .map(|polygons| flatten_expolygons(polygons))
             .collect();
-        let line_width_mm = slicer_core::flow::resolve_role_width(
-            slicer_ir::ExtrusionRole::SparseInfill,
-            false,
-            false,
-            &slicer_core::flow::RoleWidthContext {
-                line_width: config.line_width as f32,
-                nozzle_diameter: DEFAULT_NOZZLE_DIAMETER_MM,
-                ..Default::default()
-            },
-        );
+        let canonical_width = require_extended_canonical_width(config, &object_id)?;
+        let line_width_mm = canonical_width_as_f32(&object_id, canonical_width)?;
         let spacing_mm =
             slicer_core::flow::line_width_to_spacing(line_width_mm, config.layer_height as f32)
-                .map_or(0.0, |spacing| spacing);
+                .map_err(|error| {
+                    canonical_width_error(
+                        &object_id,
+                        format!("invalid flow spacing at {line_width_mm} mm: {error}"),
+                    )
+                })?;
+        if !spacing_mm.is_finite() || spacing_mm <= 0.0 {
+            return Err(canonical_width_error(
+                &object_id,
+                format!("flow spacing must be finite and positive, got {spacing_mm}"),
+            ));
+        }
         let mut generator = Generator::new(
             outlines,
             // `sparse_infill_density` is the canonical percent (wayfinder
@@ -192,5 +196,5 @@ pub(crate) fn generate_lightning_trees(
         )
         .collect();
 
-    Arc::new(KernelPlan { entries })
+    Ok(Arc::new(KernelPlan { entries }))
 }
