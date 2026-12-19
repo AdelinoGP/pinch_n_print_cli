@@ -67,7 +67,7 @@ Non-negotiables, inherited from `AGENTS.md` and binding on every packet:
 | `A1` | Full read of `crates/*/src` (16 crates) | 66 claims re-validated: 56 CONFIRMED (incl. `BUG-01` upgraded on live-code recheck), 9 PARTIAL, 1 INTENTIONAL, 0 REFUTED |
 | `A2` | Cross-module spot audit | 16 claims re-validated: 9 CONFIRMED, 7 PARTIAL |
 | `V2` | Targeted `modules/core-modules` sweep during re-validation | 7 findings (`M-###`), re-verify at preflight |
-| `M1` | Exhaustive read of `modules/core-modules/**/src`, pass 1 | 21 findings (`MX-###`), self-validated; re-verify at preflight |
+| `M1` | Exhaustive read of `modules/core-modules/**/src`, pass 1 | 25 findings (`MX-###`), self-validated; re-verify at preflight |
 | `M2` | Remainder: tree-support-planner `organic/`, `wipe-tower`, part of `xtask` | 12 findings (`MR-001..012`), self-validated; re-verify at preflight |
 | `M3` | `xtask` remainder, read during parity triage | 6 findings (`MR-013..018`), self-validated; `MR-018` reclassified `INTENTIONAL` / `KEEP` on live-code audit |
 
@@ -224,7 +224,7 @@ serialize generation and implementation as stated, and `—` means none.
 | 2 | live-bugs-and-soundness | Fix output-affecting live bugs with no parallel owner and remove the unsound `unsafe impl Sync` over `RefCell`. | BUG-01, BUG-09, MX-002, BUG-12/DUP-02, BUG-16 | #1 | generated | `docs/spec_packets/rust-audit-remediation_02_live-bugs-and-soundness` |
 | 3 | ast-gate-tightening-and-xtask | Close AST blind spots in `check-literals` and `check-test-quality` and harden `compact-specs` and `rustc_driver`. | MR-004, MR-007, MR-008, MR-009, MR-014, MR-016 | #1 | generated | `docs/spec_packets/rust-audit-remediation_03_ast-gate-tightening-and-xtask` |
 | 4 | wipe-tower-purge-parity | Fix the dimensional-analysis over-purge bug to purge canonical volume once per tool change and unify `printable_area` fallback. | MR-001, MR-010 | #1 | generated | `docs/spec_packets/rust-audit-remediation_04_wipe-tower-purge-parity` |
-| 5 | module-canonical-parity | Fix confirmed canonical-parity bugs across four core WASM modules. | MX-003, MX-006, MX-008, MX-011 | #1 | generated | `docs/spec_packets/rust-audit-remediation_05_module-canonical-parity` |
+| 5 | module-canonical-parity | Fix eight confirmed canonical-parity findings across support, fuzzy-skin, infill, overhang classification, and the lightning host boundary. | MX-003, MX-006, MX-008, MX-011, MX-022, MX-023, MX-024, MX-025 | #1 | generated | `docs/spec_packets/rust-audit-remediation_05_module-canonical-parity` |
 | 6 | skeletal-sentinel-and-layer-precision | Resolve `slicer-core` skeletal `edge_length` sentinel drift and `layer-planner-default` `f32` `Z_EPS` precision above ~8.4 mm. | INC-05, MX-015, X-BUG-05, X-DUP-01 | #1 | generated | `docs/spec_packets/rust-audit-remediation_06_skeletal-sentinel-and-layer-precision` |
 | 7 | mesh-input-hardening | Validate untrusted mesh, 3MF ZIP archive, and Z-plane inputs at the boundary. | BUG-05, BUG-22, X-BUG-01, X-BUG-06, X-INV-01, X-INV-02 | #1 | generated | `docs/spec_packets/rust-audit-remediation_07_mesh-input-hardening` |
 | 8 | numeric-and-allocator-hardening | Remove panics, underflow, overflow, NaN hazards, and global-allocator TLS drop fragility on SDK- and host-reachable paths. | BUG-17..21, X-BUG-02..04, MX-010, MX-016, MX-020, M-02, MR-012 | #1 | generated | `docs/spec_packets/rust-audit-remediation_08_numeric-and-allocator-hardening` |
@@ -255,9 +255,12 @@ serialize generation and implementation as stated, and `—` means none.
 - **#4:** Largest G-code delta in the program. Measure purge volume against canonical
   `WipeTower2::toolchange_Wipe` on the default multi-tool fixture before and after
   the fix, rebuild `wipe-tower` guest, and update `DEV-169`.
-- **#5:** Canonical check first for each of the four modules; rebuild affected guests
-  and verify `build-guests --check`. If fixture diffs across the four modules are
-  tangled during authoring, keep assertions isolated per module.
+- **#5:** Canonical check first for each of the eight findings; rebuild affected guests
+  and verify `build-guests --check`. Keep grid, gyroid-nozzle, rectilinear-nozzle,
+  canonical-host-service, and lightning changes in their approved isolated commits.
+  The lightning WIT bump and full guest rebuild share one commit. The bridging FWD
+  remains ASSIGNED to packet 17, not CLOSED; the parent pins the final ledger only
+  after independent review.
 - **#6:** For `INC-05`, unify on `Option<f64>` or canonical sentinel with a DEV row;
   run `slicer-core` tests with `--features host-algos`. For `MX-015`/`X-BUG-05`/`X-DUP-01`,
   keep dedup/comparison precision in `f64` before narrowing to `f32`, and rebuild
