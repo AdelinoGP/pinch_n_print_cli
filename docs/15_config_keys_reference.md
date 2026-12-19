@@ -156,6 +156,7 @@ is the authoritative catalog of their defaults and ranges.
 | `internal_bridge_flow` | float | `1.0` | >= 0.0 | — | `gyroid-infill` |
 | `internal_solid_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `gyroid-infill` |
 | `line_width` | float | `0` | [0.0, 2.0] | — | `gyroid-infill` |
+| `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `gyroid-infill` |
 | `sparse_infill_density` | float | `20.0` | [0.0, 100.0] | — | `gyroid-infill` |
 | `sparse_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `gyroid-infill` |
 | `sparse_infill_speed` | float | `100.0` | >= 1.0 | — | `gyroid-infill` |
