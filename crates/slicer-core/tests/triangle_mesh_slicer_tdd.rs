@@ -1,8 +1,8 @@
 //! TDD tests for TriangleMeshSlicer slice_mesh_ex function
 #![allow(missing_docs)]
 
-use slicer_core::slice_mesh_ex;
 use slicer_core::triangle_mesh_slicer::apply_slice_closing_radius;
+use slicer_core::{slice_mesh_ex, sort_slice_planes, SlicePlaneError};
 use slicer_ir::{ExPolygon, IndexedTriangleSet, Point2, Point3, Polygon};
 
 fn assert_single_contour_matches_points(layer: &[slicer_ir::ExPolygon], expected: &[Point2]) {
@@ -768,4 +768,251 @@ fn staircase_boundary_z_produces_nonempty_cross_sections() {
         a3 < a2,
         "z=0.8 area ({a3}) should be smaller than z=0.6 area ({a2})"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Packet 07 step 2: slice_mesh_ex totality + sort_slice_planes plane owner
+// ---------------------------------------------------------------------------
+
+/// The unit cube from (0,0,0) to (1,1,1), same topology as the happy-path
+/// tests above.
+fn unit_cube_mesh() -> IndexedTriangleSet {
+    let vertices = vec![
+        Point3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        Point3 {
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        Point3 {
+            x: 1.0,
+            y: 1.0,
+            z: 0.0,
+        },
+        Point3 {
+            x: 0.0,
+            y: 1.0,
+            z: 0.0,
+        },
+        Point3 {
+            x: 0.0,
+            y: 0.0,
+            z: 1.0,
+        },
+        Point3 {
+            x: 1.0,
+            y: 0.0,
+            z: 1.0,
+        },
+        Point3 {
+            x: 1.0,
+            y: 1.0,
+            z: 1.0,
+        },
+        Point3 {
+            x: 0.0,
+            y: 1.0,
+            z: 1.0,
+        },
+    ];
+    let indices = vec![
+        0, 2, 1, 0, 3, 2, // Bottom
+        4, 5, 6, 4, 6, 7, // Top
+        0, 1, 5, 0, 5, 4, // Front
+        1, 2, 6, 1, 6, 5, // Right
+        2, 3, 7, 2, 7, 6, // Back
+        3, 0, 4, 3, 4, 7, // Left
+    ];
+    IndexedTriangleSet { vertices, indices }
+}
+
+/// The four corners of the unit-square cross-section, in scaled units.
+fn unit_square_corners() -> [Point2; 4] {
+    [
+        Point2::from_mm(0.0, 0.0),
+        Point2::from_mm(1.0, 0.0),
+        Point2::from_mm(1.0, 1.0),
+        Point2::from_mm(0.0, 1.0),
+    ]
+}
+
+/// AC-3: `slice_mesh_ex` is total over hostile plane vectors and index
+/// tables — it returns exactly `zs.len()` layers and never panics — while the
+/// cube fixture's six-plane cross-section is unchanged.
+#[test]
+fn slice_mesh_ex_never_panics_on_hostile_planes_and_indices() {
+    let cube = unit_cube_mesh();
+
+    // Hostile plane vectors: each must return exactly zs.len() layers.
+    let hostile_planes: [&[f32]; 7] = [
+        &[f32::NAN],
+        &[f32::INFINITY],
+        &[f32::NEG_INFINITY],
+        &[2.0, 1.0],       // descending
+        &[-0.0, 0.0, 1.0], // signed-zero pair
+        &[1.0, 1.0],       // duplicate
+        &[],               // empty
+    ];
+    for zs in hostile_planes {
+        let layers = slice_mesh_ex(&cube, zs);
+        assert_eq!(
+            layers.len(),
+            zs.len(),
+            "zs={zs:?} must produce exactly zs.len() layers without panicking"
+        );
+    }
+
+    // Out-of-range indices (first and last position) are skipped, so the
+    // cube's own triangles still slice exactly as before.
+    let zs = [0.25, 0.5, 0.75];
+    let mut bomb_indices = cube.indices.clone();
+    bomb_indices.extend_from_slice(&[999, 1, 2, 0, 1, 999]);
+    let bomb_mesh = IndexedTriangleSet {
+        vertices: cube.vertices.clone(),
+        indices: bomb_indices,
+    };
+    let layers = slice_mesh_ex(&bomb_mesh, &zs);
+    assert_eq!(layers.len(), zs.len());
+    for layer in &layers {
+        assert_single_contour_matches_points(layer, &unit_square_corners());
+    }
+
+    // A trailing partial index triple is skipped for the same reason.
+    let mut partial_indices = cube.indices.clone();
+    partial_indices.extend_from_slice(&[0, 1]);
+    let partial_mesh = IndexedTriangleSet {
+        vertices: cube.vertices.clone(),
+        indices: partial_indices,
+    };
+    let layers = slice_mesh_ex(&partial_mesh, &zs);
+    assert_eq!(layers.len(), zs.len());
+    for layer in &layers {
+        assert_single_contour_matches_points(layer, &unit_square_corners());
+    }
+
+    // All-NaN vertices: no geometry is manufactured at any plane.
+    let nan_mesh = IndexedTriangleSet {
+        vertices: vec![
+            Point3 {
+                x: f32::NAN,
+                y: f32::NAN,
+                z: f32::NAN,
+            };
+            3
+        ],
+        indices: vec![0, 1, 2],
+    };
+    let layers = slice_mesh_ex(&nan_mesh, &[0.0, 0.5, 1.0]);
+    assert_eq!(layers.len(), 3);
+    assert!(
+        layers.iter().all(|layer| layer.is_empty()),
+        "an all-NaN vertex table must yield no geometry at any plane, got {layers:?}"
+    );
+
+    // The cube fixture's six-plane cross-section is unchanged: empty at the
+    // bottom plane, the unit square at the interior planes and at the top
+    // plane (edge-ownership convention), empty above the cube.
+    let six = [0.0, 0.25, 0.5, 0.75, 1.0, 1.5];
+    let layers = slice_mesh_ex(&cube, &six);
+    assert_eq!(layers.len(), six.len());
+    assert!(layers[0].is_empty(), "z=0.0 must stay empty (bottom face)");
+    for layer in &layers[1..5] {
+        assert_single_contour_matches_points(layer, &unit_square_corners());
+    }
+    assert!(
+        layers[5].is_empty(),
+        "z=1.5 is above the cube and must stay empty"
+    );
+}
+
+/// AC-4: `sort_slice_planes` normalizes descending input, preserves duplicates
+/// and signed-zero pairs, and `SlicePlaneError` is a `std::error::Error`
+/// whose display names the plane value and its index.
+#[test]
+fn sort_slice_planes_orders_and_keeps_duplicates() {
+    // Descending input is normalized, not rejected; duplicates are preserved.
+    assert_eq!(
+        sort_slice_planes(&[2.0, 0.5, 1.0, 1.0]).unwrap(),
+        vec![0.5, 1.0, 1.0, 2.0]
+    );
+    // Empty in, empty out; a single plane passes through.
+    assert!(sort_slice_planes(&[]).unwrap().is_empty());
+    assert_eq!(sort_slice_planes(&[1.0]).unwrap(), vec![1.0]);
+
+    // A -0.0/0.0 pair is ordered (total_cmp puts -0.0 first) without losing
+    // either plane.
+    let signed = sort_slice_planes(&[0.0, -0.0]).unwrap();
+    assert_eq!(
+        signed.len(),
+        2,
+        "the signed-zero pair must keep both planes, got {signed:?}"
+    );
+    assert!(
+        signed[0] == 0.0 && signed[0].is_sign_negative(),
+        "total_cmp orders -0.0 before 0.0, got {signed:?}"
+    );
+    assert!(signed[1] == 0.0 && signed[1].is_sign_positive());
+
+    // SlicePlaneError is std::error::Error and its display names the plane
+    // value and the caller's index.
+    let err = sort_slice_planes(&[1.0, f32::NAN]).unwrap_err();
+    let SlicePlaneError::NonFinitePlane { index, z_mm } = err;
+    assert_eq!(index, 1);
+    assert!(z_mm.is_nan());
+    let msg = err.to_string();
+    assert!(
+        msg.contains('1'),
+        "display must name the plane index 1, got: {msg}"
+    );
+    assert!(
+        msg.contains("NaN"),
+        "display must name the plane value, got: {msg}"
+    );
+    let boxed: Box<dyn std::error::Error> = Box::new(err);
+    assert!(boxed.to_string().contains("NaN"));
+}
+
+/// AC-N4: `sort_slice_planes` rejects non-finite planes all-or-nothing,
+/// naming the caller's index before any sorting happens.
+#[test]
+fn sort_slice_planes_rejects_non_finite_planes() {
+    // [1.0, NaN] → the caller's index 1 (NaN is checked with is_nan, not ==).
+    let err = sort_slice_planes(&[1.0, f32::NAN]).unwrap_err();
+    let SlicePlaneError::NonFinitePlane { index, z_mm } = err;
+    assert_eq!(index, 1);
+    assert!(z_mm.is_nan());
+
+    // [INFINITY, 1.0] → index 0: the caller's index, not a post-sort position
+    // (total_cmp would sort +inf after 1.0, i.e. post-sort index 1).
+    assert_eq!(
+        sort_slice_planes(&[f32::INFINITY, 1.0]).unwrap_err(),
+        SlicePlaneError::NonFinitePlane {
+            index: 0,
+            z_mm: f32::INFINITY
+        }
+    );
+
+    // [NEG_INFINITY] → index 0.
+    assert_eq!(
+        sort_slice_planes(&[f32::NEG_INFINITY]).unwrap_err(),
+        SlicePlaneError::NonFinitePlane {
+            index: 0,
+            z_mm: f32::NEG_INFINITY
+        }
+    );
+
+    // NaN at the caller's index 0 is reported as 0, not as the post-sort
+    // position total_cmp would give it (last).
+    let err = sort_slice_planes(&[f32::NAN, 1.0]).unwrap_err();
+    let SlicePlaneError::NonFinitePlane { index, z_mm } = err;
+    assert_eq!(index, 0);
+    assert!(z_mm.is_nan());
+
+    // All-or-nothing: a list containing a non-finite plane yields no vector at
+    // all — the finite entries are not returned as a filtered list.
+    assert!(sort_slice_planes(&[1.0, f32::NAN, 2.0]).is_err());
 }

@@ -63,6 +63,7 @@ pub use stage_io::{
     RetractSpec, TravelMoveDest,
 };
 pub use validation::validate_travel_anchors;
+pub use validation::{validate_mesh, MeshValidationError};
 
 pub use slice_ir::{
     canonical_support_family,

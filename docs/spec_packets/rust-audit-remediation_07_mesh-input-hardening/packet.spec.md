@@ -1,6 +1,6 @@
 ---
 packet: rust-audit-remediation_07_mesh-input-hardening
-status: draft
+status: implemented
 ---
 
 # Mesh, 3MF-archive and Z-plane inputs are validated at the boundary
@@ -146,9 +146,13 @@ slicer only has to stay total.
   *unbounded bytes read from an archive*, not about model size policy.
 - Out: any WIT change, any IR field or schema-version bump, and any `DEV` row. See
   Design notes.
-- Out: `slicer-scad`'s conversion. `slicer_scad::conversion` already returns
+- Out: `slicer-scad`'s conversion. The crate-private `convert_mesh`
+  (`crates/slicer-scad/src/conversion.rs`, declared via the private
+  `mod conversion;` in `crates/slicer-scad/src/lib.rs`) already returns
   `Result<IndexedTriangleSet, ConversionFailure>` from a checked converter driven by
-  `ScadLimits`, so its output is validated by construction.
+  `&ScadLimits`, so its output is validated by construction. (The path
+  `slicer_scad::conversion` does not resolve publicly — the module is private; see
+  Deviations.)
 
 ## Depends on
 
@@ -196,10 +200,14 @@ legitimate inputs to *other* code, so validation is opt-in and additive. Locked:
 
 ### `ModelLoadLimits` bounds bytes, nothing else
 
-There is no canonical counterpart to borrow: OrcaSlicer reads 3MF members through
-`libzip` with no size policy, so this is a PnP-invented boundary and
-`OrcaSlicerDocumented/` is **absent from this checkout**, so no canonical citation
-is invented for it. Two fields, both bytes:
+There is no canonical counterpart to borrow: canonical OrcaSlicer extracts 3MF
+members through miniz, allocating by the member's declared uncompressed size with
+no byte cap — verified at `PrusaFileParser::check_3mf_from_prusa`
+(`OrcaSlicerDocumented/src/libslic3r/Format/3mf.cpp`), which calls
+`mz_zip_reader_extract_file_to_mem` sized by `stat.m_uncomp_size` — so this is a
+PnP-invented boundary. `OrcaSlicerDocumented/` is present in this checkout
+(gitignored; see `.gitignore`), and no canonical size policy is cited from it, so
+no canonical citation is invented for these limits. Two fields, both bytes:
 
 | field | default | why |
 |---|---|---|
@@ -433,6 +441,11 @@ documentary, that is a scope question, not a correctness one; see Open questions
 - **AC-10** Property `H-IO-3MF-LIMITS` is registered with `package = "slicer-model-io"`, `target_kind = "test"`, `target_name = "property_io"`, `test_name = "proptest_three_mf_member_limits"`, `production_symbol = "slicer_model_io::load_model_with_options"`, `production_path = "crates/slicer-model-io/src/loader.rs"`, `features = ["slicer-model-io/property_testing"]`, `requires_host_algos = false`, `requires_scad = false`, `generator_version = 1`, `charter = "docs/testing/properties.md#h-io-3mf-limits"`, routine `cases = 64` / extended `cases = 512`, and `bounds = { max_member_bytes = 4096, max_members = 3, max_cap = 2048 }`; for drawn member sizes and drawn caps, acceptance is exactly "every member's uncompressed size is at most `max_3mf_member_bytes` and the sum is at most `max_3mf_total_bytes`", with a member one byte over the cap always rejected. `cargo xtask test --summary --properties --property H-IO-3MF-LIMITS --tier routine 2>&1 | tee target/test-output.log`
 - **AC-11** The `H-MESH-SLICE` charter no longer claims that unsorted planes and invalid indices are "outside any rejection contract", `H-HELPERS-SPLIT` states the out-of-range skip and drops "no malformed-index error contract exists" in favour of the skip contract, and `docs/testing/properties.md` carries both new charters in the established shape — a `Registry record:` paragraph followed by the eleven `###` subheadings the neighbouring charters use (Stable property ID, Owner, Contract, Domain, Strategy, Oracle, Tolerance, Shrinking, Execution, Failure record, Acceptance). The `H-MESH-SLICE` wording must match `sort_slice_planes`' all-or-nothing contract: `Err(SlicePlaneError::NonFinitePlane)` returns **no** plane list, so the charter must not say "rejects the non-finite plane and returns the rest" — that describes a filter, and this function returns `Result<Vec<f32>, SlicePlaneError>`. Write the two clauses as separate sentences, each on its own source line, so these checks can match a hard-wrapped paragraph: `rg -q "rejects any plane list containing a non-finite plane" docs/testing/properties.md && rg -q "returns finite lists in ascending order with duplicates preserved" docs/testing/properties.md && rg -q "^## H-MESH-BOUNDARY" docs/testing/properties.md && rg -q "^## H-IO-3MF-LIMITS" docs/testing/properties.md`
 - **AC-N9** `load_model` — the production entry with default limits — produces byte-identical `MeshIR` for the three cube fixtures before and after this packet's `slicer-ir` and loader changes: the same object count, vertex counts, index tables, `build_volume`, and per-object `world_z_extent`. `cargo test -p slicer-model-io --test model_loader_tdd 2>&1 | tee target/test-output.log`
+- **AC-12** `phase1_remove_degenerates` (`crates/slicer-helpers/src/repair.rs`) resolves all three indices through `vertices.get` before any dereference and drops a triangle with any out-of-range index from the kept set — without incrementing `degenerate_removed` and without adding a `RepairWarning` — so repair is total over arbitrary index tables; the skip is documented on the function; valid input is byte-identical. Proven by the bomb and all-invalid cases in `cargo test -p slicer-helpers --test repair_tdd 2>&1 | tee target/test-output.log`.
+- **AC-13** `phase2_normalize_orientation` (`crates/slicer-helpers/src/repair.rs`) builds an up-front index-range-only validity mask and filters seed candidates before `min_by`, so an invalid triangle never seeds; the `centroid_z` closure and the `partial_cmp(...).unwrap_or(Ordering::Equal)` comparator stay byte-identical (NaN-z Equal behaviour preserved), adjacency and the BFS are unchanged, and an empty filtered iterator breaks the component loop. Pinned by in-source tests: `cargo test -p slicer-helpers --lib 2>&1 | tee target/test-output.log`.
+- **AC-14** `compute_centroid` (`crates/slicer-helpers/src/repair.rs`) returns `Option<Point3>` — all-or-nothing via `get?` on the first out-of-range index, with a zero-count guard before the division — and the phase-3 caller skips the ENTIRE fan-cap on `None` (no centroid vertex, no cap triangles, no `open_edges_closed` increment). A subset average over only the valid vertices is rejected: it would fabricate geometry while the cap triangles still emit the raw out-of-range ids. The `Some` path is bit-identical. Pinned by in-source OOB/empty/valid tests: `cargo test -p slicer-helpers --lib 2>&1 | tee target/test-output.log`.
+- **AC-15** `compact_mesh` (`crates/slicer-helpers/src/decimate.rs`) iterates the index table in triangle chunks, skipping trailing partial chunks and chunks with any out-of-range index; every `old_to_new`/`original_vertices` access is dominated by the same-index bounds resolution through `original_vertices.get`; the output index table is always a multiple of three with every index in range; valid input is byte-identical. Pinned by in-source mid-stream/all-invalid/trailing-partial tests: `cargo test -p slicer-helpers --lib 2>&1 | tee target/test-output.log`.
+- **AC-16** Preservation: every pre-existing `repair_tdd`/`decimate_tdd` test passes unchanged, and no public `decimate()` bomb test is added — `meshopt::simplify*` runs before `compact_mesh` and is not vendored, so such a test could pin UB inside meshopt rather than this guard. The site-2..4 guards are defense-in-depth pinned in-source, with reachability recorded honestly in Deviations; a pre-meshopt input gate is follow-up only. `cargo test -p slicer-helpers --test repair_tdd 2>&1 | tee target/test-output.log` and `cargo test -p slicer-helpers --test decimate_tdd 2>&1 | tee target/test-output.log`.
 
 ## Verification
 
@@ -445,11 +458,37 @@ documentary, that is a scope question, not a correctness one; see Open questions
 - `cargo test -p slicer-core --features host-algos --test triangle_mesh_slicer_tdd 2>&1 | tee target/test-output.log`
 - `cargo test -p slicer-core --features host-algos --lib 2>&1 | tee target/test-output.log`
 - `cargo test -p slicer-core --features host-algos --no-fail-fast 2>&1 | tee target/test-output.log`
-- `cargo test -p slicer-model-io --features property_testing 2>&1 | tee target/test-output.log`
-- `cargo test -p slicer-helpers --features property_testing 2>&1 | tee target/test-output.log`
+- `cargo test -p slicer-model-io --test model_loader_tdd 2>&1 | tee target/test-output.log`
+- `cargo xtask test --summary --properties --property H-IO-ID --property H-IO-EXTENT --property H-IO-PLACEMENT --property H-IO-3MF-LIMITS --tier routine 2>&1 | tee target/test-output.log`
+  (registry-backed lane replacing the invalid plain
+  `cargo test -p slicer-model-io --features property_testing`: the generated
+  properties read `PNP_PROPERTY_CONTEXT` through `PropertyRun`, so a plain
+  `cargo test` of them is invalid by design)
+- `cargo xtask test --summary --properties --property H-HELPERS-SPLIT --tier routine 2>&1 | tee target/test-output.log`
+  (registry-backed lane replacing the invalid plain
+  `cargo test -p slicer-helpers --features property_testing`)
+- `cargo test -p slicer-helpers --features property_testing --test property_helper_controls 2>&1 | tee target/test-output.log`
+  (the explicit non-registry control binary: hand-built deterministic witnesses
+  that never construct a `PropertyRun`, so plain `cargo test` is correct here
+  and no registry execution substitutes for them)
+- `cargo test -p slicer-helpers --lib 2>&1 | tee target/test-output.log`
+  (in-source AC-13/AC-14/AC-15 guard pins)
+- `cargo test -p slicer-helpers --test repair_tdd 2>&1 | tee target/test-output.log`
+- `cargo test -p slicer-helpers --test decimate_tdd 2>&1 | tee target/test-output.log`
 - `cargo test -p slicer-wasm-host --test contract 2>&1 | tee target/test-output.log`
 - `cargo xtask test --summary --properties --property H-MESH-BOUNDARY --tier routine 2>&1 | tee target/test-output.log`
 - `cargo xtask test --summary --properties --property H-IO-3MF-LIMITS --tier routine 2>&1 | tee target/test-output.log`
+- Shared H-GCODE evidence (test-only commit; production `emit.rs` unchanged —
+  see Deviations): `cargo test -p slicer-gcode --features property_testing --test property_gcode -- gcode_feedrate_controls 2>&1 | tee target/test-output.log`
+  and `cargo test -p slicer-gcode --features property_testing --test property_gcode -- gcode_emission_controls 2>&1 | tee target/test-output.log`
+  (every mutation rejected, including the sixth `InternalSolidAlias`);
+  `cargo xtask test --summary --properties --property H-GCODE-FEEDRATE --tier routine 2>&1 | tee target/test-output.log`
+  and `--tier extended`; `cargo xtask test --summary --properties --property H-GCODE-EMIT --tier routine 2>&1 | tee target/test-output.log`
+  and `--tier extended`; `cargo xtask test --summary --properties --property H-GCODE-SERIALIZE --tier routine 2>&1 | tee target/test-output.log`;
+  `cargo xtask test --summary --properties --property H-GCODE-TEMPLATE --tier routine 2>&1 | tee target/test-output.log`;
+  named baselines `cargo test -p slicer-gcode --test gcode_feedrate_emission_tdd 2>&1 | tee target/test-output.log`,
+  `cargo test -p slicer-gcode --test gcode_emit_format_tdd 2>&1 | tee target/test-output.log`
+  and `cargo test -p slicer-gcode --test gcode_emit_tdd 2>&1 | tee target/test-output.log`
 - `cargo xtask test --summary --properties --tier routine 2>&1 | tee target/test-output.log`
   (the whole routine lane, because the `property_testing` owner features are
   default-off: a bare `cargo test -p <crate>` compiles those binaries out and
@@ -502,7 +541,7 @@ documentary, that is a scope question, not a correctness one; see Open questions
 
 ## Open questions
 
-- `[FWD]` `repair.rs` (`phase1_remove_degenerates`, the seed comparator's
+- `[FWD — RESOLVED by AC-12..AC-16]` `repair.rs` (`phase1_remove_degenerates`, the seed comparator's
   `centroid_z` closure, `compute_centroid`) and `decimate.rs` (`compact_mesh`) hold
   four more `vertices[idx as usize]` reads of the same class as `BUG-22`'s two named
   sites. They are out of scope above because their only production caller loads
@@ -511,6 +550,15 @@ documentary, that is a scope question, not a correctness one; see Open questions
   `slicer_helpers::repair` or `slicer_helpers::decimate`, extend Step 3's guard to
   those four sites with the same `get`-and-skip shape; no criterion changes, and
   `AC-5`'s binary is the one that would prove it.
+  **Resolution:** the trigger was found — the STEP importer builds
+  `IndexedTriangleSet` values directly (`polygon_to_mesh_ir` in
+  `crates/slicer-helpers/src/import/step.rs`) and passes them to `repair::repair`
+  without going through `load_model` — so the four sites were guarded under
+  AC-12..AC-16. Two corrections to this bullet are recorded in Deviations: the
+  proving binaries are `repair_tdd`/`decimate_tdd`/in-source tests, not `AC-5`'s
+  `split_tdd` binary (which proves the `split.rs` guard only), and the phase-2
+  guard filters seed candidates before `min_by` rather than rewriting the
+  comparator.
 - `[FWD]` The two byte limits are PnP inventions with no canonical counterpart and
   no measurement behind them beyond the triangle-count arithmetic in Design notes.
   If implementation measures a legitimate fixture that needs more than 512 MiB for
@@ -523,3 +571,111 @@ documentary, that is a scope question, not a correctness one; see Open questions
   without `slicer-core/host-algos`, set `requires_host_algos = true` (as every
   neighbouring record does) instead of adding a `#![cfg]` gate — a file-level gate
   in that binary is the false-green trap AGENTS.md §Test Discipline describes.
+
+## Deviations
+
+Recorded by the swarm planner during the preflight sanity-check against the live
+tree (implement mode, packet 07). Both fixes are documentation-only: no acceptance
+criterion, verification command, step, or scope item changed, so the packet was not
+blocked.
+
+1. **Stale `OrcaSlicerDocumented/` absence claim and wrong ZIP-library name**
+   (Design notes, "`ModelLoadLimits` bounds bytes, nothing else"). The packet
+   stated that canonical OrcaSlicer reads 3MF members through `libzip` and that
+   `` `OrcaSlicerDocumented/` `` is "absent from this checkout". Against the live
+   tree the directory is present (gitignored, see `.gitignore`) and contains the
+   canonical source, and canonical extracts 3MF members through **miniz**, not
+   libzip — verified at `PrusaFileParser::check_3mf_from_prusa`
+   (`OrcaSlicerDocumented/src/libslic3r/Format/3mf.cpp`), which calls
+   `mz_zip_reader_extract_file_to_mem` sized by the member's declared
+   `stat.m_uncomp_size` with no byte cap. The sentence was corrected to name miniz
+   and cite the function, and to state the directory is present. The substantive
+   decision is unchanged: the two byte limits are PnP-invented and no canonical
+   size policy is cited.
+2. **Non-resolving `slicer_scad::conversion` citation** (Scope, Out bullet). The
+   packet cited `` `slicer_scad::conversion` `` as already returning
+   `Result<IndexedTriangleSet, ConversionFailure>`. That crate-qualified path does
+   not resolve: the module is declared private (`mod conversion;` in
+   `crates/slicer-scad/src/lib.rs`) and the converter is `pub(crate) fn convert_mesh`
+   (`crates/slicer-scad/src/conversion.rs`), carrying exactly the cited signature
+   driven by `&ScadLimits`. The bullet was corrected to cite the crate-private
+   path. The scope decision is unchanged: slicer-scad's output is validated by
+   construction and stays out of scope.
+
+### Implementation-time records (AC-12..AC-16 guards and the shared H-GCODE commit)
+
+Recorded by the implementation agent when applying the approved four-site guard
+contract (AC-12..AC-16) and the shared test-only H-GCODE fix onto current
+integration. None of these weakens an existing criterion; AC-12..AC-16 were
+approved as exact guards before implementation.
+
+3. **FWD-1 trigger found: the STEP importer bypasses the loader.**
+   `polygon_to_mesh_ir` (`crates/slicer-helpers/src/import/step.rs`, the
+   `IndexedTriangleSet { vertices, indices }` construction near the face
+   collection loop) builds sets directly from truck polygon data, and
+   `import_step_with_options` (same file, the `repair::repair(named.mesh.clone())`
+   call in the component loop) passes them to `slicer_helpers::repair` without
+   going through the now-validated `load_model`. This is the non-test
+   self-constructing caller the first open question asked about, so the four
+   sites were guarded (AC-12..AC-16) instead of recording a narrowing deviation.
+   The `pnp_cli mesh repair|decimate` paths still load through `load_model`.
+4. **Corrected proving binaries.** The first open question claimed "`AC-5`'s
+   binary is the one that would prove it" — wrong: `split_tdd` proves the
+   `split_connected_components` guard (AC-5) only. The four-site guards are
+   proven by `repair_tdd` (AC-12 bomb and all-invalid cases), `decimate_tdd`
+   (AC-16 preservation, existing tests unchanged) and the in-source test modules
+   in `crates/slicer-helpers/src/repair.rs` and
+   `crates/slicer-helpers/src/decimate.rs` (AC-13/AC-14/AC-15 pins, which call
+   the private sites directly with hostile input).
+5. **Filter-before-`min_by` is the spec-conformant phase-2 shape.** AC-13 keeps
+   the `centroid_z` closure and the
+   `partial_cmp(...).unwrap_or(Ordering::Equal)` comparator byte-identical and
+   filters seed candidates through an up-front index-range-only mask before
+   `min_by`; adjacency and the BFS are unchanged, an empty filtered iterator
+   breaks the loop, and the NaN-z Equal behaviour is preserved (pinned in-source
+   against a `total_cmp` mutant). Rewriting the comparator itself was rejected
+   because it would change the NaN ordering contract.
+6. **Subset-average rejected for `compute_centroid`.** AC-14 returns
+   `Option<Point3>` all-or-nothing and the phase-3 caller skips the ENTIRE
+   fan-cap on `None`. Averaging only the valid subset was rejected because it
+   fabricates geometry while the cap triangles still emit the raw out-of-range
+   ids; the `Some` path is bit-identical (pinned against an independent f32 bit
+   pattern).
+7. **Reachability recorded honestly.** Site 1 (`phase1_remove_degenerates`) is
+   the load-bearing guard for the STEP trigger. Sites 2-4 are defense-in-depth:
+   after phase 1 every surviving index is in range, and `decimate` reaches
+   `phase2_normalize_orientation` only after `compact_mesh`, whose AC-15 guard
+   guarantees in-range output. No public `decimate()` bomb test was added:
+   `meshopt::simplify*` runs before `compact_mesh` and is not vendored, so such
+   a test could pin UB inside meshopt rather than this guard; a pre-meshopt
+   input gate is follow-up only (AC-16).
+8. **Shared H-GCODE scope (test-only commit, landed in packet 07 first).**
+   Production was already correct: `role_base_speed_mm_per_s`
+   (`crates/slicer-gcode/src/emit.rs`) reads `internal_solid_infill_speed` for
+   `ExtrusionRole::InternalSolidInfill` (wayfinder ticket 133), matching
+   canonical `GCode::_extrude` (OrcaSlicerDocumented
+   `src/libslic3r/GCode/GCode.cpp`), which reads `internal_solid_infill_speed`
+   for `erSolidInfill`. The staleness was in the test oracle:
+   `expected_base_speed_mm_per_s` (`crates/slicer-gcode/tests/property_gcode.rs`)
+   aliased `RoleSlot::InternalSolidInfill` to `sparse_infill_speed`, and the
+   fixtures left `internal_solid_infill_speed` at its default. Because the
+   defaults of the two fields are equal, the feedrate charter could not
+   discriminate the arm, and the emission charter was latently red on any
+   `InternalSolidInfill` draw (oracle 65.0 vs production default 100.0). The
+   test-only fix splits the oracle arm, sets distinct fixture values (emission
+   `internal_solid_infill_speed = 66.0` vs `sparse_infill_speed = 65.0`), adds
+   the sixth `InternalSolidAlias` mutation that `gcode_feedrate_controls` must
+   reject, and corrects the `H-GCODE-FEEDRATE` charter citation from
+   `GCode::_extrude_piece` to `GCode::_extrude` with its Acceptance mutation
+   list updated. Production `emit.rs` is unchanged; packet 11 inherits this
+   commit by rebase rather than a duplicate cherry-pick.
+9. **Verification commands replaced with registry-backed lanes.** The two plain
+   `cargo test -p <crate> --features property_testing` commands in the original
+   Verification list were invalid (the generated properties read
+   `PNP_PROPERTY_CONTEXT` through `PropertyRun`, so a plain run is invalid by
+   design) and were replaced with `cargo xtask test --summary --properties`
+   lanes for `H-IO-ID`/`H-IO-EXTENT`/`H-IO-PLACEMENT`/`H-IO-3MF-LIMITS` and
+   `H-HELPERS-SPLIT`, while the explicit non-registry
+   `property_helper_controls` binary (and the `property_gcode.rs` `*_controls`
+   tests, which never construct a `PropertyRun`) is retained under plain
+   `cargo test`.

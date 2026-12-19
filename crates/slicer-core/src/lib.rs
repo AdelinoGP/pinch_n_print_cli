@@ -63,9 +63,9 @@ pub use stage_io::{
     FacetAnnotationRecord, FacetClassRecord, MeshAnalysisAuxiliary, PrepassStageOutput,
     SlicePathZUpdate, SurfaceGroupRecord,
 };
-pub use triangle_mesh_slicer::slice_mesh_ex;
 #[cfg(feature = "host-algos")]
 pub use triangle_mesh_slicer::slice_mesh_ex_parallel;
+pub use triangle_mesh_slicer::{slice_mesh_ex, sort_slice_planes, SlicePlaneError};
 
 /// Applies a 4×4 column-major transform `matrix` to point `p`.
 ///

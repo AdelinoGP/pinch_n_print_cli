@@ -271,3 +271,75 @@ fn split_keeps_tiny_fragment() {
         tiny.vertices.len()
     );
 }
+
+// ---------------------------------------------------------------------------
+// AC-5 (packet 07 step 3): bomb faces are skipped, not fatal
+// ---------------------------------------------------------------------------
+
+/// AC-5: a face whose three indices are not all inside the vertex table is
+/// skipped — the split stays total instead of panicking on
+/// `set.vertices[orig as usize]`.
+///
+/// (a) Two disjoint solids plus one bomb face (invalid index in last
+///     position) still yield exactly two components, holding exactly the
+///     eight valid faces with every output index inside its own component's
+///     vertex table.
+/// (b) A bomb face alone (invalid index in first position) yields no
+///     components at all.
+#[test]
+fn split_skips_bomb_faces_outside_the_vertex_table() {
+    // (a) Two spatially-disjoint tetrahedra (4 faces each) plus one bomb face.
+    let two_tets = merge(tetrahedron(0.0, 0.0, 0.0), tetrahedron(100.0, 0.0, 0.0));
+    let mut bomb_indices = two_tets.indices.clone();
+    bomb_indices.extend_from_slice(&[0, 1, 999]); // 999 is outside the 8-vertex table
+    let with_bomb = IndexedTriangleSet {
+        vertices: two_tets.vertices.clone(),
+        indices: bomb_indices,
+    };
+
+    let components = split_connected_components(&with_bomb);
+
+    assert_eq!(
+        components.len(),
+        2,
+        "two solids plus one bomb face must still yield exactly 2 components, got {}",
+        components.len()
+    );
+
+    // The bomb face is skipped, not emitted and not merged into a solid: the
+    // outputs hold exactly the eight valid faces (4 per tetrahedron), each
+    // component keeping its own four vertices.
+    let total_faces: usize = components.iter().map(|c| c.indices.len() / 3).sum();
+    assert_eq!(
+        total_faces, 8,
+        "the bomb face must be skipped: expected the 8 valid faces, got {total_faces}"
+    );
+    for (i, component) in components.iter().enumerate() {
+        assert_eq!(
+            component.vertices.len(),
+            4,
+            "component {i} must keep its tetrahedron's 4 vertices, got {}",
+            component.vertices.len()
+        );
+        assert!(
+            component
+                .indices
+                .iter()
+                .all(|&idx| (idx as usize) < component.vertices.len()),
+            "component {i} carries an index outside its own vertex table"
+        );
+    }
+
+    // (b) A bomb face alone — invalid index in first position this time —
+    // yields no components at all.
+    let bomb_only = IndexedTriangleSet {
+        vertices: tetrahedron(0.0, 0.0, 0.0).vertices,
+        indices: vec![999, 0, 1],
+    };
+    let components = split_connected_components(&bomb_only);
+    assert!(
+        components.is_empty(),
+        "a bomb face alone must yield no components, got {}",
+        components.len()
+    );
+}

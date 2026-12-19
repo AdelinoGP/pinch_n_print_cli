@@ -27,6 +27,14 @@ use std::collections::HashMap;
 /// Every component is emitted, including single-triangle fragments — there is no
 /// minimum-size threshold.
 ///
+/// **Malformed input is skipped, not fatal.** A face whose three indices are
+/// not all inside the vertex table is skipped, and a trailing partial index
+/// triple never becomes a face at all (the face count is `indices.len() / 3`).
+/// The loader rejects such tables up front (`IndexedTriangleSet::try_new`);
+/// the split stays total by skipping — the loader rejects, the slicer skips.
+/// Every *valid* input face appears in exactly one output component; a skipped
+/// face appears in none.
+///
 /// **Deterministic order**: components are seeded by ascending face index. Within
 /// a component, vertices are remapped in first-seen order.
 pub fn split_connected_components(set: &IndexedTriangleSet) -> Vec<IndexedTriangleSet> {
@@ -35,6 +43,29 @@ pub fn split_connected_components(set: &IndexedTriangleSet) -> Vec<IndexedTriang
         return vec![];
     }
 
+    // Resolve each face's three indices once, up front, into a filtered view:
+    // `Some([i0, i1, i2])` when all three are inside the vertex table, `None`
+    // when any is out of range. Every loop below reads this view and skips the
+    // same `None` faces, so the adjacency build, the DFS labelling and the
+    // remap can never disagree about which faces exist.
+    let faces: Vec<Option<[u32; 3]>> = (0..tri_count)
+        .map(|t| {
+            let tri = [
+                set.indices[t * 3],
+                set.indices[t * 3 + 1],
+                set.indices[t * 3 + 2],
+            ];
+            if tri
+                .iter()
+                .all(|&index| (index as usize) < set.vertices.len())
+            {
+                Some(tri)
+            } else {
+                None
+            }
+        })
+        .collect();
+
     // Build directed-edge → face index map.
     // Key: (from_vertex, to_vertex) directed edge.
     // Value: list of face indices that contain that directed edge.
@@ -42,9 +73,9 @@ pub fn split_connected_components(set: &IndexedTriangleSet) -> Vec<IndexedTriang
         HashMap::with_capacity(tri_count * 3);
 
     for t in 0..tri_count {
-        let i0 = set.indices[t * 3];
-        let i1 = set.indices[t * 3 + 1];
-        let i2 = set.indices[t * 3 + 2];
+        let Some([i0, i1, i2]) = faces[t] else {
+            continue;
+        };
         for &(a, b) in &[(i0, i1), (i1, i2), (i2, i0)] {
             directed_edge_to_faces.entry((a, b)).or_default().push(t);
         }
@@ -54,9 +85,9 @@ pub fn split_connected_components(set: &IndexedTriangleSet) -> Vec<IndexedTriang
     // Adjacency list: face_adjacency[t] = list of face indices adjacent to t.
     let mut face_adjacency: Vec<Vec<usize>> = vec![Vec::new(); tri_count];
     for t in 0..tri_count {
-        let i0 = set.indices[t * 3];
-        let i1 = set.indices[t * 3 + 1];
-        let i2 = set.indices[t * 3 + 2];
+        let Some([i0, i1, i2]) = faces[t] else {
+            continue;
+        };
         // For each directed edge (a→b) in face t, look up reversed edge (b→a).
         for &(a, b) in &[(i0, i1), (i1, i2), (i2, i0)] {
             if let Some(neighbors) = directed_edge_to_faces.get(&(b, a)) {
@@ -70,11 +101,13 @@ pub fn split_connected_components(set: &IndexedTriangleSet) -> Vec<IndexedTriang
     }
 
     // DFS to label connected components, seeding by ascending face index.
+    // Skipped (`None`) faces are never seeded, so a mesh of only invalid faces
+    // yields no components at all.
     let mut component_id: Vec<Option<usize>> = vec![None; tri_count];
     let mut num_components = 0usize;
 
     for seed in 0..tri_count {
-        if component_id[seed].is_some() {
+        if faces[seed].is_none() || component_id[seed].is_some() {
             continue;
         }
         // New component — DFS from seed.
@@ -107,14 +140,16 @@ pub fn split_connected_components(set: &IndexedTriangleSet) -> Vec<IndexedTriang
         (0..num_components).map(|_| HashMap::new()).collect();
 
     // Iterate faces in ascending order so first-seen vertex ordering is deterministic.
+    // Skipped (`None`) faces contribute nothing; every remaining face was
+    // labelled by the DFS above, and its indices were validated up front, so
+    // the remap's vertex reads are in range by construction.
     for t in 0..tri_count {
-        let cid = component_id[t].expect("every face must be assigned a component");
+        let Some([i0, i1, i2]) = faces[t] else {
+            continue;
+        };
+        let cid = component_id[t].expect("every valid face must be assigned a component");
         let comp = &mut components[cid];
         let vmap = &mut vertex_maps[cid];
-
-        let i0 = set.indices[t * 3];
-        let i1 = set.indices[t * 3 + 1];
-        let i2 = set.indices[t * 3 + 2];
 
         let mut remap = |orig: u32| -> u32 {
             let next = vmap.len() as u32;

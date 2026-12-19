@@ -527,3 +527,44 @@ packet before `--check` returns exit 0.
   sub-agent that returns `FACT pass/fail`.
 - Done when: AC-11 and AC-N9 pass, `--check` exits `0` after the rebuild, and every
   command in `packet.spec.md` § Verification has been observed green.
+
+## Step 12 (added at implementation): four-site guards and the shared H-GCODE commit
+
+Added when the approved AC-12..AC-16 contract and the shared test-only H-GCODE
+fix were applied on top of Steps 1-11 after the rebase onto current integration.
+The exact acceptance text lives in `packet.spec.md` AC-12..AC-16 and the
+Deviations records 3-9; this step only records the implementation shape.
+
+- **AC-12..AC-16 (one commit).** `crates/slicer-helpers/src/repair.rs`:
+  `phase1_remove_degenerates` resolves all three indices through
+  `vertices.get` and drops invalid triangles from `kept` without counting them
+  as degenerate or warning; `phase2_normalize_orientation` builds an up-front
+  index-range-only mask and filters seed candidates before `min_by` (comparator
+  and BFS byte-identical); `compute_centroid` returns `Option<Point3>`
+  (all-or-nothing `get?`, zero-count guard) and the phase-3 caller skips the
+  entire fan-cap on `None`. `crates/slicer-helpers/src/decimate.rs`:
+  `compact_mesh` iterates triangle chunks, skipping partial and out-of-range
+  chunks, with every remap access dominated by same-index `get` resolution.
+  Tests: bomb and all-invalid cases in `crates/slicer-helpers/tests/repair_tdd.rs`;
+  in-source pins in both `src` modules (phase-2 seed mask, NaN-z Equal,
+  centroid OOB/empty/bit-identical, phase-3 whole-cap skip, compact_mesh
+  mid-stream/all-invalid/trailing-partial/byte-identity). No public
+  `decimate()` bomb test (meshopt runs first and is not vendored).
+- **Shared H-GCODE (one test-only commit).**
+  `crates/slicer-gcode/tests/property_gcode.rs`: the oracle arm for
+  `RoleSlot::InternalSolidInfill` reads `internal_solid_infill_speed`; fixtures
+  set distinct values (emission 66.0 vs sparse 65.0); sixth
+  `FeedrateMutation::InternalSolidAlias` added and rejected by
+  `gcode_feedrate_controls`. `docs/testing/properties.md`: `H-GCODE-FEEDRATE`
+  citation corrected to canonical `GCode::_extrude` (OrcaSlicerDocumented) and
+  its Acceptance list names the sixth mutation; `H-GCODE-EMIT` Domain records
+  the 66.0/65.0 pin. Production `crates/slicer-gcode/src/emit.rs` unchanged.
+- **Verification lanes.** The two invalid plain `--features property_testing`
+  commands in `packet.spec.md` § Verification were replaced with registry-backed
+  `cargo xtask test --summary --properties` lanes (H-IO-ID/H-IO-EXTENT/
+  H-IO-PLACEMENT/H-IO-3MF-LIMITS and H-HELPERS-SPLIT), retaining the explicit
+  non-registry `property_helper_controls` binary and the `property_gcode.rs`
+  `*_controls` tests under plain `cargo test`.
+- Verify: the full Verification list in `packet.spec.md`, including the
+  H-CONFIG-INTERN routine canary after the rebase over packet 18's edits to
+  `test-properties.toml` and `docs/testing/properties.md`.

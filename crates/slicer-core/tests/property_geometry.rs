@@ -43,3 +43,8 @@ fn proptest_slice_analytical_solids() {
 fn proptest_mesh_transform_and_aabb() {
     property_geometry_common::mesh_query::run_property();
 }
+
+#[test]
+fn proptest_mesh_boundary_totality() {
+    property_geometry_common::mesh_boundary::run_property();
+}
