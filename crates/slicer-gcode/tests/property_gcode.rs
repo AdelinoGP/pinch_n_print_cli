@@ -378,7 +378,14 @@ fn expected_base_speed_mm_per_s(config: &FeedrateConfig, slot: RoleSlot) -> f32 
         RoleSlot::ThinWall => config.thin_wall_speed,
         RoleSlot::TopSolidInfill => config.top_surface_speed,
         RoleSlot::BottomSolidInfill => config.bottom_surface_speed,
-        RoleSlot::InternalSolidInfill | RoleSlot::SparseInfill => config.sparse_infill_speed,
+        // Canonical `internal_solid_infill_speed` drives this role directly
+        // (wayfinder ticket 133 retargeted the production arm in
+        // `role_base_speed_mm_per_s` from the sparse alias; canonical
+        // `GCode::_extrude` reads `internal_solid_infill_speed` for
+        // `erSolidInfill`). The sparse alias is a rejected mutation
+        // (`FeedrateMutation::InternalSolidAlias`), not the contract.
+        RoleSlot::InternalSolidInfill => config.internal_solid_infill_speed,
+        RoleSlot::SparseInfill => config.sparse_infill_speed,
         RoleSlot::BridgeInfill => config.bridge_speed,
         RoleSlot::InternalBridgeInfill => {
             let value = config.internal_bridge_speed;
@@ -533,6 +540,7 @@ fn feedrate_config_for_case(case: &FeedrateCase) -> FeedrateConfig {
         top_surface_speed: 14.0,
         bottom_surface_speed: 15.0,
         sparse_infill_speed: 16.0,
+        internal_solid_infill_speed: 16.5,
         bridge_speed: 17.0,
         internal_bridge_speed: slicer_ir::resolved_config::ResolvedFloatOrPercent {
             value: 18.0,
@@ -558,9 +566,8 @@ fn feedrate_config_for_case(case: &FeedrateCase) -> FeedrateConfig {
         RoleSlot::ThinWall => config.thin_wall_speed = base,
         RoleSlot::TopSolidInfill => config.top_surface_speed = base,
         RoleSlot::BottomSolidInfill => config.bottom_surface_speed = base,
-        RoleSlot::InternalSolidInfill | RoleSlot::SparseInfill => {
-            config.sparse_infill_speed = base;
-        }
+        RoleSlot::InternalSolidInfill => config.internal_solid_infill_speed = base,
+        RoleSlot::SparseInfill => config.sparse_infill_speed = base,
         RoleSlot::RaftInfill => config.outer_wall_speed = base,
         RoleSlot::BridgeInfill => config.bridge_speed = base,
         RoleSlot::InternalBridgeInfill => {
@@ -639,6 +646,12 @@ enum FeedrateMutation {
     RoleSwap,
     /// Treat the f64 product as the answer without round-to-millidegree.
     ExactRoundtrip,
+    /// Alias `InternalSolidInfill` to `sparse_infill_speed` — the stale
+    /// pre-ticket-133 oracle arm. Production reads
+    /// `internal_solid_infill_speed` directly (canonical `GCode::_extrude`
+    /// for `erSolidInfill`), so with distinct fixture values this mutant
+    /// must be rejected.
+    InternalSolidAlias,
 }
 
 fn expected_feedrate(
@@ -653,6 +666,10 @@ fn expected_feedrate(
                 .wipe_tower_max_purge_speed
                 .min(config.sparse_infill_speed),
             RoleSlot::WipeTower => config.skirt_speed,
+            _ => expected_base_speed_mm_per_s(config, slot),
+        },
+        FeedrateMutation::InternalSolidAlias => match slot {
+            RoleSlot::InternalSolidInfill => config.sparse_infill_speed,
             _ => expected_base_speed_mm_per_s(config, slot),
         },
         _ => expected_base_speed_mm_per_s(config, slot),
@@ -677,9 +694,9 @@ fn expected_feedrate(
             let clamped = factor.clamp(0.05, 5.0);
             (f64::from(base) * 60.0 * f64::from(clamped)) as f32
         }
-        FeedrateMutation::None | FeedrateMutation::RoleSwap => {
-            feedrate_from_base_mm_per_s(base, factor)
-        }
+        FeedrateMutation::None
+        | FeedrateMutation::RoleSwap
+        | FeedrateMutation::InternalSolidAlias => feedrate_from_base_mm_per_s(base, factor),
     }
 }
 
@@ -879,6 +896,7 @@ fn witness_feedrate_config(slot: RoleSlot, base: f32) -> FeedrateConfig {
         top_surface_speed: 34.0,
         bottom_surface_speed: 35.0,
         sparse_infill_speed: 36.0,
+        internal_solid_infill_speed: 36.5,
         bridge_speed: 37.0,
         internal_bridge_speed: slicer_ir::resolved_config::ResolvedFloatOrPercent {
             value: 38.0,
@@ -902,9 +920,8 @@ fn witness_feedrate_config(slot: RoleSlot, base: f32) -> FeedrateConfig {
         RoleSlot::ThinWall => config.thin_wall_speed = base,
         RoleSlot::TopSolidInfill => config.top_surface_speed = base,
         RoleSlot::BottomSolidInfill => config.bottom_surface_speed = base,
-        RoleSlot::InternalSolidInfill | RoleSlot::SparseInfill => {
-            config.sparse_infill_speed = base;
-        }
+        RoleSlot::InternalSolidInfill => config.internal_solid_infill_speed = base,
+        RoleSlot::SparseInfill => config.sparse_infill_speed = base,
         RoleSlot::RaftInfill => config.outer_wall_speed = base,
         RoleSlot::BridgeInfill => config.bridge_speed = base,
         RoleSlot::InternalBridgeInfill => {
@@ -1058,6 +1075,17 @@ fn gcode_feedrate_controls() {
             bridge_percent: true,
             ironing_filament_override: false,
         },
+        FeedrateCase {
+            // Discriminates `InternalSolidAlias`: the fixture sets
+            // `internal_solid_infill_speed = 60.0` for this slot while
+            // `sparse_infill_speed` stays at its distinct 16.0 constant.
+            slot: RoleSlot::InternalSolidInfill,
+            base_milli: 60_000,
+            factor_mode: FactorMode::Inside,
+            factor_magnitude: 1_000,
+            bridge_percent: false,
+            ironing_filament_override: false,
+        },
     ];
     let mutations = [
         FeedrateMutation::MissingConversion,
@@ -1065,6 +1093,7 @@ fn gcode_feedrate_controls() {
         FeedrateMutation::TruncateMillidegree,
         FeedrateMutation::RoleSwap,
         FeedrateMutation::ExactRoundtrip,
+        FeedrateMutation::InternalSolidAlias,
     ];
     for mutation in mutations {
         let mut rejected = 0_usize;
@@ -1605,6 +1634,9 @@ fn emission_feedrate_config() -> FeedrateConfig {
         top_surface_speed: 55.0,
         bottom_surface_speed: 60.0,
         sparse_infill_speed: 65.0,
+        // Distinct from `sparse_infill_speed` (65.0) so the emission model
+        // discriminates the internal-solid arm from the sparse alias.
+        internal_solid_infill_speed: 66.0,
         bridge_speed: 30.0,
         internal_bridge_speed: slicer_ir::resolved_config::ResolvedFloatOrPercent {
             value: 35.0,

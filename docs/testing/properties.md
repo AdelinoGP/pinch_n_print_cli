@@ -9108,13 +9108,17 @@ Bound keys: `max_base_speed_mm_s`, `max_factor_milli` (factor = milli/1000).
 ### Contract
 
 `resolve_feedrate(role, factor)` always returns `Some`: the role selects a configured base speed (an
-independent 23-slot table covering every `ExtrusionRole`, the `InternalBridgeInfill` percent-versus-absolute
-rule, the `filament_ironing_speed > 0` override and the `Custom("Travel"/"Wipe"/"GapInfill")` names), the
+independent 23-slot table covering every `ExtrusionRole`, the `InternalSolidInfill` arm reading
+`internal_solid_infill_speed` directly — canonical `GCode::_extrude` reads `internal_solid_infill_speed`
+for `erSolidInfill`, and the sparse alias is rejected by the `InternalSolidAlias` control mutation — the
+`InternalBridgeInfill` percent-versus-absolute rule, the `filament_ironing_speed > 0` override and the
+`Custom("Travel"/"Wipe"/"GapInfill")` names), the
 factor is clamped to `[0.05, 5.0]`, and the wire value is
 `round(f64(base) * 60.0 * f64(clamped) * 1000.0) / 1000.0` narrowed to f32. A zero base yields
 `Some(0.0)`, never an error and never a fabricated automatic speed (`resolve_extrusion_feedrate` is the
 automatic path and is covered separately by `H-GCODE-EMIT`). **The clamp is PnP ADR-0052, not OrcaSlicer
-parity**: a delegated read of the canonical checkout found no such clamp in `GCode::_extrude_piece`,
+parity**: a delegated read of the canonical checkout (OrcaSlicerDocumented
+`src/libslic3r/GCode/GCode.cpp`) found no such clamp in `GCode::_extrude`,
 `GCodeWriter::set_speed` or the `GCode/` extrusion path.
 
 ### Domain
@@ -9167,8 +9171,10 @@ Proptest).
 
 Maps to AC-4, AC-N2 and AC-N4. Passes over 64 routine cases with zero rejects; the role table, clamp,
 60x conversion and round-to-millidegree match by bits. `gcode_feedrate_controls` rejects a missing 60x
-conversion, a `[0,1]` clamp, truncation instead of round-to-millidegree, a role-table swap and an
-unjustified exact-roundtrip claim, each by the same checker. The three
+conversion, a `[0,1]` clamp, truncation instead of round-to-millidegree, a role-table swap, an
+unjustified exact-roundtrip claim and the internal-solid sparse alias (`InternalSolidAlias`: aliasing
+`InternalSolidInfill` to `sparse_infill_speed` while the fixture pins `internal_solid_infill_speed` to a
+distinct value), each by the same checker. The three
 `gcode_feedrate_emission_tdd` baselines and the `gcode_emit_format_tdd` formatter baseline pass unchanged.
 
 ## H-GCODE-EMIT
@@ -9214,7 +9220,9 @@ including `GapFill`, `SupportBaseInterface` and `RaftInfill` (the confirmed defe
 0..=`max_layers` layers with 0..=`max_entities_per_layer` entities of 0..=`max_points_per_entity` dyadic
 points; distinct per-layer `entity_id`s; `order_lock = Some(0)` (simplification bypassed); `disable_m73`;
 wipe-tower synthesis off in the positive domain; role base speeds nonzero so `f` follows the explicit
-feedrate path. Includes empty layers, a skipped empty layer between nonempty layers, an entity-less
+feedrate path, with the fixture pinning `internal_solid_infill_speed = 66.0` distinct from
+`sparse_infill_speed = 65.0` so an `InternalSolidInfill` entity discriminates the internal-solid arm
+from the sparse alias. Includes empty layers, a skipped empty layer between nonempty layers, an entity-less
 side-table layer, annotations, singleton/zero-length entities, a `#11`-ordered nonempty
 `RegionKey.variant_chain` as fixture input only, `emit_gcode`/`emit_gcode_owned` parity and the negative
 modes: wipe tower enabled with a tool change and no `WipeTower` entity (`MissingToolchangePurge`), a tool
