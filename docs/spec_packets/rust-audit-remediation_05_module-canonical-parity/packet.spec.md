@@ -781,6 +781,7 @@ function names below — they are stable across revisions.
   and emission as applicable. No prohibited file changes, no new DEV row when residual
   nozzle/width divergence is zero, and no final ledger pin. Unrelated generator or
   agreement differences are recorded only under Open Questions.
+- **AC-24** The Step-15 common.wit change is accompanied in the same commit by (a) a byte-identical refresh of modules/community-modules/dragon-curve/wit/deps/common/common.wit from canonical and (b) the rebuilt modules/community-modules/dragon-curve/dragon-curve.wasm produced with the pinned MoonBit toolchain; dragon_curve_wit_snapshot_tdd.rs is unmodified and both its tests pass; no other file under modules/community-modules/ changes.
 
 ## Verification
 

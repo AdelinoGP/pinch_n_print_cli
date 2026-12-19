@@ -188,4 +188,8 @@ interface host-services {
     /// more than one extruder. On a single-extruder machine every tool maps to
     /// extruder 0, matching canonical `Print::get_extruder_id`.
     extruder-for-tool: func(tool-index: u32) -> option<u32>;
+    /// Canonical per-object lightning width derived from raw config inputs.
+    ///
+    /// Returns `none` when the invocation carried no width for `object-id`.
+    canonical-lightning-width: func(object-id: object-id) -> option<f64>;
 }

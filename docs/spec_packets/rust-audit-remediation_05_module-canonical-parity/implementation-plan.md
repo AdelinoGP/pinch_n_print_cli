@@ -562,6 +562,7 @@ Step 11 supersedes the old implementer-led final-ledger instruction.
   `slicer-wasm-host/src/host.rs`; `slicer-runtime/src/run.rs`; one slicer-config
   raw-read/W helper; and `lightning-infill.toml`. Tests and xtask-generated docs are
   evidence/generated outputs, not licences to edit prohibited production files.
+  …and, solely to satisfy crates/slicer-schema/tests/dragon_curve_wit_snapshot_tdd.rs, the dragon-curve vendored snapshot refresh modules/community-modules/dragon-curve/wit/deps/common/common.wit (byte-identical copy of canonical common.wit; the recipe's copies of the other four vendored deps produce no diff) and the rebuilt tracked artifact modules/community-modules/dragon-curve/dragon-curve.wasm produced by cd modules/community-modules/dragon-curve && make with the pinned toolchain (wit-bindgen-cli 0.60.0, moon 0.1.20260807 / moonc v0.10.7, wasm-tools 1.250.0 — all verified present). The 'other WIT' prohibition applies to canonical WIT under crates/slicer-schema/wit/ other than common.wit and the layer-preparation world import; the dragon-curve vendored copy is a generated snapshot whose refresh the snapshot test itself prescribes, not an independent WIT edit. No edit to crates/slicer-schema/tests/dragon_curve_wit_snapshot_tdd.rs is permitted.
 - Implement raw global-then-object reads with registry defaults and maximum nozzle over
   all configured extruders, including unused. Implement canonical sparse -> line ->
   1.125*max fallback, explicit-literal independence, and typed invalid/missing errors.

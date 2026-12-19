@@ -568,10 +568,44 @@ impl<'a> ScopeResolutionMemo<'a> {
 
 fn resolve_runtime_scopes(
     registry: &slicer_config::ConfigSchemaRegistry,
-    scoped: &ScopedConfig,
+    scoped: &mut ScopedConfig,
     mesh: &MeshIR,
 ) -> Result<RuntimeResolvedScopes, SliceRunError> {
     use std::collections::{BTreeMap, BTreeSet};
+
+    // Derive from the untouched raw scopes first, then install the complete
+    // map as host-only global transport extensions. Every early and late
+    // `resolve_scope_stack` call now carries the same object-canonical widths;
+    // narrower authored scopes cannot override them. The raw global snapshot
+    // used for emission is captured by callers before this function runs.
+    let canonical_widths: BTreeMap<String, f64> = mesh
+        .objects
+        .iter()
+        .map(|object| {
+            let width = slicer_config::resolution::canonical_lightning_width(
+                registry, &*scoped, &object.id,
+            )
+            .map_err(|error| {
+                SliceRunError::config_resolution(format!(
+                    "canonical lightning width derivation failed: {error}"
+                ))
+            })?;
+            Ok((object.id.clone(), width))
+        })
+        .collect::<Result<_, SliceRunError>>()?;
+    let global = scoped.deltas.entry(ConfigScope::Global).or_default();
+    global
+        .values
+        .retain(|key, _| !key.starts_with(slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX));
+    for (object_id, width) in canonical_widths {
+        global.values.insert(
+            format!(
+                "{}{object_id}",
+                slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX
+            ),
+            ConfigValue::Float(width),
+        );
+    }
 
     let configured_tools: BTreeSet<u32> = scoped
         .deltas
@@ -2464,7 +2498,7 @@ fn run_slice_shared(
         expansion_context,
         // Packet 18 (BUG-06): diagnostic only — no threshold or warning channel.
         resolved_target_count: _,
-    } = resolve_runtime_scopes(&registry, &scoped_config, mesh_ir.as_ref())?;
+    } = resolve_runtime_scopes(&registry, &mut scoped_config, mesh_ir.as_ref())?;
     validate_support_layer_heights(&resolved_configs_map)
         .map_err(|e| SliceRunError::config_resolution(format!("{e}")))?;
 
@@ -3507,7 +3541,7 @@ pub fn prepare_prepass_context(
         expansion_context,
         // Packet 18 (BUG-06): diagnostic only — no threshold or warning channel.
         resolved_target_count: _,
-    } = resolve_runtime_scopes(&registry, &scoped_config, mesh_ir.as_ref())?;
+    } = resolve_runtime_scopes(&registry, &mut scoped_config, mesh_ir.as_ref())?;
     let module_config_source = typed_module_config_source(&config_source, &typed_global_config);
     let expanded_global_source =
         overlay_expanded_global(&module_config_source, &default_resolved_config);
@@ -3889,7 +3923,7 @@ mod tests {
             ..Default::default()
         };
         super::merge_model_scopes(&registry, &mut scoped, &mesh).unwrap();
-        let resolved = super::resolve_runtime_scopes(&registry, &scoped, &mesh)
+        let resolved = super::resolve_runtime_scopes(&registry, &mut scoped, &mesh)
             .expect("runtime must ingest model strings before resolving typed keys");
         assert_eq!(
             resolved.target_configs["object"].to_config_map()["nozzle_diameter"],
@@ -3941,8 +3975,124 @@ mod tests {
         let mut scoped = global_nozzle(Some(0.4));
         super::merge_model_scopes(registry, &mut scoped, mesh)
             .expect("fixture ingestion must succeed");
-        super::resolve_runtime_scopes(registry, &scoped, mesh)
+        super::resolve_runtime_scopes(registry, &mut scoped, mesh)
             .expect("fixture resolution must succeed")
+    }
+
+    #[test]
+    fn runtime_canonical_width_map_reaches_every_resolved_config() {
+        let registry = nozzle_registry(Some("0.4"));
+        let mut ingestor = slicer_config::ConfigIngestor::tolerant(&registry);
+        ingestor
+            .ingest_delta(
+                slicer_config::ConfigScope::Global,
+                &HashMap::from([
+                    (
+                        "nozzle_diameter".to_owned(),
+                        ConfigValue::List(vec![ConfigValue::Float(0.4), ConfigValue::Float(0.6)]),
+                    ),
+                    (
+                        "sparse_infill_line_width".to_owned(),
+                        ConfigValue::FloatOrPercent {
+                            value: 150.0,
+                            is_percent: true,
+                        },
+                    ),
+                ]),
+            )
+            .expect("global canonical-width fixture");
+        ingestor
+            .ingest_delta(
+                slicer_config::ConfigScope::Object("b".to_owned()),
+                &HashMap::from([(
+                    "sparse_infill_line_width".to_owned(),
+                    ConfigValue::Float(0.5),
+                )]),
+            )
+            .expect("object canonical-width fixture");
+        let mut scoped = ingestor.finish().scoped;
+        let mesh = slicer_ir::MeshIR {
+            objects: vec![
+                slicer_ir::ObjectMesh {
+                    id: "a".to_owned(),
+                    world_z_extent: Some((0.0, 1.0)),
+                    ..Default::default()
+                },
+                slicer_ir::ObjectMesh {
+                    id: "b".to_owned(),
+                    world_z_extent: Some((0.0, 1.0)),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let resolved = super::resolve_runtime_scopes(&registry, &mut scoped, &mesh)
+            .expect("runtime canonical-width resolution");
+        assert!(
+            resolved.extruder_configs.len() >= 2,
+            "the fixture must exercise both physical extruders"
+        );
+
+        let assert_config = |config: &ResolvedConfig| {
+            for (object_id, expected) in [("a", 0.9), ("b", 0.5)] {
+                let key = format!(
+                    "{}{object_id}",
+                    slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX
+                );
+                match config.extensions.get(&key) {
+                    Some(ConfigValue::Float(actual)) if (actual - expected).abs() <= 1.0e-12 => {}
+                    other => panic!("{key}: expected {expected}, got {other:?}"),
+                }
+            }
+        };
+        assert_config(&resolved.default_config);
+        let late = slicer_config::resolve_scope_stack(
+            &registry,
+            &scoped,
+            &slicer_config::ResolutionTarget {
+                object_id: "a".to_owned(),
+                layer_top_z: Some(0.1),
+                ..Default::default()
+            },
+            &resolved.expansion_context,
+        )
+        .expect("late layer-time resolution carries the same transport map");
+        assert_config(&late);
+        let wildcard = format!("{}*", slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX);
+        let projected = slicer_scheduler::execution_plan::project_declared_config_view(
+            &late,
+            [wildcard.as_str()],
+        );
+        for (object_id, expected) in [("a", 0.9), ("b", 0.5)] {
+            let key = format!(
+                "{}{object_id}",
+                slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX
+            );
+            match projected.get_float(&key) {
+                Some(actual) if (actual - expected).abs() <= 1.0e-12 => {}
+                other => panic!("projected {key}: expected {expected}, got {other:?}"),
+            }
+        }
+
+        let mut checked = 0_usize;
+        for config in resolved
+            .target_configs
+            .values()
+            .chain(resolved.tool_configs.values())
+            .chain(resolved.extruder_configs.values())
+        {
+            assert_config(config);
+            checked += 1;
+        }
+        assert!(checked > 0, "the transport assertion must not be vacuous");
+
+        let block = registry.config_block_map(&resolved.default_config);
+        assert!(
+            block
+                .keys()
+                .all(|key| !key.starts_with(slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX)),
+            "transport-only extensions must not leak into CONFIG_BLOCK: {block:?}"
+        );
     }
 
     /// AC-5 (packet 18, BUG-06): the resolved-target map is keyed by
@@ -3985,6 +4135,28 @@ mod tests {
         }
     }
 
+    fn declare_canonical_width_test_keys(schema: &mut slicer_ir::config_schema::ConfigSchema) {
+        use slicer_ir::config_schema::{ConfigFieldEntry, VectorScope};
+
+        if let Some(nozzle) = schema.entries.get_mut("nozzle_diameter") {
+            nozzle.vector_scope = VectorScope::Extruder;
+        }
+        for (key, field_type) in [
+            ("line_width", "float"),
+            ("sparse_infill_line_width", "float_or_percent"),
+            ("canonical_lightning_width:*", "float"),
+        ] {
+            schema.entries.insert(
+                key.to_owned(),
+                ConfigFieldEntry {
+                    field_type: field_type.to_owned(),
+                    default: (key != "canonical_lightning_width:*").then(|| "0.0".to_owned()),
+                    ..ConfigFieldEntry::default()
+                },
+            );
+        }
+    }
+
     /// Registry fixture for the AC-N3 carrying modifier: declares
     /// `nozzle_diameter` and `minimum_sparse_infill_area`. Undeclared keys are
     /// warn-then-dropped at ingestion (`ConfigIngestor::prepare_entry`) and
@@ -4009,6 +4181,7 @@ mod tests {
                 },
             );
         }
+        declare_canonical_width_test_keys(&mut schema);
         slicer_config::assemble_registry(
             &[ModuleDeclaration {
                 module_id: "dev.pinch.test.modifier-carry".to_owned(),
@@ -4270,7 +4443,7 @@ mod tests {
             let registry = nozzle_registry(Some("0.4"));
             let mut scoped = global_nozzle(Some(0.4));
             super::merge_model_scopes(&registry, &mut scoped, mesh).unwrap();
-            super::resolve_runtime_scopes(&registry, &scoped, mesh)
+            super::resolve_runtime_scopes(&registry, &mut scoped, mesh)
                 .expect("strokes-only paint must resolve")
                 .topology
                 .tool_count
@@ -4883,6 +5056,7 @@ mod tests {
                 ..ConfigFieldEntry::default()
             },
         );
+        declare_canonical_width_test_keys(&mut schema);
         slicer_config::assemble_registry(
             &[ModuleDeclaration {
                 module_id: "dev.pinch.test.seed-expansion".to_owned(),
