@@ -1,6 +1,6 @@
 ---
 packet: rust-audit-remediation_05_module-canonical-parity
-status: draft
+status: implemented
 ---
 
 # Module canonical parity: eight confirmed findings
