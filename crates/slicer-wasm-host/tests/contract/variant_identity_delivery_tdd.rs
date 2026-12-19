@@ -82,6 +82,10 @@ fn ordered_fixture_with_missing_holder(
             .into(),
             bottom_fill_holder: "com.test.other".into(),
             bridge_fill_holder: "com.test.other".into(),
+            extensions: std::collections::BTreeMap::from([(
+                "nozzle_diameter".into(),
+                ConfigValue::Float(0.4),
+            )]),
             ..Default::default()
         });
         map.entries.insert(
@@ -149,6 +153,7 @@ fn module_config() -> Arc<ConfigView> {
     for (key, value) in [
         ("sparse_infill_density", 20.0),
         ("line_width", 0.8),
+        ("nozzle_diameter", 0.4),
         ("bridge_line_width", 0.0),
         ("initial_layer_line_width", 0.0),
         ("top_surface_line_width", 0.0),

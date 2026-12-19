@@ -71,6 +71,7 @@ fn build_painted_region_map(sparse_holder: &str) -> RegionMapIR {
         top_fill_holder: "rectilinear-infill".to_string(),
         bottom_fill_holder: "rectilinear-infill".to_string(),
         bridge_fill_holder: "rectilinear-infill".to_string(),
+        extensions: BTreeMap::from([("nozzle_diameter".into(), ConfigValue::Float(0.4))]),
         ..Default::default()
     };
 
@@ -125,6 +126,7 @@ fn build_module_config() -> Arc<ConfigView> {
     let mut map = HashMap::new();
     map.insert("sparse_infill_density".into(), ConfigValue::Float(20.0));
     map.insert("line_width".into(), ConfigValue::Float(0.4));
+    map.insert("nozzle_diameter".into(), ConfigValue::Float(0.4));
     map.insert("bridge_line_width".into(), ConfigValue::Float(0.0));
     map.insert("initial_layer_line_width".into(), ConfigValue::Float(0.0));
     map.insert("top_surface_line_width".into(), ConfigValue::Float(0.0));
