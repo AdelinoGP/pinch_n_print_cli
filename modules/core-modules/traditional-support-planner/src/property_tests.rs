@@ -1539,41 +1539,42 @@ const GRID_MIN_W: usize = 18;
 const GRID_MIN_H: usize = 6;
 
 /// A `SupportGrid::new` configuration with its hand-derived frame. With
-/// `res = spacing` in units, canonical `oversampling = res / (width + 1)`
-/// (clamped to 1..=8) and `pixel = max(width + 1, spacing / oversampling)`.
-/// Every combo has `res = oversampling * pixel`, so the grid origin (aligned
-/// to `res` minus one pixel) is a multiple of `pixel`, and every macro block
-/// spans exactly one `res`-aligned square.
+/// `res = base_spacing + flow_spacing` in units, canonical
+/// `oversampling = res / (flow_spacing + 1)` (clamped to 1..=8) and
+/// `pixel = max(flow_spacing + 1, res / oversampling)`. Every combo has
+/// `res = oversampling * pixel`, so the grid origin (aligned to `res` minus
+/// one pixel) is a multiple of `pixel`, and every macro block spans exactly
+/// one `res`-aligned square.
 #[derive(Debug, Clone, Copy)]
 struct Combo {
-    spacing_mm: f32,
-    width_mm: f32,
+    base_spacing_mm: f32,
+    flow_spacing_mm: f32,
     pixel: i64,
     os: usize,
     res: i64,
 }
 
 const COMBOS: [Combo; 3] = [
-    // 20000 / 4001 = 4; max(4001, 5000) = 5000.
+    // (1.6 + 0.4) = 2.0 mm: 20000 / 4001 = 4; max(4001, 5000) = 5000.
     Combo {
-        spacing_mm: 2.0,
-        width_mm: 0.4,
+        base_spacing_mm: 1.6,
+        flow_spacing_mm: 0.4,
         pixel: 5_000,
         os: 4,
         res: 20_000,
     },
-    // 10000 / 2001 = 4; max(2001, 2500) = 2500.
+    // (0.8 + 0.2) = 1.0 mm: 10000 / 2001 = 4; max(2001, 2500) = 2500.
     Combo {
-        spacing_mm: 1.0,
-        width_mm: 0.2,
+        base_spacing_mm: 0.8,
+        flow_spacing_mm: 0.2,
         pixel: 2_500,
         os: 4,
         res: 10_000,
     },
-    // 10000 / 4001 = 2; max(4001, 5000) = 5000.
+    // (0.6 + 0.4) = 1.0 mm: 10000 / 4001 = 2; max(4001, 5000) = 5000.
     Combo {
-        spacing_mm: 1.0,
-        width_mm: 0.4,
+        base_spacing_mm: 0.6,
+        flow_spacing_mm: 0.4,
         pixel: 5_000,
         os: 2,
         res: 10_000,
@@ -1688,7 +1689,14 @@ impl SceneCase {
         let c = self.combo();
         let support: Vec<ExPolygon> = self.support.iter().map(Shape::expoly).collect();
         let trim: Vec<ExPolygon> = self.trim.iter().map(Shape::expoly).collect();
-        SupportGrid::new(&support, &trim, c.spacing_mm, c.width_mm)
+        let grid = SupportGrid::new(&support, &trim, c.base_spacing_mm, c.flow_spacing_mm);
+        let expected = GridParams::from_polygons(
+            &support,
+            c.base_spacing_mm + c.flow_spacing_mm,
+            c.flow_spacing_mm,
+        );
+        assert_eq!(grid.params(), &expected, "base-plus-flow/flow derivation");
+        grid
     }
 }
 

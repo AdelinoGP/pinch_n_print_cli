@@ -103,7 +103,8 @@ pub struct SupportPlanner {
     /// spacing, not a per-layer quantity.
     support_flow_spacing_mm: f32,
     /// Support base pattern spacing in mm. Canonical `SupportGridPattern`
-    /// derives `grid_resolution` and the oversampling factor from it.
+    /// derives `grid_resolution` from this base plus the resolved support-flow
+    /// spacing, and derives its extrusion width from that flow spacing.
     support_base_pattern_spacing_mm: f32,
     /// Packet 241: which area-propagation path to run. `LegacySemantic` (the
     /// default) keeps the pre-241 propagate-without-growth behaviour; `Agg`
@@ -617,7 +618,7 @@ impl SupportPlanner {
                         &carry,
                         &trimming,
                         self.support_base_pattern_spacing_mm,
-                        self.line_width_mm,
+                        self.support_flow_spacing_mm,
                     );
                     // `contours_simplified` asserts the in-cell bound in release
                     // builds too, so both offsets are clamped into it first.

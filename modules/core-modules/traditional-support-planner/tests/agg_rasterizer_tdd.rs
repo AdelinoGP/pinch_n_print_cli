@@ -1037,10 +1037,12 @@ fn default_config_routes_propagation_through_legacy_semantic() {
             // The extraction is grid-snapped and the canonical block seed fill
             // floods each macro block that contains any set cell, so the
             // printed area is bounded by the grid extent -- the contact bbox
-            // aligned to the base-pattern spacing plus a one-pixel margin --
-            // NOT by the contact square itself. At spacing 2.5 mm / width
-            // 0.4 mm that is pixel_size 4167 units, oversampling 6, so one
-            // block is 25002 units (2.5002 mm) wide - the same figures
+            // aligned to base-pattern spacing plus flow spacing, with a
+            // one-pixel margin -- NOT by the contact square itself. At base
+            // 2.5 mm, support width 0.4 mm, and layer height 0.2 mm, the
+            // derived flow 0.357079655 mm gives pixel_size 4082 units and
+            // oversampling 7, so one block is 28574 units (2.8574 mm) wide --
+            // the same fresh 2026-12-19 figures
             // `agg_propagated_carry_grows_by_at_most_one_macro_block_extent`
             // pins against `GridParams::from_polygons` below.
             for p in &region.contour.points {
@@ -1280,21 +1282,32 @@ fn bbox(polys: &[ExPolygon]) -> (i64, i64, i64, i64) {
 /// Cause: canonical `seed_fill_block` (`SupportMaterial.cpp`) floods every
 /// macro block that contains any set cell, so the carry snaps out to whole
 /// macro-block boundaries. A macro block is `oversampling * pixel_size` units
-/// wide, both derived by `GridParams::from_polygons` from the base-pattern
-/// spacing and the line width -- the bound below is DERIVED from those grid
-/// params in-test, never hardcoded.
+/// wide, both derived by `GridParams::from_polygons` from base-pattern spacing
+/// plus resolved support-flow spacing and the flow spacing itself -- the bound
+/// below is DERIVED from those grid params in-test, never hardcoded.
 #[test]
 fn agg_propagated_carry_grows_by_at_most_one_macro_block_extent() {
     let carry = vec![ExPolygon {
         contour: rect_mm(2.0, 2.0, 8.0, 8.0),
         holes: vec![],
     }];
-    let spacing_mm = 2.5_f32;
-    let width_mm = 0.4_f32;
+    let base_spacing_mm = 2.5_f32;
+    let support_line_width_mm = 0.4_f32;
+    let layer_height_mm = 0.2_f32;
+    let flow_spacing_mm = expected_flow_spacing(support_line_width_mm, layer_height_mm);
 
     // The same construction the planner's `agg` arm performs, with an empty
     // trimming region so the growth measured here is purely the block snap.
-    let grid = SupportGrid::new(&carry, &[], spacing_mm, width_mm);
+    // The independent expectation derives base-plus-flow/flow from this run's
+    // own inputs rather than reusing a fixed grid parameter set.
+    let grid = SupportGrid::new(&carry, &[], base_spacing_mm, flow_spacing_mm);
+    let expected =
+        GridParams::from_polygons(&carry, base_spacing_mm + flow_spacing_mm, flow_spacing_mm);
+    assert_eq!(
+        grid.params(),
+        &expected,
+        "the propagated-carry grid must use the canonical base-plus-flow/flow derivation"
+    );
     let params = grid.params();
     let macro_block = params.oversampling as i64 * params.pixel_size;
 
@@ -1306,30 +1319,47 @@ fn agg_propagated_carry_grows_by_at_most_one_macro_block_extent() {
     let propagated = grid.extract_islands(offset_to_propagate, true);
     assert!(!propagated.is_empty(), "the carry survives propagation");
 
-    // MEASURED in this session at spacing 2.5 mm / width 0.4 mm:
-    // `pixel_size` 4167, `oversampling` 6, so one macro block is 25002 units
-    // (2.5002 mm). Pinned so a change in the grid arithmetic cannot silently
-    // move the bound this test enforces.
+    // MEASURED 2026-12-19 at base spacing 2.5 mm, support line width 0.4 mm,
+    // layer height 0.2 mm: runtime flow spacing 0.357079655 mm and canonical
+    // grid resolution 2.857079744 mm derive `pixel_size` 4082 and `oversampling` 7,
+    // so one macro block is 28574 units (2.8574 mm). Provenance: HEAD
+    // 1138978a840f69ef15a80b29a14bf81b06251dd3 with uncommitted paths
+    // crates/slicer-runtime/tests/integration/support_agg_rasterizer_tdd.rs,
+    // modules/core-modules/traditional-support-planner/src/agg_raster.rs,
+    // src/lib.rs, src/property_tests.rs, and tests/agg_rasterizer_tdd.rs in
+    // that module; cargo test profile (dev, unoptimized + debuginfo), default
+    // features, CARGO_TARGET_DIR unset (default target/).
     assert_eq!(
-        params.pixel_size, 4167,
-        "measured pixel_size at 2.5 mm / 0.4 mm"
+        params.pixel_size, 4082,
+        "measured pixel_size at base 2.5 mm / flow 0.357079655 mm"
     );
     assert_eq!(
-        params.oversampling, 6,
-        "measured oversampling at 2.5 mm / 0.4 mm"
+        params.oversampling, 7,
+        "measured oversampling at base 2.5 mm / flow 0.357079655 mm"
     );
     assert_eq!(
-        macro_block, 25_002,
+        macro_block, 28_574,
         "one macro block is oversampling * pixel_size"
     );
 
     let before = bbox(&carry);
     let after = bbox(&propagated);
+    eprintln!(
+        "P05-MX025 propagated carry: flow={:.9} mm grid={:.9} mm pixel={} oversampling={} \
+         macro_block={} before={:?} after={:?}",
+        flow_spacing_mm,
+        base_spacing_mm + flow_spacing_mm,
+        params.pixel_size,
+        params.oversampling,
+        macro_block,
+        before,
+        after
+    );
 
-    // MEASURED in this session: the 6 mm contact square, bbox
-    // (20000, 20000)-(80000, 80000), comes back as (1, 1)-(100007, 100007) --
-    // it grew by 19999 units on the low sides and 20007 on the high sides,
-    // every one of them inside the 25002-unit macro-block bound.
+    // MEASURED 2026-12-19 with the provenance above: the 6 mm contact square,
+    // bbox (20000, 20000)-(80000, 80000), comes back as
+    // (1, 1)-(85721, 85721) -- it grew by 19999 units on the low sides and
+    // 5721 on the high sides, every one inside the 28574-unit macro-block bound.
     assert_eq!(
         before,
         (20_000, 20_000, 80_000, 80_000),
@@ -1337,7 +1367,7 @@ fn agg_propagated_carry_grows_by_at_most_one_macro_block_extent() {
     );
     assert_eq!(
         after,
-        (1, 1, 100_007, 100_007),
+        (1, 1, 85_721, 85_721),
         "measured block-snapped carry extent (DEV-166)"
     );
 
@@ -1581,7 +1611,19 @@ fn chained_source_chain_reaches_emitted_plan_entries() {
 /// oracle docs/22_test_quality.md §2.1 prohibits, so the literal expectations
 /// in the test are the independent pin.
 fn expected_offset(width_mm: f32, layer_height_mm: f32) -> i64 {
-    mm_to_units(width_mm - layer_height_mm * (1.0 - std::f32::consts::PI / 4.0)) / 2 + 1
+    mm_to_units(expected_flow_spacing(width_mm, layer_height_mm)) / 2 + 1
+}
+
+/// Local mirror of the planner's canonical rounded-rectangle flow spacing,
+/// including its non-positive-spacing fallback. The analytic offset literals
+/// below independently pin the formula; production helpers are not called.
+fn expected_flow_spacing(width_mm: f32, layer_height_mm: f32) -> f32 {
+    let spacing = width_mm - layer_height_mm * (1.0 - std::f32::consts::PI / 4.0);
+    if spacing > 0.0 {
+        spacing
+    } else {
+        width_mm
+    }
 }
 
 /// Total printed area summed with `area_by_layer` over every emitted entry
@@ -1608,25 +1650,41 @@ fn support_line_width_reaches_the_agg_offset() {
     }];
     let analysis = analysis_fixture_single_blocker(contact.clone(), blocker, 1);
 
-    let area_auto = total_printed_area(&plan_with_config(&agg_config(0.0), &analysis));
-    let area_explicit = total_printed_area(&plan_with_config(&agg_config(0.4), &analysis));
-    let area_wide = total_printed_area(&plan_with_config(&agg_config(0.45), &analysis));
+    // Each run derives its own resolved flow spacing, canonical grid, and
+    // clamp. The constructor assertion is the failing-first MX-025 guard: the
+    // old constructor forwarded its inputs unchanged instead of deriving
+    // base-plus-flow/flow. No fixed grid parameter set is shared by the runs.
+    let base_spacing_mm = 2.5_f32;
+    let layer_height_mm = 0.2_f32;
+    let run = |label: &str, config: ConfigView, resolved_width_mm: f32| {
+        let area = total_printed_area(&plan_with_config(&config, &analysis));
+        let flow_spacing_mm = expected_flow_spacing(resolved_width_mm, layer_height_mm);
+        let expected =
+            GridParams::from_polygons(&contact, base_spacing_mm + flow_spacing_mm, flow_spacing_mm);
+        let actual = SupportGrid::new(&contact, &[], base_spacing_mm, flow_spacing_mm);
+        assert_eq!(
+            actual.params(),
+            &expected,
+            "{label}: SupportGrid::new must derive base-plus-flow/flow from its own run inputs"
+        );
+        let offset = expected_offset(resolved_width_mm, layer_height_mm);
+        let max_offset = max_in_cell_offset(expected.pixel_size);
+        assert!(
+            offset < max_offset,
+            "{label}: derived offset {offset} must sit strictly below \
+             max_in_cell_offset(pixel_size={}) = {max_offset} so the run is not \
+             clamp-saturated",
+            expected.pixel_size
+        );
+        (area, offset)
+    };
 
-    // Clamp guard, asserted before the area comparison so a future
-    // `pixel_size` change that clamp-saturates both fixtures fails HERE with
-    // a precise message instead of making the comparison vacuous. `pixel_size`
-    // comes from the same `GridParams::from_polygons` path the arm builds its
-    // grid with (base-pattern spacing 2.5 mm, object line width 0.4 mm -- the
-    // grid inputs step 3 deliberately leaves unchanged).
-    let params = GridParams::from_polygons(&contact, 2.5, 0.4);
-    let max_offset = max_in_cell_offset(params.pixel_size);
     // The auto sentinel (0.0) falls through the resolution chain to the
     // object line width 0.4, so it derives the same offset as the explicit
-    // 0.4 case; 0.45 derives a strictly larger one. (0.8 would derive 3786,
-    // above the in-cell bound at this profile, and must not be used.)
-    let offset_auto = expected_offset(0.4, 0.2);
-    let offset_explicit = expected_offset(0.4, 0.2);
-    let offset_wide = expected_offset(0.45, 0.2);
+    // 0.4 case; 0.45 derives a strictly larger one.
+    let (area_auto, offset_auto) = run("auto (0.0)", agg_config(0.0), 0.4);
+    let (area_explicit, offset_explicit) = run("explicit 0.4", agg_config(0.4), 0.4);
+    let (area_wide, offset_wide) = run("0.45", agg_config(0.45), 0.45);
     assert_eq!(
         offset_auto, 1786,
         "auto sentinel (0.0 -> line_width 0.4) derived offset"
@@ -1637,19 +1695,6 @@ fn support_line_width_reaches_the_agg_offset() {
         offset_explicit, offset_wide,
         "the 0.4 and 0.45 derived offsets must differ or the area comparison is vacuous"
     );
-    for (label, offset) in [
-        ("auto (0.0)", offset_auto),
-        ("explicit 0.4", offset_explicit),
-        ("0.45", offset_wide),
-    ] {
-        assert!(
-            offset < max_offset,
-            "{label}: derived offset {offset} must sit strictly below \
-             max_in_cell_offset(pixel_size={}) = {max_offset} so neither fixture is \
-             clamp-saturated",
-            params.pixel_size
-        );
-    }
 
     // The comparison is non-vacuous only if the fixture emits real area.
     assert!(
