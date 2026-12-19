@@ -239,6 +239,19 @@ pub fn decimate(mut mesh: MeshIR, config: DecimateConfig) -> Result<DecimateResu
 
 /// Remove unreferenced vertices and remap indices.
 /// Returns the compacted IndexedTriangleSet and a map from old to new vertex indices.
+///
+/// **Malformed input is skipped, not fatal (AC-15).** The index table is
+/// iterated in triangle chunks: a trailing partial chunk is skipped, and a
+/// chunk with any out-of-range index is skipped whole. Every
+/// `old_to_new`/`original_vertices` access is dominated by the same-index
+/// bounds resolution through `original_vertices.get` (`old_to_new` has exactly
+/// `original_vertices.len()` slots), so no access can go out of range. The
+/// output index table is therefore always a multiple of three with every index
+/// inside the output vertex table. Valid input is byte-identical to the
+/// pre-guard behaviour. This guard is defense-in-depth: `meshopt::simplify*`
+/// runs before `compact_mesh` and is not vendored, so a hostile public
+/// `decimate` input could pin UB inside meshopt rather than this guard — the
+/// guard is pinned by the in-source tests instead.
 fn compact_mesh(
     original_vertices: &[Point3],
     indices: &[u32],
@@ -247,16 +260,34 @@ fn compact_mesh(
     let mut new_vertices = Vec::new();
     let mut new_indices = Vec::with_capacity(indices.len());
 
-    for &idx in indices {
-        let new_idx = if let Some(mapped) = old_to_new[idx as usize] {
-            mapped
-        } else {
-            let n = new_vertices.len() as u32;
-            new_vertices.push(original_vertices[idx as usize]);
-            old_to_new[idx as usize] = Some(n);
-            n
+    for chunk in indices.chunks(3) {
+        if chunk.len() < 3 {
+            // Trailing partial triple: skipped, never remapped.
+            continue;
+        }
+        // Same-index bounds resolution dominates every later access: the
+        // chunk is processed only when all three indices resolve through
+        // `get`, so the `old_to_new[idx as usize]` and `new_vertices.push(v)`
+        // below cannot go out of range.
+        let (Some(&v0), Some(&v1), Some(&v2)) = (
+            original_vertices.get(chunk[0] as usize),
+            original_vertices.get(chunk[1] as usize),
+            original_vertices.get(chunk[2] as usize),
+        ) else {
+            continue;
         };
-        new_indices.push(new_idx);
+        for (idx, v) in [(chunk[0], v0), (chunk[1], v1), (chunk[2], v2)] {
+            let new_idx = match old_to_new[idx as usize] {
+                Some(mapped) => mapped,
+                None => {
+                    let n = new_vertices.len() as u32;
+                    new_vertices.push(v);
+                    old_to_new[idx as usize] = Some(n);
+                    n
+                }
+            };
+            new_indices.push(new_idx);
+        }
     }
 
     (
@@ -462,5 +493,79 @@ mod tests {
         let pts = vec![(0.0f32, 0.0f32), (0.01, 0.0), (0.02, 0.0), (1.0, 0.0)];
         let result = drop_short_segments_mm(&pts, 0.05);
         assert_eq!(result, vec![(0.0f32, 0.0f32), (1.0, 0.0)]);
+    }
+
+    // ── AC-15: compact_mesh triangle-chunk guards ────────────────────────────
+
+    fn point(x: f32, y: f32, z: f32) -> Point3 {
+        Point3 { x, y, z }
+    }
+
+    /// A mid-stream chunk with one out-of-range index is skipped whole; the
+    /// valid chunks before and after it are remapped in first-seen order.
+    #[test]
+    fn compact_mesh_skips_mid_stream_out_of_range_chunk() {
+        let vertices = vec![
+            point(0.0, 0.0, 0.0),
+            point(1.0, 0.0, 0.0),
+            point(0.0, 1.0, 0.0),
+            point(1.0, 1.0, 0.0),
+        ];
+        let (compacted, _) = compact_mesh(&vertices, &[0, 1, 2, 0, 1, 99, 0, 2, 3]);
+        assert_eq!(compacted.indices, vec![0, 1, 2, 0, 2, 3]);
+        assert_eq!(compacted.vertices, vertices);
+        assert_eq!(compacted.indices.len() % 3, 0);
+        assert!(compacted
+            .indices
+            .iter()
+            .all(|&i| (i as usize) < compacted.vertices.len()));
+    }
+
+    /// An all-invalid table yields an empty output: no vertex is fabricated
+    /// and the index table stays a multiple of three.
+    #[test]
+    fn compact_mesh_all_invalid_yields_empty_output() {
+        let vertices = vec![point(0.0, 0.0, 0.0), point(1.0, 0.0, 0.0)];
+        let (compacted, _) = compact_mesh(&vertices, &[0, 1, 99, 99, 98, 97]);
+        assert!(compacted.vertices.is_empty());
+        assert!(compacted.indices.is_empty());
+    }
+
+    /// A trailing partial chunk is skipped, never remapped.
+    #[test]
+    fn compact_mesh_skips_trailing_partial_chunk() {
+        let vertices = vec![
+            point(0.0, 0.0, 0.0),
+            point(1.0, 0.0, 0.0),
+            point(0.0, 1.0, 0.0),
+        ];
+        let (compacted, _) = compact_mesh(&vertices, &[0, 1, 2, 0]);
+        assert_eq!(compacted.indices, vec![0, 1, 2]);
+        assert_eq!(compacted.indices.len() % 3, 0);
+    }
+
+    /// Valid input is byte-identical to the pre-guard per-index iteration:
+    /// first-seen remap order over the whole table, no chunk skipped.
+    #[test]
+    fn compact_mesh_valid_input_is_byte_identical() {
+        let vertices = vec![
+            point(0.0, 0.0, 0.0),
+            point(1.0, 0.0, 0.0),
+            point(0.0, 1.0, 0.0),
+            point(1.0, 1.0, 0.0),
+        ];
+        let (compacted, old_to_new) = compact_mesh(&vertices, &[2, 0, 1, 2, 3, 0]);
+        // First-seen order: 2→0, 0→1, 1→2, then 2 and 0 already mapped, 3→3.
+        assert_eq!(compacted.indices, vec![0, 1, 2, 0, 3, 1]);
+        assert_eq!(
+            compacted.vertices,
+            vec![
+                point(0.0, 1.0, 0.0),
+                point(0.0, 0.0, 0.0),
+                point(1.0, 0.0, 0.0),
+                point(1.0, 1.0, 0.0),
+            ]
+        );
+        assert_eq!(old_to_new, vec![Some(1), Some(2), Some(0), Some(3)]);
     }
 }

@@ -125,6 +125,14 @@ fn is_degenerate(v0: &Point3, v1: &Point3, v2: &Point3) -> bool {
 }
 
 /// Remove degenerate triangles from the index buffer.
+///
+/// **Malformed input is skipped, not fatal (AC-12).** A triangle whose three
+/// indices do not all resolve inside `vertices` is dropped from the kept set
+/// without incrementing `degenerate_removed` and without a `RepairWarning`:
+/// the index table is untrusted input (the STEP importer builds
+/// `IndexedTriangleSet` values directly, outside the loader's validation), and
+/// an out-of-range index is not a degenerate triangle. Every valid input is
+/// byte-identical to the pre-guard behaviour.
 fn phase1_remove_degenerates(its: &mut IndexedTriangleSet, stats: &mut RepairStats) {
     let tri_count = its.indices.len() / 3;
     let mut kept = Vec::with_capacity(its.indices.len());
@@ -134,9 +142,15 @@ fn phase1_remove_degenerates(its: &mut IndexedTriangleSet, stats: &mut RepairSta
         let i0 = its.indices[t * 3] as usize;
         let i1 = its.indices[t * 3 + 1] as usize;
         let i2 = its.indices[t * 3 + 2] as usize;
-        let v0 = &its.vertices[i0];
-        let v1 = &its.vertices[i1];
-        let v2 = &its.vertices[i2];
+        // Resolve all three indices through `get` before any dereference; a
+        // triangle with any out-of-range index is dropped from `kept` whole.
+        let (Some(v0), Some(v1), Some(v2)) = (
+            its.vertices.get(i0),
+            its.vertices.get(i1),
+            its.vertices.get(i2),
+        ) else {
+            continue;
+        };
         if is_degenerate(v0, v1, v2) {
             removed += 1;
         } else {
@@ -175,6 +189,21 @@ pub(crate) fn phase2_normalize_orientation(its: &mut IndexedTriangleSet, stats: 
         return;
     }
 
+    // Up-front index-range-only validity mask (AC-13): a triangle is a seed
+    // candidate only when all three of its indices resolve inside `vertices`.
+    // The mask is index-range-only — vertex finiteness is not checked here.
+    // It is computed once, before any mutation: `flip_triangle` only swaps two
+    // indices inside one triangle, so a triangle's validity never changes
+    // during the pass, and `vertices` is never pushed to here.
+    let vertex_count = its.vertices.len();
+    let seed_valid: Vec<bool> = (0..tri_count)
+        .map(|t| {
+            (its.indices[t * 3] as usize) < vertex_count
+                && (its.indices[t * 3 + 1] as usize) < vertex_count
+                && (its.indices[t * 3 + 2] as usize) < vertex_count
+        })
+        .collect();
+
     // Build edge→triangle adjacency.
     // For each canonical edge, store (triangle_index, directed_edge_a, directed_edge_b).
     let mut edge_to_tris: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
@@ -192,18 +221,28 @@ pub(crate) fn phase2_normalize_orientation(its: &mut IndexedTriangleSet, stats: 
 
     // Process all components.
     loop {
-        // Find the unvisited triangle with the most-negative Z centroid.
-        let seed = (0..tri_count).filter(|&t| !visited[t]).min_by(|&a, &b| {
-            let centroid_z = |t: usize| -> f32 {
-                let v0 = &its.vertices[its.indices[t * 3] as usize];
-                let v1 = &its.vertices[its.indices[t * 3 + 1] as usize];
-                let v2 = &its.vertices[its.indices[t * 3 + 2] as usize];
-                (v0.z + v1.z + v2.z) / 3.0
-            };
-            centroid_z(a)
-                .partial_cmp(&centroid_z(b))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        // Find the unvisited mask-valid triangle with the most-negative Z
+        // centroid. Invalid triangles never seed (AC-13): the filter runs
+        // before `min_by`, so the comparator below only ever runs on
+        // mask-valid triangles and its direct indexing cannot go out of
+        // range. The `centroid_z` closure and the
+        // `partial_cmp(...).unwrap_or(Ordering::Equal)` comparator are
+        // byte-identical to the pre-guard code, so the NaN-z Equal behaviour
+        // is preserved; an empty filtered iterator yields `None` and breaks
+        // the loop. Adjacency and the BFS below are unchanged.
+        let seed = (0..tri_count)
+            .filter(|&t| !visited[t] && seed_valid[t])
+            .min_by(|&a, &b| {
+                let centroid_z = |t: usize| -> f32 {
+                    let v0 = &its.vertices[its.indices[t * 3] as usize];
+                    let v1 = &its.vertices[its.indices[t * 3 + 1] as usize];
+                    let v2 = &its.vertices[its.indices[t * 3 + 2] as usize];
+                    (v0.z + v1.z + v2.z) / 3.0
+                };
+                centroid_z(a)
+                    .partial_cmp(&centroid_z(b))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
 
         let seed = match seed {
             Some(s) => s,
@@ -317,8 +356,14 @@ fn phase3_close_open_edges(its: &mut IndexedTriangleSet, stats: &mut RepairStats
         }
 
         // Fan-cap: add a centroid vertex, then connect each edge in the loop
-        // to the centroid with a triangle.
-        let centroid = compute_centroid(its, boundary_loop);
+        // to the centroid with a triangle. AC-14: a loop that is empty or
+        // references an out-of-range vertex skips the ENTIRE fan-cap — no
+        // centroid vertex, no cap triangles, no `open_edges_closed` increment
+        // — rather than subset-averaging a centroid over the valid vertices.
+        let centroid = match compute_centroid(its, boundary_loop) {
+            Some(centroid) => centroid,
+            None => continue,
+        };
         let centroid_idx = its.vertices.len() as u32;
         its.vertices.push(centroid);
 
@@ -406,20 +451,175 @@ fn chain_boundary_loops(edges: &[(u32, u32)]) -> Vec<Vec<u32>> {
 }
 
 /// Compute the centroid of a set of vertices referenced by a loop.
-fn compute_centroid(its: &IndexedTriangleSet, loop_verts: &[u32]) -> Point3 {
+///
+/// All-or-nothing (AC-14): returns `None` when the loop is empty — the
+/// zero-count guard fires before the division — or when any referenced index
+/// is out of range, where the first out-of-range index aborts the whole
+/// computation via `?`. The caller skips the ENTIRE fan-cap on `None`; a
+/// subset average over only the valid vertices is deliberately NOT computed,
+/// because it would fabricate geometry while the cap triangles still emit the
+/// raw out-of-range ids. The `Some` path is bit-identical to the pre-guard
+/// computation.
+fn compute_centroid(its: &IndexedTriangleSet, loop_verts: &[u32]) -> Option<Point3> {
+    if loop_verts.is_empty() {
+        return None;
+    }
     let n = loop_verts.len() as f32;
     let mut cx = 0.0f32;
     let mut cy = 0.0f32;
     let mut cz = 0.0f32;
     for &vi in loop_verts {
-        let v = &its.vertices[vi as usize];
+        let v = its.vertices.get(vi as usize)?;
         cx += v.x;
         cy += v.y;
         cz += v.z;
     }
-    Point3 {
+    Some(Point3 {
         x: cx / n,
         y: cy / n,
         z: cz / n,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn point(x: f32, y: f32, z: f32) -> Point3 {
+        Point3 { x, y, z }
+    }
+
+    fn set(vertices: Vec<Point3>, indices: Vec<u32>) -> IndexedTriangleSet {
+        IndexedTriangleSet { vertices, indices }
+    }
+
+    // ── AC-13: phase2_normalize_orientation seed mask ──────────────────────
+
+    /// A bomb triangle (out-of-range index) presented directly to phase 2 must
+    /// never seed: if it did, the byte-identical `centroid_z` closure would
+    /// dereference `vertices[99]` and panic. Completing without a panic, with
+    /// exactly one component seeded, pins the filter-before-`min_by` guard.
+    #[test]
+    fn phase2_invalid_triangles_never_seed() {
+        let mut its = set(
+            vec![
+                point(0.0, 0.0, 0.0),
+                point(1.0, 0.0, 0.0),
+                point(0.0, 1.0, 0.0),
+                point(1.0, 1.0, 0.0),
+            ],
+            vec![0, 1, 2, 0, 1, 99],
+        );
+        let mut stats = RepairStats::default();
+        phase2_normalize_orientation(&mut its, &mut stats);
+        assert_eq!(stats.components, 1, "only the valid triangle may seed");
+    }
+
+    /// An all-invalid table yields an empty filtered seed iterator, which
+    /// breaks the component loop with zero components and no warning.
+    #[test]
+    fn phase2_all_invalid_breaks_with_zero_components() {
+        let mut its = set(
+            vec![point(0.0, 0.0, 0.0), point(1.0, 0.0, 0.0)],
+            vec![0, 1, 99, 99, 98, 97],
+        );
+        let mut stats = RepairStats::default();
+        phase2_normalize_orientation(&mut its, &mut stats);
+        assert_eq!(stats.components, 0);
+        assert!(
+            stats.warnings.is_empty(),
+            "zero components must not warn: {:?}",
+            stats.warnings
+        );
+    }
+
+    /// The NaN-z Equal behaviour is preserved byte-identically: triangle 0's
+    /// centroid z is NaN (vertex 2), triangle 1's is finite (-100), and
+    /// `partial_cmp(NaN, -100)` is None, so the comparator returns Equal and
+    /// `min_by` keeps the first candidate — triangle 0 seeds and the BFS flips
+    /// triangle 1 over their shared same-direction edge (0,1). A comparator
+    /// that ordered NaN as greater (e.g. `total_cmp`) would seed triangle 1
+    /// and flip triangle 0 instead, changing the output indices.
+    #[test]
+    fn phase2_nan_z_equal_behavior_preserved() {
+        let mut its = set(
+            vec![
+                point(0.0, 0.0, 0.0),
+                point(1.0, 0.0, 0.0),
+                point(0.0, 1.0, f32::NAN),
+                point(1.0, 1.0, -300.0),
+            ],
+            vec![0, 1, 2, 0, 1, 3],
+        );
+        let mut stats = RepairStats::default();
+        phase2_normalize_orientation(&mut its, &mut stats);
+        assert_eq!(stats.components, 1);
+        assert_eq!(stats.faces_reoriented, 1);
+        assert_eq!(
+            its.indices,
+            vec![0, 1, 2, 0, 3, 1],
+            "triangle 0 must seed first (NaN partial_cmp is Equal, keeping the first candidate) and triangle 1 flips"
+        );
+    }
+
+    // ── AC-14: compute_centroid all-or-nothing Option ──────────────────────
+
+    #[test]
+    fn compute_centroid_returns_none_on_out_of_range_index() {
+        let its = set(
+            vec![point(0.0, 0.0, 0.0), point(2.0, 0.0, 0.0)],
+            vec![0, 1, 0],
+        );
+        assert_eq!(compute_centroid(&its, &[0, 1, 99]), None);
+    }
+
+    #[test]
+    fn compute_centroid_returns_none_on_empty_loop() {
+        let its = set(vec![point(0.0, 0.0, 0.0)], vec![0, 0, 0]);
+        assert_eq!(compute_centroid(&its, &[]), None);
+    }
+
+    /// The Some path is bit-identical to the pre-guard computation: the
+    /// centroid of (0,0,0), (2,0,0), (0,2,0) is (2/3, 2/3, 0) in f32
+    /// (0x3F2AAAAB), pinned as an independent literal bit pattern.
+    #[test]
+    fn compute_centroid_valid_loop_is_bit_identical() {
+        let its = set(
+            vec![
+                point(0.0, 0.0, 0.0),
+                point(2.0, 0.0, 0.0),
+                point(0.0, 2.0, 0.0),
+            ],
+            vec![0, 1, 2],
+        );
+        let centroid = compute_centroid(&its, &[0, 1, 2]).expect("valid loop yields Some");
+        assert_eq!(centroid.x.to_bits(), 0x3F2AAAAB);
+        assert_eq!(centroid.y.to_bits(), 0x3F2AAAAB);
+        assert_eq!(centroid.z.to_bits(), 0.0f32.to_bits());
+    }
+
+    /// The phase-3 caller skips the ENTIRE fan-cap when the centroid is None:
+    /// no centroid vertex is pushed, no cap triangles are emitted and
+    /// `open_edges_closed` does not move — a subset average would fabricate a
+    /// centroid while the cap triangles still emitted the raw out-of-range id.
+    #[test]
+    fn phase3_skips_entire_fan_cap_when_centroid_is_none() {
+        let mut its = set(
+            vec![
+                point(0.0, 0.0, 0.0),
+                point(1.0, 0.0, 0.0),
+                point(0.0, 1.0, 0.0),
+            ],
+            vec![0, 1, 99],
+        );
+        let mut stats = RepairStats::default();
+        phase3_close_open_edges(&mut its, &mut stats);
+        assert_eq!(its.vertices.len(), 3, "no centroid vertex may be pushed");
+        assert_eq!(
+            its.indices,
+            vec![0, 1, 99],
+            "no cap triangles may be emitted"
+        );
+        assert_eq!(stats.open_edges_closed, 0);
     }
 }
