@@ -1,6 +1,6 @@
 ---
 packet: rust-audit-remediation_08_numeric-and-allocator-hardening
-status: draft
+status: implemented
 ---
 
 # Numeric and allocator hardening on SDK- and host-reachable paths
