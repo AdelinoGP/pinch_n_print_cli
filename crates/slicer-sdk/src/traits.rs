@@ -1080,34 +1080,38 @@ pub enum MergeOp {
     },
 }
 
-/// Chronological resolve of a recorded (pre-insert) layer address.
+/// Chronological resolve of a recorded (pre-insert) layer address by identity.
 ///
-/// A guest records `layer`/`idx` fields against the layer view it was handed,
-/// so a recorded index addresses the row it named before any synthetic insert.
-/// Each `InsertSynthLayer` shifts the rows at and after its insertion position
-/// up by one, so `resolve` folds the recorded insert positions in chronological
-/// order: an insert at position `p` moves a target currently at `cur` up by one
-/// exactly when `p <= cur`. This is a fold, not a count of the positions at or
-/// below `recorded` — the count form double-counts as soon as two inserts
-/// precede one recorded index, because a later insert shifts the earlier
-/// insert's row too.
+/// A guest records `layer`/`idx` fields as `global_layer_index` identities
+/// against the layer view it was handed, so a recorded index addresses the row
+/// it named before any synthetic insert. Each `InsertSynthLayer` shifts the
+/// rows after its predecessor up by one, so `resolve` folds the recorded
+/// predecessor identities in chronological order: an insert after predecessor
+/// identity `p` moves a target currently at identity `cur` up by one exactly
+/// when `cur > p`. This is a fold, not a count — the count form double-counts
+/// as soon as two inserts precede one recorded identity, because a later
+/// insert shifts the earlier insert's row too. Storing identities rather than
+/// vec positions is what makes gapped and shared-index streams resolve
+/// correctly: position and identity coincide only on dense streams.
 #[derive(Debug, Default)]
 pub(crate) struct RecordedLayerAddress {
-    /// Insertion positions of the synthetic rows applied so far, in order.
+    /// Predecessor `global_layer_index` identities of the synthetic rows
+    /// applied so far, in order.
     inserted: Vec<u32>,
 }
 
 impl RecordedLayerAddress {
-    /// Record that a synthetic row was inserted at `position`.
-    pub(crate) fn note_insert(&mut self, position: u32) {
-        self.inserted.push(position);
+    /// Record that a synthetic row was inserted after the row with
+    /// `global_layer_index == predecessor_identity`.
+    pub(crate) fn note_insert(&mut self, predecessor_identity: u32) {
+        self.inserted.push(predecessor_identity);
     }
 
-    /// Resolve a recorded pre-insert address to the row's current index.
+    /// Resolve a recorded pre-insert identity to the row's current identity.
     pub(crate) fn resolve(&self, recorded: u32) -> u32 {
         let mut cur = recorded;
         for &p in &self.inserted {
-            if p <= cur {
+            if cur > p {
                 cur += 1;
             }
         }
@@ -1239,6 +1243,12 @@ pub enum FinalizationApplyError {
         /// The index that cannot be incremented.
         global_layer_index: u32,
     },
+    /// The row at the insert position already shares its predecessor's
+    /// `global_layer_index` (AC-17 shared-pair guard).
+    SharedPairCollision {
+        /// The shared `global_layer_index` value.
+        global_layer_index: u32,
+    },
     /// An op targeted a layer index that does not exist; `op` carries which
     /// arm's spelling the message uses.
     LayerNotFound {
@@ -1330,6 +1340,13 @@ impl std::fmt::Display for FinalizationApplyError {
                 f,
                 "insert_synthetic_layer: layer row global_layer_index {global_layer_index} \
                  would overflow u32 when shifted for an insert"
+            ),
+            Self::SharedPairCollision {
+                global_layer_index,
+            } => write!(
+                f,
+                "insert_synthetic_layer: row at insert position already shares \
+                 global_layer_index {global_layer_index} with its predecessor"
             ),
             Self::LayerNotFound { layer, op } => write!(f, "{op}: layer {layer} not found"),
             Self::PositionOutOfBounds {
@@ -2079,22 +2096,36 @@ impl FinalizationOutputBuilder {
                     // Layer not found → no-op (matches ModifyEntity layer-not-found skip).
                 }
                 MergeOp::InsertSynthLayer { idx, data } => {
-                    // A recorded idx is a pre-insert address: resolve it through
-                    // the inserts applied so far before touching the vec.
-                    let resolved = addr.resolve(idx) as usize;
-                    // Validate bounds against the RESOLVED position, not the
-                    // recorded idx: the vec grows on each insert while a recorded
-                    // index does not, so testing the recorded idx against the
-                    // current len would let a stale address reach layers.insert
-                    // out of bounds.
-                    if resolved >= layers.len() {
+                    // AC-16: a recorded idx is a pre-insert predecessor
+                    // identity. Resolve it through the inserts applied so far,
+                    // then find the row's current position by identity lookup.
+                    let resolved_identity = addr.resolve(idx);
+                    let Some(predecessor_pos) = layers
+                        .iter()
+                        .position(|l| l.global_layer_index == resolved_identity)
+                    else {
+                        // Unknown identity: fail closed with no mutation.
+                        // AC-N1: the message still names the recorded idx and
+                        // the layer count, preserving the 'synthetic' wording.
                         return Err(FinalizationApplyError::SyntheticLayerOutOfBounds {
                             index: idx,
                             layer_count: layers.len() as u32,
                         });
+                    };
+                    // The insertion index in the outer vec (post-insert) is
+                    // the predecessor's current position + 1.
+                    let insert_pos = predecessor_pos + 1;
+                    // AC-17 shared-pair guard: reject before mutation when the
+                    // row at the insert position already shares its
+                    // predecessor's global_layer_index (the [0, 1, 1] shape).
+                    if insert_pos < layers.len()
+                        && layers[insert_pos].global_layer_index
+                            == layers[insert_pos - 1].global_layer_index
+                    {
+                        return Err(FinalizationApplyError::SharedPairCollision {
+                            global_layer_index: layers[insert_pos].global_layer_index,
+                        });
                     }
-                    // The insertion index in the outer vec (post-insert) is resolved + 1.
-                    let insert_pos = resolved + 1;
                     // Renumber every subsequent row (and each entity region_key on
                     // it) BEFORE inserting: the shift takes a slice of pre-insert
                     // rows, and the returned index is stamped on the new row.
@@ -2147,7 +2178,7 @@ impl FinalizationOutputBuilder {
                         ..Default::default()
                     };
                     layers.insert(insert_pos, new_layer);
-                    addr.note_insert(insert_pos as u32);
+                    addr.note_insert(resolved_identity);
                 }
 
                 MergeOp::InsertEntityAt {
@@ -2296,11 +2327,13 @@ impl FinalizationOutputBuilder {
 
         // Merge guest-emitted annotations into target layers.
         for (layer_index, annotation) in &self.annotations {
+            // AC-16: a recorded layer index is a pre-insert identity.
+            let resolved_identity = addr.resolve(*layer_index);
             let layer = layers
                 .iter_mut()
-                .find(|l| l.global_layer_index == *layer_index)
+                .find(|l| l.global_layer_index == resolved_identity)
                 .ok_or(FinalizationApplyError::AnnotationUnknownLayer {
-                    layer_index: *layer_index,
+                    layer_index: resolved_identity,
                 })?;
             layer.annotations.push(annotation.clone());
         }
