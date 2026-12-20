@@ -156,3 +156,65 @@ Fixture discipline for new struct literals: `LayerCollectionIR` and `SlicedRegio
 - Surface: `docs/02_ir_schemas.md` §IR 6, §IR 9b (`points_with_wall_counts`), and §IR 10 (`EntitySpeedProfile::validate_for`), plus `docs/05_module_sdk.md` §`SetPointSpeedFactors` (`EntitySpeedProfile::validate_for`), per the packet's Docs impact; no other docs.
 - Verify: every line of the packet's Verification section, in order, ending with `cargo xtask test --summary --workspace` dispatched to a sub-agent with a pass/fail return.
 - Done when: every gate is green, `cargo xtask check-literals` and `cargo xtask check-test-quality` report enforce-mode success, and AC-N6 and AC-N7's shape assertions hold against the final diff.
+
+## Step 15: Add the `finalization_drain` host helper (AC-12, AC-15, AC-18)
+
+- Objective: one private host-side helper that appends legacy `insert_synthetic_layer(z, paths)` entries after `apply_to`, with collision-free entity IDs and an order-lock guard.
+- Surface:
+  - New `crates/slicer-wasm-host/src/finalization_drain.rs`, declared `pub(crate) mod finalization_drain;` in `crates/slicer-wasm-host/src/lib.rs`:
+    - `pub(crate) enum FinalizationDrainError { Overflow { global_layer_index: u32 }, IdExhausted, OrderLockPresent }` with `Display` and `std::error::Error`.
+    - `pub(crate) fn append_legacy_synthetic_layers(layers: &mut Vec<LayerCollectionIR>, synthetic: &[(f32, Vec<ExtrusionPath3D>)], max_entity_id: u64) -> Result<u32, FinalizationDrainError>`:
+      - Empty `synthetic` → `Ok(0)`, `layers` untouched.
+      - AC-18 guard first: if any path in any entry has `order_lock.is_some()`, return `Err(OrderLockPresent)` before any mutation.
+      - For each `(z, paths)` entry in order: compute `insert_pos = layers.len()`, call `slicer_ir::layer_index::renumber_rows_for_insert(layers.as_mut_slice(), insert_pos)` (at `insert_pos == len` this shifts no existing row and returns `last.global_layer_index + 1` with checked overflow → `Err(Overflow)`), build the new `LayerCollectionIR` with entity IDs allocated from `max_entity_id + 1` sequential in `topo_order` (checked `u64` addition → `Err(IdExhausted)` before any row is appended), `layers.push(new_layer)`, and update the running max.
+      - Returns the number of appended rows.
+    - `#[cfg(test)] mod tests` with unit `legs_agree` tests covering: empty, single append, multiple appends, dense rows, ADR-0059 shared-index rows, gapped rows, overflow (last index `u32::MAX`), ID exhaustion, and the order-lock guard.
+  - `crates/slicer-wasm-host/src/lib.rs`: add `pub(crate) mod finalization_drain;`.
+- New contract: the helper signature and error enum above; host-only, no WIT or schema change.
+- Verify: `cargo test -p slicer-wasm-host --lib -- finalization_drain 2>&1 | tee target/test-output.log | tail -5`
+- Done when: AC-12, AC-15 and AC-18's helper halves pass and `cargo check -p slicer-wasm-host --all-targets` is clean.
+
+## Step 16: Wire both transport legs through the drain helper (AC-13)
+
+- Objective: WASM dispatch and native marshal both extract the legacy synthetic layers before `apply_to` consumes the builder, then drain them after, with identical error normalization.
+- Surface:
+  - `crates/slicer-wasm-host/src/dispatch.rs` `dispatch_finalization_call`: before `apply_to` consumes the builder, extract `let legacy_synthetic = builder.synthetic_layers().to_vec();` and `let max_entity_id = <collection-wide max across layers>;`. After `apply_to` returns `Ok`, call `finalization_drain::append_legacy_synthetic_layers(layers, &legacy_synthetic, max_entity_id)`. On drain error, return an identical normalized `FatalModule` message and leave the caller's `layers` unchanged.
+  - `crates/slicer-wasm-host/src/marshal/native.rs` `commit_native_finalization_response`: same extraction before `apply_to`, same drain call after, same normalized error. The native leg already clones into `candidate` before `apply_to`; the drain operates on `candidate` and only assigns `*layers = candidate` on full success.
+- Verify: `cargo test -p slicer-wasm-host --lib -- finalization_drain 2>&1 | tee target/test-output.log | tail -5`
+- Done when: AC-13 passes and both legs produce identical normalized errors on every drain failure mode.
+
+## Step 17: Add the both-transport parity contract test (AC-14)
+
+- Objective: prove native and WASM legs produce byte-identical results across the full matrix.
+- Surface:
+  - New `crates/slicer-wasm-host/tests/contract/finalization_legacy_drain_parity_tdd.rs`, registered in `crates/slicer-wasm-host/tests/contract/main.rs`.
+  - Drives the unedited `sdk-finalization-guest` (`crates/slicer-wasm-host/test-guests/sdk-finalization-guest`) through the existing both-transport harness across: dense rows, ADR-0059 shared-index rows, gapped rows, composed recorded-insert + legacy-append, empty synthetic list, multiple appends, and overflow.
+  - For each case, compares the two legs' resulting `Vec<LayerCollectionIR>` field-by-field, or their error messages for equality.
+- Verify: `cargo test -p slicer-wasm-host --test contract -- finalization_legacy_drain_parity 2>&1 | tee target/test-output.log | tail -5`
+- Done when: AC-14 passes.
+
+## Step 18: Fix `RecordedLayerAddress` to resolve by predecessor identity (AC-16)
+
+- Objective: resolve recorded ops by `global_layer_index` identity, not by vec position, so gapped and shared-index streams resolve correctly.
+- Surface:
+  - `crates/slicer-sdk/src/traits.rs` `RecordedLayerAddress`: store predecessor `global_layer_index` identities (not vec positions). `note_insert` records the predecessor's `global_layer_index`; `resolve` folds chronologically with strict `cur > predecessor → cur + 1`.
+  - `MergeOp::InsertSynthLayer` arm: resolve `idx` as a pre-insert predecessor identity, find the row's current position by identity lookup (`layers.iter().position(|l| l.global_layer_index == resolved_identity)`), derive `insert_pos = position + 1`, and note the predecessor identity.
+  - `ModifyEntity`, `SortLayer`, `InsertEntityAt`, `SetEntityOrder`, and the annotations loop: resolve before identity lookup. Unknown identities fail closed with no mutation; position-style recordings on gapped streams error.
+  - AC-17 shared-pair guard: in the `InsertSynthLayer` arm, reject before mutation when `rows[insert_pos].global_layer_index == rows[insert_pos - 1].global_layer_index` (the `[0, 1, 1]` shape), with a typed error and no row shifted.
+  - `crates/slicer-sdk/tests/finalization_builder_tdd.rs`: add gapped/shared tests for every op and the annotations loop; existing dense AC-1/2/3/AC-N1 tests remain compatible.
+- Verify: `cargo test -p slicer-sdk --test finalization_builder_tdd 2>&1 | tee target/test-output.log | tail -5`
+- Done when: AC-16 and AC-17 pass and all existing `finalization_builder_tdd` tests remain green.
+
+## Step 19: Rebuild guests and re-check freshness
+
+- Objective: the `slicer-sdk` and `slicer-wasm-host` sources changed in Steps 15–18, so artifacts must be rebuilt before host-integration tests are trusted.
+- Surface: none — `cargo xtask build-guests`.
+- Verify: `cargo xtask build-guests 2>&1 | tee target/test-output.log | tail -20` then `cargo xtask build-guests --check; echo "exit=$?"`.
+- Done when: the check prints `exit=0`.
+
+## Step 20: Close the gates (expanded)
+
+- Objective: the full verification list passes end to end, including AC-12..AC-18.
+- Surface: none beyond Step 14's docs.
+- Verify: every line of the packet's Verification section, in order, ending with `cargo xtask test --summary --workspace`.
+- Done when: every gate is green, including the AC-12..AC-18 targeted commands.
