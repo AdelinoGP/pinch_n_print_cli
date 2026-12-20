@@ -1334,16 +1334,12 @@ impl std::fmt::Display for FinalizationApplyError {
                 "insert_synthetic_layer: synthetic layer insert idx {index} out of bounds \
                  (layers.len() = {layer_count})"
             ),
-            Self::LayerRowIndexOverflow {
-                global_layer_index,
-            } => write!(
+            Self::LayerRowIndexOverflow { global_layer_index } => write!(
                 f,
                 "insert_synthetic_layer: layer row global_layer_index {global_layer_index} \
                  would overflow u32 when shifted for an insert"
             ),
-            Self::SharedPairCollision {
-                global_layer_index,
-            } => write!(
+            Self::SharedPairCollision { global_layer_index } => write!(
                 f,
                 "insert_synthetic_layer: row at insert position already shares \
                  global_layer_index {global_layer_index} with its predecessor"
@@ -2136,9 +2132,7 @@ impl FinalizationOutputBuilder {
                     .map_err(|e| match e {
                         slicer_ir::layer_index::LayerRowIndexError::Overflow {
                             global_layer_index,
-                        } => FinalizationApplyError::LayerRowIndexOverflow {
-                            global_layer_index,
-                        },
+                        } => FinalizationApplyError::LayerRowIndexOverflow { global_layer_index },
                     })?;
                     // Compute global max entity_id across all existing layers so that
                     // synth-layer IDs don't collide with any neighbor.

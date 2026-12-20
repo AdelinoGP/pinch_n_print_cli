@@ -7,9 +7,7 @@
 //! allocated above the caller-supplied collection-wide max. Host-only: no WIT
 //! or schema change.
 
-use slicer_ir::{
-    ExtrusionPath3D, LayerCollectionIR, PrintEntity, RegionKey,
-};
+use slicer_ir::{ExtrusionPath3D, LayerCollectionIR, PrintEntity, RegionKey};
 
 /// A failure of [`append_legacy_synthetic_layers`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,9 +86,9 @@ pub(crate) fn append_legacy_synthetic_layers(
         let global_layer_index =
             slicer_ir::layer_index::renumber_rows_for_insert(layers.as_mut_slice(), insert_pos)
                 .map_err(|e| match e {
-                    slicer_ir::layer_index::LayerRowIndexError::Overflow {
-                        global_layer_index,
-                    } => FinalizationDrainError::Overflow { global_layer_index },
+                    slicer_ir::layer_index::LayerRowIndexError::Overflow { global_layer_index } => {
+                        FinalizationDrainError::Overflow { global_layer_index }
+                    }
                 })?;
 
         // Pre-validate the ID range before building any entity.
@@ -139,6 +137,7 @@ mod tests {
     use slicer_ir::{ExtrusionRole, Point3WithWidth};
 
     fn make_path(role: ExtrusionRole) -> ExtrusionPath3D {
+        // exhaustive: test fixture sets every field explicitly
         ExtrusionPath3D {
             points: vec![Point3WithWidth {
                 x: 0.0,
