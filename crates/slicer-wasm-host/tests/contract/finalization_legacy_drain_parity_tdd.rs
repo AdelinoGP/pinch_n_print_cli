@@ -238,7 +238,7 @@ fn legs_agree_adr0059_shared_index_rows_with_legacy_append() {
         make_layer(0, 0.1),
         make_layer(1, 0.2),
         make_layer(2, 0.3),
-        make_layer(2, 0.35),
+        make_layer_with_entity_id(2, 0.35, 4),
     ];
     let result = assert_legs_agree("adr0059-shared", input, 2);
     // Existing shared pair untouched; append at last + 1 = 3.
