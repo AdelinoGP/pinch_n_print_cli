@@ -743,6 +743,51 @@ fn synthetic_insert_preserves_intentional_anchored_index_sharing() {
     assert_eq!(layers[0].global_layer_index, 0);
 }
 
+#[test]
+fn shared_pair_insert_collision_is_rejected_before_mutation() {
+    use slicer_sdk::traits::FinalizationApplyError;
+
+    let original = vec![
+        make_layer(
+            0,
+            0.1,
+            vec![make_entity_on_layer(1, ExtrusionRole::OuterWall, 0)],
+        ),
+        make_layer(
+            1,
+            0.2,
+            vec![make_entity_on_layer(2, ExtrusionRole::OuterWall, 1)],
+        ),
+        make_layer(
+            1,
+            0.3,
+            vec![make_entity_on_layer(3, ExtrusionRole::OuterWall, 1)],
+        ),
+    ];
+    let mut layers = original.clone();
+    let mut builder = FinalizationOutputBuilder::new();
+    builder
+        .insert_synthetic_layer_after(
+            1,
+            SyntheticLayerData {
+                z: 0.25,
+                paths: vec![make_path(ExtrusionRole::Ironing)],
+            },
+        )
+        .expect("record synth insert");
+
+    let error = builder
+        .apply_to(&mut layers)
+        .expect_err("an insert-boundary shared pair must reject");
+    assert_eq!(
+        error,
+        FinalizationApplyError::SharedPairCollision {
+            global_layer_index: 1,
+        }
+    );
+    assert_eq!(layers, original, "rejection must not shift or insert a row");
+}
+
 // =============================================================================
 // AC-8: legacy_push_preserves_prepend (Skirt sorts first due to priority 0)
 // =============================================================================

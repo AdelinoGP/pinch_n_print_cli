@@ -2111,20 +2111,10 @@ impl FinalizationOutputBuilder {
                     // The insertion index in the outer vec (post-insert) is
                     // the predecessor's current position + 1.
                     let insert_pos = predecessor_pos + 1;
-                    // AC-17 shared-pair guard: reject before mutation when the
-                    // row at the insert position already shares its
-                    // predecessor's global_layer_index (the [0, 1, 1] shape).
-                    if insert_pos < layers.len()
-                        && layers[insert_pos].global_layer_index
-                            == layers[insert_pos - 1].global_layer_index
-                    {
-                        return Err(FinalizationApplyError::SharedPairCollision {
-                            global_layer_index: layers[insert_pos].global_layer_index,
-                        });
-                    }
                     // Renumber every subsequent row (and each entity region_key on
                     // it) BEFORE inserting: the shift takes a slice of pre-insert
-                    // rows, and the returned index is stamped on the new row.
+                    // rows, and the returned index is stamped on the new row. The
+                    // helper owns AC-17's shared-pair rejection before any write.
                     let global_layer_index = slicer_ir::layer_index::renumber_rows_for_insert(
                         layers.as_mut_slice(),
                         insert_pos,
@@ -2133,6 +2123,9 @@ impl FinalizationOutputBuilder {
                         slicer_ir::layer_index::LayerRowIndexError::Overflow {
                             global_layer_index,
                         } => FinalizationApplyError::LayerRowIndexOverflow { global_layer_index },
+                        slicer_ir::layer_index::LayerRowIndexError::SharedPairCollision {
+                            global_layer_index,
+                        } => FinalizationApplyError::SharedPairCollision { global_layer_index },
                     })?;
                     // Compute global max entity_id across all existing layers so that
                     // synth-layer IDs don't collide with any neighbor.

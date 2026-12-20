@@ -11,6 +11,8 @@
 //!     `factors` / point-count length rule under the same convention.
 //!   - AC-N2: `layer_index::renumber_rows_for_insert` owns the synthetic-insert
 //!     shift (row indices and entity `region_key`s) and refuses to wrap `u32`.
+//!   - AC-17: the same shift rejects an insert-boundary shared pair atomically
+//!     while preserving intentional sharing away from that boundary.
 //!   - AC-6 (slicer-ir half): `SliceIR::{find_region, find_region_mut}` and
 //!     `SlicedRegion::{source_key, matches_source_key}` own the full-source
 //!     (object_id, region_id, ordered variant_chain) region identity.
@@ -219,6 +221,41 @@ fn renumber_rows_for_insert_rejects_u32_max() {
             .map(|row| row.ordered_entities[0].region_key.global_layer_index)
             .collect::<Vec<_>>(),
         vec![0, 2, 3]
+    );
+}
+
+#[test]
+fn shared_pair_insert_collision_is_rejected_before_mutation() {
+    let mut rows = vec![
+        row_with_entity(0, 0),
+        row_with_entity(1, 1),
+        row_with_entity(1, 1),
+    ];
+    let before = rows.clone();
+
+    assert_eq!(
+        renumber_rows_for_insert(&mut rows, 2),
+        Err(LayerRowIndexError::SharedPairCollision {
+            global_layer_index: 1,
+        })
+    );
+    assert_eq!(rows, before, "rejection must be atomic");
+
+    // The same intentional pair is valid away from the insert boundary: the
+    // shift preserves ADR-0059 sharing instead of rejecting every repeated index.
+    let mut anchored = vec![
+        row_with_entity(0, 0),
+        row_with_entity(1, 1),
+        row_with_entity(2, 2),
+        row_with_entity(2, 2),
+    ];
+    assert_eq!(renumber_rows_for_insert(&mut anchored, 2), Ok(2));
+    assert_eq!(
+        anchored
+            .iter()
+            .map(|row| row.global_layer_index)
+            .collect::<Vec<_>>(),
+        vec![0, 1, 3, 3]
     );
 }
 

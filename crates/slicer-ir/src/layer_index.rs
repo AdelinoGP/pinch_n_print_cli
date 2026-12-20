@@ -8,13 +8,19 @@
 
 use crate::slice_ir::{LayerCollectionIR, SliceIR};
 
-/// A layer-row index operation cannot complete without wrapping `u32`.
+/// A layer-row index operation cannot complete safely.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LayerRowIndexError {
     /// Shifting `global_layer_index` by one would overflow `u32`.
     #[error("layer row global_layer_index {global_layer_index} would overflow u32 when shifted for an insert")]
     Overflow {
         /// The index that cannot be incremented.
+        global_layer_index: u32,
+    },
+    /// The row at the insert position already shares its predecessor's index.
+    #[error("layer row global_layer_index {global_layer_index} at the insert position already shares its predecessor's index")]
+    SharedPairCollision {
+        /// The shared index.
         global_layer_index: u32,
     },
 }
@@ -46,6 +52,9 @@ pub fn find_slice_mut(slices: &mut [SliceIR], global_layer_index: u32) -> Option
 ///
 /// `insert_pos == 0` and `insert_pos > rows.len()` are the caller's error to
 /// prevent: an insert-after-index position is always in `1..=rows.len()`.
+/// A row at `insert_pos` that already shares its predecessor's index returns
+/// [`LayerRowIndexError::SharedPairCollision`] before anything is written;
+/// shifting that pair would collide with the inserted row.
 pub fn renumber_rows_for_insert(
     rows: &mut [LayerCollectionIR],
     insert_pos: usize,
@@ -54,6 +63,15 @@ pub fn renumber_rows_for_insert(
         insert_pos >= 1 && insert_pos <= rows.len(),
         "insert_pos must be within 1..=rows.len() (caller contract)"
     );
+
+    if insert_pos > 0
+        && insert_pos < rows.len()
+        && rows[insert_pos].global_layer_index == rows[insert_pos - 1].global_layer_index
+    {
+        return Err(LayerRowIndexError::SharedPairCollision {
+            global_layer_index: rows[insert_pos].global_layer_index,
+        });
+    }
 
     // Pre-validate every index the shift will touch before writing anything.
     for row in &rows[insert_pos..] {

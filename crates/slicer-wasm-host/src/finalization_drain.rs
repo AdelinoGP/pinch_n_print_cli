@@ -4,8 +4,9 @@
 //! `FinalizationOutputBuilder.synthetic_layers`, which `apply_to` does not
 //! consume. This module appends those entries after `apply_to` returns, at
 //! `insert_pos == layers.len()` (so no existing row shifts), with entity IDs
-//! allocated above the caller-supplied collection-wide max. Host-only: no WIT
-//! or schema change.
+//! allocated above the caller-supplied collection-wide max. An empty collection
+//! starts at index `0`; a nonempty one appends at `last.global_layer_index + 1`.
+//! Host-only: no WIT or schema change.
 
 use slicer_ir::{ExtrusionPath3D, LayerCollectionIR, PrintEntity, RegionKey};
 
@@ -15,6 +16,11 @@ pub(crate) enum FinalizationDrainError {
     /// Shifting the last row's `global_layer_index` by one would overflow `u32`.
     Overflow {
         /// The index that cannot be incremented.
+        global_layer_index: u32,
+    },
+    /// The shift helper defensively rejected a shared-pair insert collision.
+    SharedPairCollision {
+        /// The shared index.
         global_layer_index: u32,
     },
     /// The entity-ID space is exhausted; no row was appended.
@@ -33,6 +39,10 @@ impl std::fmt::Display for FinalizationDrainError {
                 f,
                 "layer row global_layer_index {global_layer_index} would overflow u32 when shifted for a legacy append"
             ),
+            Self::SharedPairCollision { global_layer_index } => write!(
+                f,
+                "legacy synthetic-layer append rejected shared global_layer_index {global_layer_index} at the insert position"
+            ),
             Self::IdExhausted => {
                 write!(f, "entity id space exhausted during legacy synthetic-layer append")
             }
@@ -48,12 +58,13 @@ impl std::error::Error for FinalizationDrainError {}
 
 /// Append legacy `insert_synthetic_layer(z, paths)` entries after `apply_to`.
 ///
-/// Each entry is appended at `insert_pos == layers.len()`, so
-/// `slicer_ir::layer_index::renumber_rows_for_insert` shifts no existing row
-/// and returns `last.global_layer_index + 1` (checked overflow). Entity IDs
-/// allocate above `max_entity_id`, sequential in `topo_order` within each
-/// appended row, with checked `u64` addition. Returns the number of appended
-/// rows. On any error, `layers` is left unchanged.
+/// Each entry is appended at `insert_pos == layers.len()`. An empty collection
+/// starts at index `0`; otherwise `slicer_ir::layer_index::renumber_rows_for_insert`
+/// shifts no existing row and returns `last.global_layer_index + 1` (checked
+/// overflow). Entity IDs allocate above `max_entity_id`, sequential in
+/// `topo_order` within each appended row, with checked `u64` addition. Returns
+/// the number of appended rows. An error leaves the current row unappended;
+/// transport legs use a candidate clone so their caller's layers stay unchanged.
 ///
 /// AC-18 guard: if any appended path has `order_lock.is_some()`, returns
 /// `Err(OrderLockPresent)` before any mutation, because post-`apply_to`
@@ -80,16 +91,24 @@ pub(crate) fn append_legacy_synthetic_layers(
     let mut appended: u32 = 0;
 
     for (z, paths) in synthetic {
-        let insert_pos = layers.len();
-        // At insert_pos == len, renumber_rows_for_insert shifts no existing
-        // row and returns last.global_layer_index + 1 (checked overflow).
-        let global_layer_index =
+        let global_layer_index = if layers.is_empty() {
+            // Preserve the legacy drain's first-row identity; the insert-after
+            // helper deliberately requires a predecessor and cannot be called at 0.
+            0
+        } else {
+            let insert_pos = layers.len();
+            // At insert_pos == len, the helper shifts no existing row and
+            // returns last.global_layer_index + 1 (checked overflow).
             slicer_ir::layer_index::renumber_rows_for_insert(layers.as_mut_slice(), insert_pos)
                 .map_err(|e| match e {
                     slicer_ir::layer_index::LayerRowIndexError::Overflow { global_layer_index } => {
                         FinalizationDrainError::Overflow { global_layer_index }
                     }
-                })?;
+                    slicer_ir::layer_index::LayerRowIndexError::SharedPairCollision {
+                        global_layer_index,
+                    } => FinalizationDrainError::SharedPairCollision { global_layer_index },
+                })?
+        };
 
         // Pre-validate the ID range before building any entity.
         let path_count = paths.len() as u64;
@@ -184,6 +203,24 @@ mod tests {
         // Appended row takes last + 1.
         assert_eq!(layers[2].global_layer_index, 2);
         assert!((layers[2].z - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn first_append_into_empty_layers_starts_at_zero() {
+        let mut layers = Vec::new();
+        let synthetic = vec![(7.5, vec![make_path(ExtrusionRole::Ironing)])];
+
+        let result = append_legacy_synthetic_layers(&mut layers, &synthetic, 0);
+
+        assert_eq!(result, Ok(1));
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0].global_layer_index, 0);
+        assert_eq!(layers[0].ordered_entities.len(), 1);
+        assert_eq!(
+            layers[0].ordered_entities[0].region_key.global_layer_index,
+            0
+        );
+        assert!((layers[0].z - 7.5).abs() < 1e-6);
     }
 
     #[test]

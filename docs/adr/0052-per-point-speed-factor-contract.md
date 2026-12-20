@@ -372,18 +372,22 @@ index sharing remain covered.
 
 A shared-pair insert collision — the row at the insert position already
 sharing its predecessor's `global_layer_index` (the `[0, 1, 1]` shape) — is
-rejected before mutation with a typed `SharedPairCollision` error (AC-17):
-atomic, no row shifted, vec length unchanged.
+rejected before mutation: `renumber_rows_for_insert` returns
+`LayerRowIndexError::SharedPairCollision` and the SDK maps it to
+`FinalizationApplyError::SharedPairCollision` (AC-17). Atomic, no row shifted,
+vec length unchanged; intentional sharing away from the boundary remains valid.
 
 The legacy `insert_synthetic_layer(z, paths)` builder surface stores entries
 on `FinalizationOutputBuilder.synthetic_layers`, which `apply_to` does not
 consume. A host-only `pub(crate)` helper
 `finalization_drain::append_legacy_synthetic_layers`
 (`crates/slicer-wasm-host/src/finalization_drain.rs`) drains those entries
-incrementally after `apply_to` returns `Ok`: empty input is a no-op; each entry
-is appended at `insert_pos == layers.len()` via
-`slicer_ir::layer_index::renumber_rows_for_insert` (no existing row shifts,
-`last.global_layer_index + 1`, checked overflow); entity IDs allocate above
+incrementally after `apply_to` returns `Ok`: empty synthetic input is a no-op;
+an empty layer collection starts at index `0` without calling the insert-after
+helper, while each entry appended to a nonempty collection uses
+`insert_pos == layers.len()` via `slicer_ir::layer_index::renumber_rows_for_insert`
+(no existing row shifts, `last.global_layer_index + 1`, checked overflow);
+entity IDs allocate above
 the collection-wide max, sequential in `topo_order`, with checked `u64`
 exhaustion and disjoint ranges across appends (AC-12, AC-15). Legacy appends
 carrying an `order_lock` path are rejected (`OrderLockPresent`) because

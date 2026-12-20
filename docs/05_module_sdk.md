@@ -2342,8 +2342,9 @@ closed with no mutation. Intentional index sharing between an anchored solo
 off-grid row and its upper `Model` row (ADR-0059) is preserved by the shift
 (`[0, 1, 2, 2]` becomes `[0, 1, 2, 3, 3]`). A shared-pair insert collision —
 the row at the insert position already sharing its predecessor's
-`global_layer_index` (the `[0, 1, 1]` shape) — is rejected before mutation
-with a typed `SharedPairCollision` error (AC-17).
+`global_layer_index` (the `[0, 1, 1]` shape) — is rejected before mutation:
+`renumber_rows_for_insert` returns `LayerRowIndexError::SharedPairCollision`
+and the SDK maps it to `FinalizationApplyError::SharedPairCollision` (AC-17).
 
 ### `insert_synthetic_layer` (legacy WIT method)
 
@@ -2363,8 +2364,10 @@ consume. A host-only `pub(crate)` helper
 (`crates/slicer-wasm-host/src/finalization_drain.rs`) drains those entries
 incrementally after `apply_to` returns `Ok`:
 
-- Empty input is a no-op (`Ok(0)`, layers untouched).
-- Each entry is appended at `insert_pos == layers.len()` via
+- Empty synthetic input is a no-op (`Ok(0)`, layers untouched).
+- An empty layer collection starts at index `0` without calling the
+  insert-after helper. Each entry appended to a nonempty collection uses
+  `insert_pos == layers.len()` via
   `slicer_ir::layer_index::renumber_rows_for_insert`, which shifts no existing
   row and returns `last.global_layer_index + 1` with checked overflow.
 - Entity IDs allocate above the collection-wide max (computed across all rows

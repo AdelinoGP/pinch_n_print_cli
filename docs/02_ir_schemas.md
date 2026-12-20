@@ -2235,9 +2235,11 @@ index sharing remain covered.
 
 **Shared-pair insert collisions are rejected before mutation (AC-17):** when
 the row at the insert position already shares its predecessor's
-`global_layer_index` (the `[0, 1, 1]` shape), the insert is rejected with a
-typed `SharedPairCollision` error before any row is shifted or inserted —
-atomic: no row's index changes and the vec length is unchanged.
+`global_layer_index` (the `[0, 1, 1]` shape), `renumber_rows_for_insert`
+returns `LayerRowIndexError::SharedPairCollision` before any write and the SDK
+maps it to `FinalizationApplyError::SharedPairCollision` — atomic: no row's
+index changes and the vec length is unchanged. Intentional sharing away from
+the insert boundary remains valid.
 
 **Legacy synthetic-layer drain (AC-12..AC-15, AC-18):** the legacy
 `insert_synthetic_layer(z, paths)` builder surface stores entries on
@@ -2245,10 +2247,12 @@ atomic: no row's index changes and the vec length is unchanged.
 consume. A host-only `pub(crate)` helper
 `finalization_drain::append_legacy_synthetic_layers`
 (`crates/slicer-wasm-host/src/finalization_drain.rs`) drains those entries
-incrementally after `apply_to` returns `Ok`. Empty input is a no-op
-(`Ok(0)`, layers untouched). Each entry is appended at
-`insert_pos == layers.len()` via `renumber_rows_for_insert`, which shifts no
-existing row and returns `last.global_layer_index + 1` with checked overflow.
+incrementally after `apply_to` returns `Ok`. Empty synthetic input is a no-op
+(`Ok(0)`, layers untouched). An empty layer collection starts at index `0`
+without calling the insert-after helper; each entry appended to a nonempty
+collection uses `insert_pos == layers.len()` via `renumber_rows_for_insert`,
+which shifts no existing row and returns `last.global_layer_index + 1` with
+checked overflow.
 Entity IDs allocate above the collection-wide max (computed across all rows
 after `apply_to`), sequential in `topo_order` within each appended row, with
 checked `u64` exhaustion (`IdExhausted` before any row is appended) and
