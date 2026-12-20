@@ -351,3 +351,63 @@ so does every Decision and Consequences clause of this record, including the
 2026-09-30 amendment: the shift re-stamps row and entity-key indices but adds
 no variant, removes no variant, reorders no variant, and changes no
 speed-factor contract.
+
+## Amendment — 2026-12-20 (rust-audit-remediation_11_layer-and-parallel-vec-invariants)
+
+### Identity-based recorded-op addressing, legacy drain, and insert guards
+
+The 2026-12-18 amendment above described `RecordedLayerAddress::resolve` as "a
+chronological fold over the insert positions." That wording is superseded by
+the shipped implementation: `RecordedLayerAddress`
+(`crates/slicer-sdk/src/traits.rs`) stores the predecessor `global_layer_index`
+**identity** of each synthetic insert — not vec positions or insert counts —
+and resolves a recorded `layer`/`idx` field chronologically with strict
+`cur > predecessor → cur + 1`. `MergeOp::InsertSynthLayer` resolves `idx` as a
+pre-insert predecessor identity, finds the row's current position by identity
+lookup, derives `insert_pos`, and notes the predecessor identity.
+`ModifyEntity`, `SortLayer`, `InsertEntityAt`, `SetEntityOrder`, and the
+annotations loop all resolve before identity lookup. Unknown identities fail
+closed with no mutation. Existing dense fixtures and intentional ADR-0059
+index sharing remain covered.
+
+A shared-pair insert collision — the row at the insert position already
+sharing its predecessor's `global_layer_index` (the `[0, 1, 1]` shape) — is
+rejected before mutation with a typed `SharedPairCollision` error (AC-17):
+atomic, no row shifted, vec length unchanged.
+
+The legacy `insert_synthetic_layer(z, paths)` builder surface stores entries
+on `FinalizationOutputBuilder.synthetic_layers`, which `apply_to` does not
+consume. A host-only `pub(crate)` helper
+`finalization_drain::append_legacy_synthetic_layers`
+(`crates/slicer-wasm-host/src/finalization_drain.rs`) drains those entries
+incrementally after `apply_to` returns `Ok`: empty input is a no-op; each entry
+is appended at `insert_pos == layers.len()` via
+`slicer_ir::layer_index::renumber_rows_for_insert` (no existing row shifts,
+`last.global_layer_index + 1`, checked overflow); entity IDs allocate above
+the collection-wide max, sequential in `topo_order`, with checked `u64`
+exhaustion and disjoint ranges across appends (AC-12, AC-15). Legacy appends
+carrying an `order_lock` path are rejected (`OrderLockPresent`) because
+post-`apply_to` appends bypass order-lock globalization (AC-18). Both the
+native leg (`crates/slicer-wasm-host/src/marshal/native.rs`) and the WASM leg
+(`crates/slicer-wasm-host/src/dispatch.rs`) extract legacy synthetic layers
+before `apply_to` and drain afterward through the same helper with identical
+normalized `FatalModule` errors and caller layers unchanged on failure (AC-13).
+The real two-leg parity matrix — dense, ADR-0059 shared-index, gapped,
+composed recorded-insert + legacy-append, empty, multiple appends, overflow —
+plus order-lock and ID-exhaustion error parity is proven by
+`crates/slicer-wasm-host/tests/contract/finalization_legacy_drain_parity_tdd.rs`
+(AC-14), using a user-approved test-only config-gated `drain_case` extension
+of `sdk-finalization-guest` (packet Deviations item 7).
+
+**Known limitation:** legacy appends stay after all recorded ops regardless of
+emission order. Read-back simulation, id-rule hoist, and `LayerRowIndexError`
+`Display` reword remain follow-up findings only. The unrelated pre-existing
+`apply_to` Phase 2 shared-index witness limitation (pushes to a shared
+`global_layer_index` conflate onto the first matching row) is not fixed by this
+packet; the spec Deviation item 7 records it.
+
+The five-variant `MergeOp` basis of the 2026-08-05 stale-row replacement and
+every Decision/Consequences clause of this record — including the 2026-08-05,
+2026-09-30, and 2026-12-18 amendments — remain authoritative. This amendment
+adds no `MergeOp` variant, removes none, reorders none, and changes no
+speed-factor contract.

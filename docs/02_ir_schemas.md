@@ -2220,6 +2220,58 @@ preserves that sharing (`[0, 1, 2, 2]` becomes `[0, 1, 2, 3, 3]`) rather than
 renumbering to dense positions. Row lookups resolve by `global_layer_index`
 identity, never by `Vec` position.
 
+**Recorded-op addressing is identity-based
+(rust-audit-remediation_11_layer-and-parallel-vec-invariants):** `apply_to`
+carries a `pub(crate) RecordedLayerAddress` that stores the predecessor
+`global_layer_index` identity of each synthetic insert (not vec positions or
+insert counts) and resolves a recorded `layer`/`idx` field chronologically
+with strict `cur > predecessor → cur + 1`. `MergeOp::InsertSynthLayer`
+resolves `idx` as a pre-insert predecessor identity, finds the row's current
+position by identity lookup, derives `insert_pos`, and notes the predecessor
+identity. `ModifyEntity`, `SortLayer`, `InsertEntityAt`, `SetEntityOrder`, and
+the annotations loop all resolve before identity lookup. Unknown identities
+fail closed with no mutation. Existing dense fixtures and intentional ADR-0059
+index sharing remain covered.
+
+**Shared-pair insert collisions are rejected before mutation (AC-17):** when
+the row at the insert position already shares its predecessor's
+`global_layer_index` (the `[0, 1, 1]` shape), the insert is rejected with a
+typed `SharedPairCollision` error before any row is shifted or inserted —
+atomic: no row's index changes and the vec length is unchanged.
+
+**Legacy synthetic-layer drain (AC-12..AC-15, AC-18):** the legacy
+`insert_synthetic_layer(z, paths)` builder surface stores entries on
+`FinalizationOutputBuilder.synthetic_layers`, which `apply_to` does not
+consume. A host-only `pub(crate)` helper
+`finalization_drain::append_legacy_synthetic_layers`
+(`crates/slicer-wasm-host/src/finalization_drain.rs`) drains those entries
+incrementally after `apply_to` returns `Ok`. Empty input is a no-op
+(`Ok(0)`, layers untouched). Each entry is appended at
+`insert_pos == layers.len()` via `renumber_rows_for_insert`, which shifts no
+existing row and returns `last.global_layer_index + 1` with checked overflow.
+Entity IDs allocate above the collection-wide max (computed across all rows
+after `apply_to`), sequential in `topo_order` within each appended row, with
+checked `u64` exhaustion (`IdExhausted` before any row is appended) and
+disjoint ranges across multiple appends. Legacy appends carrying an
+`order_lock` path are rejected (`OrderLockPresent`) because post-`apply_to`
+appends bypass the order-lock globalization that `apply_to` performs at its
+end (AC-18). Both the native leg
+(`crates/slicer-wasm-host/src/marshal/native.rs`
+`commit_native_finalization_response`) and the WASM leg
+(`crates/slicer-wasm-host/src/dispatch.rs` `apply_finalization_pushes`)
+extract the legacy synthetic layers before `apply_to` consumes the builder and
+drain afterward through the same helper, returning identical normalized
+`FatalModule` errors and leaving caller layers unchanged on failure (AC-13).
+The real two-leg parity matrix — dense, ADR-0059 shared-index, gapped,
+composed recorded-insert + legacy-append, empty, multiple appends, overflow —
+plus order-lock and ID-exhaustion error parity is proven by
+`crates/slicer-wasm-host/tests/contract/finalization_legacy_drain_parity_tdd.rs`
+(AC-14).
+
+**Known limitation:** legacy appends stay after all recorded ops regardless of
+emission order. Read-back simulation, id-rule hoist, and `LayerRowIndexError`
+`Display` reword remain follow-up findings only.
+
 **`speed_profiles` length rule (rust-audit-remediation_11_layer-and-parallel-vec-invariants):**
 each `EntitySpeedProfile` row's `factors` list is parallel to its entity's
 `path.points`, and that length agreement has a single owner in

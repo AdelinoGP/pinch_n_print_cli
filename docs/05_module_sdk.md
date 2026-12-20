@@ -2331,13 +2331,65 @@ position shifts up by one — the row's `global_layer_index` and each shifted
 entity `region_key.global_layer_index` are re-stamped by
 `slicer_ir::layer_index::renumber_rows_for_insert`, and the new row takes
 `predecessor + 1`. An operation recorded after the insert is resolved against the pre-insert
-indices the guest was handed: `apply_to` folds the insert
-positions applied so far (`RecordedLayerAddress::resolve`, a chronological
-fold) before looking a row up, so a later `modify_entity`, `insert_entity_at`,
-`set_entity_order` or `sort_layer_by` still targets the layer the guest named.
-Intentional index sharing between an anchored solo off-grid row and its upper
-`Model` row (ADR-0059) is preserved by the shift (`[0, 1, 2, 2]` becomes
-`[0, 1, 2, 3, 3]`).
+identities the guest was handed: `apply_to` carries a `RecordedLayerAddress`
+that stores the predecessor `global_layer_index` identity of each insert (not
+vec positions or insert counts) and resolves a recorded `layer`/`idx` field
+chronologically with strict `cur > predecessor → cur + 1`
+(`RecordedLayerAddress::resolve`) before looking a row up by identity, so a
+later `modify_entity`, `insert_entity_at`, `set_entity_order`, `sort_layer_by`
+or annotation still targets the layer the guest named. Unknown identities fail
+closed with no mutation. Intentional index sharing between an anchored solo
+off-grid row and its upper `Model` row (ADR-0059) is preserved by the shift
+(`[0, 1, 2, 2]` becomes `[0, 1, 2, 3, 3]`). A shared-pair insert collision —
+the row at the insert position already sharing its predecessor's
+`global_layer_index` (the `[0, 1, 1]` shape) — is rejected before mutation
+with a typed `SharedPairCollision` error (AC-17).
+
+### `insert_synthetic_layer` (legacy WIT method)
+
+```rust
+output.insert_synthetic_layer(
+    z: f32,
+    paths: Vec<ExtrusionPath3D>,
+) -> Result<(), String>
+```
+
+Legacy synthetic-layer append (rust-audit-remediation_11_layer-and-parallel-vec-invariants,
+AC-12..AC-15, AC-18). Unlike `insert_synthetic_layer_after`, this method does
+not record a `MergeOp`; it stores `(z, paths)` entries on
+`FinalizationOutputBuilder.synthetic_layers`, which `apply_to` does not
+consume. A host-only `pub(crate)` helper
+`finalization_drain::append_legacy_synthetic_layers`
+(`crates/slicer-wasm-host/src/finalization_drain.rs`) drains those entries
+incrementally after `apply_to` returns `Ok`:
+
+- Empty input is a no-op (`Ok(0)`, layers untouched).
+- Each entry is appended at `insert_pos == layers.len()` via
+  `slicer_ir::layer_index::renumber_rows_for_insert`, which shifts no existing
+  row and returns `last.global_layer_index + 1` with checked overflow.
+- Entity IDs allocate above the collection-wide max (computed across all rows
+  after `apply_to`), sequential in `topo_order` within each appended row, with
+  checked `u64` exhaustion (`IdExhausted` before any row is appended) and
+  disjoint ranges across multiple appends (AC-15).
+- Legacy appends carrying an `order_lock` path are rejected (`OrderLockPresent`)
+  because post-`apply_to` appends bypass the order-lock globalization that
+  `apply_to` performs at its end (AC-18).
+
+Both the native leg (`crates/slicer-wasm-host/src/marshal/native.rs`
+`commit_native_finalization_response`) and the WASM leg
+(`crates/slicer-wasm-host/src/dispatch.rs` `apply_finalization_pushes`)
+extract the legacy synthetic layers before `apply_to` consumes the builder and
+drain afterward through the same helper, returning identical normalized
+`FatalModule` errors and leaving caller layers unchanged on failure (AC-13).
+The real two-leg parity matrix — dense, ADR-0059 shared-index, gapped,
+composed recorded-insert + legacy-append, empty, multiple appends, overflow —
+plus order-lock and ID-exhaustion error parity is proven by
+`crates/slicer-wasm-host/tests/contract/finalization_legacy_drain_parity_tdd.rs`
+(AC-14).
+
+**Known limitation:** legacy appends stay after all recorded ops regardless of
+emission order. Read-back simulation, id-rule hoist, and `LayerRowIndexError`
+`Display` reword remain follow-up findings only.
 
 ### `push_entity_to_layer` (canonical finalization surface, packet 16)
 
