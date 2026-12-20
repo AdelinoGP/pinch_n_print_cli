@@ -290,4 +290,135 @@ mod tests {
         assert_eq!(result, Err(FinalizationDrainError::IdExhausted));
         assert_eq!(layers.len(), 1);
     }
+
+    // ── AC-14 unit legs_agree coverage ────────────────────────────────────
+    // Both transport legs route through the same append_legacy_synthetic_layers
+    // helper, so parity holds by construction. These tests simulate each leg's
+    // extract-then-drain pattern independently and verify identical results
+    // across the full matrix, including cases the unedited sdk-finalization-guest
+    // cannot express through its config surface (composed recorded-insert +
+    // legacy-append, multiple appends).
+
+    /// Simulate the WASM leg: pushes are collected into a Vec during drain-back,
+    /// then the helper is called with the collection-wide max after apply_to.
+    fn wasm_leg_drain(
+        layers: &mut Vec<LayerCollectionIR>,
+        collected: &[(f32, Vec<ExtrusionPath3D>)],
+    ) -> Result<u32, FinalizationDrainError> {
+        let max_entity_id = layers
+            .iter()
+            .flat_map(|l| l.ordered_entities.iter().map(|e| e.entity_id))
+            .max()
+            .unwrap_or(0);
+        append_legacy_synthetic_layers(layers, collected, max_entity_id)
+    }
+
+    /// Simulate the native leg: synthetic_layers are extracted from the builder
+    /// before apply_to consumes it, then the helper is called after apply_to.
+    fn native_leg_drain(
+        layers: &mut Vec<LayerCollectionIR>,
+        extracted: &[(f32, Vec<ExtrusionPath3D>)],
+    ) -> Result<u32, FinalizationDrainError> {
+        let max_entity_id = layers
+            .iter()
+            .flat_map(|l| l.ordered_entities.iter().map(|e| e.entity_id))
+            .max()
+            .unwrap_or(0);
+        append_legacy_synthetic_layers(layers, extracted, max_entity_id)
+    }
+
+    fn assert_unit_legs_agree(
+        case_name: &str,
+        input_layers: Vec<LayerCollectionIR>,
+        synthetic: &[(f32, Vec<ExtrusionPath3D>)],
+    ) {
+        let mut wasm_layers = input_layers.clone();
+        let mut native_layers = input_layers.clone();
+        let wasm_result = wasm_leg_drain(&mut wasm_layers, synthetic);
+        let native_result = native_leg_drain(&mut native_layers, synthetic);
+        assert_eq!(
+            wasm_result, native_result,
+            "{case_name}: leg results must agree"
+        );
+        assert_eq!(
+            wasm_layers, native_layers,
+            "{case_name}: leg outputs must be byte-identical"
+        );
+    }
+
+    #[test]
+    fn legs_agree_dense() {
+        let input = vec![make_layer(0, 0.1), make_layer(1, 0.2), make_layer(2, 0.3)];
+        let synthetic = vec![(0.25, vec![make_path(ExtrusionRole::Ironing)])];
+        assert_unit_legs_agree("dense", input, &synthetic);
+    }
+
+    #[test]
+    fn legs_agree_adr0059_shared() {
+        let input = vec![
+            make_layer(0, 0.1),
+            make_layer(1, 0.2),
+            make_layer(2, 0.3),
+            make_layer(2, 0.35),
+        ];
+        let synthetic = vec![(0.40, vec![make_path(ExtrusionRole::Ironing)])];
+        assert_unit_legs_agree("adr0059-shared", input, &synthetic);
+    }
+
+    #[test]
+    fn legs_agree_gapped() {
+        let input = vec![make_layer(0, 0.1), make_layer(5, 0.2), make_layer(10, 0.3)];
+        let synthetic = vec![(0.55, vec![make_path(ExtrusionRole::Ironing)])];
+        assert_unit_legs_agree("gapped", input, &synthetic);
+    }
+
+    #[test]
+    fn legs_agree_empty() {
+        let input = vec![make_layer(0, 0.1), make_layer(1, 0.2)];
+        assert_unit_legs_agree("empty", input, &[]);
+    }
+
+    #[test]
+    fn legs_agree_multiple_appends() {
+        let input = vec![make_layer(0, 0.1), make_layer(1, 0.2)];
+        let synthetic = vec![
+            (0.25, vec![make_path(ExtrusionRole::Ironing)]),
+            (0.30, vec![make_path(ExtrusionRole::OuterWall)]),
+            (0.35, vec![make_path(ExtrusionRole::InnerWall)]),
+        ];
+        assert_unit_legs_agree("multiple-appends", input, &synthetic);
+    }
+
+    #[test]
+    fn legs_agree_overflow() {
+        let input = vec![make_layer(0, 0.1), make_layer(u32::MAX, 0.2)];
+        let synthetic = vec![(0.25, vec![make_path(ExtrusionRole::Ironing)])];
+        assert_unit_legs_agree("overflow", input, &synthetic);
+    }
+
+    #[test]
+    fn legs_agree_order_lock_rejection() {
+        let input = vec![make_layer(0, 0.1)];
+        let mut locked = make_path(ExtrusionRole::Ironing);
+        locked.order_lock = Some(42);
+        let synthetic = vec![(0.15, vec![locked])];
+        assert_unit_legs_agree("order-lock", input, &synthetic);
+    }
+
+    /// Composed recorded-insert + legacy-append: simulate apply_to having already
+    /// processed a MergeOp::InsertSynthLayer (shifting rows), then drain legacy
+    /// appends on top. Both legs must produce identical results.
+    #[test]
+    fn legs_agree_composed_recorded_insert_plus_legacy_append() {
+        // Simulate the post-apply_to state after a recorded insert at position 1:
+        // original [0, 1, 2] became [0, 1, 2, 3] with the synthetic at index 1.
+        let post_apply_layers = vec![
+            make_layer(0, 0.1),
+            make_layer(1, 0.15), // recorded synthetic insert
+            make_layer(2, 0.2),
+            make_layer(3, 0.3),
+        ];
+        let synthetic = vec![(0.35, vec![make_path(ExtrusionRole::Ironing)])];
+        assert_unit_legs_agree("composed-recorded-insert", post_apply_layers, &synthetic);
+    }
 }

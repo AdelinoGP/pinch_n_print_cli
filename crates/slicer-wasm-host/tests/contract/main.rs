@@ -13,6 +13,7 @@ mod effective_perimeter_origin_integration_tdd;
 mod exact_z_support_query;
 mod finalization_annotation_access_tdd;
 mod finalization_annotation_relay_tdd;
+mod finalization_legacy_drain_parity_tdd;
 mod finalization_region_chain_tdd;
 mod finalization_role_round_trip_tdd;
 mod host_services_tdd;
