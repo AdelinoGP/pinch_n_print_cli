@@ -848,7 +848,8 @@ mod tests {
             None,
             0,
             Some(100),
-        );
+        )
+        .expect("counts agree");
         assert_eq!(candidates.len(), 2);
         assert!(
             candidates[0].is_empty(),
