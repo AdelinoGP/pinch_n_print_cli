@@ -325,13 +325,33 @@ fn union_footprint_partitioned(tris: &[ExPolygon], min_facets: usize) -> Vec<ExP
         return union_ex(tris);
     }
 
+    // Packet 08 (BUG-17): drop rings with fewer than three points before the
+    // Morton centroid step. A ring with fewer than three points encloses no
+    // area, so dropping it cannot change the union (D3), and the filter
+    // removes both zero-count hazards at once: the centroid divisor
+    // (`contour.points.len()`) and the chunk width (`order.len()` becoming
+    // zero when `min_facets == 0` disables the early return above).
+    let candidates: Vec<usize> = tris
+        .iter()
+        .enumerate()
+        .filter(|(_, tri)| tri.contour.points.len() >= 3)
+        .map(|(i, _)| i)
+        .collect();
+    if candidates.is_empty() {
+        // Every ring encloses no area, so the union is empty. This is the
+        // one-shot path on an empty input, not a Clipper2 call over empty
+        // paths.
+        return union_ex(&[]);
+    }
+
     // Morton-order each projected centroid so each contiguous chunk is a
     // compact 2-D neighbourhood, then split into a fixed number of chunks.
     // Key ties are broken by facet index, keeping the partition deterministic
     // and machine-independent.
-    let centroids: Vec<(i64, i64)> = tris
+    let centroids: Vec<(i64, i64)> = candidates
         .iter()
-        .map(|tri| {
+        .map(|&i| {
+            let tri = &tris[i];
             let n = tri.contour.points.len() as i128;
             let sx: i128 = tri.contour.points.iter().map(|p| i128::from(p.x)).sum();
             let sy: i128 = tri.contour.points.iter().map(|p| i128::from(p.y)).sum();
@@ -374,7 +394,9 @@ fn union_footprint_partitioned(tris: &[ExPolygon], min_facets: usize) -> Vec<ExP
                     ((cx - min_x) as u64) >> shift,
                     ((cy - min_y) as u64) >> shift,
                 ),
-                i as u32,
+                // Original index into `tris`, so the chunk inputs below still
+                // read the caller's slice after the degenerate-ring filter.
+                candidates[i] as u32,
             )
         })
         .collect();
@@ -744,6 +766,62 @@ mod tests {
                 serde_json::to_string(&union_footprint_partitioned(&tris, 1)).unwrap(),
                 "the spatial partition must be deterministic"
             );
+
+            // Packet 08 (BUG-17): a degenerate ring mixed with real ones is
+            // dropped before the centroid step. It encloses no area, so the
+            // partitioned result must still equal the one-shot union of the
+            // real rings.
+            let mut with_degenerate = tris.clone();
+            with_degenerate.push(ExPolygon {
+                contour: Polygon { points: Vec::new() },
+                holes: Vec::new(),
+            });
+            let partitioned_with_degenerate = union_footprint_partitioned(&with_degenerate, 1);
+            assert!(
+                xor(&one_shot, &partitioned_with_degenerate).is_empty(),
+                "a degenerate ring mixed into the partition must not change the union (hole={hole})"
+            );
         }
+    }
+
+    /// AC-3 (packet 08, BUG-17): the partition path is total on the inputs
+    /// that used to divide by zero or ask `slice::chunks` for a zero width.
+    /// With `min_facets == 0` the early return is disabled, so an empty slice
+    /// and slices of only degenerate rings reach the filter; each must return
+    /// exactly the result of the same slice with the degenerate polygons
+    /// removed (they enclose no area, so dropping them cannot change a union).
+    #[test]
+    fn union_footprint_partitioned_is_total_on_empty_and_degenerate_inputs() {
+        let zero_point = ExPolygon {
+            contour: Polygon { points: Vec::new() },
+            holes: Vec::new(),
+        };
+        let two_point = ExPolygon {
+            contour: Polygon {
+                points: vec![Point2 { x: 0, y: 0 }, Point2 { x: 100, y: 0 }],
+            },
+            holes: Vec::new(),
+        };
+
+        // Empty slice with the early return disabled: no zero-width chunks.
+        let empty = union_footprint_partitioned(&[], 0);
+        assert!(empty.is_empty(), "an empty slice must union to empty");
+
+        // A zero-point contour used to divide by zero in the centroid step.
+        let one_degenerate = union_footprint_partitioned(&[zero_point.clone()], 0);
+        assert_eq!(
+            serde_json::to_string(&one_degenerate).unwrap(),
+            serde_json::to_string(&empty).unwrap(),
+            "a zero-point-contour polygon must return the same result as the slice with it removed"
+        );
+
+        // A two-point ring encloses no area either; a slice of only
+        // degenerate rings must equal the empty slice.
+        let only_degenerate = union_footprint_partitioned(&[zero_point, two_point], 0);
+        assert_eq!(
+            serde_json::to_string(&only_degenerate).unwrap(),
+            serde_json::to_string(&empty).unwrap(),
+            "rings with fewer than three points enclose no area and must not change the union"
+        );
     }
 }

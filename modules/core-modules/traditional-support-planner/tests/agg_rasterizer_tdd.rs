@@ -18,8 +18,8 @@ use slicer_sdk::prelude::{
 };
 use slicer_sdk::traits::PrepassModule;
 use traditional_support_planner::agg_raster::{
-    dilate_trimming_region, fill_grid_holes, in_cell_offset_is_valid, max_in_cell_offset,
-    rasterize_polygons, seed_fill_block, GridParams, SupportGrid,
+    contours_simplified, dilate_trimming_region, fill_grid_holes, in_cell_offset_is_valid,
+    max_in_cell_offset, rasterize_polygons, seed_fill_block, GridParams, SupportGrid,
 };
 use traditional_support_planner::{RasterizerMode, SupportPlanner};
 
@@ -471,7 +471,9 @@ fn contour_extraction_filters_islands_by_samples() {
         y: 3_500,
     }; // centre of cell (10, 3)
     let sg = SupportGrid::for_test(params, grid, Vec::new());
-    let islands = sg.extract_support(0, false, &[sample]);
+    let islands = sg
+        .extract_support(0, false, &[sample])
+        .expect("offset 0 is inside the in-cell bound");
 
     assert_eq!(islands.len(), 1, "only the sampled island survives");
     let survivor = &islands[0];
@@ -524,7 +526,9 @@ fn contour_extraction_filters_islands_by_samples() {
         mark(&mut grid, w, 10, r);
     }
     let sg = SupportGrid::for_test(params, grid, Vec::new());
-    let islands = sg.extract_support(0, false, &[Point2 { x: 3_500, y: 3_500 }]);
+    let islands = sg
+        .extract_support(0, false, &[Point2 { x: 3_500, y: 3_500 }])
+        .expect("offset 0 is inside the in-cell bound");
     assert_eq!(islands.len(), 1, "only the sampled island survives");
     let mut pts = islands[0].contour.points.clone();
     pts.sort_by_key(|p| (p.x, p.y));
@@ -548,7 +552,9 @@ fn contour_extraction_filters_islands_by_samples() {
     }
     let sg = SupportGrid::for_test(params, grid, Vec::new());
     assert!(
-        sg.extract_support(0, false, &[]).is_empty(),
+        sg.extract_support(0, false, &[])
+            .expect("offset 0 is inside the in-cell bound")
+            .is_empty(),
         "an island with no sample inside it is dropped"
     );
 }
@@ -580,7 +586,9 @@ fn expansion_is_restricted_inside_the_macro_cell() {
     );
 
     let sg = SupportGrid::for_test(params, grid, Vec::new());
-    let expanded = sg.extract_support(offset, false, &samples);
+    let expanded = sg
+        .extract_support(offset, false, &samples)
+        .expect("the clamped expansion offset is inside the in-cell bound");
 
     // The wall between the two islands survives: the expansion cannot leak
     // across the empty cell (upstream fb7b995050).
@@ -635,7 +643,9 @@ fn expansion_is_restricted_inside_the_macro_cell() {
     mark(&mut grid, w, 3, 3);
     mark(&mut grid, w, 5, 3);
     let sg = SupportGrid::for_test(params, grid, Vec::new());
-    let plain = sg.extract_support(0, false, &samples);
+    let plain = sg
+        .extract_support(0, false, &samples)
+        .expect("offset 0 is inside the in-cell bound");
     assert_eq!(plain.len(), 2);
     let globally_offset = host::offset_polygons(&plain, 0.06, OffsetJoinType::Miter, 0.0);
     assert_eq!(
@@ -652,6 +662,67 @@ fn expansion_is_restricted_inside_the_macro_cell() {
 
 /// Nearest multiple of `step` to `v` (used to recover the grid corner a
 /// displaced contour point came from).
+/// AC-9 (packet 08, MX-020): `contours_simplified`, `SupportGrid::extract_islands`
+/// and `SupportGrid::extract_support` report an out-of-cell offset as
+/// `Err(InCellOffsetError)` instead of asserting. The error carries the
+/// offending offset, the pixel size, and `max_offset == max_in_cell_offset(pixel_size)`.
+#[test]
+fn extract_islands_reports_out_of_cell_offset() {
+    let params = contour_params();
+    let pixel_size = params.pixel_size;
+    let max_offset = max_in_cell_offset(pixel_size);
+    assert!(
+        max_offset > 0,
+        "the fixture pixel size admits a legal offset"
+    );
+    let bad = max_offset + 1;
+    assert!(!in_cell_offset_is_valid(bad, pixel_size));
+
+    // An all-zero grid has an unset boundary ring; the bound check fires
+    // before the grid is touched, so the fixture never reaches the walk.
+    let grid = vec![0u8; params.cell_count()];
+    let sg = SupportGrid::for_test(params, grid, Vec::new());
+
+    // contours_simplified reports the violation directly.
+    let err = contours_simplified(
+        sg.params().grid_size,
+        pixel_size,
+        sg.params().origin,
+        sg.grid(),
+        bad,
+        false,
+    )
+    .expect_err("an out-of-cell offset must be reported, not asserted");
+    assert_eq!(err.offset_in_grid, bad);
+    assert_eq!(err.pixel_size, pixel_size);
+    assert_eq!(err.max_offset, max_offset);
+
+    // extract_islands reports it too.
+    let err = sg
+        .extract_islands(bad, false)
+        .expect_err("an out-of-cell offset must be reported, not asserted");
+    assert_eq!(err.offset_in_grid, bad);
+    assert_eq!(err.pixel_size, pixel_size);
+    assert_eq!(err.max_offset, max_in_cell_offset(pixel_size));
+
+    // extract_support propagates the Err rather than flattening it.
+    let err = sg
+        .extract_support(bad, false, &[])
+        .expect_err("an out-of-cell offset must propagate through extract_support");
+    assert_eq!(err.offset_in_grid, bad);
+    assert_eq!(err.max_offset, max_in_cell_offset(pixel_size));
+
+    // The legal side of the boundary still succeeds.
+    assert!(
+        sg.extract_islands(max_offset, false).is_ok(),
+        "the largest legal offset must still be accepted"
+    );
+    assert!(
+        sg.extract_islands(-max_offset, false).is_ok(),
+        "the most negative legal offset must still be accepted"
+    );
+}
+
 fn round_to(v: i64, step: i64) -> i64 {
     let q = (v as f64) / (step as f64);
     (q.round() as i64) * step
@@ -1316,7 +1387,9 @@ fn agg_propagated_carry_grows_by_at_most_one_macro_block_extent() {
     // `filter_islands_by_samples` only DROPS islands, it never grows one (see
     // `contour_extraction_filters_islands_by_samples`), so the unfiltered
     // extraction is an upper bound on the propagated carry's extent.
-    let propagated = grid.extract_islands(offset_to_propagate, true);
+    let propagated = grid
+        .extract_islands(offset_to_propagate, true)
+        .expect("the clamped propagation offset is inside the in-cell bound");
     assert!(!propagated.is_empty(), "the carry survives propagation");
 
     // MEASURED 2026-12-19 at base spacing 2.5 mm, support line width 0.4 mm,

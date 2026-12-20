@@ -92,6 +92,17 @@ pub fn post_process_painted_lines(
         return vec![Vec::new(); contours.len()];
     }
 
+    // Packet 08 (BUG-18): drop records whose (contour_idx, line_idx) is outside
+    // the contour's edge table BEFORE sorting. The sort comparator below
+    // indexes `contours[a.contour_idx].edges[a.line_idx]` inside `then_with`,
+    // so an out-of-range record paired with an equal-key record panicked
+    // before the grouping loop's range check could reject it. The grouping
+    // loop's own check stays: it is now provably always true, and removing it
+    // would make a future caller's mistake a panic again.
+    painted_lines.retain(|pl| {
+        pl.contour_idx < contours.len() && pl.line_idx < contours[pl.contour_idx].edges.len()
+    });
+
     // Sort by (contour_idx, line_idx, sq_dist from edge start, segment length).
     painted_lines.sort_by(|a, b| {
         a.contour_idx
@@ -551,6 +562,69 @@ mod tests {
                 "all retained segments must be >= MIN_SEGMENT_LENGTH"
             );
         }
+    }
+
+    /// AC-4 (packet 08, BUG-18): out-of-range records are dropped BEFORE the
+    /// sort, not skipped after it. The comparator's `then_with` closure
+    /// indexes `contours[a.contour_idx].edges[a.line_idx]`, so two records
+    /// sharing an out-of-range key `(0, 5)` made the sort panic pre-fix (equal
+    /// `(contour_idx, line_idx)` keys are required for `then_with` to enter
+    /// the edge-indexing closure). Post-fix the result for
+    /// `[out_a, out_b, in_a, in_b]` is identical to `[in_a, in_b]`, proving
+    /// the records are excluded before the comparator runs rather than merely
+    /// skipped afterwards.
+    #[test]
+    fn post_process_painted_lines_drops_out_of_range_records_before_sorting() {
+        let edge = make_line(0, 0, 1000, 0);
+        let contour = make_contour(vec![edge]);
+
+        let in_range_a = make_painted(
+            make_line(0, 0, 500, 0),
+            make_line(0, 0, 500, 0),
+            0,
+            0,
+            PaintValue::ToolIndex(1),
+        );
+        let in_range_b = make_painted(
+            make_line(600, 0, 1000, 0),
+            make_line(600, 0, 1000, 0),
+            0,
+            0,
+            PaintValue::ToolIndex(2),
+        );
+        // Two out-of-range records sharing (contour_idx: 0, line_idx: 5) —
+        // the contour has exactly one edge, so index 5 is out of range.
+        let out_of_range_a = make_painted(
+            make_line(0, 0, 100, 0),
+            make_line(0, 0, 100, 0),
+            0,
+            5,
+            PaintValue::ToolIndex(7),
+        );
+        let out_of_range_b = make_painted(
+            make_line(200, 0, 300, 0),
+            make_line(200, 0, 300, 0),
+            0,
+            5,
+            PaintValue::ToolIndex(8),
+        );
+
+        let with_out_of_range = post_process_painted_lines(
+            &[contour.clone()],
+            vec![
+                out_of_range_a,
+                out_of_range_b,
+                in_range_a.clone(),
+                in_range_b.clone(),
+            ],
+        );
+        let without_out_of_range =
+            post_process_painted_lines(&[contour], vec![in_range_a, in_range_b]);
+
+        assert_eq!(
+            with_out_of_range, without_out_of_range,
+            "out-of-range records must be excluded before the sort, so the result is identical to the in-range-only input"
+        );
     }
 
     // --- Test 5: colorize_contours on contour with NO painted lines → N ColoredLines all None ---

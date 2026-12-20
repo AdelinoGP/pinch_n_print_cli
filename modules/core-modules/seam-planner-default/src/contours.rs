@@ -259,7 +259,14 @@ fn compute_local_ccw_angles(points: &[[f32; 2]]) -> Vec<f32> {
 /// Signed distance (mm) from `p` to the nearest contour line of `contours`;
 /// NEGATIVE = inside (even-odd rule over all contours). Points exactly on a
 /// contour return ~0.
-pub(crate) fn signed_distance_to_contours(contours: &[Contour], p: [f32; 2]) -> f32 {
+///
+/// Packet 08 (MX-010): returns `None` when no contour segment was visited —
+/// an empty `contours` slice, or one whose contours all have no points —
+/// instead of the old `f32::INFINITY` sentinel, which escaped into
+/// `overhang`/`unsupported_dist`/`embedded_distance` arithmetic at the call
+/// sites. `None` means "no contour segment exists", NOT "zero distance"; each
+/// caller states what that means for its own scoring.
+pub(crate) fn signed_distance_to_contours(contours: &[Contour], p: [f32; 2]) -> Option<f32> {
     let mut min_dist = f32::INFINITY; // mm
     let mut crossings = 0usize;
     for contour in contours {
@@ -278,13 +285,13 @@ pub(crate) fn signed_distance_to_contours(contours: &[Contour], p: [f32; 2]) -> 
         }
     }
     if min_dist == f32::INFINITY {
-        return f32::INFINITY;
+        return None;
     }
-    if crossings % 2 == 1 {
+    Some(if crossings % 2 == 1 {
         -min_dist
     } else {
         min_dist
-    }
+    })
 }
 
 /// Closest-point projection of `p` (mm) onto segment `a`-`b` (mm).
@@ -501,14 +508,34 @@ mod tests {
         let (vertices, triangles) = cuboid(10.0, 10.0, 4.0);
         let contours = extract_layer_contours(&vertices, &triangles, 2.0);
         // Center: 5 mm inside -> -5.
-        let inside = signed_distance_to_contours(&contours, [5.0, 5.0]);
+        let inside = signed_distance_to_contours(&contours, [5.0, 5.0])
+            .expect("the square contour has segments");
         assert!((inside + 5.0).abs() < 1e-3, "got {inside}");
         // 2 mm outside the x=10 edge -> +2.
-        let outside = signed_distance_to_contours(&contours, [12.0, 5.0]);
+        let outside = signed_distance_to_contours(&contours, [12.0, 5.0])
+            .expect("the square contour has segments");
         assert!((outside - 2.0).abs() < 1e-3, "got {outside}");
         // On the boundary: ~0.
-        let on_edge = signed_distance_to_contours(&contours, [10.0, 5.0]);
+        let on_edge = signed_distance_to_contours(&contours, [10.0, 5.0])
+            .expect("the square contour has segments");
         assert!(on_edge.abs() < 1e-3, "got {on_edge}");
+    }
+
+    /// AC-10 (packet 08, MX-010): `None` — not an `INFINITY` sentinel — when no
+    /// contour segment exists: an empty slice, or one whose contours all have
+    /// no points. `None` means "no contour segment", not "zero distance".
+    #[test]
+    fn signed_distance_to_contours_returns_none_without_contours() {
+        assert!(signed_distance_to_contours(&[], [5.0, 5.0]).is_none());
+
+        let empty_contour = Contour {
+            points: Vec::new(),
+            local_ccw_angles: Vec::new(),
+        };
+        assert!(
+            signed_distance_to_contours(&[empty_contour], [5.0, 5.0]).is_none(),
+            "a contour with no points visits no segment"
+        );
     }
 
     #[test]

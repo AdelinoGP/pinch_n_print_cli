@@ -138,7 +138,11 @@ runs where arrays are empty and counts are zero.
   `compute_serial_edges_*` helpers.
 - `slicer_runtime::report` (`src/report/`) — the consumer side:
   - `allocator.rs` — `AccountingAllocator<A: GlobalAlloc>` with a thread-local
-    scope stack and a global `enable()` flag.
+    scope stack and a global `enable()` flag. `IN_ACCOUNTING` and `CTX_STACK`
+    are restored by drop guards (`AccountingGuard`, `CtxStackGuard`) around
+    `account`'s bracket, so a panic inside one bracket cannot permanently
+    disable accounting on that thread or silently empty its scope stack
+    (packet 08, X-BUG-03 / X-BUG-04 non-deadlock half).
   - `model.rs` — `Report`, `LayerRecord`, `StageRecord`, `ModuleRecord`,
     `ParallelismRecord`. Only `PhaseWallTimes` derives `Serialize`; the
     other model structs are deliberately serde-free (see "LlmReport

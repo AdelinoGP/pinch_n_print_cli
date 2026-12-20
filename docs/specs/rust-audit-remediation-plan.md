@@ -269,8 +269,17 @@ serialize generation and implementation as stated, and `—` means none.
   `IndexedTriangleSet` serde compatibility alongside `try_new`.
 - **#8:** `X-BUG-03`/`X-BUG-04` add a small RAII drop guard around `IN_ACCOUNTING`
   and `CTX_STACK` in `crates/slicer-runtime/src/report/allocator.rs`. Coordinate
-  `BUG-20` with orca-gap issue 238 (`coerce_value`). Rebuild affected planner guests
-  (`layer-planner-default`, `traditional-support-planner`, `tree-support-planner`).
+  `BUG-20` with orca-gap issue 238 (`coerce_value`; 238 edits the
+  `float`/`float_or_percent` arms and their registration, this packet the `int`
+  arm — no shared symbols, merge-order only). The sort-comparator half of
+  `X-BUG-02`/`MX-016` was closed by packet 06 `c43e8809` (`f64::total_cmp` at both
+  Z-plane sorts); this packet adds the remaining scalar non-finite boundary
+  validation and keeps AC-7 as a regression pin. Rebuild the affected guests —
+  `layer-planner-default`, `traditional-support-planner`, `tree-support-planner`,
+  and `seam-planner-default` (`MX-010`) — plus every guest whose fingerprint
+  closure contains the edited `slicer-core` sources (the affected closure,
+  previously measured at 58 of about 69 guests, not every guest); run the full
+  `cargo xtask build-guests` followed by `--check` regardless.
 - **#9:** `MX-012` touches `support-surface-ironing` (rebuild guest; do **not** touch
   `BASE_SPEED`, which is deferred to issue 240).
 - **#10:** Verify every `Transform3d::default()` test site; update intentional
