@@ -1197,7 +1197,22 @@ fn coerce_value(
             // already accepts a finite integral float as valid int wire; the
             // coercion must agree or the float survives to a fail-closed
             // `require_int` reader and aborts the slice.
-            ConfigValue::Float(value) if value.is_finite() && value.fract() == 0.0 => {
+            //
+            // Packet 08 (BUG-20): the range guard is exact in both directions.
+            // Rust's float-to-int `as` casts saturate, so without it an
+            // authored `1e30` became `Int(i64::MAX)` and flowed on to a
+            // fail-closed `require_int` reader as if the author had written
+            // it. The bounds are the exact f64 powers of two, NOT
+            // `i64::MIN as f64 <= value <= i64::MAX as f64`: `i64::MAX as f64`
+            // rounds UP to `2^63` and would accept the one value that still
+            // saturates. An out-of-range value falls through to the arm's
+            // existing `Err(mismatch())` (D6).
+            ConfigValue::Float(value)
+                if value.is_finite()
+                    && value.fract() == 0.0
+                    && *value >= -(2f64.powi(63))
+                    && *value < 2f64.powi(63) =>
+            {
                 Ok(ConfigValue::Int(*value as i64))
             }
             ConfigValue::String(value) => value

@@ -228,7 +228,7 @@
       "disposition": "FIX",
       "packet": 8,
       "gcode_parity_risk": false,
-      "overlap_or_note": "PLANNED orca-gap issue 238 edits the same function"
+      "overlap_or_note": "orca-gap issue 238 (open) edits coerce_value's float/float_or_percent arms and their registration; BUG-20 edits the int arm; no shared symbols — merge-order coordination only"
     },
     {
       "id": "BUG-21",
@@ -751,12 +751,12 @@
       "id": "X-BUG-02",
       "source": "A2",
       "verdict": "PARTIAL",
-      "location": "modules/core-modules/layer-planner-default/src/lib.rs::merge_raft_sequences, merge_different_heights",
-      "summary": "partial_cmp().unwrap() NaN panic; unreachable from pnp_cli (host validates), reachable for SDK callers",
+      "location": "modules/core-modules/layer-planner-default/src/lib.rs::run_layer_planning (scalar height validation); comparator half at merge_raft_sequences, merge_different_heights closed by packet 06 c43e8809",
+      "summary": "scalar NaN/+inf heights accepted at run_layer_planning (<= 0.0 is false for NaN); the partial_cmp().unwrap() sort-comparator half was already fixed by packet 06 c43e8809 (f64::total_cmp at both Z-plane sorts)",
       "disposition": "FIX",
       "packet": 8,
       "gcode_parity_risk": false,
-      "overlap_or_note": null
+      "overlap_or_note": "Comparator half closed by packet 06 c43e8809; packet 08 fixes the remaining scalar non-finite boundary half and keeps AC-7 as a regression pin"
     },
     {
       "id": "X-BUG-03",
@@ -1159,11 +1159,11 @@
       "source": "M1",
       "verdict": "PARTIAL",
       "location": "modules/core-modules/layer-planner-default/src/lib.rs",
-      "summary": "= X-BUG-02",
+      "summary": "= X-BUG-02 (comparator half closed by packet 06 c43e8809; remaining scope is scalar NaN/+inf acceptance at run_layer_planning)",
       "disposition": "FIX",
       "packet": 8,
       "gcode_parity_risk": false,
-      "overlap_or_note": null
+      "overlap_or_note": "Same defect as X-BUG-02 counted twice; packet 08 fixes the scalar boundary half"
     },
     {
       "id": "MX-017",

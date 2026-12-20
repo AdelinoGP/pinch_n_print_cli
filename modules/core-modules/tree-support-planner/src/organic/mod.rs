@@ -405,6 +405,15 @@ pub fn plan_organic_tree(
     output: &mut SupportGeometryOutput,
     config: &ConfigView,
 ) -> Result<(), ModuleError> {
+    // Packet 08 (MR-012): first statement. `plan_organic_tree` is `pub` in a
+    // `pub mod organic`, so an SDK caller can pass an empty plan directly;
+    // without this guard `layer_count - 1` underflows and
+    // `layer_heights_mm[0]` indexes an empty vec below. Same code and message
+    // as `PrepassModule::run_support_geometry_with_analysis`'s existing
+    // refusal, so the two layers report identically.
+    if layer_plan.layers.is_empty() {
+        return Err(ModuleError::fatal(1, "empty layer-plan-view"));
+    }
     let layer_count = layer_plan.layers.len();
     let layer_zs_mm: Vec<f32> = layer_plan.layers.iter().map(|l| l.z).collect();
     let bottom_zs_mm: Vec<f32> = (0..layer_count)

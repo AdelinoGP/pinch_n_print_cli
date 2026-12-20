@@ -48,6 +48,11 @@ in-crate `property_tests` module and the two `RasterizerMode::Agg` call sites in
     add `actual_count >= 2` to the under-cap sentinel branch's entry condition.
     Leave the branch body, the over-cap branch, and `optimal_bead_count`
     byte-identical (D2).
+  - `crates/slicer-core/src/beading/limited.rs` over-cap branch comment: fix the
+    stale claim that the factory rounds an odd cap up to even — the live
+    `BeadingStrategyFactory::create_stack` passes `params.max_bead_count`
+    verbatim and does not round. Odd-cap geometry stays exactly as it is under
+    ADR-0036; only the comment is corrected, no formula or branch change.
   - `crates/slicer-core/src/beading/limited.rs` module doc comment: note that the
     canonical `max_bead_count / 2 - 1` underflows for a zero cap and that this
     port's guard is a hardening, not a formula change.
@@ -130,11 +135,13 @@ in-crate `property_tests` module and the two `RasterizerMode::Agg` call sites in
 - Done when: all four int-float tests pass and no other `slicer-config` test
   changed expectation.
 
-## Step 6: Reject non-finite heights and totalise the Z-plane sorts
+## Step 6: Reject non-finite heights at the module boundary
 
-- Objective: `X-BUG-02` and `MX-016`. The module entry validates `layer_zs` for
-  finiteness but lets NaN heights through `<= 0.0`, and two sorts unwrap
-  `partial_cmp`.
+- Objective: `X-BUG-02` and `MX-016`, remaining half. The module entry validates
+  `layer_zs` for finiteness but lets NaN and `+inf` scalar heights through
+  `<= 0.0`. The sort-comparator half was closed by packet 06 commit `c43e8809`
+  (both Z-plane sorts already use `f64::total_cmp` over `Vec<f64>`); this step
+  does not touch the sorts and must not substitute `f32::total_cmp`.
 - Surface:
   - `modules/core-modules/layer-planner-default/src/lib.rs`: add
     `const ERR_NON_FINITE_HEIGHT: u32 = 7;` beside `ERR_INVALID_LAYER_ZS`, and in
@@ -142,16 +149,13 @@ in-crate `property_tests` module and the two `RasterizerMode::Agg` call sites in
     `object_height`, `layer_height` or `first_layer_height` with
     `ModuleError::fatal(ERR_NON_FINITE_HEIGHT, ...)` naming the field, placed
     before the existing `<= 0.0` checks (D5).
-  - `modules/core-modules/layer-planner-default/src/lib.rs`
-    `merge_raft_sequences`: `all_zs.sort_by(|a, b| a.total_cmp(b))`.
-  - `modules/core-modules/layer-planner-default/src/lib.rs`
-    `merge_different_heights`: the same substitution on its `all_zs` sort (D4 —
-    defence only; the reasoning asymmetry is recorded in the module comment).
   - `modules/core-modules/layer-planner-default/src/lib.rs`: add a bare
     `#[cfg(test)] mod numeric_guard_tests` (no feature gate — `property_testing`
-    stays opt-in) holding
-    `merge_raft_sequences_totally_orders_nan_planes` (AC-7), constructing the
-    private `ObjectPlan` directly.
+    stays opt-in) holding `merge_raft_sequences_totally_orders_nan_planes`
+    (AC-7, a TEST_OR_DOC regression pin crediting packet 06 `c43e8809`): it
+    constructs the private `ObjectPlan` directly — bypassing the new boundary
+    validation — and proves the existing `f64::total_cmp` sort tolerates NaN
+    without panic, NaN last. It is not a red-first production-change test.
   - `modules/core-modules/layer-planner-default/tests/layer_planning_tdd.rs`: add
     `test_non_finite_layer_height_rejected` (AC-6) and the `first_layer_height` /
     `object_height` / finite-sibling cases (AC-N6).

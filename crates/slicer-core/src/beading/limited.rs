@@ -33,6 +33,17 @@
 //! does not rely on it being geometrically meaningful — sentinels carry zero
 //! width, so they never contribute to toolpath geometry.
 //!
+//! Zero-cap hardening (packet 08, BUG-19): the under-cap sentinel branch's
+//! entry condition additionally requires `actual_count >= 2`, because its body
+//! computes `max_bead_count / 2 - 1`, which underflows `usize` for
+//! `max_bead_count == 0` (zero is even and equals the cap, so the previous
+//! condition admitted it). Canonical `LimitedBeadingStrategy.cpp` `compute`
+//! underflows the same subtraction for a zero cap; this port's guard is a
+//! hardening around the faithful branch, not a formula change — the branch
+//! body, the over-cap branch and `optimal_bead_count` are unchanged
+//! (ADR-0036). `BeadingStrategyFactory::create_stack` passes
+//! `params.max_bead_count` verbatim and never excludes zero.
+//!
 //! All values are in slicer units (1 unit = 100 nm) — see
 //! `docs/08_coordinate_system.md`.
 
@@ -111,7 +122,10 @@ impl BeadingStrategy for LimitedBeadingStrategy {
             // `LimitedBeadingStrategy.cpp:77-80`.
             let mut beading = self.parent.compute(thickness, bead_count);
             let actual_count = beading.toolpath_locations.len();
-            if actual_count.is_multiple_of(2) && actual_count == self.max_bead_count {
+            if actual_count >= 2
+                && actual_count.is_multiple_of(2)
+                && actual_count == self.max_bead_count
+            {
                 let inner_idx = self.max_bead_count / 2 - 1;
                 let innermost_location = beading.toolpath_locations[inner_idx];
                 let innermost_width = beading.bead_widths[inner_idx];
@@ -153,17 +167,20 @@ impl BeadingStrategy for LimitedBeadingStrategy {
         beading.left_over += thickness - beading.total_thickness;
         beading.total_thickness = thickness;
 
-        // Enforce symmetry about the region centre (OrcaSlicer
-        // `LimitedBeadingStrategy.cpp:70-74`). NOTE: OrcaSlicer only ever
+        // Enforce symmetry about the region centre (canonical
+        // `LimitedBeadingStrategy.cpp` `compute`). NOTE: OrcaSlicer only ever
         // constructs `LimitedBeadingStrategy` with an EVEN `max_bead_count`
-        // (its ctor warns "odd bead count is odd indeed!",
-        // `LimitedBeadingStrategy.cpp:36-40`), so this odd branch — which
-        // parks the surplus region thickness in a single wide centre bead — is
-        // dead in canonical use. The centre bead is a faithful port of
-        // `LimitedBeadingStrategy.cpp:73`; it only turns into a physically
-        // impossible ~12 mm extrusion if the factory hands us an ODD
-        // `max_bead_count` (the real D4 taper-region bug — fixed at the factory
-        // by rounding the cap up to even, matching OrcaSlicer's invariant).
+        // (its ctor warns "odd bead count is odd indeed!"), so this odd
+        // branch — which parks the surplus region thickness in a single wide
+        // centre bead — is dead in canonical use. The centre bead is a
+        // faithful port of the canonical branch. An ODD `max_bead_count`
+        // handed to this port is NOT rounded away: the live
+        // `BeadingStrategyFactory::create_stack` passes
+        // `params.max_bead_count` verbatim (an earlier revision of this
+        // comment claimed the factory rounded the cap up to even; it does
+        // not). Odd-cap geometry therefore reaches this branch exactly as
+        // ported, and ADR-0036 governs it — changing that geometry would
+        // require a new ADR, not a comment edit.
         let n = beading.toolpath_locations.len();
         if n % 2 == 1 {
             beading.toolpath_locations[n / 2] = thickness / 2.0;

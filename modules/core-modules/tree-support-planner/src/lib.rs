@@ -9671,6 +9671,51 @@ mod tests {
         );
     }
 
+    /// AC-11 (packet 08, MR-012): `plan_organic_tree` is `pub` in a `pub mod
+    /// organic`, so an SDK caller can pass an empty plan directly; the guard is
+    /// the function's first statement and carries the same code and message as
+    /// `run_support_geometry_with_analysis`'s existing refusal, so the two
+    /// layers report identically. Pre-fix `layer_count - 1` underflowed and
+    /// `layer_heights_mm[0]` indexed an empty vec.
+    #[test]
+    fn plan_organic_tree_refuses_empty_layer_plan() {
+        use std::collections::HashMap;
+
+        // Both required keys at manifest defaults, matching
+        // `support_line_width_explicit_and_auto_forms`'s fail-closed seeds.
+        let mut fields = HashMap::new();
+        fields.insert("nozzle_diameter".to_string(), ConfigValue::Float(0.4));
+        fields.insert(
+            "independent_support_layer_height".to_string(),
+            ConfigValue::Bool(true),
+        );
+        let planner = <SupportPlanner as PrepassModule>::from_config(&ConfigView::from_map(fields))
+            .expect("planner from_config must succeed");
+
+        let layer_plan = LayerPlanView { layers: Vec::new() };
+        let mut output = SupportGeometryOutput::new();
+        let err = crate::organic::plan_organic_tree(
+            &planner,
+            &[],
+            &layer_plan,
+            &RegionSegmentationView::default(),
+            &SupportAnalysisView::default(),
+            &SupportGeometryView::default(),
+            &mut output,
+            &ConfigView::default(),
+        )
+        .expect_err("an empty layer plan must be refused, not underflow");
+        assert!(err.fatal, "the empty-plan refusal must be fatal: {err}");
+        assert_eq!(
+            err.code, 1,
+            "same code as the module entry's refusal: {err}"
+        );
+        assert!(
+            err.message.contains("empty layer-plan-view"),
+            "same message as the module entry's refusal: {err}"
+        );
+    }
+
     #[test]
     fn tapered_radius_at_tip_is_floored_at_min_branch_radius() {
         let branch_radius = 2.5_f32;

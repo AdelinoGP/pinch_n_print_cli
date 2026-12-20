@@ -789,6 +789,98 @@ fn strict_ingestion_rejects_non_integral_float_for_declared_int() {
     ));
 }
 
+/// AC-5 (packet 08, BUG-20): an integral float outside the exactly
+/// representable `i64` range is rejected instead of saturating. Rust's
+/// float-to-int `as` cast saturates, so pre-fix an authored `1e30` became
+/// `Int(i64::MAX)` and flowed on to a fail-closed `require_int` reader as if
+/// the author had written it. The rejection reuses the sibling tests'
+/// `TypeMismatch { expected: "int", .. }` family (D6).
+#[test]
+fn strict_ingestion_rejects_out_of_range_integral_float_for_declared_int() {
+    let registry = real_registry();
+    let key = declared_keys_with_type(&registry, "int")
+        .into_iter()
+        .next()
+        .expect("registry declares at least one scalar int key");
+    let authored = HashMap::from([(key.clone(), ConfigValue::Float(1e30))]);
+    let mut ingestor = ConfigIngestor::new(&registry);
+
+    let error = ingestor
+        .ingest_flat(&authored)
+        .expect_err("an out-of-range integral float must not saturate into an int");
+    assert!(matches!(
+        error,
+        ConfigIngestionError::TypeMismatch {
+            key: reported_key,
+            expected,
+            ..
+        } if reported_key == key && expected == "int"
+    ));
+}
+
+/// AC-N5 (packet 08, BUG-20 negative): the range boundary is exact in both
+/// directions on the same fixture. `Float(-9223372036854775808.0)` is exactly
+/// `-2^63` (the value at `i64::MIN`) and is accepted as `Int(i64::MIN)`;
+/// `Float(9223372036854775808.0)` is exactly `2^63`, one representable step
+/// above `i64::MAX`, and is rejected as in AC-5 — the bound is written with
+/// the exact f64 powers of two because `i64::MAX as f64` rounds UP to `2^63`
+/// and would accept the one value that still saturates. `Float(100.0)` keeps
+/// its existing acceptance.
+#[test]
+fn strict_ingestion_int_float_range_boundary_is_exact() {
+    let registry = real_registry();
+    let key = declared_keys_with_type(&registry, "int")
+        .into_iter()
+        .next()
+        .expect("registry declares at least one scalar int key");
+
+    // Exactly -2^63: accepted as Int(i64::MIN).
+    let authored = HashMap::from([(key.clone(), ConfigValue::Float(-9223372036854775808.0))]);
+    let mut ingestor = ConfigIngestor::new(&registry);
+    ingestor
+        .ingest_flat(&authored)
+        .expect("exactly -2^63 is representable as i64::MIN");
+    let outcome = ingestor.finish();
+    assert_eq!(
+        outcome
+            .scoped
+            .global()
+            .and_then(|delta| delta.values.get(&key)),
+        Some(&ConfigValue::Int(i64::MIN)),
+        "-2^63 must coerce to Int(i64::MIN), not saturate"
+    );
+
+    // Exactly 2^63: one representable step above i64::MAX, rejected.
+    let authored = HashMap::from([(key.clone(), ConfigValue::Float(9223372036854775808.0))]);
+    let mut ingestor = ConfigIngestor::new(&registry);
+    let error = ingestor
+        .ingest_flat(&authored)
+        .expect_err("exactly 2^63 is one step above i64::MAX and must be rejected");
+    assert!(matches!(
+        error,
+        ConfigIngestionError::TypeMismatch {
+            key: reported_key,
+            expected,
+            ..
+        } if reported_key == key && expected == "int"
+    ));
+
+    // 100.0 keeps its existing acceptance (the canonical JSON wire case).
+    let authored = HashMap::from([(key.clone(), ConfigValue::Float(100.0))]);
+    let mut ingestor = ConfigIngestor::new(&registry);
+    ingestor
+        .ingest_flat(&authored)
+        .expect("100.0 is inside the range and stays canonical int wire");
+    let outcome = ingestor.finish();
+    assert_eq!(
+        outcome
+            .scoped
+            .global()
+            .and_then(|delta| delta.values.get(&key)),
+        Some(&ConfigValue::Int(100))
+    );
+}
+
 #[test]
 fn strict_ingestion_accepts_numeric_bool_wire() {
     // Canonical numeric bool wire: `extract_bool` in

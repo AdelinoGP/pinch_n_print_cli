@@ -1,6 +1,6 @@
 ---
 packet: rust-audit-remediation_08_numeric-and-allocator-hardening
-status: draft
+status: implemented
 ---
 
 # Numeric and allocator hardening on SDK- and host-reachable paths
@@ -26,10 +26,11 @@ The mapping, so the count above can be checked without re-deriving it:
 `BUG-19`/`M-02`/`MR-012` (a zero count decremented), `BUG-17` (a zero count
 divided by and used as a chunk width), `BUG-21` (a narrow ring accumulator),
 `BUG-18` (an index read before the bounds check that rejects it), `BUG-20` (a
-saturating numeric coercion), `X-BUG-02`/`MX-016` (a sort comparator that sees
-NaN), `MX-010` (an `INFINITY` sentinel in arithmetic), `MX-020` (a `pub fn`
-asserting on a caller-supplied argument), `X-BUG-03`/`X-BUG-04` (thread-local
-allocator state lost on unwind).
+saturating numeric coercion), `X-BUG-02`/`MX-016` (non-finite scalar heights
+accepted at the module boundary — the sort-comparator half of this defect was
+already closed by packet 06, commit `c43e8809`), `MX-010` (an `INFINITY`
+sentinel in arithmetic), `MX-020` (a `pub fn` asserting on a caller-supplied
+argument), `X-BUG-03`/`X-BUG-04` (thread-local allocator state lost on unwind).
 
 **A count that can be zero is decremented without a guard.**
 `LimitedBeadingStrategy::compute` (`crates/slicer-core/src/beading/limited.rs`)
@@ -97,17 +98,22 @@ becomes `Int(i64::MAX)` and flows on to a fail-closed `require_int` reader as
 if the author had written it. `ConfigIngestionError` already carries the
 `TypeMismatch` variant the sibling rejection tests match on.
 
-**A sort comparator can see NaN.** `merge_raft_sequences` and
-`merge_different_heights` (`modules/core-modules/layer-planner-default/src/lib.rs`)
-both sort Z planes with `partial_cmp(...).unwrap()`. NaN heights reach the
-module: the entry validates `layer_zs` for finiteness explicitly but only
-rejects `layer_height`/`first_layer_height`/`object_height` with `<= 0.0`,
-which is `false` for NaN. `merge_different_heights`'s site is defence-only in
-practice — a NaN height yields no rows, so its sort sees an empty vector — while
-`merge_raft_sequences` builds its own Z list from `first_layer_height + index *
-layer_height` and *does* reach the sort with NaN. The plan's non-negotiables
-name `total_cmp` as the sanctioned shape, and this tree already uses it in
-`crates/slicer-core/src/aabb_tree.rs` and `crates/slicer-config/src/ingestion.rs`.
+**A sort comparator could see NaN — comparator half already closed by packet
+06.** `merge_raft_sequences` and `merge_different_heights`
+(`modules/core-modules/layer-planner-default/src/lib.rs`) sorted Z planes with
+`partial_cmp(...).unwrap()` until packet 06 commit `c43e8809` replaced both
+sorts with `f64::total_cmp` over `Vec<f64>`, together with the `f64` plane
+arithmetic that makes `f64` — not `f32` — the correct comparison type. That
+comparator half of `X-BUG-02`/`MX-016` is closed on this tree; this packet
+credits it, does not revert it, and does not re-implement the obsolete
+`f32::total_cmp` substitution. The remaining half is the boundary: the entry
+validates `layer_zs` for finiteness explicitly but only rejects
+`layer_height`/`first_layer_height`/`object_height` with `<= 0.0`, which is
+`false` for NaN and `+inf`, so a non-finite scalar height still reaches the
+planner (a NaN `object_height` never satisfies the layer loop's termination
+check). This packet adds the missing scalar finiteness validation (D5) and
+keeps a regression pin proving the `f64::total_cmp` sorts tolerate NaN without
+panic (AC-7, TEST_OR_DOC).
 
 **An `INFINITY` sentinel escapes into arithmetic.** `signed_distance_to_contours`
 (`modules/core-modules/seam-planner-default/src/contours.rs`) returns
@@ -158,8 +164,9 @@ packet forces is actually verified.
     degeneracy guards in `union_footprint_partitioned`; a pre-sort range filter
     in `post_process_painted_lines`.
   - `slicer-config`: an exact-range check on `coerce_value`'s `"int"` float arm.
-  - `layer-planner-default`: finite-height validation at the module boundary and
-    `f32::total_cmp` at both Z-plane sorts.
+  - `layer-planner-default`: finite-height validation at the module boundary
+    (both Z-plane sorts already use `f64::total_cmp` — packet 06 `c43e8809` —
+    and are not touched).
   - `traditional-support-planner`: an empty-plan decline in `plan_candidate`; a
     fallible `contours_simplified` / `extract_islands` / `extract_support`.
   - `seam-planner-default`: `Option<f32>` return from `signed_distance_to_contours`
@@ -202,9 +209,10 @@ packet forces is actually verified.
   discovery or parse failure. Implementation must wait for it, or run the
   freshness check by hand and confirm it prints one line per guest.
 - Orca-gap issue [238](../../specs/orca-feature-gap/issues/238-fix-wipe-speed-and-initial-layer-travel-speed-percent-ingestion.md)
-  (open, unassigned): `BUG-20` edits `coerce_value`'s `"int"` arm while 238 edits
-  the `"float"` and `float_or_percent` registration around it. No symbol is
-  shared, so this is a merge-order coordination, not a code dependency (D6).
+  (re-verified open and unassigned at implementation preflight): `BUG-20` edits
+  `coerce_value`'s `"int"` arm while 238 edits the `"float"` and
+  `float_or_percent` registration around it. No symbol is shared, so this is a
+  merge-order coordination, not a code dependency (D6).
 
 ## Design notes
 
@@ -240,22 +248,25 @@ in the final merge instead would put an empty path in front of Clipper2 for no
 gain. `tris.len() < min_facets` keeps using `tris.len()` and stays the exact
 one-shot path `PARALLEL_UNION_MIN_FACETS` was measured against.
 
-**D4 — `total_cmp`, not `unwrap_or(Ordering::Equal)`.** Both sorts are
-`slice::sort_by`, whose documented contract requires a total order; `Equal` for
-NaN is not one, and the resulting order would depend on the sort's internal
-comparison sequence. `f32::total_cmp` is a total order by construction and is
-already the tree's choice in `crates/slicer-core/src/aabb_tree.rs` and
-`crates/slicer-config/src/{ingestion,resolution}.rs`. `merge_different_heights`'s
-identical site changes in the same step for one-defect-one-shape reasons even
-though it cannot see NaN today (Why above); that asymmetry is recorded rather
-than hidden.
+**D4 — the `total_cmp` sorts are packet 06's, not this packet's.** Both sorts
+are `slice::sort_by`, whose documented contract requires a total order; `Equal`
+for NaN is not one, and the resulting order would depend on the sort's internal
+comparison sequence. Packet 06 commit `c43e8809` already replaced both
+`partial_cmp(...).unwrap()` sorts with `f64::total_cmp` over `Vec<f64>` — a
+total order by construction, and the tree's existing choice in
+`crates/slicer-core/src/aabb_tree.rs` and
+`crates/slicer-config/src/{ingestion,resolution}.rs` — together with the `f64`
+plane arithmetic that makes `f64` the correct comparison type. This packet
+credits that work, does not revert its `f64` precision, and does not substitute
+`f32::total_cmp`; its own contribution at this defect is the boundary
+validation in D5 plus the AC-7 regression pin.
 
-**D5 — `X-BUG-02`/`MX-016` are fixed at both layers.** Boundary validation alone
-would leave the comparator inconsistent; a comparator fix alone would leave the
-module silently planning a NaN-height object. The boundary check mirrors the
-existing `layer_zs` loop (same `!is_finite()` predicate, one new fatal code) and
-runs before the `<= 0.0` checks, so NaN reports as non-finite rather than as the
-"must be positive" message it currently slips past. The new code is
+**D5 — the remaining `X-BUG-02`/`MX-016` half is fixed at the boundary.** The
+comparator layer was closed by packet 06 `c43e8809` (D4); what remains is the
+module silently planning a non-finite-height object. The boundary check mirrors
+the existing `layer_zs` loop (same `!is_finite()` predicate, one new fatal code)
+and runs before the `<= 0.0` checks, so NaN reports as non-finite rather than as
+the "must be positive" message it currently slips past. The new code is
 `ERR_NON_FINITE_HEIGHT: u32 = 7`, the next free value in that module's
 `const ERR_*` block; the message names the offending field so a caller can tell
 `layer_height` from `first_layer_height`.
@@ -273,16 +284,18 @@ bounds — not `i64::MIN as f64 <= value <= i64::MAX as f64`, because
 `i64::MAX as f64` rounds *up* to `2^63` and would accept the one value that
 still saturates.
 
-**D7 — the guest rebuild is the whole guest set, and the plan's note undercounts
-it.** `crates/slicer-core/**` is inside every guest's fingerprint closure
+**D7 — the guest rebuild covers the affected closure, and the plan's note
+undercounts it.** `crates/slicer-core/**` sits inside the fingerprint closure of
+the guests that reach it through `slicer-sdk`
 (`xtask/src/build_guests.rs::guest_closure_input_paths` walks path dependencies'
-`src/**` and `Cargo.toml`, and every guest reaches `slicer-core` through
-`slicer-sdk`), so the `slicer-core` half of this packet marks **every** guest
-stale, not only the three planners the plan's per-packet note names. The module
-edits additionally touch `layer-planner-default`,
-`traditional-support-planner`, `tree-support-planner`, and — not named by the
-plan, and easy to miss because the file is dormant — `seam-planner-default`
-(`MX-010`).
+`src/**` and `Cargo.toml`), so the `slicer-core` half of this packet stales that
+affected closure — previously measured at 58 of about 69 guests — not literally
+every guest, and not only the planners the plan's per-packet note names. The
+module edits additionally touch `layer-planner-default`,
+`traditional-support-planner`, `tree-support-planner`, and — easy to miss
+because the file is dormant — `seam-planner-default` (`MX-010`), which plan
+note #8 now names. The full `cargo xtask build-guests` rebuild followed by
+`--check` (exit 0) runs regardless of which subset the fingerprint marks stale.
 
 <!-- snippet: wasm-staleness -->
 - Feeds guest WASM: run `cargo xtask build-guests --check` after edits and judge by exit code (0 fresh, 1 stale, 3 infrastructure error) before interpreting any guest test failure (AGENTS.md §Guest WASM Staleness).
@@ -432,12 +445,18 @@ and are cited by function name only:
   the same fatal code with `first_layer_height` / `object_height` in the message,
   and a wholly finite object in the same batch still produces its layers.
   `cargo test -p layer-planner-default --test layer_planning_tdd -- test_non_finite_ 2>&1 | tee target/test-output.log`
-- **AC-7** `merge_raft_sequences` compares Z planes with `f32::total_cmp`, so a
-  plan carrying `raft_layers > 0` and a NaN `layer_height` returns a layer vector
-  instead of panicking, and that vector is sorted under `f32::total_cmp` (NaN
-  last). New in-crate test
+- **AC-7** (TEST_OR_DOC regression pin; the production change already landed in
+  packet 06 `c43e8809`) `merge_raft_sequences` compares Z planes with
+  `f64::total_cmp`, so a plan carrying `raft_layers > 0` and a NaN `layer_height`
+  returns a layer vector instead of panicking, and that vector is sorted under
+  `f64::total_cmp` (NaN last). This criterion pins the packet-06 behaviour; it
+  is not a red-first production-change test, and the sort substitution it once
+  prescribed is obsolete — re-implementing it as `f32::total_cmp` would revert
+  packet 06's `f64` precision work. New in-crate test
   `merge_raft_sequences_totally_orders_nan_planes` in
-  `modules/core-modules/layer-planner-default/src/lib.rs`.
+  `modules/core-modules/layer-planner-default/src/lib.rs`, constructing the
+  private `ObjectPlan` directly so the pin exercises the sort itself rather
+  than the AC-6 boundary that now rejects NaN heights upstream.
   `cargo test -p layer-planner-default --lib -- merge_raft_sequences_totally_orders_nan_planes 2>&1 | tee target/test-output.log`
 - **AC-8** `SupportPlanner::plan_candidate` declines a candidate instead of
   underflowing when `layer_plan.layers` is empty: it returns `Ok(())`, pushes
@@ -544,8 +563,8 @@ and are cited by function name only:
 - `cargo check --workspace --all-targets`
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo xtask build-guests` then `cargo xtask build-guests --check` (expect exit 0;
-  the `slicer-core` half of this packet stales every guest, so a bare `--check`
-  reports exit 1 on a clean tree until the rebuild)
+  the `slicer-core` half of this packet stales the affected guest closure, so a
+  bare `--check` can report exit 1 on a clean tree until the rebuild)
 - `cargo test -p slicer-core --features host-algos --lib 2>&1 | tee target/test-output.log`
 - `cargo test -p slicer-core --features host-algos --test beading_limited 2>&1 | tee target/test-output.log`
 - `cargo test -p slicer-config --test typed_scope_ingestion_tdd 2>&1 | tee target/test-output.log`
@@ -591,15 +610,18 @@ existing module crate, not a cross-crate contract.
 
 ## Open questions
 
-- `[FWD]` **`BUG-20` merge order against orca-gap issue 238.** Issue 238 is open
-  and unassigned. If it lands first, rebase `coerce_value`'s `"int"` arm change on
-  it; the two edits are in different arms of the same `match` and neither symbol
-  is shared. If 238 is still open when implementation starts, land this packet's
-  arm change alone — it does not depend on 238's registration edits.
-- `[FWD]` **`seam-planner-default` guest rebuild.** Plan per-packet note #8 lists
-  three guests and omits `seam-planner-default`, which `MX-010` changes. The
-  packet requires the whole guest set (D7); the implementer should not read the
-  plan's shorter list as the requirement.
+- `[FWD]` **`BUG-20` merge order against orca-gap issue 238.** Re-verified at
+  implementation preflight: issue 238 is still open and unassigned, and it edits
+  `coerce_value`'s `"float"`/`float_or_percent` arms and their registration,
+  while this packet edits only the `"int"` arm — no shared symbols. This packet
+  lands the int-arm change alone; if 238 lands first, rebase the int-arm change
+  on it (merge-order coordination only, D6).
+- `[FWD]` **`seam-planner-default` guest rebuild.** Resolved during
+  implementation: plan per-packet note #8 now names `seam-planner-default`
+  alongside `layer-planner-default`, `traditional-support-planner` and
+  `tree-support-planner`, and D7 records that the rebuild covers the affected
+  closure rather than every guest. The full `cargo xtask build-guests` +
+  `--check` runs regardless.
 - `[FWD]` **Odd `max_bead_count` above 1.** The guard narrows only the
   `max_bead_count < 2` case; odd caps `>= 3` keep reaching the odd centre-bead
   branch exactly as they do today. That branch is faithful to

@@ -62,6 +62,67 @@ fn stats_map() -> &'static Mutex<HashMap<u32, MemStats>> {
     MAP.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Packet 08 (X-BUG-03): RAII guard for the `IN_ACCOUNTING` re-entrancy flag.
+/// Constructed by `account` via [`AccountingGuard::enter`]; `Drop` clears the
+/// flag, so an unwind anywhere inside the bracket cannot leave the thread
+/// permanently un-accounted (the old code cleared the flag on the success path
+/// only). Naming the guard lets the tests prove the unwind behaviour directly
+/// instead of provoking an overflow inside the allocator.
+struct AccountingGuard;
+
+impl AccountingGuard {
+    /// Sets `IN_ACCOUNTING` and returns the guard, or `None` when the flag is
+    /// already set (a re-entrant `account` entry, which must short-circuit).
+    fn enter() -> Option<Self> {
+        IN_ACCOUNTING.with(|cell| {
+            if cell.get() {
+                None
+            } else {
+                cell.set(true);
+                Some(Self)
+            }
+        })
+    }
+}
+
+impl Drop for AccountingGuard {
+    fn drop(&mut self) {
+        IN_ACCOUNTING.with(|cell| cell.set(false));
+    }
+}
+
+/// Packet 08 (X-BUG-04, non-deadlock half): RAII guard owning the detached
+/// `CTX_STACK` value. `account` detaches the stack before the mutex lookup so
+/// a re-entrant entry never sees a half-updated stack; the guard restores it
+/// on `Drop` as a value move with no allocation, so an unwind cannot silently
+/// empty the thread's scope stack (the old code re-attached it on the success
+/// path only). Preserves `account`'s re-entrancy precondition: while the guard
+/// holds the stack, `IN_ACCOUNTING` is still set, so re-entrant entries
+/// short-circuit before touching `CTX_STACK`.
+struct CtxStackGuard {
+    stack: Option<Vec<u32>>,
+}
+
+impl CtxStackGuard {
+    /// Detaches the thread's scope stack, leaving `None` in the cell.
+    fn take() -> Self {
+        Self {
+            stack: CTX_STACK.with(|cell| cell.take()),
+        }
+    }
+
+    /// The current (top) scope key, if any.
+    fn top(&self) -> Option<u32> {
+        self.stack.as_ref().and_then(|stack| stack.last().copied())
+    }
+}
+
+impl Drop for CtxStackGuard {
+    fn drop(&mut self) {
+        CTX_STACK.with(|cell| cell.set(self.stack.take()));
+    }
+}
+
 /// Allocator wrapper. Set `#[global_allocator]` to an instance of this in
 /// each binary that wants accounting.
 pub struct AccountingAllocator<A> {
@@ -114,17 +175,12 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for AccountingAllocator<A> {
 fn account(delta: i64) {
     // Re-entrancy guard: if account() itself allocates (HashMap growth,
     // Mutex internals), recursive entries fall through without touching
-    // shared state to avoid deadlock.
-    let guarded = IN_ACCOUNTING.with(|cell| {
-        if cell.get() {
-            return false;
-        }
-        cell.set(true);
-        true
-    });
-    if !guarded {
+    // shared state to avoid deadlock. The guard clears the flag on drop, so
+    // an unwind between entry and exit cannot leave the thread permanently
+    // un-accounted (packet 08, X-BUG-03).
+    let Some(_accounting) = AccountingGuard::enter() else {
         return;
-    }
+    };
 
     let new_total = TOTAL_BYTES.fetch_add(delta, Ordering::Relaxed) + delta;
     if delta > 0 {
@@ -132,28 +188,24 @@ fn account(delta: i64) {
         PEAK_BYTES.fetch_max(nt, Ordering::Relaxed);
     }
 
-    // Attribute to current scope (if any). Reading the stack via take/set
-    // dance avoids holding the Cell while we look up the mutex.
-    CTX_STACK.with(|cell| {
-        let stack = cell.take();
-        if let Some(stack_vec) = stack {
-            if let Some(&key) = stack_vec.last() {
-                if let Ok(mut map) = stats_map().lock() {
-                    let entry = map.entry(key).or_default();
-                    entry.current += delta;
-                    if delta > 0 {
-                        entry.total_alloc += delta as u64;
-                        if entry.current > 0 && (entry.current as u64) > entry.peak {
-                            entry.peak = entry.current as u64;
-                        }
-                    }
+    // Attribute to current scope (if any). The guard owns the detached stack
+    // and restores it on drop, so an unwind cannot silently empty the scope
+    // stack (packet 08, X-BUG-04's non-deadlock half). Drop order matters:
+    // `ctx` is declared after `_accounting`, so the stack is restored before
+    // the re-entrancy flag clears — the same order as the old inline code.
+    let ctx = CtxStackGuard::take();
+    if let Some(key) = ctx.top() {
+        if let Ok(mut map) = stats_map().lock() {
+            let entry = map.entry(key).or_default();
+            entry.current += delta;
+            if delta > 0 {
+                entry.total_alloc += delta as u64;
+                if entry.current > 0 && (entry.current as u64) > entry.peak {
+                    entry.peak = entry.current as u64;
                 }
             }
-            cell.set(Some(stack_vec));
         }
-    });
-
-    IN_ACCOUNTING.with(|cell| cell.set(false));
+    }
 }
 
 /// Enable accounting. Idempotent.
@@ -320,6 +372,94 @@ mod tests {
             (50, 100, 100),
             "outer scope resumes after the inner pop; a negative delta lowers \
              `current` but not `peak` or `total_alloc`"
+        );
+    }
+
+    /// AC-12 (packet 08, X-BUG-03): `account` clears `IN_ACCOUNTING` on
+    /// unwinding. The test exercises the real `AccountingGuard` — the same
+    /// type `account` enters — rather than a copy of its logic: a panic raised
+    /// while the guard is alive, caught by `catch_unwind` in the same thread,
+    /// must leave the flag reading `false`, and a following `account(1)` must
+    /// attribute to the still-open scope. Holding the guard must also make a
+    /// nested `account` short-circuit, proving `account` consults the flag the
+    /// guard owns.
+    #[test]
+    fn accounting_guard_clears_reentrancy_flag_on_unwind() {
+        let key = push_scope();
+
+        // While the guard holds the flag, `account` re-enters and
+        // short-circuits without attributing.
+        {
+            let _guard = AccountingGuard::enter().expect("first entry acquires the flag");
+            account(1000);
+        }
+        let stats = pop_scope(key);
+        assert_eq!(
+            (stats.current, stats.total_alloc),
+            (0, 0),
+            "account must short-circuit while the guard holds the flag"
+        );
+
+        // A panic raised while the guard is alive unwinds through its Drop.
+        let key = push_scope();
+        let result = std::panic::catch_unwind(|| {
+            let _guard = AccountingGuard::enter().expect("entry acquires the flag");
+            panic!("provoked unwind while AccountingGuard is alive");
+        });
+        assert!(result.is_err(), "the provoked panic must unwind");
+        assert!(
+            !IN_ACCOUNTING.with(|cell| cell.get()),
+            "IN_ACCOUNTING must read false after the unwind"
+        );
+
+        // A following account(1) still attributes to the open scope.
+        account(1);
+        let stats = pop_scope(key);
+        assert_eq!(
+            (stats.current, stats.total_alloc),
+            (1, 1),
+            "account(1) after the unwind must attribute to the open scope"
+        );
+    }
+
+    /// AC-13 (packet 08, X-BUG-04 non-deadlock half): `account` restores the
+    /// thread's scope stack on unwinding. The test exercises the real
+    /// `CtxStackGuard` — the same type `account` uses to detach the stack. A
+    /// panic raised while the guard holds the detached stack, caught by
+    /// `catch_unwind` in the same thread, must leave `CTX_STACK` holding the
+    /// pushed key, and `pop_scope(key)` must return the deltas recorded before
+    /// the panic.
+    #[test]
+    fn accounting_ctx_guard_restores_scope_stack_on_unwind() {
+        let key = push_scope();
+        account(7);
+
+        let result = std::panic::catch_unwind(|| {
+            let _guard = CtxStackGuard::take();
+            panic!("provoked unwind while CtxStackGuard holds the detached stack");
+        });
+        assert!(result.is_err(), "the provoked panic must unwind");
+
+        // CTX_STACK still holds the pushed key (read via a take/set value
+        // move, no clone).
+        let top = CTX_STACK.with(|cell| {
+            let stack = cell.take();
+            let top = stack.as_ref().and_then(|s| s.last().copied());
+            cell.set(stack);
+            top
+        });
+        assert_eq!(
+            top,
+            Some(key),
+            "the unwind must not empty the thread's scope stack"
+        );
+
+        // The deltas recorded before the panic are still attributed.
+        let stats = pop_scope(key);
+        assert_eq!(
+            (stats.current, stats.peak, stats.total_alloc),
+            (7, 7, 7),
+            "pop_scope must return the deltas recorded before the panic"
         );
     }
 }

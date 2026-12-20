@@ -516,6 +516,11 @@ pub(crate) struct LayerInfo {
 /// (`SeamPlacer.cpp`), all in mm:
 /// - `prev_dist` = signed distance (negative inside) to the PREVIOUS layer's
 ///   contours; `curr_dist` = signed distance to the CURRENT layer's contours.
+/// - Packet 08 (MX-010): a layer with no contour segments yields `None` from
+///   `signed_distance_to_contours` — the predecessor arm falls back to the
+///   layer-0 `(0.0, 0.0)` and the current-layer distance to `0.0`, so no
+///   `INFINITY` sentinel reaches `overhang`, `unsupported_dist` or
+///   `embedded_distance`.
 /// - `overhang = max(0, prev_dist + 0.65*flow_width - tan(45 deg)*layer_height)`
 /// - `unsupported_dist = prev_dist + 0.4*flow_width`
 /// - `embedded_distance = curr_dist + 0.65*flow_width`
@@ -588,19 +593,27 @@ pub(crate) fn build_seam_candidates_with_sample_count(
                     candidate_paint_classification(paint_annotations, contour_idx, vi);
 
                 let (overhang, unsupported_dist) = match prev_contours {
-                    Some(prev) => {
-                        let prev_dist = signed_distance_to_contours(prev, *p2d); // mm
-                        (
+                    Some(prev) => match signed_distance_to_contours(prev, *p2d) {
+                        Some(prev_dist) => (
+                            // mm
                             (prev_dist + OVERHANG_FLOW_FRACTION * flow_width
                                 - OVERHANG_ANGLE_TAN * layer.height)
                                 .max(0.0),
                             prev_dist + UNSUPPORTED_FLOW_FRACTION * flow_width,
-                        )
-                    }
+                        ),
+                        // Packet 08 (MX-010): no predecessor outline exists, so
+                        // there is no measurable overhang against it — reuse the
+                        // layer-0 arm's (0.0, 0.0) rather than letting the old
+                        // INFINITY sentinel into the arithmetic.
+                        None => (0.0, 0.0),
+                    },
                     // Layer 0: fully supported by the bed.
                     None => (0.0, 0.0),
                 };
-                let curr_dist = signed_distance_to_contours(contours, *p2d); // mm
+                // Packet 08 (MX-010): `None` (no current-layer segment) scores as
+                // 0.0, keeping `embedded_distance` finite for a caller that ever
+                // queries a point outside its contour table.
+                let curr_dist = signed_distance_to_contours(contours, *p2d).unwrap_or(0.0); // mm
                 let embedded_distance = curr_dist + EMBEDDED_FLOW_FRACTION * flow_width; // mm
 
                 layer_candidates.push(SeamCandidate {
@@ -771,6 +784,82 @@ mod tests {
             "concave notch must be negative, got {}",
             notch.local_ccw_angle
         );
+    }
+
+    /// AC-N10 (packet 08, MX-010): no `INFINITY` reaches a `SeamCandidate`.
+    /// A two-layer stack whose layer 0 has zero contours and whose layer 1 has
+    /// one square: the predecessor arm sees `None` (no predecessor segment) and
+    /// falls back to `(0.0, 0.0)`, so every candidate's `overhang`,
+    /// `unsupported_dist` and `embedded_distance` are finite, with
+    /// `overhang == 0.0` and `unsupported_dist == 0.0`. Pre-fix the
+    /// predecessor arm added the flow-width terms to `f32::INFINITY`.
+    #[test]
+    fn missing_predecessor_contours_yield_finite_candidate_distances() {
+        let (vertices, triangles) = test_mesh::cuboid(10.0, 10.0, 4.0);
+        let layers = [
+            LayerInfo {
+                z: 0.1,
+                height: 0.2,
+                layer_angle: 0.0,
+            },
+            LayerInfo {
+                z: 0.3,
+                height: 0.2,
+                layer_angle: 0.0,
+            },
+        ];
+        // Layer 0: zero contours. Layer 1: one square (convex corners).
+        let square = Contour {
+            points: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            local_ccw_angles: vec![std::f32::consts::FRAC_PI_2; 4],
+        };
+        let contours: Vec<Vec<Contour>> = vec![Vec::new(), vec![square]];
+
+        let candidates = build_seam_candidates_with_sample_count(
+            &vertices,
+            &triangles,
+            &layers,
+            &contours,
+            false,
+            0.4,
+            None,
+            0,
+            Some(100),
+        );
+        assert_eq!(candidates.len(), 2);
+        assert!(
+            candidates[0].is_empty(),
+            "layer 0 has no contours, hence no candidates"
+        );
+        assert!(
+            !candidates[1].is_empty(),
+            "layer 1 must yield candidates for its square's corners"
+        );
+        for c in &candidates[1] {
+            assert!(
+                c.overhang.is_finite(),
+                "overhang must be finite, got {}",
+                c.overhang
+            );
+            assert!(
+                c.unsupported_dist.is_finite(),
+                "unsupported_dist must be finite, got {}",
+                c.unsupported_dist
+            );
+            assert!(
+                c.embedded_distance.is_finite(),
+                "embedded_distance must be finite, got {}",
+                c.embedded_distance
+            );
+            assert_eq!(
+                c.overhang, 0.0,
+                "no predecessor outline means no measurable overhang"
+            );
+            assert_eq!(
+                c.unsupported_dist, 0.0,
+                "no predecessor outline means no unsupported distance"
+            );
+        }
     }
 
     #[test]

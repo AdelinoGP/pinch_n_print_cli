@@ -7600,6 +7600,11 @@ filter_islands_by_samples, extract_support}` and `seed_fill_block`, `dilate_trim
 `extract_support`, so `extract_support` is exercised as a public composition seam only and is never
 presented as a production caller.
 
+Packet 08 (MX-020): `extract_islands`, `extract_support` and `contours_simplified` now return
+`Result<_, InCellOffsetError>` — an out-of-cell offset is reported as a typed error instead of
+asserted. The generated domain is unchanged: every generated `Islands` case is still clamped inside
+the bound by `validate_islands`, so `generator_version` stays `1`.
+
 ### Contract
 
 Two separate contracts are checked and they are not interchangeable:
@@ -7628,7 +7633,9 @@ reported, so each run states how much of its population was exactly modelled rat
 substituting a weaker oracle silently. Separately: a mask/grid length mismatch
 (the source asserts, so it is tested as the specified panic), zero size or stride, a blocked
 source, a blocked destination, an empty mask, neighbouring-block isolation, a tiny or short
-extraction buffer with a valid offset, and an invalid offset with its own assertion guard.
+extraction buffer with a valid offset, and an invalid offset reported as `Err(InCellOffsetError)`
+rather than panicked (packet 08, MX-020; the mask/grid length mismatch above keeps its specified
+panic).
 Extraction uses analytic single-cell and rectangular islands separated by at least one pixel.
 Bounds are `max_abs_units`, `max_pixel_units`, `max_grid_width`, `max_grid_height`, `max_blocks`,
 `max_cells`.
@@ -7684,6 +7691,15 @@ seed `(1,1)` or into a masked destination `(2,1)`; selecting the second of two s
 `SupportGrid::for_test` islands at pixel size 10 with sample `(15,15)` grid units; and retained
 trim material at `(17,15)` when the trim covers `[15,20] x [10,20]` grid units and the sample is the
 untrimmed point `(12,15)`.
+
+Packet-qualified addition — `rust-audit-remediation_08_numeric-and-allocator-hardening` AC-9/AC-N9
+(these AC numbers belong to that packet, not to the AC-1/AC-8/AC-N1 mapping above, which belongs to
+the packet that authored the property): `extract_islands`, `extract_support` and
+`contours_simplified` return `Result<_, InCellOffsetError>`; the legal in-cell boundary
+(`±max_in_cell_offset(10)` at pixel size 10) still returns `Ok` with two islands, while `±(max + 1)`
+each return `Err` carrying `max_offset == max_in_cell_offset(10)`, asserted directly in
+`traditional_planner_controls` (the `catch_unwind` wrapper is dropped) and in
+`agg_rasterizer_tdd::extract_islands_reports_out_of_cell_offset`.
 
 ## M-SUPPORT-TERRITORY
 

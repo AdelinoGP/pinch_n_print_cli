@@ -1174,14 +1174,27 @@ fn signed_area(poly: &Polygon) -> f64 {
 
 /// Signed area of a point ring using the shoelace formula. Returns a
 /// positive value for CCW winding, negative for CW.
+///
+/// The cross products accumulate in `i128`, not `i64`: the siblings
+/// (`is_zero_width_excursion`, `ring_double_area`) already run this arithmetic
+/// in `i128` under a `|coordinate| <= 2^30` bound that keeps their LOCAL
+/// deltas under `2^63`, but the shoelace sums over the whole ring, so that
+/// bound does not carry — a CCW square with corners at `(±2^30, ±2^30)` units
+/// sums four `2^61` terms to `2^63`, one past `i64::MAX`. That half-extent is
+/// about 107 m at 1 unit = 100 nm, so the trigger is synthetic rather than
+/// print-reachable; the width is widened anyway because every guest and SDK
+/// caller can reach this utility with coordinates decoded from a
+/// user-supplied 3MF. The `f64` return type is unchanged (D1): only the
+/// accumulator widens, converting once at the end.
 fn signed_area_points(pts: &[Point2]) -> f64 {
     if pts.len() < 3 {
         return 0.0;
     }
-    let mut area = 0i64;
+    let mut area = 0i128;
     for i in 0..pts.len() {
         let j = (i + 1) % pts.len();
-        area += pts[i].x * pts[j].y - pts[j].x * pts[i].y;
+        area += i128::from(pts[i].x) * i128::from(pts[j].y)
+            - i128::from(pts[j].x) * i128::from(pts[i].y);
     }
     area as f64 * 0.5
 }
@@ -2446,6 +2459,44 @@ mod tests {
         assert_eq!(
             two.points,
             vec![Point2 { x: 0, y: 0 }, Point2 { x: 100, y: 0 }]
+        );
+    }
+
+    /// AC-1 (BUG-21): the shoelace accumulates in `i128`. A CCW square whose
+    /// corners sit at `(±2^30, ±2^30)` units is the smallest power-of-two
+    /// half-extent at which the four-term sum leaves `i64`: each term is
+    /// `2^61` (fits), their sum is `2^63` (`i64::MAX + 1`, overflows), and the
+    /// exact area is `(2^31)^2 = 2^62`. An `i64` accumulator panics here in a
+    /// debug build; `i128` returns the exact value. The half-extent is about
+    /// 107 m at 1 unit = 100 nm, so the witness is synthetic — the width is
+    /// pinned because SDK/guest callers can reach the utility with
+    /// user-supplied coordinates.
+    #[test]
+    fn signed_area_points_accumulates_in_i128() {
+        const H: i64 = 1 << 30; // 2^30 units
+        let ccw = [
+            Point2 { x: H, y: H },
+            Point2 { x: -H, y: H },
+            Point2 { x: -H, y: -H },
+            Point2 { x: H, y: -H },
+        ];
+        // 2^62 = 4611686018427387904.0, the square's area (2^31)^2.
+        assert_eq!(signed_area_points(&ccw), 4611686018427387904.0);
+
+        let cw: Vec<Point2> = ccw.iter().rev().copied().collect();
+        assert_eq!(signed_area_points(&cw), -4611686018427387904.0);
+    }
+
+    /// AC-N1 (BUG-21 negative): the degenerate contract is untouched by the
+    /// widened accumulator — an empty ring, a 1-point ring and a 2-point ring
+    /// each return `0.0`.
+    #[test]
+    fn signed_area_points_rejects_degenerate_rings_with_zero() {
+        assert_eq!(signed_area_points(&[]), 0.0);
+        assert_eq!(signed_area_points(&[Point2 { x: 5, y: 7 }]), 0.0);
+        assert_eq!(
+            signed_area_points(&[Point2 { x: 5, y: 7 }, Point2 { x: -3, y: 11 }]),
+            0.0
         );
     }
 }

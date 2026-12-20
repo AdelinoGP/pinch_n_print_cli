@@ -409,9 +409,24 @@ impl SupportPlanner {
         pending_entries: &mut Vec<SupportPlanEntry>,
         output: &mut SupportGeometryOutput,
     ) -> Result<(), ModuleError> {
-        let num_layers = layer_plan.layers.len() as u32;
         let demand_id = format!("demand-{}", candidate.id);
         let body_id = format!("traditional-body-{}-{}", obj.object_id, candidate.id);
+
+        // Packet 08 (M-02): second line of defence against the `num_layers - 1`
+        // underflow below. `plan_for_object` already early-returns on an empty
+        // plan; this guard gives `plan_candidate` its own, declining the
+        // candidate instead of underflowing `0 - 1`. `plan_for_object`'s guard
+        // stays untouched — this is the second line of defence, not a
+        // replacement.
+        let Some(last_layer) = layer_plan.layers.len().checked_sub(1) else {
+            return push_declined(
+                output,
+                obj,
+                candidate,
+                demand_id,
+                SupportPlanDeclineReason::NoRoute,
+            );
+        };
 
         if candidate.blocked {
             return push_declined(
@@ -439,7 +454,7 @@ impl SupportPlanner {
             );
         }
 
-        let contact_layer = candidate.global_layer_index.min(num_layers - 1);
+        let contact_layer = candidate.global_layer_index.min(last_layer as u32);
 
         // The candidate *is* the contact. `PrePass::SupportAnalysis` derives it
         // with canonical `detect_overhangs` semantics — the angle-thresholded
@@ -620,8 +635,12 @@ impl SupportPlanner {
                         self.support_base_pattern_spacing_mm,
                         self.support_flow_spacing_mm,
                     );
-                    // `contours_simplified` asserts the in-cell bound in release
-                    // builds too, so both offsets are clamped into it first.
+                    // Both offsets are clamped into the in-cell bound first, so
+                    // the `Err` arm is unreachable here; it is mapped to a
+                    // fatal `ModuleError` with the error's Display text rather
+                    // than unwrapped, because `extract_islands` now reports the
+                    // violation as a typed error instead of asserting (packet
+                    // 08, MX-020).
                     let max_offset = agg_raster::max_in_cell_offset(grid.params().pixel_size);
                     let offset_to_slice = (mm_to_units(self.support_flow_spacing_mm) / 2
                         + OFFSET_TO_SLICE_EPSILON)
@@ -630,13 +649,17 @@ impl SupportPlanner {
 
                     // Expanding extraction: canonical samples the union of the
                     // support polygons themselves.
-                    let slice_islands = grid.extract_islands(offset_to_slice, true);
+                    let slice_islands = grid
+                        .extract_islands(offset_to_slice, true)
+                        .map_err(|e| ModuleError::fatal(1, e.to_string()))?;
                     let slice_area =
                         grid.filter_islands_by_samples(slice_islands, &island_samples(&carry));
 
                     // Shrinking extraction: canonical samples the support
                     // polygons intersected with the extracted islands.
-                    let propagate_islands = grid.extract_islands(offset_to_propagate, true);
+                    let propagate_islands = grid
+                        .extract_islands(offset_to_propagate, true)
+                        .map_err(|e| ModuleError::fatal(1, e.to_string()))?;
                     let seeded = host::clip_polygons(
                         &carry,
                         &propagate_islands,
@@ -1951,6 +1974,131 @@ mod tests {
         assert_eq!(
             planner.support_flow_spacing_mm, 0.02,
             "the degenerate spacing falls back to the width itself"
+        );
+    }
+}
+
+/// Packet 08 numeric-guard tests (AC-8/AC-N8). Bare `#[cfg(test)]` module,
+/// separate from the feature-gated `property_tests`.
+#[cfg(test)]
+mod numeric_guard_tests {
+    use super::*;
+    use slicer_sdk::test_prelude::ConfigViewBuilder;
+
+    /// A config view seeding every key `SupportPlanner::from_config` requires
+    /// at its manifest default (mirrors `tests::planner_view`).
+    fn planner_config() -> ConfigView {
+        ConfigViewBuilder::new()
+            .bool("enable_support", true)
+            .int("support_interface_top_layers", 2)
+            .int("support_interface_bottom_layers", -1)
+            .string("support_base_pattern", "rectilinear")
+            .float("support_top_z_distance", 0.2)
+            .float("support_layer_height_mm", 0.0)
+            .bool("independent_support_layer_height", true)
+            .float("support_object_xy_distance", 0.35)
+            .float("line_width", 0.4)
+            .float("support_base_pattern_spacing", 2.5)
+            .float("nozzle_diameter", 0.4)
+            .float("layer_height", 0.2)
+            .float("support_line_width", 0.0)
+            .build()
+    }
+
+    /// AC-8/AC-N8 (packet 08, M-02): `plan_candidate` declines a candidate
+    /// instead of underflowing `num_layers - 1` when `layer_plan.layers` is
+    /// empty. Pre-fix the `min(num_layers - 1)` clamp panicked on `0 - 1` in
+    /// debug builds. The decline pushes exactly one entry whose
+    /// `decline_reason` is `Some(NoRoute)` with empty `body_ids`, empty
+    /// `roles` and a `None` skeleton — no fabricated geometry.
+    #[test]
+    fn plan_candidate_declines_on_empty_layer_plan() {
+        let planner =
+            SupportPlanner::from_config(&planner_config()).expect("planner config is valid");
+        let obj = MeshObjectView {
+            object_id: "obj-1".to_string(),
+            ..Default::default()
+        };
+        let layer_plan = LayerPlanView { layers: Vec::new() };
+        let analysis = SupportAnalysisView::default();
+        // A candidate with real geometry, so the decline is unambiguously the
+        // empty-plan guard and not the empty-geometry decline.
+        let candidate = SupportAnalysisCandidate {
+            id: 7,
+            geometry: vec![ExPolygon {
+                contour: Polygon {
+                    points: vec![
+                        Point2 { x: 0, y: 0 },
+                        Point2 { x: 1000, y: 0 },
+                        Point2 { x: 1000, y: 1000 },
+                    ],
+                },
+                holes: Vec::new(),
+            }],
+            object_id: "obj-1".to_string(),
+            region_id: "region-0".to_string(),
+            global_layer_index: 0,
+            ..Default::default()
+        };
+        let mut pending_entries = Vec::new();
+        let mut output = SupportGeometryOutput::new();
+
+        planner
+            .plan_candidate(
+                &obj,
+                &layer_plan,
+                &analysis,
+                &candidate,
+                &mut pending_entries,
+                &mut output,
+            )
+            .expect("an empty layer plan declines the candidate instead of erroring");
+
+        let entries = output.entries();
+        assert_eq!(
+            entries.len(),
+            1,
+            "exactly one SupportPlanEntry must be pushed, got {}",
+            entries.len()
+        );
+        let entry = &entries[0];
+        assert_eq!(
+            entry.decline_reason,
+            Some(SupportPlanDeclineReason::NoRoute),
+            "the empty-plan decline reason must be NoRoute"
+        );
+        assert!(
+            entry.body_ids.is_empty(),
+            "a declined entry carries no body_ids"
+        );
+        assert!(entry.roles.is_empty(), "a declined entry carries no roles");
+        assert!(
+            entry.skeleton.is_none(),
+            "a declined entry carries no skeleton"
+        );
+
+        // AC-N8: the anchor bound is scoped to entries that claim geometry
+        // (`decline_reason.is_none()`). `anchor_layer_index` is `u32`, so on an
+        // empty plan EVERY possible value is at or past the `len() == 0` bound
+        // and the unqualified form of the criterion is unsatisfiable; the
+        // filtered set is what the test asserts. The bound clause holds
+        // vacuously here (the only entry emitted is the declined one) and is a
+        // guard against a future second emission path, not the witness — the
+        // discriminating assertions are the declined entry's own shape above,
+        // which a fabricated-geometry regression fails.
+        let claiming: Vec<&SupportPlanEntry> = entries
+            .iter()
+            .filter(|entry| entry.decline_reason.is_none())
+            .collect();
+        for entry in &claiming {
+            assert!(
+                (entry.anchor_layer_index as usize) < layer_plan.layers.len(),
+                "a geometry-claiming entry must anchor below the plan length"
+            );
+        }
+        assert!(
+            claiming.is_empty(),
+            "on an empty plan no entry may claim geometry (the bound clause holds vacuously)"
         );
     }
 }

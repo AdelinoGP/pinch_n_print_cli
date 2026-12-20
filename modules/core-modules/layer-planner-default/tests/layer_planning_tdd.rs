@@ -770,6 +770,142 @@ fn invalid_layer_zs_is_fatal_error() {
     }
 }
 
+// =============================================================================
+// Packet 08 (X-BUG-02/MX-016 remaining half): non-finite scalar heights
+// =============================================================================
+
+/// AC-6: a non-finite `layer_height` is rejected with the fatal
+/// `ERR_NON_FINITE_HEIGHT` (7) code naming the field, instead of being
+/// planned. Pre-fix the `<= 0.0` check is false for NaN and ±inf, so the
+/// object was planned with a non-finite height.
+#[test]
+fn test_non_finite_layer_height_rejected() {
+    let config = make_config(0.2, 0.2);
+    let module = DefaultLayerPlanner::from_config(&config).unwrap();
+
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        // exhaustive: all fields define the non-finite-layer_height fixture.
+        let objects = vec![LayerPlanningObject {
+            object_id: "obj-1".to_string(),
+            object_height: 2.0,
+            layer_height: bad,
+            first_layer_height: 0.2,
+            support_raft_layers: 0,
+            layer_zs: Vec::new(),
+        }];
+        let mut output = LayerPlanOutput::new();
+
+        let err = module
+            .run_layer_planning(&objects, &mut output, &config)
+            .expect_err("a non-finite layer_height must be fatal");
+        assert!(
+            err.fatal,
+            "non-finite layer_height error must be fatal: {err}"
+        );
+        assert_eq!(err.code, 7, "ERR_NON_FINITE_HEIGHT code: {err}");
+        assert!(
+            err.message.contains("layer_height"),
+            "message must name the field: {err}"
+        );
+    }
+}
+
+/// AC-N6: all three scalar fields are validated, not just `layer_height`.
+/// `first_layer_height = +inf` and `object_height = NaN` each return the same
+/// fatal code with the field named in the message, and a wholly finite object
+/// still produces its layers (the pre-existing finite skip path for
+/// `object_height <= 0.0` is unchanged by the new validation).
+#[test]
+fn test_non_finite_first_layer_height_and_object_height_rejected() {
+    let config = make_config(0.2, 0.2);
+    let module = DefaultLayerPlanner::from_config(&config).unwrap();
+
+    // exhaustive: all fields define the wholly finite sibling fixture.
+    let finite_object = LayerPlanningObject {
+        object_id: "obj-finite".to_string(),
+        object_height: 2.0,
+        layer_height: 0.2,
+        first_layer_height: 0.2,
+        support_raft_layers: 0,
+        layer_zs: Vec::new(),
+    };
+
+    // first_layer_height = +inf: fatal code 7 naming the field, with a wholly
+    // finite sibling in the same batch — the batch is rejected atomically
+    // rather than silently planning around the non-finite object.
+    // exhaustive: all fields define the non-finite-first_layer_height fixture.
+    let inf_first = LayerPlanningObject {
+        object_id: "obj-inf-first".to_string(),
+        object_height: 2.0,
+        layer_height: 0.2,
+        first_layer_height: f64::INFINITY,
+        support_raft_layers: 0,
+        layer_zs: Vec::new(),
+    };
+    let mut output = LayerPlanOutput::new();
+    let err = module
+        .run_layer_planning(&[finite_object.clone(), inf_first], &mut output, &config)
+        .expect_err("a non-finite first_layer_height must be fatal");
+    assert!(err.fatal, "first_layer_height error must be fatal: {err}");
+    assert_eq!(err.code, 7, "ERR_NON_FINITE_HEIGHT code: {err}");
+    assert!(
+        err.message.contains("first_layer_height"),
+        "message must name first_layer_height: {err}"
+    );
+
+    // object_height = NaN: same fatal code, message names object_height.
+    // Pre-fix this never satisfied the layer loop's termination check.
+    // exhaustive: all fields define the NaN-object_height fixture.
+    let nan_height = LayerPlanningObject {
+        object_id: "obj-nan-height".to_string(),
+        object_height: f64::NAN,
+        layer_height: 0.2,
+        first_layer_height: 0.2,
+        support_raft_layers: 0,
+        layer_zs: Vec::new(),
+    };
+    let mut output = LayerPlanOutput::new();
+    let err = module
+        .run_layer_planning(&[finite_object.clone(), nan_height], &mut output, &config)
+        .expect_err("a NaN object_height must be fatal");
+    assert!(err.fatal, "object_height error must be fatal: {err}");
+    assert_eq!(err.code, 7, "ERR_NON_FINITE_HEIGHT code: {err}");
+    assert!(
+        err.message.contains("object_height"),
+        "message must name object_height: {err}"
+    );
+
+    // The wholly finite object from the same fixture batch still produces its
+    // layers once the non-finite sibling is absent, and the pre-existing
+    // finite skip path (`object_height <= 0.0` continues past the object) is
+    // unchanged by the new validation.
+    // exhaustive: all fields define the finite zero-height skip fixture.
+    let zero_height = LayerPlanningObject {
+        object_id: "obj-zero".to_string(),
+        object_height: 0.0,
+        layer_height: 0.2,
+        first_layer_height: 0.2,
+        support_raft_layers: 0,
+        layer_zs: Vec::new(),
+    };
+    let mut output = LayerPlanOutput::new();
+    module
+        .run_layer_planning(&[finite_object, zero_height], &mut output, &config)
+        .expect("a wholly finite batch still plans");
+    let layers = output.layers();
+    assert!(
+        !layers.is_empty(),
+        "the wholly finite object must still produce its layers"
+    );
+    assert!(
+        layers.iter().all(|layer| layer
+            .active_regions
+            .iter()
+            .all(|region| region.object_id == "obj-finite")),
+        "only the wholly finite object participates; the zero-height object is skipped"
+    );
+}
+
 #[test]
 fn explicit_first_layer_credit_applies_to_the_first_scheduled_plane() {
     // Object A's schedule starts at 0.4, above its 0.3 first-layer height, so
