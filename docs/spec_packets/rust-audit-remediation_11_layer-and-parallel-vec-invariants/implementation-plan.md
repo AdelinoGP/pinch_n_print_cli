@@ -185,13 +185,15 @@ Fixture discipline for new struct literals: `LayerCollectionIR` and `SlicedRegio
 
 ## Step 17: Add the both-transport parity contract test (AC-14)
 
-- Objective: prove native and WASM legs produce byte-identical results across the full matrix.
+- Objective: prove native and WASM legs produce byte-identical results across the full seven-case matrix through real dispatch.
 - Surface:
+  - Test-only, config-gated `drain_case` extension of `crates/slicer-wasm-host/test-guests/sdk-finalization-guest/src/lib.rs` (user-approved; Deviations item 7). When `drain_case` is absent every pre-existing config path and default behavior is unchanged. When present the new path returns before the default witness loop so shared-index inputs reach the drain. Cases: 1=dense, 2=ADR-0059 shared, 3=gapped, 4=composed (`insert_synthetic_layer_after` + legacy append), 5=empty, 6=multiple appends, 7=overflow, 8=order-lock rejection (AC-18), 9=ID exhaustion (AC-15).
   - New `crates/slicer-wasm-host/tests/contract/finalization_legacy_drain_parity_tdd.rs`, registered in `crates/slicer-wasm-host/tests/contract/main.rs`.
-  - Drives the unedited `sdk-finalization-guest` (`crates/slicer-wasm-host/test-guests/sdk-finalization-guest`) through the existing both-transport harness across: dense rows, ADR-0059 shared-index rows, gapped rows, composed recorded-insert + legacy-append, empty synthetic list, multiple appends, and overflow.
-  - For each case, compares the two legs' resulting `Vec<LayerCollectionIR>` field-by-field, or their error messages for equality.
+  - Drives the extended `sdk-finalization-guest` through the existing both-transport harness (`WasmRuntimeDispatcher` + `compiled_guest("sdk-finalization-guest")` for WASM, `__slicer_native_entry()` for native) across all seven AC-14 cases plus the AC-18 order-lock and AC-15 ID-exhaustion drain failure modes.
+  - Success cases: compare the two legs' `Vec<LayerCollectionIR>` field-by-field and assert the expected appended identities/rows. Error cases: compare normalized error messages for equality, assert the expected drain-error fragment (proving the drain was reached), and verify caller layers unchanged.
+  - Unit `legs_agree` tests in `finalization_drain.rs` cover the same matrix without the WASM round-trip.
 - Verify: `cargo test -p slicer-wasm-host --test contract -- finalization_legacy_drain_parity 2>&1 | tee target/test-output.log | tail -5`
-- Done when: AC-14 passes.
+- Done when: AC-14 passes with all nine contract tests green (seven AC-14 cases + order-lock + ID-exhaustion).
 
 ## Step 18: Fix `RecordedLayerAddress` to resolve by predecessor identity (AC-16)
 
