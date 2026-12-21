@@ -1440,8 +1440,7 @@ fn hydrate_slice_arena(
             module_id: "host:slice".to_string(),
             message: "blackboard slice_ir empty when Tier 2 started".to_string(),
         })?;
-    let mut slice = slice_vec
-        .get(layer.index as usize)
+    let mut slice = slicer_ir::layer_index::find_slice(slice_vec, layer.index)
         .cloned()
         .ok_or_else(|| LayerExecutionError::FatalLayer {
             layer_index: layer.index,

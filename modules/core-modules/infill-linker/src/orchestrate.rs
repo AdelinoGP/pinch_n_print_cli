@@ -144,7 +144,6 @@ struct RegionRecord {
     config: RegionConfig,
     sparse_spacing_mm: f32,
     solid_spacing_mm: f32,
-    anchor_base_mm: f32,
     sparse_anchor: AnchorParams,
     sparse_paths: Vec<ExtrusionPath3D>,
     solid_paths: Vec<ExtrusionPath3D>,
@@ -257,7 +256,6 @@ pub fn orchestrate_infill(
             },
             sparse_spacing_mm: (line_width / density).max(f32::EPSILON),
             solid_spacing_mm: line_width.max(f32::EPSILON),
-            anchor_base_mm,
             sparse_anchor,
             sparse_paths: region.sparse_infill.clone(),
             solid_paths: region.solid_infill.clone(),
@@ -1054,10 +1052,7 @@ fn spacing(records: &[RegionRecord], index: usize, bucket: PathBucket) -> f32 {
 
 fn anchor(records: &[RegionRecord], index: usize, bucket: PathBucket) -> AnchorParams {
     match bucket {
-        PathBucket::Sparse => {
-            debug_assert!(records[index].anchor_base_mm.is_finite());
-            records[index].sparse_anchor
-        }
+        PathBucket::Sparse => records[index].sparse_anchor,
         PathBucket::Solid => AnchorParams::solid(),
     }
 }

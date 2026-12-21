@@ -1071,6 +1071,18 @@ optional non-planar surface, effective height, segment paint annotations, shell
 depths, shell/bridge fill polygons, and its paint `variant_chain`. The removed
 `external_contour` field is not part of the current schema.
 
+Addressing (rust-audit-remediation_11_layer-and-parallel-vec-invariants): a
+region is addressed by its full source origin `(object_id, region_id, ordered
+variant_chain)` through `SliceIR::find_region` / `SliceIR::find_region_mut`
+(the key is built by `SlicedRegion::source_key` and compared exactly and
+order-sensitively by `SlicedRegion::matches_source_key`; an empty chain is a
+real identity, never a wildcard) — never by a two-field `(object_id,
+region_id)` key and never through a namespace decode (a minted modifier
+sub-region id or paint-variant id matches only its own id, never its base). A
+slice is addressed by its own `global_layer_index` through
+`slicer_ir::layer_index::find_slice` / `find_slice_mut`, never by `Vec`
+position.
+
 `SlicedRegion.internal_solid_fill: Vec<ExPolygon>` is a `#[serde(default)]` dense-interior polygon carrier authored by shell classification. `SlicedRegion.internal_bridge_areas: Vec<ExPolygon>` is a `#[serde(default)]` qualification carrier authored by the host's internal-bridge gate and mirrored into module views; `SlicedRegion.internal_bridge_angles_deg: Vec<f32>` (`#[serde(default)]`, schema 4.10.0) is index-aligned with it. All three are additive, region-owned, and preserved through region partition/restore (the two internal-bridge carriers are split and restored polygon by polygon, never unioned, so the pairing survives).
 
 `SlicedRegion.uncompensated_polygons: Option<Vec<ExPolygon>>` (`#[serde(default)]`, schema 4.11.0) is the canonical un-compensated reference footprint (`lslices_elfoot_uncompensated`). It is `Some` only on an elephant-foot-compensated layer and `None` everywhere else, so a 4.10.0 document decodes with `None`. Readers must use `SliceIR::object_reference_footprint` (`crates/slicer-ir/src/slice_ir.rs`), which unions each region's `uncompensated_polygons` when present and falls back to `polygons`; `PrePass::OverhangAnnotation`, `PrePass::ShellClassification` and `PrePass::SupportAnalysis` are its three readers. `PrePass::PaintSegmentation` re-attaches the pre-split footprint after rebuilding variant regions, so support analysis running after paint still sees the reference geometry.
@@ -1909,7 +1921,16 @@ Each entry carries:
 - `skeleton: Option<SupportPlanSkeleton>` — optional structural skeleton
   metadata for organic families. Its parallel `points` and `wall_counts` lists
   have identical lengths; each count is `0` for a plain node or at least `1`
-  when that point requires extra walls.
+  when that point requires extra walls. The paired-vector rule is owned by
+  `SupportPlanSkeleton::{try_new, validate, points_with_wall_counts}`
+  (rust-audit-remediation_11_layer-and-parallel-vec-invariants) rather than
+  assumed unconditionally at decode time: `try_new` is the sanctioned
+  producer, `validate` the checked reader for skeletons built by struct
+  literal or deserialization (a malformed document still decodes — no schema
+  version moves — and then fails `validate`), and `points_with_wall_counts`
+  pairs the two lists by zip so a reader cannot index past the shorter one;
+  the host marshal ingress sites call `validate` and map the typed
+  `ParallelVecLengthMismatch` into their own error prefixes.
 - `capabilities: Vec<String>` and `provenance: Vec<String>` — capability
   declarations and provenance attribution.
 - `decline_reason: Option<SupportPlanDeclineReason>` — a structured
@@ -2183,6 +2204,94 @@ representation-only and does not certify such values as valid model input.
 A module in `PostPass::LayerFinalization` receives a mutable view of the
 full layer sequence. A module in any per-layer stage receives only the
 current layer and cannot see or modify any other layer's `LayerCollectionIR`.
+
+**`global_layer_index` is a row identity, not a `Vec` position
+(rust-audit-remediation_11_layer-and-parallel-vec-invariants):** a synthetic
+insert (`MergeOp::InsertSynthLayer` in `FinalizationOutputBuilder::apply_to`,
+`crates/slicer-sdk/src/traits.rs`) shifts every row at or after its insertion
+position up by one — the row's `global_layer_index` and each shifted
+`PrintEntity.region_key.global_layer_index` are re-stamped by
+`slicer_ir::layer_index::renumber_rows_for_insert`, which pre-validates every
+touched index with `checked_add` (no wrap, no partial shift, no duplicate) and
+returns the index the inserted row takes (`predecessor + 1`). Two rows may
+intentionally share an index: `synthesize_anchored_rows` gives a solo off-grid
+row the following `Model` row's index (ADR-0059), and the shift-by-one
+preserves that sharing (`[0, 1, 2, 2]` becomes `[0, 1, 2, 3, 3]`) rather than
+renumbering to dense positions. Row lookups resolve by `global_layer_index`
+identity, never by `Vec` position.
+
+**Recorded-op addressing is identity-based
+(rust-audit-remediation_11_layer-and-parallel-vec-invariants):** `apply_to`
+carries a `pub(crate) RecordedLayerAddress` that stores the predecessor
+`global_layer_index` identity of each synthetic insert (not vec positions or
+insert counts) and resolves a recorded `layer`/`idx` field chronologically
+with strict `cur > predecessor → checked_add(1)`, returning `Option<u32>` so
+overflow fails closed instead of wrapping to layer `0`. `MergeOp::InsertSynthLayer`
+resolves `idx` as a pre-insert predecessor identity, finds the row's current
+position by identity lookup, derives `insert_pos`, and notes the predecessor
+identity. `ModifyEntity`, `SortLayer`, `InsertEntityAt`, `SetEntityOrder`, and
+the annotations loop all resolve before identity lookup. Unknown or overflowing
+identities fail closed with no mutation; `SortLayer` alone retains its
+pre-existing unknown-layer zero-mutation no-op as an explicit documented
+exception. Existing dense fixtures and intentional ADR-0059 index sharing remain
+covered, and the `ac16_` matrix exercises every op and annotations on
+gapped/shared fixtures plus `u32::MAX` overflow at every resolver call site.
+
+**Shared-pair insert collisions are rejected before mutation (AC-17):** when
+the row at the insert position already shares its predecessor's
+`global_layer_index` (the `[0, 1, 1]` shape), `renumber_rows_for_insert`
+returns `LayerRowIndexError::SharedPairCollision` before any write and the SDK
+maps it to `FinalizationApplyError::SharedPairCollision` — atomic: no row's
+index changes and the vec length is unchanged. Intentional sharing away from
+the insert boundary remains valid.
+
+**Legacy synthetic-layer drain (AC-12..AC-15, AC-18):** the legacy
+`insert_synthetic_layer(z, paths)` builder surface stores entries on
+`FinalizationOutputBuilder.synthetic_layers`, which `apply_to` does not
+consume. A host-only `pub(crate)` helper
+`finalization_drain::append_legacy_synthetic_layers`
+(`crates/slicer-wasm-host/src/finalization_drain.rs`) drains those entries
+incrementally after `apply_to` returns `Ok`. Empty synthetic input is a no-op
+(`Ok(0)`, layers untouched). An empty layer collection starts at index `0`
+without calling the insert-after helper; each entry appended to a nonempty
+collection uses `insert_pos == layers.len()` via `renumber_rows_for_insert`,
+which shifts no existing row and returns `last.global_layer_index + 1` with
+checked overflow. A non-mutating preview walks the whole batch in per-entry
+order before the first push, so a later entry's row overflow or ID exhaustion
+leaves the direct helper caller's entire layer vec unchanged.
+Entity IDs allocate above the collection-wide max (computed across all rows
+after `apply_to`), sequential in `topo_order` within each appended row, with
+checked whole-batch `u64` exhaustion (`IdExhausted` before any row is appended,
+including rows for earlier entries) and disjoint ranges across multiple appends. Legacy appends carrying an
+`order_lock` path are rejected (`OrderLockPresent`) because post-`apply_to`
+appends bypass the order-lock globalization that `apply_to` performs at its
+end (AC-18). Both the native leg
+(`crates/slicer-wasm-host/src/marshal/native.rs`
+`commit_native_finalization_response`) and the WASM leg
+(`crates/slicer-wasm-host/src/dispatch.rs` `apply_finalization_pushes`)
+extract the legacy synthetic layers before `apply_to` consumes the builder and
+drain afterward through the same helper, returning identical normalized
+`FatalModule` errors and leaving caller layers unchanged on failure (AC-13).
+The real two-leg parity matrix — dense, ADR-0059 shared-index, gapped,
+composed recorded-insert + legacy-append, empty, multiple appends, overflow —
+plus order-lock and ID-exhaustion error parity is proven by
+`crates/slicer-wasm-host/tests/contract/finalization_legacy_drain_parity_tdd.rs`
+(AC-14).
+
+**Known limitation:** legacy appends stay after all recorded ops regardless of
+emission order. Read-back simulation, id-rule hoist, and `LayerRowIndexError`
+`Display` reword remain follow-up findings only.
+
+**`speed_profiles` length rule (rust-audit-remediation_11_layer-and-parallel-vec-invariants):**
+each `EntitySpeedProfile` row's `factors` list is parallel to its entity's
+`path.points`, and that length agreement has a single owner in
+`crates/slicer-ir/src/slice_ir.rs`: `EntitySpeedProfile::for_entity` is the
+sanctioned producer and `EntitySpeedProfile::validate_for` the checked reader
+(for profiles built by struct literal or deserialization).
+`FinalizationOutputBuilder::apply_to`'s `SetPointSpeedFactors` arm routes its
+length rejection through `EntitySpeedProfile::validate_for` while keeping its
+existing `Err` shape and atomicity — on a mismatch nothing lands, neither the
+`speed_profiles` row nor the entity's whole-entity `path.speed_factor`.
 
 <!-- VERIFY: LayerCollectionIR.global_layer_index and the positive raft band
      are both `u32`-indexed in crates/slicer-ir/src/slice_ir.rs. SupportPlanEntry

@@ -1164,14 +1164,23 @@ pub(crate) fn harvest_support_plan_ir_from(
             )
         })?;
 
-        if let Some(skeleton) = entry.skeleton.as_ref() {
-            if skeleton.wall_counts.len() != skeleton.points.len() {
-                return Err(format!(
-                    "support-generation-output: skeleton wall-counts length {} does not match points length {}",
-                    skeleton.wall_counts.len(),
-                    skeleton.points.len()
-                ));
-            }
+        // Convert first so the paired-vector rule is checked by its one owner
+        // (`slicer_ir::SupportPlanSkeleton::validate`) on the IR value.
+        let skeleton = entry.skeleton.map(|s| SupportPlanSkeleton {
+            points: s
+                .points
+                .into_iter()
+                .map(|p| slicer_ir::Point3 {
+                    x: p.x,
+                    y: p.y,
+                    z: p.z,
+                })
+                .collect(),
+            wall_counts: s.wall_counts,
+        });
+        if let Some(skeleton) = skeleton.as_ref() {
+            let validation = skeleton.validate();
+            validation.map_err(|e| format!("support-generation-output: skeleton {e}"))?;
         }
 
         entries.push(SupportPlanEntry {
@@ -1203,18 +1212,7 @@ pub(crate) fn harvest_support_plan_ir_from(
                     regions: crate::marshal::wit_to_ir_expolygons(&r.regions),
                 })
                 .collect(),
-            skeleton: entry.skeleton.map(|s| SupportPlanSkeleton {
-                points: s
-                    .points
-                    .into_iter()
-                    .map(|p| slicer_ir::Point3 {
-                        x: p.x,
-                        y: p.y,
-                        z: p.z,
-                    })
-                    .collect(),
-                wall_counts: s.wall_counts,
-            }),
+            skeleton,
             capabilities: entry.capabilities,
             provenance: entry.provenance,
             decline_reason: entry.decline_reason.map(|r| match r {

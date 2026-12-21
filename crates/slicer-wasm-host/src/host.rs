@@ -4861,8 +4861,29 @@ fn wit_chain_to_ir_key(
 /// projection is macro-driven over the world's module path.
 macro_rules! wit_support_plan_entry {
     ($($wit:ident)::+) => {
-        |entry: &slicer_ir::SupportPlanEntry| -> $($wit)::+::SupportPlanEntryView {
-            $($wit)::+::SupportPlanEntryView {
+        |entry: &slicer_ir::SupportPlanEntry| -> Result<$($wit)::+::SupportPlanEntryView, String> {
+            let skeleton = match entry.skeleton.as_ref() {
+                Some(s) => {
+                    // The paired-vector rule has one owner (slicer_ir): a
+                    // mismatched skeleton is a typed error the guest sees at
+                    // the call, never a host panic.
+                    s.validate().map_err(|e| e.to_string())?;
+                    Some($($wit)::+::SupportPlanViewSkeleton {
+                        points: s
+                            .points
+                            .iter()
+                            .map(|p| layer_perimeters::slicer::types::geometry::Point3 {
+                                x: p.x,
+                                y: p.y,
+                                z: p.z,
+                            })
+                            .collect(),
+                        wall_counts: s.wall_counts.clone(),
+                    })
+                }
+                None => None,
+            };
+            Ok($($wit)::+::SupportPlanEntryView {
                 global_layer_index: entry.global_layer_index,
                 object_id: entry.object_id.clone(),
                 region_id: entry.region_id.to_string(),
@@ -4895,21 +4916,7 @@ macro_rules! wit_support_plan_entry {
                         regions: ir_to_wit_expolygons(&role.regions),
                     })
                     .collect(),
-                skeleton: entry.skeleton.as_ref().map(|s| {
-                    assert_eq!(s.wall_counts.len(), s.points.len());
-                    $($wit)::+::SupportPlanViewSkeleton {
-                        points: s
-                            .points
-                            .iter()
-                            .map(|p| layer_perimeters::slicer::types::geometry::Point3 {
-                                x: p.x,
-                                y: p.y,
-                                z: p.z,
-                            })
-                            .collect(),
-                        wall_counts: s.wall_counts.clone(),
-                    }
-                }),
+                skeleton,
                 capabilities: entry.capabilities.clone(),
                 provenance: entry.provenance.clone(),
                 decline_reason: entry.decline_reason.map(|reason| match reason {
@@ -4926,7 +4933,7 @@ macro_rules! wit_support_plan_entry {
                         $($wit)::+::SupportPlanViewDeclineReason::UnsupportedMode
                     }
                 }),
-            }
+            })
         }
     };
 }
@@ -4979,20 +4986,16 @@ impl layer_infill::slicer::support_queries::support_queries::HostSupportQueryVie
     > {
         self.runtime_reads.push(String::from("SupportPlanIR"));
         let key = wit_chain_to_ir_key(object_id, region_id, variant_chain);
-        Ok(self
-            .table
-            .get(&self_)?
-            .support_plan_entries
-            .get(&key)
-            .map(|entries| {
-                entries
-                    .iter()
-                    .map(wit_support_plan_entry!(
-                        layer_infill::slicer::support_queries::support_queries
-                    ))
-                    .collect()
-            })
-            .unwrap_or_default())
+        match self.table.get(&self_)?.support_plan_entries.get(&key) {
+            Some(entries) => entries
+                .iter()
+                .map(wit_support_plan_entry!(
+                    layer_infill::slicer::support_queries::support_queries
+                ))
+                .collect::<Result<Vec<_>, String>>()
+                .map_err(wasmtime::Error::msg),
+            None => Ok(Vec::new()),
+        }
     }
     fn raft_plan(
         &mut self,
@@ -5048,20 +5051,16 @@ impl layer_support::slicer::support_queries::support_queries::HostSupportQueryVi
     > {
         self.runtime_reads.push(String::from("SupportPlanIR"));
         let key = wit_chain_to_ir_key(object_id, region_id, variant_chain);
-        Ok(self
-            .table
-            .get(&self_)?
-            .support_plan_entries
-            .get(&key)
-            .map(|entries| {
-                entries
-                    .iter()
-                    .map(wit_support_plan_entry!(
-                        layer_support::slicer::support_queries::support_queries
-                    ))
-                    .collect()
-            })
-            .unwrap_or_default())
+        match self.table.get(&self_)?.support_plan_entries.get(&key) {
+            Some(entries) => entries
+                .iter()
+                .map(wit_support_plan_entry!(
+                    layer_support::slicer::support_queries::support_queries
+                ))
+                .collect::<Result<Vec<_>, String>>()
+                .map_err(wasmtime::Error::msg),
+            None => Ok(Vec::new()),
+        }
     }
     fn raft_plan(
         &mut self,

@@ -332,3 +332,38 @@ fn stub_is_clamped_at_the_next_boundary_position_and_never_walks_over_it() {
         .iter()
         .all(|point| !(point.y.abs() < 1e-3 && point.x > 3.0 + 1e-3)));
 }
+
+/// AC-11 (packet 11, step 12): the finiteness guarantee lives at the
+/// constructor. `AnchorParams::from_config` sanitizes both lengths through
+/// `nonnegative_finite_mm`, so a non-finite config value can never reach the
+/// connect/chain geometry as NaN or infinity — in every combination of
+/// `infill_anchor` and `infill_anchor_max`.
+#[test]
+fn from_config_sanitizes_non_finite_anchor_lengths() {
+    let non_finite = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+    for &anchor in non_finite.iter() {
+        for &anchor_max in non_finite.iter() {
+            let view = ConfigView::from_map(HashMap::from([
+                ("infill_anchor".to_string(), ConfigValue::Float(anchor)),
+                (
+                    "infill_anchor_max".to_string(),
+                    ConfigValue::Float(anchor_max),
+                ),
+            ]));
+            let params = AnchorParams::from_config(Some(&view), 0.4)
+                .expect("non-finite anchor lengths must sanitize, not error");
+            assert!(
+                params.anchor_length_mm.is_finite() && params.anchor_length_mm >= 0.0,
+                "anchor_length_mm must be finite and >= 0.0 for infill_anchor={anchor:?} \
+                 infill_anchor_max={anchor_max:?}, got {}",
+                params.anchor_length_mm
+            );
+            assert!(
+                params.anchor_length_max_mm.is_finite() && params.anchor_length_max_mm >= 0.0,
+                "anchor_length_max_mm must be finite and >= 0.0 for infill_anchor={anchor:?} \
+                 infill_anchor_max={anchor_max:?}, got {}",
+                params.anchor_length_max_mm
+            );
+        }
+    }
+}

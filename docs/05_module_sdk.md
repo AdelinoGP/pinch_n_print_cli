@@ -2290,7 +2290,7 @@ Applies a serialisable `EntityMutation` to the entity identified by
 |---|---|
 | `SetSpeedFactor(f32)` | Override the entity's path-level speed factor. |
 | `SetFlowFactor(f32)`  | Scale the entity's extrusion flow. |
-| `SetPointSpeedFactors(Vec<f32>)` | Attach a per-point speed profile to the entity (packet 189). `factors.len()` MUST equal the entity's `path.points.len()`; on a length mismatch `apply_to` returns `Err` naming both lengths and the layer is left unmodified. At the WASM boundary, a length-mismatched mutation is logged and ignored by finalization dispatch rather than returned as `Err` (packet 189 error asymmetry); producers must submit a profile whose length exactly matches the entity's current path point count. Each factor REPLACES the whole-entity `speed_factor` for that point. The profile is stored as an `EntitySpeedProfile` row in `LayerCollectionIR::speed_profiles`, keyed by `entity_id`; writes upsert (a second write for the same `entity_id` replaces the row, never appends). An entity with no row keeps its uniform `ExtrusionPath3D::speed_factor` exactly as before. |
+| `SetPointSpeedFactors(Vec<f32>)` | Attach a per-point speed profile to the entity (packet 189). `factors.len()` MUST equal the entity's `path.points.len()`; on a length mismatch `apply_to` returns `Err` naming both lengths and the layer is left unmodified. The length rule has a single owner: `EntitySpeedProfile::validate_for` (`crates/slicer-ir/src/slice_ir.rs`), which `apply_to`'s `SetPointSpeedFactors` arm calls while keeping its existing `Err` shape and atomic rejection (rust-audit-remediation_11_layer-and-parallel-vec-invariants). At the WASM boundary, a length-mismatched mutation is logged and ignored by finalization dispatch rather than returned as `Err` (packet 189 error asymmetry); producers must submit a profile whose length exactly matches the entity's current path point count. Each factor REPLACES the whole-entity `speed_factor` for that point. The profile is stored as an `EntitySpeedProfile` row in `LayerCollectionIR::speed_profiles`, keyed by `entity_id`; writes upsert (a second write for the same `entity_id` replaces the row, never appends). An entity with no row keeps its uniform `ExtrusionPath3D::speed_factor` exactly as before. |
 | `SetPathPoints(Vec<Point3WithWidth>)` | Replace the entity's path points wholesale. The replacement MUST preserve a loop's closing repeat. For the same entity, submit `SetPointSpeedFactors` AFTER this mutation so the profile length matches the new point count. |
 
 Every variant is serialisable across the WIT boundary. This replaces the
@@ -2309,7 +2309,9 @@ output.sort_layer_by(
 Reorders the layer's entities by a serialisable `SortKey` (packet 41).
 The current `crates/slicer-sdk/src/traits.rs::SortKey` variants are
 `ByPriorityAndEntityId`, `ByEntityId`, and `ByObjectIdThenPriority`. Sort
-is stable — ties preserve insertion order.
+is stable — ties preserve insertion order. An unknown or overflowing recorded
+layer identity retains the pre-existing zero-mutation no-op; this is the explicit
+`SortLayer` exception to the other recorded ops' typed not-found errors (AC-16).
 
 ### `insert_synthetic_layer_after`
 
@@ -2324,6 +2326,82 @@ Inserts a new `LayerCollectionIR` after the layer at index `idx`. Useful
 for wipe-tower or purge slices (packet 41). `SyntheticLayerData` carries
 the new layer's Z plus its extrusion paths — defined in
 `crates/slicer-sdk/src/traits.rs` (`pub z: f32`, `pub paths: Vec<ExtrusionPath3D>`).
+
+Record-level consequence (rust-audit-remediation_11_layer-and-parallel-vec-invariants):
+the insert is deferred to `apply_to`, where every row at or after the insertion
+position shifts up by one — the row's `global_layer_index` and each shifted
+entity `region_key.global_layer_index` are re-stamped by
+`slicer_ir::layer_index::renumber_rows_for_insert`, and the new row takes
+`predecessor + 1`. An operation recorded after the insert is resolved against the pre-insert
+identities the guest was handed: `apply_to` carries a `RecordedLayerAddress`
+that stores the predecessor `global_layer_index` identity of each insert (not
+vec positions or insert counts) and resolves a recorded `layer`/`idx` field
+chronologically with strict `cur > predecessor → checked_add(1)`, returning
+`Option<u32>` so overflow fails closed rather than wrapping to layer `0`
+(`RecordedLayerAddress::resolve`) before looking a row up by identity, so a
+later `modify_entity`, `insert_entity_at`, `set_entity_order`, `sort_layer_by`
+or annotation still targets the layer the guest named. Unknown or overflowing
+identities fail closed with no mutation; `SortLayer` alone retains its documented
+zero-mutation no-op. The `ac16_` matrix covers every op and annotations on
+gapped/shared fixtures and `u32::MAX` overflow at every call site. Intentional index sharing between an anchored solo
+off-grid row and its upper `Model` row (ADR-0059) is preserved by the shift
+(`[0, 1, 2, 2]` becomes `[0, 1, 2, 3, 3]`). A shared-pair insert collision —
+the row at the insert position already sharing its predecessor's
+`global_layer_index` (the `[0, 1, 1]` shape) — is rejected before mutation:
+`renumber_rows_for_insert` returns `LayerRowIndexError::SharedPairCollision`
+and the SDK maps it to `FinalizationApplyError::SharedPairCollision` (AC-17).
+
+### `insert_synthetic_layer` (legacy WIT method)
+
+```rust
+output.insert_synthetic_layer(
+    z: f32,
+    paths: Vec<ExtrusionPath3D>,
+) -> Result<(), String>
+```
+
+Legacy synthetic-layer append (rust-audit-remediation_11_layer-and-parallel-vec-invariants,
+AC-12..AC-15, AC-18). Unlike `insert_synthetic_layer_after`, this method does
+not record a `MergeOp`; it stores `(z, paths)` entries on
+`FinalizationOutputBuilder.synthetic_layers`, which `apply_to` does not
+consume. A host-only `pub(crate)` helper
+`finalization_drain::append_legacy_synthetic_layers`
+(`crates/slicer-wasm-host/src/finalization_drain.rs`) drains those entries
+incrementally after `apply_to` returns `Ok`:
+
+- Empty synthetic input is a no-op (`Ok(0)`, layers untouched).
+- An empty layer collection starts at index `0` without calling the
+  insert-after helper. Each entry appended to a nonempty collection uses
+  `insert_pos == layers.len()` via
+  `slicer_ir::layer_index::renumber_rows_for_insert`, which shifts no existing
+  row and returns `last.global_layer_index + 1` with checked overflow.
+- A non-mutating preview walks the whole batch in per-entry order before the
+  first push, so a later entry's row overflow or ID exhaustion leaves the direct
+  helper caller's entire layer vec unchanged.
+- Entity IDs allocate above the collection-wide max (computed across all rows
+  after `apply_to`), sequential in `topo_order` within each appended row, with
+  checked whole-batch `u64` exhaustion (`IdExhausted` before any row is appended,
+  including rows for earlier entries) and disjoint ranges across multiple
+  appends (AC-15).
+- Legacy appends carrying an `order_lock` path are rejected (`OrderLockPresent`)
+  because post-`apply_to` appends bypass the order-lock globalization that
+  `apply_to` performs at its end (AC-18).
+
+Both the native leg (`crates/slicer-wasm-host/src/marshal/native.rs`
+`commit_native_finalization_response`) and the WASM leg
+(`crates/slicer-wasm-host/src/dispatch.rs` `apply_finalization_pushes`)
+extract the legacy synthetic layers before `apply_to` consumes the builder and
+drain afterward through the same helper, returning identical normalized
+`FatalModule` errors and leaving caller layers unchanged on failure (AC-13).
+The real two-leg parity matrix — dense, ADR-0059 shared-index, gapped,
+composed recorded-insert + legacy-append, empty, multiple appends, overflow —
+plus order-lock and ID-exhaustion error parity is proven by
+`crates/slicer-wasm-host/tests/contract/finalization_legacy_drain_parity_tdd.rs`
+(AC-14).
+
+**Known limitation:** legacy appends stay after all recorded ops regardless of
+emission order. Read-back simulation, id-rule hoist, and `LayerRowIndexError`
+`Display` reword remain follow-up findings only.
 
 ### `push_entity_to_layer` (canonical finalization surface, packet 16)
 

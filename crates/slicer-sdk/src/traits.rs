@@ -1080,6 +1080,47 @@ pub enum MergeOp {
     },
 }
 
+/// Chronological resolve of a recorded (pre-insert) layer address by identity.
+///
+/// A guest records `layer`/`idx` fields as `global_layer_index` identities
+/// against the layer view it was handed, so a recorded index addresses the row
+/// it named before any synthetic insert. Each `InsertSynthLayer` shifts the
+/// rows after its predecessor up by one, so `resolve` folds the recorded
+/// predecessor identities in chronological order: an insert after predecessor
+/// identity `p` moves a target currently at identity `cur` up by one exactly
+/// when `cur > p`. This is a fold, not a count — the count form double-counts
+/// as soon as two inserts precede one recorded identity, because a later
+/// insert shifts the earlier insert's row too. Storing identities rather than
+/// vec positions is what makes gapped and shared-index streams resolve
+/// correctly: position and identity coincide only on dense streams.
+#[derive(Debug, Default)]
+pub(crate) struct RecordedLayerAddress {
+    /// Predecessor `global_layer_index` identities of the synthetic rows
+    /// applied so far, in order.
+    inserted: Vec<u32>,
+}
+
+impl RecordedLayerAddress {
+    /// Record that a synthetic row was inserted after the row with
+    /// `global_layer_index == predecessor_identity`.
+    pub(crate) fn note_insert(&mut self, predecessor_identity: u32) {
+        self.inserted.push(predecessor_identity);
+    }
+
+    /// Resolve a recorded pre-insert identity to the row's current identity.
+    /// Returns `None` when a chronological shift would overflow `u32`; callers
+    /// treat that exactly like an unknown identity rather than wrapping to zero.
+    pub(crate) fn resolve(&self, recorded: u32) -> Option<u32> {
+        let mut cur = recorded;
+        for &p in &self.inserted {
+            if cur > p {
+                cur = cur.checked_add(1)?;
+            }
+        }
+        Some(cur)
+    }
+}
+
 /// Priority-aware entity push record (Packet-40).
 struct PriorityPush {
     layer_index: u32,
@@ -1199,6 +1240,17 @@ pub enum FinalizationApplyError {
         /// The layer vec's length at apply time.
         layer_count: u32,
     },
+    /// `renumber_rows_for_insert` would overflow a `global_layer_index`.
+    LayerRowIndexOverflow {
+        /// The index that cannot be incremented.
+        global_layer_index: u32,
+    },
+    /// The row at the insert position already shares its predecessor's
+    /// `global_layer_index` (AC-17 shared-pair guard).
+    SharedPairCollision {
+        /// The shared `global_layer_index` value.
+        global_layer_index: u32,
+    },
     /// An op targeted a layer index that does not exist; `op` carries which
     /// arm's spelling the message uses.
     LayerNotFound {
@@ -1283,6 +1335,16 @@ impl std::fmt::Display for FinalizationApplyError {
                 f,
                 "insert_synthetic_layer: synthetic layer insert idx {index} out of bounds \
                  (layers.len() = {layer_count})"
+            ),
+            Self::LayerRowIndexOverflow { global_layer_index } => write!(
+                f,
+                "insert_synthetic_layer: layer row global_layer_index {global_layer_index} \
+                 would overflow u32 when shifted for an insert"
+            ),
+            Self::SharedPairCollision { global_layer_index } => write!(
+                f,
+                "insert_synthetic_layer: row at insert position already shares \
+                 global_layer_index {global_layer_index} with its predecessor"
             ),
             Self::LayerNotFound { layer, op } => write!(f, "{op}: layer {layer} not found"),
             Self::PositionOutOfBounds {
@@ -1714,9 +1776,18 @@ impl FinalizationOutputBuilder {
     /// Order of operations (matches packet-40 spec):
     /// 1. Append priority-aware entity pushes per layer, stamp entity_ids.
     /// 2. Stable-sort each modified layer by (effective_priority, original_index).
-    /// 3. Apply `ModifyEntity` ops in record order.
-    /// 4. Apply `SortLayer` ops in record order.
-    /// 5. Apply `InsertSynthLayer` ops in record order.
+    /// 3. Apply the recorded `MergeOp`s in record order — `ModifyEntity`,
+    ///    `SortLayer`, `InsertSynthLayer`, `InsertEntityAt` and `SetEntityOrder`
+    ///    interleave exactly as the guest recorded them.
+    ///
+    /// Recorded-index rule: a `layer`/`idx` field is a pre-insert address — the
+    /// guest recorded it against the layer view it was handed — so every arm
+    /// resolves it through the inserts applied so far (`RecordedLayerAddress`)
+    /// before looking a row up, and an `InsertSynthLayer` renumbers every
+    /// subsequent row (`slicer_ir::layer_index::renumber_rows_for_insert`) so
+    /// shifted row and entity-key identities move together without wrapping.
+    /// Unknown or overflowing recorded identities use the arm's typed not-found
+    /// error; `SortLayer` alone retains its pre-existing zero-mutation no-op.
     ///
     /// Failures are typed ([`FinalizationApplyError`]); each variant belongs to
     /// the op that produces it:
@@ -1854,7 +1925,10 @@ impl FinalizationOutputBuilder {
             layer.ordered_entities = sorted_entities;
         }
 
-        // ---- Phase 3–5: deferred MergeOps ---------------------------------
+        // ---- Phase 3: deferred MergeOps, in record order -------------------
+
+        // Recorded layer addresses resolve through the inserts applied so far.
+        let mut addr = RecordedLayerAddress::default();
 
         for op in self.merge_ops {
             match op {
@@ -1869,6 +1943,13 @@ impl FinalizationOutputBuilder {
                     // layer index, read the point count in a scope that ends,
                     // validate, and only then upsert.
                     EntityMutation::SetPointSpeedFactors(v) => {
+                        // A recorded layer index is a pre-insert address.
+                        let Some(layer_idx) = addr.resolve(layer_idx) else {
+                            return Err(FinalizationApplyError::EntityNotFound {
+                                layer: layer_idx,
+                                entity_id,
+                            });
+                        };
                         let Some(li) = layers
                             .iter()
                             .position(|l| l.global_layer_index == layer_idx)
@@ -1891,26 +1972,36 @@ impl FinalizationOutputBuilder {
                             };
                             e.path.points.len()
                         };
-                        // Atomic: reject before any write, so nothing partial lands.
-                        if v.len() != n {
+                        // The paired-vector length rule has one owner:
+                        // EntitySpeedProfile::validate_for. Atomic: reject
+                        // before any write, so nothing partial lands.
+                        let profile = EntitySpeedProfile {
+                            entity_id,
+                            factors: v,
+                        };
+                        if let Err(mismatch) = profile.validate_for(n) {
                             return Err(FinalizationApplyError::PointCountMismatch {
                                 layer: layer_idx,
                                 entity_id,
-                                expected: n,
-                                actual: v.len(),
+                                expected: mismatch.right,
+                                actual: mismatch.left,
                             });
                         }
                         // Upsert (ADR-0052): at most one row per entity_id.
                         let sp = &mut layers[li].speed_profiles;
                         match sp.iter_mut().find(|p| p.entity_id == entity_id) {
-                            Some(p) => p.factors = v,
-                            None => sp.push(EntitySpeedProfile {
-                                entity_id,
-                                factors: v,
-                            }),
+                            Some(p) => p.factors = profile.factors,
+                            None => sp.push(profile),
                         }
                     }
                     mutation => {
+                        // A recorded layer index is a pre-insert address.
+                        let Some(layer_idx) = addr.resolve(layer_idx) else {
+                            return Err(FinalizationApplyError::EntityNotFound {
+                                layer: layer_idx,
+                                entity_id,
+                            });
+                        };
                         let layer = layers
                             .iter_mut()
                             .find(|l| l.global_layer_index == layer_idx);
@@ -1975,6 +2066,11 @@ impl FinalizationOutputBuilder {
                     layer: layer_idx,
                     key,
                 } => {
+                    // A recorded layer index is a pre-insert address. SortLayer
+                    // retains its pre-existing unknown-layer zero-mutation no-op.
+                    let Some(layer_idx) = addr.resolve(layer_idx) else {
+                        continue;
+                    };
                     if let Some(layer) = layers
                         .iter_mut()
                         .find(|l| l.global_layer_index == layer_idx)
@@ -2010,20 +2106,50 @@ impl FinalizationOutputBuilder {
                         // it does NOT re-aim travel_moves. The entity_ids themselves are
                         // preserved, so the anchor invariant is maintained automatically.
                     }
-                    // Layer not found → no-op (matches ModifyEntity layer-not-found skip).
+                    // Unknown or overflowing identities retain SortLayer's
+                    // pre-existing zero-mutation no-op (the AC-16 documented exception).
                 }
                 MergeOp::InsertSynthLayer { idx, data } => {
-                    // Validate bounds: idx must be a valid existing position.
-                    if idx as usize >= layers.len() {
+                    // AC-16: a recorded idx is a pre-insert predecessor
+                    // identity. Resolve it through the inserts applied so far,
+                    // then find the row's current position by identity lookup.
+                    let Some(resolved_identity) = addr.resolve(idx) else {
                         return Err(FinalizationApplyError::SyntheticLayerOutOfBounds {
                             index: idx,
                             layer_count: layers.len() as u32,
                         });
-                    }
-                    // Build a fresh LayerCollectionIR from SyntheticLayerData.
-                    // The insertion index in the outer vec (post-insert) is idx + 1.
-                    let insert_pos = (idx + 1) as usize;
-                    let global_layer_index = insert_pos as u32;
+                    };
+                    let Some(predecessor_pos) = layers
+                        .iter()
+                        .position(|l| l.global_layer_index == resolved_identity)
+                    else {
+                        // Unknown identity: fail closed with no mutation.
+                        // AC-N1: the message still names the recorded idx and
+                        // the layer count, preserving the 'synthetic' wording.
+                        return Err(FinalizationApplyError::SyntheticLayerOutOfBounds {
+                            index: idx,
+                            layer_count: layers.len() as u32,
+                        });
+                    };
+                    // The insertion index in the outer vec (post-insert) is
+                    // the predecessor's current position + 1.
+                    let insert_pos = predecessor_pos + 1;
+                    // Renumber every subsequent row (and each entity region_key on
+                    // it) BEFORE inserting: the shift takes a slice of pre-insert
+                    // rows, and the returned index is stamped on the new row. The
+                    // helper owns AC-17's shared-pair rejection before any write.
+                    let global_layer_index = slicer_ir::layer_index::renumber_rows_for_insert(
+                        layers.as_mut_slice(),
+                        insert_pos,
+                    )
+                    .map_err(|e| match e {
+                        slicer_ir::layer_index::LayerRowIndexError::Overflow {
+                            global_layer_index,
+                        } => FinalizationApplyError::LayerRowIndexOverflow { global_layer_index },
+                        slicer_ir::layer_index::LayerRowIndexError::SharedPairCollision {
+                            global_layer_index,
+                        } => FinalizationApplyError::SharedPairCollision { global_layer_index },
+                    })?;
                     // Compute global max entity_id across all existing layers so that
                     // synth-layer IDs don't collide with any neighbor.
                     let max_existing_id = layers
@@ -2062,6 +2188,7 @@ impl FinalizationOutputBuilder {
                         ..Default::default()
                     };
                     layers.insert(insert_pos, new_layer);
+                    addr.note_insert(resolved_identity);
                 }
 
                 MergeOp::InsertEntityAt {
@@ -2071,6 +2198,13 @@ impl FinalizationOutputBuilder {
                     tool_index,
                     region_key,
                 } => {
+                    // A recorded layer index is a pre-insert address.
+                    let Some(layer_idx) = addr.resolve(layer_idx) else {
+                        return Err(FinalizationApplyError::LayerNotFound {
+                            layer: layer_idx,
+                            op: ApplyOp::InsertEntityAt,
+                        });
+                    };
                     let layer = match layers
                         .iter_mut()
                         .find(|l| l.global_layer_index == layer_idx)
@@ -2131,6 +2265,13 @@ impl FinalizationOutputBuilder {
                     layer: layer_idx,
                     items,
                 } => {
+                    // A recorded layer index is a pre-insert address.
+                    let Some(layer_idx) = addr.resolve(layer_idx) else {
+                        return Err(FinalizationApplyError::LayerNotFound {
+                            layer: layer_idx,
+                            op: ApplyOp::SetEntityOrder,
+                        });
+                    };
                     let layer = match layers
                         .iter_mut()
                         .find(|l| l.global_layer_index == layer_idx)
@@ -2206,11 +2347,17 @@ impl FinalizationOutputBuilder {
 
         // Merge guest-emitted annotations into target layers.
         for (layer_index, annotation) in &self.annotations {
+            // AC-16: a recorded layer index is a pre-insert identity.
+            let Some(resolved_identity) = addr.resolve(*layer_index) else {
+                return Err(FinalizationApplyError::AnnotationUnknownLayer {
+                    layer_index: *layer_index,
+                });
+            };
             let layer = layers
                 .iter_mut()
-                .find(|l| l.global_layer_index == *layer_index)
+                .find(|l| l.global_layer_index == resolved_identity)
                 .ok_or(FinalizationApplyError::AnnotationUnknownLayer {
-                    layer_index: *layer_index,
+                    layer_index: resolved_identity,
                 })?;
             layer.annotations.push(annotation.clone());
         }

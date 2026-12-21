@@ -2058,13 +2058,9 @@ pub fn commit_native_prepass_response_with_inputs(
                         .iter()
                         .map(|entry| -> Result<_, String> {
                             if let Some(skeleton) = entry.skeleton.as_ref() {
-                                if skeleton.wall_counts.len() != skeleton.points.len() {
-                                    return Err(format!(
-                                        "native support-generation-output: skeleton wall_counts length {} does not match points length {}",
-                                        skeleton.wall_counts.len(),
-                                        skeleton.points.len()
-                                    ));
-                                }
+                                skeleton.validate().map_err(|e| {
+                                    format!("native support-generation-output: skeleton {e}")
+                                })?;
                             }
                             Ok(slicer_ir::SupportPlanEntry {
                                 global_layer_index: entry.global_layer_index,
@@ -2343,11 +2339,27 @@ pub fn commit_native_finalization_response(
             module.ir_writes,
         )?;
     }
+    // AC-12/13: extract legacy synthetic layers before apply_to consumes the
+    // builder, then drain them through the shared helper after apply_to.
+    let legacy_synthetic = response.output.synthetic_layers().to_vec();
     let mut candidate = layers.clone();
     response
         .output
         .apply_to(&mut candidate)
         .map_err(|error| format!("finalization merge failed: {error}"))?;
+    if !legacy_synthetic.is_empty() {
+        let max_entity_id = candidate
+            .iter()
+            .flat_map(|l| l.ordered_entities.iter().map(|e| e.entity_id))
+            .max()
+            .unwrap_or(0);
+        crate::finalization_drain::append_legacy_synthetic_layers(
+            &mut candidate,
+            &legacy_synthetic,
+            max_entity_id,
+        )
+        .map_err(|error| format!("finalization merge failed: {error}"))?;
+    }
     *layers = candidate;
     Ok(slicer_ir::FinalizationOutput::Success)
 }

@@ -4651,7 +4651,6 @@ fn apply_finalization_pushes(
     pushes: Vec<host::FinalizationBuilderPush>,
     layers: &mut Vec<LayerCollectionIR>,
 ) -> Result<slicer_ir::FinalizationOutput, slicer_ir::FinalizationError> {
-    use slicer_ir::LayerEntityIdGen;
     use slicer_sdk::traits::{FinalizationOutputBuilder, SyntheticLayerData};
 
     let mut sdk_builder = FinalizationOutputBuilder::new();
@@ -4815,35 +4814,25 @@ fn apply_finalization_pushes(
         }
     })?;
 
-    for (z, paths) in legacy_synthetic_layers {
-        let new_index = candidate.len() as u32;
-        let id_gen = LayerEntityIdGen::new();
-        let entities: Vec<_> = paths
-            .into_iter()
-            .enumerate()
-            .map(|(i, path)| {
-                let role = path.role.clone();
-                slicer_ir::PrintEntity {
-                    entity_id: id_gen.next(),
-                    path,
-                    role,
-                    tool_index: 0,
-                    region_key: slicer_ir::RegionKey {
-                        global_layer_index: new_index,
-                        object_id: String::new(),
-                        region_id: 0,
-                        variant_chain: Vec::new(),
-                    },
-                    topo_order: i as u32,
-                }
-            })
-            .collect();
-        candidate.push(LayerCollectionIR {
-            global_layer_index: new_index,
-            z,
-            ordered_entities: entities,
-            ..Default::default()
-        });
+    // AC-12/13: drain legacy synthetic layers through the shared helper.
+    // Entity IDs allocate above the collection-wide max; the helper rejects
+    // order_lock-bearing paths (AC-18) and overflow (AC-12) before mutation.
+    if !legacy_synthetic_layers.is_empty() {
+        let max_entity_id = candidate
+            .iter()
+            .flat_map(|l| l.ordered_entities.iter().map(|e| e.entity_id))
+            .max()
+            .unwrap_or(0);
+        crate::finalization_drain::append_legacy_synthetic_layers(
+            &mut candidate,
+            &legacy_synthetic_layers,
+            max_entity_id,
+        )
+        .map_err(|error| slicer_ir::FinalizationError::FatalModule {
+            stage_id: stage_id.clone(),
+            module_id: module_id.to_string(),
+            message: format!("finalization merge failed: {error}"),
+        })?;
     }
 
     *layers = candidate;
