@@ -1,6 +1,6 @@
 ---
 packet: rust-audit-remediation_11_layer-and-parallel-vec-invariants
-status: draft
+status: implemented
 ---
 
 # One owner each for layer-row indices, full-source region lookup, and paired-vector lengths
