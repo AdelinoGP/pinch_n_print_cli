@@ -2309,7 +2309,9 @@ output.sort_layer_by(
 Reorders the layer's entities by a serialisable `SortKey` (packet 41).
 The current `crates/slicer-sdk/src/traits.rs::SortKey` variants are
 `ByPriorityAndEntityId`, `ByEntityId`, and `ByObjectIdThenPriority`. Sort
-is stable — ties preserve insertion order.
+is stable — ties preserve insertion order. An unknown or overflowing recorded
+layer identity retains the pre-existing zero-mutation no-op; this is the explicit
+`SortLayer` exception to the other recorded ops' typed not-found errors (AC-16).
 
 ### `insert_synthetic_layer_after`
 
@@ -2334,11 +2336,14 @@ entity `region_key.global_layer_index` are re-stamped by
 identities the guest was handed: `apply_to` carries a `RecordedLayerAddress`
 that stores the predecessor `global_layer_index` identity of each insert (not
 vec positions or insert counts) and resolves a recorded `layer`/`idx` field
-chronologically with strict `cur > predecessor → cur + 1`
+chronologically with strict `cur > predecessor → checked_add(1)`, returning
+`Option<u32>` so overflow fails closed rather than wrapping to layer `0`
 (`RecordedLayerAddress::resolve`) before looking a row up by identity, so a
 later `modify_entity`, `insert_entity_at`, `set_entity_order`, `sort_layer_by`
-or annotation still targets the layer the guest named. Unknown identities fail
-closed with no mutation. Intentional index sharing between an anchored solo
+or annotation still targets the layer the guest named. Unknown or overflowing
+identities fail closed with no mutation; `SortLayer` alone retains its documented
+zero-mutation no-op. The `ac16_` matrix covers every op and annotations on
+gapped/shared fixtures and `u32::MAX` overflow at every call site. Intentional index sharing between an anchored solo
 off-grid row and its upper `Model` row (ADR-0059) is preserved by the shift
 (`[0, 1, 2, 2]` becomes `[0, 1, 2, 3, 3]`). A shared-pair insert collision —
 the row at the insert position already sharing its predecessor's
@@ -2370,10 +2375,14 @@ incrementally after `apply_to` returns `Ok`:
   `insert_pos == layers.len()` via
   `slicer_ir::layer_index::renumber_rows_for_insert`, which shifts no existing
   row and returns `last.global_layer_index + 1` with checked overflow.
+- A non-mutating preview walks the whole batch in per-entry order before the
+  first push, so a later entry's row overflow or ID exhaustion leaves the direct
+  helper caller's entire layer vec unchanged.
 - Entity IDs allocate above the collection-wide max (computed across all rows
   after `apply_to`), sequential in `topo_order` within each appended row, with
-  checked `u64` exhaustion (`IdExhausted` before any row is appended) and
-  disjoint ranges across multiple appends (AC-15).
+  checked whole-batch `u64` exhaustion (`IdExhausted` before any row is appended,
+  including rows for earlier entries) and disjoint ranges across multiple
+  appends (AC-15).
 - Legacy appends carrying an `order_lock` path are rejected (`OrderLockPresent`)
   because post-`apply_to` appends bypass the order-lock globalization that
   `apply_to` performs at its end (AC-18).

@@ -362,13 +362,17 @@ the shipped implementation: `RecordedLayerAddress`
 (`crates/slicer-sdk/src/traits.rs`) stores the predecessor `global_layer_index`
 **identity** of each synthetic insert — not vec positions or insert counts —
 and resolves a recorded `layer`/`idx` field chronologically with strict
-`cur > predecessor → cur + 1`. `MergeOp::InsertSynthLayer` resolves `idx` as a
+`cur > predecessor → checked_add(1)`, returning `Option<u32>` so overflow fails
+closed instead of wrapping to layer `0`. `MergeOp::InsertSynthLayer` resolves `idx` as a
 pre-insert predecessor identity, finds the row's current position by identity
 lookup, derives `insert_pos`, and notes the predecessor identity.
 `ModifyEntity`, `SortLayer`, `InsertEntityAt`, `SetEntityOrder`, and the
-annotations loop all resolve before identity lookup. Unknown identities fail
-closed with no mutation. Existing dense fixtures and intentional ADR-0059
-index sharing remain covered.
+annotations loop all resolve before identity lookup. Unknown or overflowing
+identities fail closed with no mutation; `SortLayer` alone retains its
+pre-existing unknown-layer zero-mutation no-op as an explicit documented
+exception. Existing dense fixtures and intentional ADR-0059 index sharing remain
+covered, and the `ac16_` matrix exercises every op and annotations on
+gapped/shared fixtures plus `u32::MAX` overflow at every resolver call site.
 
 A shared-pair insert collision — the row at the insert position already
 sharing its predecessor's `global_layer_index` (the `[0, 1, 1]` shape) — is
@@ -386,10 +390,13 @@ incrementally after `apply_to` returns `Ok`: empty synthetic input is a no-op;
 an empty layer collection starts at index `0` without calling the insert-after
 helper, while each entry appended to a nonempty collection uses
 `insert_pos == layers.len()` via `slicer_ir::layer_index::renumber_rows_for_insert`
-(no existing row shifts, `last.global_layer_index + 1`, checked overflow);
-entity IDs allocate above
-the collection-wide max, sequential in `topo_order`, with checked `u64`
-exhaustion and disjoint ranges across appends (AC-12, AC-15). Legacy appends
+(no existing row shifts, `last.global_layer_index + 1`, checked overflow). A
+non-mutating preview walks the whole batch in per-entry order before the first
+push, so a later entry's row overflow or ID exhaustion leaves the direct helper
+caller's entire layer vec unchanged. Entity IDs allocate above the collection-
+wide max, sequential in `topo_order`, with checked whole-batch `u64` exhaustion
+and disjoint ranges across appends (AC-12, AC-15); exhaustion in any entry
+returns before any row is appended, including rows for earlier entries. Legacy appends
 carrying an `order_lock` path are rejected (`OrderLockPresent`) because
 post-`apply_to` appends bypass order-lock globalization (AC-18). Both the
 native leg (`crates/slicer-wasm-host/src/marshal/native.rs`) and the WASM leg

@@ -63,8 +63,10 @@ impl std::error::Error for FinalizationDrainError {}
 /// shifts no existing row and returns `last.global_layer_index + 1` (checked
 /// overflow). Entity IDs allocate above `max_entity_id`, sequential in
 /// `topo_order` within each appended row, with checked `u64` addition. Returns
-/// the number of appended rows. An error leaves the current row unappended;
-/// transport legs use a candidate clone so their caller's layers stay unchanged.
+/// the number of appended rows. The complete batch is prevalidated in per-entry
+/// order before any mutation, so overflow or ID exhaustion leaves `layers`
+/// unchanged even when a later entry fails. Transport legs also use a candidate
+/// clone so their caller's layers stay unchanged.
 ///
 /// AC-18 guard: if any appended path has `order_lock.is_some()`, returns
 /// `Err(OrderLockPresent)` before any mutation, because post-`apply_to`
@@ -85,6 +87,26 @@ pub(crate) fn append_legacy_synthetic_layers(
                 return Err(FinalizationDrainError::OrderLockPresent);
             }
         }
+    }
+
+    // Prevalidate the whole batch in the same per-entry order as the mutating
+    // loop below. Any row-index overflow or ID exhaustion returns before the
+    // first push, so a later entry cannot leave earlier entries appended.
+    let mut preview_last = layers.last().map(|layer| layer.global_layer_index);
+    let mut preview_next_id = max_entity_id;
+    for (_, paths) in synthetic {
+        let next_layer_index = match preview_last {
+            None => 0,
+            Some(last) => last
+                .checked_add(1)
+                .ok_or(FinalizationDrainError::Overflow {
+                    global_layer_index: last,
+                })?,
+        };
+        preview_next_id = preview_next_id
+            .checked_add(paths.len() as u64)
+            .ok_or(FinalizationDrainError::IdExhausted)?;
+        preview_last = Some(next_layer_index);
     }
 
     let mut next_id = max_entity_id;
@@ -328,13 +350,54 @@ mod tests {
         assert_eq!(layers.len(), 1);
     }
 
+    #[test]
+    fn multiple_appends_id_exhaustion_is_atomic_across_entries() {
+        let mut layers = vec![make_layer(0, 0.1)];
+        let before = layers.clone();
+        let synthetic = vec![
+            (0.15, vec![make_path(ExtrusionRole::Ironing)]),
+            (0.20, vec![make_path(ExtrusionRole::OuterWall)]),
+        ];
+
+        let result = append_legacy_synthetic_layers(&mut layers, &synthetic, u64::MAX - 1);
+
+        assert_eq!(result, Err(FinalizationDrainError::IdExhausted));
+        assert_eq!(
+            layers, before,
+            "the second entry's exhaustion must not leave the first entry appended"
+        );
+    }
+
+    #[test]
+    fn multiple_appends_layer_overflow_is_atomic_across_entries() {
+        let mut layers = vec![make_layer(0, 0.1), make_layer(u32::MAX - 1, 0.2)];
+        let before = layers.clone();
+        let synthetic = vec![
+            (0.25, vec![make_path(ExtrusionRole::Ironing)]),
+            (0.30, vec![make_path(ExtrusionRole::OuterWall)]),
+        ];
+
+        let result = append_legacy_synthetic_layers(&mut layers, &synthetic, 0);
+
+        assert_eq!(
+            result,
+            Err(FinalizationDrainError::Overflow {
+                global_layer_index: u32::MAX,
+            })
+        );
+        assert_eq!(
+            layers, before,
+            "the second entry's overflow must not leave the first entry appended"
+        );
+    }
+
     // ── AC-14 unit legs_agree coverage ────────────────────────────────────
     // Both transport legs route through the same append_legacy_synthetic_layers
     // helper, so parity holds by construction. These tests simulate each leg's
     // extract-then-drain pattern independently and verify identical results
-    // across the full matrix, including cases the unedited sdk-finalization-guest
-    // cannot express through its config surface (composed recorded-insert +
-    // legacy-append, multiple appends).
+    // across the full matrix. Real-dispatch coverage for composed recorded-insert
+    // + legacy-append and multiple appends is supplied by the config-gated
+    // drain_case extension of sdk-finalization-guest.
 
     /// Simulate the WASM leg: pushes are collected into a Vec during drain-back,
     /// then the helper is called with the collection-wide max after apply_to.

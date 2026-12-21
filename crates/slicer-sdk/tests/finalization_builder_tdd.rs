@@ -1700,3 +1700,644 @@ fn apply_to_reports_typed_failures_atomically() {
         "Display carries the remap helper's message verbatim, got: {error}"
     );
 }
+
+// =============================================================================
+// AC-16: gapped/shared predecessor-identity coverage for every recorded op
+// =============================================================================
+
+use slicer_sdk::traits::{ApplyOp, FinalizationApplyError};
+
+fn ac16_synthetic(z: f32) -> SyntheticLayerData {
+    SyntheticLayerData {
+        z,
+        paths: vec![make_path(ExtrusionRole::Ironing)],
+    }
+}
+
+fn ac16_record_insert(builder: &mut FinalizationOutputBuilder, predecessor: u32, z: f32) {
+    builder
+        .insert_synthetic_layer_after(predecessor, ac16_synthetic(z))
+        .expect("record synthetic insert");
+}
+
+fn ac16_builder_with_first_insert() -> FinalizationOutputBuilder {
+    let mut builder = FinalizationOutputBuilder::new();
+    ac16_record_insert(&mut builder, 0, 0.15);
+    builder
+}
+
+fn ac16_apply_first_insert(layers: &mut Vec<LayerCollectionIR>) {
+    ac16_builder_with_first_insert()
+        .apply_to(layers)
+        .expect("fixture first insert must succeed");
+}
+
+fn ac16_entity(entity_id: u64, layer_index: u32) -> PrintEntity {
+    let mut entity = make_entity_with_n_points(entity_id, ExtrusionRole::OuterWall, 2);
+    entity.region_key.global_layer_index = layer_index;
+    entity
+}
+
+fn ac16_layer(global_layer_index: u32, z: f32, entity_ids: &[u64]) -> LayerCollectionIR {
+    make_layer(
+        global_layer_index,
+        z,
+        entity_ids
+            .iter()
+            .map(|entity_id| ac16_entity(*entity_id, global_layer_index))
+            .collect(),
+    )
+}
+
+fn ac16_gapped() -> Vec<LayerCollectionIR> {
+    vec![
+        ac16_layer(0, 0.1, &[1]),
+        ac16_layer(5, 0.5, &[3, 2, 4]),
+        ac16_layer(10, 1.0, &[5]),
+    ]
+}
+
+fn ac16_shared() -> Vec<LayerCollectionIR> {
+    vec![
+        ac16_layer(0, 0.1, &[1]),
+        ac16_layer(1, 0.2, &[3, 2, 4]),
+        ac16_layer(2, 0.3, &[8]),
+        ac16_layer(2, 0.4, &[9]),
+    ]
+}
+
+// Fixture only: AC-1 independently pins this transform. These expected states
+// isolate the rejected second op's atomicity from the already-proven first insert.
+fn ac16_gapped_after_first_insert() -> Vec<LayerCollectionIR> {
+    let mut layers = ac16_gapped();
+    ac16_apply_first_insert(&mut layers);
+    layers
+}
+
+fn ac16_ids(layer: &LayerCollectionIR) -> Vec<u64> {
+    layer
+        .ordered_entities
+        .iter()
+        .map(|entity| entity.entity_id)
+        .collect()
+}
+
+fn ac16_row(layers: &[LayerCollectionIR], z: f32) -> &LayerCollectionIR {
+    layers
+        .iter()
+        .find(|layer| (layer.z - z).abs() < 1e-6)
+        .expect("fixture row with requested z")
+}
+
+fn ac16_comment(text: &str) -> slicer_ir::LayerAnnotation {
+    slicer_ir::LayerAnnotation {
+        after_entity_index: 0,
+        kind: slicer_ir::LayerAnnotationKind::Comment(text.to_string()),
+    }
+}
+
+#[test]
+fn ac16_gapped_second_insert_uses_predecessor_identity() {
+    let mut layers = ac16_gapped();
+    let mut builder = ac16_builder_with_first_insert();
+    ac16_record_insert(&mut builder, 5, 0.55);
+
+    builder.apply_to(&mut layers).expect("gapped inserts");
+
+    assert_eq!(
+        layers
+            .iter()
+            .map(|layer| layer.global_layer_index)
+            .collect::<Vec<_>>(),
+        vec![0, 1, 6, 7, 12]
+    );
+    assert_eq!(ac16_row(&layers, 0.5).global_layer_index, 6);
+    assert_eq!(ac16_row(&layers, 0.55).global_layer_index, 7);
+    assert_eq!(ac16_row(&layers, 1.0).global_layer_index, 12);
+}
+
+#[test]
+fn ac16_shared_second_insert_preserves_pair_and_uses_predecessor_identity() {
+    let mut layers = ac16_shared();
+    let mut builder = ac16_builder_with_first_insert();
+    ac16_record_insert(&mut builder, 1, 0.25);
+
+    builder
+        .apply_to(&mut layers)
+        .expect("shared-stream inserts");
+
+    assert_eq!(
+        layers
+            .iter()
+            .map(|layer| layer.global_layer_index)
+            .collect::<Vec<_>>(),
+        vec![0, 1, 2, 3, 4, 4]
+    );
+    assert_eq!(ac16_row(&layers, 0.2).global_layer_index, 2);
+    assert_eq!(ac16_row(&layers, 0.25).global_layer_index, 3);
+    assert_eq!(ac16_row(&layers, 0.3).global_layer_index, 4);
+    assert_eq!(ac16_row(&layers, 0.4).global_layer_index, 4);
+}
+
+#[test]
+fn ac16_gapped_modify_scalar_and_point_profile_target_original_rows() {
+    let original_point_speed = ac16_gapped()[2].ordered_entities[0].path.speed_factor;
+    let mut layers = ac16_gapped();
+    let mut builder = ac16_builder_with_first_insert();
+    builder
+        .modify_entity(5, 2, EntityMutation::SetSpeedFactor(0.25))
+        .expect("record scalar mutation");
+    builder
+        .modify_entity(10, 5, EntityMutation::SetPointSpeedFactors(vec![0.5, 0.6]))
+        .expect("record point profile");
+
+    builder.apply_to(&mut layers).expect("gapped mutations");
+
+    let scalar_row = ac16_row(&layers, 0.5);
+    assert_eq!(scalar_row.global_layer_index, 6);
+    let scalar = scalar_row
+        .ordered_entities
+        .iter()
+        .find(|entity| entity.entity_id == 2)
+        .expect("scalar target entity");
+    assert_eq!(scalar.path.speed_factor, 0.25);
+
+    let point_row = ac16_row(&layers, 1.0);
+    assert_eq!(point_row.global_layer_index, 11);
+    assert_eq!(point_row.speed_profiles.len(), 1);
+    assert_eq!(point_row.speed_profiles[0].entity_id, 5);
+    assert_eq!(point_row.speed_profiles[0].factors, vec![0.5, 0.6]);
+    assert_eq!(
+        point_row.ordered_entities[0].path.speed_factor, original_point_speed,
+        "point profiles must not overwrite the scalar factor"
+    );
+}
+
+#[test]
+fn ac16_shared_modify_scalar_and_point_profile_target_unique_recorded_row() {
+    let mut layers = ac16_shared();
+    let mut builder = ac16_builder_with_first_insert();
+    builder
+        .modify_entity(1, 2, EntityMutation::SetSpeedFactor(0.25))
+        .expect("record scalar mutation");
+    builder
+        .modify_entity(1, 3, EntityMutation::SetPointSpeedFactors(vec![0.5, 0.6]))
+        .expect("record point profile");
+
+    builder
+        .apply_to(&mut layers)
+        .expect("shared-stream mutations");
+
+    let target = ac16_row(&layers, 0.2);
+    assert_eq!(target.global_layer_index, 2);
+    assert_eq!(
+        target
+            .ordered_entities
+            .iter()
+            .find(|entity| entity.entity_id == 2)
+            .expect("scalar target")
+            .path
+            .speed_factor,
+        0.25
+    );
+    assert_eq!(target.speed_profiles.len(), 1);
+    assert_eq!(target.speed_profiles[0].entity_id, 3);
+    assert_eq!(target.speed_profiles[0].factors, vec![0.5, 0.6]);
+    assert!(ac16_row(&layers, 0.3).speed_profiles.is_empty());
+    assert!(ac16_row(&layers, 0.4).speed_profiles.is_empty());
+}
+
+#[test]
+fn ac16_gapped_sort_targets_original_row() {
+    let mut layers = ac16_gapped();
+    let mut builder = ac16_builder_with_first_insert();
+    builder
+        .sort_layer_by(5, SortKey::ByEntityId)
+        .expect("record sort");
+
+    builder.apply_to(&mut layers).expect("gapped sort");
+
+    let target = ac16_row(&layers, 0.5);
+    assert_eq!(target.global_layer_index, 6);
+    assert_eq!(ac16_ids(target), vec![2, 3, 4]);
+    assert_eq!(ac16_ids(ac16_row(&layers, 1.0)), vec![5]);
+}
+
+#[test]
+fn ac16_shared_sort_targets_unique_recorded_row() {
+    let mut layers = ac16_shared();
+    let mut builder = ac16_builder_with_first_insert();
+    builder
+        .sort_layer_by(1, SortKey::ByEntityId)
+        .expect("record sort");
+
+    builder.apply_to(&mut layers).expect("shared-stream sort");
+
+    let target = ac16_row(&layers, 0.2);
+    assert_eq!(target.global_layer_index, 2);
+    assert_eq!(ac16_ids(target), vec![2, 3, 4]);
+    assert_eq!(ac16_ids(ac16_row(&layers, 0.3)), vec![8]);
+    assert_eq!(ac16_ids(ac16_row(&layers, 0.4)), vec![9]);
+}
+
+#[test]
+fn ac16_gapped_insert_entity_at_targets_original_row() {
+    let mut layers = ac16_gapped();
+    let mut builder = ac16_builder_with_first_insert();
+    builder
+        .insert_entity_at(
+            10,
+            0,
+            make_path(ExtrusionRole::InnerWall),
+            7,
+            make_region_key(),
+        )
+        .expect("record entity insert");
+
+    builder.apply_to(&mut layers).expect("gapped entity insert");
+
+    let target = ac16_row(&layers, 1.0);
+    assert_eq!(target.global_layer_index, 11);
+    assert_eq!(ac16_ids(target), vec![6, 5]);
+    assert_eq!(target.ordered_entities[0].tool_index, 7);
+    assert_eq!(target.ordered_entities[0].role, ExtrusionRole::InnerWall);
+    assert_eq!(ac16_ids(ac16_row(&layers, 0.5)), vec![3, 2, 4]);
+}
+
+#[test]
+fn ac16_shared_insert_entity_at_targets_unique_recorded_row() {
+    let mut layers = ac16_shared();
+    let mut builder = ac16_builder_with_first_insert();
+    builder
+        .insert_entity_at(
+            1,
+            0,
+            make_path(ExtrusionRole::InnerWall),
+            7,
+            make_region_key(),
+        )
+        .expect("record entity insert");
+
+    builder
+        .apply_to(&mut layers)
+        .expect("shared-stream entity insert");
+
+    let target = ac16_row(&layers, 0.2);
+    assert_eq!(target.global_layer_index, 2);
+    assert_eq!(ac16_ids(target), vec![5, 3, 2, 4]);
+    assert_eq!(target.ordered_entities[0].tool_index, 7);
+    assert_eq!(ac16_ids(ac16_row(&layers, 0.3)), vec![8]);
+    assert_eq!(ac16_ids(ac16_row(&layers, 0.4)), vec![9]);
+}
+
+#[test]
+fn ac16_gapped_set_entity_order_targets_original_row() {
+    let mut layers = ac16_gapped();
+    let mut builder = ac16_builder_with_first_insert();
+    builder
+        .set_entity_order(5, vec![(2, false), (0, false), (1, false)])
+        .expect("record permutation");
+
+    builder.apply_to(&mut layers).expect("gapped permutation");
+
+    let target = ac16_row(&layers, 0.5);
+    assert_eq!(target.global_layer_index, 6);
+    assert_eq!(ac16_ids(target), vec![4, 3, 2]);
+    assert_eq!(ac16_ids(ac16_row(&layers, 1.0)), vec![5]);
+}
+
+#[test]
+fn ac16_shared_set_entity_order_targets_unique_recorded_row() {
+    let mut layers = ac16_shared();
+    let mut builder = ac16_builder_with_first_insert();
+    builder
+        .set_entity_order(1, vec![(2, false), (0, false), (1, false)])
+        .expect("record permutation");
+
+    builder
+        .apply_to(&mut layers)
+        .expect("shared-stream permutation");
+
+    let target = ac16_row(&layers, 0.2);
+    assert_eq!(target.global_layer_index, 2);
+    assert_eq!(ac16_ids(target), vec![4, 3, 2]);
+    assert_eq!(ac16_ids(ac16_row(&layers, 0.3)), vec![8]);
+    assert_eq!(ac16_ids(ac16_row(&layers, 0.4)), vec![9]);
+}
+
+#[test]
+fn ac16_gapped_annotations_target_original_row() {
+    let mut layers = ac16_gapped();
+    let mut builder = ac16_builder_with_first_insert();
+    builder
+        .push_annotation(10, ac16_comment("gapped"))
+        .expect("record annotation");
+
+    builder.apply_to(&mut layers).expect("gapped annotation");
+
+    let target = ac16_row(&layers, 1.0);
+    assert_eq!(target.global_layer_index, 11);
+    assert_eq!(target.annotations, vec![ac16_comment("gapped")]);
+    assert!(ac16_row(&layers, 0.1).annotations.is_empty());
+    assert!(ac16_row(&layers, 0.15).annotations.is_empty());
+    assert!(ac16_row(&layers, 0.5).annotations.is_empty());
+}
+
+#[test]
+fn ac16_shared_annotations_target_unique_recorded_row() {
+    let mut layers = ac16_shared();
+    let mut builder = ac16_builder_with_first_insert();
+    builder
+        .push_annotation(1, ac16_comment("shared"))
+        .expect("record annotation");
+
+    builder
+        .apply_to(&mut layers)
+        .expect("shared-stream annotation");
+
+    let target = ac16_row(&layers, 0.2);
+    assert_eq!(target.global_layer_index, 2);
+    assert_eq!(target.annotations, vec![ac16_comment("shared")]);
+    assert!(ac16_row(&layers, 0.1).annotations.is_empty());
+    assert!(ac16_row(&layers, 0.15).annotations.is_empty());
+    assert!(ac16_row(&layers, 0.3).annotations.is_empty());
+    assert!(ac16_row(&layers, 0.4).annotations.is_empty());
+}
+
+#[test]
+fn ac16_gapped_position_style_insert_rejects_without_mutation() {
+    let expected = ac16_gapped_after_first_insert();
+    let mut layers = ac16_gapped();
+    let mut builder = ac16_builder_with_first_insert();
+    ac16_record_insert(&mut builder, 1, 0.55);
+
+    let error = builder
+        .apply_to(&mut layers)
+        .expect_err("position-style insert must not alias a gapped row");
+
+    assert_eq!(
+        error,
+        FinalizationApplyError::SyntheticLayerOutOfBounds {
+            index: 1,
+            layer_count: 4,
+        }
+    );
+    assert_eq!(layers, expected);
+}
+
+#[test]
+fn ac16_gapped_position_style_modify_rejects_without_mutation() {
+    let expected = ac16_gapped_after_first_insert();
+    let mut layers = ac16_gapped();
+    let mut builder = ac16_builder_with_first_insert();
+    builder
+        .modify_entity(1, 2, EntityMutation::SetSpeedFactor(0.9))
+        .expect("record scalar mutation");
+    let error = builder
+        .apply_to(&mut layers)
+        .expect_err("position-style scalar mutation must reject");
+    assert_eq!(
+        error,
+        FinalizationApplyError::EntityNotFound {
+            layer: 2,
+            entity_id: 2,
+        }
+    );
+    assert_eq!(layers, expected);
+
+    let mut layers = ac16_gapped();
+    let mut builder = ac16_builder_with_first_insert();
+    builder
+        .modify_entity(1, 2, EntityMutation::SetPointSpeedFactors(vec![0.5, 0.6]))
+        .expect("record point profile");
+    let error = builder
+        .apply_to(&mut layers)
+        .expect_err("position-style point profile must reject");
+    assert_eq!(
+        error,
+        FinalizationApplyError::EntityNotFound {
+            layer: 2,
+            entity_id: 2,
+        }
+    );
+    assert_eq!(layers, expected);
+}
+
+#[test]
+fn ac16_gapped_position_style_sort_is_documented_zero_mutation_noop() {
+    let expected = ac16_gapped_after_first_insert();
+    let mut layers = ac16_gapped();
+    let mut builder = ac16_builder_with_first_insert();
+    builder
+        .sort_layer_by(1, SortKey::ByEntityId)
+        .expect("record sort");
+
+    builder
+        .apply_to(&mut layers)
+        .expect("SortLayer retains its pre-existing unknown-layer no-op");
+
+    assert_eq!(layers, expected);
+}
+
+#[test]
+fn ac16_gapped_position_style_insert_entity_rejects_without_mutation() {
+    let expected = ac16_gapped_after_first_insert();
+    let mut layers = ac16_gapped();
+    let mut builder = ac16_builder_with_first_insert();
+    builder
+        .insert_entity_at(
+            1,
+            0,
+            make_path(ExtrusionRole::InnerWall),
+            0,
+            make_region_key(),
+        )
+        .expect("record entity insert");
+
+    let error = builder
+        .apply_to(&mut layers)
+        .expect_err("position-style entity insert must reject");
+
+    assert_eq!(
+        error,
+        FinalizationApplyError::LayerNotFound {
+            layer: 2,
+            op: ApplyOp::InsertEntityAt,
+        }
+    );
+    assert_eq!(layers, expected);
+}
+
+#[test]
+fn ac16_gapped_position_style_set_order_rejects_without_mutation() {
+    let expected = ac16_gapped_after_first_insert();
+    let mut layers = ac16_gapped();
+    let mut builder = ac16_builder_with_first_insert();
+    builder
+        .set_entity_order(1, vec![(0, false)])
+        .expect("record permutation");
+
+    let error = builder
+        .apply_to(&mut layers)
+        .expect_err("position-style permutation must reject");
+
+    assert_eq!(
+        error,
+        FinalizationApplyError::LayerNotFound {
+            layer: 2,
+            op: ApplyOp::SetEntityOrder,
+        }
+    );
+    assert_eq!(layers, expected);
+}
+
+#[test]
+fn ac16_gapped_position_style_annotation_rejects_without_mutation() {
+    let expected = ac16_gapped_after_first_insert();
+    let mut layers = ac16_gapped();
+    let mut builder = ac16_builder_with_first_insert();
+    builder
+        .push_annotation(1, ac16_comment("wrong row"))
+        .expect("record annotation");
+
+    let error = builder
+        .apply_to(&mut layers)
+        .expect_err("position-style annotation must reject");
+
+    assert_eq!(
+        error,
+        FinalizationApplyError::AnnotationUnknownLayer { layer_index: 2 }
+    );
+    assert_eq!(layers, expected);
+}
+
+#[test]
+fn ac16_overflow_modify_entity_and_point_profile_fail_closed() {
+    let expected = ac16_gapped_after_first_insert();
+    let mut layers = ac16_gapped();
+    let mut builder = ac16_builder_with_first_insert();
+    builder
+        .modify_entity(u32::MAX, 1, EntityMutation::SetSpeedFactor(0.9))
+        .expect("record scalar mutation");
+    let error = builder
+        .apply_to(&mut layers)
+        .expect_err("overflowing scalar address must reject, not wrap");
+    assert_eq!(
+        error,
+        FinalizationApplyError::EntityNotFound {
+            layer: u32::MAX,
+            entity_id: 1,
+        }
+    );
+    assert_eq!(layers, expected);
+
+    let mut layers = ac16_gapped();
+    let mut builder = ac16_builder_with_first_insert();
+    builder
+        .modify_entity(
+            u32::MAX,
+            5,
+            EntityMutation::SetPointSpeedFactors(vec![0.5, 0.6]),
+        )
+        .expect("record point profile");
+    let error = builder
+        .apply_to(&mut layers)
+        .expect_err("overflowing point-profile address must reject, not wrap");
+    assert_eq!(
+        error,
+        FinalizationApplyError::EntityNotFound {
+            layer: u32::MAX,
+            entity_id: 5,
+        }
+    );
+    assert_eq!(layers, expected);
+}
+
+#[test]
+fn ac16_overflow_insert_and_entity_ops_fail_closed() {
+    let expected = ac16_gapped_after_first_insert();
+    let mut layers = ac16_gapped();
+    let mut builder = ac16_builder_with_first_insert();
+    ac16_record_insert(&mut builder, u32::MAX, 0.55);
+    let error = builder
+        .apply_to(&mut layers)
+        .expect_err("overflowing insert address must reject, not wrap");
+    assert_eq!(
+        error,
+        FinalizationApplyError::SyntheticLayerOutOfBounds {
+            index: u32::MAX,
+            layer_count: 4,
+        }
+    );
+    assert_eq!(layers, expected);
+
+    let mut layers = ac16_gapped();
+    let mut builder = ac16_builder_with_first_insert();
+    builder
+        .insert_entity_at(
+            u32::MAX,
+            0,
+            make_path(ExtrusionRole::InnerWall),
+            0,
+            make_region_key(),
+        )
+        .expect("record entity insert");
+    let error = builder
+        .apply_to(&mut layers)
+        .expect_err("overflowing entity-insert address must reject, not wrap");
+    assert_eq!(
+        error,
+        FinalizationApplyError::LayerNotFound {
+            layer: u32::MAX,
+            op: ApplyOp::InsertEntityAt,
+        }
+    );
+    assert_eq!(layers, expected);
+
+    let mut layers = ac16_gapped();
+    let mut builder = ac16_builder_with_first_insert();
+    builder
+        .set_entity_order(u32::MAX, vec![(0, false)])
+        .expect("record permutation");
+    let error = builder
+        .apply_to(&mut layers)
+        .expect_err("overflowing permutation address must reject, not wrap");
+    assert_eq!(
+        error,
+        FinalizationApplyError::LayerNotFound {
+            layer: u32::MAX,
+            op: ApplyOp::SetEntityOrder,
+        }
+    );
+    assert_eq!(layers, expected);
+}
+
+#[test]
+fn ac16_overflow_sort_and_annotation_fail_closed() {
+    let expected = ac16_gapped_after_first_insert();
+    let mut layers = ac16_gapped();
+    let mut builder = ac16_builder_with_first_insert();
+    builder
+        .sort_layer_by(u32::MAX, SortKey::ByEntityId)
+        .expect("record sort");
+    builder
+        .apply_to(&mut layers)
+        .expect("overflowing SortLayer address retains its zero-mutation no-op");
+    assert_eq!(layers, expected);
+
+    let mut layers = ac16_gapped();
+    let mut builder = ac16_builder_with_first_insert();
+    builder
+        .push_annotation(u32::MAX, ac16_comment("overflow"))
+        .expect("record annotation");
+    let error = builder
+        .apply_to(&mut layers)
+        .expect_err("overflowing annotation address must reject, not wrap");
+    assert_eq!(
+        error,
+        FinalizationApplyError::AnnotationUnknownLayer {
+            layer_index: u32::MAX,
+        }
+    );
+    assert_eq!(layers, expected);
+}

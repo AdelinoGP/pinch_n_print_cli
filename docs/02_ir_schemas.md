@@ -2225,13 +2225,17 @@ identity, never by `Vec` position.
 carries a `pub(crate) RecordedLayerAddress` that stores the predecessor
 `global_layer_index` identity of each synthetic insert (not vec positions or
 insert counts) and resolves a recorded `layer`/`idx` field chronologically
-with strict `cur > predecessor → cur + 1`. `MergeOp::InsertSynthLayer`
+with strict `cur > predecessor → checked_add(1)`, returning `Option<u32>` so
+overflow fails closed instead of wrapping to layer `0`. `MergeOp::InsertSynthLayer`
 resolves `idx` as a pre-insert predecessor identity, finds the row's current
 position by identity lookup, derives `insert_pos`, and notes the predecessor
 identity. `ModifyEntity`, `SortLayer`, `InsertEntityAt`, `SetEntityOrder`, and
-the annotations loop all resolve before identity lookup. Unknown identities
-fail closed with no mutation. Existing dense fixtures and intentional ADR-0059
-index sharing remain covered.
+the annotations loop all resolve before identity lookup. Unknown or overflowing
+identities fail closed with no mutation; `SortLayer` alone retains its
+pre-existing unknown-layer zero-mutation no-op as an explicit documented
+exception. Existing dense fixtures and intentional ADR-0059 index sharing remain
+covered, and the `ac16_` matrix exercises every op and annotations on
+gapped/shared fixtures plus `u32::MAX` overflow at every resolver call site.
 
 **Shared-pair insert collisions are rejected before mutation (AC-17):** when
 the row at the insert position already shares its predecessor's
@@ -2252,11 +2256,13 @@ incrementally after `apply_to` returns `Ok`. Empty synthetic input is a no-op
 without calling the insert-after helper; each entry appended to a nonempty
 collection uses `insert_pos == layers.len()` via `renumber_rows_for_insert`,
 which shifts no existing row and returns `last.global_layer_index + 1` with
-checked overflow.
+checked overflow. A non-mutating preview walks the whole batch in per-entry
+order before the first push, so a later entry's row overflow or ID exhaustion
+leaves the direct helper caller's entire layer vec unchanged.
 Entity IDs allocate above the collection-wide max (computed across all rows
 after `apply_to`), sequential in `topo_order` within each appended row, with
-checked `u64` exhaustion (`IdExhausted` before any row is appended) and
-disjoint ranges across multiple appends. Legacy appends carrying an
+checked whole-batch `u64` exhaustion (`IdExhausted` before any row is appended,
+including rows for earlier entries) and disjoint ranges across multiple appends. Legacy appends carrying an
 `order_lock` path are rejected (`OrderLockPresent`) because post-`apply_to`
 appends bypass the order-lock globalization that `apply_to` performs at its
 end (AC-18). Both the native leg
