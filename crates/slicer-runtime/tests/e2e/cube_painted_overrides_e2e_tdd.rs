@@ -227,3 +227,153 @@ fn paint_config_override_changes_painted_region_wall_loops() {
         "effective config_for(hit).wall_loops must be 5 for {hit:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// E2E (AC-5): the `paint_config:<semantic>:` namespace segment is
+// `PaintSemantic::key()`. A FuzzySkin-painted object authoring
+// `paint_config:fuzzy_skin:wall_loops = 5` must resolve the override on the
+// painted region while the base region keeps the global `wall_loops = 2`.
+// ---------------------------------------------------------------------------
+
+fn cube_fuzzy_painted_3mf() -> PathBuf {
+    repo_root().join("resources/cube_fuzzyPainted.3mf")
+}
+
+/// The two run configs for the fuzzy fixture. `cube_fuzzyPainted.3mf` carries
+/// only FuzzySkin paint, which the loader maps to `PaintSemantic::FuzzySkin`
+/// (`crates/slicer-model-io/src/loader.rs`), whose registry key is
+/// `fuzzy_skin` — so the override key is `paint_config:fuzzy_skin:wall_loops`.
+fn fuzzy_painted_config(with_fuzzy_override: bool) -> HashMap<String, ConfigValue> {
+    let mut config = HashMap::from([("wall_loops".to_string(), ConfigValue::Int(2))]);
+    if with_fuzzy_override {
+        config.insert(
+            "paint_config:fuzzy_skin:wall_loops".to_string(),
+            ConfigValue::Int(5),
+        );
+    }
+    config
+}
+
+/// Path-parameterised sibling of `slice_in_process` (which stays pinned to
+/// the material fixture for the existing test above).
+fn slice_in_process_on(
+    model: &PathBuf,
+    config: HashMap<String, ConfigValue>,
+) -> slicer_runtime::run::SliceOutcome {
+    let mesh = crate::common::model_cache::cached_load_model(model);
+    run_slice_with_collector(
+        SliceRunOptions {
+            mesh,
+            model_label: model.display().to_string(),
+            module_dirs: vec![repo_root().join("modules/core-modules")],
+            no_default_module_paths: true,
+            config_overrides: config,
+            ..SliceRunOptions::default()
+        },
+        None,
+    )
+    .expect("in-process slice must succeed")
+}
+
+/// Keys whose `variant_chain` carries a `("fuzzy_skin", _)` pair.
+fn fuzzy_variant_keys(region_map: &slicer_ir::RegionMapIR) -> Vec<&RegionKey> {
+    region_map
+        .entries
+        .keys()
+        .filter(|key| {
+            key.variant_chain
+                .iter()
+                .any(|(semantic, _)| semantic == "fuzzy_skin")
+        })
+        .collect()
+}
+
+#[test]
+fn paint_config_key_matches_the_registry_spelling() {
+    let painted = cube_fuzzy_painted_3mf();
+    assert!(
+        painted.exists(),
+        "fuzzy-painted cube 3MF fixture missing at {}",
+        painted.display()
+    );
+
+    let baseline_run = slice_in_process_on(&painted, fuzzy_painted_config(false));
+    let override_run = slice_in_process_on(&painted, fuzzy_painted_config(true));
+
+    let baseline_map = baseline_run
+        .region_map
+        .as_ref()
+        .expect("baseline slice's prepass must commit a region map");
+    let baseline_at_five = baseline_map
+        .entries
+        .keys()
+        .filter(|key| baseline_map.config_for(key).wall_loops == 5)
+        .count();
+    assert_eq!(
+        baseline_at_five,
+        0,
+        "baseline region map must have no region resolving wall_loops == 5 \
+         (entries={}, fuzzy-variant entries={})",
+        baseline_map.entries.len(),
+        fuzzy_variant_keys(baseline_map).len()
+    );
+
+    let override_map = override_run
+        .region_map
+        .as_ref()
+        .expect("override slice's prepass must commit a region map");
+    let fuzzy_variants = fuzzy_variant_keys(override_map);
+    let hits: Vec<&RegionKey> = fuzzy_variants
+        .iter()
+        .copied()
+        .filter(|key| override_map.config_for(key).wall_loops == 5)
+        .collect();
+    assert!(
+        !hits.is_empty(),
+        "override region map must have at least 1 fuzzy_skin-variant region \
+         resolving wall_loops == 5 (entries={}, fuzzy-variant entries={})",
+        override_map.entries.len(),
+        fuzzy_variants.len()
+    );
+
+    // The base (unpainted) region keeps the global wall_loops = 2: the
+    // override is scoped to the fuzzy_skin namespace only.
+    let base_keys: Vec<&RegionKey> = override_map
+        .entries
+        .keys()
+        .filter(|key| key.variant_chain.is_empty())
+        .collect();
+    assert!(
+        !base_keys.is_empty(),
+        "override region map must carry a base (unpainted) region"
+    );
+    for key in &base_keys {
+        assert_eq!(
+            override_map.config_for(key).wall_loops,
+            2,
+            "base region {key:?} must keep wall_loops == 2 under the fuzzy_skin override"
+        );
+    }
+
+    // The effective config and the recorded paint override agree on the same
+    // entry: the `paint_config:fuzzy_skin:` delta reached
+    // `RegionPlan.paint_overrides` keyed by `PaintSemantic::FuzzySkin`.
+    let hit = hits[0];
+    let plan = override_map
+        .entries
+        .get(hit)
+        .expect("hit key must be present in the region map");
+    let paint_override = plan
+        .paint_overrides
+        .get(&PaintSemantic::FuzzySkin)
+        .expect("fuzzy_skin paint override must be recorded on the painted region");
+    assert_eq!(
+        paint_override.wall_loops, 5,
+        "paint_overrides[PaintSemantic::FuzzySkin].wall_loops must be 5 for {hit:?}"
+    );
+    assert_eq!(
+        override_map.config_for(hit).wall_loops,
+        5,
+        "effective config_for(hit).wall_loops must be 5 for {hit:?}"
+    );
+}
