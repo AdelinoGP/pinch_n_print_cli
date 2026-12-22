@@ -3,9 +3,7 @@
 //! `StageGlueKind` to builder match). Expectations come from
 //! `slicer_schema::STAGES`.
 
-use super::{
-    expand_slicer_module, native_layer_entry_body, native_prepass_entry_body, STAGES,
-};
+use super::{expand_slicer_module, native_layer_entry_body, native_prepass_entry_body, STAGES};
 use proc_macro2::{TokenStream as TokenStream2, TokenTree};
 use quote::{format_ident, quote, ToTokens};
 use slicer_schema::StageSpec;
@@ -225,9 +223,7 @@ fn native_entry_arms_cover_every_guest_exportable_layer_and_prepass_stage() {
 
     let host_only: Vec<_> = STAGES
         .iter()
-        .filter(|stage| {
-            stage.wit_export.is_empty() && stage.tier_id == slicer_schema::TIER_PREPASS
-        })
+        .filter(|stage| stage.wit_export.is_empty() && stage.tier_id == slicer_schema::TIER_PREPASS)
         .collect();
     assert_eq!(host_only.len(), 1, "host-only PrePass roster changed");
     assert_eq!(host_only[0].stage_id, "PrePass::PaintSegmentation");
@@ -257,8 +253,7 @@ fn host_only_native_stage_emits_a_sibling_compile_error() {
         .iter()
         .filter_map(|item| match item {
             syn::Item::Macro(item)
-                if item.mac.path.segments.last().expect("macro path").ident
-                    == "compile_error" =>
+                if item.mac.path.segments.last().expect("macro path").ident == "compile_error" =>
             {
                 Some(
                     item.mac

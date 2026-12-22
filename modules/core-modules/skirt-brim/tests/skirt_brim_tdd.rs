@@ -217,7 +217,10 @@ fn skirt_has_correct_role() {
             assert_eq!(path.role, ExtrusionRole::Skirt);
         }
     }
-    assert!(skirt_identities > 0, "skirt identity regression input is present");
+    assert!(
+        skirt_identities > 0,
+        "skirt identity regression input is present"
+    );
     for entity in &merged[0].ordered_entities {
         if entity.region_key.object_id == "__skirt__" {
             assert_eq!(entity.role, ExtrusionRole::Skirt);
