@@ -27,6 +27,55 @@
 use crate::views::OrderedEntityView;
 use slicer_ir::OrderedEventCollection;
 
+/// At-most-once proposal recording for one dispatch.
+#[derive(Debug)]
+pub(crate) enum ProposalSlot<T> {
+    /// No proposal recorded in this dispatch.
+    Open,
+    /// The one proposal this dispatch accepts.
+    Taken(T),
+}
+
+impl<T> ProposalSlot<T> {
+    /// Record the dispatch's one proposal, handing a rejected value back so
+    /// each caller keeps its own rejection message.
+    fn record(&mut self, value: T) -> Result<(), T> {
+        match self {
+            ProposalSlot::Open => {
+                *self = ProposalSlot::Taken(value);
+                Ok(())
+            }
+            ProposalSlot::Taken(_) => Err(value),
+        }
+    }
+
+    fn get(&self) -> Option<&T> {
+        match self {
+            ProposalSlot::Open => None,
+            ProposalSlot::Taken(value) => Some(value),
+        }
+    }
+}
+
+/// One stage-dispatch channel: a host-staged snapshot plus at most one
+/// proposal. The snapshot type parameter carries the real difference between
+/// the builder's two channels — an entity-order list always exists (possibly
+/// empty), while an anchored-event snapshot may genuinely not exist.
+#[derive(Debug)]
+pub(crate) struct ProposalChannel<S, P> {
+    snapshot: S,
+    proposal: ProposalSlot<P>,
+}
+
+impl<S: Default, P> Default for ProposalChannel<S, P> {
+    fn default() -> Self {
+        Self {
+            snapshot: S::default(),
+            proposal: ProposalSlot::Open,
+        }
+    }
+}
+
 /// SDK guest builder for `layer-collection-builder`.
 ///
 /// Modules construct one per `run_path_optimization` call (the
@@ -37,22 +86,15 @@ use slicer_ir::OrderedEventCollection;
 /// cache thereafter.
 #[derive(Debug, Default)]
 pub struct LayerCollectionBuilder {
-    proposal: Option<Vec<(u32, bool)>>,
-    ordered_entities: Vec<OrderedEntityView>,
-    anchored_proposal: Option<OrderedEventCollection>,
-    anchored_collection: Option<OrderedEventCollection>,
+    entity_order: ProposalChannel<Vec<OrderedEntityView>, Vec<(u32, bool)>>,
+    anchored: ProposalChannel<Option<OrderedEventCollection>, OrderedEventCollection>,
 }
 
 impl LayerCollectionBuilder {
     /// Create an empty builder. Used by the `#[slicer_module]` macro and
     /// by tests.
     pub fn new() -> Self {
-        Self {
-            proposal: None,
-            ordered_entities: Vec::new(),
-            anchored_proposal: None,
-            anchored_collection: None,
-        }
+        Self::default()
     }
 
     /// Declare a permutation of `LayerCollectionIR.ordered_entities`.
@@ -66,13 +108,9 @@ impl LayerCollectionBuilder {
     /// Calling this method twice within one `run_path_optimization`
     /// invocation returns `Err`.
     pub fn set_entity_order(&mut self, items: Vec<(u32, bool)>) -> Result<(), String> {
-        if self.proposal.is_some() {
-            return Err(
-                "set-entity-order called twice within one run-path-optimization".to_string(),
-            );
-        }
-        self.proposal = Some(items);
-        Ok(())
+        self.entity_order.proposal.record(items).map_err(|_| {
+            "set-entity-order called twice within one run-path-optimization".to_string()
+        })
     }
 
     /// Read the host-staged ordering snapshot.
@@ -83,13 +121,13 @@ impl LayerCollectionBuilder {
     /// to the WIT host — the macro contract is to call the WIT host's
     /// `get-ordered-entities` exactly once per dispatch.
     pub fn get_ordered_entities(&self) -> &[OrderedEntityView] {
-        &self.ordered_entities
+        self.entity_order.snapshot.as_slice()
     }
 
     /// Read the captured proposal (used by the macro drain helper).
     #[doc(hidden)]
     pub fn proposal(&self) -> Option<&[(u32, bool)]> {
-        self.proposal.as_deref()
+        self.entity_order.proposal.get().map(Vec::as_slice)
     }
 
     /// Populate the per-call snapshot of the host-staged ordering. Called
@@ -97,7 +135,7 @@ impl LayerCollectionBuilder {
     /// dispatch from the WIT host's `get-ordered-entities` result.
     #[doc(hidden)]
     pub fn set_ordered_entities(&mut self, snapshot: Vec<OrderedEntityView>) {
-        self.ordered_entities = snapshot;
+        self.entity_order.snapshot = snapshot;
     }
 
     /// Replace an anchored event's ordered collection as one atomic proposal.
@@ -109,30 +147,26 @@ impl LayerCollectionBuilder {
         &mut self,
         collection: OrderedEventCollection,
     ) -> Result<(), String> {
-        if self.anchored_proposal.is_some() {
-            return Err(
-                "set-anchored-event-collection called twice within one anchored-events dispatch"
-                    .to_string(),
-            );
-        }
-        self.anchored_proposal = Some(collection);
-        Ok(())
+        self.anchored.proposal.record(collection).map_err(|_| {
+            "set-anchored-event-collection called twice within one anchored-events dispatch"
+                .to_string()
+        })
     }
 
     /// Read the host-staged anchored event snapshot, if this dispatch has one.
     pub fn get_anchored_event_collection(&self) -> Option<&OrderedEventCollection> {
-        self.anchored_collection.as_ref()
+        self.anchored.snapshot.as_ref()
     }
 
     /// Read the atomic anchored proposal for WIT drain glue.
     #[doc(hidden)]
     pub fn anchored_proposal(&self) -> Option<&OrderedEventCollection> {
-        self.anchored_proposal.as_ref()
+        self.anchored.proposal.get()
     }
 
     /// Populate the anchored event snapshot from WIT-facing conversion glue.
     #[doc(hidden)]
     pub fn set_anchored_event_snapshot(&mut self, snapshot: OrderedEventCollection) {
-        self.anchored_collection = Some(snapshot);
+        self.anchored.snapshot = Some(snapshot);
     }
 }

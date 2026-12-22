@@ -1292,6 +1292,128 @@ fn set_entity_order_second_call_returns_err() {
 }
 
 // =============================================================================
+// Packet 15 — AC-4: both builder channels record at most one proposal each,
+// keep the snapshot readable after a proposal, and keep their exact messages.
+// =============================================================================
+
+fn ac4_entity_view(original_index: u32) -> OrderedEntityView {
+    // exhaustive: channel pin names every view field
+    OrderedEntityView {
+        original_index,
+        tool_index: 1,
+        order_lock: None,
+        region_key: RegionKey {
+            global_layer_index: 5,
+            object_id: "obj-A".to_string(),
+            region_id: 1,
+            variant_chain: Vec::new(),
+        },
+        role: ExtrusionRole::OuterWall,
+        start_point: Point3WithWidth {
+            x: 0.0,
+            y: 0.0,
+            z: 0.2,
+            width: 0.4,
+            flow_factor: 1.0,
+            ..Default::default()
+        },
+        end_point: Point3WithWidth {
+            x: 1.0,
+            y: 0.0,
+            z: 0.2,
+            width: 0.4,
+            flow_factor: 1.0,
+            ..Default::default()
+        },
+        point_count: 4,
+    }
+}
+
+fn ac4_collection(anchor_global_layer_index: u32) -> slicer_ir::OrderedEventCollection {
+    slicer_ir::OrderedEventCollection {
+        anchor_global_layer_index,
+        events: Vec::new(),
+        runtime_hooks: slicer_ir::AnchoredEventRuntimeHooks::default(),
+    }
+}
+
+#[test]
+fn layer_collection_builder_channels_record_one_proposal_each() {
+    let mut builder = LayerCollectionBuilder::new();
+    assert!(builder.proposal().is_none());
+    assert!(builder.anchored_proposal().is_none());
+
+    // Entity-order channel: one proposal, exact rejection message, and the
+    // snapshot stays readable and updatable around the proposal.
+    let first = vec![(0u32, false), (1u32, true)];
+    builder
+        .set_entity_order(first.clone())
+        .expect("first entity-order proposal");
+    let err = builder
+        .set_entity_order(vec![(1u32, false)])
+        .expect_err("second entity-order proposal must be rejected");
+    assert!(
+        err.contains("set-entity-order called twice within one run-path-optimization"),
+        "rejection message must stay byte-identical; got: {err}"
+    );
+    assert_eq!(builder.proposal(), Some(first.as_slice()));
+
+    builder.set_ordered_entities(vec![ac4_entity_view(0)]);
+    assert_eq!(
+        builder.proposal(),
+        Some(first.as_slice()),
+        "a snapshot write must not drop the recorded proposal"
+    );
+    assert_eq!(builder.get_ordered_entities().len(), 1);
+    assert_eq!(builder.get_ordered_entities()[0].original_index, 0);
+
+    // Anchored channel: snapshot before and after the single proposal.
+    builder.set_anchored_event_snapshot(ac4_collection(3));
+    assert_eq!(
+        builder
+            .get_anchored_event_collection()
+            .map(|c| c.anchor_global_layer_index),
+        Some(3)
+    );
+    assert!(builder.anchored_proposal().is_none());
+
+    builder
+        .set_anchored_event_collection(ac4_collection(7))
+        .expect("first anchored proposal");
+    let err = builder
+        .set_anchored_event_collection(ac4_collection(9))
+        .expect_err("second anchored proposal must be rejected");
+    assert!(
+        err.contains(
+            "set-anchored-event-collection called twice within one anchored-events dispatch"
+        ),
+        "rejection message must stay byte-identical; got: {err}"
+    );
+    assert_eq!(
+        builder
+            .anchored_proposal()
+            .map(|c| c.anchor_global_layer_index),
+        Some(7)
+    );
+
+    builder.set_anchored_event_snapshot(ac4_collection(11));
+    assert_eq!(
+        builder
+            .anchored_proposal()
+            .map(|c| c.anchor_global_layer_index),
+        Some(7),
+        "a snapshot write must not drop the recorded proposal"
+    );
+    assert_eq!(
+        builder
+            .get_anchored_event_collection()
+            .map(|c| c.anchor_global_layer_index),
+        Some(11),
+        "the snapshot read must reflect the latest write"
+    );
+}
+
+// =============================================================================
 // Test 19: LayerModule defaults are non-panicking Ok(())
 // =============================================================================
 
