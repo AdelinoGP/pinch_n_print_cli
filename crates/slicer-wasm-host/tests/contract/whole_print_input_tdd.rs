@@ -9,7 +9,7 @@ use super::whole_print_input_driver::{
     InvalidInputs, LegResult, OwnerReadScenario, Package, PreparedDriver, Product, Scenario,
 };
 use slicer_schema::preparation::PreparationTransportError;
-use slicer_wasm_host::preparation::{PreparationFailure, PreparationInputError};
+use slicer_wasm_host::preparation::{PreparationFailure, PreparationInputError, PreparationPhase};
 use std::sync::Arc;
 
 /// Select complete read sections, never individual successful record fields.
@@ -74,7 +74,7 @@ fn assert_unpublished(leg: &LegResult, name: &str) {
         ),
         "{name}: current must remain NotReady"
     );
-    assert_eq!(leg.metadata.phase(), "unready", "{name}");
+    assert_eq!(leg.metadata.phase(), PreparationPhase::Unready, "{name}");
     assert!(!leg.metadata.ready(), "{name}");
     assert!(leg.metadata.pieces().is_empty(), "{name}");
     assert_eq!(leg.metadata.retained_payload_bytes(), 0, "{name}");
@@ -258,7 +258,7 @@ fn undeclared_owner_and_future_reads_denied() {
             Some(Err(PreparationInputError::AccessDenied)),
             "{name}: real retained handle after disposal"
         );
-        assert_eq!(leg.metadata.phase(), "disposed", "{name}");
+        assert_eq!(leg.metadata.phase(), PreparationPhase::Disposed, "{name}");
         assert_eq!(leg.metadata.retained_payload_bytes(), 0, "{name}");
     }
 
@@ -389,7 +389,7 @@ fn required_inputs_fail_before_call() {
             assert!(markers.is_empty(), "no native/guest invocation markers");
             let metadata = driver.owner.metadata();
             assert_eq!(metadata.prepare_invocations(), 0);
-            assert_eq!(metadata.phase(), "unready");
+            assert_eq!(metadata.phase(), PreparationPhase::Unready);
             assert_eq!(metadata.put_calls(), 0);
             assert_eq!(metadata.staged_payload_bytes(), 0);
             assert!(matches!(
@@ -440,7 +440,7 @@ fn invalid_ranges_and_snapshots() {
             assert!(markers.is_empty(), "malformed constructor never invokes a fixture");
             let metadata = driver.owner.metadata();
             assert_eq!(metadata.prepare_invocations(), 0);
-            assert_eq!(metadata.phase(), "unready");
+            assert_eq!(metadata.phase(), PreparationPhase::Unready);
             assert_eq!(metadata.put_calls(), 0);
             assert_eq!(metadata.staged_payload_bytes(), 0);
             assert!(matches!(driver.store.current(&driver.owner), Err(PreparationFailure::Transport(PreparationTransportError::NotReady))));

@@ -549,10 +549,14 @@ struct AnchorNode {
     min_y: f64,
     max_x: f64,
     max_y: f64,
-    /// Leaf: `start..end` into `order`. Inner: child node indices.
-    start: usize,
-    end: usize,
-    leaf: bool,
+    payload: AnchorNodePayload,
+}
+
+enum AnchorNodePayload {
+    /// `order[start..end]` holds this node's segment indices.
+    Leaf { start: usize, end: usize },
+    /// Child node indices; both children are inner or leaf nodes.
+    Branch { left: usize, right: usize },
 }
 
 /// Bounding-box hierarchy over anchor segments answering
@@ -636,18 +640,28 @@ impl AnchorSegmentIndex {
             max_y = max_y.max(segment.max_y);
         }
         let me = nodes.len();
+        if end - start <= Self::LEAF_SIZE {
+            nodes.push(AnchorNode {
+                min_x,
+                min_y,
+                max_x,
+                max_y,
+                payload: AnchorNodePayload::Leaf { start, end },
+            });
+            return me;
+        }
         nodes.push(AnchorNode {
             min_x,
             min_y,
             max_x,
             max_y,
-            start,
-            end,
-            leaf: end - start <= Self::LEAF_SIZE,
+            // Placeholder until both children exist; queries only run on a
+            // completed tree.
+            payload: AnchorNodePayload::Branch {
+                left: me,
+                right: me,
+            },
         });
-        if end - start <= Self::LEAF_SIZE {
-            return me;
-        }
         let split_x = (max_x - min_x) >= (max_y - min_y);
         let mid = start + (end - start) / 2;
         let centre = |index: usize| {
@@ -663,8 +677,7 @@ impl AnchorSegmentIndex {
         });
         let left = Self::build(segments, order, nodes, start, mid);
         let right = Self::build(segments, order, nodes, mid, end);
-        nodes[me].start = left;
-        nodes[me].end = right;
+        nodes[me].payload = AnchorNodePayload::Branch { left, right };
         me
     }
 
@@ -704,29 +717,33 @@ impl AnchorSegmentIndex {
             if Self::prunable(Self::box_distance2(node, p), best_d2) {
                 continue;
             }
-            if node.leaf {
-                for &index in &self.order[node.start..node.end] {
-                    let s = &self.segments[index];
-                    // The reference's exact expression.
-                    let t = (((p.0 - s.ax) * s.dx + (p.1 - s.ay) * s.dy) / s.len2).clamp(0.0, 1.0);
-                    let distance2 =
-                        (p.0 - s.ax - t * s.dx).powi(2) + (p.1 - s.ay - t * s.dy).powi(2);
-                    if distance2 < best_d2 || (distance2 == best_d2 && index < best_index) {
-                        best_d2 = distance2;
-                        best_index = index;
+            match &node.payload {
+                AnchorNodePayload::Leaf { start, end } => {
+                    for &index in &self.order[*start..*end] {
+                        let s = &self.segments[index];
+                        // The reference's exact expression.
+                        let t =
+                            (((p.0 - s.ax) * s.dx + (p.1 - s.ay) * s.dy) / s.len2).clamp(0.0, 1.0);
+                        let distance2 =
+                            (p.0 - s.ax - t * s.dx).powi(2) + (p.1 - s.ay - t * s.dy).powi(2);
+                        if distance2 < best_d2 || (distance2 == best_d2 && index < best_index) {
+                            best_d2 = distance2;
+                            best_index = index;
+                        }
                     }
                 }
-            } else {
-                let (left, right) = (node.start, node.end);
-                let left_bound = Self::box_distance2(&self.nodes[left], p);
-                let right_bound = Self::box_distance2(&self.nodes[right], p);
-                // Visit the nearer child first (pushed last).
-                if left_bound <= right_bound {
-                    stack.push(right);
-                    stack.push(left);
-                } else {
-                    stack.push(left);
-                    stack.push(right);
+                AnchorNodePayload::Branch { left, right } => {
+                    let (left, right) = (*left, *right);
+                    let left_bound = Self::box_distance2(&self.nodes[left], p);
+                    let right_bound = Self::box_distance2(&self.nodes[right], p);
+                    // Visit the nearer child first (pushed last).
+                    if left_bound <= right_bound {
+                        stack.push(right);
+                        stack.push(left);
+                    } else {
+                        stack.push(left);
+                        stack.push(right);
+                    }
                 }
             }
         }

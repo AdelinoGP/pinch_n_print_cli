@@ -177,6 +177,62 @@ fn a_modifier_child_forces_the_two_projections_apart() {
     );
 }
 
+/// AC-2 (packet 15, SM-02): with a modifier-child slice, asking for the
+/// perimeter-source projection first leaves the ordinary projection underived,
+/// and the later ordinary ask must produce its own derivation (`Split`) rather
+/// than serve the wall-owning one.
+#[test]
+fn perimeter_source_before_ordinary_yields_two_derivations_for_a_modifier_child() {
+    let child_polygons = vec![rect(5.0, 0.0, 10.0, 10.0)];
+    let child_id = slicer_ir::modifier_sub_region_id(3, "obj", &child_polygons);
+    let mut arena = LayerArena::new();
+    arena
+        .set_slice(SliceIR {
+            regions: vec![
+                region("obj", 3, vec![rect(0.0, 0.0, 5.0, 10.0)]),
+                region("obj", child_id, child_polygons),
+            ],
+            ..SliceIR::default()
+        })
+        .expect("stage the slice");
+    let classification = classification_over(rect(5.0, 0.0, 10.0, 10.0));
+
+    arena.ensure_prepared_perimeter_source_regions(Some(&classification));
+    assert!(
+        arena.prepared_regions().is_none(),
+        "the ordinary projection has not been asked for yet"
+    );
+    assert_eq!(
+        arena
+            .prepared_perimeter_source_regions()
+            .expect("perimeter-source projection prepared")
+            .len(),
+        1,
+        "the wall-owning projection drops the child and re-absorbs its fill into the base"
+    );
+
+    arena.ensure_prepared_regions(Some(&classification));
+    let ordinary = arena
+        .prepared_regions()
+        .expect("ordinary projection prepared");
+    let source = arena
+        .prepared_perimeter_source_regions()
+        .expect("perimeter-source projection still served");
+    assert_eq!(
+        ordinary.len(),
+        2,
+        "the ordinary projection keeps the modifier child"
+    );
+    assert!(
+        !std::ptr::eq(ordinary.as_ptr(), source.as_ptr()),
+        "the ordinary ask must derive its own projection, not serve the wall-owning one"
+    );
+    assert!(
+        source[0].needs_support,
+        "the wall-owning derivation kept its own answer through the ordinary derivation"
+    );
+}
+
 #[test]
 fn the_sharing_decision_dies_with_its_slice() {
     let mut arena = LayerArena::new();

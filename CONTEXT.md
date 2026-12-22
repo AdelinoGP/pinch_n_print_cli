@@ -342,6 +342,12 @@ owning module.
 A named portion of a **prepared layer plan**. The owning module defines the
 piece's meaning and how it relates to the rest of its plan.
 
+### Preparation phase
+The four host-owned phases of a prepared-plan owner (`Unready`, `Staging`,
+`Ready`, `Disposed`), typed as `PreparationPhase`. Readiness is the `Ready`
+phase rather than a separate flag, so a metadata snapshot can never report a
+phase and a readiness that disagree.
+
 ### Prepared plan projection
 Diagnostic geometry supplied by the owner of a **prepared layer plan** for
 visual inspection of that plan alongside other pipeline stages.

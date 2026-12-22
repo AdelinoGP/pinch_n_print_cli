@@ -71,15 +71,90 @@ pub struct PreparedPieceData {
     owner: PreparationOwner,
 }
 
+/// Input-read grants copied from the frozen declaration.
+struct InputGrants(Vec<String>);
+
+impl InputGrants {
+    /// The controlled-only fixture read spelling.
+    const FIXTURE_READ: &'static str = "fixture";
+
+    fn from_declaration(
+        declaration: Option<&slicer_schema::preparation::PreparationDeclaration>,
+    ) -> Self {
+        Self(
+            declaration
+                .map(|declaration| declaration.input_reads().to_vec())
+                .unwrap_or_default(),
+        )
+    }
+
+    fn reads(&self) -> &[String] {
+        &self.0
+    }
+
+    fn fixture_access(&self) -> FixtureAccess {
+        if self.0.iter().any(|read| read == Self::FIXTURE_READ) {
+            FixtureAccess::Granted
+        } else {
+            FixtureAccess::Denied
+        }
+    }
+}
+
+/// Whether the declaration grants the controlled-only fixture read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FixtureAccess {
+    Granted,
+    Denied,
+}
+
+/// First typed input rejection observed in this call.
+enum InputReadOutcome {
+    Clean,
+    Rejected(PreparationInputError),
+}
+
+impl InputReadOutcome {
+    /// The recorded rejection, if any.
+    fn rejected(&self) -> Option<&PreparationInputError> {
+        match self {
+            InputReadOutcome::Clean => None,
+            InputReadOutcome::Rejected(error) => Some(error),
+        }
+    }
+}
+
+/// Whether the guest destroyed its owned output resource before returning.
+enum OutputOwnership {
+    GuestOwned,
+    GuestDropped(Box<PreparationOutputData>),
+}
+
+impl OutputOwnership {
+    /// Take the recovered output, force-deleting the guest-owned resource by
+    /// `output_rep` when the guest never dropped it (traps can interrupt the
+    /// guest before its owned resource drops).
+    fn take_output(
+        &mut self,
+        table: &mut wasmtime::component::ResourceTable,
+        output_rep: u32,
+    ) -> Result<PreparationOutputData, wasmtime::component::ResourceTableError> {
+        match std::mem::replace(self, OutputOwnership::GuestOwned) {
+            OutputOwnership::GuestDropped(output) => Ok(*output),
+            OutputOwnership::GuestOwned => {
+                table.delete(Resource::<PreparationOutputData>::new_own(output_rep))
+            }
+        }
+    }
+}
+
 /// Fresh owner-bound WASM state sharing the ordinary resource table.
 pub struct PreparedHostState {
     ordinary: HostExecutionContext,
     owner: PreparationOwner,
-    fixture_permission: bool,
-    input_reads: Vec<String>,
-    input_failure: Option<PreparationInputError>,
-    // Owned guest resource destruction must not abort call finalization.
-    dropped_output: Option<PreparationOutputData>,
+    grants: InputGrants,
+    input_outcome: InputReadOutcome,
+    output_ownership: OutputOwnership,
 }
 
 impl PreparedHostState {
@@ -132,10 +207,9 @@ impl PreparedHostState {
         Self {
             ordinary,
             owner,
-            fixture_permission: false,
-            input_reads: Vec::new(),
-            input_failure: None,
-            dropped_output: None,
+            grants: InputGrants::from_declaration(None),
+            input_outcome: InputReadOutcome::Clean,
+            output_ownership: OutputOwnership::GuestOwned,
         }
     }
 
@@ -145,11 +219,7 @@ impl PreparedHostState {
         binding: &super::FrozenPreparationBinding,
     ) -> Self {
         let mut state = Self::new(ordinary, owner);
-        state.input_reads = binding
-            .declaration()
-            .map(|declaration| declaration.input_reads().to_vec())
-            .unwrap_or_default();
-        state.fixture_permission = state.input_reads.iter().any(|read| read == "fixture");
+        state.grants = InputGrants::from_declaration(binding.declaration());
         state
     }
 
@@ -172,7 +242,7 @@ impl PreparedHostState {
             // Match PreparationInputReader: use the backing's normalized grants,
             // bind the complete frozen declaration, then check owner/liveness.
             // Product availability and range checks only happen in project.
-            if !backing.permits(permission) || self.input_reads != backing.owner.input_reads() {
+            if !backing.permits(permission) || self.grants.reads() != backing.owner.input_reads() {
                 return Err(PreparationInputError::AccessDenied);
             }
             if !self.owner.same_owner(&backing.owner) {
@@ -185,7 +255,7 @@ impl PreparedHostState {
             project(backing)
         })();
         if let Err(error) = &result {
-            self.input_failure = Some(error.clone());
+            self.input_outcome = InputReadOutcome::Rejected(error.clone());
         }
         result.map_err(Into::into)
     }
@@ -396,7 +466,7 @@ impl super::FrozenPreparationBinding {
         let config = match input.committed.as_deref() {
             Some(backing)
                 if owner.same_owner(&backing.owner)
-                    && state.input_reads == backing.owner.input_reads() =>
+                    && state.grants.reads() == backing.owner.input_reads() =>
             {
                 crate::host::config_view_to_data(backing.invocation_config())
             }
@@ -462,8 +532,8 @@ impl super::FrozenPreparationBinding {
                         slicer_schema::preparation::PreparationTransportError::PoisonedOutput,
                     );
                 }
-                match store.data().input_failure.clone() {
-                    Some(error) => PreparationFailure::Input(error),
+                match store.data().input_outcome.rejected() {
+                    Some(error) => PreparationFailure::Input(error.clone()),
                     None => PreparationFailure::Module(error),
                 }
             })
@@ -478,15 +548,10 @@ impl super::FrozenPreparationBinding {
         WASM_PREPARATION_LOG_MESSAGES.with(|messages| {
             *messages.borrow_mut() = std::mem::take(state.ordinary.log_messages_mut());
         });
-        let mut output = match state.dropped_output.take() {
-            Some(output) => output,
-            // Traps can interrupt the guest before its owned resource drops.
-            None => state
-                .ordinary
-                .table
-                .delete(Resource::<PreparationOutputData>::new_own(output_rep))
-                .map_err(|error| trap(error.into()))?,
-        };
+        let mut output = state
+            .output_ownership
+            .take_output(&mut state.ordinary.table, output_rep)
+            .map_err(|error| trap(error.into()))?;
         owner.record_prepare_fuel(crate::dispatch::call_fuel_consumed(&store));
         drop(store);
         if matches!(
@@ -764,15 +829,28 @@ impl cap::HostPrintPreparationInput for PreparedHostState {
         offset: u64,
         max_bytes: u64,
     ) -> wasmtime::Result<Result<Vec<u8>, cap::PreparationError>> {
-        #[cfg(feature = "preparation-test-fixtures")]
-        if self.fixture_permission {
-            let Ok(input) = self.ordinary.table.get(&resource) else {
-                return Ok(Err(cap::PreparationError::AccessDenied));
-            };
-            return Ok(input.read(&self.owner, offset, max_bytes).map_err(boundary));
+        // The controlled fixture read exists only in fixture builds; production
+        // denies it even when the declaration grants it.
+        match self.grants.fixture_access() {
+            FixtureAccess::Granted => {
+                #[cfg(feature = "preparation-test-fixtures")]
+                {
+                    let Ok(input) = self.ordinary.table.get(&resource) else {
+                        return Ok(Err(cap::PreparationError::AccessDenied));
+                    };
+                    return Ok(input.read(&self.owner, offset, max_bytes).map_err(boundary));
+                }
+                #[cfg(not(feature = "preparation-test-fixtures"))]
+                {
+                    let _ = (resource, offset, max_bytes);
+                    Ok(Err(cap::PreparationError::AccessDenied))
+                }
+            }
+            FixtureAccess::Denied => {
+                let _ = (resource, offset, max_bytes);
+                Ok(Err(cap::PreparationError::AccessDenied))
+            }
         }
-        let _ = (resource, offset, max_bytes);
-        Ok(Err(cap::PreparationError::AccessDenied))
     }
     fn drop(&mut self, resource: Resource<PreparationInputData>) -> wasmtime::Result<()> {
         self.ordinary.table.delete(resource)?;
@@ -826,7 +904,9 @@ impl cap::HostPreparedPlanOutput for PreparedHostState {
             .map_err(boundary))
     }
     fn drop(&mut self, resource: Resource<PreparationOutputData>) -> wasmtime::Result<()> {
-        self.dropped_output = Some(self.ordinary.table.delete(resource)?);
+        // Owned guest resource destruction must not abort call finalization.
+        self.output_ownership =
+            OutputOwnership::GuestDropped(Box::new(self.ordinary.table.delete(resource)?));
         Ok(())
     }
 }
@@ -1056,7 +1136,7 @@ mod tests {
             || PreparationInputData::controlled_fixture(&owner, std::sync::Arc::from([3, 5]));
 
         let mut ordinary_read = PreparedHostState::for_binding(ordinary(), owner.clone(), &binding);
-        assert!(!ordinary_read.fixture_permission);
+        assert_eq!(ordinary_read.grants.fixture_access(), FixtureAccess::Denied);
         assert_eq!(fixture().read(&owner, 0, 2), Ok(vec![3, 5]));
         let input = ordinary_read
             .ordinary
@@ -1103,8 +1183,9 @@ mod tests {
             owner,
             &binding,
         );
-        assert!(
-            state.fixture_permission,
+        assert_eq!(
+            state.grants.fixture_access(),
+            FixtureAccess::Granted,
             "production denial must not be a missing grant"
         );
         let resource = state.ordinary.table.push(input).expect("input");

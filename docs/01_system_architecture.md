@@ -970,6 +970,9 @@ exposes redacted metadata: module identity, phase/readiness, names/lengths,
 separate staged/retained payload-byte and UTF-8-name-byte totals, accepted
 `put_calls`, successful `read_calls`, `requested_read_bytes`,
 `returned_read_bytes`, and adapter-boundary `prepare_invocations`.
+The phase's type is `PreparationPhase` (`Unready`, `Staging`, `Ready`,
+`Disposed`), and readiness is derived from it — `ready()` is exactly the
+`Ready` phase rather than a separate flag, so the two can never disagree.
 Conversions and additions are checked; transfer accounting updates commit
 together or not at all. Requested bytes count the original maximum, while
 returned bytes count the EOF-clipped transfer. No raw payload dump is exposed.

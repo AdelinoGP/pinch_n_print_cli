@@ -832,6 +832,17 @@ pub trait PostpassModule: Sized {
 /// ```
 type OrderedEntitiesLoader = std::rc::Rc<dyn Fn() -> Vec<slicer_ir::PrintEntity>>;
 
+/// The one source of a view's `ordered_entities` payload.
+enum OrderedEntities {
+    /// Materialized at construction.
+    Ready(Vec<slicer_ir::PrintEntity>),
+    /// Materialized on first read through `loader`, then cached.
+    Lazy {
+        loader: OrderedEntitiesLoader,
+        cell: std::cell::OnceCell<Vec<slicer_ir::PrintEntity>>,
+    },
+}
+
 /// Read-only view of a finalized layer collection passed to `FinalizationModule::run_finalization`.
 ///
 /// Metadata (`layer_index`, `z`, `entity_count`, `tool_changes`, `z_hops`) is
@@ -843,8 +854,7 @@ pub struct LayerCollectionView {
     entity_count: u32,
     tool_changes: Vec<slicer_ir::ToolChange>,
     z_hops: Vec<slicer_ir::ZHop>,
-    ordered_entities: std::cell::OnceCell<Vec<slicer_ir::PrintEntity>>,
-    ordered_entities_loader: Option<OrderedEntitiesLoader>,
+    ordered_entities: OrderedEntities,
 }
 
 impl std::fmt::Debug for LayerCollectionView {
@@ -857,7 +867,10 @@ impl std::fmt::Debug for LayerCollectionView {
             .field("z_hops", &self.z_hops)
             .field(
                 "ordered_entities_loaded",
-                &self.ordered_entities.get().is_some(),
+                &match &self.ordered_entities {
+                    OrderedEntities::Ready(_) => true,
+                    OrderedEntities::Lazy { cell, .. } => cell.get().is_some(),
+                },
             )
             .finish()
     }
@@ -865,9 +878,15 @@ impl std::fmt::Debug for LayerCollectionView {
 
 impl Clone for LayerCollectionView {
     fn clone(&self) -> Self {
-        let ordered_entities = match self.ordered_entities.get() {
-            Some(entities) => std::cell::OnceCell::from(entities.clone()),
-            None => std::cell::OnceCell::new(),
+        let ordered_entities = match &self.ordered_entities {
+            OrderedEntities::Ready(entities) => OrderedEntities::Ready(entities.clone()),
+            OrderedEntities::Lazy { loader, cell } => OrderedEntities::Lazy {
+                loader: loader.clone(),
+                cell: match cell.get() {
+                    Some(entities) => std::cell::OnceCell::from(entities.clone()),
+                    None => std::cell::OnceCell::new(),
+                },
+            },
         };
         Self {
             layer_index: self.layer_index,
@@ -876,7 +895,6 @@ impl Clone for LayerCollectionView {
             tool_changes: self.tool_changes.clone(),
             z_hops: self.z_hops.clone(),
             ordered_entities,
-            ordered_entities_loader: self.ordered_entities_loader.clone(),
         }
     }
 }
@@ -892,8 +910,7 @@ impl LayerCollectionView {
             entity_count,
             tool_changes: layer.tool_changes,
             z_hops: layer.z_hops,
-            ordered_entities: std::cell::OnceCell::from(layer.ordered_entities),
-            ordered_entities_loader: None,
+            ordered_entities: OrderedEntities::Ready(layer.ordered_entities),
         }
     }
 
@@ -917,8 +934,10 @@ impl LayerCollectionView {
             entity_count,
             tool_changes,
             z_hops,
-            ordered_entities: std::cell::OnceCell::new(),
-            ordered_entities_loader: Some(std::rc::Rc::new(loader)),
+            ordered_entities: OrderedEntities::Lazy {
+                loader: std::rc::Rc::new(loader),
+                cell: std::cell::OnceCell::new(),
+            },
         }
     }
 
@@ -944,12 +963,10 @@ impl LayerCollectionView {
 
     /// Returns the ordered extrusion entities in this layer.
     pub fn ordered_entities(&self) -> &[slicer_ir::PrintEntity] {
-        self.ordered_entities
-            .get_or_init(|| match &self.ordered_entities_loader {
-                Some(loader) => loader(),
-                None => Vec::new(),
-            })
-            .as_slice()
+        match &self.ordered_entities {
+            OrderedEntities::Ready(entities) => entities.as_slice(),
+            OrderedEntities::Lazy { loader, cell } => cell.get_or_init(|| loader()).as_slice(),
+        }
     }
 
     /// Returns the Z hops in this layer.
@@ -2707,6 +2724,81 @@ mod paint_policy_tests {
             calls.get(),
             1,
             "OnceCell must cache ordered_entities across repeated reads"
+        );
+    }
+
+    fn counted_lazy_view(calls: &std::rc::Rc<std::cell::Cell<usize>>) -> LayerCollectionView {
+        let calls_clone = std::rc::Rc::clone(calls);
+        LayerCollectionView::new_lazy(7, 1.4, 2, Vec::new(), Vec::new(), move || {
+            calls_clone.set(calls_clone.get() + 1);
+            // exhaustive: PrintEntity does not implement Default
+            vec![slicer_ir::PrintEntity {
+                entity_id: 42,
+                // exhaustive: ExtrusionPath3D does not implement Default
+                path: slicer_ir::ExtrusionPath3D {
+                    points: Vec::new(),
+                    role: slicer_ir::ExtrusionRole::OuterWall,
+                    speed_factor: 1.0,
+                    tool_index: None,
+                    order_lock: None,
+                },
+                role: slicer_ir::ExtrusionRole::OuterWall,
+                tool_index: 0,
+                region_key: slicer_ir::RegionKey {
+                    global_layer_index: 7,
+                    object_id: "obj".to_string(),
+                    region_id: 1,
+                    variant_chain: Vec::new(),
+                },
+                topo_order: 0,
+            }]
+        })
+    }
+
+    #[test]
+    fn layer_collection_view_clone_carries_a_loaded_payload() {
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let view = counted_lazy_view(&calls);
+        assert_eq!(view.ordered_entities().len(), 1);
+        assert_eq!(calls.get(), 1);
+
+        let clone = view.clone();
+        assert_eq!(clone.ordered_entities().len(), 1);
+        assert_eq!(
+            calls.get(),
+            1,
+            "a clone of a loaded view must serve the carried payload, not re-run the loader"
+        );
+        assert!(
+            format!("{view:?}").contains("ordered_entities_loaded: true"),
+            "original must report loaded: {view:?}"
+        );
+        assert!(
+            format!("{clone:?}").contains("ordered_entities_loaded: true"),
+            "clone must report loaded: {clone:?}"
+        );
+    }
+
+    #[test]
+    fn layer_collection_view_clone_before_load_reads_independently() {
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let view = counted_lazy_view(&calls);
+        let clone = view.clone();
+        assert!(
+            format!("{view:?}").contains("ordered_entities_loaded: false"),
+            "original must report unloaded before any read: {view:?}"
+        );
+        assert!(
+            format!("{clone:?}").contains("ordered_entities_loaded: false"),
+            "clone must report unloaded before any read: {clone:?}"
+        );
+
+        assert_eq!(view.ordered_entities().len(), 1);
+        assert_eq!(clone.ordered_entities().len(), 1);
+        assert_eq!(
+            calls.get(),
+            2,
+            "a pre-load clone owns its own empty cache, so each view runs the loader once"
         );
     }
 }
