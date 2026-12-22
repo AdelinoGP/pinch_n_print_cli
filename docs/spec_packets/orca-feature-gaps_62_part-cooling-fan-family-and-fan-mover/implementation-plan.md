@@ -171,7 +171,7 @@ Write each new test red first (TDD), and record its expected values, hand-derive
   - Chunking and the disabled gate follow the packet's Design notes.
   - Workspace registration:
     - root `Cargo.toml` members;
-    - `crates/slicer-integrated-modules/{Cargo.toml,src/lib.rs}`: the `fan-mover` feature, the manifest-path table, and a native entry registered with `StageFamily::Postpass`;
+    - `crates/slicer-integrated-modules/{Cargo.toml,src/lib.rs}`: the `fan-mover` feature, the manifest-path table, and a five-field `integrated_registry!` row `(feature, manifest, module, id, origin)` with no `StageFamily`; its manifest `[stage] id = "PostPass::TextPostProcess"` resolves through `slicer_schema::stage_by_id`/`STAGES` to `TIER_POSTPASS`;
     - `crates/pnp-cli/Cargo.toml`: `integrated-fan-mover`, so that `xtask/src/dist.rs` validates.
 - Fallout: core-module census tests. Grep `rg -l 'com.core.machine-gcode-emit' crates/*/tests` and update any per-module inventory to include `com.core.fan-mover`, keeping the inventory exhaustive. `crates/slicer-scheduler/tests/contract/core_module_ir_access_contract_tdd.rs` must accept the new module's `[ir-access]`.
 - Tests:
