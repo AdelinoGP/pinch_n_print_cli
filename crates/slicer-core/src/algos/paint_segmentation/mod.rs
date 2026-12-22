@@ -325,90 +325,6 @@ fn mesh_has_any_paint(mesh: &slicer_ir::MeshIR) -> bool {
     false
 }
 
-/// Phase 2–4f pipeline for one layer: build contours, build EdgeGrid, collect
-/// painted lines, colorize, build MMU graph, prune, extract segments.
-///
-/// Returns `Vec<(poly_idx, Option<PaintValue>)>` — one entry per ColoredSegment —
-/// ready for conversion to ExPolygons.
-///
-/// Retained for reference; superseded by the B-4 cell-decomposition path in
-/// `execute_paint_segmentation` (which calls `cells_to_expolygons_by_color` directly).
-#[cfg(feature = "host-algos")]
-#[allow(dead_code)]
-fn run_kernel_for_layer(
-    layer_slice: &slicer_ir::SliceIR,
-    mesh: &slicer_ir::MeshIR,
-    num_color_states: usize,
-) -> Result<Vec<extract_segments::ColoredSegment>, PaintSegmentationError> {
-    use colorize::Contour;
-    use triangle_intersect::Line;
-
-    // Build per-region contours from polygons.
-    let mut contours: Vec<Contour> = Vec::new();
-    for region in &layer_slice.regions {
-        for exp in &region.polygons {
-            let pts = &exp.contour.points;
-            if pts.len() < 2 {
-                continue;
-            }
-            let edges: Vec<Line> = pts
-                .windows(2)
-                .map(|w| Line {
-                    start: w[0],
-                    end: w[1],
-                })
-                .chain(std::iter::once(Line {
-                    start: *pts.last().unwrap(),
-                    end: pts[0],
-                }))
-                .collect();
-            if !edges.is_empty() {
-                contours.push(Contour { edges });
-            }
-        }
-    }
-
-    if contours.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    // Phase 3 — collect painted lines.
-    let painted_lines =
-        painted_line_collection::collect_painted_lines(layer_slice, mesh, &contours);
-    if painted_lines.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    // Phase 4a — post-process.
-    let filtered = colorize::post_process_painted_lines(&contours, painted_lines);
-
-    // Phase 4b — colorize contours.
-    let colored_per_contour = colorize::colorize_contours(&contours, &filtered);
-
-    // Flatten to one Vec<ColoredLine>.
-    let colored_lines: Vec<colorize::ColoredLine> =
-        colored_per_contour.iter().flatten().cloned().collect();
-
-    if colored_lines.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    // Phase 4c — build MMU graph.
-    let mut graph = voronoi_graph::MMU_Graph::from_colored_lines(&colored_lines)?;
-
-    // Phase 4d/4e — prune.
-    // remove_multiple_edges_in_vertices expects &[Vec<ColoredLine>] (colored_per_contour).
-    if std::env::var("PNP_PAINTSEG_NOPRUNE").is_err() {
-        voronoi_prune::remove_multiple_edges_in_vertices(&mut graph, &colored_per_contour);
-        voronoi_prune::remove_nodes_with_one_arc(&mut graph);
-    }
-
-    // Phase 4f — extract segments.
-    let segments = extract_segments::extract_colored_segments(&graph, num_color_states);
-
-    Ok(segments)
-}
-
 /// Convert colored segments for one layer into ExPolygons keyed by paint value.
 ///
 /// Emits exactly ONE `ExPolygon` per walk under the walk's SEED colour.
@@ -534,43 +450,6 @@ fn segments_to_expolygons_by_color(
     }
 
     result
-}
-
-/// Legacy single-color variant: returns all painted polygons as one flat Vec.
-/// Used only by the `#[cfg(not(feature = "host-algos"))]` stub path.
-#[allow(dead_code)]
-fn segments_to_expolygons(
-    segments: &[extract_segments::ColoredSegment],
-) -> Vec<slicer_ir::ExPolygon> {
-    use slicer_ir::{ExPolygon, Point2, Polygon};
-    use std::collections::BTreeMap;
-
-    if segments.is_empty() {
-        return Vec::new();
-    }
-
-    // Group by poly_idx.
-    let mut by_poly: BTreeMap<usize, Vec<Point2>> = BTreeMap::new();
-    for seg in segments {
-        let pts = by_poly.entry(seg.poly_idx).or_default();
-        pts.push(seg.line.start);
-    }
-    // Close each polygon.
-    for (poly_idx, pts) in &mut by_poly {
-        let _ = poly_idx; // suppress unused warning
-        if let Some(&first) = pts.first() {
-            pts.push(first);
-        }
-    }
-
-    by_poly
-        .into_values()
-        .filter(|pts| pts.len() >= 3)
-        .map(|points| ExPolygon {
-            contour: Polygon { points },
-            holes: Vec::new(),
-        })
-        .collect()
 }
 
 /// Ordered semantic axis names for every pre-paint parent, keyed by
@@ -2193,12 +2072,12 @@ fn run_phase5_width_limit(
 // Per-variant-chain shell-config resolution (packet 207)
 // ---------------------------------------------------------------------------
 //
-// Placeholder-behaviour stubs (Step 1 / TDD RED). These reproduce today's
-// behaviour so the crate compiles while the six unit ACs fail on an assertion.
-// Step 2 replaces the bodies with the real per-`variant_chain` resolution.
+// Per-`variant_chain` shell-config resolution reached from
+// `partition_painted_regions` (the path `execute_paint_segmentation` delegates
+// to). `resolve_shell_params` owns the lookup ladder; both lookup tiers in
+// `region_key_for_chain` go through it.
 
 /// Resolved shell parameters for one painted variant chain.
-#[allow(dead_code)]
 struct ShellParams {
     top: usize,
     bottom: usize,
@@ -2210,7 +2089,6 @@ struct ShellParams {
 /// equals `chain_key`. `entries` is a `HashMap`, so the selection is an
 /// explicit `min_by_key` on `(global_layer_index, region_id)` — never a
 /// first-iteration pick (which would be non-deterministic).
-#[allow(dead_code)]
 fn region_key_for_chain(
     region_map: &slicer_ir::RegionMapIR,
     object_id: &str,
@@ -2231,7 +2109,6 @@ fn region_key_for_chain(
 /// `FloatOrPercent` are already absolute. `Bool`/`Int`/`String`/`List` and a
 /// missing key yield `None` (canonical `get_abs_value` deliberately does not
 /// coerce `Int`). Result is cast to `f32` at the boundary.
-#[allow(dead_code)]
 fn ext_abs_mm(cfg: &slicer_ir::ResolvedConfig, key: &str, base: f32) -> Option<f32> {
     let base = base as f64;
     // Per-filament envelope (canonical `coFloats` wire): `ConfigView::get_abs_value`
@@ -2265,7 +2142,6 @@ fn ext_abs_mm(cfg: &slicer_ir::ResolvedConfig, key: &str, base: f32) -> Option<f
 }
 
 /// Derive shell parameters from a single `ResolvedConfig`.
-#[allow(dead_code)]
 fn shell_params_from_config(cfg: &slicer_ir::ResolvedConfig) -> ShellParams {
     // Nozzle diameter: read from the extension bucket, falling back to the
     // file-local machine default when absent or non-positive (preserving
@@ -2313,7 +2189,6 @@ fn shell_params_from_config(cfg: &slicer_ir::ResolvedConfig) -> ShellParams {
 /// chain's interned config → the object's BASE chain (`&[]`) → the terminal
 /// `ResolvedConfig::default()` (top=3, bottom=3, width=1.125*0.4=0.45,
 /// layer_height=0.2). Both lookup tiers go through `region_key_for_chain`.
-#[allow(dead_code)]
 fn resolve_shell_params(
     region_map: &slicer_ir::RegionMapIR,
     object_id: &str,

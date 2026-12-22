@@ -79,7 +79,7 @@ use std::fmt;
 use slicer_ir::{ExPolygon, Point2, Polygon, UNITS_PER_MM};
 
 use super::discretize::discretize_parabolic_edge;
-use super::rib::{EdgeType, RibData};
+use super::rib::EdgeType;
 use crate::beading::Beading;
 use crate::voronoi::{self, Segment, SourceCategory, Vertex, VoronoiError, NO_INDEX};
 
@@ -234,8 +234,6 @@ pub struct SkeletalTrapezoidationGraph {
     pub edges: Vec<STHalfEdge>,
     /// Whether [`super::centrality::filter_central`] has been run yet.
     pub centrality_filtered: bool,
-    /// Rib-topology payload. Empty since packet 113c (ribs live in `edges`).
-    pub rib: RibData,
     /// Per-vertex `Beading` side table, parallel to `vertices` (packet 141
     /// Step 1, N7). Mirrors OrcaSlicer's `std::vector<BeadingPropagation>
     /// beading_propagation` (`SkeletalTrapezoidation.hpp`,
@@ -765,7 +763,6 @@ impl SkeletalTrapezoidationGraph {
             vertices: builder.vertices,
             edges: builder.edges,
             centrality_filtered: false,
-            rib: RibData::default(),
             beading_propagation: {
                 let mut side = Vec::with_capacity(n);
                 for _ in 0..n {

@@ -179,10 +179,6 @@ impl LayerModule for TraditionalSupport {
         let cos_a = angle_rad.cos();
         let sin_a = angle_rad.sin();
 
-        // Neutral: the host emitter selects `support_speed` /
-        // `support_interface_speed` as the per-role base (ticket 168).
-        let speed_factor = 1.0;
-
         // Packet 02 step 5: off-grid paths from EVERY handled plan entry in
         // this dispatch accumulate here, in role-then-path order, so they can
         // be proposed as ONE anchored collection per dispatch (the builder
@@ -344,7 +340,7 @@ impl LayerModule for TraditionalSupport {
                             cos_a,
                             sin_a,
                             print_z_mm,
-                            speed_factor,
+                            1.0,
                             interface,
                             if interface {
                                 interface_width_mm

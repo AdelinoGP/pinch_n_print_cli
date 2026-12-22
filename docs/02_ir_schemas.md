@@ -500,7 +500,7 @@ was promoted from `pub(crate)` to `pub` in Packet 81 to support the CLI's
 
 One pre-existing producer does **not** use this seam: the STEP importer
 (`crates/slicer-helpers/src/import/step.rs`) builds its `ObjectMesh` inline with a
-`uuid_v4` id. It is outside the model-loader contract and is not a precedent for
+`step_import_object_id` id. It is outside the model-loader contract and is not a precedent for
 new loaders.
 
 ### `ObjectConfig.data` Population (Normative — Packet 67)

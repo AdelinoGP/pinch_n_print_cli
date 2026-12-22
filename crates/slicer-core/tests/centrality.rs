@@ -11,7 +11,7 @@
 #![cfg(feature = "host-algos")]
 
 use slicer_core::skeletal_trapezoidation::{
-    filter_central, CentralityParams, EdgeType, RibData, SkeletalTrapezoidationGraph,
+    filter_central, CentralityParams, EdgeType, SkeletalTrapezoidationGraph,
 };
 use slicer_ir::{ExPolygon, Point2, Polygon};
 
@@ -202,7 +202,6 @@ fn centrality_stage_two_whisker_dissolve_is_exercised() {
         vertices,
         edges,
         centrality_filtered: false,
-        rib: RibData::default(),
         ..Default::default()
     };
     let params = CentralityParams::new(1000.0, 0.0); // generous length budget; floor never rejects.
@@ -277,7 +276,6 @@ fn twin_less_edge_is_not_central() {
         vertices,
         edges,
         centrality_filtered: false,
-        rib: RibData::default(),
         ..Default::default()
     };
 

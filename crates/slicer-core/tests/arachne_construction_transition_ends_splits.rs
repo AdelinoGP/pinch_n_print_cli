@@ -32,7 +32,7 @@ use std::collections::BTreeSet;
 use slicer_core::beading::distributed::DistributedBeadingStrategy;
 use slicer_core::beading::BeadingStrategy;
 use slicer_core::skeletal_trapezoidation::{
-    apply_transitions, generate_all_transition_ends, EdgeType, RibData, STHalfEdge, STVertex,
+    apply_transitions, generate_all_transition_ends, EdgeType, STHalfEdge, STVertex,
     SkeletalTrapezoidationGraph, TransitionMiddle,
 };
 use slicer_core::voronoi::{Vertex, NO_INDEX};
@@ -95,7 +95,6 @@ fn single_edge_with_mid() -> SkeletalTrapezoidationGraph {
         vertices: vec![v0, v1],
         edges: vec![edge0, edge1],
         centrality_filtered: true,
-        rib: RibData::default(),
         ..Default::default()
     }
 }
@@ -254,7 +253,6 @@ fn n3_transition_spilling_past_vertex_sets_fractional_ratio() {
         vertices: vec![v0, v1, v2],
         edges: vec![edge_a, edge_b, edge_a_rev, edge_b_rev],
         centrality_filtered: true,
-        rib: RibData::default(),
         ..Default::default()
     };
 

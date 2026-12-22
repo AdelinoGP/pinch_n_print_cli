@@ -668,14 +668,11 @@ impl SupportPlanner {
                     let propagate_area =
                         grid.filter_islands_by_samples(propagate_islands, &island_samples(&seeded));
 
-                    // WIP PROBE (packet 241, step 10). The asymmetric clamp
-                    // that used to sit here -- propagated carry intersected
-                    // with the pre-grid carry, printed area intersected with
-                    // the pre-grid carry grown by `offset_to_slice` -- has
-                    // been REMOVED. The agg arm now returns the rasterizer's
-                    // own output for both the carry and the printed area, so
-                    // the unclamped failure modes can be characterised. Do not
-                    // restore the clamp; see the step-10 root-cause probe.
+                    // The propagation carry and printed area are the
+                    // rasterizer's own output. The former asymmetric clamp was
+                    // deliberately removed; the territory bar below is
+                    // re-applied to both extractions because it must hold on
+                    // the emitted geometry, not only on the pre-grid carry.
                     carry = propagate_area;
 
                     // The grid extraction snaps to macro blocks, so both
