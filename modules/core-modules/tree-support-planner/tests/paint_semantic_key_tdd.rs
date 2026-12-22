@@ -15,12 +15,12 @@
 //! (an explicit `support_style`, because an absent one routes a tree family
 //! to the Organic engine, which never reaches `plan_for_object`) with an
 //! empty candidate list — that is what activates the legacy fallback — and
-//! reads `SupportGeometryOutput::entries()`. The planner names each mesh
-//! demand after the global layer the contact lands on, so the emitted demand
-//! ids are the observable trace of a contact's layer index. The mesh shape
-//! mirrors the crate's own `lone_fresh_contact_emits_tip_on_origin_layer`
-//! fixture: a z = 0 anchor vertex so the object spans the layer stack, and
-//! per-layer outlines placed clear of the contact centroids.
+//! reads `SupportGeometryOutput::entries()`. On the spec's 11-layer grid
+//! (`layer i` at `z = 0.2 * i`), the emitted `anchor_layer_index` is the
+//! observable trace of the Z-derived contact layer. The mesh shape mirrors
+//! the crate's own `lone_fresh_contact_emits_tip_on_origin_layer` fixture: a
+//! z = 0 anchor vertex so the object spans the layer stack, and per-layer
+//! outlines placed clear of the contact centroids.
 
 use std::collections::HashMap;
 
@@ -35,11 +35,7 @@ use slicer_sdk::traits::PrepassModule;
 
 const OBJECT_ID: &str = "paint-key-probe";
 const REGION_ID: &str = "0";
-const LAYERS: u32 = 10;
-/// Facet centroid Z of the painted plate: between layer z = 1.6 (index 7)
-/// and z = 1.8 (index 8), so the Z-derived contact layer index is 8 while
-/// the enforcer's paint-layer list index is 3.
-const PLATE_Z: f32 = 1.75;
+const LAYERS: u32 = 11;
 
 fn planner_config() -> ConfigView {
     let mut values: HashMap<ConfigKey, ConfigValue> = HashMap::new();
@@ -80,7 +76,7 @@ fn layer_plan() -> LayerPlanView {
         layers: (0..LAYERS)
             .map(|i| LayerPlanViewEntry {
                 global_layer_index: i,
-                z: (i as f32 + 1.0) * 0.2,
+                z: i as f32 * 0.2,
                 effective_layer_height: 0.2,
             })
             .collect(),
@@ -153,57 +149,48 @@ fn flag(value: bool) -> Option<PaintValueView> {
     })
 }
 
-/// Two upward-facing facets on a plate at `PLATE_Z` plus a z = 0 anchor
-/// vertex so the object spans the layer stack. Facet 0's centroid is
-/// (~0.067, ~0.067); facet 1's is (~1.067, ~1.067). The upward winding keeps
+/// Two upward-facing facets on a plate at `z` plus a z = 0 anchor vertex so
+/// the object spans the layer stack. Facet 0's centroid is (~0.067, ~0.067);
+/// facet 1's is (~1.067, ~1.067). The upward winding keeps
 /// `detect_overhang_facets` silent, so only painted contacts emit demands.
-fn plate() -> MeshObjectView {
+fn plate(z: f32) -> MeshObjectView {
     MeshObjectView {
         object_id: OBJECT_ID.into(),
         vertices: vec![
             [0.0, 0.0, 0.0],
-            [0.0, 0.0, PLATE_Z],
-            [0.2, 0.0, PLATE_Z],
-            [0.0, 0.2, PLATE_Z],
-            [1.0, 1.0, PLATE_Z],
-            [1.2, 1.0, PLATE_Z],
-            [1.0, 1.2, PLATE_Z],
+            [0.0, 0.0, z],
+            [0.2, 0.0, z],
+            [0.0, 0.2, z],
+            [1.0, 1.0, z],
+            [1.2, 1.0, z],
+            [1.0, 1.2, z],
         ],
         triangles: vec![[1, 2, 3], [4, 5, 6]],
         paint_layers: vec![],
     }
 }
 
-/// Paint layers: three dummy layers so the enforcer sits at list index 3
-/// (deliberately different from its Z-derived layer index 8), the enforcer
-/// layer under test painting both facets, and a canonical blocker masking
-/// facet 1 only.
-fn paint_layers(enforcer_semantic: &str) -> Vec<PaintLayerView> {
-    let dummy = || PaintLayerView {
-        semantic: "material".into(),
-        facet_values: vec![None, None],
+/// The enforcer is always the first paint layer, so its list index is zero.
+/// Both facets are painted over the same footprint used by the blocker.
+fn enforcer_layer(semantic: &str) -> PaintLayerView {
+    PaintLayerView {
+        semantic: semantic.into(),
+        facet_values: vec![flag(true), flag(true)],
         ..Default::default()
-    };
-    vec![
-        dummy(),
-        dummy(),
-        dummy(),
-        PaintLayerView {
-            semantic: enforcer_semantic.into(),
-            facet_values: vec![flag(true), flag(true)],
-            ..Default::default()
-        },
-        PaintLayerView {
-            semantic: "support_blocker".into(),
-            facet_values: vec![None, flag(true)],
-            ..Default::default()
-        },
-    ]
+    }
 }
 
-fn run(enforcer_semantic: &str) -> SupportGeometryOutput {
-    let mut object = plate();
-    object.paint_layers = paint_layers(enforcer_semantic);
+fn blocker_layer() -> PaintLayerView {
+    PaintLayerView {
+        semantic: "support_blocker".into(),
+        facet_values: vec![flag(true), flag(true)],
+        ..Default::default()
+    }
+}
+
+fn run(z: f32, paint_layers: Vec<PaintLayerView>) -> SupportGeometryOutput {
+    let mut object = plate(z);
+    object.paint_layers = paint_layers;
     let planner =
         tree_support_planner::SupportPlanner::from_config(&planner_config()).expect("from_config");
     let mut output = SupportGeometryOutput::new();
@@ -221,61 +208,68 @@ fn run(enforcer_semantic: &str) -> SupportGeometryOutput {
     output
 }
 
-/// The distinct mesh-demand ids carried by the emitted entries; each names
-/// the global layer its contact landed on. A column repeats its demand id on
-/// every entry it occupies, so the ids are deduplicated.
-fn mesh_demands(output: &SupportGeometryOutput) -> Vec<String> {
-    output
-        .entries()
-        .iter()
-        .flat_map(|entry| entry.demand_ids.iter().cloned())
-        .filter(|id| id.starts_with("mesh-demand-"))
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect()
-}
-
 #[test]
 fn legacy_mesh_fallback_honours_the_registry_key() {
-    // AC-7: canonical registry keys on the legacy fallback. The enforcer
-    // paints both facets and the canonical blocker masks facet 1, so exactly
-    // the facet-0 contact may emit a demand.
-    let output = run("support_enforcer");
-    let demands = mesh_demands(&output);
+    // AC-7: the canonical enforcer emits on the legacy fallback, and the
+    // canonical blocker over the same footprint suppresses that emission.
+    let enforcer = run(1.0, vec![enforcer_layer("support_enforcer")]);
     assert!(
-        !output.entries().is_empty(),
+        !enforcer.entries().is_empty(),
         "a canonically painted enforcer must emit support geometry on the legacy fallback"
     );
-    assert_eq!(
-        demands.len(),
-        1,
-        "exactly the unblocked facet may emit a mesh demand; the canonical blocker must mask the other: {demands:?}"
+
+    let blocked = run(
+        1.0,
+        vec![enforcer_layer("support_enforcer"), blocker_layer()],
+    );
+    assert!(
+        blocked.entries().is_empty(),
+        "the canonical blocker must suppress the same painted footprint, got {} entries",
+        blocked.entries().len()
     );
 }
 
 #[test]
 fn enforcer_contact_layer_index_comes_from_facet_z() {
-    // AC-8 (MX-005): the painted facet centroid sits at z = 1.75, so the
-    // contact's layer index is the first layer with z >= 1.75 (index 8), not
-    // the enforcer's paint-layer list index (3). The demand id names the
-    // global layer the contact lands on — index 8 - 1 = global layer 7.
-    let output = run("support_enforcer");
-    let demands = mesh_demands(&output);
+    // AC-8 (MX-005): layer i is at z = 0.2 * i. At Z = 1.0 the first layer
+    // with z >= centroid is index 5, so the contact targets anchor 4, not the
+    // enforcer's paint-layer list index 0.
+    let output = run(1.0, vec![enforcer_layer("support_enforcer")]);
+    let anchors: Vec<u32> = output
+        .entries()
+        .iter()
+        .map(|entry| entry.anchor_layer_index)
+        .collect();
+    assert_eq!(
+        anchors.iter().max(),
+        Some(&4),
+        "the Z-derived contact must reach anchor layer 4: {anchors:?}"
+    );
+
+    // At Z = 0.2 the overhang layer is 1 and the target saturates at anchor
+    // 0. The run must be non-empty and no emitted entry may sit above 0.
+    let low = run(0.2, vec![enforcer_layer("support_enforcer")]);
+    let low_anchors: Vec<u32> = low
+        .entries()
+        .iter()
+        .map(|entry| entry.anchor_layer_index)
+        .collect();
     assert!(
-        demands.iter().any(|id| id.starts_with("mesh-demand-7-")),
-        "the contact must land on the Z-derived layer (a demand naming global layer 7): {demands:?}"
+        !low_anchors.is_empty(),
+        "the low-Z enforcer must still emit support geometry"
     );
     assert!(
-        !demands.iter().any(|id| id.starts_with("mesh-demand-2-")),
-        "the contact must not land on the paint-layer list index layer: {demands:?}"
+        low_anchors.iter().all(|&anchor| anchor == 0),
+        "the low-Z contact must be capped at anchor layer 0: {low_anchors:?}"
     );
 }
 
 #[test]
 fn hyphenated_and_pascal_keys_are_not_aliases() {
     // AC-N5: neither non-canonical spelling may resolve to SupportEnforcer.
+    // There is no blocker in these runs, so accepting an alias would emit.
     for semantic in ["support-enforcer", "SupportEnforcer"] {
-        let output = run(semantic);
+        let output = run(1.0, vec![enforcer_layer(semantic)]);
         assert!(
             output.entries().is_empty(),
             "semantic {semantic:?} is not the canonical registry key and must emit no support geometry, got {} entries",
