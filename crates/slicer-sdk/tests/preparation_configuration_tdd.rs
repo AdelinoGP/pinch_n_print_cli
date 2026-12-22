@@ -27,12 +27,12 @@ fn implicit_default_verdict_yields_to_the_first_explicit_configuration() {
         "the first explicit verdict replaces the provisional implicit one"
     );
 
-    let reused = configuration
-        .defaulted(|| panic!("an explicit verdict must be reused, not re-run"));
+    let reused =
+        configuration.defaulted(|| panic!("an explicit verdict must be reused, not re-run"));
     assert_eq!(reused, Ok(()));
 
-    let reused = configuration
-        .configure(|| panic!("an explicit verdict must be reused, not re-run"));
+    let reused =
+        configuration.configure(|| panic!("an explicit verdict must be reused, not re-run"));
     assert_eq!(reused, Ok(()));
 }
 

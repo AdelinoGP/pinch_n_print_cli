@@ -965,9 +965,7 @@ impl LayerCollectionView {
     pub fn ordered_entities(&self) -> &[slicer_ir::PrintEntity] {
         match &self.ordered_entities {
             OrderedEntities::Ready(entities) => entities.as_slice(),
-            OrderedEntities::Lazy { loader, cell } => {
-                cell.get_or_init(|| loader()).as_slice()
-            }
+            OrderedEntities::Lazy { loader, cell } => cell.get_or_init(|| loader()).as_slice(),
         }
     }
 

@@ -684,7 +684,9 @@ impl PreparedRegions {
     fn ordinary(&self) -> Option<&[PreparedRegionData]> {
         match self {
             PreparedRegions::None | PreparedRegions::PerimeterSourceOnly(_) => None,
-            PreparedRegions::Ordinary(ordinary) | PreparedRegions::Shared(ordinary) => Some(ordinary),
+            PreparedRegions::Ordinary(ordinary) | PreparedRegions::Shared(ordinary) => {
+                Some(ordinary)
+            }
             PreparedRegions::Split { ordinary, .. } => Some(ordinary),
         }
     }
@@ -696,7 +698,9 @@ impl PreparedRegions {
             PreparedRegions::Shared(shared) | PreparedRegions::PerimeterSourceOnly(shared) => {
                 Some(shared)
             }
-            PreparedRegions::Split { perimeter_source, .. } => Some(perimeter_source),
+            PreparedRegions::Split {
+                perimeter_source, ..
+            } => Some(perimeter_source),
         }
     }
 
@@ -816,10 +820,8 @@ impl LayerArena {
     ) -> Option<&[PreparedRegionData]> {
         if self.prepared_regions.ordinary().is_none() {
             let slice = self.slice.as_ref()?;
-            let derived = slicer_wasm_host::marshal::prepare_slice_regions(
-                slice,
-                surface_classification,
-            );
+            let derived =
+                slicer_wasm_host::marshal::prepare_slice_regions(slice, surface_classification);
             self.prepared_regions.set_ordinary(derived);
         }
         self.prepared_regions.ordinary()
@@ -853,10 +855,8 @@ impl LayerArena {
         let slice = self.slice.as_ref()?;
         if slicer_wasm_host::marshal::perimeter_source_projection_is_identity(slice) {
             if self.prepared_regions.ordinary().is_none() {
-                let derived = slicer_wasm_host::marshal::prepare_slice_regions(
-                    slice,
-                    surface_classification,
-                );
+                let derived =
+                    slicer_wasm_host::marshal::prepare_slice_regions(slice, surface_classification);
                 self.prepared_regions.set_ordinary(derived);
             }
             self.prepared_regions.mark_shared();

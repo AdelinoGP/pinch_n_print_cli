@@ -78,7 +78,9 @@ impl InputGrants {
     /// The controlled-only fixture read spelling.
     const FIXTURE_READ: &'static str = "fixture";
 
-    fn from_declaration(declaration: Option<&slicer_schema::preparation::PreparationDeclaration>) -> Self {
+    fn from_declaration(
+        declaration: Option<&slicer_schema::preparation::PreparationDeclaration>,
+    ) -> Self {
         Self(
             declaration
                 .map(|declaration| declaration.input_reads().to_vec())

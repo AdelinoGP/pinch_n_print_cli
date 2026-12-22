@@ -576,13 +576,9 @@ impl PreparedOwnerStore {
             Err(TryLockError::WouldBlock) => return Err(PreparationFailure::Busy),
             Err(TryLockError::Poisoned(error)) => error.into_inner(),
         };
-        if state
-            .owners
-            .values()
-            .any(|entry| {
-                lock(&entry.metadata).phase == PreparationPhase::Staging || entry.active_reads != 0
-            })
-        {
+        if state.owners.values().any(|entry| {
+            lock(&entry.metadata).phase == PreparationPhase::Staging || entry.active_reads != 0
+        }) {
             return Err(PreparationFailure::Busy);
         }
         for entry in state.owners.values_mut() {
