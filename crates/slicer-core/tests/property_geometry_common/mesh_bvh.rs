@@ -87,7 +87,12 @@ pub fn checked_limits(raw: RawBvhBounds) -> Result<BvhLimits, BoundsError> {
         MIN_TRIANGLES,
     )?;
     in_range("max_queries", raw.max_queries, 1..=64)?;
-    at_least("max_queries", raw.max_queries, "ray and probe sweep", MIN_QUERIES)?;
+    at_least(
+        "max_queries",
+        raw.max_queries,
+        "ray and probe sweep",
+        MIN_QUERIES,
+    )?;
     Ok(BvhLimits {
         max_abs_mm: to_i64("max_abs_mm", raw.max_abs_mm)?,
         max_triangles: to_usize("max_triangles", raw.max_triangles)?,
@@ -152,7 +157,11 @@ fn lattice(half_mm_limit: i64) -> impl Strategy<Value = f32> {
 }
 
 fn lattice_point(half_mm_limit: i64) -> impl Strategy<Value = Point3> {
-    (lattice(half_mm_limit), lattice(half_mm_limit), lattice(half_mm_limit))
+    (
+        lattice(half_mm_limit),
+        lattice(half_mm_limit),
+        lattice(half_mm_limit),
+    )
         .prop_map(|(x, y, z)| point(x, y, z))
 }
 
@@ -306,7 +315,15 @@ fn case_strategy(limits: BvhLimits) -> impl Strategy<Value = BvhCase> {
         prop::collection::vec(lattice_point(half_mm_limit), 1..=max_queries),
     )
         .prop_map(
-            |(triangle_count, vertex_count, fault, vertex_pool, index_stream, ray_pairs, probes)| {
+            |(
+                triangle_count,
+                vertex_count,
+                fault,
+                vertex_pool,
+                index_stream,
+                ray_pairs,
+                probes,
+            )| {
                 build_case(
                     triangle_count,
                     vertex_count,
@@ -551,7 +568,11 @@ pub fn deterministic_witnesses(limits: BvhLimits) {
     // Out-of-range index: the second triple is skipped, one triangle survives.
     let out_of_range = BvhCase {
         mesh: IndexedTriangleSet {
-            vertices: vec![point(0.0, 0.0, 0.0), point(4.0, 0.0, 0.0), point(0.0, 4.0, 0.0)],
+            vertices: vec![
+                point(0.0, 0.0, 0.0),
+                point(4.0, 0.0, 0.0),
+                point(0.0, 4.0, 0.0),
+            ],
             indices: vec![0, 1, 2, 0, 1, 9],
         },
         rays: vec![(point(1.0, 1.0, -5.0), point(0.0, 0.0, 1.0))],

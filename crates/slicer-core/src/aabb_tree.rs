@@ -370,9 +370,8 @@ fn range_bounds(range: &[(Triangle, u32)]) -> BoundingBox3 {
 /// The triangle centroid: the vertex sum accumulated in `f64` and narrowed to
 /// `f32`, so equal keys are exact-value ties resolved by the later tie-breaks.
 fn centroid(triangle: &Triangle) -> Point3 {
-    let narrow = |a: f32, b: f32, c: f32| {
-        ((f64::from(a) + f64::from(b) + f64::from(c)) / 3.0) as f32
-    };
+    let narrow =
+        |a: f32, b: f32, c: f32| ((f64::from(a) + f64::from(b) + f64::from(c)) / 3.0) as f32;
     Point3 {
         x: narrow(triangle.a.x, triangle.b.x, triangle.c.x),
         y: narrow(triangle.a.y, triangle.b.y, triangle.c.y),
@@ -770,9 +769,8 @@ mod tests {
         let mut indices = Vec::with_capacity(CELLS_X * CELLS_Y * 6);
         for j in 0..CELLS_Y {
             for i in 0..CELLS_X {
-                let vertex = |di: usize, dj: usize| -> u32 {
-                    ((j + dj) * (CELLS_X + 1) + (i + di)) as u32
-                };
+                let vertex =
+                    |di: usize, dj: usize| -> u32 { ((j + dj) * (CELLS_X + 1) + (i + di)) as u32 };
                 let (a, b, c, d) = (vertex(0, 0), vertex(1, 0), vertex(1, 1), vertex(0, 1));
                 indices.extend_from_slice(&[a, b, c, a, c, d]);
             }

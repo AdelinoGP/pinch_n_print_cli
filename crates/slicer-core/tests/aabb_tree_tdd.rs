@@ -328,7 +328,10 @@ fn bvh_degenerate_and_invalid_inputs() {
         1,
         "the surviving triangle must still be hit: {hits:?}"
     );
-    assert_eq!(hits, tree.raycast_all_hits_reference(p3(1.0, 1.0, -5.0), dir));
+    assert_eq!(
+        hits,
+        tree.raycast_all_hits_reference(p3(1.0, 1.0, -5.0), dir)
+    );
 
     // A non-finite vertex: every triple referencing it is skipped.
     let tree = AabbTree::new(IndexedTriangleSet {
@@ -383,8 +386,7 @@ fn bvh_degenerate_and_invalid_inputs() {
     }
     let probe = p3(1.5, 1.0, 0.0);
     let closest = tree.closest_point(probe);
-    let hit = closest
-        .expect("a collinear mesh still has segments to clamp onto");
+    let hit = closest.expect("a collinear mesh still has segments to clamp onto");
     assert_point3(hit.point, 1.5, 0.0, 0.0);
     assert_close(hit.squared_distance, 1.0);
     assert_eq!(closest, tree.closest_point_reference(probe));

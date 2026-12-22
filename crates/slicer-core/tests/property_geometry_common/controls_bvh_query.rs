@@ -151,7 +151,13 @@ pub fn run() {
     };
     must_reject(
         "arm 5 (larger equidistant closest)",
-        check_differential(&case, &accelerated, &reference, Some(larger), reference_closest),
+        check_differential(
+            &case,
+            &accelerated,
+            &reference,
+            Some(larger),
+            reference_closest,
+        ),
         "closest_point differs",
     );
 }
