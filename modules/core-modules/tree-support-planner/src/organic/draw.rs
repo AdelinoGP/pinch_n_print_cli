@@ -897,21 +897,21 @@ pub fn recover_pending_branch_roofs(
 ) {
     for &(l_idx, e_idx) in branch_path.iter().rev() {
         let st = &move_bounds[l_idx][e_idx].state;
-        if !st.has_pending_roof_recovery() {
+        let Some(roof_depth) = st.roof_recovery.depth() else {
             break;
-        }
+        };
         if l_idx < layer_begin {
             continue;
         }
         let slice_idx = l_idx - layer_begin;
         if slice_idx >= slices.len()
             || slices[slice_idx].is_empty()
-            || st.roof_recovery_dtt > interface_placer.num_top_interface_layers
+            || roof_depth > interface_placer.num_top_interface_layers
         {
             continue;
         }
         let recovered = std::mem::take(&mut slices[slice_idx]);
-        interface_placer.add_roof(recovered, l_idx, st.roof_recovery_dtt);
+        interface_placer.add_roof(recovered, l_idx, roof_depth);
     }
 }
 

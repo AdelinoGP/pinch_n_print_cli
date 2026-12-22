@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use slicer_ir::slice_ir::{ExPolygon, Point2};
 
 use super::initial_areas::{
-    safe_offset_inc, safe_union, AreaIncreaseSettings, MoveBounds, SupportElement,
+    safe_offset_inc, safe_union, AreaIncreaseSettings, MoveBounds, RoofRecovery, SupportElement,
     SupportElementState,
 };
 use super::settings::OrganicTreeSettings;
@@ -983,12 +983,9 @@ fn merge_support_element_states(
         to_buildplate: first.to_buildplate && second.to_buildplate,
         to_model_gracious: first.to_model_gracious && second.to_model_gracious,
         last_area_increase,
+        roof_recovery: RoofRecovery::merge_of(first.roof_recovery, second.roof_recovery),
         ..SupportElementState::default()
     };
-    out.set_pending_roof_recovery(
-        first.missing_roof_layers.max(second.missing_roof_layers),
-        first.roof_recovery_dtt.max(second.roof_recovery_dtt),
-    );
     let foot_delta =
         settings.bp_radius_increase_per_layer - settings.branch_radius_increase_per_layer;
     if settings.bp_radius_increase_per_layer > 0.0 && foot_delta > 0.0 {
@@ -1744,5 +1741,97 @@ mod tests {
         let b = SupportElementState::default();
         let merged = merge_support_element_states(&a, &b, Point2 { x: 0, y: 0 }, 0, &s);
         assert!(merged.elephant_foot_increases.is_finite());
+    }
+
+    fn test_settings() -> OrganicTreeSettings {
+        OrganicTreeSettings::new(OrganicMeshGroupSettings::new(
+            0.2,
+            0.4,
+            0.4,
+            0.4,
+            0.35,
+            0.2,
+            0.0,
+            0,
+            0,
+            0,
+            false,
+            0,
+            &OrganicConfig::default(),
+        ))
+    }
+
+    /// AC-1 (M-07): a pending roof recovery retires its depth together with its
+    /// last pending layer. Pre-fix the first case left `roof_recovery_dtt == 3`
+    /// beside `missing_roof_layers == 0` — a stale depth with no pending layer.
+    #[test]
+    fn propagate_down_retires_the_roof_depth_with_the_last_pending_layer() {
+        let mut state = SupportElementState {
+            roof_recovery: RoofRecovery::pending(1, 2),
+            ..SupportElementState::default()
+        };
+        state = state.propagate_down();
+        assert_eq!(state.roof_recovery, RoofRecovery::Inactive);
+        assert_eq!(state.roof_recovery.depth(), None);
+        assert_eq!(state.roof_recovery.remaining(), 0);
+
+        let mut state = SupportElementState {
+            roof_recovery: RoofRecovery::pending(2, 2),
+            ..SupportElementState::default()
+        };
+        state = state.propagate_down();
+        assert_eq!(state.roof_recovery.remaining(), 1);
+        assert_eq!(state.roof_recovery.depth(), Some(3));
+
+        let state = state.propagate_down();
+        assert_eq!(state.roof_recovery, RoofRecovery::Inactive);
+        let state = state.propagate_down();
+        assert_eq!(state.roof_recovery, RoofRecovery::Inactive);
+    }
+
+    /// AC-2 (M-07): a merge takes the depth of an armed element, never a
+    /// ticked-out one. Pre-fix the first pair yielded depth `3` (the stale
+    /// `max(3, 1)` of the independent-maximum merge).
+    #[test]
+    fn merge_pairs_a_live_roof_depth_and_drops_a_ticked_out_one() {
+        let settings = test_settings();
+
+        let ticked_out = SupportElementState {
+            roof_recovery: RoofRecovery::pending(1, 2),
+            ..SupportElementState::default()
+        }
+        .propagate_down();
+        assert_eq!(ticked_out.roof_recovery, RoofRecovery::Inactive);
+        let live = SupportElementState {
+            roof_recovery: RoofRecovery::pending(2, 1),
+            ..SupportElementState::default()
+        };
+        let merged =
+            merge_support_element_states(&ticked_out, &live, Point2 { x: 0, y: 0 }, 0, &settings);
+        assert_eq!(merged.roof_recovery.remaining(), 2);
+        assert_eq!(merged.roof_recovery.depth(), Some(1));
+
+        let a = SupportElementState {
+            roof_recovery: RoofRecovery::pending(1, 2),
+            ..SupportElementState::default()
+        };
+        let b = SupportElementState {
+            roof_recovery: RoofRecovery::pending(3, 4),
+            ..SupportElementState::default()
+        };
+        let merged =
+            merge_support_element_states(&a, &b, Point2 { x: 0, y: 0 }, 0, &settings);
+        assert_eq!(merged.roof_recovery.remaining(), 3);
+        assert_eq!(merged.roof_recovery.depth(), Some(4));
+    }
+
+    /// AC-N2: an unarmed recovery arms nothing — `pending(0, 5)` is `Inactive`.
+    #[test]
+    fn zero_pending_layers_arm_nothing() {
+        let recovery = RoofRecovery::pending(0, 5);
+        assert_eq!(recovery, RoofRecovery::Inactive);
+        assert_eq!(recovery.depth(), None);
+        assert_eq!(recovery.remaining(), 0);
+        assert_eq!(recovery.tick(), RoofRecovery::Inactive);
     }
 }
