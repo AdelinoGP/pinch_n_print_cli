@@ -173,7 +173,7 @@ manifest_const!(
 );
 
 macro_rules! integrated_registry {
-    ($(($feature:literal, $manifest:ident, $module:ty, $id:literal, $origin:literal, $family:ident)),+ $(,)?) => {
+    ($(($feature:literal, $manifest:ident, $module:ty, $id:literal, $origin:literal)),+ $(,)?) => {
         /// Return the integrated module manifests enabled for this build.
         pub fn integrated_registrations() -> Vec<IntegratedModuleRegistration> {
             vec![$(
@@ -214,45 +214,7 @@ macro_rules! integrated_registry {
             .flatten()
             .collect()
         }
-
-        /// Return metadata for every integrated module enabled in this build.
-        pub fn integrated_inventory() -> Vec<IntegratedModuleInventory> {
-            vec![$(
-                {
-                    #[cfg(feature = $feature)]
-                    {
-                        Some(IntegratedModuleInventory {
-                            id: $id,
-                            origin_label: $origin,
-                            stage_family: StageFamily::$family,
-                        })
-                    }
-                    #[cfg(not(feature = $feature))]
-                    {
-                        None
-                    }
-                }
-            ),+]
-            .into_iter()
-            .flatten()
-            .collect()
-        }
     };
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum StageFamily {
-    Layer,
-    Prepass,
-    Finalization,
-    Postpass,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct IntegratedModuleInventory {
-    pub id: &'static str,
-    pub origin_label: &'static str,
-    pub stage_family: StageFamily,
 }
 
 integrated_registry!(
@@ -261,192 +223,168 @@ integrated_registry!(
         CLASSIC_PERIMETERS_MANIFEST,
         ClassicPerimeters,
         "com.core.classic-perimeters",
-        "integrated://classic-perimeters",
-        Layer
+        "integrated://classic-perimeters"
     ),
     (
         "arachne-perimeters",
         ARACHNE_PERIMETERS_MANIFEST,
         ArachnePerimeters,
         "com.core.arachne-perimeters",
-        "integrated://arachne-perimeters",
-        Layer
+        "integrated://arachne-perimeters"
     ),
     (
         "tree-support-planner",
         TREE_SUPPORT_PLANNER_MANIFEST,
         TreeSupportPlanner,
         "com.core.tree-support-planner",
-        "integrated://tree-support-planner",
-        Prepass
+        "integrated://tree-support-planner"
     ),
     (
         "traditional-support-planner",
         TRADITIONAL_SUPPORT_PLANNER_MANIFEST,
         TraditionalSupportPlanner,
         "com.core.traditional-support-planner",
-        "integrated://traditional-support-planner",
-        Prepass
+        "integrated://traditional-support-planner"
     ),
     (
         "fuzzy-skin",
         FUZZY_SKIN_MANIFEST,
         FuzzySkinModule,
         "com.core.fuzzy-skin",
-        "integrated://fuzzy-skin",
-        Layer
+        "integrated://fuzzy-skin"
     ),
     (
         "gyroid-infill",
         GYROID_INFILL_MANIFEST,
         GyroidInfill,
         "com.core.gyroid-infill",
-        "integrated://gyroid-infill",
-        Layer
+        "integrated://gyroid-infill"
     ),
     (
         "infill-linker",
         INFILL_LINKER_MANIFEST,
         InfillLinker,
         "com.core.infill-linker",
-        "integrated://infill-linker",
-        Layer
+        "integrated://infill-linker"
     ),
     (
         "layer-planner-default",
         LAYER_PLANNER_DEFAULT_MANIFEST,
         DefaultLayerPlanner,
         "com.core.layer-planner-default",
-        "integrated://layer-planner-default",
-        Prepass
+        "integrated://layer-planner-default"
     ),
     (
         "lightning-infill",
         LIGHTNING_INFILL_MANIFEST,
         LightningInfill,
         "com.core.lightning-infill",
-        "integrated://lightning-infill",
-        Layer
+        "integrated://lightning-infill"
     ),
     (
         "overhang-classifier-default",
         OVERHANG_CLASSIFIER_DEFAULT_MANIFEST,
         OverhangClassifierDefault,
         "com.core.overhang-classifier-default",
-        "integrated://overhang-classifier-default",
-        Finalization
+        "integrated://overhang-classifier-default"
     ),
     (
         "part-cooling",
         PART_COOLING_MANIFEST,
         PartCooling,
         "com.core.part-cooling",
-        "integrated://part-cooling",
-        Finalization
+        "integrated://part-cooling"
     ),
     (
         "rectilinear-infill",
         RECTILINEAR_INFILL_MANIFEST,
         RectilinearInfill,
         "com.core.rectilinear-infill",
-        "integrated://rectilinear-infill",
-        Layer
+        "integrated://rectilinear-infill"
     ),
     (
         "wave-overhangs",
         WAVE_OVERHANGS_MANIFEST,
         WaveOverhangs,
         "com.core.wave-overhangs",
-        "integrated://wave-overhangs",
-        Layer
+        "integrated://wave-overhangs"
     ),
     (
         "seam-placer",
         SEAM_PLACER_MANIFEST,
         SeamPlacer,
         "com.core.seam-placer",
-        "integrated://seam-placer",
-        Layer
+        "integrated://seam-placer"
     ),
     (
         "seam-planner-default",
         SEAM_PLANNER_DEFAULT_MANIFEST,
         SeamPlannerDefault,
         "com.core.seam-planner-default",
-        "integrated://seam-planner-default",
-        Prepass
+        "integrated://seam-planner-default"
     ),
     (
         "skirt-brim",
         SKIRT_BRIM_MANIFEST,
         SkirtBrim,
         "com.core.skirt-brim",
-        "integrated://skirt-brim",
-        Finalization
+        "integrated://skirt-brim"
     ),
     (
         "support-surface-ironing",
         SUPPORT_SURFACE_IRONING_MANIFEST,
         SupportSurfaceIroning,
         "com.core.support-surface-ironing",
-        "integrated://support-surface-ironing",
-        Layer
+        "integrated://support-surface-ironing"
     ),
     (
         "top-surface-ironing",
         TOP_SURFACE_IRONING_MANIFEST,
         TopSurfaceIroning,
         "com.core.top-surface-ironing",
-        "integrated://top-surface-ironing",
-        Layer
+        "integrated://top-surface-ironing"
     ),
     (
         "traditional-support",
         TRADITIONAL_SUPPORT_MANIFEST,
         TraditionalSupport,
         "com.core.traditional-support",
-        "integrated://traditional-support",
-        Layer
+        "integrated://traditional-support"
     ),
     (
         "tree-support",
         TREE_SUPPORT_MANIFEST,
         TreeSupport,
         "com.core.tree-support",
-        "integrated://tree-support",
-        Layer
+        "integrated://tree-support"
     ),
     (
         "wipe-tower",
         WIPE_TOWER_MANIFEST,
         WipeTower,
         "com.core.wipe-tower",
-        "integrated://wipe-tower",
-        Finalization
+        "integrated://wipe-tower"
     ),
     (
         "path-optimization-default",
         PATH_OPTIMIZATION_DEFAULT_MANIFEST,
         PathOptimizationDefault,
         "com.core.path-optimization-default",
-        "integrated://path-optimization-default",
-        Layer
+        "integrated://path-optimization-default"
     ),
     (
         "machine-gcode-emit",
         MACHINE_GCODE_EMIT_MANIFEST,
         MachineGcodeEmit,
         "com.core.machine-gcode-emit",
-        "integrated://machine-gcode-emit",
-        Postpass
+        "integrated://machine-gcode-emit"
     ),
     (
         "raft-default",
         RAFT_DEFAULT_MANIFEST,
         RaftDefault,
         "com.core.raft-default",
-        "integrated://raft-default",
-        Layer
+        "integrated://raft-default"
     ),
 );
 
@@ -480,7 +418,7 @@ pub fn prepared_native_entries() -> Vec<(
 
 #[cfg(all(test, feature = "lightning-infill"))]
 mod prepared_entries_tests {
-    use super::{integrated_inventory, prepared_native_entries};
+    use super::{integrated_registrations, native_entries, prepared_native_entries};
 
     #[test]
     fn prepared_entries_name_declared_integrated_modules() {
@@ -498,9 +436,14 @@ mod prepared_entries_tests {
             slicer_sdk::native::NativeStageEntry::Layer(_)
         ));
         assert_eq!(entries[0].2.ordinary_world, "infill-module");
-        assert!(integrated_inventory()
+        assert!(native_entries()
             .iter()
-            .any(|module| module.id == "com.core.lightning-infill"));
+            .any(|(id, _)| id == "com.core.lightning-infill"));
+        assert!(integrated_registrations().iter().any(|registration| {
+            registration
+                .manifest_toml
+                .contains("id           = \"com.core.lightning-infill\"")
+        }));
     }
 }
 
@@ -527,6 +470,7 @@ mod classic_perimeters_tests {
     not(feature = "classic-perimeters"),
     not(feature = "arachne-perimeters"),
     not(feature = "tree-support-planner"),
+    not(feature = "traditional-support-planner"),
     not(feature = "fuzzy-skin"),
     not(feature = "gyroid-infill"),
     not(feature = "infill-linker"),
@@ -545,7 +489,8 @@ mod classic_perimeters_tests {
     not(feature = "wipe-tower"),
     not(feature = "path-optimization-default"),
     not(feature = "machine-gcode-emit"),
-    not(feature = "wave-overhangs")
+    not(feature = "wave-overhangs"),
+    not(feature = "raft-default")
 ))]
 #[test]
 fn integrated_registrations_are_empty_by_default() {
@@ -557,6 +502,7 @@ fn integrated_registrations_are_empty_by_default() {
     feature = "classic-perimeters",
     feature = "arachne-perimeters",
     feature = "tree-support-planner",
+    not(feature = "traditional-support-planner"),
     not(feature = "fuzzy-skin"),
     not(feature = "gyroid-infill"),
     not(feature = "infill-linker"),
@@ -575,7 +521,8 @@ fn integrated_registrations_are_empty_by_default() {
     not(feature = "wipe-tower"),
     not(feature = "path-optimization-default"),
     not(feature = "machine-gcode-emit"),
-    not(feature = "wave-overhangs")
+    not(feature = "wave-overhangs"),
+    not(feature = "raft-default")
 ))]
 mod hybrid_pilot_tests {
     use super::{integrated_registrations, native_entries};
@@ -638,6 +585,7 @@ mod hybrid_pilot_tests {
     feature = "classic-perimeters",
     feature = "arachne-perimeters",
     feature = "tree-support-planner",
+    feature = "traditional-support-planner",
     feature = "fuzzy-skin",
     feature = "gyroid-infill",
     feature = "infill-linker",
@@ -656,81 +604,172 @@ mod hybrid_pilot_tests {
     feature = "wipe-tower",
     feature = "path-optimization-default",
     feature = "machine-gcode-emit",
-    feature = "wave-overhangs"
+    feature = "wave-overhangs",
+    feature = "raft-default"
 ))]
 mod full_coverage_tests {
-    use super::{integrated_inventory, integrated_registrations, native_entries, StageFamily};
+    use super::{integrated_registrations, native_entries};
     use slicer_sdk::native::NativeStageEntry;
     use std::collections::BTreeSet;
 
-    fn expected_ids() -> BTreeSet<String> {
-        integrated_inventory()
-            .iter()
-            .map(|module| module.id.to_owned())
-            .collect()
+    fn manifest_string<'a>(manifest: &'a str, section: &str, key: &str) -> &'a str {
+        let header = format!("[{section}]");
+        let mut in_section = false;
+        for raw_line in manifest.lines() {
+            let line = raw_line.trim();
+            if line.starts_with('[') {
+                in_section = line == header;
+                continue;
+            }
+            if !in_section || line.starts_with('#') {
+                continue;
+            }
+            let Some((name, value)) = line.split_once('=') else {
+                continue;
+            };
+            if name.trim() != key {
+                continue;
+            }
+            return value
+                .trim()
+                .strip_prefix('"')
+                .and_then(|value| value.split_once('"'))
+                .map(|(value, _)| value)
+                .unwrap_or_else(|| panic!("[{section}] {key} must be a string"));
+        }
+        panic!("missing [{section}] {key}")
     }
 
     #[test]
     fn full_coverage_registrations_match_registered_set() {
-        let expected = expected_ids();
-        let actual: BTreeSet<_> = integrated_registrations()
+        let entries = native_entries();
+        let registrations = integrated_registrations();
+        assert!(!entries.is_empty(), "full coverage roster is empty");
+        assert_eq!(registrations.len(), entries.len());
+
+        let expected: BTreeSet<_> = entries.iter().map(|(id, _)| id.as_str()).collect();
+        let actual: BTreeSet<_> = registrations
             .iter()
-            .map(|registration| {
-                registration
-                    .origin_label
-                    .strip_prefix("integrated://")
-                    .unwrap()
-                    .to_owned()
-            })
-            .map(|name| format!("com.core.{name}"))
+            .map(|registration| manifest_string(registration.manifest_toml, "module", "id"))
             .collect();
         assert_eq!(actual, expected);
 
-        let expected_order: Vec<_> = integrated_inventory()
+        let expected_order: Vec<_> = entries
             .iter()
-            .map(|module| module.origin_label)
+            .map(|(id, _)| {
+                format!(
+                    "integrated://{}",
+                    id.strip_prefix("com.core.").expect("core module id")
+                )
+            })
             .collect();
-        let actual_order: Vec<_> = integrated_registrations()
+        let actual_order: Vec<_> = registrations
             .iter()
-            .map(|registration| registration.origin_label)
+            .map(|registration| registration.origin_label.to_owned())
             .collect();
         assert_eq!(actual_order, expected_order);
 
-        for module in integrated_inventory() {
-            let registration = integrated_registrations()
-                .into_iter()
-                .find(|registration| registration.origin_label == module.origin_label)
-                .unwrap();
+        for (id, _) in &entries {
+            let registration = registrations
+                .iter()
+                .find(|registration| {
+                    manifest_string(registration.manifest_toml, "module", "id") == id
+                })
+                .unwrap_or_else(|| panic!("integrated registration present: {id}"));
             assert!(registration
                 .manifest_toml
-                .contains(&format!("id           = \"{}\"", module.id)));
+                .contains(&format!("id           = \"{id}\"")));
         }
     }
 
     #[test]
-    fn full_coverage_native_entry_families_match_stage_ids() {
-        let expected = expected_ids();
+    fn full_coverage_native_entry_families_match_manifest_stage_ids() {
+        let registrations = integrated_registrations();
         let entries = native_entries();
-        let actual: BTreeSet<_> = entries.iter().map(|(id, _)| id.clone()).collect();
+        assert!(!entries.is_empty(), "full coverage roster is empty");
+        assert_eq!(entries.len(), registrations.len());
+
+        let expected: BTreeSet<_> = registrations
+            .iter()
+            .map(|registration| manifest_string(registration.manifest_toml, "module", "id"))
+            .collect();
+        let actual: BTreeSet<_> = entries.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(actual, expected);
 
-        let expected_order: Vec<_> = integrated_inventory()
+        let expected_order: Vec<_> = registrations
             .iter()
-            .map(|module| module.id)
+            .map(|registration| manifest_string(registration.manifest_toml, "module", "id"))
             .collect();
         let actual_order: Vec<_> = entries.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(actual_order, expected_order);
 
-        for module in integrated_inventory() {
-            let entry = entries.iter().find(|(id, _)| id == module.id).unwrap();
-            match module.stage_family {
-                StageFamily::Layer => assert!(matches!(entry.1, NativeStageEntry::Layer(_))),
-                StageFamily::Prepass => assert!(matches!(entry.1, NativeStageEntry::Prepass(_))),
-                StageFamily::Finalization => {
-                    assert!(matches!(entry.1, NativeStageEntry::Finalization(_)))
-                }
-                StageFamily::Postpass => assert!(matches!(entry.1, NativeStageEntry::Postpass(_))),
-            }
+        let stage_ids: BTreeSet<_> = registrations
+            .iter()
+            .map(|registration| manifest_string(registration.manifest_toml, "stage", "id"))
+            .collect();
+        assert!(stage_ids.contains("PostPass::LayerFinalization"));
+        assert!(stage_ids.contains("PostPass::GCodePostProcess"));
+
+        for (id, entry) in &entries {
+            let registration = registrations
+                .iter()
+                .find(|registration| {
+                    manifest_string(registration.manifest_toml, "module", "id") == id
+                })
+                .unwrap_or_else(|| panic!("integrated registration present: {id}"));
+            let stage_id = manifest_string(registration.manifest_toml, "stage", "id");
+            let stage = slicer_schema::stage_by_id(stage_id)
+                .unwrap_or_else(|| panic!("{id}: unknown manifest stage {stage_id}"));
+            let family_matches = if stage.tier_id == slicer_schema::TIER_LAYER {
+                matches!(entry, NativeStageEntry::Layer(_))
+            } else if stage.tier_id == slicer_schema::TIER_PREPASS {
+                matches!(entry, NativeStageEntry::Prepass(_))
+            } else if stage.tier_id == slicer_schema::TIER_FINALIZATION {
+                matches!(entry, NativeStageEntry::Finalization(_))
+            } else if stage.tier_id == slicer_schema::TIER_POSTPASS {
+                matches!(entry, NativeStageEntry::Postpass(_))
+            } else {
+                panic!("{id}: unsupported tier {} for {stage_id}", stage.tier_id)
+            };
+            assert!(
+                family_matches,
+                "{id}: manifest stage {stage_id} tier {} has the wrong native entry",
+                stage.tier_id
+            );
         }
+    }
+
+    #[test]
+    fn full_coverage_roster_count_matches_cargo_feature_table() {
+        let manifest = include_str!("../Cargo.toml");
+        let mut in_features = false;
+        let mut dependency_features = Vec::new();
+        for raw_line in manifest.lines() {
+            let line = raw_line.split('#').next().unwrap().trim();
+            if line.starts_with('[') {
+                in_features = line == "[features]";
+                continue;
+            }
+            if !in_features || line.is_empty() {
+                continue;
+            }
+            let Some((_, value)) = line.split_once('=') else {
+                continue;
+            };
+            dependency_features.extend(value.split(',').filter_map(|entry| {
+                entry
+                    .trim()
+                    .trim_matches(&['[', ']', '"'][..])
+                    .strip_prefix("dep:")
+                    .map(|name| name.to_owned())
+            }));
+        }
+
+        let unique: BTreeSet<_> = dependency_features.iter().collect();
+        assert_eq!(unique.len(), dependency_features.len());
+        // Packet 62 adds fan-mover: bump this pin from 24 to 25 with its registry row.
+        assert_eq!(dependency_features.len(), 24);
+        assert_eq!(native_entries().len(), dependency_features.len());
+        assert_eq!(integrated_registrations().len(), dependency_features.len());
     }
 }

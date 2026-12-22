@@ -167,86 +167,8 @@ fn detect_stage_methods(input: &ItemImpl) -> Vec<&'static StageSpec> {
     found
 }
 
-/// Generate the expanded impl.
-fn generate_slicer_module_impl(
-    input: &ItemImpl,
-    self_ty: &syn::Type,
-    detected: &[&StageSpec],
-    trait_ident: Option<&str>,
-    preparation: bool,
-) -> TokenStream2 {
-    let type_name_str = quote!(#self_ty).to_string();
-    let original_impl = quote! { #input };
-
-    let has_stage = !detected.is_empty();
-
-    let (
-        stage_id_literal,
-        stage_method_literal,
-        stage_export_name_literal,
-        stage_export_literal,
-        stage_world_literal,
-    ) = if let Some(s) = detected.first() {
-        let qualified_export = slicer_schema::qualified_export_for_stage_id(s.stage_id)
-            .unwrap_or_else(|| s.wit_export.to_string());
-        (
-            s.stage_id,
-            s.method,
-            s.wit_export,
-            qualified_export,
-            s.tier_id,
-        )
-    } else {
-        ("", "", "", String::new(), "")
-    };
-
-    // Choose effective WIT world: prefer the trait's world if the trait
-    // is known, else the detected stage's world, else empty.
-    let effective_tier = trait_ident
-        .and_then(tier_for_trait)
-        .unwrap_or(stage_world_literal);
-
-    let trait_name_literal = trait_ident.unwrap_or("");
-
-    let wit_exports = if stage_export_literal.is_empty() {
-        Vec::new()
-    } else {
-        vec![stage_export_literal.clone()]
-    };
-    let wit_exports_tokens = wit_exports.iter().map(|e| quote! { #e });
-
-    let preparation_sidecar = if preparation {
-        let stage = detected[0];
-        let ordinary_world = stage.wit_world;
-        let prepared_world = prepared_world_name(ordinary_world);
-        quote! {
-            #[doc(hidden)]
-            pub const __SLICER_PREPARATION_SCHEMA: ::slicer_schema::PreparationExportSchema =
-                ::slicer_schema::PreparationExportSchema {
-                    wit_package: ::slicer_schema::PREPARATION_PACKAGE,
-                    ordinary_world: #ordinary_world,
-                    wit_world: #prepared_world,
-                    qualified_export: ::slicer_schema::PREPARATION_QUALIFIED_EXPORT,
-                };
-
-            #[doc(hidden)]
-            #[cfg(not(target_arch = "wasm32"))]
-            pub fn __slicer_prepared_native_entry() -> ::slicer_sdk::native::NativePreparedStageEntry {
-                ::slicer_sdk::native::NativePreparedStageEntry {
-                    stage: Self::__slicer_native_entry(),
-                    prepare: |input, output| {
-                        let result = <#self_ty as ::slicer_sdk::preparation::LayerPreparation>::prepare_print(input, output);
-                        output.complete(result)
-                    },
-                }
-            }
-        }
-    } else {
-        quote! {}
-    };
-
-    let native_entry_tokens = if stage_id_literal.starts_with("Layer::") {
-        let body = match stage_method_literal {
+fn native_layer_entry_body(self_ty: &syn::Type, stage_method: &str) -> Option<TokenStream2> {
+    let body = match stage_method {
             "run_infill" => quote! {
                 let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
                 let paint = req.paint.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing paint".to_string()))?;
@@ -358,31 +280,13 @@ fn generate_slicer_module_impl(
                      path_optimization: None, anchored_events: Some(collection),
                 })
             },
-            _ => quote! { unreachable!() },
+            _ => return None,
         };
-        // Prepared native sidecars also call the ordinary entry in lib-test
-        // builds. Preserve the historical test exclusion for plain modules.
-        let native_layer_cfg = if preparation {
-            quote! { #[cfg(not(target_arch = "wasm32"))] }
-        } else {
-            quote! { #[cfg(all(not(target_arch = "wasm32"), not(test)))] }
-        };
-        quote! {
-            #native_layer_cfg
-            #[doc(hidden)]
-            pub fn __slicer_native_entry() -> ::slicer_sdk::native::NativeStageEntry {
-                ::slicer_sdk::native::NativeStageEntry::Layer(Self::__slicer_native_layer_entry)
-            }
+    Some(body)
+}
 
-            #native_layer_cfg
-            fn __slicer_native_layer_entry(
-                req: &::slicer_sdk::native::NativeLayerRequest,
-            ) -> ::std::result::Result<::slicer_sdk::native::NativeLayerResponse, ::slicer_sdk::error::ModuleError> {
-                #body
-            }
-        }
-    } else if stage_id_literal.starts_with("PrePass::") {
-        let body = match stage_method_literal {
+fn native_prepass_entry_body(self_ty: &syn::Type, stage_method: &str) -> Option<TokenStream2> {
+    let body = match stage_method {
             "run_mesh_analysis" => quote! {
                 let objects = req.object_ids.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing object ids".to_string()))?;
                 let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
@@ -451,7 +355,128 @@ fn generate_slicer_module_impl(
                 result?;
                 Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: None, slice_postprocess: None, support_geometry: Some(output) })
             },
-            _ => quote! { unreachable!() },
+            _ => return None,
+        };
+    Some(body)
+}
+
+/// Generate the expanded impl.
+fn generate_slicer_module_impl(
+    input: &ItemImpl,
+    self_ty: &syn::Type,
+    detected: &[&StageSpec],
+    trait_ident: Option<&str>,
+    preparation: bool,
+) -> TokenStream2 {
+    let type_name_str = quote!(#self_ty).to_string();
+    let original_impl = quote! { #input };
+
+    let has_stage = !detected.is_empty();
+
+    let (
+        stage_id_literal,
+        stage_method_literal,
+        stage_export_name_literal,
+        stage_export_literal,
+        stage_world_literal,
+    ) = if let Some(s) = detected.first() {
+        let qualified_export = slicer_schema::qualified_export_for_stage_id(s.stage_id)
+            .unwrap_or_else(|| s.wit_export.to_string());
+        (
+            s.stage_id,
+            s.method,
+            s.wit_export,
+            qualified_export,
+            s.tier_id,
+        )
+    } else {
+        ("", "", "", String::new(), "")
+    };
+
+    // Choose effective WIT world: prefer the trait's world if the trait
+    // is known, else the detected stage's world, else empty.
+    let effective_tier = trait_ident
+        .and_then(tier_for_trait)
+        .unwrap_or(stage_world_literal);
+
+    let trait_name_literal = trait_ident.unwrap_or("");
+
+    let wit_exports = if stage_export_literal.is_empty() {
+        Vec::new()
+    } else {
+        vec![stage_export_literal.clone()]
+    };
+    let wit_exports_tokens = wit_exports.iter().map(|e| quote! { #e });
+
+    let preparation_sidecar = if preparation {
+        let stage = detected[0];
+        let ordinary_world = stage.wit_world;
+        let prepared_world = prepared_world_name(ordinary_world);
+        quote! {
+            #[doc(hidden)]
+            pub const __SLICER_PREPARATION_SCHEMA: ::slicer_schema::PreparationExportSchema =
+                ::slicer_schema::PreparationExportSchema {
+                    wit_package: ::slicer_schema::PREPARATION_PACKAGE,
+                    ordinary_world: #ordinary_world,
+                    wit_world: #prepared_world,
+                    qualified_export: ::slicer_schema::PREPARATION_QUALIFIED_EXPORT,
+                };
+
+            #[doc(hidden)]
+            #[cfg(not(target_arch = "wasm32"))]
+            pub fn __slicer_prepared_native_entry() -> ::slicer_sdk::native::NativePreparedStageEntry {
+                ::slicer_sdk::native::NativePreparedStageEntry {
+                    stage: Self::__slicer_native_entry(),
+                    prepare: |input, output| {
+                        let result = <#self_ty as ::slicer_sdk::preparation::LayerPreparation>::prepare_print(input, output);
+                        output.complete(result)
+                    },
+                }
+            }
+        }
+    } else {
+        quote! {}
+    };
+
+    let mut native_compile_error_tokens = quote! {};
+    let mut native_entry_tokens = if stage_id_literal.starts_with("Layer::") {
+        let body = match native_layer_entry_body(self_ty, stage_method_literal) {
+            Some(body) => body,
+            None => {
+                let message = format!("slicer_module: no native Layer entry for stage `{stage_id_literal}` method `{stage_method_literal}`");
+                native_compile_error_tokens = quote! { compile_error!(#message); };
+                quote! {}
+            }
+        };
+        // Prepared native sidecars also call the ordinary entry in lib-test
+        // builds. Preserve the historical test exclusion for plain modules.
+        let native_layer_cfg = if preparation {
+            quote! { #[cfg(not(target_arch = "wasm32"))] }
+        } else {
+            quote! { #[cfg(all(not(target_arch = "wasm32"), not(test)))] }
+        };
+        quote! {
+            #native_layer_cfg
+            #[doc(hidden)]
+            pub fn __slicer_native_entry() -> ::slicer_sdk::native::NativeStageEntry {
+                ::slicer_sdk::native::NativeStageEntry::Layer(Self::__slicer_native_layer_entry)
+            }
+
+            #native_layer_cfg
+            fn __slicer_native_layer_entry(
+                req: &::slicer_sdk::native::NativeLayerRequest,
+            ) -> ::std::result::Result<::slicer_sdk::native::NativeLayerResponse, ::slicer_sdk::error::ModuleError> {
+                #body
+            }
+        }
+    } else if stage_id_literal.starts_with("PrePass::") {
+        let body = match native_prepass_entry_body(self_ty, stage_method_literal) {
+            Some(body) => body,
+            None => {
+                let message = format!("slicer_module: no native PrePass entry for stage `{stage_id_literal}` method `{stage_method_literal}`");
+                native_compile_error_tokens = quote! { compile_error!(#message); };
+                quote! {}
+            }
         };
         quote! {
             #[cfg(all(not(target_arch = "wasm32"), not(test)))]
@@ -518,16 +543,11 @@ fn generate_slicer_module_impl(
         quote! {}
     };
 
-    let stage_binding_tokens: TokenStream2 = if stage_export_literal.is_empty() {
-        quote! {}
-    } else {
-        quote! {
-            ::slicer_schema::ExportBinding {
-                name: #stage_export_literal,
-                kind: ::slicer_schema::ExportKind::Stage,
-            }
-        }
-    };
+    // An unsupported native arm fails at expansion through the sibling
+    // compile_error! below; do not also emit an empty, ill-typed entry.
+    if !native_compile_error_tokens.is_empty() {
+        native_entry_tokens = quote! {};
+    }
 
     // Compile-time JSON schema blob describing the module's full binding
     // surface. This is the "real glue" consumed by the host plan/build
@@ -623,9 +643,6 @@ fn generate_slicer_module_impl(
                     stage_id: #stage_id_literal,
                     stage_method: #stage_method_literal,
                     stage_export: #stage_export_literal,
-                    exports: &[
-                        #stage_binding_tokens
-                    ],
                 };
 
             /// Accessor returning a reference to the module's typed
@@ -761,6 +778,7 @@ fn generate_slicer_module_impl(
 
     quote! {
         #original_impl
+        #native_compile_error_tokens
         #generated_methods
         #wasm_export_shims
     }
