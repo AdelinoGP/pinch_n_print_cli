@@ -621,7 +621,11 @@ pub struct ObjectConfig {
 }
 
 /// Paint semantic types
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Ord, PartialOrd, Serialize, Deserialize)]
+///
+/// `Deserialize` is implemented manually in [`crate::paint_wire`] rather than
+/// derived, so a decoded `Custom` name that collides with a built-in registry
+/// key is rejected instead of aliasing the built-in.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Ord, PartialOrd, Serialize)]
 pub enum PaintSemantic {
     /// Which tool/filament to use for this surface region
     Material,

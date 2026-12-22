@@ -1145,7 +1145,7 @@ impl OwnerPreparationInput {
                         .flat_map(|paint| &paint.layers)
                         .map(|layer| {
                             Ok(PreparationPaintLayer {
-                                semantic: crate::marshal::paint_semantic_to_string(&layer.semantic),
+                                semantic: layer.semantic.key().to_owned(),
                                 facet_values: layer
                                     .facet_values
                                     .iter()
@@ -1171,9 +1171,7 @@ impl OwnerPreparationInput {
                                             .collect::<InputResult<Vec<_>>>()?;
                                         Ok(PreparationPaintStroke {
                                             triangles,
-                                            semantic: crate::marshal::paint_semantic_to_string(
-                                                &stroke.semantic,
-                                            ),
+                                            semantic: stroke.semantic.key().to_owned(),
                                             value: (&stroke.value).into(),
                                         })
                                     })

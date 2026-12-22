@@ -281,11 +281,7 @@ pub fn fixture(case: &DriverCase) -> (MeshIR, Vec<SliceIR>, RegionMapIR) {
 }
 
 fn paint_semantic(name: &str) -> PaintSemantic {
-    match name {
-        "material" => PaintSemantic::Material,
-        "fuzzy_skin" => PaintSemantic::FuzzySkin,
-        other => PaintSemantic::Custom(other.to_owned()),
-    }
+    PaintSemantic::from_builtin_key(name).unwrap_or_else(|| PaintSemantic::Custom(name.to_owned()))
 }
 
 fn chain_key(chain: &[(String, PaintValue)]) -> String {

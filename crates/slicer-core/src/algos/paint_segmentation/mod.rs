@@ -725,7 +725,7 @@ fn partition_painted_regions(
     for object in &mut region_split_mesh.objects {
         if let Some(paint) = &mut object.paint_data {
             paint.layers.retain(|layer| {
-                let name = compose_variants::semantic_name(&layer.semantic);
+                let name = layer.semantic.key().to_owned();
                 let declared = declared_by_object
                     .get(&object.id)
                     .is_some_and(|names| names.contains(&name));
@@ -805,9 +805,10 @@ fn partition_painted_regions(
                 // deterministic per-semantic discovery order.
                 let mut ordered: Vec<usize> = Vec::new();
                 for name in &axis_order {
-                    if let Some(index) = semantic_runs.iter().position(|(semantic, _)| {
-                        compose_variants::semantic_name(semantic) == *name
-                    }) {
+                    if let Some(index) = semantic_runs
+                        .iter()
+                        .position(|(semantic, _)| semantic.key() == name.as_str())
+                    {
                         if !ordered.contains(&index) {
                             ordered.push(index);
                         }
@@ -820,7 +821,7 @@ fn partition_painted_regions(
                 }
                 for index in ordered {
                     let (semantic, output) = &semantic_runs[index];
-                    let name = compose_variants::semantic_name(semantic);
+                    let name = semantic.key();
                     let mut by_value: std::collections::BTreeMap<_, Vec<_>> =
                         std::collections::BTreeMap::new();
                     for region in &output[i].regions {
@@ -1065,13 +1066,7 @@ fn partition_painted_regions(
         // carries modifier-volume annotations (D14 invariant).
         {
             // Helper: produce a chain key `[(semantic_name, value)]` for one color.
-            let sem_name: String = match &single_semantic {
-                slicer_ir::PaintSemantic::Material => "material".to_owned(),
-                slicer_ir::PaintSemantic::FuzzySkin => "fuzzy_skin".to_owned(),
-                slicer_ir::PaintSemantic::SupportEnforcer => "support_enforcer".to_owned(),
-                slicer_ir::PaintSemantic::SupportBlocker => "support_blocker".to_owned(),
-                slicer_ir::PaintSemantic::Custom(name) => name.clone(),
-            };
+            let sem_name: String = single_semantic.key().to_owned();
 
             let mut new_regions: Vec<slicer_ir::SlicedRegion> = Vec::new();
 
@@ -1489,15 +1484,7 @@ fn partition_painted_regions(
             ),
         > = BTreeMap::new();
 
-        let sem_name = |s: &slicer_ir::PaintSemantic| -> String {
-            match s {
-                slicer_ir::PaintSemantic::Material => "material".to_owned(),
-                slicer_ir::PaintSemantic::FuzzySkin => "fuzzy_skin".to_owned(),
-                slicer_ir::PaintSemantic::SupportEnforcer => "support_enforcer".to_owned(),
-                slicer_ir::PaintSemantic::SupportBlocker => "support_blocker".to_owned(),
-                slicer_ir::PaintSemantic::Custom(name) => name.clone(),
-            }
-        };
+        let sem_name = |s: &slicer_ir::PaintSemantic| -> String { s.key().to_owned() };
 
         // The Phase 6 slab projection runs in WORLD space (it is intersected with
         // the world-space layer contours and sliced against world `layer_zs`), so

@@ -3661,7 +3661,7 @@ impl SupportPlanner {
                 }
             }
             let enforcer_overhang = empty_expolygon();
-            for (layer_idx, x, y) in collect_paint_enforcer_contacts(obj) {
+            for (layer_idx, x, y) in collect_paint_enforcer_contacts(obj, layer_plan) {
                 if point_in_any_polygon(&blockers, x, y) {
                     continue;
                 }
@@ -6733,15 +6733,21 @@ pub(crate) fn detect_overhang_facets(
 
 /// Collect support-enforcer contact centroids from the object's paint layers.
 ///
-/// A `PaintLayerView` with `semantic == "support_enforcer"` has per-facet
-/// flag values; every facet whose flag is `Some(true)` contributes a
-/// contact point at its centroid. The `layer_idx` field on the paint layer
-/// (derived from the host-side `PaintRegionIR.per_layer`) pins each contact
-/// to its origin global-layer index.
-fn collect_paint_enforcer_contacts(obj: &MeshObjectView) -> Vec<(u32, f32, f32)> {
+/// A `PaintLayerView` whose semantic resolves through the canonical registry
+/// to `SupportEnforcer` has per-facet flag values; every facet whose flag is
+/// `Some(true)` contributes a contact point at its centroid. Each contact's
+/// layer index is derived from the painted facet centroid Z against
+/// `layer_plan`, matching the sibling overhang path — never from the
+/// paint-layer list index.
+fn collect_paint_enforcer_contacts(
+    obj: &MeshObjectView,
+    layer_plan: &LayerPlanView,
+) -> Vec<(u32, f32, f32)> {
     let mut result = Vec::new();
-    for (paint_layer_idx, layer) in obj.paint_layers.iter().enumerate() {
-        if layer.semantic != "support_enforcer" && layer.semantic != "SupportEnforcer" {
+    for layer in obj.paint_layers.iter() {
+        if slicer_ir::PaintSemantic::from_builtin_key(&layer.semantic)
+            != Some(slicer_ir::PaintSemantic::SupportEnforcer)
+        {
             continue;
         }
         for (facet_idx, value) in layer.facet_values.iter().enumerate() {
@@ -6758,7 +6764,13 @@ fn collect_paint_enforcer_contacts(obj: &MeshObjectView) -> Vec<(u32, f32, f32)>
             let v2 = obj.vertices[triangle[2] as usize];
             let cx = (v0[0] + v1[0] + v2[0]) / 3.0;
             let cy = (v0[1] + v1[1] + v2[1]) / 3.0;
-            result.push((paint_layer_idx as u32, cx, cy));
+            let cz = (v0[2] + v1[2] + v2[2]) / 3.0;
+            let layer_idx = layer_plan
+                .layers
+                .iter()
+                .position(|entry| entry.z >= cz)
+                .unwrap_or(layer_plan.layers.len() - 1);
+            result.push((layer_idx as u32, cx, cy));
         }
     }
     result
@@ -6771,7 +6783,9 @@ pub(crate) fn collect_paint_blocker_polygons(obj: &MeshObjectView) -> Vec<Vec<[f
     // any contact that falls close to a blocker facet.
     let mut result = Vec::new();
     for layer in obj.paint_layers.iter() {
-        if layer.semantic != "support_blocker" && layer.semantic != "SupportBlocker" {
+        if slicer_ir::PaintSemantic::from_builtin_key(&layer.semantic)
+            != Some(slicer_ir::PaintSemantic::SupportBlocker)
+        {
             continue;
         }
         for (facet_idx, value) in layer.facet_values.iter().enumerate() {

@@ -3354,7 +3354,7 @@ pub fn paint_region_ir_to_layer_data(_ir: &(), layer_index: u32) -> PaintRegionL
     }
 }
 
-// ir_to_wit_paint_semantic, paint_semantic_to_string, ir_to_wit_paint_value_view,
+// ir_to_wit_paint_semantic, ir_to_wit_paint_value_view,
 // ir_to_wit_paint_stroke_view, ir_to_wit_paint_layer_view moved to marshal/leaf.rs (packet 113).
 // Re-exported above via pub(crate) use crate::marshal::leaf::*.
 
@@ -4770,6 +4770,19 @@ impl ir::HostSupportOutputBuilder for HostExecutionContext {
     }
 }
 
+/// Borrow the canonical paint-semantic key for a WIT `PaintSemantic`.
+/// The four built-in arms delegate to the IR registry, so this function
+/// owns no spelling; the `Custom` arm reborrows the payload.
+fn wit_paint_semantic_key(semantic: &PaintSemantic) -> &str {
+    match semantic {
+        PaintSemantic::Material => slicer_ir::PaintSemantic::Material.key(),
+        PaintSemantic::FuzzySkin => slicer_ir::PaintSemantic::FuzzySkin.key(),
+        PaintSemantic::SupportEnforcer => slicer_ir::PaintSemantic::SupportEnforcer.key(),
+        PaintSemantic::SupportBlocker => slicer_ir::PaintSemantic::SupportBlocker.key(),
+        PaintSemantic::Custom(s) => s.as_str(),
+    }
+}
+
 impl ir::HostPaintRegionLayerView for HostExecutionContext {
     fn get_regions(
         &mut self,
@@ -4777,20 +4790,9 @@ impl ir::HostPaintRegionLayerView for HostExecutionContext {
         semantic: PaintSemantic,
     ) -> wasmtime::Result<Vec<SemanticRegion>> {
         let data = self.table.get(&self_)?;
-        let key = match semantic {
-            PaintSemantic::Material => "material",
-            PaintSemantic::FuzzySkin => "fuzzy_skin",
-            PaintSemantic::SupportEnforcer => "support_enforcer",
-            PaintSemantic::SupportBlocker => "support_blocker",
-            PaintSemantic::Custom(ref s) => {
-                // Leak the string so the &str is valid for the HashMap lookup.
-                // The HashMap lookup is immediate; no lingering reference afterward.
-                Box::leak(s.clone().into_boxed_str())
-            }
-        };
         Ok(data
             .regions_by_semantic
-            .get(key)
+            .get(wit_paint_semantic_key(&semantic))
             .cloned()
             .unwrap_or_default())
     }
@@ -5415,7 +5417,8 @@ mod finalization_impls {
     // world's (Phase 3 remap); reused via `use super::*`, not regenerated.
 
     /// Host-to-guest finalization region key. `PaintValue::Custom` has no
-    /// WIT case and is shown as `ToolIndex(0)`, as on every other view.
+    /// WIT case; the single owner `slicer_ir::paint_wire::degrade_paint_value`
+    /// degrades it, as on every other view.
     fn finalization_region_key_ir_to_wit(key: &slicer_ir::RegionKey) -> fm::RegionKey {
         fm::RegionKey {
             layer_index: key.global_layer_index,
@@ -5425,11 +5428,13 @@ mod finalization_impls {
                 .variant_chain
                 .iter()
                 .map(|(name, value)| {
-                    let value = match value {
-                        slicer_ir::PaintValue::Flag(v) => fm::PaintValue::Flag(*v),
-                        slicer_ir::PaintValue::Scalar(v) => fm::PaintValue::Scalar(*v),
-                        slicer_ir::PaintValue::ToolIndex(v) => fm::PaintValue::ToolIndex(*v),
-                        slicer_ir::PaintValue::Custom(_) => fm::PaintValue::ToolIndex(0),
+                    let value = match slicer_ir::paint_wire::degrade_paint_value(value) {
+                        slicer_ir::PaintValue::Flag(v) => fm::PaintValue::Flag(v),
+                        slicer_ir::PaintValue::Scalar(v) => fm::PaintValue::Scalar(v),
+                        slicer_ir::PaintValue::ToolIndex(v) => fm::PaintValue::ToolIndex(v),
+                        slicer_ir::PaintValue::Custom(_) => {
+                            unreachable!("degrade_paint_value maps every Custom value away")
+                        }
                     };
                     (name.clone(), value)
                 })

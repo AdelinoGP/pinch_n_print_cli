@@ -1230,13 +1230,13 @@ fn preparation_input_glue() -> TokenStream2 {
                 }).collect()
             }
 
-            fn semantic(value: ir_wit::PaintSemantic) -> ::slicer_ir::PaintSemantic {
+            fn semantic(value: ir_wit::PaintSemantic) -> Result<::slicer_ir::PaintSemantic, Error> {
                 match value {
-                    ir_wit::PaintSemantic::Material => ::slicer_ir::PaintSemantic::Material,
-                    ir_wit::PaintSemantic::FuzzySkin => ::slicer_ir::PaintSemantic::FuzzySkin,
-                    ir_wit::PaintSemantic::SupportEnforcer => ::slicer_ir::PaintSemantic::SupportEnforcer,
-                    ir_wit::PaintSemantic::SupportBlocker => ::slicer_ir::PaintSemantic::SupportBlocker,
-                    ir_wit::PaintSemantic::Custom(value) => ::slicer_ir::PaintSemantic::Custom(value),
+                    ir_wit::PaintSemantic::Material => Ok(::slicer_ir::PaintSemantic::Material),
+                    ir_wit::PaintSemantic::FuzzySkin => Ok(::slicer_ir::PaintSemantic::FuzzySkin),
+                    ir_wit::PaintSemantic::SupportEnforcer => Ok(::slicer_ir::PaintSemantic::SupportEnforcer),
+                    ir_wit::PaintSemantic::SupportBlocker => Ok(::slicer_ir::PaintSemantic::SupportBlocker),
+                    ir_wit::PaintSemantic::Custom(value) => ::slicer_ir::PaintSemantic::custom(value).map_err(|e| Error::InvalidInput { detail: e.to_string() }),
                 }
             }
 
@@ -1270,10 +1270,10 @@ fn preparation_input_glue() -> TokenStream2 {
                     nonplanar_surface: value.nonplanar_surface,
                     effective_layer_height: value.effective_layer_height,
                     segment_annotations: value.segment_annotations.into_iter().map(|entry| {
-                        (semantic(entry.semantic), entry.polygons.into_iter().map(|polygon| {
+                        Ok((semantic(entry.semantic)?, entry.polygons.into_iter().map(|polygon| {
                             polygon.values.into_iter().map(|value| value.map(paint)).collect()
-                        }).collect())
-                    }).collect(),
+                        }).collect()))
+                    }).collect::<Result<_, Error>>()?,
                     top_shell_index: value.top_shell_index, bottom_shell_index: value.bottom_shell_index,
                     top_solid_fill: polygons(value.top_solid_fill), bottom_solid_fill: polygons(value.bottom_solid_fill),
                     is_bridge: value.is_bridge, bridge_areas: polygons(value.bridge_areas),
@@ -2644,13 +2644,13 @@ fn prepass_seam_helpers() -> TokenStream2 {
 
         fn __slicer_paint_semantic_from_wit(
             semantic: PaintSemantic,
-        ) -> ::slicer_ir::PaintSemantic {
+        ) -> ::std::result::Result<::slicer_ir::PaintSemantic, ModuleError> {
             match semantic {
-                PaintSemantic::Material => ::slicer_ir::PaintSemantic::Material,
-                PaintSemantic::FuzzySkin => ::slicer_ir::PaintSemantic::FuzzySkin,
-                PaintSemantic::SupportEnforcer => ::slicer_ir::PaintSemantic::SupportEnforcer,
-                PaintSemantic::SupportBlocker => ::slicer_ir::PaintSemantic::SupportBlocker,
-                PaintSemantic::Custom(value) => ::slicer_ir::PaintSemantic::Custom(value),
+                PaintSemantic::Material => Ok(::slicer_ir::PaintSemantic::Material),
+                PaintSemantic::FuzzySkin => Ok(::slicer_ir::PaintSemantic::FuzzySkin),
+                PaintSemantic::SupportEnforcer => Ok(::slicer_ir::PaintSemantic::SupportEnforcer),
+                PaintSemantic::SupportBlocker => Ok(::slicer_ir::PaintSemantic::SupportBlocker),
+                PaintSemantic::Custom(value) => ::slicer_ir::PaintSemantic::custom(value).map_err(|e| __slicer_error_out(::slicer_sdk::paint_wire::custom_semantic_error(e))),
             }
         }
 
@@ -2666,8 +2666,8 @@ fn prepass_seam_helpers() -> TokenStream2 {
 
         fn __slicer_seam_planning_region_from_wit(
             region: SeamPlanningRegionInput,
-        ) -> ::slicer_sdk::prepass_types::SeamPlanningRegionInput {
-            ::slicer_sdk::prepass_types::SeamPlanningRegionInput {
+        ) -> ::std::result::Result<::slicer_sdk::prepass_types::SeamPlanningRegionInput, ModuleError> {
+            Ok(::slicer_sdk::prepass_types::SeamPlanningRegionInput {
                 global_layer_index: region.global_layer_index,
                 object_id: region.object_id,
                 region_id: region.region_id,
@@ -2689,8 +2689,8 @@ fn prepass_seam_helpers() -> TokenStream2 {
                     .segment_annotations
                     .into_iter()
                     .map(|entry| {
-                        (
-                            __slicer_paint_semantic_from_wit(entry.semantic),
+                        Ok((
+                            __slicer_paint_semantic_from_wit(entry.semantic)?,
                             entry
                                 .polygons
                                 .into_iter()
@@ -2702,11 +2702,11 @@ fn prepass_seam_helpers() -> TokenStream2 {
                                         .collect()
                                 })
                                 .collect(),
-                        )
+                        ))
                     })
-                    .collect(),
+                    .collect::<Result<_, ModuleError>>()?,
                 scoring_width: region.scoring_width,
-            }
+            })
         }
     }
 }
@@ -2938,7 +2938,7 @@ fn build_prepass_seam_planning_glue(self_ty: &syn::Type) -> TokenStream2 {
                 .regions()
                 .into_iter()
                 .map(__slicer_seam_planning_region_from_wit)
-                .collect(),
+                .collect::<Result<Vec<_>, ModuleError>>()?,
         };
         let mut sdk_output = ::slicer_sdk::prepass_builders::SeamPlanningOutput::new();
         let out = <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_seam_planning(
@@ -3709,13 +3709,13 @@ fn layer_light_helpers(stage: &str) -> TokenStream2 {
             }
         }
 
-        fn __slicer_wit_semantic_to_ir(s: &WitPaintSemantic) -> ::slicer_ir::PaintSemantic {
+        fn __slicer_wit_semantic_to_ir(s: &WitPaintSemantic) -> ::std::result::Result<::slicer_ir::PaintSemantic, ::slicer_sdk::error::ModuleError> {
             match s {
-                WitPaintSemantic::Material => ::slicer_ir::PaintSemantic::Material,
-                WitPaintSemantic::FuzzySkin => ::slicer_ir::PaintSemantic::FuzzySkin,
-                WitPaintSemantic::SupportEnforcer => ::slicer_ir::PaintSemantic::SupportEnforcer,
-                WitPaintSemantic::SupportBlocker => ::slicer_ir::PaintSemantic::SupportBlocker,
-                WitPaintSemantic::Custom(s) => ::slicer_ir::PaintSemantic::Custom(s.clone()),
+                WitPaintSemantic::Material => Ok(::slicer_ir::PaintSemantic::Material),
+                WitPaintSemantic::FuzzySkin => Ok(::slicer_ir::PaintSemantic::FuzzySkin),
+                WitPaintSemantic::SupportEnforcer => Ok(::slicer_ir::PaintSemantic::SupportEnforcer),
+                WitPaintSemantic::SupportBlocker => Ok(::slicer_ir::PaintSemantic::SupportBlocker),
+                WitPaintSemantic::Custom(s) => ::slicer_ir::PaintSemantic::custom(s.clone()).map_err(::slicer_sdk::paint_wire::custom_semantic_error),
             }
         }
 
@@ -3729,13 +3729,16 @@ fn layer_light_helpers(stage: &str) -> TokenStream2 {
 
         fn __slicer_segment_annotations_to_ir(
             entries: &[WitSegmentAnnotationsEntry],
-        ) -> ::std::collections::HashMap<
-            ::slicer_ir::PaintSemantic,
-            ::std::vec::Vec<::std::vec::Vec<::core::option::Option<::slicer_ir::PaintValue>>>,
+        ) -> ::std::result::Result<
+            ::std::collections::HashMap<
+                ::slicer_ir::PaintSemantic,
+                ::std::vec::Vec<::std::vec::Vec<::core::option::Option<::slicer_ir::PaintValue>>>,
+            >,
+            ::slicer_sdk::error::ModuleError,
         > {
             let mut map = ::std::collections::HashMap::new();
             for entry in entries {
-                let semantic = __slicer_wit_semantic_to_ir(&entry.semantic);
+                let semantic = __slicer_wit_semantic_to_ir(&entry.semantic)?;
                 let polygons: ::std::vec::Vec<_> = entry
                     .polygons
                     .iter()
@@ -3749,7 +3752,7 @@ fn layer_light_helpers(stage: &str) -> TokenStream2 {
                     .collect();
                 map.insert(semantic, polygons);
             }
-            map
+            Ok(map)
         }
 
         fn __slicer_adapt_slice_regions(
@@ -3771,7 +3774,7 @@ fn layer_light_helpers(stage: &str) -> TokenStream2 {
                     .map(__slicer_wit_expolygon_to_ir)
                     .collect();
                 let segment_annotations =
-                    __slicer_segment_annotations_to_ir(&r.segment_annotations());
+                    __slicer_segment_annotations_to_ir(&r.segment_annotations())?;
                 let region_id: ::slicer_ir::RegionId = __slicer_parse_region_id(&r.region_id())
                     .map_err(|message| ::slicer_sdk::error::ModuleError::fatal(3, message))?;
                 let mut sdk_view = ::slicer_sdk::views::SliceRegionView::default();

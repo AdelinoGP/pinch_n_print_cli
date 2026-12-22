@@ -1937,7 +1937,7 @@ constructed in-process and marshalled over WIT, never persisted — no
 
 The namespace `paint_config:<semantic>:<key>` is recognised at module-load time as a per-paint-region config override.
 
-Built-in `PaintSemantic` variants serialise as: `material`, `fuzzy_skin`, `support_enforcer`, `support_blocker`. `PaintSemantic::Custom(s)` uses the inner string verbatim as the `<semantic>` segment.
+Both the `<semantic>` config segment and the `paint-layer-view.semantic` / `paint-stroke-view.semantic` wire strings are `PaintSemantic::key()` — owned by `BUILTIN_PAINT_SEMANTIC_KEYS` in `crates/slicer-ir/src/paint_wire.rs` (see `02_ir_schemas.md` § "PaintSemantic key registry (Normative)"): `material`, `fuzzy_skin`, `support_enforcer`, `support_blocker` for the built-ins, and the inner string verbatim for a community `PaintSemantic::Custom(s)`. Hyphenated or PascalCase spellings are not aliases on either path.
 
 Override precedence (lowest → highest):
 

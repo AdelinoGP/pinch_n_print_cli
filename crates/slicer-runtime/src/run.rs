@@ -38,9 +38,7 @@ use slicer_config::{
     ConfigIngestor, ConfigSchemaRegistry, ConfigScope, ExpansionContext, IngestionWarning,
     RegistryWarning, ScopedConfig,
 };
-use slicer_ir::{
-    ConfigKey, ConfigValue, MeshIR, ModifierKind, PaintSemantic, ResolvedConfig, StageId,
-};
+use slicer_ir::{ConfigKey, ConfigValue, MeshIR, ModifierKind, ResolvedConfig, StageId};
 use slicer_sdk::traits::LayerPlanningObject;
 
 /// Parse Orca-style 1-indexed support filament selections into the runtime's
@@ -250,16 +248,6 @@ fn typed_global_config(scoped: &ScopedConfig) -> std::collections::HashMap<Confi
 
 pub(crate) const RESOLVED_PAINT_PREFIX: &str = "\0resolved-paint:";
 const RESOLVED_TOOL_PREFIX: &str = "\0resolved-tool:";
-
-fn paint_semantic_name(semantic: &PaintSemantic) -> String {
-    match semantic {
-        PaintSemantic::Material => "material".to_owned(),
-        PaintSemantic::FuzzySkin => "fuzzy_skin".to_owned(),
-        PaintSemantic::SupportEnforcer => "support_enforcer".to_owned(),
-        PaintSemantic::SupportBlocker => "support_blocker".to_owned(),
-        PaintSemantic::Custom(name) => name.clone(),
-    }
-}
 
 fn ordered_subsets(values: &[String]) -> Vec<Vec<String>> {
     let mut subsets = vec![Vec::new()];
@@ -626,7 +614,7 @@ fn resolve_runtime_scopes(
         if let Some(paint_data) = &object.paint_data {
             for layer in &paint_data.layers {
                 if layer.facet_values.iter().any(Option::is_some) || !layer.strokes.is_empty() {
-                    paint_semantics.insert(paint_semantic_name(&layer.semantic));
+                    paint_semantics.insert(layer.semantic.key().to_owned());
                 }
             }
         }

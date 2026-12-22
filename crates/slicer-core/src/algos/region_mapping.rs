@@ -637,21 +637,6 @@ fn modifier_footprint_groups(
     groups
 }
 
-/// Serialize a `PaintSemantic` to its namespace key string for sort ordering.
-///
-/// Built-in variants serialize as `material`/`fuzzy_skin`/`support_enforcer`/
-/// `support_blocker`; `Custom(s)` serializes as the raw `s`.
-/// Inlined here to avoid a `slicer-scheduler` dep in `slicer-core`.
-fn paint_semantic_namespace_key(s: &PaintSemantic) -> String {
-    match s {
-        PaintSemantic::Material => "material".to_string(),
-        PaintSemantic::FuzzySkin => "fuzzy_skin".to_string(),
-        PaintSemantic::SupportEnforcer => "support_enforcer".to_string(),
-        PaintSemantic::SupportBlocker => "support_blocker".to_string(),
-        PaintSemantic::Custom(name) => name.clone(),
-    }
-}
-
 /// Canonical comparator for `PaintValue` per P93 requirements.md.
 ///
 /// Ordering: `Flag(false) < Flag(true) < ToolIndex(0) < ToolIndex(1) < … < Custom(s_lex)`.
@@ -721,7 +706,7 @@ fn scan_paint_data(
         let mut per_semantic: BTreeMap<String, BTreeSet<OrdPaintValue>> = BTreeMap::new();
 
         for layer in &paint_data.layers {
-            let semantic_name = paint_semantic_namespace_key(&layer.semantic);
+            let semantic_name = layer.semantic.key().to_owned();
             // Skip semantics that did not opt into region split.
             if !aggregated.contains_key(&semantic_name) {
                 continue;
@@ -748,7 +733,7 @@ fn scan_paint_data(
             // reset) and leaves them only in `strokes`, so the axis must
             // expand from both channels or the object loses its tool axis.
             for stroke in &layer.strokes {
-                let stroke_key = paint_semantic_namespace_key(&stroke.semantic);
+                let stroke_key = stroke.semantic.key().to_owned();
                 if !aggregated.contains_key(&stroke_key) {
                     continue;
                 }
@@ -1168,7 +1153,7 @@ pub fn execute_region_mapping_inner(
                 let mut paint_overrides: BTreeMap<PaintSemantic, ResolvedConfig> = BTreeMap::new();
                 let mut configured: Vec<(&PaintSemantic, String)> = paint_semantic_configs
                     .keys()
-                    .map(|sem| (sem, paint_semantic_namespace_key(sem)))
+                    .map(|sem| (sem, sem.key().to_owned()))
                     .collect();
                 configured.sort_by(|a, b| a.1.cmp(&b.1));
                 // One key per namespace spelling: the first in `BTreeMap` order,

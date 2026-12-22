@@ -93,3 +93,36 @@ fn unknown_semantic_warns_then_ignores() {
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains("UNKNOWN_SEMANTIC"));
 }
+
+#[test]
+fn present_builtin_semantics_emit_no_unknown_warnings() {
+    for (semantic, key) in [
+        (PaintSemantic::Material, "material"),
+        (PaintSemantic::FuzzySkin, "fuzzy_skin"),
+        (PaintSemantic::SupportEnforcer, "support_enforcer"),
+        (PaintSemantic::SupportBlocker, "support_blocker"),
+    ] {
+        let mut source: HashMap<String, ConfigValue> = HashMap::new();
+        source.insert("wall_loops".to_string(), config_value_int(2));
+        source.insert(
+            format!("paint_config:{key}:wall_loops"),
+            config_value_int(5),
+        );
+
+        let bounds = ConfigBoundsIndex::empty();
+        let scoped =
+            ingest_resolution_config(&source, &bounds).expect("typed ingestion should pass");
+        assert!(
+            scoped
+                .delta(&ConfigScope::PaintSemantic(key.to_owned()))
+                .is_some(),
+            "the {key} delta must exist before checking warnings"
+        );
+        let present = [semantic];
+        let warnings = unknown_paint_semantic_warnings(&scoped, &present);
+        assert!(
+            warnings.is_empty(),
+            "present built-in {key} must not emit an unknown-semantic warning: {warnings:?}"
+        );
+    }
+}

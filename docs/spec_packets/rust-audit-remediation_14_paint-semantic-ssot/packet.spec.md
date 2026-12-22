@@ -1,6 +1,6 @@
 ---
 packet: rust-audit-remediation_14_paint-semantic-ssot
-status: draft
+status: implemented
 ---
 
 # Canonical `PaintSemantic` key registry across host, runtime, scheduler, CLI and modules
@@ -157,3 +157,11 @@ Because the variant stays public, a hand-written `PaintSemantic::Custom("materia
 ## Open questions
 
 None.
+
+## Deviations
+
+Recorded during planner preflight sanity-check against the live tree (branch `pkt/14-paint-semantic-ssot`):
+
+1. **`implementation-plan.md` Step 3 — `region_mapping.rs` call-site count corrected from two to three.** The plan said "the two call sites use `semantic.key()`" for the private `paint_semantic_namespace_key` being deleted. The live tree has three call sites: the per-layer `facet_values` loop, the per-stroke `strokes` loop, and the `execute_region_mapping_inner` paint_overrides `configured` projection (the exact function AC-6 pins). A worker following "two" would have left the third site unmigrated. Fixed in the plan; no scope change — all three sites were always in scope via AC-6.
+2. **`implementation-plan.md` Step 3 — `mod.rs` "today" line pins re-based.** The three `compose_variants::semantic_name` call-site pins read 861/942/956; the live tree has them at 728/809/823 (the `paint.layers.retain` declared-axis filter, the parent axis-order projection, and the per-region `by_value` join — descriptions unchanged and verified against disk). Line pins are navigation hints per AGENTS.md §In-Tree Citation Style; re-based to reduce worker search friction. No scope change.
+3. **`crates/slicer-macros/src/lib.rs` layer-light error plumbing re-based onto packet 09.** The Design notes above describe the pre-packet-09 WIT-`ModuleError` path for `layer_light_helpers::__slicer_wit_semantic_to_ir` and `__slicer_segment_annotations_to_ir`. Packet 09 landed `__slicer_adapt_slice_regions` as `Result<_, ::slicer_sdk::error::ModuleError>` and pinned that signature in `crates/slicer-macros/tests/all_worlds_glue_tdd.rs`; this packet therefore returns `::slicer_sdk::error::ModuleError` from both layer-light converters: `__slicer_wit_semantic_to_ir` maps collisions through `::slicer_sdk::paint_wire::custom_semantic_error`, `__slicer_segment_annotations_to_ir` propagates that error with `?`, and each of the five existing `build_layer_*_glue` call sites wraps it with the world's `__slicer_error_out`. `prepass_seam_helpers::__slicer_paint_semantic_from_wit` keeps its direct `__slicer_error_out` mapping, and `preparation_input_glue::semantic` keeps `PreparationInputError::InvalidInput`; fatal code 14 and its message cross field-wise unchanged. AC-N6 and packet 09's guards remain green, and `docs/05_module_sdk.md` describes the landed behavior. No scope change.
