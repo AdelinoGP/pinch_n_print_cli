@@ -168,7 +168,57 @@ impl AabbTree {
         if !query_is_finite(point) {
             return None;
         }
-        self.closest_point_reference(point)
+        let root = self.root?;
+        let mut candidates: Vec<ClosestPointHit> = Vec::new();
+        let mut best: Option<f32> = None;
+        let mut stack = vec![root];
+        while let Some(index) = stack.pop() {
+            let node = &self.nodes[index as usize];
+            let lower_bound = squared_distance(point, clamp_to_bounds(point, &node.bounds));
+            // Prune only when the lower bound is strictly greater than the
+            // best distance so far: closest_hit_cmp breaks distance ties on
+            // point_cmp, so an equally-distant candidate in a pruned subtree
+            // could be the lexicographically smaller winner.
+            if best.is_some_and(|current| lower_bound > current) {
+                continue;
+            }
+            match node.kind {
+                BvhNodeKind::Branch { left, right } => {
+                    // Nearest-first descent: push the farther child first so
+                    // the nearer child is popped first (ties visit left).
+                    let left_bound = squared_distance(
+                        point,
+                        clamp_to_bounds(point, &self.nodes[left as usize].bounds),
+                    );
+                    let right_bound = squared_distance(
+                        point,
+                        clamp_to_bounds(point, &self.nodes[right as usize].bounds),
+                    );
+                    if left_bound <= right_bound {
+                        stack.push(right);
+                        stack.push(left);
+                    } else {
+                        stack.push(left);
+                        stack.push(right);
+                    }
+                }
+                BvhNodeKind::Leaf { start, len } => {
+                    let end = start as usize + len as usize;
+                    for triangle in &self.triangles[start as usize..end] {
+                        let closest = closest_point_on_triangle(point, triangle);
+                        let hit = ClosestPointHit {
+                            point: closest,
+                            squared_distance: squared_distance(point, closest),
+                        };
+                        if best.is_none_or(|current| hit.squared_distance < current) {
+                            best = Some(hit.squared_distance);
+                        }
+                        candidates.push(hit);
+                    }
+                }
+            }
+        }
+        candidates.into_iter().min_by(closest_hit_cmp)
     }
 
     /// Linear-scan reference for [`AabbTree::closest_point`], retained as the
@@ -634,6 +684,17 @@ fn squared_distance(left: Point3, right: Point3) -> f32 {
     squared_norm(delta)
 }
 
+/// The point of `bounds` nearest to `point`, component-wise. Used for the
+/// closest-point lower bound, computed through the same `squared_distance`
+/// as the candidate distances so an exactly-equidistant node compares equal.
+fn clamp_to_bounds(point: Point3, bounds: &BoundingBox3) -> Point3 {
+    Point3 {
+        x: point.x.clamp(bounds.min.x, bounds.max.x),
+        y: point.y.clamp(bounds.min.y, bounds.max.y),
+        z: point.z.clamp(bounds.min.z, bounds.max.z),
+    }
+}
+
 fn squared_norm(point: Point3) -> f32 {
     dot(point, point)
 }
@@ -686,7 +747,8 @@ fn scale(point: Point3, factor: f32) -> Point3 {
 #[cfg(test)]
 mod tests {
     use super::{
-        mesh_bounds, reset_triangles_examined, triangles_examined, AabbTree, BvhNodeKind, LEAF_MAX,
+        mesh_bounds, reset_triangles_examined, triangles_examined, AabbTree, BvhNodeKind,
+        ClosestPointHit, RayHit, LEAF_MAX,
     };
     use slicer_ir::{IndexedTriangleSet, Point3};
 
@@ -838,6 +900,117 @@ mod tests {
         let expected = mesh_bounds(&tree.triangles).expect("the grid has bounds");
         assert_eq!(tree.nodes[root as usize].bounds, expected);
         assert_eq!(tree.bounds(), Some(expected));
+    }
+
+    /// AC-N4: two triangles equidistant from the probe resolve to the
+    /// lexicographically smaller point through `closest_hit_cmp`'s `point_cmp`
+    /// tie-break, and coincident triangles at the same distance produce exactly
+    /// one deduped `RayHit`.
+    ///
+    /// The fixture mounts four coincident copies of triangle L and five of
+    /// triangle W (nine triangles, so the build branches into two leaves, one
+    /// per distinct triangle). The probe is exactly equidistant from both
+    /// distinct triangles (squared distance 35.0), and both leaves' lower
+    /// bounds equal 35.0 exactly, so the second leaf is reached only because
+    /// pruning is strict (`lower_bound > best`): a `>=` rule would prune the
+    /// winner's leaf and return L's lexicographically larger point. The
+    /// raycast arm fires one ray through L, whose four coincident copies
+    /// report the same hit and dedup collapses them to exactly one.
+    #[test]
+    fn closest_point_tie_break_and_dedup() {
+        let mesh = IndexedTriangleSet {
+            vertices: vec![
+                Point3 {
+                    x: 8.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                Point3 {
+                    x: 12.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                Point3 {
+                    x: 8.0,
+                    y: 4.0,
+                    z: 0.0,
+                },
+                Point3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 10.0,
+                },
+                Point3 {
+                    x: 2.0,
+                    y: 0.0,
+                    z: 10.0,
+                },
+                Point3 {
+                    x: 0.0,
+                    y: 2.0,
+                    z: 10.0,
+                },
+            ],
+            indices: vec![
+                0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, // four copies of L
+                3, 4, 5, 3, 4, 5, 3, 4, 5, 3, 4, 5, 3, 4, 5, // five copies of W
+            ],
+        };
+        let tree = AabbTree::new(mesh);
+
+        let probe = Point3 {
+            x: 5.0,
+            y: -1.0,
+            z: 5.0,
+        };
+        let expected = ClosestPointHit {
+            point: Point3 {
+                x: 2.0,
+                y: 0.0,
+                z: 10.0,
+            },
+            squared_distance: 35.0,
+        };
+        let accelerated = tree.closest_point(probe);
+        assert_eq!(
+            accelerated,
+            Some(expected),
+            "the equidistant pair must resolve to the lexicographically smaller point"
+        );
+        assert_eq!(
+            accelerated,
+            tree.closest_point_reference(probe),
+            "accelerated and reference closest_point must agree"
+        );
+
+        let origin = Point3 {
+            x: 9.0,
+            y: 1.0,
+            z: -5.0,
+        };
+        let dir = Point3 {
+            x: 0.0,
+            y: 0.0,
+            z: 1.0,
+        };
+        let hits = tree.raycast_all_hits(origin, dir);
+        assert_eq!(
+            hits,
+            vec![RayHit {
+                distance: 5.0,
+                point: Point3 {
+                    x: 9.0,
+                    y: 1.0,
+                    z: 0.0,
+                },
+            }],
+            "coincident triangles must dedup to exactly one hit: {hits:?}"
+        );
+        assert_eq!(
+            hits,
+            tree.raycast_all_hits_reference(origin, dir),
+            "accelerated and reference raycasts must agree"
+        );
     }
 
     #[test]
