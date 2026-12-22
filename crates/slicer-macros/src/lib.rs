@@ -1639,18 +1639,33 @@ fn build_preparation_glue(self_ty: &syn::Type, component: &str, preparation: boo
         #input_glue
         #projection_glue
 
-        static __SLICER_PREPARATION_CONFIGURED: ::std::sync::OnceLock<
-            Result<(), ::slicer_sdk::error::ModuleError>,
-        > = ::std::sync::OnceLock::new();
+        fn __slicer_preparation_configuration() -> ::std::sync::MutexGuard<
+            'static,
+            ::slicer_sdk::preparation::PreparationConfiguration,
+        > {
+            static __SLICER_PREPARATION_CONFIGURED: ::std::sync::OnceLock<
+                ::std::sync::Mutex<::slicer_sdk::preparation::PreparationConfiguration>,
+            > = ::std::sync::OnceLock::new();
+            __SLICER_PREPARATION_CONFIGURED
+                .get_or_init(|| {
+                    ::std::sync::Mutex::new(
+                        ::slicer_sdk::preparation::PreparationConfiguration::default(),
+                    )
+                })
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        }
 
         impl Guest for #component {
             fn configure_preparation(config: ConfigView) -> Result<(), ModuleError> {
                 #profile_install
-                __SLICER_PREPARATION_CONFIGURED.get_or_init(|| {
-                    let config = __slicer_adapt_config(&config);
-                    <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&config)
-                        .map(|_| ())
-                }).clone().map_err(__slicer_error_out)
+                __slicer_preparation_configuration()
+                    .configure(|| {
+                        let config = __slicer_adapt_config(&config);
+                        <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&config)
+                            .map(|_| ())
+                    })
+                    .map_err(__slicer_error_out)
             }
         }
 
@@ -1702,11 +1717,14 @@ fn build_preparation_glue(self_ty: &syn::Type, component: &str, preparation: boo
                 // Older pilot drivers do not call the private initialization
                 // export. They retain their empty-config behavior; production
                 // ingestion has already initialized this instance's hook.
-                __SLICER_PREPARATION_CONFIGURED.get_or_init(|| {
-                    <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(
-                        &::slicer_ir::ConfigView::default(),
-                    ).map(|_| ())
-                }).clone().map_err(__slicer_error_out)?;
+                __slicer_preparation_configuration()
+                    .defaulted(|| {
+                        <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(
+                            &::slicer_ir::ConfigView::default(),
+                        )
+                        .map(|_| ())
+                    })
+                    .map_err(__slicer_error_out)?;
                 let reader = ::std::sync::Arc::new(__slicer_preparation_input::Reader(input));
                 let fixture_reader = reader.clone();
                 let input = ::slicer_sdk::preparation::PrintPreparationInput::from_host_input_with_fixture(
