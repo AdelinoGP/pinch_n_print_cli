@@ -356,6 +356,10 @@ fn winding_number(p: Point2, poly: &ChunkedPoly) -> i64 {
 }
 
 #[cfg(test)]
+#[cfg(feature = "property_testing")]
+mod property_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use slicer_ir::Polygon;

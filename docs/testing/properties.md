@@ -5495,6 +5495,119 @@ region id does not match a minted entry. This checks the host clipping seam, not
 planner routing, aggregation ownership or whole-print support, and it is a PnP
 territory rule (DEV-165), not an OrcaSlicer parity claim.
 
+## H-SUPPORT-OVERLAP
+
+Registry record: `id = "H-SUPPORT-OVERLAP"`, `package = "slicer-wasm-host"`,
+`target_kind = "lib"`, `target_name = "slicer_wasm_host"`,
+`test_name = "support_overlap::property_tests::proptest_support_overlap_certificate_matches_clipper"`,
+`production_symbol = "slicer_wasm_host::support_overlap::PreparedOverlap::overlaps"`,
+`production_path = "crates/slicer-wasm-host/src/support_overlap.rs"`,
+`features = ["slicer-wasm-host/property_testing"]`, `requires_host_algos = true`,
+`requires_scad = false`, `generator_version = 1`,
+`charter = "docs/testing/properties.md#h-support-overlap"`.
+
+### Stable property ID
+
+`H-SUPPORT-OVERLAP` — the host support-overlap certificate and its exact Clipper2
+differential, including near-contact and adversarial integer geometry.
+
+### Owner
+
+Package `slicer-wasm-host`; lib target `slicer_wasm_host`; test
+`support_overlap::property_tests::proptest_support_overlap_certificate_matches_clipper`.
+Production surface: `PreparedOverlap::overlaps` and the private `certify_disjoint`
+(`crates/slicer-wasm-host/src/support_overlap.rs`). The property module is crate-internal
+and is declared with stacked `#[cfg(test)]` and
+`#[cfg(feature = "property_testing")]` attributes.
+
+### Contract
+
+For every generated operand pair, in both directions,
+`PreparedOverlap::overlaps` must equal the original `clipper_positive_overlap` result.
+Strictly separated bounding boxes may answer disjoint without Clipper2; otherwise the
+exact certificate may prove disjointness; every other pair must fall back to Clipper2.
+The certificate must never hide positive-area overlap, and any wrong prepared result,
+including a false overlap rejection, is a mismatch. Degenerate rings and coordinates outside
+`MAX_CERTIFIED_COORD` are explicit fallback cases, not assumed preconditions.
+
+### Domain
+
+Raw `i64` workspace units, never millimetres. Routine bounds are `max_rings = 2`,
+`max_vertices_per_ring = 8`, `max_abs_units = 65536`, and
+`max_near_contact_units = 3`; extended bounds are `4`, `16`, `262144`, and `3`.
+Each accepted case deterministically runs ten scenarios in both directions: separation
+greater than four units, exactly four units, a one-to-three-unit gap, exact touching,
+concentric fill, a hole-nested certificate, reversed winding, a vertex inside the other
+fill, a degenerate ring, and coordinates beyond the certificate domain. The last
+scenario ignores random X translation so every X coordinate is provably outside the
+certificate domain.
+
+### Strategy
+
+The generated case supplies translation, width, height, near gap, vertex count, ring
+count, and winding direction. `Scenario::ALL` supplies the ten geometric arrangements
+for every accepted case, so rare boundary and fallback paths do not depend on random
+frequency. There are no `prop_assume` rejections; the profile's zero rejection budgets
+are therefore intentional. Every case asserts that all ten scenario bits were executed
+and that bbox, certificate, and Clipper2 each decided at least one direction.
+
+### Oracle
+
+`clipper_positive_overlap` is the independent oracle: it calls the original
+`slicer_core::polygon_ops::intersection` Clipper2 path and measures positive intersection
+area. It does not call `certify_disjoint` or use the certificate's winding model. The
+subject is `PreparedOverlap::overlaps`; `decision_path` separately records whether the
+bounding box, certificate, or Clipper2 path decided each direction.
+
+### Tolerance
+
+`SUPPORT_OVERLAP_TOLERANCE = 0`: any positive-area intersection is overlap. The
+comparison is exact Boolean equality in both directions. Exactly touching operands have
+zero intersection area and must remain disjoint; no floating-point tolerance is added
+to the property assertion.
+
+### Shrinking
+
+Proptest shrinks the generated case fields under the selected profile's
+`max_shrink_iters` and `max_shrink_time_ms = 0`. Every shrink re-runs the complete
+deterministic ten-scenario suite and its per-case coverage guards, so a shrunk failure
+cannot discard the boundary condition that exposed it. Shrink completion is reported
+`null`/unknown by the harness; no minimality claim is made.
+
+### Execution
+
+Both tiers use `in_process`, chacha, `timeout_ms = 0`, and zero local/global/flat-map
+rejection budgets. Measured on Windows on 2026-12-22 with warm builds, seed 37, and a
+subprocess-local context derived from the registered profile: routine `cases = 64`,
+`max_default_size_range = 32`, `max_shrink_iters = 64`, libtest `0.08 s` (Cargo prep
+`0.76 s`); extended `cases = 256`, `max_default_size_range = 256`,
+`max_shrink_iters = 256`, libtest `0.31 s` (Cargo prep `0.82 s`). Routine coverage was
+`bbox=384`, `certificate=128`, `clipper=768`, `overlap=512`, `disjoint=768`,
+`scenarios=0x3ff`; extended coverage was `bbox=1536`, `certificate=512`,
+`clipper=3072`, `overlap=2048`, `disjoint=3072`, `scenarios=0x3ff`. These were direct
+lib-target pilots with retained contexts and logs under `target/packet19-evidence/`;
+the required registry-backed `cargo xtask test --summary --properties --property
+H-SUPPORT-OVERLAP --tier routine` acceptance run remains a parent gate after guest
+refresh, because this parallel lane must not rebuild the stale guest set.
+
+### Failure record
+
+Artifacts are under `target/property-testing/<run-token>/H-SUPPORT-OVERLAP/`; pilot
+contexts, logs, and the expected-failure mutation log are retained under
+`target/packet19-evidence/`. Root-cause regression destination is a named concrete
+`support_overlap::tests` case, never a seed. The mutation control temporarily forced
+`certify_disjoint` to return `true` for every pair, produced the expected
+`Concentric: prepared/Clipper2 mismatch: got false, want true` failure, was reverted,
+and was followed by a green rerun.
+
+### Acceptance
+
+Every accepted case executes all ten scenarios in both directions and agrees with
+Clipper2. Bbox, certificate, and Clipper2 paths, positive-overlap and disjoint outcomes,
+and the complete scenario mask are non-vacuous. The property checks the host overlap
+seam only; it makes no planner-feasibility, support-routing, or whole-print support
+claim.
+
 ## H-SUPPORT-ANALYSIS
 
 Registry record: `id = "H-SUPPORT-ANALYSIS"`, `package = "slicer-runtime"`,
