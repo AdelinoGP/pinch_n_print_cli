@@ -67,7 +67,7 @@ Non-negotiables, inherited from `AGENTS.md` and binding on every packet:
 | `A1` | Full read of `crates/*/src` (16 crates) | 66 claims re-validated: 56 CONFIRMED (incl. `BUG-01` upgraded on live-code recheck), 9 PARTIAL, 1 INTENTIONAL, 0 REFUTED |
 | `A2` | Cross-module spot audit | 16 claims re-validated: 9 CONFIRMED, 7 PARTIAL |
 | `V2` | Targeted `modules/core-modules` sweep during re-validation | 7 findings (`M-###`), re-verify at preflight |
-| `M1` | Exhaustive read of `modules/core-modules/**/src`, pass 1 | 25 findings (`MX-###`), self-validated; re-verify at preflight |
+| `M1` | Exhaustive read of `modules/core-modules/**/src`, pass 1 | 26 findings (`MX-###`), self-validated; re-verify at preflight |
 | `M2` | Remainder: tree-support-planner `organic/`, `wipe-tower`, part of `xtask` | 12 findings (`MR-001..012`), self-validated; re-verify at preflight |
 | `M3` | `xtask` remainder, read during parity triage | 6 findings (`MR-013..018`), self-validated; `MR-018` reclassified `INTENTIONAL` / `KEEP` on live-code audit |
 
@@ -236,7 +236,7 @@ serialize generation and implementation as stated, and `—` means none.
 | 14 | paint-semantic-ssot | Establish one canonical snake_case `PaintSemantic` key mapping across host, runtime, scheduler, CLI, and modules, fixing `BUG-14` and documenting `INV-03`. | INC-04/DUP-01, M-01, BUG-04, BUG-14, MX-005, INV-03 (doc) | #1, orca-gap 54 closed | generated | `docs/spec_packets/rust-audit-remediation_14_paint-semantic-ssot` |
 | 15 | host-and-sdk-state-machines | Replace bool/Option/string state clusters in host, runtime, SDK, and macro crates with typed enums or typestate. | SM-01..07, X-SM-01 | #11 | generated | `docs/spec_packets/rust-audit-remediation_15_host-and-sdk-state-machines` |
 | 16 | module-state-machines | Replace bool/Option state clusters in core WASM modules (`tree-support-planner`, `part-cooling`) with typed enums. | X-SM-02/M-07, MX-009 | #15 | generated | `docs/spec_packets/rust-audit-remediation_16_module-state-machines` |
-| 17 | helper-dedup | Collapse duplicated geometry, role, parameter, and support-pitch helpers onto single owners behind unchanged public APIs. | DUP-03..09, X-DUP-02, M-06, MX-014 | #16 | generated | `docs/spec_packets/rust-audit-remediation_17_helper-dedup` |
+| 17 | helper-dedup | Collapse duplicated geometry, role, parameter, support-pitch, and bridge-flow helpers onto single owners behind unchanged public APIs. | DUP-03..09, X-DUP-02, M-06, MX-014, MX-026 | #16,#5 | generated | `docs/spec_packets/rust-audit-remediation_17_helper-dedup` |
 | 18 | orca-gap-gated | Land the findings overlapping orca-gap packets 54 and 60 once both close. | BUG-02, BUG-06, BUG-13/SM-08, INV-08 | #1, orca-gap 54 and 60 closed | generated | `docs/spec_packets/rust-audit-remediation_18_orca-gap-gated` |
 | 19 | hygiene-and-pins | Retire dead/deprecated surface (incl. legacy `process()`), stale comments, ceremonial wrappers, and xtask nits; add `BUG-15` doc, `BUG-23` PBT, and `INC-02` pin. | LLM-01, LLM-03..05, LLM-07, LLM-08, LLM-10, MX-013, MX-018, MX-019, MR-011, X-INC-02, X-LLM-01, BUG-15 (doc), BUG-23 (pbt), INC-02 (pin) | #17 | generated | `docs/spec_packets/rust-audit-remediation_19_hygiene-and-pins` |
 
@@ -299,6 +299,12 @@ serialize generation and implementation as stated, and `—` means none.
   fixture updates wherever `!has_analysis_contacts` painted enforcers/blockers apply.
 - **#16:** Rebuild `tree-support-planner` and `part-cooling` guests and run
   `build-guests --check`.
+- **#17:** The approved Shape B amendment adds `MX-026` for the triplicated
+  bridge thread-base/emitted-bead derivation in gyroid-infill,
+  rectilinear-infill, and wave-overhangs. Packet 05's bridging FWD-05 remains
+  **ASSIGNED, NOT CLOSED** until packet 17 lands green; packet 05 is a
+  prerequisite alongside packet 16. The implementation lane does not add the
+  section-6 ledger row or close that FWD.
 - **#18:** Re-derive orca-gap 54/60 status at start. Prefer macro-generating
   `PartialEq`/`Hash` in `declare_resolved_config!` for `BUG-02`, and widen
   `H-CONFIG-INTERN` generators to mutate every declared field.
