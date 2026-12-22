@@ -120,11 +120,13 @@ Extended-tier wall times are now recorded per record from the full 30-record lan
 | `H-COORD` | 0.27 s | `H-RUNTIME-SELECTION` | 2.87 s | `H-MESH-SCAD` | 2.55 s |
 | `H-IDS` | 0.32 s | `H-RUNTIME-MODIFIERS` | 77.29 s | `H-RUNTIME-PARTITION` | 50.69 s |
 
-`H-MESH-BVH` (packet `rust-audit-remediation_13`) is not in the extended wall-time table above: its
-extended-tier measurement is pending the parent's registry lane run — the parallel implementation
-lane cannot execute `cargo xtask test --properties` without triggering the guest rebuild that the
-lane brief reserves for the parent. Its profile bounds are recorded in the profiles table above and
-its pilot row in the measurement table below.
+`H-MESH-BVH` (packet `rust-audit-remediation_13`) was added after the older 30-record
+extended table above, so its fresh parent registry-lane measurements are recorded in the routine and
+extended rows below rather than inserted into that historical table. Routine accepted **64/64** cases
+with zero rejects in **0.05 s** (`target/parent-gates-v2-phase1/property-hmesh-bvh-routine.log`);
+extended accepted **512/512** cases with zero rejects in **0.49 s**
+(`target/parent-gates-v2-phase1/property-hmesh-bvh-extended.log`). Both controller end events report
+`outcome=passed` and `completion_eligible=true`. Its profile bounds are recorded in the profiles table above.
 
 **Granularity limit, stated rather than implied.** Compile, generation and shrink are *not* separated
 per record and cannot be at this granularity: the harness reports one libtest wall time per record,
@@ -143,7 +145,8 @@ in any of these lanes.
 | `H-OFFSET-SMOOTH` | 16 | 16 | 0 | `null` | 0.02 s | `s3-harness-smooth.log` |
 | `H-MESH-SLICE` | 16 | 16 | 0 | `null` | 0.22 s | `s4-harness-slice.log` |
 | `H-MESH-QUERY` | 16 | 16 | 0 | `null` | 0.02 s | `s4-harness-query.log` |
-| `H-MESH-BVH` | 64 | pending (parent registry lane run) | pending | `null` | pending | parent lane run; the parallel implementation lane cannot execute `cargo xtask test --properties` because it rebuilds stale guests, which the lane brief reserves for the parent |
+| `H-MESH-BVH` (routine) | 64 | 64 | 0 | `null` | 0.05 s | `target/parent-gates-v2-phase1/property-hmesh-bvh-routine.log` |
+| `H-MESH-BVH` (extended) | 512 | 512 | 0 | `null` | 0.49 s | `target/parent-gates-v2-phase1/property-hmesh-bvh-extended.log` |
 | `H-HELPERS-SPLIT` | 64 | 64 | 0 | `null` | 0.04 s | `s5-helper-controls.log` (run) and the harness event in the step report |
 
 `shrink_completed` is `null` everywhere because Proptest 1.11 cannot report whether minimization
