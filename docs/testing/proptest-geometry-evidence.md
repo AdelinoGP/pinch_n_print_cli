@@ -72,6 +72,7 @@ and 256.
 | `H-OFFSET-SMOOTH` | 64 / 512 | abs 120000, side 40000, clip 5000 | abs 200000, side 80000, clip 8000 |
 | `H-MESH-SLICE` | 64 / 512 | extent 8 mm, translation 8 mm, planes 6 | extent 16, translation 16, planes 10 |
 | `H-MESH-QUERY` | 64 / 512 | extent 8 mm, translation 8 mm, queries 8 | extent 16, translation 16, queries 16 |
+| `H-MESH-BVH` | 64 / 512 | abs 8 mm, triangles 12, queries 8 | abs 16 mm, triangles 32, queries 16 |
 | `H-HELPERS-SPLIT` | 64 / 512 | components 4, faces 12, abs 8 mm | components 8, faces 24, abs 16 mm |
 
 The bound values are not free parameters: each property validates them against the minima its named
@@ -91,6 +92,7 @@ is 120000 rather than the 60000 used by the Boolean rows.
 | `H-OFFSET-SMOOTH` | `k = floor(chord/√2)` from an exact integer search; independently built chamfer ring | the SUT | obtuse branch only; tiny-ring deletion is one concrete case |
 | `H-MESH-SLICE` | dimension-derived section plus exact integer clearance sampling | a second slice call, Clipper | box section exact; prism section bounded by a derived envelope |
 | `H-MESH-QUERY` | coordinate sign/swap plus translation; dimension-derived bounds and ray intersections | matrix product, second tree query | unit-length rays only; no normalization promise |
+| `H-MESH-BVH` | retained linear reference scan (`raycast_all_hits_reference`, `closest_point_reference`) | the BVH traversal under test | shared per-triangle predicate; exact `==`, no envelope |
 | `H-HELPERS-SPLIT` | pairwise nested-loop adjacency plus union-find over oriented position triples | production's edge map and DFS | face partition only, never a vertex layout |
 
 ## Measurements
@@ -118,6 +120,14 @@ Extended-tier wall times are now recorded per record from the full 30-record lan
 | `H-COORD` | 0.27 s | `H-RUNTIME-SELECTION` | 2.87 s | `H-MESH-SCAD` | 2.55 s |
 | `H-IDS` | 0.32 s | `H-RUNTIME-MODIFIERS` | 77.29 s | `H-RUNTIME-PARTITION` | 50.69 s |
 
+`H-MESH-BVH` (packet `rust-audit-remediation_13`) was added after the older 30-record
+extended table above, so its fresh parent registry-lane measurements are recorded in the routine and
+extended rows below rather than inserted into that historical table. Routine accepted **64/64** cases
+with zero rejects in **0.05 s** (`target/parent-gates-v2-phase1/property-hmesh-bvh-routine.log`);
+extended accepted **512/512** cases with zero rejects in **0.49 s**
+(`target/parent-gates-v2-phase1/property-hmesh-bvh-extended.log`). Both controller end events report
+`outcome=passed` and `completion_eligible=true`. Its profile bounds are recorded in the profiles table above.
+
 **Granularity limit, stated rather than implied.** Compile, generation and shrink are *not* separated
 per record and cannot be at this granularity: the harness reports one libtest wall time per record,
 which includes the strategy construction and every case, and Proptest exposes no generation-versus-shrink
@@ -135,6 +145,8 @@ in any of these lanes.
 | `H-OFFSET-SMOOTH` | 16 | 16 | 0 | `null` | 0.02 s | `s3-harness-smooth.log` |
 | `H-MESH-SLICE` | 16 | 16 | 0 | `null` | 0.22 s | `s4-harness-slice.log` |
 | `H-MESH-QUERY` | 16 | 16 | 0 | `null` | 0.02 s | `s4-harness-query.log` |
+| `H-MESH-BVH` (routine) | 64 | 64 | 0 | `null` | 0.05 s | `target/parent-gates-v2-phase1/property-hmesh-bvh-routine.log` |
+| `H-MESH-BVH` (extended) | 512 | 512 | 0 | `null` | 0.49 s | `target/parent-gates-v2-phase1/property-hmesh-bvh-extended.log` |
 | `H-HELPERS-SPLIT` | 64 | 64 | 0 | `null` | 0.04 s | `s5-helper-controls.log` (run) and the harness event in the step report |
 
 `shrink_completed` is `null` everywhere because Proptest 1.11 cannot report whether minimization

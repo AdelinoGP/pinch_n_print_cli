@@ -3640,6 +3640,110 @@ Maps to AC-5 and AC-N1. The control must reject all three named mutants, explici
 identity witnesses must be separate assertions, and the inspected tree contains no non-test
 `AabbTree::new` caller, so this charter claims a library contract rather than pipeline wiring.
 
+## H-MESH-BVH
+
+Registry record: `id = "H-MESH-BVH"`, `package = "slicer-core"`, `target_kind = "test"`,
+`target_name = "property_geometry"`, `test_name = "proptest_bvh_matches_linear_reference"`,
+`production_symbol = "slicer_core::aabb_tree::AabbTree::raycast_all_hits"`,
+`production_path = "crates/slicer-core/src/aabb_tree.rs"`,
+`features = ["slicer-core/property_testing", "slicer-core/host-algos"]`,
+`requires_host_algos = true`, `requires_scad = false`, `generator_version = 1`,
+`charter = "docs/testing/properties.md#h-mesh-bvh"`.
+
+### Stable property ID
+
+`H-MESH-BVH` — the BVH traversal behind `AabbTree` against the retained linear reference:
+`raycast_all_hits`, `raycast_first_hit` and `closest_point` must return exactly the reference
+scan's results on random meshes, with `bounds` and `is_empty` pinned against the generator's own
+skip-set expectation.
+
+### Owner
+
+Package `slicer-core`; standalone target `property_geometry`, body
+`property_geometry_common::mesh_bvh::run_property` in
+`crates/slicer-core/tests/property_geometry_common/mesh_bvh.rs`. Production surfaces
+`slicer_core::aabb_tree::{AabbTree, RayHit, ClosestPointHit}` including the retained `#[doc(hidden)]`
+reference methods `raycast_all_hits_reference` / `closest_point_reference`. Controls:
+`geometry_controls_bvh_query_mutations`.
+
+### Contract
+
+`AabbTree::raycast_all_hits` returns hits sorted by distance then point with consecutive hits within
+`1e-5` deduplicated; `raycast_first_hit` returns the first after sort and dedup; `closest_point`
+returns the `closest_hit_cmp` minimum; `bounds` is the component-wise min/max over surviving
+triangles and `None` for an empty tree; `is_empty` reports no surviving triangles.
+Skip-invalid-triples is unchanged: out-of-range indices, trailing partial triples and non-finite
+vertices are skipped. Non-finite query components return an empty hit vector / `None` on both paths
+(ADR-0079's one deliberate behaviour change). `RayHit::distance` is the parametric `t`; the tree
+never normalizes, so no millimetre claim is made about distances.
+
+### Domain
+
+Profiles carry `max_abs_mm` 8/16, `max_triangles` 12/32 and `max_queries` 8/16 (routine/extended).
+Every generated coordinate lies on a half-millimetre lattice within `±max_abs_mm`, so all values are
+exactly representable in `f32`. `max_triangles` is floored at 9 so a generated mesh can force a
+multi-leaf tree (`LEAF_MAX = 8`).
+
+### Strategy
+
+One case pairs a generated `IndexedTriangleSet` with generated queries. The mesh draws a triangle
+count, a vertex pool on the lattice, and an index stream, then applies at most one drawn fault: an
+out-of-range index, a trailing partial triple, or a non-finite vertex (no fault is the common arm).
+Rays are drawn as `(origin, target)` lattice pairs with `dir = target − origin` — aimed rays that
+frequently hit, plus zero directions when the pair coincides — and probes are lattice points. The
+generator derives the expected surviving count and bounds itself, from the documented skip rules,
+never from the SUT.
+
+### Oracle
+
+The retained linear reference: `AabbTree::raycast_all_hits_reference` and
+`AabbTree::closest_point_reference`, the pre-acceleration scans kept as `#[doc(hidden)]` oracle
+methods (ADR-0079). Both paths evaluate the same per-triangle predicates over the same triangle
+values and order output with total comparators, so the comparison is exact `==`. `bounds` and
+`is_empty` are pinned against the generator's independent skip-set expectation. The checker
+additionally asserts the accelerated hit list satisfies the output contract on its own — ordered by
+`(distance, point)`, no consecutive duplicates under the `1e-5` same-hit rule — so a
+right-multiset-wrong-order traversal is rejected.
+
+### Tolerance
+
+None. The comparison is exact `PartialEq` on `Vec<RayHit>` and `Option<ClosestPointHit>` with no
+envelope, because both paths share the per-triangle predicates and the total ordering.
+Shared-predicate limit, stated rather than discovered: the property proves traversal and pruning
+equivalence, not the per-triangle predicate, which is shared with the reference by design;
+per-triangle coverage stays in `H-MESH-QUERY` and `crates/slicer-core/tests/aabb_tree_tdd.rs`.
+
+### Shrinking
+
+Triangle counts, vertex counts, lattice coordinates, index streams and query counts shrink within
+their ranges; every shrunk value stays admissible by construction (the lattice and the skip rules
+are total). The deterministic witnesses are fixed and cannot be shrunk away.
+
+### Execution
+
+Both tiers run `in_process`, chacha, `timeout_ms = 0`, zero rejection budgets, 64/512 cases. The
+measured pilot is recorded in `docs/testing/proptest-geometry-evidence.md` by the registry lane run
+that closes this packet; the parallel implementation lane cannot execute the lane itself because
+`cargo xtask test` rebuilds stale guests, which the lane brief reserves for the parent.
+
+### Failure record
+
+Deterministic control home: `geometry_controls_bvh_query_mutations`, which feeds the property's own
+checker five fabricated accelerated results — a dropped hit, an extra hit, a reordered pair, a
+distance perturbed by `1e-3`, and a `closest_point` answer picking the lexicographically larger of
+two equidistant candidates — each rejected with its own message, while the real `AabbTree` passes
+the same checker on the unit-cube fixture. Named witnesses: the empty tree, the unit cube (two
+deduped hits through the centre and a six-way equidistant closest-point tie), an equidistant pair,
+an out-of-range-index mesh, a NaN-vertex mesh, and a non-finite query.
+
+### Acceptance
+
+Maps to AC-3, AC-5 and AC-6 of `rust-audit-remediation_13_aabb-tree-bvh`. The lane must report 64
+accepted cases (routine) with a controller end event `outcome = "passed"` and neither
+`unregistered_property_test` nor `missing_property_execution`; the control must reject all five
+named mutants with distinct messages while the real SUT passes the same checker; the registry
+record and this charter must exist at the pinned id and anchor.
+
 ## H-HELPERS-SPLIT
 
 Registry record: `id = "H-HELPERS-SPLIT"`, `package = "slicer-helpers"`, `target_kind = "test"`,
