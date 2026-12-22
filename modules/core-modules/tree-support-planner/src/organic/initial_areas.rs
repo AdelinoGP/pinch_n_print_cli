@@ -171,6 +171,32 @@ impl RoofRecovery {
     }
 }
 
+/// How this element's influence area grew on the layer it was created for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PropagationOutcome {
+    /// Grew on a normal avoidance tier.
+    #[default]
+    Regular,
+    /// Grew only through the emergency thickened-area fallback (`no_error == false`).
+    Recovered,
+    /// Every propagation tier failed; no element grows below this one.
+    Lost,
+}
+
+impl PropagationOutcome {
+    /// True when every propagation tier failed on this element.
+    #[must_use]
+    pub fn is_lost(self) -> bool {
+        matches!(self, Self::Lost)
+    }
+
+    /// True when growth needed the emergency thickened-area fallback.
+    #[must_use]
+    pub fn is_recovered(self) -> bool {
+        matches!(self, Self::Recovered)
+    }
+}
+
 /// Per-node state carried top-down during area propagation and bottom-up during node placement.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SupportElementState {
@@ -210,10 +236,8 @@ pub struct SupportElementState {
     pub can_use_safe_radius: bool,
     /// True when ovalisation smoothing toward parent/child should be skipped.
     pub skip_ovalisation: bool,
-    /// True if emergency fallback recovery was needed while growing down.
-    pub lost: bool,
-    /// True if all propagation tiers failed on this element.
-    pub verylost: bool,
+    /// How this element's influence area grew on the layer it was created for.
+    pub propagation: PropagationOutcome,
     /// Marked for deletion during bottom-up node placement.
     pub deleted: bool,
     /// General traversal marker used by node placement and branch extraction.

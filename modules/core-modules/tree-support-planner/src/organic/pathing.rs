@@ -18,8 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use slicer_ir::slice_ir::{ExPolygon, Point2};
 
 use super::initial_areas::{
-    safe_offset_inc, safe_union, AreaIncreaseSettings, MoveBounds, RoofRecovery, SupportElement,
-    SupportElementState,
+    safe_offset_inc, safe_union, AreaIncreaseSettings, MoveBounds, PropagationOutcome,
+    RoofRecovery, SupportElement, SupportElementState,
 };
 use super::settings::OrganicTreeSettings;
 use super::volumes::{AvoidanceType, TreeModelVolumes};
@@ -857,7 +857,7 @@ fn increase_areas_one_layer(
                     mergelayer,
                 );
                 if let Some(ref mut st) = res {
-                    st.lost = true;
+                    st.propagation = PropagationOutcome::Recovered;
                 }
                 res
             } else {
@@ -928,7 +928,7 @@ fn increase_areas_one_layer(
             let p_state = &mut layer_elements[parent_idx].state;
             p_state.result_on_layer = None;
             p_state.to_model_gracious = false;
-            p_state.verylost = true;
+            p_state.propagation = PropagationOutcome::Lost;
         }
     }
 }
@@ -1833,5 +1833,33 @@ mod tests {
         assert_eq!(recovery.depth(), None);
         assert_eq!(recovery.remaining(), 0);
         assert_eq!(recovery.tick(), RoofRecovery::Inactive);
+    }
+
+    /// AC-5 (X-SM-02): a merge resets the propagation outcome to `Regular`,
+    /// preserving the `..SupportElementState::default()` semantics.
+    #[test]
+    fn merge_resets_the_propagation_outcome_to_regular() {
+        let settings = test_settings();
+
+        let lost = SupportElementState {
+            propagation: PropagationOutcome::Lost,
+            ..SupportElementState::default()
+        };
+        let recovered = SupportElementState {
+            propagation: PropagationOutcome::Recovered,
+            ..SupportElementState::default()
+        };
+        let merged =
+            merge_support_element_states(&lost, &recovered, Point2 { x: 0, y: 0 }, 0, &settings);
+        assert_eq!(merged.propagation, PropagationOutcome::Regular);
+
+        let merged = merge_support_element_states(
+            &recovered,
+            &recovered,
+            Point2 { x: 0, y: 0 },
+            0,
+            &settings,
+        );
+        assert_eq!(merged.propagation, PropagationOutcome::Regular);
     }
 }

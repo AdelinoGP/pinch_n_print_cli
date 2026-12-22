@@ -1078,7 +1078,7 @@ pub fn organic_draw_branches(
                     let bottom_radius = first_state.element_radius(settings);
                     let layers_prop_max =
                         ((5 * bottom_radius) / settings.layer_height.max(1)).max(0) as usize;
-                    let layer_bottommost = if first_state.verylost {
+                    let layer_bottommost = if first_state.propagation.is_lost() {
                         0
                     } else {
                         layer_begin.saturating_sub(layers_prop_max)
