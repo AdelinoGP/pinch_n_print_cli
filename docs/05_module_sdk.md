@@ -623,6 +623,14 @@ once per layer per invocation (packet 58 invariant). `get_ordered_entities()`
 returns the previously-set ordering as `Vec<OrderedEntityView>` for diagnostic
 use.
 
+The builder serves two independent at-most-once channels — the entity-order
+proposal (`set_entity_order`) and the anchored-event proposal
+(`set_anchored_event_collection`) — each pairing a host-staged snapshot with at
+most one proposal per dispatch. A second proposal on either channel is rejected
+with an `Err` and leaves the earlier proposal intact; writing a snapshot
+(`set_ordered_entities`, `set_anchored_event_snapshot`) before or after a
+proposal never drops it.
+
 ### Host Service Wrappers
 
 Direct calls to host services are ergonomic:
@@ -1299,6 +1307,14 @@ The macro generates `T::__slicer_prepared_native_entry() -> NativePreparedStageE
 on non-WASM targets and `T::__SLICER_PREPARATION_SCHEMA: PreparationExportSchema`
 (`crates/slicer-macros/src/lib.rs`), while preserving ordinary reconstruction
 per Layer call.
+
+`prepare-print`'s implicit empty-configuration check is provisional: a driver
+that never calls `configure-preparation` gets the empty-config verdict recorded
+as an implicit default, and the first `configure-preparation` verdict is
+authoritative per instance, not per print — it replaces the provisional
+implicit verdict and is reused thereafter, so a verdict computed from one
+configuration is never served to a caller that supplied another
+(`slicer_sdk::preparation::PreparationConfiguration`, packet 15).
 
 Two real authoring fixtures are registered for guest discovery:
 
