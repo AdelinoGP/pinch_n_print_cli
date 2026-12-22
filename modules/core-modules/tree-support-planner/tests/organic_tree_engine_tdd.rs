@@ -746,7 +746,7 @@ fn draw_extrude_branch_slices_to_positive_ccw_area_and_flat_foot() {
     let layer_zs = vec![0.2_f32, 0.4, 0.6, 0.8, 1.0, 1.2];
     let center = Point2::from_mm(20.0, 20.0);
 
-    let mut move_bounds: MoveBounds = (0..6)
+    let move_bounds: MoveBounds = (0..6)
         .map(|l| {
             vec![SupportElement {
                 state: SupportElementState {
@@ -764,7 +764,7 @@ fn draw_extrude_branch_slices_to_positive_ccw_area_and_flat_foot() {
         })
         .collect();
 
-    let trees = extract_trees(&mut move_bounds);
+    let trees = extract_trees(&move_bounds);
     assert_eq!(trees.len(), 1);
     assert_eq!(trees[0].branches.len(), 1);
     let branch = &trees[0].branches[0];
