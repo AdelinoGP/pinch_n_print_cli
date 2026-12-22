@@ -51,6 +51,170 @@ fn paint_layer_view_uses_the_registry_key() {
         PaintSemantic::Custom("third_party_route".to_string()),
     ));
     assert_eq!(view.semantic, "third_party_route");
+
+    assert_preparation_transport_uses_registry_key();
+}
+
+fn assert_preparation_transport_uses_registry_key() {
+    use preparation_visual_guest::PreparationVisualGuest;
+    use slicer_ir::{
+        ConfigView, FacetPaintData, GlobalLayer, IndexedTriangleSet, LayerPlanIR, MeshIR,
+        ObjectMesh, PaintLayer, PaintSemantic, PaintStroke, PaintValue, Point3, RegionMapIR,
+        RegionPlan, ResolvedConfig, SliceIR, SlicedRegion,
+    };
+    use slicer_schema::preparation::PreparationDeclaration;
+    use slicer_wasm_host::preparation::{
+        freeze_native, CommittedPreparationInputs, NativePreparationArtifact, PreparationInputData,
+        PreparationSelectionContext, PreparedOwnerStore,
+    };
+    use std::sync::Arc;
+
+    const MODULE: &str = "test.preparation-visual";
+    const STAGE: &str = "Layer::PathOptimization";
+
+    let declaration = PreparationDeclaration::new(
+        "slicer:layer-preparation/prepare@1.0.0",
+        vec![
+            "layer_plan".into(),
+            "slices".into(),
+            "region_map".into(),
+            "mesh".into(),
+            "selected_targets".into(),
+        ],
+        vec!["probe_xy".into()],
+    );
+    let binding = freeze_native(
+        MODULE.into(),
+        Some(declaration),
+        NativePreparationArtifact::Prepared {
+            entry: PreparationVisualGuest::__slicer_prepared_native_entry(),
+            schema: PreparationVisualGuest::__SLICER_PREPARATION_SCHEMA,
+        },
+    )
+    .expect("freeze the native preparation fixture");
+    let store = PreparedOwnerStore::new();
+    let owner = store
+        .create_owner(&binding)
+        .expect("create preparation owner");
+
+    let point = |x, y, z| Point3 { x, y, z };
+    let triangle = [
+        point(0.0, 0.0, 0.2),
+        point(1.0, 0.0, 0.2),
+        point(0.0, 1.0, 0.2),
+    ];
+    let cases = [
+        (PaintSemantic::Material, "material"),
+        (PaintSemantic::FuzzySkin, "fuzzy_skin"),
+        (PaintSemantic::SupportEnforcer, "support_enforcer"),
+        (PaintSemantic::SupportBlocker, "support_blocker"),
+        (
+            PaintSemantic::Custom("third_party_route".to_string()),
+            "third_party_route",
+        ),
+    ];
+    let paint_layers = cases
+        .iter()
+        .map(|(semantic, _)| PaintLayer {
+            semantic: semantic.clone(),
+            facet_values: vec![Some(PaintValue::Flag(true))],
+            strokes: vec![PaintStroke {
+                triangles: vec![triangle],
+                semantic: semantic.clone(),
+                value: PaintValue::Flag(true),
+            }],
+        })
+        .collect();
+    let object = ObjectMesh {
+        id: "probe-object".into(),
+        mesh: IndexedTriangleSet {
+            vertices: triangle.to_vec(),
+            indices: vec![0, 1, 2],
+        },
+        paint_data: Some(FacetPaintData {
+            layers: paint_layers,
+        }),
+        ..Default::default()
+    };
+
+    let region = SlicedRegion {
+        object_id: "probe-object".into(),
+        region_id: 7,
+        effective_layer_height: 0.2,
+        ..Default::default()
+    };
+    let mut region_map = RegionMapIR::default();
+    let config = region_map.intern_config(ResolvedConfig::default());
+    let key = slicer_wasm_host::selection::region_map_key_for_sliced_region(0, &region);
+    region_map.entries.insert(
+        key,
+        RegionPlan {
+            config,
+            ..Default::default()
+        },
+    );
+    let committed = CommittedPreparationInputs::new(
+        Arc::new(MeshIR {
+            objects: vec![object],
+            ..Default::default()
+        }),
+        Arc::new(LayerPlanIR {
+            global_layers: vec![GlobalLayer {
+                index: 0,
+                z: 0.2,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        Arc::new(vec![SliceIR {
+            global_layer_index: 0,
+            z: 0.2,
+            regions: vec![region],
+            ..Default::default()
+        }]),
+        Arc::new(region_map),
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .expect("commit the literal preparation inputs");
+    let input = PreparationInputData::from_committed(
+        &owner,
+        Arc::new(committed),
+        PreparationSelectionContext::new(
+            STAGE.into(),
+            MODULE.into(),
+            vec!["path-optimizer".into()],
+            Default::default(),
+            Arc::new(ConfigView::from_map(Default::default())),
+        ),
+    )
+    .expect("bind the frozen native preparation input");
+    let reader = input
+        .typed_reader(&owner, &binding)
+        .expect("open the real preparation reader");
+    let objects = reader
+        .mesh_objects(0, u64::MAX)
+        .expect("read preparation mesh objects");
+
+    assert_eq!(objects.len(), 1);
+    assert_eq!(objects[0].paint_layers.len(), cases.len());
+    for (index, (_, expected)) in cases.iter().enumerate() {
+        let layer = &objects[0].paint_layers[index];
+        assert_eq!(
+            layer.semantic.as_str(),
+            *expected,
+            "preparation paint layer must carry the literal registry key"
+        );
+        assert_eq!(layer.strokes.len(), 1);
+        assert_eq!(
+            layer.strokes[0].semantic.as_str(),
+            *expected,
+            "preparation paint stroke must carry the literal registry key"
+        );
+    }
 }
 
 #[test]
