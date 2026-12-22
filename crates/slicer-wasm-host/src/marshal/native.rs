@@ -24,6 +24,7 @@ use slicer_sdk::traits::PaintRegionLayerView;
 use slicer_sdk::views::{PerimeterRegionView, SliceRegionView};
 
 use super::out::AuthoredColoringContext;
+use super::{bbox_overlaps, expolygons_bbox};
 use crate::binding::{
     CompiledModuleLive, FinalizationStageInput, LayerStageInput, PostpassStageInput,
     PrepassStageInput,
@@ -242,50 +243,6 @@ fn native_paint_value(
             }
         }
     }
-}
-
-/// Axis-aligned bounding box in slice-space units (1 unit = 100 nm). `None`
-/// when the polygon set is empty (e.g. an unsliced region).
-type Bbox = (i64, i64, i64, i64);
-
-/// Bounding box (min_x, min_y, max_x, max_y) over every contour/hole vertex
-/// across the given polygons. Returns `None` for an empty slice.
-///
-/// IR-side twin of the wasm leg's `expolygons_bbox`
-/// (`crates/slicer-wasm-host/src/marshal/in_.rs`); duplicated rather than
-/// shared because the wasm leg's copy is private to that module.
-fn expolygons_bbox(polys: &[slicer_ir::ExPolygon]) -> Option<Bbox> {
-    let mut acc: Option<Bbox> = None;
-    for poly in polys {
-        for pt in poly
-            .contour
-            .points
-            .iter()
-            .chain(poly.holes.iter().flat_map(|h| h.points.iter()))
-        {
-            acc = Some(match acc {
-                None => (pt.x, pt.y, pt.x, pt.y),
-                Some((min_x, min_y, max_x, max_y)) => (
-                    min_x.min(pt.x),
-                    min_y.min(pt.y),
-                    max_x.max(pt.x),
-                    max_y.max(pt.y),
-                ),
-            });
-        }
-    }
-    acc
-}
-
-/// Cheap AABB-overlap prefilter between a region's bounding box and a
-/// candidate overhang polygon. Mirrors the wasm leg's `bbox_overlaps`.
-fn bbox_overlaps(region_bbox: Bbox, poly: &slicer_ir::ExPolygon) -> bool {
-    let Some(poly_bbox) = expolygons_bbox(std::slice::from_ref(poly)) else {
-        return false;
-    };
-    let (r_min_x, r_min_y, r_max_x, r_max_y) = region_bbox;
-    let (p_min_x, p_min_y, p_max_x, p_max_y) = poly_bbox;
-    r_min_x <= p_max_x && p_min_x <= r_max_x && r_min_y <= p_max_y && p_min_y <= r_max_y
 }
 
 /// Populate the four `SurfaceClassificationIR`-derived fields on a native

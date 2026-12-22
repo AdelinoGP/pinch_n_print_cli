@@ -8,6 +8,8 @@
 
 use slicer_ir::{ExPolygon, PreparedRegionData, QuartileBand, SliceIR, SlicedRegion};
 
+use super::{bbox_overlaps, expolygons_bbox};
+
 /// Prepare derived data for regions in the same order as `regions`.
 #[must_use]
 pub fn prepare_regions(
@@ -136,38 +138,4 @@ pub fn prepare_perimeter_source_regions(
 ) -> Vec<PreparedRegionData> {
     let regions = super::perimeter_source_regions(slice);
     prepare_regions(&regions, surface_classification, slice.global_layer_index)
-}
-
-type Bbox = (i64, i64, i64, i64);
-
-fn expolygons_bbox(polygons: &[ExPolygon]) -> Option<Bbox> {
-    let mut bounds: Option<Bbox> = None;
-    for point in polygons.iter().flat_map(|polygon| {
-        polygon
-            .contour
-            .points
-            .iter()
-            .chain(polygon.holes.iter().flat_map(|hole| hole.points.iter()))
-    }) {
-        bounds = Some(match bounds {
-            None => (point.x, point.y, point.x, point.y),
-            Some((min_x, min_y, max_x, max_y)) => (
-                min_x.min(point.x),
-                min_y.min(point.y),
-                max_x.max(point.x),
-                max_y.max(point.y),
-            ),
-        });
-    }
-    bounds
-}
-
-fn bbox_overlaps(region: Bbox, polygon: &ExPolygon) -> bool {
-    let Some(candidate) = expolygons_bbox(std::slice::from_ref(polygon)) else {
-        return false;
-    };
-    region.0 <= candidate.2
-        && candidate.0 <= region.2
-        && region.1 <= candidate.3
-        && candidate.1 <= region.3
 }

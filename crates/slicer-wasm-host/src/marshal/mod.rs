@@ -9,6 +9,44 @@ pub mod out;
 pub mod prepared;
 pub(crate) mod transport;
 
+/// Axis-aligned bounding box in slice-space units (1 unit = 100 nm).
+pub(crate) type Bbox = (i64, i64, i64, i64);
+
+/// Bounding box (min_x, min_y, max_x, max_y) over every contour and hole
+/// vertex. Returns `None` for an empty polygon set.
+pub(crate) fn expolygons_bbox(polys: &[slicer_ir::ExPolygon]) -> Option<Bbox> {
+    let mut acc: Option<Bbox> = None;
+    for poly in polys {
+        for pt in poly
+            .contour
+            .points
+            .iter()
+            .chain(poly.holes.iter().flat_map(|hole| hole.points.iter()))
+        {
+            acc = Some(match acc {
+                None => (pt.x, pt.y, pt.x, pt.y),
+                Some((min_x, min_y, max_x, max_y)) => (
+                    min_x.min(pt.x),
+                    min_y.min(pt.y),
+                    max_x.max(pt.x),
+                    max_y.max(pt.y),
+                ),
+            });
+        }
+    }
+    acc
+}
+
+/// Cheap inclusive AABB-overlap prefilter; exact clipping remains at the call site.
+pub(crate) fn bbox_overlaps(region_bbox: Bbox, poly: &slicer_ir::ExPolygon) -> bool {
+    let Some(poly_bbox) = expolygons_bbox(std::slice::from_ref(poly)) else {
+        return false;
+    };
+    let (r_min_x, r_min_y, r_max_x, r_max_y) = region_bbox;
+    let (p_min_x, p_min_y, p_max_x, p_max_y) = poly_bbox;
+    r_min_x <= p_max_x && p_min_x <= r_max_x && r_min_y <= p_max_y && p_min_y <= r_max_y
+}
+
 pub use accumulators::{
     AnchoredEventsCollected, GcodeCommandCollected, GcodeOutputCollected, InfillOutputCollected,
     PerimeterOutputCollected, SlicePostprocessCollected, SupportOutputCollected,
@@ -186,7 +224,10 @@ pub fn convert_native_support_output_with_plan(
 
 #[cfg(test)]
 mod tests {
-    use super::{perimeter_source_projection_is_identity, perimeter_source_regions};
+    use super::{
+        bbox_overlaps, expolygons_bbox, perimeter_source_projection_is_identity,
+        perimeter_source_regions,
+    };
     use crate::marshal::prepared::{prepare_perimeter_source_regions, prepare_slice_regions};
     use slicer_ir::{ExPolygon, Point2, Polygon, SliceIR, SlicedRegion};
 
@@ -352,5 +393,31 @@ mod tests {
             !perimeter_source_projection_is_identity(&with_carrier),
             "a footprint carrier is dropped by the projection, so the lists differ"
         );
+    }
+
+    #[test]
+    fn shared_bbox_covers_holes_and_preserves_inclusive_overlap() {
+        let mut poly = rect(1.0, 2.0, 3.0, 4.0);
+        poly.holes.push(Polygon {
+            points: vec![Point2 { x: -5, y: 20_007 }, Point2 { x: 8, y: 20_009 }],
+        });
+        assert_eq!(expolygons_bbox(&[]), None);
+        assert_eq!(
+            expolygons_bbox(&[poly.clone()]),
+            Some((-5, 20_000, 30_000, 40_000))
+        );
+
+        let touching = rect(3.0, 4.0, 5.0, 6.0);
+        let disjoint = rect(4.0, 5.0, 6.0, 7.0);
+        let region = expolygons_bbox(&[rect(1.0, 2.0, 3.0, 4.0)]).expect("region bbox");
+        assert!(bbox_overlaps(region, &touching));
+        assert!(!bbox_overlaps(region, &disjoint));
+        assert!(!bbox_overlaps(
+            region,
+            &ExPolygon {
+                contour: Polygon { points: Vec::new() },
+                holes: Vec::new(),
+            }
+        ));
     }
 }
