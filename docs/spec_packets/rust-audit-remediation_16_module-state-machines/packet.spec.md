@@ -1,6 +1,6 @@
 ---
 packet: rust-audit-remediation_16_module-state-machines
-status: draft
+status: implemented
 ---
 
 # One typed state per protocol: three flag clusters in two guest modules become enums

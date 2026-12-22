@@ -535,12 +535,13 @@ pub fn organic_smooth_branches_avoid_collisions(
 }
 
 fn visit_recursive(
-    move_bounds: &mut MoveBounds,
+    move_bounds: &MoveBounds,
+    visited: &mut [Vec<bool>],
     layer_idx: usize,
     elem_idx: usize,
     out_tree: &mut Tree,
 ) {
-    move_bounds[layer_idx][elem_idx].state.marked = true;
+    visited[layer_idx][elem_idx] = true;
     let is_root = out_tree.branches.is_empty();
     let parents = move_bounds[layer_idx][elem_idx].parents.clone();
 
@@ -552,7 +553,7 @@ fn visit_recursive(
 
         let first_p_count = move_bounds[cur_layer][cur_idx].parents.len();
         if first_p_count < 2 {
-            move_bounds[cur_layer][cur_idx].state.marked = true;
+            visited[cur_layer][cur_idx] = true;
         }
         if first_p_count == 1 {
             loop {
@@ -565,7 +566,7 @@ fn visit_recursive(
                     next_branch = Some((cur_layer, cur_idx));
                     break;
                 }
-                move_bounds[cur_layer][cur_idx].state.marked = true;
+                visited[cur_layer][cur_idx] = true;
                 if p_count == 0 {
                     break;
                 }
@@ -580,29 +581,29 @@ fn visit_recursive(
             has_tip: next_branch.is_none(),
         });
         if let Some((b_layer, b_idx)) = next_branch {
-            visit_recursive(move_bounds, b_layer, b_idx, out_tree);
+            visit_recursive(move_bounds, visited, b_layer, b_idx, out_tree);
         }
     }
 }
 
 /// Extract connected DFS pre-order [`Tree`]s / [`Branch`] chains from resolved [`MoveBounds`].
-pub fn extract_trees(move_bounds: &mut MoveBounds) -> Vec<Tree> {
-    for layer in move_bounds.iter_mut() {
-        for el in layer.iter_mut() {
-            el.state.marked = false;
-        }
-    }
+///
+/// A read of the resolved tree: the DFS visit state lives in a local
+/// `visited` grid, never on the elements.
+pub fn extract_trees(move_bounds: &MoveBounds) -> Vec<Tree> {
+    let mut visited: Vec<Vec<bool>> = move_bounds
+        .iter()
+        .map(|layer| vec![false; layer.len()])
+        .collect();
     let mut trees = Vec::new();
     for layer_idx in 0..move_bounds.len().saturating_sub(1) {
         let len = move_bounds[layer_idx].len();
         for elem_idx in 0..len {
-            let unvisited_with_parent = {
-                let el = &move_bounds[layer_idx][elem_idx];
-                !el.state.marked && !el.parents.is_empty()
-            };
+            let unvisited_with_parent = !visited[layer_idx][elem_idx]
+                && !move_bounds[layer_idx][elem_idx].parents.is_empty();
             if unvisited_with_parent {
                 let mut tree = Tree::default();
-                visit_recursive(move_bounds, layer_idx, elem_idx, &mut tree);
+                visit_recursive(move_bounds, &mut visited, layer_idx, elem_idx, &mut tree);
                 if !tree.branches.is_empty() {
                     trees.push(tree);
                 }
@@ -897,21 +898,21 @@ pub fn recover_pending_branch_roofs(
 ) {
     for &(l_idx, e_idx) in branch_path.iter().rev() {
         let st = &move_bounds[l_idx][e_idx].state;
-        if !st.has_pending_roof_recovery() {
+        let Some(roof_depth) = st.roof_recovery.depth() else {
             break;
-        }
+        };
         if l_idx < layer_begin {
             continue;
         }
         let slice_idx = l_idx - layer_begin;
         if slice_idx >= slices.len()
             || slices[slice_idx].is_empty()
-            || st.roof_recovery_dtt > interface_placer.num_top_interface_layers
+            || roof_depth > interface_placer.num_top_interface_layers
         {
             continue;
         }
         let recovered = std::mem::take(&mut slices[slice_idx]);
-        interface_placer.add_roof(recovered, l_idx, st.roof_recovery_dtt);
+        interface_placer.add_roof(recovered, l_idx, roof_depth);
     }
 }
 
@@ -1078,7 +1079,7 @@ pub fn organic_draw_branches(
                     let bottom_radius = first_state.element_radius(settings);
                     let layers_prop_max =
                         ((5 * bottom_radius) / settings.layer_height.max(1)).max(0) as usize;
-                    let layer_bottommost = if first_state.verylost {
+                    let layer_bottommost = if first_state.propagation.is_lost() {
                         0
                     } else {
                         layer_begin.saturating_sub(layers_prop_max)

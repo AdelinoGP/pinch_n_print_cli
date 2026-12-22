@@ -20,11 +20,11 @@ use slicer_sdk::prepass_types::{
 };
 use tree_support_planner::organic::draw::{
     extract_trees, extrude_branch, organic_draw_branches, organic_smooth_branches_avoid_collisions,
-    region_needs_extra_wall, OrganicInterfaceParams,
+    recover_pending_branch_roofs, region_needs_extra_wall, OrganicInterfaceParams,
 };
 use tree_support_planner::organic::initial_areas::{
-    generate_initial_areas, InterfacePlacer, MoveBounds, SupportElement, SupportElementState,
-    BASE_CIRCLE_RADIUS_UNITS, BASE_CIRCLE_SEGMENTS,
+    generate_initial_areas, InterfacePlacer, MoveBounds, PlacementState, RoofRecovery,
+    SupportElement, SupportElementState, BASE_CIRCLE_RADIUS_UNITS, BASE_CIRCLE_SEGMENTS,
 };
 use tree_support_planner::organic::pathing::{create_layer_pathing, create_nodes_from_area};
 use tree_support_planner::organic::settings::{
@@ -746,7 +746,7 @@ fn draw_extrude_branch_slices_to_positive_ccw_area_and_flat_foot() {
     let layer_zs = vec![0.2_f32, 0.4, 0.6, 0.8, 1.0, 1.2];
     let center = Point2::from_mm(20.0, 20.0);
 
-    let mut move_bounds: MoveBounds = (0..6)
+    let move_bounds: MoveBounds = (0..6)
         .map(|l| {
             vec![SupportElement {
                 state: SupportElementState {
@@ -764,7 +764,7 @@ fn draw_extrude_branch_slices_to_positive_ccw_area_and_flat_foot() {
         })
         .collect();
 
-    let trees = extract_trees(&mut move_bounds);
+    let trees = extract_trees(&move_bounds);
     assert_eq!(trees.len(), 1);
     assert_eq!(trees[0].branches.len(), 1);
     let branch = &trees[0].branches[0];
@@ -793,6 +793,65 @@ fn draw_extrude_branch_slices_to_positive_ccw_area_and_flat_foot() {
             "layer {idx} area {area_mm2:.3} mm^2 drifted from expected {expected_area:.3} mm^2"
         );
     }
+}
+
+/// AC-6/AC-6b (X-SM-02): tree extraction is a read of the resolved tree and
+/// carries no scratch flag on the element. Both calls go through an immutable
+/// borrow and neither leaves any element out of `PlacementState::Unreached`.
+#[test]
+fn extract_trees_is_a_read_that_repeats() {
+    let center = Point2::from_mm(20.0, 20.0);
+
+    let move_bounds: MoveBounds = (0..6)
+        .map(|l| {
+            vec![SupportElement {
+                state: SupportElementState {
+                    layer_idx: l,
+                    distance_to_top: 5 - l,
+                    effective_radius_height: 5 - l,
+                    result_on_layer: Some(center),
+                    next_position: center,
+                    to_buildplate: true,
+                    ..SupportElementState::default()
+                },
+                parents: if l < 5 { vec![0] } else { Vec::new() },
+                ..SupportElement::default()
+            }]
+        })
+        .collect();
+
+    let first = extract_trees(&move_bounds);
+    for layer in &move_bounds {
+        for el in layer {
+            assert_eq!(
+                el.state.placement,
+                PlacementState::Unreached,
+                "extract_trees must not touch placement state"
+            );
+        }
+    }
+    let second = extract_trees(&move_bounds);
+    for layer in &move_bounds {
+        for el in layer {
+            assert_eq!(
+                el.state.placement,
+                PlacementState::Unreached,
+                "extract_trees must not touch placement state"
+            );
+        }
+    }
+
+    assert_eq!(first.len(), 1);
+    assert_eq!(second.len(), 1);
+    assert_eq!(first[0].branches.len(), 1);
+    assert_eq!(second[0].branches.len(), 1);
+    assert_eq!(first[0].branches[0].path, second[0].branches[0].path);
+    assert_eq!(
+        first[0].branches[0].has_root,
+        second[0].branches[0].has_root
+    );
+    assert_eq!(first[0].branches[0].has_tip, second[0].branches[0].has_tip);
+    assert!(first[0].branches[0].has_root && first[0].branches[0].has_tip);
 }
 
 #[test]
@@ -967,6 +1026,52 @@ fn draw_recovers_pending_roofs_and_projects_bottom_interfaces_without_off_by_one
         top_if_or_contact_layers.len() >= 2,
         "expected >= 2 top interface/contact layers, got {top_if_or_contact_layers:?}"
     );
+}
+
+/// AC-3 (M-07): `recover_pending_branch_roofs` moves a pending slice into the
+/// placer at its own depth and stops at the first element that is not pending.
+#[test]
+fn recover_pending_branch_roofs_stops_at_the_first_element_without_pending_recovery() {
+    let mut placer = InterfacePlacer::new(4, 2, 0, false);
+    let move_bounds: MoveBounds = (0..4)
+        .map(|l| {
+            vec![SupportElement {
+                state: SupportElementState {
+                    layer_idx: l,
+                    roof_recovery: if l == 3 {
+                        RoofRecovery::pending(2, 1)
+                    } else {
+                        RoofRecovery::Inactive
+                    },
+                    ..SupportElementState::default()
+                },
+                ..SupportElement::default()
+            }]
+        })
+        .collect();
+
+    let layer2_polygon = rect_expoly(1.0, 1.0, 2.0, 2.0);
+    let layer3_polygon = rect_expoly(3.0, 3.0, 4.0, 4.0);
+    let mut slices = vec![vec![layer2_polygon.clone()], vec![layer3_polygon.clone()]];
+
+    recover_pending_branch_roofs(&mut placer, &[(2, 0), (3, 0)], &move_bounds, 2, &mut slices);
+
+    // Layer 3 was pending: its slice moved into the placer at depth 1.
+    assert!(
+        slices[1].is_empty(),
+        "layer 3 slice must be taken: {slices:?}"
+    );
+    assert_eq!(placer.top_interfaces[3], vec![layer3_polygon]);
+    assert!(placer.top_contacts[3].is_empty());
+    assert!(placer.top_base_interfaces[3].is_empty());
+
+    // Layer 2 was Inactive: the walk broke there, leaving its slice untouched.
+    assert_eq!(
+        slices[0],
+        vec![layer2_polygon],
+        "layer 2 slice must stay: the walk broke at the first non-pending element"
+    );
+    assert!(placer.top_interfaces[2].is_empty());
 }
 
 #[test]

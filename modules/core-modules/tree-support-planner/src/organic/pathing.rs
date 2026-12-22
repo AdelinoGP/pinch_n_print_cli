@@ -18,8 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use slicer_ir::slice_ir::{ExPolygon, Point2};
 
 use super::initial_areas::{
-    safe_offset_inc, safe_union, AreaIncreaseSettings, MoveBounds, SupportElement,
-    SupportElementState,
+    safe_offset_inc, safe_union, AreaIncreaseSettings, MoveBounds, PlacementState,
+    PropagationOutcome, RoofRecovery, SupportElement, SupportElementState,
 };
 use super::settings::OrganicTreeSettings;
 use super::volumes::{AvoidanceType, TreeModelVolumes};
@@ -857,7 +857,7 @@ fn increase_areas_one_layer(
                     mergelayer,
                 );
                 if let Some(ref mut st) = res {
-                    st.lost = true;
+                    st.propagation = PropagationOutcome::Recovered;
                 }
                 res
             } else {
@@ -928,7 +928,7 @@ fn increase_areas_one_layer(
             let p_state = &mut layer_elements[parent_idx].state;
             p_state.result_on_layer = None;
             p_state.to_model_gracious = false;
-            p_state.verylost = true;
+            p_state.propagation = PropagationOutcome::Lost;
         }
     }
 }
@@ -983,12 +983,9 @@ fn merge_support_element_states(
         to_buildplate: first.to_buildplate && second.to_buildplate,
         to_model_gracious: first.to_model_gracious && second.to_model_gracious,
         last_area_increase,
+        roof_recovery: RoofRecovery::merge_of(first.roof_recovery, second.roof_recovery),
         ..SupportElementState::default()
     };
-    out.set_pending_roof_recovery(
-        first.missing_roof_layers.max(second.missing_roof_layers),
-        first.roof_recovery_dtt.max(second.roof_recovery_dtt),
-    );
     let foot_delta =
         settings.bp_radius_increase_per_layer - settings.branch_radius_increase_per_layer;
     if settings.bp_radius_increase_per_layer > 0.0 && foot_delta > 0.0 {
@@ -1490,13 +1487,13 @@ fn set_points_on_areas(elem: &SupportElement, layer_above: Option<&mut [SupportE
     };
     for &next_idx in &elem.parents {
         let next = &mut above[next_idx];
-        if next.state.deleted {
+        if next.state.placement.is_deleted() {
             continue;
         }
         if next.state.result_on_layer.is_none() {
             next.state.result_on_layer = Some(move_inside_if_outside(&next.influence_area, center));
         }
-        next.state.marked = true;
+        next.state.placement = PlacementState::Reached;
     }
 }
 
@@ -1549,7 +1546,7 @@ fn set_to_model_contact_to_model_gracious(
 
     for &(c_layer, c_idx) in &chain {
         if (c_layer, c_idx) != (succ_layer, succ_idx) {
-            move_bounds[c_layer][c_idx].state.deleted = true;
+            move_bounds[c_layer][c_idx].state.placement = PlacementState::Deleted;
         }
     }
     let next_pos = move_bounds[succ_layer][succ_idx].state.next_position;
@@ -1569,12 +1566,16 @@ pub fn remove_deleted_elements(move_bounds: &mut MoveBounds) {
         let mut orig_idx: Vec<usize> = Vec::new();
         let mut i = 0usize;
         while i < layer.len() {
-            if layer[i].state.deleted {
+            if layer[i].state.placement.is_deleted() {
                 if map_current.is_empty() {
                     map_current = (0..layer.len()).map(Some).collect();
                     orig_idx = (0..layer.len()).collect();
                 }
-                while i < layer.len() && layer.last().is_some_and(|back| back.state.deleted) {
+                while i < layer.len()
+                    && layer
+                        .last()
+                        .is_some_and(|back| back.state.placement.is_deleted())
+                {
                     layer.pop();
                     if let Some(oid) = orig_idx.pop() {
                         map_current[oid] = None;
@@ -1616,7 +1617,7 @@ pub fn create_nodes_from_area(
 
     if move_bounds.len() > 1 {
         for el in &mut move_bounds[1] {
-            el.state.marked = false;
+            el.state.placement.clear_reached();
         }
         let (layer0_slice, rest) = move_bounds.split_at_mut(1);
         let layer_above = &mut rest[0];
@@ -1641,12 +1642,16 @@ pub fn create_nodes_from_area(
     for layer_idx in 1..move_bounds.len() {
         if layer_idx + 1 < move_bounds.len() {
             for el in &mut move_bounds[layer_idx + 1] {
-                el.state.marked = false;
+                el.state.placement.clear_reached();
             }
         }
         let elem_count = move_bounds[layer_idx].len();
         for elem_idx in 0..elem_count {
-            if move_bounds[layer_idx][elem_idx].state.deleted {
+            if move_bounds[layer_idx][elem_idx]
+                .state
+                .placement
+                .is_deleted()
+            {
                 // Element already marked deleted when a lower gracious contact trimmed redundant tail.
                 continue;
             }
@@ -1659,7 +1664,7 @@ pub fn create_nodes_from_area(
                 let too_short_non_roof =
                     st.distance_to_top < settings.min_dtt_to_model && !st.supports_roof;
                 if st.to_buildplate || too_short_non_roof {
-                    move_bounds[layer_idx][elem_idx].state.deleted = true;
+                    move_bounds[layer_idx][elem_idx].state.placement = PlacementState::Deleted;
                 } else if st.to_model_gracious {
                     set_to_model_contact_to_model_gracious(
                         volumes,
@@ -1677,16 +1682,19 @@ pub fn create_nodes_from_area(
             {
                 let is_promoted = promoted_roots.contains(&(layer_idx, elem_idx));
                 let el = &mut move_bounds[layer_idx][elem_idx];
-                if !el.state.deleted
-                    && !el.state.marked
+                if el.state.placement == PlacementState::Unreached
                     && !is_promoted
                     && el.state.target_height == layer_idx
                 {
-                    el.state.deleted = true;
+                    el.state.placement = PlacementState::Deleted;
                 }
             }
 
-            if move_bounds[layer_idx][elem_idx].state.deleted {
+            if move_bounds[layer_idx][elem_idx]
+                .state
+                .placement
+                .is_deleted()
+            {
                 if layer_idx + 1 < move_bounds.len() {
                     let parents = move_bounds[layer_idx][elem_idx].parents.clone();
                     for p in parents {
@@ -1744,5 +1752,198 @@ mod tests {
         let b = SupportElementState::default();
         let merged = merge_support_element_states(&a, &b, Point2 { x: 0, y: 0 }, 0, &s);
         assert!(merged.elephant_foot_increases.is_finite());
+    }
+
+    fn test_settings() -> OrganicTreeSettings {
+        OrganicTreeSettings::new(OrganicMeshGroupSettings::new(
+            0.2,
+            0.4,
+            0.4,
+            0.4,
+            0.35,
+            0.2,
+            0.0,
+            0,
+            0,
+            0,
+            false,
+            0,
+            &OrganicConfig::default(),
+        ))
+    }
+
+    /// AC-1 (M-07): a pending roof recovery retires its depth together with its
+    /// last pending layer. Pre-fix the first case left `roof_recovery_dtt == 3`
+    /// beside `missing_roof_layers == 0` — a stale depth with no pending layer.
+    #[test]
+    fn propagate_down_retires_the_roof_depth_with_the_last_pending_layer() {
+        let mut state = SupportElementState {
+            roof_recovery: RoofRecovery::pending(1, 2),
+            ..SupportElementState::default()
+        };
+        state = state.propagate_down();
+        assert_eq!(state.roof_recovery, RoofRecovery::Inactive);
+        assert_eq!(state.roof_recovery.depth(), None);
+        assert_eq!(state.roof_recovery.remaining(), 0);
+
+        let mut state = SupportElementState {
+            roof_recovery: RoofRecovery::pending(2, 2),
+            ..SupportElementState::default()
+        };
+        state = state.propagate_down();
+        assert_eq!(state.roof_recovery.remaining(), 1);
+        assert_eq!(state.roof_recovery.depth(), Some(3));
+
+        let state = state.propagate_down();
+        assert_eq!(state.roof_recovery, RoofRecovery::Inactive);
+        let state = state.propagate_down();
+        assert_eq!(state.roof_recovery, RoofRecovery::Inactive);
+    }
+
+    /// AC-2 (M-07): a merge takes the depth of an armed element, never a
+    /// ticked-out one. Pre-fix the first pair yielded depth `3` (the stale
+    /// `max(3, 1)` of the independent-maximum merge).
+    #[test]
+    fn merge_pairs_a_live_roof_depth_and_drops_a_ticked_out_one() {
+        let settings = test_settings();
+
+        let ticked_out = SupportElementState {
+            roof_recovery: RoofRecovery::pending(1, 2),
+            ..SupportElementState::default()
+        }
+        .propagate_down();
+        assert_eq!(ticked_out.roof_recovery, RoofRecovery::Inactive);
+        let live = SupportElementState {
+            roof_recovery: RoofRecovery::pending(2, 1),
+            ..SupportElementState::default()
+        };
+        let merged =
+            merge_support_element_states(&ticked_out, &live, Point2 { x: 0, y: 0 }, 0, &settings);
+        assert_eq!(merged.roof_recovery.remaining(), 2);
+        assert_eq!(merged.roof_recovery.depth(), Some(1));
+
+        let a = SupportElementState {
+            roof_recovery: RoofRecovery::pending(1, 2),
+            ..SupportElementState::default()
+        };
+        let b = SupportElementState {
+            roof_recovery: RoofRecovery::pending(3, 4),
+            ..SupportElementState::default()
+        };
+        let merged = merge_support_element_states(&a, &b, Point2 { x: 0, y: 0 }, 0, &settings);
+        assert_eq!(merged.roof_recovery.remaining(), 3);
+        assert_eq!(merged.roof_recovery.depth(), Some(4));
+    }
+
+    /// AC-N2: an unarmed recovery arms nothing — `pending(0, 5)` is `Inactive`.
+    #[test]
+    fn zero_pending_layers_arm_nothing() {
+        let recovery = RoofRecovery::pending(0, 5);
+        assert_eq!(recovery, RoofRecovery::Inactive);
+        assert_eq!(recovery.depth(), None);
+        assert_eq!(recovery.remaining(), 0);
+        assert_eq!(recovery.tick(), RoofRecovery::Inactive);
+    }
+
+    /// AC-5 (X-SM-02): a merge resets the propagation outcome to `Regular`,
+    /// preserving the `..SupportElementState::default()` semantics.
+    #[test]
+    fn merge_resets_the_propagation_outcome_to_regular() {
+        let settings = test_settings();
+
+        let lost = SupportElementState {
+            propagation: PropagationOutcome::Lost,
+            ..SupportElementState::default()
+        };
+        let recovered = SupportElementState {
+            propagation: PropagationOutcome::Recovered,
+            ..SupportElementState::default()
+        };
+        let merged =
+            merge_support_element_states(&lost, &recovered, Point2 { x: 0, y: 0 }, 0, &settings);
+        assert_eq!(merged.propagation, PropagationOutcome::Regular);
+
+        let merged = merge_support_element_states(
+            &recovered,
+            &recovered,
+            Point2 { x: 0, y: 0 },
+            0,
+            &settings,
+        );
+        assert_eq!(merged.propagation, PropagationOutcome::Regular);
+    }
+
+    /// AC-4 (X-SM-02): placement reachability is one enum with a terminal
+    /// tombstone — `set_points_on_areas` marks `Reached` without resurrecting
+    /// a `Deleted` element, and `clear_reached` is a no-op on the tombstone.
+    #[test]
+    fn set_points_on_areas_marks_reached_without_resurrecting_a_tombstone() {
+        let center = Point2::from_mm(5.0, 5.0);
+        let elem = SupportElement {
+            state: SupportElementState {
+                result_on_layer: Some(center),
+                ..SupportElementState::default()
+            },
+            parents: vec![0, 1, 2],
+            ..SupportElement::default()
+        };
+
+        // One unit-square influence area around (5.0, 5.0) mm per parent, so
+        // `move_inside_if_outside` keeps the centre instead of projecting it.
+        let square = || ExPolygon {
+            contour: Polygon {
+                points: vec![
+                    Point2::from_mm(4.5, 4.5),
+                    Point2::from_mm(5.5, 4.5),
+                    Point2::from_mm(5.5, 5.5),
+                    Point2::from_mm(4.5, 5.5),
+                ],
+            },
+            holes: Vec::new(),
+        };
+
+        let mut layer_above: Vec<SupportElement> = vec![
+            SupportElement {
+                influence_area: vec![square()],
+                ..SupportElement::default()
+            },
+            SupportElement {
+                state: SupportElementState {
+                    placement: PlacementState::Deleted,
+                    ..SupportElementState::default()
+                },
+                influence_area: vec![square()],
+                ..SupportElement::default()
+            },
+            SupportElement {
+                state: SupportElementState {
+                    result_on_layer: Some(Point2::from_mm(1.0, 1.0)),
+                    ..SupportElementState::default()
+                },
+                influence_area: vec![square()],
+                ..SupportElement::default()
+            },
+        ];
+
+        set_points_on_areas(&elem, Some(&mut layer_above));
+
+        // Parent 0: Unreached -> Reached, centre recorded.
+        assert_eq!(layer_above[0].state.placement, PlacementState::Reached);
+        assert_eq!(layer_above[0].state.result_on_layer, Some(center));
+
+        // Parent 1: Deleted tombstone is skipped, stays Deleted, and
+        // `clear_reached` cannot resurrect it.
+        assert_eq!(layer_above[1].state.placement, PlacementState::Deleted);
+        assert_eq!(layer_above[1].state.result_on_layer, None);
+        layer_above[1].state.placement.clear_reached();
+        assert_eq!(layer_above[1].state.placement, PlacementState::Deleted);
+
+        // Parent 2: the is_none guard never overwrites a live centre, and the
+        // element still becomes Reached.
+        assert_eq!(layer_above[2].state.placement, PlacementState::Reached);
+        assert_eq!(
+            layer_above[2].state.result_on_layer,
+            Some(Point2::from_mm(1.0, 1.0))
+        );
     }
 }

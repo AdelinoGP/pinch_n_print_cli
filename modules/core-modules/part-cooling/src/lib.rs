@@ -29,6 +29,17 @@ fn required_percent_magnitude(config: &ConfigView, key: &str) -> Result<f32, Mod
     }
 }
 
+/// One layer's overhang fan-run state inside `PartCooling::run_finalization`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OverhangRun {
+    /// No overhang entity seen on this layer; the event decision is not computed.
+    Idle,
+    /// Inside a run; `fan_s` is this layer's cached whole-layer event decision.
+    Open { fan_s: u8 },
+    /// Between runs; `fan_s` is retained for a later run on the same layer.
+    Closed { fan_s: u8 },
+}
+
 /// Part cooling fan command generator.
 pub struct PartCooling {
     fan_max_speed: f32,
@@ -316,6 +327,68 @@ impl PartCooling {
         }
         self.percent_to_fan_s(base_percent)
     }
+
+    /// Walk one layer's entities emitting overhang fan bump/restore annotations.
+    ///
+    /// The six-arm match is the protocol: the state set is the variant set, and
+    /// a fourth meaning cannot be added without a compile error. The emitted
+    /// annotations are byte-identical to the previous `in_overhang` +
+    /// `cached_event_speed` locals: the bump anchor stays
+    /// `entity_idx.saturating_sub(1)`, the restore anchor stays
+    /// `entity_idx - 1`, and the restore stays a raw `M106 S{base_fan_s}`.
+    fn emit_overhang_fan_runs(
+        &self,
+        view: &LayerCollectionView,
+        layer_index: u32,
+        base_fan_s: u8,
+        output: &mut FinalizationOutputBuilder,
+    ) {
+        let entities = view.ordered_entities();
+        let mut run = OverhangRun::Idle;
+
+        for (entity_idx, entity) in entities.iter().enumerate() {
+            let is_overhang = Self::is_overhang_role(&entity.path.role);
+            match (run, is_overhang) {
+                (OverhangRun::Idle, false) => {}
+                (OverhangRun::Idle, true) => {
+                    let fan_s = self.cooling_decision_for_event(view);
+                    let anchor = (entity_idx.saturating_sub(1)) as u32;
+                    let _ = output.push_annotation(
+                        layer_index,
+                        LayerAnnotation {
+                            after_entity_index: anchor,
+                            kind: LayerAnnotationKind::Raw(format!("M106 S{fan_s}")),
+                        },
+                    );
+                    run = OverhangRun::Open { fan_s };
+                }
+                (OverhangRun::Open { .. }, true) => {}
+                (OverhangRun::Open { fan_s }, false) => {
+                    let anchor = (entity_idx - 1) as u32;
+                    let _ = output.push_annotation(
+                        layer_index,
+                        LayerAnnotation {
+                            after_entity_index: anchor,
+                            kind: LayerAnnotationKind::Raw(format!("M106 S{base_fan_s}")),
+                        },
+                    );
+                    run = OverhangRun::Closed { fan_s };
+                }
+                (OverhangRun::Closed { .. }, false) => {}
+                (OverhangRun::Closed { fan_s }, true) => {
+                    let anchor = (entity_idx.saturating_sub(1)) as u32;
+                    let _ = output.push_annotation(
+                        layer_index,
+                        LayerAnnotation {
+                            after_entity_index: anchor,
+                            kind: LayerAnnotationKind::Raw(format!("M106 S{fan_s}")),
+                        },
+                    );
+                    run = OverhangRun::Open { fan_s };
+                }
+            }
+        }
+    }
 }
 
 #[slicer_module]
@@ -351,43 +424,7 @@ impl FinalizationModule for PartCooling {
             let _ = output.push_fan_speed(layer_index, base_speed);
 
             if self.enable_overhang_bridge_fan {
-                let entities = view.ordered_entities();
-                let mut in_overhang = false;
-                let mut cached_event_speed: Option<u8> = None;
-
-                for (entity_idx, entity) in entities.iter().enumerate() {
-                    let is_overhang = Self::is_overhang_role(&entity.path.role);
-
-                    if is_overhang && !in_overhang {
-                        let event_speed = *cached_event_speed
-                            .get_or_insert_with(|| self.cooling_decision_for_event(view));
-                        // Overhang starts at this entity → bump fan before it.
-                        let anchor = if entity_idx > 0 {
-                            (entity_idx - 1) as u32
-                        } else {
-                            0
-                        };
-                        let _ = output.push_annotation(
-                            layer_index,
-                            LayerAnnotation {
-                                after_entity_index: anchor,
-                                kind: LayerAnnotationKind::Raw(format!("M106 S{}", event_speed)),
-                            },
-                        );
-                        in_overhang = true;
-                    } else if !is_overhang && in_overhang {
-                        // Overhang ended at the previous entity → restore.
-                        let anchor = (entity_idx - 1) as u32;
-                        let _ = output.push_annotation(
-                            layer_index,
-                            LayerAnnotation {
-                                after_entity_index: anchor,
-                                kind: LayerAnnotationKind::Raw(format!("M106 S{}", base_speed)),
-                            },
-                        );
-                        in_overhang = false;
-                    }
-                }
+                self.emit_overhang_fan_runs(view, layer_index, base_speed, output);
             }
         }
 
