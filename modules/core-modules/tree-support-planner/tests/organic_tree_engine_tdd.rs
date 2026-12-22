@@ -795,6 +795,54 @@ fn draw_extrude_branch_slices_to_positive_ccw_area_and_flat_foot() {
     }
 }
 
+/// AC-6 (X-SM-02): tree extraction is a read of the resolved tree and carries
+/// no scratch flag on the element. Both calls go through an immutable borrow
+/// and neither leaves `marked` set on any element.
+#[test]
+fn extract_trees_is_a_read_that_repeats() {
+    let center = Point2::from_mm(20.0, 20.0);
+
+    let move_bounds: MoveBounds = (0..6)
+        .map(|l| {
+            vec![SupportElement {
+                state: SupportElementState {
+                    layer_idx: l,
+                    distance_to_top: 5 - l,
+                    effective_radius_height: 5 - l,
+                    result_on_layer: Some(center),
+                    next_position: center,
+                    to_buildplate: true,
+                    ..SupportElementState::default()
+                },
+                parents: if l < 5 { vec![0] } else { Vec::new() },
+                ..SupportElement::default()
+            }]
+        })
+        .collect();
+
+    let first = extract_trees(&move_bounds);
+    for layer in &move_bounds {
+        for el in layer {
+            assert!(!el.state.marked, "extract_trees must not mark elements");
+        }
+    }
+    let second = extract_trees(&move_bounds);
+    for layer in &move_bounds {
+        for el in layer {
+            assert!(!el.state.marked, "extract_trees must not mark elements");
+        }
+    }
+
+    assert_eq!(first.len(), 1);
+    assert_eq!(second.len(), 1);
+    assert_eq!(first[0].branches.len(), 1);
+    assert_eq!(second[0].branches.len(), 1);
+    assert_eq!(first[0].branches[0].path, second[0].branches[0].path);
+    assert_eq!(first[0].branches[0].has_root, second[0].branches[0].has_root);
+    assert_eq!(first[0].branches[0].has_tip, second[0].branches[0].has_tip);
+    assert!(first[0].branches[0].has_root && first[0].branches[0].has_tip);
+}
+
 #[test]
 fn draw_collision_smoothing_pushes_away_from_both_lower_and_upper_layers() {
     let organic = OrganicConfig {
