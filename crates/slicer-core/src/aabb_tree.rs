@@ -9,7 +9,18 @@
 // This file is an LLM-generated Rust port of the original C++ implementation,
 // adapted for the Pinch 'n Print architecture.
 // -----------------------------------------------------------------------------
-//! Minimal TASK-014 mesh-query API scaffolding.
+//! Mesh-query acceleration structure: a bounding-volume hierarchy (BVH) over a
+//! triangle mesh.
+//!
+//! [`AabbTree::new`] builds a deterministic median-split BVH once over the
+//! mesh's surviving triangles; raycasts and closest-point queries then
+//! traverse it, pruning whole subtrees whose bounds the query cannot reach,
+//! for average-case logarithmic query cost instead of a linear scan. Results
+//! are exactly equal to the retained linear reference
+//! ([`AabbTree::raycast_all_hits_reference`],
+//! [`AabbTree::closest_point_reference`]) because both paths evaluate the same
+//! per-triangle predicates over the same triangle values and order their
+//! output with total comparators.
 
 use slicer_ir::{BoundingBox3, IndexedTriangleSet, Point3};
 
@@ -48,23 +59,31 @@ fn triangles_examined() -> usize {
 }
 
 /// Acceleration structure for mesh raycasts, bounds queries, and closest-point lookups.
+///
+/// The hierarchy is built once at construction and never mutated afterwards;
+/// queries only read it.
 #[derive(Debug, Clone)]
 pub struct AabbTree {
-    mesh: IndexedTriangleSet,
     triangles: Vec<Triangle>,
     bounds: Option<BoundingBox3>,
+    nodes: Vec<BvhNode>,
+    root: Option<u32>,
 }
 
 impl AabbTree {
-    /// Creates a query tree over the provided indexed triangle mesh.
+    /// Creates a query tree over the provided indexed triangle mesh, building
+    /// the bounding-volume hierarchy over the surviving triangles.
     pub fn new(mesh: IndexedTriangleSet) -> Self {
-        let triangles = build_triangles(&mesh);
+        let mut triangles = build_triangles(&mesh);
         let bounds = mesh_bounds(&triangles);
+        let mut nodes = Vec::new();
+        let root = build_bvh(&mut triangles, &mut nodes);
 
         Self {
-            mesh,
             triangles,
             bounds,
+            nodes,
+            root,
         }
     }
 
@@ -88,7 +107,35 @@ impl AabbTree {
         if !ray_query_is_finite(origin, dir) {
             return Vec::new();
         }
-        self.raycast_all_hits_reference(origin, dir)
+        let mut hits = Vec::new();
+        let Some(root) = self.root else {
+            return hits;
+        };
+        let mut stack = vec![root];
+        while let Some(index) = stack.pop() {
+            let node = &self.nodes[index as usize];
+            if !ray_intersects_bounds(origin, dir, &node.bounds) {
+                continue;
+            }
+            match node.kind {
+                BvhNodeKind::Branch { left, right } => {
+                    stack.push(left);
+                    stack.push(right);
+                }
+                BvhNodeKind::Leaf { start, len } => {
+                    let end = start as usize + len as usize;
+                    for triangle in &self.triangles[start as usize..end] {
+                        record_triangle_examined();
+                        if let Some(hit) = ray_triangle_intersection(origin, dir, triangle) {
+                            hits.push(hit);
+                        }
+                    }
+                }
+            }
+        }
+        hits.sort_by(ray_hit_cmp);
+        hits.dedup_by(|left, right| same_hit(*left, *right));
+        hits
     }
 
     /// Linear-scan reference for [`AabbTree::raycast_all_hits`], retained as
@@ -101,7 +148,6 @@ impl AabbTree {
         if !ray_query_is_finite(origin, dir) {
             return Vec::new();
         }
-        let _ = &self.mesh;
 
         let mut hits: Vec<RayHit> = self
             .triangles
@@ -135,7 +181,6 @@ impl AabbTree {
         if !query_is_finite(point) {
             return None;
         }
-        let _ = &self.mesh;
 
         self.triangles
             .iter()
@@ -173,6 +218,202 @@ struct Triangle {
     a: Point3,
     b: Point3,
     c: Point3,
+}
+
+/// Maximum triangles in one BVH leaf. A Pinch 'n Print constant, not a
+/// canonical one: the port's own contract, not the C++ file, is what the
+/// packet's criteria pin.
+const LEAF_MAX: usize = 8;
+
+/// One node of the flat bounding-volume hierarchy.
+#[derive(Debug, Clone, Copy)]
+struct BvhNode {
+    /// Component-wise bounds over every triangle beneath this node.
+    bounds: BoundingBox3,
+    /// Internal branch or leaf discriminant.
+    kind: BvhNodeKind,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum BvhNodeKind {
+    /// An internal node with two child indices into the node array.
+    Branch { left: u32, right: u32 },
+    /// A leaf holding `len` triangles at `start` in the permuted triangle array.
+    Leaf { start: u32, len: u32 },
+}
+
+/// Builds the hierarchy over `triangles`, permuting them into leaf order, and
+/// returns the root node index (`None` for an empty mesh).
+fn build_bvh(triangles: &mut Vec<Triangle>, nodes: &mut Vec<BvhNode>) -> Option<u32> {
+    if triangles.is_empty() {
+        return None;
+    }
+    let mut indexed: Vec<(Triangle, u32)> = std::mem::take(triangles)
+        .into_iter()
+        .enumerate()
+        .map(|(index, triangle)| (triangle, index as u32))
+        .collect();
+    let len = indexed.len();
+    let root = build_node(&mut indexed, nodes, 0, len);
+    *triangles = indexed.into_iter().map(|(triangle, _)| triangle).collect();
+    Some(root)
+}
+
+/// Recursively median-splits the range `start..start + len` of `indexed` on the
+/// widest centroid axis and appends the subtree's nodes to `nodes`, returning
+/// the subtree root's index. Deterministic by construction: the sort key is
+/// `total_cmp` on the `f64`-accumulated, `f32`-narrowed centroid coordinate,
+/// then `point_cmp` on the centroid, then the original triangle index, so the
+/// same mesh always produces identical node and triangle orders.
+fn build_node(
+    indexed: &mut [(Triangle, u32)],
+    nodes: &mut Vec<BvhNode>,
+    start: usize,
+    len: usize,
+) -> u32 {
+    let bounds = range_bounds(&indexed[start..start + len]);
+    if len <= LEAF_MAX {
+        let index = nodes.len() as u32;
+        nodes.push(BvhNode {
+            bounds,
+            kind: BvhNodeKind::Leaf {
+                start: start as u32,
+                len: len as u32,
+            },
+        });
+        return index;
+    }
+    let axis = widest_centroid_axis(&indexed[start..start + len]);
+    indexed[start..start + len].sort_by(|left, right| centroid_cmp(left, right, axis));
+    let mid = len / 2;
+    let left = build_node(indexed, nodes, start, mid);
+    let right = build_node(indexed, nodes, start + mid, len - mid);
+    let index = nodes.len() as u32;
+    nodes.push(BvhNode {
+        bounds,
+        kind: BvhNodeKind::Branch { left, right },
+    });
+    index
+}
+
+/// Component-wise bounds over a non-empty triangle range, folded in range
+/// order exactly like `mesh_bounds`, so the root bound is bit-identical to
+/// `mesh_bounds` over the permuted triangle array.
+fn range_bounds(range: &[(Triangle, u32)]) -> BoundingBox3 {
+    let mut points = range
+        .iter()
+        .flat_map(|(triangle, _)| [triangle.a, triangle.b, triangle.c]);
+    let first = points.next().expect("non-empty range");
+    let mut min = first;
+    let mut max = first;
+    for point in points {
+        min.x = min.x.min(point.x);
+        min.y = min.y.min(point.y);
+        min.z = min.z.min(point.z);
+        max.x = max.x.max(point.x);
+        max.y = max.y.max(point.y);
+        max.z = max.z.max(point.z);
+    }
+    BoundingBox3 { min, max }
+}
+
+/// The triangle centroid: the vertex sum accumulated in `f64` and narrowed to
+/// `f32`, so equal keys are exact-value ties resolved by the later tie-breaks.
+fn centroid(triangle: &Triangle) -> Point3 {
+    let narrow = |a: f32, b: f32, c: f32| {
+        ((f64::from(a) + f64::from(b) + f64::from(c)) / 3.0) as f32
+    };
+    Point3 {
+        x: narrow(triangle.a.x, triangle.b.x, triangle.c.x),
+        y: narrow(triangle.a.y, triangle.b.y, triangle.c.y),
+        z: narrow(triangle.a.z, triangle.b.z, triangle.c.z),
+    }
+}
+
+/// The widest axis of the centroid bounds, preferring `x`, then `y`, then `z`
+/// on ties so the choice is deterministic.
+fn widest_centroid_axis(range: &[(Triangle, u32)]) -> usize {
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for (triangle, _) in range {
+        let centroid = centroid(triangle);
+        for (axis, value) in [centroid.x, centroid.y, centroid.z].into_iter().enumerate() {
+            min[axis] = min[axis].min(value);
+            max[axis] = max[axis].max(value);
+        }
+    }
+    let mut widest = 0;
+    for axis in 1..3 {
+        if max[axis] - min[axis] > max[widest] - min[widest] {
+            widest = axis;
+        }
+    }
+    widest
+}
+
+/// The deterministic median-split sort key: the centroid coordinate on `axis`
+/// under `total_cmp`, then the full centroid under `point_cmp`, then the
+/// original triangle index.
+fn centroid_cmp(
+    left: &(Triangle, u32),
+    right: &(Triangle, u32),
+    axis: usize,
+) -> std::cmp::Ordering {
+    let left_centroid = centroid(&left.0);
+    let right_centroid = centroid(&right.0);
+    let axis_value = |centroid: Point3| match axis {
+        0 => centroid.x,
+        1 => centroid.y,
+        _ => centroid.z,
+    };
+    axis_value(left_centroid)
+        .total_cmp(&axis_value(right_centroid))
+        .then_with(|| point_cmp(left_centroid, right_centroid))
+        .then_with(|| left.1.cmp(&right.1))
+}
+
+/// Conservative ray-versus-AABB slab test: each bound is expanded by
+/// `RAY_EPSILON` and the comparisons are inclusive, so a ray grazing a node
+/// boundary still reaches the triangles inside that report a hit under
+/// `RAY_EPSILON`. A zero direction component is never divided out — it
+/// compares the origin against the expanded slab directly, because
+/// `1.0 / 0.0` is `inf` and `0.0 * inf` is `NaN`, which would flip a naive
+/// test. The ray is treated as the half-line `t >= -RAY_EPSILON` because the
+/// per-triangle predicate accepts distances down to `-RAY_EPSILON` (clamped to
+/// `0.0`).
+fn ray_intersects_bounds(origin: Point3, dir: Point3, bounds: &BoundingBox3) -> bool {
+    let mut t_min = f32::NEG_INFINITY;
+    let mut t_max = f32::INFINITY;
+    for (o, d, min, max) in [
+        (origin.x, dir.x, bounds.min.x, bounds.max.x),
+        (origin.y, dir.y, bounds.min.y, bounds.max.y),
+        (origin.z, dir.z, bounds.min.z, bounds.max.z),
+    ] {
+        let min = min - RAY_EPSILON;
+        let max = max + RAY_EPSILON;
+        if d == 0.0 {
+            if o < min || o > max {
+                return false;
+            }
+            continue;
+        }
+        let inv = 1.0 / d;
+        let t1 = (min - o) * inv;
+        let t2 = (max - o) * inv;
+        let (lo, hi) = if t1 <= t2 { (t1, t2) } else { (t2, t1) };
+        // `>` / `<` rather than `<=` / `>=`, so a NaN bound (from `0.0 * inf`)
+        // never prunes a node the reference could still hit.
+        if lo > t_min {
+            t_min = lo;
+        }
+        if hi < t_max {
+            t_max = hi;
+        }
+        if t_min > t_max {
+            return false;
+        }
+    }
+    t_max >= -RAY_EPSILON
 }
 
 fn build_triangles(mesh: &IndexedTriangleSet) -> Vec<Triangle> {
@@ -444,7 +685,9 @@ fn scale(point: Point3, factor: f32) -> Point3 {
 
 #[cfg(test)]
 mod tests {
-    use super::{reset_triangles_examined, triangles_examined, AabbTree};
+    use super::{
+        mesh_bounds, reset_triangles_examined, triangles_examined, AabbTree, BvhNodeKind, LEAF_MAX,
+    };
     use slicer_ir::{IndexedTriangleSet, Point3};
 
     /// A 32x16 quad grid on a half-millimetre lattice: 561 unique vertices and
@@ -478,7 +721,9 @@ mod tests {
     /// The prune-economy pin (packet 13, AC-2). The ray passes through the
     /// interior of exactly one grid cell, off the shared diagonal, so exactly
     /// one triangle reports a hit; a pruned traversal must examine far fewer
-    /// triangles than the 1,024 the linear scan examines.
+    /// triangles than the 1,024 the linear scan examines. The reference half is
+    /// the non-vacuity control: the same counter, reset before each call, must
+    /// record the reference scan examining all 1,024 triangles.
     #[test]
     fn raycast_examines_a_bounded_number_of_triangles() {
         let tree = AabbTree::new(grid_mesh());
@@ -495,7 +740,7 @@ mod tests {
 
         reset_triangles_examined();
         let hits = tree.raycast_all_hits(origin, dir);
-        let examined = triangles_examined();
+        let accelerated = triangles_examined();
 
         assert_eq!(
             hits.len(),
@@ -503,9 +748,96 @@ mod tests {
             "the ray must hit exactly one grid triangle: {hits:?}"
         );
         assert!(
-            examined < 64,
-            "raycast examined {examined} triangles; a pruned traversal must examine fewer than 64"
+            accelerated < 64,
+            "pruned raycast examined {accelerated} triangles; expected fewer than 64"
         );
+
+        reset_triangles_examined();
+        let reference_hits = tree.raycast_all_hits_reference(origin, dir);
+        let reference = triangles_examined();
+
+        assert_eq!(
+            reference_hits, hits,
+            "accelerated and reference hits must agree"
+        );
+        assert_eq!(
+            reference, 1024,
+            "the reference scan must examine all 1,024 triangles, examined {reference}"
+        );
+    }
+
+    /// Collects the triangle indices beneath `node` by walking its subtree.
+    fn subtree_triangles(tree: &AabbTree, node: u32) -> Vec<usize> {
+        let mut collected = Vec::new();
+        let mut stack = vec![node];
+        while let Some(index) = stack.pop() {
+            match tree.nodes[index as usize].kind {
+                BvhNodeKind::Branch { left, right } => {
+                    stack.push(left);
+                    stack.push(right);
+                }
+                BvhNodeKind::Leaf { start, len } => {
+                    collected.extend(start as usize..start as usize + len as usize);
+                }
+            }
+        }
+        collected
+    }
+
+    /// AC-1: the build partitions every triangle into exactly one leaf, no leaf
+    /// exceeds `LEAF_MAX`, every node's bounds contain each triangle beneath
+    /// it, and the root bound equals `mesh_bounds` over all surviving
+    /// triangles.
+    #[test]
+    fn bvh_structure_partitions_every_triangle() {
+        let tree = AabbTree::new(grid_mesh());
+        assert!(
+            tree.nodes.len() > 1,
+            "1,024 triangles must build more than one node, got {}",
+            tree.nodes.len()
+        );
+        let root = tree.root.expect("a non-empty mesh has a root node");
+
+        let mut covered = vec![0usize; tree.triangles.len()];
+        let mut leaves = 0usize;
+        for node in &tree.nodes {
+            if let BvhNodeKind::Leaf { start, len } = node.kind {
+                leaves += 1;
+                assert!(
+                    len as usize <= LEAF_MAX,
+                    "leaf at {start} holds {len} triangles, above LEAF_MAX={LEAF_MAX}"
+                );
+                for index in start..start + len {
+                    covered[index as usize] += 1;
+                }
+            }
+        }
+        assert!(leaves > 1, "expected a multi-leaf tree, got {leaves} leaf");
+        if let Some((index, &count)) = covered.iter().enumerate().find(|(_, &count)| count != 1) {
+            panic!("triangle {index} appears in {count} leaves, expected exactly one");
+        }
+
+        for (index, node) in tree.nodes.iter().enumerate() {
+            for triangle_index in subtree_triangles(&tree, index as u32) {
+                let triangle = &tree.triangles[triangle_index];
+                for vertex in [triangle.a, triangle.b, triangle.c] {
+                    assert!(
+                        vertex.x >= node.bounds.min.x
+                            && vertex.y >= node.bounds.min.y
+                            && vertex.z >= node.bounds.min.z
+                            && vertex.x <= node.bounds.max.x
+                            && vertex.y <= node.bounds.max.y
+                            && vertex.z <= node.bounds.max.z,
+                        "node {index} bounds {:?} do not contain vertex {vertex:?} of triangle {triangle_index}",
+                        node.bounds
+                    );
+                }
+            }
+        }
+
+        let expected = mesh_bounds(&tree.triangles).expect("the grid has bounds");
+        assert_eq!(tree.nodes[root as usize].bounds, expected);
+        assert_eq!(tree.bounds(), Some(expected));
     }
 
     #[test]
