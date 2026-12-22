@@ -652,21 +652,98 @@ fn estimated_support_geometry_bytes(ir: &SupportGeometryIR) -> u64 {
     total
 }
 
+/// The arena's prepared-region derivations as one state: the two projections
+/// and the sharing decision between them are variants, not field combinations.
+#[derive(Debug, Default)]
+enum PreparedRegions {
+    /// Nothing derived; the next `ensure_*` call derives on demand.
+    #[default]
+    None,
+    /// Ordinary projection only.
+    Ordinary(Vec<PreparedRegionData>),
+    /// One derivation serves both consumers
+    /// (`slicer_wasm_host::marshal::perimeter_source_projection_is_identity`).
+    ///
+    /// The two projections consume byte-identical inputs exactly when that
+    /// predicate holds (no footprint carrier, no modifier child), and
+    /// `prepare_regions` is pure, so the shared values are the values a second
+    /// derivation would produce.
+    Shared(Vec<PreparedRegionData>),
+    /// Perimeter-source projection only; the ordinary projection has not been
+    /// asked for.
+    PerimeterSourceOnly(Vec<PreparedRegionData>),
+    /// Two distinct projections.
+    Split {
+        ordinary: Vec<PreparedRegionData>,
+        perimeter_source: Vec<PreparedRegionData>,
+    },
+}
+
+impl PreparedRegions {
+    /// The ordinary projection, if derived.
+    fn ordinary(&self) -> Option<&[PreparedRegionData]> {
+        match self {
+            PreparedRegions::None | PreparedRegions::PerimeterSourceOnly(_) => None,
+            PreparedRegions::Ordinary(ordinary) | PreparedRegions::Shared(ordinary) => Some(ordinary),
+            PreparedRegions::Split { ordinary, .. } => Some(ordinary),
+        }
+    }
+
+    /// The perimeter-source projection, if derived or served by the shared one.
+    fn perimeter_source(&self) -> Option<&[PreparedRegionData]> {
+        match self {
+            PreparedRegions::None | PreparedRegions::Ordinary(_) => None,
+            PreparedRegions::Shared(shared) | PreparedRegions::PerimeterSourceOnly(shared) => {
+                Some(shared)
+            }
+            PreparedRegions::Split { perimeter_source, .. } => Some(perimeter_source),
+        }
+    }
+
+    /// Record an ordinary derivation, promoting `PerimeterSourceOnly` to
+    /// `Split`. Callers check `ordinary()` first, so an already-derived state
+    /// is restored untouched.
+    fn set_ordinary(&mut self, derived: Vec<PreparedRegionData>) {
+        *self = match std::mem::take(self) {
+            PreparedRegions::None => PreparedRegions::Ordinary(derived),
+            PreparedRegions::PerimeterSourceOnly(perimeter_source) => PreparedRegions::Split {
+                ordinary: derived,
+                perimeter_source,
+            },
+            other => other,
+        };
+    }
+
+    /// Record a perimeter-source derivation, promoting `Ordinary` to `Split`.
+    /// Callers check `perimeter_source()` first, so an already-derived or
+    /// shared state is restored untouched.
+    fn set_perimeter_source(&mut self, derived: Vec<PreparedRegionData>) {
+        *self = match std::mem::take(self) {
+            PreparedRegions::None => PreparedRegions::PerimeterSourceOnly(derived),
+            PreparedRegions::Ordinary(ordinary) => PreparedRegions::Split {
+                ordinary,
+                perimeter_source: derived,
+            },
+            other => other,
+        };
+    }
+
+    /// Mark the ordinary derivation as serving both consumers, promoting
+    /// `Ordinary` to `Shared`; any other variant is restored untouched, so no
+    /// arm is unreachable.
+    fn mark_shared(&mut self) {
+        *self = match std::mem::take(self) {
+            PreparedRegions::Ordinary(ordinary) => PreparedRegions::Shared(ordinary),
+            other => other,
+        };
+    }
+}
+
 /// Ephemeral per-layer intermediate IR ownership used during one layer worker run.
 #[derive(Debug, Default)]
 pub struct LayerArena {
     slice: Option<SliceIR>,
-    prepared_regions: Option<Vec<PreparedRegionData>>,
-    prepared_perimeter_source_regions: Option<Vec<PreparedRegionData>>,
-    /// Set when the perimeter-source projection coincides with the ordinary one
-    /// for the staged slice, so `prepared_regions` serves both consumers.
-    ///
-    /// The two projections consume byte-identical inputs exactly when
-    /// `slicer_wasm_host::marshal::perimeter_source_projection_is_identity` holds
-    /// (no footprint carrier, no modifier child), and `prepare_regions` is pure,
-    /// so the shared values are the values a second derivation would produce.
-    /// Cleared with the slots it describes.
-    prepared_regions_serve_perimeter_source: bool,
+    prepared_regions: PreparedRegions,
     perimeter: Option<PerimeterIR>,
     infill: Option<InfillIR>,
     support: Option<SupportIR>,
@@ -709,14 +786,12 @@ impl LayerArena {
         Ok(())
     }
 
-    /// Drop every prepared-region slot and the sharing decision that describes
-    /// them. The three sites that mutate or drop the staged slice call this so a
-    /// stale derivation (or a stale sharing decision) can never outlive its
-    /// input.
+    /// Drop every prepared-region derivation and the sharing decision that
+    /// describes them. The three sites that mutate or drop the staged slice
+    /// call this so a stale derivation (or a stale sharing decision) can never
+    /// outlive its input.
     fn clear_prepared_regions(&mut self) {
-        self.prepared_regions = None;
-        self.prepared_perimeter_source_regions = None;
-        self.prepared_regions_serve_perimeter_source = false;
+        self.prepared_regions = PreparedRegions::None;
     }
 
     /// Borrow the staged `SliceIR`, if present.
@@ -739,20 +814,21 @@ impl LayerArena {
         &mut self,
         surface_classification: Option<&SurfaceClassificationIR>,
     ) -> Option<&[PreparedRegionData]> {
-        if self.prepared_regions.is_none() {
+        if self.prepared_regions.ordinary().is_none() {
             let slice = self.slice.as_ref()?;
-            self.prepared_regions = Some(slicer_wasm_host::marshal::prepare_slice_regions(
+            let derived = slicer_wasm_host::marshal::prepare_slice_regions(
                 slice,
                 surface_classification,
-            ));
+            );
+            self.prepared_regions.set_ordinary(derived);
         }
-        self.prepared_regions.as_deref()
+        self.prepared_regions.ordinary()
     }
 
     /// Borrow prepared ordinary-region data without computing it.
     #[must_use]
     pub fn prepared_regions(&self) -> Option<&[PreparedRegionData]> {
-        self.prepared_regions.as_deref()
+        self.prepared_regions.ordinary()
     }
 
     /// Prepare and borrow derived data for reconstructed wall-owning regions.
@@ -771,37 +847,33 @@ impl LayerArena {
         &mut self,
         surface_classification: Option<&SurfaceClassificationIR>,
     ) -> Option<&[PreparedRegionData]> {
-        if self.prepared_regions_serve_perimeter_source {
-            return self.prepared_regions.as_deref();
+        if self.prepared_regions.perimeter_source().is_some() {
+            return self.prepared_regions.perimeter_source();
         }
-        if self.prepared_perimeter_source_regions.is_none() {
-            let slice = self.slice.as_ref()?;
-            if slicer_wasm_host::marshal::perimeter_source_projection_is_identity(slice) {
-                if self.prepared_regions.is_none() {
-                    self.prepared_regions = Some(slicer_wasm_host::marshal::prepare_slice_regions(
-                        slice,
-                        surface_classification,
-                    ));
-                }
-                self.prepared_regions_serve_perimeter_source = true;
-                return self.prepared_regions.as_deref();
-            }
-            self.prepared_perimeter_source_regions =
-                Some(slicer_wasm_host::marshal::prepare_perimeter_source_regions(
+        let slice = self.slice.as_ref()?;
+        if slicer_wasm_host::marshal::perimeter_source_projection_is_identity(slice) {
+            if self.prepared_regions.ordinary().is_none() {
+                let derived = slicer_wasm_host::marshal::prepare_slice_regions(
                     slice,
                     surface_classification,
-                ));
+                );
+                self.prepared_regions.set_ordinary(derived);
+            }
+            self.prepared_regions.mark_shared();
+            return self.prepared_regions.perimeter_source();
         }
-        self.prepared_perimeter_source_regions.as_deref()
+        let derived = slicer_wasm_host::marshal::prepare_perimeter_source_regions(
+            slice,
+            surface_classification,
+        );
+        self.prepared_regions.set_perimeter_source(derived);
+        self.prepared_regions.perimeter_source()
     }
 
     /// Borrow prepared perimeter-source data without computing it.
     #[must_use]
     pub fn prepared_perimeter_source_regions(&self) -> Option<&[PreparedRegionData]> {
-        if self.prepared_regions_serve_perimeter_source {
-            return self.prepared_regions.as_deref();
-        }
-        self.prepared_perimeter_source_regions.as_deref()
+        self.prepared_regions.perimeter_source()
     }
 
     /// Stage `PerimeterIR` in the arena.
