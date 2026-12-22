@@ -1181,6 +1181,48 @@ isolation = "in_process"
 timeout_ms = 0
 bounds = { max_extent_mm = 16, max_translation_mm = 16, max_queries = 16 }
 
+# Packet `rust-audit-remediation_13_aabb-tree-bvh`: the BVH traversal behind
+# `AabbTree` against the retained linear reference (ADR-0079).
+[[property]]
+id = "H-MESH-BVH"
+package = "slicer-core"
+target_kind = "test"
+target_name = "property_geometry"
+test_name = "proptest_bvh_matches_linear_reference"
+production_symbol = "slicer_core::aabb_tree::AabbTree::raycast_all_hits"
+production_path = "crates/slicer-core/src/aabb_tree.rs"
+features = ["slicer-core/property_testing", "slicer-core/host-algos"]
+requires_host_algos = true
+requires_scad = false
+generator_version = 1
+charter = "docs/testing/properties.md#h-mesh-bvh"
+
+[property.routine]
+cases = 64
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 32
+max_shrink_iters = 64
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_abs_mm = 8, max_triangles = 12, max_queries = 8 }
+
+[property.extended]
+cases = 512
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 128
+max_shrink_iters = 256
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_abs_mm = 16, max_triangles = 32, max_queries = 16 }
+
 [[property]]
 id = "H-HELPERS-SPLIT"
 package = "slicer-helpers"
