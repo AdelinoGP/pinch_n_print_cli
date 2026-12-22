@@ -16,6 +16,37 @@ use slicer_ir::{BoundingBox3, IndexedTriangleSet, Point3};
 const RAY_EPSILON: f32 = 1.0e-6;
 const HIT_DEDUP_EPSILON: f32 = 1.0e-5;
 
+#[cfg(test)]
+thread_local! {
+    /// Test-only visit counter: triangles examined by the current query path.
+    ///
+    /// Thread-local rather than a plain static so parallel libtest threads
+    /// cannot interfere (packet 13, D8).
+    static TRIANGLES_EXAMINED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Records one triangle examination for the test-only visit counter.
+///
+/// The body is compiled out outside `cfg(test)`, so production and guest
+/// builds carry no query instrumentation.
+#[inline(always)]
+fn record_triangle_examined() {
+    #[cfg(test)]
+    TRIANGLES_EXAMINED.with(|cell| cell.set(cell.get() + 1));
+}
+
+/// Zeroes the test-only visit counter before a measured query.
+#[cfg(test)]
+fn reset_triangles_examined() {
+    TRIANGLES_EXAMINED.with(|cell| cell.set(0));
+}
+
+/// Reads the test-only visit counter after a measured query.
+#[cfg(test)]
+fn triangles_examined() -> usize {
+    TRIANGLES_EXAMINED.with(|cell| cell.get())
+}
+
 /// Acceleration structure for mesh raycasts, bounds queries, and closest-point lookups.
 #[derive(Debug, Clone)]
 pub struct AabbTree {
@@ -59,7 +90,10 @@ impl AabbTree {
         let mut hits: Vec<RayHit> = self
             .triangles
             .iter()
-            .filter_map(|triangle| ray_triangle_intersection(origin, dir, triangle))
+            .filter_map(|triangle| {
+                record_triangle_examined();
+                ray_triangle_intersection(origin, dir, triangle)
+            })
             .collect();
 
         hits.sort_by(ray_hit_cmp);
@@ -363,8 +397,69 @@ fn scale(point: Point3, factor: f32) -> Point3 {
 
 #[cfg(test)]
 mod tests {
-    use super::AabbTree;
+    use super::{reset_triangles_examined, triangles_examined, AabbTree};
     use slicer_ir::{IndexedTriangleSet, Point3};
+
+    /// A 32x16 quad grid on a half-millimetre lattice: 561 unique vertices and
+    /// exactly 1,024 triangles (two per cell), all in the `z = 0` plane.
+    fn grid_mesh() -> IndexedTriangleSet {
+        const CELLS_X: usize = 32;
+        const CELLS_Y: usize = 16;
+        let mut vertices = Vec::with_capacity((CELLS_X + 1) * (CELLS_Y + 1));
+        for j in 0..=CELLS_Y {
+            for i in 0..=CELLS_X {
+                vertices.push(Point3 {
+                    x: i as f32 * 0.5,
+                    y: j as f32 * 0.5,
+                    z: 0.0,
+                });
+            }
+        }
+        let mut indices = Vec::with_capacity(CELLS_X * CELLS_Y * 6);
+        for j in 0..CELLS_Y {
+            for i in 0..CELLS_X {
+                let vertex = |di: usize, dj: usize| -> u32 {
+                    ((j + dj) * (CELLS_X + 1) + (i + di)) as u32
+                };
+                let (a, b, c, d) = (vertex(0, 0), vertex(1, 0), vertex(1, 1), vertex(0, 1));
+                indices.extend_from_slice(&[a, b, c, a, c, d]);
+            }
+        }
+        IndexedTriangleSet { vertices, indices }
+    }
+
+    /// The prune-economy pin (packet 13, AC-2). The ray passes through the
+    /// interior of exactly one grid cell, off the shared diagonal, so exactly
+    /// one triangle reports a hit; a pruned traversal must examine far fewer
+    /// triangles than the 1,024 the linear scan examines.
+    #[test]
+    fn raycast_examines_a_bounded_number_of_triangles() {
+        let tree = AabbTree::new(grid_mesh());
+        let origin = Point3 {
+            x: 4.125,
+            y: 2.375,
+            z: -1.0,
+        };
+        let dir = Point3 {
+            x: 0.0,
+            y: 0.0,
+            z: 1.0,
+        };
+
+        reset_triangles_examined();
+        let hits = tree.raycast_all_hits(origin, dir);
+        let examined = triangles_examined();
+
+        assert_eq!(
+            hits.len(),
+            1,
+            "the ray must hit exactly one grid triangle: {hits:?}"
+        );
+        assert!(
+            examined < 64,
+            "raycast examined {examined} triangles; a pruned traversal must examine fewer than 64"
+        );
+    }
 
     #[test]
     fn raycast_all_hits_deduplicates_coplanar_face_hits() {
