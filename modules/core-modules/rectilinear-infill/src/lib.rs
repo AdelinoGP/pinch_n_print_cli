@@ -24,8 +24,8 @@
 #![warn(unused_imports)]
 
 use slicer_core::flow::{
-    bridging_flow, canonical_bridging_flow, line_width_to_spacing, resolve_role_width,
-    RoleWidthContext,
+    bridge_flow_factor, canonical_bridging_flow, line_width_to_spacing, resolve_role_width,
+    BridgeFlowRequest, RoleWidthContext,
 };
 use slicer_ir::{
     ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point3WithWidth,
@@ -596,17 +596,14 @@ impl LayerModule for RectilinearInfill {
                 } else {
                     1.0
                 };
-                let thread_base_width = if region_width_context.bridge_line_width > 0.0 {
-                    bridge_width
-                } else {
-                    region_width_context.nozzle_diameter
-                };
-                let bridge_flow_factor = bridging_flow(
-                    bridge_flow_ratio,
-                    thick_bridges,
-                    thread_base_width,
-                    bridge_width,
-                    layer_height,
+                let bridge_flow_factor = bridge_flow_factor(
+                    &region_width_context,
+                    &BridgeFlowRequest {
+                        flow_ratio: bridge_flow_ratio,
+                        thick_bridges,
+                        first_layer: layer_index == 0,
+                        layer_height_mm: layer_height,
+                    },
                 );
                 for expoly in bridge {
                     let paths = scan_expolygon(

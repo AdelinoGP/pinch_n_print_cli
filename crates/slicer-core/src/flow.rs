@@ -271,3 +271,44 @@ pub fn resolve_role_width(
         context.line_width
     }
 }
+
+/// Bridge-flow inputs shared by the infill modules that emit a resolved bead.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BridgeFlowRequest {
+    /// Configured bridge flow ratio.
+    pub flow_ratio: f32,
+    /// Whether to use the round-thread bridge cross-section.
+    pub thick_bridges: bool,
+    /// Whether the emission is on the first layer.
+    pub first_layer: bool,
+    /// Layer height in millimetres.
+    pub layer_height_mm: f32,
+}
+
+/// Resolve the emitted bridge bead and round-thread base, then compute flow.
+///
+/// A positive bridge line width makes the resolved bridge bead the thread
+/// base. When that setting is unset, the nozzle is the thread base while the
+/// emitted bead still follows [`resolve_role_width`]'s first-layer and line-
+/// width fallback rules. The cross-section formula remains owned by
+/// [`bridging_flow`].
+pub fn bridge_flow_factor(context: &RoleWidthContext, request: &BridgeFlowRequest) -> f32 {
+    let emitted_bead = resolve_role_width(
+        ExtrusionRole::BridgeInfill,
+        request.first_layer,
+        true,
+        context,
+    );
+    let thread_base = if context.bridge_line_width > 0.0 {
+        emitted_bead
+    } else {
+        context.nozzle_diameter
+    };
+    bridging_flow(
+        request.flow_ratio,
+        request.thick_bridges,
+        thread_base,
+        emitted_bead,
+        request.layer_height_mm,
+    )
+}
