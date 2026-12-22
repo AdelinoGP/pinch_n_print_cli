@@ -12,8 +12,8 @@ use slicer_sdk::{
     },
 };
 use slicer_wasm_host::preparation::{
-    FrozenPreparationBinding, PreparationFailure, PreparationOwner, PreparationProjectionRequest,
-    PreparedOwnerStore,
+    FrozenPreparationBinding, PreparationFailure, PreparationOwner, PreparationPhase,
+    PreparationProjectionRequest, PreparedOwnerStore,
 };
 use std::{cell::RefCell, sync::Arc};
 
@@ -363,7 +363,7 @@ fn assert_live_foreign_sink_denied() {
             |_| {
                 // A has valid typed geometry plus four private bytes, but its
                 // call identity is still live until this validator completes.
-                assert_eq!(owner.metadata().phase(), "staging");
+                assert_eq!(owner.metadata().phase(), PreparationPhase::Staging);
                 assert_eq!(owner.metadata().staged_payload_bytes(), 4);
                 RETAINED_SINK.with(|slot| {
                     assert_eq!(slot.borrow().as_ref().unwrap().requested_views(), Ok(vec![VIEW.into()]));

@@ -30,12 +30,38 @@ thread_local! {
     static ACTIVE_PREPARATION_INVOCATION: RefCell<Option<ActivePreparationInvocation>> = const { RefCell::new(None) };
 }
 
+/// Lifecycle phase of one prepared-plan owner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PreparationPhase {
+    /// Created; a transaction may begin.
+    #[default]
+    Unready,
+    /// A transaction is staging pieces; nothing is published.
+    Staging,
+    /// The complete piece set is published and readable.
+    Ready,
+    /// Retained storage was cleared; old handles fail, captured lengths survive.
+    Disposed,
+}
+
+impl PreparationPhase {
+    /// The spelling the metadata snapshot has always carried: `"unready"`,
+    /// `"staging"`, `"ready"`, `"disposed"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PreparationPhase::Unready => "unready",
+            PreparationPhase::Staging => "staging",
+            PreparationPhase::Ready => "ready",
+            PreparationPhase::Disposed => "disposed",
+        }
+    }
+}
+
 /// Redacted accounting snapshot; pieces contain names and lengths only.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct PreparedPlanMetadata {
     module_id: String,
-    phase: &'static str,
-    ready: bool,
+    phase: PreparationPhase,
     pieces: Vec<(String, u64)>,
     retained_payload_bytes: u64,
     retained_name_bytes: u64,
@@ -48,18 +74,41 @@ pub struct PreparedPlanMetadata {
     prepare_invocations: u64,
 }
 
+impl fmt::Debug for PreparedPlanMetadata {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Redaction contract: the exact field list and spellings are pinned by
+        // contract tests, so `phase` prints through `as_str()` and `ready`
+        // through `ready()` to keep the text byte-identical.
+        f.debug_struct("PreparedPlanMetadata")
+            .field("module_id", &self.module_id)
+            .field("phase", &self.phase.as_str())
+            .field("ready", &self.ready())
+            .field("pieces", &self.pieces)
+            .field("retained_payload_bytes", &self.retained_payload_bytes)
+            .field("retained_name_bytes", &self.retained_name_bytes)
+            .field("staged_payload_bytes", &self.staged_payload_bytes)
+            .field("staged_name_bytes", &self.staged_name_bytes)
+            .field("put_calls", &self.put_calls)
+            .field("read_calls", &self.read_calls)
+            .field("requested_read_bytes", &self.requested_read_bytes)
+            .field("returned_read_bytes", &self.returned_read_bytes)
+            .field("prepare_invocations", &self.prepare_invocations)
+            .finish()
+    }
+}
+
 impl PreparedPlanMetadata {
     /// Return the owning module identity.
     pub fn module_id(&self) -> &str {
         &self.module_id
     }
     /// Return the current preparation phase.
-    pub fn phase(&self) -> &str {
+    pub fn phase(&self) -> PreparationPhase {
         self.phase
     }
     /// Report whether publication completed.
     pub fn ready(&self) -> bool {
-        self.ready
+        self.phase == PreparationPhase::Ready
     }
     /// Return published piece names and lengths.
     pub fn pieces(&self) -> &[(String, u64)] {
@@ -226,7 +275,7 @@ impl PreparationOwner {
         let store = self.originating_store()?;
         let mut state = lock(&store.state);
         let entry = check_owner(&mut state, self)?;
-        if lock(&entry.metadata).phase != "staging" {
+        if lock(&entry.metadata).phase != PreparationPhase::Staging {
             return Err(transport(Transport::NotReady));
         }
         Ok(StagedPreparation {
@@ -344,7 +393,7 @@ fn check_owner<'a>(
     if !Arc::ptr_eq(&entry.artifact_identity, &owner.artifact_identity) {
         return Err(PreparationFailure::InvalidOwner);
     }
-    if state.disposed || lock(&entry.metadata).phase == "disposed" {
+    if state.disposed || lock(&entry.metadata).phase == PreparationPhase::Disposed {
         return Err(PreparationFailure::Disposed);
     }
     Ok(entry)
@@ -398,8 +447,7 @@ impl PreparedOwnerStore {
         let next = add(id, 1).map_err(transport)?;
         let metadata = Arc::new(Mutex::new(PreparedPlanMetadata {
             module_id: binding.module_id().clone(),
-            phase: "unready",
-            ready: false,
+            phase: PreparationPhase::Unready,
             pieces: vec![],
             retained_payload_bytes: 0,
             retained_name_bytes: 0,
@@ -454,10 +502,10 @@ impl PreparedOwnerStore {
         let mut state = lock(&self.state);
         let entry = check_owner(&mut state, owner)?;
         let mut metadata = lock(&entry.metadata);
-        if metadata.phase != "unready" {
+        if metadata.phase != PreparationPhase::Unready {
             return Err(PreparationFailure::AlreadyStarted);
         }
-        metadata.phase = "staging";
+        metadata.phase = PreparationPhase::Staging;
         entry.writer_fault = None;
         entry.projection_failure = None;
         entry.call_identity = Some(
@@ -499,7 +547,7 @@ impl PreparedOwnerStore {
         self.verify(owner)?;
         let mut state = lock(&self.state);
         let entry = check_owner(&mut state, owner)?;
-        if !lock(&entry.metadata).ready {
+        if !lock(&entry.metadata).ready() {
             return Err(transport(Transport::NotReady));
         }
         Ok(PreparedPlanHandle {
@@ -515,10 +563,10 @@ impl PreparedOwnerStore {
             Err(TryLockError::Poisoned(error)) => error.into_inner(),
         };
         let entry = check_owner(&mut state, owner)?;
-        if lock(&entry.metadata).phase == "staging" || entry.active_reads != 0 {
+        if lock(&entry.metadata).phase == PreparationPhase::Staging || entry.active_reads != 0 {
             return Err(PreparationFailure::Busy);
         }
-        clear(entry, "disposed");
+        clear(entry, PreparationPhase::Disposed);
         Ok(())
     }
     /// Dispose all idle owners and the print authority.
@@ -531,12 +579,14 @@ impl PreparedOwnerStore {
         if state
             .owners
             .values()
-            .any(|entry| lock(&entry.metadata).phase == "staging" || entry.active_reads != 0)
+            .any(|entry| {
+                lock(&entry.metadata).phase == PreparationPhase::Staging || entry.active_reads != 0
+            })
         {
             return Err(PreparationFailure::Busy);
         }
         for entry in state.owners.values_mut() {
-            clear(entry, "disposed");
+            clear(entry, PreparationPhase::Disposed);
         }
         state.disposed = true;
         Ok(())
@@ -558,11 +608,11 @@ impl PreparedOwnerStore {
         }
     }
 }
-fn clear(entry: &mut OwnerState, phase: &'static str) {
+fn clear(entry: &mut OwnerState, phase: PreparationPhase) {
     entry.pieces.clear();
     entry.projection = None;
     entry.call_identity = None;
-    if phase == "disposed" {
+    if phase == PreparationPhase::Disposed {
         entry.projection_failure = None;
     }
     let mut diagnostics = lock(&entry.diagnostics);
@@ -570,7 +620,6 @@ fn clear(entry: &mut OwnerState, phase: &'static str) {
     diagnostics.retained_bytes = 0;
     let mut m = lock(&entry.metadata);
     m.phase = phase;
-    m.ready = false;
     m.pieces.clear();
     m.retained_payload_bytes = 0;
     m.retained_name_bytes = 0;
@@ -608,7 +657,7 @@ impl ProjectionWriter {
             .call_identity
             .as_ref()
             .is_some_and(|id| Arc::ptr_eq(id, &self.call_identity))
-            || lock(&entry.metadata).phase != "staging"
+            || lock(&entry.metadata).phase != PreparationPhase::Staging
         {
             return Err(ProjectionError::AccessDenied);
         }
@@ -906,8 +955,7 @@ impl PreparationTransaction {
         m.retained_name_bytes = m.staged_name_bytes;
         m.staged_payload_bytes = 0;
         m.staged_name_bytes = 0;
-        m.phase = "ready";
-        m.ready = true;
+        m.phase = PreparationPhase::Ready;
         self.completed = true;
         Ok(PreparedPlanHandle {
             owner: self.owner.clone(),
@@ -920,7 +968,7 @@ impl Drop for PreparationTransaction {
             if let Some(store) = self.owner.store.upgrade() {
                 let mut state = lock(&store);
                 if let Ok(entry) = check_owner(&mut state, &self.owner) {
-                    clear(entry, "unready");
+                    clear(entry, PreparationPhase::Unready);
                 }
             }
         }
@@ -941,7 +989,7 @@ impl PreparedPlanHandle {
         let mut state = lock(&store);
         let entry =
             check_owner(&mut state, &self.owner).map_err(|_| ProjectionError::AccessDenied)?;
-        if !lock(&entry.metadata).ready {
+        if !lock(&entry.metadata).ready() {
             return Err(ProjectionError::AccessDenied);
         }
         Ok(entry
@@ -958,7 +1006,7 @@ impl PreparedPlanHandle {
         let store = self.owner.store.upgrade().ok_or(Transport::AccessDenied)?;
         let mut state = lock(&store);
         let entry = check_owner(&mut state, &self.owner).map_err(|_| Transport::AccessDenied)?;
-        if !lock(&entry.metadata).ready {
+        if !lock(&entry.metadata).ready() {
             return Err(Transport::NotReady);
         }
         if name.is_empty() {
@@ -1046,7 +1094,7 @@ impl PreparedPieceHandle {
         let store = self.owner.store.upgrade().ok_or(Transport::AccessDenied)?;
         let mut state = lock(&store);
         let entry = check_owner(&mut state, &self.owner).map_err(|_| Transport::AccessDenied)?;
-        if !lock(&entry.metadata).ready {
+        if !lock(&entry.metadata).ready() {
             return Err(Transport::NotReady);
         }
         let piece = entry
@@ -1400,7 +1448,7 @@ mod tests {
             Err(PreparationFailure::Transport(Transport::NotReady))
         ));
         let m = owner.metadata();
-        assert_eq!(m.phase(), "unready");
+        assert_eq!(m.phase(), PreparationPhase::Unready);
         assert!(!m.ready());
         assert_eq!(m.pieces(), &[]);
         assert_eq!(m.retained_payload_bytes(), 0);
@@ -1661,7 +1709,7 @@ mod tests {
             assert_eq!(staged.piece_count(), 1);
             assert_eq!(staged.pieces(), &[("a".to_owned(), 2)]);
             assert_eq!(staged.declared_views(), &["view"]);
-            assert_eq!(staged.owner().metadata().phase(), "staging");
+            assert_eq!(staged.owner().metadata().phase(), PreparationPhase::Staging);
             assert!(matches!(
                 store.current(&owner),
                 Err(PreparationFailure::Transport(Transport::NotReady))
@@ -1680,7 +1728,7 @@ mod tests {
         let plan = transaction
             .finish(Ok(()), |staged| {
                 assert_eq!(staged.pieces(), &[("a".to_owned(), 2), ("b".to_owned(), 2)]);
-                assert_eq!(staged.owner().metadata().phase(), "staging");
+                assert_eq!(staged.owner().metadata().phase(), PreparationPhase::Staging);
                 assert!(!staged.owner().metadata().ready());
                 assert_eq!(staged.owner().metadata().retained_payload_bytes(), 0);
                 Ok(())
@@ -1709,7 +1757,7 @@ mod tests {
             .expect("empty begin")
             .finish(Ok(()), |staged| {
                 assert_eq!(staged.piece_count(), 0);
-                assert_eq!(staged.owner().metadata().phase(), "staging");
+                assert_eq!(staged.owner().metadata().phase(), PreparationPhase::Staging);
                 Ok(())
             })
             .expect("empty publish");
@@ -1803,7 +1851,7 @@ mod tests {
         assert_eq!(first.metadata().retained_payload_bytes(), 0);
         assert_eq!(first.metadata().retained_name_bytes(), 0);
         store.dispose().expect("dispose print");
-        assert_eq!(second.metadata().phase(), "disposed");
+        assert_eq!(second.metadata().phase(), PreparationPhase::Disposed);
         assert_eq!(second.metadata().retained_payload_bytes(), 0);
         assert_eq!(second.metadata().retained_name_bytes(), 0);
         assert_eq!(other.read(0, 1), Err(Transport::AccessDenied));
@@ -1833,7 +1881,7 @@ mod tests {
         let plan = transaction.finish(Ok(()), |_| Ok(())).expect("publish");
         let m = plan.metadata();
         assert_eq!(m.module_id(), "test.module");
-        assert_eq!(m.phase(), "ready");
+        assert_eq!(m.phase(), PreparationPhase::Ready);
         assert!(m.ready());
         assert_eq!(
             m.pieces(),

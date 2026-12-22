@@ -5,7 +5,9 @@
 use super::preparation_transport_driver as driver;
 use slicer_scheduler::preparation::parse_preparation_declaration;
 use slicer_schema::preparation::PreparationDeclarationError as D;
-use slicer_wasm_host::preparation::{freeze_wasm, PreparationFailure, PreparedHostState};
+use slicer_wasm_host::preparation::{
+    freeze_wasm, PreparationFailure, PreparationPhase, PreparedHostState,
+};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 // Only the rejection test uses this pointer, so concurrent positive tests cannot
@@ -362,7 +364,7 @@ fn owner_print_concurrency_disposal() {
     assert_eq!(old_d.read(1, 2), Err(T::AccessDenied));
     for owner in [&a, &b, &c, &d] {
         let metadata = owner.metadata();
-        assert_eq!(metadata.phase(), "disposed");
+        assert_eq!(metadata.phase(), PreparationPhase::Disposed);
         assert!(!metadata.ready());
         assert!(metadata.pieces().is_empty());
         assert_eq!(metadata.retained_payload_bytes(), 0);
@@ -394,7 +396,7 @@ fn metadata_excludes_payload() {
                 "fresh-wasm"
             }
         );
-        assert_eq!(metadata.phase(), "ready");
+        assert_eq!(metadata.phase(), PreparationPhase::Ready);
         assert!(metadata.ready());
         assert_eq!(
             metadata.pieces(),
@@ -1045,7 +1047,7 @@ fn publication_hook_is_atomic() {
                     // ready plan or a partial collection while validation is active.
                     assert_eq!(staged.piece_count(), expected.len());
                     assert_eq!(staged.pieces(), expected);
-                    assert_eq!(staged.owner().metadata().phase(), "staging");
+                    assert_eq!(staged.owner().metadata().phase(), PreparationPhase::Staging);
                     let metadata = owner.metadata();
                     assert!(!metadata.ready());
                     assert!(metadata.pieces().is_empty());

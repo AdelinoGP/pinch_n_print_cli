@@ -52,8 +52,8 @@ pub(crate) use preparation_bindings::perimeters::slicer::layer_preparation::{
 pub(crate) use preparation_host::PreparationProjectionOutputData;
 
 pub use crate::preparation_store::{
-    PreparationOwner, PreparationTransaction, PreparedOwnerStore, PreparedPieceHandle,
-    PreparedPlanHandle, PreparedPlanMetadata, StagedPreparation,
+    PreparationOwner, PreparationPhase, PreparationTransaction, PreparedOwnerStore,
+    PreparedPieceHandle, PreparedPlanHandle, PreparedPlanMetadata, StagedPreparation,
 };
 
 /// Failure at declaration, execution, transport, or publication boundaries.
