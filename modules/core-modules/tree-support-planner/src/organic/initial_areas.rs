@@ -197,6 +197,40 @@ impl PropagationOutcome {
     }
 }
 
+/// Bottom-up placement progress of one element inside `create_nodes_from_area`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlacementState {
+    /// Not reached from the layer below; still eligible for placement.
+    #[default]
+    Unreached,
+    /// Reached from the layer below by `set_points_on_areas`.
+    Reached,
+    /// Tombstoned for `remove_deleted_elements`; terminal for this sweep.
+    Deleted,
+}
+
+impl PlacementState {
+    /// True when this element is tombstoned for `remove_deleted_elements`.
+    #[must_use]
+    pub fn is_deleted(self) -> bool {
+        matches!(self, Self::Deleted)
+    }
+
+    /// True when this element was reached from the layer below.
+    #[must_use]
+    pub fn is_reached(self) -> bool {
+        matches!(self, Self::Reached)
+    }
+
+    /// Reset a `Reached` element to `Unreached`; a no-op on `Deleted`, so a
+    /// per-layer reset cannot resurrect a tombstone.
+    pub fn clear_reached(&mut self) {
+        if *self == Self::Reached {
+            *self = Self::Unreached;
+        }
+    }
+}
+
 /// Per-node state carried top-down during area propagation and bottom-up during node placement.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SupportElementState {
@@ -238,10 +272,8 @@ pub struct SupportElementState {
     pub skip_ovalisation: bool,
     /// How this element's influence area grew on the layer it was created for.
     pub propagation: PropagationOutcome,
-    /// Marked for deletion during bottom-up node placement.
-    pub deleted: bool,
-    /// General traversal marker used by node placement and branch extraction.
-    pub marked: bool,
+    /// Bottom-up placement progress inside `create_nodes_from_area`.
+    pub placement: PlacementState,
 }
 
 impl SupportElementState {

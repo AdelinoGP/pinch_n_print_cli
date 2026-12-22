@@ -18,8 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use slicer_ir::slice_ir::{ExPolygon, Point2};
 
 use super::initial_areas::{
-    safe_offset_inc, safe_union, AreaIncreaseSettings, MoveBounds, PropagationOutcome,
-    RoofRecovery, SupportElement, SupportElementState,
+    safe_offset_inc, safe_union, AreaIncreaseSettings, MoveBounds, PlacementState,
+    PropagationOutcome, RoofRecovery, SupportElement, SupportElementState,
 };
 use super::settings::OrganicTreeSettings;
 use super::volumes::{AvoidanceType, TreeModelVolumes};
@@ -1487,13 +1487,13 @@ fn set_points_on_areas(elem: &SupportElement, layer_above: Option<&mut [SupportE
     };
     for &next_idx in &elem.parents {
         let next = &mut above[next_idx];
-        if next.state.deleted {
+        if next.state.placement.is_deleted() {
             continue;
         }
         if next.state.result_on_layer.is_none() {
             next.state.result_on_layer = Some(move_inside_if_outside(&next.influence_area, center));
         }
-        next.state.marked = true;
+        next.state.placement = PlacementState::Reached;
     }
 }
 
@@ -1546,7 +1546,7 @@ fn set_to_model_contact_to_model_gracious(
 
     for &(c_layer, c_idx) in &chain {
         if (c_layer, c_idx) != (succ_layer, succ_idx) {
-            move_bounds[c_layer][c_idx].state.deleted = true;
+            move_bounds[c_layer][c_idx].state.placement = PlacementState::Deleted;
         }
     }
     let next_pos = move_bounds[succ_layer][succ_idx].state.next_position;
@@ -1566,12 +1566,16 @@ pub fn remove_deleted_elements(move_bounds: &mut MoveBounds) {
         let mut orig_idx: Vec<usize> = Vec::new();
         let mut i = 0usize;
         while i < layer.len() {
-            if layer[i].state.deleted {
+            if layer[i].state.placement.is_deleted() {
                 if map_current.is_empty() {
                     map_current = (0..layer.len()).map(Some).collect();
                     orig_idx = (0..layer.len()).collect();
                 }
-                while i < layer.len() && layer.last().is_some_and(|back| back.state.deleted) {
+                while i < layer.len()
+                    && layer
+                        .last()
+                        .is_some_and(|back| back.state.placement.is_deleted())
+                {
                     layer.pop();
                     if let Some(oid) = orig_idx.pop() {
                         map_current[oid] = None;
@@ -1613,7 +1617,7 @@ pub fn create_nodes_from_area(
 
     if move_bounds.len() > 1 {
         for el in &mut move_bounds[1] {
-            el.state.marked = false;
+            el.state.placement.clear_reached();
         }
         let (layer0_slice, rest) = move_bounds.split_at_mut(1);
         let layer_above = &mut rest[0];
@@ -1638,12 +1642,12 @@ pub fn create_nodes_from_area(
     for layer_idx in 1..move_bounds.len() {
         if layer_idx + 1 < move_bounds.len() {
             for el in &mut move_bounds[layer_idx + 1] {
-                el.state.marked = false;
+                el.state.placement.clear_reached();
             }
         }
         let elem_count = move_bounds[layer_idx].len();
         for elem_idx in 0..elem_count {
-            if move_bounds[layer_idx][elem_idx].state.deleted {
+            if move_bounds[layer_idx][elem_idx].state.placement.is_deleted() {
                 // Element already marked deleted when a lower gracious contact trimmed redundant tail.
                 continue;
             }
@@ -1656,7 +1660,7 @@ pub fn create_nodes_from_area(
                 let too_short_non_roof =
                     st.distance_to_top < settings.min_dtt_to_model && !st.supports_roof;
                 if st.to_buildplate || too_short_non_roof {
-                    move_bounds[layer_idx][elem_idx].state.deleted = true;
+                    move_bounds[layer_idx][elem_idx].state.placement = PlacementState::Deleted;
                 } else if st.to_model_gracious {
                     set_to_model_contact_to_model_gracious(
                         volumes,
@@ -1674,16 +1678,15 @@ pub fn create_nodes_from_area(
             {
                 let is_promoted = promoted_roots.contains(&(layer_idx, elem_idx));
                 let el = &mut move_bounds[layer_idx][elem_idx];
-                if !el.state.deleted
-                    && !el.state.marked
+                if el.state.placement == PlacementState::Unreached
                     && !is_promoted
                     && el.state.target_height == layer_idx
                 {
-                    el.state.deleted = true;
+                    el.state.placement = PlacementState::Deleted;
                 }
             }
 
-            if move_bounds[layer_idx][elem_idx].state.deleted {
+            if move_bounds[layer_idx][elem_idx].state.placement.is_deleted() {
                 if layer_idx + 1 < move_bounds.len() {
                     let parents = move_bounds[layer_idx][elem_idx].parents.clone();
                     for p in parents {
@@ -1861,5 +1864,79 @@ mod tests {
             &settings,
         );
         assert_eq!(merged.propagation, PropagationOutcome::Regular);
+    }
+
+    /// AC-4 (X-SM-02): placement reachability is one enum with a terminal
+    /// tombstone — `set_points_on_areas` marks `Reached` without resurrecting
+    /// a `Deleted` element, and `clear_reached` is a no-op on the tombstone.
+    #[test]
+    fn set_points_on_areas_marks_reached_without_resurrecting_a_tombstone() {
+        let center = Point2::from_mm(5.0, 5.0);
+        let elem = SupportElement {
+            state: SupportElementState {
+                result_on_layer: Some(center),
+                ..SupportElementState::default()
+            },
+            parents: vec![0, 1, 2],
+            ..SupportElement::default()
+        };
+
+        // One unit-square influence area around (5.0, 5.0) mm per parent, so
+        // `move_inside_if_outside` keeps the centre instead of projecting it.
+        let square = || ExPolygon {
+            contour: Polygon {
+                points: vec![
+                    Point2::from_mm(4.5, 4.5),
+                    Point2::from_mm(5.5, 4.5),
+                    Point2::from_mm(5.5, 5.5),
+                    Point2::from_mm(4.5, 5.5),
+                ],
+            },
+            holes: Vec::new(),
+        };
+
+        let mut layer_above: Vec<SupportElement> = vec![
+            SupportElement {
+                influence_area: vec![square()],
+                ..SupportElement::default()
+            },
+            SupportElement {
+                state: SupportElementState {
+                    placement: PlacementState::Deleted,
+                    ..SupportElementState::default()
+                },
+                influence_area: vec![square()],
+                ..SupportElement::default()
+            },
+            SupportElement {
+                state: SupportElementState {
+                    result_on_layer: Some(Point2::from_mm(1.0, 1.0)),
+                    ..SupportElementState::default()
+                },
+                influence_area: vec![square()],
+                ..SupportElement::default()
+            },
+        ];
+
+        set_points_on_areas(&elem, Some(&mut layer_above));
+
+        // Parent 0: Unreached -> Reached, centre recorded.
+        assert_eq!(layer_above[0].state.placement, PlacementState::Reached);
+        assert_eq!(layer_above[0].state.result_on_layer, Some(center));
+
+        // Parent 1: Deleted tombstone is skipped, stays Deleted, and
+        // `clear_reached` cannot resurrect it.
+        assert_eq!(layer_above[1].state.placement, PlacementState::Deleted);
+        assert_eq!(layer_above[1].state.result_on_layer, None);
+        layer_above[1].state.placement.clear_reached();
+        assert_eq!(layer_above[1].state.placement, PlacementState::Deleted);
+
+        // Parent 2: the is_none guard never overwrites a live centre, and the
+        // element still becomes Reached.
+        assert_eq!(layer_above[2].state.placement, PlacementState::Reached);
+        assert_eq!(
+            layer_above[2].state.result_on_layer,
+            Some(Point2::from_mm(1.0, 1.0))
+        );
     }
 }

@@ -23,8 +23,8 @@ use tree_support_planner::organic::draw::{
     recover_pending_branch_roofs, region_needs_extra_wall, OrganicInterfaceParams,
 };
 use tree_support_planner::organic::initial_areas::{
-    generate_initial_areas, InterfacePlacer, MoveBounds, RoofRecovery, SupportElement,
-    SupportElementState, BASE_CIRCLE_RADIUS_UNITS, BASE_CIRCLE_SEGMENTS,
+    generate_initial_areas, InterfacePlacer, MoveBounds, PlacementState, RoofRecovery,
+    SupportElement, SupportElementState, BASE_CIRCLE_RADIUS_UNITS, BASE_CIRCLE_SEGMENTS,
 };
 use tree_support_planner::organic::pathing::{create_layer_pathing, create_nodes_from_area};
 use tree_support_planner::organic::settings::{
@@ -795,9 +795,9 @@ fn draw_extrude_branch_slices_to_positive_ccw_area_and_flat_foot() {
     }
 }
 
-/// AC-6 (X-SM-02): tree extraction is a read of the resolved tree and carries
-/// no scratch flag on the element. Both calls go through an immutable borrow
-/// and neither leaves `marked` set on any element.
+/// AC-6/AC-6b (X-SM-02): tree extraction is a read of the resolved tree and
+/// carries no scratch flag on the element. Both calls go through an immutable
+/// borrow and neither leaves any element out of `PlacementState::Unreached`.
 #[test]
 fn extract_trees_is_a_read_that_repeats() {
     let center = Point2::from_mm(20.0, 20.0);
@@ -823,13 +823,21 @@ fn extract_trees_is_a_read_that_repeats() {
     let first = extract_trees(&move_bounds);
     for layer in &move_bounds {
         for el in layer {
-            assert!(!el.state.marked, "extract_trees must not mark elements");
+            assert_eq!(
+                el.state.placement,
+                PlacementState::Unreached,
+                "extract_trees must not touch placement state"
+            );
         }
     }
     let second = extract_trees(&move_bounds);
     for layer in &move_bounds {
         for el in layer {
-            assert!(!el.state.marked, "extract_trees must not mark elements");
+            assert_eq!(
+                el.state.placement,
+                PlacementState::Unreached,
+                "extract_trees must not touch placement state"
+            );
         }
     }
 
