@@ -1210,6 +1210,14 @@ Keys registered on `arachne-perimeters` for the `slicer_core::beading` `BeadingS
 
 ---
 
+## Host command execution trust boundary (`post_process`)
+
+`post_process` executes host commands by design. `crates/slicer-runtime/src/run.rs::run_post_process_script` runs each configured entry through `cmd /C` on Windows or `$SHELL -c` elsewhere, with the `<output>.pp` working-copy path as the final argument. This is canonical `PostProcessor.cpp::run_post_process_scripts` parity, not a hardening gap.
+
+The trust boundary is configuration the user authored: only an explicit `--config` value is honoured. DEV-206 clause (a) refuses a model-supplied `post_process` value with a warning during the override merge, so a downloaded model cannot arm arbitrary host commands.
+
+---
+
 ## Maintenance Notes
 
 - When adding a new config key:

@@ -543,6 +543,7 @@ Runtime enforcement requirements:
 
 - Every host read call checks requested path/semantic against `module.ir_reads`.
 - Every output-builder commit checks written path against `module.ir_writes`.
+- Undeclared-read checking matches at `ir_root` granularity because an SDK view materialisation touches every field label of a root, whereas undeclared-write checking matches the declared field path exactly because a module names the fields it commits.
 - Violations are fatal contract errors and are emitted as `module_error(status=fatal_error)`.
 - Enforcement must be identical for SDK-based modules and raw WIT callers.
 
@@ -1636,7 +1637,8 @@ multi-thread utilisation is exposed via report wall-clock timing
 `DeterministicConflict` Timing (Normative — Packet 64): overlapping
 `Custom` paint regions with equal `paint_order` are detected at
 `PrePass::PaintSegmentation` time and surfaced as a fatal prepass
-error (`SlicePostProcessPaintAnnotationError::DeterministicConflict`). This is a
+error from that stage. The no-op `slice_postprocess.rs` paint-annotation helper
+was retired in packet 19 and no longer owns this path. This is a
 correctness improvement over the pre-Packet-64 path where the same
    conflict failed per-layer at query time.
 

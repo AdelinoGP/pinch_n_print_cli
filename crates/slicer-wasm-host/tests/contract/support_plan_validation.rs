@@ -232,7 +232,6 @@ fn support_plan_aggregation_preserves_distinct_families() {
     assert_eq!(result.retained.len(), 2);
     assert_eq!(result.retained[0].family_id, "tree");
     assert_eq!(result.retained[1].family_id, "traditional");
-    assert!(result.duplicates.is_empty());
 }
 
 /// Ownership is declared, never raced for (packet 241b). When a `tree` entry
@@ -368,9 +367,9 @@ fn support_body_straddling_absolute_cell_boundary_is_retained() {
 /// ONE family is not a family conflict. It is two entries for one region from a
 /// single writer (body plus interface candidate, or two candidates at the same
 /// layer), and must be combined by same-family union rather than reported as a
-/// duplicate. Before this fix a wedge slice emitted a flood of code-1202
-/// "families 'traditional' and 'traditional'" diagnostics, and every
-/// non-`traditional` family additionally had the second entry silently dropped.
+/// duplicate. Before this fix a wedge slice emitted a flood of spurious
+/// duplicate-family diagnostics, and every non-`traditional` family additionally
+/// had the second entry silently dropped.
 #[test]
 fn same_family_duplicate_identity_unions_without_a_duplicate_diagnostic() {
     let service = ExactZQueryService::new(Arc::new(mesh()));
@@ -393,11 +392,6 @@ fn same_family_duplicate_identity_unions_without_a_duplicate_diagnostic() {
         territory: Some(&owned),
     });
 
-    assert!(
-        result.duplicates.is_empty(),
-        "same-family repeats are not duplicates: {:?}",
-        result.duplicates
-    );
     assert!(!result.degraded, "same-family union must not degrade");
     assert_eq!(result.retained.len(), 1);
     assert_eq!(

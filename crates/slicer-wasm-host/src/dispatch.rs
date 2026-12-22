@@ -707,7 +707,6 @@ impl WasmRuntimeDispatcher {
                     surface_classification,
                     layer,
                     false,
-                    false,
                 )
                 .map_err(mk_ctx_err)?;
                 let config_handle = store
@@ -870,7 +869,6 @@ impl WasmRuntimeDispatcher {
                     surface_classification,
                     layer,
                     true,
-                    stage_id == "Layer::Infill",
                 )
                 .map_err(mk_ctx_err)?;
                 let paint_data = build_paint_layer_data(None, layer_index, layer.is_raft);
@@ -1003,7 +1001,6 @@ impl WasmRuntimeDispatcher {
                     surface_classification,
                     layer,
                     false,
-                    stage_id == "Layer::Infill",
                 )
                 .map_err(mk_ctx_err)?;
                 let (paint_data, support_data) = build_paint_layer_data_with_plan(
@@ -1092,7 +1089,6 @@ impl WasmRuntimeDispatcher {
                     surface_classification,
                     layer,
                     false,
-                    stage_id == "Layer::Infill",
                 )
                 .map_err(mk_ctx_err)?;
                 let snapshot = project_ordered_entities_from(layer_collection);
@@ -1161,7 +1157,6 @@ impl WasmRuntimeDispatcher {
                     surface_classification,
                     layer,
                     false,
-                    stage_id == "Layer::Infill",
                 )
                 .map_err(mk_ctx_err)?;
                 let output = store
@@ -2391,7 +2386,6 @@ fn push_slice_regions<T: LayerCallState>(
     surface_classification: Option<&slicer_ir::SurfaceClassificationIR>,
     layer: &GlobalLayer,
     perimeter_sources: bool,
-    map_space: bool,
 ) -> Result<Vec<Resource<host::SliceRegionData>>, wasmtime::Error> {
     let current_slice = current_slice.filter(|slice| slice.global_layer_index == layer.index);
     let views: &[crate::marshal::transport::CurrentModelView<'_>] = if perimeter_sources {
@@ -2437,12 +2431,7 @@ fn push_slice_regions<T: LayerCallState>(
             layer.index,
             Some(&view.prepared),
         );
-        data.region_id = if map_space {
-            crate::selection::map_space_region_id(region.region_id, &region.variant_chain)
-                .to_string()
-        } else {
-            region.region_id.to_string()
-        };
+        data.region_id = region.region_id.to_string();
         let handle = store.data_mut().push_slice_region(data)?;
         store
             .data_mut()

@@ -30,7 +30,6 @@ pub mod report;
 pub mod run;
 /// Sequential-print clearance validation (packet 57, `print_sequence = "by object"`).
 pub mod sequential_print;
-pub mod slice_postprocess;
 pub mod slice_postprocess_commit;
 pub mod slice_postprocess_prepass;
 pub mod visual_debug_render;
@@ -200,12 +199,6 @@ pub use run::{
     prepare_prepass_context, run_slice, run_slice_preparation_capture,
     run_slice_preparation_visual_capture, run_slice_with_runtime_extensions, PrepassContext,
     SliceOutcome, SliceRunError, SliceRunErrorKind, SliceRunOptions,
-};
-pub use slice_postprocess::{
-    execute_slice_postprocess_paint_annotation, paint_annotation_warning_to_progress_event,
-    paint_annotation_warnings_to_progress_events, SlicePostProcessPaintAnnotationError,
-    SlicePostProcessPaintAnnotationRequest, SlicePostProcessPaintAnnotationResult,
-    SlicePostProcessPaintAnnotationWarning, SlicePostProcessPaintAnnotationWarningReason,
 };
 pub use slice_postprocess_prepass::{
     commit_shell_classification_builtin, ShellClassificationError,

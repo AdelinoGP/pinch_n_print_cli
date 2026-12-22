@@ -25,7 +25,6 @@ use slicer_wasm_host::{
 
 use crate::instrumentation::{NoopInstrumentation, PipelineInstrumentation};
 use crate::progress_events::ProgressEvent;
-use crate::slice_postprocess::SlicePostProcessPaintAnnotationError;
 use crate::{
     Blackboard, BlackboardError, CompiledStage, ExecutionPlan, LayerArena, ModuleAccessAudit,
     STAGE_ORDER,
@@ -90,15 +89,6 @@ pub enum LayerExecutionError {
         /// Underlying layer-slice failure.
         source: LayerSliceError,
     },
-    /// The host-built-in paint-annotation step failed with a structured
-    /// fatal error (missing paint region data, stale segment_annotations
-    /// cardinality, or a deterministic custom-semantic conflict).
-    PaintAnnotation {
-        /// Layer that failed.
-        layer_index: u32,
-        /// Underlying paint-annotation failure.
-        source: SlicePostProcessPaintAnnotationError,
-    },
     /// An anchored entity contains a path point outside its declared Z contract.
     AnchoredGeometry {
         /// Entity whose committed path failed validation.
@@ -134,10 +124,6 @@ impl fmt::Display for LayerExecutionError {
             Self::LayerSlice { layer_index, source } => write!(
                 f,
                 "built-in Layer::Slice failed at layer {layer_index}: {source}"
-            ),
-            Self::PaintAnnotation { layer_index, source } => write!(
-                f,
-                "built-in paint-annotation failed at layer {layer_index}: {source:?}"
             ),
             Self::AnchoredGeometry { local_id, message } => {
                 write!(f, "anchored entity {local_id} geometry validation failed: {message}")

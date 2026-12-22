@@ -85,9 +85,7 @@ pub const MODULE_DISPATCH_FATAL_CODE: u32 = 500;
 #[serde(rename_all = "kebab-case")]
 pub enum EventReason {
     /// Paint-annotation point classification remained numerically unresolved
-    /// after polygon edits. Stable code 504; see
-    /// `crates/slicer-runtime/src/slice_postprocess.rs` (per-stage reason type
-    /// `SlicePostProcessPaintAnnotationWarningReason`).
+    /// after polygon edits. Stable code 504.
     NumericalEdgeAmbiguity,
 }
 
