@@ -1124,7 +1124,8 @@ pub use slicer_ir::DEFAULT_REGION_MAP_CAP;
 /// diagnostic actionable on a map that may hold millions of entries, while the
 /// ordering (region count, then layer count, then object id) keeps it
 /// deterministic.
-pub const REGION_MAP_TOP_CONTRIBUTORS: usize = 5;
+pub const REGION_MAP_TOP_CONTRIBUTORS: usize =
+    slicer_ir::region_map_contributors::DEFAULT_TOP_CONTRIBUTOR_LIMIT;
 
 /// One object's share of a `RegionMapIR` overflow.
 ///
@@ -1281,29 +1282,20 @@ impl std::error::Error for ExecutionPlanError {}
 fn region_map_top_contributors(
     region_plans: &HashMap<RegionKey, RegionPlan>,
 ) -> Vec<RegionMapContributor> {
-    let mut by_object: HashMap<&str, (usize, std::collections::BTreeSet<u32>)> = HashMap::new();
-    for key in region_plans.keys() {
-        let (region_count, layers) = by_object.entry(key.object_id.as_str()).or_default();
-        *region_count += 1;
-        layers.insert(key.global_layer_index);
-    }
-
-    let mut contributors: Vec<RegionMapContributor> = by_object
-        .into_iter()
-        .map(|(object_id, (region_count, layers))| RegionMapContributor {
-            object_id: object_id.to_string(),
-            region_count,
-            layer_count: layers.len(),
-        })
-        .collect();
-    contributors.sort_by(|a, b| {
-        b.region_count
-            .cmp(&a.region_count)
-            .then_with(|| b.layer_count.cmp(&a.layer_count))
-            .then_with(|| a.object_id.cmp(&b.object_id))
-    });
-    contributors.truncate(REGION_MAP_TOP_CONTRIBUTORS);
-    contributors
+    let pairs = region_plans
+        .keys()
+        .map(|key| (key.object_id.clone(), key.global_layer_index));
+    slicer_ir::region_map_contributors::top_contributors_by_object(
+        pairs,
+        REGION_MAP_TOP_CONTRIBUTORS,
+    )
+    .into_iter()
+    .map(|contributor| RegionMapContributor {
+        object_id: contributor.object_id,
+        region_count: contributor.region_count,
+        layer_count: contributor.layer_count,
+    })
+    .collect()
 }
 
 /// Builds the immutable runtime execution plan.

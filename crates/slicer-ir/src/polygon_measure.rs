@@ -8,8 +8,14 @@ use crate::slice_ir::{ExPolygon, Point2, Polygon};
 
 /// Return twice the signed shoelace area of `ring`, positive for CCW input.
 pub fn signed_area_units2(ring: &[Point2]) -> f64 {
+    signed_area_units2_i128(ring) as f64
+}
+
+/// Return twice the signed area as an exact integer for rasterizers that
+/// cannot tolerate a float tie.
+pub fn signed_area_units2_i128(ring: &[Point2]) -> i128 {
     if ring.len() < 3 {
-        return 0.0;
+        return 0;
     }
     let mut sum = 0_i128;
     for index in 0..ring.len() {
@@ -17,7 +23,37 @@ pub fn signed_area_units2(ring: &[Point2]) -> f64 {
         let b = ring[(index + 1) % ring.len()];
         sum += a.x as i128 * b.y as i128 - b.x as i128 * a.y as i128;
     }
-    sum as f64
+    sum
+}
+
+/// Return twice the signed shoelace area over floating-point XY pairs,
+/// preserving `f32` arithmetic and the caller's coordinate scale.
+pub fn signed_area_f32(points: &[[f32; 2]]) -> f32 {
+    if points.len() < 2 {
+        return 0.0;
+    }
+    let mut area = 0.0_f32;
+    for index in 0..points.len() {
+        let a = points[index];
+        let b = points[(index + 1) % points.len()];
+        area += a[0] * b[1] - b[0] * a[1];
+    }
+    area
+}
+
+/// Return twice the signed shoelace area over floating-point XY pairs,
+/// preserving `f64` arithmetic and the caller's coordinate scale.
+pub fn signed_area_f64(points: &[[f64; 2]]) -> f64 {
+    if points.len() < 2 {
+        return 0.0;
+    }
+    let mut area = 0.0_f64;
+    for index in 0..points.len() {
+        let a = points[index];
+        let b = points[(index + 1) % points.len()];
+        area += a[0] * b[1] - b[0] * a[1];
+    }
+    area
 }
 
 /// Return the unsigned area of a single polygon ring in units².
@@ -90,6 +126,27 @@ mod tests {
             },
         ];
         assert_eq!(expolygons_area_units2(&polys), 63.0);
+    }
+
+    #[test]
+    fn exact_integer_mode_exceeds_i64_without_losing_area() {
+        let half = 1_i64 << 30;
+        let square = ring(&[(-half, -half), (half, -half), (half, half), (-half, half)]);
+        assert_eq!(signed_area_units2_i128(&square.points), 1_i128 << 63);
+        assert_eq!(signed_area_units2(&square.points), (1_i128 << 63) as f64);
+    }
+
+    #[test]
+    fn floating_modes_preserve_scale_orientation_and_precision_type() {
+        let points32 = [[0.0_f32, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let points64 = [[0.0_f64, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        assert_eq!(signed_area_f32(&points32), 200.0);
+        assert_eq!(signed_area_f64(&points64), 200.0);
+        let mut reversed32 = points32;
+        reversed32.reverse();
+        assert_eq!(signed_area_f32(&reversed32), -200.0);
+        assert_eq!(signed_area_f32(&[]), 0.0);
+        assert_eq!(signed_area_f64(&[]), 0.0);
     }
 
     #[test]

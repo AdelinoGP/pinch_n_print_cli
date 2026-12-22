@@ -31,6 +31,7 @@ pub mod polygon_predicate;
 pub mod prepared_regions;
 /// Region-id namespace ownership: strides, encodes, and decodes (packet 10).
 pub mod region_id;
+pub mod region_map_contributors;
 pub mod region_split_registry;
 pub mod resolved_config;
 /// Sequential-print (`print_sequence = "by object"`) configuration (packet 57).
@@ -46,12 +47,15 @@ pub use imex::{ImexConfig, ImexError, ImexMode, ImexPlan, ImexRole, ImexToolLayo
 pub use layer_index::{find_slice, find_slice_mut, renumber_rows_for_insert, LayerRowIndexError};
 pub use paint_wire::{degrade_paint_value, CustomSemanticError, BUILTIN_PAINT_SEMANTIC_KEYS};
 pub use polygon_measure::{
-    expolygon_area_units2, expolygons_area_units2, ring_area_units2, signed_area_units2,
+    expolygon_area_units2, expolygons_area_units2, ring_area_units2, signed_area_f32,
+    signed_area_f64, signed_area_units2, signed_area_units2_i128,
 };
 pub use polygon_predicate::{
     point_in_contour_winding, point_in_expolygon_units, point_in_polygon_winding,
-    point_in_ring_f32, point_in_ring_mm, point_in_ring_units, point_in_ring_units_f32,
-    point_in_ring_units_f64, point_in_ring_units_strict, point_in_ring_units_truncating,
+    point_in_ring_f32, point_in_ring_f32_forward, point_in_ring_f32_forward_with_epsilon,
+    point_in_ring_mm, point_in_ring_units, point_in_ring_units_f32, point_in_ring_units_f64,
+    point_in_ring_units_f64_div_mul, point_in_ring_units_f64_forward, point_in_ring_units_strict,
+    point_in_ring_units_truncating,
 };
 pub use prepared_regions::PreparedRegionData;
 pub use region_id::{
@@ -60,6 +64,9 @@ pub use region_id::{
     try_paint_variant_region_id, validate_guest_region_id, GuestRegionIdError,
     PaintedRegionIdOutOfRange, MODIFIER_FOOTPRINT_REGION_ID, MODIFIER_VARIANT_REGION_ID_STRIDE,
     PAINT_VARIANT_REGION_ID_STRIDE,
+};
+pub use region_map_contributors::{
+    top_contributors_by_object, TopContributor, DEFAULT_TOP_CONTRIBUTOR_LIMIT,
 };
 pub use resolved_config::{
     classify_declared_key, is_declared_float_or_percent_key, parse_orca_point_string, BeltConfig,

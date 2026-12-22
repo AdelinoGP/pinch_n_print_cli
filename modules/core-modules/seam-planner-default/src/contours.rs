@@ -228,14 +228,7 @@ fn finish_contour(chain: Vec<Key>) -> Option<Contour> {
 
 /// Shoelace signed area of a closed polygon. Units: mm^2 (positive = CCW).
 fn signed_area(points: &[[f32; 2]]) -> f32 {
-    let n = points.len();
-    let mut acc = 0.0f32;
-    for i in 0..n {
-        let a = points[i];
-        let b = points[(i + 1) % n];
-        acc += a[0] * b[1] - b[0] * a[1];
-    }
-    acc * 0.5
+    slicer_ir::polygon_measure::signed_area_f32(points) * 0.5
 }
 
 /// Per-vertex local CCW turn angle (radians) of a CCW polygon.

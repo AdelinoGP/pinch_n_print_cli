@@ -23,7 +23,7 @@ pub mod volumes;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use slicer_core::polygon_ops::{expolygon_area, remove_small_and_small_holes};
+use slicer_core::polygon_ops::remove_small_and_small_holes;
 use slicer_ir::slice_ir::{ExPolygon, Point2, Polygon};
 use slicer_ir::{ConfigValue, ConfigView, PaintValue};
 use slicer_sdk::coords::{mm_to_units, units_to_mm};
@@ -118,9 +118,6 @@ fn point_on_or_in_ring(points: &[Point2], pt: Point2) -> (bool, bool) {
     if n < 3 {
         return (false, false);
     }
-    let px = pt.x as f64;
-    let py = pt.y as f64;
-    let mut inside = false;
     let mut j = n - 1;
     for i in 0..n {
         let a = points[j];
@@ -137,19 +134,12 @@ fn point_on_or_in_ring(points: &[Point2], pt: Point2) -> (bool, bool) {
                 return (true, true);
             }
         }
-        let ix = b.x as f64;
-        let iy = b.y as f64;
-        let jx = a.x as f64;
-        let jy = a.y as f64;
-        if (iy > py) != (jy > py) {
-            let x_hit = (jx - ix) * (py - iy) / (jy - iy) + ix;
-            if px < x_hit {
-                inside = !inside;
-            }
-        }
         j = i;
     }
-    (false, inside)
+    (
+        false,
+        slicer_ir::polygon_predicate::point_in_ring_units_f64(points, pt.x as f64, pt.y as f64),
+    )
 }
 
 /// Canonical `contains(polygons, pt, border_result = true)` over PnP `ExPolygon`s.
@@ -184,7 +174,7 @@ pub(crate) fn point_in_expolygons_units(polys: &[ExPolygon], pt: Point2) -> bool
 /// Total area of `polys` in squared PnP units (`1 mm^2 = 10^8 units^2`).
 #[must_use]
 pub(crate) fn expolygons_area_units2(polys: &[ExPolygon]) -> f64 {
-    polys.iter().map(expolygon_area).sum()
+    slicer_ir::polygon_measure::expolygons_area_units2(polys)
 }
 
 /// Simplify all contour and hole rings using iterative Douglas-Peucker (`tol` in PnP units).

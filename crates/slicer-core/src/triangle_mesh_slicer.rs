@@ -963,53 +963,10 @@ fn polygons_to_expolygons(polygons: &[Polygon]) -> Vec<ExPolygon> {
         &mut tree,
     );
 
-    // Root (nodes[0]) is a synthetic container; its children are the top-level
-    // outer contours. `is_hole` alternates by nesting depth (odd = contour,
-    // even = hole), so every contour node owns its direct-child holes, and any
-    // island nested inside a hole becomes a fresh outer contour one level down.
-    let mut out = Vec::new();
-    let root_children: Vec<usize> = tree.nodes[0].children().to_vec();
-    for child in root_children {
-        collect_expolygon(&tree, child, &mut out);
-    }
-    out
-}
-
-/// Build the `ExPolygon` rooted at contour node `node_idx`, attaching its direct
-/// hole children and recursing into islands nested inside those holes.
-fn collect_expolygon(tree: &clipper2_rust::PolyTree64, node_idx: usize, out: &mut Vec<ExPolygon>) {
-    let contour = oriented_ring(tree.nodes[node_idx].polygon(), true);
-
-    let mut holes = Vec::new();
-    for &hole_idx in tree.nodes[node_idx].children() {
-        let hole = oriented_ring(tree.nodes[hole_idx].polygon(), false);
-        if hole.len() >= 3 {
-            holes.push(Polygon { points: hole });
-        }
-        // Islands sitting inside this hole are outer contours one level deeper.
-        for &inner_idx in tree.nodes[hole_idx].children() {
-            collect_expolygon(tree, inner_idx, out);
-        }
-    }
-
-    if contour.len() >= 3 {
-        out.push(ExPolygon {
-            contour: Polygon { points: contour },
-            holes,
-        });
-    }
-}
-
-/// Convert a Clipper ring to `Point2`s oriented per the Slic3r convention:
-/// `want_ccw` forces CCW (positive signed area) for outer contours, else CW
-/// (negative area) for holes.
-fn oriented_ring(path: &[clipper2_rust::Point64], want_ccw: bool) -> Vec<Point2> {
-    let mut points: Vec<Point2> = path.iter().map(|p| Point2 { x: p.x, y: p.y }).collect();
-    let is_ccw = slicer_ir::polygon_measure::signed_area_units2(&points) > 0.0;
-    if is_ccw != want_ccw {
-        points.reverse();
-    }
-    points
+    // The shared raw walk preserves this function's existing vertex-for-vertex
+    // ring contract; polygon_ops' boolean/offset callers opt into their own
+    // zero-width-excursion normalization separately.
+    crate::polygon_ops::expolygons_from_tree(&tree)
 }
 
 /// Project a mesh face (upward or downward facing) onto the XY plane as a `Polygon`.

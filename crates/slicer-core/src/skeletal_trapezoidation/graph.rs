@@ -933,6 +933,23 @@ impl SkeletalTrapezoidationGraph {
     }
 }
 
+/// Resolve a half-edge's `to` vertex through its twin's `start_vertex`.
+/// Returns [`NO_INDEX`] for a missing edge, missing/out-of-range twin, or
+/// unresolved twin `start_vertex`.
+pub(crate) fn resolve_to_vertex(graph: &SkeletalTrapezoidationGraph, edge_idx: usize) -> usize {
+    let Some(edge) = graph.edges.get(edge_idx) else {
+        return NO_INDEX;
+    };
+    if edge.twin == NO_INDEX {
+        return NO_INDEX;
+    }
+    graph
+        .edges
+        .get(edge.twin)
+        .map(|twin| twin.start_vertex)
+        .unwrap_or(NO_INDEX)
+}
+
 /// Euclidean length of a half-edge, or `None` when the half-edge has no
 /// resolvable `to` endpoint.
 ///
@@ -961,15 +978,12 @@ pub(super) fn edge_length(graph: &SkeletalTrapezoidationGraph, edge_idx: usize) 
     if edge.start_vertex == NO_INDEX {
         return None;
     }
-    if edge.twin == NO_INDEX {
-        return None;
-    }
-    let twin = graph.edges.get(edge.twin)?;
-    if twin.start_vertex == NO_INDEX {
+    let to_idx = resolve_to_vertex(graph, edge_idx);
+    if to_idx == NO_INDEX {
         return None;
     }
     let from = graph.vertices.get(edge.start_vertex)?;
-    let to = graph.vertices.get(twin.start_vertex)?;
+    let to = graph.vertices.get(to_idx)?;
     let dx = to.position.x - from.position.x;
     let dy = to.position.y - from.position.y;
     Some((dx * dx + dy * dy).sqrt())
@@ -1564,6 +1578,9 @@ fn project_onto_infinite_line(p: (f64, f64), a: Point2, b: Point2) -> (f64, f64)
 /// vertex)? Rings are oriented so the material lies to the left of each edge;
 /// this means CCW for outer contours and CW for holes. Used to reject
 /// point-cells lying outside the input polygon.
+///
+/// Retained deliberately: this material-side corner-triangle test is not an
+/// even-odd ring containment predicate.
 fn is_point_inside_polygon_corner(a: Point2, b: Point2, c: Point2, query_point: Point2) -> bool {
     let mut bax = (a.x - b.x) as f64;
     let mut bay = (a.y - b.y) as f64;
@@ -1916,6 +1933,40 @@ mod tests {
             ],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn twin_lookup_out_of_range_edge_resolve_to_vertex() {
+        let graph = twin_pair_graph(Vertex { x: 0.0, y: 0.0 }, Vertex { x: 3.0, y: 4.0 });
+        assert_eq!(resolve_to_vertex(&graph, graph.edges.len()), NO_INDEX);
+    }
+
+    #[test]
+    fn twin_lookup_missing_twin_resolve_to_vertex() {
+        let mut graph = twin_pair_graph(Vertex { x: 0.0, y: 0.0 }, Vertex { x: 3.0, y: 4.0 });
+        graph.edges[0].twin = NO_INDEX;
+        assert_eq!(resolve_to_vertex(&graph, 0), NO_INDEX);
+    }
+
+    #[test]
+    fn twin_lookup_out_of_range_twin_resolve_to_vertex() {
+        let mut graph = twin_pair_graph(Vertex { x: 0.0, y: 0.0 }, Vertex { x: 3.0, y: 4.0 });
+        graph.edges[0].twin = 7;
+        assert_eq!(resolve_to_vertex(&graph, 0), NO_INDEX);
+    }
+
+    #[test]
+    fn twin_lookup_unresolved_start_resolve_to_vertex() {
+        let mut graph = twin_pair_graph(Vertex { x: 0.0, y: 0.0 }, Vertex { x: 3.0, y: 4.0 });
+        graph.edges[1].start_vertex = NO_INDEX;
+        assert_eq!(resolve_to_vertex(&graph, 0), NO_INDEX);
+    }
+
+    #[test]
+    fn twin_lookup_resolvable_edges_resolve_to_vertex() {
+        let graph = twin_pair_graph(Vertex { x: 0.0, y: 0.0 }, Vertex { x: 3.0, y: 4.0 });
+        assert_eq!(resolve_to_vertex(&graph, 0), 1);
+        assert_eq!(resolve_to_vertex(&graph, 1), 0);
     }
 
     /// AC-2: an `edge_idx` outside `graph.edges` has no resolvable endpoint.

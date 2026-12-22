@@ -43,7 +43,7 @@
 
 use std::collections::HashSet;
 
-use super::graph::{edge_length, SkeletalTrapezoidationGraph};
+use super::graph::{edge_length, resolve_to_vertex, SkeletalTrapezoidationGraph};
 use super::rib::EdgeType;
 use crate::beading::BeadingStrategy;
 use crate::voronoi::NO_INDEX;
@@ -203,24 +203,6 @@ pub fn filter_central(
     // edges" apart from "centrality was never run" (AC-N1) — see
     // `SkeletalTrapezoidationGraph::centrality_filtered`'s doc comment.
     graph.centrality_filtered = true;
-}
-
-/// Resolves a half-edge's "to" vertex index via its twin's `start_vertex`,
-/// matching [`super::graph`]'s own convention (see that module's doc comment
-/// on why the "to" vertex isn't stored directly). Returns [`NO_INDEX`] if
-/// unresolvable (missing/out-of-range twin).
-pub(super) fn resolve_to_vertex(graph: &SkeletalTrapezoidationGraph, edge_idx: usize) -> usize {
-    let Some(edge) = graph.edges.get(edge_idx) else {
-        return NO_INDEX;
-    };
-    if edge.twin == NO_INDEX {
-        return NO_INDEX;
-    }
-    graph
-        .edges
-        .get(edge.twin)
-        .map(|twin_edge| twin_edge.start_vertex)
-        .unwrap_or(NO_INDEX)
 }
 
 /// Whether `vertex_idx` is a local maximum of `distance_to_boundary`: no

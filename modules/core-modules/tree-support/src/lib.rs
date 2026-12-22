@@ -186,20 +186,7 @@ fn ring_bbox_units(points: &[slicer_ir::Point2]) -> (i64, i64, i64, i64) {
 
 /// Ray-cast a point in workspace scaled units against a single polygon ring.
 fn point_in_ring_units(ring: &[slicer_ir::Point2], x: i64, y: i64) -> bool {
-    let mut result = false;
-    let mut previous = ring.len().saturating_sub(1);
-    for current in 0..ring.len() {
-        let a = ring[current];
-        let b = ring[previous];
-        if (a.y > y) != (b.y > y) {
-            let crossing = (b.x - a.x) as f64 * (y - a.y) as f64 / (b.y - a.y) as f64 + a.x as f64;
-            if (x as f64) < crossing {
-                result = !result;
-            }
-        }
-        previous = current;
-    }
-    result
+    slicer_ir::polygon_predicate::point_in_ring_units_f64(ring, x as f64, y as f64)
 }
 
 /// Ray-cast a scaled-unit point against an IR polygon using precomputed

@@ -298,34 +298,7 @@ fn region_covers_expoly(region_polys: &[ExPolygon], caller_expoly: &ExPolygon) -
 /// `region_covers_expoly` to disambiguate which `SliceIR` cell the
 /// caller's `expoly` belongs to.
 fn point_in_polygon_ring(ring: &[slicer_ir::Point2], pt: slicer_ir::Point2) -> bool {
-    if ring.len() < 3 {
-        return false;
-    }
-    let mut inside = false;
-    let mut j = ring.len() - 1;
-    for i in 0..ring.len() {
-        let pi = &ring[i];
-        let pj = &ring[j];
-        let pi_above = pi.y > pt.y;
-        let pj_above = pj.y > pt.y;
-        if pi_above != pj_above {
-            let pj_x = pj.x as i128;
-            let pi_x = pi.x as i128;
-            let pt_y = pt.y as i128;
-            let pi_y = pi.y as i128;
-            let pj_y = pj.y as i128;
-            let dy = pj_y - pi_y;
-            if dy == 0 {
-                continue;
-            }
-            let cross = (pj_x - pi_x) * (pt_y - pi_y) / dy + pi_x;
-            if (pt.x as i128) < cross {
-                inside = !inside;
-            }
-        }
-        j = i;
-    }
-    inside
+    slicer_ir::polygon_predicate::point_in_ring_units_truncating(ring, pt.x, pt.y)
 }
 
 /// The core trait for per-layer modules.

@@ -70,6 +70,7 @@ use slicer_ir::{
 
 use crate::beading::BeadingStrategy;
 use crate::skeletal_trapezoidation::centrality::is_local_maximum;
+use crate::skeletal_trapezoidation::graph::resolve_to_vertex;
 use crate::skeletal_trapezoidation::SkeletalTrapezoidationGraph;
 use crate::voronoi::{Vertex, NO_INDEX};
 
@@ -84,22 +85,6 @@ use crate::voronoi::{Vertex, NO_INDEX};
 /// index at emission time, mirroring the canonical `junction.perimeter_index =
 /// junction_idx` assignment (`SkeletalTrapezoidation.cpp:2064-2077`).
 type EdgeJunctions = Vec<ExtrusionJunction>;
-
-/// Resolves a half-edge's "to" vertex index via its twin's `start_vertex`,
-/// matching [`crate::skeletal_trapezoidation::graph`]'s own convention.
-fn resolve_to_vertex(graph: &SkeletalTrapezoidationGraph, edge_idx: usize) -> usize {
-    let Some(edge) = graph.edges.get(edge_idx) else {
-        return NO_INDEX;
-    };
-    if edge.twin == NO_INDEX {
-        return NO_INDEX;
-    }
-    graph
-        .edges
-        .get(edge.twin)
-        .map(|twin_edge| twin_edge.start_vertex)
-        .unwrap_or(NO_INDEX)
-}
 
 /// Converts a graph vertex position (slicer units, 1 unit = 100 nm) to
 /// millimeters.

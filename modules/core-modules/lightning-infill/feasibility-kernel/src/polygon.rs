@@ -55,17 +55,7 @@ pub const DEFAULT_MITER_LIMIT: f64 = 3.0;
 
 /// Shoelace signed area of a closed ring, in units². Positive means CCW.
 pub fn signed_area(ring: &[Point2]) -> f64 {
-    if ring.len() < 3 {
-        return 0.0;
-    }
-    let mut acc: i128 = 0;
-    let n = ring.len();
-    for i in 0..n {
-        let a = ring[i];
-        let b = ring[(i + 1) % n];
-        acc += a.x as i128 * b.y as i128 - b.x as i128 * a.y as i128;
-    }
-    acc as f64 / 2.0
+    slicer_ir::polygon_measure::signed_area_units2(ring) * 0.5
 }
 
 /// True when the ring winds counter-clockwise (positive shoelace area).
@@ -75,11 +65,7 @@ pub fn is_ccw(ring: &[Point2]) -> bool {
 
 /// Area of one expolygon (contour minus holes) in units².
 pub fn expolygon_area(poly: &ExPolygon) -> f64 {
-    let mut acc = signed_area(&poly.contour.points).abs();
-    for hole in &poly.holes {
-        acc -= signed_area(&hole.points).abs();
-    }
-    acc.max(0.0)
+    slicer_ir::polygon_measure::expolygon_area_units2(poly).max(0.0)
 }
 
 /// Total area of a set of disjoint expolygons in units².
@@ -208,27 +194,7 @@ pub fn bounding_box(polys: &[ExPolygon]) -> Option<(Point2, Point2)> {
 /// Points exactly on an edge are reported as inside only when the ray cast
 /// happens to keep them so; callers must not depend on boundary classification.
 pub fn point_in_ring(pt: Point2, ring: &[Point2]) -> bool {
-    let n = ring.len();
-    if n < 3 {
-        return false;
-    }
-    let mut inside = false;
-    let mut j = n - 1;
-    for i in 0..n {
-        let a = ring[i];
-        let b = ring[j];
-        if (a.y > pt.y) != (b.y > pt.y) {
-            let dy = (b.y - a.y) as f64;
-            if dy != 0.0 {
-                let x_cross = a.x as f64 + (pt.y - a.y) as f64 * (b.x - a.x) as f64 / dy;
-                if (pt.x as f64) < x_cross {
-                    inside = !inside;
-                }
-            }
-        }
-        j = i;
-    }
-    inside
+    slicer_ir::polygon_predicate::point_in_ring_units_f64(ring, pt.x as f64, pt.y as f64)
 }
 
 /// Point-in-expolygon: inside the contour and outside every hole.

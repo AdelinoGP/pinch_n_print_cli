@@ -757,15 +757,11 @@ fn emit_corners(
 }
 
 /// Twice the signed area of a ring; positive is counter-clockwise.
+///
+/// The exact `i128` result is required here so raster contour ordering never
+/// depends on a floating-point tie.
 fn signed_area2(ring: &[Point2]) -> i128 {
-    let n = ring.len();
-    let mut acc: i128 = 0;
-    for i in 0..n {
-        let a = ring[i];
-        let b = ring[(i + 1) % n];
-        acc += a.x as i128 * b.y as i128 - b.x as i128 * a.y as i128;
-    }
-    acc
+    slicer_ir::polygon_measure::signed_area_units2_i128(ring)
 }
 
 /// Groups extracted rings into `ExPolygon`s.
@@ -820,24 +816,7 @@ type Point2Ring = Vec<Point2>;
 
 /// Odd-crossing ray test of a single ring.
 fn ring_contains(ring: &[Point2], p: Point2) -> bool {
-    let n = ring.len();
-    if n < 3 {
-        return false;
-    }
-    let mut inside = false;
-    let mut j = n - 1;
-    for i in 0..n {
-        let (a, b) = (ring[j], ring[i]);
-        if (a.y > p.y) != (b.y > p.y) {
-            let cross = (b.x - a.x) as i128 * (p.y - a.y) as i128
-                - (b.y - a.y) as i128 * (p.x - a.x) as i128;
-            if (cross > 0) == (b.y > a.y) {
-                inside = !inside;
-            }
-        }
-        j = i;
-    }
-    inside
+    slicer_ir::polygon_predicate::point_in_ring_units(ring, p.x, p.y)
 }
 
 /// Crossing-parity containment against an island's contour AND all its holes,

@@ -6087,27 +6087,13 @@ fn expolygons_bbox(polygons: &[ExPolygon]) -> Option<(i64, i64, i64, i64)> {
 
 /// Signed shoelace area of a ring, in scaled units².
 fn ring_area(ring: &Polygon) -> f64 {
-    let points = &ring.points;
-    if points.len() < 3 {
-        return 0.0;
-    }
-    let mut twice = 0.0f64;
-    for i in 0..points.len() {
-        let a = points[i];
-        let b = points[(i + 1) % points.len()];
-        twice += (a.x as f64) * (b.y as f64) - (b.x as f64) * (a.y as f64);
-    }
-    twice / 2.0
+    slicer_ir::polygon_measure::signed_area_units2(&ring.points) * 0.5
 }
 
 /// Canonical `area(const ExPolygon&)`: contour area minus hole areas, in
 /// scaled units². Used for the F-1 `minimum_roof_area` test.
 fn expolygon_area(polygon: &ExPolygon) -> f64 {
-    let mut area = ring_area(&polygon.contour).abs();
-    for hole in &polygon.holes {
-        area -= ring_area(hole).abs();
-    }
-    area
+    slicer_ir::polygon_measure::expolygon_area_units2(polygon)
 }
 
 /// Canonical `minimum_roof_area = SQ(scaled(1.0))` — one square millimetre,
@@ -6823,26 +6809,7 @@ fn f32_eq_key(v: f32) -> u32 {
 /// bit for bit (`t190` `P2`).
 #[inline]
 pub(crate) fn point_in_ring_pts(points: &[Point2], x: f32, y: f32) -> bool {
-    let n = points.len();
-    if n < 3 {
-        return false;
-    }
-    let mut inside = false;
-    let mut j = n - 1;
-    for i in 0..n {
-        let pix = points[i].x as f32;
-        let piy = points[i].y as f32;
-        let pjx = points[j].x as f32;
-        let pjy = points[j].y as f32;
-        if (piy > y) != (pjy > y) {
-            let x_intersect = (pjx - pix) * (y - piy) / (pjy - piy) + pix;
-            if x < x_intersect {
-                inside = !inside;
-            }
-        }
-        j = i;
-    }
-    inside
+    slicer_ir::polygon_predicate::point_in_ring_units_f32(points, x, y)
 }
 
 fn point_in_any_polygon(polygons: &[Vec<[f32; 2]>], x: f32, y: f32) -> bool {
@@ -6938,23 +6905,7 @@ pub fn body_overlaps_occupancy(polygons: &[ExPolygon], x: f32, y: f32, radius_mm
 
 /// Ray-casting point-in-polygon test: returns true if (x, y) is inside `poly`.
 pub fn point_in_polygon(poly: &[[f32; 2]], x: f32, y: f32) -> bool {
-    if poly.len() < 3 {
-        return false;
-    }
-    let mut inside = false;
-    let mut j = poly.len() - 1;
-    for i in 0..poly.len() {
-        let pi = poly[i];
-        let pj = poly[j];
-        if (pi[1] > y) != (pj[1] > y) {
-            let x_intersect = (pj[0] - pi[0]) * (y - pi[1]) / (pj[1] - pi[1]) + pi[0];
-            if x < x_intersect {
-                inside = !inside;
-            }
-        }
-        j = i;
-    }
-    inside
+    slicer_ir::polygon_predicate::point_in_ring_f32(poly, x, y)
 }
 
 /// Prim's minimum spanning tree. Returns `(a_idx, b_idx, distance)` tuples.

@@ -872,7 +872,6 @@ fn point_in_polygon_strict(pt: &Point2, verts: &[Point2]) -> bool {
     if n < 3 {
         return false;
     }
-    let mut inside = false;
     let mut j = n - 1;
     for i in 0..n {
         let vi = &verts[i];
@@ -902,21 +901,9 @@ fn point_in_polygon_strict(pt: &Point2, verts: &[Point2]) -> bool {
                 return false; // on the boundary
             }
         }
-        // Standard ray-casting from pt in +X direction.
-        // Cross-multiply to avoid integer division:
-        //   pt.x < vj.x + (vi.x - vj.x) * (pt.y - vj.y) / (vi.y - vj.y)
-        // ⟺ (pt.x - vj.x) * (vi.y - vj.y) < (vi.x - vj.x) * (pt.y - vj.y)  [when vi.y > vj.y]
-        // ⟺ (pt.x - vj.x) * (vi.y - vj.y) > (vi.x - vj.x) * (pt.y - vj.y)  [when vi.y < vj.y]
-        if (vi.y > pt.y) != (vj.y > pt.y) {
-            let lhs = (pt.x - vj.x) as i128 * (vi.y - vj.y) as i128;
-            let rhs = (vi.x - vj.x) as i128 * (pt.y - vj.y) as i128;
-            if (vi.y > vj.y) == (lhs < rhs) {
-                inside = !inside;
-            }
-        }
         j = i;
     }
-    inside
+    slicer_ir::polygon_predicate::point_in_ring_units(verts, pt.x, pt.y)
 }
 
 fn close_loop<T: Clone>(items: &mut Vec<T>) {
@@ -999,4 +986,43 @@ pub fn wall_sequence_reorder(
     // by passing per-contour wall subsets to this function for the sandwich
     // mode in M2). Suppress the unused warning without dropping the parameter.
     let _ = tree;
+}
+
+#[cfg(test)]
+mod point_in_tests {
+    use super::*;
+    use slicer_ir::Polygon;
+
+    fn square_with_hole() -> ExPolygon {
+        ExPolygon {
+            contour: Polygon {
+                points: vec![
+                    Point2 { x: 0, y: 0 },
+                    Point2 { x: 10, y: 0 },
+                    Point2 { x: 10, y: 10 },
+                    Point2 { x: 0, y: 10 },
+                ],
+            },
+            holes: vec![Polygon {
+                points: vec![
+                    Point2 { x: 4, y: 4 },
+                    Point2 { x: 6, y: 4 },
+                    Point2 { x: 6, y: 6 },
+                    Point2 { x: 4, y: 6 },
+                ],
+            }],
+        }
+    }
+
+    #[test]
+    fn point_in_any_polygon_excludes_edges_and_keeps_contour_only_semantics() {
+        let polys = vec![square_with_hole()];
+        assert!(!point_in_any_polygon(&Point2 { x: 0, y: 5 }, &polys));
+        assert!(!point_in_any_polygon(&Point2 { x: 5, y: 0 }, &polys));
+        assert!(point_in_any_polygon(&Point2 { x: 2, y: 2 }, &polys));
+        assert!(!point_in_any_polygon(&Point2 { x: 20, y: 2 }, &polys));
+        // This caller derives bridge membership from contours only; holes are
+        // deliberately not subtracted by point_in_any_polygon.
+        assert!(point_in_any_polygon(&Point2 { x: 5, y: 5 }, &polys));
+    }
 }

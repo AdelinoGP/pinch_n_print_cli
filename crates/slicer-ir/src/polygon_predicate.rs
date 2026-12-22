@@ -262,6 +262,91 @@ pub fn point_in_ring_f32(ring: &[[f32; 2]], x: f32, y: f32) -> bool {
     inside
 }
 
+/// Scaled-unit `f64` containment preserving division-before-multiplication
+/// arithmetic used by wave-overhangs.
+pub fn point_in_ring_units_f64_div_mul(ring: &[Point2], x_units: f64, y_units: f64) -> bool {
+    if ring.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut previous = ring.len() - 1;
+    for current in 0..ring.len() {
+        let xi = ring[current].x as f64;
+        let yi = ring[current].y as f64;
+        let xj = ring[previous].x as f64;
+        let yj = ring[previous].y as f64;
+        if (yi > y_units) != (yj > y_units) {
+            let t = (y_units - yi) / (yj - yi);
+            if x_units < xi + t * (xj - xi) {
+                inside = !inside;
+            }
+        }
+        previous = current;
+    }
+    inside
+}
+
+/// Forward-edge scaled-unit `f64` containment preserving the lightning
+/// kernel's integer-delta arithmetic.
+pub fn point_in_ring_units_f64_forward(ring: &[Point2], x: i64, y: i64) -> bool {
+    if ring.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    for current in 0..ring.len() {
+        let start = ring[current];
+        let end = ring[(current + 1) % ring.len()];
+        if (start.y > y) != (end.y > y) {
+            let intersection_x = start.x as f64
+                + (y - start.y) as f64 * (end.x - start.x) as f64 / (end.y - start.y) as f64;
+            if (x as f64) < intersection_x {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
+/// Forward-edge `f32` containment over floating-point XY pairs.
+pub fn point_in_ring_f32_forward(ring: &[[f32; 2]], x: f32, y: f32) -> bool {
+    point_in_ring_f32_forward_with_epsilon(ring, x, y, 0.0)
+}
+
+/// Forward-edge `f32` containment with a site-specific horizontal-edge
+/// epsilon, in the same coordinate units as the ring.
+pub fn point_in_ring_f32_forward_with_epsilon(
+    ring: &[[f32; 2]],
+    x: f32,
+    y: f32,
+    horizontal_epsilon: f32,
+) -> bool {
+    if ring.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    for current in 0..ring.len() {
+        let start = ring[current];
+        let end = ring[(current + 1) % ring.len()];
+        let dy = end[1] - start[1];
+        if horizontal_epsilon > 0.0 && dy.abs() < horizontal_epsilon {
+            continue;
+        }
+        let (y_lo, y_hi) = if start[1] <= end[1] {
+            (start[1], end[1])
+        } else {
+            (end[1], start[1])
+        };
+        if y < y_lo || y >= y_hi {
+            continue;
+        }
+        let x_intersection = start[0] + (end[0] - start[0]) * (y - start[1]) / dy;
+        if x < x_intersection {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
 /// Contour-and-not-holes containment in exact scaled integer units.
 pub fn point_in_expolygon_units(poly: &ExPolygon, x: i64, y: i64) -> bool {
     point_in_ring_units(&poly.contour.points, x, y)
@@ -322,6 +407,35 @@ mod even_odd_tests {
         let boundary_square = ring(&[(0, 0), (10, 0), (10, 10), (0, 10)]);
         assert!(point_in_ring_units_strict(&boundary_square, 0, 5));
         assert!(!point_in_ring_units(&boundary_square, 0, 5));
+    }
+
+    #[test]
+    fn arithmetic_order_modes_cover_forward_and_division_first_sites() {
+        let integer_ring = square(50_000);
+        assert!(point_in_ring_units_f64_div_mul(
+            &integer_ring,
+            2_500.0,
+            2_500.0
+        ));
+        assert!(!point_in_ring_units_f64_div_mul(
+            &integer_ring,
+            60_000.0,
+            2_500.0
+        ));
+        assert!(point_in_ring_units_f64_forward(&integer_ring, 2_500, 2_500));
+        assert!(!point_in_ring_units_f64_forward(
+            &integer_ring,
+            60_000,
+            2_500
+        ));
+
+        let float_ring = [[-5.0_f32, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]];
+        assert!(point_in_ring_f32_forward(&float_ring, 2.5, 2.5));
+        assert!(!point_in_ring_f32_forward(&float_ring, 6.0, 2.5));
+        assert_eq!(
+            point_in_ring_f32_forward_with_epsilon(&float_ring, 2.5, 2.5, 1.0e-9),
+            point_in_ring_f32_forward(&float_ring, 2.5, 2.5)
+        );
     }
 
     #[test]
