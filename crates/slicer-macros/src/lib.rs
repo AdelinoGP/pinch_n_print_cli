@@ -9,7 +9,7 @@
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
-use quote::quote;
+use quote::{format_ident, quote};
 use syn::{parse_macro_input, ItemFn, ItemImpl, ReturnType};
 
 // Stage/world/export table is centralised in `slicer-schema` so
@@ -1775,6 +1775,15 @@ fn build_postpass_gcode_glue(self_ty: &syn::Type) -> TokenStream2 {
     let preamble = emit_world_preamble("gcode-postprocess-module", "gcode_postprocess", wit_inline);
     let profile_install = profile_install_stmt();
 
+    let wit_role_to_sdk = role_wit_to_ir_tokens(
+        &format_ident!("__slicer_wit_role_to_sdk"),
+        quote!(ExtrusionRole),
+    );
+    let sdk_role_to_wit = role_ir_to_wit_tokens(
+        &format_ident!("__slicer_sdk_role_to_wit"),
+        quote!(ExtrusionRole),
+    );
+
     let gcode_arm = quote! {
         let ir_config = __slicer_adapt_config(&config);
         let module = match <#self_ty as ::slicer_sdk::traits::PostpassModule>::from_config(&ir_config) {
@@ -1823,77 +1832,8 @@ fn build_postpass_gcode_glue(self_ty: &syn::Type) -> TokenStream2 {
 
             #preamble
 
-            fn __slicer_wit_role_to_sdk(role: &ExtrusionRole) -> ::slicer_sdk::ir::ExtrusionRole {
-                match role {
-                    ExtrusionRole::OuterWall => ::slicer_sdk::ir::ExtrusionRole::OuterWall,
-                    ExtrusionRole::InnerWall => ::slicer_sdk::ir::ExtrusionRole::InnerWall,
-                    ExtrusionRole::ThinWall => ::slicer_sdk::ir::ExtrusionRole::ThinWall,
-                    ExtrusionRole::TopSolidInfill => ::slicer_sdk::ir::ExtrusionRole::TopSolidInfill,
-                    ExtrusionRole::BottomSolidInfill => ::slicer_sdk::ir::ExtrusionRole::BottomSolidInfill,
-                    ExtrusionRole::SparseInfill => ::slicer_sdk::ir::ExtrusionRole::SparseInfill,
-                    ExtrusionRole::SupportMaterial => ::slicer_sdk::ir::ExtrusionRole::SupportMaterial,
-                    ExtrusionRole::SupportInterface => ::slicer_sdk::ir::ExtrusionRole::SupportInterface,
-                    ExtrusionRole::SupportBaseInterface => ::slicer_sdk::ir::ExtrusionRole::SupportBaseInterface,
-                    ExtrusionRole::Ironing => ::slicer_sdk::ir::ExtrusionRole::Ironing,
-                     ExtrusionRole::BridgeInfill => ::slicer_sdk::ir::ExtrusionRole::BridgeInfill,
-                     ExtrusionRole::InternalBridgeInfill => ::slicer_sdk::ir::ExtrusionRole::InternalBridgeInfill,
-                    ExtrusionRole::WipeTower => ::slicer_sdk::ir::ExtrusionRole::WipeTower,
-                    ExtrusionRole::Custom(s) if s == "slicer.builtin/prime-tower@1" => {
-                        ::slicer_sdk::ir::ExtrusionRole::PrimeTower
-                    }
-                    ExtrusionRole::Custom(s) if s == "slicer.builtin/skirt@1" => {
-                        ::slicer_sdk::ir::ExtrusionRole::Skirt
-                    }
-                    ExtrusionRole::Custom(s) if s == "slicer.builtin/brim@1" => {
-                        ::slicer_sdk::ir::ExtrusionRole::Brim
-                    }
-                    ExtrusionRole::Custom(s) if s == "slicer.builtin/internal-solid-infill@1" => {
-                        ::slicer_sdk::ir::ExtrusionRole::InternalSolidInfill
-                    }
-                    ExtrusionRole::Custom(s) => ::slicer_sdk::ir::ExtrusionRole::Custom(s.clone()),
-                    ExtrusionRole::GapFill => ::slicer_sdk::ir::ExtrusionRole::GapFill,
-                    ExtrusionRole::RaftInfill => ::slicer_sdk::ir::ExtrusionRole::RaftInfill,
-                    // Forward-compat fallback for future `#[non_exhaustive]` variants.
-                    _ => ::slicer_sdk::ir::ExtrusionRole::OuterWall,
-                }
-            }
-
-            fn __slicer_sdk_role_to_wit(role: &::slicer_sdk::ir::ExtrusionRole) -> ExtrusionRole {
-                match role {
-                    ::slicer_sdk::ir::ExtrusionRole::OuterWall => ExtrusionRole::OuterWall,
-                    ::slicer_sdk::ir::ExtrusionRole::InnerWall => ExtrusionRole::InnerWall,
-                    ::slicer_sdk::ir::ExtrusionRole::ThinWall => ExtrusionRole::ThinWall,
-                    ::slicer_sdk::ir::ExtrusionRole::TopSolidInfill => ExtrusionRole::TopSolidInfill,
-                    ::slicer_sdk::ir::ExtrusionRole::BottomSolidInfill => ExtrusionRole::BottomSolidInfill,
-                    ::slicer_sdk::ir::ExtrusionRole::SparseInfill => ExtrusionRole::SparseInfill,
-                    ::slicer_sdk::ir::ExtrusionRole::SupportMaterial => ExtrusionRole::SupportMaterial,
-                    ::slicer_sdk::ir::ExtrusionRole::SupportInterface => ExtrusionRole::SupportInterface,
-                    ::slicer_sdk::ir::ExtrusionRole::SupportBaseInterface => ExtrusionRole::SupportBaseInterface,
-                    ::slicer_sdk::ir::ExtrusionRole::Ironing => ExtrusionRole::Ironing,
-                     ::slicer_sdk::ir::ExtrusionRole::BridgeInfill => ExtrusionRole::BridgeInfill,
-                     ::slicer_sdk::ir::ExtrusionRole::InternalBridgeInfill => ExtrusionRole::InternalBridgeInfill,
-                    ::slicer_sdk::ir::ExtrusionRole::WipeTower => ExtrusionRole::WipeTower,
-                    ::slicer_sdk::ir::ExtrusionRole::Custom(s) => ExtrusionRole::Custom(s.clone()),
-                    ::slicer_sdk::ir::ExtrusionRole::PrimeTower => {
-                        ExtrusionRole::Custom(::std::string::String::from("slicer.builtin/prime-tower@1"))
-                    }
-                    ::slicer_sdk::ir::ExtrusionRole::Skirt => {
-                        ExtrusionRole::Custom(::std::string::String::from("slicer.builtin/skirt@1"))
-                    }
-                    ::slicer_sdk::ir::ExtrusionRole::Brim => {
-                        ExtrusionRole::Custom(::std::string::String::from("slicer.builtin/brim@1"))
-                    }
-                    ::slicer_sdk::ir::ExtrusionRole::InternalSolidInfill => {
-                        ExtrusionRole::Custom(::std::string::String::from(
-                            "slicer.builtin/internal-solid-infill@1",
-                        ))
-                    }
-                    ::slicer_sdk::ir::ExtrusionRole::GapFill => ExtrusionRole::GapFill,
-                    ::slicer_sdk::ir::ExtrusionRole::RaftInfill => ExtrusionRole::RaftInfill,
-                    // Forward-compat fallback for future `#[non_exhaustive]` variants.
-                    _ => ExtrusionRole::OuterWall,
-                }
-            }
+            #wit_role_to_sdk
+            #sdk_role_to_wit
 
             fn __slicer_retract_mode_ir_to_wit(mode: &::slicer_ir::RetractMode) -> RetractMode {
                 match mode {
@@ -2112,6 +2052,15 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
     );
     let profile_install = profile_install_stmt();
 
+    let role_wit_to_ir = role_wit_to_ir_tokens(
+        &format_ident!("__slicer_role_wit_to_ir"),
+        quote!(ExtrusionRole),
+    );
+    let role_ir_to_wit = role_ir_to_wit_tokens(
+        &format_ident!("__slicer_role_ir_to_wit"),
+        quote!(ExtrusionRole),
+    );
+
     quote! {
         #[cfg(target_arch = "wasm32")]
         #[doc(hidden)]
@@ -2194,81 +2143,8 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
 
             struct __SlicerFinalizationComponent;
 
-            /// Map a wit-bindgen finalization-world `ExtrusionRole`
-            /// enum value to `slicer_ir::ExtrusionRole`. The `Custom`
-            /// variant carries a string tag which is passed through
-            /// losslessly.
-            fn __slicer_role_wit_to_ir(r: ExtrusionRole) -> ::slicer_ir::ExtrusionRole {
-                match r {
-                    ExtrusionRole::OuterWall => ::slicer_ir::ExtrusionRole::OuterWall,
-                    ExtrusionRole::InnerWall => ::slicer_ir::ExtrusionRole::InnerWall,
-                    ExtrusionRole::ThinWall => ::slicer_ir::ExtrusionRole::ThinWall,
-                    ExtrusionRole::TopSolidInfill => ::slicer_ir::ExtrusionRole::TopSolidInfill,
-                    ExtrusionRole::BottomSolidInfill => ::slicer_ir::ExtrusionRole::BottomSolidInfill,
-                    ExtrusionRole::SparseInfill => ::slicer_ir::ExtrusionRole::SparseInfill,
-                    ExtrusionRole::SupportMaterial => ::slicer_ir::ExtrusionRole::SupportMaterial,
-                    ExtrusionRole::SupportInterface => ::slicer_ir::ExtrusionRole::SupportInterface,
-                    ExtrusionRole::SupportBaseInterface => ::slicer_ir::ExtrusionRole::SupportBaseInterface,
-                    ExtrusionRole::Ironing => ::slicer_ir::ExtrusionRole::Ironing,
-                     ExtrusionRole::BridgeInfill => ::slicer_ir::ExtrusionRole::BridgeInfill,
-                     ExtrusionRole::InternalBridgeInfill => ::slicer_ir::ExtrusionRole::InternalBridgeInfill,
-                    ExtrusionRole::WipeTower => ::slicer_ir::ExtrusionRole::WipeTower,
-                    ExtrusionRole::Custom(s) if s == "slicer.builtin/prime-tower@1" => {
-                        ::slicer_ir::ExtrusionRole::PrimeTower
-                    }
-                    ExtrusionRole::Custom(s) if s == "slicer.builtin/skirt@1" => {
-                        ::slicer_ir::ExtrusionRole::Skirt
-                    }
-                    ExtrusionRole::Custom(s) if s == "slicer.builtin/brim@1" => {
-                        ::slicer_ir::ExtrusionRole::Brim
-                    }
-                    ExtrusionRole::Custom(s) if s == "slicer.builtin/internal-solid-infill@1" => {
-                        ::slicer_ir::ExtrusionRole::InternalSolidInfill
-                    }
-                    ExtrusionRole::Custom(s) => ::slicer_ir::ExtrusionRole::Custom(s),
-                    ExtrusionRole::GapFill => ::slicer_ir::ExtrusionRole::GapFill,
-                    ExtrusionRole::RaftInfill => ::slicer_ir::ExtrusionRole::RaftInfill,
-                    // Forward-compat fallback for future `#[non_exhaustive]` variants.
-                    _ => ::slicer_ir::ExtrusionRole::OuterWall,
-                }
-            }
-
-            fn __slicer_role_ir_to_wit(r: &::slicer_ir::ExtrusionRole) -> ExtrusionRole {
-                match r {
-                    ::slicer_ir::ExtrusionRole::OuterWall => ExtrusionRole::OuterWall,
-                    ::slicer_ir::ExtrusionRole::InnerWall => ExtrusionRole::InnerWall,
-                    ::slicer_ir::ExtrusionRole::ThinWall => ExtrusionRole::ThinWall,
-                    ::slicer_ir::ExtrusionRole::TopSolidInfill => ExtrusionRole::TopSolidInfill,
-                    ::slicer_ir::ExtrusionRole::BottomSolidInfill => ExtrusionRole::BottomSolidInfill,
-                    ::slicer_ir::ExtrusionRole::SparseInfill => ExtrusionRole::SparseInfill,
-                    ::slicer_ir::ExtrusionRole::SupportMaterial => ExtrusionRole::SupportMaterial,
-                    ::slicer_ir::ExtrusionRole::SupportInterface => ExtrusionRole::SupportInterface,
-                    ::slicer_ir::ExtrusionRole::SupportBaseInterface => ExtrusionRole::SupportBaseInterface,
-                    ::slicer_ir::ExtrusionRole::Ironing => ExtrusionRole::Ironing,
-                     ::slicer_ir::ExtrusionRole::BridgeInfill => ExtrusionRole::BridgeInfill,
-                     ::slicer_ir::ExtrusionRole::InternalBridgeInfill => ExtrusionRole::InternalBridgeInfill,
-                    ::slicer_ir::ExtrusionRole::WipeTower => ExtrusionRole::WipeTower,
-                    ::slicer_ir::ExtrusionRole::PrimeTower => {
-                        ExtrusionRole::Custom(::std::string::String::from("slicer.builtin/prime-tower@1"))
-                    }
-                    ::slicer_ir::ExtrusionRole::Skirt => {
-                        ExtrusionRole::Custom(::std::string::String::from("slicer.builtin/skirt@1"))
-                    }
-                    ::slicer_ir::ExtrusionRole::Brim => {
-                        ExtrusionRole::Custom(::std::string::String::from("slicer.builtin/brim@1"))
-                    }
-                    ::slicer_ir::ExtrusionRole::InternalSolidInfill => {
-                        ExtrusionRole::Custom(::std::string::String::from(
-                            "slicer.builtin/internal-solid-infill@1",
-                        ))
-                    }
-                    ::slicer_ir::ExtrusionRole::Custom(s) => ExtrusionRole::Custom(s.clone()),
-                    ::slicer_ir::ExtrusionRole::GapFill => ExtrusionRole::GapFill,
-                    ::slicer_ir::ExtrusionRole::RaftInfill => ExtrusionRole::RaftInfill,
-                    // Forward-compat fallback for future `#[non_exhaustive]` variants.
-                    _ => ExtrusionRole::OuterWall,
-                }
-            }
+            #role_wit_to_ir
+            #role_ir_to_wit
 
             fn __slicer_path_ir_to_wit(p: &::slicer_ir::ExtrusionPath3D) -> ExtrusionPath3d {
                 ExtrusionPath3d {
@@ -2309,7 +2185,7 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
                             overhang_distance_mm: pt.overhang_distance_mm,
                         })
                         .collect(),
-                    role: __slicer_role_wit_to_ir(p.role.clone()),
+                    role: __slicer_role_wit_to_ir(&p.role),
                     speed_factor: p.speed_factor,
                     tool_index: p.tool_index,
                     order_lock: p.order_lock,
@@ -2402,7 +2278,7 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
                                     ordered_entities.push(::slicer_ir::PrintEntity {
                                         entity_id: entity.entity_id,
                                         path: __slicer_path_wit_to_ir(&entity.path),
-                                        role: __slicer_role_wit_to_ir(entity.role),
+                                        role: __slicer_role_wit_to_ir(&entity.role),
                                         tool_index: entity.tool_index,
                                         region_key: ::slicer_ir::RegionKey {
                                             global_layer_index: entity.region_key.layer_index,
@@ -4041,7 +3917,90 @@ fn layer_light_helpers(stage: &str) -> TokenStream2 {
     quote! { #shared_converters #paint_adapters }
 }
 
+/// Emit one exhaustive WIT-to-IR role conversion for a generated world.
+fn role_wit_to_ir_tokens(name: &syn::Ident, wit_role: TokenStream2) -> TokenStream2 {
+    quote! {
+        fn #name(r: &#wit_role) -> ::slicer_ir::ExtrusionRole {
+            match r {
+                #wit_role::OuterWall => ::slicer_ir::ExtrusionRole::OuterWall,
+                #wit_role::InnerWall => ::slicer_ir::ExtrusionRole::InnerWall,
+                #wit_role::ThinWall => ::slicer_ir::ExtrusionRole::ThinWall,
+                #wit_role::TopSolidInfill => ::slicer_ir::ExtrusionRole::TopSolidInfill,
+                #wit_role::BottomSolidInfill => ::slicer_ir::ExtrusionRole::BottomSolidInfill,
+                #wit_role::SparseInfill => ::slicer_ir::ExtrusionRole::SparseInfill,
+                #wit_role::SupportMaterial => ::slicer_ir::ExtrusionRole::SupportMaterial,
+                #wit_role::SupportInterface => ::slicer_ir::ExtrusionRole::SupportInterface,
+                #wit_role::SupportBaseInterface => ::slicer_ir::ExtrusionRole::SupportBaseInterface,
+                #wit_role::Ironing => ::slicer_ir::ExtrusionRole::Ironing,
+                #wit_role::BridgeInfill => ::slicer_ir::ExtrusionRole::BridgeInfill,
+                #wit_role::InternalBridgeInfill => ::slicer_ir::ExtrusionRole::InternalBridgeInfill,
+                #wit_role::WipeTower => ::slicer_ir::ExtrusionRole::WipeTower,
+                #wit_role::Custom(s) if s == "slicer.builtin/prime-tower@1" => {
+                    ::slicer_ir::ExtrusionRole::PrimeTower
+                }
+                #wit_role::Custom(s) if s == "slicer.builtin/skirt@1" => {
+                    ::slicer_ir::ExtrusionRole::Skirt
+                }
+                #wit_role::Custom(s) if s == "slicer.builtin/brim@1" => {
+                    ::slicer_ir::ExtrusionRole::Brim
+                }
+                #wit_role::Custom(s) if s == "slicer.builtin/internal-solid-infill@1" => {
+                    ::slicer_ir::ExtrusionRole::InternalSolidInfill
+                }
+                #wit_role::Custom(s) => ::slicer_ir::ExtrusionRole::Custom(s.clone()),
+                #wit_role::GapFill => ::slicer_ir::ExtrusionRole::GapFill,
+                #wit_role::RaftInfill => ::slicer_ir::ExtrusionRole::RaftInfill,
+            }
+        }
+    }
+}
+
+/// Emit one exhaustive IR-to-WIT role conversion for a generated world.
+fn role_ir_to_wit_tokens(name: &syn::Ident, wit_role: TokenStream2) -> TokenStream2 {
+    quote! {
+        fn #name(r: &::slicer_ir::ExtrusionRole) -> #wit_role {
+            match r {
+                ::slicer_ir::ExtrusionRole::OuterWall => #wit_role::OuterWall,
+                ::slicer_ir::ExtrusionRole::InnerWall => #wit_role::InnerWall,
+                ::slicer_ir::ExtrusionRole::ThinWall => #wit_role::ThinWall,
+                ::slicer_ir::ExtrusionRole::TopSolidInfill => #wit_role::TopSolidInfill,
+                ::slicer_ir::ExtrusionRole::BottomSolidInfill => #wit_role::BottomSolidInfill,
+                ::slicer_ir::ExtrusionRole::SparseInfill => #wit_role::SparseInfill,
+                ::slicer_ir::ExtrusionRole::SupportMaterial => #wit_role::SupportMaterial,
+                ::slicer_ir::ExtrusionRole::SupportInterface => #wit_role::SupportInterface,
+                ::slicer_ir::ExtrusionRole::SupportBaseInterface => #wit_role::SupportBaseInterface,
+                ::slicer_ir::ExtrusionRole::Ironing => #wit_role::Ironing,
+                ::slicer_ir::ExtrusionRole::BridgeInfill => #wit_role::BridgeInfill,
+                ::slicer_ir::ExtrusionRole::InternalBridgeInfill => #wit_role::InternalBridgeInfill,
+                ::slicer_ir::ExtrusionRole::WipeTower => #wit_role::WipeTower,
+                ::slicer_ir::ExtrusionRole::Custom(s) => #wit_role::Custom(s.clone()),
+                ::slicer_ir::ExtrusionRole::PrimeTower => {
+                    #wit_role::Custom(::std::string::String::from("slicer.builtin/prime-tower@1"))
+                }
+                ::slicer_ir::ExtrusionRole::Skirt => {
+                    #wit_role::Custom(::std::string::String::from("slicer.builtin/skirt@1"))
+                }
+                ::slicer_ir::ExtrusionRole::Brim => {
+                    #wit_role::Custom(::std::string::String::from("slicer.builtin/brim@1"))
+                }
+                ::slicer_ir::ExtrusionRole::InternalSolidInfill => {
+                    #wit_role::Custom(::std::string::String::from(
+                        "slicer.builtin/internal-solid-infill@1",
+                    ))
+                }
+                ::slicer_ir::ExtrusionRole::GapFill => #wit_role::GapFill,
+                ::slicer_ir::ExtrusionRole::RaftInfill => #wit_role::RaftInfill,
+            }
+        }
+    }
+}
+
 fn layer_glue_helpers() -> TokenStream2 {
+    let wit_role_to_ir = role_wit_to_ir_tokens(
+        &format_ident!("__slicer_wit_role_to_ir"),
+        quote!(WitExtrusionRole),
+    );
+
     quote! {
         fn __slicer_wit_point2_to_ir(p: &WitPoint2) -> ::slicer_ir::Point2 {
             ::slicer_ir::Point2 { x: p.x, y: p.y }
@@ -4057,38 +4016,7 @@ fn layer_glue_helpers() -> TokenStream2 {
                 holes: ep.holes.iter().map(__slicer_wit_polygon_to_ir).collect(),
             }
         }
-        fn __slicer_wit_role_to_ir(r: &WitExtrusionRole) -> ::slicer_ir::ExtrusionRole {
-            match r {
-                WitExtrusionRole::OuterWall => ::slicer_ir::ExtrusionRole::OuterWall,
-                WitExtrusionRole::InnerWall => ::slicer_ir::ExtrusionRole::InnerWall,
-                WitExtrusionRole::ThinWall => ::slicer_ir::ExtrusionRole::ThinWall,
-                WitExtrusionRole::TopSolidInfill => ::slicer_ir::ExtrusionRole::TopSolidInfill,
-                WitExtrusionRole::BottomSolidInfill => ::slicer_ir::ExtrusionRole::BottomSolidInfill,
-                WitExtrusionRole::SparseInfill => ::slicer_ir::ExtrusionRole::SparseInfill,
-                WitExtrusionRole::SupportMaterial => ::slicer_ir::ExtrusionRole::SupportMaterial,
-                WitExtrusionRole::SupportInterface => ::slicer_ir::ExtrusionRole::SupportInterface,
-                WitExtrusionRole::SupportBaseInterface => ::slicer_ir::ExtrusionRole::SupportBaseInterface,
-                WitExtrusionRole::Ironing => ::slicer_ir::ExtrusionRole::Ironing,
-                 WitExtrusionRole::BridgeInfill => ::slicer_ir::ExtrusionRole::BridgeInfill,
-                 WitExtrusionRole::InternalBridgeInfill => ::slicer_ir::ExtrusionRole::InternalBridgeInfill,
-                WitExtrusionRole::WipeTower => ::slicer_ir::ExtrusionRole::WipeTower,
-                WitExtrusionRole::Custom(s) if s == "slicer.builtin/prime-tower@1" => {
-                    ::slicer_ir::ExtrusionRole::PrimeTower
-                }
-                WitExtrusionRole::Custom(s) if s == "slicer.builtin/skirt@1" => {
-                    ::slicer_ir::ExtrusionRole::Skirt
-                }
-                WitExtrusionRole::Custom(s) if s == "slicer.builtin/brim@1" => {
-                    ::slicer_ir::ExtrusionRole::Brim
-                }
-                WitExtrusionRole::Custom(s) if s == "slicer.builtin/internal-solid-infill@1" => {
-                    ::slicer_ir::ExtrusionRole::InternalSolidInfill
-                }
-                WitExtrusionRole::Custom(s) => ::slicer_ir::ExtrusionRole::Custom(s.clone()),
-                WitExtrusionRole::GapFill => ::slicer_ir::ExtrusionRole::GapFill,
-                WitExtrusionRole::RaftInfill => ::slicer_ir::ExtrusionRole::RaftInfill,
-            }
-        }
+        #wit_role_to_ir
         fn __slicer_wit_point3w_to_ir(p: &WitPoint3WithWidth) -> ::slicer_ir::Point3WithWidth {
             ::slicer_ir::Point3WithWidth {
                 x: p.x, y: p.y, z: p.z, width: p.width, flow_factor: p.flow_factor,
@@ -4230,34 +4158,19 @@ fn layer_glue_helpers() -> TokenStream2 {
 /// bindgen modules from needing these types in scope.
 fn layer_stage_helpers(stage: &str) -> TokenStream2 {
     let paint_helpers = ir_to_wit_paint_helpers(quote! { WitPaintValue });
+    let ir_role_to_wit = role_ir_to_wit_tokens(
+        &format_ident!("__slicer_ir_role_to_wit"),
+        quote!(WitExtrusionRole),
+    );
+    let anchored_role_to_wit = role_ir_to_wit_tokens(
+        &format_ident!("__slicer_ir_anchored_role_to_wit"),
+        quote!(AnchoredWitExtrusionRole),
+    );
+
     let ir_role_and_path_helpers = quote! {
         #paint_helpers
 
-        fn __slicer_ir_role_to_wit(r: &::slicer_ir::ExtrusionRole) -> WitExtrusionRole {
-            match r {
-                ::slicer_ir::ExtrusionRole::OuterWall => WitExtrusionRole::OuterWall,
-                ::slicer_ir::ExtrusionRole::InnerWall => WitExtrusionRole::InnerWall,
-                ::slicer_ir::ExtrusionRole::ThinWall => WitExtrusionRole::ThinWall,
-                ::slicer_ir::ExtrusionRole::TopSolidInfill => WitExtrusionRole::TopSolidInfill,
-                ::slicer_ir::ExtrusionRole::BottomSolidInfill => WitExtrusionRole::BottomSolidInfill,
-                ::slicer_ir::ExtrusionRole::SparseInfill => WitExtrusionRole::SparseInfill,
-                ::slicer_ir::ExtrusionRole::SupportMaterial => WitExtrusionRole::SupportMaterial,
-                ::slicer_ir::ExtrusionRole::SupportInterface => WitExtrusionRole::SupportInterface,
-                ::slicer_ir::ExtrusionRole::SupportBaseInterface => WitExtrusionRole::SupportBaseInterface,
-                ::slicer_ir::ExtrusionRole::Ironing => WitExtrusionRole::Ironing,
-                 ::slicer_ir::ExtrusionRole::BridgeInfill => WitExtrusionRole::BridgeInfill,
-                 ::slicer_ir::ExtrusionRole::InternalBridgeInfill => WitExtrusionRole::InternalBridgeInfill,
-                ::slicer_ir::ExtrusionRole::WipeTower => WitExtrusionRole::WipeTower,
-                ::slicer_ir::ExtrusionRole::Custom(s) => WitExtrusionRole::Custom(s.clone()),
-                ::slicer_ir::ExtrusionRole::PrimeTower => WitExtrusionRole::Custom(::std::string::String::from("slicer.builtin/prime-tower@1")),
-                ::slicer_ir::ExtrusionRole::Skirt => WitExtrusionRole::Custom(::std::string::String::from("slicer.builtin/skirt@1")),
-                ::slicer_ir::ExtrusionRole::Brim => WitExtrusionRole::Custom(::std::string::String::from("slicer.builtin/brim@1")),
-                ::slicer_ir::ExtrusionRole::InternalSolidInfill => WitExtrusionRole::Custom(::std::string::String::from("slicer.builtin/internal-solid-infill@1")),
-                ::slicer_ir::ExtrusionRole::GapFill => WitExtrusionRole::GapFill,
-                ::slicer_ir::ExtrusionRole::RaftInfill => WitExtrusionRole::RaftInfill,
-                _ => WitExtrusionRole::OuterWall,
-            }
-        }
+        #ir_role_to_wit
 
         fn __slicer_ir_path_to_wit(p: &::slicer_ir::ExtrusionPath3D) -> WitExtrusionPath3d {
             WitExtrusionPath3d {
@@ -4552,32 +4465,7 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
             Point3WithWidth as AnchoredWitPoint3WithWidth,
         };
 
-        fn __slicer_ir_anchored_role_to_wit(
-            role: &::slicer_ir::ExtrusionRole,
-        ) -> AnchoredWitExtrusionRole {
-            match role {
-                ::slicer_ir::ExtrusionRole::OuterWall => AnchoredWitExtrusionRole::OuterWall,
-                ::slicer_ir::ExtrusionRole::InnerWall => AnchoredWitExtrusionRole::InnerWall,
-                ::slicer_ir::ExtrusionRole::ThinWall => AnchoredWitExtrusionRole::ThinWall,
-                ::slicer_ir::ExtrusionRole::TopSolidInfill => AnchoredWitExtrusionRole::TopSolidInfill,
-                ::slicer_ir::ExtrusionRole::BottomSolidInfill => AnchoredWitExtrusionRole::BottomSolidInfill,
-                ::slicer_ir::ExtrusionRole::InternalSolidInfill => AnchoredWitExtrusionRole::Custom(::std::string::String::from("slicer.builtin/internal-solid-infill@1")),
-                ::slicer_ir::ExtrusionRole::SparseInfill => AnchoredWitExtrusionRole::SparseInfill,
-                ::slicer_ir::ExtrusionRole::RaftInfill => AnchoredWitExtrusionRole::RaftInfill,
-                ::slicer_ir::ExtrusionRole::SupportMaterial => AnchoredWitExtrusionRole::SupportMaterial,
-                ::slicer_ir::ExtrusionRole::SupportInterface => AnchoredWitExtrusionRole::SupportInterface,
-                ::slicer_ir::ExtrusionRole::SupportBaseInterface => AnchoredWitExtrusionRole::SupportBaseInterface,
-                ::slicer_ir::ExtrusionRole::WipeTower => AnchoredWitExtrusionRole::WipeTower,
-                ::slicer_ir::ExtrusionRole::PrimeTower => AnchoredWitExtrusionRole::Custom(::std::string::String::from("slicer.builtin/prime-tower@1")),
-                ::slicer_ir::ExtrusionRole::Ironing => AnchoredWitExtrusionRole::Ironing,
-                ::slicer_ir::ExtrusionRole::BridgeInfill => AnchoredWitExtrusionRole::BridgeInfill,
-                ::slicer_ir::ExtrusionRole::InternalBridgeInfill => AnchoredWitExtrusionRole::InternalBridgeInfill,
-                ::slicer_ir::ExtrusionRole::Skirt => AnchoredWitExtrusionRole::Custom(::std::string::String::from("slicer.builtin/skirt@1")),
-                ::slicer_ir::ExtrusionRole::Brim => AnchoredWitExtrusionRole::Custom(::std::string::String::from("slicer.builtin/brim@1")),
-                ::slicer_ir::ExtrusionRole::Custom(value) => AnchoredWitExtrusionRole::Custom(value.clone()),
-                ::slicer_ir::ExtrusionRole::GapFill => AnchoredWitExtrusionRole::GapFill,
-            }
-        }
+        #anchored_role_to_wit
 
         fn __slicer_ir_anchored_collection_to_wit(
             collection: &::slicer_ir::OrderedEventCollection,
@@ -4711,31 +4599,7 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
             #anchored_helpers
         },
         "layer_path_optimization" => quote! {
-            fn __slicer_ir_role_to_wit(r: &::slicer_ir::ExtrusionRole) -> WitExtrusionRole {
-                match r {
-                    ::slicer_ir::ExtrusionRole::OuterWall => WitExtrusionRole::OuterWall,
-                    ::slicer_ir::ExtrusionRole::InnerWall => WitExtrusionRole::InnerWall,
-                    ::slicer_ir::ExtrusionRole::ThinWall => WitExtrusionRole::ThinWall,
-                    ::slicer_ir::ExtrusionRole::TopSolidInfill => WitExtrusionRole::TopSolidInfill,
-                    ::slicer_ir::ExtrusionRole::BottomSolidInfill => WitExtrusionRole::BottomSolidInfill,
-                    ::slicer_ir::ExtrusionRole::SparseInfill => WitExtrusionRole::SparseInfill,
-                    ::slicer_ir::ExtrusionRole::SupportMaterial => WitExtrusionRole::SupportMaterial,
-                    ::slicer_ir::ExtrusionRole::SupportInterface => WitExtrusionRole::SupportInterface,
-                    ::slicer_ir::ExtrusionRole::SupportBaseInterface => WitExtrusionRole::SupportBaseInterface,
-                    ::slicer_ir::ExtrusionRole::Ironing => WitExtrusionRole::Ironing,
-                    ::slicer_ir::ExtrusionRole::BridgeInfill => WitExtrusionRole::BridgeInfill,
-                    ::slicer_ir::ExtrusionRole::InternalBridgeInfill => WitExtrusionRole::InternalBridgeInfill,
-                    ::slicer_ir::ExtrusionRole::WipeTower => WitExtrusionRole::WipeTower,
-                    ::slicer_ir::ExtrusionRole::Custom(s) => WitExtrusionRole::Custom(s.clone()),
-                    ::slicer_ir::ExtrusionRole::PrimeTower => WitExtrusionRole::Custom(::std::string::String::from("slicer.builtin/prime-tower@1")),
-                    ::slicer_ir::ExtrusionRole::Skirt => WitExtrusionRole::Custom(::std::string::String::from("slicer.builtin/skirt@1")),
-                    ::slicer_ir::ExtrusionRole::Brim => WitExtrusionRole::Custom(::std::string::String::from("slicer.builtin/brim@1")),
-                    ::slicer_ir::ExtrusionRole::InternalSolidInfill => WitExtrusionRole::Custom(::std::string::String::from("slicer.builtin/internal-solid-infill@1")),
-                    ::slicer_ir::ExtrusionRole::GapFill => WitExtrusionRole::GapFill,
-                    ::slicer_ir::ExtrusionRole::RaftInfill => WitExtrusionRole::RaftInfill,
-                    _ => WitExtrusionRole::OuterWall,
-                }
-            }
+            #ir_role_and_path_helpers
             fn __slicer_retract_mode_ir_to_wit_layer(mode: &::slicer_ir::RetractMode) -> WitRetractMode {
                 match mode {
                     ::slicer_ir::RetractMode::Gcode => WitRetractMode::Gcode,
@@ -5459,6 +5323,158 @@ fn generate_module_test_impl(input: &ItemFn) -> TokenStream2 {
 
                 #fn_block
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod role_table_tests {
+    use super::{role_ir_to_wit_tokens, role_wit_to_ir_tokens};
+    use proc_macro2::TokenStream as TokenStream2;
+    use quote::{format_ident, quote, ToTokens};
+    use std::collections::BTreeSet;
+
+    fn compact(tokens: impl ToTokens) -> String {
+        tokens.to_token_stream().to_string().replace(' ', "")
+    }
+
+    fn match_arms(tokens: TokenStream2) -> Vec<syn::Arm> {
+        let function: syn::ItemFn = syn::parse2(tokens).expect("emitted role function parses");
+        function
+            .block
+            .stmts
+            .iter()
+            .filter_map(|statement| match statement {
+                syn::Stmt::Expr(syn::Expr::Match(expression), _) => {
+                    Some(expression.arms.iter().cloned())
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    fn assert_no_wildcard(arms: &[syn::Arm]) {
+        assert!(
+            arms.iter()
+                .all(|arm| !matches!(&arm.pat, syn::Pat::Wild(_))),
+            "role conversion must not contain a wildcard arm"
+        );
+    }
+
+    fn canonical_ir_variants() -> BTreeSet<String> {
+        let file: syn::File = syn::parse_str(include_str!("../../slicer-ir/src/slice_ir.rs"))
+            .expect("canonical IR source parses");
+        file.items
+            .iter()
+            .find_map(|item| match item {
+                syn::Item::Enum(enum_item) if enum_item.ident == "ExtrusionRole" => Some(
+                    enum_item
+                        .variants
+                        .iter()
+                        .map(|variant| variant.ident.to_string())
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .expect("canonical ExtrusionRole enum exists")
+    }
+
+    fn canonical_wit_variant_count() -> usize {
+        let declarations = include_str!("../../slicer-schema/wit/deps/types.wit")
+            .split("variant extrusion-role {")
+            .nth(1)
+            .and_then(|tail| tail.split('}').next())
+            .expect("canonical WIT extrusion-role declaration exists");
+        let count = declarations
+            .split(',')
+            .map(str::trim)
+            .filter(|variant| !variant.is_empty())
+            .count();
+        assert_eq!(count, 16, "current WIT role census");
+        count
+    }
+
+    #[test]
+    fn wit_to_ir_expansion_covers_canonical_variants_without_fallback() {
+        let arms = match_arms(role_wit_to_ir_tokens(
+            &format_ident!("__test_wit_role_to_ir"),
+            quote!(WitExtrusionRole),
+        ));
+        assert_eq!(arms.len(), canonical_wit_variant_count() + 4);
+        assert_eq!(arms.len(), 20, "current expanded WIT-to-IR arm census");
+        assert_no_wildcard(&arms);
+        assert_eq!(
+            arms.iter()
+                .filter(|arm| compact(&arm.pat).contains("WitExtrusionRole::"))
+                .count(),
+            20
+        );
+
+        for (key, role) in [
+            ("slicer.builtin/prime-tower@1", "PrimeTower"),
+            ("slicer.builtin/skirt@1", "Skirt"),
+            ("slicer.builtin/brim@1", "Brim"),
+            (
+                "slicer.builtin/internal-solid-infill@1",
+                "InternalSolidInfill",
+            ),
+        ] {
+            let literal = format!("\"{key}\"");
+            let matching: Vec<_> = arms
+                .iter()
+                .filter(|arm| {
+                    arm.guard
+                        .as_ref()
+                        .is_some_and(|(_, guard)| compact(guard).contains(&literal))
+                })
+                .collect();
+            assert_eq!(matching.len(), 1, "one guarded arm for {key}");
+            assert!(
+                compact(&matching[0].body).contains(&format!("::slicer_ir::ExtrusionRole::{role}")),
+                "{key} maps to {role}"
+            );
+        }
+    }
+
+    #[test]
+    fn ir_to_wit_expansion_covers_canonical_variants_without_fallback() {
+        let canonical = canonical_ir_variants();
+        assert_eq!(canonical.len(), 20, "current IR role census");
+        let arms = match_arms(role_ir_to_wit_tokens(
+            &format_ident!("__test_ir_role_to_wit"),
+            quote!(WitExtrusionRole),
+        ));
+        assert_eq!(arms.len(), canonical.len());
+        assert_no_wildcard(&arms);
+
+        for variant in &canonical {
+            let needle = format!("ExtrusionRole::{variant}");
+            let matching: Vec<_> = arms
+                .iter()
+                .filter(|arm| compact(&arm.pat).contains(&needle))
+                .collect();
+            assert_eq!(matching.len(), 1, "one emitted arm for {variant}");
+        }
+
+        for (variant, key) in [
+            ("PrimeTower", "slicer.builtin/prime-tower@1"),
+            ("Skirt", "slicer.builtin/skirt@1"),
+            ("Brim", "slicer.builtin/brim@1"),
+            (
+                "InternalSolidInfill",
+                "slicer.builtin/internal-solid-infill@1",
+            ),
+        ] {
+            let needle = format!("ExtrusionRole::{variant}");
+            let arm = arms
+                .iter()
+                .find(|arm| compact(&arm.pat).contains(&needle))
+                .expect("builtin role arm exists");
+            assert!(
+                compact(&arm.body).contains(&format!("\"{key}\"")),
+                "{variant} maps to {key}"
+            );
         }
     }
 }
