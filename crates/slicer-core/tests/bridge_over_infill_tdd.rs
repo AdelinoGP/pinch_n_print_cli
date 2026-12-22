@@ -192,6 +192,62 @@ fn filled_window_preserves_removal_at_inclusive_cutoff_and_empty_windows() {
     }
 }
 
+/// AC-1 (packet 15, SM-01): the nearest-anchor query keeps its documented
+/// tie-break — equal `distance2` resolves to the lowest reference index,
+/// whichever leaf holds it. Ten anchors force `LEAF_SIZE = 8` to split the
+/// root; segment 0 (horizontal, 90 degrees) and segment 5 (vertical, angle 0)
+/// tie exactly at the sample point and land in different leaves, with the
+/// vertical segment's leaf visited first, so only the index tie-break — not
+/// stack order — can deliver segment 0's angle. A vertical win would surface
+/// as the `0.001` floor of `determine_bridging_angle`.
+#[test]
+fn nearest_anchor_tie_prefers_lowest_segment_index_across_a_leaf_boundary() {
+    let anchors = vec![
+        // Segment 0: horizontal, nearest-anchor angle 90 degrees.
+        vec![Point2::from_mm(-5.0, 0.0), Point2::from_mm(5.0, 0.0)],
+        // Four far fillers with negative split centres.
+        vec![
+            Point2::from_mm(-1070.0, -1000.0),
+            Point2::from_mm(-1060.0, -1000.0),
+        ],
+        vec![
+            Point2::from_mm(-1050.0, -1000.0),
+            Point2::from_mm(-1040.0, -1000.0),
+        ],
+        vec![
+            Point2::from_mm(-1030.0, -1000.0),
+            Point2::from_mm(-1020.0, -1000.0),
+        ],
+        vec![
+            Point2::from_mm(-1010.0, -1000.0),
+            Point2::from_mm(-1000.0, -1000.0),
+        ],
+        // Segment 5: vertical, angle 0 — the 0.001 floor if it won the tie.
+        vec![Point2::from_mm(0.0, 10.0), Point2::from_mm(0.0, 20.0)],
+        // Four far fillers with positive split centres; the first sits at the
+        // sample height so the vertical segment's leaf is visited first.
+        vec![Point2::from_mm(1000.0, 5.0), Point2::from_mm(1010.0, 5.0)],
+        vec![
+            Point2::from_mm(1020.0, 1000.0),
+            Point2::from_mm(1030.0, 1000.0),
+        ],
+        vec![
+            Point2::from_mm(1040.0, 1000.0),
+            Point2::from_mm(1050.0, 1000.0),
+        ],
+        vec![
+            Point2::from_mm(1060.0, 1000.0),
+            Point2::from_mm(1070.0, 1000.0),
+        ],
+    ];
+    // One sample, exactly at (0, 5) mm: bit-identical distance2 (2.5e9 native
+    // units squared) from segment 0 and from segment 5.
+    let area = vec![vec![Point2::from_mm(-0.5, 5.0), Point2::from_mm(0.5, 5.0)]];
+    let angle = determine_bridging_angle(&anchors, &area, 0.0);
+    assert!((angle - 90.0).abs() <= 1e-6, "angle={angle}");
+    assert_eq!(angle, determine_bridging_angle(&anchors, &area, 0.0));
+}
+
 /// Canonical `PrintObject::bridge_over_infill` builds
 /// `area_to_be_bridge = expand(candidate, spacing) ∩ deep_infill`, constructs
 /// the anchored bridging area from it, then detects collisions with
