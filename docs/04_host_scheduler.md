@@ -1276,7 +1276,10 @@ Minimum diagnostics on overflow:
 - top contributing `(object_id, region_count, layer_count)` tuples — bounded to
   the five highest contributors, ordered by region count, then layer count, then
   object id, so the diagnostic stays actionable and deterministic on huge maps
-  (`REGION_MAP_TOP_CONTRIBUTORS`, `crates/slicer-scheduler/src/execution_plan.rs`)
+  (`REGION_MAP_TOP_CONTRIBUTORS`, `crates/slicer-scheduler/src/execution_plan.rs`).
+  Its value derives from
+  `slicer_ir::region_map_contributors::DEFAULT_TOP_CONTRIBUTOR_LIMIT` (five), so
+  the scheduler does not own a second contributor-limit literal.
 - remediation hint (`reduce region granularity`, `raise cap`, or `split job`)
 
 ### LayerCollectionIR Lifecycle & Memory Strategy (Normative)

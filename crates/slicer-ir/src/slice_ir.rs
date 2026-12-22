@@ -403,8 +403,9 @@ pub const CURRENT_SURFACE_CLASSIFICATION_SCHEMA_VERSION: SemVer = SemVer {
 /// field (host-side fill partition output); `#[serde(default)]` preserves
 /// backward compatibility with serialized 4.0.0 fixtures.
 /// Minor bump to 4.4.0 (packet 105) adds the additive `LoopType::GapFill` and
-/// `ExtrusionRole::GapFill` enums (T-062b). `#[non_exhaustive]` on both enums
-/// preserves backward compatibility.
+/// `ExtrusionRole::GapFill` enums (T-062b). Only `LoopType` carries
+/// `#[non_exhaustive]`; `ExtrusionRole` remains exhaustive so guest role tables
+/// must cover every variant.
 /// Minor bump to 4.6.0 (packet 109) removes the dead external-contour field from
 /// `SlicedRegion` and its WIT `external-contour` accessor. The IR Versioning
 /// Contract (`docs/02_ir_schemas.md`) classifies field removal as *major* by

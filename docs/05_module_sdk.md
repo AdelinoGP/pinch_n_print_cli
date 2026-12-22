@@ -745,6 +745,14 @@ Scalar reads return `None` on a missing key or a different type:
 and convert into a fatal `ModuleError`, for keys where absence must abort the
 slice rather than fall back silently.
 
+When a module requires the raw magnitude of a percent-typed key, use
+`slicer_sdk::config_predicates::required_percent_magnitude(&ConfigView, &str)`.
+It returns `Result<f32, ConfigReadError>`: `ConfigValue::Percent(magnitude)`
+produces `Ok(magnitude)` without dividing by 100, while a missing or non-percent
+key produces `Err(ConfigReadError { expected: "percent", .. })`. Consumption
+sites apply their own canonical ratio conversion; this shared read replaces
+hand-rolled `ConfigValue` matches.
+
 No read applies a first-element envelope: scalar reads are type-directed, so
 a `List` value answers `None` from `get_bool` / `get_int` / `get_float` /
 `get_string` / `get_abs_value` (and a `ConfigReadError` from the `require_*`

@@ -545,6 +545,9 @@ fn local_corner_angle(
     Some((angle, toward_corner))
 }
 
+/// Closed-path containment adapter: preserves the inclusive on-edge check and
+/// excludes the repeated closing point before delegating interior ray casting
+/// to the shared forward-`f32` predicate.
 fn point_in_closed_contour(
     point: &slicer_ir::Point3WithWidth,
     contour: &slicer_ir::ExtrusionPath3D,
@@ -576,6 +579,9 @@ fn point_in_closed_contour(
     slicer_ir::polygon_predicate::point_in_ring_f32_forward(&ring, point.x, point.y)
 }
 
+/// Signed-area value adapter for a closed `ExtrusionPath3D`: preserves `None`
+/// for open/short paths, removes the repeated closing point, and halves the
+/// shared `f64` owner's twice-area result.
 fn signed_shoelace_area(contour: &slicer_ir::ExtrusionPath3D) -> Option<f64> {
     if !contour.is_closed() || contour.points.len() < 4 {
         return None;
@@ -588,6 +594,7 @@ fn signed_shoelace_area(contour: &slicer_ir::ExtrusionPath3D) -> Option<f64> {
     Some(slicer_ir::polygon_measure::signed_area_f64(&points) * 0.5)
 }
 
+/// Absolute-value variant retaining the same `Option` path contract.
 fn absolute_shoelace_area(contour: &slicer_ir::ExtrusionPath3D) -> Option<f64> {
     signed_shoelace_area(contour).map(f64::abs)
 }

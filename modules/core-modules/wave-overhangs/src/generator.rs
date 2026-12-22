@@ -170,6 +170,8 @@ fn dist_sq(a: Point2, b: Point2) -> f64 {
 }
 
 /// Total absolute area of a polygon set, in squared scaled units.
+/// The per-expolygon clamp is this module's domain contract; the shared set
+/// sum is signed, so this delegating fold cannot be replaced by that bare sum.
 fn total_area(polys: &[ExPolygon]) -> f64 {
     polys
         .iter()

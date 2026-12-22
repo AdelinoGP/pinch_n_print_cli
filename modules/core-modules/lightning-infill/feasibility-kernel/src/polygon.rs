@@ -54,6 +54,8 @@ pub const SCALED_EPSILON_UNITS: f64 = 1.0;
 pub const DEFAULT_MITER_LIMIT: f64 = 3.0;
 
 /// Shoelace signed area of a closed ring, in units². Positive means CCW.
+/// This public kernel path retains its value contract by halving the shared
+/// owner's twice-area result.
 pub fn signed_area(ring: &[Point2]) -> f64 {
     slicer_ir::polygon_measure::signed_area_units2(ring) * 0.5
 }
@@ -63,7 +65,8 @@ pub fn is_ccw(ring: &[Point2]) -> bool {
     signed_area(ring) > 0.0
 }
 
-/// Area of one expolygon (contour minus holes) in units².
+/// Area of one expolygon (contour minus holes) in units². The feasibility
+/// domain retains its public saturating wrapper; the shared owner is signed.
 pub fn expolygon_area(poly: &ExPolygon) -> f64 {
     slicer_ir::polygon_measure::expolygon_area_units2(poly).max(0.0)
 }
