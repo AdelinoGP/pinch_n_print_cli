@@ -1,6 +1,6 @@
 ---
 packet: rust-audit-remediation_13_aabb-tree-bvh
-status: draft
+status: implemented
 ---
 
 # A real BVH behind `slicer_core::aabb_tree::AabbTree`
