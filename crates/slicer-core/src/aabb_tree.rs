@@ -85,6 +85,22 @@ impl AabbTree {
 
     /// Returns every hit along a ray, sorted by increasing distance.
     pub fn raycast_all_hits(&self, origin: Point3, dir: Point3) -> Vec<RayHit> {
+        if !ray_query_is_finite(origin, dir) {
+            return Vec::new();
+        }
+        self.raycast_all_hits_reference(origin, dir)
+    }
+
+    /// Linear-scan reference for [`AabbTree::raycast_all_hits`], retained as
+    /// the differential oracle the accelerated traversal is tested against.
+    ///
+    /// Examines every stored triangle, then applies the same sort and dedup
+    /// tail as the accelerated path. Not re-exported from the crate root.
+    #[doc(hidden)]
+    pub fn raycast_all_hits_reference(&self, origin: Point3, dir: Point3) -> Vec<RayHit> {
+        if !ray_query_is_finite(origin, dir) {
+            return Vec::new();
+        }
         let _ = &self.mesh;
 
         let mut hits: Vec<RayHit> = self
@@ -103,6 +119,22 @@ impl AabbTree {
 
     /// Returns the closest point on the mesh to the query point, if any triangles exist.
     pub fn closest_point(&self, point: Point3) -> Option<ClosestPointHit> {
+        if !query_is_finite(point) {
+            return None;
+        }
+        self.closest_point_reference(point)
+    }
+
+    /// Linear-scan reference for [`AabbTree::closest_point`], retained as the
+    /// differential oracle the accelerated traversal is tested against.
+    ///
+    /// Examines every stored triangle and keeps the same `min_by` tail as the
+    /// accelerated path. Not re-exported from the crate root.
+    #[doc(hidden)]
+    pub fn closest_point_reference(&self, point: Point3) -> Option<ClosestPointHit> {
+        if !query_is_finite(point) {
+            return None;
+        }
         let _ = &self.mesh;
 
         self.triangles
@@ -335,6 +367,21 @@ fn point_cmp(left: Point3, right: Point3) -> std::cmp::Ordering {
 
 fn point_is_finite(point: Point3) -> bool {
     point.x.is_finite() && point.y.is_finite() && point.z.is_finite()
+}
+
+/// Whether a closest-point query input is finite. Non-finite queries
+/// short-circuit to `None` on every path through this one shared guard, so the
+/// accelerated traversal and the retained reference agree by construction.
+fn query_is_finite(point: Point3) -> bool {
+    point_is_finite(point)
+}
+
+/// Whether both ray query inputs are finite. Non-finite rays short-circuit to
+/// an empty hit vector on every path through this one shared guard; without it
+/// an infinite direction component can mint a spurious distance-`0.0` hit at
+/// the ray origin.
+fn ray_query_is_finite(origin: Point3, dir: Point3) -> bool {
+    query_is_finite(origin) && query_is_finite(dir)
 }
 
 fn approx_eq(left: f32, right: f32) -> bool {
