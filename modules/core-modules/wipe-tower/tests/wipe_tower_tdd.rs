@@ -3,10 +3,13 @@
 use std::collections::HashMap;
 
 use slicer_ir::{
-    ConfigValue, ConfigView, ExtrusionRole, LayerCollectionIR, Point3WithWidth, PrintEntity,
-    RegionKey, ToolChange,
+    ConfigValue, ConfigView, ExtrusionPath3D, ExtrusionRole, LayerCollectionIR, Point3WithWidth,
+    PrintEntity, RegionKey, ToolChange,
 };
 use slicer_sdk::test_prelude::{print_entity, tool_change, LayerCollectionFixtureBuilder};
+use slicer_sdk::traits::{
+    FinalizationModule, FinalizationOutputBuilder, LayerCollectionView, MergeOp,
+};
 use wipe_tower::WipeTower;
 
 fn dummy_entity(z: f32, index: u32) -> PrintEntity {
@@ -91,6 +94,49 @@ fn custom_config(x: f32, y: f32, width: f32, purge_vol: f32, line_w: f32) -> Con
     ConfigView::from_map(fields)
 }
 
+type WipeInsert = (u32, u32, ExtrusionPath3D, u32, RegionKey);
+
+/// Drive the live finalization seam and capture wipe-tower inserts before
+/// `apply_to` consumes the builder. Post-merge assertions use cloned layers.
+fn run_live(
+    wt: &WipeTower,
+    layers: &[LayerCollectionIR],
+    cfg: &ConfigView,
+) -> (Vec<WipeInsert>, Vec<LayerCollectionIR>) {
+    let views: Vec<_> = layers
+        .iter()
+        .cloned()
+        .map(LayerCollectionView::new)
+        .collect();
+    let mut output = FinalizationOutputBuilder::new();
+    wt.run_finalization(&views, &mut output, cfg)
+        .expect("run_finalization must succeed");
+    let inserts = output
+        .merge_ops()
+        .filter_map(|op| match op {
+            MergeOp::InsertEntityAt {
+                layer,
+                position,
+                path,
+                tool_index,
+                region_key,
+            } if matches!(path.role, ExtrusionRole::WipeTower) => Some((
+                *layer,
+                *position,
+                path.clone(),
+                *tool_index,
+                region_key.clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    let mut merged = layers.to_vec();
+    output
+        .apply_to(&mut merged)
+        .expect("finalization output must apply");
+    (inserts, merged)
+}
+
 // ---- Tests ----
 
 #[test]
@@ -123,42 +169,53 @@ fn from_config_custom() {
 
 #[test]
 fn disabled_no_changes() {
-    let wt = WipeTower::from_config(&empty_config()).unwrap();
-    let mut layers = vec![make_layer(0, 0.2, vec![tool_change(0, 0, 1)])];
+    let cfg = empty_config();
+    let wt = WipeTower::from_config(&cfg).unwrap();
+    let layers = vec![make_layer(0, 0.2, vec![tool_change(0, 0, 1)])];
     let orig = layers.clone();
-    wt.process(&mut layers).unwrap();
-    assert_eq!(layers, orig);
+    let (inserts, merged) = run_live(&wt, &layers, &cfg);
+    assert!(inserts.is_empty());
+    assert_eq!(merged, orig);
 }
 
 #[test]
 fn no_tool_changes_no_output() {
-    let wt = WipeTower::from_config(&enabled_config()).unwrap();
-    let mut layers = vec![make_layer(0, 0.2, vec![])];
+    let cfg = enabled_config();
+    let wt = WipeTower::from_config(&cfg).unwrap();
+    let layers = vec![make_layer(0, 0.2, vec![])];
     let orig = layers.clone();
-    wt.process(&mut layers).unwrap();
-    assert_eq!(layers, orig);
+    let (inserts, merged) = run_live(&wt, &layers, &cfg);
+    assert!(inserts.is_empty());
+    assert_eq!(merged, orig);
 }
 
 #[test]
 fn single_tool_change_inserts_paths() {
-    let wt = WipeTower::from_config(&enabled_config()).unwrap();
-    let mut layers = vec![make_layer(0, 0.2, vec![tool_change(0, 0, 1)])];
+    let cfg = enabled_config();
+    let wt = WipeTower::from_config(&cfg).unwrap();
+    let layers = vec![make_layer(0, 0.2, vec![tool_change(0, 0, 1)])];
     let entity_count_before = layers[0].ordered_entities.len();
-    wt.process(&mut layers).unwrap();
+    let (inserts, merged) = run_live(&wt, &layers, &cfg);
+    assert!(!inserts.is_empty());
     assert!(
-        layers[0].ordered_entities.len() > entity_count_before,
+        merged[0].ordered_entities.len() > entity_count_before,
         "entities should be added after tool change"
     );
 }
 
 #[test]
 fn paths_have_wipe_tower_role() {
-    let wt = WipeTower::from_config(&enabled_config()).unwrap();
-    let mut layers = vec![make_layer(0, 0.2, vec![tool_change(0, 0, 1)])];
-    let entity_count_before = layers[0].ordered_entities.len();
-    wt.process(&mut layers).unwrap();
+    let cfg = enabled_config();
+    let wt = WipeTower::from_config(&cfg).unwrap();
+    let layers = vec![make_layer(0, 0.2, vec![tool_change(0, 0, 1)])];
+    let (inserts, merged) = run_live(&wt, &layers, &cfg);
 
-    for entity in &layers[0].ordered_entities[entity_count_before..] {
+    assert!(!inserts.is_empty());
+    for entity in merged[0]
+        .ordered_entities
+        .iter()
+        .filter(|entity| entity.role == ExtrusionRole::WipeTower)
+    {
         assert_eq!(entity.role, ExtrusionRole::WipeTower);
         assert_eq!(entity.path.role, ExtrusionRole::WipeTower);
     }
@@ -168,12 +225,12 @@ fn paths_have_wipe_tower_role() {
 fn tower_at_configured_position() {
     let cfg = custom_config(100.0, 200.0, 60.0, 70.0, 0.4);
     let wt = WipeTower::from_config(&cfg).unwrap();
-    let mut layers = vec![make_layer(0, 0.2, vec![tool_change(0, 0, 1)])];
-    let entity_count_before = layers[0].ordered_entities.len();
-    wt.process(&mut layers).unwrap();
+    let layers = vec![make_layer(0, 0.2, vec![tool_change(0, 0, 1)])];
+    let (inserts, _) = run_live(&wt, &layers, &cfg);
 
-    for entity in &layers[0].ordered_entities[entity_count_before..] {
-        for pt in &entity.path.points {
+    assert!(!inserts.is_empty());
+    for (_, _, path, _, _) in &inserts {
+        for pt in &path.points {
             assert!(
                 pt.x >= 100.0 - 0.01 && pt.x <= 160.0 + 0.01,
                 "x={} out of tower range [100, 160]",
@@ -191,22 +248,14 @@ fn purge_volume_affects_paths() {
     let wt_small = WipeTower::from_config(&cfg_small).unwrap();
     let wt_large = WipeTower::from_config(&cfg_large).unwrap();
 
-    let mut layers_small = vec![make_layer(0, 0.2, vec![tool_change(0, 0, 1)])];
-    let mut layers_large = vec![make_layer(0, 0.2, vec![tool_change(0, 0, 1)])];
+    let layers_small = vec![make_layer(0, 0.2, vec![tool_change(0, 0, 1)])];
+    let layers_large = vec![make_layer(0, 0.2, vec![tool_change(0, 0, 1)])];
 
-    wt_small.process(&mut layers_small).unwrap();
-    wt_large.process(&mut layers_large).unwrap();
+    let (inserts_small, _) = run_live(&wt_small, &layers_small, &cfg_small);
+    let (inserts_large, _) = run_live(&wt_large, &layers_large, &cfg_large);
 
-    let count_small: usize = layers_small[0]
-        .ordered_entities
-        .iter()
-        .filter(|e| e.role == ExtrusionRole::WipeTower)
-        .count();
-    let count_large: usize = layers_large[0]
-        .ordered_entities
-        .iter()
-        .filter(|e| e.role == ExtrusionRole::WipeTower)
-        .count();
+    let count_small = inserts_small.len();
+    let count_large = inserts_large.len();
 
     assert!(
         count_large > count_small,
@@ -216,38 +265,37 @@ fn purge_volume_affects_paths() {
 
 #[test]
 fn multiple_tool_changes_per_layer() {
-    let wt = WipeTower::from_config(&enabled_config()).unwrap();
-    let mut layers = vec![make_layer(
+    let cfg = enabled_config();
+    let wt = WipeTower::from_config(&cfg).unwrap();
+    let layers = vec![make_layer(
         0,
         0.2,
         vec![tool_change(0, 0, 1), tool_change(0, 1, 2)],
     )];
     let entity_count_before = layers[0].ordered_entities.len();
-    wt.process(&mut layers).unwrap();
+    let (inserts, merged) = run_live(&wt, &layers, &cfg);
 
-    let wipe_count: usize = layers[0]
-        .ordered_entities
-        .iter()
-        .filter(|e| e.role == ExtrusionRole::WipeTower)
-        .count();
+    let wipe_count = inserts.len();
     // Each tool change should produce at least one wipe entity
     assert!(
         wipe_count >= 2,
         "expected at least 2 wipe entities for 2 tool changes, got {wipe_count}"
     );
-    assert!(layers[0].ordered_entities.len() > entity_count_before);
+    assert!(merged[0].ordered_entities.len() > entity_count_before);
 }
 
 #[test]
 fn multi_layer_tool_changes() {
-    let wt = WipeTower::from_config(&enabled_config()).unwrap();
-    let mut layers = vec![
+    let cfg = enabled_config();
+    let wt = WipeTower::from_config(&cfg).unwrap();
+    let layers = vec![
         make_layer(0, 0.2, vec![tool_change(0, 0, 1)]),
         make_layer(1, 0.4, vec![tool_change(0, 1, 0)]),
     ];
-    wt.process(&mut layers).unwrap();
+    let (inserts, merged) = run_live(&wt, &layers, &cfg);
+    assert!(!inserts.is_empty());
 
-    for (i, layer) in layers.iter().enumerate() {
+    for (i, layer) in merged.iter().enumerate() {
         let has_wipe = layer
             .ordered_entities
             .iter()
@@ -258,10 +306,12 @@ fn multi_layer_tool_changes() {
 
 #[test]
 fn empty_layers_no_output() {
-    let wt = WipeTower::from_config(&enabled_config()).unwrap();
-    let mut layers: Vec<LayerCollectionIR> = vec![];
-    wt.process(&mut layers).unwrap();
-    assert!(layers.is_empty());
+    let cfg = enabled_config();
+    let wt = WipeTower::from_config(&cfg).unwrap();
+    let layers: Vec<LayerCollectionIR> = vec![];
+    let (inserts, merged) = run_live(&wt, &layers, &cfg);
+    assert!(inserts.is_empty());
+    assert!(merged.is_empty());
 }
 
 fn make_extrusion_entity(
@@ -337,14 +387,9 @@ fn tower_entities_after_one_change(
         make_extrusion_entity(0, ExtrusionRole::OuterWall, 10.0),
         make_extrusion_entity(1, role, 200.0),
     ];
-    let mut layers = vec![layer];
-    wt.process(&mut layers).unwrap();
-
-    layers[0]
-        .ordered_entities
-        .iter()
-        .filter(|e| e.role == ExtrusionRole::WipeTower)
-        .count()
+    let layers = vec![layer];
+    let (inserts, _) = run_live(&wt, &layers, &cfg);
+    inserts.len()
 }
 
 // Row form (packet 04): `cross_section = 0.4 * 0.2 * 20` mm^3 per full-width
