@@ -626,8 +626,7 @@ fn two_overhang_runs_on_one_layer_reuse_the_cached_event_speed() {
         .annotations()
         .iter()
         .filter(|(l, a)| {
-            *l == 0
-                && matches!(&a.kind, LayerAnnotationKind::Raw(s) if s == "M106 S255")
+            *l == 0 && matches!(&a.kind, LayerAnnotationKind::Raw(s) if s == "M106 S255")
         })
         .map(|(_, a)| a.after_entity_index)
         .collect();

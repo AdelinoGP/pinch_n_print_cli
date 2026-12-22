@@ -846,7 +846,10 @@ fn extract_trees_is_a_read_that_repeats() {
     assert_eq!(first[0].branches.len(), 1);
     assert_eq!(second[0].branches.len(), 1);
     assert_eq!(first[0].branches[0].path, second[0].branches[0].path);
-    assert_eq!(first[0].branches[0].has_root, second[0].branches[0].has_root);
+    assert_eq!(
+        first[0].branches[0].has_root,
+        second[0].branches[0].has_root
+    );
     assert_eq!(first[0].branches[0].has_tip, second[0].branches[0].has_tip);
     assert!(first[0].branches[0].has_root && first[0].branches[0].has_tip);
 }
@@ -1054,7 +1057,10 @@ fn recover_pending_branch_roofs_stops_at_the_first_element_without_pending_recov
     recover_pending_branch_roofs(&mut placer, &[(2, 0), (3, 0)], &move_bounds, 2, &mut slices);
 
     // Layer 3 was pending: its slice moved into the placer at depth 1.
-    assert!(slices[1].is_empty(), "layer 3 slice must be taken: {slices:?}");
+    assert!(
+        slices[1].is_empty(),
+        "layer 3 slice must be taken: {slices:?}"
+    );
     assert_eq!(placer.top_interfaces[3], vec![layer3_polygon]);
     assert!(placer.top_contacts[3].is_empty());
     assert!(placer.top_base_interfaces[3].is_empty());

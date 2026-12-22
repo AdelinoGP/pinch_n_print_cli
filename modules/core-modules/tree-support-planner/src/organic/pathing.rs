@@ -1647,7 +1647,11 @@ pub fn create_nodes_from_area(
         }
         let elem_count = move_bounds[layer_idx].len();
         for elem_idx in 0..elem_count {
-            if move_bounds[layer_idx][elem_idx].state.placement.is_deleted() {
+            if move_bounds[layer_idx][elem_idx]
+                .state
+                .placement
+                .is_deleted()
+            {
                 // Element already marked deleted when a lower gracious contact trimmed redundant tail.
                 continue;
             }
@@ -1686,7 +1690,11 @@ pub fn create_nodes_from_area(
                 }
             }
 
-            if move_bounds[layer_idx][elem_idx].state.placement.is_deleted() {
+            if move_bounds[layer_idx][elem_idx]
+                .state
+                .placement
+                .is_deleted()
+            {
                 if layer_idx + 1 < move_bounds.len() {
                     let parents = move_bounds[layer_idx][elem_idx].parents.clone();
                     for p in parents {
@@ -1822,8 +1830,7 @@ mod tests {
             roof_recovery: RoofRecovery::pending(3, 4),
             ..SupportElementState::default()
         };
-        let merged =
-            merge_support_element_states(&a, &b, Point2 { x: 0, y: 0 }, 0, &settings);
+        let merged = merge_support_element_states(&a, &b, Point2 { x: 0, y: 0 }, 0, &settings);
         assert_eq!(merged.roof_recovery.remaining(), 3);
         assert_eq!(merged.roof_recovery.depth(), Some(4));
     }
