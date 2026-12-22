@@ -16,10 +16,9 @@
 #![warn(missing_docs)]
 #![warn(unused_imports)]
 
-use slicer_ir::{
-    ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point3WithWidth,
-};
+use slicer_ir::{ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point3WithWidth};
 use slicer_sdk::builders::SupportOutputBuilder;
+use slicer_sdk::config_predicates::required_percent_magnitude;
 use slicer_sdk::error::ModuleError;
 use slicer_sdk::slicer_module;
 use slicer_sdk::traits::LayerModule;
@@ -167,14 +166,6 @@ impl SupportSurfaceIroning {
         }
 
         paths
-    }
-}
-
-/// Required `percent` read: the raw magnitude, not the fraction.
-fn required_percent_magnitude(config: &ConfigView, key: &str) -> Result<f32, ModuleError> {
-    match config.get(key) {
-        Some(ConfigValue::Percent(magnitude)) => Ok(*magnitude as f32),
-        _ => Err(slicer_ir::slice_ir::ConfigReadError::new(key, "percent").into()),
     }
 }
 

@@ -53,6 +53,57 @@ pub fn resolved_interface_flow_ratio(percent: f32) -> f32 {
     }
 }
 
+/// Support body and interface pitches derived from canonical flow spacing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SupportPitches {
+    /// Interface extrusion width after applying the interface flow percentage.
+    pub interface_width_mm: f32,
+    /// Bare interface flow spacing used by regularization distances.
+    pub interface_flow_spacing_mm: f32,
+    /// Support-body line pitch.
+    pub body_pitch_mm: f32,
+    /// Top-interface line pitch.
+    pub top_pitch_mm: f32,
+    /// Bottom-interface line pitch.
+    pub bottom_pitch_mm: f32,
+}
+
+/// Derive all support pitches with the renderers' shared layer-height clamp.
+///
+/// Non-positive and NaN layer heights resolve to zero, matching both former
+/// call-site guards. Interface gaps clamp to zero at this owner as before.
+pub fn support_pitches_mm(
+    line_width_mm: f32,
+    interface_flow_percent: f32,
+    base_pattern_spacing_mm: f32,
+    top_interface_gap_mm: f32,
+    bottom_interface_gap_mm: f32,
+    layer_height_mm: f32,
+) -> Result<SupportPitches, NegativeSpacingError> {
+    let layer_height_mm = layer_height_mm.max(0.0);
+    let interface_width_mm =
+        line_width_mm * (resolved_interface_flow_ratio(interface_flow_percent) / 100.0);
+    let body_flow_spacing = line_width_to_spacing(line_width_mm, layer_height_mm)?;
+    let interface_flow_spacing_mm = line_width_to_spacing(interface_width_mm, layer_height_mm)?;
+    let top_interface_gap_mm = top_interface_gap_mm.max(0.0);
+    let bottom_interface_gap_mm = bottom_interface_gap_mm.max(0.0);
+    let body_density = body_density(line_width_mm, layer_height_mm, base_pattern_spacing_mm)?;
+    let top_density = interface_density(interface_width_mm, layer_height_mm, top_interface_gap_mm)?;
+    let bottom_density =
+        bottom_interface_density(interface_width_mm, layer_height_mm, bottom_interface_gap_mm)?;
+    let interface_pitch = |density: f32| {
+        (interface_flow_spacing_mm / density.max(f32::EPSILON)).max(interface_width_mm)
+    };
+
+    Ok(SupportPitches {
+        interface_width_mm,
+        interface_flow_spacing_mm,
+        body_pitch_mm: (body_flow_spacing / body_density.max(f32::EPSILON)).max(line_width_mm),
+        top_pitch_mm: interface_pitch(top_density),
+        bottom_pitch_mm: interface_pitch(bottom_density),
+    })
+}
+
 use crate::polygon_ops::{difference_ex, intersection_ex, offset, union_ex, OffsetJoinType};
 use slicer_ir::{ExPolygon, SupportPlanRole, SupportPlanRoleRegion};
 
