@@ -1,6 +1,6 @@
 ---
 packet: rust-audit-remediation_15_host-and-sdk-state-machines
-status: draft
+status: implemented
 ---
 
 # One typed state per cluster: seven bool/Option/string state groups become enums
