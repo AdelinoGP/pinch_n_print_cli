@@ -583,17 +583,7 @@ pub fn clip_polygons(
 /// value must scale it twice, exactly as canonical `scale_(scale_(v))` does.
 #[must_use]
 pub fn expolygon_area(polygon: &ExPolygon) -> f64 {
-    fn ring_area(ring: &slicer_ir::Polygon) -> f64 {
-        ring.points
-            .iter()
-            .zip(ring.points.iter().cycle().skip(1))
-            .take(ring.points.len())
-            .map(|(a, b)| a.x as f64 * b.y as f64 - b.x as f64 * a.y as f64)
-            .sum::<f64>()
-            .abs()
-            / 2.0
-    }
-    ring_area(&polygon.contour) - polygon.holes.iter().map(ring_area).sum::<f64>()
+    slicer_ir::polygon_measure::expolygon_area_units2(polygon)
 }
 
 /// Computes the union of polygon sets.
@@ -1187,16 +1177,7 @@ fn signed_area(poly: &Polygon) -> f64 {
 /// user-supplied 3MF. The `f64` return type is unchanged (D1): only the
 /// accumulator widens, converting once at the end.
 fn signed_area_points(pts: &[Point2]) -> f64 {
-    if pts.len() < 3 {
-        return 0.0;
-    }
-    let mut area = 0i128;
-    for i in 0..pts.len() {
-        let j = (i + 1) % pts.len();
-        area += i128::from(pts[i].x) * i128::from(pts[j].y)
-            - i128::from(pts[j].x) * i128::from(pts[i].y);
-    }
-    area as f64 * 0.5
+    slicer_ir::polygon_measure::signed_area_units2(pts) * 0.5
 }
 
 /// Filter out polygons whose contour area is below `min_area`, and remove

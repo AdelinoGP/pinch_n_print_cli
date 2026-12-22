@@ -338,8 +338,8 @@ pub fn qualify_internal_bridge_surface(
         return None;
     }
     let spacing_units = spacing_mm as f64 * UNITS_PER_MM;
-    let unsupported_area = expolygons_area(&unsupported_surface);
-    let surface_area = expolygon_area(surface);
+    let unsupported_area = slicer_ir::polygon_measure::expolygons_area_units2(&unsupported_surface);
+    let surface_area = slicer_ir::polygon_measure::expolygon_area_units2(surface);
     let partially_supported = unsupported_area < surface_area - 1.0;
     if !nofilter && partially_supported && unsupported_area <= 9.0 * spacing_units * spacing_units {
         return None;
@@ -356,31 +356,13 @@ pub fn qualify_internal_bridge_surface(
     );
     let expanded_worth = offset(&worth, spacing_mm, OffsetJoinType::Miter, 0.0);
     for polygon in difference(std::slice::from_ref(surface), &expanded_worth) {
-        let area = expolygon_area(&polygon);
+        let area = slicer_ir::polygon_measure::expolygon_area_units2(&polygon);
         if area > spacing_units * spacing_units && area < spacing_units * 120_000.0 {
             worth.push(polygon);
         }
     }
     let closed = closing_ex(&worth, SCALED_EPSILON_MM, OffsetJoinType::Miter);
     Some(intersection(&closed, std::slice::from_ref(surface)))
-}
-
-fn expolygons_area(polygons: &[ExPolygon]) -> f64 {
-    polygons.iter().map(expolygon_area).sum()
-}
-
-fn expolygon_area(polygon: &ExPolygon) -> f64 {
-    fn ring_area(ring: &Polygon) -> f64 {
-        ring.points
-            .iter()
-            .zip(ring.points.iter().cycle().skip(1))
-            .take(ring.points.len())
-            .map(|(a, b)| a.x as f64 * b.y as f64 - b.x as f64 * a.y as f64)
-            .sum::<f64>()
-            .abs()
-            / 2.0
-    }
-    ring_area(&polygon.contour) - polygon.holes.iter().map(ring_area).sum::<f64>()
 }
 
 // -----------------------------------------------------------------------------

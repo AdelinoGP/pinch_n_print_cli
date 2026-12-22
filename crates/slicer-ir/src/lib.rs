@@ -26,6 +26,7 @@ pub mod paint_policy;
 /// Canonical `PaintSemantic` key registry and paint-value wire normalization
 /// (packet 14, paint-semantic-ssot).
 pub mod paint_wire;
+pub mod polygon_measure;
 pub mod polygon_predicate;
 pub mod prepared_regions;
 /// Region-id namespace ownership: strides, encodes, and decodes (packet 10).
@@ -44,7 +45,14 @@ pub use feedrate::FeedrateConfig;
 pub use imex::{ImexConfig, ImexError, ImexMode, ImexPlan, ImexRole, ImexToolLayout};
 pub use layer_index::{find_slice, find_slice_mut, renumber_rows_for_insert, LayerRowIndexError};
 pub use paint_wire::{degrade_paint_value, CustomSemanticError, BUILTIN_PAINT_SEMANTIC_KEYS};
-pub use polygon_predicate::{point_in_contour_winding, point_in_polygon_winding};
+pub use polygon_measure::{
+    expolygon_area_units2, expolygons_area_units2, ring_area_units2, signed_area_units2,
+};
+pub use polygon_predicate::{
+    point_in_contour_winding, point_in_expolygon_units, point_in_polygon_winding,
+    point_in_ring_f32, point_in_ring_mm, point_in_ring_units, point_in_ring_units_f32,
+    point_in_ring_units_f64, point_in_ring_units_strict, point_in_ring_units_truncating,
+};
 pub use prepared_regions::PreparedRegionData;
 pub use region_id::{
     is_modifier_namespace_id, modifier_base_region_id, modifier_sub_region_id,

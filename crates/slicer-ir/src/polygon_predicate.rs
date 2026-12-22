@@ -116,6 +116,226 @@ fn dist2_point_to_segment_mm(a: Point2, b: Point2, px_mm: f64, py_mm: f64) -> f6
     ex * ex + ey * ey
 }
 
+/// Even-odd containment in exact scaled integer units.
+///
+/// This is the inclusive-ray form used by `perimeter_utils` and
+/// `traditional-support-planner`; callers with a different boundary contract
+/// keep their own on-edge guard.
+pub fn point_in_ring_units(ring: &[Point2], x: i64, y: i64) -> bool {
+    if ring.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut previous = ring.len() - 1;
+    for current in 0..ring.len() {
+        let a = ring[current];
+        let b = ring[previous];
+        if (a.y > y) != (b.y > y) {
+            let dy = i128::from(a.y) - i128::from(b.y);
+            let lhs = (i128::from(x) - i128::from(b.x)) * dy;
+            let rhs = (i128::from(a.x) - i128::from(b.x)) * (i128::from(y) - i128::from(b.y));
+            if (dy > 0) == (lhs < rhs) {
+                inside = !inside;
+            }
+        }
+        previous = current;
+    }
+    inside
+}
+
+/// Strict-ray variant in exact scaled integer units, used by the SDK tri-state
+/// classifier after its own on-edge check.
+pub fn point_in_ring_units_strict(ring: &[Point2], x: i64, y: i64) -> bool {
+    if ring.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut previous = ring.len() - 1;
+    for current in 0..ring.len() {
+        let a = ring[current];
+        let b = ring[previous];
+        if (a.y > y) != (b.y > y) {
+            let dy = i128::from(b.y) - i128::from(a.y);
+            let lhs = (i128::from(x) - i128::from(a.x)) * dy;
+            let rhs = (i128::from(b.x) - i128::from(a.x)) * (i128::from(y) - i128::from(a.y));
+            let crosses_right = if dy > 0 { lhs < rhs } else { lhs > rhs };
+            if crosses_right {
+                inside = !inside;
+            }
+        }
+        previous = current;
+    }
+    inside
+}
+
+/// Scaled-unit variant preserving the SDK's truncating i128 division.
+pub fn point_in_ring_units_truncating(ring: &[Point2], x: i64, y: i64) -> bool {
+    if ring.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut previous = ring.len() - 1;
+    for current in 0..ring.len() {
+        let a = ring[current];
+        let b = ring[previous];
+        if (a.y > y) != (b.y > y) {
+            let dy = i128::from(b.y) - i128::from(a.y);
+            if dy != 0 {
+                let crossing =
+                    (i128::from(b.x) - i128::from(a.x)) * (i128::from(y) - i128::from(a.y)) / dy
+                        + i128::from(a.x);
+                if i128::from(x) < crossing {
+                    inside = !inside;
+                }
+            }
+        }
+        previous = current;
+    }
+    inside
+}
+
+/// Even-odd containment with an already-scaled `f64` query in workspace units.
+pub fn point_in_ring_units_f64(ring: &[Point2], x_units: f64, y_units: f64) -> bool {
+    if ring.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut previous = ring.len() - 1;
+    for current in 0..ring.len() {
+        let yi = ring[current].y as f64;
+        let yj = ring[previous].y as f64;
+        if (yi > y_units) != (yj > y_units) {
+            let xi = ring[current].x as f64;
+            let xj = ring[previous].x as f64;
+            let x_intersection = xi + (y_units - yi) * (xj - xi) / (yj - yi);
+            if x_units < x_intersection {
+                inside = !inside;
+            }
+        }
+        previous = current;
+    }
+    inside
+}
+
+/// Bit-for-bit `f32` scaled-unit containment over integer `Point2` vertices.
+pub fn point_in_ring_units_f32(ring: &[Point2], x_units: f32, y_units: f32) -> bool {
+    if ring.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut previous = ring.len() - 1;
+    for current in 0..ring.len() {
+        let pix = ring[current].x as f32;
+        let piy = ring[current].y as f32;
+        let pjx = ring[previous].x as f32;
+        let pjy = ring[previous].y as f32;
+        if (piy > y_units) != (pjy > y_units) {
+            let x_intersection = (pjx - pix) * (y_units - piy) / (pjy - piy) + pix;
+            if x_units < x_intersection {
+                inside = !inside;
+            }
+        }
+        previous = current;
+    }
+    inside
+}
+
+/// Bit-for-bit `f32` containment over floating-point XY pairs. The coordinate
+/// scale is whichever scale the caller's pairs already use.
+pub fn point_in_ring_f32(ring: &[[f32; 2]], x: f32, y: f32) -> bool {
+    if ring.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut previous = ring.len() - 1;
+    for current in 0..ring.len() {
+        let pi = ring[current];
+        let pj = ring[previous];
+        if (pi[1] > y) != (pj[1] > y) {
+            let x_intersection = (pj[0] - pi[0]) * (y - pi[1]) / (pj[1] - pi[1]) + pi[0];
+            if x < x_intersection {
+                inside = !inside;
+            }
+        }
+        previous = current;
+    }
+    inside
+}
+
+/// Contour-and-not-holes containment in exact scaled integer units.
+pub fn point_in_expolygon_units(poly: &ExPolygon, x: i64, y: i64) -> bool {
+    point_in_ring_units(&poly.contour.points, x, y)
+        && !poly
+            .holes
+            .iter()
+            .any(|hole| point_in_ring_units(&hole.points, x, y))
+}
+
+/// Even-odd containment for a millimetre query against scaled-unit vertices.
+pub fn point_in_ring_mm(ring: &[Point2], x_mm: f64, y_mm: f64) -> bool {
+    point_in_ring_units_f64(ring, x_mm * crate::UNITS_PER_MM, y_mm * crate::UNITS_PER_MM)
+}
+
+#[cfg(test)]
+mod even_odd_tests {
+    use super::*;
+
+    fn ring(points: &[(i64, i64)]) -> Vec<Point2> {
+        points.iter().map(|&(x, y)| Point2 { x, y }).collect()
+    }
+
+    fn square(half: i64) -> Vec<Point2> {
+        ring(&[(-half, -half), (half, -half), (half, half), (-half, half)])
+    }
+
+    #[test]
+    fn scale_modes_do_not_confuse_units_with_millimetres() {
+        let ring = square(50_000);
+        assert!(point_in_ring_units_f64(&ring, 2_500.0, 2_500.0));
+        assert!(!point_in_ring_mm(&ring, 2_500.0, 2_500.0));
+        assert!(point_in_ring_mm(&ring, 2.5, 2.5));
+        assert!(point_in_ring_units(&ring, 2_500, 2_500));
+        assert!(!point_in_ring_units(&ring, 60_000, 2_500));
+    }
+
+    #[test]
+    fn expolygon_units_subtracts_holes() {
+        let poly = ExPolygon {
+            contour: Polygon {
+                points: square(50_000),
+            },
+            holes: vec![Polygon {
+                points: square(10_000),
+            }],
+        };
+        assert!(!point_in_expolygon_units(&poly, 0, 0));
+        assert!(point_in_expolygon_units(&poly, 20_000, 0));
+        assert!(!point_in_expolygon_units(&poly, 60_000, 0));
+    }
+
+    #[test]
+    fn integer_modes_keep_their_distinct_rounding_contracts() {
+        let triangle = ring(&[(-3, -3), (-3, -2), (-2, 0)]);
+        assert!(!point_in_ring_units(&triangle, -3, -1));
+        assert!(point_in_ring_units_truncating(&triangle, -3, -1));
+
+        let boundary_square = ring(&[(0, 0), (10, 0), (10, 10), (0, 10)]);
+        assert!(point_in_ring_units_strict(&boundary_square, 0, 5));
+        assert!(!point_in_ring_units(&boundary_square, 0, 5));
+    }
+
+    #[test]
+    fn f32_modes_cover_integer_and_float_rings() {
+        let integer_ring = square(50_000);
+        assert!(point_in_ring_units_f32(&integer_ring, 2_500.0, 2_500.0));
+        assert!(!point_in_ring_units_f32(&integer_ring, 60_000.0, 2_500.0));
+
+        let float_ring = [[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]];
+        assert!(point_in_ring_f32(&float_ring, 2.5, 2.5));
+        assert!(!point_in_ring_f32(&float_ring, 6.0, 2.5));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

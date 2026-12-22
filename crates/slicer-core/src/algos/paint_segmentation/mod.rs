@@ -445,22 +445,6 @@ fn segments_to_expolygons_by_color(
             .or_insert_with(|| seg.color.clone());
     }
 
-    // Signed area (shoelace) over an open point ring (first != last assumed).
-    // Positive = counter-clockwise in this coordinate system.
-    fn signed_area(pts: &[slicer_ir::Point2]) -> f64 {
-        let n = pts.len();
-        if n < 3 {
-            return 0.0;
-        }
-        let mut a = 0.0_f64;
-        for i in 0..n {
-            let p = pts[i];
-            let q = pts[(i + 1) % n];
-            a += (p.x as f64) * (q.y as f64) - (q.x as f64) * (p.y as f64);
-        }
-        a * 0.5
-    }
-
     // Collapse consecutive near-duplicate and collinear vertices on an OPEN ring.
     //
     // The arc-walk emits a cluster of near-coincident points at each region corner
@@ -529,7 +513,7 @@ fn segments_to_expolygons_by_color(
         // so every emitted region carries positive area. Drop near-zero slivers
         // (degenerate walks closed only by the synthetic repair chord) — they
         // contribute no area and only seed cross-colour bleed.
-        let area = signed_area(&pts);
+        let area = slicer_ir::polygon_measure::signed_area_units2(&pts) * 0.5;
         if area.abs() < 1.0e6 {
             continue;
         }
