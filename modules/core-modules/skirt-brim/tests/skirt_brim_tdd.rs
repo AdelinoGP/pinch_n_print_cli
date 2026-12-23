@@ -4,10 +4,11 @@ use std::collections::HashMap;
 
 use skirt_brim::SkirtBrim;
 use slicer_ir::{
-    ConfigValue, ConfigView, ExtrusionRole, LayerCollectionIR, Point3WithWidth, PrintEntity,
-    RegionKey,
+    ConfigValue, ConfigView, ExtrusionPath3D, ExtrusionRole, LayerCollectionIR, Point3WithWidth,
+    PrintEntity, RegionKey,
 };
 use slicer_sdk::test_prelude::{print_entity, LayerCollectionFixtureBuilder};
+use slicer_sdk::traits::{FinalizationModule, FinalizationOutputBuilder, LayerCollectionView};
 
 // ---- Helpers ----
 
@@ -101,6 +102,31 @@ fn custom_config(
     ConfigView::from_map(fields)
 }
 
+type EntityPush = (u32, ExtrusionPath3D, RegionKey);
+
+/// Drive the live finalization seam, preserving its records before `apply_to`
+/// consumes the builder. Post-merge assertions use a cloned layer fixture.
+fn run_live(
+    sb: &SkirtBrim,
+    layers: &[LayerCollectionIR],
+    cfg: &ConfigView,
+) -> (Vec<EntityPush>, Vec<LayerCollectionIR>) {
+    let views: Vec<_> = layers
+        .iter()
+        .cloned()
+        .map(LayerCollectionView::new)
+        .collect();
+    let mut output = FinalizationOutputBuilder::new();
+    sb.run_finalization(&views, &mut output, cfg)
+        .expect("run_finalization must succeed");
+    let pushes = output.entity_pushes().to_vec();
+    let mut merged = layers.to_vec();
+    output
+        .apply_to(&mut merged)
+        .expect("finalization output must apply");
+    (pushes, merged)
+}
+
 // ---- Tests ----
 
 #[test]
@@ -132,56 +158,70 @@ fn from_config_custom() {
 fn disabled_no_changes() {
     let cfg = custom_config(1, 6.0, 1, 0.0, 0.4, false);
     let sb = SkirtBrim::from_config(&cfg).unwrap();
-    let mut layers = vec![make_layer_with_entities(
+    let layers = vec![make_layer_with_entities(
         0,
         0.2,
         vec![make_entity_at(10.0, 10.0, 0.2)],
     )];
     let orig = layers.clone();
-    sb.process(&mut layers).unwrap();
-    assert_eq!(layers, orig);
+    let (pushes, merged) = run_live(&sb, &layers, &cfg);
+    assert!(pushes.is_empty());
+    assert_eq!(merged, orig);
 }
 
 #[test]
 fn empty_layers_no_output() {
-    let sb = SkirtBrim::from_config(&empty_config()).unwrap();
-    let mut layers: Vec<LayerCollectionIR> = vec![];
-    sb.process(&mut layers).unwrap();
-    assert!(layers.is_empty());
+    let cfg = empty_config();
+    let sb = SkirtBrim::from_config(&cfg).unwrap();
+    let layers: Vec<LayerCollectionIR> = vec![];
+    let (pushes, merged) = run_live(&sb, &layers, &cfg);
+    assert!(pushes.is_empty());
+    assert!(merged.is_empty());
 }
 
 #[test]
 fn single_skirt_loop() {
     let cfg = custom_config(1, 6.0, 1, 0.0, 0.4, true);
     let sb = SkirtBrim::from_config(&cfg).unwrap();
-    let mut layers = vec![make_layer_with_entities(
+    let layers = vec![make_layer_with_entities(
         0,
         0.2,
         vec![make_entity_at(50.0, 50.0, 0.2)],
     )];
-    sb.process(&mut layers).unwrap();
+    let (pushes, merged) = run_live(&sb, &layers, &cfg);
 
-    let skirt_count = layers[0]
-        .ordered_entities
+    let skirt_count = pushes
         .iter()
-        .filter(|e| e.role == ExtrusionRole::Skirt)
+        .filter(|(_, path, _)| path.role == ExtrusionRole::Skirt)
         .count();
     assert_eq!(skirt_count, 1, "expected 1 skirt entity, got {skirt_count}");
-    // Skirt should be prepended (first entity)
-    assert_eq!(layers[0].ordered_entities[0].role, ExtrusionRole::Skirt);
+    // Regression input: priority-0 skirt pushes sort ahead of the input walls.
+    assert_eq!(merged[0].ordered_entities[0].role, ExtrusionRole::Skirt);
 }
 
 #[test]
 fn skirt_has_correct_role() {
-    let sb = SkirtBrim::from_config(&empty_config()).unwrap();
-    let mut layers = vec![make_layer_with_entities(
+    let cfg = empty_config();
+    let sb = SkirtBrim::from_config(&cfg).unwrap();
+    let layers = vec![make_layer_with_entities(
         0,
         0.2,
         vec![make_entity_at(50.0, 50.0, 0.2)],
     )];
-    sb.process(&mut layers).unwrap();
+    let (pushes, merged) = run_live(&sb, &layers, &cfg);
 
-    for entity in &layers[0].ordered_entities {
+    let mut skirt_identities = 0;
+    for (_, path, region_key) in &pushes {
+        if region_key.object_id == "__skirt__" {
+            skirt_identities += 1;
+            assert_eq!(path.role, ExtrusionRole::Skirt);
+        }
+    }
+    assert!(
+        skirt_identities > 0,
+        "skirt identity regression input is present"
+    );
+    for entity in &merged[0].ordered_entities {
         if entity.region_key.object_id == "__skirt__" {
             assert_eq!(entity.role, ExtrusionRole::Skirt);
             assert_eq!(entity.path.role, ExtrusionRole::Skirt);
@@ -193,7 +233,7 @@ fn skirt_has_correct_role() {
 fn skirt_surrounds_print() {
     let cfg = custom_config(1, 6.0, 1, 0.0, 0.4, true);
     let sb = SkirtBrim::from_config(&cfg).unwrap();
-    let mut layers = vec![make_layer_with_entities(
+    let layers = vec![make_layer_with_entities(
         0,
         0.2,
         vec![
@@ -201,14 +241,13 @@ fn skirt_surrounds_print() {
             make_entity_at(20.0, 20.0, 0.2),
         ],
     )];
-    sb.process(&mut layers).unwrap();
+    let (pushes, _) = run_live(&sb, &layers, &cfg);
 
     // entity bbox is [10, 10] to [20, 20]
     // skirt should be offset by 6.0mm, so skirt bbox should be [4, 4] to [26, 26]
-    let skirt_entity = layers[0]
-        .ordered_entities
+    let skirt_entity = pushes
         .iter()
-        .find(|e| e.role == ExtrusionRole::Skirt)
+        .find(|(_, path, _)| path.role == ExtrusionRole::Skirt)
         .expect("skirt entity should exist");
 
     let mut skirt_x_min = f32::MAX;
@@ -216,7 +255,7 @@ fn skirt_surrounds_print() {
     let mut skirt_x_max = f32::MIN;
     let mut skirt_y_max = f32::MIN;
 
-    for pt in &skirt_entity.path.points {
+    for pt in &skirt_entity.1.points {
         skirt_x_min = skirt_x_min.min(pt.x);
         skirt_y_min = skirt_y_min.min(pt.y);
         skirt_x_max = skirt_x_max.max(pt.x);
@@ -246,17 +285,16 @@ fn skirt_surrounds_print() {
 fn multiple_skirt_loops() {
     let cfg = custom_config(3, 6.0, 1, 0.0, 0.4, true);
     let sb = SkirtBrim::from_config(&cfg).unwrap();
-    let mut layers = vec![make_layer_with_entities(
+    let layers = vec![make_layer_with_entities(
         0,
         0.2,
         vec![make_entity_at(50.0, 50.0, 0.2)],
     )];
-    sb.process(&mut layers).unwrap();
+    let (pushes, _) = run_live(&sb, &layers, &cfg);
 
-    let skirt_count = layers[0]
-        .ordered_entities
+    let skirt_count = pushes
         .iter()
-        .filter(|e| e.role == ExtrusionRole::Skirt)
+        .filter(|(_, path, _)| path.role == ExtrusionRole::Skirt)
         .count();
     assert_eq!(
         skirt_count, 3,
@@ -268,28 +306,26 @@ fn multiple_skirt_loops() {
 fn skirt_height_multiple_layers() {
     let cfg = custom_config(1, 6.0, 3, 0.0, 0.4, true);
     let sb = SkirtBrim::from_config(&cfg).unwrap();
-    let mut layers = vec![
+    let layers = vec![
         make_layer_with_entities(0, 0.2, vec![make_entity_at(50.0, 50.0, 0.2)]),
         make_layer_with_entities(1, 0.4, vec![make_entity_at(50.0, 50.0, 0.4)]),
         make_layer_with_entities(2, 0.6, vec![make_entity_at(50.0, 50.0, 0.6)]),
         make_layer_with_entities(3, 0.8, vec![make_entity_at(50.0, 50.0, 0.8)]),
     ];
-    sb.process(&mut layers).unwrap();
+    let (pushes, _) = run_live(&sb, &layers, &cfg);
 
     // First 3 layers should have skirt
-    for (i, layer) in layers.iter().enumerate().take(3) {
-        let has_skirt = layer
-            .ordered_entities
+    for i in 0..3 {
+        let has_skirt = pushes
             .iter()
-            .any(|e| e.role == ExtrusionRole::Skirt);
+            .any(|(layer, path, _)| *layer == i && path.role == ExtrusionRole::Skirt);
         assert!(has_skirt, "layer {i} should have skirt entities");
     }
 
     // Layer 3 should NOT have skirt
-    let has_skirt = layers[3]
-        .ordered_entities
+    let has_skirt = pushes
         .iter()
-        .any(|e| e.role == ExtrusionRole::Skirt);
+        .any(|(layer, path, _)| *layer == 3 && path.role == ExtrusionRole::Skirt);
     assert!(!has_skirt, "layer 3 should NOT have skirt entities");
 }
 
@@ -297,17 +333,16 @@ fn skirt_height_multiple_layers() {
 fn brim_generates_paths() {
     let cfg = custom_config(0, 6.0, 1, 3.0, 0.4, true);
     let sb = SkirtBrim::from_config(&cfg).unwrap();
-    let mut layers = vec![
+    let layers = vec![
         make_layer_with_entities(0, 0.2, vec![make_entity_at(50.0, 50.0, 0.2)]),
         make_layer_with_entities(1, 0.4, vec![make_entity_at(50.0, 50.0, 0.4)]),
     ];
-    sb.process(&mut layers).unwrap();
+    let (pushes, _) = run_live(&sb, &layers, &cfg);
 
     // Layer 0 should have brim entities
-    let brim_count = layers[0]
-        .ordered_entities
+    let brim_count = pushes
         .iter()
-        .filter(|e| e.role == ExtrusionRole::Brim)
+        .filter(|(layer, path, _)| *layer == 0 && path.role == ExtrusionRole::Brim)
         .count();
     assert!(
         brim_count > 0,
@@ -324,10 +359,9 @@ fn brim_generates_paths() {
     );
 
     // Layer 1 should NOT have brim entities
-    let brim_on_layer1 = layers[1]
-        .ordered_entities
+    let brim_on_layer1 = pushes
         .iter()
-        .any(|e| e.role == ExtrusionRole::Brim);
+        .any(|(layer, path, _)| *layer == 1 && path.role == ExtrusionRole::Brim);
     assert!(!brim_on_layer1, "layer 1 should NOT have brim entities");
 }
 
@@ -338,7 +372,7 @@ fn brim_follows_the_contour_not_the_bounding_box() {
     // brim traces both squares.
     let cfg = custom_config(0, 6.0, 1, 0.8, 0.4, true);
     let sb = SkirtBrim::from_config(&cfg).unwrap();
-    let mut layers = vec![make_layer_with_entities(
+    let layers = vec![make_layer_with_entities(
         0,
         0.2,
         vec![
@@ -346,19 +380,18 @@ fn brim_follows_the_contour_not_the_bounding_box() {
             make_loop_at(20.0, 20.0, 1.0, 0.2),
         ],
     )];
-    sb.process(&mut layers).unwrap();
+    let (pushes, _) = run_live(&sb, &layers, &cfg);
 
-    let brims: Vec<_> = layers[0]
-        .ordered_entities
+    let brims: Vec<_> = pushes
         .iter()
-        .filter(|e| e.role == ExtrusionRole::Brim)
+        .filter(|(_, path, _)| path.role == ExtrusionRole::Brim)
         .collect();
     assert!(!brims.is_empty(), "expected a brim around the footprint");
-    for brim in &brims {
+    for (_, path, _) in brims {
         assert!(
-            brim.path.points.len() > 5,
+            path.points.len() > 5,
             "contour-following brim should trace both squares, got {} points",
-            brim.path.points.len()
+            path.points.len()
         );
     }
 }
@@ -369,18 +402,18 @@ fn skirt_is_hull_anchored_and_encloses_the_brim() {
     // the brim's outer boundary.
     let cfg = custom_config(2, 4.0, 1, 1.0, 0.4, true);
     let sb = SkirtBrim::from_config(&cfg).unwrap();
-    let mut layers = vec![make_layer_with_entities(
+    let layers = vec![make_layer_with_entities(
         0,
         0.2,
         vec![make_loop_at(10.0, 10.0, 1.0, 0.2)],
     )];
-    sb.process(&mut layers).unwrap();
+    let (pushes, _) = run_live(&sb, &layers, &cfg);
 
     let bbox = |role: ExtrusionRole| -> (f32, f32) {
         let mut min = f32::MAX;
         let mut max = f32::MIN;
-        for e in layers[0].ordered_entities.iter().filter(|e| e.role == role) {
-            for p in &e.path.points {
+        for (_, path, _) in pushes.iter().filter(|(_, path, _)| path.role == role) {
+            for p in &path.points {
                 min = min.min(p.x);
                 max = max.max(p.x);
             }
@@ -429,7 +462,7 @@ fn brim_is_clipped_by_first_layer_supports() {
         entity
     };
 
-    let mut layers = vec![make_layer_with_entities(
+    let layers = vec![make_layer_with_entities(
         0,
         0.2,
         vec![
@@ -437,19 +470,18 @@ fn brim_is_clipped_by_first_layer_supports() {
             make(ExtrusionRole::SupportMaterial, 12.0, 10.0, 0.5),
         ],
     )];
-    sb.process(&mut layers).unwrap();
+    let (pushes, _) = run_live(&sb, &layers, &cfg);
 
     let support_min_x = 11.5;
     let support_max_x = 12.5;
     let support_min_y = 9.5;
     let support_max_y = 10.5;
     let mut inside = 0usize;
-    for e in layers[0]
-        .ordered_entities
+    for (_, path, _) in pushes
         .iter()
-        .filter(|e| e.role == ExtrusionRole::Brim)
+        .filter(|(_, path, _)| path.role == ExtrusionRole::Brim)
     {
-        for p in &e.path.points {
+        for p in &path.points {
             if p.x > support_min_x
                 && p.x < support_max_x
                 && p.y > support_min_y
@@ -487,17 +519,16 @@ fn brim_quantises_on_the_canonical_flow_spacing() {
     let cfg = ConfigView::from_map(fields);
 
     let sb = SkirtBrim::from_config(&cfg).unwrap();
-    let mut layers = vec![make_layer_with_entities(
+    let layers = vec![make_layer_with_entities(
         0,
         0.2,
         vec![make_loop_at(10.0, 10.0, 1.0, 0.2)],
     )];
-    sb.process(&mut layers).unwrap();
+    let (pushes, _) = run_live(&sb, &layers, &cfg);
 
-    let brim_count = layers[0]
-        .ordered_entities
+    let brim_count = pushes
         .iter()
-        .filter(|e| e.role == ExtrusionRole::Brim)
+        .filter(|(_, path, _)| path.role == ExtrusionRole::Brim)
         .count();
     assert_eq!(
         brim_count, 22,
@@ -505,11 +536,10 @@ fn brim_quantises_on_the_canonical_flow_spacing() {
     );
 
     let spacing = 0.4 - 0.2 * (1.0 - std::f32::consts::FRAC_PI_4);
-    let outer = layers[0]
-        .ordered_entities
+    let outer = pushes
         .iter()
-        .filter(|e| e.role == ExtrusionRole::Brim)
-        .map(|e| e.path.points.iter().map(|p| p.x).fold(f32::MIN, f32::max))
+        .filter(|(_, path, _)| path.role == ExtrusionRole::Brim)
+        .map(|(_, path, _)| path.points.iter().map(|p| p.x).fold(f32::MIN, f32::max))
         .fold(f32::MIN, f32::max);
     // Outer boundary at gap + quantised width = 0.1 + 11 * 2 * spacing, less
     // the half-spacing first-line inset. The anchor is the reconstructed
@@ -537,20 +567,19 @@ fn brim_anchor_is_the_contour_not_the_wall_centerline() {
     for point in &mut entity.path.points {
         point.width = 0.8;
     }
-    let mut layers = vec![make_layer_with_entities(0, 0.2, vec![entity])];
-    sb.process(&mut layers).unwrap();
+    let layers = vec![make_layer_with_entities(0, 0.2, vec![entity])];
+    let (pushes, _) = run_live(&sb, &layers, &cfg);
 
     // The innermost brim line is the smallest ring; its left edge sits
     // contour + gap + spacing/2 from the part centre.
-    let ring_half_extent = |e: &PrintEntity| -> f32 {
-        let min = e.path.points.iter().map(|p| p.x).fold(f32::MAX, f32::min);
-        let max = e.path.points.iter().map(|p| p.x).fold(f32::MIN, f32::max);
+    let ring_half_extent = |e: &EntityPush| -> f32 {
+        let min = e.1.points.iter().map(|p| p.x).fold(f32::MAX, f32::min);
+        let max = e.1.points.iter().map(|p| p.x).fold(f32::MIN, f32::max);
         (max - min) * 0.5
     };
-    let inner_ring = layers[0]
-        .ordered_entities
+    let inner_ring = pushes
         .iter()
-        .filter(|e| e.role == ExtrusionRole::Brim)
+        .filter(|(_, path, _)| path.role == ExtrusionRole::Brim)
         .min_by(|a, b| {
             ring_half_extent(a)
                 .partial_cmp(&ring_half_extent(b))
@@ -558,7 +587,7 @@ fn brim_anchor_is_the_contour_not_the_wall_centerline() {
         })
         .expect("expected brim entities");
     let brim_min_x = inner_ring
-        .path
+        .1
         .points
         .iter()
         .map(|p| p.x)
@@ -590,17 +619,16 @@ fn skirt_hull_reconstructs_the_contour_on_higher_layers() {
     // path so a later change cannot silently drop it.
     let cfg = custom_config(1, 1.0, 2, 0.0, 0.4, true);
     let sb = SkirtBrim::from_config(&cfg).unwrap();
-    let mut layers = vec![
+    let layers = vec![
         make_layer_with_entities(0, 0.2, vec![make_loop_at(10.0, 10.0, 1.0, 0.2)]),
         make_layer_with_entities(1, 0.4, vec![make_loop_at(10.0, 10.0, 2.0, 0.4)]),
     ];
-    sb.process(&mut layers).unwrap();
+    let (pushes, _) = run_live(&sb, &layers, &cfg);
 
-    let skirt_max_x = layers[0]
-        .ordered_entities
+    let skirt_max_x = pushes
         .iter()
-        .filter(|e| e.role == ExtrusionRole::Skirt)
-        .flat_map(|e| e.path.points.iter())
+        .filter(|(layer, path, _)| *layer == 0 && path.role == ExtrusionRole::Skirt)
+        .flat_map(|(_, path, _)| path.points.iter())
         .map(|p| p.x)
         .fold(f32::MIN, f32::max);
 
@@ -630,18 +658,17 @@ fn skirt_hull_folds_the_brim_area_contour_not_the_bead_centreline() {
     // 9.1 and lands at 22.3 — 0.2 mm short, four times this test's tolerance.
     let cfg = custom_config(1, 3.0, 1, 8.0, 0.4, true);
     let sb = SkirtBrim::from_config(&cfg).unwrap();
-    let mut layers = vec![make_layer_with_entities(
+    let layers = vec![make_layer_with_entities(
         0,
         0.2,
         vec![make_loop_at(10.0, 10.0, 1.0, 0.2)],
     )];
-    sb.process(&mut layers).unwrap();
+    let (pushes, _) = run_live(&sb, &layers, &cfg);
 
-    let skirt_max_x = layers[0]
-        .ordered_entities
+    let skirt_max_x = pushes
         .iter()
-        .filter(|e| e.role == ExtrusionRole::Skirt)
-        .flat_map(|e| e.path.points.iter())
+        .filter(|(_, path, _)| path.role == ExtrusionRole::Skirt)
+        .flat_map(|(_, path, _)| path.points.iter())
         .map(|p| p.x)
         .fold(f32::MIN, f32::max);
     let expected = 10.0 + 9.3 + 3.2;
@@ -676,20 +703,19 @@ fn non_zero_min_skirt_length_fails_closed() {
 fn skirt_at_correct_z() {
     let cfg = custom_config(1, 6.0, 1, 0.0, 0.4, true);
     let sb = SkirtBrim::from_config(&cfg).unwrap();
-    let mut layers = vec![make_layer_with_entities(
+    let layers = vec![make_layer_with_entities(
         0,
         0.2,
         vec![make_entity_at(50.0, 50.0, 0.2)],
     )];
-    sb.process(&mut layers).unwrap();
+    let (pushes, _) = run_live(&sb, &layers, &cfg);
 
-    let skirt_entity = layers[0]
-        .ordered_entities
+    let skirt_entity = pushes
         .iter()
-        .find(|e| e.role == ExtrusionRole::Skirt)
+        .find(|(_, path, _)| path.role == ExtrusionRole::Skirt)
         .expect("skirt entity should exist");
 
-    for pt in &skirt_entity.path.points {
+    for pt in &skirt_entity.1.points {
         assert!(
             (pt.z - 0.2).abs() < 0.001,
             "skirt point z={} should be 0.2",

@@ -112,6 +112,8 @@ structure).
   implementation that only handles a subset of topological cases (e.g. "corners only", "simple
   convex shapes only") is a defect, not a documented scope limitation, unless a future ADR
   explicitly revises this one.
+- Packet 19 retired the vestigial `build_quad_rib_topology`, `RibError`, and `RibData` names;
+  `EdgeType` and the interleaved-rib `transferEdge`/`makeRib` port in `from_polygons` are unchanged.
 - OrcaSlicer-read dispatches for this algorithm family must request caller-loop context, not
   just callee-body summaries — see this ADR's Process corollary and packet
   `113c-arachne-faithful-graph-construction`'s scoped delegation-protocol exception.

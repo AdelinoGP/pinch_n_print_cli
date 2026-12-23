@@ -200,8 +200,8 @@ fn modifier_world_aabb_matches_composition() {
     );
 }
 
-/// D14 contract (replaces the v1 `execute_slice_postprocess_paint_annotation`
-/// surface deleted in packet 95): a modifier volume with FuzzySkin (or any
+/// D14 contract (replaces the retired v1 paint-annotation surface): a modifier
+/// volume with FuzzySkin (or any
 /// supported semantic) flows into `SlicedRegion.segment_annotations[<semantic>]`
 /// on the BASE variant chain only.  This mirrors the cube_fuzzy modifier-overlay
 /// test in `cube_fuzzy_painted_tdd` but exercises the FuzzySkin semantic path
@@ -666,8 +666,7 @@ fn empty_modifier_volume_stamps_no_regions() {
 /// Failure mode 2: `STAGE=prepass_material_semantic` â€” the extracted
 ///     `PaintRegionIR` has no `PaintSemantic::Material` key in any layer. The
 ///     paint data reached the IR but with a wrong semantic label.
-/// Failure mode 3: `STAGE=per_layer_paint_annotation` â€” `execute_slice_postprocess_
-///     paint_annotation` produced zero contour points with `Material/ToolIndex`
+/// Failure mode 3: `STAGE=prepass_paint_annotation` â€” `execute_paint_segmentation` produced zero contour points with `Material/ToolIndex`
 ///     segment_annotations. The PaintRegionIR has correct semantics, but the annotation
 ///     step did not project them onto SlicedRegion contour points. This could be
 ///     a bounding-box mismatch, polygon emptiness, or semantic routing bug.

@@ -125,3 +125,43 @@ stage.
 - A browser/library target additionally requires `host-algos` (rayon,
   boostvoronoi) to build for wasm32 hosts — unresolved research, explicitly
   out of scope here.
+
+## Amendment — approved packet-19 registry-shape override
+
+The original registry contract was:
+
+> The registry contract is that each integrated row uses manifest ID
+> `com.core.<name>`, origin label `integrated://<name>`, and a `NativeStageEntry`
+> family matching its declared `Layer`, `PrePass`, `Finalization`, or `PostPass`
+> stage.
+
+Packet `rust-audit-remediation_19_hygiene-and-pins` initially considered retiring
+`integrated_inventory()`, `IntegratedModuleInventory`, and `StageFamily` only if
+the runtime external-override test could be retired under ADR-0064. That
+condition failed: the test protects the live external-shadow-dispatches-WASM
+behavior and roster completeness for every future registry row, so deleting it
+would remove required coverage. The user subsequently confirmed that the public
+inventory API has no external consumers and explicitly chose **OVERRIDE DELETE**
+with expanded scope. This amendment records that decision; it does not create a
+new ADR or a deviation-log row.
+
+The approved implementation deletes `integrated_inventory()`,
+`IntegratedModuleInventory`, and `StageFamily` together, including the
+`integrated_registry!` family field. Every registry row now has five fields:
+feature, manifest, module, manifest ID, and origin label.
+`integrated_registrations()` and `native_entries()` keep their existing
+signatures and emitted behavior. The runtime external-override test is ported
+onto `native_entries()` rather than retired, preserving its manifest, staging,
+and binding assertions.
+
+The registry family contract is now owned by each registration manifest's
+`[stage] id` together with `slicer_schema::STAGES` and
+`slicer_schema::stage_by_id`: the resulting `StageSpec.tier_id` determines the
+expected `NativeStageEntry` variant. `TIER_LAYER`, `TIER_PREPASS`,
+`TIER_FINALIZATION`, and `TIER_POSTPASS` map respectively to `Layer`, `Prepass`,
+`Finalization`, and `Postpass`; stage-id string prefixes are not an authority.
+Thus `PostPass::LayerFinalization` remains a finalization entry while
+`PostPass::GCodePostProcess` remains a postpass entry. The full-coverage test
+also derives its roster count from the integrated crate's Cargo `[features]`
+table, independently counting `dep:` entries and pinning the current 24 rows
+with a packet-62 bump comment.

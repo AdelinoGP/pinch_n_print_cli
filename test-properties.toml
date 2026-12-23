@@ -1915,6 +1915,46 @@ timeout_ms = 0
 bounds = { max_objects = 1, max_regions = 3, max_abs_units = 200000, max_clearance_units = 8000, max_cells = 32 }
 
 [[property]]
+id = "H-SUPPORT-OVERLAP"
+package = "slicer-wasm-host"
+target_kind = "lib"
+target_name = "slicer_wasm_host"
+test_name = "support_overlap::property_tests::proptest_support_overlap_certificate_matches_clipper"
+production_symbol = "slicer_wasm_host::support_overlap::PreparedOverlap::overlaps"
+production_path = "crates/slicer-wasm-host/src/support_overlap.rs"
+features = ["slicer-wasm-host/property_testing"]
+requires_host_algos = true
+requires_scad = false
+generator_version = 1
+charter = "docs/testing/properties.md#h-support-overlap"
+
+[property.routine]
+cases = 64
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 32
+max_shrink_iters = 64
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_rings = 2, max_vertices_per_ring = 8, max_abs_units = 65536, max_near_contact_units = 3 }
+
+[property.extended]
+cases = 256
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 256
+max_shrink_iters = 256
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_rings = 4, max_vertices_per_ring = 16, max_abs_units = 262144, max_near_contact_units = 3 }
+
+[[property]]
 id = "H-SUPPORT-ANALYSIS"
 package = "slicer-runtime"
 target_kind = "test"

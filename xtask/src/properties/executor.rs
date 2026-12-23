@@ -40,6 +40,11 @@ pub(crate) struct PreparedRegistry {
     input: String,
 }
 
+/// Registry/read/validation infrastructure failure (missing evidence included).
+const EXIT_INFRASTRUCTURE: i32 = 1;
+/// Invalid property selector or usage error, rejected before any child runs.
+const EXIT_USAGE: i32 = 2;
+
 fn selection_error(code: i32, message: impl Into<String>) -> SelectionError {
     SelectionError {
         code,
@@ -53,13 +58,16 @@ fn select<'a>(
 ) -> Result<Vec<&'a PropertyRecord>, SelectionError> {
     for id in &selection.ids {
         let Some(record) = registry.property.iter().find(|record| record.id == *id) else {
-            return Err(selection_error(2, format!("unknown_property_id: {id}")));
+            return Err(selection_error(
+                EXIT_USAGE,
+                format!("unknown_property_id: {id}"),
+            ));
         };
         // A tier with no profile for an explicitly requested property must be a
         // usage error, never a silently smaller (or empty) run.
         if record.profile(selection.tier).is_err() {
             return Err(selection_error(
-                2,
+                EXIT_USAGE,
                 format!(
                     "missing_tier_profile: {id} has no {:?} profile",
                     selection.tier
@@ -77,10 +85,10 @@ fn select<'a>(
         })
         .collect();
     if selection.with_scad && !records.iter().any(|record| record.requires_scad) {
-        return Err(selection_error(2, "no_eligible_scad_properties"));
+        return Err(selection_error(EXIT_USAGE, "no_eligible_scad_properties"));
     }
     if records.is_empty() {
-        return Err(selection_error(2, "empty_property_selection"));
+        return Err(selection_error(EXIT_USAGE, "empty_property_selection"));
     }
     Ok(records)
 }
@@ -91,10 +99,18 @@ pub(crate) fn read_and_select(
     root: &Path,
     selection: &PropertySelection,
 ) -> Result<PreparedRegistry, SelectionError> {
-    let input = fs::read_to_string(root.join("test-properties.toml"))
-        .map_err(|e| selection_error(1, format!("property_registry_read_failed: {e}")))?;
-    let registry: Registry = toml::from_str(&input)
-        .map_err(|e| selection_error(1, format!("property_registry_invalid: {e}")))?;
+    let input = fs::read_to_string(root.join("test-properties.toml")).map_err(|e| {
+        selection_error(
+            EXIT_INFRASTRUCTURE,
+            format!("property_registry_read_failed: {e}"),
+        )
+    })?;
+    let registry: Registry = toml::from_str(&input).map_err(|e| {
+        selection_error(
+            EXIT_INFRASTRUCTURE,
+            format!("property_registry_invalid: {e}"),
+        )
+    })?;
     select(&registry, selection)?;
     Ok(PreparedRegistry { input })
 }
@@ -1063,27 +1079,28 @@ fn target_source(kind: TargetKind, src_path: &Path) -> io::Result<String> {
 fn census_exemptions(text: &str) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     let mut lines = text.lines().map(str::trim);
-    while let Some(line) = lines.next() {
+    'annotation: while let Some(line) = lines.next() {
         if line != CENSUS_EXEMPTION {
             continue;
         }
-        let mut name = None;
         for next in lines.by_ref() {
             if next.is_empty() || next.starts_with("#[") || next.starts_with("//") {
                 continue;
             }
-            name = next
-                .strip_prefix("fn ")
-                .and_then(|rest| {
-                    rest.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                        .next()
-                })
-                .filter(|name| name.starts_with("proptest_"))
-                .map(str::to_owned)
-                .or_else(|| Some(format!("<annotation before `{next}`>")));
-            break;
+            if let Some(rest) = next.strip_prefix("fn ") {
+                let candidate = rest
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .next()
+                    .unwrap_or("");
+                if candidate.starts_with("proptest_") {
+                    names.insert(candidate.to_owned());
+                    continue 'annotation;
+                }
+            }
+            names.insert(format!("<annotation before `{next}`>"));
+            continue 'annotation;
         }
-        names.insert(name.unwrap_or_else(|| "<annotation at end of file>".to_owned()));
+        names.insert("<annotation at end of file>".to_owned());
     }
     names
 }

@@ -168,24 +168,6 @@ pub struct SupportAggregationResult {
     pub degraded: bool,
     /// Bodies trimmed to their family's support territory (ticket 19).
     pub clipped: Vec<ClippedSupportBody>,
-    /// Duplicate identities rejected in deterministic input order.
-    ///
-    /// **Currently unreachable by construction — nothing in this crate pushes
-    /// to it.** The only site that populated it was the cross-family
-    /// arrival-order arbitration branch removed by packet 241b. It is retained
-    /// (with diagnostic code `1202`) as a tripwire for a future writer, not as
-    /// a live signal: an empty `duplicates` proves nothing today, so do not
-    /// read `duplicates.is_empty()` as evidence that duplicates were checked.
-    ///
-    /// It is deliberately NOT repopulated from a post-union
-    /// `(global_layer_index, object_id, region_id)` scan: `region_id` is not
-    /// unique per plane, and `union_same_family_entries` keys on `anchor_z` as
-    /// well, so same-family entries that legitimately share a dispatch layer
-    /// while carrying distinct physical planes would all read as duplicates.
-    /// No key over the post-union survivors distinguishes that legitimate case
-    /// from a real duplicate without reintroducing the cross-family
-    /// arbitration this packet deleted.
-    pub duplicates: Vec<DuplicateSupportPlanEntry>,
     /// Entries dropped because they do not own the region they wrote.
     pub ownership_violations: Vec<OwnershipViolation>,
     /// Raft metadata merged from all family plans.
@@ -215,21 +197,6 @@ pub struct SupportAggregationError {
     pub module_id: String,
     /// Why ownership was refused.
     pub reason: OwnershipReason,
-}
-
-/// A duplicate `(layer, object, region)` identity found during aggregation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DuplicateSupportPlanEntry {
-    /// Identity of the support region.
-    pub global_layer_index: i32,
-    /// Object owning the support region.
-    pub object_id: String,
-    /// Region inside the object.
-    pub region_id: u64,
-    /// Family of the first entry.
-    pub first_family_id: String,
-    /// Family of the rejected duplicate.
-    pub duplicate_family_id: String,
 }
 
 /// One aggregate diagnostic plus the index of the input plan it originated
@@ -918,25 +885,6 @@ pub fn aggregate_support_plan_irs_with_policy_attributed(
             message: format!(
                 "support routing: family='{}', body='{}', demand='{}': {}",
                 d.family_id, d.body_id, d.demand_id, d.reason
-            ),
-        },
-    }));
-    diagnostics.extend(aggregate.duplicates.iter().map(|duplicate| AttributedDiagnostic {
-        // The *duplicate* is the rejected write, so the diagnostic belongs to
-        // the family that lost the arbitration, not to the incumbent.
-        plan_index: family_to_plan.get(duplicate.duplicate_family_id.as_str()).copied(),
-        diagnostic: slicer_ir::Diagnostic {
-            severity: slicer_ir::DiagnosticSeverity::Warn,
-            code: 1202,
-            layer: Some(duplicate.global_layer_index),
-            object_id: Some(duplicate.object_id.clone()),
-            message: format!(
-                "duplicate support region rejected: layer={}, object='{}', region={}, families '{}' and '{}'",
-                duplicate.global_layer_index,
-                duplicate.object_id,
-                duplicate.region_id,
-                duplicate.first_family_id,
-                duplicate.duplicate_family_id
             ),
         },
     }));

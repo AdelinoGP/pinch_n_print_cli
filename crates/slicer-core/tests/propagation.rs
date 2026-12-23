@@ -32,8 +32,8 @@ use slicer_core::beading::{Beading, BeadingStrategy};
 use slicer_core::skeletal_trapezoidation::{
     apply_transitions, assign_bead_counts, filter_central, filter_transition_mids,
     generate_all_transition_ends, generate_transition_mids, populate_beading_propagation,
-    propagate_beadings_downward, propagate_beadings_upward, CentralityParams, EdgeType, RibData,
-    STHalfEdge, STVertex, SkeletalTrapezoidationGraph, TransitionMiddle,
+    propagate_beadings_downward, propagate_beadings_upward, CentralityParams, EdgeType, STHalfEdge,
+    STVertex, SkeletalTrapezoidationGraph, TransitionMiddle,
 };
 use slicer_core::voronoi::{Vertex, NO_INDEX};
 use slicer_ir::{ExPolygon, Point2, Polygon};
@@ -215,7 +215,6 @@ fn thickness_gradient_gap_graph() -> SkeletalTrapezoidationGraph {
         vertices,
         edges,
         centrality_filtered: true,
-        rib: RibData::default(),
         ..Default::default()
     }
 }
@@ -323,7 +322,6 @@ fn gapped_hand_built_graph() -> SkeletalTrapezoidationGraph {
         vertices,
         edges,
         centrality_filtered: true,
-        rib: RibData::default(),
         ..Default::default()
     }
 }
@@ -533,7 +531,6 @@ fn propagate_downward_keeps_narrow_gap_beading_in_band() {
         vertices,
         edges,
         centrality_filtered: true,
-        rib: RibData::default(),
         ..Default::default()
     };
 
@@ -619,7 +616,6 @@ fn downward_replaces_an_upward_copy_by_its_distance_from_the_source() {
                 edge(2, 2, 6_000.0, 20_000.0), // 3: v2 -> v1
             ],
             centrality_filtered: true,
-            rib: RibData::default(),
             ..Default::default()
         };
         let params = BeadingFactoryParams {
@@ -772,7 +768,6 @@ fn rib_adjacent_two_split_graph() -> SkeletalTrapezoidationGraph {
         vertices,
         edges: vec![e0, e1, e2, e3],
         centrality_filtered: true,
-        rib: RibData::default(),
         ..Default::default()
     }
 }
@@ -1071,7 +1066,6 @@ fn twin_less_transition_fixture() -> SkeletalTrapezoidationGraph {
         vertices,
         edges,
         centrality_filtered: true,
-        rib: RibData::default(),
         ..Default::default()
     }
 }

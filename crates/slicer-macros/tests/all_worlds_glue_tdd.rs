@@ -200,14 +200,14 @@ fn top_level_fn<'a>(src: &'a str, header: &str) -> &'a str {
     &rest[..end]
 }
 
-/// The native `__slicer_native_*` adapter templates inside
-/// `generate_slicer_module_impl`, which precede and exclude all wasm glue.
+/// The extracted native arm selectors and the `__slicer_native_*` adapter
+/// templates inside `generate_slicer_module_impl`, excluding all wasm glue.
 fn native_adapters(src: &str) -> &str {
     let start = src
-        .find("let native_entry_tokens")
+        .find("fn native_layer_entry_body")
         .expect("native adapter selection is present");
     let end = src
-        .find("let stage_binding_tokens")
+        .find("let schema_json = format!")
         .expect("native adapter selection is terminated");
     &src[start..end]
 }

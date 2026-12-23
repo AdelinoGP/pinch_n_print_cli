@@ -167,6 +167,199 @@ fn detect_stage_methods(input: &ItemImpl) -> Vec<&'static StageSpec> {
     found
 }
 
+fn native_layer_entry_body(self_ty: &syn::Type, stage_method: &str) -> Option<TokenStream2> {
+    let body = match stage_method {
+        "run_infill" => quote! {
+            let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
+            let paint = req.paint.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing paint".to_string()))?;
+            let mut output = ::slicer_sdk::builders::InfillOutputBuilder::new();
+            let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_infill(
+                &module, req.layer_index, &req.regions, paint, &mut output, &req.config,
+            );
+            ::slicer_sdk::paint_wire::check_infill_output(&output)?;
+            result?;
+            Ok(::slicer_sdk::native::NativeLayerResponse {
+                  infill: Some(output), perimeters: None, support: None, path_optimization: None, anchored_events: None,
+            })
+        },
+        "run_perimeters" => quote! {
+            let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
+            let paint = req.paint.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing paint".to_string()))?;
+            let mut output = ::slicer_sdk::builders::PerimeterOutputBuilder::new();
+            let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_perimeters(
+                &module, req.layer_index, &req.regions, paint, &mut output, &req.config,
+            );
+            ::slicer_sdk::paint_wire::check_perimeter_output(&output)?;
+            result?;
+            Ok(::slicer_sdk::native::NativeLayerResponse {
+                  infill: None, perimeters: Some(output), support: None, path_optimization: None, anchored_events: None,
+            })
+        },
+        "run_wall_postprocess" => quote! {
+            let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
+            let regions = req.perimeter_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing perimeter regions".to_string()))?;
+            let mut output = ::slicer_sdk::builders::PerimeterOutputBuilder::new();
+            let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_wall_postprocess(
+                &module, req.layer_index, regions, &mut output, &req.config,
+            );
+            ::slicer_sdk::paint_wire::check_perimeter_output(&output)?;
+            result?;
+            Ok(::slicer_sdk::native::NativeLayerResponse {
+                  infill: None, perimeters: Some(output), support: None, path_optimization: None, anchored_events: None,
+            })
+        },
+        "run_infill_postprocess" => quote! {
+            let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
+            let regions = req.perimeter_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing perimeter regions".to_string()))?;
+            let prior = req.prior_infill.as_deref().unwrap_or(&[]);
+            let mut output = ::slicer_sdk::builders::InfillOutputBuilder::new();
+            let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_infill_postprocess(
+                &module, req.layer_index, regions, prior, &mut output, &req.config,
+            );
+            ::slicer_sdk::paint_wire::check_infill_output(&output)?;
+            result?;
+            Ok(::slicer_sdk::native::NativeLayerResponse {
+                  infill: Some(output), perimeters: None, support: None, path_optimization: None, anchored_events: None,
+            })
+        },
+        "run_support" => quote! {
+            let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
+            let paint = req.paint.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing paint".to_string()))?;
+            let mut output = ::slicer_sdk::builders::SupportOutputBuilder::new();
+            let mut collection = ::slicer_sdk::layer_collection_builder::LayerCollectionBuilder::new();
+            <#self_ty as ::slicer_sdk::traits::LayerModule>::run_support(
+                &module, req.layer_index, &req.regions, paint, &mut output, &mut collection, &req.config,
+            )?;
+            ::slicer_sdk::paint_wire::check_support_output(&output)?;
+            Ok(::slicer_sdk::native::NativeLayerResponse {
+                  infill: None, perimeters: None, support: Some(::slicer_sdk::native::NativeSupportOutput { output, collection }), path_optimization: None, anchored_events: None,
+            })
+        },
+        "run_support_postprocess" => quote! {
+            let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
+            let mut output = ::slicer_sdk::builders::SupportOutputBuilder::new();
+            let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_support_postprocess(
+                &module, req.layer_index, &req.regions, &mut output, &req.config,
+            );
+            ::slicer_sdk::paint_wire::check_support_output(&output)?;
+            result?;
+            Ok(::slicer_sdk::native::NativeLayerResponse {
+                  infill: None, perimeters: None, support: Some(::slicer_sdk::native::NativeSupportOutput { output, collection: ::slicer_sdk::layer_collection_builder::LayerCollectionBuilder::new() }), path_optimization: None, anchored_events: None,
+            })
+        },
+        "run_path_optimization" => quote! {
+            let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
+            let regions = req.perimeter_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing perimeter regions".to_string()))?;
+            let mut output = ::slicer_sdk::postpass_builders::GcodeOutputBuilder::new();
+            let mut collection = ::slicer_sdk::layer_collection_builder::LayerCollectionBuilder::new();
+            // Ticket 47: the native request carries the same staged
+            // ordered-entities snapshot the WASM leg's
+            // `get-ordered-entities` returns, so `get_ordered_entities`
+            // observes identical content on both transports.
+            collection.set_ordered_entities(req.ordered_entities.clone());
+            <#self_ty as ::slicer_sdk::traits::LayerModule>::run_path_optimization(
+                &module, req.layer_index, regions, &mut output, &mut collection, &req.config,
+            )?;
+            Ok(::slicer_sdk::native::NativeLayerResponse {
+                 infill: None, perimeters: None, support: None,
+                 path_optimization: Some(::slicer_sdk::native::NativePathOptimizationOutput { output, collection }),
+                 anchored_events: None,
+            })
+        },
+        "run_anchored_events" => quote! {
+            let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
+            let regions = &req.regions;
+            let mut collection = ::slicer_sdk::layer_collection_builder::LayerCollectionBuilder::new();
+            // Ticket 47: same snapshot the WASM leg's builder carries.
+            collection.set_ordered_entities(req.ordered_entities.clone());
+            <#self_ty as ::slicer_sdk::traits::LayerModule>::run_anchored_events(
+                &module, req.layer_index, regions, &mut collection, &req.config,
+            )?;
+            Ok(::slicer_sdk::native::NativeLayerResponse {
+                 infill: None, perimeters: None, support: None,
+                 path_optimization: None, anchored_events: Some(collection),
+            })
+        },
+        _ => return None,
+    };
+    Some(body)
+}
+
+fn native_prepass_entry_body(self_ty: &syn::Type, stage_method: &str) -> Option<TokenStream2> {
+    let body = match stage_method {
+        "run_mesh_analysis" => quote! {
+            let objects = req.object_ids.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing object ids".to_string()))?;
+            let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
+            let mut output = ::slicer_sdk::prepass_builders::MeshAnalysisOutput::new();
+            <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_mesh_analysis(&module, objects, &mut output, &req.config)?;
+            Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: Some(output), layer_plan: None, paint_segmentation: None, seam_planning: None, slice_postprocess: None, support_geometry: None })
+        },
+        "run_layer_planning" => quote! {
+            let object_ids = req.object_ids.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing object ids".to_string()))?;
+            let objects = _layer_planning_objects.ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing layer-planning object configs".to_string()))?;
+            if object_ids.len() != objects.len()
+                || object_ids.iter().zip(objects).any(|(object_id, object)| object_id != &object.object_id)
+            {
+                return Err(::slicer_sdk::error::ModuleError::fatal(1, "native prepass object ids do not match layer-planning object configs".to_string()));
+            }
+            let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
+            let mut output = ::slicer_sdk::prepass_builders::LayerPlanOutput::new();
+            <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_layer_planning(&module, objects, &mut output, &req.config)?;
+            Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: Some(output), paint_segmentation: None, seam_planning: None, slice_postprocess: None, support_geometry: None })
+        },
+        "run_seam_planning" => quote! {
+            let objects = req.mesh_objects.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing mesh objects".to_string()))?;
+            let layer_plan = req.layer_plan.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing layer plan".to_string()))?;
+            let regions = req.seam_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing seam regions".to_string()))?;
+            let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
+            let mut output = ::slicer_sdk::prepass_builders::SeamPlanningOutput::new();
+            let result = <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_seam_planning(&module, objects, layer_plan, &mut output, &req.config, regions);
+            ::slicer_sdk::paint_wire::check_seam_planning_output(&output)?;
+            result?;
+            Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: Some(output), slice_postprocess: None, support_geometry: None })
+        },
+        // `PrePass::SliceTransform` and `PrePass::SlicePostProcess` share
+        // one WIT world and one response field; only the method differs.
+        "run_slice_transform" => quote! {
+            let objects = req.mesh_objects.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing mesh objects".to_string()))?;
+            let layer_plan = req.layer_plan.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing layer plan".to_string()))?;
+            let regions = req.slice_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing slice regions".to_string()))?;
+            let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
+            let mut output = ::slicer_sdk::prepass_builders::SlicePostProcessOutput::new();
+            let result = <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_slice_transform(&module, objects, layer_plan, &mut output, &req.config, regions);
+            ::slicer_sdk::paint_wire::check_prepass_slice_postprocess_output(&output)?;
+            result?;
+            Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: None, slice_postprocess: Some(output), support_geometry: None })
+        },
+        "run_prepass_slice_postprocess" => quote! {
+            let objects = req.mesh_objects.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing mesh objects".to_string()))?;
+            let layer_plan = req.layer_plan.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing layer plan".to_string()))?;
+            let regions = req.slice_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing slice regions".to_string()))?;
+            let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
+            let mut output = ::slicer_sdk::prepass_builders::SlicePostProcessOutput::new();
+            let result = <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_prepass_slice_postprocess(&module, objects, layer_plan, &mut output, &req.config, regions);
+            ::slicer_sdk::paint_wire::check_prepass_slice_postprocess_output(&output)?;
+            result?;
+            Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: None, slice_postprocess: Some(output), support_geometry: None })
+        },
+        "run_support_geometry" => quote! {
+            let objects = req.mesh_objects.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing mesh objects".to_string()))?;
+            let layer_plan = req.layer_plan.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing layer plan".to_string()))?;
+            let regions = req.region_segmentation.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing region segmentation".to_string()))?;
+            let analysis = req.support_analysis.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing support analysis".to_string()))?;
+            let support = req.support_geometry.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing support geometry".to_string()))?;
+            let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
+            let mut output = ::slicer_sdk::prepass_builders::SupportGeometryOutput::new();
+            let result = <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_support_geometry_with_analysis(&module, objects, layer_plan, regions, analysis, support, &mut output, &req.config);
+            ::slicer_sdk::paint_wire::check_support_geometry_output(&output)?;
+            result?;
+            Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: None, slice_postprocess: None, support_geometry: Some(output) })
+        },
+        _ => return None,
+    };
+    Some(body)
+}
+
 /// Generate the expanded impl.
 fn generate_slicer_module_impl(
     input: &ItemImpl,
@@ -245,120 +438,20 @@ fn generate_slicer_module_impl(
         quote! {}
     };
 
-    let native_entry_tokens = if stage_id_literal.starts_with("Layer::") {
-        let body = match stage_method_literal {
-            "run_infill" => quote! {
-                let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
-                let paint = req.paint.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing paint".to_string()))?;
-                let mut output = ::slicer_sdk::builders::InfillOutputBuilder::new();
-                let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_infill(
-                    &module, req.layer_index, &req.regions, paint, &mut output, &req.config,
-                );
-                ::slicer_sdk::paint_wire::check_infill_output(&output)?;
-                result?;
-                Ok(::slicer_sdk::native::NativeLayerResponse {
-                      infill: Some(output), perimeters: None, support: None, path_optimization: None, anchored_events: None,
-                })
-            },
-            "run_perimeters" => quote! {
-                let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
-                let paint = req.paint.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing paint".to_string()))?;
-                let mut output = ::slicer_sdk::builders::PerimeterOutputBuilder::new();
-                let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_perimeters(
-                    &module, req.layer_index, &req.regions, paint, &mut output, &req.config,
-                );
-                ::slicer_sdk::paint_wire::check_perimeter_output(&output)?;
-                result?;
-                Ok(::slicer_sdk::native::NativeLayerResponse {
-                      infill: None, perimeters: Some(output), support: None, path_optimization: None, anchored_events: None,
-                })
-            },
-            "run_wall_postprocess" => quote! {
-                let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
-                let regions = req.perimeter_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing perimeter regions".to_string()))?;
-                let mut output = ::slicer_sdk::builders::PerimeterOutputBuilder::new();
-                let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_wall_postprocess(
-                    &module, req.layer_index, regions, &mut output, &req.config,
-                );
-                ::slicer_sdk::paint_wire::check_perimeter_output(&output)?;
-                result?;
-                Ok(::slicer_sdk::native::NativeLayerResponse {
-                      infill: None, perimeters: Some(output), support: None, path_optimization: None, anchored_events: None,
-                })
-            },
-            "run_infill_postprocess" => quote! {
-                let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
-                let regions = req.perimeter_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing perimeter regions".to_string()))?;
-                let prior = req.prior_infill.as_deref().unwrap_or(&[]);
-                let mut output = ::slicer_sdk::builders::InfillOutputBuilder::new();
-                let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_infill_postprocess(
-                    &module, req.layer_index, regions, prior, &mut output, &req.config,
-                );
-                ::slicer_sdk::paint_wire::check_infill_output(&output)?;
-                result?;
-                Ok(::slicer_sdk::native::NativeLayerResponse {
-                      infill: Some(output), perimeters: None, support: None, path_optimization: None, anchored_events: None,
-                })
-            },
-            "run_support" => quote! {
-                let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
-                let paint = req.paint.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing paint".to_string()))?;
-                let mut output = ::slicer_sdk::builders::SupportOutputBuilder::new();
-                let mut collection = ::slicer_sdk::layer_collection_builder::LayerCollectionBuilder::new();
-                <#self_ty as ::slicer_sdk::traits::LayerModule>::run_support(
-                    &module, req.layer_index, &req.regions, paint, &mut output, &mut collection, &req.config,
-                )?;
-                ::slicer_sdk::paint_wire::check_support_output(&output)?;
-                Ok(::slicer_sdk::native::NativeLayerResponse {
-                      infill: None, perimeters: None, support: Some(::slicer_sdk::native::NativeSupportOutput { output, collection }), path_optimization: None, anchored_events: None,
-                })
-            },
-            "run_support_postprocess" => quote! {
-                let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
-                let mut output = ::slicer_sdk::builders::SupportOutputBuilder::new();
-                let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_support_postprocess(
-                    &module, req.layer_index, &req.regions, &mut output, &req.config,
-                );
-                ::slicer_sdk::paint_wire::check_support_output(&output)?;
-                result?;
-                Ok(::slicer_sdk::native::NativeLayerResponse {
-                      infill: None, perimeters: None, support: Some(::slicer_sdk::native::NativeSupportOutput { output, collection: ::slicer_sdk::layer_collection_builder::LayerCollectionBuilder::new() }), path_optimization: None, anchored_events: None,
-                })
-            },
-            "run_path_optimization" => quote! {
-                let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
-                let regions = req.perimeter_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing perimeter regions".to_string()))?;
-                let mut output = ::slicer_sdk::postpass_builders::GcodeOutputBuilder::new();
-                let mut collection = ::slicer_sdk::layer_collection_builder::LayerCollectionBuilder::new();
-                // Ticket 47: the native request carries the same staged
-                // ordered-entities snapshot the WASM leg's
-                // `get-ordered-entities` returns, so `get_ordered_entities`
-                // observes identical content on both transports.
-                collection.set_ordered_entities(req.ordered_entities.clone());
-                <#self_ty as ::slicer_sdk::traits::LayerModule>::run_path_optimization(
-                    &module, req.layer_index, regions, &mut output, &mut collection, &req.config,
-                )?;
-                Ok(::slicer_sdk::native::NativeLayerResponse {
-                     infill: None, perimeters: None, support: None,
-                     path_optimization: Some(::slicer_sdk::native::NativePathOptimizationOutput { output, collection }),
-                     anchored_events: None,
-                })
-            },
-            "run_anchored_events" => quote! {
-                let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
-                let regions = &req.regions;
-                let mut collection = ::slicer_sdk::layer_collection_builder::LayerCollectionBuilder::new();
-                // Ticket 47: same snapshot the WASM leg's builder carries.
-                collection.set_ordered_entities(req.ordered_entities.clone());
-                <#self_ty as ::slicer_sdk::traits::LayerModule>::run_anchored_events(
-                    &module, req.layer_index, regions, &mut collection, &req.config,
-                )?;
-                Ok(::slicer_sdk::native::NativeLayerResponse {
-                     infill: None, perimeters: None, support: None,
-                     path_optimization: None, anchored_events: Some(collection),
-                })
-            },
-            _ => quote! { unreachable!() },
+    let mut native_compile_error_tokens = quote! {};
+    let mut native_entry_tokens = if stage_id_literal.starts_with("Layer::") {
+        let body = match native_layer_entry_body(self_ty, stage_method_literal) {
+            Some(body) => body,
+            None => {
+                let message = format!("slicer_module: no native Layer entry for stage `{stage_id_literal}` method `{stage_method_literal}`");
+                // Detection-only inherent impls have no guest native entry;
+                // preserve their legacy stage-marker expansion. Real trait
+                // impls still fail at expansion as AC-9 requires.
+                if trait_ident.is_some() {
+                    native_compile_error_tokens = quote! { compile_error!(#message); };
+                }
+                quote! {}
+            }
         };
         // Prepared native sidecars also call the ordinary entry in lib-test
         // builds. Preserve the historical test exclusion for plain modules.
@@ -382,76 +475,18 @@ fn generate_slicer_module_impl(
             }
         }
     } else if stage_id_literal.starts_with("PrePass::") {
-        let body = match stage_method_literal {
-            "run_mesh_analysis" => quote! {
-                let objects = req.object_ids.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing object ids".to_string()))?;
-                let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
-                let mut output = ::slicer_sdk::prepass_builders::MeshAnalysisOutput::new();
-                <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_mesh_analysis(&module, objects, &mut output, &req.config)?;
-                Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: Some(output), layer_plan: None, paint_segmentation: None, seam_planning: None, slice_postprocess: None, support_geometry: None })
-            },
-            "run_layer_planning" => quote! {
-                let object_ids = req.object_ids.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing object ids".to_string()))?;
-                let objects = _layer_planning_objects.ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing layer-planning object configs".to_string()))?;
-                if object_ids.len() != objects.len()
-                    || object_ids.iter().zip(objects).any(|(object_id, object)| object_id != &object.object_id)
-                {
-                    return Err(::slicer_sdk::error::ModuleError::fatal(1, "native prepass object ids do not match layer-planning object configs".to_string()));
+        let body = match native_prepass_entry_body(self_ty, stage_method_literal) {
+            Some(body) => body,
+            None => {
+                let message = format!("slicer_module: no native PrePass entry for stage `{stage_id_literal}` method `{stage_method_literal}`");
+                // Detection-only inherent impls have no guest native entry;
+                // preserve their legacy stage-marker expansion. Real trait
+                // impls still fail at expansion as AC-9 requires.
+                if trait_ident.is_some() {
+                    native_compile_error_tokens = quote! { compile_error!(#message); };
                 }
-                let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
-                let mut output = ::slicer_sdk::prepass_builders::LayerPlanOutput::new();
-                <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_layer_planning(&module, objects, &mut output, &req.config)?;
-                Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: Some(output), paint_segmentation: None, seam_planning: None, slice_postprocess: None, support_geometry: None })
-            },
-            "run_seam_planning" => quote! {
-                let objects = req.mesh_objects.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing mesh objects".to_string()))?;
-                let layer_plan = req.layer_plan.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing layer plan".to_string()))?;
-                let regions = req.seam_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing seam regions".to_string()))?;
-                let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
-                let mut output = ::slicer_sdk::prepass_builders::SeamPlanningOutput::new();
-                let result = <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_seam_planning(&module, objects, layer_plan, &mut output, &req.config, regions);
-                ::slicer_sdk::paint_wire::check_seam_planning_output(&output)?;
-                result?;
-                Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: Some(output), slice_postprocess: None, support_geometry: None })
-            },
-            // `PrePass::SliceTransform` and `PrePass::SlicePostProcess` share
-            // one WIT world and one response field; only the method differs.
-            "run_slice_transform" => quote! {
-                let objects = req.mesh_objects.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing mesh objects".to_string()))?;
-                let layer_plan = req.layer_plan.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing layer plan".to_string()))?;
-                let regions = req.slice_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing slice regions".to_string()))?;
-                let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
-                let mut output = ::slicer_sdk::prepass_builders::SlicePostProcessOutput::new();
-                let result = <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_slice_transform(&module, objects, layer_plan, &mut output, &req.config, regions);
-                ::slicer_sdk::paint_wire::check_prepass_slice_postprocess_output(&output)?;
-                result?;
-                Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: None, slice_postprocess: Some(output), support_geometry: None })
-            },
-            "run_prepass_slice_postprocess" => quote! {
-                let objects = req.mesh_objects.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing mesh objects".to_string()))?;
-                let layer_plan = req.layer_plan.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing layer plan".to_string()))?;
-                let regions = req.slice_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing slice regions".to_string()))?;
-                let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
-                let mut output = ::slicer_sdk::prepass_builders::SlicePostProcessOutput::new();
-                let result = <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_prepass_slice_postprocess(&module, objects, layer_plan, &mut output, &req.config, regions);
-                ::slicer_sdk::paint_wire::check_prepass_slice_postprocess_output(&output)?;
-                result?;
-                Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: None, slice_postprocess: Some(output), support_geometry: None })
-            },
-            "run_support_geometry" => quote! {
-                let objects = req.mesh_objects.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing mesh objects".to_string()))?;
-                let layer_plan = req.layer_plan.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing layer plan".to_string()))?;
-                let regions = req.region_segmentation.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing region segmentation".to_string()))?;
-                let analysis = req.support_analysis.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing support analysis".to_string()))?;
-                let support = req.support_geometry.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing support geometry".to_string()))?;
-                let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
-                let mut output = ::slicer_sdk::prepass_builders::SupportGeometryOutput::new();
-                let result = <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_support_geometry_with_analysis(&module, objects, layer_plan, regions, analysis, support, &mut output, &req.config);
-                ::slicer_sdk::paint_wire::check_support_geometry_output(&output)?;
-                result?;
-                Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: None, slice_postprocess: None, support_geometry: Some(output) })
-            },
-            _ => quote! { unreachable!() },
+                quote! {}
+            }
         };
         quote! {
             #[cfg(all(not(target_arch = "wasm32"), not(test)))]
@@ -518,16 +553,11 @@ fn generate_slicer_module_impl(
         quote! {}
     };
 
-    let stage_binding_tokens: TokenStream2 = if stage_export_literal.is_empty() {
-        quote! {}
-    } else {
-        quote! {
-            ::slicer_schema::ExportBinding {
-                name: #stage_export_literal,
-                kind: ::slicer_schema::ExportKind::Stage,
-            }
-        }
-    };
+    // An unsupported native arm fails at expansion through the sibling
+    // compile_error! below; do not also emit an empty, ill-typed entry.
+    if !native_compile_error_tokens.is_empty() {
+        native_entry_tokens = quote! {};
+    }
 
     // Compile-time JSON schema blob describing the module's full binding
     // surface. This is the "real glue" consumed by the host plan/build
@@ -623,9 +653,6 @@ fn generate_slicer_module_impl(
                     stage_id: #stage_id_literal,
                     stage_method: #stage_method_literal,
                     stage_export: #stage_export_literal,
-                    exports: &[
-                        #stage_binding_tokens
-                    ],
                 };
 
             /// Accessor returning a reference to the module's typed
@@ -761,6 +788,7 @@ fn generate_slicer_module_impl(
 
     quote! {
         #original_impl
+        #native_compile_error_tokens
         #generated_methods
         #wasm_export_shims
     }

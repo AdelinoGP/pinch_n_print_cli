@@ -19,8 +19,8 @@
 #![warn(unused_imports)]
 
 use slicer_ir::{
-    ConfigValue, ConfigView, ExtrusionPath3D, ExtrusionRole, LayerCollectionIR, Point3WithWidth,
-    PrintEntity, RegionKey,
+    ConfigValue, ConfigView, ExtrusionPath3D, ExtrusionRole, Point3WithWidth, PrintEntity,
+    RegionKey,
 };
 use slicer_sdk::error::ModuleError;
 use slicer_sdk::slicer_module;
@@ -306,75 +306,6 @@ impl WipeTower {
             flush_into_objects,
             belt_purge_tower_enabled,
         })
-    }
-
-    /// Process all layers, inserting wipe tower purge paths at tool changes.
-    ///
-    /// If the tower is disabled, returns immediately without modification.
-    #[allow(clippy::ptr_arg)]
-    pub fn process(&self, layers: &mut Vec<LayerCollectionIR>) -> Result<(), ModuleError> {
-        if !self.enabled || (self.belt_floor.is_some() && self.belt_purge_tower_enabled) {
-            return Ok(());
-        }
-
-        for layer_idx in 0..layers.len() {
-            if layers[layer_idx].tool_changes.is_empty() {
-                continue;
-            }
-
-            let z = layers[layer_idx].z;
-
-            // Estimate layer height from adjacent layers
-            let layer_height = if layer_idx > 0 {
-                let dz = z - layers[layer_idx - 1].z;
-                if dz > 0.0 {
-                    dz
-                } else {
-                    DEFAULT_LAYER_HEIGHT
-                }
-            } else {
-                DEFAULT_LAYER_HEIGHT
-            };
-
-            // Clone tool_changes so we don't borrow layers while mutating
-            let tool_changes = layers[layer_idx].tool_changes.clone();
-
-            let global_layer_index = layers[layer_idx].global_layer_index;
-            let snapshot_entities = layers[layer_idx].ordered_entities.clone();
-            for tc in &tool_changes {
-                let absorbed = self.absorbed_flush_volume(&snapshot_entities, tc, layer_height);
-                let effective_purge =
-                    self.effective_purge_volume(tc.from_tool, tc.to_tool, absorbed);
-                let pairs = self.generate_purge_paths(
-                    z,
-                    layer_height,
-                    global_layer_index,
-                    tc,
-                    effective_purge,
-                );
-                for (path, region_key) in pairs {
-                    let role = path.role.clone();
-                    // The purge prints with the DESTINATION filament being changed
-                    // to (`tc.to_tool`) — the tower extrudes the incoming material to
-                    // flush the old colour. region_id is a pure identity post-split
-                    // and is never read as the tool (D-125 invariant).
-                    let tool_index = tc.to_tool;
-                    // TODO(packet-41): retire this legacy `process()` path;
-                    // live path is `run_finalization` which routes through
-                    // `push_entity_with_priority(..., WipeTower.default_priority())`.
-                    layers[layer_idx].ordered_entities.push(PrintEntity {
-                        entity_id: 0,
-                        path,
-                        role,
-                        tool_index,
-                        region_key,
-                        topo_order: 0,
-                    });
-                }
-            }
-        }
-
-        Ok(())
     }
 
     /// Emitted depth (y-extent, in millimetres) of the purge box for a single
