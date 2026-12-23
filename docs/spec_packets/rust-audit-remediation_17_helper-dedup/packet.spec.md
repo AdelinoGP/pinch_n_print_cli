@@ -1,6 +1,6 @@
 ---
 packet: rust-audit-remediation_17_helper-dedup
-status: draft
+status: implemented
 ---
 
 # One owner per helper: geometry measures, containment, role tables, support pitches, and bridge-flow derivation collapse behind frozen public paths
