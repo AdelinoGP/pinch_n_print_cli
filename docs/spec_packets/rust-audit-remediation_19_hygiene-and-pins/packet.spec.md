@@ -1,6 +1,6 @@
 ---
 packet: rust-audit-remediation_19_hygiene-and-pins
-status: draft
+status: implemented
 ---
 
 # Hygiene and pins: retire the dead `process()` paths and the dead surface around them, pin the Clipper2 exactness certificate, and document the shell-exec trust boundary
