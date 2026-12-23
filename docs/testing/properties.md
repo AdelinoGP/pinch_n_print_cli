@@ -3679,10 +3679,10 @@ never normalizes, so no millimetre claim is made about distances.
 
 ### Domain
 
-Profiles carry `max_abs_mm` 8/16, `max_triangles` 12/32 and `max_queries` 8/16 (routine/extended).
+Profiles carry `max_abs_mm` 40/64, `max_triangles` 12/32 and `max_queries` 8/16 (routine/extended).
 Every generated coordinate lies on a half-millimetre lattice within `±max_abs_mm`, so all values are
-exactly representable in `f32`. `max_triangles` is floored at 9 so a generated mesh can force a
-multi-leaf tree (`LEAF_MAX = 8`).
+exactly representable in `f32` while reaching past the `32 mm` `f32` precision boundary.
+`max_triangles` is floored at 9 so a generated mesh can force a multi-leaf tree (`LEAF_MAX = 8`).
 
 ### Strategy
 
@@ -3722,9 +3722,8 @@ are total). The deterministic witnesses are fixed and cannot be shrunk away.
 ### Execution
 
 Both tiers run `in_process`, chacha, `timeout_ms = 0`, zero rejection budgets, 64/512 cases. The
-measured pilot is recorded in `docs/testing/proptest-geometry-evidence.md` by the registry lane run
-that closes this packet; the parallel implementation lane cannot execute the lane itself because
-`cargo xtask test` rebuilds stale guests, which the lane brief reserves for the parent.
+measured pilot is recorded in `docs/testing/proptest-geometry-evidence.md`, and the registry-backed
+routine and extended lanes passed at packet 13 closure and follow-up audit hardening.
 
 ### Failure record
 
@@ -3734,7 +3733,8 @@ distance perturbed by `1e-3`, and a `closest_point` answer picking the lexicogra
 two equidistant candidates — each rejected with its own message, while the real `AabbTree` passes
 the same checker on the unit-cube fixture. Named witnesses: the empty tree, the unit cube (two
 deduped hits through the centre and a six-way equidistant closest-point tie), an equidistant pair,
-an out-of-range-index mesh, a NaN-vertex mesh, and a non-finite query.
+an out-of-range-index mesh, a NaN-vertex mesh, a non-finite query, and a large-coordinate
+(`x` up to `200 mm`) grazing and subnormal-direction mesh witness.
 
 ### Acceptance
 
@@ -5535,21 +5535,24 @@ including a false overlap rejection, is a mismatch. Degenerate rings and coordin
 Raw `i64` workspace units, never millimetres. Routine bounds are `max_rings = 2`,
 `max_vertices_per_ring = 8`, `max_abs_units = 65536`, and
 `max_near_contact_units = 3`; extended bounds are `4`, `16`, `262144`, and `3`.
-Each accepted case deterministically runs ten scenarios in both directions: separation
-greater than four units, exactly four units, a one-to-three-unit gap, exact touching,
-concentric fill, a hole-nested certificate, reversed winding, a vertex inside the other
-fill, a degenerate ring, and coordinates beyond the certificate domain. The last
-scenario ignores random X translation so every X coordinate is provably outside the
-certificate domain.
+Each accepted case deterministically runs the scenario set in both directions: strict
+separation beyond the margin, `Margin` and `Near` arrangements with overlapping bounding
+boxes that force `certify_disjoint` against Clipper2, exact touching, concentric fill, a
+hole-nested certificate, reversed winding, a vertex inside the other fill, slanted and
+concave shapes (non-axis-aligned edges and reflex vertices), a degenerate ring,
+coordinates up to `MAX_CERTIFIED_COORD` exercising the certificate-domain boundary, and
+coordinates beyond the certificate domain. The beyond-domain scenario ignores random X
+translation so every X coordinate is provably outside the certificate domain.
 
 ### Strategy
 
 The generated case supplies translation, width, height, near gap, vertex count, ring
-count, and winding direction. `Scenario::ALL` supplies the ten geometric arrangements
-for every accepted case, so rare boundary and fallback paths do not depend on random
-frequency. There are no `prop_assume` rejections; the profile's zero rejection budgets
-are therefore intentional. Every case asserts that all ten scenario bits were executed
-and that bbox, certificate, and Clipper2 each decided at least one direction.
+count, winding direction, and slanted/concave shape parameters. `Scenario::ALL` supplies
+the geometric arrangements for every accepted case, so rare boundary, certificate
+(`Margin`/`Near` with overlapping bounding boxes), and fallback paths do not depend on
+random frequency. There are no `prop_assume` rejections; the profile's zero rejection
+budgets are therefore intentional. Every case asserts that all scenario bits were
+executed and that bbox, certificate, and Clipper2 each decided at least one direction.
 
 ### Oracle
 
@@ -5570,7 +5573,7 @@ to the property assertion.
 
 Proptest shrinks the generated case fields under the selected profile's
 `max_shrink_iters` and `max_shrink_time_ms = 0`. Every shrink re-runs the complete
-deterministic ten-scenario suite and its per-case coverage guards, so a shrunk failure
+deterministic fourteen-scenario suite and its per-case coverage guards, so a shrunk failure
 cannot discard the boundary condition that exposed it. Shrink completion is reported
 `null`/unknown by the harness; no minimality claim is made.
 
@@ -5585,10 +5588,11 @@ subprocess-local context derived from the registered profile: routine `cases = 6
 `bbox=384`, `certificate=128`, `clipper=768`, `overlap=512`, `disjoint=768`,
 `scenarios=0x3ff`; extended coverage was `bbox=1536`, `certificate=512`,
 `clipper=3072`, `overlap=2048`, `disjoint=3072`, `scenarios=0x3ff`. These were direct
-lib-target pilots with retained contexts and logs under `target/packet19-evidence/`;
-the required registry-backed `cargo xtask test --summary --properties --property
-H-SUPPORT-OVERLAP --tier routine` acceptance run remains a parent gate after guest
-refresh, because this parallel lane must not rebuild the stale guest set.
+lib-target pilots with retained contexts and logs under `target/packet19-evidence/`.
+The registry-backed `cargo xtask test --summary --properties --property H-SUPPORT-OVERLAP
+--tier routine` and `--tier extended` acceptance runs completed after guest refresh at
+packet 19 closure (routine 64 and extended 256 accepted cases, console `VERDICT: PASS`;
+see `docs/specs/rust-audit-remediation-plan.md` §6, packet 19).
 
 ### Failure record
 
@@ -5602,7 +5606,7 @@ and was followed by a green rerun.
 
 ### Acceptance
 
-Every accepted case executes all ten scenarios in both directions and agrees with
+Every accepted case executes all fourteen scenarios in both directions and agrees with
 Clipper2. Bbox, certificate, and Clipper2 paths, positive-overlap and disjoint outcomes,
 and the complete scenario mask are non-vacuous. The property checks the host overlap
 seam only; it makes no planner-feasibility, support-routing, or whole-print support

@@ -1235,6 +1235,11 @@ pub enum FinalizationApplyError {
         /// The index that cannot be incremented.
         global_layer_index: u32,
     },
+    /// `InsertSynthLayer` would overflow the `u64` synthetic entity-id space.
+    SyntheticEntityIdOverflow {
+        /// The entity id that cannot be incremented.
+        entity_id: u64,
+    },
     /// The row at the insert position already shares its predecessor's
     /// `global_layer_index` (AC-17 shared-pair guard).
     SharedPairCollision {
@@ -1330,6 +1335,10 @@ impl std::fmt::Display for FinalizationApplyError {
                 f,
                 "insert_synthetic_layer: layer row global_layer_index {global_layer_index} \
                  would overflow u32 when shifted for an insert"
+            ),
+            Self::SyntheticEntityIdOverflow { entity_id } => write!(
+                f,
+                "insert_synthetic_layer: synthetic entity id {entity_id} would overflow u64"
             ),
             Self::SharedPairCollision { global_layer_index } => write!(
                 f,
@@ -1789,7 +1798,10 @@ impl FinalizationOutputBuilder {
     /// - `SortLayer` →
     ///   [`LockedEntityBlockViolation`](FinalizationApplyError::LockedEntityBlockViolation)
     /// - `InsertSynthLayer` →
-    ///   [`SyntheticLayerOutOfBounds`](FinalizationApplyError::SyntheticLayerOutOfBounds)
+    ///   [`SyntheticLayerOutOfBounds`](FinalizationApplyError::SyntheticLayerOutOfBounds),
+    ///   [`LayerRowIndexOverflow`](FinalizationApplyError::LayerRowIndexOverflow),
+    ///   [`SharedPairCollision`](FinalizationApplyError::SharedPairCollision),
+    ///   [`SyntheticEntityIdOverflow`](FinalizationApplyError::SyntheticEntityIdOverflow)
     /// - `InsertEntityAt` → [`LayerNotFound`](FinalizationApplyError::LayerNotFound)
     ///   with [`ApplyOp::InsertEntityAt`],
     ///   [`PositionOutOfBounds`](FinalizationApplyError::PositionOutOfBounds)
@@ -2121,6 +2133,35 @@ impl FinalizationOutputBuilder {
                             layer_count: layers.len() as u32,
                         });
                     };
+                    // Compute global max entity_id across all existing layers so that
+                    // synth-layer IDs don't collide with any neighbor. Pre-validate
+                    // every id with `checked_add(1)` before any row mutation, so an
+                    // exhausted `u64` id space fails closed with the collection
+                    // untouched.
+                    let max_existing_id = layers
+                        .iter()
+                        .flat_map(|l| l.ordered_entities.iter().map(|e| e.entity_id))
+                        .max()
+                        .unwrap_or(0);
+                    let path_count = data.paths.len();
+                    let mut entity_ids = Vec::with_capacity(path_count);
+                    if path_count > 0 {
+                        let mut next_synth_id = max_existing_id.checked_add(1).ok_or(
+                            FinalizationApplyError::SyntheticEntityIdOverflow {
+                                entity_id: max_existing_id,
+                            },
+                        )?;
+                        for index in 0..path_count {
+                            entity_ids.push(next_synth_id);
+                            if index + 1 < path_count {
+                                next_synth_id = next_synth_id.checked_add(1).ok_or(
+                                    FinalizationApplyError::SyntheticEntityIdOverflow {
+                                        entity_id: next_synth_id,
+                                    },
+                                )?;
+                            }
+                        }
+                    }
                     // The insertion index in the outer vec (post-insert) is
                     // the predecessor's current position + 1.
                     let insert_pos = predecessor_pos + 1;
@@ -2140,21 +2181,12 @@ impl FinalizationOutputBuilder {
                             global_layer_index,
                         } => FinalizationApplyError::SharedPairCollision { global_layer_index },
                     })?;
-                    // Compute global max entity_id across all existing layers so that
-                    // synth-layer IDs don't collide with any neighbor.
-                    let max_existing_id = layers
-                        .iter()
-                        .flat_map(|l| l.ordered_entities.iter().map(|e| e.entity_id))
-                        .max()
-                        .unwrap_or(0);
-                    let mut next_synth_id = max_existing_id + 1;
                     let ordered_entities: Vec<PrintEntity> = data
                         .paths
                         .into_iter()
+                        .zip(entity_ids)
                         .enumerate()
-                        .map(|(topo_order, path)| {
-                            let entity_id = next_synth_id;
-                            next_synth_id += 1;
+                        .map(|(topo_order, (path, entity_id))| {
                             let role = path.role.clone();
                             PrintEntity {
                                 entity_id,
@@ -2186,7 +2218,7 @@ impl FinalizationOutputBuilder {
                     position,
                     path,
                     tool_index,
-                    region_key,
+                    mut region_key,
                 } => {
                     // A recorded layer index is a pre-insert address.
                     let Some(layer_idx) = addr.resolve(layer_idx) else {
@@ -2224,6 +2256,12 @@ impl FinalizationOutputBuilder {
                         .map(|m| m + 1)
                         .unwrap_or(1);
                     let role = path.role.clone();
+                    // Packet 11 (BUG-08): the guest recorded `region_key` against
+                    // the pre-insert layer view, so its `global_layer_index` may
+                    // name the address before an earlier `InsertSynthLayer`
+                    // shifted this row. Stamp the resolved row identity so the
+                    // inserted entity agrees with every neighbor on the row.
+                    region_key.global_layer_index = layer_idx;
                     let new_entity = PrintEntity {
                         entity_id: next_id,
                         path,

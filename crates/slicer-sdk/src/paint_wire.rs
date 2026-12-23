@@ -104,6 +104,14 @@ pub fn wire_segment_annotations(
     annotations
         .iter()
         .map(|(semantic, polygons)| {
+            let semantic = match semantic {
+                // A custom tag colliding with a built-in registry key is
+                // rejected exactly like the WASM leg's `convert_paint_semantic`.
+                PaintSemantic::Custom(name) => {
+                    PaintSemantic::custom(name.clone()).map_err(custom_semantic_error)?
+                }
+                builtin => builtin.clone(),
+            };
             let polygons = polygons
                 .iter()
                 .map(|values| {
@@ -118,7 +126,7 @@ pub fn wire_segment_annotations(
                         .collect::<Result<Vec<_>, ModuleError>>()
                 })
                 .collect::<Result<Vec<_>, ModuleError>>()?;
-            Ok((semantic.clone(), polygons))
+            Ok((semantic, polygons))
         })
         .collect()
 }
@@ -621,5 +629,35 @@ mod tests {
             push(&mut custom);
             assert_fatal(check_support_output(&custom), CHAIN, label);
         }
+    }
+
+    #[test]
+    fn segment_annotations_reject_builtin_key_collision_and_pass_custom_tags() {
+        let colliding = HashMap::from([(
+            PaintSemantic::Custom("material".to_string()),
+            vec![vec![Some(PaintValue::Flag(true))]],
+        )]);
+        assert_eq!(
+            wire_segment_annotations(&colliding),
+            Err(ModuleError::fatal(
+                COLLIDING_CUSTOM_SEMANTIC_CODE,
+                "paint semantic name \"material\" collides with the built-in key \"material\"",
+            )),
+            "a custom semantic name colliding with a built-in key must be rejected"
+        );
+
+        let valid = HashMap::from([(
+            PaintSemantic::custom("seam_enforcer").expect("custom semantic key"),
+            vec![vec![Some(PaintValue::Flag(true))]],
+        )]);
+        let wire = wire_segment_annotations(&valid)
+            .expect("a non-colliding custom semantic tag crosses the WIT boundary");
+        assert_eq!(wire.len(), 1);
+        assert!(
+            matches!(&wire[0].0, PaintSemantic::Custom(name) if name == "seam_enforcer"),
+            "the custom tag must survive the wire conversion: {:?}",
+            wire[0].0
+        );
+        assert_eq!(wire[0].1, vec![vec![Some(WirePaintValue::Flag(true))]]);
     }
 }

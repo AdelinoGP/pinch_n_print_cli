@@ -294,6 +294,16 @@ fn mismatched_parallel_arrays_report_non_fatal_code_8() {
         err.message
     );
     assert!(
+        err.message.contains("width_profile.widths"),
+        "message must name the mismatched array, got: {:?}",
+        err.message
+    );
+    assert!(
+        !err.message.contains("wall-counts"),
+        "message must not reuse the unrelated wall-counts wording, got: {:?}",
+        err.message
+    );
+    assert!(
         err.message.contains("length 2") && err.message.contains("length 4"),
         "message must name both lengths, got: {:?}",
         err.message
@@ -316,5 +326,50 @@ fn mismatched_parallel_arrays_report_non_fatal_code_8() {
     assert_eq!(
         emitted_loop.width_profile.widths, input_widths,
         "the emitted loop must keep the input widths, not a re-shaped array"
+    );
+}
+
+/// M-03 / MX-004: when the mismatched parallel array is `feature_flags`,
+/// the code-8 diagnostic names `feature_flags` (not `width_profile.widths`)
+/// and still reports both lengths.
+#[test]
+fn mismatched_feature_flags_report_non_fatal_code_8_naming_the_array() {
+    let config = empty_seam_config();
+    let module = SeamPlacer::from_config(&config).expect("module init must succeed");
+    let mut wall = ir_wall(0.2, &[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (0.0, 0.0)]);
+    // Widths still match the four points; only the flags array is short.
+    assert_eq!(wall.width_profile.widths.len(), wall.path.points.len());
+    wall.feature_flags.truncate(2);
+    let regions = vec![sdk_region(
+        "obj-a",
+        0,
+        vec![wall],
+        vec![ir_candidate(1.0, 0.0, 0.2, 0.10, SeamReason::Aligned)],
+    )];
+    let mut output = PerimeterOutputBuilder::new();
+
+    let result = module.run_wall_postprocess(0, &regions, &mut output, &config);
+    let err = result.expect_err("mismatched feature_flags must surface a diagnostic");
+    assert!(!err.fatal, "code 8 is a non-fatal diagnostic");
+    assert_eq!(err.code, 8, "mismatched parallel arrays report code 8");
+    assert!(
+        err.message.contains("wall loop 0"),
+        "message must name the wall index, got: {:?}",
+        err.message
+    );
+    assert!(
+        err.message.contains("feature_flags"),
+        "message must name the mismatched array, got: {:?}",
+        err.message
+    );
+    assert!(
+        !err.message.contains("width_profile.widths") && !err.message.contains("wall-counts"),
+        "message must not name another array, got: {:?}",
+        err.message
+    );
+    assert!(
+        err.message.contains("length 2") && err.message.contains("length 4"),
+        "message must name both lengths, got: {:?}",
+        err.message
     );
 }

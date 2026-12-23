@@ -685,6 +685,21 @@ fn canonical_width_number(
     nozzle: f64,
 ) -> Result<f64, CanonicalLightningWidthError> {
     let (magnitude, is_percent) = match value {
+        // Per-filament envelope parity with `validate_extension` /
+        // `canonical_max_nozzle`: a scalar width may arrive as a one-element
+        // `List`, whose element carries the value. Empty and multi-element
+        // lists remain invalid inputs.
+        ConfigValue::List(values) => match values.as_slice() {
+            [single] => return canonical_width_number(object_id, key, single, scope, nozzle),
+            _ => {
+                return Err(canonical_width_invalid(
+                    object_id,
+                    key,
+                    scope,
+                    format!("expected a single numeric or percent width, got {value:?}"),
+                ));
+            }
+        },
         ConfigValue::Float(value) => (*value, false),
         ConfigValue::Int(value) => (*value as f64, false),
         ConfigValue::Percent(value) => (*value, true),
@@ -2009,6 +2024,42 @@ mod tests {
         );
         assert_width(&scoped, "object", 0.9);
         assert_width(&scoped, "other-object", 0.675);
+    }
+
+    #[test]
+    fn canonical_width_unwraps_single_element_list_and_rejects_other_lists() {
+        let literal = manual_scoped(
+            ConfigScope::Global,
+            "sparse_infill_line_width",
+            ConfigValue::List(vec![ConfigValue::String("0.5".to_string())]),
+        );
+        assert_width(&literal, "object", 0.5);
+
+        let percent = manual_scoped(
+            ConfigScope::Global,
+            "sparse_infill_line_width",
+            ConfigValue::List(vec![ConfigValue::FloatOrPercent {
+                value: 150.0,
+                is_percent: true,
+            }]),
+        );
+        assert_width(&percent, "object", 0.6);
+
+        for values in [
+            Vec::new(),
+            vec![ConfigValue::Float(0.5), ConfigValue::Float(0.6)],
+        ] {
+            let invalid = manual_scoped(
+                ConfigScope::Global,
+                "sparse_infill_line_width",
+                ConfigValue::List(values),
+            );
+            assert!(matches!(
+                canonical_lightning_width(&width_registry(), &invalid, "object"),
+                Err(CanonicalLightningWidthError::InvalidInput { key, .. })
+                    if key == "sparse_infill_line_width"
+            ));
+        }
     }
 
     #[test]

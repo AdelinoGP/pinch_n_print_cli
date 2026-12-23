@@ -1208,7 +1208,7 @@ max_shrink_time_ms = 0
 rng_algorithm = "chacha"
 isolation = "in_process"
 timeout_ms = 0
-bounds = { max_abs_mm = 8, max_triangles = 12, max_queries = 8 }
+bounds = { max_abs_mm = 40, max_triangles = 12, max_queries = 8 }
 
 [property.extended]
 cases = 512
@@ -1221,7 +1221,7 @@ max_shrink_time_ms = 0
 rng_algorithm = "chacha"
 isolation = "in_process"
 timeout_ms = 0
-bounds = { max_abs_mm = 16, max_triangles = 32, max_queries = 16 }
+bounds = { max_abs_mm = 64, max_triangles = 32, max_queries = 16 }
 
 [[property]]
 id = "H-HELPERS-SPLIT"

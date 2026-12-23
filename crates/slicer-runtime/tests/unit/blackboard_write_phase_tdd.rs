@@ -84,8 +84,8 @@ fn support_plan_with(entries: Vec<SupportPlanEntry>, raft_layers: u32) -> Suppor
 
 /// A blackboard with the three `replace_*`-targeted prepass slots committed,
 /// plus the committed `SliceIR` Arc for pointer-equality assertions.
-fn seeded_replace_targets() -> (Blackboard, Arc<Vec<SliceIR>>) {
-    let mut board = Blackboard::new(Arc::new(MeshIR::default()), 1);
+fn seeded_replace_targets_with_layers(layer_count: usize) -> (Blackboard, Arc<Vec<SliceIR>>) {
+    let mut board = Blackboard::new(Arc::new(MeshIR::default()), layer_count);
     board
         .commit_surface_classification(Arc::new(SurfaceClassificationIR::default()))
         .expect("surface classification commits during PrePass");
@@ -97,6 +97,10 @@ fn seeded_replace_targets() -> (Blackboard, Arc<Vec<SliceIR>>) {
         .commit_slice_ir(Arc::clone(&committed))
         .expect("slice ir commits during PrePass");
     (board, committed)
+}
+
+fn seeded_replace_targets() -> (Blackboard, Arc<Vec<SliceIR>>) {
+    seeded_replace_targets_with_layers(1)
 }
 
 /// Assert the whole `replace_*` family is refused with the typed Tier-2 error
@@ -143,14 +147,14 @@ fn replace_family_is_rejected_after_the_first_tier2_write() {
         .expect("first per-layer write succeeds");
     assert_replace_family_refused_after_tier2(&mut board, &committed);
 
-    // (2) drain_layer_outputs closes the family the same way.
-    let (mut board, committed) = seeded_replace_targets();
-    board
-        .commit_layer_output(0, LayerCollectionIR::default())
-        .expect("first per-layer write succeeds");
+    // (2) drain_layer_outputs closes the family on its own phase transition:
+    // no earlier commit_layer_output precedes it, so the drain's
+    // `self.phase = BlackboardWritePhase::Tier2` assignment is the only thing
+    // that can put the board into Tier 2.
+    let (mut board, committed) = seeded_replace_targets_with_layers(0);
     board
         .drain_layer_outputs()
-        .expect("a complete layer-output set drains once");
+        .expect("an empty layer-output set drains once");
     assert_replace_family_refused_after_tier2(&mut board, &committed);
 }
 

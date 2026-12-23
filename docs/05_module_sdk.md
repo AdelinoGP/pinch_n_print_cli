@@ -1318,10 +1318,11 @@ per Layer call.
 
 `prepare-print`'s implicit empty-configuration check is provisional: a driver
 that never calls `configure-preparation` gets the empty-config verdict recorded
-as an implicit default, and the first `configure-preparation` verdict is
-authoritative per instance, not per print — it replaces the provisional
-implicit verdict and is reused thereafter, so a verdict computed from one
-configuration is never served to a caller that supplied another
+as an implicit default. `PreparationConfiguration::configure` prevents that
+provisional implicit verdict from leaking to an explicit `configure-preparation`
+call: it runs its own attempt and latches the result as the authoritative
+explicit verdict. Once an explicit verdict is latched, it is reused for
+subsequent `configure-preparation` and `prepare-print` calls on that instance
 (`slicer_sdk::preparation::PreparationConfiguration`, packet 15).
 
 Two real authoring fixtures are registered for guest discovery:

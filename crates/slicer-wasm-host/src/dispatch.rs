@@ -494,19 +494,24 @@ pub struct WasmRuntimeDispatcher {
     /// consumed by `take_runtime_reads`.
     postpass_runtime_reads: std::sync::Mutex<Vec<Vec<String>>>,
     /// Accumulated batched host-service calls from postpass dispatch calls,
-    /// one inner `Vec` per call. Populated by `dispatch_postpass_gcode_call` /
+    /// one inner `Vec` per call that made a batched host-service call.
+    /// Populated by `dispatch_postpass_gcode_call` /
     /// `dispatch_postpass_text_call`, consumed by `take_batch_calls`.
     /// A parallel stash rather than a wider tuple return, so the existing
-    /// `(Result, Vec<String>)` dispatch signatures are untouched.
+    /// `(Result, Vec<String>)` dispatch signatures are untouched. Mutex-guarded
+    /// because postpass dispatch runs through shared `&self` references and may
+    /// be called concurrently.
     postpass_batch_calls: std::sync::Mutex<Vec<Vec<(String, u32)>>>,
     /// Accumulated profile marks from postpass dispatch calls, one inner `Vec`
-    /// per call. Postpass runs on the caller's thread through `&mut self`
-    /// accessors, so it uses a field rather than the thread-local the
-    /// layer/prepass paths use — same split as `postpass_batch_calls`.
+    /// per call. Postpass dispatch runs through shared `&self` references and
+    /// may run concurrently, so the stash is mutex-guarded like the other
+    /// postpass captures; entries are appended in completion order, not
+    /// invocation order.
     postpass_profile_marks: std::sync::Mutex<Vec<Vec<crate::profiling::ProfileMark>>>,
-    /// Total fuel consumed per postpass dispatch call, in call order. One entry
-    /// per call including calls that consumed nothing, so the vector lines up
-    /// index-for-index with the postpass invocations.
+    /// Total fuel consumed per postpass dispatch call. One entry per call
+    /// including calls that consumed nothing. Each call pushes exactly one
+    /// entry, but under concurrent dispatch the separate capture mutexes do
+    /// not establish a stable per-call pairing across channels.
     postpass_call_fuel: std::sync::Mutex<Vec<u64>>,
 }
 
@@ -4090,7 +4095,7 @@ impl PostpassStageRunner for WasmRuntimeDispatcher {
     fn take_runtime_reads(&mut self) -> Vec<Vec<String>> {
         self.postpass_runtime_reads
             .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .expect("postpass runtime-read capture mutex poisoned")
             .drain(..)
             .collect()
     }
@@ -4098,7 +4103,7 @@ impl PostpassStageRunner for WasmRuntimeDispatcher {
     fn take_batch_calls(&mut self) -> Vec<Vec<(String, u32)>> {
         self.postpass_batch_calls
             .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .expect("postpass batch-calls capture mutex poisoned")
             .drain(..)
             .collect()
     }
@@ -4110,7 +4115,7 @@ impl PostpassStageRunner for WasmRuntimeDispatcher {
     fn take_profile_marks(&mut self) -> Vec<Vec<crate::profiling::ProfileMark>> {
         self.postpass_profile_marks
             .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .expect("postpass profile-marks capture mutex poisoned")
             .drain(..)
             .collect()
     }
@@ -4118,7 +4123,7 @@ impl PostpassStageRunner for WasmRuntimeDispatcher {
     fn take_call_fuel(&mut self) -> Vec<u64> {
         self.postpass_call_fuel
             .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .expect("postpass call-fuel capture mutex poisoned")
             .drain(..)
             .collect()
     }

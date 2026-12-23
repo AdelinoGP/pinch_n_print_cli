@@ -1883,6 +1883,53 @@ fn wipe_tower_controls() {
     // This is a control about the test oracle, never a production claim.
     concave_bed_control(&limits);
 
+    // 7. A pre-fix extent (packet 04, AC-5 negative control): lay out the scan
+    // rows over a depth of `purge_volume / cross_section` millimetres — the
+    // volume quotient treated as an extent rather than a row count — with the
+    // loop stepping by `line_width`. That emits 32 rows (16.0 mm^3) for the
+    // 8.0 mm^3 witness instead of 17 rows (8.5 mm^3), so the emitted-volume
+    // clause must reject it as outside [purge_volume - tol, purge_volume +
+    // cross_section + tol].
+    let honest_pairs = generate(&positive, &build_tower(&positive).expect("tower"));
+    let cross = cross_section_f32(
+        positive.line_width,
+        positive.layer_height,
+        positive.tower_width,
+    );
+    let pre_fix_depth = positive.purge_volume / cross;
+    let mut pre_fix_pairs = vec![honest_pairs[0].clone()];
+    let row_template = &honest_pairs[1];
+    let mut y = positive.tower_y + positive.line_width / 2.0;
+    let mut forward = true;
+    let x_min = positive.tower_x;
+    let x_max = positive.tower_x + positive.tower_width;
+    while y < positive.tower_y + pre_fix_depth {
+        let (start_x, end_x) = if forward {
+            (x_min, x_max)
+        } else {
+            (x_max, x_min)
+        };
+        let mut row = row_template.clone();
+        row.0.points[0].x = start_x;
+        row.0.points[0].y = y;
+        row.0.points[1].x = end_x;
+        row.0.points[1].y = y;
+        pre_fix_pairs.push(row);
+        forward = !forward;
+        y += positive.line_width;
+    }
+    assert_ne!(
+        pre_fix_pairs.len(),
+        honest_pairs.len(),
+        "the pre-fix layout must emit a different pair count than the fixed one"
+    );
+    let error = check_purge_paths(&positive, &pre_fix_pairs, &honest, &limits)
+        .expect_err("a pre-fix volume-quotient-as-extent layout must be rejected");
+    assert!(
+        error.contains("emitted purge volume") && error.contains("outside the window"),
+        "the emitted-volume clause must reject the pre-fix extent, got: {error}"
+    );
+
     // Deterministic row-count ladder at cross_section = 0.5 exactly
     // (0.5 mm line, 0.25 mm layer, 4 mm tower): row_count = purge_volume / 0.5
     // = 2 * purge_volume is exact in f32 (division by a power of two), so

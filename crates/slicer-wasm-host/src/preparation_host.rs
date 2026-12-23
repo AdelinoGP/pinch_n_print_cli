@@ -108,7 +108,7 @@ enum FixtureAccess {
     Denied,
 }
 
-/// First typed input rejection observed in this call.
+/// Most recent typed input rejection observed in this call.
 enum InputReadOutcome {
     Clean,
     Rejected(PreparationInputError),

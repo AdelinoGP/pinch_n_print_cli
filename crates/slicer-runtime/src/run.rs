@@ -396,7 +396,7 @@ struct RuntimeResolvedScopes {
     /// no warning: `run.rs` has no channel to carry one, and surfacing it in
     /// production would be a new finding and a user decision (step-6 plan).
     /// Read by the AC-6 test `resolve_runtime_scopes_resolution_count_is_independent_of_delta_less_modifiers`.
-    #[allow(dead_code)]
+    #[cfg(test)]
     resolved_target_count: usize,
 }
 
@@ -515,6 +515,7 @@ struct ScopeResolutionMemo<'a> {
     expansion: &'a slicer_config::ExpansionContext,
     cache: std::collections::HashMap<MemoKey, ResolvedConfig>,
     /// The number of `resolve_scope_stack` calls actually performed.
+    #[cfg(test)]
     resolutions: usize,
 }
 
@@ -529,6 +530,7 @@ impl<'a> ScopeResolutionMemo<'a> {
             scoped,
             expansion,
             cache: std::collections::HashMap::new(),
+            #[cfg(test)]
             resolutions: 0,
         }
     }
@@ -547,7 +549,10 @@ impl<'a> ScopeResolutionMemo<'a> {
                                 "config resolution failed: {error}"
                             ))
                         })?;
-                self.resolutions += 1;
+                #[cfg(test)]
+                {
+                    self.resolutions += 1;
+                }
                 Ok(entry.insert(config))
             }
         }
@@ -561,38 +566,47 @@ fn resolve_runtime_scopes(
 ) -> Result<RuntimeResolvedScopes, SliceRunError> {
     use std::collections::{BTreeMap, BTreeSet};
 
-    // Derive from the untouched raw scopes first, then install the complete
-    // map as host-only global transport extensions. Every early and late
-    // `resolve_scope_stack` call now carries the same object-canonical widths;
-    // narrower authored scopes cannot override them. The raw global snapshot
-    // used for emission is captured by callers before this function runs.
-    let canonical_widths: BTreeMap<String, f64> = mesh
-        .objects
-        .iter()
-        .map(|object| {
-            let width = slicer_config::resolution::canonical_lightning_width(
-                registry, &*scoped, &object.id,
-            )
-            .map_err(|error| {
-                SliceRunError::config_resolution(format!(
-                    "canonical lightning width derivation failed: {error}"
-                ))
-            })?;
-            Ok((object.id.clone(), width))
-        })
-        .collect::<Result<_, SliceRunError>>()?;
-    let global = scoped.deltas.entry(ConfigScope::Global).or_default();
-    global
-        .values
-        .retain(|key, _| !key.starts_with(slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX));
-    for (object_id, width) in canonical_widths {
-        global.values.insert(
-            format!(
-                "{}{object_id}",
-                slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX
-            ),
-            ConfigValue::Float(width),
-        );
+    // Packet 05 (MX-024): canonical lightning widths are transport extensions
+    // consumed by `lightning-infill`, whose manifest is the only declaration
+    // of the `canonical_lightning_width:*` wildcard. A module set without that
+    // wildcard has no consumer and therefore no raw sources to derive from, so
+    // skip derivation entirely; a minimal/custom module set succeeds cleanly.
+    // When lightning IS loaded, derivation still runs and fails closed on
+    // missing or invalid raw inputs.
+    if registry.entry("canonical_lightning_width:*").is_some() {
+        // Derive from the untouched raw scopes first, then install the complete
+        // map as host-only global transport extensions. Every early and late
+        // `resolve_scope_stack` call now carries the same object-canonical widths;
+        // narrower authored scopes cannot override them. The raw global snapshot
+        // used for emission is captured by callers before this function runs.
+        let canonical_widths: BTreeMap<String, f64> = mesh
+            .objects
+            .iter()
+            .map(|object| {
+                let width = slicer_config::resolution::canonical_lightning_width(
+                    registry, &*scoped, &object.id,
+                )
+                .map_err(|error| {
+                    SliceRunError::config_resolution(format!(
+                        "canonical lightning width derivation failed: {error}"
+                    ))
+                })?;
+                Ok((object.id.clone(), width))
+            })
+            .collect::<Result<_, SliceRunError>>()?;
+        let global = scoped.deltas.entry(ConfigScope::Global).or_default();
+        global
+            .values
+            .retain(|key, _| !key.starts_with(slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX));
+        for (object_id, width) in canonical_widths {
+            global.values.insert(
+                format!(
+                    "{}{object_id}",
+                    slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX
+                ),
+                ConfigValue::Float(width),
+            );
+        }
     }
 
     let configured_tools: BTreeSet<u32> = scoped
@@ -776,17 +790,23 @@ fn resolve_runtime_scopes(
         }
     }
 
-    for semantic in scoped.deltas.keys().filter_map(|scope| match scope {
-        ConfigScope::PaintSemantic(semantic) => Some(semantic.clone()),
-        _ => None,
-    }) {
+    let paint_semantic_deltas: Vec<String> = scoped
+        .deltas
+        .keys()
+        .filter_map(|scope| match scope {
+            ConfigScope::PaintSemantic(semantic) => Some(semantic.clone()),
+            _ => None,
+        })
+        .collect();
+    for semantic in paint_semantic_deltas {
         let target = ResolutionTarget {
             paint_semantics: vec![semantic.clone()],
             ..ResolutionTarget::default()
         };
-        let config = resolve_scope_stack(registry, scoped, &target, &expansion_context).map_err(
-            |error| SliceRunError::config_resolution(format!("config resolution failed: {error}")),
-        )?;
+        // Packet 18 (BUG-06): route the paint-semantic prefix targets through
+        // the same expansion-context memo as every other final-pass target, so
+        // their resolutions are counted and deduplicated like the rest.
+        let config = memo.resolve(&target)?.clone();
         target_configs.insert(format!("{RESOLVED_PAINT_PREFIX}{semantic}"), config);
     }
     for (&tool_index, config) in &tool_configs {
@@ -836,6 +856,7 @@ fn resolve_runtime_scopes(
 
     // Packet 18 (BUG-06): sum the two memos' performed resolutions before the
     // contexts move into the result (the memos borrow them).
+    #[cfg(test)]
     let resolved_target_count = seed_memo.resolutions + memo.resolutions;
     Ok(RuntimeResolvedScopes {
         topology,
@@ -845,6 +866,7 @@ fn resolve_runtime_scopes(
         extruder_configs,
         object_layer_configs,
         expansion_context,
+        #[cfg(test)]
         resolved_target_count,
     })
 }
@@ -2485,7 +2507,8 @@ fn run_slice_shared(
         object_layer_configs,
         expansion_context,
         // Packet 18 (BUG-06): diagnostic only — no threshold or warning channel.
-        resolved_target_count: _,
+        #[cfg(test)]
+            resolved_target_count: _,
     } = resolve_runtime_scopes(&registry, &mut scoped_config, mesh_ir.as_ref())?;
     validate_support_layer_heights(&resolved_configs_map)
         .map_err(|e| SliceRunError::config_resolution(format!("{e}")))?;
@@ -3528,7 +3551,8 @@ pub fn prepare_prepass_context(
         object_layer_configs,
         expansion_context,
         // Packet 18 (BUG-06): diagnostic only — no threshold or warning channel.
-        resolved_target_count: _,
+        #[cfg(test)]
+            resolved_target_count: _,
     } = resolve_runtime_scopes(&registry, &mut scoped_config, mesh_ir.as_ref())?;
     let module_config_source = typed_module_config_source(&config_source, &typed_global_config);
     let expanded_global_source =
@@ -4394,6 +4418,96 @@ mod tests {
             five_key.resolved_target_count <= 2 * base,
             "the five-key AC-N3 fixture must perform no more than twice the three-key count ({} vs 2 x {base})",
             five_key.resolved_target_count
+        );
+    }
+
+    /// Registry fixture declaring `nozzle_diameter` and, when `wildcard` is
+    /// set, the `canonical_lightning_width:*` transport wildcard — but none of
+    /// the raw width sources `canonical_lightning_width` derives from.
+    fn lightning_gate_registry(wildcard: bool) -> slicer_config::ConfigSchemaRegistry {
+        use slicer_config::{HostChannels, ModuleDeclaration};
+        use slicer_ir::config_schema::{ConfigFieldEntry, ConfigSchema};
+
+        let mut schema = ConfigSchema::default();
+        schema.entries.insert(
+            "nozzle_diameter".to_owned(),
+            ConfigFieldEntry {
+                field_type: "float".to_owned(),
+                default: Some("0.4".to_owned()),
+                ..ConfigFieldEntry::default()
+            },
+        );
+        if wildcard {
+            schema.entries.insert(
+                "canonical_lightning_width:*".to_owned(),
+                ConfigFieldEntry {
+                    field_type: "float".to_owned(),
+                    ..ConfigFieldEntry::default()
+                },
+            );
+        }
+        slicer_config::assemble_registry(
+            &[ModuleDeclaration {
+                module_id: "dev.pinch.test.lightning-gate".to_owned(),
+                schema,
+                ..ModuleDeclaration::default()
+            }],
+            &HostChannels::from_parts(Vec::new(), Vec::new(), Vec::new()),
+        )
+        .expect("lightning-gate fixture registry must be valid")
+        .registry
+    }
+
+    /// Packet 05 (MX-024): canonical lightning width derivation is gated on the
+    /// `canonical_lightning_width:*` registry wildcard. Without it (no
+    /// lightning module loaded) a minimal registry missing the raw width
+    /// sources resolves cleanly and carries no transport keys; with it the
+    /// same missing sources fail closed with the derivation error.
+    #[test]
+    fn resolve_runtime_scopes_gates_canonical_lightning_width_on_wildcard_entry() {
+        let mesh = mesh_with_delta_less_modifiers(0);
+        let resolved = resolve_fixture(&lightning_gate_registry(false), &mesh);
+        let prefix = slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX;
+        assert!(
+            resolved
+                .default_config
+                .extensions
+                .keys()
+                .all(|key| !key.starts_with(prefix)),
+            "lightning-absent registry must not receive canonical width transport keys: {:?}",
+            resolved
+                .default_config
+                .extensions
+                .keys()
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            !resolved.target_configs.is_empty(),
+            "the fixture must resolve at least one target config"
+        );
+        assert!(
+            resolved
+                .target_configs
+                .values()
+                .all(|config| config.extensions.keys().all(|key| !key.starts_with(prefix))),
+            "no target config may carry canonical width transport keys without the wildcard"
+        );
+
+        let mut scoped = global_nozzle(Some(0.4));
+        let error =
+            match super::resolve_runtime_scopes(&lightning_gate_registry(true), &mut scoped, &mesh)
+            {
+                Ok(_) => panic!(
+                    "a lightning-declaring registry without raw width sources must fail closed"
+                ),
+                Err(error) => error,
+            };
+        assert!(
+            error
+                .message()
+                .contains("canonical lightning width derivation failed"),
+            "error must name the canonical lightning width derivation, got: {}",
+            error.message()
         );
     }
 

@@ -807,7 +807,12 @@ pub fn seam_paint_boxes(
 ) -> Vec<ExPolygon> {
     const HALF_SIZE_MM: f32 = 1.0;
     let half = slicer_ir::mm_to_units(HALF_SIZE_MM);
-    let semantic = PaintSemantic::Custom(semantic_name.to_string());
+    // Built-in registry keys cannot carry a `Custom` annotation (the only
+    // sanctioned constructor rejects colliding names), so there are no boxes
+    // to extract for one.
+    let Ok(semantic) = PaintSemantic::custom(semantic_name) else {
+        return Vec::new();
+    };
     let Some(vals) = segment_annotations
         .get(&semantic)
         .and_then(|per_poly| per_poly.get(poly_idx))

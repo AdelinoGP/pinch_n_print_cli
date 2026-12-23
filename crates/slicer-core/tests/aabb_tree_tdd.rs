@@ -509,3 +509,164 @@ fn non_finite_query_inputs() {
         assert_eq!(accelerated, reference, "{label}: both paths must agree");
     }
 }
+
+/// Packet 13 regression: the per-triangle predicate accepts barycentric slack
+/// of `RAY_EPSILON`, whose world-space reach is `extent * RAY_EPSILON`. On a
+/// 100 mm triangle that is 1e-4 mm, so the fixed `±RAY_EPSILON` node pad used
+/// to prune the node before the predicate could report the hit.
+#[test]
+fn bvh_matches_reference_for_grazing_hit_on_large_triangle() {
+    let tree = AabbTree::new(IndexedTriangleSet {
+        vertices: vec![p3(0.0, 0.0, 0.0), p3(100.0, 0.0, 0.0), p3(0.0, 100.0, 0.0)],
+        indices: vec![0, 1, 2],
+    });
+    let origin = p3(-5e-5, 50.0, -1.0);
+    let dir = p3(0.0, 0.0, 1.0);
+
+    let reference = tree.raycast_all_hits_reference(origin, dir);
+    assert_eq!(
+        reference.len(),
+        1,
+        "the grazing ray must hit the 100 mm triangle in the reference: {reference:?}"
+    );
+    let accelerated = tree.raycast_all_hits(origin, dir);
+    assert_eq!(
+        accelerated, reference,
+        "BVH must not prune a grazing hit on a 100 mm triangle"
+    );
+    assert_eq!(
+        tree.raycast_first_hit(origin, dir),
+        accelerated.first().copied()
+    );
+}
+
+/// Packet 13 regression: a 2 mm triangle grazing hit still needs the fixed
+/// `RAY_EPSILON` floor of the slab padding.
+#[test]
+fn bvh_matches_reference_for_grazing_hit_on_small_triangle() {
+    let tree = AabbTree::new(IndexedTriangleSet {
+        vertices: vec![p3(0.0, 0.0, 0.0), p3(2.0, 0.0, 0.0), p3(0.0, 2.0, 0.0)],
+        indices: vec![0, 1, 2],
+    });
+    let origin = p3(-1.5e-6, 1.0, -1.0);
+    let dir = p3(0.0, 0.0, 1.0);
+
+    let reference = tree.raycast_all_hits_reference(origin, dir);
+    assert_eq!(
+        reference.len(),
+        1,
+        "the grazing ray must hit the 2 mm triangle in the reference: {reference:?}"
+    );
+    assert_eq!(
+        tree.raycast_all_hits(origin, dir),
+        reference,
+        "BVH must not prune a grazing hit on a 2 mm triangle"
+    );
+}
+
+/// Packet 13 regression: at `|coord| >= 32.0` mm an `f32` `±RAY_EPSILON` pad
+/// rounds to zero, and a tiny/subnormal direction made a naive slab swap turn
+/// `0.0 * inf = NaN` into `lo = +inf`, falsely pruning the node.
+#[test]
+fn bvh_matches_reference_for_subnormal_dir_at_32mm_coordinate() {
+    let tree = AabbTree::new(IndexedTriangleSet {
+        vertices: vec![p3(32.0, 0.0, 0.0), p3(33.0, 0.0, 0.0), p3(32.0, 1.0, 0.0)],
+        indices: vec![0, 1, 2],
+    });
+    let origin = p3(32.0, 0.5, -1.0);
+    let dir = p3(1e-40_f32, 0.0, 1.0);
+
+    let reference = tree.raycast_all_hits_reference(origin, dir);
+    assert_eq!(
+        reference.len(),
+        1,
+        "the subnormal-direction ray must hit in the reference: {reference:?}"
+    );
+    assert_eq!(
+        tree.raycast_all_hits(origin, dir),
+        reference,
+        "BVH must not prune a node for a subnormal direction component"
+    );
+}
+
+/// Packet 13 regression: large-coordinate (`>= 100 mm`) grazing ray on a
+/// 100 mm triangle, plus closest-point and ray differential equivalence on a
+/// multi-leaf grid based at 100 mm.
+#[test]
+fn bvh_matches_reference_at_large_coordinates() {
+    let large = AabbTree::new(IndexedTriangleSet {
+        vertices: vec![
+            p3(100.0, 0.0, 0.0),
+            p3(200.0, 0.0, 0.0),
+            p3(100.0, 100.0, 0.0),
+        ],
+        indices: vec![0, 1, 2],
+    });
+    let origin = p3(99.99995, 50.0, -1.0);
+    let dir = p3(0.0, 0.0, 1.0);
+    let reference = large.raycast_all_hits_reference(origin, dir);
+    assert_eq!(
+        reference.len(),
+        1,
+        "the grazing ray must hit the 100 mm triangle based at 100 mm in the reference: {reference:?}"
+    );
+    assert_eq!(
+        large.raycast_all_hits(origin, dir),
+        reference,
+        "BVH must not prune a grazing hit at x >= 100 mm"
+    );
+
+    let mut vertices = Vec::new();
+    for j in 0..4 {
+        for i in 0..4 {
+            vertices.push(p3(100.0 + i as f32 * 0.5, 100.0 + j as f32 * 0.5, 0.0));
+        }
+    }
+    let mut indices = Vec::new();
+    for j in 0..3u32 {
+        for i in 0..3u32 {
+            let v = |di: u32, dj: u32| -> u32 { (j + dj) * 4 + (i + di) };
+            indices.extend_from_slice(&[v(0, 0), v(1, 0), v(1, 1), v(0, 0), v(1, 1), v(0, 1)]);
+        }
+    }
+    let tree = AabbTree::new(IndexedTriangleSet { vertices, indices });
+    assert!(!tree.is_empty());
+
+    for probe in [
+        p3(100.123, 100.377, 0.9),
+        p3(99.7, 100.2, -0.4),
+        p3(101.9, 102.1, 0.0),
+    ] {
+        let reference = tree.closest_point_reference(probe);
+        assert!(
+            reference.is_some(),
+            "probe {probe:?} must have a reference closest point"
+        );
+        assert_eq!(
+            tree.closest_point(probe),
+            reference,
+            "closest_point must match the reference for probe {probe:?}"
+        );
+    }
+
+    let mut hitting_rays = 0;
+    for (origin, dir) in [
+        (p3(100.123, 100.377, -1.0), p3(0.0, 0.0, 1.0)),
+        (p3(100.5, 100.5, -1.0), p3(1e-40_f32, 0.0, 1.0)),
+        (p3(99.99995, 101.0, -1.0), p3(0.0, 0.0, 1.0)),
+    ] {
+        let accelerated = tree.raycast_all_hits(origin, dir);
+        let reference = tree.raycast_all_hits_reference(origin, dir);
+        assert_eq!(
+            accelerated, reference,
+            "ray origin {origin:?} dir {dir:?} must match the reference"
+        );
+        if !reference.is_empty() {
+            hitting_rays += 1;
+        }
+    }
+    assert!(
+        hitting_rays >= 2,
+        "the large-coordinate ray sweep must contain hitting rays to be non-vacuous"
+    );
+}

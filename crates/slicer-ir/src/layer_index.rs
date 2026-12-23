@@ -52,6 +52,8 @@ pub fn find_slice_mut(slices: &mut [SliceIR], global_layer_index: u32) -> Option
 ///
 /// `insert_pos == 0` and `insert_pos > rows.len()` are the caller's error to
 /// prevent: an insert-after-index position is always in `1..=rows.len()`.
+/// A violated caller contract panics in every build profile (not only under
+/// `debug_assertions`), before anything is written.
 /// A row at `insert_pos` that already shares its predecessor's index returns
 /// [`LayerRowIndexError::SharedPairCollision`] before anything is written;
 /// shifting that pair would collide with the inserted row.
@@ -59,9 +61,10 @@ pub fn renumber_rows_for_insert(
     rows: &mut [LayerCollectionIR],
     insert_pos: usize,
 ) -> Result<u32, LayerRowIndexError> {
-    debug_assert!(
+    assert!(
         insert_pos >= 1 && insert_pos <= rows.len(),
-        "insert_pos must be within 1..=rows.len() (caller contract)"
+        "insert_pos {insert_pos} must be within 1..=rows.len() (got len {})",
+        rows.len()
     );
 
     if insert_pos > 0
@@ -105,4 +108,29 @@ pub fn renumber_rows_for_insert(
     }
 
     Ok(inserted_index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "insert_pos 0 must be within 1..=rows.len()")]
+    fn renumber_rows_for_insert_rejects_zero_insert_pos() {
+        let mut rows = vec![LayerCollectionIR::default()];
+        assert!(
+            renumber_rows_for_insert(&mut rows, 0).is_err(),
+            "insert_pos 0 must panic before returning a value"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "insert_pos 2 must be within 1..=rows.len()")]
+    fn renumber_rows_for_insert_rejects_insert_pos_past_end() {
+        let mut rows = vec![LayerCollectionIR::default()];
+        assert!(
+            renumber_rows_for_insert(&mut rows, 2).is_err(),
+            "an insert_pos past rows.len() must panic before returning a value"
+        );
+    }
 }

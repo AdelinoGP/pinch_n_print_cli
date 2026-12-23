@@ -254,8 +254,9 @@ fn compute_local_ccw_angles(points: &[[f32; 2]]) -> Vec<f32> {
 /// contour return ~0.
 ///
 /// Packet 08 (MX-010): returns `None` when no contour segment was visited —
-/// an empty `contours` slice, or one whose contours all have no points —
-/// instead of the old `f32::INFINITY` sentinel, which escaped into
+/// an empty `contours` slice, or one whose contours all have fewer than two
+/// points (zero geometric edges) — instead of the old `f32::INFINITY`
+/// sentinel, which escaped into
 /// `overhang`/`unsupported_dist`/`embedded_distance` arithmetic at the call
 /// sites. `None` means "no contour segment exists", NOT "zero distance"; each
 /// caller states what that means for its own scoring.
@@ -264,6 +265,9 @@ pub(crate) fn signed_distance_to_contours(contours: &[Contour], p: [f32; 2]) -> 
     let mut crossings = 0usize;
     for contour in contours {
         let n = contour.points.len();
+        if n < 2 {
+            continue;
+        }
         for i in 0..n {
             let a = contour.points[i];
             let b = contour.points[(i + 1) % n];
@@ -528,6 +532,29 @@ mod tests {
         assert!(
             signed_distance_to_contours(&[empty_contour], [5.0, 5.0]).is_none(),
             "a contour with no points visits no segment"
+        );
+    }
+
+    /// MX-010: a one-point contour has zero geometric edges, so it must not
+    /// produce `Some(distance(p, points[0]))` (which for a query at that point
+    /// would be `Some(0.0)`).
+    #[test]
+    fn signed_distance_to_contours_returns_none_for_single_point_contour() {
+        let single_point = Contour {
+            points: vec![[5.0, 5.0]],
+            local_ccw_angles: vec![0.0],
+        };
+        assert!(
+            signed_distance_to_contours(&[single_point], [5.0, 5.0]).is_none(),
+            "a one-point contour has no geometric edges"
+        );
+        let single_point = Contour {
+            points: vec![[5.0, 5.0]],
+            local_ccw_angles: vec![0.0],
+        };
+        assert!(
+            signed_distance_to_contours(&[single_point], [8.0, 9.0]).is_none(),
+            "a one-point contour has no geometric edges even from a distant query"
         );
     }
 

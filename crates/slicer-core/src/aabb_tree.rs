@@ -169,31 +169,31 @@ impl AabbTree {
             return None;
         }
         let root = self.root?;
-        let mut candidates: Vec<ClosestPointHit> = Vec::new();
-        let mut best: Option<f32> = None;
+        let mut best_hit: Option<ClosestPointHit> = None;
         let mut stack = vec![root];
         while let Some(index) = stack.pop() {
             let node = &self.nodes[index as usize];
-            let lower_bound = squared_distance(point, clamp_to_bounds(point, &node.bounds));
-            // Prune only when the lower bound is strictly greater than the
-            // best distance so far: closest_hit_cmp breaks distance ties on
-            // point_cmp, so an equally-distant candidate in a pruned subtree
-            // could be the lexicographically smaller winner.
-            if best.is_some_and(|current| lower_bound > current) {
-                continue;
+            let lower_bound = squared_distance_to_bounds(point, &node.bounds);
+            // Prune only when the lower bound exceeds the best distance so far
+            // plus the conservative rounding margin: closest_hit_cmp breaks
+            // distance ties on point_cmp, and the f32 closest-point arithmetic
+            // can round a candidate or its squared distance by a few ULPs, so
+            // an equally-distant (or marginally better) candidate in a pruned
+            // subtree could still be the winner.
+            if let Some(current) = best_hit {
+                let best = f64::from(current.squared_distance);
+                if lower_bound > best + closest_point_prune_margin(point, &node.bounds, best) {
+                    continue;
+                }
             }
             match node.kind {
                 BvhNodeKind::Branch { left, right } => {
                     // Nearest-first descent: push the farther child first so
                     // the nearer child is popped first (ties visit left).
-                    let left_bound = squared_distance(
-                        point,
-                        clamp_to_bounds(point, &self.nodes[left as usize].bounds),
-                    );
-                    let right_bound = squared_distance(
-                        point,
-                        clamp_to_bounds(point, &self.nodes[right as usize].bounds),
-                    );
+                    let left_bound =
+                        squared_distance_to_bounds(point, &self.nodes[left as usize].bounds);
+                    let right_bound =
+                        squared_distance_to_bounds(point, &self.nodes[right as usize].bounds);
                     if left_bound <= right_bound {
                         stack.push(right);
                         stack.push(left);
@@ -205,20 +205,22 @@ impl AabbTree {
                 BvhNodeKind::Leaf { start, len } => {
                     let end = start as usize + len as usize;
                     for triangle in &self.triangles[start as usize..end] {
+                        record_triangle_examined();
                         let closest = closest_point_on_triangle(point, triangle);
                         let hit = ClosestPointHit {
                             point: closest,
                             squared_distance: squared_distance(point, closest),
                         };
-                        if best.is_none_or(|current| hit.squared_distance < current) {
-                            best = Some(hit.squared_distance);
+                        if best_hit.is_none_or(|current| {
+                            closest_hit_cmp(&hit, &current) == std::cmp::Ordering::Less
+                        }) {
+                            best_hit = Some(hit);
                         }
-                        candidates.push(hit);
                     }
                 }
             }
         }
-        candidates.into_iter().min_by(closest_hit_cmp)
+        best_hit
     }
 
     /// Linear-scan reference for [`AabbTree::closest_point`], retained as the
@@ -235,6 +237,7 @@ impl AabbTree {
         self.triangles
             .iter()
             .map(|triangle| {
+                record_triangle_examined();
                 let closest = closest_point_on_triangle(point, triangle);
                 ClosestPointHit {
                     point: closest,
@@ -421,37 +424,68 @@ fn centroid_cmp(
         .then_with(|| left.1.cmp(&right.1))
 }
 
-/// Conservative ray-versus-AABB slab test: each bound is expanded by
-/// `RAY_EPSILON` and the comparisons are inclusive, so a ray grazing a node
-/// boundary still reaches the triangles inside that report a hit under
-/// `RAY_EPSILON`. A zero direction component is never divided out — it
-/// compares the origin against the expanded slab directly, because
-/// `1.0 / 0.0` is `inf` and `0.0 * inf` is `NaN`, which would flip a naive
-/// test. The ray is treated as the half-line `t >= -RAY_EPSILON` because the
-/// per-triangle predicate accepts distances down to `-RAY_EPSILON` (clamped to
-/// `0.0`).
+/// Conservative spatial padding for one slab axis.
+///
+/// The per-triangle predicate accepts barycentric slack of `RAY_EPSILON`,
+/// whose world-space reach scales with the triangle extent (`extent *
+/// RAY_EPSILON`), so a fixed `±RAY_EPSILON` pad falsely prunes large
+/// triangles. The pad therefore combines the fixed tolerance, twice the
+/// extent-scaled barycentric slack, and an `f32` rounding allowance for the
+/// predicate's coordinate arithmetic. Computed in `f64` so `|coord| >= 32.0`
+/// mm (where `32.0_f32 ± 1e-6_f32 == 32.0_f32`) still receives a real pad.
+fn ray_slab_padding(origin: f64, min: f64, max: f64, extent: f64) -> f64 {
+    let scale = origin
+        .abs()
+        .max(min.abs())
+        .max(max.abs())
+        .max(extent)
+        .max(1.0);
+    2.0 * f64::from(RAY_EPSILON) * (1.0 + extent) + 8.0 * f64::from(f32::EPSILON) * scale
+}
+
+/// Conservative ray-versus-AABB slab test performed in `f64`: each bound is
+/// expanded by [`ray_slab_padding`] and the comparisons are inclusive, so a
+/// ray grazing a node boundary still reaches the triangles inside that report
+/// a hit under `RAY_EPSILON`. A zero direction component is never divided out
+/// — it compares the origin against the expanded slab directly. Any
+/// non-finite reciprocal or NaN slab parameter leaves that axis unconstrained
+/// instead of letting a NaN comparison invert the interval and prune a node
+/// the reference could still hit. The ray is treated as the half-line
+/// `t >= -RAY_EPSILON` (with a small conservative factor) because the
+/// per-triangle predicate accepts distances down to `-RAY_EPSILON` (clamped
+/// to `0.0`).
 fn ray_intersects_bounds(origin: Point3, dir: Point3, bounds: &BoundingBox3) -> bool {
-    let mut t_min = f32::NEG_INFINITY;
-    let mut t_max = f32::INFINITY;
+    let mut t_min = f64::NEG_INFINITY;
+    let mut t_max = f64::INFINITY;
     for (o, d, min, max) in [
         (origin.x, dir.x, bounds.min.x, bounds.max.x),
         (origin.y, dir.y, bounds.min.y, bounds.max.y),
         (origin.z, dir.z, bounds.min.z, bounds.max.z),
     ] {
-        let min = min - RAY_EPSILON;
-        let max = max + RAY_EPSILON;
+        let o = f64::from(o);
+        let d = f64::from(d);
+        let min = f64::from(min);
+        let max = f64::from(max);
+        let extent = (max - min).max(0.0);
+        let padding = ray_slab_padding(o, min, max, extent);
+        let slab_min = min - padding;
+        let slab_max = max + padding;
         if d == 0.0 {
-            if o < min || o > max {
+            if o < slab_min || o > slab_max {
                 return false;
             }
             continue;
         }
         let inv = 1.0 / d;
-        let t1 = (min - o) * inv;
-        let t2 = (max - o) * inv;
+        if !inv.is_finite() {
+            continue;
+        }
+        let t1 = (slab_min - o) * inv;
+        let t2 = (slab_max - o) * inv;
+        if t1.is_nan() || t2.is_nan() {
+            continue;
+        }
         let (lo, hi) = if t1 <= t2 { (t1, t2) } else { (t2, t1) };
-        // `>` / `<` rather than `<=` / `>=`, so a NaN bound (from `0.0 * inf`)
-        // never prunes a node the reference could still hit.
         if lo > t_min {
             t_min = lo;
         }
@@ -462,7 +496,7 @@ fn ray_intersects_bounds(origin: Point3, dir: Point3, bounds: &BoundingBox3) -> 
             return false;
         }
     }
-    t_max >= -RAY_EPSILON
+    t_max >= -2.0 * f64::from(RAY_EPSILON)
 }
 
 fn build_triangles(mesh: &IndexedTriangleSet) -> Vec<Triangle> {
@@ -683,15 +717,47 @@ fn squared_distance(left: Point3, right: Point3) -> f32 {
     squared_norm(delta)
 }
 
-/// The point of `bounds` nearest to `point`, component-wise. Used for the
-/// closest-point lower bound, computed through the same `squared_distance`
-/// as the candidate distances so an exactly-equidistant node compares equal.
-fn clamp_to_bounds(point: Point3, bounds: &BoundingBox3) -> Point3 {
-    Point3 {
-        x: point.x.clamp(bounds.min.x, bounds.max.x),
-        y: point.y.clamp(bounds.min.y, bounds.max.y),
-        z: point.z.clamp(bounds.min.z, bounds.max.z),
-    }
+/// Squared distance from `point` to `bounds` in `f64`. Every input is an
+/// `f32`, so each difference is exact in `f64`; the result is the exact
+/// lower bound used for closest-point pruning.
+fn squared_distance_to_bounds(point: Point3, bounds: &BoundingBox3) -> f64 {
+    let axis = |value: f32, min: f32, max: f32| -> f64 {
+        let value = f64::from(value);
+        let min = f64::from(min);
+        let max = f64::from(max);
+        if value < min {
+            min - value
+        } else if value > max {
+            value - max
+        } else {
+            0.0
+        }
+    };
+    let dx = axis(point.x, bounds.min.x, bounds.max.x);
+    let dy = axis(point.y, bounds.min.y, bounds.max.y);
+    let dz = axis(point.z, bounds.min.z, bounds.max.z);
+    dx * dx + dy * dy + dz * dz
+}
+
+/// Conservative allowance for `f32` rounding in `closest_point_on_triangle`
+/// and `squared_distance`: the rounded closest point and squared distance can
+/// differ from their exact values by a few ULPs of the coordinate scale, so
+/// pruning by an exact lower bound alone can discard the winning leaf.
+fn closest_point_prune_margin(point: Point3, bounds: &BoundingBox3, best: f64) -> f64 {
+    let scale = point
+        .x
+        .abs()
+        .max(point.y.abs())
+        .max(point.z.abs())
+        .max(bounds.min.x.abs())
+        .max(bounds.min.y.abs())
+        .max(bounds.min.z.abs())
+        .max(bounds.max.x.abs())
+        .max(bounds.max.y.abs())
+        .max(bounds.max.z.abs());
+    let delta = 32.0 * f64::from(f32::EPSILON) * f64::from(scale).max(1.0);
+    let distance = best.max(0.0).sqrt();
+    2.0 * distance * delta + delta * delta + 4.0 * f64::from(f32::EPSILON) * best
 }
 
 fn squared_norm(point: Point3) -> f32 {
@@ -823,6 +889,51 @@ mod tests {
         assert_eq!(
             reference, 1024,
             "the reference scan must examine all 1,024 triangles, examined {reference}"
+        );
+    }
+
+    /// Packet 13 D8: the closest-point visit counter is wired on both the
+    /// accelerated path and the reference scan, and the accelerated traversal
+    /// prunes almost all of the grid's 1,024 triangles.
+    #[test]
+    fn closest_point_examines_a_bounded_number_of_triangles() {
+        let tree = AabbTree::new(grid_mesh());
+        let probe = Point3 {
+            x: 4.125,
+            y: 2.375,
+            z: 5.0,
+        };
+
+        reset_triangles_examined();
+        let closest = tree.closest_point(probe);
+        let accelerated = triangles_examined();
+        let expected = Some(ClosestPointHit {
+            point: Point3 {
+                x: 4.125,
+                y: 2.375,
+                z: 0.0,
+            },
+            squared_distance: 25.0,
+        });
+        assert_eq!(
+            closest, expected,
+            "the probe must project onto the grid plane: {closest:?}"
+        );
+        assert!(
+            accelerated > 0 && accelerated < 64,
+            "pruned closest_point examined {accelerated} triangles; expected 1..64"
+        );
+
+        reset_triangles_examined();
+        let reference = tree.closest_point_reference(probe);
+        let reference_examined = triangles_examined();
+        assert_eq!(
+            reference, expected,
+            "accelerated and reference closest_point must agree"
+        );
+        assert_eq!(
+            reference_examined, 1024,
+            "the reference scan must examine all 1,024 triangles, examined {reference_examined}"
         );
     }
 

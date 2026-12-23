@@ -98,7 +98,7 @@ group   = "Support"
 # (`support_layer_height_mm`) as free-floating off-grid `anchor_z` planes;
 # when false, support rows are grid-exact copies of the object layer grid.
 # Declared byte-identically in tree-support-planner.toml so both families
-# read one key (`ConfigBoundsIndex::from_modules` intersects declarations
+# read one key (`ConfigBoundsIndex::try_from_modules` intersects declarations
 # across modules).
 [config.schema.independent_support_layer_height]
 type    = "bool"
@@ -154,7 +154,7 @@ group   = "Support"
 
 # Packet 05 (MX-003): the support extrusion flow's own width inputs. Declared
 # byte-identically to the existing declarers so
-# `ConfigBoundsIndex::from_modules` intersects one shared bound (largest min,
+# `ConfigBoundsIndex::try_from_modules` intersects one shared bound (largest min,
 # smallest max) instead of silently tightening it for the other modules:
 # `support_line_width` and `nozzle_diameter` copied verbatim from
 # tree-support-planner.toml, `layer_height` from traditional-support.toml.

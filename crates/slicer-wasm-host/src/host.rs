@@ -2034,7 +2034,10 @@ impl HostExecutionContext {
     }
 
     /// Canonical lightning width retained for `object_id`, if this invocation
-    /// carried one. Missing objects and non-float transport values return None.
+    /// carried one. Missing objects return `None`; a non-float transport value
+    /// or conflicting values for the same object are recorded as `NaN` so
+    /// requiring that object fails closed, matching native
+    /// `canonical_widths_from_views`.
     #[must_use]
     pub fn canonical_lightning_width(&self, object_id: &str) -> Option<f64> {
         self.canonical_lightning_widths.get(object_id).copied()
@@ -2214,9 +2217,21 @@ impl HostExecutionContext {
                 else {
                     continue;
                 };
-                if let ConfigValueStorage::Float(width) = value {
+                // Match native `canonical_widths_from_views`: wrong-typed
+                // entries become NaN, and conflicting values across root
+                // views for the same object also collapse to NaN so requiring
+                // that object fails closed instead of last-write-winning.
+                let width = match value {
+                    ConfigValueStorage::Float(width) => normalize_subnormal_boundary(*width),
+                    _ => f64::NAN,
+                };
+                if let Some(existing) = self.canonical_lightning_widths.get_mut(object_id) {
+                    if existing.to_bits() != width.to_bits() {
+                        *existing = f64::NAN;
+                    }
+                } else {
                     self.canonical_lightning_widths
-                        .insert(object_id.to_owned(), normalize_subnormal_boundary(*width));
+                        .insert(object_id.to_owned(), width);
                 }
             }
         }
@@ -4772,14 +4787,20 @@ impl ir::HostSupportOutputBuilder for HostExecutionContext {
 
 /// Borrow the canonical paint-semantic key for a WIT `PaintSemantic`.
 /// The four built-in arms delegate to the IR registry, so this function
-/// owns no spelling; the `Custom` arm reborrows the payload.
-fn wit_paint_semantic_key(semantic: &PaintSemantic) -> &str {
+/// owns no spelling; the `Custom` arm reborrows the payload after rejecting
+/// any name that collides with a built-in registry key.
+fn wit_paint_semantic_key(semantic: &PaintSemantic) -> wasmtime::Result<&str> {
     match semantic {
-        PaintSemantic::Material => slicer_ir::PaintSemantic::Material.key(),
-        PaintSemantic::FuzzySkin => slicer_ir::PaintSemantic::FuzzySkin.key(),
-        PaintSemantic::SupportEnforcer => slicer_ir::PaintSemantic::SupportEnforcer.key(),
-        PaintSemantic::SupportBlocker => slicer_ir::PaintSemantic::SupportBlocker.key(),
-        PaintSemantic::Custom(s) => s.as_str(),
+        PaintSemantic::Material => Ok(slicer_ir::PaintSemantic::Material.key()),
+        PaintSemantic::FuzzySkin => Ok(slicer_ir::PaintSemantic::FuzzySkin.key()),
+        PaintSemantic::SupportEnforcer => Ok(slicer_ir::PaintSemantic::SupportEnforcer.key()),
+        PaintSemantic::SupportBlocker => Ok(slicer_ir::PaintSemantic::SupportBlocker.key()),
+        PaintSemantic::Custom(s) if slicer_ir::PaintSemantic::is_builtin_key(s) => {
+            Err(wasmtime::Error::msg(format!(
+                "paint semantic name {s:?} collides with a built-in registry key"
+            )))
+        }
+        PaintSemantic::Custom(s) => Ok(s.as_str()),
     }
 }
 
@@ -4789,10 +4810,11 @@ impl ir::HostPaintRegionLayerView for HostExecutionContext {
         self_: Resource<PaintRegionLayerData>,
         semantic: PaintSemantic,
     ) -> wasmtime::Result<Vec<SemanticRegion>> {
+        let key = wit_paint_semantic_key(&semantic)?;
         let data = self.table.get(&self_)?;
         Ok(data
             .regions_by_semantic
-            .get(wit_paint_semantic_key(&semantic))
+            .get(key)
             .cloned()
             .unwrap_or_default())
     }
@@ -6583,7 +6605,13 @@ mod tests {
         assert_eq!(ctx.canonical_lightning_width("a"), Some(0.675));
         assert_eq!(ctx.canonical_lightning_width("b"), Some(0.9));
         assert_eq!(ctx.canonical_lightning_width("missing"), None);
-        assert_eq!(ctx.canonical_lightning_width("wrong-type"), None);
+        let wrong_type = ctx
+            .canonical_lightning_width("wrong-type")
+            .expect("wrong-typed transport entry records a fail-closed NaN");
+        assert!(
+            wrong_type.is_nan(),
+            "non-float transport values must fail closed as NaN, got {wrong_type}"
+        );
         assert_eq!(
             hs::Host::canonical_lightning_width(&mut ctx, "a".to_owned())
                 .expect("WIT host call")
@@ -6606,5 +6634,64 @@ mod tests {
             None,
             "one invocation's map must not leak into another"
         );
+    }
+
+    #[test]
+    fn canonical_lightning_width_conflicting_root_views_fail_closed() {
+        let prefix = slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX;
+        let mut ctx =
+            HostExecutionContextBuilder::new("canonical-width-conflict", 0.0, 0.2).build();
+        ctx.push_config_view(ConfigViewData::new(HashMap::from([
+            (format!("{prefix}same"), ConfigValueStorage::Float(0.675)),
+            (
+                format!("{prefix}conflict"),
+                ConfigValueStorage::Float(0.675),
+            ),
+            (
+                format!("{prefix}wrong"),
+                ConfigValueStorage::Str("0.5".to_owned()),
+            ),
+        ])))
+        .expect("first root config view");
+        ctx.push_config_view(ConfigViewData::new(HashMap::from([
+            (format!("{prefix}same"), ConfigValueStorage::Float(0.675)),
+            (format!("{prefix}conflict"), ConfigValueStorage::Float(0.9)),
+            (format!("{prefix}wrong"), ConfigValueStorage::Float(1.0)),
+            (format!("{prefix}new"), ConfigValueStorage::Float(0.5)),
+        ])))
+        .expect("second root config view");
+
+        assert_eq!(
+            ctx.canonical_lightning_width("same"),
+            Some(0.675),
+            "identical values across root views agree"
+        );
+        for object_id in ["conflict", "wrong"] {
+            let width = ctx
+                .canonical_lightning_width(object_id)
+                .expect("conflicting entry recorded");
+            assert!(
+                width.is_nan(),
+                "conflicting/wrong-typed entry for {object_id} must fail closed as NaN, got {width}"
+            );
+        }
+        assert_eq!(ctx.canonical_lightning_width("new"), Some(0.5));
+
+        // A flat child still cannot override or introduce root authority.
+        ctx.push_config_view(ConfigViewData::child(HashMap::from([
+            (format!("{prefix}same"), ConfigValueStorage::Float(1.4)),
+            (
+                format!("{prefix}new"),
+                ConfigValueStorage::Str("x".to_owned()),
+            ),
+            (
+                format!("{prefix}child-only"),
+                ConfigValueStorage::Float(0.3),
+            ),
+        ])))
+        .expect("flat child config view");
+        assert_eq!(ctx.canonical_lightning_width("same"), Some(0.675));
+        assert_eq!(ctx.canonical_lightning_width("new"), Some(0.5));
+        assert_eq!(ctx.canonical_lightning_width("child-only"), None);
     }
 }

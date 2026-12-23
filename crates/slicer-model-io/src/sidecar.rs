@@ -66,7 +66,7 @@ pub struct ParsedSidecar {
 /// Delegates to [`parse_3mf_sidecar_with_limits`] with the default limits.
 pub fn parse_3mf_sidecar<R: Read + Seek>(zip: &mut zip::ZipArchive<R>) -> ParsedSidecar {
     let defaults = ModelLoadLimits::default();
-    parse_3mf_sidecar_with_limits(zip, &defaults, defaults.max_3mf_total_bytes)
+    parse_3mf_sidecar_with_limits(zip, &defaults, defaults.max_3mf_total_bytes).0
 }
 
 /// The empty sidecar every silent-default arm returns.
@@ -79,18 +79,21 @@ fn empty_sidecar() -> ParsedSidecar {
 
 /// Crate-private seam taking explicit limits and the remaining total budget,
 /// so the caps are testable at kilobyte scale without a 512 MiB fixture.
+/// Returns the parsed sidecar and the decompressed sidecar byte count actually
+/// read (0 for every silent-default arm), so the caller can charge those bytes
+/// against the archive's remaining total budget.
 /// Over-cap yields the same empty [`ParsedSidecar`] the missing-sidecar and
 /// read-error arms return, plus a `warn`.
 pub(crate) fn parse_3mf_sidecar_with_limits<R: Read + Seek>(
     zip: &mut zip::ZipArchive<R>,
     limits: &ModelLoadLimits,
     total_remaining: usize,
-) -> ParsedSidecar {
+) -> (ParsedSidecar, usize) {
     const SIDECAR_MEMBER: &str = "Metadata/model_settings.config";
     // Presence check first: a missing sidecar is the silent default and must
     // never reach the capped reader.
     if zip.index_for_name(SIDECAR_MEMBER).is_none() {
-        return empty_sidecar();
+        return (empty_sidecar(), 0);
     }
     let sidecar_bytes = match read_zip_member_capped(zip, SIDECAR_MEMBER, total_remaining, limits) {
         Ok(bytes) => bytes,
@@ -101,18 +104,19 @@ pub(crate) fn parse_3mf_sidecar_with_limits<R: Read + Seek>(
                 m.byte_len,
                 m.limit
             );
-            return empty_sidecar();
+            return (empty_sidecar(), 0);
         }
         Err(MemberReadError::Unreadable(msg)) => {
             log::warn!(
                 target: "slicer_model_io::sidecar",
                 "3MF sidecar read error: {msg}; treating all parts as normal_part"
             );
-            return empty_sidecar();
+            return (empty_sidecar(), 0);
         }
     };
 
-    parse_sidecar_bytes(&sidecar_bytes)
+    let bytes_read = sidecar_bytes.len();
+    (parse_sidecar_bytes(&sidecar_bytes), bytes_read)
 }
 
 fn parse_sidecar_bytes(sidecar_bytes: &[u8]) -> ParsedSidecar {

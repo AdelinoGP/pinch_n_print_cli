@@ -99,7 +99,7 @@ pub struct BoundaryCase {
 /// computed only from the drawn table — never from the generator's branch and
 /// never from the SUT.
 pub fn expected_valid(vertices: &[Point3], indices: &[u32]) -> bool {
-    indices.len() % 3 == 0
+    indices.len().is_multiple_of(3)
         && indices
             .iter()
             .all(|&index| (index as usize) < vertices.len())

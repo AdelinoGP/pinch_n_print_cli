@@ -278,10 +278,12 @@ pub fn modifier_base_region_id(id: u64) -> Option<u64> {
 /// This cannot tell a base id from a paint-variant id — both are unmarked — so
 /// the caller's `variant_chain` decides whether to call it; on an unmarked id
 /// it returns the quotient `id / PAINT_VARIANT_REGION_ID_STRIDE`. The `None`
-/// arm exists only to make a modifier-namespace id un-invertible through this
-/// path.
+/// arm makes both a modifier-namespace id and the reserved
+/// [`MODIFIER_FOOTPRINT_REGION_ID`] staging marker (`u64::MAX`, whose high bit
+/// is set) un-invertible through this path — the marker is not a paint id and
+/// must not decode to `u64::MAX / PAINT_VARIANT_REGION_ID_STRIDE`.
 pub fn paint_variant_base_region_id(id: RegionId) -> Option<RegionId> {
-    if is_modifier_namespace_id(id) {
+    if id == MODIFIER_FOOTPRINT_REGION_ID || is_modifier_namespace_id(id) {
         None
     } else {
         Some(id / PAINT_VARIANT_REGION_ID_STRIDE)
@@ -289,10 +291,14 @@ pub fn paint_variant_base_region_id(id: RegionId) -> Option<RegionId> {
 }
 
 /// Invert `paint_variant_region_id` with `PAINT_VARIANT_REGION_ID_STRIDE` to
-/// recover the base id used by `RegionMapIR`; modifier sub-ids and empty chains
-/// already occupy map space and remain unchanged.
+/// recover the base id used by `RegionMapIR`; modifier sub-ids,
+/// [`MODIFIER_FOOTPRINT_REGION_ID`] and empty chains already occupy map space
+/// and remain unchanged.
 pub fn map_space_region_id(region_id: u64, variant_chain: &[(String, PaintValue)]) -> u64 {
-    if modifier_base_region_id(region_id).is_some() || variant_chain.is_empty() {
+    if region_id == MODIFIER_FOOTPRINT_REGION_ID
+        || modifier_base_region_id(region_id).is_some()
+        || variant_chain.is_empty()
+    {
         region_id
     } else {
         region_id / PAINT_VARIANT_REGION_ID_STRIDE
@@ -363,6 +369,32 @@ mod tests {
         // Modifier sub-region ids are not invertible through this path.
         let child_id = modifier_sub_region_id(11_000_003, "model", &[]);
         assert_eq!(paint_variant_base_region_id(child_id), None);
+    }
+
+    /// Packet 10: `MODIFIER_FOOTPRINT_REGION_ID` (`u64::MAX`, high bit set)
+    /// is the host's reserved staging marker, not a paint id. It must not
+    /// decode to `u64::MAX / PAINT_VARIANT_REGION_ID_STRIDE`, and both decode
+    /// paths must return it unchanged.
+    #[test]
+    fn modifier_footprint_marker_is_not_paint_decodable() {
+        let chain = vec![("material".into(), PaintValue::ToolIndex(2))];
+        assert_eq!(MODIFIER_FOOTPRINT_REGION_ID, u64::MAX);
+        assert_eq!(
+            paint_variant_base_region_id(MODIFIER_FOOTPRINT_REGION_ID),
+            None
+        );
+        assert_eq!(
+            map_space_region_id(MODIFIER_FOOTPRINT_REGION_ID, &chain),
+            MODIFIER_FOOTPRINT_REGION_ID
+        );
+        assert_eq!(
+            map_space_region_id(MODIFIER_FOOTPRINT_REGION_ID, &[]),
+            MODIFIER_FOOTPRINT_REGION_ID
+        );
+        // Control: an ordinary strided paint id still decodes.
+        let painted = paint_variant_region_id(11, &chain);
+        assert_eq!(paint_variant_base_region_id(painted), Some(11));
+        assert_eq!(map_space_region_id(painted, &chain), 11);
     }
 
     /// AC-N4: the host's staging marker is the one value no guest may supply;

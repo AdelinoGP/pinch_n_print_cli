@@ -10,8 +10,8 @@ is **not** itself a claimed pass. A row is `PASS` only when it links an actual a
 | Field | Value |
 |---|---|
 | Source plan | `docs/specs/proptest-openrscad-adoption.md` (§10 host matrix, §11 module matrix, §12 runner/CI, §13 measurement gates, §16 handoff) |
-| Registry | `test-properties.toml` — **94** `[[property]]` records, 94 unique `id`s (re-derived 2026-12-17 with the command below; was 93 at packet 17's closure — packet `rust-audit-remediation_02` step 3 added `H-RUNTIME-TOOL-DOMINANCE`) |
-| Charters | `docs/testing/properties.md` — **94** `## <ID>` charter headings; the heading set equals the registry ID set (symmetric difference empty; re-derived 2026-12-17, was 93 at packet 17's closure) |
+| Registry | `test-properties.toml` — **101** `[[property]]` records, 101 unique `id`s (re-derived 2026-12-23 with the command below; was 94 on 2026-12-17 and 93 at packet 17's closure — later remediation packets added records through `H-SUPPORT-OVERLAP` in packet 19) |
+| Charters | `docs/testing/properties.md` — **101** `## <ID>` charter headings; the heading set equals the registry ID set (symmetric difference empty; re-derived 2026-12-23, was 94 on 2026-12-17 and 93 at packet 17's closure) |
 | Re-derivation command | `grep -cE '^\[\[property\]\]' test-properties.toml` and `grep -cE '^## [A-Z]+-[A-Z0-9-]+\s*$' docs/testing/properties.md`; set equality checked with a `tomllib` load of the registry against `re.findall(r'^## ([A-Z]+-[A-Z0-9-]+)\s*$', …)` over the charter file |
 | `git rev-parse HEAD` at drafting | `6f3e2b7f3f65cd341769fecf86226c17dc2d2fb7` (branch `feature/proptest-openrscad`) |
 | Working tree during implementation | Dirty until the status commit; the final provenance row below records the shipped heads. Local lanes ran at `f952bd07` (13 dirty paths, before master's ticket-162 merge); final-head coverage is the PR run at `312e5278`, the dispatch runs at `fd9d5463`, and the final workspace ceremony at `834b46bb` |
@@ -25,15 +25,16 @@ items, the PR-hosted Windows checks, the required-check ruleset (id 28214978), b
 dispatches (extended PASS; failure-probe failed as designed with its artifact), and the gated
 workspace ceremony (`VERDICT: PASS`, exit 0). The packet status is `implemented`.
 
-> **Present-registry annotation (2026-12-17, packet `rust-audit-remediation_02` step 7).** The
+> **Present-registry annotation (updated 2026-12-23).** The
 > closure verdict above and the lane tables in §5/§6 record what packet 17 measured at its own
 > closure heads (89/89 core, 93/93 SCAD-inclusive, 93 records / 93 charters / 32 owners). The
-> present registry holds **94** records / **94** charters / 32 owners: packet
-> `rust-audit-remediation_02` step 3 added `H-RUNTIME-TOOL-DOMINANCE`, and packet 25's `e864a1c8`
-> bumped `M-LAYERS-SEQ`/`M-LAYERS-MERGE` to `generator_version = 2`. The present-tense counts in
-> §1, §3.1, §4 and §6.1 are re-derived below with the header row's own command; every measured
-> statement (the verdict's lane sentences, the `P-*` tables, the CI run and ruleset rows, §8.1's
-> disposition) stays as that packet measured it.
+> present registry holds **101** records / **101** charters / 32 owners: 97 non-SCAD routine
+> records and 4 SCAD records, with 96 records at `generator_version = 1` and 5 at
+> `generator_version = 2` (`H-CONFIG-INTERN`, `M-LAYERS-SEQ`, `M-LAYERS-MERGE`,
+> `M-SEAM-PLANNER-PICK`, `H-WIPE-TOWER`). The present-tense counts in §1, §4, §6.1 and §8.1 are
+> re-derived below with the header row's own command; every measured statement (the verdict's
+> lane sentences, the `P-*` tables, the CI run and ruleset rows, §8.1's disposition) stays as
+> that packet measured it.
 
 ## 2. Verdict and closure gaps
 
@@ -187,18 +188,17 @@ modules and are not counted.
 
 Generated mechanically from `test-properties.toml` (`target/scratch/gen_registry_table.py`); the
 runner validates the registry itself on every `--properties` invocation. Re-derived counts
-(re-derived again 2026-12-17 for packet `rust-audit-remediation_02` step 7 on the present
-94-record registry):
+(re-derived again 2026-12-23 on the present 101-record registry):
 
 | Count | Value | Method |
 |---|---:|---|
-| Records | 94 | `[[property]]` count; 94 unique `id` (93 at packet 17's closure) |
-| Core-lane records (`requires_scad = false`) | 90 | `tomllib` load (89 at packet 17's closure) |
+| Records | 101 | `[[property]]` count; 101 unique `id` (93 at packet 17's closure) |
+| Core-lane records (`requires_scad = false`) | 97 | `tomllib` load (89 at packet 17's closure) |
 | SCAD records (`requires_scad = true`) | 4 — `D-SCAD-2D`, `D-SCAD-3D`, `H-BOOL-SCAD`, `H-MESH-SCAD` | `tomllib` load |
 | Owner packages | 32 (23 modules + 9 host crates: `slicer-core`, `slicer-gcode`, `slicer-helpers`, `slicer-ir`, `slicer-model-io`, `slicer-runtime`, `slicer-scheduler`, `slicer-sdk`, `slicer-wasm-host`) | distinct `package` |
-| Distinct `(package, target_kind, target_name)` | 40 across all records; 38 with at least one core record (the two SCAD-only targets are `slicer-core/test/property_geometry_scad` and `slicer-sdk/test/property_scripted`) | distinct triples |
-| `requires_host_algos = true` | 25 | `tomllib` load (24 at packet 17's closure) |
-| `generator_version` | 91 records at `1`; 3 at `2` (`M-LAYERS-SEQ`, `M-LAYERS-MERGE`, `M-SEAM-PLANNER-PICK` — the `M-LAYERS-*` bumps landed in `e864a1c8`, packet 25, after this ledger's closure) | `tomllib` load |
+| Distinct `(package, target_kind, target_name)` | 42 across all records; 40 with at least one core record (the two SCAD-only targets are `slicer-core/test/property_geometry_scad` and `slicer-sdk/test/property_scripted`) | distinct triples |
+| `requires_host_algos = true` | 28 | `tomllib` load (24 at packet 17's closure) |
+| `generator_version` | 96 records at `1`; 5 at `2` (`M-LAYERS-SEQ`, `M-LAYERS-MERGE`, `M-SEAM-PLANNER-PICK` — the `M-LAYERS-*` bumps landed in `e864a1c8`, packet 25, after this ledger's closure; `H-WIPE-TOWER` in packet 4 `60ad5c40`; `H-CONFIG-INTERN` in packet 18 `784168b7`) | `tomllib` load |
 
 **Harness-fixture exception.** `crates/slicer-sdk/tests/property_harness.rs` contains two
 `proptest_`-named tests, `proptest_fixture_context_child` and `proptest_fixture_all_rejecting`,
@@ -405,21 +405,20 @@ the registry lane executes them (D-SCALARS re-run PASS). The workspace ceremony 
 
 The per-record measured profiles, pilots and methods are in `docs/testing/properties.md`
 § Measured profiles and each charter's profile paragraph; they are not duplicated here. Registry-wide
-distribution, re-derived from `test-properties.toml` (re-derived 2026-12-17 on the present
-94-record registry for packet `rust-audit-remediation_02` step 7; packet 17's closure-time
-distribution covered 93 records):
+distribution, re-derived from `test-properties.toml` (re-derived 2026-12-23 on the present
+101-record registry; packet 17's closure-time distribution covered 93 records):
 
 | Key | routine | extended |
 |---|---|---|
-| `cases` | 64 ×89, 24 ×4 (SCAD), 32 ×1 (`M-WAVE-TRIM`) | 256 ×56, 1024 ×21, 512 ×12, 96 ×4 (SCAD), 128 ×1 (`M-WAVE-TRIM`) |
-| `isolation` | `in_process` ×90, `fork` ×4 (SCAD) | same |
-| `timeout_ms` | 0 ×90, 30000 ×4 | 0 ×90, 60000 ×4 |
-| `max_local_rejects` / `max_global_rejects` | 0/0 ×90; 32/128 ×4 | 0/0 ×90; 128/512 ×4 |
-| `max_flat_map_regens` | 0 ×94 | 0 ×94 |
-| `max_shrink_iters` | 64 ×94 | 256 ×78, 128 ×16 (the #8 runtime and #11 prepass records, now including `H-RUNTIME-TOOL-DOMINANCE`) |
-| `max_shrink_time_ms` | 0 ×94 | 0 ×94 |
-| `max_default_size_range` | 32 ×94 | 256 ×21, 128 ×73 |
-| `rng_algorithm` | `chacha` ×94 | `chacha` ×94 |
+| `cases` | 64 ×96, 24 ×4 (SCAD), 32 ×1 (`M-WAVE-TRIM`) | 256 ×57, 1024 ×24, 512 ×15, 96 ×4 (SCAD), 128 ×1 (`M-WAVE-TRIM`) |
+| `isolation` | `in_process` ×97, `fork` ×4 (SCAD) | same |
+| `timeout_ms` | 0 ×97, 30000 ×4 | 0 ×97, 60000 ×4 |
+| `max_local_rejects` / `max_global_rejects` | 0/0 ×97; 32/128 ×4 | 0/0 ×97; 128/512 ×4 |
+| `max_flat_map_regens` | 0 ×101 | 0 ×101 |
+| `max_shrink_iters` | 64 ×101 | 256 ×85, 128 ×16 (the #8 runtime and #11 prepass records, now including `H-RUNTIME-TOOL-DOMINANCE`) |
+| `max_shrink_time_ms` | 0 ×101 | 0 ×101 |
+| `max_default_size_range` | 32 ×101 | 256 ×25, 128 ×76 |
+| `rng_algorithm` | `chacha` ×101 | `chacha` ×101 |
 | SCAD `bounds.test_process_timeout_ms` | 120000 ×4 | 600000 ×4 |
 
 Observed resolved values from the recorded successful closure runs (archived `context.json` per record; counts are the lane's unique records, not every retained attempt):
@@ -578,7 +577,7 @@ was resolved in this closure by the passing `H-PAINT-OVERHANG-extended` run.
 
 | #17 `[FWD]` | Current disposition |
 |---|---|
-| Re-derive statuses, registry/target/feature identities, predecessor `[FWD]` dispositions, workspace membership, scanner scope | Done and re-derived at the closure heads: all 16 predecessors `implemented`; 93 records / 93 charters / 32 owners; §8 ledger; §10 scanner scope. *(Packet 17's closure-head measurement — the present registry holds 94 records / 94 charters / 32 owners; see the §1 annotation.)* |
+| Re-derive statuses, registry/target/feature identities, predecessor `[FWD]` dispositions, workspace membership, scanner scope | Done and re-derived at the closure heads: all 16 predecessors `implemented`; 93 records / 93 charters / 32 owners; §8 ledger; §10 scanner scope. *(Packet 17's closure-head measurement — the present registry holds 101 records / 101 charters / 32 owners; see the §1 annotation.)* |
 | Measure Windows compile/execution/generation/render/shrink; validate profiles and replay; obtain ruleset/check-run and dispatch artifacts | **Closed** — §5, §5.1, §6, §10.2 |
 | Resolve #9 scripted enrichment, #4 combined decision, SCAD feasibility/product, collision/candidate follow-ups | #4 `hybrid_sufficient` and #9 `H-BOOL-SCAD`/`H-MESH-SCAD` are implemented with a historical hosted job; SCAD product commands PASS (SCAD-product, SCAD-import, SCAD-cli-all 10/10, SCAD-model-all 5/5); every §7 candidate has a disposition (none-found/recorded limitation) as listed there |
 

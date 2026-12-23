@@ -155,8 +155,9 @@ pub enum LiveModuleLoadError {
     /// Manifest discovery/ingestion failed fatally.
     Load(LoadError),
     /// A loaded module requires a module that was skipped during ingestion
-    /// (packet 09 step 3, AC-2): a skip is only tolerable when nothing
-    /// loaded names the skipped id in `compatibility.requires`.
+    /// (packet 09 step 3, AC-2) and no valid lower-tier/integrated copy of
+    /// that id loaded: a skip is only tolerable when nothing loaded names the
+    /// skipped id in `compatibility.requires`, or a copy of the id loaded.
     SkippedRequiredModule {
         /// The skipped module's id.
         module_id: ModuleId,
@@ -413,10 +414,13 @@ pub fn load_live_modules_for_plan_with_integrated(
 /// Fail-closed rule (packet 09 step 3): after the scan returns, a skipped
 /// module whose id a loaded module names in `compatibility.requires` fails
 /// the load with [`LiveModuleLoadError::SkippedRequiredModule`] naming both,
-/// so an operator can fix the TOML from the message alone. The rule
-/// deliberately does not escalate an unrequired skip — it stays an `Error`
-/// diagnostic on the report — and integrated (tier-5) failures never reach
-/// this check because they are fatal upstream in the scan itself.
+/// so an operator can fix the TOML from the message alone — unless a valid
+/// lower-tier or integrated copy of that same id loaded into `report.modules`,
+/// in which case the slice proceeds and the skipped copy stays an `Error`
+/// diagnostic on the report. The rule deliberately does not escalate an
+/// unrequired skip — it stays an `Error` diagnostic on the report — and
+/// integrated (tier-5) failures never reach this check because they are fatal
+/// upstream in the scan itself.
 pub fn load_live_modules_for_plan_manifest_first(
     search_roots: &[PathBuf],
     host_parallelism: usize,
@@ -438,6 +442,12 @@ pub fn load_live_modules_for_plan_manifest_first(
         let Some(skip_id) = skip.module_id.clone() else {
             continue;
         };
+        // A malformed higher-tier user copy of a module must not abort the
+        // slice when a valid lower-tier or integrated copy with the same id
+        // loaded; the skip's Error diagnostic remains on the report.
+        if report.modules.iter().any(|m| m.id() == skip_id.as_str()) {
+            continue;
+        }
         let mut required_by: Vec<ModuleId> = report
             .modules
             .iter()

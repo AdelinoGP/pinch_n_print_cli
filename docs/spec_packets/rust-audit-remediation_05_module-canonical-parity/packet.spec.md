@@ -905,7 +905,7 @@ independent review.
   REDs were captured in one run with `--no-fail-fast` (same tests, no weakening) so
   AC-7, AC-N4 and AC-8 all appear together.
 - Pre-existing out-of-scope failure (recorded at closure, mirroring packet
-  `rust-audit-remediation_01_ci-gate-fail-closed`, which recorded the same gate): 
+  `rust-audit-remediation_01_ci-gate-fail-closed`, which recorded the same gate):
   `cargo xtask check-deviations --check` exits `2` on
   `docs/DEVIATION_LOG.md:22: duplicate deviation ID 'DEV-209'`. Both `DEV-209` rows
   (line 20, packet `support-generation-remediation_07_organic-tree-engine`,

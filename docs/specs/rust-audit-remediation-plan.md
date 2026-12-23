@@ -1,6 +1,6 @@
 # Rust Audit Remediation Plan
 
-**Status:** planned (no packet generated yet).
+**Status:** implemented (all 19 packets landed locally on `rust-audit-remediation`).
 **Prepared:** 2026-12-11 from two Savant full-repository audits, each independently
 re-validated against the tree, plus an exhaustive read of `modules/core-modules/**`
 and `xtask/`, and a follow-up critical review of the plan and decisions against the
@@ -160,7 +160,7 @@ Each packet inherits these decisions and must not re-open them without the user.
 | `BUG-23` overlap certificate | `TEST_OR_DOC` (fast path unchanged). Adversarial differential property test against Clipper2 registered in `test-properties.toml` in Packet 19. |
 | `INC-02` read granularity | `TEST_OR_DOC` (documented rationale unchanged). Pinning test in Packet 19. |
 | `KEEP` (no packet) | `LLM-09` (`check-literals` requires waivers), `MX-007` (always `None` at wall-postprocess per ADR-0062), `MX-021` (PnP flow formula in `docs/15`), `MR-018` (shared-interface subset check in `wit_verify` is by design), `X-INV-03` (128-bit OS entropy + cardinality check; no defect). |
-| `DEFER` (no packet) | `MX-001` → open orca-gap issue 240; `INC-03` → orca-gap packet 60 (owns topological-sort merge and tie-break). |
+| `DEFER` (no packet) | `MX-001` → open orca-gap issue 240; `INC-03` → orca-gap packet 60 (`0a5641b0`) already merged `validation.rs::topological_sort` into `crates/slicer-scheduler/src/topology.rs::topological_sort` (`validate_cycles` delegates directly to it). |
 
 ### 4.1 Property test (`test-properties.toml`) map
 
@@ -220,25 +220,25 @@ serialize generation and implementation as stated, and `—` means none.
 
 | # | packet slug | goal (one sentence) | findings | depends on | status | packet dir |
 |---|---|---|---|---|---|---|
-| 1 | ci-gate-fail-closed | Make every required `xtask` CI, commit, and packaging gate fail closed instead of silently passing. | MR-002, MR-003, MR-005, MR-006, MR-013, MR-015, MR-017 | — | generated | `docs/spec_packets/rust-audit-remediation_01_ci-gate-fail-closed` |
-| 2 | live-bugs-and-soundness | Fix output-affecting live bugs with no parallel owner and remove the unsound `unsafe impl Sync` over `RefCell`. | BUG-01, BUG-09, MX-002, BUG-12/DUP-02, BUG-16 | #1 | generated | `docs/spec_packets/rust-audit-remediation_02_live-bugs-and-soundness` |
-| 3 | ast-gate-tightening-and-xtask | Close AST blind spots in `check-literals` and `check-test-quality` and harden `compact-specs` and `rustc_driver`. | MR-004, MR-007, MR-008, MR-009, MR-014, MR-016 | #1 | generated | `docs/spec_packets/rust-audit-remediation_03_ast-gate-tightening-and-xtask` |
-| 4 | wipe-tower-purge-parity | Fix the dimensional-analysis over-purge bug to purge canonical volume once per tool change and unify `printable_area` fallback. | MR-001, MR-010 | #1 | generated | `docs/spec_packets/rust-audit-remediation_04_wipe-tower-purge-parity` |
-| 5 | module-canonical-parity | Fix eight confirmed canonical-parity findings across support, fuzzy-skin, infill, overhang classification, and the lightning host boundary. | MX-003, MX-006, MX-008, MX-011, MX-022, MX-023, MX-024, MX-025 | #1 | generated | `docs/spec_packets/rust-audit-remediation_05_module-canonical-parity` |
-| 6 | skeletal-sentinel-and-layer-precision | Resolve `slicer-core` skeletal `edge_length` sentinel drift and `layer-planner-default` `f32` `Z_EPS` precision above ~8.4 mm. | INC-05, MX-015, X-BUG-05, X-DUP-01 | #1 | generated | `docs/spec_packets/rust-audit-remediation_06_skeletal-sentinel-and-layer-precision` |
-| 7 | mesh-input-hardening | Validate untrusted mesh, 3MF ZIP archive, and Z-plane inputs at the boundary. | BUG-05, BUG-22, X-BUG-01, X-BUG-06, X-INV-01, X-INV-02 | #1 | generated | `docs/spec_packets/rust-audit-remediation_07_mesh-input-hardening` |
-| 8 | numeric-and-allocator-hardening | Remove panics, underflow, overflow, NaN hazards, and global-allocator TLS drop fragility on SDK- and host-reachable paths. | BUG-17..21, X-BUG-02..04, MX-010, MX-016, MX-020, M-02, MR-012 | #1 | generated | `docs/spec_packets/rust-audit-remediation_08_numeric-and-allocator-hardening` |
-| 9 | module-loading-and-error-boundaries | Turn panics, debug-only boundary checks, and discarded module push errors into typed errors or load diagnostics. | BUG-10, BUG-11, INV-05, INV-06, INV-07, INC-01, INC-07, INC-08, LLM-06, MX-012 | #1 | generated | `docs/spec_packets/rust-audit-remediation_09_module-loading-and-error-boundaries` |
-| 10 | transform-and-coord-ssot | Make `Transform3d::default()` return `IDENTITY` with shared zero-as-identity decoding, unify `mm_to_units`, and centralize region-id namespaces. | BUG-03, X-INC-01, INV-04 | #1 | generated | `docs/spec_packets/rust-audit-remediation_10_transform-and-coord-ssot` |
-| 11 | layer-and-parallel-vec-invariants | Enforce synthetic-layer renumbering (ADR-0052), `variant_chain`-aware lookup, and parallel-vector/finiteness invariants. | BUG-07, BUG-08, INV-01, INV-02, M-03/MX-004, M-04, M-05, MX-017 | #10 | generated | `docs/spec_packets/rust-audit-remediation_11_layer-and-parallel-vec-invariants` |
-| 12 | simplify-tolerance | Honour `tolerance_mm > 0.0` via RDP (collinear-drop at `<= 0.0`) on `simplify_polygon` and `simplify_polygon_batch`, with no `DEV` row. | INC-06 | #1 | generated | `docs/spec_packets/rust-audit-remediation_12_simplify-tolerance` |
-| 13 | aabb-tree-bvh | Replace `slicer-core::aabb_tree::AabbTree`'s brute-force linear scan and unused `mesh` field with a real BVH. | LLM-02 | #7 | generated | `docs/spec_packets/rust-audit-remediation_13_aabb-tree-bvh` |
-| 14 | paint-semantic-ssot | Establish one canonical snake_case `PaintSemantic` key mapping across host, runtime, scheduler, CLI, and modules, fixing `BUG-14` and documenting `INV-03`. | INC-04/DUP-01, M-01, BUG-04, BUG-14, MX-005, INV-03 (doc) | #1, orca-gap 54 closed | generated | `docs/spec_packets/rust-audit-remediation_14_paint-semantic-ssot` |
-| 15 | host-and-sdk-state-machines | Replace bool/Option/string state clusters in host, runtime, SDK, and macro crates with typed enums or typestate. | SM-01..07, X-SM-01 | #11 | generated | `docs/spec_packets/rust-audit-remediation_15_host-and-sdk-state-machines` |
-| 16 | module-state-machines | Replace bool/Option state clusters in core WASM modules (`tree-support-planner`, `part-cooling`) with typed enums. | X-SM-02/M-07, MX-009 | #15 | generated | `docs/spec_packets/rust-audit-remediation_16_module-state-machines` |
-| 17 | helper-dedup | Collapse duplicated geometry, role, parameter, support-pitch, and bridge-flow helpers onto single owners behind unchanged public APIs. | DUP-03..09, X-DUP-02, M-06, MX-014, MX-026 | #16,#5 | generated | `docs/spec_packets/rust-audit-remediation_17_helper-dedup` |
-| 18 | orca-gap-gated | Land the findings overlapping orca-gap packets 54 and 60 once both close. | BUG-02, BUG-06, BUG-13/SM-08, INV-08 | #1, orca-gap 54 and 60 closed | generated | `docs/spec_packets/rust-audit-remediation_18_orca-gap-gated` |
-| 19 | hygiene-and-pins | Retire dead/deprecated surface (incl. legacy `process()`), stale comments, ceremonial wrappers, and xtask nits; add `BUG-15` doc, `BUG-23` PBT, and `INC-02` pin. | LLM-01, LLM-03..05, LLM-07, LLM-08, LLM-10, MX-013, MX-018, MX-019, MR-011, X-INC-02, X-LLM-01, BUG-15 (doc), BUG-23 (pbt), INC-02 (pin) | #17 | generated | `docs/spec_packets/rust-audit-remediation_19_hygiene-and-pins` |
+| 1 | ci-gate-fail-closed | Make every required `xtask` CI, commit, and packaging gate fail closed instead of silently passing. | MR-002, MR-003, MR-005, MR-006, MR-013, MR-015, MR-017 | — | implemented | `docs/spec_packets/rust-audit-remediation_01_ci-gate-fail-closed` |
+| 2 | live-bugs-and-soundness | Fix output-affecting live bugs with no parallel owner and remove the unsound `unsafe impl Sync` over `RefCell`. | BUG-01, BUG-09, MX-002, BUG-12/DUP-02, BUG-16 | #1 | implemented | `docs/spec_packets/rust-audit-remediation_02_live-bugs-and-soundness` |
+| 3 | ast-gate-tightening-and-xtask | Close AST blind spots in `check-literals` and `check-test-quality` and harden `compact-specs` and `rustc_driver`. | MR-004, MR-007, MR-008, MR-009, MR-014, MR-016 | #1 | implemented | `docs/spec_packets/rust-audit-remediation_03_ast-gate-tightening-and-xtask` |
+| 4 | wipe-tower-purge-parity | Fix the dimensional-analysis over-purge bug to purge canonical volume once per tool change and unify `printable_area` fallback. | MR-001, MR-010 | #1 | implemented | `docs/spec_packets/rust-audit-remediation_04_wipe-tower-purge-parity` |
+| 5 | module-canonical-parity | Fix eight confirmed canonical-parity findings across support, fuzzy-skin, infill, overhang classification, and the lightning host boundary. | MX-003, MX-006, MX-008, MX-011, MX-022, MX-023, MX-024, MX-025 | #1 | implemented | `docs/spec_packets/rust-audit-remediation_05_module-canonical-parity` |
+| 6 | skeletal-sentinel-and-layer-precision | Resolve `slicer-core` skeletal `edge_length` sentinel drift and `layer-planner-default` `f32` `Z_EPS` precision above ~8.4 mm. | INC-05, MX-015, X-BUG-05, X-DUP-01 | #1 | implemented | `docs/spec_packets/rust-audit-remediation_06_skeletal-sentinel-and-layer-precision` |
+| 7 | mesh-input-hardening | Validate untrusted mesh, 3MF ZIP archive, and Z-plane inputs at the boundary. | BUG-05, BUG-22, X-BUG-01, X-BUG-06, X-INV-01, X-INV-02 | #1 | implemented | `docs/spec_packets/rust-audit-remediation_07_mesh-input-hardening` |
+| 8 | numeric-and-allocator-hardening | Remove panics, underflow, overflow, NaN hazards, and global-allocator TLS drop fragility on SDK- and host-reachable paths. | BUG-17..21, X-BUG-02..04, MX-010, MX-016, MX-020, M-02, MR-012 | #1 | implemented | `docs/spec_packets/rust-audit-remediation_08_numeric-and-allocator-hardening` |
+| 9 | module-loading-and-error-boundaries | Turn panics, debug-only boundary checks, and discarded module push errors into typed errors or load diagnostics. | BUG-10, BUG-11, INV-05, INV-06, INV-07, INC-01, INC-07, INC-08, LLM-06, MX-012 | #1 | implemented | `docs/spec_packets/rust-audit-remediation_09_module-loading-and-error-boundaries` |
+| 10 | transform-and-coord-ssot | Make `Transform3d::default()` return `IDENTITY` with shared zero-as-identity decoding, unify `mm_to_units`, and centralize region-id namespaces. | BUG-03, X-INC-01, INV-04 | #1 | implemented | `docs/spec_packets/rust-audit-remediation_10_transform-and-coord-ssot` |
+| 11 | layer-and-parallel-vec-invariants | Enforce synthetic-layer renumbering (ADR-0052), `variant_chain`-aware lookup, and parallel-vector/finiteness invariants. | BUG-07, BUG-08, INV-01, INV-02, M-03/MX-004, M-04, M-05, MX-017 | #10 | implemented | `docs/spec_packets/rust-audit-remediation_11_layer-and-parallel-vec-invariants` |
+| 12 | simplify-tolerance | Honour `tolerance_mm > 0.0` via RDP (collinear-drop at `<= 0.0`) on `simplify_polygon` and `simplify_polygon_batch`, with no `DEV` row. | INC-06 | #1 | implemented | `docs/spec_packets/rust-audit-remediation_12_simplify-tolerance` |
+| 13 | aabb-tree-bvh | Replace `slicer-core::aabb_tree::AabbTree`'s brute-force linear scan and unused `mesh` field with a real BVH. | LLM-02 | #7 | implemented | `docs/spec_packets/rust-audit-remediation_13_aabb-tree-bvh` |
+| 14 | paint-semantic-ssot | Establish one canonical snake_case `PaintSemantic` key mapping across host, runtime, scheduler, CLI, and modules, fixing `BUG-14` and documenting `INV-03`. | INC-04/DUP-01, M-01, BUG-04, BUG-14, MX-005, INV-03 (doc) | #1, orca-gap 54 closed | implemented | `docs/spec_packets/rust-audit-remediation_14_paint-semantic-ssot` |
+| 15 | host-and-sdk-state-machines | Replace bool/Option/string state clusters in host, runtime, SDK, and macro crates with typed enums or typestate. | SM-01..07, X-SM-01 | #11 | implemented | `docs/spec_packets/rust-audit-remediation_15_host-and-sdk-state-machines` |
+| 16 | module-state-machines | Replace bool/Option state clusters in core WASM modules (`tree-support-planner`, `part-cooling`) with typed enums. | X-SM-02/M-07, MX-009 | #15 | implemented | `docs/spec_packets/rust-audit-remediation_16_module-state-machines` |
+| 17 | helper-dedup | Collapse duplicated geometry, role, parameter, support-pitch, and bridge-flow helpers onto single owners behind unchanged public APIs. | DUP-03..09, X-DUP-02, M-06, MX-014, MX-026 | #16,#5 | implemented | `docs/spec_packets/rust-audit-remediation_17_helper-dedup` |
+| 18 | orca-gap-gated | Land the findings overlapping orca-gap packets 54 and 60 once both close. | BUG-02, BUG-06, BUG-13/SM-08, INV-08 | #1, orca-gap 54 and 60 closed | implemented | `docs/spec_packets/rust-audit-remediation_18_orca-gap-gated` |
+| 19 | hygiene-and-pins | Retire dead/deprecated surface (incl. legacy `process()`), stale comments, ceremonial wrappers, and xtask nits; add `BUG-15` doc, `BUG-23` PBT, and `INC-02` pin. | LLM-01, LLM-03..05, LLM-07, LLM-08, LLM-10, MX-013, MX-018, MX-019, MR-011, X-INC-02, X-LLM-01, BUG-15 (doc), BUG-23 (pbt), INC-02 (pin) | #17 | implemented | `docs/spec_packets/rust-audit-remediation_19_hygiene-and-pins` |
 
 ### Per-packet notes
 
@@ -259,8 +259,8 @@ serialize generation and implementation as stated, and `—` means none.
   and verify `build-guests --check`. Keep grid, gyroid-nozzle, rectilinear-nozzle,
   canonical-host-service, and lightning changes in their approved isolated commits.
   The lightning WIT bump and full guest rebuild share one commit. The bridging FWD
-  remains ASSIGNED to packet 17, not CLOSED; the parent pins the final ledger only
-  after independent review.
+  was assigned to packet 17 and closed after Packet 17 landed (`1a7aaffe`, which
+  recorded the closure in the ledger after independent review).
 - **#6:** For `INC-05`, unify on `Option<f64>` or canonical sentinel with a DEV row;
   run `slicer-core` tests with `--features host-algos`. For `MX-015`/`X-BUG-05`/`X-DUP-01`,
   keep dedup/comparison precision in `f64` before narrowing to `f32`, and rebuild
@@ -301,10 +301,10 @@ serialize generation and implementation as stated, and `—` means none.
   `build-guests --check`.
 - **#17:** The approved Shape B amendment adds `MX-026` for the triplicated
   bridge thread-base/emitted-bead derivation in gyroid-infill,
-  rectilinear-infill, and wave-overhangs. Packet 05's bridging FWD-05 remains
-  **ASSIGNED, NOT CLOSED** until packet 17 lands green; packet 05 is a
-  prerequisite alongside packet 16. The implementation lane does not add the
-  section-6 ledger row or close that FWD.
+  rectilinear-infill, and wave-overhangs. Packet 05's bridging FWD-05 was
+  closed after Packet 17 landed green (`1a7aaffe`); packet 05 was a
+  prerequisite alongside packet 16. The implementation lane did not add the
+  section-6 ledger row or close that FWD; the follow-up closure commit did.
 - **#18:** Re-derive orca-gap 54/60 status at start. Prefer macro-generating
   `PartialEq`/`Hash` in `declare_resolved_config!` for `BUG-02`, and widen
   `H-CONFIG-INTERN` generators to mutate every declared field.

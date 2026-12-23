@@ -9,10 +9,11 @@
 //!   `CLAUDE.md` from the canonical home. All three are gitignored; the
 //!   mirror is disposable and regenerated on demand.
 //! - `--check`: lint the canonical home — no `.claude/` path references in
-//!   `.agents/**` or the live docs, and every skill's frontmatter carries
-//!   `name` + `description` with `name` matching its directory. CI runs this
-//!   lint; the mirror itself is not committed, so there is nothing to
-//!   compare against.
+//!   `.agents/**` or the live docs, every skill's frontmatter carries
+//!   `name` + `description` with `name` matching its directory, every
+//!   `.agents/agents/*.md` body carries valid frontmatter, and no leading
+//!   frontmatter block repeats a key. CI runs this lint; the mirror itself
+//!   is not committed, so there is nothing to compare against.
 
 use std::fs;
 use std::path::Path;
@@ -380,8 +381,10 @@ fn duplicate_frontmatter_keys(content: &str) -> Vec<(usize, String)> {
     }
     let mut seen = std::collections::BTreeSet::new();
     let mut duplicates = Vec::new();
+    let mut closed = false;
     for (index, line) in lines {
         if line.trim() == "---" {
+            closed = true;
             break;
         }
         if let Some((key, _value)) = line.split_once(':') {
@@ -391,7 +394,14 @@ fn duplicate_frontmatter_keys(content: &str) -> Vec<(usize, String)> {
             }
         }
     }
-    duplicates
+    // An unclosed opening `---` has no frontmatter block: `parse_frontmatter`
+    // reports `missing frontmatter`, and the markdown body must not be scanned
+    // to EOF for keys that only look like frontmatter entries.
+    if closed {
+        duplicates
+    } else {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]
@@ -449,6 +459,27 @@ mod tests {
     fn parse_frontmatter_rejects_missing_block() {
         assert!(parse_frontmatter("# No frontmatter\n").is_none());
         assert!(parse_frontmatter("---\nname: demo\n").is_none()); // never closed
+    }
+
+    /// MR-017: an unclosed frontmatter block is reported as missing
+    /// frontmatter; body lines after it must not be scanned for duplicate
+    /// `key: value`-looking lines.
+    #[test]
+    fn duplicate_frontmatter_keys_ignores_unclosed_block_body() {
+        let unclosed =
+            "---\nname: demo\n\ndescription: unclosed\n\nNote: repeated body line\nNote: repeated body line\n";
+        assert!(
+            duplicate_frontmatter_keys(unclosed).is_empty(),
+            "unclosed frontmatter must not scan the body for duplicates"
+        );
+
+        // Positive control: the same repeated key inside a closed block is
+        // still reported with its file line number.
+        let closed = "---\nname: demo\nNote: repeated\nNote: repeated\n---\n";
+        assert_eq!(
+            duplicate_frontmatter_keys(closed),
+            vec![(4, "Note".to_string())]
+        );
     }
 
     #[test]

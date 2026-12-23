@@ -1232,7 +1232,10 @@ pub fn simplify_polygon_mm(polygon: &Polygon, tolerance_mm: f32) -> Polygon {
 /// Ramer-Douglas-Peucker algorithm with the given `tolerance` (in workspace
 /// units). Each ring is closed before simplification — canonical
 /// `Polygon::simplify` semantics — through the same [`simplify_ring_rdp`]
-/// that the mm-facing [`simplify_polygon_mm`] owner uses.
+/// that the mm-facing [`simplify_polygon_mm`] owner uses. Zero, negative,
+/// `NaN` and infinite tolerances take the exact collinear-drop path
+/// ([`drop_collinear_vertices`]) instead of squaring to a positive or `NaN`
+/// threshold.
 pub fn expolygons_simplify(polygons: &[ExPolygon], tolerance: f64) -> Vec<ExPolygon> {
     polygons
         .iter()
@@ -1248,8 +1251,17 @@ pub fn expolygons_simplify(polygons: &[ExPolygon], tolerance: f64) -> Vec<ExPoly
 }
 
 /// Ramer-Douglas-Peucker simplification of a polygon ring (workspace units).
+///
+/// A negative tolerance must not square to a positive one and a `NaN` or
+/// infinite tolerance must not collapse the ring to a single vertex, so every
+/// non-positive or non-finite tolerance falls back to the exact collinear
+/// drop, matching [`simplify_polygon_mm`]'s non-positive path.
 fn simplify_polygon(poly: &Polygon, tolerance: f64) -> Polygon {
-    simplify_ring_rdp(poly, tolerance)
+    if !tolerance.is_finite() || tolerance <= 0.0 {
+        drop_collinear_vertices(poly)
+    } else {
+        simplify_ring_rdp(poly, tolerance)
+    }
 }
 
 /// Canonical `Polygon::simplify` ring Douglas-Peucker, in workspace units.
@@ -1333,9 +1345,31 @@ fn simplify_ring_rdp(ring: &Polygon, tolerance_units: f64) -> Polygon {
 ///
 /// This is the pre-`INC-06` `simplify_polygon` behaviour that
 /// [`simplify_polygon_mm`] preserves for zero, negative and `NaN`
-/// tolerances. The cross product runs in `i128` with each coordinate cast
-/// before subtracting, so plate-extreme neighbours cannot overflow.
+/// tolerances. The cross product `(curr - prev) x (next - curr)` is compared
+/// overflow-free: coordinate differences are computed in `i128` (so an `i64`
+/// span subtraction cannot overflow) and the products are compared as signs
+/// plus `u128` magnitudes, whose maximum `(2^64 - 1)^2` still fits in `u128`.
+/// A direct `i128` product overflows for full-range `i64` spans.
 fn drop_collinear_vertices(ring: &Polygon) -> Polygon {
+    fn cross_is_zero(prev: Point2, curr: Point2, next: Point2) -> bool {
+        let dx1 = i128::from(curr.x) - i128::from(prev.x);
+        let dy1 = i128::from(curr.y) - i128::from(prev.y);
+        let dx2 = i128::from(next.x) - i128::from(curr.x);
+        let dy2 = i128::from(next.y) - i128::from(curr.y);
+        // Cross product of (curr - prev) x (next - curr) is
+        // dx1 * dy2 - dy1 * dx2. Compare the two products by sign and
+        // unsigned magnitude so no product can overflow.
+        let lhs_mag = dx1.unsigned_abs() * dy2.unsigned_abs();
+        let rhs_mag = dy1.unsigned_abs() * dx2.unsigned_abs();
+        if lhs_mag == 0 || rhs_mag == 0 {
+            lhs_mag == rhs_mag
+        } else {
+            let lhs_negative = (dx1 < 0) ^ (dy2 < 0);
+            let rhs_negative = (dy1 < 0) ^ (dx2 < 0);
+            lhs_negative == rhs_negative && lhs_mag == rhs_mag
+        }
+    }
+
     let mut points = ring.points.clone();
     if points.len() < 3 {
         return Polygon { points };
@@ -1352,12 +1386,7 @@ fn drop_collinear_vertices(ring: &Polygon) -> Polygon {
             let prev = points[(i + n - 1) % n];
             let curr = points[i];
             let next = points[(i + 1) % n];
-            // Cross product of (curr - prev) x (next - curr).
-            let cross = (i128::from(curr.x) - i128::from(prev.x))
-                * (i128::from(next.y) - i128::from(curr.y))
-                - (i128::from(curr.y) - i128::from(prev.y))
-                    * (i128::from(next.x) - i128::from(curr.x));
-            if cross == 0 {
+            if cross_is_zero(prev, curr, next) {
                 keep[i] = false;
                 changed = true;
             }
@@ -2223,6 +2252,74 @@ mod tests {
         // vertex is astronomically far outside the 2000-unit tolerance, so
         // all three survive.
         assert_eq!(simplify_polygon_mm(&extreme, 0.2).points, extreme.points);
+    }
+
+    /// Packet 12 follow-up: full-range `i64` spans must not overflow the
+    /// collinear cross-product test. `(i64::MAX - i64::MIN)^2` exceeds
+    /// `i128::MAX`, so the sign + `u128`-magnitude comparison is what keeps
+    /// these rings exact without panicking.
+    #[test]
+    fn drop_collinear_vertices_handles_full_range_i64_spans() {
+        let non_collinear = make_polygon(&[
+            (i64::MIN, i64::MIN),
+            (i64::MAX, i64::MIN),
+            (i64::MAX, i64::MAX),
+        ]);
+        assert_eq!(
+            simplify_polygon_mm(&non_collinear, 0.0).points,
+            non_collinear.points,
+            "a full-range right triangle has no collinear vertex"
+        );
+
+        // (0, 0) is the exact midpoint of the diagonal from (i64::MIN,
+        // i64::MIN) to (i64::MAX, i64::MAX), so only it is dropped.
+        let with_collinear = make_polygon(&[
+            (i64::MIN, i64::MIN),
+            (0, 0),
+            (i64::MAX, i64::MAX),
+            (i64::MIN, i64::MAX),
+        ]);
+        let expected = make_polygon(&[
+            (i64::MIN, i64::MIN),
+            (i64::MAX, i64::MAX),
+            (i64::MIN, i64::MAX),
+        ]);
+        assert_eq!(
+            simplify_polygon_mm(&with_collinear, 0.0).points,
+            expected.points,
+            "only the exact diagonal midpoint (0, 0) is collinear"
+        );
+    }
+
+    /// Packet 12 follow-up: `expolygons_simplify` must not square a negative
+    /// tolerance into a positive one, and must not collapse a ring to one
+    /// vertex on a `NaN` or infinite tolerance.
+    #[test]
+    fn expolygons_simplify_non_positive_or_non_finite_tolerance_is_the_collinear_drop() {
+        let ring = bump_ring();
+        let expected = ring.points.clone();
+        let exp = ExPolygon {
+            contour: ring,
+            holes: vec![],
+        };
+        for tolerance in [-500.0, 0.0, f64::NAN, f64::NEG_INFINITY, f64::INFINITY] {
+            let out = expolygons_simplify(&[exp.clone()], tolerance);
+            assert_eq!(
+                out[0].contour.points, expected,
+                "tolerance {tolerance:?} must take the exact collinear drop (no vertex of this ring is collinear)"
+            );
+        }
+        // Positive tolerances still run RDP: the 200-unit bump survives 0.1
+        // units and is retired at 500 units.
+        assert_eq!(
+            expolygons_simplify(&[exp.clone()], 0.1)[0].contour.points,
+            expected
+        );
+        let smoothed = expolygons_simplify(&[exp], 500.0);
+        assert_eq!(
+            smoothed[0].contour.points,
+            make_polygon(&[(0, 0), (100_000, 0), (100_000, 100_000), (0, 100_000)]).points
+        );
     }
 
     #[test]

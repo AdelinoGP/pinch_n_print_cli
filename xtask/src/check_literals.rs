@@ -720,6 +720,29 @@ fn production() -> Watched {
         assert_eq!(violations[1].type_name, "Watched");
     }
 
+    /// MR-004: `#[cfg(test)]` on an associated item inside an ungated `impl`
+    /// is handled by `LiteralVisitor::visit_impl_item`, not `visit_item`.
+    /// Falsifies the impl-item gate: the test-gated assoc fn's literal is
+    /// flagged, while the ungated production assoc fn in the same impl is not.
+    #[test]
+    fn scan_flags_cfg_test_assoc_fn_inside_ungated_impl() {
+        let source = r#"impl Watched {
+    #[cfg(test)]
+    fn make() -> Self {
+        Self { a: 1, b: 2 }
+    }
+    fn production() -> Self {
+        Self { a: 1, b: 2 }
+    }
+}
+"#;
+        let violations = scan_source("fixture.rs", source, ScanMode::CfgTestOnly, &watched())
+            .expect("fixture parses");
+        assert_eq!(violations.len(), 1, "expected one violation");
+        assert_eq!(violations[0].line, 4);
+        assert_eq!(violations[0].type_name, "Watched");
+    }
+
     #[test]
     fn scan_treats_cfg_all_test_as_test_scope_and_any_or_not_test_as_production() {
         let source = r#"#[cfg(all(test, feature = "host-algos"))]

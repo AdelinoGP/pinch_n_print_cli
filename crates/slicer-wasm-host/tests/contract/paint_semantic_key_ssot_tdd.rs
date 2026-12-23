@@ -343,3 +343,78 @@ fn get_regions_resolves_the_registry_key_without_leaking() {
     .unwrap();
     assert!(regions.is_empty());
 }
+
+#[test]
+fn get_regions_rejects_custom_builtin_key_collision() {
+    use slicer_wasm_host::host::layer::slicer::ir_handles::ir_handles::HostPaintRegionLayerView;
+    use slicer_wasm_host::host::PaintSemantic as WitPaintSemantic;
+    use slicer_wasm_host::host::PaintValue as WitPaintValue;
+    use slicer_wasm_host::host::{
+        HostExecutionContextBuilder, PaintRegionLayerData, SemanticRegion,
+    };
+    use std::collections::HashMap;
+    use wasmtime::component::Resource;
+
+    fn own<T>(rep: u32) -> Resource<T> {
+        Resource::new_own(rep)
+    }
+
+    let mut ctx = HostExecutionContextBuilder::new("paint-key-collision-probe", 0.0, 0.2).build();
+    let region = |object_id: &str| SemanticRegion {
+        object_id: object_id.to_string(),
+        polygons: vec![],
+        value: WitPaintValue::Flag(true),
+    };
+    let data = PaintRegionLayerData {
+        regions_by_semantic: HashMap::from([(
+            "support_enforcer".to_string(),
+            vec![region("enforcer-region")],
+        )]),
+        ..Default::default()
+    };
+    let rep = ctx.push_paint_region_layer_view(data).unwrap().rep();
+
+    for key in [
+        "material",
+        "fuzzy_skin",
+        "support_enforcer",
+        "support_blocker",
+    ] {
+        let error = HostPaintRegionLayerView::get_regions(
+            &mut ctx,
+            own(rep),
+            WitPaintSemantic::Custom(key.to_owned()),
+        )
+        .expect_err("a Custom name colliding with a built-in registry key must be rejected");
+        let message = error.to_string();
+        assert!(
+            message.contains(key),
+            "the rejection for {key:?} must name the colliding key: {message}"
+        );
+        assert!(
+            message.contains("built-in"),
+            "the rejection for {key:?} must explain the built-in collision: {message}"
+        );
+    }
+
+    // A genuine community key still resolves verbatim and repeatedly (no
+    // per-lookup leak).
+    let community = PaintRegionLayerData {
+        regions_by_semantic: HashMap::from([(
+            "third_party_route".to_string(),
+            vec![region("route-region")],
+        )]),
+        ..Default::default()
+    };
+    let community_rep = ctx.push_paint_region_layer_view(community).unwrap().rep();
+    for _ in 0..64 {
+        let regions = HostPaintRegionLayerView::get_regions(
+            &mut ctx,
+            own(community_rep),
+            WitPaintSemantic::Custom("third_party_route".to_owned()),
+        )
+        .expect("a genuine non-builtin custom key must be accepted");
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0].object_id, "route-region");
+    }
+}

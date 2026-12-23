@@ -26,6 +26,7 @@ mod lightning_dispatch_per_region_keying_tdd;
 mod native_host_view_custom_paint_tdd;
 // Historical filename retained; coverage now exercises prepared region queries.
 mod lightning_infill_guest_calls_lightning_tree_segments_tdd;
+mod module_load_fallback_tdd;
 mod order_lock_marshal_round_trip_tdd;
 mod paint_semantic_key_ssot_tdd;
 mod perimeter_infill_per_origin_route_tdd;

@@ -1398,7 +1398,7 @@ pair is the real signature set on `PostpassStageRunner`
 (`crates/slicer-wasm-host/src/traits.rs`): `run_gcode_postprocess` mutates the
 command vec in place and `run_text_postprocess` consumes and returns the G-code
 string. Both stay `&self` because the dispatcher's postpass capture state
-(call fuel, profile marks, batch calls) is `Mutex`-guarded — packet
+(call fuel, profile marks, batch calls, `postpass_runtime_reads`) is `Mutex`-guarded — packet
 `rust-audit-remediation_02` step 1 replaced the previous `RefCell` fields and
 removed the unsound `unsafe impl Sync` over them.
 

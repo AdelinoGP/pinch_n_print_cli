@@ -530,6 +530,65 @@ fn load_3mf_total_bytes_over_the_limit_is_rejected() {
     );
 }
 
+/// Packet 07 (BUG-05): the `Metadata/model_settings.config` sidecar's
+/// decompressed bytes count toward `max_3mf_total_bytes`. Fixture: a 512-byte
+/// main model, a 1000-byte sidecar, and an 800-byte sub-model against a
+/// 1024-byte member cap and a 2048-byte total cap. Every member fits the
+/// member cap, and main+sidecar (1512) and main+sub-model (1312) each fit the
+/// total cap alone, but main+sidecar+sub-model (2312) exceeds it.
+/// Red-first evidence: before the fix the sidecar's 1000 bytes were not
+/// subtracted from the remaining total, so the 800-byte sub-model loaded.
+#[test]
+fn load_3mf_sidecar_bytes_count_toward_the_total_limit() {
+    const SIDECAR: &str = concat!(
+        r#"<?xml version="1.0"?>"#,
+        r#"<config>"#,
+        r#"<object id="1">"#,
+        r#"<metadata key="extruder" value="1"/>"#,
+        r#"</object>"#,
+        r#"</config>"#,
+    );
+    let f = temp_3mf_file(&build_3mf_bytes(&[
+        ("3D/3dmodel.model", pad_xml_to_size(MINIMAL_MODEL_XML, 512)),
+        (
+            "Metadata/model_settings.config",
+            pad_xml_to_size(SIDECAR, 1000),
+        ),
+        (
+            "3D/Objects/a.model",
+            pad_xml_to_size(MINIMAL_MODEL_XML, 800),
+        ),
+    ]));
+    let options = ModelLoadOptions {
+        limits: ModelLoadLimits {
+            max_3mf_member_bytes: 1024,
+            max_3mf_total_bytes: 2048,
+        },
+    };
+    let err = load_model_with_options(f.path(), &options)
+        .expect_err("sidecar bytes must count toward the 3MF total byte cap");
+    let msg = err.to_string();
+    match &err {
+        ModelLoadError::ThreeMfMemberTooLarge {
+            member,
+            byte_len,
+            limit,
+        } => {
+            assert_eq!(member.as_str(), "3D/Objects/a.model");
+            assert_eq!(
+                *byte_len, 2312,
+                "byte_len is the projected running total including the sidecar"
+            );
+            assert_eq!(*limit, 2048);
+        }
+        other => panic!("expected ThreeMfMemberTooLarge, got {other:?}"),
+    }
+    assert!(
+        msg.contains("2312") && msg.contains("2048"),
+        "display must name the running total and the limit: {msg}"
+    );
+}
+
 /// AC-7 (packet 07 step 7): a 3MF `<triangle>` naming a vertex ordinal past
 /// its object's vertex table must fail the load as
 /// `Mesh(IndexOutOfRange)`, not load silently with a bomb index sitting in the

@@ -1382,7 +1382,9 @@ fn load_3mf(
         .map_err(|e| map_member_read_error(e, &model_path))?;
     remaining_total = remaining_total.saturating_sub(xml_bytes.len());
 
-    let sidecar = parse_3mf_sidecar_with_limits(&mut archive, limits, remaining_total);
+    let (sidecar, sidecar_bytes) =
+        parse_3mf_sidecar_with_limits(&mut archive, limits, remaining_total);
+    remaining_total = remaining_total.saturating_sub(sidecar_bytes);
 
     // Pre-read all sub-model files (referenced via <component p:path="...">)
     let mut sub_models: std::collections::HashMap<String, Vec<u8>> =
@@ -1508,7 +1510,8 @@ pub(crate) fn read_3mf_plate_metadata_with_limits(
 ) -> Option<std::collections::BTreeMap<String, String>> {
     let file = std::fs::File::open(path).ok()?;
     let mut archive = zip::ZipArchive::new(BufReader::new(file)).ok()?;
-    let sidecar = parse_3mf_sidecar_with_limits(&mut archive, limits, limits.max_3mf_total_bytes);
+    let (sidecar, _) =
+        parse_3mf_sidecar_with_limits(&mut archive, limits, limits.max_3mf_total_bytes);
     Some(sidecar.plate_metadata)
 }
 
@@ -2421,7 +2424,8 @@ impl MeshCollector {
 
         if self.seam_states.iter().any(|s| s == &Some(1)) {
             layers.push(PaintLayer {
-                semantic: PaintSemantic::Custom("seam_enforcer".into()),
+                semantic: PaintSemantic::custom("seam_enforcer")
+                    .expect("seam_enforcer is not a built-in paint semantic key"),
                 facet_values: self
                     .seam_states
                     .iter()
@@ -2439,7 +2443,8 @@ impl MeshCollector {
 
         if self.seam_states.iter().any(|s| s == &Some(2)) {
             layers.push(PaintLayer {
-                semantic: PaintSemantic::Custom("seam_blocker".into()),
+                semantic: PaintSemantic::custom("seam_blocker")
+                    .expect("seam_blocker is not a built-in paint semantic key"),
                 facet_values: self
                     .seam_states
                     .iter()
@@ -2832,11 +2837,13 @@ fn decode_facet_paint(
             let strokes =
                 decode_strokes_for_channel(hex, tri_verts, attrs.seam_byte_offset, |s| match s {
                     1 => Some((
-                        PaintSemantic::Custom("seam_enforcer".to_string()),
+                        PaintSemantic::custom("seam_enforcer")
+                            .expect("seam_enforcer is not a built-in paint semantic key"),
                         PaintValue::Flag(true),
                     )),
                     2 => Some((
-                        PaintSemantic::Custom("seam_blocker".to_string()),
+                        PaintSemantic::custom("seam_blocker")
+                            .expect("seam_blocker is not a built-in paint semantic key"),
                         PaintValue::Flag(true),
                     )),
                     _ => None,
@@ -4385,10 +4392,14 @@ mod tests {
 
         let tight = kilobyte_limits(1024);
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone())).unwrap();
-        let capped = crate::sidecar::parse_3mf_sidecar_with_limits(
+        let (capped, capped_bytes) = crate::sidecar::parse_3mf_sidecar_with_limits(
             &mut archive,
             &tight,
             tight.max_3mf_total_bytes,
+        );
+        assert_eq!(
+            capped_bytes, 0,
+            "an over-cap sidecar reads no bytes into the budget"
         );
         assert!(
             capped.objects.is_empty() && capped.plate_metadata.is_empty(),
@@ -4397,10 +4408,14 @@ mod tests {
 
         let loose = kilobyte_limits(4096);
         let mut archive_loose = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone())).unwrap();
-        let at_loose = crate::sidecar::parse_3mf_sidecar_with_limits(
+        let (at_loose, loose_bytes) = crate::sidecar::parse_3mf_sidecar_with_limits(
             &mut archive_loose,
             &loose,
             loose.max_3mf_total_bytes,
+        );
+        assert_eq!(
+            loose_bytes, 2048,
+            "a successful sidecar read reports its decompressed byte count"
         );
         let mut archive_default =
             zip::ZipArchive::new(std::io::Cursor::new(bytes.clone())).unwrap();

@@ -1990,6 +1990,40 @@ fn ac16_shared_insert_entity_at_targets_unique_recorded_row() {
     assert_eq!(ac16_ids(ac16_row(&layers, 0.4)), vec![9]);
 }
 
+/// Packet 11 (BUG-08): an entity inserted into a row shifted by a prior
+/// synthetic insert carries the row's resolved `global_layer_index` in its
+/// `region_key`, matching every pre-existing entity on that row.
+#[test]
+fn ac16_insert_entity_at_stamps_resolved_global_layer_index() {
+    let mut layers = ac16_gapped();
+    let mut builder = ac16_builder_with_first_insert();
+    builder
+        .insert_entity_at(
+            10,
+            0,
+            make_path(ExtrusionRole::InnerWall),
+            7,
+            make_region_key(),
+        )
+        .expect("record entity insert");
+
+    builder.apply_to(&mut layers).expect("gapped entity insert");
+
+    let target = ac16_row(&layers, 1.0);
+    assert_eq!(target.global_layer_index, 11);
+    let inserted = &target.ordered_entities[0];
+    assert_eq!(
+        inserted.region_key.global_layer_index, 11,
+        "inserted entity must carry its owning row's resolved global_layer_index"
+    );
+    for entity in &target.ordered_entities {
+        assert_eq!(
+            entity.region_key.global_layer_index, target.global_layer_index,
+            "every entity on the row must agree with its row identity"
+        );
+    }
+}
+
 #[test]
 fn ac16_gapped_set_entity_order_targets_original_row() {
     let mut layers = ac16_gapped();
@@ -2310,6 +2344,28 @@ fn ac16_overflow_insert_and_entity_ops_fail_closed() {
         }
     );
     assert_eq!(layers, expected);
+}
+
+/// Packet 11: a synthetic insert must not wrap an exhausted `u64` entity-id
+/// space; the rejection is typed and leaves every row untouched.
+#[test]
+fn insert_synthetic_layer_entity_id_overflow_fails_closed() {
+    let mut layers = vec![ac16_layer(0, 0.1, &[u64::MAX])];
+    let before = layers.clone();
+    let mut builder = FinalizationOutputBuilder::new();
+    ac16_record_insert(&mut builder, 0, 0.15);
+
+    let error = builder
+        .apply_to(&mut layers)
+        .expect_err("exhausted entity id space must reject, not wrap");
+
+    assert_eq!(
+        error,
+        FinalizationApplyError::SyntheticEntityIdOverflow {
+            entity_id: u64::MAX,
+        }
+    );
+    assert_eq!(layers, before, "rejection must be atomic");
 }
 
 #[test]

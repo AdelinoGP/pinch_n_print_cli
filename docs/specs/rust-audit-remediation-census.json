@@ -470,7 +470,7 @@
       "disposition": "DEFER",
       "packet": null,
       "gcode_parity_risk": false,
-      "overlap_or_note": "IN-PROGRESS orca-gap packet 60 owns the merge decision; H-DAG charter"
+      "overlap_or_note": "RESOLVED by orca-gap packet 60 (0a5641b0): validation.rs::topological_sort removed; validate_cycles delegates to topology::topological_sort; H-DAG charter"
     },
     {
       "id": "INC-04",

@@ -606,6 +606,52 @@ pub fn deterministic_witnesses(limits: BvhLimits) {
     };
     run_witness("NaN vertex", &nan_vertex, limits);
 
+    // Large-coordinate grazing ray: a 100 mm triangle based at x = 100 mm
+    // plus eight unit triangles at the origin so the tree branches. The ray
+    // at x = 99.99995 is 5e-5 mm outside the big triangle's AABB but inside
+    // its RAY_EPSILON barycentric slack (1e-4 mm), and the second ray carries
+    // a subnormal direction component. Both must match the reference, and the
+    // closest-point probe compares a non-empty result at >= 100 mm.
+    let mut large_vertices = vec![
+        point(100.0, 0.0, 0.0),
+        point(200.0, 0.0, 0.0),
+        point(100.0, 100.0, 0.0),
+    ];
+    let mut large_indices = vec![0, 1, 2];
+    for k in 0..8u32 {
+        let base = large_vertices.len() as u32;
+        large_vertices.push(point(k as f32, 0.0, 10.0));
+        large_vertices.push(point(k as f32 + 1.0, 0.0, 10.0));
+        large_vertices.push(point(k as f32, 1.0, 10.0));
+        large_indices.extend_from_slice(&[base, base + 1, base + 2]);
+    }
+    let large = BvhCase {
+        mesh: IndexedTriangleSet {
+            vertices: large_vertices,
+            indices: large_indices,
+        },
+        rays: vec![
+            (point(99.99995, 50.0, -1.0), point(0.0, 0.0, 1.0)),
+            (point(100.0, 50.0, -1.0), point(1e-40_f32, 0.0, 1.0)),
+        ],
+        probes: vec![point(150.0, 50.0, -1.0)],
+        surviving: 9,
+        expected_bounds: Some(BoundingBox3 {
+            min: point(0.0, 0.0, 0.0),
+            max: point(200.0, 100.0, 10.0),
+        }),
+    };
+    let stats = run_witness("large-coordinate grazing", &large, limits);
+    assert!(
+        stats.hit_rays.get() >= 2,
+        "H-MESH-BVH: the large-coordinate witness must compare hitting rays, got {stats:?}"
+    );
+    assert_eq!(
+        stats.hit_probes.get(),
+        2,
+        "H-MESH-BVH: the large-coordinate witness must compare closest points, got {stats:?}"
+    );
+
     // Non-finite query: both paths short-circuit through the shared guard.
     let non_finite = BvhCase {
         mesh: unit_cube_mesh(),

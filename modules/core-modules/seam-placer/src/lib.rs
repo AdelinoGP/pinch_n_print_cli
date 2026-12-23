@@ -888,24 +888,20 @@ impl LayerModule for SeamPlacer {
                         // bare-widths loop must not mask the missing-plan code 6).
                         if parallel_array_mismatch_error.is_none() {
                             let points = loop_.path.points.len();
-                            let mismatch = if loop_.width_profile.widths.len() != points {
-                                Some(slicer_ir::ParallelVecLengthMismatch {
-                                    left: loop_.width_profile.widths.len(),
-                                    right: points,
-                                })
-                            } else if loop_.feature_flags.len() != points {
-                                Some(slicer_ir::ParallelVecLengthMismatch {
-                                    left: loop_.feature_flags.len(),
-                                    right: points,
-                                })
+                            let widths = loop_.width_profile.widths.len();
+                            let flags = loop_.feature_flags.len();
+                            let mismatch = if widths != points {
+                                Some(("width_profile.widths", widths, points))
+                            } else if flags != points {
+                                Some(("feature_flags", flags, points))
                             } else {
                                 None
                             };
-                            if let Some(mismatch) = mismatch {
+                            if let Some((array, array_len, points_len)) = mismatch {
                                 parallel_array_mismatch_error = Some(ModuleError::non_fatal(
                                     8,
                                     format!(
-                                        "wall loop {wall_index} has mismatched parallel arrays: {mismatch}"
+                                        "wall loop {wall_index} has mismatched parallel arrays: {array} length {array_len} does not match path.points length {points_len}"
                                     ),
                                 ));
                             }

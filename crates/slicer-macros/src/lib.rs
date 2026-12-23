@@ -440,66 +440,68 @@ fn generate_slicer_module_impl(
 
     let mut native_compile_error_tokens = quote! {};
     let mut native_entry_tokens = if stage_id_literal.starts_with("Layer::") {
-        let body = match native_layer_entry_body(self_ty, stage_method_literal) {
-            Some(body) => body,
+        match native_layer_entry_body(self_ty, stage_method_literal) {
+            Some(body) => {
+                // Prepared native sidecars also call the ordinary entry in lib-test
+                // builds. Preserve the historical test exclusion for plain modules.
+                let native_layer_cfg = if preparation {
+                    quote! { #[cfg(not(target_arch = "wasm32"))] }
+                } else {
+                    quote! { #[cfg(all(not(target_arch = "wasm32"), not(test)))] }
+                };
+                quote! {
+                    #native_layer_cfg
+                    #[doc(hidden)]
+                    pub fn __slicer_native_entry() -> ::slicer_sdk::native::NativeStageEntry {
+                        ::slicer_sdk::native::NativeStageEntry::Layer(Self::__slicer_native_layer_entry)
+                    }
+
+                    #native_layer_cfg
+                    fn __slicer_native_layer_entry(
+                        req: &::slicer_sdk::native::NativeLayerRequest,
+                    ) -> ::std::result::Result<::slicer_sdk::native::NativeLayerResponse, ::slicer_sdk::error::ModuleError> {
+                        #body
+                    }
+                }
+            }
             None => {
                 let message = format!("slicer_module: no native Layer entry for stage `{stage_id_literal}` method `{stage_method_literal}`");
                 // Detection-only inherent impls have no guest native entry;
-                // preserve their legacy stage-marker expansion. Real trait
-                // impls still fail at expansion as AC-9 requires.
+                // preserve their legacy stage-marker expansion but never emit
+                // an empty, ill-typed entry function. Real trait impls still
+                // fail at expansion as AC-9 requires.
                 if trait_ident.is_some() {
                     native_compile_error_tokens = quote! { compile_error!(#message); };
                 }
                 quote! {}
-            }
-        };
-        // Prepared native sidecars also call the ordinary entry in lib-test
-        // builds. Preserve the historical test exclusion for plain modules.
-        let native_layer_cfg = if preparation {
-            quote! { #[cfg(not(target_arch = "wasm32"))] }
-        } else {
-            quote! { #[cfg(all(not(target_arch = "wasm32"), not(test)))] }
-        };
-        quote! {
-            #native_layer_cfg
-            #[doc(hidden)]
-            pub fn __slicer_native_entry() -> ::slicer_sdk::native::NativeStageEntry {
-                ::slicer_sdk::native::NativeStageEntry::Layer(Self::__slicer_native_layer_entry)
-            }
-
-            #native_layer_cfg
-            fn __slicer_native_layer_entry(
-                req: &::slicer_sdk::native::NativeLayerRequest,
-            ) -> ::std::result::Result<::slicer_sdk::native::NativeLayerResponse, ::slicer_sdk::error::ModuleError> {
-                #body
             }
         }
     } else if stage_id_literal.starts_with("PrePass::") {
-        let body = match native_prepass_entry_body(self_ty, stage_method_literal) {
-            Some(body) => body,
+        match native_prepass_entry_body(self_ty, stage_method_literal) {
+            Some(body) => quote! {
+                #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+                #[doc(hidden)]
+                pub fn __slicer_native_entry() -> ::slicer_sdk::native::NativeStageEntry {
+                    ::slicer_sdk::native::NativeStageEntry::Prepass(Self::__slicer_native_prepass_entry)
+                }
+                #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+                fn __slicer_native_prepass_entry(
+                    req: &::slicer_sdk::native::NativePrepassRequest,
+                    _layer_planning_objects: ::std::option::Option<&[::slicer_sdk::traits::LayerPlanningObject]>,
+                ) -> ::std::result::Result<::slicer_sdk::native::NativePrepassResponse, ::slicer_sdk::error::ModuleError> {
+                    #body
+                }
+            },
             None => {
                 let message = format!("slicer_module: no native PrePass entry for stage `{stage_id_literal}` method `{stage_method_literal}`");
                 // Detection-only inherent impls have no guest native entry;
-                // preserve their legacy stage-marker expansion. Real trait
-                // impls still fail at expansion as AC-9 requires.
+                // preserve their legacy stage-marker expansion but never emit
+                // an empty, ill-typed entry function. Real trait impls still
+                // fail at expansion as AC-9 requires.
                 if trait_ident.is_some() {
                     native_compile_error_tokens = quote! { compile_error!(#message); };
                 }
                 quote! {}
-            }
-        };
-        quote! {
-            #[cfg(all(not(target_arch = "wasm32"), not(test)))]
-            #[doc(hidden)]
-            pub fn __slicer_native_entry() -> ::slicer_sdk::native::NativeStageEntry {
-                ::slicer_sdk::native::NativeStageEntry::Prepass(Self::__slicer_native_prepass_entry)
-            }
-            #[cfg(all(not(target_arch = "wasm32"), not(test)))]
-            fn __slicer_native_prepass_entry(
-                req: &::slicer_sdk::native::NativePrepassRequest,
-                _layer_planning_objects: ::std::option::Option<&[::slicer_sdk::traits::LayerPlanningObject]>,
-            ) -> ::std::result::Result<::slicer_sdk::native::NativePrepassResponse, ::slicer_sdk::error::ModuleError> {
-                #body
             }
         }
     } else if stage_id_literal.starts_with("PostPass::")
@@ -5698,6 +5700,28 @@ mod module_test_expansion_tests {
             .attrs
             .iter()
             .any(|attr| attr.path().is_ident("should_panic")));
+    }
+}
+
+#[cfg(test)]
+mod inherent_host_only_stage_entry_tests {
+    use super::*;
+
+    #[test]
+    fn inherent_host_only_stage_suppresses_ill_typed_native_entry() {
+        let item: ItemImpl = syn::parse_quote! {
+            impl Probe {
+                fn run_paint_segmentation(&self) {}
+            }
+        };
+        let expanded = expand_slicer_module(TokenStream2::new(), quote! { #item });
+        let rendered = expanded.to_string();
+        assert!(
+            !rendered.contains("__slicer_native_entry"),
+            "an inherent host-only stage must not emit a native entry: {rendered}"
+        );
+        syn::parse2::<syn::File>(expanded)
+            .unwrap_or_else(|error| panic!("unparsable expansion: {error}: {rendered}"));
     }
 }
 

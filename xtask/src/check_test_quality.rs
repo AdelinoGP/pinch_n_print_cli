@@ -335,7 +335,7 @@ impl TestVisitor<'_> {
                 self.push(
                     line,
                     "R3",
-                    "silent fixture skip (if-arm ending in bare `return`, or log then `continue`)"
+                    "silent fixture skip (if-arm or `let ... else` diverge block ending in bare `return`, or log then `continue`)"
                         .to_owned(),
                 );
             }
@@ -1031,6 +1031,36 @@ fn t() {
 }
 "#;
         assert_eq!(r3_lines(logged_continue), vec![4]);
+    }
+
+    /// MR-007: the R3 detail must name both guard forms, because the same
+    /// finding is emitted for an `if` arm and a `let ... else` diverge block.
+    #[test]
+    fn r3_detail_names_both_if_arm_and_let_else() {
+        let src = r#"#[test]
+fn t() {
+    if !path.exists() { return; }
+    let Some(fixture) = load_fixture() else { return; };
+    assert_eq!(run(&fixture), 1);
+}
+"#;
+        let violations = scan_source("fixture.rs", src).expect("scan fixture parses");
+        let details: Vec<&str> = violations
+            .iter()
+            .filter(|v| v.rule == "R3")
+            .map(|v| v.detail.as_str())
+            .collect();
+        assert_eq!(
+            details.len(),
+            2,
+            "both guards must be R3 findings: {violations:?}"
+        );
+        for detail in details {
+            assert!(
+                detail.contains("if-arm") && detail.contains("`let ... else`"),
+                "R3 detail must name both guard forms, got: {detail}"
+            );
+        }
     }
 
     #[test]
