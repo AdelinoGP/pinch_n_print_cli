@@ -71,7 +71,7 @@ fn arachne_parity_wall_region_order_odd_after_enclosing() {
 
     let unordered_params = ArachneParams {
         wall_sequence: slicer_core::perimeter_utils::WallSequence::InnerOuter,
-        ..params.clone()
+        ..params
     };
     let baseline = run_arachne_pipeline(
         &fixtures::ex_polygons_concentric_islands_mm(),
