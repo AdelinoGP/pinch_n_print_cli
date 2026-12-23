@@ -1467,7 +1467,7 @@
       "source": "M1",
       "verdict": "CONFIRMED",
       "location": "crates/slicer-core/src/flow.rs::bridge_flow_factor; modules/core-modules/gyroid-infill/src/lib.rs, rectilinear-infill/src/lib.rs, wave-overhangs/src/lib.rs bridge-flow derivations",
-      "summary": "triplicated thread-base/emitted-bead derivation in gyroid-infill, rectilinear-infill, and wave-overhangs; packet 05 FWD-05 origin (ASSIGNED, NOT CLOSED)",
+      "summary": "triplicated thread-base/emitted-bead derivation in gyroid-infill, rectilinear-infill, and wave-overhangs; packet 05 FWD-05 origin (CLOSED BY PACKET 17)",
       "disposition": "FIX",
       "packet": 17,
       "gcode_parity_risk": false,

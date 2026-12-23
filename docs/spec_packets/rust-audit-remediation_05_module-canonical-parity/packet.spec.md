@@ -136,7 +136,8 @@ allowlist; no step mixes the grid fold with nozzle work or combines module units
   no oracle or bound is weakened to accommodate them.
 - Out: correlating the three infill modules' `bridging_flow` call shape behind a shared
   helper and changing `RoleWidthContext` / `resolve_role_width` signatures. Packet 17
-  (`helper-dedup`) owns that work. Its FWD is **ASSIGNED to packet 17, not CLOSED**;
+  (`helper-dedup`) owns that work. Its FWD was assigned to packet 17 in this packet;
+  Stage-2 closure is recorded in Open questions;
   this packet only removes the literal nozzle inputs and makes gyroid's existing call
   agree with the other two.
 
@@ -855,11 +856,15 @@ function names below — they are stable across revisions.
 - `[IN SCOPE—MX-025]` Canonical's other two `SupportGridParams` inputs are fixed by the
   expanded grid-fold step with fresh baselines. The former option to leave them for a
   follow-up or file a deviation is superseded; `DEV-166` changes measurements only.
-- `[FWD—ASSIGNED TO PACKET 17, NOT CLOSED]` A cross-module consistency test asserting
-  that `rectilinear-infill`, `wave-overhangs`, and `gyroid-infill` all pass the same four
-  arguments to `bridging_flow` remains packet 17's helper-dedup work. A source-grep
-  assertion is not accepted as a substitute (`docs/22_test_quality.md` §2.5). Packet 05
-  does not change `RoleWidthContext` or `resolve_role_width` signatures.
+- `[FWD—CLOSED BY PACKET 17]` Cross-module consistency is implemented by
+  `slicer_core::flow::BridgeFlowRequest` and `bridge_flow_factor` on packet 17
+  merge `4a56c383b56599ae882e06315a3576e22eeeac3d`. Gyroid, rectilinear, and wave use the shared wrapper;
+  classic/arachne keep their deliberately distinct direct perimeter calls.
+  Behavioral evidence, not a source-grep substitute
+  (`docs/22_test_quality.md` §2.5), includes the 72-case/3-anchor `flow_tdd`
+  matrix, module suites, and direct-call probes. Packet 05 did not change
+  `RoleWidthContext` or `resolve_role_width` signatures, and packet 17 kept them
+  unchanged.
 - `[IN SCOPE—MX-022/MX-023/MX-024]` The literal 0.4 nozzle inputs in gyroid,
   rectilinear, and lightning are removed by this packet. Only the wider width-context
   model and helper dedup remain assigned to packet 17.
@@ -879,9 +884,10 @@ function names below — they are stable across revisions.
 The original ten-step WIP recorded its property-lane deviations below. Expanded
 remediation supersedes the earlier scope statement: MX-025 brings both grid inputs into
 this packet and updates `DEV-166` measurements only; no new `docs/DEVIATION_LOG.md` row
-is filed, and `test-properties.toml` is unchanged. The bridging FWD remains ASSIGNED to
-packet 17, not CLOSED. The implementation sub-agent does not pin the final ledger; the
-parent does that after independent review.
+is filed, and `test-properties.toml` is unchanged. The bridging FWD was assigned to
+packet 17 until the green landing; Stage-2 closure is recorded in Open questions.
+The implementation sub-agent does not pin the final ledger; the parent does that after
+independent review.
 
 - Steps 2, 5 and 8 — property-lane invocation (packet defect in the plan's verify
   commands): the literal
