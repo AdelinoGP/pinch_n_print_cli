@@ -124,24 +124,7 @@ fn expolygons_from_rings(rings: &Polygons) -> Vec<ExPolygon> {
 }
 
 fn point_in_ring(point: Point2, ring: &[Point2]) -> bool {
-    if ring.len() < 3 {
-        return false;
-    }
-    let mut inside = false;
-    for (start, end) in ring
-        .iter()
-        .zip(ring.iter().cycle().skip(1))
-        .take(ring.len())
-    {
-        if (start.y > point.y) != (end.y > point.y) {
-            let intersection_x = start.x as f64
-                + (point.y - start.y) as f64 * (end.x - start.x) as f64 / (end.y - start.y) as f64;
-            if (point.x as f64) < intersection_x {
-                inside = !inside;
-            }
-        }
-    }
-    inside
+    slicer_ir::polygon_predicate::point_in_ring_units_f64_forward(ring, point.x, point.y)
 }
 
 /// Cross-layer Lightning tree generator for one object's ordered layer outlines.

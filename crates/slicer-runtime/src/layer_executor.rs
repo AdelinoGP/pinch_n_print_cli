@@ -25,7 +25,6 @@ use slicer_wasm_host::{
 
 use crate::instrumentation::{NoopInstrumentation, PipelineInstrumentation};
 use crate::progress_events::ProgressEvent;
-use crate::slice_postprocess::SlicePostProcessPaintAnnotationError;
 use crate::{
     Blackboard, BlackboardError, CompiledStage, ExecutionPlan, LayerArena, ModuleAccessAudit,
     STAGE_ORDER,
@@ -90,15 +89,6 @@ pub enum LayerExecutionError {
         /// Underlying layer-slice failure.
         source: LayerSliceError,
     },
-    /// The host-built-in paint-annotation step failed with a structured
-    /// fatal error (missing paint region data, stale segment_annotations
-    /// cardinality, or a deterministic custom-semantic conflict).
-    PaintAnnotation {
-        /// Layer that failed.
-        layer_index: u32,
-        /// Underlying paint-annotation failure.
-        source: SlicePostProcessPaintAnnotationError,
-    },
     /// An anchored entity contains a path point outside its declared Z contract.
     AnchoredGeometry {
         /// Entity whose committed path failed validation.
@@ -134,10 +124,6 @@ impl fmt::Display for LayerExecutionError {
             Self::LayerSlice { layer_index, source } => write!(
                 f,
                 "built-in Layer::Slice failed at layer {layer_index}: {source}"
-            ),
-            Self::PaintAnnotation { layer_index, source } => write!(
-                f,
-                "built-in paint-annotation failed at layer {layer_index}: {source:?}"
             ),
             Self::AnchoredGeometry { local_id, message } => {
                 write!(f, "anchored entity {local_id} geometry validation failed: {message}")
@@ -1440,8 +1426,7 @@ fn hydrate_slice_arena(
             module_id: "host:slice".to_string(),
             message: "blackboard slice_ir empty when Tier 2 started".to_string(),
         })?;
-    let mut slice = slice_vec
-        .get(layer.index as usize)
+    let mut slice = slicer_ir::layer_index::find_slice(slice_vec, layer.index)
         .cloned()
         .ok_or_else(|| LayerExecutionError::FatalLayer {
             layer_index: layer.index,
@@ -2470,27 +2455,101 @@ fn run_paint_annotation(
     Ok(())
 }
 
-/// Thin identity-preserving drain from committed arena IR into `PrintEntity`s.
+/// Paint-derived dominant tool for one wall loop: the
+/// `WallFeatureFlags::tool_index` with the most occurrences across the loop's
+/// flags.
 ///
-/// Ordering is deterministic and documented: for each `PerimeterRegion` in
-/// committed order, emit one `PrintEntity` per wall loop (ordered by the
-/// region's own `walls` slice, whose order is guest-preserved); then for each
-/// `InfillRegion` in committed order, emit sparse / solid / ironing paths in
-/// that order, then internal-bridge paths; finally emit `SupportIR` paths (support / interface / raft /
-/// ironing). `region_key` carries `(global_layer_index, object_id, region_id, variant_chain)`
-/// for perimeter and infill entities. `SupportIR` entries are attributed with
-/// their own `(object_id, region_id)`, so support `PrintEntity`s carry the
-/// owning identity from the `SupportEntry` rather than inventing synthetic
-/// identity. `topo_order` is the entity's 0-based position in the emitted
-/// sequence.
+/// The result is a function of the input multiset alone: most occurrences
+/// wins, equal counts resolve to the lowest tool index, and `None` when no
+/// flag carries a tool. The lowest-key tie-break follows the in-tree
+/// precedents `dominant_paint_state` (`crates/slicer-model-io/src/loader.rs`)
+/// and ADR-0061 (`docs/adr/0061-deterministic-bridge-orientation-tie-break.md`)
+/// and matches the `DEFAULT_TOOL = 0` base extrusion this value sits beside.
 fn dominant_tool_index(flags: &[WallFeatureFlags]) -> Option<u64> {
-    let mut counts: HashMap<u64, usize> = HashMap::new();
+    let mut counts: std::collections::BTreeMap<u64, usize> = std::collections::BTreeMap::new();
     for f in flags {
         if let Some(ti) = f.tool_index {
             *counts.entry(ti as u64).or_default() += 1;
         }
     }
-    counts.iter().max_by_key(|(_, c)| **c).map(|(ti, _)| *ti)
+    counts
+        .into_iter()
+        .max_by_key(|&(tool, count)| (count, std::cmp::Reverse(tool)))
+        .map(|(tool, _)| tool)
+}
+
+#[cfg(test)]
+mod dominant_tool_index_tests {
+    use super::dominant_tool_index;
+    use slicer_ir::WallFeatureFlags;
+
+    fn flags(tool_index: Option<u32>) -> WallFeatureFlags {
+        WallFeatureFlags {
+            tool_index,
+            ..Default::default()
+        }
+    }
+
+    /// AC-3: the most frequent `tool_index` wins, equal counts resolve to the
+    /// lowest tool index, and `None` when no flag carries a tool.
+    #[test]
+    fn dominant_tool_index_resolves_ties_to_the_lowest_tool_index() {
+        assert_eq!(
+            dominant_tool_index(&[flags(Some(2)), flags(Some(1))]),
+            Some(1),
+            "[Some(2), Some(1)] is a 1-1 tie and must resolve to the lowest tool index"
+        );
+        assert_eq!(
+            dominant_tool_index(&[flags(Some(1)), flags(Some(2)), flags(Some(2))]),
+            Some(2),
+            "[Some(1), Some(2), Some(2)] has a strict maximum at tool 2"
+        );
+        assert_eq!(
+            dominant_tool_index(&[flags(Some(3)), flags(None), flags(Some(3)), flags(Some(1)),]),
+            Some(3),
+            "[Some(3), None, Some(3), Some(1)] has a strict maximum at tool 3"
+        );
+        assert_eq!(
+            dominant_tool_index(&[flags(None), flags(None)]),
+            None,
+            "[None, None] carries no tool index"
+        );
+    }
+
+    /// 64 rotations of one tied multiset must all return a single distinct
+    /// result: the answer is a function of the multiset, not the order the
+    /// flags happen to arrive in.
+    #[test]
+    fn dominant_tool_index_is_permutation_invariant_across_shuffles() {
+        let multiset = [
+            flags(Some(2)),
+            flags(Some(1)),
+            flags(Some(2)),
+            flags(Some(1)),
+            flags(None),
+        ];
+        let results: std::collections::HashSet<Option<u64>> = (0..64)
+            .map(|rotation| {
+                let rotated: Vec<WallFeatureFlags> = multiset
+                    .iter()
+                    .cycle()
+                    .skip(rotation % multiset.len())
+                    .take(multiset.len())
+                    .cloned()
+                    .collect();
+                dominant_tool_index(&rotated)
+            })
+            .collect();
+        assert_eq!(
+            results.len(),
+            1,
+            "64 rotations of one multiset must return a single distinct result, got {results:?}"
+        );
+        assert!(
+            results.contains(&Some(1)),
+            "the tied multiset [2, 1, 2, 1, None] must resolve to the lowest tool index, got {results:?}"
+        );
+    }
 }
 
 /// Map an extrusion role to the configured feature-filament selector, if any.
@@ -2523,6 +2582,20 @@ fn feature_tool_for_role(
     tool.map(u64::from)
 }
 
+/// Thin identity-preserving drain from committed arena IR into `PrintEntity`s.
+///
+/// Ordering is deterministic and documented: for each `PerimeterRegion` in
+/// committed order, emit one `PrintEntity` per wall loop (ordered by the
+/// region's own `walls` slice, whose order is guest-preserved); then for each
+/// `InfillRegion` in committed order, emit sparse / solid / ironing paths in
+/// that order, then internal-bridge paths; finally emit `SupportIR` paths (support / interface / raft /
+/// ironing). `region_key` carries `(global_layer_index, object_id, region_id, variant_chain)`
+/// for perimeter and infill entities. `SupportIR` entries are attributed with
+/// their own `(object_id, region_id)`, so support `PrintEntity`s carry the
+/// owning identity from the `SupportEntry` rather than inventing synthetic
+/// identity. `topo_order` is the entity's 0-based position in the emitted
+/// sequence.
+///
 /// Assemble ordered entities and their support-attribution side table.
 ///
 /// The side table is keyed by the stable `PrintEntity.entity_id`, so a path
@@ -4895,3 +4968,16 @@ mod tests {
         );
     }
 }
+
+/// The registry-backed property for the paint-derived dominant-tool rule
+/// (`H-RUNTIME-TOOL-DOMINANCE`), including its tie and mutation controls; see
+/// `layer_executor/property_tests.rs`.
+///
+/// The attributes are stacked rather than combined into
+/// `#[cfg(all(test, feature = "property_testing"))]`: `xtask`'s literal scanner
+/// recognizes an exact `#[cfg(test)]` ident and treats the module as test-only
+/// code, so the stacked form keeps these fixtures visible to both the
+/// struct-literal and test-quality scanners.
+#[cfg(test)]
+#[cfg(feature = "property_testing")]
+mod property_tests;

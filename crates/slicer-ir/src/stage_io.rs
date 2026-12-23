@@ -282,6 +282,24 @@ pub enum BlackboardPrepassSlot {
     SupportAnalysis,
 }
 
+impl BlackboardPrepassSlot {
+    /// Every prepass slot, in the enum's documented order.
+    ///
+    /// This is the roster the blackboard write-legality table is total over: a
+    /// new slot variant must be added here, which forces its write legality to
+    /// be considered instead of silently inherited.
+    pub const ALL: [Self; 8] = [
+        Self::SurfaceClassification,
+        Self::LayerPlan,
+        Self::SeamPlan,
+        Self::SupportPlan,
+        Self::RegionMap,
+        Self::SliceIR,
+        Self::SupportGeometry,
+        Self::SupportAnalysis,
+    ];
+}
+
 impl fmt::Display for BlackboardPrepassSlot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = match self {
@@ -355,6 +373,14 @@ pub enum BlackboardError {
     },
     /// Layer outputs were already drained once.
     LayerOutputsAlreadyDrained,
+    /// A `replace_*` refinement was attempted after the first per-layer write.
+    /// A `replace_*` refinement is legal only before the first per-layer
+    /// (Tier 2) write; afterwards the committed prepass products are being
+    /// consumed and can no longer be swapped.
+    ReplaceAfterTier2Write {
+        /// The prepass slot the refused refinement targeted.
+        slot: BlackboardPrepassSlot,
+    },
 }
 
 impl fmt::Display for BlackboardError {
@@ -399,6 +425,9 @@ impl fmt::Display for BlackboardError {
             ),
             Self::LayerOutputsAlreadyDrained => {
                 write!(f, "layer outputs have already been drained")
+            }
+            Self::ReplaceAfterTier2Write { slot } => {
+                write!(f, "cannot replace {slot} after the first per-layer write")
             }
         }
     }

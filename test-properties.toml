@@ -502,7 +502,7 @@ production_path = "crates/slicer-ir/src/slice_ir.rs"
 features = ["slicer-ir/property_testing"]
 requires_host_algos = false
 requires_scad = false
-generator_version = 1
+generator_version = 2
 charter = "docs/testing/properties.md#h-config-intern"
 
 [property.routine]
@@ -516,7 +516,7 @@ max_shrink_time_ms = 0
 rng_algorithm = "chacha"
 isolation = "in_process"
 timeout_ms = 0
-bounds = { max_configs = 4, max_list_len = 4, max_list_depth = 2, max_text_bytes = 16, max_abs_config_value = 4096 }
+bounds = { max_configs = 4, max_list_len = 4, max_list_depth = 2, max_text_bytes = 16, max_abs_config_value = 4096, max_declared_mutations = 8 }
 
 [property.extended]
 cases = 1024
@@ -529,7 +529,7 @@ max_shrink_time_ms = 0
 rng_algorithm = "chacha"
 isolation = "in_process"
 timeout_ms = 0
-bounds = { max_configs = 8, max_list_len = 8, max_list_depth = 3, max_text_bytes = 32, max_abs_config_value = 16384 }
+bounds = { max_configs = 8, max_list_len = 8, max_list_depth = 3, max_text_bytes = 32, max_abs_config_value = 16384, max_declared_mutations = 16 }
 
 [[property]]
 id = "H-CHAINS"
@@ -857,6 +857,46 @@ isolation = "in_process"
 timeout_ms = 0
 bounds = { max_regions = 4, max_abs_units = 4096, max_cells = 2048 }
 
+[[property]]
+id = "H-RUNTIME-TOOL-DOMINANCE"
+package = "slicer-runtime"
+target_kind = "lib"
+target_name = "slicer_runtime"
+test_name = "layer_executor::property_tests::proptest_dominant_tool_index_is_permutation_invariant"
+production_symbol = "slicer_runtime::layer_executor::dominant_tool_index"
+production_path = "crates/slicer-runtime/src/layer_executor.rs"
+features = ["slicer-runtime/property_testing"]
+requires_host_algos = true
+requires_scad = false
+generator_version = 1
+charter = "docs/testing/properties.md#h-runtime-tool-dominance"
+
+[property.routine]
+cases = 64
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 32
+max_shrink_iters = 64
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_flags = 8, max_tools = 4 }
+
+[property.extended]
+cases = 512
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 128
+max_shrink_iters = 128
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_flags = 32, max_tools = 8 }
+
 # Packet `proptest-openrscad_09_pbt-geometry`. Direct geometry and mesh owners.
 # Bounds are the measured Windows profiles in
 # docs/testing/proptest-geometry-evidence.md; every bound is read before any
@@ -1022,6 +1062,46 @@ timeout_ms = 0
 bounds = { max_abs_units = 200000, max_side_units = 80000, max_clip_units = 8000 }
 
 [[property]]
+id = "H-MESH-BOUNDARY"
+package = "slicer-core"
+target_kind = "test"
+target_name = "property_geometry"
+test_name = "proptest_mesh_boundary_totality"
+production_symbol = "slicer_core::triangle_mesh_slicer::slice_mesh_ex"
+production_path = "crates/slicer-core/src/triangle_mesh_slicer.rs"
+features = ["slicer-core/property_testing"]
+requires_host_algos = false
+requires_scad = false
+generator_version = 1
+charter = "docs/testing/properties.md#h-mesh-boundary"
+
+[property.routine]
+cases = 64
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 32
+max_shrink_iters = 64
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_indices = 32, max_planes = 6, max_coord_mm = 8 }
+
+[property.extended]
+cases = 512
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 128
+max_shrink_iters = 256
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_indices = 32, max_planes = 6, max_coord_mm = 8 }
+
+[[property]]
 id = "H-MESH-SLICE"
 package = "slicer-core"
 target_kind = "test"
@@ -1100,6 +1180,48 @@ rng_algorithm = "chacha"
 isolation = "in_process"
 timeout_ms = 0
 bounds = { max_extent_mm = 16, max_translation_mm = 16, max_queries = 16 }
+
+# Packet `rust-audit-remediation_13_aabb-tree-bvh`: the BVH traversal behind
+# `AabbTree` against the retained linear reference (ADR-0079).
+[[property]]
+id = "H-MESH-BVH"
+package = "slicer-core"
+target_kind = "test"
+target_name = "property_geometry"
+test_name = "proptest_bvh_matches_linear_reference"
+production_symbol = "slicer_core::aabb_tree::AabbTree::raycast_all_hits"
+production_path = "crates/slicer-core/src/aabb_tree.rs"
+features = ["slicer-core/property_testing", "slicer-core/host-algos"]
+requires_host_algos = true
+requires_scad = false
+generator_version = 1
+charter = "docs/testing/properties.md#h-mesh-bvh"
+
+[property.routine]
+cases = 64
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 32
+max_shrink_iters = 64
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_abs_mm = 40, max_triangles = 12, max_queries = 8 }
+
+[property.extended]
+cases = 512
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 128
+max_shrink_iters = 256
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_abs_mm = 64, max_triangles = 32, max_queries = 16 }
 
 [[property]]
 id = "H-HELPERS-SPLIT"
@@ -1791,6 +1913,46 @@ rng_algorithm = "chacha"
 isolation = "in_process"
 timeout_ms = 0
 bounds = { max_objects = 1, max_regions = 3, max_abs_units = 200000, max_clearance_units = 8000, max_cells = 32 }
+
+[[property]]
+id = "H-SUPPORT-OVERLAP"
+package = "slicer-wasm-host"
+target_kind = "lib"
+target_name = "slicer_wasm_host"
+test_name = "support_overlap::property_tests::proptest_support_overlap_certificate_matches_clipper"
+production_symbol = "slicer_wasm_host::support_overlap::PreparedOverlap::overlaps"
+production_path = "crates/slicer-wasm-host/src/support_overlap.rs"
+features = ["slicer-wasm-host/property_testing"]
+requires_host_algos = true
+requires_scad = false
+generator_version = 1
+charter = "docs/testing/properties.md#h-support-overlap"
+
+[property.routine]
+cases = 64
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 32
+max_shrink_iters = 64
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_rings = 2, max_vertices_per_ring = 8, max_abs_units = 65536, max_near_contact_units = 3 }
+
+[property.extended]
+cases = 256
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 256
+max_shrink_iters = 256
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_rings = 4, max_vertices_per_ring = 16, max_abs_units = 262144, max_near_contact_units = 3 }
 
 [[property]]
 id = "H-SUPPORT-ANALYSIS"
@@ -3445,6 +3607,46 @@ timeout_ms = 0
 bounds = { max_objects = 4, max_vertices_per_object = 8, max_abs_mm = 64, max_translation_mm = 200 }
 
 [[property]]
+id = "H-IO-3MF-LIMITS"
+package = "slicer-model-io"
+target_kind = "test"
+target_name = "property_io"
+test_name = "proptest_three_mf_member_limits"
+production_symbol = "slicer_model_io::load_model_with_options"
+production_path = "crates/slicer-model-io/src/loader.rs"
+features = ["slicer-model-io/property_testing"]
+requires_host_algos = false
+requires_scad = false
+generator_version = 1
+charter = "docs/testing/properties.md#h-io-3mf-limits"
+
+[property.routine]
+cases = 64
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 32
+max_shrink_iters = 64
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_member_bytes = 4096, max_members = 3, max_cap = 2048 }
+
+[property.extended]
+cases = 512
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 128
+max_shrink_iters = 256
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_member_bytes = 4096, max_members = 3, max_cap = 2048 }
+
+[[property]]
 id = "H-GCODE-FEEDRATE"
 package = "slicer-gcode"
 target_kind = "test"
@@ -3735,7 +3937,7 @@ production_path = "modules/core-modules/wipe-tower/src/lib.rs"
 features = ["wipe-tower/property_testing"]
 requires_host_algos = false
 requires_scad = false
-generator_version = 1
+generator_version = 2
 charter = "docs/testing/properties.md#h-wipe-tower"
 
 [property.routine]
@@ -3763,3 +3965,126 @@ rng_algorithm = "chacha"
 isolation = "in_process"
 timeout_ms = 0
 bounds = { max_abs_mm = 64, max_scan_lines = 64, max_line_width_mm = 2, max_purge_volume_mm3 = 64 }
+
+[[property]]
+id = "H-TRANSFORM"
+package = "slicer-ir"
+target_kind = "test"
+target_name = "property_ir"
+test_name = "proptest_transform_identity_equivalence"
+production_symbol = "slicer_ir::Transform3d::effective_matrix"
+production_path = "crates/slicer-ir/src/slice_ir.rs"
+features = ["slicer-ir/property_testing"]
+requires_host_algos = false
+requires_scad = false
+generator_version = 1
+charter = "docs/testing/properties.md#h-transform"
+
+# Windows pilots and exact contexts: docs/testing/properties.md#measured-profiles.
+[property.routine]
+cases = 64
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 32
+max_shrink_iters = 64
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_matrix_magnitude = 1000 }
+
+[property.extended]
+cases = 1024
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 256
+max_shrink_iters = 256
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_matrix_magnitude = 1000000 }
+
+[[property]]
+id = "H-REGION-IDS"
+package = "slicer-ir"
+target_kind = "test"
+target_name = "property_ir"
+test_name = "proptest_region_id_namespace_round_trip"
+production_symbol = "slicer_ir::region_id::paint_variant_region_id"
+production_path = "crates/slicer-ir/src/region_id.rs"
+features = ["slicer-ir/property_testing"]
+requires_host_algos = false
+requires_scad = false
+generator_version = 1
+charter = "docs/testing/properties.md#h-region-ids"
+
+# Windows pilots and exact contexts: docs/testing/properties.md#measured-profiles.
+[property.routine]
+cases = 64
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 32
+max_shrink_iters = 64
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_chain_len = 4, max_footprint_points = 8 }
+
+[property.extended]
+cases = 1024
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 256
+max_shrink_iters = 256
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_chain_len = 16, max_footprint_points = 32 }
+
+[[property]]
+id = "H-SIMPLIFY-PARITY"
+package = "slicer-wasm-host"
+target_kind = "test"
+target_name = "property_host_services"
+test_name = "proptest_simplify_polygon_parity"
+production_symbol = "slicer_core::polygon_ops::simplify_polygon_mm"
+production_path = "crates/slicer-core/src/polygon_ops.rs"
+features = ["slicer-wasm-host/property_testing"]
+requires_host_algos = true
+requires_scad = false
+generator_version = 1
+charter = "docs/testing/properties.md#h-simplify-parity"
+
+# Windows pilots and exact contexts: docs/testing/properties.md#measured-profiles.
+[property.routine]
+cases = 64
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 32
+max_shrink_iters = 64
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_vertices = 32, max_abs_units = 200000, max_batch_items = 8 }
+
+[property.extended]
+cases = 1024
+max_local_rejects = 0
+max_global_rejects = 0
+max_flat_map_regens = 0
+max_default_size_range = 256
+max_shrink_iters = 256
+max_shrink_time_ms = 0
+rng_algorithm = "chacha"
+isolation = "in_process"
+timeout_ms = 0
+bounds = { max_vertices = 32, max_abs_units = 200000, max_batch_items = 8 }

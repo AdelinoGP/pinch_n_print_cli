@@ -188,7 +188,6 @@ fn bundle(config: HashMap<String, ConfigValue>) -> TestModuleBundle {
         format!("com.test.sdk-host-bridge-{object}"),
         semver(),
         "PrePass::SupportGeometry",
-        slicer_schema::TIER_PREPASS,
         path,
     )
     .ir_reads(Vec::<String>::new())
@@ -295,6 +294,13 @@ fn host_bridge_roundtrip() {
     assert!(
         message.contains("simplify_points=4"),
         "simplify wrapper result missing: {message}"
+    );
+    assert!(
+        message.contains("simplify_rdp_points=4"),
+        "simplify RDP probe missing or wrong: the 5-vertex bump ring \
+         ([(0,0),(50_000,200),(100_000,0),(100_000,100_000),(0,100_000)]) at 0.05 mm must \
+         simplify to 4 points across the real WIT boundary — a collinear-only \
+         implementation would report 5: {message}"
     );
     let a = message
         .split("now_a=")

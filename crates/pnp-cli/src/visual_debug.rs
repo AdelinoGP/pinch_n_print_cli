@@ -36,7 +36,7 @@ const VERSION_1_2: &str = "1.2.0";
 /// Schema 1.3.0 (config-scope-resolution packet 09): adds the additive
 /// `scheduled_layer_zs` manifest field - the resolved layer-top Z schedule
 /// behind a model-source bundle. Everything 1.2.0 accepts stays accepted;
-/// the field is emitted only under a declared 1.3.0, so `1.0.0`/`1.1.0`/
+/// the field is emitted under a declared 1.3.0 or later, so `1.0.0`/`1.1.0`/
 /// `1.2.0` manifests stay byte-unchanged (the key is skipped entirely).
 const VERSION_1_3: &str = "1.3.0";
 
@@ -79,13 +79,12 @@ const SILHOUETTE_TAP_STAGE_IDS: &[&str] = &[
 ];
 
 /// Whether a declared schema version gets the strict typed `options` parse
-/// (`deny_unknown_fields`, typed option validation). True for 1.1.0, 1.2.0,
-/// 1.3.0, and 1.4.0; a 1.0.0 request keeps the legacy loose read.
+/// (`deny_unknown_fields`, typed option validation). True for 1.1.0 and every
+/// later supported version; a 1.0.0 request keeps the legacy loose read, and
+/// an unsupported string stays `false` (fail-closed), exactly as the retired
+/// equality chain answered.
 fn strict_options(schema_version: &str) -> bool {
-    schema_version == VERSION_1_1
-        || schema_version == VERSION_1_2
-        || schema_version == VERSION_1_3
-        || schema_version == VERSION_1_4
+    schema_at_least(schema_version, VERSION_1_1)
 }
 
 /// The resolved silhouette projection plane name for a visualization's
@@ -125,8 +124,36 @@ fn silhouette_tap_rejection_reason(tap: &str) -> String {
     }
 }
 
-fn schema_supported(v: &str) -> bool {
-    v == VERSION || v == VERSION_1_1 || v == VERSION_1_2 || v == VERSION_1_3 || v == VERSION_1_4
+/// The supported-schema rank table: each supported `schema_version` string
+/// maps to its ordinal position on the version line (1.0.0 -> 0, 1.1.0 -> 1,
+/// and so on). The table IS the supported set — supporting a new version
+/// means adding a rank here, not extending an equality chain at every gate.
+fn schema_rank(version: &str) -> Option<u8> {
+    match version {
+        VERSION => Some(0),
+        VERSION_1_1 => Some(1),
+        VERSION_1_2 => Some(2),
+        VERSION_1_3 => Some(3),
+        VERSION_1_4 => Some(4),
+        _ => None,
+    }
+}
+
+/// Whether `declared` sits at or above `floor` on the supported-version
+/// line. Over the supported set this is an ordered comparison, so a version
+/// that adds a field inherits every earlier version's gates automatically
+/// and the next version cannot repeat the exact-equality defect; over an
+/// unsupported string `schema_rank` is `None` and the answer is `false`
+/// (fail-closed), exactly as the retired equality chains answered.
+fn schema_at_least(declared: &str, floor: &str) -> bool {
+    match (schema_rank(declared), schema_rank(floor)) {
+        (Some(declared_rank), Some(floor_rank)) => declared_rank >= floor_rank,
+        _ => false,
+    }
+}
+
+fn schema_supported(version: &str) -> bool {
+    schema_rank(version).is_some()
 }
 
 /// The legend version recorded for a bundle: a 1.0.0 request renders only
@@ -987,10 +1014,8 @@ pub fn validate_request(req: VisualDebugRequest) -> Result<ValidatedRequest, Val
     // supersets of 1.2.0 (additive manifest readout and preparation
     // selectors respectively), so every 1.2.0-gated surface stays accepted
     // there.
-    let is_v1_2_plus = req.schema_version == VERSION_1_2
-        || req.schema_version == VERSION_1_3
-        || req.schema_version == VERSION_1_4;
-    let is_v1_4 = req.schema_version == VERSION_1_4;
+    let is_v1_2_plus = schema_at_least(&req.schema_version, VERSION_1_2);
+    let is_v1_4 = schema_at_least(&req.schema_version, VERSION_1_4);
     if !(1..=3).contains(&req.resolution_scale) {
         return Err(ValidationError::ResolutionScale);
     }
@@ -1535,7 +1560,7 @@ pub struct Manifest {
     /// layer-top Z schedule behind a model-source bundle, in millimetres
     /// (each entry is a `GlobalLayer.z` from `LayerPlanIR.global_layers`,
     /// i.e. the layer top). Present only for a model source whose request
-    /// declared `schema_version` `"1.3.0"`; `None` — and therefore absent
+    /// declared `schema_version` `"1.3.0"` or later; `None` — and therefore absent
     /// from the JSON — on a standalone G-code source, on a model request
     /// with no taps (no schedule is ever resolved), and on every
     /// 1.0.0/1.1.0/1.2.0 bundle, whose manifests stay byte-unchanged.
@@ -2309,20 +2334,6 @@ fn run_postpass_taps(
     ))
 }
 
-/// Canonical stable string name for a [`slicer_ir::PaintSemantic`], mirroring
-/// `slicer_core`'s `compose_variants::semantic_name`. Used only for JSON
-/// serialization of `segment_annotations` map keys in
-/// [`capture_ir_to_json`].
-fn paint_semantic_name(semantic: &slicer_ir::PaintSemantic) -> String {
-    match semantic {
-        slicer_ir::PaintSemantic::Material => "material".to_owned(),
-        slicer_ir::PaintSemantic::FuzzySkin => "fuzzy_skin".to_owned(),
-        slicer_ir::PaintSemantic::SupportEnforcer => "support_enforcer".to_owned(),
-        slicer_ir::PaintSemantic::SupportBlocker => "support_blocker".to_owned(),
-        slicer_ir::PaintSemantic::Custom(name) => name.clone(),
-    }
-}
-
 /// Serialize a [`slicer_runtime::CapturedIr`] to a JSON value, or `None` on
 /// serialization failure.
 ///
@@ -2339,7 +2350,7 @@ fn paint_semantic_name(semantic: &slicer_ir::PaintSemantic) -> String {
 /// carry an empty `segment_annotations` map.
 ///
 /// The `Slice` variant is therefore rebuilt with `segment_annotations` keys
-/// normalized to their canonical string names via [`paint_semantic_name`]
+/// normalized to their canonical string names via [`slicer_ir::PaintSemantic::key`]
 /// (the same mapping the rest of the codebase uses to name variants); every
 /// other `CapturedIr` variant serializes through its derived `Serialize`
 /// unchanged. The field list mirrors `SlicedRegion`/`SliceIR` in
@@ -2379,7 +2390,7 @@ fn capture_ir_to_json(ir: &slicer_runtime::CapturedIr) -> Option<serde_json::Val
         let mut annotations = serde_json::Map::new();
         for (semantic, per_layer) in &region.segment_annotations {
             annotations.insert(
-                paint_semantic_name(semantic),
+                semantic.key().to_owned(),
                 serde_json::to_value(per_layer).ok()?,
             );
         }
@@ -2870,7 +2881,7 @@ fn run_model_source(
         .map(|i| i as u32)
         .collect();
 
-    // Schema 1.3.0 (config-scope-resolution packet 09): a 1.3.0 model
+    // Schema 1.3.0 (config-scope-resolution packet 09): a 1.3.0-or-later model
     // request reports the resolved schedule itself — the layer top Z of
     // every `LayerPlanIR.global_layers` entry, in millimetres. Older
     // declared versions get `None`, so their manifests carry no
@@ -2878,8 +2889,8 @@ fn run_model_source(
     // read straight off the just-committed plan the selectors resolved
     // against, so it is the schedule the pipeline actually ran, never a
     // re-derivation.
-    let scheduled_layer_zs: Option<Vec<f64>> =
-        (req.schema_version == VERSION_1_3).then(|| schedule.iter().filter_map(|s| s.z).collect());
+    let scheduled_layer_zs: Option<Vec<f64>> = schema_at_least(&req.schema_version, VERSION_1_3)
+        .then(|| schedule.iter().filter_map(|s| s.z).collect());
 
     // Split the requested taps into the three closures that source them
     // (ADR-0040 "three tap classes"): the seven arena taps still run
@@ -3549,8 +3560,9 @@ fn preparation_plate_xy_bounds(
 
 /// Map the runtime's separate typed visual-capture error onto the CLI surface.
 ///
-/// Deliberately a variant match: `SliceRunError` stays an opaque `pub String`,
-/// so no owner/view/layer identity is ever recovered by parsing its message.
+/// Deliberately a variant match: `SliceRunError` is opaque (private
+/// kind/message fields, no longer a `pub String` tuple), so no owner/view/layer
+/// identity is ever recovered by parsing its message.
 /// `UnknownLayer` carries only the offending index; the CLI attributes it to
 /// the request's first preparation module (or `""` when the request somehow
 /// named none), which is the identity its own error surface reports.
@@ -4910,9 +4922,9 @@ mod preparation_visual_error_tests {
             VisualDebugError::PreparationProjectionRejected { .. }
         ));
         assert!(matches!(
-            map_preparation_visual_error(CaptureError::Slice(slicer_runtime::SliceRunError(
-                "slice failed".into()
-            ))),
+            map_preparation_visual_error(CaptureError::Slice(
+                slicer_runtime::SliceRunError::internal("slice failed")
+            )),
             VisualDebugError::CaptureFailed(_)
         ));
     }

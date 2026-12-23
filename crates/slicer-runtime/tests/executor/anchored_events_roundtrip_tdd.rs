@@ -58,7 +58,6 @@ fn dispatch(
         "com.test.anchored-events-roundtrip",
         semver(1, 0, 0),
         "Layer::AnchoredEvents",
-        slicer_schema::TIER_LAYER,
         PathBuf::from("/dev/null"),
     )
     .min_host_version(semver(0, 1, 0))

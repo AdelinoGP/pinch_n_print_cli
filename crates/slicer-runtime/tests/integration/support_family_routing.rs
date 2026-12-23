@@ -116,9 +116,11 @@ fn exact_z() -> ExactZQueryService {
                     3, 0, 4,  3, 4, 7,
                 ],
             },
-            // `Transform3d::default()` is an all-zeros matrix, not the
-            // identity: it collapses every vertex onto the origin, which is
-            // the second reason this fixture produced no occupancy.
+            // `Transform3d::default()` is the identity since packet 10 step 3;
+            // this fixture keeps an explicit diagonal literal so it does not
+            // depend on that default (the all-zeros default it once avoided
+            // collapsed every vertex onto the origin — the second reason this
+            // fixture produced no occupancy).
             transform: slicer_ir::Transform3d {
                 matrix: [
                     1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,

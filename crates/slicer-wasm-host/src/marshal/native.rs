@@ -24,6 +24,7 @@ use slicer_sdk::traits::PaintRegionLayerView;
 use slicer_sdk::views::{PerimeterRegionView, SliceRegionView};
 
 use super::out::AuthoredColoringContext;
+use super::{bbox_overlaps, expolygons_bbox};
 use crate::binding::{
     CompiledModuleLive, FinalizationStageInput, LayerStageInput, PostpassStageInput,
     PrepassStageInput,
@@ -244,50 +245,6 @@ fn native_paint_value(
     }
 }
 
-/// Axis-aligned bounding box in slice-space units (1 unit = 100 nm). `None`
-/// when the polygon set is empty (e.g. an unsliced region).
-type Bbox = (i64, i64, i64, i64);
-
-/// Bounding box (min_x, min_y, max_x, max_y) over every contour/hole vertex
-/// across the given polygons. Returns `None` for an empty slice.
-///
-/// IR-side twin of the wasm leg's `expolygons_bbox`
-/// (`crates/slicer-wasm-host/src/marshal/in_.rs`); duplicated rather than
-/// shared because the wasm leg's copy is private to that module.
-fn expolygons_bbox(polys: &[slicer_ir::ExPolygon]) -> Option<Bbox> {
-    let mut acc: Option<Bbox> = None;
-    for poly in polys {
-        for pt in poly
-            .contour
-            .points
-            .iter()
-            .chain(poly.holes.iter().flat_map(|h| h.points.iter()))
-        {
-            acc = Some(match acc {
-                None => (pt.x, pt.y, pt.x, pt.y),
-                Some((min_x, min_y, max_x, max_y)) => (
-                    min_x.min(pt.x),
-                    min_y.min(pt.y),
-                    max_x.max(pt.x),
-                    max_y.max(pt.y),
-                ),
-            });
-        }
-    }
-    acc
-}
-
-/// Cheap AABB-overlap prefilter between a region's bounding box and a
-/// candidate overhang polygon. Mirrors the wasm leg's `bbox_overlaps`.
-fn bbox_overlaps(region_bbox: Bbox, poly: &slicer_ir::ExPolygon) -> bool {
-    let Some(poly_bbox) = expolygons_bbox(std::slice::from_ref(poly)) else {
-        return false;
-    };
-    let (r_min_x, r_min_y, r_max_x, r_max_y) = region_bbox;
-    let (p_min_x, p_min_y, p_max_x, p_max_y) = poly_bbox;
-    r_min_x <= p_max_x && p_min_x <= r_max_x && r_min_y <= p_max_y && p_min_y <= r_max_y
-}
-
 /// Populate the four `SurfaceClassificationIR`-derived fields on a native
 /// `SliceRegionView`, mirroring the wasm leg's `sliced_region_to_data`
 /// (`crates/slicer-wasm-host/src/marshal/in_.rs`) exactly — same surface-group
@@ -479,12 +436,7 @@ fn native_region_origin(
 }
 
 fn normalize_host_paint_value(value: &slicer_ir::PaintValue) -> slicer_ir::PaintValue {
-    match value {
-        slicer_ir::PaintValue::Flag(v) => slicer_ir::PaintValue::Flag(*v),
-        slicer_ir::PaintValue::Scalar(v) => slicer_ir::PaintValue::Scalar(*v),
-        slicer_ir::PaintValue::ToolIndex(v) => slicer_ir::PaintValue::ToolIndex(*v),
-        slicer_ir::PaintValue::Custom(_) => slicer_ir::PaintValue::ToolIndex(0),
-    }
+    slicer_ir::paint_wire::degrade_paint_value(value)
 }
 
 fn normalize_host_variant_chain(
@@ -2058,13 +2010,9 @@ pub fn commit_native_prepass_response_with_inputs(
                         .iter()
                         .map(|entry| -> Result<_, String> {
                             if let Some(skeleton) = entry.skeleton.as_ref() {
-                                if skeleton.wall_counts.len() != skeleton.points.len() {
-                                    return Err(format!(
-                                        "native support-generation-output: skeleton wall_counts length {} does not match points length {}",
-                                        skeleton.wall_counts.len(),
-                                        skeleton.points.len()
-                                    ));
-                                }
+                                skeleton.validate().map_err(|e| {
+                                    format!("native support-generation-output: skeleton {e}")
+                                })?;
                             }
                             Ok(slicer_ir::SupportPlanEntry {
                                 global_layer_index: entry.global_layer_index,
@@ -2343,11 +2291,27 @@ pub fn commit_native_finalization_response(
             module.ir_writes,
         )?;
     }
+    // AC-12/13: extract legacy synthetic layers before apply_to consumes the
+    // builder, then drain them through the shared helper after apply_to.
+    let legacy_synthetic = response.output.synthetic_layers().to_vec();
     let mut candidate = layers.clone();
     response
         .output
         .apply_to(&mut candidate)
-        .map_err(|message| format!("finalization merge failed: {message}"))?;
+        .map_err(|error| format!("finalization merge failed: {error}"))?;
+    if !legacy_synthetic.is_empty() {
+        let max_entity_id = candidate
+            .iter()
+            .flat_map(|l| l.ordered_entities.iter().map(|e| e.entity_id))
+            .max()
+            .unwrap_or(0);
+        crate::finalization_drain::append_legacy_synthetic_layers(
+            &mut candidate,
+            &legacy_synthetic,
+            max_entity_id,
+        )
+        .map_err(|error| format!("finalization merge failed: {error}"))?;
+    }
     *layers = candidate;
     Ok(slicer_ir::FinalizationOutput::Success)
 }

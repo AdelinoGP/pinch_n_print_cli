@@ -473,7 +473,6 @@ fn get_nearest_beding_includes_vertex_at_exact_radius_boundary() {
         vertices,
         edges,
         centrality_filtered: true,
-        rib: Default::default(),
         ..Default::default()
     };
 

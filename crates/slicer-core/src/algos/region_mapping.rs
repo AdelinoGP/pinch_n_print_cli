@@ -76,15 +76,7 @@ pub struct RegionMappingPlanProjection<'a> {
 }
 
 /// Top contributing module/object for overflow diagnostics.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TopContributor {
-    /// Object that contributed the most regions.
-    pub object_id: String,
-    /// Number of regions contributed by this object.
-    pub region_count: usize,
-    /// Number of layers this object appears on.
-    pub layer_count: usize,
-}
+pub use slicer_ir::region_map_contributors::TopContributor;
 
 /// Structured region-mapping failure.
 #[derive(Debug, Clone, PartialEq)]
@@ -216,29 +208,10 @@ fn collect_top_contributors<I>(pairs: I) -> Vec<TopContributor>
 where
     I: IntoIterator<Item = (String, u32)>,
 {
-    let mut by_object: HashMap<String, (usize, BTreeSet<u32>)> = HashMap::new();
-    for (object_id, layer_index) in pairs {
-        let (region_count, layers) = by_object.entry(object_id).or_default();
-        *region_count += 1;
-        layers.insert(layer_index);
-    }
-
-    let mut contributors: Vec<TopContributor> = by_object
-        .into_iter()
-        .map(|(object_id, (region_count, layers))| TopContributor {
-            object_id,
-            region_count,
-            layer_count: layers.len(),
-        })
-        .collect();
-    contributors.sort_by(|a, b| {
-        b.region_count
-            .cmp(&a.region_count)
-            .then_with(|| b.layer_count.cmp(&a.layer_count))
-            .then_with(|| a.object_id.cmp(&b.object_id))
-    });
-    contributors.truncate(5);
-    contributors
+    slicer_ir::region_map_contributors::top_contributors_by_object(
+        pairs,
+        slicer_ir::region_map_contributors::DEFAULT_TOP_CONTRIBUTOR_LIMIT,
+    )
 }
 
 /// Build the `CapExceeded` error for a map that would exceed `cap` at
@@ -278,9 +251,27 @@ fn ordered_modifier_indices(modifier_volumes: &[ModifierVolume]) -> Vec<usize> {
     order
 }
 
+/// Modifier ids in application order, restricted to the volumes whose delta
+/// can contribute a config override.
+///
+/// The key covers the modifier volumes that can contribute: a volume whose
+/// `config_delta` states no key cannot change a resolved config
+/// ([`ConfigDelta::carries_overrides`]), so it costs no key. That is what makes
+/// the precomputed map a function of the contributable composition rather than
+/// of the authored volume count (packet 18, BUG-06), and this predicate must
+/// match the producer's filter in `slicer_runtime::run::resolve_runtime_scopes`
+/// — both sides of `resolved_target_key` drop the same volumes or lookups
+/// miss.
+///
+/// `ordered_modifier_indices` is deliberately NOT filtered: it also drives
+/// modifier stamping (`stamp_modifier_sub_region_configs`,
+/// `stamp_pre_resolved_sub_region_configs`) and the `region_tool_identity`
+/// walks, which must keep every binding volume — filtering there would drop
+/// authored deltas instead of normalizing the key.
 fn ordered_modifier_ids(modifier_volumes: &[ModifierVolume]) -> Vec<String> {
     ordered_modifier_indices(modifier_volumes)
         .into_iter()
+        .filter(|&index| modifier_volumes[index].config_delta.carries_overrides())
         .map(|index| modifier_volumes[index].id.clone())
         .collect()
 }
@@ -619,21 +610,6 @@ fn modifier_footprint_groups(
     groups
 }
 
-/// Serialize a `PaintSemantic` to its namespace key string for sort ordering.
-///
-/// Built-in variants serialize as `material`/`fuzzy_skin`/`support_enforcer`/
-/// `support_blocker`; `Custom(s)` serializes as the raw `s`.
-/// Inlined here to avoid a `slicer-scheduler` dep in `slicer-core`.
-fn paint_semantic_namespace_key(s: &PaintSemantic) -> String {
-    match s {
-        PaintSemantic::Material => "material".to_string(),
-        PaintSemantic::FuzzySkin => "fuzzy_skin".to_string(),
-        PaintSemantic::SupportEnforcer => "support_enforcer".to_string(),
-        PaintSemantic::SupportBlocker => "support_blocker".to_string(),
-        PaintSemantic::Custom(name) => name.clone(),
-    }
-}
-
 /// Canonical comparator for `PaintValue` per P93 requirements.md.
 ///
 /// Ordering: `Flag(false) < Flag(true) < ToolIndex(0) < ToolIndex(1) < … < Custom(s_lex)`.
@@ -703,7 +679,7 @@ fn scan_paint_data(
         let mut per_semantic: BTreeMap<String, BTreeSet<OrdPaintValue>> = BTreeMap::new();
 
         for layer in &paint_data.layers {
-            let semantic_name = paint_semantic_namespace_key(&layer.semantic);
+            let semantic_name = layer.semantic.key().to_owned();
             // Skip semantics that did not opt into region split.
             if !aggregated.contains_key(&semantic_name) {
                 continue;
@@ -723,6 +699,28 @@ fn scan_paint_data(
                     .entry(semantic_name.clone())
                     .or_default()
                     .insert(OrdPaintValue(value.clone()));
+            }
+            // The sub-facet `strokes` channel carries the same namespace key
+            // as its layer (packet 02 step 4, AC-9): a subdivided-only paint
+            // moves its values out of `facet_values` (the decoder's colour
+            // reset) and leaves them only in `strokes`, so the axis must
+            // expand from both channels or the object loses its tool axis.
+            for stroke in &layer.strokes {
+                let stroke_key = stroke.semantic.key().to_owned();
+                if !aggregated.contains_key(&stroke_key) {
+                    continue;
+                }
+                if let PaintValue::Scalar(s) = &stroke.value {
+                    return Err(RegionMappingError::ScalarInRegionSplitFacetValue {
+                        object_id: obj.id.clone(),
+                        semantic: stroke_key,
+                        scalar_bits: s.to_bits(),
+                    });
+                }
+                per_semantic
+                    .entry(stroke_key)
+                    .or_default()
+                    .insert(OrdPaintValue(stroke.value.clone()));
             }
         }
 
@@ -1128,7 +1126,7 @@ pub fn execute_region_mapping_inner(
                 let mut paint_overrides: BTreeMap<PaintSemantic, ResolvedConfig> = BTreeMap::new();
                 let mut configured: Vec<(&PaintSemantic, String)> = paint_semantic_configs
                     .keys()
-                    .map(|sem| (sem, paint_semantic_namespace_key(sem)))
+                    .map(|sem| (sem, sem.key().to_owned()))
                     .collect();
                 configured.sort_by(|a, b| a.1.cmp(&b.1));
                 // One key per namespace spelling: the first in `BTreeMap` order,

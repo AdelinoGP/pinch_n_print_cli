@@ -278,16 +278,10 @@ pub(super) fn point_in_polygons(point: Point2, polygons: &Polygons) -> bool {
             if point_on_segment(point, *start, *end) {
                 return true;
             }
-
-            if (start.y > point.y) != (end.y > point.y) {
-                let intersection_x = start.x as f64
-                    + (point.y - start.y) as f64 * (end.x - start.x) as f64
-                        / (end.y - start.y) as f64;
-                if (point.x as f64) < intersection_x {
-                    inside = !inside;
-                }
-            }
         }
+        inside ^= slicer_ir::polygon_predicate::point_in_ring_units_f64_forward(
+            polygon, point.x, point.y,
+        );
     }
     inside
 }

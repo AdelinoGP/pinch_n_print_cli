@@ -68,7 +68,7 @@ pub struct ClipRequest {
 pub struct SimplifyRequest {
     /// Polygon to simplify.
     pub polygon: Polygon,
-    /// Reserved; the current implementation uses exact collinearity.
+    /// Douglas-Peucker tolerance in millimetres; zero or negative keeps exact collinearity.
     pub tolerance_mm: f32,
 }
 
@@ -447,6 +447,7 @@ mod tests {
     #[test]
     fn batch_offset_keeps_results_aligned_with_inputs() {
         let items = vec![1.0_f32, 2.0, 3.0];
+        // exhaustive: OffsetRequest has no Default; the batch test pins every request field explicitly
         let paired = batch_offset(&items, |d| OffsetRequest {
             polygons: vec![square(0.0, 10.0)],
             delta_mm: *d,
@@ -474,6 +475,7 @@ mod tests {
     #[test]
     fn batch_forms_agree_with_the_singular_forms() {
         let requests: Vec<OffsetRequest> = (1..=4)
+            // exhaustive: OffsetRequest has no Default; the batch test pins every request field explicitly
             .map(|i| OffsetRequest {
                 polygons: vec![square(0.0, 10.0 * i as f32)],
                 delta_mm: i as f32 * 0.5,
@@ -530,6 +532,6 @@ mod tests {
             .collect();
         let min = *xs.iter().min().expect("non-empty");
         let max = *xs.iter().max().expect("non-empty");
-        (max - min) as f32 / 10_000.0
+        slicer_ir::units_to_mm(max - min)
     }
 }

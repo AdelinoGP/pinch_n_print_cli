@@ -28,8 +28,8 @@
 mod generator;
 
 use slicer_core::flow::{
-    bridging_flow, canonical_bridging_flow, line_width_to_spacing, resolve_role_width,
-    RoleWidthContext,
+    bridge_flow_factor, canonical_bridging_flow, line_width_to_spacing, resolve_role_width,
+    BridgeFlowRequest, RoleWidthContext,
 };
 use slicer_core::polygon_ops::{
     clip_polylines, difference, intersection, offset, union, union_ex, OffsetJoinType,
@@ -570,11 +570,6 @@ impl LayerModule for WaveOverhangs {
                 true,
                 &width_ctx,
             );
-            let thread_base_width = if self.bridge_line_width > 0.0 {
-                bridge_width
-            } else {
-                self.nozzle_diameter
-            };
             // Canonical `Fill::make_fills` picks the density and the thick /
             // thin bridging flow from the *internal* twins of these keys when
             // the surface is an internal bridge (`is_thick_bridge`,
@@ -631,12 +626,14 @@ impl LayerModule for WaveOverhangs {
                 } else {
                     0.0
                 };
-                let group_flow = bridging_flow(
-                    bridge_flow,
-                    thick_bridges,
-                    thread_base_width,
-                    bridge_width,
-                    layer_h,
+                let group_flow = bridge_flow_factor(
+                    &width_ctx,
+                    &BridgeFlowRequest {
+                        flow_ratio: bridge_flow,
+                        thick_bridges,
+                        first_layer: layer_index == 0,
+                        layer_height_mm: layer_h,
+                    },
                 );
                 let group_role = if is_internal_bridge {
                     ExtrusionRole::InternalBridgeInfill

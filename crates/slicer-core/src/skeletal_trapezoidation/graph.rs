@@ -79,7 +79,7 @@ use std::fmt;
 use slicer_ir::{ExPolygon, Point2, Polygon, UNITS_PER_MM};
 
 use super::discretize::discretize_parabolic_edge;
-use super::rib::{EdgeType, RibData};
+use super::rib::EdgeType;
 use crate::beading::Beading;
 use crate::voronoi::{self, Segment, SourceCategory, Vertex, VoronoiError, NO_INDEX};
 
@@ -234,8 +234,6 @@ pub struct SkeletalTrapezoidationGraph {
     pub edges: Vec<STHalfEdge>,
     /// Whether [`super::centrality::filter_central`] has been run yet.
     pub centrality_filtered: bool,
-    /// Rib-topology payload. Empty since packet 113c (ribs live in `edges`).
-    pub rib: RibData,
     /// Per-vertex `Beading` side table, parallel to `vertices` (packet 141
     /// Step 1, N7). Mirrors OrcaSlicer's `std::vector<BeadingPropagation>
     /// beading_propagation` (`SkeletalTrapezoidation.hpp`,
@@ -765,7 +763,6 @@ impl SkeletalTrapezoidationGraph {
             vertices: builder.vertices,
             edges: builder.edges,
             centrality_filtered: false,
-            rib: RibData::default(),
             beading_propagation: {
                 let mut side = Vec::with_capacity(n);
                 for _ in 0..n {
@@ -848,7 +845,7 @@ impl SkeletalTrapezoidationGraph {
                     if let Some(twin) = self.edges.get(twin_idx) {
                         let to_v = twin.start_vertex;
                         if visited.insert(to_v) {
-                            let edge_len = nearest_edge_length(self, edge_idx);
+                            let edge_len = edge_length(self, edge_idx).unwrap_or(0.0);
                             if edge_len <= radius_units {
                                 frontier.push_back((to_v, edge_len));
                             }
@@ -861,7 +858,7 @@ impl SkeletalTrapezoidationGraph {
                     if let Some(next_edge) = self.edges.get(cursor) {
                         let to_v = next_edge.start_vertex;
                         if visited.insert(to_v) {
-                            let edge_len = nearest_edge_length(self, cursor);
+                            let edge_len = edge_length(self, cursor).unwrap_or(0.0);
                             if edge_len <= radius_units {
                                 frontier.push_back((to_v, edge_len));
                             }
@@ -896,7 +893,11 @@ impl SkeletalTrapezoidationGraph {
                 if edge.start_vertex != v {
                     continue;
                 }
-                let edge_len = nearest_edge_length(self, edge_idx);
+                // Form 2: this walk accumulates a *travelled distance* spent
+                // against the `radius_units` budget, so an unresolvable edge
+                // contributes `0.0` rather than pruning the neighbour a
+                // `continue` would skip.
+                let edge_len = edge_length(self, edge_idx).unwrap_or(0.0);
                 let new_dist = dist + edge_len;
                 if new_dist > radius_units {
                     continue;
@@ -929,32 +930,60 @@ impl SkeletalTrapezoidationGraph {
     }
 }
 
-/// Local Euclidean edge length helper for [`SkeletalTrapezoidationGraph::get_nearest_beding`]
-/// (duplicated rather than shared with the `pub(super) fn edge_length` in
-/// [`super::centrality`] to keep this module's nearest-lookup self-contained
-/// and avoid a cross-module dependency on `centrality.rs`'s private API).
-fn nearest_edge_length(graph: &SkeletalTrapezoidationGraph, edge_idx: usize) -> f64 {
+/// Resolve a half-edge's `to` vertex through its twin's `start_vertex`.
+/// Returns [`NO_INDEX`] for a missing edge, missing/out-of-range twin, or
+/// unresolved twin `start_vertex`.
+pub(crate) fn resolve_to_vertex(graph: &SkeletalTrapezoidationGraph, edge_idx: usize) -> usize {
     let Some(edge) = graph.edges.get(edge_idx) else {
-        return 0.0;
+        return NO_INDEX;
     };
-    let Some(start_v) = graph.vertices.get(edge.start_vertex) else {
-        return 0.0;
-    };
-    let to_idx = if edge.twin == NO_INDEX {
-        NO_INDEX
-    } else {
-        graph
-            .edges
-            .get(edge.twin)
-            .map(|twin_edge| twin_edge.start_vertex)
-            .unwrap_or(NO_INDEX)
-    };
-    let Some(end_v) = graph.vertices.get(to_idx) else {
-        return 0.0;
-    };
-    let dx = end_v.position.x - start_v.position.x;
-    let dy = end_v.position.y - start_v.position.y;
-    (dx * dx + dy * dy).sqrt()
+    if edge.twin == NO_INDEX {
+        return NO_INDEX;
+    }
+    graph
+        .edges
+        .get(edge.twin)
+        .map(|twin| twin.start_vertex)
+        .unwrap_or(NO_INDEX)
+}
+
+/// Euclidean length of a half-edge, or `None` when the half-edge has no
+/// resolvable `to` endpoint.
+///
+/// Packet 06 (INC-05) makes this the single owner of half-edge length for
+/// `skeletal_trapezoidation`: the module-scoped copies in `centrality.rs` and
+/// `propagation.rs` are deleted in favour of this helper. Geometry mirrors
+/// OrcaSlicer's `(from->p - to->p).cast<int64_t>().norm()`
+/// (`SkeletalTrapezoidation.cpp` `updateIsCentral` et al.), computed directly
+/// on the `f64` Voronoi vertex positions this graph stores (see
+/// [`crate::voronoi::Vertex`]) rather than rounding through integer
+/// coordinates.
+///
+/// `None` states "this half-edge has no resolvable `to` endpoint": the edge
+/// index is out of range, `start_vertex == NO_INDEX`, `twin == NO_INDEX`, the
+/// twin's `start_vertex` is `NO_INDEX`, or either vertex record is missing.
+/// That condition is PnP-only — a [`compact_graph_after_collapse`] artifact
+/// (cells whose point-cell range is rejected or that are degenerate are never
+/// transferred, so the opposite half-edge of that raw Voronoi edge is never
+/// mirrored and stays twin-less); canonical OrcaSlicer's
+/// `constructFromPolygons` always produces both endpoints of every half-edge,
+/// so canonical has no such half-edge and no sentinel to inherit. Each call
+/// site states its own response to `None` (skip, contribute `0.0` travelled
+/// distance, or a negative verdict).
+pub(super) fn edge_length(graph: &SkeletalTrapezoidationGraph, edge_idx: usize) -> Option<f64> {
+    let edge = graph.edges.get(edge_idx)?;
+    if edge.start_vertex == NO_INDEX {
+        return None;
+    }
+    let to_idx = resolve_to_vertex(graph, edge_idx);
+    if to_idx == NO_INDEX {
+        return None;
+    }
+    let from = graph.vertices.get(edge.start_vertex)?;
+    let to = graph.vertices.get(to_idx)?;
+    let dx = to.position.x - from.position.x;
+    let dy = to.position.y - from.position.y;
+    Some((dx * dx + dy * dy).sqrt())
 }
 
 /// Read-only inputs to the graph construction: the raw Voronoi diagram plus
@@ -1546,6 +1575,9 @@ fn project_onto_infinite_line(p: (f64, f64), a: Point2, b: Point2) -> (f64, f64)
 /// vertex)? Rings are oriented so the material lies to the left of each edge;
 /// this means CCW for outer contours and CW for holes. Used to reject
 /// point-cells lying outside the input polygon.
+///
+/// Retained deliberately: this material-side corner-triangle test is not an
+/// even-odd ring containment predicate.
 fn is_point_inside_polygon_corner(a: Point2, b: Point2, c: Point2, query_point: Point2) -> bool {
     let mut bax = (a.x - b.x) as f64;
     let mut bay = (a.y - b.y) as f64;
@@ -1862,6 +1894,180 @@ mod tests {
             "y must be clamped to within the allowed margin: got {}, bound {}",
             clamped.y,
             -margin
+        );
+    }
+
+    /// Builds a minimal two-vertex graph whose vertices sit at `from` and
+    /// `to`, joined by a resolvable twin pair (edge 0 runs `from -> to`,
+    /// edge 1 runs `to -> from`).
+    fn twin_pair_graph(from: Vertex, to: Vertex) -> SkeletalTrapezoidationGraph {
+        SkeletalTrapezoidationGraph {
+            vertices: vec![
+                STVertex {
+                    position: from,
+                    distance_to_boundary: 0.0,
+                    bead_count: None,
+                    transition_ratio: 0.0,
+                },
+                STVertex {
+                    position: to,
+                    distance_to_boundary: 0.0,
+                    bead_count: None,
+                    transition_ratio: 0.0,
+                },
+            ],
+            edges: vec![
+                STHalfEdge {
+                    start_vertex: 0,
+                    twin: 1,
+                    ..STHalfEdge::default()
+                },
+                STHalfEdge {
+                    start_vertex: 1,
+                    twin: 0,
+                    ..STHalfEdge::default()
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn twin_lookup_out_of_range_edge_resolve_to_vertex() {
+        let graph = twin_pair_graph(Vertex { x: 0.0, y: 0.0 }, Vertex { x: 3.0, y: 4.0 });
+        assert_eq!(resolve_to_vertex(&graph, graph.edges.len()), NO_INDEX);
+    }
+
+    #[test]
+    fn twin_lookup_missing_twin_resolve_to_vertex() {
+        let mut graph = twin_pair_graph(Vertex { x: 0.0, y: 0.0 }, Vertex { x: 3.0, y: 4.0 });
+        graph.edges[0].twin = NO_INDEX;
+        assert_eq!(resolve_to_vertex(&graph, 0), NO_INDEX);
+    }
+
+    #[test]
+    fn twin_lookup_out_of_range_twin_resolve_to_vertex() {
+        let mut graph = twin_pair_graph(Vertex { x: 0.0, y: 0.0 }, Vertex { x: 3.0, y: 4.0 });
+        graph.edges[0].twin = 7;
+        assert_eq!(resolve_to_vertex(&graph, 0), NO_INDEX);
+    }
+
+    #[test]
+    fn twin_lookup_unresolved_start_resolve_to_vertex() {
+        let mut graph = twin_pair_graph(Vertex { x: 0.0, y: 0.0 }, Vertex { x: 3.0, y: 4.0 });
+        graph.edges[1].start_vertex = NO_INDEX;
+        assert_eq!(resolve_to_vertex(&graph, 0), NO_INDEX);
+    }
+
+    #[test]
+    fn twin_lookup_resolvable_edges_resolve_to_vertex() {
+        let graph = twin_pair_graph(Vertex { x: 0.0, y: 0.0 }, Vertex { x: 3.0, y: 4.0 });
+        assert_eq!(resolve_to_vertex(&graph, 0), 1);
+        assert_eq!(resolve_to_vertex(&graph, 1), 0);
+    }
+
+    /// AC-2: an `edge_idx` outside `graph.edges` has no resolvable endpoint.
+    #[test]
+    fn edge_length_returns_none_for_out_of_range_edge_idx() {
+        let graph = twin_pair_graph(Vertex { x: 0.0, y: 0.0 }, Vertex { x: 3.0, y: 4.0 });
+        assert_eq!(
+            edge_length(&graph, graph.edges.len()),
+            None,
+            "an edge_idx past the end of `edges` must be unresolvable"
+        );
+        assert_eq!(
+            edge_length(&graph, NO_INDEX),
+            None,
+            "NO_INDEX used as an edge_idx must be unresolvable"
+        );
+    }
+
+    /// AC-2: an edge whose own `start_vertex` is `NO_INDEX` has no resolvable
+    /// `from` endpoint.
+    #[test]
+    fn edge_length_returns_none_for_no_index_start_vertex() {
+        let mut graph = twin_pair_graph(Vertex { x: 0.0, y: 0.0 }, Vertex { x: 3.0, y: 4.0 });
+        graph.edges[0].start_vertex = NO_INDEX;
+        assert_eq!(
+            edge_length(&graph, 0),
+            None,
+            "start_vertex == NO_INDEX must be unresolvable"
+        );
+    }
+
+    /// AC-2: a twin-less edge (`twin == NO_INDEX`, a `compact_graph_after_collapse`
+    /// artifact) has no resolvable `to` endpoint even when its `start_vertex`
+    /// is valid; an out-of-range twin index is equally unresolvable.
+    #[test]
+    fn edge_length_returns_none_for_twin_less_edge() {
+        let mut graph = twin_pair_graph(Vertex { x: 0.0, y: 0.0 }, Vertex { x: 3.0, y: 4.0 });
+        graph.edges[0].twin = NO_INDEX;
+        assert_eq!(
+            edge_length(&graph, 0),
+            None,
+            "twin == NO_INDEX must be unresolvable"
+        );
+
+        let mut out_of_range =
+            twin_pair_graph(Vertex { x: 0.0, y: 0.0 }, Vertex { x: 3.0, y: 4.0 });
+        out_of_range.edges[0].twin = 7;
+        assert_eq!(
+            edge_length(&out_of_range, 0),
+            None,
+            "a twin index past the end of `edges` must be unresolvable"
+        );
+    }
+
+    /// AC-2: an edge whose twin exists but whose twin's `start_vertex` is
+    /// `NO_INDEX` has no resolvable `to` endpoint.
+    #[test]
+    fn edge_length_returns_none_for_twin_with_no_index_start_vertex() {
+        let mut graph = twin_pair_graph(Vertex { x: 0.0, y: 0.0 }, Vertex { x: 3.0, y: 4.0 });
+        graph.edges[1].start_vertex = NO_INDEX;
+        assert_eq!(
+            edge_length(&graph, 0),
+            None,
+            "a twin whose start_vertex == NO_INDEX must be unresolvable"
+        );
+    }
+
+    /// AC-2: an endpoint index that is in range as a `usize` but has no
+    /// vertex record is unresolvable on either side of the edge.
+    #[test]
+    fn edge_length_returns_none_for_missing_vertex_record() {
+        let mut from_missing =
+            twin_pair_graph(Vertex { x: 0.0, y: 0.0 }, Vertex { x: 3.0, y: 4.0 });
+        from_missing.edges[0].start_vertex = 7;
+        assert_eq!(
+            edge_length(&from_missing, 0),
+            None,
+            "a start_vertex with no vertex record must be unresolvable"
+        );
+
+        let mut to_missing = twin_pair_graph(Vertex { x: 0.0, y: 0.0 }, Vertex { x: 3.0, y: 4.0 });
+        to_missing.edges[1].start_vertex = 7;
+        assert_eq!(
+            edge_length(&to_missing, 0),
+            None,
+            "a twin start_vertex with no vertex record must be unresolvable"
+        );
+    }
+
+    /// AC-2: a fully resolvable half-edge returns the Euclidean length of its
+    /// endpoints — the 3-4-5 triangle gives exactly `Some(5.0)` in 100 nm
+    /// units, in both directions of the twin pair.
+    #[test]
+    fn edge_length_returns_hypot_for_resolvable_endpoints() {
+        let graph = twin_pair_graph(Vertex { x: 0.0, y: 0.0 }, Vertex { x: 3.0, y: 4.0 });
+        assert_eq!(
+            edge_length(&graph, 0),
+            Some(5.0),
+            "hypot(3, 4) over (0,0)->(3,4) must be exactly 5.0"
+        );
+        assert_eq!(
+            edge_length(&graph, 1),
+            Some(5.0),
+            "the twin direction (3,4)->(0,0) must give the same length"
         );
     }
 

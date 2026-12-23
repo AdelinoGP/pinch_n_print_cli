@@ -518,11 +518,13 @@ whose config ranges changed the layer height (see the layer-range scope in
 uniform grid the same model would produce without ranges.
 
 The field is emitted **only** for a model source under a declared `1.3.0`
-request, and only when the request resolved at least one tap. It is absent (the
-JSON key is skipped entirely, never `null`) for a standalone G-code source,
-whose bundle has no `LayerPlanIR`, and for a model request with no taps, which
-never resolves a schedule. `1.0.0`/`1.1.0`/`1.2.0` model requests keep emitting
-byte-identical manifests with no `scheduled_layer_zs` key.
+**or later** request — `1.3.0` and every later declared version (`1.4.0`
+today) carry it — and only when the request resolved at least one tap. It is
+absent (the JSON key is skipped entirely, never `null`) for a standalone
+G-code source, whose bundle has no `LayerPlanIR`, and for a model request
+with no taps, which never resolves a schedule. `1.0.0`/`1.1.0`/`1.2.0` model
+requests keep emitting byte-identical manifests with no `scheduled_layer_zs`
+key.
 
 `legend_version` for a `1.3.0` bundle is still `"1.1.0"`: the schedule readout
 adds no glyphs.

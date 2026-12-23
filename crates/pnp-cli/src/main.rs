@@ -1227,7 +1227,10 @@ fn place_model_on_bed(
         Err(_) => return mesh,
     }
 
-    let bed_shape = read_bed_shape(config_path);
+    let (bed_shape, warning) = read_bed_shape(config_path);
+    if let Some(msg) = warning {
+        eprintln!("{msg}");
+    }
     let Some(center) = slicer_model_io::bed_center_mm(&bed_shape) else {
         eprintln!("warning: bed_shape does not describe a usable plate; skipping bed placement");
         return mesh;
@@ -1254,6 +1257,39 @@ fn place_model_on_bed(
     mesh
 }
 
+/// The operator-facing bed warning, or `None` when there is nothing to warn
+/// about.
+///
+/// Extracted from `warn_if_off_bed` (packet 09 step 11) so the classification
+/// is assertable without stderr capture:
+/// - `BedOverflow::Exceeds` keeps the pre-existing warning text verbatim,
+///   including the `belt_printer_infinite_y` X-only narrowing and the run of
+///   spaces where a line was joined (left deliberately: it is an
+///   operator-visible line and this step is about classification).
+/// - `BedOverflow::Undetermined` gets its own text naming the defect variant
+///   and the number of coordinates supplied — a malformed plate warns instead
+///   of reading as Fits (INV-06).
+/// - `BedOverflow::Fits` returns `None`.
+fn bed_warning(mesh: &slicer_ir::MeshIR, bed_shape: &[f64], infinite_y: bool) -> Option<String> {
+    match slicer_model_io::bed_overflow_mm(mesh, bed_shape) {
+        slicer_model_io::BedOverflow::Fits => None,
+        slicer_model_io::BedOverflow::Exceeds { x_mm, y_mm } => {
+            let over_x = x_mm;
+            let over_y = if infinite_y { 0.0 } else { y_mm };
+            if over_x <= 0.0 && over_y <= 0.0 {
+                return None;
+            }
+            Some(format!(
+                "warning: model extends past the print bed by {over_x:.2} mm in X and              {over_y:.2} mm in Y; slicing anyway, but the print will not fit"
+            ))
+        }
+        slicer_model_io::BedOverflow::Undetermined { reason } => Some(format!(
+            "warning: bed_shape is malformed ({reason:?}): {} coordinates supplied; cannot tell whether the model fits the print bed",
+            bed_shape.len()
+        )),
+    }
+}
+
 /// Warn when the model's XY footprint spills past the plate.
 ///
 /// Nothing downstream knows the printer volume (`MeshIR::build_volume` is the
@@ -1265,14 +1301,8 @@ fn place_model_on_bed(
 /// On a belt printer with `belt_printer_infinite_y` the belt direction (bed Y)
 /// is unbounded, so only an X overflow is reported.
 fn warn_if_off_bed(mesh: &slicer_ir::MeshIR, bed_shape: &[f64], infinite_y: bool) {
-    if let Some((over_x, over_y)) = slicer_model_io::bed_overflow_mm(mesh, bed_shape) {
-        let over_y = if infinite_y { 0.0 } else { over_y };
-        if over_x <= 0.0 && over_y <= 0.0 {
-            return;
-        }
-        eprintln!(
-            "warning: model extends past the print bed by {over_x:.2} mm in X and              {over_y:.2} mm in Y; slicing anyway, but the print will not fit"
-        );
+    if let Some(message) = bed_warning(mesh, bed_shape, infinite_y) {
+        eprintln!("{message}");
     }
 }
 
@@ -1318,18 +1348,58 @@ fn belt_infinite_y(config_path: Option<&std::path::Path>) -> bool {
     flag("belt_printer", false) && flag("belt_printer_infinite_y", true)
 }
 
-/// `printable_area` from the `--config` JSON, falling back to the resolved default.
-fn read_bed_shape(config_path: Option<&std::path::Path>) -> Vec<f64> {
-    let from_config = config_path
-        .and_then(|path| std::fs::read_to_string(path).ok())
+/// `printable_area` from the `--config` JSON, falling back to the resolved
+/// default, plus a warning when the authored area is malformed.
+///
+/// Returns `(shape, warning)`: a valid authored area round-trips as
+/// `(coords, None)`; an absent area (no config, unreadable JSON, or no
+/// `printable_area` key) returns the default silently, as before; a malformed
+/// authored area — unparseable, or parsing to a polygon that cannot describe
+/// a plate — returns the 250 x 250 default with a `Some` warning naming
+/// `printable_area` and the fallback, so the silent fallback is no longer
+/// silent (packet 09, INV-06).
+fn read_bed_shape(config_path: Option<&std::path::Path>) -> (Vec<f64>, Option<String>) {
+    let default_shape = || slicer_ir::ResolvedConfig::default().printable_area;
+    let fallback_warning = |path: &std::path::Path, detail: &str| {
+        format!(
+            "warning: printable_area in {} is malformed ({detail}); falling back to the default 250 x 250 bed",
+            path.display()
+        )
+    };
+    let Some(path) = config_path else {
+        return (default_shape(), None);
+    };
+    let Some(value) = std::fs::read_to_string(path)
+        .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|value| parse_printable_area(&value));
-    from_config.unwrap_or_else(|| slicer_ir::ResolvedConfig::default().printable_area)
+    else {
+        // No readable config JSON: the area is absent, not malformed.
+        return (default_shape(), None);
+    };
+    if value.get("printable_area").is_none() {
+        return (default_shape(), None);
+    }
+    let Some(coords) = parse_printable_area(&value) else {
+        return (
+            default_shape(),
+            Some(fallback_warning(path, "unparseable point list")),
+        );
+    };
+    if slicer_model_io::bed_extent_mm(&coords).is_none() {
+        return (
+            default_shape(),
+            Some(fallback_warning(path, "not a usable plate polygon")),
+        );
+    }
+    (coords, None)
 }
 
 #[cfg(test)]
 mod printable_area_tests {
-    use super::parse_printable_area;
+    // AC-9 (packet 09 step 10): `bed_warning` does not exist until step 11
+    // extracts it from `warn_if_off_bed`, so this import is the sanctioned
+    // add-then-fill compile-error RED for AC-9 only.
+    use super::{bed_warning, parse_printable_area, read_bed_shape};
 
     #[test]
     fn interleaved_numbers_parse() {
@@ -1353,6 +1423,141 @@ mod printable_area_tests {
     fn malformed_point_string_is_rejected() {
         let value = serde_json::json!({ "printable_area": ["0x0", "not-a-point"] });
         assert_eq!(parse_printable_area(&value), None);
+    }
+
+    /// A unit-cube `MeshIR` at the origin for the bed-warning tests: the
+    /// plate classification must not depend on the model, so a minimal
+    /// modelled mesh is enough.
+    fn unit_cube_mesh() -> slicer_ir::MeshIR {
+        slicer_ir::MeshIR {
+            schema_version: slicer_ir::SemVer {
+                major: 1,
+                minor: 0,
+                patch: 0,
+            },
+            objects: vec![slicer_ir::ObjectMesh {
+                id: "unit-cube".to_string(),
+                mesh: slicer_ir::IndexedTriangleSet {
+                    vertices: vec![
+                        slicer_ir::Point3 {
+                            x: 0.0,
+                            y: 0.0,
+                            z: 0.0,
+                        },
+                        slicer_ir::Point3 {
+                            x: 1.0,
+                            y: 0.0,
+                            z: 0.0,
+                        },
+                        slicer_ir::Point3 {
+                            x: 0.0,
+                            y: 1.0,
+                            z: 0.0,
+                        },
+                        slicer_ir::Point3 {
+                            x: 0.0,
+                            y: 0.0,
+                            z: 1.0,
+                        },
+                    ],
+                    indices: vec![0, 1, 2, 3],
+                },
+                ..Default::default()
+            }],
+            build_volume: slicer_ir::BoundingBox3 {
+                min: slicer_ir::Point3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                max: slicer_ir::Point3 {
+                    x: 1.0,
+                    y: 1.0,
+                    z: 1.0,
+                },
+            },
+        }
+    }
+
+    /// AC-9 (packet 09, step 10): the CLI must warn when the plate is
+    /// malformed instead of staying silent.
+    ///
+    /// RED (pre-fix, recorded in target/test-output.step10-ac9-red.log): this
+    /// test does not compile against the pre-fix tree — `bed_warning` does
+    /// not exist until step 11 extracts it from `warn_if_off_bed`, and
+    /// `read_bed_shape` still returns `Vec<f64>` rather than
+    /// `(Vec<f64>, Option<String>)`. That compile error is the sanctioned
+    /// add-then-fill RED for AC-9 only; AC-8's RED is a real assertion
+    /// failure in `slicer-model-io`'s `bed_placement_tdd.rs`.
+    ///
+    /// The assertions pin step 11's contract: `bed_warning` returns
+    /// `Some(msg)` naming the defect variant and the number of coordinates
+    /// supplied for a malformed plate, and `None` for a model that fits a
+    /// well-formed plate; `read_bed_shape` returns the 250x250 default plus a
+    /// warning naming `printable_area` and the fallback for a malformed
+    /// authored area, and `(coords, None)` for a valid one.
+    #[test]
+    fn bed_warning_reports_a_malformed_plate() {
+        let mesh = unit_cube_mesh();
+
+        // A malformed plate (even length < 6 -> TooFewPoints): the warning
+        // names the defect variant and the number of coordinates supplied.
+        let malformed = vec![0.0, 0.0, 10.0, 0.0];
+        let warning = bed_warning(&mesh, &malformed, false).expect("a malformed plate must warn");
+        assert!(
+            warning.contains("TooFewPoints"),
+            "the warning must name the defect variant, got: {warning}"
+        );
+        assert!(
+            warning.contains("4 coordinates"),
+            "the warning must name the number of coordinates supplied, got: {warning}"
+        );
+
+        // A model that fits a well-formed plate: no warning.
+        let plate = vec![0.0, 0.0, 250.0, 0.0, 250.0, 250.0, 0.0, 250.0];
+        assert_eq!(
+            bed_warning(&mesh, &plate, false),
+            None,
+            "a model that fits a well-formed plate must not warn"
+        );
+
+        // `read_bed_shape` returns `(Vec<f64>, Option<String>)`: a malformed
+        // authored `printable_area` falls back to the 250x250 default with a
+        // warning naming `printable_area` and the fallback.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bad_config = dir.path().join("bad.json");
+        std::fs::write(
+            &bad_config,
+            r#"{ "printable_area": [0.0, 0.0, 10.0, 0.0] }"#,
+        )
+        .expect("write malformed config");
+        let (shape, warning) = read_bed_shape(Some(bad_config.as_path()));
+        assert_eq!(
+            shape,
+            slicer_ir::ResolvedConfig::default().printable_area,
+            "a malformed authored printable_area must fall back to the default bed"
+        );
+        let warning = warning.expect("a malformed authored printable_area must warn");
+        assert!(
+            warning.contains("printable_area"),
+            "the warning must name printable_area, got: {warning}"
+        );
+        assert!(
+            warning.contains("250"),
+            "the warning must name the 250x250 fallback, got: {warning}"
+        );
+
+        // A valid authored `printable_area` round-trips with no warning.
+        let good_config = dir.path().join("good.json");
+        let good_area = vec![0.0, 0.0, 250.0, 0.0, 250.0, 250.0, 0.0, 250.0];
+        std::fs::write(
+            &good_config,
+            r#"{ "printable_area": [0.0, 0.0, 250.0, 0.0, 250.0, 250.0, 0.0, 250.0] }"#,
+        )
+        .expect("write valid config");
+        let (shape, warning) = read_bed_shape(Some(good_config.as_path()));
+        assert_eq!(shape, good_area, "a valid printable_area must round-trip");
+        assert_eq!(warning, None, "a valid printable_area must not warn");
     }
 }
 
@@ -1429,7 +1634,7 @@ mod scad_placement_tests {
     /// pre-placement coordinates and ratify a broken translation.
     fn world_vertex(object: &slicer_ir::ObjectMesh, vertex: &slicer_ir::Point3) -> (f32, f32, f32) {
         let m = &object.transform.matrix;
-        if m.iter().all(|value| *value == 0.0) {
+        if slicer_ir::Transform3d::is_all_zero_matrix(m) {
             return (vertex.x, vertex.y, vertex.z);
         }
         let (x, y, z) = (vertex.x as f64, vertex.y as f64, vertex.z as f64);

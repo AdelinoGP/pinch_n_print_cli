@@ -253,10 +253,12 @@ fn orca_point_string_bed_accepts_a_tower_that_fits() {
 //
 // `run_finalization` used to validate the corners of a `tower_width` square.
 // The box `generate_purge_paths` actually emits is `tower_width` wide and
-// `purge_volume / (line_width · layer_height · tower_width)` DEEP — the same
-// width/depth split canonical draws between `WipeTower::width` and
-// `WipeTower::get_depth` (paired by `Print.cpp`'s `construct_mesh` call).
-// The square model rejected towers that fit.
+// `rows * line_width` DEEP, with `rows = trunc(purge_volume / (line_width ·
+// layer_height · tower_width)) + 1` (packet 04: the quotient is a row count,
+// not a millimetre extent) — the same width/depth split canonical draws
+// between `WipeTower::width` and `WipeTower::get_depth` (paired by
+// `Print.cpp`'s `construct_mesh` call). The square model rejected towers
+// that fit.
 
 /// A layer with print geometry but no tool change: nothing for the tower to do.
 fn layer_without_tool_change() -> slicer_ir::LayerCollectionIR {
@@ -312,8 +314,9 @@ fn bed_220x200() -> ConfigValue {
 /// `support_test_modifier_normal_in_tree_gui.3mf` places the tower at
 /// `(3, 172.972)`, `prime_tower_width = 60`, on a 220 x 200 mm bed; the sidecar
 /// `..._gui.config.json` sets `line_width = 0.42` and the layer height is 0.2.
-/// The purge box is therefore `45 / (0.42 * 0.2 * 60) = 8.93` mm deep, reaching
-/// y = 181.90 — comfortably on the bed. The old `width x width` square reached
+/// The purge box is therefore rows = trunc(45 / (0.42 * 0.2 * 60)) + 1 = 9
+/// rows x 0.42 mm = 3.78 mm deep, reaching y = 176.752 — comfortably on the
+/// bed. The old `width x width` square reached
 /// y = 172.972 + 60 = 232.972 and failed the slice with
 /// "wipe-tower corner (63.000, 232.972) lies outside bed polygon".
 #[test]
@@ -337,7 +340,7 @@ fn shallow_tower_near_far_bed_edge_is_accepted() {
     let result = tower.run_finalization(&sdk_layers, &mut output, &config);
     assert!(
         result.is_ok(),
-        "a 60 x 8.93 mm tower at (3, 172.972) fits the 220 x 200 mm bed and must be \
+        "a 60 x 3.78 mm tower at (3, 172.972) fits the 220 x 200 mm bed and must be \
          accepted; Err means the footprint is still being modelled as a \
          tower_width square: {:?}",
         result.unwrap_err()
@@ -349,9 +352,11 @@ fn shallow_tower_near_far_bed_edge_is_accepted() {
 /// reaches. Load-bearing — this fails if the depth term is dropped rather than
 /// corrected.
 ///
-/// Same bed and position, `prime_volume = 200` mm^3: depth =
-/// `200 / (0.42 * 0.2 * 60) = 39.68` mm, so the far corners sit at
-/// y = 212.65 > 200.
+/// Same bed and position, `prime_volume = 400` mm^3: rows =
+/// trunc(400 / (0.42 * 0.2 * 60)) + 1 = 80, so the depth is 80 x 0.42 = 33.6 mm
+/// and the far corners sit at y = 206.572 > 200. (At the old 200 mm^3 the
+/// corrected depth is only 40 rows x 0.42 = 16.8 mm, reaching y = 189.772 —
+/// the tower fits and the rejection would pass vacuously.)
 #[test]
 fn deep_tower_overrunning_far_bed_edge_is_rejected() {
     let config = config_from_pairs(&[
@@ -359,7 +364,7 @@ fn deep_tower_overrunning_far_bed_edge_is_rejected() {
         ("wipe_tower_x", ConfigValue::Float(3.0)),
         ("wipe_tower_y", ConfigValue::Float(172.972)),
         ("prime_tower_width", ConfigValue::Float(60.0)),
-        ("prime_volume", ConfigValue::Float(200.0)),
+        ("prime_volume", ConfigValue::Float(400.0)),
         ("line_width", ConfigValue::Float(0.42)),
         ("retract_length", ConfigValue::Float(2.0)),
         ("printable_area", bed_220x200()),
@@ -372,11 +377,11 @@ fn deep_tower_overrunning_far_bed_edge_is_rejected() {
 
     let err = tower
         .run_finalization(&sdk_layers, &mut output, &config)
-        .expect_err("a 39.68 mm deep tower at y = 172.972 overruns the 200 mm bed edge");
+        .expect_err("a 33.6 mm deep tower at y = 172.972 overruns the 200 mm bed edge");
     assert!(err.fatal, "bed rejection must stay fatal: {}", err.message);
     assert!(
-        err.message.contains("212.6"),
-        "the error must name the y the real footprint reaches (212.65), not the \
+        err.message.contains("206.5"),
+        "the error must name the y the real footprint reaches (206.572), not the \
          square's 232.972. Got: {}",
         err.message
     );
@@ -410,5 +415,86 @@ fn single_filament_print_skips_bed_validation() {
             .is_ok(),
         "no tool changes means no tower geometry; the slice must not fail on the \
          placement of a tower that is never emitted"
+    );
+}
+
+/// A `printable_area` below the three-vertex minimum (four values): unusable as
+/// a polygon, so the module must fall back to its declared 250×250 mm default
+/// bed (packet 04 Step 5: one parse policy, decided at construction).
+fn unusable_printable_area() -> ConfigValue {
+    ConfigValue::List(vec![
+        ConfigValue::Float(0.0),
+        ConfigValue::Float(0.0),
+        ConfigValue::Float(100.0),
+        ConfigValue::Float(0.0),
+    ])
+}
+
+/// AC-6 (packet 04): `printable_area` has one policy. A four-value list is below
+/// the three-vertex minimum, so it is unusable as a polygon; the module must
+/// fall back to its declared 250×250 mm default bed at construction and
+/// `run_finalization` must consume that decision instead of re-parsing the key
+/// (which today returns the "need at least 6" fatal error). A tower at (10, 10)
+/// with a 45 mm^3 purge fits the default bed and must be accepted.
+#[test]
+fn unusable_printable_area_uses_the_declared_default_bed() {
+    let config = config_from_pairs(&[
+        ("enable_prime_tower", ConfigValue::Bool(true)),
+        ("wipe_tower_x", ConfigValue::Float(10.0)),
+        ("wipe_tower_y", ConfigValue::Float(10.0)),
+        ("prime_tower_width", ConfigValue::Float(60.0)),
+        ("prime_volume", ConfigValue::Float(45.0)),
+        ("line_width", ConfigValue::Float(0.4)),
+        ("retract_length", ConfigValue::Float(2.0)),
+        ("printable_area", unusable_printable_area()),
+    ]);
+
+    let tower = WipeTower::from_config(&config).expect("from_config must succeed");
+    let sdk_layers: Vec<LayerCollectionView> =
+        vec![LayerCollectionView::new(layer_with_tool_change())];
+    let mut output = FinalizationOutputBuilder::new();
+
+    let result = tower.run_finalization(&sdk_layers, &mut output, &config);
+    assert!(
+        result.is_ok(),
+        "a four-value printable_area is unusable, so the declared 250x250 default bed applies and a tower at (10, 10) must be accepted; Err means run_finalization re-parsed the key: {:?}",
+        result.unwrap_err()
+    );
+}
+
+/// AC-N1 (packet 04): the fallback bed is the declared default, not a padded
+/// box — containment is still enforced against the real 250×250 mm polygon
+/// after the unification. `wipe_tower_x = 200.0` is deliberate: the corner
+/// iteration tests `(tower_x, tower_y)` first, so the left corner
+/// (200.000, 10.000) is inside the default bed and only the right corner
+/// (260.000, 10.000) is outside; the message can therefore name 260 only by
+/// measuring the tower's right edge against the polygon, not by echoing the
+/// configured `tower_x` (200.000).
+#[test]
+fn unusable_printable_area_still_rejects_a_tower_off_the_default_bed() {
+    let config = config_from_pairs(&[
+        ("enable_prime_tower", ConfigValue::Bool(true)),
+        ("wipe_tower_x", ConfigValue::Float(200.0)),
+        ("wipe_tower_y", ConfigValue::Float(10.0)),
+        ("prime_tower_width", ConfigValue::Float(60.0)),
+        ("prime_volume", ConfigValue::Float(45.0)),
+        ("line_width", ConfigValue::Float(0.4)),
+        ("retract_length", ConfigValue::Float(2.0)),
+        ("printable_area", unusable_printable_area()),
+    ]);
+
+    let tower = WipeTower::from_config(&config).expect("from_config must succeed");
+    let sdk_layers: Vec<LayerCollectionView> =
+        vec![LayerCollectionView::new(layer_with_tool_change())];
+    let mut output = FinalizationOutputBuilder::new();
+
+    let err = tower
+        .run_finalization(&sdk_layers, &mut output, &config)
+        .expect_err("a 60 mm tower at x = 200 overruns the 250 mm default bed's right edge");
+    assert!(err.fatal, "bed rejection must stay fatal: {}", err.message);
+    assert!(
+        err.message.contains("260"),
+        "the error must name the tower's right edge (260.000) measured against the default polygon, not the configured tower_x (200.000). Got: {}",
+        err.message
     );
 }

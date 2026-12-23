@@ -90,7 +90,6 @@ fn compiled_module(stage_id: &str, module_id: &str) -> CompiledModule {
         module_id,
         semver(),
         stage_id,
-        slicer_schema::TIER_LAYER,
         PathBuf::from(format!("fixtures/{module_id}.wasm")),
     )
     .ir_reads(vec![String::from("SliceIR.regions")])

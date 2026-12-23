@@ -390,7 +390,7 @@ fn prepass_world_trait_passes_guardrail_when_stage_matches() {
 
 // ── TASK-109: typed `SlicerModuleSchema` const surface ────────────────
 
-use slicer_schema::{ExportBinding, ExportKind, SlicerModuleSchema};
+use slicer_schema::SlicerModuleSchema;
 
 #[test]
 fn typed_schema_const_mirrors_string_accessors_for_layer_infill() {
@@ -401,15 +401,6 @@ fn typed_schema_const_mirrors_string_accessors_for_layer_infill() {
     assert_eq!(s.stage_id, "Layer::Infill");
     assert_eq!(s.stage_method, "run_infill");
     assert_eq!(s.stage_export, "slicer:layer-infill/infill@2.0.0#run");
-
-    assert_eq!(s.exports.len(), 1);
-    assert_eq!(
-        s.exports[0],
-        ExportBinding {
-            name: "slicer:layer-infill/infill@2.0.0#run",
-            kind: ExportKind::Stage
-        }
-    );
 }
 
 #[test]
@@ -417,7 +408,6 @@ fn typed_schema_const_for_lifecycle_only_impl_has_no_stage_export() {
     let s = LayerLifecycleOnly::__slicer_module_schema();
     assert_eq!(s.stage_id, "");
     assert_eq!(s.stage_export, "");
-    assert_eq!(s.exports.len(), 0);
 }
 
 // KEEP-review (macros): an accessor emitted as a separate, drifting struct literal
@@ -492,8 +482,6 @@ fn typed_schema_covers_every_world() {
         assert_eq!(schema.tier_id, stage.tier_id, "{id}: tier");
         assert_eq!(schema.stage_method, stage.method, "{id}: method");
         assert_eq!(schema.stage_export, export, "{id}: export");
-        assert_eq!(schema.exports.len(), 1, "{id}: export count");
-        assert_eq!(schema.exports[0].name, export, "{id}: export binding");
     }
 
     // Literal pins for trait-impl fixtures, independent of the schema helpers.

@@ -118,7 +118,6 @@ fn same_object_nearest_neighbor_ordering_is_applied_before_path_optimization() {
         "com.core.path-optimization-default",
         semver(),
         "Layer::PathOptimization",
-        String::new(),
         PathBuf::from("fixtures/com.core.path-optimization-default.wasm"),
     )
     .min_host_version(SemVer {
@@ -388,7 +387,6 @@ fn cross_object_ordering_resequences_entities_by_travel_cost() {
         "com.core.path-optimization-default",
         semver(),
         "Layer::PathOptimization",
-        String::new(),
         PathBuf::from("fixtures/com.core.path-optimization-default.wasm"),
     )
     .min_host_version(SemVer {
@@ -513,7 +511,6 @@ fn bridge_sensitive_entities_are_prioritized_ahead_of_generic_infill() {
         "com.core.path-optimization-default",
         semver(),
         "Layer::PathOptimization",
-        String::new(),
         PathBuf::from("fixtures/com.core.path-optimization-default.wasm"),
     )
     .min_host_version(SemVer {
@@ -636,7 +633,6 @@ fn path_ordering_is_deterministic_across_repeated_runs() {
             "com.core.path-optimization-default",
             semver(),
             "Layer::PathOptimization",
-            String::new(),
             PathBuf::from("fixtures/com.core.path-optimization-default.wasm"),
         )
         .min_host_version(SemVer {
@@ -745,7 +741,6 @@ fn single_or_already_optimal_sequence_is_left_unchanged() {
         "com.core.path-optimization-default",
         semver(),
         "Layer::PathOptimization",
-        String::new(),
         PathBuf::from("fixtures/com.core.path-optimization-default.wasm"),
     )
     .min_host_version(SemVer {
@@ -1054,7 +1049,6 @@ fn compiled_module(stage_id: &str, module_id: &str) -> CompiledModule {
             patch: 0,
         },
         stage_id,
-        String::new(),
         PathBuf::from(format!("fixtures/{module_id}.wasm")),
     )
     .min_host_version(SemVer {

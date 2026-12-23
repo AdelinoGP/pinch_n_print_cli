@@ -9,7 +9,7 @@
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
-use quote::quote;
+use quote::{format_ident, quote};
 use syn::{parse_macro_input, ItemFn, ItemImpl, ReturnType};
 
 // Stage/world/export table is centralised in `slicer-schema` so
@@ -167,6 +167,199 @@ fn detect_stage_methods(input: &ItemImpl) -> Vec<&'static StageSpec> {
     found
 }
 
+fn native_layer_entry_body(self_ty: &syn::Type, stage_method: &str) -> Option<TokenStream2> {
+    let body = match stage_method {
+        "run_infill" => quote! {
+            let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
+            let paint = req.paint.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing paint".to_string()))?;
+            let mut output = ::slicer_sdk::builders::InfillOutputBuilder::new();
+            let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_infill(
+                &module, req.layer_index, &req.regions, paint, &mut output, &req.config,
+            );
+            ::slicer_sdk::paint_wire::check_infill_output(&output)?;
+            result?;
+            Ok(::slicer_sdk::native::NativeLayerResponse {
+                  infill: Some(output), perimeters: None, support: None, path_optimization: None, anchored_events: None,
+            })
+        },
+        "run_perimeters" => quote! {
+            let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
+            let paint = req.paint.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing paint".to_string()))?;
+            let mut output = ::slicer_sdk::builders::PerimeterOutputBuilder::new();
+            let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_perimeters(
+                &module, req.layer_index, &req.regions, paint, &mut output, &req.config,
+            );
+            ::slicer_sdk::paint_wire::check_perimeter_output(&output)?;
+            result?;
+            Ok(::slicer_sdk::native::NativeLayerResponse {
+                  infill: None, perimeters: Some(output), support: None, path_optimization: None, anchored_events: None,
+            })
+        },
+        "run_wall_postprocess" => quote! {
+            let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
+            let regions = req.perimeter_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing perimeter regions".to_string()))?;
+            let mut output = ::slicer_sdk::builders::PerimeterOutputBuilder::new();
+            let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_wall_postprocess(
+                &module, req.layer_index, regions, &mut output, &req.config,
+            );
+            ::slicer_sdk::paint_wire::check_perimeter_output(&output)?;
+            result?;
+            Ok(::slicer_sdk::native::NativeLayerResponse {
+                  infill: None, perimeters: Some(output), support: None, path_optimization: None, anchored_events: None,
+            })
+        },
+        "run_infill_postprocess" => quote! {
+            let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
+            let regions = req.perimeter_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing perimeter regions".to_string()))?;
+            let prior = req.prior_infill.as_deref().unwrap_or(&[]);
+            let mut output = ::slicer_sdk::builders::InfillOutputBuilder::new();
+            let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_infill_postprocess(
+                &module, req.layer_index, regions, prior, &mut output, &req.config,
+            );
+            ::slicer_sdk::paint_wire::check_infill_output(&output)?;
+            result?;
+            Ok(::slicer_sdk::native::NativeLayerResponse {
+                  infill: Some(output), perimeters: None, support: None, path_optimization: None, anchored_events: None,
+            })
+        },
+        "run_support" => quote! {
+            let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
+            let paint = req.paint.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing paint".to_string()))?;
+            let mut output = ::slicer_sdk::builders::SupportOutputBuilder::new();
+            let mut collection = ::slicer_sdk::layer_collection_builder::LayerCollectionBuilder::new();
+            <#self_ty as ::slicer_sdk::traits::LayerModule>::run_support(
+                &module, req.layer_index, &req.regions, paint, &mut output, &mut collection, &req.config,
+            )?;
+            ::slicer_sdk::paint_wire::check_support_output(&output)?;
+            Ok(::slicer_sdk::native::NativeLayerResponse {
+                  infill: None, perimeters: None, support: Some(::slicer_sdk::native::NativeSupportOutput { output, collection }), path_optimization: None, anchored_events: None,
+            })
+        },
+        "run_support_postprocess" => quote! {
+            let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
+            let mut output = ::slicer_sdk::builders::SupportOutputBuilder::new();
+            let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_support_postprocess(
+                &module, req.layer_index, &req.regions, &mut output, &req.config,
+            );
+            ::slicer_sdk::paint_wire::check_support_output(&output)?;
+            result?;
+            Ok(::slicer_sdk::native::NativeLayerResponse {
+                  infill: None, perimeters: None, support: Some(::slicer_sdk::native::NativeSupportOutput { output, collection: ::slicer_sdk::layer_collection_builder::LayerCollectionBuilder::new() }), path_optimization: None, anchored_events: None,
+            })
+        },
+        "run_path_optimization" => quote! {
+            let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
+            let regions = req.perimeter_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing perimeter regions".to_string()))?;
+            let mut output = ::slicer_sdk::postpass_builders::GcodeOutputBuilder::new();
+            let mut collection = ::slicer_sdk::layer_collection_builder::LayerCollectionBuilder::new();
+            // Ticket 47: the native request carries the same staged
+            // ordered-entities snapshot the WASM leg's
+            // `get-ordered-entities` returns, so `get_ordered_entities`
+            // observes identical content on both transports.
+            collection.set_ordered_entities(req.ordered_entities.clone());
+            <#self_ty as ::slicer_sdk::traits::LayerModule>::run_path_optimization(
+                &module, req.layer_index, regions, &mut output, &mut collection, &req.config,
+            )?;
+            Ok(::slicer_sdk::native::NativeLayerResponse {
+                 infill: None, perimeters: None, support: None,
+                 path_optimization: Some(::slicer_sdk::native::NativePathOptimizationOutput { output, collection }),
+                 anchored_events: None,
+            })
+        },
+        "run_anchored_events" => quote! {
+            let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
+            let regions = &req.regions;
+            let mut collection = ::slicer_sdk::layer_collection_builder::LayerCollectionBuilder::new();
+            // Ticket 47: same snapshot the WASM leg's builder carries.
+            collection.set_ordered_entities(req.ordered_entities.clone());
+            <#self_ty as ::slicer_sdk::traits::LayerModule>::run_anchored_events(
+                &module, req.layer_index, regions, &mut collection, &req.config,
+            )?;
+            Ok(::slicer_sdk::native::NativeLayerResponse {
+                 infill: None, perimeters: None, support: None,
+                 path_optimization: None, anchored_events: Some(collection),
+            })
+        },
+        _ => return None,
+    };
+    Some(body)
+}
+
+fn native_prepass_entry_body(self_ty: &syn::Type, stage_method: &str) -> Option<TokenStream2> {
+    let body = match stage_method {
+        "run_mesh_analysis" => quote! {
+            let objects = req.object_ids.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing object ids".to_string()))?;
+            let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
+            let mut output = ::slicer_sdk::prepass_builders::MeshAnalysisOutput::new();
+            <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_mesh_analysis(&module, objects, &mut output, &req.config)?;
+            Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: Some(output), layer_plan: None, paint_segmentation: None, seam_planning: None, slice_postprocess: None, support_geometry: None })
+        },
+        "run_layer_planning" => quote! {
+            let object_ids = req.object_ids.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing object ids".to_string()))?;
+            let objects = _layer_planning_objects.ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing layer-planning object configs".to_string()))?;
+            if object_ids.len() != objects.len()
+                || object_ids.iter().zip(objects).any(|(object_id, object)| object_id != &object.object_id)
+            {
+                return Err(::slicer_sdk::error::ModuleError::fatal(1, "native prepass object ids do not match layer-planning object configs".to_string()));
+            }
+            let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
+            let mut output = ::slicer_sdk::prepass_builders::LayerPlanOutput::new();
+            <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_layer_planning(&module, objects, &mut output, &req.config)?;
+            Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: Some(output), paint_segmentation: None, seam_planning: None, slice_postprocess: None, support_geometry: None })
+        },
+        "run_seam_planning" => quote! {
+            let objects = req.mesh_objects.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing mesh objects".to_string()))?;
+            let layer_plan = req.layer_plan.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing layer plan".to_string()))?;
+            let regions = req.seam_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing seam regions".to_string()))?;
+            let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
+            let mut output = ::slicer_sdk::prepass_builders::SeamPlanningOutput::new();
+            let result = <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_seam_planning(&module, objects, layer_plan, &mut output, &req.config, regions);
+            ::slicer_sdk::paint_wire::check_seam_planning_output(&output)?;
+            result?;
+            Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: Some(output), slice_postprocess: None, support_geometry: None })
+        },
+        // `PrePass::SliceTransform` and `PrePass::SlicePostProcess` share
+        // one WIT world and one response field; only the method differs.
+        "run_slice_transform" => quote! {
+            let objects = req.mesh_objects.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing mesh objects".to_string()))?;
+            let layer_plan = req.layer_plan.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing layer plan".to_string()))?;
+            let regions = req.slice_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing slice regions".to_string()))?;
+            let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
+            let mut output = ::slicer_sdk::prepass_builders::SlicePostProcessOutput::new();
+            let result = <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_slice_transform(&module, objects, layer_plan, &mut output, &req.config, regions);
+            ::slicer_sdk::paint_wire::check_prepass_slice_postprocess_output(&output)?;
+            result?;
+            Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: None, slice_postprocess: Some(output), support_geometry: None })
+        },
+        "run_prepass_slice_postprocess" => quote! {
+            let objects = req.mesh_objects.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing mesh objects".to_string()))?;
+            let layer_plan = req.layer_plan.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing layer plan".to_string()))?;
+            let regions = req.slice_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing slice regions".to_string()))?;
+            let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
+            let mut output = ::slicer_sdk::prepass_builders::SlicePostProcessOutput::new();
+            let result = <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_prepass_slice_postprocess(&module, objects, layer_plan, &mut output, &req.config, regions);
+            ::slicer_sdk::paint_wire::check_prepass_slice_postprocess_output(&output)?;
+            result?;
+            Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: None, slice_postprocess: Some(output), support_geometry: None })
+        },
+        "run_support_geometry" => quote! {
+            let objects = req.mesh_objects.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing mesh objects".to_string()))?;
+            let layer_plan = req.layer_plan.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing layer plan".to_string()))?;
+            let regions = req.region_segmentation.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing region segmentation".to_string()))?;
+            let analysis = req.support_analysis.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing support analysis".to_string()))?;
+            let support = req.support_geometry.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing support geometry".to_string()))?;
+            let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
+            let mut output = ::slicer_sdk::prepass_builders::SupportGeometryOutput::new();
+            let result = <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_support_geometry_with_analysis(&module, objects, layer_plan, regions, analysis, support, &mut output, &req.config);
+            ::slicer_sdk::paint_wire::check_support_geometry_output(&output)?;
+            result?;
+            Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: None, slice_postprocess: None, support_geometry: Some(output) })
+        },
+        _ => return None,
+    };
+    Some(body)
+}
+
 /// Generate the expanded impl.
 fn generate_slicer_module_impl(
     input: &ItemImpl,
@@ -245,226 +438,70 @@ fn generate_slicer_module_impl(
         quote! {}
     };
 
-    let native_entry_tokens = if stage_id_literal.starts_with("Layer::") {
-        let body = match stage_method_literal {
-            "run_infill" => quote! {
-                let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
-                let paint = req.paint.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing paint".to_string()))?;
-                let mut output = ::slicer_sdk::builders::InfillOutputBuilder::new();
-                let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_infill(
-                    &module, req.layer_index, &req.regions, paint, &mut output, &req.config,
-                );
-                ::slicer_sdk::paint_wire::check_infill_output(&output)?;
-                result?;
-                Ok(::slicer_sdk::native::NativeLayerResponse {
-                      infill: Some(output), perimeters: None, support: None, path_optimization: None, anchored_events: None,
-                })
-            },
-            "run_perimeters" => quote! {
-                let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
-                let paint = req.paint.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing paint".to_string()))?;
-                let mut output = ::slicer_sdk::builders::PerimeterOutputBuilder::new();
-                let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_perimeters(
-                    &module, req.layer_index, &req.regions, paint, &mut output, &req.config,
-                );
-                ::slicer_sdk::paint_wire::check_perimeter_output(&output)?;
-                result?;
-                Ok(::slicer_sdk::native::NativeLayerResponse {
-                      infill: None, perimeters: Some(output), support: None, path_optimization: None, anchored_events: None,
-                })
-            },
-            "run_wall_postprocess" => quote! {
-                let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
-                let regions = req.perimeter_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing perimeter regions".to_string()))?;
-                let mut output = ::slicer_sdk::builders::PerimeterOutputBuilder::new();
-                let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_wall_postprocess(
-                    &module, req.layer_index, regions, &mut output, &req.config,
-                );
-                ::slicer_sdk::paint_wire::check_perimeter_output(&output)?;
-                result?;
-                Ok(::slicer_sdk::native::NativeLayerResponse {
-                      infill: None, perimeters: Some(output), support: None, path_optimization: None, anchored_events: None,
-                })
-            },
-            "run_infill_postprocess" => quote! {
-                let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
-                let regions = req.perimeter_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing perimeter regions".to_string()))?;
-                let prior = req.prior_infill.as_deref().unwrap_or(&[]);
-                let mut output = ::slicer_sdk::builders::InfillOutputBuilder::new();
-                let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_infill_postprocess(
-                    &module, req.layer_index, regions, prior, &mut output, &req.config,
-                );
-                ::slicer_sdk::paint_wire::check_infill_output(&output)?;
-                result?;
-                Ok(::slicer_sdk::native::NativeLayerResponse {
-                      infill: Some(output), perimeters: None, support: None, path_optimization: None, anchored_events: None,
-                })
-            },
-            "run_support" => quote! {
-                let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
-                let paint = req.paint.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing paint".to_string()))?;
-                let mut output = ::slicer_sdk::builders::SupportOutputBuilder::new();
-                let mut collection = ::slicer_sdk::layer_collection_builder::LayerCollectionBuilder::new();
-                <#self_ty as ::slicer_sdk::traits::LayerModule>::run_support(
-                    &module, req.layer_index, &req.regions, paint, &mut output, &mut collection, &req.config,
-                )?;
-                ::slicer_sdk::paint_wire::check_support_output(&output)?;
-                Ok(::slicer_sdk::native::NativeLayerResponse {
-                      infill: None, perimeters: None, support: Some(::slicer_sdk::native::NativeSupportOutput { output, collection }), path_optimization: None, anchored_events: None,
-                })
-            },
-            "run_support_postprocess" => quote! {
-                let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
-                let mut output = ::slicer_sdk::builders::SupportOutputBuilder::new();
-                let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_support_postprocess(
-                    &module, req.layer_index, &req.regions, &mut output, &req.config,
-                );
-                ::slicer_sdk::paint_wire::check_support_output(&output)?;
-                result?;
-                Ok(::slicer_sdk::native::NativeLayerResponse {
-                      infill: None, perimeters: None, support: Some(::slicer_sdk::native::NativeSupportOutput { output, collection: ::slicer_sdk::layer_collection_builder::LayerCollectionBuilder::new() }), path_optimization: None, anchored_events: None,
-                })
-            },
-            "run_path_optimization" => quote! {
-                let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
-                let regions = req.perimeter_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native layer request is missing perimeter regions".to_string()))?;
-                let mut output = ::slicer_sdk::postpass_builders::GcodeOutputBuilder::new();
-                let mut collection = ::slicer_sdk::layer_collection_builder::LayerCollectionBuilder::new();
-                // Ticket 47: the native request carries the same staged
-                // ordered-entities snapshot the WASM leg's
-                // `get-ordered-entities` returns, so `get_ordered_entities`
-                // observes identical content on both transports.
-                collection.set_ordered_entities(req.ordered_entities.clone());
-                <#self_ty as ::slicer_sdk::traits::LayerModule>::run_path_optimization(
-                    &module, req.layer_index, regions, &mut output, &mut collection, &req.config,
-                )?;
-                Ok(::slicer_sdk::native::NativeLayerResponse {
-                     infill: None, perimeters: None, support: None,
-                     path_optimization: Some(::slicer_sdk::native::NativePathOptimizationOutput { output, collection }),
-                     anchored_events: None,
-                })
-            },
-            "run_anchored_events" => quote! {
-                let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
-                let regions = &req.regions;
-                let mut collection = ::slicer_sdk::layer_collection_builder::LayerCollectionBuilder::new();
-                // Ticket 47: same snapshot the WASM leg's builder carries.
-                collection.set_ordered_entities(req.ordered_entities.clone());
-                <#self_ty as ::slicer_sdk::traits::LayerModule>::run_anchored_events(
-                    &module, req.layer_index, regions, &mut collection, &req.config,
-                )?;
-                Ok(::slicer_sdk::native::NativeLayerResponse {
-                     infill: None, perimeters: None, support: None,
-                     path_optimization: None, anchored_events: Some(collection),
-                })
-            },
-            _ => quote! { unreachable!() },
-        };
-        // Prepared native sidecars also call the ordinary entry in lib-test
-        // builds. Preserve the historical test exclusion for plain modules.
-        let native_layer_cfg = if preparation {
-            quote! { #[cfg(not(target_arch = "wasm32"))] }
-        } else {
-            quote! { #[cfg(all(not(target_arch = "wasm32"), not(test)))] }
-        };
-        quote! {
-            #native_layer_cfg
-            #[doc(hidden)]
-            pub fn __slicer_native_entry() -> ::slicer_sdk::native::NativeStageEntry {
-                ::slicer_sdk::native::NativeStageEntry::Layer(Self::__slicer_native_layer_entry)
-            }
+    let mut native_compile_error_tokens = quote! {};
+    let mut native_entry_tokens = if stage_id_literal.starts_with("Layer::") {
+        match native_layer_entry_body(self_ty, stage_method_literal) {
+            Some(body) => {
+                // Prepared native sidecars also call the ordinary entry in lib-test
+                // builds. Preserve the historical test exclusion for plain modules.
+                let native_layer_cfg = if preparation {
+                    quote! { #[cfg(not(target_arch = "wasm32"))] }
+                } else {
+                    quote! { #[cfg(all(not(target_arch = "wasm32"), not(test)))] }
+                };
+                quote! {
+                    #native_layer_cfg
+                    #[doc(hidden)]
+                    pub fn __slicer_native_entry() -> ::slicer_sdk::native::NativeStageEntry {
+                        ::slicer_sdk::native::NativeStageEntry::Layer(Self::__slicer_native_layer_entry)
+                    }
 
-            #native_layer_cfg
-            fn __slicer_native_layer_entry(
-                req: &::slicer_sdk::native::NativeLayerRequest,
-            ) -> ::std::result::Result<::slicer_sdk::native::NativeLayerResponse, ::slicer_sdk::error::ModuleError> {
-                #body
+                    #native_layer_cfg
+                    fn __slicer_native_layer_entry(
+                        req: &::slicer_sdk::native::NativeLayerRequest,
+                    ) -> ::std::result::Result<::slicer_sdk::native::NativeLayerResponse, ::slicer_sdk::error::ModuleError> {
+                        #body
+                    }
+                }
+            }
+            None => {
+                let message = format!("slicer_module: no native Layer entry for stage `{stage_id_literal}` method `{stage_method_literal}`");
+                // Detection-only inherent impls have no guest native entry;
+                // preserve their legacy stage-marker expansion but never emit
+                // an empty, ill-typed entry function. Real trait impls still
+                // fail at expansion as AC-9 requires.
+                if trait_ident.is_some() {
+                    native_compile_error_tokens = quote! { compile_error!(#message); };
+                }
+                quote! {}
             }
         }
     } else if stage_id_literal.starts_with("PrePass::") {
-        let body = match stage_method_literal {
-            "run_mesh_analysis" => quote! {
-                let objects = req.object_ids.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing object ids".to_string()))?;
-                let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
-                let mut output = ::slicer_sdk::prepass_builders::MeshAnalysisOutput::new();
-                <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_mesh_analysis(&module, objects, &mut output, &req.config)?;
-                Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: Some(output), layer_plan: None, paint_segmentation: None, seam_planning: None, slice_postprocess: None, support_geometry: None })
-            },
-            "run_layer_planning" => quote! {
-                let object_ids = req.object_ids.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing object ids".to_string()))?;
-                let objects = _layer_planning_objects.ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing layer-planning object configs".to_string()))?;
-                if object_ids.len() != objects.len()
-                    || object_ids.iter().zip(objects).any(|(object_id, object)| object_id != &object.object_id)
-                {
-                    return Err(::slicer_sdk::error::ModuleError::fatal(1, "native prepass object ids do not match layer-planning object configs".to_string()));
+        match native_prepass_entry_body(self_ty, stage_method_literal) {
+            Some(body) => quote! {
+                #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+                #[doc(hidden)]
+                pub fn __slicer_native_entry() -> ::slicer_sdk::native::NativeStageEntry {
+                    ::slicer_sdk::native::NativeStageEntry::Prepass(Self::__slicer_native_prepass_entry)
                 }
-                let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
-                let mut output = ::slicer_sdk::prepass_builders::LayerPlanOutput::new();
-                <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_layer_planning(&module, objects, &mut output, &req.config)?;
-                Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: Some(output), paint_segmentation: None, seam_planning: None, slice_postprocess: None, support_geometry: None })
+                #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+                fn __slicer_native_prepass_entry(
+                    req: &::slicer_sdk::native::NativePrepassRequest,
+                    _layer_planning_objects: ::std::option::Option<&[::slicer_sdk::traits::LayerPlanningObject]>,
+                ) -> ::std::result::Result<::slicer_sdk::native::NativePrepassResponse, ::slicer_sdk::error::ModuleError> {
+                    #body
+                }
             },
-            "run_seam_planning" => quote! {
-                let objects = req.mesh_objects.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing mesh objects".to_string()))?;
-                let layer_plan = req.layer_plan.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing layer plan".to_string()))?;
-                let regions = req.seam_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing seam regions".to_string()))?;
-                let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
-                let mut output = ::slicer_sdk::prepass_builders::SeamPlanningOutput::new();
-                let result = <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_seam_planning(&module, objects, layer_plan, &mut output, &req.config, regions);
-                ::slicer_sdk::paint_wire::check_seam_planning_output(&output)?;
-                result?;
-                Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: Some(output), slice_postprocess: None, support_geometry: None })
-            },
-            // `PrePass::SliceTransform` and `PrePass::SlicePostProcess` share
-            // one WIT world and one response field; only the method differs.
-            "run_slice_transform" => quote! {
-                let objects = req.mesh_objects.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing mesh objects".to_string()))?;
-                let layer_plan = req.layer_plan.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing layer plan".to_string()))?;
-                let regions = req.slice_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing slice regions".to_string()))?;
-                let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
-                let mut output = ::slicer_sdk::prepass_builders::SlicePostProcessOutput::new();
-                let result = <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_slice_transform(&module, objects, layer_plan, &mut output, &req.config, regions);
-                ::slicer_sdk::paint_wire::check_prepass_slice_postprocess_output(&output)?;
-                result?;
-                Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: None, slice_postprocess: Some(output), support_geometry: None })
-            },
-            "run_prepass_slice_postprocess" => quote! {
-                let objects = req.mesh_objects.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing mesh objects".to_string()))?;
-                let layer_plan = req.layer_plan.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing layer plan".to_string()))?;
-                let regions = req.slice_regions.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing slice regions".to_string()))?;
-                let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
-                let mut output = ::slicer_sdk::prepass_builders::SlicePostProcessOutput::new();
-                let result = <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_prepass_slice_postprocess(&module, objects, layer_plan, &mut output, &req.config, regions);
-                ::slicer_sdk::paint_wire::check_prepass_slice_postprocess_output(&output)?;
-                result?;
-                Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: None, slice_postprocess: Some(output), support_geometry: None })
-            },
-            "run_support_geometry" => quote! {
-                let objects = req.mesh_objects.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing mesh objects".to_string()))?;
-                let layer_plan = req.layer_plan.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing layer plan".to_string()))?;
-                let regions = req.region_segmentation.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing region segmentation".to_string()))?;
-                let analysis = req.support_analysis.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing support analysis".to_string()))?;
-                let support = req.support_geometry.as_ref().ok_or_else(|| ::slicer_sdk::error::ModuleError::fatal(1, "native prepass request is missing support geometry".to_string()))?;
-                let module = <#self_ty as ::slicer_sdk::traits::PrepassModule>::from_config(&req.config)?;
-                let mut output = ::slicer_sdk::prepass_builders::SupportGeometryOutput::new();
-                let result = <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_support_geometry_with_analysis(&module, objects, layer_plan, regions, analysis, support, &mut output, &req.config);
-                ::slicer_sdk::paint_wire::check_support_geometry_output(&output)?;
-                result?;
-                Ok(::slicer_sdk::native::NativePrepassResponse { mesh_analysis: None, layer_plan: None, paint_segmentation: None, seam_planning: None, slice_postprocess: None, support_geometry: Some(output) })
-            },
-            _ => quote! { unreachable!() },
-        };
-        quote! {
-            #[cfg(all(not(target_arch = "wasm32"), not(test)))]
-            #[doc(hidden)]
-            pub fn __slicer_native_entry() -> ::slicer_sdk::native::NativeStageEntry {
-                ::slicer_sdk::native::NativeStageEntry::Prepass(Self::__slicer_native_prepass_entry)
-            }
-            #[cfg(all(not(target_arch = "wasm32"), not(test)))]
-            fn __slicer_native_prepass_entry(
-                req: &::slicer_sdk::native::NativePrepassRequest,
-                _layer_planning_objects: ::std::option::Option<&[::slicer_sdk::traits::LayerPlanningObject]>,
-            ) -> ::std::result::Result<::slicer_sdk::native::NativePrepassResponse, ::slicer_sdk::error::ModuleError> {
-                #body
+            None => {
+                let message = format!("slicer_module: no native PrePass entry for stage `{stage_id_literal}` method `{stage_method_literal}`");
+                // Detection-only inherent impls have no guest native entry;
+                // preserve their legacy stage-marker expansion but never emit
+                // an empty, ill-typed entry function. Real trait impls still
+                // fail at expansion as AC-9 requires.
+                if trait_ident.is_some() {
+                    native_compile_error_tokens = quote! { compile_error!(#message); };
+                }
+                quote! {}
             }
         }
     } else if stage_id_literal.starts_with("PostPass::")
@@ -518,16 +555,11 @@ fn generate_slicer_module_impl(
         quote! {}
     };
 
-    let stage_binding_tokens: TokenStream2 = if stage_export_literal.is_empty() {
-        quote! {}
-    } else {
-        quote! {
-            ::slicer_schema::ExportBinding {
-                name: #stage_export_literal,
-                kind: ::slicer_schema::ExportKind::Stage,
-            }
-        }
-    };
+    // An unsupported native arm fails at expansion through the sibling
+    // compile_error! below; do not also emit an empty, ill-typed entry.
+    if !native_compile_error_tokens.is_empty() {
+        native_entry_tokens = quote! {};
+    }
 
     // Compile-time JSON schema blob describing the module's full binding
     // surface. This is the "real glue" consumed by the host plan/build
@@ -623,9 +655,6 @@ fn generate_slicer_module_impl(
                     stage_id: #stage_id_literal,
                     stage_method: #stage_method_literal,
                     stage_export: #stage_export_literal,
-                    exports: &[
-                        #stage_binding_tokens
-                    ],
                 };
 
             /// Accessor returning a reference to the module's typed
@@ -761,6 +790,7 @@ fn generate_slicer_module_impl(
 
     quote! {
         #original_impl
+        #native_compile_error_tokens
         #generated_methods
         #wasm_export_shims
     }
@@ -1230,13 +1260,13 @@ fn preparation_input_glue() -> TokenStream2 {
                 }).collect()
             }
 
-            fn semantic(value: ir_wit::PaintSemantic) -> ::slicer_ir::PaintSemantic {
+            fn semantic(value: ir_wit::PaintSemantic) -> Result<::slicer_ir::PaintSemantic, Error> {
                 match value {
-                    ir_wit::PaintSemantic::Material => ::slicer_ir::PaintSemantic::Material,
-                    ir_wit::PaintSemantic::FuzzySkin => ::slicer_ir::PaintSemantic::FuzzySkin,
-                    ir_wit::PaintSemantic::SupportEnforcer => ::slicer_ir::PaintSemantic::SupportEnforcer,
-                    ir_wit::PaintSemantic::SupportBlocker => ::slicer_ir::PaintSemantic::SupportBlocker,
-                    ir_wit::PaintSemantic::Custom(value) => ::slicer_ir::PaintSemantic::Custom(value),
+                    ir_wit::PaintSemantic::Material => Ok(::slicer_ir::PaintSemantic::Material),
+                    ir_wit::PaintSemantic::FuzzySkin => Ok(::slicer_ir::PaintSemantic::FuzzySkin),
+                    ir_wit::PaintSemantic::SupportEnforcer => Ok(::slicer_ir::PaintSemantic::SupportEnforcer),
+                    ir_wit::PaintSemantic::SupportBlocker => Ok(::slicer_ir::PaintSemantic::SupportBlocker),
+                    ir_wit::PaintSemantic::Custom(value) => ::slicer_ir::PaintSemantic::custom(value).map_err(|e| Error::InvalidInput { detail: e.to_string() }),
                 }
             }
 
@@ -1270,10 +1300,10 @@ fn preparation_input_glue() -> TokenStream2 {
                     nonplanar_surface: value.nonplanar_surface,
                     effective_layer_height: value.effective_layer_height,
                     segment_annotations: value.segment_annotations.into_iter().map(|entry| {
-                        (semantic(entry.semantic), entry.polygons.into_iter().map(|polygon| {
+                        Ok((semantic(entry.semantic)?, entry.polygons.into_iter().map(|polygon| {
                             polygon.values.into_iter().map(|value| value.map(paint)).collect()
-                        }).collect())
-                    }).collect(),
+                        }).collect()))
+                    }).collect::<Result<_, Error>>()?,
                     top_shell_index: value.top_shell_index, bottom_shell_index: value.bottom_shell_index,
                     top_solid_fill: polygons(value.top_solid_fill), bottom_solid_fill: polygons(value.bottom_solid_fill),
                     is_bridge: value.is_bridge, bridge_areas: polygons(value.bridge_areas),
@@ -1639,18 +1669,33 @@ fn build_preparation_glue(self_ty: &syn::Type, component: &str, preparation: boo
         #input_glue
         #projection_glue
 
-        static __SLICER_PREPARATION_CONFIGURED: ::std::sync::OnceLock<
-            Result<(), ::slicer_sdk::error::ModuleError>,
-        > = ::std::sync::OnceLock::new();
+        fn __slicer_preparation_configuration() -> ::std::sync::MutexGuard<
+            'static,
+            ::slicer_sdk::preparation::PreparationConfiguration,
+        > {
+            static __SLICER_PREPARATION_CONFIGURED: ::std::sync::OnceLock<
+                ::std::sync::Mutex<::slicer_sdk::preparation::PreparationConfiguration>,
+            > = ::std::sync::OnceLock::new();
+            __SLICER_PREPARATION_CONFIGURED
+                .get_or_init(|| {
+                    ::std::sync::Mutex::new(
+                        ::slicer_sdk::preparation::PreparationConfiguration::default(),
+                    )
+                })
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        }
 
         impl Guest for #component {
             fn configure_preparation(config: ConfigView) -> Result<(), ModuleError> {
                 #profile_install
-                __SLICER_PREPARATION_CONFIGURED.get_or_init(|| {
-                    let config = __slicer_adapt_config(&config);
-                    <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&config)
-                        .map(|_| ())
-                }).clone().map_err(__slicer_error_out)
+                __slicer_preparation_configuration()
+                    .configure(|| {
+                        let config = __slicer_adapt_config(&config);
+                        <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&config)
+                            .map(|_| ())
+                    })
+                    .map_err(__slicer_error_out)
             }
         }
 
@@ -1702,11 +1747,14 @@ fn build_preparation_glue(self_ty: &syn::Type, component: &str, preparation: boo
                 // Older pilot drivers do not call the private initialization
                 // export. They retain their empty-config behavior; production
                 // ingestion has already initialized this instance's hook.
-                __SLICER_PREPARATION_CONFIGURED.get_or_init(|| {
-                    <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(
-                        &::slicer_ir::ConfigView::default(),
-                    ).map(|_| ())
-                }).clone().map_err(__slicer_error_out)?;
+                __slicer_preparation_configuration()
+                    .defaulted(|| {
+                        <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(
+                            &::slicer_ir::ConfigView::default(),
+                        )
+                        .map(|_| ())
+                    })
+                    .map_err(__slicer_error_out)?;
                 let reader = ::std::sync::Arc::new(__slicer_preparation_input::Reader(input));
                 let fixture_reader = reader.clone();
                 let input = ::slicer_sdk::preparation::PrintPreparationInput::from_host_input_with_fixture(
@@ -1757,6 +1805,15 @@ fn build_postpass_gcode_glue(self_ty: &syn::Type) -> TokenStream2 {
     let preamble = emit_world_preamble("gcode-postprocess-module", "gcode_postprocess", wit_inline);
     let profile_install = profile_install_stmt();
 
+    let wit_role_to_sdk = role_wit_to_ir_tokens(
+        &format_ident!("__slicer_wit_role_to_sdk"),
+        quote!(ExtrusionRole),
+    );
+    let sdk_role_to_wit = role_ir_to_wit_tokens(
+        &format_ident!("__slicer_sdk_role_to_wit"),
+        quote!(ExtrusionRole),
+    );
+
     let gcode_arm = quote! {
         let ir_config = __slicer_adapt_config(&config);
         let module = match <#self_ty as ::slicer_sdk::traits::PostpassModule>::from_config(&ir_config) {
@@ -1805,77 +1862,8 @@ fn build_postpass_gcode_glue(self_ty: &syn::Type) -> TokenStream2 {
 
             #preamble
 
-            fn __slicer_wit_role_to_sdk(role: &ExtrusionRole) -> ::slicer_sdk::ir::ExtrusionRole {
-                match role {
-                    ExtrusionRole::OuterWall => ::slicer_sdk::ir::ExtrusionRole::OuterWall,
-                    ExtrusionRole::InnerWall => ::slicer_sdk::ir::ExtrusionRole::InnerWall,
-                    ExtrusionRole::ThinWall => ::slicer_sdk::ir::ExtrusionRole::ThinWall,
-                    ExtrusionRole::TopSolidInfill => ::slicer_sdk::ir::ExtrusionRole::TopSolidInfill,
-                    ExtrusionRole::BottomSolidInfill => ::slicer_sdk::ir::ExtrusionRole::BottomSolidInfill,
-                    ExtrusionRole::SparseInfill => ::slicer_sdk::ir::ExtrusionRole::SparseInfill,
-                    ExtrusionRole::SupportMaterial => ::slicer_sdk::ir::ExtrusionRole::SupportMaterial,
-                    ExtrusionRole::SupportInterface => ::slicer_sdk::ir::ExtrusionRole::SupportInterface,
-                    ExtrusionRole::SupportBaseInterface => ::slicer_sdk::ir::ExtrusionRole::SupportBaseInterface,
-                    ExtrusionRole::Ironing => ::slicer_sdk::ir::ExtrusionRole::Ironing,
-                     ExtrusionRole::BridgeInfill => ::slicer_sdk::ir::ExtrusionRole::BridgeInfill,
-                     ExtrusionRole::InternalBridgeInfill => ::slicer_sdk::ir::ExtrusionRole::InternalBridgeInfill,
-                    ExtrusionRole::WipeTower => ::slicer_sdk::ir::ExtrusionRole::WipeTower,
-                    ExtrusionRole::Custom(s) if s == "slicer.builtin/prime-tower@1" => {
-                        ::slicer_sdk::ir::ExtrusionRole::PrimeTower
-                    }
-                    ExtrusionRole::Custom(s) if s == "slicer.builtin/skirt@1" => {
-                        ::slicer_sdk::ir::ExtrusionRole::Skirt
-                    }
-                    ExtrusionRole::Custom(s) if s == "slicer.builtin/brim@1" => {
-                        ::slicer_sdk::ir::ExtrusionRole::Brim
-                    }
-                    ExtrusionRole::Custom(s) if s == "slicer.builtin/internal-solid-infill@1" => {
-                        ::slicer_sdk::ir::ExtrusionRole::InternalSolidInfill
-                    }
-                    ExtrusionRole::Custom(s) => ::slicer_sdk::ir::ExtrusionRole::Custom(s.clone()),
-                    ExtrusionRole::GapFill => ::slicer_sdk::ir::ExtrusionRole::GapFill,
-                    ExtrusionRole::RaftInfill => ::slicer_sdk::ir::ExtrusionRole::RaftInfill,
-                    // Forward-compat fallback for future `#[non_exhaustive]` variants.
-                    _ => ::slicer_sdk::ir::ExtrusionRole::OuterWall,
-                }
-            }
-
-            fn __slicer_sdk_role_to_wit(role: &::slicer_sdk::ir::ExtrusionRole) -> ExtrusionRole {
-                match role {
-                    ::slicer_sdk::ir::ExtrusionRole::OuterWall => ExtrusionRole::OuterWall,
-                    ::slicer_sdk::ir::ExtrusionRole::InnerWall => ExtrusionRole::InnerWall,
-                    ::slicer_sdk::ir::ExtrusionRole::ThinWall => ExtrusionRole::ThinWall,
-                    ::slicer_sdk::ir::ExtrusionRole::TopSolidInfill => ExtrusionRole::TopSolidInfill,
-                    ::slicer_sdk::ir::ExtrusionRole::BottomSolidInfill => ExtrusionRole::BottomSolidInfill,
-                    ::slicer_sdk::ir::ExtrusionRole::SparseInfill => ExtrusionRole::SparseInfill,
-                    ::slicer_sdk::ir::ExtrusionRole::SupportMaterial => ExtrusionRole::SupportMaterial,
-                    ::slicer_sdk::ir::ExtrusionRole::SupportInterface => ExtrusionRole::SupportInterface,
-                    ::slicer_sdk::ir::ExtrusionRole::SupportBaseInterface => ExtrusionRole::SupportBaseInterface,
-                    ::slicer_sdk::ir::ExtrusionRole::Ironing => ExtrusionRole::Ironing,
-                     ::slicer_sdk::ir::ExtrusionRole::BridgeInfill => ExtrusionRole::BridgeInfill,
-                     ::slicer_sdk::ir::ExtrusionRole::InternalBridgeInfill => ExtrusionRole::InternalBridgeInfill,
-                    ::slicer_sdk::ir::ExtrusionRole::WipeTower => ExtrusionRole::WipeTower,
-                    ::slicer_sdk::ir::ExtrusionRole::Custom(s) => ExtrusionRole::Custom(s.clone()),
-                    ::slicer_sdk::ir::ExtrusionRole::PrimeTower => {
-                        ExtrusionRole::Custom(::std::string::String::from("slicer.builtin/prime-tower@1"))
-                    }
-                    ::slicer_sdk::ir::ExtrusionRole::Skirt => {
-                        ExtrusionRole::Custom(::std::string::String::from("slicer.builtin/skirt@1"))
-                    }
-                    ::slicer_sdk::ir::ExtrusionRole::Brim => {
-                        ExtrusionRole::Custom(::std::string::String::from("slicer.builtin/brim@1"))
-                    }
-                    ::slicer_sdk::ir::ExtrusionRole::InternalSolidInfill => {
-                        ExtrusionRole::Custom(::std::string::String::from(
-                            "slicer.builtin/internal-solid-infill@1",
-                        ))
-                    }
-                    ::slicer_sdk::ir::ExtrusionRole::GapFill => ExtrusionRole::GapFill,
-                    ::slicer_sdk::ir::ExtrusionRole::RaftInfill => ExtrusionRole::RaftInfill,
-                    // Forward-compat fallback for future `#[non_exhaustive]` variants.
-                    _ => ExtrusionRole::OuterWall,
-                }
-            }
+            #wit_role_to_sdk
+            #sdk_role_to_wit
 
             fn __slicer_retract_mode_ir_to_wit(mode: &::slicer_ir::RetractMode) -> RetractMode {
                 match mode {
@@ -2094,6 +2082,15 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
     );
     let profile_install = profile_install_stmt();
 
+    let role_wit_to_ir = role_wit_to_ir_tokens(
+        &format_ident!("__slicer_role_wit_to_ir"),
+        quote!(ExtrusionRole),
+    );
+    let role_ir_to_wit = role_ir_to_wit_tokens(
+        &format_ident!("__slicer_role_ir_to_wit"),
+        quote!(ExtrusionRole),
+    );
+
     quote! {
         #[cfg(target_arch = "wasm32")]
         #[doc(hidden)]
@@ -2176,81 +2173,8 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
 
             struct __SlicerFinalizationComponent;
 
-            /// Map a wit-bindgen finalization-world `ExtrusionRole`
-            /// enum value to `slicer_ir::ExtrusionRole`. The `Custom`
-            /// variant carries a string tag which is passed through
-            /// losslessly.
-            fn __slicer_role_wit_to_ir(r: ExtrusionRole) -> ::slicer_ir::ExtrusionRole {
-                match r {
-                    ExtrusionRole::OuterWall => ::slicer_ir::ExtrusionRole::OuterWall,
-                    ExtrusionRole::InnerWall => ::slicer_ir::ExtrusionRole::InnerWall,
-                    ExtrusionRole::ThinWall => ::slicer_ir::ExtrusionRole::ThinWall,
-                    ExtrusionRole::TopSolidInfill => ::slicer_ir::ExtrusionRole::TopSolidInfill,
-                    ExtrusionRole::BottomSolidInfill => ::slicer_ir::ExtrusionRole::BottomSolidInfill,
-                    ExtrusionRole::SparseInfill => ::slicer_ir::ExtrusionRole::SparseInfill,
-                    ExtrusionRole::SupportMaterial => ::slicer_ir::ExtrusionRole::SupportMaterial,
-                    ExtrusionRole::SupportInterface => ::slicer_ir::ExtrusionRole::SupportInterface,
-                    ExtrusionRole::SupportBaseInterface => ::slicer_ir::ExtrusionRole::SupportBaseInterface,
-                    ExtrusionRole::Ironing => ::slicer_ir::ExtrusionRole::Ironing,
-                     ExtrusionRole::BridgeInfill => ::slicer_ir::ExtrusionRole::BridgeInfill,
-                     ExtrusionRole::InternalBridgeInfill => ::slicer_ir::ExtrusionRole::InternalBridgeInfill,
-                    ExtrusionRole::WipeTower => ::slicer_ir::ExtrusionRole::WipeTower,
-                    ExtrusionRole::Custom(s) if s == "slicer.builtin/prime-tower@1" => {
-                        ::slicer_ir::ExtrusionRole::PrimeTower
-                    }
-                    ExtrusionRole::Custom(s) if s == "slicer.builtin/skirt@1" => {
-                        ::slicer_ir::ExtrusionRole::Skirt
-                    }
-                    ExtrusionRole::Custom(s) if s == "slicer.builtin/brim@1" => {
-                        ::slicer_ir::ExtrusionRole::Brim
-                    }
-                    ExtrusionRole::Custom(s) if s == "slicer.builtin/internal-solid-infill@1" => {
-                        ::slicer_ir::ExtrusionRole::InternalSolidInfill
-                    }
-                    ExtrusionRole::Custom(s) => ::slicer_ir::ExtrusionRole::Custom(s),
-                    ExtrusionRole::GapFill => ::slicer_ir::ExtrusionRole::GapFill,
-                    ExtrusionRole::RaftInfill => ::slicer_ir::ExtrusionRole::RaftInfill,
-                    // Forward-compat fallback for future `#[non_exhaustive]` variants.
-                    _ => ::slicer_ir::ExtrusionRole::OuterWall,
-                }
-            }
-
-            fn __slicer_role_ir_to_wit(r: &::slicer_ir::ExtrusionRole) -> ExtrusionRole {
-                match r {
-                    ::slicer_ir::ExtrusionRole::OuterWall => ExtrusionRole::OuterWall,
-                    ::slicer_ir::ExtrusionRole::InnerWall => ExtrusionRole::InnerWall,
-                    ::slicer_ir::ExtrusionRole::ThinWall => ExtrusionRole::ThinWall,
-                    ::slicer_ir::ExtrusionRole::TopSolidInfill => ExtrusionRole::TopSolidInfill,
-                    ::slicer_ir::ExtrusionRole::BottomSolidInfill => ExtrusionRole::BottomSolidInfill,
-                    ::slicer_ir::ExtrusionRole::SparseInfill => ExtrusionRole::SparseInfill,
-                    ::slicer_ir::ExtrusionRole::SupportMaterial => ExtrusionRole::SupportMaterial,
-                    ::slicer_ir::ExtrusionRole::SupportInterface => ExtrusionRole::SupportInterface,
-                    ::slicer_ir::ExtrusionRole::SupportBaseInterface => ExtrusionRole::SupportBaseInterface,
-                    ::slicer_ir::ExtrusionRole::Ironing => ExtrusionRole::Ironing,
-                     ::slicer_ir::ExtrusionRole::BridgeInfill => ExtrusionRole::BridgeInfill,
-                     ::slicer_ir::ExtrusionRole::InternalBridgeInfill => ExtrusionRole::InternalBridgeInfill,
-                    ::slicer_ir::ExtrusionRole::WipeTower => ExtrusionRole::WipeTower,
-                    ::slicer_ir::ExtrusionRole::PrimeTower => {
-                        ExtrusionRole::Custom(::std::string::String::from("slicer.builtin/prime-tower@1"))
-                    }
-                    ::slicer_ir::ExtrusionRole::Skirt => {
-                        ExtrusionRole::Custom(::std::string::String::from("slicer.builtin/skirt@1"))
-                    }
-                    ::slicer_ir::ExtrusionRole::Brim => {
-                        ExtrusionRole::Custom(::std::string::String::from("slicer.builtin/brim@1"))
-                    }
-                    ::slicer_ir::ExtrusionRole::InternalSolidInfill => {
-                        ExtrusionRole::Custom(::std::string::String::from(
-                            "slicer.builtin/internal-solid-infill@1",
-                        ))
-                    }
-                    ::slicer_ir::ExtrusionRole::Custom(s) => ExtrusionRole::Custom(s.clone()),
-                    ::slicer_ir::ExtrusionRole::GapFill => ExtrusionRole::GapFill,
-                    ::slicer_ir::ExtrusionRole::RaftInfill => ExtrusionRole::RaftInfill,
-                    // Forward-compat fallback for future `#[non_exhaustive]` variants.
-                    _ => ExtrusionRole::OuterWall,
-                }
-            }
+            #role_wit_to_ir
+            #role_ir_to_wit
 
             fn __slicer_path_ir_to_wit(p: &::slicer_ir::ExtrusionPath3D) -> ExtrusionPath3d {
                 ExtrusionPath3d {
@@ -2291,7 +2215,7 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
                             overhang_distance_mm: pt.overhang_distance_mm,
                         })
                         .collect(),
-                    role: __slicer_role_wit_to_ir(p.role.clone()),
+                    role: __slicer_role_wit_to_ir(&p.role),
                     speed_factor: p.speed_factor,
                     tool_index: p.tool_index,
                     order_lock: p.order_lock,
@@ -2299,19 +2223,7 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
             }
 
             fn __slicer_parse_region_id(raw: &str) -> Result<u64, ::std::string::String> {
-                let parsed = raw.parse::<u64>().map_err(|_| {
-                    format!(
-                        "expected canonical decimal u64 string with no leading zeros, got '{}'",
-                        raw,
-                    )
-                })?;
-                if parsed.to_string() != raw {
-                    return Err(format!(
-                        "expected canonical decimal u64 string with no leading zeros, got '{}'",
-                        raw,
-                    ));
-                }
-                Ok(parsed)
+                ::slicer_ir::parse_canonical_region_id(raw).map_err(|error| error.to_string())
             }
 
             impl exports::slicer::finalization_layer_finalization::layer_finalization::Guest for __SlicerFinalizationComponent {
@@ -2396,7 +2308,7 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
                                     ordered_entities.push(::slicer_ir::PrintEntity {
                                         entity_id: entity.entity_id,
                                         path: __slicer_path_wit_to_ir(&entity.path),
-                                        role: __slicer_role_wit_to_ir(entity.role),
+                                        role: __slicer_role_wit_to_ir(&entity.role),
                                         tool_index: entity.tool_index,
                                         region_key: ::slicer_ir::RegionKey {
                                             global_layer_index: entity.region_key.layer_index,
@@ -2656,13 +2568,13 @@ fn prepass_seam_helpers() -> TokenStream2 {
 
         fn __slicer_paint_semantic_from_wit(
             semantic: PaintSemantic,
-        ) -> ::slicer_ir::PaintSemantic {
+        ) -> ::std::result::Result<::slicer_ir::PaintSemantic, ModuleError> {
             match semantic {
-                PaintSemantic::Material => ::slicer_ir::PaintSemantic::Material,
-                PaintSemantic::FuzzySkin => ::slicer_ir::PaintSemantic::FuzzySkin,
-                PaintSemantic::SupportEnforcer => ::slicer_ir::PaintSemantic::SupportEnforcer,
-                PaintSemantic::SupportBlocker => ::slicer_ir::PaintSemantic::SupportBlocker,
-                PaintSemantic::Custom(value) => ::slicer_ir::PaintSemantic::Custom(value),
+                PaintSemantic::Material => Ok(::slicer_ir::PaintSemantic::Material),
+                PaintSemantic::FuzzySkin => Ok(::slicer_ir::PaintSemantic::FuzzySkin),
+                PaintSemantic::SupportEnforcer => Ok(::slicer_ir::PaintSemantic::SupportEnforcer),
+                PaintSemantic::SupportBlocker => Ok(::slicer_ir::PaintSemantic::SupportBlocker),
+                PaintSemantic::Custom(value) => ::slicer_ir::PaintSemantic::custom(value).map_err(|e| __slicer_error_out(::slicer_sdk::paint_wire::custom_semantic_error(e))),
             }
         }
 
@@ -2678,8 +2590,8 @@ fn prepass_seam_helpers() -> TokenStream2 {
 
         fn __slicer_seam_planning_region_from_wit(
             region: SeamPlanningRegionInput,
-        ) -> ::slicer_sdk::prepass_types::SeamPlanningRegionInput {
-            ::slicer_sdk::prepass_types::SeamPlanningRegionInput {
+        ) -> ::std::result::Result<::slicer_sdk::prepass_types::SeamPlanningRegionInput, ModuleError> {
+            Ok(::slicer_sdk::prepass_types::SeamPlanningRegionInput {
                 global_layer_index: region.global_layer_index,
                 object_id: region.object_id,
                 region_id: region.region_id,
@@ -2701,8 +2613,8 @@ fn prepass_seam_helpers() -> TokenStream2 {
                     .segment_annotations
                     .into_iter()
                     .map(|entry| {
-                        (
-                            __slicer_paint_semantic_from_wit(entry.semantic),
+                        Ok((
+                            __slicer_paint_semantic_from_wit(entry.semantic)?,
                             entry
                                 .polygons
                                 .into_iter()
@@ -2714,11 +2626,11 @@ fn prepass_seam_helpers() -> TokenStream2 {
                                         .collect()
                                 })
                                 .collect(),
-                        )
+                        ))
                     })
-                    .collect(),
+                    .collect::<Result<_, ModuleError>>()?,
                 scoring_width: region.scoring_width,
-            }
+            })
         }
     }
 }
@@ -2950,7 +2862,7 @@ fn build_prepass_seam_planning_glue(self_ty: &syn::Type) -> TokenStream2 {
                 .regions()
                 .into_iter()
                 .map(__slicer_seam_planning_region_from_wit)
-                .collect(),
+                .collect::<Result<Vec<_>, ModuleError>>()?,
         };
         let mut sdk_output = ::slicer_sdk::prepass_builders::SeamPlanningOutput::new();
         let out = <#self_ty as ::slicer_sdk::traits::PrepassModule>::run_seam_planning(
@@ -3721,13 +3633,13 @@ fn layer_light_helpers(stage: &str) -> TokenStream2 {
             }
         }
 
-        fn __slicer_wit_semantic_to_ir(s: &WitPaintSemantic) -> ::slicer_ir::PaintSemantic {
+        fn __slicer_wit_semantic_to_ir(s: &WitPaintSemantic) -> ::std::result::Result<::slicer_ir::PaintSemantic, ::slicer_sdk::error::ModuleError> {
             match s {
-                WitPaintSemantic::Material => ::slicer_ir::PaintSemantic::Material,
-                WitPaintSemantic::FuzzySkin => ::slicer_ir::PaintSemantic::FuzzySkin,
-                WitPaintSemantic::SupportEnforcer => ::slicer_ir::PaintSemantic::SupportEnforcer,
-                WitPaintSemantic::SupportBlocker => ::slicer_ir::PaintSemantic::SupportBlocker,
-                WitPaintSemantic::Custom(s) => ::slicer_ir::PaintSemantic::Custom(s.clone()),
+                WitPaintSemantic::Material => Ok(::slicer_ir::PaintSemantic::Material),
+                WitPaintSemantic::FuzzySkin => Ok(::slicer_ir::PaintSemantic::FuzzySkin),
+                WitPaintSemantic::SupportEnforcer => Ok(::slicer_ir::PaintSemantic::SupportEnforcer),
+                WitPaintSemantic::SupportBlocker => Ok(::slicer_ir::PaintSemantic::SupportBlocker),
+                WitPaintSemantic::Custom(s) => ::slicer_ir::PaintSemantic::custom(s.clone()).map_err(::slicer_sdk::paint_wire::custom_semantic_error),
             }
         }
 
@@ -3741,13 +3653,16 @@ fn layer_light_helpers(stage: &str) -> TokenStream2 {
 
         fn __slicer_segment_annotations_to_ir(
             entries: &[WitSegmentAnnotationsEntry],
-        ) -> ::std::collections::HashMap<
-            ::slicer_ir::PaintSemantic,
-            ::std::vec::Vec<::std::vec::Vec<::core::option::Option<::slicer_ir::PaintValue>>>,
+        ) -> ::std::result::Result<
+            ::std::collections::HashMap<
+                ::slicer_ir::PaintSemantic,
+                ::std::vec::Vec<::std::vec::Vec<::core::option::Option<::slicer_ir::PaintValue>>>,
+            >,
+            ::slicer_sdk::error::ModuleError,
         > {
             let mut map = ::std::collections::HashMap::new();
             for entry in entries {
-                let semantic = __slicer_wit_semantic_to_ir(&entry.semantic);
+                let semantic = __slicer_wit_semantic_to_ir(&entry.semantic)?;
                 let polygons: ::std::vec::Vec<_> = entry
                     .polygons
                     .iter()
@@ -3761,12 +3676,15 @@ fn layer_light_helpers(stage: &str) -> TokenStream2 {
                     .collect();
                 map.insert(semantic, polygons);
             }
-            map
+            Ok(map)
         }
 
         fn __slicer_adapt_slice_regions(
             regions: &[SliceRegionView],
-        ) -> ::std::vec::Vec<::slicer_sdk::views::SliceRegionView> {
+        ) -> ::std::result::Result<
+            ::std::vec::Vec<::slicer_sdk::views::SliceRegionView>,
+            ::slicer_sdk::error::ModuleError,
+        > {
             let mut out = ::std::vec::Vec::with_capacity(regions.len());
             for r in regions.iter() {
                 let polys: ::std::vec::Vec<::slicer_ir::ExPolygon> = r
@@ -3780,8 +3698,9 @@ fn layer_light_helpers(stage: &str) -> TokenStream2 {
                     .map(__slicer_wit_expolygon_to_ir)
                     .collect();
                 let segment_annotations =
-                    __slicer_segment_annotations_to_ir(&r.segment_annotations());
-                let region_id: ::slicer_ir::RegionId = r.region_id().parse().unwrap_or(0);
+                    __slicer_segment_annotations_to_ir(&r.segment_annotations())?;
+                let region_id: ::slicer_ir::RegionId = __slicer_parse_region_id(&r.region_id())
+                    .map_err(|message| ::slicer_sdk::error::ModuleError::fatal(3, message))?;
                 let mut sdk_view = ::slicer_sdk::views::SliceRegionView::default();
                 sdk_view.set_object_id(r.object_id());
                 sdk_view.set_region_id(region_id);
@@ -3889,7 +3808,7 @@ fn layer_light_helpers(stage: &str) -> TokenStream2 {
                 );
                 out.push(sdk_view);
             }
-            out
+            Ok(out)
         }
 
     };
@@ -3923,7 +3842,8 @@ fn layer_light_helpers(stage: &str) -> TokenStream2 {
                     entries.push(::slicer_ir::SupportPlanEntry {
                         global_layer_index: entry.global_layer_index,
                         object_id: entry.object_id,
-                        region_id: entry.region_id.parse().unwrap_or(*region_id),
+                        region_id: __slicer_parse_region_id(&entry.region_id)
+                            .map_err(|message| ::slicer_sdk::error::ModuleError::fatal(3, message))?,
                         family_id: entry.family_id,
                         demand_ids: entry.demand_ids,
                         body_ids: entry.body_ids,
@@ -4027,7 +3947,90 @@ fn layer_light_helpers(stage: &str) -> TokenStream2 {
     quote! { #shared_converters #paint_adapters }
 }
 
+/// Emit one exhaustive WIT-to-IR role conversion for a generated world.
+fn role_wit_to_ir_tokens(name: &syn::Ident, wit_role: TokenStream2) -> TokenStream2 {
+    quote! {
+        fn #name(r: &#wit_role) -> ::slicer_ir::ExtrusionRole {
+            match r {
+                #wit_role::OuterWall => ::slicer_ir::ExtrusionRole::OuterWall,
+                #wit_role::InnerWall => ::slicer_ir::ExtrusionRole::InnerWall,
+                #wit_role::ThinWall => ::slicer_ir::ExtrusionRole::ThinWall,
+                #wit_role::TopSolidInfill => ::slicer_ir::ExtrusionRole::TopSolidInfill,
+                #wit_role::BottomSolidInfill => ::slicer_ir::ExtrusionRole::BottomSolidInfill,
+                #wit_role::SparseInfill => ::slicer_ir::ExtrusionRole::SparseInfill,
+                #wit_role::SupportMaterial => ::slicer_ir::ExtrusionRole::SupportMaterial,
+                #wit_role::SupportInterface => ::slicer_ir::ExtrusionRole::SupportInterface,
+                #wit_role::SupportBaseInterface => ::slicer_ir::ExtrusionRole::SupportBaseInterface,
+                #wit_role::Ironing => ::slicer_ir::ExtrusionRole::Ironing,
+                #wit_role::BridgeInfill => ::slicer_ir::ExtrusionRole::BridgeInfill,
+                #wit_role::InternalBridgeInfill => ::slicer_ir::ExtrusionRole::InternalBridgeInfill,
+                #wit_role::WipeTower => ::slicer_ir::ExtrusionRole::WipeTower,
+                #wit_role::Custom(s) if s == "slicer.builtin/prime-tower@1" => {
+                    ::slicer_ir::ExtrusionRole::PrimeTower
+                }
+                #wit_role::Custom(s) if s == "slicer.builtin/skirt@1" => {
+                    ::slicer_ir::ExtrusionRole::Skirt
+                }
+                #wit_role::Custom(s) if s == "slicer.builtin/brim@1" => {
+                    ::slicer_ir::ExtrusionRole::Brim
+                }
+                #wit_role::Custom(s) if s == "slicer.builtin/internal-solid-infill@1" => {
+                    ::slicer_ir::ExtrusionRole::InternalSolidInfill
+                }
+                #wit_role::Custom(s) => ::slicer_ir::ExtrusionRole::Custom(s.clone()),
+                #wit_role::GapFill => ::slicer_ir::ExtrusionRole::GapFill,
+                #wit_role::RaftInfill => ::slicer_ir::ExtrusionRole::RaftInfill,
+            }
+        }
+    }
+}
+
+/// Emit one exhaustive IR-to-WIT role conversion for a generated world.
+fn role_ir_to_wit_tokens(name: &syn::Ident, wit_role: TokenStream2) -> TokenStream2 {
+    quote! {
+        fn #name(r: &::slicer_ir::ExtrusionRole) -> #wit_role {
+            match r {
+                ::slicer_ir::ExtrusionRole::OuterWall => #wit_role::OuterWall,
+                ::slicer_ir::ExtrusionRole::InnerWall => #wit_role::InnerWall,
+                ::slicer_ir::ExtrusionRole::ThinWall => #wit_role::ThinWall,
+                ::slicer_ir::ExtrusionRole::TopSolidInfill => #wit_role::TopSolidInfill,
+                ::slicer_ir::ExtrusionRole::BottomSolidInfill => #wit_role::BottomSolidInfill,
+                ::slicer_ir::ExtrusionRole::SparseInfill => #wit_role::SparseInfill,
+                ::slicer_ir::ExtrusionRole::SupportMaterial => #wit_role::SupportMaterial,
+                ::slicer_ir::ExtrusionRole::SupportInterface => #wit_role::SupportInterface,
+                ::slicer_ir::ExtrusionRole::SupportBaseInterface => #wit_role::SupportBaseInterface,
+                ::slicer_ir::ExtrusionRole::Ironing => #wit_role::Ironing,
+                ::slicer_ir::ExtrusionRole::BridgeInfill => #wit_role::BridgeInfill,
+                ::slicer_ir::ExtrusionRole::InternalBridgeInfill => #wit_role::InternalBridgeInfill,
+                ::slicer_ir::ExtrusionRole::WipeTower => #wit_role::WipeTower,
+                ::slicer_ir::ExtrusionRole::Custom(s) => #wit_role::Custom(s.clone()),
+                ::slicer_ir::ExtrusionRole::PrimeTower => {
+                    #wit_role::Custom(::std::string::String::from("slicer.builtin/prime-tower@1"))
+                }
+                ::slicer_ir::ExtrusionRole::Skirt => {
+                    #wit_role::Custom(::std::string::String::from("slicer.builtin/skirt@1"))
+                }
+                ::slicer_ir::ExtrusionRole::Brim => {
+                    #wit_role::Custom(::std::string::String::from("slicer.builtin/brim@1"))
+                }
+                ::slicer_ir::ExtrusionRole::InternalSolidInfill => {
+                    #wit_role::Custom(::std::string::String::from(
+                        "slicer.builtin/internal-solid-infill@1",
+                    ))
+                }
+                ::slicer_ir::ExtrusionRole::GapFill => #wit_role::GapFill,
+                ::slicer_ir::ExtrusionRole::RaftInfill => #wit_role::RaftInfill,
+            }
+        }
+    }
+}
+
 fn layer_glue_helpers() -> TokenStream2 {
+    let wit_role_to_ir = role_wit_to_ir_tokens(
+        &format_ident!("__slicer_wit_role_to_ir"),
+        quote!(WitExtrusionRole),
+    );
+
     quote! {
         fn __slicer_wit_point2_to_ir(p: &WitPoint2) -> ::slicer_ir::Point2 {
             ::slicer_ir::Point2 { x: p.x, y: p.y }
@@ -4043,38 +4046,7 @@ fn layer_glue_helpers() -> TokenStream2 {
                 holes: ep.holes.iter().map(__slicer_wit_polygon_to_ir).collect(),
             }
         }
-        fn __slicer_wit_role_to_ir(r: &WitExtrusionRole) -> ::slicer_ir::ExtrusionRole {
-            match r {
-                WitExtrusionRole::OuterWall => ::slicer_ir::ExtrusionRole::OuterWall,
-                WitExtrusionRole::InnerWall => ::slicer_ir::ExtrusionRole::InnerWall,
-                WitExtrusionRole::ThinWall => ::slicer_ir::ExtrusionRole::ThinWall,
-                WitExtrusionRole::TopSolidInfill => ::slicer_ir::ExtrusionRole::TopSolidInfill,
-                WitExtrusionRole::BottomSolidInfill => ::slicer_ir::ExtrusionRole::BottomSolidInfill,
-                WitExtrusionRole::SparseInfill => ::slicer_ir::ExtrusionRole::SparseInfill,
-                WitExtrusionRole::SupportMaterial => ::slicer_ir::ExtrusionRole::SupportMaterial,
-                WitExtrusionRole::SupportInterface => ::slicer_ir::ExtrusionRole::SupportInterface,
-                WitExtrusionRole::SupportBaseInterface => ::slicer_ir::ExtrusionRole::SupportBaseInterface,
-                WitExtrusionRole::Ironing => ::slicer_ir::ExtrusionRole::Ironing,
-                 WitExtrusionRole::BridgeInfill => ::slicer_ir::ExtrusionRole::BridgeInfill,
-                 WitExtrusionRole::InternalBridgeInfill => ::slicer_ir::ExtrusionRole::InternalBridgeInfill,
-                WitExtrusionRole::WipeTower => ::slicer_ir::ExtrusionRole::WipeTower,
-                WitExtrusionRole::Custom(s) if s == "slicer.builtin/prime-tower@1" => {
-                    ::slicer_ir::ExtrusionRole::PrimeTower
-                }
-                WitExtrusionRole::Custom(s) if s == "slicer.builtin/skirt@1" => {
-                    ::slicer_ir::ExtrusionRole::Skirt
-                }
-                WitExtrusionRole::Custom(s) if s == "slicer.builtin/brim@1" => {
-                    ::slicer_ir::ExtrusionRole::Brim
-                }
-                WitExtrusionRole::Custom(s) if s == "slicer.builtin/internal-solid-infill@1" => {
-                    ::slicer_ir::ExtrusionRole::InternalSolidInfill
-                }
-                WitExtrusionRole::Custom(s) => ::slicer_ir::ExtrusionRole::Custom(s.clone()),
-                WitExtrusionRole::GapFill => ::slicer_ir::ExtrusionRole::GapFill,
-                WitExtrusionRole::RaftInfill => ::slicer_ir::ExtrusionRole::RaftInfill,
-            }
-        }
+        #wit_role_to_ir
         fn __slicer_wit_point3w_to_ir(p: &WitPoint3WithWidth) -> ::slicer_ir::Point3WithWidth {
             ::slicer_ir::Point3WithWidth {
                 x: p.x, y: p.y, z: p.z, width: p.width, flow_factor: p.flow_factor,
@@ -4167,12 +4139,16 @@ fn layer_glue_helpers() -> TokenStream2 {
         }
         fn __slicer_adapt_perimeter_regions(
             regions: &[PerimeterRegionView],
-        ) -> ::std::vec::Vec<::slicer_sdk::views::PerimeterRegionView> {
+        ) -> ::std::result::Result<
+            ::std::vec::Vec<::slicer_sdk::views::PerimeterRegionView>,
+            ::slicer_sdk::error::ModuleError,
+        > {
             let mut out = ::std::vec::Vec::with_capacity(regions.len());
             for r in regions.iter() {
                 let walls = r.wall_loops().iter().map(__slicer_wit_wallloop_to_ir).collect();
                 let infill = r.infill_areas().iter().map(__slicer_wit_expolygon_to_ir).collect();
-                let region_id: ::slicer_ir::RegionId = r.region_id().parse().unwrap_or(0);
+                let region_id: ::slicer_ir::RegionId = __slicer_parse_region_id(&r.region_id())
+                    .map_err(|message| ::slicer_sdk::error::ModuleError::fatal(3, message))?;
                 let resolved_seam = r.resolved_seam().map(__slicer_adapt_seam_position);
                 let seam_candidates = r.seam_candidates().iter().map(__slicer_adapt_seam_candidate).collect();
                 let variant_chain = r.variant_chain().iter().map(|(semantic, value)| {
@@ -4193,11 +4169,16 @@ fn layer_glue_helpers() -> TokenStream2 {
                 perimeter_view.set_bridge_areas(r.bridge_areas().iter().map(__slicer_wit_expolygon_to_ir).collect());
                 perimeter_view.set_raft_fill(r.raft_fill().iter().map(__slicer_wit_expolygon_to_ir).collect());
                 perimeter_view.set_tool_index(r.tool_index());
-                perimeter_view.set_wall_source_region_id(r.wall_source_region_id().map(|s| s.parse().unwrap_or(0)));
+                perimeter_view.set_wall_source_region_id(
+                    r.wall_source_region_id()
+                        .map(|s| __slicer_parse_region_id(&s))
+                        .transpose()
+                        .map_err(|message| ::slicer_sdk::error::ModuleError::fatal(3, message))?,
+                );
                 perimeter_view.set_config(__slicer_adapt_config_flat(&r.config()));
                 out.push(perimeter_view);
             }
-            out
+            Ok(out)
         }
     }
 }
@@ -4207,34 +4188,19 @@ fn layer_glue_helpers() -> TokenStream2 {
 /// bindgen modules from needing these types in scope.
 fn layer_stage_helpers(stage: &str) -> TokenStream2 {
     let paint_helpers = ir_to_wit_paint_helpers(quote! { WitPaintValue });
+    let ir_role_to_wit = role_ir_to_wit_tokens(
+        &format_ident!("__slicer_ir_role_to_wit"),
+        quote!(WitExtrusionRole),
+    );
+    let anchored_role_to_wit = role_ir_to_wit_tokens(
+        &format_ident!("__slicer_ir_anchored_role_to_wit"),
+        quote!(AnchoredWitExtrusionRole),
+    );
+
     let ir_role_and_path_helpers = quote! {
         #paint_helpers
 
-        fn __slicer_ir_role_to_wit(r: &::slicer_ir::ExtrusionRole) -> WitExtrusionRole {
-            match r {
-                ::slicer_ir::ExtrusionRole::OuterWall => WitExtrusionRole::OuterWall,
-                ::slicer_ir::ExtrusionRole::InnerWall => WitExtrusionRole::InnerWall,
-                ::slicer_ir::ExtrusionRole::ThinWall => WitExtrusionRole::ThinWall,
-                ::slicer_ir::ExtrusionRole::TopSolidInfill => WitExtrusionRole::TopSolidInfill,
-                ::slicer_ir::ExtrusionRole::BottomSolidInfill => WitExtrusionRole::BottomSolidInfill,
-                ::slicer_ir::ExtrusionRole::SparseInfill => WitExtrusionRole::SparseInfill,
-                ::slicer_ir::ExtrusionRole::SupportMaterial => WitExtrusionRole::SupportMaterial,
-                ::slicer_ir::ExtrusionRole::SupportInterface => WitExtrusionRole::SupportInterface,
-                ::slicer_ir::ExtrusionRole::SupportBaseInterface => WitExtrusionRole::SupportBaseInterface,
-                ::slicer_ir::ExtrusionRole::Ironing => WitExtrusionRole::Ironing,
-                 ::slicer_ir::ExtrusionRole::BridgeInfill => WitExtrusionRole::BridgeInfill,
-                 ::slicer_ir::ExtrusionRole::InternalBridgeInfill => WitExtrusionRole::InternalBridgeInfill,
-                ::slicer_ir::ExtrusionRole::WipeTower => WitExtrusionRole::WipeTower,
-                ::slicer_ir::ExtrusionRole::Custom(s) => WitExtrusionRole::Custom(s.clone()),
-                ::slicer_ir::ExtrusionRole::PrimeTower => WitExtrusionRole::Custom(::std::string::String::from("slicer.builtin/prime-tower@1")),
-                ::slicer_ir::ExtrusionRole::Skirt => WitExtrusionRole::Custom(::std::string::String::from("slicer.builtin/skirt@1")),
-                ::slicer_ir::ExtrusionRole::Brim => WitExtrusionRole::Custom(::std::string::String::from("slicer.builtin/brim@1")),
-                ::slicer_ir::ExtrusionRole::InternalSolidInfill => WitExtrusionRole::Custom(::std::string::String::from("slicer.builtin/internal-solid-infill@1")),
-                ::slicer_ir::ExtrusionRole::GapFill => WitExtrusionRole::GapFill,
-                ::slicer_ir::ExtrusionRole::RaftInfill => WitExtrusionRole::RaftInfill,
-                _ => WitExtrusionRole::OuterWall,
-            }
-        }
+        #ir_role_to_wit
 
         fn __slicer_ir_path_to_wit(p: &::slicer_ir::ExtrusionPath3D) -> WitExtrusionPath3d {
             WitExtrusionPath3d {
@@ -4529,32 +4495,7 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
             Point3WithWidth as AnchoredWitPoint3WithWidth,
         };
 
-        fn __slicer_ir_anchored_role_to_wit(
-            role: &::slicer_ir::ExtrusionRole,
-        ) -> AnchoredWitExtrusionRole {
-            match role {
-                ::slicer_ir::ExtrusionRole::OuterWall => AnchoredWitExtrusionRole::OuterWall,
-                ::slicer_ir::ExtrusionRole::InnerWall => AnchoredWitExtrusionRole::InnerWall,
-                ::slicer_ir::ExtrusionRole::ThinWall => AnchoredWitExtrusionRole::ThinWall,
-                ::slicer_ir::ExtrusionRole::TopSolidInfill => AnchoredWitExtrusionRole::TopSolidInfill,
-                ::slicer_ir::ExtrusionRole::BottomSolidInfill => AnchoredWitExtrusionRole::BottomSolidInfill,
-                ::slicer_ir::ExtrusionRole::InternalSolidInfill => AnchoredWitExtrusionRole::Custom(::std::string::String::from("slicer.builtin/internal-solid-infill@1")),
-                ::slicer_ir::ExtrusionRole::SparseInfill => AnchoredWitExtrusionRole::SparseInfill,
-                ::slicer_ir::ExtrusionRole::RaftInfill => AnchoredWitExtrusionRole::RaftInfill,
-                ::slicer_ir::ExtrusionRole::SupportMaterial => AnchoredWitExtrusionRole::SupportMaterial,
-                ::slicer_ir::ExtrusionRole::SupportInterface => AnchoredWitExtrusionRole::SupportInterface,
-                ::slicer_ir::ExtrusionRole::SupportBaseInterface => AnchoredWitExtrusionRole::SupportBaseInterface,
-                ::slicer_ir::ExtrusionRole::WipeTower => AnchoredWitExtrusionRole::WipeTower,
-                ::slicer_ir::ExtrusionRole::PrimeTower => AnchoredWitExtrusionRole::Custom(::std::string::String::from("slicer.builtin/prime-tower@1")),
-                ::slicer_ir::ExtrusionRole::Ironing => AnchoredWitExtrusionRole::Ironing,
-                ::slicer_ir::ExtrusionRole::BridgeInfill => AnchoredWitExtrusionRole::BridgeInfill,
-                ::slicer_ir::ExtrusionRole::InternalBridgeInfill => AnchoredWitExtrusionRole::InternalBridgeInfill,
-                ::slicer_ir::ExtrusionRole::Skirt => AnchoredWitExtrusionRole::Custom(::std::string::String::from("slicer.builtin/skirt@1")),
-                ::slicer_ir::ExtrusionRole::Brim => AnchoredWitExtrusionRole::Custom(::std::string::String::from("slicer.builtin/brim@1")),
-                ::slicer_ir::ExtrusionRole::Custom(value) => AnchoredWitExtrusionRole::Custom(value.clone()),
-                ::slicer_ir::ExtrusionRole::GapFill => AnchoredWitExtrusionRole::GapFill,
-            }
-        }
+        #anchored_role_to_wit
 
         fn __slicer_ir_anchored_collection_to_wit(
             collection: &::slicer_ir::OrderedEventCollection,
@@ -4609,7 +4550,24 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
         }
     };
 
-    match stage {
+    // Packet 09, step 13 (INC-01): one region-id spelling rule, owned by
+    // `slicer-ir`, fatal on the guest side exactly as on the host side. This
+    // stream is spliced into every `build_layer_*_glue` world module
+    // (`#preamble #aliases #helpers #stage_helpers`), so the emitted `fn`
+    // sits in the same scope as the `layer_light_helpers` /
+    // `layer_glue_helpers` bodies and the per-stage arm bodies that call it.
+    // The finalization world keeps its own copy inside
+    // `build_finalization_world_glue` (a different world module, so the two
+    // do not collide).
+    let region_id_parser = quote! {
+        fn __slicer_parse_region_id(
+            raw: &str,
+        ) -> ::std::result::Result<u64, ::std::string::String> {
+            ::slicer_ir::parse_canonical_region_id(raw).map_err(|error| error.to_string())
+        }
+    };
+
+    let stage_specific = match stage {
         "layer_slice_postprocess" => quote! {
             use self::slicer::ir_handles::ir_handles::{
                 PaintSemantic as __SlicerWitAnnotationSemantic, RegionKey as WitRegionKey,
@@ -4671,31 +4629,7 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
             #anchored_helpers
         },
         "layer_path_optimization" => quote! {
-            fn __slicer_ir_role_to_wit(r: &::slicer_ir::ExtrusionRole) -> WitExtrusionRole {
-                match r {
-                    ::slicer_ir::ExtrusionRole::OuterWall => WitExtrusionRole::OuterWall,
-                    ::slicer_ir::ExtrusionRole::InnerWall => WitExtrusionRole::InnerWall,
-                    ::slicer_ir::ExtrusionRole::ThinWall => WitExtrusionRole::ThinWall,
-                    ::slicer_ir::ExtrusionRole::TopSolidInfill => WitExtrusionRole::TopSolidInfill,
-                    ::slicer_ir::ExtrusionRole::BottomSolidInfill => WitExtrusionRole::BottomSolidInfill,
-                    ::slicer_ir::ExtrusionRole::SparseInfill => WitExtrusionRole::SparseInfill,
-                    ::slicer_ir::ExtrusionRole::SupportMaterial => WitExtrusionRole::SupportMaterial,
-                    ::slicer_ir::ExtrusionRole::SupportInterface => WitExtrusionRole::SupportInterface,
-                    ::slicer_ir::ExtrusionRole::SupportBaseInterface => WitExtrusionRole::SupportBaseInterface,
-                    ::slicer_ir::ExtrusionRole::Ironing => WitExtrusionRole::Ironing,
-                    ::slicer_ir::ExtrusionRole::BridgeInfill => WitExtrusionRole::BridgeInfill,
-                    ::slicer_ir::ExtrusionRole::InternalBridgeInfill => WitExtrusionRole::InternalBridgeInfill,
-                    ::slicer_ir::ExtrusionRole::WipeTower => WitExtrusionRole::WipeTower,
-                    ::slicer_ir::ExtrusionRole::Custom(s) => WitExtrusionRole::Custom(s.clone()),
-                    ::slicer_ir::ExtrusionRole::PrimeTower => WitExtrusionRole::Custom(::std::string::String::from("slicer.builtin/prime-tower@1")),
-                    ::slicer_ir::ExtrusionRole::Skirt => WitExtrusionRole::Custom(::std::string::String::from("slicer.builtin/skirt@1")),
-                    ::slicer_ir::ExtrusionRole::Brim => WitExtrusionRole::Custom(::std::string::String::from("slicer.builtin/brim@1")),
-                    ::slicer_ir::ExtrusionRole::InternalSolidInfill => WitExtrusionRole::Custom(::std::string::String::from("slicer.builtin/internal-solid-infill@1")),
-                    ::slicer_ir::ExtrusionRole::GapFill => WitExtrusionRole::GapFill,
-                    ::slicer_ir::ExtrusionRole::RaftInfill => WitExtrusionRole::RaftInfill,
-                    _ => WitExtrusionRole::OuterWall,
-                }
-            }
+            #ir_role_and_path_helpers
             fn __slicer_retract_mode_ir_to_wit_layer(mode: &::slicer_ir::RetractMode) -> WitRetractMode {
                 match mode {
                     ::slicer_ir::RetractMode::Gcode => WitRetractMode::Gcode,
@@ -4736,15 +4670,17 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
             fn __slicer_populate_layer_collection(
                 wit: &LayerCollectionBuilder,
                 sdk: &mut ::slicer_sdk::LayerCollectionBuilder,
-            ) {
+            ) -> ::std::result::Result<(), ::slicer_sdk::error::ModuleError> {
                 let wit_entities: ::std::vec::Vec<WitOrderedEntityView> = wit.get_ordered_entities();
-                let sdk_entities = wit_entities.into_iter().map(|e| ::slicer_sdk::OrderedEntityView {
+                let sdk_entities = wit_entities.into_iter().map(|e| {
+                    Ok(::slicer_sdk::OrderedEntityView {
                     original_index: e.original_index, tool_index: e.tool_index,
                     order_lock: e.order_lock,
                     region_key: ::slicer_ir::RegionKey {
                         global_layer_index: e.region_key.layer_index as u32,
                         object_id: e.region_key.object_id,
-                        region_id: e.region_key.region_id.parse().unwrap_or(0),
+                        region_id: __slicer_parse_region_id(&e.region_key.region_id)
+                            .map_err(|message| ::slicer_sdk::error::ModuleError::fatal(3, message))?,
                         // The in-scope WIT `region-key` variant chain is
                         // threaded through (paint-value converted, order
                         // preserved).
@@ -4756,12 +4692,18 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
                     start_point: __slicer_wit_point3w_to_ir(&e.start_point),
                     end_point: __slicer_wit_point3w_to_ir(&e.end_point),
                     point_count: e.point_count,
-                }).collect();
+                    })
+                }).collect::<::std::result::Result<
+                    ::std::vec::Vec<_>,
+                    ::slicer_sdk::error::ModuleError,
+                >>()?;
                 sdk.set_ordered_entities(sdk_entities);
+                Ok(())
             }
         },
         _ => quote! {},
-    }
+    };
+    quote! { #region_id_parser #stage_specific }
 }
 
 fn build_layer_perimeters_glue(self_ty: &syn::Type, preparation: bool) -> TokenStream2 {
@@ -4781,7 +4723,10 @@ fn build_layer_perimeters_glue(self_ty: &syn::Type, preparation: bool) -> TokenS
         let module = match <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&ir_config) {
             Ok(m) => m, Err(e) => return Err(__slicer_error_out(e)),
         };
-        let sdk_regions = __slicer_adapt_slice_regions(&regions);
+        let sdk_regions = match __slicer_adapt_slice_regions(&regions) {
+            Ok(v) => v,
+            Err(e) => return Err(__slicer_error_out(e)),
+        };
         let sdk_paint = __slicer_adapt_paint_layer(&paint);
         let mut sdk_output = ::slicer_sdk::builders::PerimeterOutputBuilder::new();
         let out = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_perimeters(
@@ -4837,7 +4782,10 @@ fn build_layer_perimeters_postprocess_glue(self_ty: &syn::Type, preparation: boo
         let module = match <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&ir_config) {
             Ok(m) => m, Err(e) => return Err(__slicer_error_out(e)),
         };
-        let sdk_regions = __slicer_adapt_perimeter_regions(&regions);
+        let sdk_regions = match __slicer_adapt_perimeter_regions(&regions) {
+            Ok(v) => v,
+            Err(e) => return Err(__slicer_error_out(e)),
+        };
         let mut sdk_output = ::slicer_sdk::builders::PerimeterOutputBuilder::new();
         let out = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_wall_postprocess(
             &module, layer_index, &sdk_regions, &mut sdk_output, &ir_config,
@@ -4884,7 +4832,10 @@ fn build_layer_infill_glue(self_ty: &syn::Type, preparation: bool) -> TokenStrea
         let module = match <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&ir_config) {
             Ok(m) => m, Err(e) => return Err(__slicer_error_out(e)),
         };
-        let sdk_regions = __slicer_adapt_slice_regions(&regions);
+        let sdk_regions = match __slicer_adapt_slice_regions(&regions) {
+            Ok(v) => v,
+            Err(e) => return Err(__slicer_error_out(e)),
+        };
         // Chain-bearing keys: (object-id, region-id, ordered variant
         // chain) — the exact identity each specialist query is keyed on.
         let keys: ::std::vec::Vec<(::std::string::String, ::slicer_ir::RegionId, ::std::vec::Vec<(::std::string::String, ::slicer_ir::PaintValue)>)> = sdk_regions
@@ -4951,17 +4902,30 @@ fn build_layer_infill_postprocess_glue(self_ty: &syn::Type, preparation: bool) -
         let module = match <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&ir_config) {
             Ok(m) => m, Err(e) => return Err(__slicer_error_out(e)),
         };
-        let sdk_regions = __slicer_adapt_perimeter_regions(&regions);
-        let sdk_prior_infill: ::std::vec::Vec<::slicer_ir::InfillRegion> = prior_infill.iter().map(|r| ::slicer_ir::InfillRegion {
-            object_id: r.object_id.clone(), region_id: r.region_id.parse().unwrap_or(0),
-            variant_chain: r.variant_chain.iter().map(|(semantic, value)| {
-                (semantic.clone(), __slicer_wit_paintvalue_to_ir(value))
-            }).collect(),
-            sparse_infill: r.sparse_infill.iter().map(__slicer_wit_path_to_ir).collect(),
-            solid_infill: r.solid_infill.iter().map(__slicer_wit_path_to_ir).collect(),
-            ironing: r.ironing.iter().map(__slicer_wit_path_to_ir).collect(),
-            internal_bridge_infill: ::std::vec::Vec::new(),
-        }).collect();
+        let sdk_regions = match __slicer_adapt_perimeter_regions(&regions) {
+            Ok(v) => v,
+            Err(e) => return Err(__slicer_error_out(e)),
+        };
+        let sdk_prior_infill: ::std::vec::Vec<::slicer_ir::InfillRegion> = match prior_infill.iter().map(|r| {
+            Ok(::slicer_ir::InfillRegion {
+                object_id: r.object_id.clone(),
+                region_id: __slicer_parse_region_id(&r.region_id)
+                    .map_err(|message| ::slicer_sdk::error::ModuleError::fatal(3, message))?,
+                variant_chain: r.variant_chain.iter().map(|(semantic, value)| {
+                    (semantic.clone(), __slicer_wit_paintvalue_to_ir(value))
+                }).collect(),
+                sparse_infill: r.sparse_infill.iter().map(__slicer_wit_path_to_ir).collect(),
+                solid_infill: r.solid_infill.iter().map(__slicer_wit_path_to_ir).collect(),
+                ironing: r.ironing.iter().map(__slicer_wit_path_to_ir).collect(),
+                internal_bridge_infill: ::std::vec::Vec::new(),
+            })
+        }).collect::<::std::result::Result<
+            ::std::vec::Vec<_>,
+            ::slicer_sdk::error::ModuleError,
+        >>() {
+            Ok(v) => v,
+            Err(e) => return Err(__slicer_error_out(e)),
+        };
         let mut sdk_output = ::slicer_sdk::builders::InfillOutputBuilder::new();
         let out = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_infill_postprocess(
             &module, layer_index, &sdk_regions, &sdk_prior_infill, &mut sdk_output, &ir_config,
@@ -5008,7 +4972,10 @@ fn build_layer_support_glue(self_ty: &syn::Type, preparation: bool) -> TokenStre
         let module = match <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&ir_config) {
             Ok(m) => m, Err(e) => return Err(__slicer_error_out(e)),
         };
-        let sdk_regions = __slicer_adapt_slice_regions(&regions);
+        let sdk_regions = match __slicer_adapt_slice_regions(&regions) {
+            Ok(v) => v,
+            Err(e) => return Err(__slicer_error_out(e)),
+        };
         // Chain-bearing keys: (object-id, region-id, ordered variant
         // chain) — the exact identity the support query is keyed on.
         let keys: ::std::vec::Vec<(::std::string::String, ::slicer_ir::RegionId, ::std::vec::Vec<(::std::string::String, ::slicer_ir::PaintValue)>)> = sdk_regions
@@ -5096,7 +5063,10 @@ fn build_layer_anchored_events_glue(self_ty: &syn::Type, preparation: bool) -> T
         let module = match <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&ir_config) {
             Ok(m) => m, Err(e) => return Err(__slicer_error_out(e)),
         };
-        let sdk_regions = __slicer_adapt_slice_regions(&regions);
+        let sdk_regions = match __slicer_adapt_slice_regions(&regions) {
+            Ok(v) => v,
+            Err(e) => return Err(__slicer_error_out(e)),
+        };
         let mut sdk_collection = ::slicer_sdk::LayerCollectionBuilder::new();
         let out = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_anchored_events(
             &module, layer_index, &sdk_regions, &mut sdk_collection, &ir_config,
@@ -5159,7 +5129,10 @@ fn build_layer_support_postprocess_glue(self_ty: &syn::Type, preparation: bool) 
         let module = match <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&ir_config) {
             Ok(m) => m, Err(e) => return Err(__slicer_error_out(e)),
         };
-        let sdk_regions = __slicer_adapt_slice_regions(&regions);
+        let sdk_regions = match __slicer_adapt_slice_regions(&regions) {
+            Ok(v) => v,
+            Err(e) => return Err(__slicer_error_out(e)),
+        };
         let mut sdk_output = ::slicer_sdk::builders::SupportOutputBuilder::new();
         let out = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_support_postprocess(
             &module, layer_index, &sdk_regions, &mut sdk_output, &ir_config,
@@ -5216,10 +5189,15 @@ fn build_layer_path_optimization_glue(self_ty: &syn::Type, preparation: bool) ->
         let module = match <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&ir_config) {
             Ok(m) => m, Err(e) => return Err(__slicer_error_out(e)),
         };
-        let sdk_regions = __slicer_adapt_perimeter_regions(&regions);
+        let sdk_regions = match __slicer_adapt_perimeter_regions(&regions) {
+            Ok(v) => v,
+            Err(e) => return Err(__slicer_error_out(e)),
+        };
         let mut sdk_output = ::slicer_sdk::postpass_builders::GcodeOutputBuilder::new();
         let mut sdk_collection = ::slicer_sdk::LayerCollectionBuilder::new();
-        __slicer_populate_layer_collection(&collection, &mut sdk_collection);
+        if let Err(e) = __slicer_populate_layer_collection(&collection, &mut sdk_collection) {
+            return Err(__slicer_error_out(e));
+        }
         let out = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_path_optimization(
             &module, layer_index, &sdk_regions, &mut sdk_output, &mut sdk_collection, &ir_config,
         );
@@ -5375,6 +5353,158 @@ fn generate_module_test_impl(input: &ItemFn) -> TokenStream2 {
 
                 #fn_block
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod role_table_tests {
+    use super::{role_ir_to_wit_tokens, role_wit_to_ir_tokens};
+    use proc_macro2::TokenStream as TokenStream2;
+    use quote::{format_ident, quote, ToTokens};
+    use std::collections::BTreeSet;
+
+    fn compact(tokens: impl ToTokens) -> String {
+        tokens.to_token_stream().to_string().replace(' ', "")
+    }
+
+    fn match_arms(tokens: TokenStream2) -> Vec<syn::Arm> {
+        let function: syn::ItemFn = syn::parse2(tokens).expect("emitted role function parses");
+        function
+            .block
+            .stmts
+            .iter()
+            .filter_map(|statement| match statement {
+                syn::Stmt::Expr(syn::Expr::Match(expression), _) => {
+                    Some(expression.arms.iter().cloned())
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    fn assert_no_wildcard(arms: &[syn::Arm]) {
+        assert!(
+            arms.iter()
+                .all(|arm| !matches!(&arm.pat, syn::Pat::Wild(_))),
+            "role conversion must not contain a wildcard arm"
+        );
+    }
+
+    fn canonical_ir_variants() -> BTreeSet<String> {
+        let file: syn::File = syn::parse_str(include_str!("../../slicer-ir/src/slice_ir.rs"))
+            .expect("canonical IR source parses");
+        file.items
+            .iter()
+            .find_map(|item| match item {
+                syn::Item::Enum(enum_item) if enum_item.ident == "ExtrusionRole" => Some(
+                    enum_item
+                        .variants
+                        .iter()
+                        .map(|variant| variant.ident.to_string())
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .expect("canonical ExtrusionRole enum exists")
+    }
+
+    fn canonical_wit_variant_count() -> usize {
+        let declarations = include_str!("../../slicer-schema/wit/deps/types.wit")
+            .split("variant extrusion-role {")
+            .nth(1)
+            .and_then(|tail| tail.split('}').next())
+            .expect("canonical WIT extrusion-role declaration exists");
+        let count = declarations
+            .split(',')
+            .map(str::trim)
+            .filter(|variant| !variant.is_empty())
+            .count();
+        assert_eq!(count, 16, "current WIT role census");
+        count
+    }
+
+    #[test]
+    fn wit_to_ir_expansion_covers_canonical_variants_without_fallback() {
+        let arms = match_arms(role_wit_to_ir_tokens(
+            &format_ident!("__test_wit_role_to_ir"),
+            quote!(WitExtrusionRole),
+        ));
+        assert_eq!(arms.len(), canonical_wit_variant_count() + 4);
+        assert_eq!(arms.len(), 20, "current expanded WIT-to-IR arm census");
+        assert_no_wildcard(&arms);
+        assert_eq!(
+            arms.iter()
+                .filter(|arm| compact(&arm.pat).contains("WitExtrusionRole::"))
+                .count(),
+            20
+        );
+
+        for (key, role) in [
+            ("slicer.builtin/prime-tower@1", "PrimeTower"),
+            ("slicer.builtin/skirt@1", "Skirt"),
+            ("slicer.builtin/brim@1", "Brim"),
+            (
+                "slicer.builtin/internal-solid-infill@1",
+                "InternalSolidInfill",
+            ),
+        ] {
+            let literal = format!("\"{key}\"");
+            let matching: Vec<_> = arms
+                .iter()
+                .filter(|arm| {
+                    arm.guard
+                        .as_ref()
+                        .is_some_and(|(_, guard)| compact(guard).contains(&literal))
+                })
+                .collect();
+            assert_eq!(matching.len(), 1, "one guarded arm for {key}");
+            assert!(
+                compact(&matching[0].body).contains(&format!("::slicer_ir::ExtrusionRole::{role}")),
+                "{key} maps to {role}"
+            );
+        }
+    }
+
+    #[test]
+    fn ir_to_wit_expansion_covers_canonical_variants_without_fallback() {
+        let canonical = canonical_ir_variants();
+        assert_eq!(canonical.len(), 20, "current IR role census");
+        let arms = match_arms(role_ir_to_wit_tokens(
+            &format_ident!("__test_ir_role_to_wit"),
+            quote!(WitExtrusionRole),
+        ));
+        assert_eq!(arms.len(), canonical.len());
+        assert_no_wildcard(&arms);
+
+        for variant in &canonical {
+            let needle = format!("ExtrusionRole::{variant}");
+            let matching: Vec<_> = arms
+                .iter()
+                .filter(|arm| compact(&arm.pat).contains(&needle))
+                .collect();
+            assert_eq!(matching.len(), 1, "one emitted arm for {variant}");
+        }
+
+        for (variant, key) in [
+            ("PrimeTower", "slicer.builtin/prime-tower@1"),
+            ("Skirt", "slicer.builtin/skirt@1"),
+            ("Brim", "slicer.builtin/brim@1"),
+            (
+                "InternalSolidInfill",
+                "slicer.builtin/internal-solid-infill@1",
+            ),
+        ] {
+            let needle = format!("ExtrusionRole::{variant}");
+            let arm = arms
+                .iter()
+                .find(|arm| compact(&arm.pat).contains(&needle))
+                .expect("builtin role arm exists");
+            assert!(
+                compact(&arm.body).contains(&format!("\"{key}\"")),
+                "{variant} maps to {key}"
+            );
         }
     }
 }
@@ -5570,6 +5700,28 @@ mod module_test_expansion_tests {
             .attrs
             .iter()
             .any(|attr| attr.path().is_ident("should_panic")));
+    }
+}
+
+#[cfg(test)]
+mod inherent_host_only_stage_entry_tests {
+    use super::*;
+
+    #[test]
+    fn inherent_host_only_stage_suppresses_ill_typed_native_entry() {
+        let item: ItemImpl = syn::parse_quote! {
+            impl Probe {
+                fn run_paint_segmentation(&self) {}
+            }
+        };
+        let expanded = expand_slicer_module(TokenStream2::new(), quote! { #item });
+        let rendered = expanded.to_string();
+        assert!(
+            !rendered.contains("__slicer_native_entry"),
+            "an inherent host-only stage must not emit a native entry: {rendered}"
+        );
+        syn::parse2::<syn::File>(expanded)
+            .unwrap_or_else(|error| panic!("unparsable expansion: {error}: {rendered}"));
     }
 }
 

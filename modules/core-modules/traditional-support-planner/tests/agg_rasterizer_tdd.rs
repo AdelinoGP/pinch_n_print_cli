@@ -18,8 +18,8 @@ use slicer_sdk::prelude::{
 };
 use slicer_sdk::traits::PrepassModule;
 use traditional_support_planner::agg_raster::{
-    dilate_trimming_region, fill_grid_holes, in_cell_offset_is_valid, max_in_cell_offset,
-    rasterize_polygons, seed_fill_block, GridParams, SupportGrid,
+    contours_simplified, dilate_trimming_region, fill_grid_holes, in_cell_offset_is_valid,
+    max_in_cell_offset, rasterize_polygons, seed_fill_block, GridParams, SupportGrid,
 };
 use traditional_support_planner::{RasterizerMode, SupportPlanner};
 
@@ -471,7 +471,9 @@ fn contour_extraction_filters_islands_by_samples() {
         y: 3_500,
     }; // centre of cell (10, 3)
     let sg = SupportGrid::for_test(params, grid, Vec::new());
-    let islands = sg.extract_support(0, false, &[sample]);
+    let islands = sg
+        .extract_support(0, false, &[sample])
+        .expect("offset 0 is inside the in-cell bound");
 
     assert_eq!(islands.len(), 1, "only the sampled island survives");
     let survivor = &islands[0];
@@ -524,7 +526,9 @@ fn contour_extraction_filters_islands_by_samples() {
         mark(&mut grid, w, 10, r);
     }
     let sg = SupportGrid::for_test(params, grid, Vec::new());
-    let islands = sg.extract_support(0, false, &[Point2 { x: 3_500, y: 3_500 }]);
+    let islands = sg
+        .extract_support(0, false, &[Point2 { x: 3_500, y: 3_500 }])
+        .expect("offset 0 is inside the in-cell bound");
     assert_eq!(islands.len(), 1, "only the sampled island survives");
     let mut pts = islands[0].contour.points.clone();
     pts.sort_by_key(|p| (p.x, p.y));
@@ -548,7 +552,9 @@ fn contour_extraction_filters_islands_by_samples() {
     }
     let sg = SupportGrid::for_test(params, grid, Vec::new());
     assert!(
-        sg.extract_support(0, false, &[]).is_empty(),
+        sg.extract_support(0, false, &[])
+            .expect("offset 0 is inside the in-cell bound")
+            .is_empty(),
         "an island with no sample inside it is dropped"
     );
 }
@@ -580,7 +586,9 @@ fn expansion_is_restricted_inside_the_macro_cell() {
     );
 
     let sg = SupportGrid::for_test(params, grid, Vec::new());
-    let expanded = sg.extract_support(offset, false, &samples);
+    let expanded = sg
+        .extract_support(offset, false, &samples)
+        .expect("the clamped expansion offset is inside the in-cell bound");
 
     // The wall between the two islands survives: the expansion cannot leak
     // across the empty cell (upstream fb7b995050).
@@ -635,7 +643,9 @@ fn expansion_is_restricted_inside_the_macro_cell() {
     mark(&mut grid, w, 3, 3);
     mark(&mut grid, w, 5, 3);
     let sg = SupportGrid::for_test(params, grid, Vec::new());
-    let plain = sg.extract_support(0, false, &samples);
+    let plain = sg
+        .extract_support(0, false, &samples)
+        .expect("offset 0 is inside the in-cell bound");
     assert_eq!(plain.len(), 2);
     let globally_offset = host::offset_polygons(&plain, 0.06, OffsetJoinType::Miter, 0.0);
     assert_eq!(
@@ -652,6 +662,67 @@ fn expansion_is_restricted_inside_the_macro_cell() {
 
 /// Nearest multiple of `step` to `v` (used to recover the grid corner a
 /// displaced contour point came from).
+/// AC-9 (packet 08, MX-020): `contours_simplified`, `SupportGrid::extract_islands`
+/// and `SupportGrid::extract_support` report an out-of-cell offset as
+/// `Err(InCellOffsetError)` instead of asserting. The error carries the
+/// offending offset, the pixel size, and `max_offset == max_in_cell_offset(pixel_size)`.
+#[test]
+fn extract_islands_reports_out_of_cell_offset() {
+    let params = contour_params();
+    let pixel_size = params.pixel_size;
+    let max_offset = max_in_cell_offset(pixel_size);
+    assert!(
+        max_offset > 0,
+        "the fixture pixel size admits a legal offset"
+    );
+    let bad = max_offset + 1;
+    assert!(!in_cell_offset_is_valid(bad, pixel_size));
+
+    // An all-zero grid has an unset boundary ring; the bound check fires
+    // before the grid is touched, so the fixture never reaches the walk.
+    let grid = vec![0u8; params.cell_count()];
+    let sg = SupportGrid::for_test(params, grid, Vec::new());
+
+    // contours_simplified reports the violation directly.
+    let err = contours_simplified(
+        sg.params().grid_size,
+        pixel_size,
+        sg.params().origin,
+        sg.grid(),
+        bad,
+        false,
+    )
+    .expect_err("an out-of-cell offset must be reported, not asserted");
+    assert_eq!(err.offset_in_grid, bad);
+    assert_eq!(err.pixel_size, pixel_size);
+    assert_eq!(err.max_offset, max_offset);
+
+    // extract_islands reports it too.
+    let err = sg
+        .extract_islands(bad, false)
+        .expect_err("an out-of-cell offset must be reported, not asserted");
+    assert_eq!(err.offset_in_grid, bad);
+    assert_eq!(err.pixel_size, pixel_size);
+    assert_eq!(err.max_offset, max_in_cell_offset(pixel_size));
+
+    // extract_support propagates the Err rather than flattening it.
+    let err = sg
+        .extract_support(bad, false, &[])
+        .expect_err("an out-of-cell offset must propagate through extract_support");
+    assert_eq!(err.offset_in_grid, bad);
+    assert_eq!(err.max_offset, max_in_cell_offset(pixel_size));
+
+    // The legal side of the boundary still succeeds.
+    assert!(
+        sg.extract_islands(max_offset, false).is_ok(),
+        "the largest legal offset must still be accepted"
+    );
+    assert!(
+        sg.extract_islands(-max_offset, false).is_ok(),
+        "the most negative legal offset must still be accepted"
+    );
+}
+
 fn round_to(v: i64, step: i64) -> i64 {
     let q = (v as f64) / (step as f64);
     (q.round() as i64) * step
@@ -698,12 +769,20 @@ fn seeded_defaults() -> ConfigView {
         "independent_support_layer_height".into(),
         ConfigValue::Bool(true),
     );
+    // Packet 05 (MX-003): the support flow's width inputs are required reads
+    // since step 2; seed every fixture view at their manifest defaults.
+    values.insert("layer_height".into(), ConfigValue::Float(0.2));
+    values.insert("nozzle_diameter".into(), ConfigValue::Float(0.4));
+    values.insert("support_line_width".into(), ConfigValue::Float(0.0));
     ConfigView::from_map(values)
 }
 
-/// A `ConfigView` carrying exactly one `support_area_rasterizer` value (plus
-/// the required-key seeds, so `from_config` reaches the key under test).
-fn rasterizer_config(value: &str) -> ConfigView {
+/// The seed map behind `rasterizer_config`: exactly one
+/// `support_area_rasterizer` value plus the required-key seeds, so
+/// `from_config` reaches the key under test. Extracted so fixture configs
+/// that extend this profile (packet 05's `agg_config`) inherit every seed
+/// from one place.
+fn rasterizer_config_map(value: &str) -> HashMap<ConfigKey, ConfigValue> {
     let mut values: HashMap<ConfigKey, ConfigValue> = HashMap::new();
     values.insert(
         "support_area_rasterizer".into(),
@@ -734,7 +813,18 @@ fn rasterizer_config(value: &str) -> ConfigView {
         ConfigValue::Float(2.5),
     );
     values.insert("line_width".into(), ConfigValue::Float(0.4));
-    ConfigView::from_map(values)
+    // Packet 05 (MX-003): required-read seeds at their manifest defaults;
+    // `agg_config` overrides `support_line_width` afterwards.
+    values.insert("layer_height".into(), ConfigValue::Float(0.2));
+    values.insert("nozzle_diameter".into(), ConfigValue::Float(0.4));
+    values.insert("support_line_width".into(), ConfigValue::Float(0.0));
+    values
+}
+
+/// A `ConfigView` carrying exactly one `support_area_rasterizer` value (plus
+/// the required-key seeds, so `from_config` reaches the key under test).
+fn rasterizer_config(value: &str) -> ConfigView {
+    ConfigView::from_map(rasterizer_config_map(value))
 }
 
 #[test]
@@ -852,7 +942,13 @@ fn plan_with(mode: Option<&str>, analysis: &SupportAnalysisView) -> SupportGeome
         Some(value) => rasterizer_config(value),
         None => seeded_defaults(),
     };
-    let planner = SupportPlanner::from_config(&config).expect("planner config is valid");
+    plan_with_config(&config, analysis)
+}
+
+/// `plan_with`'s body with the config passed in rather than built, so a
+/// fixture can run a config it assembled itself (packet 05's `agg_config`).
+fn plan_with_config(config: &ConfigView, analysis: &SupportAnalysisView) -> SupportGeometryOutput {
+    let planner = SupportPlanner::from_config(config).expect("planner config is valid");
     let mut output = SupportGeometryOutput::new();
     planner
         .run_support_geometry_with_analysis(
@@ -862,10 +958,27 @@ fn plan_with(mode: Option<&str>, analysis: &SupportAnalysisView) -> SupportGeome
             analysis,
             &SupportGeometryView::default(),
             &mut output,
-            &config,
+            config,
         )
         .expect("planning succeeds");
     output
+}
+
+/// `rasterizer_config("agg")`'s map plus an unconditional `support_line_width`
+/// float -- packet 05 step 1's MX-003 fixture config. The parameter is
+/// deliberately not an `Option`: step 2 makes `support_line_width` a required
+/// read and the manifest auto sentinel is `support_line_width = 0.0`, so a
+/// `None` arm would build a map `from_config` rejects rather than the auto
+/// case. At HEAD the key is undeclared and silently ignored by `from_config`,
+/// which is exactly why the area comparison in
+/// `support_line_width_reaches_the_agg_offset` is red.
+fn agg_config(support_line_width: f64) -> ConfigView {
+    let mut values = rasterizer_config_map("agg");
+    values.insert(
+        "support_line_width".into(),
+        ConfigValue::Float(support_line_width),
+    );
+    ConfigView::from_map(values)
 }
 
 /// Twice the absolute area of a polygon ring.
@@ -995,10 +1108,12 @@ fn default_config_routes_propagation_through_legacy_semantic() {
             // The extraction is grid-snapped and the canonical block seed fill
             // floods each macro block that contains any set cell, so the
             // printed area is bounded by the grid extent -- the contact bbox
-            // aligned to the base-pattern spacing plus a one-pixel margin --
-            // NOT by the contact square itself. At spacing 2.5 mm / width
-            // 0.4 mm that is pixel_size 4167 units, oversampling 6, so one
-            // block is 25002 units (2.5002 mm) wide - the same figures
+            // aligned to base-pattern spacing plus flow spacing, with a
+            // one-pixel margin -- NOT by the contact square itself. At base
+            // 2.5 mm, support width 0.4 mm, and layer height 0.2 mm, the
+            // derived flow 0.357079655 mm gives pixel_size 4082 units and
+            // oversampling 7, so one block is 28574 units (2.8574 mm) wide --
+            // the same fresh 2026-12-19 figures
             // `agg_propagated_carry_grows_by_at_most_one_macro_block_extent`
             // pins against `GridParams::from_polygons` below.
             for p in &region.contour.points {
@@ -1238,21 +1353,32 @@ fn bbox(polys: &[ExPolygon]) -> (i64, i64, i64, i64) {
 /// Cause: canonical `seed_fill_block` (`SupportMaterial.cpp`) floods every
 /// macro block that contains any set cell, so the carry snaps out to whole
 /// macro-block boundaries. A macro block is `oversampling * pixel_size` units
-/// wide, both derived by `GridParams::from_polygons` from the base-pattern
-/// spacing and the line width -- the bound below is DERIVED from those grid
-/// params in-test, never hardcoded.
+/// wide, both derived by `GridParams::from_polygons` from base-pattern spacing
+/// plus resolved support-flow spacing and the flow spacing itself -- the bound
+/// below is DERIVED from those grid params in-test, never hardcoded.
 #[test]
 fn agg_propagated_carry_grows_by_at_most_one_macro_block_extent() {
     let carry = vec![ExPolygon {
         contour: rect_mm(2.0, 2.0, 8.0, 8.0),
         holes: vec![],
     }];
-    let spacing_mm = 2.5_f32;
-    let width_mm = 0.4_f32;
+    let base_spacing_mm = 2.5_f32;
+    let support_line_width_mm = 0.4_f32;
+    let layer_height_mm = 0.2_f32;
+    let flow_spacing_mm = expected_flow_spacing(support_line_width_mm, layer_height_mm);
 
     // The same construction the planner's `agg` arm performs, with an empty
     // trimming region so the growth measured here is purely the block snap.
-    let grid = SupportGrid::new(&carry, &[], spacing_mm, width_mm);
+    // The independent expectation derives base-plus-flow/flow from this run's
+    // own inputs rather than reusing a fixed grid parameter set.
+    let grid = SupportGrid::new(&carry, &[], base_spacing_mm, flow_spacing_mm);
+    let expected =
+        GridParams::from_polygons(&carry, base_spacing_mm + flow_spacing_mm, flow_spacing_mm);
+    assert_eq!(
+        grid.params(),
+        &expected,
+        "the propagated-carry grid must use the canonical base-plus-flow/flow derivation"
+    );
     let params = grid.params();
     let macro_block = params.oversampling as i64 * params.pixel_size;
 
@@ -1261,33 +1387,52 @@ fn agg_propagated_carry_grows_by_at_most_one_macro_block_extent() {
     // `filter_islands_by_samples` only DROPS islands, it never grows one (see
     // `contour_extraction_filters_islands_by_samples`), so the unfiltered
     // extraction is an upper bound on the propagated carry's extent.
-    let propagated = grid.extract_islands(offset_to_propagate, true);
+    let propagated = grid
+        .extract_islands(offset_to_propagate, true)
+        .expect("the clamped propagation offset is inside the in-cell bound");
     assert!(!propagated.is_empty(), "the carry survives propagation");
 
-    // MEASURED in this session at spacing 2.5 mm / width 0.4 mm:
-    // `pixel_size` 4167, `oversampling` 6, so one macro block is 25002 units
-    // (2.5002 mm). Pinned so a change in the grid arithmetic cannot silently
-    // move the bound this test enforces.
+    // MEASURED 2026-12-19 at base spacing 2.5 mm, support line width 0.4 mm,
+    // layer height 0.2 mm: runtime flow spacing 0.357079655 mm and canonical
+    // grid resolution 2.857079744 mm derive `pixel_size` 4082 and `oversampling` 7,
+    // so one macro block is 28574 units (2.8574 mm). Provenance: HEAD
+    // 1138978a840f69ef15a80b29a14bf81b06251dd3 with uncommitted paths
+    // crates/slicer-runtime/tests/integration/support_agg_rasterizer_tdd.rs,
+    // modules/core-modules/traditional-support-planner/src/agg_raster.rs,
+    // src/lib.rs, src/property_tests.rs, and tests/agg_rasterizer_tdd.rs in
+    // that module; cargo test profile (dev, unoptimized + debuginfo), default
+    // features, CARGO_TARGET_DIR unset (default target/).
     assert_eq!(
-        params.pixel_size, 4167,
-        "measured pixel_size at 2.5 mm / 0.4 mm"
+        params.pixel_size, 4082,
+        "measured pixel_size at base 2.5 mm / flow 0.357079655 mm"
     );
     assert_eq!(
-        params.oversampling, 6,
-        "measured oversampling at 2.5 mm / 0.4 mm"
+        params.oversampling, 7,
+        "measured oversampling at base 2.5 mm / flow 0.357079655 mm"
     );
     assert_eq!(
-        macro_block, 25_002,
+        macro_block, 28_574,
         "one macro block is oversampling * pixel_size"
     );
 
     let before = bbox(&carry);
     let after = bbox(&propagated);
+    eprintln!(
+        "P05-MX025 propagated carry: flow={:.9} mm grid={:.9} mm pixel={} oversampling={} \
+         macro_block={} before={:?} after={:?}",
+        flow_spacing_mm,
+        base_spacing_mm + flow_spacing_mm,
+        params.pixel_size,
+        params.oversampling,
+        macro_block,
+        before,
+        after
+    );
 
-    // MEASURED in this session: the 6 mm contact square, bbox
-    // (20000, 20000)-(80000, 80000), comes back as (1, 1)-(100007, 100007) --
-    // it grew by 19999 units on the low sides and 20007 on the high sides,
-    // every one of them inside the 25002-unit macro-block bound.
+    // MEASURED 2026-12-19 with the provenance above: the 6 mm contact square,
+    // bbox (20000, 20000)-(80000, 80000), comes back as
+    // (1, 1)-(85721, 85721) -- it grew by 19999 units on the low sides and
+    // 5721 on the high sides, every one inside the 28574-unit macro-block bound.
     assert_eq!(
         before,
         (20_000, 20_000, 80_000, 80_000),
@@ -1295,7 +1440,7 @@ fn agg_propagated_carry_grows_by_at_most_one_macro_block_extent() {
     );
     assert_eq!(
         after,
-        (1, 1, 100_007, 100_007),
+        (1, 1, 85_721, 85_721),
         "measured block-snapped carry extent (DEV-166)"
     );
 
@@ -1512,5 +1657,176 @@ fn chained_source_chain_reaches_emitted_plan_entries() {
             .iter()
             .map(|entry| entry.variant_chain.clone())
             .collect::<Vec<_>>()
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Packet 05 (module-canonical-parity), step 1: failing-first tests for the
+// `agg` arm's `offset_to_slice` base (MX-003).
+//
+// At HEAD `support_line_width` is undeclared and silently ignored by
+// `SupportPlanner::from_config`, and the arm derives `offset_to_slice` from
+// the object `line_width`. Step 2 resolves the support extrusion flow's
+// spacing (canonical `SupportGridParams`'s rounded-rectangle expansion) into
+// the planner; step 3 feeds it to `offset_to_slice`. These tests pin the
+// behaviour that changes: the `agg` printed area must respond to
+// `support_line_width`.
+// ---------------------------------------------------------------------------
+
+/// The `agg` arm's `offset_to_slice` base derived from a support flow width:
+/// canonical `SupportGridParams`'s rounded-rectangle spacing
+/// (`width - layer_height * (1 - PI/4)`), halved, plus the one-unit
+/// `OFFSET_TO_SLICE_EPSILON`. Arithmetic on local literals -- this is the
+/// clamp guard for the area comparison below, not an observation of the arm
+/// (at HEAD the arm still reads `line_width_mm`). It deliberately does not
+/// call the production spacing formula: grading a value against a local
+/// re-implementation of the formula that produces it is the self-referential
+/// oracle docs/22_test_quality.md §2.1 prohibits, so the literal expectations
+/// in the test are the independent pin.
+fn expected_offset(width_mm: f32, layer_height_mm: f32) -> i64 {
+    mm_to_units(expected_flow_spacing(width_mm, layer_height_mm)) / 2 + 1
+}
+
+/// Local mirror of the planner's canonical rounded-rectangle flow spacing,
+/// including its non-positive-spacing fallback. The analytic offset literals
+/// below independently pin the formula; production helpers are not called.
+fn expected_flow_spacing(width_mm: f32, layer_height_mm: f32) -> f32 {
+    let spacing = width_mm - layer_height_mm * (1.0 - std::f32::consts::PI / 4.0);
+    if spacing > 0.0 {
+        spacing
+    } else {
+        width_mm
+    }
+}
+
+/// Total printed area summed with `area_by_layer` over every emitted entry
+/// and every `roles` region.
+fn total_printed_area(output: &SupportGeometryOutput) -> i128 {
+    area_by_layer(output).iter().map(|(_, area)| *area).sum()
+}
+
+/// MX-003 (AC-1): the `agg` printed area must respond to `support_line_width`
+/// through the resolution chain steps 2-3 land. At HEAD the key is ignored,
+/// so all three runs are identical and the strict comparison below is RED --
+/// that failure is the point of this step.
+#[test]
+fn support_line_width_reaches_the_agg_offset() {
+    // The file's single-blocker agg fixture: a 6 mm contact square with the
+    // model covering the whole contact area on exactly one descended layer.
+    let contact = vec![ExPolygon {
+        contour: rect_mm(2.0, 2.0, 8.0, 8.0),
+        holes: vec![],
+    }];
+    let blocker = vec![ExPolygon {
+        contour: rect_mm(2.0, 2.0, 8.0, 8.0),
+        holes: vec![],
+    }];
+    let analysis = analysis_fixture_single_blocker(contact.clone(), blocker, 1);
+
+    // Each run derives its own resolved flow spacing, canonical grid, and
+    // clamp. The constructor assertion is the failing-first MX-025 guard: the
+    // old constructor forwarded its inputs unchanged instead of deriving
+    // base-plus-flow/flow. No fixed grid parameter set is shared by the runs.
+    let base_spacing_mm = 2.5_f32;
+    let layer_height_mm = 0.2_f32;
+    let run = |label: &str, config: ConfigView, resolved_width_mm: f32| {
+        let area = total_printed_area(&plan_with_config(&config, &analysis));
+        let flow_spacing_mm = expected_flow_spacing(resolved_width_mm, layer_height_mm);
+        let expected =
+            GridParams::from_polygons(&contact, base_spacing_mm + flow_spacing_mm, flow_spacing_mm);
+        let actual = SupportGrid::new(&contact, &[], base_spacing_mm, flow_spacing_mm);
+        assert_eq!(
+            actual.params(),
+            &expected,
+            "{label}: SupportGrid::new must derive base-plus-flow/flow from its own run inputs"
+        );
+        let offset = expected_offset(resolved_width_mm, layer_height_mm);
+        let max_offset = max_in_cell_offset(expected.pixel_size);
+        assert!(
+            offset < max_offset,
+            "{label}: derived offset {offset} must sit strictly below \
+             max_in_cell_offset(pixel_size={}) = {max_offset} so the run is not \
+             clamp-saturated",
+            expected.pixel_size
+        );
+        (area, offset)
+    };
+
+    // The auto sentinel (0.0) falls through the resolution chain to the
+    // object line width 0.4, so it derives the same offset as the explicit
+    // 0.4 case; 0.45 derives a strictly larger one.
+    let (area_auto, offset_auto) = run("auto (0.0)", agg_config(0.0), 0.4);
+    let (area_explicit, offset_explicit) = run("explicit 0.4", agg_config(0.4), 0.4);
+    let (area_wide, offset_wide) = run("0.45", agg_config(0.45), 0.45);
+    assert_eq!(
+        offset_auto, 1786,
+        "auto sentinel (0.0 -> line_width 0.4) derived offset"
+    );
+    assert_eq!(offset_explicit, 1786, "explicit 0.4 derived offset");
+    assert_eq!(offset_wide, 2036, "0.45 derived offset");
+    assert_ne!(
+        offset_explicit, offset_wide,
+        "the 0.4 and 0.45 derived offsets must differ or the area comparison is vacuous"
+    );
+
+    // The comparison is non-vacuous only if the fixture emits real area.
+    assert!(
+        area_auto > 0 && area_explicit > 0 && area_wide > 0,
+        "the single-blocker fixture must emit real agg area, got \
+         {area_auto}/{area_explicit}/{area_wide}"
+    );
+
+    // MX-003 under test: a wider support line width expands the printed area
+    // once the offset base is the resolved flow spacing, and the auto
+    // sentinel is exactly the explicit object-line-width case.
+    assert!(
+        area_wide > area_auto,
+        "MX-003: area at support_line_width=0.45 ({area_wide}) must strictly exceed \
+         the auto-sentinel area ({area_auto})"
+    );
+    assert_eq!(
+        area_auto, area_explicit,
+        "the auto sentinel (0.0) must resolve exactly like an explicit support_line_width=0.4"
+    );
+}
+
+/// MX-003 negative (AC-N1, external half): a `support_line_width` below the
+/// layer-height correction at this fixture's 0.2 mm layer height -- 0.02 <
+/// 0.2 * (1 - PI/4) -- makes the canonical rounded-rectangle spacing
+/// degenerate. The resolution must fall back instead of panicking or
+/// inverting, and the run must still emit a non-empty agg plan. This binary
+/// cannot read the planner's private resolved spacing or the arm's local
+/// `offset_to_slice`, so it guards the emission path only; the `--lib` half
+/// authored in step 2 pins the resolved value and its offset derivation.
+#[test]
+fn sub_correction_support_line_width_still_emits_agg() {
+    let config = agg_config(0.02);
+    SupportPlanner::from_config(&config)
+        .expect("a sub-correction support_line_width must not fail planner construction");
+
+    let contact = vec![ExPolygon {
+        contour: rect_mm(2.0, 2.0, 8.0, 8.0),
+        holes: vec![],
+    }];
+    let blocker = vec![ExPolygon {
+        contour: rect_mm(2.0, 2.0, 8.0, 8.0),
+        holes: vec![],
+    }];
+    let analysis = analysis_fixture_single_blocker(contact, blocker, 1);
+    let output = plan_with_config(&config, &analysis);
+    assert!(
+        !output.entries().is_empty(),
+        "a sub-correction support_line_width must still emit an agg plan"
+    );
+    assert!(
+        output.entries().iter().any(|entry| {
+            entry.decline_reason.is_none()
+                && entry
+                    .roles
+                    .iter()
+                    .flat_map(|role| role.regions.iter())
+                    .any(|region| region.contour.points.len() >= 3)
+        }),
+        "a sub-correction support_line_width must still emit real agg geometry"
     );
 }

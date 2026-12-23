@@ -75,10 +75,15 @@ Bounds and overflow policy:
   `build_execution_plan`).
 - Region IDs are minted deterministically from a base ID plus a
   per-variant-chain hash (`paint_variant_region_id` in
-  `crates/slicer-core/src/algos/paint_segmentation/mod.rs`) or a
-  stride/hash combination for modifier sub-regions (`region_partition.rs`
-  in `crates/slicer-runtime/src/`); IDs must not be reused for different
-  geometry within a single slice.
+  `crates/slicer-ir/src/region_id.rs`, re-exported through
+  `slicer_core::algos::paint_segmentation`) or a stride/hash combination for
+  modifier sub-regions (`modifier_sub_region_id` in the same
+  `crates/slicer-ir/src/region_id.rs`, called by `region_partition.rs` in
+  `crates/slicer-runtime/src/`); IDs must not be reused for different
+  geometry within a single slice. Modules must not mint region ids: every
+  namespace definition, encode, and decode lives in
+  `crates/slicer-ir/src/region_id.rs`, and guests only ever receive ids the
+  host minted.
 - ID collisions are fatal contract errors.
 
 Tested boundaries (property charter
@@ -118,6 +123,38 @@ in `crates/slicer-ir/src/slice_ir.rs`. `MeshIR` carries the object list and
 build volume; `ObjectMesh` carries mesh, transform, object config, modifier
 volumes, optional paint data, and the cached world-space Z extent. Paint layers
 remain parallel to the mesh triangles, with `None` meaning unpainted.
+
+### Loader validation contract (packet `rust-audit-remediation_07_mesh-input-hardening`)
+
+`IndexedTriangleSet` keeps its plain-struct contract — both serde derives, `Default`, the field
+order and the field names are unchanged, and the literal `IndexedTriangleSet { vertices, indices }`
+still constructs — so validation is opt-in: `IndexedTriangleSet::try_new` and
+`IndexedTriangleSet::validate` (`crates/slicer-ir/src/slice_ir.rs`) both delegate to
+`slicer_ir::validate_mesh` (`crates/slicer-ir/src/validation.rs`), the single owner. The validator
+rejects a mesh whose index table is not a triangle multiple
+(`MeshValidationError::IndexCountNotTriangleMultiple { len }`), rejects any index outside the
+vertex table (`IndexOutOfRange { triangle, index, vertex_count }`), and rejects any vertex with a
+non-finite coordinate (`NonFiniteVertex { index }`), in that order; an empty set is valid.
+
+**The loader rejects; the slicer skips.** Every `slicer-model-io` loader gates the set it produces
+through the validator before it becomes an `ObjectMesh`: an invalid mesh aborts the load as
+`ModelLoadError::Mesh(MeshValidationError)`, and the loader never drops the offending face, because
+`FacetPaintData.layers` is positionally aligned with facets. The slicer side stays total instead:
+`slicer_core::slice_mesh_ex` and `slicer_helpers::split_connected_components` skip a triangle whose
+indices are not all in range, and `slice_mesh_ex` returns exactly `zs.len()` layers either way.
+
+3MF archive reads are bounded by `slicer_model_io::ModelLoadLimits`
+(`crates/slicer-model-io/src/limits.rs`), carried by `ModelLoadOptions` into
+`load_model_with_options`: `max_3mf_member_bytes` defaults to 512 MiB per member and
+`max_3mf_total_bytes` to 1 GiB accumulated per load, both in uncompressed bytes, and `0` and
+`usize::MAX` are not "unlimited" (`ModelLoadError::InvalidLoadOptions`, checked before format
+detection). Exceeding a cap is `ModelLoadError::ThreeMfMemberTooLarge { member, byte_len, limit }`;
+the sidecar, project-settings, project-classification and layer-range reads enforce the same caps
+through crate-private `*_with_limits` seams.
+
+No `MeshIR` field is added, removed or retyped by this contract, so
+`CURRENT_MESH_IR_SCHEMA_VERSION` is unchanged and no WIT world changes; `try_new`, `validate`,
+`MeshValidationError`, `sort_slice_planes` and `SlicePlaneError` are host-only Rust surface.
 
 ### ObjectId derivation (reproducibility contract)
 
@@ -253,6 +290,30 @@ opaque string; the IR does not impose a module-id/name format. `PaintValue`
 supports flag, scalar, tool-index, and custom string values. A `PaintStroke`
 carries world-space sub-triangle geometry plus its semantic and value.
 
+#### PaintSemantic key registry (Normative)
+
+`PaintSemantic` names why a facet or stroke is painted, and its snake_case
+wire key has exactly one owner: `BUILTIN_PAINT_SEMANTIC_KEYS` in
+`crates/slicer-ir/src/paint_wire.rs` — four rows in declaration order,
+`("material", Material)`, `("fuzzy_skin", FuzzySkin)`,
+`("support_enforcer", SupportEnforcer)`, `("support_blocker", SupportBlocker)`.
+`PaintSemantic::key()` returns the row string for a built-in and the payload
+verbatim for a community `Custom`; `PaintSemantic::from_builtin_key` accepts
+only those four spellings, so a hyphenated, PascalCase or upper-case spelling
+is never an alias. Every in-tree mapping site — host marshal views, scheduler
+config namespaces, runtime `paint_config:` keys, region-mapping chain names,
+the tree-support-planner consumer — routes through `key()` /
+`from_builtin_key`; no site restates the spelling.
+
+`PaintSemantic::custom(name)` rejects a name that collides with a built-in key
+with `CustomSemanticError` (the name echoes the input, `collides_with` names
+the registry key), so a `Custom` can never impersonate a built-in; community
+names stay opaque and cross verbatim. `Deserialize` is hand-written and
+applies the same rule: decoding a payload whose `Custom` name collides fails,
+while a community name decodes unchanged, so serializing then decoding a
+hand-built colliding `Custom` round-trips to an error. Pinned by
+`crates/slicer-ir/tests/paint_semantic_keys_tdd.rs`.
+
 #### `PaintValue` Eq+Hash invariant (Normative — Packet 91)
 
 `PaintValue` derives `Eq` + `Hash` so it can be used as a `HashMap` key
@@ -288,15 +349,18 @@ error. The error takes precedence over the module's own `Result`, except for
 (`preparation-paint-value`) has a `custom` case and is lossless.
 
 **Host-to-guest views.** The rule does not cover views the host hands to a
-module; those degrade `Custom` to `ToolIndex(0)` on both legs. WASM does it in
-`ir_to_wit_paint_value` (`crates/slicer-wasm-host/src/marshal/leaf.rs`); native
-does it in `normalize_host_paint_value`
-(`crates/slicer-wasm-host/src/marshal/native.rs`) for every host-to-guest view:
-slice and perimeter regions (variant chain, segment annotations, wall feature
-flags), the attached support plan and `SliceIR`, prior infill, finalization
-layer entities, and the prepass seam-planning, region-segmentation, support-geometry and
-support-analysis views. A module that echoes a view's chain back therefore
-emits `ToolIndex(0)` on both legs. Pinned by
+module; those degrade `Custom` to `ToolIndex(0)` on both legs. The single
+owner of that degradation is `slicer_ir::paint_wire::degrade_paint_value`
+(`crates/slicer-ir/src/paint_wire.rs`), and every host-to-guest view
+delegates to it: WASM in `ir_to_wit_paint_value` and
+`ir_to_wit_paint_value_view` (`crates/slicer-wasm-host/src/marshal/leaf.rs`),
+native in `normalize_host_paint_value`
+(`crates/slicer-wasm-host/src/marshal/native.rs`) — for slice and perimeter
+regions (variant chain, segment annotations, wall feature flags), the
+attached support plan and `SliceIR`, prior infill, finalization layer
+entities, and the prepass seam-planning, region-segmentation,
+support-geometry and support-analysis views. A module that echoes a view's
+chain back therefore emits `ToolIndex(0)` on both legs. Pinned by
 `crates/slicer-wasm-host/tests/contract/native_host_view_custom_paint_tdd.rs`.
 
 `SlicePostprocessBuilder::set_segment_annotations` crossed both legs, but the
@@ -436,7 +500,7 @@ was promoted from `pub(crate)` to `pub` in Packet 81 to support the CLI's
 
 One pre-existing producer does **not** use this seam: the STEP importer
 (`crates/slicer-helpers/src/import/step.rs`) builds its `ObjectMesh` inline with a
-`uuid_v4` id. It is outside the model-loader contract and is not a precedent for
+`step_import_object_id` id. It is outside the model-loader contract and is not a precedent for
 new loaders.
 
 ### `ObjectConfig.data` Population (Normative — Packet 67)
@@ -550,6 +614,13 @@ zeros, no other whitespace or punctuation). It is not part of the
 public SDK and must NOT be called by modules. Packet 75 deduplicated
 the prior copies and made it `pub(crate)` in one place — any new
 caller must call this symbol rather than re-implementing the parse.
+Besides spelling, it also enforces namespace range: after the
+round-trip spelling check it calls `slicer_ir::validate_guest_region_id`
+(`crates/slicer-ir/src/region_id.rs`), which rejects `u64::MAX` — the
+host's `MODIFIER_FOOTPRINT_REGION_ID` staging marker, the one value no
+guest may supply (packet `rust-audit-remediation_10_transform-and-coord-ssot`).
+The parser remains the sole host validator; the namespace rule itself is
+owned by the slicer-ir module.
 
 ## IR 2 — SurfaceClassificationIR
 
@@ -638,6 +709,10 @@ layer while its midpoint is below the object height (canonical
 `generate_object_layers`, `Slicing.cpp`), so a top may legitimately overshoot
 the object by up to half a layer. A hand-built layer plan that leaves
 `effective_layer_height` at zero falls back to the print top.
+
+`LayerProposal.z` (`layer-proposal.z: f32`) is narrowed from the planner's `f64`
+plane exactly once per emitted proposal, while plane dedup and row matching are
+`f64`, so a 1e-6 mm tolerance never falls below `f32` resolution on tall prints.
 
 ### `ResolvedConfig`
 
@@ -777,11 +852,15 @@ Reproducibility requirements:
 
 ### ResolvedConfig Hash invariant (Normative — Packet 91)
 
-The declaration macro drives `ResolvedConfig`'s fields, defaults, and
-config-map conversion; `PartialEq`/`Eq` and `Hash` are hand-written. Those
-implementations explicitly cover the declared typed fields and `extensions`.
-Floating-point values, including optional and sequence fields, are compared
-and hashed via `to_bits()` rather than native float equality, so bitwise
+The declaration macro `declare_resolved_config!`
+(`crates/slicer-ir/src/resolved_config.rs`) drives `ResolvedConfig`'s fields,
+defaults, config-map conversion, and its `PartialEq`/`Eq`/`Hash`
+implementations: the macro emits a `ConfigFieldCompare::config_eq` /
+`config_hash` call for every declared field, so the identity covers every
+declared typed field plus `extensions`, and a declared field whose type has
+no `ConfigFieldCompare` impl is a compile error (E0277) at the expansion
+site rather than a silently omitted field. Float-bearing field types compare
+and hash via `to_bits()` rather than native float equality, so bitwise
 equality keeps `a == b ⇒ hash(a) == hash(b)` coherent. This is required for
 the Packet 91 interner that dedupes configs into `RegionMapIR.configs` via
 linear scan keyed by `==`.
@@ -795,13 +874,14 @@ doc), so this is theoretical for real prints.
 
 Tested (property charter [`H-CONFIG-INTERN`](testing/properties.md#h-config-intern)): the
 canonical Postcard encoding of the whole `ResolvedConfig` is used as an equality oracle
-independent of the hand-written `PartialEq`/`Hash`, and the property asserts
+independent of the generated `PartialEq`/`Hash`, and the property asserts
 `actual_eq(a, b) == (representation(a) == representation(b))` plus the implication
 `actual_eq(a, b) ⇒ hash(a) == hash(b)`. The premise that Postcard preserves scalar float bits
 and ordered `BTreeMap` content is validated first on signed-zero, NaN-payload, option, list and
 extension counterexamples. Unequal hashes are never required for unequal values, and no digest
-is persisted. A defect confined to a field family the generator does not vary (see the
-charter's coverage table) would not be caught by that property alone.
+is persisted. The generator varies the declared field roster
+(`max_declared_mutations` roster indices per case), so a defect in any
+declared field is in scope of the generator.
 
 ---
 
@@ -890,10 +970,11 @@ No WIT, CLI-output, or manifest schema version changes.
   (currently `750_000`). Overflow surfaces `RegionMappingError::CapExceeded`
   naming the top-contributing `ObjectId`.
 - `configs.first()` / `configs[0]` is **never a production config source**:
-  because `ResolvedConfig`'s hand-written `PartialEq` compares `extensions`,
-  and `run_slice` injects `slice_has_paint` into every painted job's config
-  source, real configs intern at `ConfigId(1)` and above and `configs[0]`
-  stays the untouched `ResolvedConfig::default()` placeholder (Packet 207).
+  because `ResolvedConfig`'s generated `PartialEq` compares every declared
+  field, `extensions` included, and `run_slice` injects `slice_has_paint`
+  into every painted job's config source, real configs intern at
+  `ConfigId(1)` and above and `configs[0]` stays the untouched
+  `ResolvedConfig::default()` placeholder (Packet 207).
 
 Tested (property charter [`H-CONFIG-INTERN`](testing/properties.md#h-config-intern)): the
 interner is compared case by case against an independent first-occurrence rank model over
@@ -901,7 +982,8 @@ canonical Postcard keys, seeded with the serialized default. Equal-but-independe
 configs reuse an id, re-interning is idempotent, the pool grows exactly as the model predicts,
 `config_for_raw` returns the interned input, and a real `RegionKey`/`RegionPlan` inserted with
 the returned non-default id resolves through `config_for` to that config rather than to index
-zero. `config_for` panics on broken construction invariants, so indexing an invalid id is not
+zero. The generator varies the declared field roster, so an interning difference in any
+declared field is in scope of the property. `config_for` panics on broken construction invariants, so indexing an invalid id is not
 treated as a missing-validator finding.
 
 ### `RegionMappingPlanProjection` (Internal Decoupling Type — Packet 87)
@@ -1015,6 +1097,18 @@ and Z; each region carries object/region identity, polygons, infill areas,
 optional non-planar surface, effective height, segment paint annotations, shell
 depths, shell/bridge fill polygons, and its paint `variant_chain`. The removed
 `external_contour` field is not part of the current schema.
+
+Addressing (rust-audit-remediation_11_layer-and-parallel-vec-invariants): a
+region is addressed by its full source origin `(object_id, region_id, ordered
+variant_chain)` through `SliceIR::find_region` / `SliceIR::find_region_mut`
+(the key is built by `SlicedRegion::source_key` and compared exactly and
+order-sensitively by `SlicedRegion::matches_source_key`; an empty chain is a
+real identity, never a wildcard) — never by a two-field `(object_id,
+region_id)` key and never through a namespace decode (a minted modifier
+sub-region id or paint-variant id matches only its own id, never its base). A
+slice is addressed by its own `global_layer_index` through
+`slicer_ir::layer_index::find_slice` / `find_slice_mut`, never by `Vec`
+position.
 
 `SlicedRegion.internal_solid_fill: Vec<ExPolygon>` is a `#[serde(default)]` dense-interior polygon carrier authored by shell classification. `SlicedRegion.internal_bridge_areas: Vec<ExPolygon>` is a `#[serde(default)]` qualification carrier authored by the host's internal-bridge gate and mirrored into module views; `SlicedRegion.internal_bridge_angles_deg: Vec<f32>` (`#[serde(default)]`, schema 4.10.0) is index-aligned with it. All three are additive, region-owned, and preserved through region partition/restore (the two internal-bridge carriers are split and restored polygon by polygon, never unioned, so the pairing survives).
 
@@ -1235,7 +1329,10 @@ sub_region_id = MODIFIER_VARIANT_REGION_ID_FLAG |
 where `MODIFIER_VARIANT_REGION_ID_STRIDE = 1_000_003` (the next prime above
 paint's `1_000_000`, hence coprime) and
 `MODIFIER_VARIANT_REGION_ID_FLAG = 1 << 63`. The shared
-`slicer_ir::modifier_sub_region_id` helper folds a stable hash of the object ID
+`slicer_ir::region_id::modifier_sub_region_id` helper — with
+`modifier_sub_region_id_fits`, `is_modifier_namespace_id`, and
+`slicer_ir::region_id::modifier_base_region_id` beside it, all in
+`crates/slicer-ir/src/region_id.rs` — folds a stable hash of the object ID
 and the modifier footprint's sliced contour points into a non-zero value below
 the stride. Both the RegionMap kernel and the Tier-2 partition use that helper,
 so the same layer cross-section produces the same ID; the hash never depends on
@@ -1245,8 +1342,8 @@ unpainted parent carries an empty `variant_chain`; a child rooted in a painted
 parent retains that parent's `variant_chain` and uses the painted parent ID in
 the namespace payload. This keeps the full `RegionKey` identity while the base
 and painted parents remain pure outside their own child. The
-`modifier_base_region_id` helper masks the namespace bit before inverting the
-payload to the parent ID. The infill linker reads only
+`slicer_ir::region_id::modifier_base_region_id` helper masks the namespace bit
+before inverting the payload to the parent ID. The infill linker reads only
 `wall_source_region_id` + `tool_index` + the four fill polygons (packet
 132/133). Modifier meshes are sliced per layer before partition-time splitting.
 For overlapping non-support modifier volumes, priority is applied first and
@@ -1423,8 +1520,10 @@ record.
 - **Fuzzy-skin spans.** `apply_fuzzy_skin` consumes every input point, flag and profile width
   once in order. An unselected segment, or a selected zero-length segment, copies its endpoint
   exactly and inserts nothing. A selected nonzero segment inserts at least one synthetic sample.
-  Inserted sample metadata is synthetic: flag/profile width come from the segment start, while
-  point width/flow interpolate and overhang annotations reset. The retained contract is exact
+  Inserted sample metadata is synthetic: the inserted sample's flag comes from the segment
+  start, its width and profile width from the segment end (canonical `fuzzy_extrusion_line`,
+  `FuzzySkinMode::Displacement`), its `flow_factor` interpolates, and overhang annotations
+  reset. The retained contract is exact
   preservation of unselected spans and original endpoints plus a measured displacement envelope
   for inserted samples, not universal metadata preservation.
 
@@ -1849,7 +1948,16 @@ Each entry carries:
 - `skeleton: Option<SupportPlanSkeleton>` — optional structural skeleton
   metadata for organic families. Its parallel `points` and `wall_counts` lists
   have identical lengths; each count is `0` for a plain node or at least `1`
-  when that point requires extra walls.
+  when that point requires extra walls. The paired-vector rule is owned by
+  `SupportPlanSkeleton::{try_new, validate, points_with_wall_counts}`
+  (rust-audit-remediation_11_layer-and-parallel-vec-invariants) rather than
+  assumed unconditionally at decode time: `try_new` is the sanctioned
+  producer, `validate` the checked reader for skeletons built by struct
+  literal or deserialization (a malformed document still decodes — no schema
+  version moves — and then fails `validate`), and `points_with_wall_counts`
+  pairs the two lists by zip so a reader cannot index past the shorter one;
+  the host marshal ingress sites call `validate` and map the typed
+  `ParallelVecLengthMismatch` into their own error prefixes.
 - `capabilities: Vec<String>` and `provenance: Vec<String>` — capability
   declarations and provenance attribution.
 - `decline_reason: Option<SupportPlanDeclineReason>` — a structured
@@ -2123,6 +2231,94 @@ representation-only and does not certify such values as valid model input.
 A module in `PostPass::LayerFinalization` receives a mutable view of the
 full layer sequence. A module in any per-layer stage receives only the
 current layer and cannot see or modify any other layer's `LayerCollectionIR`.
+
+**`global_layer_index` is a row identity, not a `Vec` position
+(rust-audit-remediation_11_layer-and-parallel-vec-invariants):** a synthetic
+insert (`MergeOp::InsertSynthLayer` in `FinalizationOutputBuilder::apply_to`,
+`crates/slicer-sdk/src/traits.rs`) shifts every row at or after its insertion
+position up by one — the row's `global_layer_index` and each shifted
+`PrintEntity.region_key.global_layer_index` are re-stamped by
+`slicer_ir::layer_index::renumber_rows_for_insert`, which pre-validates every
+touched index with `checked_add` (no wrap, no partial shift, no duplicate) and
+returns the index the inserted row takes (`predecessor + 1`). Two rows may
+intentionally share an index: `synthesize_anchored_rows` gives a solo off-grid
+row the following `Model` row's index (ADR-0059), and the shift-by-one
+preserves that sharing (`[0, 1, 2, 2]` becomes `[0, 1, 2, 3, 3]`) rather than
+renumbering to dense positions. Row lookups resolve by `global_layer_index`
+identity, never by `Vec` position.
+
+**Recorded-op addressing is identity-based
+(rust-audit-remediation_11_layer-and-parallel-vec-invariants):** `apply_to`
+carries a `pub(crate) RecordedLayerAddress` that stores the predecessor
+`global_layer_index` identity of each synthetic insert (not vec positions or
+insert counts) and resolves a recorded `layer`/`idx` field chronologically
+with strict `cur > predecessor → checked_add(1)`, returning `Option<u32>` so
+overflow fails closed instead of wrapping to layer `0`. `MergeOp::InsertSynthLayer`
+resolves `idx` as a pre-insert predecessor identity, finds the row's current
+position by identity lookup, derives `insert_pos`, and notes the predecessor
+identity. `ModifyEntity`, `SortLayer`, `InsertEntityAt`, `SetEntityOrder`, and
+the annotations loop all resolve before identity lookup. Unknown or overflowing
+identities fail closed with no mutation; `SortLayer` alone retains its
+pre-existing unknown-layer zero-mutation no-op as an explicit documented
+exception. Existing dense fixtures and intentional ADR-0059 index sharing remain
+covered, and the `ac16_` matrix exercises every op and annotations on
+gapped/shared fixtures plus `u32::MAX` overflow at every resolver call site.
+
+**Shared-pair insert collisions are rejected before mutation (AC-17):** when
+the row at the insert position already shares its predecessor's
+`global_layer_index` (the `[0, 1, 1]` shape), `renumber_rows_for_insert`
+returns `LayerRowIndexError::SharedPairCollision` before any write and the SDK
+maps it to `FinalizationApplyError::SharedPairCollision` — atomic: no row's
+index changes and the vec length is unchanged. Intentional sharing away from
+the insert boundary remains valid.
+
+**Legacy synthetic-layer drain (AC-12..AC-15, AC-18):** the legacy
+`insert_synthetic_layer(z, paths)` builder surface stores entries on
+`FinalizationOutputBuilder.synthetic_layers`, which `apply_to` does not
+consume. A host-only `pub(crate)` helper
+`finalization_drain::append_legacy_synthetic_layers`
+(`crates/slicer-wasm-host/src/finalization_drain.rs`) drains those entries
+incrementally after `apply_to` returns `Ok`. Empty synthetic input is a no-op
+(`Ok(0)`, layers untouched). An empty layer collection starts at index `0`
+without calling the insert-after helper; each entry appended to a nonempty
+collection uses `insert_pos == layers.len()` via `renumber_rows_for_insert`,
+which shifts no existing row and returns `last.global_layer_index + 1` with
+checked overflow. A non-mutating preview walks the whole batch in per-entry
+order before the first push, so a later entry's row overflow or ID exhaustion
+leaves the direct helper caller's entire layer vec unchanged.
+Entity IDs allocate above the collection-wide max (computed across all rows
+after `apply_to`), sequential in `topo_order` within each appended row, with
+checked whole-batch `u64` exhaustion (`IdExhausted` before any row is appended,
+including rows for earlier entries) and disjoint ranges across multiple appends. Legacy appends carrying an
+`order_lock` path are rejected (`OrderLockPresent`) because post-`apply_to`
+appends bypass the order-lock globalization that `apply_to` performs at its
+end (AC-18). Both the native leg
+(`crates/slicer-wasm-host/src/marshal/native.rs`
+`commit_native_finalization_response`) and the WASM leg
+(`crates/slicer-wasm-host/src/dispatch.rs` `apply_finalization_pushes`)
+extract the legacy synthetic layers before `apply_to` consumes the builder and
+drain afterward through the same helper, returning identical normalized
+`FatalModule` errors and leaving caller layers unchanged on failure (AC-13).
+The real two-leg parity matrix — dense, ADR-0059 shared-index, gapped,
+composed recorded-insert + legacy-append, empty, multiple appends, overflow —
+plus order-lock and ID-exhaustion error parity is proven by
+`crates/slicer-wasm-host/tests/contract/finalization_legacy_drain_parity_tdd.rs`
+(AC-14).
+
+**Known limitation:** legacy appends stay after all recorded ops regardless of
+emission order. Read-back simulation, id-rule hoist, and `LayerRowIndexError`
+`Display` reword remain follow-up findings only.
+
+**`speed_profiles` length rule (rust-audit-remediation_11_layer-and-parallel-vec-invariants):**
+each `EntitySpeedProfile` row's `factors` list is parallel to its entity's
+`path.points`, and that length agreement has a single owner in
+`crates/slicer-ir/src/slice_ir.rs`: `EntitySpeedProfile::for_entity` is the
+sanctioned producer and `EntitySpeedProfile::validate_for` the checked reader
+(for profiles built by struct literal or deserialization).
+`FinalizationOutputBuilder::apply_to`'s `SetPointSpeedFactors` arm routes its
+length rejection through `EntitySpeedProfile::validate_for` while keeping its
+existing `Err` shape and atomicity — on a mismatch nothing lands, neither the
+`speed_profiles` row nor the entity's whole-entity `path.speed_factor`.
 
 <!-- VERIFY: LayerCollectionIR.global_layer_index and the positive raft band
      are both `u32`-indexed in crates/slicer-ir/src/slice_ir.rs. SupportPlanEntry

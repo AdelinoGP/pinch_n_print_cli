@@ -16,8 +16,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use pnp_cli::visual_debug::{
-    run_visual_debug, FrameMode, LayerSelector, TapSelector, VisualDebugRequest, VisualDebugSource,
-    VisualizationSpec,
+    run_visual_debug, validate_request, FrameMode, LayerSelector, TapSelector, ValidationError,
+    VisualDebugRequest, VisualDebugSource, VisualizationSpec,
 };
 use serde_json::Value;
 use tempfile::TempDir;
@@ -61,10 +61,10 @@ fn write_base_config(dir: &Path) -> PathBuf {
     path
 }
 
-fn request(config: PathBuf) -> VisualDebugRequest {
+fn request(config: PathBuf, schema_version: &str) -> VisualDebugRequest {
     // exhaustive: layer-range fixture request-boundary fixture
     VisualDebugRequest {
-        schema_version: "1.3.0".to_string(),
+        schema_version: schema_version.to_string(),
         source: VisualDebugSource::Model {
             model: Some(fixture_model()),
             config: Some(config),
@@ -90,13 +90,29 @@ fn manifest_at(path: &Path) -> Value {
         .expect("manifest.json should be valid JSON")
 }
 
+/// Read a manifest's `scheduled_layer_zs` array as millimetre layer tops.
+/// Panics with the named expectation when the key is absent, which is itself
+/// the assertion AC-12 makes against the pre-fix 1.4.0 gate.
+fn scheduled_layer_zs_of(manifest: &Value) -> Vec<f64> {
+    manifest["scheduled_layer_zs"]
+        .as_array()
+        .expect("the model bundle must carry scheduled_layer_zs")
+        .iter()
+        .map(|value| {
+            value
+                .as_f64()
+                .expect("scheduled_layer_zs entries must be numbers")
+        })
+        .collect()
+}
+
 #[test]
 fn layer_range_fixture_changes_real_visual_debug_z_schedule() {
     let tmp = TempDir::new().expect("temporary output directory");
     let config = write_base_config(tmp.path());
     let output = tmp.path().join("bundle");
 
-    let manifest_path = run_visual_debug(request(config), &output, false)
+    let manifest_path = run_visual_debug(request(config, "1.3.0"), &output, false)
         .expect("the single-range fixture must render a real visual-debug bundle");
     let manifest = manifest_at(&manifest_path);
 
@@ -132,16 +148,7 @@ fn layer_range_fixture_changes_real_visual_debug_z_schedule() {
     );
 
     // The schedule is the range-derived mixed sequence, compared literally.
-    let scheduled = manifest["scheduled_layer_zs"]
-        .as_array()
-        .expect("a 1.3.0 model bundle must carry scheduled_layer_zs")
-        .iter()
-        .map(|value| {
-            value
-                .as_f64()
-                .expect("scheduled_layer_zs entries must be numbers")
-        })
-        .collect::<Vec<f64>>();
+    let scheduled = scheduled_layer_zs_of(&manifest);
 
     assert_eq!(
         scheduled.len(),
@@ -166,4 +173,109 @@ fn layer_range_fixture_changes_real_visual_debug_z_schedule() {
         "the schedule must contain the range's 0.1 mm step top 0.5, which the \
          uniform grid never reaches; got {scheduled:?}"
     );
+}
+
+/// AC-12 (packet 09, step 12): `scheduled_layer_zs` is emitted for a 1.4.0
+/// model bundle. The pre-fix gate in `run_model_source` was an exact
+/// `schema_version == "1.3.0"` comparison, so a 1.4.0 request silently lost
+/// the field the same request carries at 1.3.0 — the defect this criterion
+/// pins. The 1.4.0 schedule must equal the literal fixture schedule (one
+/// entry per scheduled layer) and the same request's 1.3.0 schedule.
+///
+/// RED (pre-fix, recorded in target/test-output.step12-red.log): the 1.4.0
+/// manifest carries no `scheduled_layer_zs` key at all, so
+/// `scheduled_layer_zs_of`'s expectation fails with
+/// "the model bundle must carry scheduled_layer_zs".
+#[test]
+fn scheduled_layer_zs_is_emitted_for_schema_1_4() {
+    let tmp = TempDir::new().expect("temporary output directory");
+    let config = write_base_config(tmp.path());
+
+    let manifest_1_4_path = run_visual_debug(
+        request(config.clone(), "1.4.0"),
+        &tmp.path().join("bundle-1_4"),
+        false,
+    )
+    .expect("the 1.4.0 silhouette request must render a real bundle");
+    let scheduled_1_4 = scheduled_layer_zs_of(&manifest_at(&manifest_1_4_path));
+
+    // Literal expectation, one entry per scheduled layer of the fixture.
+    assert_eq!(
+        scheduled_1_4.len(),
+        EXPECTED_SCHEDULE.len(),
+        "the 1.4.0 bundle must carry one scheduled_layer_zs entry per scheduled \
+         layer; got {scheduled_1_4:?}"
+    );
+    for (index, (actual, expected)) in scheduled_1_4.iter().zip(EXPECTED_SCHEDULE).enumerate() {
+        assert!(
+            (actual - expected).abs() < 1.0e-5,
+            "1.4.0 scheduled_layer_zs[{index}] must be {expected}, got {actual} \
+             (full schedule {scheduled_1_4:?})"
+        );
+    }
+
+    // And it must match what the same request produces at 1.3.0.
+    let manifest_1_3_path = run_visual_debug(
+        request(config, "1.3.0"),
+        &tmp.path().join("bundle-1_3"),
+        false,
+    )
+    .expect("the 1.3.0 silhouette request must render a real bundle");
+    let scheduled_1_3 = scheduled_layer_zs_of(&manifest_at(&manifest_1_3_path));
+    assert_eq!(
+        scheduled_1_4, scheduled_1_3,
+        "the 1.4.0 bundle must carry the same schedule the same request produces at 1.3.0"
+    );
+}
+
+/// AC-N7 (packet 09, step 12): the version boundary is unchanged at its
+/// edges — a 1.2.0 request's manifest has no `scheduled_layer_zs` key at all
+/// (not `null`), a 1.3.0 request's does, and `schema_supported` still
+/// rejects "1.5.0" with the same validation error it rejects "0.9.0" with.
+#[test]
+fn scheduled_layer_zs_is_absent_below_1_3() {
+    let tmp = TempDir::new().expect("temporary output directory");
+    let config = write_base_config(tmp.path());
+
+    // 1.2.0: no key at all — not null, not an empty array.
+    let manifest_1_2_path = run_visual_debug(
+        request(config.clone(), "1.2.0"),
+        &tmp.path().join("bundle-1_2"),
+        false,
+    )
+    .expect("the 1.2.0 silhouette request must render a real bundle");
+    let manifest_1_2 = manifest_at(&manifest_1_2_path);
+    assert!(
+        manifest_1_2.get("scheduled_layer_zs").is_none(),
+        "a 1.2.0 manifest must carry no scheduled_layer_zs key at all, got {:?}",
+        manifest_1_2.get("scheduled_layer_zs")
+    );
+
+    // 1.3.0: the key is present and carries the fixture schedule.
+    let manifest_1_3_path = run_visual_debug(
+        request(config.clone(), "1.3.0"),
+        &tmp.path().join("bundle-1_3"),
+        false,
+    )
+    .expect("the 1.3.0 silhouette request must render a real bundle");
+    let scheduled_1_3 = scheduled_layer_zs_of(&manifest_at(&manifest_1_3_path));
+    assert_eq!(
+        scheduled_1_3.len(),
+        EXPECTED_SCHEDULE.len(),
+        "a 1.3.0 manifest must carry the fixture schedule; got {scheduled_1_3:?}"
+    );
+
+    // Unsupported versions are rejected with the same named error on both
+    // sides of the supported line. `validate_request` rejects the schema
+    // version before any filesystem access, so the config path is never read.
+    for rejected in ["0.9.0", "1.5.0"] {
+        assert!(
+            matches!(
+                validate_request(request(config.clone(), rejected))
+                    .expect_err("an unsupported schema_version must fail validation"),
+                ValidationError::SchemaVersion
+            ),
+            "schema_version {rejected} must be rejected with ValidationError::SchemaVersion"
+        );
+    }
 }

@@ -1,10 +1,10 @@
 // T3 Code workflow: Spec Packet Generator for Pinch 'n Print.
 //
 // Mirrors `.agents/skills/spec-packet-generator/SKILL.md`:
-//   1. ground-in-tree  -> DeepSeek V4.1 Flash (auto-spread across Ollama Cloud & Mistral Vibe)
+//   1. ground-in-tree  -> Mistral 5 Flash Max
 //   2. confirm-packet  -> Human gate via ask() (unless skipConfirmation=true)
-//   3. author-packet   -> Claude Sonnet 5.5 (writes packet.spec.md + implementation-plan.md)
-//   4. preflight-check -> Claude Opus 5.5 effort=high (cold preflight-checklist audit)
+//   3. author-packet   -> Mistral 5 Flash Max (writes packet.spec.md + implementation-plan.md)
+//   4. preflight-check -> Gemini 4 Neon Medium (cold preflight-checklist audit)
 //
 // Example payload:
 //   { "input": "Make seam placement honour painted blockers", "packetPrefix": "seam-paint" }
@@ -13,8 +13,6 @@ import { DEFAULT_PROJECT, resolveRoles } from "./roles.ts";
 
 const { workflow, agent, ask, title } = T3;
 
-const DeepSeekProvider = Schema.Literals(["auto", "ollama-cloud", "mistral"]);
-
 const Payload = Schema.Struct({
   input: Schema.String,
   packetPrefix: Schema.optional(Schema.String),
@@ -22,7 +20,6 @@ const Payload = Schema.Struct({
   packetName: Schema.optional(Schema.String),
   skipConfirmation: Schema.optional(Schema.Boolean),
   project: Schema.optional(Schema.String),
-  deepseekProvider: Schema.optional(DeepSeekProvider),
 });
 
 const GroundingReport = Schema.Struct({
@@ -66,7 +63,7 @@ const GeneratorResult = Schema.Struct({
 workflow(
   "pinch-spec-packet-generator",
   {
-    version: 1,
+    version: 2,
     payload: Payload,
     returns: GeneratorResult,
     asks: {
@@ -76,14 +73,11 @@ workflow(
   Effect.fn(function* (input) {
     const project = input.project ?? DEFAULT_PROJECT;
     const shortInput = input.input.trim().split("\n")[0].slice(0, 60);
-    const roles = resolveRoles(
-      `pinch-spec-packet-generator:${input.packetName ?? shortInput}`,
-      input.deepseekProvider ?? "auto",
-    );
+    const roles = resolveRoles();
 
     yield* title(`spec-packet: ${input.packetName ?? shortInput}`);
 
-    // 1. Understand & ground in the tree (Recon - DeepSeek V4.1 Flash, read-only)
+    // 1. Understand & ground in the tree (Recon - Mistral 5 Flash Max, read-only)
     const { value: ground } = yield* agent("ground-in-tree", {
       project,
       model: roles.recon,
@@ -146,7 +140,7 @@ workflow(
       }
     }
 
-    // 3. Author packet.spec.md + implementation-plan.md (Planner - Claude Sonnet 5.5)
+    // 3. Author packet.spec.md + implementation-plan.md (Planner - Mistral 5 Flash Max)
     const { value: authored } = yield* agent("author-packet", {
       project,
       model: roles.planner,
@@ -169,7 +163,7 @@ workflow(
       ].join("\n"),
     });
 
-    // 4. Cold preflight check (Reviewer - Claude Opus 5.5, read-only)
+    // 4. Cold preflight check (Reviewer - Gemini 4 Neon Medium, read-only)
     const { value: preflight } = yield* agent("preflight-check", {
       project,
       model: roles.reviewer,

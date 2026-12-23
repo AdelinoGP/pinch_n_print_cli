@@ -156,6 +156,7 @@ is the authoritative catalog of their defaults and ranges.
 | `internal_bridge_flow` | float | `1.0` | >= 0.0 | — | `gyroid-infill` |
 | `internal_solid_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `gyroid-infill` |
 | `line_width` | float | `0` | [0.0, 2.0] | — | `gyroid-infill` |
+| `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `gyroid-infill` |
 | `sparse_infill_density` | float | `20.0` | [0.0, 100.0] | — | `gyroid-infill` |
 | `sparse_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `gyroid-infill` |
 | `sparse_infill_speed` | float | `100.0` | >= 1.0 | — | `gyroid-infill` |
@@ -176,6 +177,7 @@ is the authoritative catalog of their defaults and ranges.
 | `initial_layer_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `lightning-infill` |
 | `layer_height` | float | `0.2` | [0.01, 2.0] | — | `lightning-infill` |
 | `line_width` | float | `0` | [0.0, 2.0] | — | `lightning-infill` |
+| `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `lightning-infill` |
 | `prepared_plan_diagnostic` | enum | `"none"` | — (values: none|missing_piece|malformed_piece|unsupported_version|empty_plan|missing_scene) | — | `lightning-infill` |
 | `sparse_infill_density` | float | `20.0` | [0.0, 100.0] | — | `lightning-infill` |
 | `sparse_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `lightning-infill` |
@@ -272,6 +274,7 @@ is the authoritative catalog of their defaults and ranges.
 | `internal_solid_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `rectilinear-infill` |
 | `internal_solid_infill_speed` | float | `100.0` | >= 1.0 | — | `rectilinear-infill` |
 | `line_width` | float | `0` | [0.0, 2.0] | — | `rectilinear-infill` |
+| `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `rectilinear-infill` |
 | `sparse_infill_density` | float | `20.0` | [0.0, 100.0] | — | `rectilinear-infill` |
 | `sparse_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `rectilinear-infill` |
 | `sparse_infill_speed` | float | `100.0` | >= 1.0 | — | `rectilinear-infill` |
@@ -325,13 +328,16 @@ is the authoritative catalog of their defaults and ranges.
 | `belt_z_shift` | float | `—` | — | — | `traditional-support-planner` |
 | `enable_support` | bool | `false` | — | — | `traditional-support-planner` |
 | `independent_support_layer_height` | bool | `true` | — | — | `traditional-support-planner` |
+| `layer_height` | float | `0.2` | [0.01, 2.0] | — | `traditional-support-planner` |
 | `line_width` | float | `0.4` | [0.0, 2.0] | — | `traditional-support-planner` |
+| `nozzle_diameter` | float | `0.4` | >= 0.0 | — | `traditional-support-planner` |
 | `support_area_rasterizer` | enum | `"legacy_semantic"` | — (values: agg|legacy_semantic) | — | `traditional-support-planner` |
 | `support_base_pattern` | string | `"rectilinear"` | — (values: default|rectilinear|rectilinear-grid|honeycomb|lightning|hollow) | — | `traditional-support-planner` |
 | `support_base_pattern_spacing` | float | `2.5` | [0.1, 10.0] | — | `traditional-support-planner` |
 | `support_interface_bottom_layers` | int | `-1` | [-1.0, 10.0] | — | `traditional-support-planner` |
 | `support_interface_top_layers` | int | `2` | [0.0, 10.0] | — | `traditional-support-planner` |
 | `support_layer_height_mm` | float | `0.0` | [0.0, 1.0] | — | `traditional-support-planner` |
+| `support_line_width` | float_or_percent | `0.0` | [0.0, 1000.0] | base `nozzle_diameter` | `traditional-support-planner` |
 | `support_object_xy_distance` | float | `0.35` | [0.0, 10.0] | — | `traditional-support-planner` |
 | `support_overhang_angle` | float | `30.0` | [0.0, 90.0] | — | `traditional-support-planner` |
 | `support_threshold_angle` | float | `30.0` | [0.0, 90.0] | — | `traditional-support-planner` |
@@ -627,6 +633,8 @@ pre-ticket stamps are produced unchanged.
 Generated keys whose numeric or boolean default differs from the matching key in
 `docs/ORCA_CONFIG_REFERENCE.md` (the upstream snapshot). Everything else matches
 upstream or has no upstream equivalent.
+
+If `docs/ORCA_CONFIG_REFERENCE.md` is missing or parses to zero key rows, `cargo xtask gen-config-docs --check` exits 2 instead of rendering the no-deviation line `_No numeric default deviates from the OrcaSlicer reference._`.
 
 <!-- BEGIN GENERATED: orca-deviations (cargo xtask gen-config-docs) -->
 | Key | Owner | Pinch 'n Print default | OrcaSlicer default |
@@ -988,9 +996,12 @@ Precedence (lowest → highest):
 global < object_config:<id>:<key> < paint_config:<semantic>:<key> < tool_config:<idx>:<key>
 ```
 
-`PaintSemantic` serialisation for `<semantic>`: `material`, `fuzzy_skin`,
-`support_enforcer`, `support_blocker`, or the inner string for
-`PaintSemantic::Custom(s)` (verbatim, hyphen-allowed).
+The `<semantic>` segment is `PaintSemantic::key()` — see `02_ir_schemas.md`
+§ "PaintSemantic key registry (Normative)" for the single owner
+(`BUILTIN_PAINT_SEMANTIC_KEYS` in `crates/slicer-ir/src/paint_wire.rs`): the
+four built-in keys, or the inner string verbatim for a community
+`PaintSemantic::Custom(s)`. Hyphenated and PascalCase spellings are not
+aliases.
 
 ---
 
@@ -1196,6 +1207,14 @@ Keys registered on `arachne-perimeters` for the `slicer_core::beading` `BeadingS
 **`inner_wall_line_width` / `outer_wall_line_width`** (on `arachne-perimeters`) — `float_or_percent` keys with default `0` (the auto sentinel, matching upstream `coFloatOrPercent` default `0`), mirroring the classic-perimeters keys. The module derives its two beading targets from them: `optimal_width` (struct field; canonical `bead_width_x` = `perimeter_flow.scaled_spacing()`, i.e. the INNER wall) from `inner_wall_line_width`, and `preferred_bead_width_outer` (struct field; canonical `bead_width_0` = `ext_perimeter_flow.scaled_spacing()`, i.e. the OUTER wall) from `outer_wall_line_width`, converting width → Flow spacing via `line_width_to_spacing` before feeding the strategy stack and converting back at emission (`VariableWidth.cpp::thick_polyline_to_multi_path`). The former config keys `optimal_width`/`preferred_bead_width_outer` — Arachne-internal knobs exposed as user config — are RETIRED per ADR-0043 because they shadowed the wall widths. The `ArachneParams` STRUCT fields keep the canonical names; only the config keys are gone.
 
 **`detect_thin_wall`** — OrcaSlicer `detect_thin_wall` (`PrintConfig.cpp`, `coBool`, upstream default `false`, label "Detect thin wall", tooltip "Detect thin wall which can't contain two line width. And use single line to print."). Gates whether `WideningBeadingStrategy` is wrapped into the `BeadingStrategyFactory::create_stack` composition at all — maps to the internal Arachne `print_thin_walls` parameter passed into `BeadingStrategyFactory::makeStrategy`. `false` (the default, matching upstream exactly) means `WideningBeadingStrategy` is **absent from the stack entirely**, not merely a no-op — the same absent-vs-no-op convention already used for `OuterWallInsetBeadingStrategy`/`outer_wall_offset`.
+
+---
+
+## Host command execution trust boundary (`post_process`)
+
+`post_process` executes host commands by design. `crates/slicer-runtime/src/run.rs::run_post_process_script` runs each configured entry through `cmd /C` on Windows or `$SHELL -c` elsewhere, with the `<output>.pp` working-copy path as the final argument. This is canonical `PostProcessor.cpp::run_post_process_scripts` parity, not a hardening gap.
+
+The trust boundary is configuration the user authored: only an explicit `--config` value is honoured. DEV-206 clause (a) refuses a model-supplied `post_process` value with a warning during the override merge, so a downloaded model cannot arm arbitrary host commands.
 
 ---
 

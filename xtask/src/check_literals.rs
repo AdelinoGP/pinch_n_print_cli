@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::visit::Visit;
-use syn::{ExprStruct, Fields, File, ItemImpl, ItemMod, ItemStruct, Type, Visibility};
+use syn::{
+    Attribute, ExprStruct, Fields, File, ImplItem, Item, ItemImpl, ItemStruct, Meta, Token, Type,
+    Visibility,
+};
 use walkdir::WalkDir;
 
 pub(crate) struct Violation {
@@ -29,19 +32,43 @@ struct LiteralVisitor<'a> {
     violations: Vec<Violation>,
 }
 
+/// True when the item exists only in a test build: some `#[cfg]` attribute
+/// carries a predicate that cannot hold unless `test` is set.
+fn attrs_are_test_gated(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("cfg")
+            && attr
+                .parse_args::<Meta>()
+                .map(|meta| meta_is_test_only(&meta))
+                .unwrap_or(false)
+    })
+}
+
+/// The `#[cfg]` predicate lattice: `test` is test-only; `all(..)` is test-only
+/// when any nested predicate is; `any(..)` only when every nested predicate is
+/// (and there is at least one); `cfg_attr` and name-value forms never are.
+fn meta_is_test_only(meta: &Meta) -> bool {
+    match meta {
+        Meta::Path(path) => path.is_ident("test"),
+        Meta::List(list) if list.path.is_ident("all") || list.path.is_ident("any") => {
+            let Ok(nested) = list
+                .parse_args_with(syn::punctuated::Punctuated::<Meta, Token![,]>::parse_terminated)
+            else {
+                return false;
+            };
+            if list.path.is_ident("all") {
+                nested.iter().any(meta_is_test_only)
+            } else {
+                !nested.is_empty() && nested.iter().all(meta_is_test_only)
+            }
+        }
+        Meta::List(_) | Meta::NameValue(_) => false,
+    }
+}
+
 impl<'a> LiteralVisitor<'a> {
     fn in_scope(&self) -> bool {
         matches!(self.mode, ScanMode::WholeFile) || self.cfg_test_depth > 0
-    }
-
-    fn cfg_test_module(item: &ItemMod) -> bool {
-        item.attrs.iter().any(|attr| {
-            attr.path().is_ident("cfg")
-                && attr
-                    .parse_args::<syn::Ident>()
-                    .map(|ident| ident == "test")
-                    .unwrap_or(false)
-        })
     }
 
     fn scan_macro_tokens(&mut self, tokens: TokenStream) {
@@ -88,12 +115,48 @@ impl<'a> LiteralVisitor<'a> {
 }
 
 impl<'ast> Visit<'ast> for LiteralVisitor<'_> {
-    fn visit_item_mod(&mut self, item: &'ast ItemMod) {
-        let is_cfg_test = matches!(self.mode, ScanMode::CfgTestOnly) && Self::cfg_test_module(item);
+    fn visit_item(&mut self, item: &'ast Item) {
+        let is_cfg_test = matches!(self.mode, ScanMode::CfgTestOnly)
+            && match item {
+                Item::Const(item) => attrs_are_test_gated(&item.attrs),
+                Item::Enum(item) => attrs_are_test_gated(&item.attrs),
+                Item::ExternCrate(item) => attrs_are_test_gated(&item.attrs),
+                Item::Fn(item) => attrs_are_test_gated(&item.attrs),
+                Item::ForeignMod(item) => attrs_are_test_gated(&item.attrs),
+                Item::Impl(item) => attrs_are_test_gated(&item.attrs),
+                Item::Macro(item) => attrs_are_test_gated(&item.attrs),
+                Item::Mod(item) => attrs_are_test_gated(&item.attrs),
+                Item::Static(item) => attrs_are_test_gated(&item.attrs),
+                Item::Struct(item) => attrs_are_test_gated(&item.attrs),
+                Item::Trait(item) => attrs_are_test_gated(&item.attrs),
+                Item::TraitAlias(item) => attrs_are_test_gated(&item.attrs),
+                Item::Type(item) => attrs_are_test_gated(&item.attrs),
+                Item::Union(item) => attrs_are_test_gated(&item.attrs),
+                Item::Use(item) => attrs_are_test_gated(&item.attrs),
+                _ => false,
+            };
         if is_cfg_test {
             self.cfg_test_depth += 1;
         }
-        syn::visit::visit_item_mod(self, item);
+        syn::visit::visit_item(self, item);
+        if is_cfg_test {
+            self.cfg_test_depth -= 1;
+        }
+    }
+
+    fn visit_impl_item(&mut self, item: &'ast ImplItem) {
+        let is_cfg_test = matches!(self.mode, ScanMode::CfgTestOnly)
+            && match item {
+                ImplItem::Const(item) => attrs_are_test_gated(&item.attrs),
+                ImplItem::Fn(item) => attrs_are_test_gated(&item.attrs),
+                ImplItem::Type(item) => attrs_are_test_gated(&item.attrs),
+                ImplItem::Macro(item) => attrs_are_test_gated(&item.attrs),
+                _ => false,
+            };
+        if is_cfg_test {
+            self.cfg_test_depth += 1;
+        }
+        syn::visit::visit_impl_item(self, item);
         if is_cfg_test {
             self.cfg_test_depth -= 1;
         }
@@ -170,14 +233,11 @@ fn scan_source(
     src: &str,
     mode: ScanMode,
     watch: &BTreeSet<String>,
-) -> Vec<Violation> {
-    let file = match syn::parse_file(src) {
-        Ok(file) => file,
-        Err(error) => {
-            eprintln!("xtask: cannot parse {file_label}: {error}");
-            return Vec::new();
-        }
-    };
+) -> Result<Vec<Violation>, String> {
+    // An unparseable file contributes no findings, so the caller must be able
+    // to tell "read, found nothing" from "could not read". The label rides in
+    // the payload so the caller can print one line per unreadable file.
+    let file = syn::parse_file(src).map_err(|error| format!("{file_label}: {error}"))?;
     let mut visitor = LiteralVisitor {
         file_label,
         lines: src.lines().collect(),
@@ -188,7 +248,7 @@ fn scan_source(
         violations: Vec::new(),
     };
     visitor.visit_file(&file);
-    visitor.violations
+    Ok(visitor.violations)
 }
 
 struct WatchlistVisitor {
@@ -309,6 +369,13 @@ fn collect_enforced_files(ws: &Path, filters: &[String]) -> Vec<(PathBuf, ScanMo
 }
 
 pub(crate) fn run(ws: &Path, report: bool, path_filters: &[String]) -> i32 {
+    run_with(ws, report, path_filters, &mut std::io::stdout())
+}
+
+/// `run` against an injected report writer. The gate's verdict and its evidence
+/// share one channel, so a caller (or a unit test) can read exactly what the
+/// gate reported without capturing stdio.
+fn run_with(ws: &Path, report: bool, path_filters: &[String], out: &mut dyn std::io::Write) -> i32 {
     let watchlist = derive_watchlist(ws);
     let files = collect_enforced_files(ws, path_filters);
     if files.is_empty() {
@@ -329,17 +396,31 @@ pub(crate) fn run(ws: &Path, report: bool, path_filters: &[String]) -> i32 {
         return 1;
     }
     let mut violations = Vec::new();
+    let mut unparseable: Vec<String> = Vec::new();
     for (path, mode) in &files {
         let relative = path.strip_prefix(ws).unwrap_or(path);
         let label = normalized_path(relative);
         match fs::read_to_string(path) {
-            Ok(source) => violations.extend(scan_source(&label, &source, *mode, &watchlist)),
+            Ok(source) => match scan_source(&label, &source, *mode, &watchlist) {
+                Ok(found) => violations.extend(found),
+                Err(line) => unparseable.push(line),
+            },
             Err(error) => eprintln!("xtask: cannot read {}: {error}", label),
         }
     }
+    // A parse failure means the scan is incomplete, so neither the findings nor
+    // a "0 violation(s)" summary would be an opinion about the tree. Refuse
+    // before either is printed, and before the report-mode fallthrough.
+    if !unparseable.is_empty() {
+        for line in &unparseable {
+            let _ = writeln!(out, "check-literals: error: cannot parse {line}");
+        }
+        return 1;
+    }
     violations.sort_by(|left, right| left.file.cmp(&right.file).then(left.line.cmp(&right.line)));
     for violation in &violations {
-        println!(
+        let _ = writeln!(
+            out,
             "{}:{}: exhaustive literal of watched type `{}`",
             violation.file, violation.line, violation.type_name
         );
@@ -349,7 +430,8 @@ pub(crate) fn run(ws: &Path, report: bool, path_filters: &[String]) -> i32 {
         .map(|violation| violation.file.as_str())
         .collect::<BTreeSet<_>>()
         .len();
-    println!(
+    let _ = writeln!(
+        out,
         "check-literals: {} violation(s) in {} file(s) (watchlist: {} types)",
         violations.len(),
         files_with_violations,
@@ -369,7 +451,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use super::{matches_filter, run, scan_source, watchlist_from_source, ScanMode};
+    use super::{matches_filter, run, run_with, scan_source, watchlist_from_source, ScanMode};
 
     struct TempDir(PathBuf);
 
@@ -431,6 +513,63 @@ mod tests {
     fn minimal_clean_workspace_still_passes() {
         let temp = minimal_clean_workspace();
         assert_eq!(run(&temp.0, false, &[]), 0);
+    }
+
+    /// A workspace whose only enforced file is invalid Rust. It lives under
+    /// `crates/<x>/tests/` (WholeFile scope) on purpose: `derive_watchlist`
+    /// also parses `crates/*/src` and silently skips parse errors there, so a
+    /// `src/` fixture would plant a second, out-of-scope unparseable file.
+    fn unparseable_workspace() -> TempDir {
+        let temp = TempDir::new("unparseable");
+        let tests = temp.0.join("crates").join("demo").join("tests");
+        fs::create_dir_all(&tests).expect("create tests dir");
+        fs::write(tests.join("broken.rs"), "fn broken( {\n").expect("write unparseable sample");
+        temp
+    }
+
+    /// AC-5: a file the scanner cannot parse contributes no findings — it must
+    /// fail the gate instead of shrinking the scan silently.
+    #[test]
+    fn check_literals_refuses_to_pass_on_an_unparseable_file() {
+        let temp = unparseable_workspace();
+        let mut sink: Vec<u8> = Vec::new();
+        let code = run_with(&temp.0, false, &[], &mut sink);
+        let text = String::from_utf8(sink).expect("utf8 sink");
+        assert_eq!(
+            code, 1,
+            "an unparseable enforced file must fail the gate: {text}"
+        );
+        assert_eq!(
+            text.lines().count(),
+            1,
+            "exactly one refusal line, got {text:?}"
+        );
+        assert!(
+            text.starts_with("check-literals: error: cannot parse crates/demo/tests/broken.rs: "),
+            "the refusal must name the file: {text}"
+        );
+        assert!(
+            !text.contains("0 violation(s)"),
+            "a refusal must not report a clean summary: {text}"
+        );
+    }
+
+    /// AC-N2 (check-literals half): `--report` changes the exit code for
+    /// findings, not for a scan that could not read its input.
+    #[test]
+    fn report_mode_does_not_hide_an_unparseable_file() {
+        let temp = unparseable_workspace();
+        let mut sink: Vec<u8> = Vec::new();
+        let code = run_with(&temp.0, true, &[], &mut sink);
+        let text = String::from_utf8(sink).expect("utf8 sink");
+        assert_eq!(
+            code, 1,
+            "report mode must not hide an unparseable file: {text}"
+        );
+        assert!(
+            text.contains("check-literals: error: cannot parse crates/demo/tests/broken.rs: "),
+            "report mode must still name the unparseable file: {text}"
+        );
     }
 
     #[test]
@@ -501,13 +640,18 @@ mod tests {
             }
         "#;
 
-        assert!(scan_source("fixture.rs", source, ScanMode::WholeFile, &watched()).is_empty());
+        assert!(
+            scan_source("fixture.rs", source, ScanMode::WholeFile, &watched())
+                .expect("scan fixture parses")
+                .is_empty()
+        );
     }
 
     #[test]
     fn scan_flags_exhaustive_watched_literals() {
         let source = "fn check() {\n    let _ = Watched { a: 1, b: 2 };\n}\n";
-        let violations = scan_source("fixture.rs", source, ScanMode::WholeFile, &watched());
+        let violations = scan_source("fixture.rs", source, ScanMode::WholeFile, &watched())
+            .expect("scan fixture parses");
 
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].line, 2);
@@ -526,7 +670,8 @@ mod tests {
                 fn make() -> Self { Self { a: 1, b: 2 } }
             }
         "#;
-        let violations = scan_source("fixture.rs", source, ScanMode::WholeFile, &watched());
+        let violations = scan_source("fixture.rs", source, ScanMode::WholeFile, &watched())
+            .expect("scan fixture parses");
 
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].type_name, "Watched");
@@ -543,16 +688,108 @@ mod tests {
                 fn check() { let _ = Watched { a: 1, b: 2 }; }
             }
         "#;
-        let violations = scan_source("fixture.rs", source, ScanMode::CfgTestOnly, &watched());
+        let violations = scan_source("fixture.rs", source, ScanMode::CfgTestOnly, &watched())
+            .expect("scan fixture parses");
 
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].type_name, "Watched");
     }
 
     #[test]
+    fn scan_flags_cfg_test_fn_and_impl_items() {
+        let source = r#"#[cfg(test)]
+fn helper() -> Watched {
+    Watched { a: 1, b: 2 }
+}
+#[cfg(test)]
+impl Watched {
+    fn make() -> Self {
+        Self { a: 1, b: 2 }
+    }
+}
+fn production() -> Watched {
+    Watched { a: 1, b: 2 }
+}
+"#;
+        let violations = scan_source("fixture.rs", source, ScanMode::CfgTestOnly, &watched())
+            .expect("fixture parses");
+        assert_eq!(violations.len(), 2);
+        assert_eq!(violations[0].line, 3);
+        assert_eq!(violations[0].type_name, "Watched");
+        assert_eq!(violations[1].line, 8);
+        assert_eq!(violations[1].type_name, "Watched");
+    }
+
+    /// MR-004: `#[cfg(test)]` on an associated item inside an ungated `impl`
+    /// is handled by `LiteralVisitor::visit_impl_item`, not `visit_item`.
+    /// Falsifies the impl-item gate: the test-gated assoc fn's literal is
+    /// flagged, while the ungated production assoc fn in the same impl is not.
+    #[test]
+    fn scan_flags_cfg_test_assoc_fn_inside_ungated_impl() {
+        let source = r#"impl Watched {
+    #[cfg(test)]
+    fn make() -> Self {
+        Self { a: 1, b: 2 }
+    }
+    fn production() -> Self {
+        Self { a: 1, b: 2 }
+    }
+}
+"#;
+        let violations = scan_source("fixture.rs", source, ScanMode::CfgTestOnly, &watched())
+            .expect("fixture parses");
+        assert_eq!(violations.len(), 1, "expected one violation");
+        assert_eq!(violations[0].line, 4);
+        assert_eq!(violations[0].type_name, "Watched");
+    }
+
+    #[test]
+    fn scan_treats_cfg_all_test_as_test_scope_and_any_or_not_test_as_production() {
+        let source = r#"#[cfg(all(test, feature = "host-algos"))]
+mod t {
+    fn f() -> Watched { Watched { a: 1, b: 2 } }
+}
+#[cfg(any(test, feature = "test"))]
+mod p {
+    fn f() -> Watched { Watched { a: 1, b: 2 } }
+}
+#[cfg(all(not(target_arch = "wasm32"), not(test)))]
+fn q() -> Watched { Watched { a: 1, b: 2 } }
+"#;
+        let violations = scan_source("fixture.rs", source, ScanMode::CfgTestOnly, &watched())
+            .expect("fixture parses");
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 3);
+        assert_eq!(violations[0].type_name, "Watched");
+    }
+
+    #[test]
+    fn scan_ignores_ungated_production_items() {
+        let source = r#"pub fn make() -> Watched { Watched { a: 1, b: 2 } }
+impl Watched { pub fn build() -> Self { Self { a: 1, b: 2 } } }
+fn bare() -> Watched { Watched { a: 1, b: 2 } }
+"#;
+        let cfg_test = scan_source("fixture.rs", source, ScanMode::CfgTestOnly, &watched())
+            .expect("fixture parses");
+        assert_eq!(cfg_test.len(), 0, "gated scan must exempt production items");
+
+        let whole_file = scan_source("fixture.rs", source, ScanMode::WholeFile, &watched())
+            .expect("fixture parses");
+        assert_eq!(
+            whole_file.len(),
+            3,
+            "whole-file scan must see all three literals"
+        );
+        assert_eq!(whole_file[0].line, 1);
+        assert_eq!(whole_file[1].line, 2);
+        assert_eq!(whole_file[2].line, 3);
+    }
+
+    #[test]
     fn scan_requires_waiver_reason() {
         let source = "// exhaustive:   \nfn check() { let _ = Watched { a: 1, b: 2 }; }\n";
-        let violations = scan_source("fixture.rs", source, ScanMode::WholeFile, &watched());
+        let violations = scan_source("fixture.rs", source, ScanMode::WholeFile, &watched())
+            .expect("scan fixture parses");
 
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].line, 2);
@@ -567,7 +804,8 @@ mod tests {
     let _ = vec![Watched { a: 1, ..base }];
 }
 "#;
-        let violations = scan_source("fixture.rs", source, ScanMode::WholeFile, &watched());
+        let violations = scan_source("fixture.rs", source, ScanMode::WholeFile, &watched())
+            .expect("scan fixture parses");
 
         assert_eq!(violations.len(), 3);
         assert_eq!(violations[0].line, 2);
@@ -583,7 +821,8 @@ mod tests {
     assert_eq!(value, Watched { field: 0..2 });
 }
 "#;
-        let violations = scan_source("fixture.rs", source, ScanMode::WholeFile, &watched());
+        let violations = scan_source("fixture.rs", source, ScanMode::WholeFile, &watched())
+            .expect("scan fixture parses");
 
         assert_eq!(violations.len(), 0);
     }

@@ -539,7 +539,6 @@ pub fn module_with(
         id,
         semver(0, 1, 0),
         stage,
-        "pbt",
         PathBuf::from("fixtures/pbt-placeholder.wasm"),
     )
     .claims(claims)

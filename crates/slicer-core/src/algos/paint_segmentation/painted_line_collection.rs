@@ -90,24 +90,14 @@ fn world_contours_for_object(
     local_z: f64,
     matrix: &[f64; 16],
 ) -> Vec<Contour> {
-    // Fast path: identity transform → no conversion needed.
-    let is_identity = matrix[0] == 1.0
-        && matrix[1] == 0.0
-        && matrix[2] == 0.0
-        && matrix[3] == 0.0
-        && matrix[4] == 0.0
-        && matrix[5] == 1.0
-        && matrix[6] == 0.0
-        && matrix[7] == 0.0
-        && matrix[8] == 0.0
-        && matrix[9] == 0.0
-        && matrix[10] == 1.0
-        && matrix[11] == 0.0
-        && matrix[12] == 0.0
-        && matrix[13] == 0.0
-        && matrix[14] == 0.0
-        && matrix[15] == 1.0;
-    if is_identity {
+    // Fast path: identity transform → no conversion needed. This reads the
+    // owner's reader, which also treats the legacy all-zero matrix as
+    // identity: unlike the old sixteen-term exact-diagonal test, this site
+    // GAINS a path — a `[0.0; 16]` transform previously collapsed every
+    // contour point through `transform_point2_to_world` (all-zero matrix →
+    // origin), dropping every painted line; it now takes the fast path like
+    // the real diagonal.
+    if slicer_ir::Transform3d::is_identity_matrix(matrix) {
         return contours.to_vec();
     }
 
@@ -1019,6 +1009,104 @@ mod tests {
             "vertical face with translation must match contour edge (ci=0, li=0) \
              after world-space lifting; got: {:?}",
             lines
+        );
+    }
+
+    /// AC-3 differential leg for `world_contours_for_object`: one painted
+    /// object built with the legacy `Transform3d { matrix: [0.0; 16] }` and
+    /// one with `Transform3d::IDENTITY` must collect equal painted lines.
+    ///
+    /// Red before the site reads `Transform3d::is_identity_matrix`: the
+    /// sixteen-term exact-diagonal fast path has no zero arm, so the all-zero
+    /// matrix collapses every contour endpoint through
+    /// `transform_point2_to_world` to the origin and no painted line matches a
+    /// contour edge. The fixture keeps local z_min at 0.0 so the unguarded
+    /// `object_world_z_min` agrees across both transforms and this leg
+    /// isolates the contour path.
+    #[test]
+    fn zero_matrix_contours_equal_identity_contours() {
+        use slicer_ir::{BoundingBox3, FacetPaintData, IndexedTriangleSet, ObjectConfig};
+
+        // Local-space contour edge (as produced by slice_mesh_ex on the local
+        // mesh): x=10000 (1mm), y from 0 to 25000.
+        let contour_edge = Line {
+            start: Point2 { x: 10000, y: 0 },
+            end: Point2 { x: 10000, y: 25000 },
+        };
+        let contours = vec![Contour {
+            edges: vec![contour_edge],
+        }];
+
+        let collect = |transform: Transform3d| {
+            let mesh_ir = MeshIR {
+                schema_version: CURRENT_MESH_IR_SCHEMA_VERSION,
+                objects: vec![ObjectMesh {
+                    id: "vf_zero_vs_identity".to_string(),
+                    mesh: IndexedTriangleSet {
+                        vertices: vec![
+                            Point3 {
+                                x: 1.0,
+                                y: 0.0,
+                                z: 0.0,
+                            }, // local
+                            Point3 {
+                                x: 1.0,
+                                y: 2.5,
+                                z: 0.0,
+                            },
+                            Point3 {
+                                x: 1.0,
+                                y: 2.5,
+                                z: 2.5,
+                            },
+                        ],
+                        indices: vec![0, 1, 2],
+                    },
+                    transform,
+                    config: ObjectConfig {
+                        data: std::collections::HashMap::new(),
+                    },
+                    modifier_volumes: Vec::new(),
+                    paint_data: Some(FacetPaintData {
+                        layers: vec![slicer_ir::PaintLayer {
+                            semantic: PaintSemantic::Material,
+                            facet_values: vec![Some(PaintValue::ToolIndex(2))],
+                            strokes: Vec::new(),
+                        }],
+                    }),
+                    ..Default::default()
+                }],
+                build_volume: BoundingBox3 {
+                    min: Point3 {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                    max: Point3 {
+                        x: 30.0,
+                        y: 30.0,
+                        z: 10.0,
+                    },
+                },
+            };
+            let slice = slicer_ir::SliceIR {
+                schema_version: CURRENT_SLICE_IR_SCHEMA_VERSION,
+                global_layer_index: 0,
+                z: 1.25,
+                regions: Vec::new(),
+            };
+            collect_painted_lines(&slice, &mesh_ir, &contours)
+        };
+
+        let zero_lines = collect(Transform3d { matrix: [0.0; 16] });
+        let identity_lines = collect(Transform3d::IDENTITY);
+        assert!(
+            !identity_lines.is_empty(),
+            "the identity fixture must collect painted lines so the comparison cannot pass on two empty results"
+        );
+        assert_eq!(
+            zero_lines, identity_lines,
+            "a legacy all-zero matrix must collect the same painted lines as the identity diagonal"
         );
     }
 }

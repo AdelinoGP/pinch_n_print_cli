@@ -43,7 +43,7 @@
 
 use std::collections::HashSet;
 
-use super::graph::SkeletalTrapezoidationGraph;
+use super::graph::{edge_length, resolve_to_vertex, SkeletalTrapezoidationGraph};
 use super::rib::EdgeType;
 use crate::beading::BeadingStrategy;
 use crate::voronoi::NO_INDEX;
@@ -165,11 +165,14 @@ pub fn filter_central(
         let outer_filter = params.transition_filter_dist;
         let passes_outer_filter = r_max >= outer_filter;
 
-        // A finite edge is central when the radius swing across it is smaller
-        // than the geometric length times sin(angle/2). Infinite-length or
-        // unresolvable edges default to non-central.
-        let passes_predicate =
-            d_d.is_finite() && d_d > EPS && passes_outer_filter && d_r < d_d * cap;
+        // A resolvable edge is central when the radius swing across it is
+        // smaller than the geometric length times sin(angle/2). An
+        // unresolvable edge (`edge_length` returns `None`) defaults to
+        // non-central.
+        let passes_predicate = match d_d {
+            Some(d_d) => d_d > EPS && passes_outer_filter && d_r < d_d * cap,
+            None => false,
+        };
 
         // Also honor the legacy min_central_distance floor if it is stricter
         // than the outer-filter proxy.
@@ -200,52 +203,6 @@ pub fn filter_central(
     // edges" apart from "centrality was never run" (AC-N1) — see
     // `SkeletalTrapezoidationGraph::centrality_filtered`'s doc comment.
     graph.centrality_filtered = true;
-}
-
-/// Resolves a half-edge's "to" vertex index via its twin's `start_vertex`,
-/// matching [`super::graph`]'s own convention (see that module's doc comment
-/// on why the "to" vertex isn't stored directly). Returns [`NO_INDEX`] if
-/// unresolvable (missing/out-of-range twin).
-pub(super) fn resolve_to_vertex(graph: &SkeletalTrapezoidationGraph, edge_idx: usize) -> usize {
-    let Some(edge) = graph.edges.get(edge_idx) else {
-        return NO_INDEX;
-    };
-    if edge.twin == NO_INDEX {
-        return NO_INDEX;
-    }
-    graph
-        .edges
-        .get(edge.twin)
-        .map(|twin_edge| twin_edge.start_vertex)
-        .unwrap_or(NO_INDEX)
-}
-
-/// Euclidean length of a half-edge, or `f64::INFINITY` if either endpoint is
-/// unresolvable (an unbounded ray has no finite length). Mirrors OrcaSlicer's
-/// `(from->p - to->p).cast<int64_t>().norm()`, but computed directly on the
-/// `f64` Voronoi vertex positions this graph stores (see
-/// [`crate::voronoi::Vertex`]) rather than rounding through integer
-/// coordinates.
-pub(super) fn edge_length(graph: &SkeletalTrapezoidationGraph, edge_idx: usize) -> f64 {
-    let Some(edge) = graph.edges.get(edge_idx) else {
-        return f64::INFINITY;
-    };
-    if edge.start_vertex == NO_INDEX {
-        return f64::INFINITY;
-    }
-    let to_v = resolve_to_vertex(graph, edge_idx);
-    if to_v == NO_INDEX {
-        return f64::INFINITY;
-    }
-    let (Some(from), Some(to)) = (
-        graph.vertices.get(edge.start_vertex),
-        graph.vertices.get(to_v),
-    ) else {
-        return f64::INFINITY;
-    };
-    let dx = to.position.x - from.position.x;
-    let dy = to.position.y - from.position.y;
-    (dx * dx + dy * dy).sqrt()
 }
 
 /// Whether `vertex_idx` is a local maximum of `distance_to_boundary`: no
@@ -351,8 +308,10 @@ fn try_dissolve(
         return false;
     }
 
-    let length = edge_length(graph, edge_idx);
-    if !length.is_finite() || length <= EPS || traveled_dist + length > max_length {
+    let Some(length) = edge_length(graph, edge_idx) else {
+        return false;
+    };
+    if length <= EPS || traveled_dist + length > max_length {
         return false;
     }
 
@@ -364,9 +323,8 @@ fn try_dissolve(
 
     let mut should_dissolve = true;
     if to_v == NO_INDEX {
-        // An unbounded ray can't be part of a dissolvable whisker (its own
-        // length is already `INFINITY`, handled above); reachable only if
-        // topology is malformed, so keep the edge as-is defensively.
+        // An unbounded ray can't be part of a dissolvable whisker; reachable
+        // only if topology is malformed, so keep the edge as-is defensively.
         should_dissolve = false;
     } else {
         for idx in 0..graph.edges.len() {

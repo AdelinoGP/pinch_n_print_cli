@@ -14,10 +14,12 @@ use wipe_tower::WipeTower;
 
 /// Standard 250×250 bed-shape ConfigValue used by every test below.
 ///
-/// Packet 58 made `printable_area` a config key consulted by `run_finalization` for
-/// tower-corner containment. Tests that omit it fall back to the constructor's
-/// default polygon, but supplying it explicitly keeps the fixture honest and
-/// guards against future tightening of the fallback path.
+/// Packet 58 made `printable_area` a config key consulted for tower-corner
+/// containment; packet 04 Step 5 made `WipeTower::from_config` its only reader
+/// (parsed at construction, consumed once per whole print), so
+/// `run_finalization` no longer re-parses the key. Tests that omit it fall back
+/// to the constructor's default polygon, but supplying it explicitly keeps the
+/// fixture honest and guards against future tightening of the fallback path.
 fn printable_area_250() -> ConfigValue {
     ConfigValue::List(vec![
         ConfigValue::Float(0.0),
@@ -326,5 +328,381 @@ fn disabled_or_no_tool_changes_emit_no_finalization_pushes() {
     assert!(
         out_b.entity_pushes().is_empty() && wipe_tower_inserts_total(&out_b).is_empty(),
         "enabled wipe tower with no tool changes must emit no entity pushes or inserts"
+    );
+}
+
+// ─── Packet 04 (wipe-tower-purge-parity) Step 1: failing-first tests ────────
+//
+// These pin the corrected contract — one `effective_purge_volume` per tool
+// change, emitted as `rows = trunc(volume / cross_section) + 1` full-width scan
+// rows of `line_width` pitch plus a single zero-flow travel pair, with no
+// second volume source — against the live `run_finalization` seam BEFORE the
+// production fix lands. Step 1 expects the volume and row-count tests RED on
+// the pre-fix extent (36 rows / 177.6 mm³ on the default fixture; 43.2 mm³ on
+// the flush-into fixture) and only `zero_cross_section_emits_no_purge_geometry`
+// green, since a zero cross-section returns before any changed arithmetic.
+
+/// Sum the extruded volume (mm³) of every positive-flow segment in `inserts`:
+/// `len * mean(width) * layer_height * flow_factor` per segment whose end point
+/// carries `flow_factor > 0.0`.
+///
+/// Independent oracle (packet-04 gotcha 3): pure arithmetic on the fixture's
+/// own inputs, never a call to `WipeTower::generate_purge_paths`.
+fn purge_volume_mm3(inserts: &[(u32, ExtrusionPath3D, RegionKey)], layer_height: f32) -> f32 {
+    let mut total = 0.0f32;
+    for (_, path, _) in inserts {
+        for pair in path.points.windows(2) {
+            let (a, b) = (&pair[0], &pair[1]);
+            if b.flow_factor <= 0.0 {
+                continue;
+            }
+            let dx = b.x - a.x;
+            let dy = b.y - a.y;
+            let dz = b.z - a.z;
+            let len = (dx * dx + dy * dy + dz * dz).sqrt();
+            total += len * ((a.width + b.width) / 2.0) * layer_height * b.flow_factor;
+        }
+    }
+    total
+}
+
+/// Inserts carrying at least one positive-flow segment — the scan rows. The
+/// zero-flow travel pair is excluded; a positive-flow prime segment (pre-fix)
+/// is counted, which is what makes the row-count assertions discriminate.
+fn positive_flow_inserts<'a>(
+    inserts: &'a [(u32, ExtrusionPath3D, RegionKey)],
+) -> Vec<&'a (u32, ExtrusionPath3D, RegionKey)> {
+    inserts
+        .iter()
+        .filter(|(_, path, _)| path.points.windows(2).any(|w| w[1].flow_factor > 0.0))
+        .collect()
+}
+
+/// AC-1: one tool change emits one zero-flow travel pair plus exactly 15
+/// `ExtrusionRole::WipeTower` scan rows at `y = 10.2 + k * 0.4` for
+/// `k = 0..=14`, each spanning `x` from 10.0 to 70.0, with no positive-flow
+/// segment outside those rows.
+///
+/// Fixture: `prime_volume = 70.0`, `prime_tower_width = 60.0`,
+/// `line_width = 0.4`, tower at `(10, 10)`, one layer at `z = 0.2` (the
+/// module's `DEFAULT_LAYER_HEIGHT` supplies the layer height) with one tool
+/// change 0 -> 1. Oracle, arithmetic on the fixture's own inputs:
+/// `cross_section = 0.4 * 0.2 * 60` mm³ per full-width row, so
+/// `rows = trunc(70.0 / 4.8) + 1 = 15` (canonical `get_wipe_depth`'s
+/// `int(...) + 1`). Pre-fix the quotient is read as a millimetre extent and
+/// divided by the row pitch a second time (36 rows) plus a full-budget prime
+/// segment — both caught here.
+#[test]
+fn purge_depth_is_canonical_row_count_times_row_pitch() {
+    let wt = wipe_tower_from(&[
+        ("prime_volume", ConfigValue::Float(70.0)),
+        ("prime_tower_width", ConfigValue::Float(60.0)),
+        ("line_width", ConfigValue::Float(0.4)),
+        ("wipe_tower_x", ConfigValue::Float(10.0)),
+        ("wipe_tower_y", ConfigValue::Float(10.0)),
+        ("printable_area", printable_area_250()),
+    ]);
+    let layer = make_layer(0, 0.2, vec![tool_change(0, 0, 1)]);
+    let views = vec![LayerCollectionView::new(layer)];
+    let config = config_with(&[("printable_area", printable_area_250())]);
+    let mut output = FinalizationOutputBuilder::new();
+    wt.run_finalization(&views, &mut output, &config)
+        .expect("run_finalization must succeed");
+
+    let inserts = wipe_tower_inserts_for_layer(&output, 0);
+
+    // Oracle: arithmetic on the fixture's own inputs (never generate_purge_paths).
+    let line_width = 0.4f32;
+    let layer_height = 0.2f32; // DEFAULT_LAYER_HEIGHT for a single-layer fixture
+    let tower_width = 60.0f32;
+    let cross_section = line_width * layer_height * tower_width;
+    let expected_rows = (70.0f32 / cross_section).trunc() as usize + 1; // = 15 (AC-1)
+
+    // Exactly one zero-flow travel pair.
+    let travel_count = inserts
+        .iter()
+        .filter(|(_, path, _)| path.points.iter().all(|p| p.flow_factor == 0.0))
+        .count();
+    assert_eq!(
+        travel_count, 1,
+        "AC-1: expected exactly one zero-flow travel pair, got {travel_count}"
+    );
+
+    // Exactly 15 scan rows carrying positive flow.
+    let rows = positive_flow_inserts(&inserts);
+    assert_eq!(
+        rows.len(),
+        expected_rows,
+        "AC-1: expected 15 scan rows (trunc(70.0 / (0.4*0.2*60)) + 1), got {}",
+        rows.len()
+    );
+
+    // Row k sits at y = 10.2 + k * 0.4 and spans the full tower width
+    // (direction alternates, so compare the x extent, not the endpoints).
+    for (k, (_, path, _)) in rows.iter().enumerate() {
+        let expected_y = 10.2f32 + k as f32 * 0.4f32;
+        for p in &path.points {
+            assert!(
+                (p.y - expected_y).abs() < 1e-3,
+                "AC-1: row {k} must sit at y = {expected_y}, got y = {}",
+                p.y
+            );
+        }
+        let min_x = path
+            .points
+            .iter()
+            .map(|p| p.x)
+            .fold(f32::INFINITY, f32::min);
+        let max_x = path
+            .points
+            .iter()
+            .map(|p| p.x)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            (min_x - 10.0f32).abs() < 1e-3 && (max_x - 70.0f32).abs() < 1e-3,
+            "AC-1: row {k} must span x 10.0..70.0, got {min_x}..{max_x}"
+        );
+    }
+
+    // No positive-flow segment outside those rows — catches the pre-fix prime
+    // segment at y = tower_y and any row-pitch drift.
+    for (_, path, _) in &inserts {
+        for pair in path.points.windows(2) {
+            if pair[1].flow_factor <= 0.0 {
+                continue;
+            }
+            let y = pair[1].y;
+            let on_a_row =
+                (0..expected_rows).any(|k| (y - (10.2f32 + k as f32 * 0.4f32)).abs() < 1e-3);
+            assert!(
+                on_a_row,
+                "AC-1: positive-flow segment at y = {y} lies outside the 15 canonical rows"
+            );
+        }
+    }
+}
+
+/// AC-2: the same fixture emits a total purge volume, summed independently as
+/// `Σ segments len * mean(width) * layer_height * flow_factor`, of 72.0 mm³
+/// within 1e-3 (15 rows of 4.8 mm³, f32 rounding): at or above
+/// `WipeTower::effective_purge_volume(0, 1, 0.0)` (70.0) and strictly below
+/// that plus one row's cross-section (4.8 = `line_width * layer_height *
+/// tower_width`), and therefore below 2 × 70.0. Pre-fix the same fixture
+/// emits 177.6 mm³ (36 rows × 4.8 + the 4.8 mm³ prime).
+#[test]
+fn emitted_purge_volume_matches_effective_purge_volume() {
+    let wt = wipe_tower_from(&[
+        ("prime_volume", ConfigValue::Float(70.0)),
+        ("prime_tower_width", ConfigValue::Float(60.0)),
+        ("line_width", ConfigValue::Float(0.4)),
+        ("wipe_tower_x", ConfigValue::Float(10.0)),
+        ("wipe_tower_y", ConfigValue::Float(10.0)),
+        ("printable_area", printable_area_250()),
+    ]);
+    let layer = make_layer(0, 0.2, vec![tool_change(0, 0, 1)]);
+    let views = vec![LayerCollectionView::new(layer)];
+    let config = config_with(&[("printable_area", printable_area_250())]);
+    let mut output = FinalizationOutputBuilder::new();
+    wt.run_finalization(&views, &mut output, &config)
+        .expect("run_finalization must succeed");
+
+    let inserts = wipe_tower_inserts_for_layer(&output, 0);
+    let layer_height = 0.2f32; // DEFAULT_LAYER_HEIGHT for a single-layer fixture
+    let emitted = purge_volume_mm3(&inserts, layer_height);
+
+    // 15 rows × (60 mm × 0.4 mm × 0.2 mm) = 72.0 mm³, f32 rounding within 1e-3.
+    assert!(
+        (emitted - 72.0f32).abs() <= 1e-3,
+        "AC-2: emitted purge volume must be 72.0 mm³ within 1e-3 (15 rows × 4.8), got {emitted}"
+    );
+    let effective = wt.effective_purge_volume(0, 1, 0.0);
+    assert_eq!(
+        effective, 70.0,
+        "AC-2 fixture: effective_purge_volume(0, 1, 0.0) must be the 70.0 prime_volume"
+    );
+    assert!(
+        emitted >= effective,
+        "AC-2: emitted {emitted} mm³ must be at or above the effective purge volume {effective}"
+    );
+    // One row's cross-section: line_width * layer_height * tower_width.
+    let row_volume = 0.4f32 * 0.2f32 * 60.0f32;
+    assert!(
+        emitted < effective + row_volume,
+        "AC-2: emitted {emitted} mm³ must be strictly below effective + one row ({}); \
+         that bound is itself below 2 * 70.0",
+        effective + row_volume
+    );
+}
+
+/// AC-3: an exact-integer volume quotient takes canonical's `int(...) + 1`
+/// rounding — one row more than its own `ceil`, the rounding a `ceil`-only
+/// implementation gets wrong — pinned with a power-of-two cross-section so
+/// "exact" is an f32 fact: two layers at `z = 0.5` and `z = 0.75` with the
+/// tool change on the second (derived layer height exactly 0.25),
+/// `line_width = 0.5`, `prime_tower_width = 4.0` make `cross_section` exactly
+/// 0.5, so `prime_volume = 8.0` (quotient exactly 16.0) emits 17 scan rows
+/// while `prime_volume = 7.0` (quotient 14.0) emits 15.
+///
+/// The fixture sets `filament_minimal_purge_on_wipe_tower = [0.0]`: `config_with`
+/// seeds no value for that key, so without it `from_config` falls back to
+/// `vec![DEFAULT_MINIMAL_PURGE]` (15.0) and `effective_purge_volume`'s floor
+/// raises both volumes to 15.0 — measuring the floor instead of the rounding.
+/// Pre-fix the quotient is read as millimetres: 32 scan rows + prime and
+/// 28 scan rows + prime respectively.
+#[test]
+fn purge_row_count_matches_canonical_get_wipe_depth_rounding() {
+    let scan_rows_for = |prime_volume: f64| -> usize {
+        let wt = wipe_tower_from(&[
+            ("prime_volume", ConfigValue::Float(prime_volume)),
+            ("prime_tower_width", ConfigValue::Float(4.0)),
+            ("line_width", ConfigValue::Float(0.5)),
+            (
+                "filament_minimal_purge_on_wipe_tower",
+                ConfigValue::List(vec![ConfigValue::Float(0.0)]),
+            ),
+            ("printable_area", printable_area_250()),
+        ]);
+        let layer0 = make_layer(0, 0.5, vec![]);
+        let layer1 = make_layer(1, 0.75, vec![tool_change(0, 0, 1)]);
+        let views = vec![
+            LayerCollectionView::new(layer0),
+            LayerCollectionView::new(layer1),
+        ];
+        let config = config_with(&[("printable_area", printable_area_250())]);
+        let mut output = FinalizationOutputBuilder::new();
+        wt.run_finalization(&views, &mut output, &config)
+            .expect("run_finalization must succeed");
+        let inserts = wipe_tower_inserts_for_layer(&output, 1);
+        positive_flow_inserts(&inserts).len()
+    };
+
+    // cross_section = 0.5 * 0.25 * 4.0 = 0.5 exactly (power-of-two inputs);
+    // 8.0 / 0.5 = 16.0 exactly -> int(16.0) + 1 = 17 rows (ceil would give 16).
+    assert_eq!(
+        scan_rows_for(8.0),
+        17,
+        "AC-3: quotient exactly 16.0 must take canonical int(...)+1 rounding: 17 rows, not ceil's 16"
+    );
+    // 7.0 / 0.5 = 14.0 exactly -> int(14.0) + 1 = 15 rows (ceil would give 14).
+    assert_eq!(
+        scan_rows_for(7.0),
+        15,
+        "AC-3: quotient exactly 14.0 must take canonical int(...)+1 rounding: 15 rows, not ceil's 14"
+    );
+}
+
+/// AC-N2: a degenerate cross-section still emits nothing and does not error —
+/// `line_width = 0.0` (so `cross_section == 0.0`) with one tool change returns
+/// `Ok` and inserts zero `WipeTower` entities. This is the one new test that
+/// passes before the fix: a zero cross-section returns before any of the row
+/// arithmetic being changed.
+#[test]
+fn zero_cross_section_emits_no_purge_geometry() {
+    let wt = wipe_tower_from(&[
+        ("line_width", ConfigValue::Float(0.0)),
+        ("printable_area", printable_area_250()),
+    ]);
+    let layer = make_layer(0, 0.2, vec![tool_change(0, 0, 1)]);
+    let views = vec![LayerCollectionView::new(layer)];
+    let config = config_with(&[("printable_area", printable_area_250())]);
+    let mut output = FinalizationOutputBuilder::new();
+    wt.run_finalization(&views, &mut output, &config)
+        .expect("AC-N2: a zero cross-section must not error");
+    let inserts = wipe_tower_inserts_total(&output);
+    assert!(
+        inserts.is_empty(),
+        "AC-N2: a zero cross-section must insert zero WipeTower entities, got {inserts:?}"
+    );
+}
+
+/// AC-N3: the `filament_minimal_purge_on_wipe_tower` floor still governs the
+/// emitted volume after the row-count change. `flush_into_objects = true` with
+/// a 200 mm `OuterWall` extrusion of the incoming tool (16 mm³ at 0.4 mm wide,
+/// 0.2 mm layer, flow 1.0) absorbs more than `purge_volume_for(0, 1)`
+/// (`config_with`'s 10.0 mm³ `prime_volume` default), so
+/// `effective_purge_volume` sits on the `DEFAULT_MINIMAL_PURGE` floor (15.0 —
+/// the key is absent from `config_with` on purpose, unlike AC-3's fixture).
+/// The emitted volume must be at or above 15.0 and strictly below
+/// 15.0 + 4.8 (one row = `line_width * layer_height * tower_width`), so the
+/// tower is neither emptied by flush-into nor over-filled. Pre-fix the floor
+/// becomes an 8-row stack (38.4 mm³) plus the 4.8 mm³ prime — 43.2 mm³, above
+/// the 19.8 ceiling; the corrected math emits 4 rows × 4.8 = 19.2 mm³.
+#[test]
+fn flush_into_objects_floor_survives_the_row_count_fix() {
+    let wt = wipe_tower_from(&[
+        ("flush_into_objects", ConfigValue::Bool(true)),
+        ("printable_area", printable_area_250()),
+    ]);
+    // Fixture precondition: the planned purge is below the 16 mm³ absorbed, so
+    // the minimal-purge floor (not the plan) governs the emitted volume.
+    assert!(
+        wt.purge_volume_for(0, 1) < 16.0,
+        "AC-N3 fixture: purge_volume_for(0, 1) = {} must be below the 16 mm³ absorbed",
+        wt.purge_volume_for(0, 1)
+    );
+
+    // Incoming-tool object extrusion after the tool-change anchor, shaped like
+    // `wipe_tower_tdd.rs::make_extrusion_entity` (a local inline copy — the two
+    // files are separate test crates): 200 mm → 16 mm³ at 0.4 mm × 0.2 mm.
+    let mut absorbing = print_entity(
+        2,
+        ExtrusionRole::OuterWall,
+        vec![
+            Point3WithWidth {
+                x: 0.0,
+                y: 0.0,
+                z: 0.2,
+                width: 0.4,
+                flow_factor: 0.0,
+                ..Default::default()
+            },
+            Point3WithWidth {
+                x: 200.0,
+                y: 0.0,
+                z: 0.2,
+                width: 0.4,
+                flow_factor: 1.0,
+                ..Default::default()
+            },
+        ],
+        RegionKey {
+            global_layer_index: 0,
+            object_id: "obj1".to_string(),
+            region_id: 1,
+            variant_chain: Vec::new(),
+        },
+        0,
+    );
+    // `absorbed_flush_volume` only reads entities of the incoming tool.
+    absorbing.tool_index = 1;
+
+    let layer = LayerCollectionFixtureBuilder::new()
+        .global_layer_index(0)
+        .z(0.2)
+        .add_entity(dummy_entity(0.2, 0))
+        .add_entity(absorbing)
+        .add_tool_change(tool_change(0, 0, 1))
+        .build();
+    let views = vec![LayerCollectionView::new(layer)];
+    let config = config_with(&[("printable_area", printable_area_250())]);
+    let mut output = FinalizationOutputBuilder::new();
+    wt.run_finalization(&views, &mut output, &config)
+        .expect("run_finalization must succeed");
+
+    let inserts = wipe_tower_inserts_for_layer(&output, 0);
+    let layer_height = 0.2f32; // DEFAULT_LAYER_HEIGHT for a single-layer fixture
+    let emitted = purge_volume_mm3(&inserts, layer_height);
+
+    // The floor (DEFAULT_MINIMAL_PURGE = 15.0) governs; one row is
+    // line_width * layer_height * tower_width = 0.4 * 0.2 * 60 = 4.8 mm³.
+    let row_volume = 0.4f32 * 0.2f32 * 60.0f32;
+    assert!(
+        emitted >= 15.0,
+        "AC-N3: emitted {emitted} mm³ must be at or above the 15.0 minimal-purge floor"
+    );
+    assert!(
+        emitted < 15.0 + row_volume,
+        "AC-N3: emitted {emitted} mm³ must be strictly below floor + one row ({})",
+        15.0 + row_volume
     );
 }

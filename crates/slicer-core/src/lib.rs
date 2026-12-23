@@ -63,9 +63,9 @@ pub use stage_io::{
     FacetAnnotationRecord, FacetClassRecord, MeshAnalysisAuxiliary, PrepassStageOutput,
     SlicePathZUpdate, SurfaceGroupRecord,
 };
-pub use triangle_mesh_slicer::slice_mesh_ex;
 #[cfg(feature = "host-algos")]
 pub use triangle_mesh_slicer::slice_mesh_ex_parallel;
+pub use triangle_mesh_slicer::{slice_mesh_ex, sort_slice_planes, SlicePlaneError};
 
 /// Applies a 4×4 column-major transform `matrix` to point `p`.
 ///
@@ -83,7 +83,7 @@ pub use triangle_mesh_slicer::slice_mesh_ex_parallel;
 ///
 /// Indexing is column-major: element at column `c`, row `r` is `matrix[c * 4 + r]`.
 pub fn transform_point3(matrix: &[f64; 16], p: Point3) -> Point3 {
-    if matrix.iter().all(|v| *v == 0.0) {
+    if slicer_ir::Transform3d::is_all_zero_matrix(matrix) {
         return p;
     }
     let x = f64::from(p.x);
@@ -139,6 +139,12 @@ mod transform_point3_tests {
             z: 7.0,
         };
         let out = transform_point3(&[0.0; 16], p);
+        assert_eq!((out.x, out.y, out.z), (p.x, p.y, p.z));
+        // AC-3/AC-N1 identity arm: the real diagonal must return the same
+        // off-origin point unchanged too, so a regression that dropped the
+        // guard (returning the origin for the zero matrix) fails here.
+        // Crate-qualified path: `Transform3d` is not in this file's imports.
+        let out = transform_point3(&slicer_ir::Transform3d::IDENTITY.matrix, p);
         assert_eq!((out.x, out.y, out.z), (p.x, p.y, p.z));
     }
 

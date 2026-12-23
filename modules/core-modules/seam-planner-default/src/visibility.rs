@@ -22,6 +22,7 @@
 use crate::comparator::{EnforcedBlockedSeamPoint, SeamCandidate};
 use crate::contours::{signed_distance_to_contours, Contour};
 use slicer_ir::{PaintSemantic, PaintValue};
+use slicer_sdk::error::ModuleError;
 
 fn paint_annotation_type(semantic: &PaintSemantic) -> Option<EnforcedBlockedSeamPoint> {
     match semantic {
@@ -516,6 +517,11 @@ pub(crate) struct LayerInfo {
 /// (`SeamPlacer.cpp`), all in mm:
 /// - `prev_dist` = signed distance (negative inside) to the PREVIOUS layer's
 ///   contours; `curr_dist` = signed distance to the CURRENT layer's contours.
+/// - Packet 08 (MX-010): a layer with no contour segments yields `None` from
+///   `signed_distance_to_contours` — the predecessor arm falls back to the
+///   layer-0 `(0.0, 0.0)` and the current-layer distance to `0.0`, so no
+///   `INFINITY` sentinel reaches `overhang`, `unsupported_dist` or
+///   `embedded_distance`.
 /// - `overhang = max(0, prev_dist + 0.65*flow_width - tan(45 deg)*layer_height)`
 /// - `unsupported_dist = prev_dist + 0.4*flow_width`
 /// - `embedded_distance = curr_dist + 0.65*flow_width`
@@ -526,6 +532,13 @@ pub(crate) struct LayerInfo {
 ///
 /// Returns one `Vec<SeamCandidate>` per layer, candidates ordered contour by
 /// contour, vertex by vertex (deterministic given deterministic contours).
+///
+/// A layer/contour count mismatch (`layers.len() != contours_per_layer.len()`)
+/// is `Err(ModuleError::fatal(1, …))` naming both counts: the previous
+/// `debug_assert_eq!` trapped in dev builds while the `zip` below silently
+/// truncated candidate layers in release builds, and the `prev_contours`
+/// indexing is only sound inside the zipped range, so there is no correct
+/// partial answer.
 pub(crate) fn build_seam_candidates(
     vertices: &[[f32; 3]],
     triangles: &[[u32; 3]],
@@ -535,7 +548,7 @@ pub(crate) fn build_seam_candidates(
     flow_width: f32,
     paint_annotations: Option<&[(PaintSemantic, &[Vec<Option<PaintValue>>])]>,
     seed: u64,
-) -> Vec<Vec<SeamCandidate>> {
+) -> Result<Vec<Vec<SeamCandidate>>, ModuleError> {
     build_seam_candidates_with_sample_count(
         vertices,
         triangles,
@@ -551,7 +564,9 @@ pub(crate) fn build_seam_candidates(
 
 /// Test-support variant of [`build_seam_candidates`] with a bounded visibility
 /// sample budget. Production callers must use [`build_seam_candidates`] so the
-/// canonical 30000-sample budget remains the default.
+/// canonical 30000-sample budget remains the default. Like
+/// [`build_seam_candidates`], a layer/contour count mismatch is an early
+/// `Err(ModuleError::fatal(1, …))` naming both counts.
 pub(crate) fn build_seam_candidates_with_sample_count(
     vertices: &[[f32; 3]],
     triangles: &[[u32; 3]],
@@ -562,8 +577,17 @@ pub(crate) fn build_seam_candidates_with_sample_count(
     paint_annotations: Option<&[(PaintSemantic, &[Vec<Option<PaintValue>>])]>,
     seed: u64,
     sample_count_override: Option<usize>,
-) -> Vec<Vec<SeamCandidate>> {
-    debug_assert_eq!(layers.len(), contours_per_layer.len());
+) -> Result<Vec<Vec<SeamCandidate>>, ModuleError> {
+    if layers.len() != contours_per_layer.len() {
+        return Err(ModuleError::fatal(
+            1,
+            format!(
+                "layer/contour count mismatch: {} layers but {} contour sets",
+                layers.len(),
+                contours_per_layer.len()
+            ),
+        ));
+    }
     let global = compute_global_visibility(
         vertices,
         triangles,
@@ -588,19 +612,27 @@ pub(crate) fn build_seam_candidates_with_sample_count(
                     candidate_paint_classification(paint_annotations, contour_idx, vi);
 
                 let (overhang, unsupported_dist) = match prev_contours {
-                    Some(prev) => {
-                        let prev_dist = signed_distance_to_contours(prev, *p2d); // mm
-                        (
+                    Some(prev) => match signed_distance_to_contours(prev, *p2d) {
+                        Some(prev_dist) => (
+                            // mm
                             (prev_dist + OVERHANG_FLOW_FRACTION * flow_width
                                 - OVERHANG_ANGLE_TAN * layer.height)
                                 .max(0.0),
                             prev_dist + UNSUPPORTED_FLOW_FRACTION * flow_width,
-                        )
-                    }
+                        ),
+                        // Packet 08 (MX-010): no predecessor outline exists, so
+                        // there is no measurable overhang against it — reuse the
+                        // layer-0 arm's (0.0, 0.0) rather than letting the old
+                        // INFINITY sentinel into the arithmetic.
+                        None => (0.0, 0.0),
+                    },
                     // Layer 0: fully supported by the bed.
                     None => (0.0, 0.0),
                 };
-                let curr_dist = signed_distance_to_contours(contours, *p2d); // mm
+                // Packet 08 (MX-010): `None` (no current-layer segment) scores as
+                // 0.0, keeping `embedded_distance` finite for a caller that ever
+                // queries a point outside its contour table.
+                let curr_dist = signed_distance_to_contours(contours, *p2d).unwrap_or(0.0); // mm
                 let embedded_distance = curr_dist + EMBEDDED_FLOW_FRACTION * flow_width; // mm
 
                 layer_candidates.push(SeamCandidate {
@@ -619,7 +651,7 @@ pub(crate) fn build_seam_candidates_with_sample_count(
         }
         result.push(layer_candidates);
     }
-    result
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -668,7 +700,8 @@ mod tests {
             None,
             0,
             Some(100),
-        );
+        )
+        .expect("counts agree");
         assert_eq!(candidates.len(), 20);
         for layer in &candidates {
             assert_eq!(layer.len(), 4);
@@ -704,7 +737,8 @@ mod tests {
             None,
             0,
             Some(100),
-        );
+        )
+        .expect("counts agree");
         for layer in &candidates {
             for c in layer {
                 // Bias adds at most 1.0 per canonical clamp.
@@ -730,7 +764,8 @@ mod tests {
             None,
             0,
             Some(100),
-        );
+        )
+        .expect("counts agree");
         for c in &candidates[0] {
             assert_eq!(c.overhang, 0.0);
             assert_eq!(c.unsupported_dist, 0.0);
@@ -761,7 +796,8 @@ mod tests {
             None,
             0,
             Some(100),
-        );
+        )
+        .expect("counts agree");
         let notch = candidates[0]
             .iter()
             .find(|c| (c.position[0] - 4.0).abs() < 1e-3 && (c.position[1] - 4.0).abs() < 1e-3)
@@ -771,6 +807,83 @@ mod tests {
             "concave notch must be negative, got {}",
             notch.local_ccw_angle
         );
+    }
+
+    /// AC-N10 (packet 08, MX-010): no `INFINITY` reaches a `SeamCandidate`.
+    /// A two-layer stack whose layer 0 has zero contours and whose layer 1 has
+    /// one square: the predecessor arm sees `None` (no predecessor segment) and
+    /// falls back to `(0.0, 0.0)`, so every candidate's `overhang`,
+    /// `unsupported_dist` and `embedded_distance` are finite, with
+    /// `overhang == 0.0` and `unsupported_dist == 0.0`. Pre-fix the
+    /// predecessor arm added the flow-width terms to `f32::INFINITY`.
+    #[test]
+    fn missing_predecessor_contours_yield_finite_candidate_distances() {
+        let (vertices, triangles) = test_mesh::cuboid(10.0, 10.0, 4.0);
+        let layers = [
+            LayerInfo {
+                z: 0.1,
+                height: 0.2,
+                layer_angle: 0.0,
+            },
+            LayerInfo {
+                z: 0.3,
+                height: 0.2,
+                layer_angle: 0.0,
+            },
+        ];
+        // Layer 0: zero contours. Layer 1: one square (convex corners).
+        let square = Contour {
+            points: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            local_ccw_angles: vec![std::f32::consts::FRAC_PI_2; 4],
+        };
+        let contours: Vec<Vec<Contour>> = vec![Vec::new(), vec![square]];
+
+        let candidates = build_seam_candidates_with_sample_count(
+            &vertices,
+            &triangles,
+            &layers,
+            &contours,
+            false,
+            0.4,
+            None,
+            0,
+            Some(100),
+        )
+        .expect("counts agree");
+        assert_eq!(candidates.len(), 2);
+        assert!(
+            candidates[0].is_empty(),
+            "layer 0 has no contours, hence no candidates"
+        );
+        assert!(
+            !candidates[1].is_empty(),
+            "layer 1 must yield candidates for its square's corners"
+        );
+        for c in &candidates[1] {
+            assert!(
+                c.overhang.is_finite(),
+                "overhang must be finite, got {}",
+                c.overhang
+            );
+            assert!(
+                c.unsupported_dist.is_finite(),
+                "unsupported_dist must be finite, got {}",
+                c.unsupported_dist
+            );
+            assert!(
+                c.embedded_distance.is_finite(),
+                "embedded_distance must be finite, got {}",
+                c.embedded_distance
+            );
+            assert_eq!(
+                c.overhang, 0.0,
+                "no predecessor outline means no measurable overhang"
+            );
+            assert_eq!(
+                c.unsupported_dist, 0.0,
+                "no predecessor outline means no unsupported distance"
+            );
+        }
     }
 
     #[test]
@@ -786,7 +899,8 @@ mod tests {
             None,
             0,
             Some(100),
-        );
+        )
+        .expect("counts agree");
         let b = build_seam_candidates_with_sample_count(
             &vertices,
             &triangles,
@@ -797,7 +911,8 @@ mod tests {
             None,
             0,
             Some(100),
-        );
+        )
+        .expect("counts agree");
         // SeamCandidate has no PartialEq (comparator.rs is out of bounds for
         // this step); Debug formatting captures every field bit-for-bit at
         // f32 print precision plus exact equality below.
@@ -814,5 +929,54 @@ mod tests {
                 assert_eq!(ca.layer_angle, cb.layer_angle);
             }
         }
+    }
+
+    /// AC-10 (packet 11, step 11): a layer/contour count mismatch is an Err
+    /// naming both counts — never a debug_assert trap (dev profile; pinned
+    /// red pre-fix at the deleted `debug_assert_eq!`) and never a silent zip
+    /// truncation (release profile).
+    #[test]
+    fn layer_and_contour_count_mismatch_is_an_error() {
+        let (vertices, triangles, layers, contours) = prism_setup();
+        // Three layers against two contour sets.
+        let err = build_seam_candidates_with_sample_count(
+            &vertices,
+            &triangles,
+            &layers[..3],
+            &contours[..2],
+            false,
+            0.4,
+            None,
+            0,
+            Some(100),
+        )
+        .expect_err("three layers against two contour sets must be an Err");
+        assert!(err.fatal);
+        assert_eq!(err.code, 1);
+        assert!(
+            err.message.contains("3 layers") && err.message.contains("2 contour sets"),
+            "message must name both counts, got: {}",
+            err.message
+        );
+        // Two layers against three contour sets.
+        let err = build_seam_candidates_with_sample_count(
+            &vertices,
+            &triangles,
+            &layers[..2],
+            &contours[..3],
+            false,
+            0.4,
+            None,
+            0,
+            Some(100),
+        )
+        .expect_err("two layers against three contour sets must be an Err");
+        assert!(err.fatal);
+        assert_eq!(err.code, 1);
+        assert!(
+            err.message.contains("2 layers") && err.message.contains("3 contour sets"),
+            "message must name both counts, got: {}",
+            err.message
+        );
     }
 }

@@ -1285,6 +1285,9 @@ fn minimal_layer_collection_only_module_dir(tmp: &Path) -> PathBuf {
             });
         }
     }
+    // Packet 05 (MX-024): no lightning module joins this minimal execution
+    // plan, so the copied manifest carries no canonical-width source keys —
+    // scope resolution must succeed without synthesizing any workaround.
     dest_root
 }
 

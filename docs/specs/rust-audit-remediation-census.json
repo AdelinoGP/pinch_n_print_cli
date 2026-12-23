@@ -228,7 +228,7 @@
       "disposition": "FIX",
       "packet": 8,
       "gcode_parity_risk": false,
-      "overlap_or_note": "PLANNED orca-gap issue 238 edits the same function"
+      "overlap_or_note": "orca-gap issue 238 (open) edits coerce_value's float/float_or_percent arms and their registration; BUG-20 edits the int arm; no shared symbols — merge-order coordination only"
     },
     {
       "id": "BUG-21",
@@ -470,7 +470,7 @@
       "disposition": "DEFER",
       "packet": null,
       "gcode_parity_risk": false,
-      "overlap_or_note": "IN-PROGRESS orca-gap packet 60 owns the merge decision; H-DAG charter"
+      "overlap_or_note": "RESOLVED by orca-gap packet 60 (0a5641b0): validation.rs::topological_sort removed; validate_cycles delegates to topology::topological_sort; H-DAG charter"
     },
     {
       "id": "INC-04",
@@ -751,12 +751,12 @@
       "id": "X-BUG-02",
       "source": "A2",
       "verdict": "PARTIAL",
-      "location": "modules/core-modules/layer-planner-default/src/lib.rs::merge_raft_sequences, merge_different_heights",
-      "summary": "partial_cmp().unwrap() NaN panic; unreachable from pnp_cli (host validates), reachable for SDK callers",
+      "location": "modules/core-modules/layer-planner-default/src/lib.rs::run_layer_planning (scalar height validation); comparator half at merge_raft_sequences, merge_different_heights closed by packet 06 c43e8809",
+      "summary": "scalar NaN/+inf heights accepted at run_layer_planning (<= 0.0 is false for NaN); the partial_cmp().unwrap() sort-comparator half was already fixed by packet 06 c43e8809 (f64::total_cmp at both Z-plane sorts)",
       "disposition": "FIX",
       "packet": 8,
       "gcode_parity_risk": false,
-      "overlap_or_note": null
+      "overlap_or_note": "Comparator half closed by packet 06 c43e8809; packet 08 fixes the remaining scalar non-finite boundary half and keeps AC-7 as a regression pin"
     },
     {
       "id": "X-BUG-03",
@@ -1159,11 +1159,11 @@
       "source": "M1",
       "verdict": "PARTIAL",
       "location": "modules/core-modules/layer-planner-default/src/lib.rs",
-      "summary": "= X-BUG-02",
+      "summary": "= X-BUG-02 (comparator half closed by packet 06 c43e8809; remaining scope is scalar NaN/+inf acceptance at run_layer_planning)",
       "disposition": "FIX",
       "packet": 8,
       "gcode_parity_risk": false,
-      "overlap_or_note": null
+      "overlap_or_note": "Same defect as X-BUG-02 counted twice; packet 08 fixes the scalar boundary half"
     },
     {
       "id": "MX-017",
@@ -1219,6 +1219,50 @@
       "packet": null,
       "gcode_parity_risk": false,
       "overlap_or_note": "intentional"
+    },
+    {
+      "id": "MX-022",
+      "source": "M1",
+      "verdict": "CONFIRMED",
+      "location": "modules/core-modules/gyroid-infill/src/lib.rs::GyroidInfill::from_config and run_infill",
+      "summary": "hardcodes nozzle_diameter=0.4 for role-width and bridging bases and ignores declared per-region nozzle values",
+      "disposition": "FIX",
+      "packet": 5,
+      "gcode_parity_risk": true,
+      "overlap_or_note": "Packet 17 retains ownership of RoleWidthContext/resolve_role_width shape; bridging FWD remains ASSIGNED, not CLOSED"
+    },
+    {
+      "id": "MX-023",
+      "source": "M1",
+      "verdict": "CONFIRMED",
+      "location": "modules/core-modules/rectilinear-infill/src/lib.rs::RectilinearInfill::from_config and run_infill",
+      "summary": "hardcodes nozzle_diameter=0.4 for role-width and bridging bases and ignores declared per-region nozzle values",
+      "disposition": "FIX",
+      "packet": 5,
+      "gcode_parity_risk": true,
+      "overlap_or_note": "Packet 17 retains ownership of RoleWidthContext/resolve_role_width shape; bridging FWD remains ASSIGNED, not CLOSED"
+    },
+    {
+      "id": "MX-024",
+      "source": "M1",
+      "verdict": "CONFIRMED",
+      "location": "modules/core-modules/lightning-infill/src/{lib.rs,planning_input.rs,kernel/mod.rs} and canonical host-service transport",
+      "summary": "removes literal nozzle fallbacks, adds the canonical per-object host service, enables valid mixed prints, and fixes output-changing sparse-width/kernel-emission parity",
+      "disposition": "FIX",
+      "packet": 5,
+      "gcode_parity_risk": true,
+      "overlap_or_note": "Canonical Generator.cpp/Flow.cpp and ADR-0029; output-changing host-service work; no final ledger pin in the implementation worktree"
+    },
+    {
+      "id": "MX-025",
+      "source": "M1",
+      "verdict": "CONFIRMED",
+      "location": "modules/core-modules/traditional-support-planner/src/{lib.rs,agg_raster.rs}::SupportGrid derivation",
+      "summary": "SupportGrid receives base spacing and object line width instead of canonical base-plus-flow grid resolution and flow-spacing extrusion width",
+      "disposition": "FIX",
+      "packet": 5,
+      "gcode_parity_risk": true,
+      "overlap_or_note": "DEV-166 measurements only; divergence and accepted opt-in text unchanged; no new DEV row"
     },
     {
       "id": "MR-001",
@@ -1417,6 +1461,17 @@
       "packet": null,
       "gcode_parity_risk": false,
       "overlap_or_note": "by design; full equality on shared interfaces would mark fresh guests stale"
+    },
+    {
+      "id": "MX-026",
+      "source": "M1",
+      "verdict": "CONFIRMED",
+      "location": "crates/slicer-core/src/flow.rs::bridge_flow_factor; modules/core-modules/gyroid-infill/src/lib.rs, rectilinear-infill/src/lib.rs, wave-overhangs/src/lib.rs bridge-flow derivations",
+      "summary": "triplicated thread-base/emitted-bead derivation in gyroid-infill, rectilinear-infill, and wave-overhangs; packet 05 FWD-05 origin (CLOSED BY PACKET 17)",
+      "disposition": "FIX",
+      "packet": 17,
+      "gcode_parity_risk": false,
+      "overlap_or_note": "Approved Shape B amendment; MX-008 remains packet 05's separate live argument bug"
     }
   ]
 }

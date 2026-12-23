@@ -44,7 +44,6 @@ fn make_loaded_module(id: &str, stage: &str) -> LoadedModule {
         id,
         semver(1, 0, 0),
         stage,
-        slicer_schema::TIER_POSTPASS,
         std::path::PathBuf::from("/dev/null"),
     )
     .min_host_version(semver(0, 1, 0))

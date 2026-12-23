@@ -1,4 +1,8 @@
-//! AC-N2: every newly integrated module remains WASM-dispatched when overridden.
+//! AC-18: every newly integrated module remains WASM-dispatched when overridden.
+//!
+//! Regression inputs: ADR-0056's external-shadow-dispatches-WASM contract and
+//! roster completeness for every future `integrated_registry!` row.
+//! `native_entries()` drives the roster so a new row must gain this coverage.
 
 #![allow(missing_docs)]
 
@@ -6,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use slicer_integrated_modules::{integrated_inventory, integrated_registrations, native_entries};
+use slicer_integrated_modules::{integrated_registrations, native_entries};
 use slicer_scheduler::ModuleProvenance;
 use slicer_wasm_host::execution_plan_live::load_live_modules_for_plan_with_integrated;
 use tempfile::TempDir;
@@ -49,11 +53,13 @@ fn manifest_base_keys(manifest: &str) -> impl Iterator<Item = &str> {
 
 #[test]
 fn full_coverage_external_override_forces_wasm() {
-    let inventory = integrated_inventory();
-    let mut manifests = Vec::with_capacity(inventory.len());
+    let entries = native_entries();
+    let roster: Vec<String> = entries.iter().map(|(id, _)| id.clone()).collect();
+    assert!(!roster.is_empty(), "external-override roster is empty");
+    let mut manifests = Vec::with_capacity(roster.len());
 
-    for module in &inventory {
-        let id = module.id;
+    for id in &roster {
+        let id = id.as_str();
         let stem = id.strip_prefix("com.core.").unwrap();
         let manifest_path = repo_root()
             .join("modules")
@@ -76,12 +82,12 @@ fn full_coverage_external_override_forces_wasm() {
     }
 
     let registrations = integrated_registrations();
-    let entries = native_entries();
-    assert_eq!(registrations.len(), inventory.len());
-    assert_eq!(entries.len(), inventory.len());
+    assert_eq!(registrations.len(), roster.len());
+    assert_eq!(entries.len(), roster.len());
+    assert_eq!(manifests.len(), roster.len());
 
-    for (module, (stem, manifest)) in inventory.iter().zip(manifests.iter()) {
-        let id = module.id;
+    for (id, (stem, manifest)) in roster.iter().zip(manifests.iter()) {
+        let id = id.as_str();
         let dir = TempDir::new().unwrap();
         write_external_module(dir.path(), stem, manifest);
 

@@ -7,7 +7,10 @@
 //!
 //! Coordinate system: 1 unit = 100 nm (10⁻⁴ mm) per docs/08_coordinate_system.md.
 
-use slicer_ir::{ConfigView, ExtrusionRole, Point2, Polygon};
+use std::collections::HashMap;
+
+use slicer_core::flow::bridging_flow;
+use slicer_ir::{ConfigValue, ConfigView, ExtrusionRole, Point2, Polygon};
 use slicer_sdk::builders::InfillOutputBuilder;
 use slicer_sdk::prelude::LayerModule;
 use slicer_sdk::test_prelude::*;
@@ -32,7 +35,7 @@ fn empty_paint_view() -> slicer_sdk::traits::PaintRegionLayerView {
 /// longer expands — a raw 0 cancels every emission via the spacing gate.
 /// Tests that exercise a specific key add it after this baseline so their
 /// explicit value wins.
-fn baseline_config() -> ConfigViewBuilder {
+fn baseline_config_unseeded() -> ConfigViewBuilder {
     ConfigViewBuilder::new()
         .float("sparse_infill_density", 20.0)
         .float("infill_direction", 45.0)
@@ -57,6 +60,13 @@ fn baseline_config() -> ConfigViewBuilder {
         .bool("enable_extra_bridge_layer", false)
         .float("internal_bridge_angle", 0.0)
         .float("infill_shift_step", 0.0)
+}
+
+/// Seed the newly declared required nozzle for every existing bound-view
+/// fixture. The unseeded wrapper remains available for the fatal-missing-read
+/// regression below.
+fn baseline_config() -> ConfigViewBuilder {
+    baseline_config_unseeded().float("nozzle_diameter", 0.4)
 }
 
 /// Create a region with bridge areas and orientation set.
@@ -716,4 +726,278 @@ fn internal_bridge_areas_emit_at_their_own_angle() {
         found.iter().all(|dir| line_diff_mod180(*dir, 0.0) <= 1.0),
         "without per-polygon angles internal bridges use bridge_orientation_deg, got {found:?}"
     );
+}
+
+/// Run one rectilinear region through the module's own native entry point.
+fn run_region(config: &ConfigView, region: &SliceRegionView) -> InfillOutputBuilder {
+    let module = RectilinearInfill::from_config(config).expect("rectilinear config is valid");
+    let mut output = InfillOutputBuilder::new();
+    module
+        .run_infill(
+            0,
+            std::slice::from_ref(region),
+            &empty_paint_view(),
+            &mut output,
+            config,
+        )
+        .expect("rectilinear emission succeeds");
+    output
+}
+
+/// Top-solid emission is the rectilinear path that consumes the initial-layer
+/// width; sparse emission deliberately does not.
+fn top_region() -> SliceRegionView {
+    let square = rect_expoly_mm(0, 0, 10, 10);
+    let mut region = SliceRegionViewBuilder::new()
+        .object_id("test_object")
+        .region_id(0)
+        .add_infill_area(square.clone())
+        .effective_layer_height(0.2)
+        .z(1.0)
+        .has_nonplanar(false)
+        .top_shell_index(Some(0))
+        .top_solid_fill(vec![square])
+        .build();
+    region.set_held_claims(vec!["claim:top-fill".into()]);
+    region
+}
+
+/// An unset-width thick internal bridge exposes the region nozzle as the
+/// round-thread base while retaining the global 0.4 mm emitted bead width.
+fn internal_bridge_region(nozzle: f32) -> SliceRegionView {
+    let bridge = rect_expoly_mm(0, 0, 10, 10);
+    let mut region = SliceRegionViewBuilder::new()
+        .object_id("test_object")
+        .region_id(0)
+        .add_infill_area(bridge.clone())
+        .effective_layer_height(0.2)
+        .z(1.0)
+        .has_nonplanar(false)
+        .is_bridge(true)
+        .bridge_areas(vec![bridge.clone()])
+        .internal_bridge_areas(vec![bridge])
+        .bridge_orientation_deg(0.0)
+        .build();
+    region.set_held_claims(vec!["claim:bridge-fill".into()]);
+    region.set_config(ConfigView::from_map(HashMap::from([(
+        "nozzle_diameter".to_string(),
+        ConfigValue::Float(f64::from(nozzle)),
+    )])));
+    region
+}
+
+/// Stable fingerprint of the complete solid-path debug representation. The
+/// expected value is captured from the pre-MX-023 production path, making the
+/// 0.4 control a byte-for-byte compatibility check rather than a new oracle.
+fn solid_fingerprint(output: &InfillOutputBuilder) -> (usize, u64) {
+    let debug = format!("{:?}", output.solid_paths());
+    let hash = debug
+        .as_bytes()
+        .iter()
+        .fold(0xcbf29ce484222325_u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+        });
+    (debug.len(), hash)
+}
+
+/// Packet 05 (MX-023): the declared global nozzle is the base for both
+/// float-or-percent width reads. Initial-layer percent is observed through
+/// top-solid emission and bridge percent through bridge emission; sparse
+/// emission cannot observe the initial-layer key in this module.
+#[test]
+fn declared_nozzle_drives_initial_and_bridge_absolute_widths() {
+    let initial_config = baseline_config()
+        .float("line_width", 0.4)
+        .float("nozzle_diameter", 0.6)
+        .float_or_percent("initial_layer_line_width", 150.0, true)
+        .build();
+    let initial = run_region(&initial_config, &top_region());
+    let initial_paths = initial.solid_paths();
+    assert!(!initial_paths.is_empty());
+    for path in initial_paths {
+        assert_eq!(path.role, ExtrusionRole::TopSolidInfill);
+        for point in &path.points {
+            assert!(
+                (point.width - 0.9).abs() < 1e-4,
+                "initial_layer_line_width=150% at nozzle 0.6 must emit 0.9 mm, got {}",
+                point.width
+            );
+        }
+    }
+
+    let bridge_config = baseline_config()
+        .float("line_width", 0.4)
+        .float("nozzle_diameter", 0.6)
+        .float_or_percent("bridge_line_width", 150.0, true)
+        .bool("thick_bridges", false)
+        .build();
+    let bridge_paths = bridge_paths_for(&bridge_config, false);
+    assert!(!bridge_paths.is_empty());
+    for path in &bridge_paths {
+        assert_eq!(path.role, ExtrusionRole::BridgeInfill);
+        for point in &path.points {
+            assert!(
+                (point.width - 0.9).abs() < 1e-4,
+                "bridge_line_width=150% at nozzle 0.6 must emit 0.9 mm, got {}",
+                point.width
+            );
+        }
+    }
+}
+
+/// Packet 05 (MX-023): two region configs representing extruders [0.4, 0.6]
+/// must discriminate through the exact per-region get_float read. Unset-width
+/// thick internal bridges expose that nozzle as the canonical thread base.
+#[test]
+fn per_region_nozzle_discriminates_mixed_extruders() {
+    let config = baseline_config()
+        .float("line_width", 0.4)
+        .float("bridge_line_width", 0.0)
+        .float("initial_layer_line_width", 0.0)
+        .float("internal_bridge_density", 1.0)
+        .float("internal_bridge_flow", 1.0)
+        .bool("thick_internal_bridges", true)
+        .build();
+    let mut outputs = Vec::new();
+    for nozzle in [0.4_f32, 0.6_f32] {
+        let output = run_region(&config, &internal_bridge_region(nozzle));
+        let paths: Vec<_> = output
+            .solid_paths()
+            .iter()
+            .filter(|path| path.role == ExtrusionRole::InternalBridgeInfill)
+            .cloned()
+            .collect();
+        assert!(!paths.is_empty(), "nozzle {nozzle} emitted no bridge paths");
+        let expected_flow = std::f32::consts::PI * nozzle * nozzle / (4.0 * 0.4 * 0.2);
+        for path in &paths {
+            for point in &path.points {
+                assert!(
+                    (point.width - 0.4).abs() < 1e-4,
+                    "unset bridge width must retain the 0.4 mm bead, got {}",
+                    point.width
+                );
+                assert!(
+                    (point.flow_factor - expected_flow).abs() < 1e-3,
+                    "region nozzle {nozzle} must drive thread flow {expected_flow}, got {}",
+                    point.flow_factor
+                );
+            }
+        }
+        outputs.push(paths);
+    }
+    assert_ne!(
+        outputs[0], outputs[1],
+        "mixed extruders [0.4, 0.6] must not collapse to one literal-nozzle output"
+    );
+}
+
+/// Packet 05 (MX-023): Int is a valid float spelling for the declared nozzle
+/// and must feed the same absolute-width base as Float.
+#[test]
+fn int_nozzle_spelling_drives_initial_percent_width() {
+    let config = baseline_config()
+        .float("line_width", 0.4)
+        .int("nozzle_diameter", 1)
+        .float_or_percent("initial_layer_line_width", 50.0, true)
+        .build();
+    let output = run_region(&config, &top_region());
+    let paths = output.solid_paths();
+    assert!(!paths.is_empty());
+    for path in paths {
+        assert_eq!(path.role, ExtrusionRole::TopSolidInfill);
+        for point in &path.points {
+            assert!(
+                (point.width - 0.5).abs() < 1e-4,
+                "Int nozzle 1 at 50% must emit 0.5 mm, got {}",
+                point.width
+            );
+        }
+    }
+}
+
+/// Packet 05 (MX-023): a bound view without the newly declared required nozzle
+/// is a config defect, not permission to revive the old 0.4 literal.
+#[test]
+fn missing_nozzle_is_rejected() {
+    let config = baseline_config_unseeded().build();
+    let error = RectilinearInfill::from_config(&config)
+        .err()
+        .expect("missing declared nozzle_diameter must be fatal");
+    assert!(error.fatal, "missing nozzle must be a fatal config error");
+}
+
+/// Packet 05 (MX-023): the 0.4 control must remain byte-identical to the
+/// pre-fix production output. The expected fingerprint is captured from that
+/// old path before the production edit and pinned here.
+#[test]
+fn nozzle_04_control_matches_pre_fix_fingerprint() {
+    let config = baseline_config()
+        .float("line_width", 0.4)
+        .float("nozzle_diameter", 0.4)
+        .float_or_percent("initial_layer_line_width", 150.0, true)
+        .build();
+    let output = run_region(&config, &top_region());
+    assert!(!output.solid_paths().is_empty());
+    let fingerprint = solid_fingerprint(&output);
+    eprintln!("P05-MX023-0.4-CONTROL fingerprint={fingerprint:?}");
+    assert_eq!(
+        fingerprint,
+        (9_426, 3_308_327_217_109_035_755),
+        "the 0.4 nozzle control moved from the pre-MX-023 production output"
+    );
+}
+
+/// Packet 17 Shape B (AC-N8): both rectilinear bridge arms derive the round
+/// thread from the resolved 0.6 mm bridge bead, not the 0.4 mm nozzle. The
+/// direct-call and absolute PI assertions are independent value anchors for
+/// the behavior-preserving wrapper migration.
+#[test]
+#[allow(clippy::approx_constant)] // Absolute OrcaSlicer PI anchors, not approximations used as the formula.
+fn thick_bridge_flow_uses_resolved_width_on_external_and_internal_arms() {
+    let direct = bridging_flow(1.0, true, 0.6, 0.6, 0.2);
+    let nozzle_drift = bridging_flow(1.0, true, 0.4, 0.6, 0.2);
+    assert!((direct - 2.35619).abs() < 1e-5);
+    assert!((nozzle_drift - 1.04720).abs() < 1e-5);
+    assert!((direct - nozzle_drift).abs() > 1e-3);
+
+    for internal in [false, true] {
+        let config = baseline_config()
+            .float("line_width", 0.4)
+            .float("nozzle_diameter", 0.4)
+            .float("bridge_line_width", 0.6)
+            .float("bridge_flow", 1.0)
+            .bool("thick_bridges", true)
+            .float("internal_bridge_flow", 1.0)
+            .bool("thick_internal_bridges", true)
+            .build();
+        let paths = bridge_paths_for(&config, internal);
+        assert!(
+            !paths.is_empty(),
+            "internal={internal} bridge arm emitted no paths"
+        );
+        for path in &paths {
+            assert!(!path.points.is_empty());
+            for point in &path.points {
+                assert!(
+                    (point.width - 0.6).abs() < 1e-6,
+                    "internal={internal} emitted bead must remain the local 0.6 mm binding, got {}",
+                    point.width
+                );
+                assert!(
+                    (point.flow_factor - direct).abs() < 1e-6,
+                    "internal={internal} wrapper result must equal the direct canonical call: expected {direct}, got {}",
+                    point.flow_factor
+                );
+                assert!(
+                    (point.flow_factor - 2.35619).abs() < 1e-5,
+                    "internal={internal} absolute PI anchor failed: {}",
+                    point.flow_factor
+                );
+                assert!(
+                    (point.flow_factor - nozzle_drift).abs() > 1e-3,
+                    "internal={internal} must not drift to the literal-nozzle value {nozzle_drift}"
+                );
+            }
+        }
+    }
 }

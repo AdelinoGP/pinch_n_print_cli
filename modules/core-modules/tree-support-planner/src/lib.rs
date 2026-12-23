@@ -2083,10 +2083,15 @@ fn radius_key(radius_mm: f32) -> i64 {
 
 /// Iterative Douglas-Peucker on an open polyline, in scaled units.
 ///
-/// `host::simplify_polygon` ignores its `tolerance_mm` argument on both the
-/// wasm and the native path, so canonical's `expolygons_simplify` has to be
-/// implemented guest-side. The recursion is an explicit stack: the guest has a
-/// small wasm stack and a deeply-sampled contour would otherwise risk it.
+/// Retained guest-side copy (packet 12, D5): routing each ring through
+/// `host::simplify_polygon` would cost one WIT crossing per ring inside
+/// prepass's hottest item (ADR-0049's measurement), and `expolygons_simplify`'s
+/// below-three-vertex ring filter has no host-service equivalent. The copy is
+/// pinned vertex-for-vertex equal to the shared owner
+/// `slicer_core::polygon_ops::simplify_polygon_mm` by
+/// `simplify_ring_matches_slicer_core_simplify_polygon_mm`. The recursion is an
+/// explicit stack: the guest has a small wasm stack and a deeply-sampled
+/// contour would otherwise risk it.
 fn douglas_peucker_open(points: &[Point2], tolerance_units: f64) -> Vec<Point2> {
     if points.len() < 3 {
         return points.to_vec();
@@ -2143,7 +2148,9 @@ fn douglas_peucker_open(points: &[Point2], tolerance_units: f64) -> Vec<Point2> 
 
 /// Canonical `Polygon::simplify`: close the ring, Douglas-Peucker it as an open
 /// polyline, then drop the duplicated closing point. Rings that collapse below
-/// three vertices are discarded by the caller.
+/// three vertices are discarded by the caller. Output is pinned vertex-for-
+/// vertex equal to `slicer_core::polygon_ops::simplify_polygon_mm` by
+/// `simplify_ring_matches_slicer_core_simplify_polygon_mm`.
 fn simplify_ring(ring: &Polygon, tolerance_units: f64) -> Polygon {
     if ring.points.len() < 3 {
         return ring.clone();
@@ -3654,7 +3661,7 @@ impl SupportPlanner {
                 }
             }
             let enforcer_overhang = empty_expolygon();
-            for (layer_idx, x, y) in collect_paint_enforcer_contacts(obj) {
+            for (layer_idx, x, y) in collect_paint_enforcer_contacts(obj, layer_plan) {
                 if point_in_any_polygon(&blockers, x, y) {
                     continue;
                 }
@@ -6080,27 +6087,13 @@ fn expolygons_bbox(polygons: &[ExPolygon]) -> Option<(i64, i64, i64, i64)> {
 
 /// Signed shoelace area of a ring, in scaled units².
 fn ring_area(ring: &Polygon) -> f64 {
-    let points = &ring.points;
-    if points.len() < 3 {
-        return 0.0;
-    }
-    let mut twice = 0.0f64;
-    for i in 0..points.len() {
-        let a = points[i];
-        let b = points[(i + 1) % points.len()];
-        twice += (a.x as f64) * (b.y as f64) - (b.x as f64) * (a.y as f64);
-    }
-    twice / 2.0
+    slicer_ir::polygon_measure::signed_area_units2(&ring.points) * 0.5
 }
 
 /// Canonical `area(const ExPolygon&)`: contour area minus hole areas, in
 /// scaled units². Used for the F-1 `minimum_roof_area` test.
 fn expolygon_area(polygon: &ExPolygon) -> f64 {
-    let mut area = ring_area(&polygon.contour).abs();
-    for hole in &polygon.holes {
-        area -= ring_area(hole).abs();
-    }
-    area
+    slicer_ir::polygon_measure::expolygon_area_units2(polygon)
 }
 
 /// Canonical `minimum_roof_area = SQ(scaled(1.0))` — one square millimetre,
@@ -6726,15 +6719,21 @@ pub(crate) fn detect_overhang_facets(
 
 /// Collect support-enforcer contact centroids from the object's paint layers.
 ///
-/// A `PaintLayerView` with `semantic == "support_enforcer"` has per-facet
-/// flag values; every facet whose flag is `Some(true)` contributes a
-/// contact point at its centroid. The `layer_idx` field on the paint layer
-/// (derived from the host-side `PaintRegionIR.per_layer`) pins each contact
-/// to its origin global-layer index.
-fn collect_paint_enforcer_contacts(obj: &MeshObjectView) -> Vec<(u32, f32, f32)> {
+/// A `PaintLayerView` whose semantic resolves through the canonical registry
+/// to `SupportEnforcer` has per-facet flag values; every facet whose flag is
+/// `Some(true)` contributes a contact point at its centroid. Each contact's
+/// layer index is derived from the painted facet centroid Z against
+/// `layer_plan`, matching the sibling overhang path — never from the
+/// paint-layer list index.
+fn collect_paint_enforcer_contacts(
+    obj: &MeshObjectView,
+    layer_plan: &LayerPlanView,
+) -> Vec<(u32, f32, f32)> {
     let mut result = Vec::new();
-    for (paint_layer_idx, layer) in obj.paint_layers.iter().enumerate() {
-        if layer.semantic != "support_enforcer" && layer.semantic != "SupportEnforcer" {
+    for layer in obj.paint_layers.iter() {
+        if slicer_ir::PaintSemantic::from_builtin_key(&layer.semantic)
+            != Some(slicer_ir::PaintSemantic::SupportEnforcer)
+        {
             continue;
         }
         for (facet_idx, value) in layer.facet_values.iter().enumerate() {
@@ -6751,7 +6750,13 @@ fn collect_paint_enforcer_contacts(obj: &MeshObjectView) -> Vec<(u32, f32, f32)>
             let v2 = obj.vertices[triangle[2] as usize];
             let cx = (v0[0] + v1[0] + v2[0]) / 3.0;
             let cy = (v0[1] + v1[1] + v2[1]) / 3.0;
-            result.push((paint_layer_idx as u32, cx, cy));
+            let cz = (v0[2] + v1[2] + v2[2]) / 3.0;
+            let layer_idx = layer_plan
+                .layers
+                .iter()
+                .position(|entry| entry.z >= cz)
+                .unwrap_or(layer_plan.layers.len() - 1);
+            result.push((layer_idx as u32, cx, cy));
         }
     }
     result
@@ -6764,7 +6769,9 @@ pub(crate) fn collect_paint_blocker_polygons(obj: &MeshObjectView) -> Vec<Vec<[f
     // any contact that falls close to a blocker facet.
     let mut result = Vec::new();
     for layer in obj.paint_layers.iter() {
-        if layer.semantic != "support_blocker" && layer.semantic != "SupportBlocker" {
+        if slicer_ir::PaintSemantic::from_builtin_key(&layer.semantic)
+            != Some(slicer_ir::PaintSemantic::SupportBlocker)
+        {
             continue;
         }
         for (facet_idx, value) in layer.facet_values.iter().enumerate() {
@@ -6802,26 +6809,7 @@ fn f32_eq_key(v: f32) -> u32 {
 /// bit for bit (`t190` `P2`).
 #[inline]
 pub(crate) fn point_in_ring_pts(points: &[Point2], x: f32, y: f32) -> bool {
-    let n = points.len();
-    if n < 3 {
-        return false;
-    }
-    let mut inside = false;
-    let mut j = n - 1;
-    for i in 0..n {
-        let pix = points[i].x as f32;
-        let piy = points[i].y as f32;
-        let pjx = points[j].x as f32;
-        let pjy = points[j].y as f32;
-        if (piy > y) != (pjy > y) {
-            let x_intersect = (pjx - pix) * (y - piy) / (pjy - piy) + pix;
-            if x < x_intersect {
-                inside = !inside;
-            }
-        }
-        j = i;
-    }
-    inside
+    slicer_ir::polygon_predicate::point_in_ring_units_f32(points, x, y)
 }
 
 fn point_in_any_polygon(polygons: &[Vec<[f32; 2]>], x: f32, y: f32) -> bool {
@@ -6917,23 +6905,7 @@ pub fn body_overlaps_occupancy(polygons: &[ExPolygon], x: f32, y: f32, radius_mm
 
 /// Ray-casting point-in-polygon test: returns true if (x, y) is inside `poly`.
 pub fn point_in_polygon(poly: &[[f32; 2]], x: f32, y: f32) -> bool {
-    if poly.len() < 3 {
-        return false;
-    }
-    let mut inside = false;
-    let mut j = poly.len() - 1;
-    for i in 0..poly.len() {
-        let pi = poly[i];
-        let pj = poly[j];
-        if (pi[1] > y) != (pj[1] > y) {
-            let x_intersect = (pj[0] - pi[0]) * (y - pi[1]) / (pj[1] - pi[1]) + pi[0];
-            if x < x_intersect {
-                inside = !inside;
-            }
-        }
-        j = i;
-    }
-    inside
+    slicer_ir::polygon_predicate::point_in_ring_f32(poly, x, y)
 }
 
 /// Prim's minimum spanning tree. Returns `(a_idx, b_idx, distance)` tuples.
@@ -8296,6 +8268,205 @@ mod tests {
         );
     }
 
+    /// Drift pin (packet 12, AC-12): the retained guest copy `simplify_ring`
+    /// must stay vertex-for-vertex equal to the shared owner
+    /// `slicer_core::polygon_ops::simplify_polygon_mm`.
+    ///
+    /// Every ring sits on a 1000-unit coordinate lattice, and every chord
+    /// distance compared against a tolerance in these traces is an integer
+    /// number of units, never equal to a tolerance (100, 500 and 2000 units
+    /// for 0.01, 0.05 and 0.2 mm) and at least 500 units away from each, so
+    /// the units -> f32 mm -> units round trip cannot decide a comparison; a
+    /// zero distance compares false against any positive epsilon on both
+    /// sides. Expected outputs are hand-derived literals, not a re-run oracle.
+    #[test]
+    fn simplify_ring_matches_slicer_core_simplify_polygon_mm() {
+        fn ring(points: &[(i64, i64)]) -> Polygon {
+            Polygon {
+                points: points.iter().map(|&(x, y)| Point2 { x, y }).collect(),
+            }
+        }
+        fn pts(polygon: &Polygon) -> Vec<(i64, i64)> {
+            polygon.points.iter().map(|p| (p.x, p.y)).collect()
+        }
+
+        // (label, ring, [(mm, expected output), ...])
+        let cases: Vec<(&str, Polygon, Vec<(f64, Vec<(i64, i64)>)>)> = vec![
+            (
+                "right triangle: the 1000-unit leg is inside 0.2 mm only",
+                ring(&[(0, 0), (100_000, 0), (0, 1_000)]),
+                vec![
+                    (0.01, vec![(0, 0), (100_000, 0), (0, 1_000)]),
+                    (0.05, vec![(0, 0), (100_000, 0), (0, 1_000)]),
+                    (0.2, vec![(0, 0), (100_000, 0)]),
+                ],
+            ),
+            (
+                "densified rectangle: three collinear edge points drop",
+                ring(&[
+                    (30_000, 0),
+                    (45_000, 0),
+                    (60_000, 0),
+                    (60_000, 40_000),
+                    (30_000, 40_000),
+                    (0, 40_000),
+                    (0, 0),
+                    (15_000, 0),
+                ]),
+                vec![
+                    (
+                        0.01,
+                        vec![
+                            (30_000, 0),
+                            (60_000, 0),
+                            (60_000, 40_000),
+                            (0, 40_000),
+                            (0, 0),
+                        ],
+                    ),
+                    (
+                        0.05,
+                        vec![
+                            (30_000, 0),
+                            (60_000, 0),
+                            (60_000, 40_000),
+                            (0, 40_000),
+                            (0, 0),
+                        ],
+                    ),
+                    (
+                        0.2,
+                        vec![
+                            (30_000, 0),
+                            (60_000, 0),
+                            (60_000, 40_000),
+                            (0, 40_000),
+                            (0, 0),
+                        ],
+                    ),
+                ],
+            ),
+            (
+                "rectangle with a collinear bottom midpoint",
+                ring(&[
+                    (0, 0),
+                    (15_000, 0),
+                    (30_000, 0),
+                    (30_000, 40_000),
+                    (0, 40_000),
+                ]),
+                vec![
+                    (
+                        0.01,
+                        vec![(0, 0), (30_000, 0), (30_000, 40_000), (0, 40_000)],
+                    ),
+                    (
+                        0.05,
+                        vec![(0, 0), (30_000, 0), (30_000, 40_000), (0, 40_000)],
+                    ),
+                    (
+                        0.2,
+                        vec![(0, 0), (30_000, 0), (30_000, 40_000), (0, 40_000)],
+                    ),
+                ],
+            ),
+            (
+                "rectangle with an off-centre collinear bottom point",
+                ring(&[
+                    (0, 0),
+                    (10_000, 0),
+                    (40_000, 0),
+                    (40_000, 30_000),
+                    (0, 30_000),
+                ]),
+                vec![
+                    (
+                        0.01,
+                        vec![(0, 0), (40_000, 0), (40_000, 30_000), (0, 30_000)],
+                    ),
+                    (
+                        0.05,
+                        vec![(0, 0), (40_000, 0), (40_000, 30_000), (0, 30_000)],
+                    ),
+                    (
+                        0.2,
+                        vec![(0, 0), (40_000, 0), (40_000, 30_000), (0, 30_000)],
+                    ),
+                ],
+            ),
+        ];
+
+        for (label, ring, expectations) in &cases {
+            for &(mm, ref expected) in expectations {
+                // The guest side takes the f64 epsilon in units. The core side
+                // takes f32 millimetres: `units_to_mm` takes i64, so the
+                // division is done in f64 here and narrowed, and
+                // `simplify_polygon_mm` multiplies it back — the round trip the
+                // ring table is designed to make harmless.
+                let epsilon_units = mm * slicer_ir::UNITS_PER_MM;
+                let mm_f32 = (epsilon_units / slicer_ir::UNITS_PER_MM) as f32;
+                let guest = simplify_ring(ring, epsilon_units);
+                let core = slicer_core::polygon_ops::simplify_polygon_mm(ring, mm_f32);
+                assert_eq!(
+                    pts(&guest),
+                    pts(&core),
+                    "case {label} at {mm} mm: guest simplify_ring diverged from slicer_core::polygon_ops::simplify_polygon_mm"
+                );
+                assert_eq!(
+                    pts(&core),
+                    *expected,
+                    "case {label} at {mm} mm: output must match the hand-derived literal"
+                );
+            }
+        }
+
+        // Wiring: `expolygons_simplify` must still reach `simplify_ring` on
+        // both rings of a two-ring input (contour and hole); each drops its
+        // exactly-collinear midpoint at 0.01 mm (100 units).
+        let input = vec![ExPolygon {
+            contour: ring(&[
+                (0, 0),
+                (15_000, 0),
+                (30_000, 0),
+                (30_000, 40_000),
+                (0, 40_000),
+            ]),
+            holes: vec![ring(&[
+                (5_000, 5_000),
+                (10_000, 5_000),
+                (20_000, 5_000),
+                (20_000, 15_000),
+                (5_000, 15_000),
+            ])],
+        }];
+        let out = expolygons_simplify(&input, 100.0);
+        assert_eq!(
+            out.len(),
+            1,
+            "the two-ring input must survive simplification"
+        );
+        assert_eq!(
+            pts(&out[0].contour),
+            vec![(0, 0), (30_000, 0), (30_000, 40_000), (0, 40_000)],
+            "expolygons_simplify must reach simplify_ring on the contour"
+        );
+        assert_eq!(
+            out[0].holes.len(),
+            1,
+            "the hole must survive simplification"
+        );
+        assert_eq!(
+            pts(&out[0].holes[0]),
+            vec![
+                (5_000, 5_000),
+                (20_000, 5_000),
+                (20_000, 15_000),
+                (5_000, 15_000)
+            ],
+            "expolygons_simplify must reach simplify_ring on the holes"
+        );
+    }
+
     fn expolygons_simplify_notched_outline() -> ExPolygon {
         ExPolygon {
             contour: Polygon {
@@ -9462,6 +9633,51 @@ mod tests {
         assert!(
             err.to_string().contains("empty layer-plan-view"),
             "error was: {err}"
+        );
+    }
+
+    /// AC-11 (packet 08, MR-012): `plan_organic_tree` is `pub` in a `pub mod
+    /// organic`, so an SDK caller can pass an empty plan directly; the guard is
+    /// the function's first statement and carries the same code and message as
+    /// `run_support_geometry_with_analysis`'s existing refusal, so the two
+    /// layers report identically. Pre-fix `layer_count - 1` underflowed and
+    /// `layer_heights_mm[0]` indexed an empty vec.
+    #[test]
+    fn plan_organic_tree_refuses_empty_layer_plan() {
+        use std::collections::HashMap;
+
+        // Both required keys at manifest defaults, matching
+        // `support_line_width_explicit_and_auto_forms`'s fail-closed seeds.
+        let mut fields = HashMap::new();
+        fields.insert("nozzle_diameter".to_string(), ConfigValue::Float(0.4));
+        fields.insert(
+            "independent_support_layer_height".to_string(),
+            ConfigValue::Bool(true),
+        );
+        let planner = <SupportPlanner as PrepassModule>::from_config(&ConfigView::from_map(fields))
+            .expect("planner from_config must succeed");
+
+        let layer_plan = LayerPlanView { layers: Vec::new() };
+        let mut output = SupportGeometryOutput::new();
+        let err = crate::organic::plan_organic_tree(
+            &planner,
+            &[],
+            &layer_plan,
+            &RegionSegmentationView::default(),
+            &SupportAnalysisView::default(),
+            &SupportGeometryView::default(),
+            &mut output,
+            &ConfigView::default(),
+        )
+        .expect_err("an empty layer plan must be refused, not underflow");
+        assert!(err.fatal, "the empty-plan refusal must be fatal: {err}");
+        assert_eq!(
+            err.code, 1,
+            "same code as the module entry's refusal: {err}"
+        );
+        assert!(
+            err.message.contains("empty layer-plan-view"),
+            "same message as the module entry's refusal: {err}"
         );
     }
 

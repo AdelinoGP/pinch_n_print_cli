@@ -55,13 +55,9 @@ use crate::{
 /// Synthetic object ID for the auto-generated belt purge prism.
 pub const BELT_PURGE_TOWER_OBJECT_ID: &str = "__belt_purge_tower__";
 
-/// Column-major 4x4 identity.
-pub const IDENTITY: [f64; 16] = [
-    1.0, 0.0, 0.0, 0.0, //
-    0.0, 1.0, 0.0, 0.0, //
-    0.0, 0.0, 1.0, 0.0, //
-    0.0, 0.0, 0.0, 1.0,
-];
+/// Column-major 4x4 identity. Aliases [`Transform3d::IDENTITY`] so the
+/// sixteen literals exist once.
+pub const IDENTITY: [f64; 16] = crate::Transform3d::IDENTITY.matrix;
 
 /// Rotation about `axis` by `angle_deg` (column-major 4x4), matching upstream
 /// `Eigen::AngleAxisd(angle, unit_axis).toRotationMatrix()`.
@@ -130,17 +126,6 @@ fn mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
         }
     }
     out
-}
-
-/// An object transform, honouring the host's "all-zero matrix means
-/// identity" convention (`slicer_model_io::loader::object_world_z_extent`).
-/// Pre-multiplying a zero matrix would otherwise erase the rotation.
-fn effective_matrix(t: &Transform3d) -> [f64; 16] {
-    if t.matrix.iter().all(|v| *v == 0.0) {
-        IDENTITY
-    } else {
-        t.matrix
-    }
 }
 
 /// The belt floor in the rotated (unlifted) slicing frame:
@@ -358,7 +343,7 @@ pub fn inject_belt_purge_prism(
     let mut min_y = f64::INFINITY;
     let mut max_y = f64::NEG_INFINITY;
     for obj in &mesh.objects {
-        let m = effective_matrix(&obj.transform);
+        let m = obj.transform.effective_matrix();
         for v in &obj.mesh.vertices {
             let w = apply(&m, [f64::from(v.x), f64::from(v.y), f64::from(v.z)]);
             min_x = min_x.min(w[0]);
@@ -489,7 +474,7 @@ pub fn apply_forward_transform(mesh: &mut MeshIR, config: &BeltConfig) -> f32 {
     let mut min_z = f64::INFINITY;
     for object in &mut mesh.objects {
         object.transform = Transform3d {
-            matrix: mul(&r, &effective_matrix(&object.transform)),
+            matrix: mul(&r, &object.transform.effective_matrix()),
         };
         for v in &object.mesh.vertices {
             let w = apply(
@@ -716,6 +701,7 @@ pub fn apply_to_gcode(
 
 #[cfg(test)]
 pub(crate) fn fixture_config() -> BeltConfig {
+    // exhaustive: committed belt fixture whose field list must stay compiler-enforced for crates/slicer-ir/src/belt/tests.rs
     BeltConfig {
         belt_printer: true,
         infinite_y: true,

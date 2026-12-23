@@ -370,7 +370,7 @@ fn polygon_to_mesh_ir(poly: &PolygonMesh, unit_to_mm: f64) -> MeshIR {
     };
 
     let object = ObjectMesh {
-        id: uuid_v4(),
+        id: step_import_object_id(),
         mesh: its,
         transform: Transform3d {
             matrix: IDENTITY_MATRIX,
@@ -389,8 +389,9 @@ fn polygon_to_mesh_ir(poly: &PolygonMesh, unit_to_mm: f64) -> MeshIR {
     }
 }
 
-/// Generate a simple UUID-like string for object IDs.
-fn uuid_v4() -> String {
+/// Return a process-local monotonic object id from an `AtomicU64` counter,
+/// formatted as `step-import-{n:016x}`; this is not a UUID.
+fn step_import_object_id() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);

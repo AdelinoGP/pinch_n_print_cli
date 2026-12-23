@@ -73,9 +73,12 @@
 //!
 //! ## `1e-6` uses (none of them is an end rule)
 //!
-//! * `merge_layer_sequences`'s `all_same_height` comparison (`|Δ| < 1e-6`, f64);
-//! * `merge_raft_sequences`'s Z dedup and per-object raft-index match;
-//! * `merge_different_heights`'s global-Z dedup and per-object row match;
+//! * `merge_layer_sequences`'s `all_same_height` comparison (spelled `Z_EPS`, f64);
+//! * `merge_raft_sequences`'s Z dedup and per-object raft-index match — a
+//!   `same_plane` decision over `Z_EPS` (tolerance **or** equal `f32`
+//!   narrowing), made in `f64` before the single wire narrowing;
+//! * `merge_different_heights`'s global-Z dedup and per-object row match — the
+//!   same `same_plane` rule;
 //! * `SyncGrid::next_after` / `contains` plane matching and the
 //!   sync-versus-next-plane comparison in `synced_rows`;
 //! * `ObjectPlan::syncs_as_uniform`'s uniform-schedule test.

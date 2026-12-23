@@ -89,6 +89,18 @@ max     = 2.0
 display = "Line Width"
 group   = "Infill"
 
+[config.schema.nozzle_diameter]
+type    = "float"
+vector_scope = "extruder"
+default = 0.4
+min     = 0.1
+max     = 2.0
+unit    = "mm"
+display = "Nozzle diameter"
+group   = "Infill"
+# ADR-0069: tool-capable — statable at tool scope, denied at every narrower scope.
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
 [config.schema.initial_layer_line_width]
 type    = "float_or_percent"
 base_key = "nozzle_diameter"

@@ -623,6 +623,14 @@ once per layer per invocation (packet 58 invariant). `get_ordered_entities()`
 returns the previously-set ordering as `Vec<OrderedEntityView>` for diagnostic
 use.
 
+The builder serves two independent at-most-once channels — the entity-order
+proposal (`set_entity_order`) and the anchored-event proposal
+(`set_anchored_event_collection`) — each pairing a host-staged snapshot with at
+most one proposal per dispatch. A second proposal on either channel is rejected
+with an `Err` and leaves the earlier proposal intact; writing a snapshot
+(`set_ordered_entities`, `set_anchored_event_snapshot`) before or after a
+proposal never drops it.
+
 ### Host Service Wrappers
 
 Direct calls to host services are ergonomic:
@@ -648,6 +656,15 @@ let simple:  Polygon        = host::simplify_polygon(&poly, 0.05);
 // `offset_polygons`, `simplify_polygon`, and `now_us` use host imports on
 // wasm32; native builds retain local implementations. An unknown object id
 // propagates as a dispatch failure, never as `None` or an empty result.
+//
+// `simplify_polygon` honours its tolerance on every path, native and wasm
+// alike: a positive tolerance runs Douglas-Peucker, while a zero, negative
+// or NaN tolerance takes the exact collinear drop — both branches owned by
+// `slicer_core::polygon_ops::simplify_polygon_mm`, so the native arm, the
+// wasm arm (through the host) and the host impl cannot drift apart. The
+// batch form `host::simplify_polygon_batch` applies the same rule per item,
+// each request carrying its own tolerance, and returns one result per
+// request in request order.
 
 // Timing
 let t0 = host::now_us();
@@ -728,13 +745,28 @@ Scalar reads return `None` on a missing key or a different type:
 and convert into a fatal `ModuleError`, for keys where absence must abort the
 slice rather than fall back silently.
 
-List reads never apply the first-element envelope the scalar reads use, and
-they reject a mixed/incorrect element type outright rather than dropping
-entries — a truncated vector must not read as the authored one. A vector whose
+When a module requires the raw magnitude of a percent-typed key, use
+`slicer_sdk::config_predicates::required_percent_magnitude(&ConfigView, &str)`.
+It returns `Result<f32, ConfigReadError>`: `ConfigValue::Percent(magnitude)`
+produces `Ok(magnitude)` without dividing by 100, while a missing or non-percent
+key produces `Err(ConfigReadError { expected: "percent", .. })`. Consumption
+sites apply their own canonical ratio conversion; this shared read replaces
+hand-rolled `ConfigValue` matches.
+
+No read applies a first-element envelope: scalar reads are type-directed, so
+a `List` value answers `None` from `get_bool` / `get_int` / `get_float` /
+`get_string` / `get_abs_value` (and a `ConfigReadError` from the `require_*`
+family), never its element 0, and whole-vector reads (`get_float_list` /
+`get_string_list`) are the only path to a vector. List reads reject a
+mixed/incorrect element type outright rather than dropping entries — a
+truncated vector must not read as the authored one. A vector whose
 declared type is scalar is never visible through them: the registry splits such
 keys into scalar per-index values before dispatch (`vector_scope`, ADR-0075).
 CoStrings list keys are `List` of `String`; numeric lists accept `Int` and
-`Float` elements interchangeably, so `1` and `1.0` both read as `1.0`.
+`Float` elements interchangeably, so `1` and `1.0` both read as `1.0`. The
+native and WIT legs agree — `HostExecutionContext`'s scalar arms match the
+storage variant without consulting an element — so a future change cannot
+reintroduce the envelope on one leg only.
 
 Per-tool and per-extruder tiers arrive as child views, built by the host with
 the same whitelist as the parent:
@@ -836,6 +868,68 @@ segment-annotation path is gone with `Layer::SlicePostProcess`; the whole-print
 and path-Z updates.
 See `docs/02_ir_schemas.md` § "`PaintValue::Custom` on module outputs".
 
+**A colliding `Custom` paint-semantic name fails with code 14.** A `Custom`
+paint-semantic name that collides with a built-in registry key is rejected on
+both boundary legs: the generated WIT→IR converters route every `Custom`
+through `PaintSemantic::custom`, and the WASM glue propagates the rejection as
+a fatal `ModuleError` code 14
+(`slicer_sdk::paint_wire::COLLIDING_CUSTOM_SEMANTIC_CODE`, projected by
+`slicer_sdk::paint_wire::custom_semantic_error` and carried field-wise by each
+world's `__slicer_error_out` shim; the preparation-input world reports the
+same rejection as `PreparationInputError::InvalidInput`), while the host-side
+guest→host converter `marshal::leaf::convert_paint_semantic` returns an `Err`
+naming the collision. A community name still crosses unchanged on every path.
+The collision rule and the registry it protects are normative in
+`02_ir_schemas.md` § "PaintSemantic key registry (Normative)".
+
+### Slice-run and finalization error surfaces (Normative — Packet 09)
+
+Two error types a module author meets beyond `ModuleError` gained
+machine-readable classes in packet 09; both keep their operator-facing
+message text unchanged.
+
+**`slicer_runtime::SliceRunError`** is the error `run_slice` returns when a
+stage failure reaches the top of a slice. It carries a private
+`kind: SliceRunErrorKind` plus the message, exposed through `kind()` and
+`message()`; `Display` still prints exactly the message. `SliceRunErrorKind`
+classifies the failure into `ModelIngestion`, `ConfigIngestion`,
+`ConfigResolution`, `ModuleLoading`, `PlanAssembly`, `Execution`,
+`VisualCapture`, or `Internal` (the class is genuinely lost at an
+error-collapse boundary, e.g. a `PipelineError` flattened to its string).
+Per-class constructors (`SliceRunError::config_resolution(..)`,
+`::module_loading(..)`, …) let each construction site name the class it
+knows; `From<String>`/`From<&str>` map to `Internal`.
+
+**`FinalizationOutputBuilder::apply_to`** returns
+`Result<(), FinalizationApplyError>` instead of `Result<(), String>`.
+`FinalizationApplyError` is a typed enum whose `Display` reproduces the
+wording the untyped string errors returned, so no operator-visible text
+moves; the batch stays atomic (the layer vector is unchanged after any
+error). Variants grouped by op:
+
+- `ModifyEntity` arms: `EntityNotFound { layer, entity_id }`,
+  `PointCountMismatch { layer, entity_id, expected, actual }` (ADR-0052:
+  `factors.len()` MUST equal the point count), `EmptyPathPoints`,
+  `UnclosedLoop`, `LockedEntityGeometry { entity_id }`.
+- `SortLayer`: `LockedEntityBlockViolation { tag }` (ADR-0062: locked blocks
+  stay contiguous and ordered).
+- `InsertSynthLayer`: `SyntheticLayerOutOfBounds { index, layer_count }`.
+- `InsertEntityAt` / `SetEntityOrder` arms: `LayerNotFound { layer, op }`
+  (the `ApplyOp` carries which arm's spelling the message uses),
+  `PositionOutOfBounds { layer, position, entity_count }`,
+  `PermutationLengthMismatch { expected, actual }`,
+  `PermutationIndexOutOfRange { index, entity_count }`,
+  `PermutationDuplicateIndex { index }`.
+- Annotation merge and order-lock remap (errors `apply_to` propagates without
+  formatting itself): `AnnotationUnknownLayer { layer_index }` and
+  `OrderLockRemap(String)` (the message is held verbatim because
+  `remap_order_locks_to_global` owns tag validity).
+
+The five record-time signatures under §"Finalization Mutation API
+(`PostPass::LayerFinalization`)" (`push_entity_with_priority`,
+`modify_entity`, `sort_layer_by`, `insert_synthetic_layer_after`,
+`push_entity_to_layer`) keep `Result<(), String>` — only `apply_to` changed.
+
 ## PerimeterOutputBuilder failure modes
 
 The `PerimeterOutputBuilder` (see `crates/slicer-sdk/src/builders.rs`) is the
@@ -862,6 +956,33 @@ max_seam_candidates, max_rotated_wall_loops)`. When a push exceeds its limit
 the method returns `Err("builder at capacity: <collection> (limit=N)")`.
 The default constructor `PerimeterOutputBuilder::new()` sets no limits
 (unbounded).
+
+### `SupportOutputBuilder` capacity limit (Normative — Packet 09)
+
+`SupportOutputBuilder` supports the same lever via
+`SupportOutputBuilder::with_capacity(max_support_paths, max_interface_paths,
+max_raft_paths)`; `SupportOutputBuilder::new()` sets no limits (unbounded),
+so existing support-output behaviour is unchanged. All four pushes check
+their limit before pushing:
+
+| Push | Limited collection | Error at capacity |
+|---|---|---|
+| `push_support_path` | `support_paths` | `"builder at capacity: support_paths (limit=N)"` |
+| `push_interface_path` | `interface_paths` | `"builder at capacity: interface_paths (limit=N)"` |
+| `push_base_interface_path` | `interface_paths` (shared with `push_interface_path`) | `"builder at capacity: interface_paths (limit=N)"` |
+| `push_raft_path` | `raft_paths` | `"builder at capacity: raft_paths (limit=N)"` |
+
+`push_base_interface_path` pushes into the same `interface_paths` /
+`interface_path_origins` vectors as `push_interface_path`, so
+`max_interface_paths` bounds both — a limit enforced on only one of them
+would be a one-call bypass. A module that encounters a capacity error
+**MUST** return it as a fatal `ModuleError`, never discard it:
+`support-surface-ironing`'s `run_support_postprocess` propagates via
+`output.push_support_path(path).map_err(|message| ModuleError::fatal(2, message))?;`
+(pre-packet-09 it bound `let _ = …` and silently dropped every rejected
+path). The contract test
+`crates/slicer-runtime/tests/contract/support_builder_capacity_error_tdd.rs`
+pins both the fatal propagation and the shared-collection limit.
 
 Modules that encounter a capacity error **MUST** return it as a
 `ModuleError` — typically via `map_err(|e| ModuleError::fatal(code, e))?`:
@@ -1194,6 +1315,15 @@ The macro generates `T::__slicer_prepared_native_entry() -> NativePreparedStageE
 on non-WASM targets and `T::__SLICER_PREPARATION_SCHEMA: PreparationExportSchema`
 (`crates/slicer-macros/src/lib.rs`), while preserving ordinary reconstruction
 per Layer call.
+
+`prepare-print`'s implicit empty-configuration check is provisional: a driver
+that never calls `configure-preparation` gets the empty-config verdict recorded
+as an implicit default. `PreparationConfiguration::configure` prevents that
+provisional implicit verdict from leaking to an explicit `configure-preparation`
+call: it runs its own attempt and latches the result as the authoritative
+explicit verdict. Once an explicit verdict is latched, it is reused for
+subsequent `configure-preparation` and `prepare-print` calls on that instance
+(`slicer_sdk::preparation::PreparationConfiguration`, packet 15).
 
 Two real authoring fixtures are registered for guest discovery:
 
@@ -2199,7 +2329,7 @@ Applies a serialisable `EntityMutation` to the entity identified by
 |---|---|
 | `SetSpeedFactor(f32)` | Override the entity's path-level speed factor. |
 | `SetFlowFactor(f32)`  | Scale the entity's extrusion flow. |
-| `SetPointSpeedFactors(Vec<f32>)` | Attach a per-point speed profile to the entity (packet 189). `factors.len()` MUST equal the entity's `path.points.len()`; on a length mismatch `apply_to` returns `Err` naming both lengths and the layer is left unmodified. At the WASM boundary, a length-mismatched mutation is logged and ignored by finalization dispatch rather than returned as `Err` (packet 189 error asymmetry); producers must submit a profile whose length exactly matches the entity's current path point count. Each factor REPLACES the whole-entity `speed_factor` for that point. The profile is stored as an `EntitySpeedProfile` row in `LayerCollectionIR::speed_profiles`, keyed by `entity_id`; writes upsert (a second write for the same `entity_id` replaces the row, never appends). An entity with no row keeps its uniform `ExtrusionPath3D::speed_factor` exactly as before. |
+| `SetPointSpeedFactors(Vec<f32>)` | Attach a per-point speed profile to the entity (packet 189). `factors.len()` MUST equal the entity's `path.points.len()`; on a length mismatch `apply_to` returns `Err` naming both lengths and the layer is left unmodified. The length rule has a single owner: `EntitySpeedProfile::validate_for` (`crates/slicer-ir/src/slice_ir.rs`), which `apply_to`'s `SetPointSpeedFactors` arm calls while keeping its existing `Err` shape and atomic rejection (rust-audit-remediation_11_layer-and-parallel-vec-invariants). At the WASM boundary, a length-mismatched mutation is logged and ignored by finalization dispatch rather than returned as `Err` (packet 189 error asymmetry); producers must submit a profile whose length exactly matches the entity's current path point count. Each factor REPLACES the whole-entity `speed_factor` for that point. The profile is stored as an `EntitySpeedProfile` row in `LayerCollectionIR::speed_profiles`, keyed by `entity_id`; writes upsert (a second write for the same `entity_id` replaces the row, never appends). An entity with no row keeps its uniform `ExtrusionPath3D::speed_factor` exactly as before. |
 | `SetPathPoints(Vec<Point3WithWidth>)` | Replace the entity's path points wholesale. The replacement MUST preserve a loop's closing repeat. For the same entity, submit `SetPointSpeedFactors` AFTER this mutation so the profile length matches the new point count. |
 
 Every variant is serialisable across the WIT boundary. This replaces the
@@ -2218,7 +2348,9 @@ output.sort_layer_by(
 Reorders the layer's entities by a serialisable `SortKey` (packet 41).
 The current `crates/slicer-sdk/src/traits.rs::SortKey` variants are
 `ByPriorityAndEntityId`, `ByEntityId`, and `ByObjectIdThenPriority`. Sort
-is stable — ties preserve insertion order.
+is stable — ties preserve insertion order. An unknown or overflowing recorded
+layer identity retains the pre-existing zero-mutation no-op; this is the explicit
+`SortLayer` exception to the other recorded ops' typed not-found errors (AC-16).
 
 ### `insert_synthetic_layer_after`
 
@@ -2233,6 +2365,82 @@ Inserts a new `LayerCollectionIR` after the layer at index `idx`. Useful
 for wipe-tower or purge slices (packet 41). `SyntheticLayerData` carries
 the new layer's Z plus its extrusion paths — defined in
 `crates/slicer-sdk/src/traits.rs` (`pub z: f32`, `pub paths: Vec<ExtrusionPath3D>`).
+
+Record-level consequence (rust-audit-remediation_11_layer-and-parallel-vec-invariants):
+the insert is deferred to `apply_to`, where every row at or after the insertion
+position shifts up by one — the row's `global_layer_index` and each shifted
+entity `region_key.global_layer_index` are re-stamped by
+`slicer_ir::layer_index::renumber_rows_for_insert`, and the new row takes
+`predecessor + 1`. An operation recorded after the insert is resolved against the pre-insert
+identities the guest was handed: `apply_to` carries a `RecordedLayerAddress`
+that stores the predecessor `global_layer_index` identity of each insert (not
+vec positions or insert counts) and resolves a recorded `layer`/`idx` field
+chronologically with strict `cur > predecessor → checked_add(1)`, returning
+`Option<u32>` so overflow fails closed rather than wrapping to layer `0`
+(`RecordedLayerAddress::resolve`) before looking a row up by identity, so a
+later `modify_entity`, `insert_entity_at`, `set_entity_order`, `sort_layer_by`
+or annotation still targets the layer the guest named. Unknown or overflowing
+identities fail closed with no mutation; `SortLayer` alone retains its documented
+zero-mutation no-op. The `ac16_` matrix covers every op and annotations on
+gapped/shared fixtures and `u32::MAX` overflow at every call site. Intentional index sharing between an anchored solo
+off-grid row and its upper `Model` row (ADR-0059) is preserved by the shift
+(`[0, 1, 2, 2]` becomes `[0, 1, 2, 3, 3]`). A shared-pair insert collision —
+the row at the insert position already sharing its predecessor's
+`global_layer_index` (the `[0, 1, 1]` shape) — is rejected before mutation:
+`renumber_rows_for_insert` returns `LayerRowIndexError::SharedPairCollision`
+and the SDK maps it to `FinalizationApplyError::SharedPairCollision` (AC-17).
+
+### `insert_synthetic_layer` (legacy WIT method)
+
+```rust
+output.insert_synthetic_layer(
+    z: f32,
+    paths: Vec<ExtrusionPath3D>,
+) -> Result<(), String>
+```
+
+Legacy synthetic-layer append (rust-audit-remediation_11_layer-and-parallel-vec-invariants,
+AC-12..AC-15, AC-18). Unlike `insert_synthetic_layer_after`, this method does
+not record a `MergeOp`; it stores `(z, paths)` entries on
+`FinalizationOutputBuilder.synthetic_layers`, which `apply_to` does not
+consume. A host-only `pub(crate)` helper
+`finalization_drain::append_legacy_synthetic_layers`
+(`crates/slicer-wasm-host/src/finalization_drain.rs`) drains those entries
+incrementally after `apply_to` returns `Ok`:
+
+- Empty synthetic input is a no-op (`Ok(0)`, layers untouched).
+- An empty layer collection starts at index `0` without calling the
+  insert-after helper. Each entry appended to a nonempty collection uses
+  `insert_pos == layers.len()` via
+  `slicer_ir::layer_index::renumber_rows_for_insert`, which shifts no existing
+  row and returns `last.global_layer_index + 1` with checked overflow.
+- A non-mutating preview walks the whole batch in per-entry order before the
+  first push, so a later entry's row overflow or ID exhaustion leaves the direct
+  helper caller's entire layer vec unchanged.
+- Entity IDs allocate above the collection-wide max (computed across all rows
+  after `apply_to`), sequential in `topo_order` within each appended row, with
+  checked whole-batch `u64` exhaustion (`IdExhausted` before any row is appended,
+  including rows for earlier entries) and disjoint ranges across multiple
+  appends (AC-15).
+- Legacy appends carrying an `order_lock` path are rejected (`OrderLockPresent`)
+  because post-`apply_to` appends bypass the order-lock globalization that
+  `apply_to` performs at its end (AC-18).
+
+Both the native leg (`crates/slicer-wasm-host/src/marshal/native.rs`
+`commit_native_finalization_response`) and the WASM leg
+(`crates/slicer-wasm-host/src/dispatch.rs` `apply_finalization_pushes`)
+extract the legacy synthetic layers before `apply_to` consumes the builder and
+drain afterward through the same helper, returning identical normalized
+`FatalModule` errors and leaving caller layers unchanged on failure (AC-13).
+The real two-leg parity matrix — dense, ADR-0059 shared-index, gapped,
+composed recorded-insert + legacy-append, empty, multiple appends, overflow —
+plus order-lock and ID-exhaustion error parity is proven by
+`crates/slicer-wasm-host/tests/contract/finalization_legacy_drain_parity_tdd.rs`
+(AC-14).
+
+**Known limitation:** legacy appends stay after all recorded ops regardless of
+emission order. Read-back simulation, id-rule hoist, and `LayerRowIndexError`
+`Display` reword remain follow-up findings only.
 
 ### `push_entity_to_layer` (canonical finalization surface, packet 16)
 

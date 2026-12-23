@@ -171,7 +171,7 @@ impl LayerPreparation for LightningInfill {
         let diagnostic = PreparedPlanDiagnostic::read(configs.first())?;
 
         let (slices, config) = build_planner_inputs(&regions, &configs)?;
-        let plan = generate_lightning_trees(&slices, &config);
+        let plan = generate_lightning_trees(&slices, &config)?;
 
         // The topmost layer that actually carries plan entries is the one the
         // ordinary consumer is guaranteed to ask for: an entry exists only for a
@@ -291,6 +291,10 @@ mod tests {
     fn planner_config(diagnostic: Option<&str>) -> ConfigView {
         let mut values = HashMap::new();
         values.insert("line_width".to_string(), ConfigValue::Float(0.45));
+        values.insert(
+            crate::planning_input::canonical_width_transport_key("cube"),
+            ConfigValue::Float(0.45),
+        );
         values.insert(
             "sparse_infill_density".to_string(),
             ConfigValue::Float(20.0),

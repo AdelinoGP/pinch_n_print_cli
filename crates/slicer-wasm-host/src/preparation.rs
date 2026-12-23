@@ -52,8 +52,8 @@ pub(crate) use preparation_bindings::perimeters::slicer::layer_preparation::{
 pub(crate) use preparation_host::PreparationProjectionOutputData;
 
 pub use crate::preparation_store::{
-    PreparationOwner, PreparationTransaction, PreparedOwnerStore, PreparedPieceHandle,
-    PreparedPlanHandle, PreparedPlanMetadata, StagedPreparation,
+    PreparationOwner, PreparationPhase, PreparationTransaction, PreparedOwnerStore,
+    PreparedPieceHandle, PreparedPlanHandle, PreparedPlanMetadata, StagedPreparation,
 };
 
 /// Failure at declaration, execution, transport, or publication boundaries.
@@ -179,6 +179,7 @@ impl FrozenPreparationBinding {
 
 #[cfg(test)]
 pub(crate) fn test_binding() -> FrozenPreparationBinding {
+    // exhaustive: FrozenPreparationBinding has no Default; the test constructor pins every binding field explicitly
     FrozenPreparationBinding {
         module_id: "test.module".into(),
         stage_id: "layer".into(),

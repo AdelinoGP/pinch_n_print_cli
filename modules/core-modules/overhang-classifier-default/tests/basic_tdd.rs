@@ -1037,3 +1037,117 @@ fn inserted_vertex_carries_interpolated_overhang_distance() {
     }
     assert!((seen_distances[0] - seen_distances[1]).abs() > 1e-6);
 }
+
+/// Emits a square's four vertices in either winding order: counter-clockwise
+/// ((x0,y0) -> (x1,y0) -> (x1,y1) -> (x0,y1), every turn convex) or the same
+/// four vertices in reverse (clockwise, every turn concave). Packet 05
+/// (MX-011, AC-8); mirrors `wall_square_with_quartile`'s point shape.
+fn wall_square_wound(
+    entity_id: u64,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    z: f32,
+    topo_order: u32,
+    layer_index: u32,
+    quartile: Option<u8>,
+    counter_clockwise: bool,
+) -> PrintEntity {
+    let w = PATH_WIDTH;
+    let pt = |x: f32, y: f32| Point3WithWidth {
+        x,
+        y,
+        z,
+        width: w,
+        overhang_quartile: quartile,
+        overhang_distance_mm: None,
+        ..Default::default()
+    };
+    let corners = if counter_clockwise {
+        vec![pt(x0, y0), pt(x1, y0), pt(x1, y1), pt(x0, y1)]
+    } else {
+        vec![pt(x0, y1), pt(x1, y1), pt(x1, y0), pt(x0, y0)]
+    };
+    print_entity(
+        entity_id,
+        ExtrusionRole::OuterWall,
+        corners,
+        RegionKey {
+            global_layer_index: layer_index,
+            object_id: "obj-0".to_string(),
+            region_id: 0,
+            variant_chain: Vec::new(),
+        },
+        topo_order,
+    )
+}
+
+/// Packet 05 (MX-011, AC-8): the curvature sign reaches the emitted speed
+/// factors. Same three-layer shape as
+/// `curled_edge_triggers_slowdown_on_next_layer`, run twice with layer 1's
+/// square wound counter-clockwise (every turn convex) and clockwise (the same
+/// four vertices in reverse, every turn concave); layers 0 and 2 are
+/// identical in both runs. Layer 1's vertices sit at distance 0.3 from
+/// layer 0 — inside `estimate_curled_up_height`'s malformation band
+/// (0.08, 0.44) — so a convex turn earns the round bonus while a concave turn
+/// earns the swelling-only height, and layer 2 observes the difference
+/// through the curl lookup. Pre-fix `discrete_curvature` returned
+/// `angle.abs()`, so both windings produced identical factors.
+#[module_test]
+fn concave_winding_earns_no_convex_curl_bonus() {
+    let cfg = overhang_config();
+
+    let run = |counter_clockwise: bool| {
+        let layer0 = wall_square_with_quartile(1, 0.0, 0.0, 10.0, 10.0, 0.0, 0, 0, None);
+        let layer1 = wall_square_wound(1, 0.3, 0.0, 10.3, 10.0, 0.2, 0, 1, None, counter_clockwise);
+        let layer2 = wall_square_with_quartile(1, 0.3, 0.0, 10.3, 10.0, 0.4, 0, 2, Some(1));
+        let views = vec![
+            LayerCollectionFixtureBuilder::new()
+                .global_layer_index(0)
+                .z(0.0)
+                .add_entity(layer0)
+                .build(),
+            LayerCollectionFixtureBuilder::new()
+                .global_layer_index(1)
+                .z(0.2)
+                .add_entity(layer1)
+                .build(),
+            LayerCollectionFixtureBuilder::new()
+                .global_layer_index(2)
+                .z(0.4)
+                .add_entity(layer2)
+                .build(),
+        ]
+        .into_iter()
+        .map(LayerCollectionView::new)
+        .collect::<Vec<_>>();
+        let output = run_classifier(&views, &cfg);
+        point_speed_profiles(&output, 2, 1)
+            .into_iter()
+            .flatten()
+            .collect::<Vec<f32>>()
+    };
+
+    let ccw_factors = run(true);
+    let cw_factors = run(false);
+    assert!(
+        !ccw_factors.is_empty() && !cw_factors.is_empty(),
+        "both windings must emit layer-2 point-speed factors: ccw={ccw_factors:?}, cw={cw_factors:?}"
+    );
+    for factors in [&ccw_factors, &cw_factors] {
+        assert!(
+            factors
+                .iter()
+                .all(|f| f.is_finite() && *f > 0.0 && *f <= 1.0),
+            "every factor must be finite in (0.0, 1.0]: {factors:?}"
+        );
+    }
+
+    let ccw_min = ccw_factors.iter().copied().fold(f32::INFINITY, f32::min);
+    let cw_min = cw_factors.iter().copied().fold(f32::INFINITY, f32::min);
+    assert!(
+        ccw_min < cw_min,
+        "counter-clockwise (convex) winding must earn a strictly smaller minimum layer-2 factor than the clockwise (concave) winding: ccw_min={ccw_min}, cw_min={cw_min}, ccw={ccw_factors:?}, cw={cw_factors:?}"
+    );
+}

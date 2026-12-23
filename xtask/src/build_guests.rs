@@ -4,7 +4,6 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const EXIT_FRESH: i32 = 0;
 pub const EXIT_STALE: i32 = 1;
@@ -142,6 +141,80 @@ fn has_wit_bindgen(tab: &toml::Table) -> bool {
         .is_some()
 }
 
+/// One manifest under a guest walk root that `discover_guests` walked past,
+/// with the predicate it failed and whether that failure means a guest broke.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestSkip {
+    /// Workspace-relative, forward-slash manifest path (`<dir>/Cargo.toml`).
+    pub manifest: String,
+    /// The predicate sentence only, without the `SKIP: ` / `NOT-A-GUEST: `
+    /// prefix.
+    pub reason: String,
+    /// `true` unless the manifest's directory is on `NON_GUEST_DIRS`. A
+    /// manifest at an unlisted path is the claim "a guest lives here"; if it
+    /// stops satisfying the guest shape, the guest is broken and the gate
+    /// cannot form an opinion about it.
+    pub fatal: bool,
+}
+
+impl GuestSkip {
+    /// The one-line announcement a discovery consumer prints. Sanctioned
+    /// non-guests keep their own prefix so `witness` still announces itself
+    /// instead of looking like a broken guest.
+    pub fn render(&self) -> String {
+        let prefix = if self.fatal { "SKIP" } else { "NOT-A-GUEST" };
+        format!("{prefix}: {} ({})", self.manifest, self.reason)
+    }
+}
+
+/// Directories under a guest walk root that hold a `Cargo.toml` but are
+/// root-workspace helper crates, not WASM guests. Anything NOT listed here
+/// that fails a guest shape predicate is a broken guest: the directory's
+/// presence under a guest walk root is the guest claim.
+///
+/// A shape-derived rule was rejected (D2). Deriving it from `[lib].crate-type`
+/// would silently downgrade a real guest that lost `cdylib` — which is exactly
+/// what the one non-guest looks like — and deriving it from the `[workspace]`
+/// sentinel would make a broken guest informational for 27 of the 44 discovered
+/// test guests, which carry no sentinel. `guest_owns_lockfile` answers a
+/// different question (who owns the lockfile) and is not reused here.
+const NON_GUEST_DIRS: &[(&str, &str)] = &[(
+    "crates/slicer-wasm-host/test-guests/witness",
+    "root-workspace helper crate (rlib, no cdylib, no wit-bindgen); colocated under the test-guest root, not a guest",
+)];
+
+/// Whether a workspace-relative manifest belongs to a directory the roster
+/// sanctions as a non-guest. `manifest_rel` is `<dir>/Cargo.toml`, so compare
+/// the directory spelling.
+fn is_sanctioned_non_guest(manifest_rel: &str) -> bool {
+    let dir = manifest_rel
+        .strip_suffix("/Cargo.toml")
+        .unwrap_or(manifest_rel);
+    NON_GUEST_DIRS.iter().any(|(listed, _)| *listed == dir)
+}
+
+/// One shared message builder for every gate that cannot afford to plan from an
+/// incomplete guest set. `None` when no skip is fatal; otherwise one
+/// `guest discovery failed for <manifest>: <reason>` entry per fatal skip,
+/// joined by `"; "`.
+pub fn fatal_skip_error(skips: &[GuestSkip]) -> Option<String> {
+    let fatal: Vec<String> = skips
+        .iter()
+        .filter(|skip| skip.fatal)
+        .map(|skip| {
+            format!(
+                "guest discovery failed for {}: {}",
+                skip.manifest, skip.reason
+            )
+        })
+        .collect();
+    if fatal.is_empty() {
+        None
+    } else {
+        Some(fatal.join("; "))
+    }
+}
+
 /// Get the package name from the manifest table.
 fn package_name(tab: &toml::Table) -> Option<String> {
     tab.get("package")
@@ -159,10 +232,10 @@ fn lib_name(tab: &toml::Table, pkg_name: &str) -> String {
         .unwrap_or_else(|| pkg_name.replace('-', "_"))
 }
 
-/// Walk the two guest trees and return (validated_guests, skip_reasons).
-pub fn discover_guests(ws_root: &Path) -> (Vec<GuestSpec>, Vec<String>) {
+/// Walk the two guest trees and return (validated_guests, classified_skips).
+pub fn discover_guests(ws_root: &Path) -> (Vec<GuestSpec>, Vec<GuestSkip>) {
     let mut guests: Vec<GuestSpec> = Vec::new();
-    let mut skips: Vec<String> = Vec::new();
+    let mut skips: Vec<GuestSkip> = Vec::new();
 
     // --- Core-modules tree ---
     let core_root = ws_root.join("modules").join("core-modules");
@@ -189,7 +262,11 @@ pub fn discover_guests(ws_root: &Path) -> (Vec<GuestSpec>, Vec<String>) {
             let content = match fs::read_to_string(&manifest) {
                 Ok(c) => c,
                 Err(e) => {
-                    skips.push(format!("SKIP: {rel} (read error: {e})"));
+                    skips.push(GuestSkip {
+                        manifest: rel.clone(),
+                        reason: format!("read error: {e}"),
+                        fatal: true,
+                    });
                     continue;
                 }
             };
@@ -197,31 +274,50 @@ pub fn discover_guests(ws_root: &Path) -> (Vec<GuestSpec>, Vec<String>) {
             let tab: toml::Table = match toml::from_str(&content) {
                 Ok(t) => t,
                 Err(e) => {
-                    skips.push(format!("SKIP: {rel} (toml parse error: {e})"));
+                    skips.push(GuestSkip {
+                        manifest: rel.clone(),
+                        reason: format!("toml parse error: {e}"),
+                        fatal: true,
+                    });
                     continue;
                 }
             };
 
-            // Validation
+            // Validation. Every core-tree directory holding a wit-guest
+            // manifest is a guest claim, so every failed predicate is fatal.
             if !has_cdylib(&tab) {
-                skips.push(format!(
-                    "SKIP: {rel} ([lib].crate-type does not contain cdylib)"
-                ));
+                skips.push(GuestSkip {
+                    manifest: rel.clone(),
+                    reason: "[lib].crate-type does not contain cdylib".to_string(),
+                    fatal: true,
+                });
                 continue;
             }
             if !has_workspace_sentinel(&tab) {
-                skips.push(format!("SKIP: {rel} (missing [workspace] sentinel)"));
+                skips.push(GuestSkip {
+                    manifest: rel.clone(),
+                    reason: "missing [workspace] sentinel".to_string(),
+                    fatal: true,
+                });
                 continue;
             }
             if !has_parent_path_dep(&tab) {
-                skips.push(format!("SKIP: {rel} (no parent path dep path = \"..\")"));
+                skips.push(GuestSkip {
+                    manifest: rel.clone(),
+                    reason: "no parent path dep path = \"..\"".to_string(),
+                    fatal: true,
+                });
                 continue;
             }
 
             let crate_name = match package_name(&tab) {
                 Some(n) => n,
                 None => {
-                    skips.push(format!("SKIP: {rel} (missing [package].name)"));
+                    skips.push(GuestSkip {
+                        manifest: rel.clone(),
+                        reason: "missing [package].name".to_string(),
+                        fatal: true,
+                    });
                     continue;
                 }
             };
@@ -277,10 +373,21 @@ pub fn discover_guests(ws_root: &Path) -> (Vec<GuestSpec>, Vec<String>) {
                 .to_string_lossy()
                 .replace('\\', "/");
 
+            // A test-guest directory is a guest claim unless it is on the
+            // non-guest roster, so a non-roster shape failure is a broken
+            // guest. Read and TOML failures are fatal even on a roster
+            // directory: an unreadable manifest is not evidence of a
+            // sanctioned non-guest.
+            let fatal = !is_sanctioned_non_guest(&rel);
+
             let content = match fs::read_to_string(&manifest) {
                 Ok(c) => c,
                 Err(e) => {
-                    skips.push(format!("SKIP: {rel} (read error: {e})"));
+                    skips.push(GuestSkip {
+                        manifest: rel.clone(),
+                        reason: format!("read error: {e}"),
+                        fatal: true,
+                    });
                     continue;
                 }
             };
@@ -288,27 +395,41 @@ pub fn discover_guests(ws_root: &Path) -> (Vec<GuestSpec>, Vec<String>) {
             let tab: toml::Table = match toml::from_str(&content) {
                 Ok(t) => t,
                 Err(e) => {
-                    skips.push(format!("SKIP: {rel} (toml parse error: {e})"));
+                    skips.push(GuestSkip {
+                        manifest: rel.clone(),
+                        reason: format!("toml parse error: {e}"),
+                        fatal: true,
+                    });
                     continue;
                 }
             };
 
             // Validation
             if !has_cdylib(&tab) {
-                skips.push(format!(
-                    "SKIP: {rel} ([lib].crate-type does not contain cdylib)"
-                ));
+                skips.push(GuestSkip {
+                    manifest: rel.clone(),
+                    reason: "[lib].crate-type does not contain cdylib".to_string(),
+                    fatal,
+                });
                 continue;
             }
             if !has_wit_bindgen(&tab) {
-                skips.push(format!("SKIP: {rel} (no wit-bindgen dependency)"));
+                skips.push(GuestSkip {
+                    manifest: rel.clone(),
+                    reason: "no wit-bindgen dependency".to_string(),
+                    fatal,
+                });
                 continue;
             }
 
             let crate_name = match package_name(&tab) {
                 Some(n) => n,
                 None => {
-                    skips.push(format!("SKIP: {rel} (missing [package].name)"));
+                    skips.push(GuestSkip {
+                        manifest: rel.clone(),
+                        reason: "missing [package].name".to_string(),
+                        fatal,
+                    });
                     continue;
                 }
             };
@@ -341,12 +462,13 @@ pub fn discover_guests(ws_root: &Path) -> (Vec<GuestSpec>, Vec<String>) {
     (guests, skips)
 }
 
-/// Print discovered guests to stdout (tab-separated), skip reasons to stderr.
+/// Print discovered guests to stdout (tab-separated), classified skips to
+/// stderr.
 pub fn list_command(ws_root: &Path) -> std::io::Result<i32> {
     let (guests, skips) = discover_guests(ws_root);
 
-    for reason in &skips {
-        eprintln!("{reason}");
+    for skip in &skips {
+        eprintln!("{}", skip.render());
     }
 
     for g in &guests {
@@ -1226,8 +1348,8 @@ fn build_all_command_for_mode(ws_root: &Path, inv: &Invocation, mode: GuestBuild
 
     let (guests, skips) = discover_guests(ws_root);
 
-    for reason in &skips {
-        eprintln!("{reason}");
+    for skip in &skips {
+        eprintln!("{}", skip.render());
     }
 
     let canonical = match inv.canonical() {
@@ -1274,7 +1396,6 @@ struct FingerprintEntry {
 
 #[derive(Debug, Clone)]
 pub struct FreshnessSnapshot {
-    pub newest_mtime: SystemTime,
     pub fingerprint: String,
     entries: Vec<FingerprintEntry>,
 }
@@ -1598,12 +1719,8 @@ fn input_fingerprint_bytes(path: &Path) -> Vec<u8> {
 
 fn snapshot_from_paths(ws_root: &Path, paths: &[PathBuf]) -> FreshnessSnapshot {
     let mut entries = Vec::with_capacity(paths.len());
-    let mut newest_mtime = UNIX_EPOCH;
 
     for path in paths {
-        if let Some(mtime) = file_mtime(path) {
-            newest_mtime = newest_mtime.max(mtime);
-        }
         let bytes = input_fingerprint_bytes(path);
         entries.push(FingerprintEntry {
             path: relative_input_path(ws_root, path),
@@ -1613,7 +1730,6 @@ fn snapshot_from_paths(ws_root: &Path, paths: &[PathBuf]) -> FreshnessSnapshot {
 
     FreshnessSnapshot {
         fingerprint: fingerprint_entries(&entries),
-        newest_mtime,
         entries,
     }
 }
@@ -1660,7 +1776,6 @@ fn compute_guest_freshness(
     entries.extend(extra_entries);
     Ok(FreshnessSnapshot {
         fingerprint: fingerprint_entries(&entries),
-        newest_mtime: guest.newest_mtime.max(closure.newest_mtime),
         entries,
     })
 }
@@ -1751,11 +1866,6 @@ fn metadata_matches(path: &Path, expected: &str) -> bool {
     fs::read_to_string(path)
         .map(|actual| actual.trim() == expected)
         .unwrap_or(false)
-}
-
-/// Return the mtime of a single file, or `None` if it doesn't exist.
-pub fn file_mtime(path: &Path) -> Option<SystemTime> {
-    fs::metadata(path).ok().and_then(|m| m.modified().ok())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2039,18 +2149,31 @@ pub fn check_command(ws_root: &Path) -> CheckOutcome {
 /// infrastructure-error gate and the per-guest fingerprints read the SINGLE
 /// toolchain probe held by `inv`; nothing here spawns `wasm-tools` or `rustc`.
 pub fn check_command_in(ws_root: &Path, inv: &Invocation) -> CheckOutcome {
+    check_command_in_out(ws_root, inv, &mut std::io::stdout())
+}
+
+/// `check_command_in` against an injected report writer. The writer is the
+/// function's report channel and the only one a unit test can read, so the
+/// refusals this path can produce are written through it rather than to
+/// stderr.
+fn check_command_in_out(
+    ws_root: &Path,
+    inv: &Invocation,
+    out: &mut dyn std::io::Write,
+) -> CheckOutcome {
     let wasm_tools = inv.probes().wasm_tools_result();
     let canonical = inv.canonical();
-    let (guests, _skips) = discover_guests(ws_root);
+    let (guests, skips) = discover_guests(ws_root);
     let locks = collect_guest_locks(&guests);
     check_command_core(
         ws_root,
         wasm_tools,
         canonical,
         &guests,
+        &skips,
         &locks,
         inv.probes(),
-        &mut std::io::stdout(),
+        out,
     )
 }
 
@@ -2065,13 +2188,14 @@ pub fn accelerated_check_command(ws_root: &Path) -> CheckOutcome {
 fn check_command_in_mode(ws_root: &Path, inv: &Invocation, mode: GuestBuildMode) -> CheckOutcome {
     let wasm_tools = inv.probes().wasm_tools_result();
     let canonical = inv.canonical();
-    let (guests, _skips) = discover_guests(ws_root);
+    let (guests, skips) = discover_guests(ws_root);
     let locks = collect_guest_locks(&guests);
     check_command_core_for_mode(
         ws_root,
         wasm_tools,
         canonical,
         &guests,
+        &skips,
         &locks,
         inv.probes(),
         &mut std::io::stdout(),
@@ -2096,6 +2220,7 @@ fn check_command_with(
         canonical.as_ref().map_err(|e| e.to_string()),
         guests,
         &[],
+        &[],
         &VersionProbes::probe(),
         out,
     )
@@ -2103,12 +2228,13 @@ fn check_command_with(
 
 /// Testable core of `check_command` including the guest-lockfile divergence
 /// analysis. `locks` is `(guest name, parsed [[package]] pairs)` per guest.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn check_command_core(
     ws_root: &Path,
     wasm_tools: Result<String, BuildError>,
     canonical: Result<&crate::wit_verify::WorldModel, String>,
     guests: &[GuestSpec],
+    skips: &[GuestSkip],
     locks: &[(String, Vec<(String, String)>)],
     probes: &VersionProbes,
     out: &mut dyn std::io::Write,
@@ -2118,6 +2244,7 @@ fn check_command_core(
         wasm_tools,
         canonical,
         guests,
+        skips,
         locks,
         probes,
         out,
@@ -2131,6 +2258,7 @@ fn check_command_core_for_mode(
     wasm_tools: Result<String, BuildError>,
     canonical: Result<&crate::wit_verify::WorldModel, String>,
     guests: &[GuestSpec],
+    skips: &[GuestSkip],
     locks: &[(String, Vec<(String, String)>)],
     probes: &VersionProbes,
     out: &mut dyn std::io::Write,
@@ -2155,6 +2283,32 @@ fn check_command_core_for_mode(
             };
         }
     };
+
+    // Zero guests => the check inspected nothing, so it cannot form an opinion
+    // about the tree. EXIT_INFRA_ERROR, never EXIT_FRESH: `cargo xtask test`
+    // aborts on 3 and would only launch a pointless rebuild on 1.
+    if guests.is_empty() {
+        let _ = writeln!(
+            out,
+            "check: error: zero guests discovered under {}; refusing to report fresh",
+            ws_root.display()
+        );
+        return CheckOutcome {
+            stale: Vec::new(),
+            code: EXIT_INFRA_ERROR,
+        };
+    }
+    // A directory under a guest walk root that stopped satisfying the guest
+    // shape is a broken guest, so the guest set is incomplete. Refuse before
+    // the lock-divergence and per-guest lines so the fatal message is not
+    // buried under them.
+    if let Some(message) = fatal_skip_error(skips) {
+        let _ = writeln!(out, "{message}");
+        return CheckOutcome {
+            stale: Vec::new(),
+            code: EXIT_INFRA_ERROR,
+        };
+    }
 
     let closure = ClosureCache::new();
     let mut ctx = CheckContext::with_probes(closure, canonical.clone(), probes.clone());
@@ -2344,7 +2498,14 @@ fn collect_guest_locks(guests: &[GuestSpec]) -> Vec<(String, Vec<(String, String
 /// `cargo xtask build-guests --sync-locks`: remove and regenerate every guest
 /// lockfile in one pass so all guests resolve a single version per crate.
 pub fn sync_locks_command(ws_root: &Path) -> i32 {
-    let (guests, _skips) = discover_guests(ws_root);
+    let (guests, skips) = discover_guests(ws_root);
+    // Refuse before touching any lockfile: regenerating them for an incomplete
+    // guest set would cement the wrong resolution, and removing a lockfile the
+    // caller cannot see the need for is the destructive half of the same bug.
+    if let Some(message) = fatal_skip_error(&skips) {
+        eprintln!("sync-locks: error: {message}");
+        return 1;
+    }
     let (owned, root_members) = partition_lock_owners(&guests);
     for spec in &root_members {
         println!(
@@ -2471,6 +2632,7 @@ fn build_stale_command_core<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     struct TempDir(PathBuf);
 
@@ -2529,6 +2691,284 @@ mod tests {
             locate_root_from(Path::new("pnp71-nonexistent-start-here")),
             None
         );
+    }
+
+    /// AC-N4: the non-guest roster is a claim about the real tree, so every
+    /// entry must still resolve to a parseable manifest that is not a guest.
+    #[test]
+    fn non_guest_roster_matches_the_tree() {
+        let ws_root = workspace_root();
+        assert!(
+            !NON_GUEST_DIRS.is_empty(),
+            "an empty roster makes every skip fatal; it must list the tree's non-guests"
+        );
+        for (dir, reason) in NON_GUEST_DIRS {
+            assert!(
+                !reason.trim().is_empty(),
+                "roster entry {dir} must say why it is not a guest"
+            );
+            let manifest = ws_root.join(dir).join("Cargo.toml");
+            let content = fs::read_to_string(&manifest).unwrap_or_else(|e| {
+                panic!(
+                    "roster entry {dir} must exist under {} with a readable Cargo.toml: {e}",
+                    ws_root.display()
+                )
+            });
+            let tab: toml::Table = toml::from_str(&content).unwrap_or_else(|e| {
+                panic!("roster entry {dir} has an unparseable Cargo.toml: {e}")
+            });
+            assert!(
+                !has_cdylib(&tab),
+                "roster entry {dir} declares a cdylib crate-type, so it is a guest and must not be \
+                 sanctioned as a non-guest"
+            );
+        }
+    }
+
+    /// Step 1: the one sanctioned non-guest reports itself as a non-fatal skip
+    /// and still announces itself under its own prefix.
+    #[test]
+    fn witness_manifest_is_classified_as_a_non_guest() {
+        const WITNESS: &str = "crates/slicer-wasm-host/test-guests/witness/Cargo.toml";
+        let ws_root = workspace_root();
+        let (guests, skips) = discover_guests(&ws_root);
+        assert!(
+            !guests.is_empty(),
+            "the real tree must still discover guests; an empty list would make the skip checks \
+             below vacuous"
+        );
+        let witness: Vec<&GuestSkip> = skips.iter().filter(|s| s.manifest == WITNESS).collect();
+        assert_eq!(
+            witness.len(),
+            1,
+            "witness must produce exactly one skip, got {skips:?}"
+        );
+        assert!(
+            !witness[0].fatal,
+            "witness is a sanctioned non-guest, not a broken guest: {:?}",
+            witness[0]
+        );
+        assert!(
+            witness[0]
+                .render()
+                .starts_with(&format!("NOT-A-GUEST: {WITNESS} (")),
+            "a non-guest must render with its own prefix and its manifest, got {}",
+            witness[0].render()
+        );
+        assert_eq!(
+            fatal_skip_error(&skips),
+            None,
+            "the real tree must have no fatal skip; a fatal one means a guest manifest broke"
+        );
+    }
+
+    /// AC-3: the real tree's only skip is the sanctioned non-guest. A second
+    /// skip appears whenever a guest manifest stops satisfying the shape, so
+    /// this count is the day-one regression guard for the roster.
+    #[test]
+    fn witness_is_the_only_sanctioned_non_guest() {
+        let ws_root = workspace_root();
+        let (guests, skips) = discover_guests(&ws_root);
+        assert!(
+            !guests.is_empty(),
+            "the real tree must still discover guests; an empty list would make the skip checks \
+             below vacuous"
+        );
+        assert_eq!(
+            skips.len(),
+            1,
+            "the real tree must produce exactly one skip, got {skips:?}"
+        );
+        assert_eq!(
+            skips[0].manifest,
+            "crates/slicer-wasm-host/test-guests/witness/Cargo.toml"
+        );
+        assert!(
+            !skips[0].fatal,
+            "the single skip must be the sanctioned non-guest: {:?}",
+            skips[0]
+        );
+        assert_eq!(
+            fatal_skip_error(&skips),
+            None,
+            "a sanctioned non-guest must not make discovery fatal"
+        );
+    }
+
+    /// Step 1: every non-roster manifest failure is a broken guest, in both
+    /// trees and at every predicate, and `fatal_skip_error` names each one.
+    #[test]
+    fn unlisted_manifest_skip_shapes_are_fatal() {
+        let temp = TempDir::new();
+        let root = &temp.0;
+
+        let write = |rel: &str, body: &str| {
+            let manifest = root.join(rel);
+            fs::create_dir_all(manifest.parent().expect("manifest parent"))
+                .expect("create manifest parent");
+            fs::write(&manifest, body).expect("write fixture manifest");
+        };
+
+        // Core tree: one directory per predicate the walker checks.
+        write(
+            "modules/core-modules/no-cdylib/wit-guest/Cargo.toml",
+            "[package]\nname = \"no-cdylib\"\nversion = \"0.1.0\"\n",
+        );
+        write(
+            "modules/core-modules/no-sentinel/wit-guest/Cargo.toml",
+            "[package]\nname = \"no-sentinel\"\nversion = \"0.1.0\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n",
+        );
+        write(
+            "modules/core-modules/no-parent-dep/wit-guest/Cargo.toml",
+            "[workspace]\n\n[package]\nname = \"no-parent-dep\"\nversion = \"0.1.0\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n",
+        );
+        write(
+            "modules/core-modules/no-package/wit-guest/Cargo.toml",
+            "[workspace]\n\n[package]\nversion = \"0.1.0\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n[dependencies]\nslicer-sdk = { path = \"..\" }\n",
+        );
+        write(
+            "modules/core-modules/bad-toml/wit-guest/Cargo.toml",
+            "this is not = [toml",
+        );
+        fs::create_dir_all(root.join("modules/core-modules/read-error/wit-guest/Cargo.toml"))
+            .expect("create a directory where a manifest is expected");
+
+        // Test-guest tree: the same, plus its own predicates.
+        write(
+            "crates/slicer-wasm-host/test-guests/no-cdylib/Cargo.toml",
+            "[package]\nname = \"tg-no-cdylib\"\nversion = \"0.1.0\"\n",
+        );
+        write(
+            "crates/slicer-wasm-host/test-guests/no-wit-bindgen/Cargo.toml",
+            "[package]\nname = \"tg-no-wit-bindgen\"\nversion = \"0.1.0\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n",
+        );
+        write(
+            "crates/slicer-wasm-host/test-guests/no-package/Cargo.toml",
+            "[lib]\ncrate-type = [\"cdylib\"]\n\n[dependencies]\nwit-bindgen = \"0.1\"\n",
+        );
+        write(
+            "crates/slicer-wasm-host/test-guests/bad-toml/Cargo.toml",
+            "this is not = [toml",
+        );
+        fs::create_dir_all(root.join("crates/slicer-wasm-host/test-guests/read-error/Cargo.toml"))
+            .expect("create a directory where a manifest is expected");
+
+        let (guests, skips) = discover_guests(root);
+        assert!(
+            guests.is_empty(),
+            "the fixture holds only broken manifests, so no guest may be discovered: {:?}",
+            guests
+                .iter()
+                .map(|g| g.crate_name.as_str())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            skips.len(),
+            11,
+            "every fixture manifest must be reported: {skips:?}"
+        );
+
+        let by_manifest: HashMap<&str, &GuestSkip> =
+            skips.iter().map(|s| (s.manifest.as_str(), s)).collect();
+
+        let exact = [
+            (
+                "modules/core-modules/no-cdylib/wit-guest/Cargo.toml",
+                "[lib].crate-type does not contain cdylib",
+            ),
+            (
+                "modules/core-modules/no-sentinel/wit-guest/Cargo.toml",
+                "missing [workspace] sentinel",
+            ),
+            (
+                "modules/core-modules/no-parent-dep/wit-guest/Cargo.toml",
+                "no parent path dep path = \"..\"",
+            ),
+            (
+                "modules/core-modules/no-package/wit-guest/Cargo.toml",
+                "missing [package].name",
+            ),
+            (
+                "crates/slicer-wasm-host/test-guests/no-cdylib/Cargo.toml",
+                "[lib].crate-type does not contain cdylib",
+            ),
+            (
+                "crates/slicer-wasm-host/test-guests/no-wit-bindgen/Cargo.toml",
+                "no wit-bindgen dependency",
+            ),
+            (
+                "crates/slicer-wasm-host/test-guests/no-package/Cargo.toml",
+                "missing [package].name",
+            ),
+        ];
+        for (manifest, reason) in exact {
+            let skip = by_manifest
+                .get(manifest)
+                .unwrap_or_else(|| panic!("discovery did not report {manifest}: {skips:?}"));
+            assert_eq!(
+                skip.reason, reason,
+                "the reason for {manifest} must be the predicate sentence only"
+            );
+            assert!(
+                skip.fatal,
+                "{manifest} is not on the non-guest roster, so its failure is a broken guest"
+            );
+        }
+
+        for (manifest, prefix) in [
+            (
+                "modules/core-modules/bad-toml/wit-guest/Cargo.toml",
+                "toml parse error: ",
+            ),
+            (
+                "modules/core-modules/read-error/wit-guest/Cargo.toml",
+                "read error: ",
+            ),
+            (
+                "crates/slicer-wasm-host/test-guests/bad-toml/Cargo.toml",
+                "toml parse error: ",
+            ),
+            (
+                "crates/slicer-wasm-host/test-guests/read-error/Cargo.toml",
+                "read error: ",
+            ),
+        ] {
+            let skip = by_manifest
+                .get(manifest)
+                .unwrap_or_else(|| panic!("discovery did not report {manifest}: {skips:?}"));
+            assert!(
+                skip.reason.starts_with(prefix),
+                "the reason for {manifest} must start with {prefix:?}, got {:?}",
+                skip.reason
+            );
+            assert!(
+                skip.fatal,
+                "a read or TOML failure is fatal even on a roster directory: {manifest}"
+            );
+        }
+
+        assert!(
+            skips.iter().all(|s| s.fatal),
+            "every skip in this fixture is fatal: {skips:?}"
+        );
+        let error = fatal_skip_error(&skips).expect("a fatal skip must produce an error");
+        assert_eq!(
+            error.matches("guest discovery failed for ").count(),
+            skips.len(),
+            "one entry per fatal skip: {error}"
+        );
+        for skip in &skips {
+            assert!(
+                error.contains(&skip.manifest),
+                "the error must name {}: {error}",
+                skip.manifest
+            );
+            assert!(
+                error.contains(&skip.reason),
+                "the error must carry the reason for {}: {error}",
+                skip.manifest
+            );
+        }
     }
 
     #[test]
@@ -2598,6 +3038,58 @@ mod tests {
         assert!(
             metadata_path.exists(),
             "sidecar must exist after successful verification"
+        );
+    }
+
+    /// AC-8: freshness is content-only. Rewriting an input with byte-identical
+    /// content must leave both the content fingerprint and the freshness
+    /// verdict unchanged, even when the file's mtime moves.
+    #[test]
+    fn freshness_ignores_mtime_when_input_bytes_are_unchanged() {
+        let temp = TempDir::new();
+        let guest_dir = temp.0.join("guest");
+        fs::create_dir_all(guest_dir.join("src")).expect("create src");
+        let manifest_path = guest_dir.join("Cargo.toml");
+        fs::write(&manifest_path, "[package]\nname = \"ac8\"\n").expect("write manifest");
+        let input_path = guest_dir.join("src/lib.rs");
+        fs::write(&input_path, "pub fn unchanged() {}\n").expect("write src");
+        let wit = "package slicer:layer-infill@2.0.0 { interface infill { run: func() -> string; } } package root:component { world root { export slicer:layer-infill/infill@2.0.0; } }";
+        let artifact_rel = wit_artifact(&temp, "ac8", wit);
+        let spec = GuestSpec {
+            crate_name: "ac8".to_string(),
+            lib_name: "ac8".to_string(),
+            manifest_path,
+            guest_dir,
+            artifact_path: artifact_rel,
+            tree: GuestTree::TestGuest,
+            stage_id: None,
+        };
+        let mut ctx = fresh_ctx(&temp, &spec);
+        let probes = VersionProbes::probe();
+        let before = compute_guest_freshness(&spec, &temp.0, &mut ClosureCache::new(), &probes)
+            .expect("compute pre-rewrite freshness")
+            .fingerprint;
+
+        let original = fs::read(&input_path).expect("read guest input");
+        fs::write(&input_path, &original).expect("rewrite identical bytes");
+        std::fs::File::options()
+            .write(true)
+            .open(&input_path)
+            .expect("open guest input")
+            .set_modified(SystemTime::now() + std::time::Duration::from_secs(60))
+            .expect("move mtime forward");
+
+        let after = compute_guest_freshness(&spec, &temp.0, &mut ClosureCache::new(), &probes)
+            .expect("compute post-rewrite freshness")
+            .fingerprint;
+        assert_eq!(
+            after, before,
+            "a byte-identical rewrite must not change the content fingerprint"
+        );
+        let reason = stale_reason(&spec, &temp.0, &mut ctx);
+        assert!(
+            reason.is_none(),
+            "a byte-identical rewrite must keep the guest fresh, got {reason:?}"
         );
     }
 
@@ -3318,6 +3810,302 @@ mod tests {
         assert!(
             !stdout.contains("STALE:"),
             "unusable canonical must print no STALE: line"
+        );
+    }
+
+    /// AC-1: a discovery pass that yields no guests is not an opinion about the
+    /// tree, so the check must refuse instead of reporting fresh.
+    #[test]
+    fn check_refuses_fresh_when_it_discovered_zero_guests() {
+        let temp = TempDir::new();
+        let canonical = crate::wit_verify::world_model_from_text(MEMO_WIT, "canonical.wit")
+            .expect("canonical must parse");
+        let mut out: Vec<u8> = Vec::new();
+        let outcome = check_command_core_for_mode(
+            &temp.0,
+            Ok("wasm-tools 1.250.0".to_string()),
+            Ok(&canonical),
+            &[],
+            &[],
+            &[],
+            &VersionProbes::probe(),
+            &mut out,
+            GuestBuildMode::Ordinary,
+        );
+        assert_eq!(
+            outcome.code,
+            EXIT_INFRA_ERROR,
+            "zero guests means the check cannot form an opinion: stale={:?}, out={:?}",
+            outcome.stale,
+            String::from_utf8_lossy(&out)
+        );
+        assert!(
+            outcome.stale.is_empty(),
+            "a refusal must not report stale guests"
+        );
+        let text = String::from_utf8(out).expect("utf8 check output");
+        assert_eq!(
+            text.lines().count(),
+            1,
+            "exactly one refusal line, got {text:?}"
+        );
+        assert!(text.contains("zero guests"), "refusal must say why: {text}");
+        assert!(
+            text.contains(&temp.0.display().to_string()),
+            "refusal must name the workspace root {}: {text}",
+            temp.0.display()
+        );
+    }
+
+    /// AC-2: a non-roster manifest that fails the guest shape predicate is a
+    /// broken guest. The ordinary freshness path discovers it as a fatal skip
+    /// and must refuse — even when every guest it did find is fresh, which is
+    /// the exact false green this refusal exists to remove.
+    #[test]
+    fn check_refuses_fresh_on_a_fatal_discovery_skip() {
+        let temp = TempDir::new();
+        let guest_dir = temp
+            .0
+            .join("crates/slicer-wasm-host/test-guests/real-guest");
+        fs::create_dir_all(guest_dir.join("src")).expect("create guest dir");
+        fs::write(
+            guest_dir.join("Cargo.toml"),
+            "[package]\nname = \"real-guest\"\nversion = \"0.1.0\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n[dependencies]\nwit-bindgen = \"0.1\"\n",
+        )
+        .expect("write guest manifest");
+        fs::write(guest_dir.join("src/lib.rs"), "").expect("write guest source");
+
+        let broken_dir = temp.0.join("crates/slicer-wasm-host/test-guests/broken");
+        fs::create_dir_all(&broken_dir).expect("create broken dir");
+        fs::write(
+            broken_dir.join("Cargo.toml"),
+            "[package]\nname = \"broken\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("write broken manifest");
+
+        // The fixture must exercise the fatal-skip arm, not the zero-guest arm.
+        let (guests, skips) = discover_guests(&temp.0);
+        assert_eq!(
+            guests.len(),
+            1,
+            "fixture must discover one guest: {guests:?}"
+        );
+        assert_eq!(skips.len(), 1, "fixture must produce one skip: {skips:?}");
+        assert!(
+            skips[0].fatal,
+            "the fixture's skip must be fatal: {skips:?}"
+        );
+        let message = fatal_skip_error(&skips).expect("fixture has a fatal skip");
+
+        // Seed the discovered guest as genuinely fresh under the stubbed
+        // probes, so a pre-refusal run reports EXIT_FRESH rather than stale.
+        let spec = &guests[0];
+        let artifact = temp.0.join(&spec.artifact_path);
+        fs::create_dir_all(artifact.parent().expect("artifact parent"))
+            .expect("create artifact parent");
+        fs::write(&artifact, MEMO_WIT).expect("write guest artifact");
+        let probes = VersionProbes::from_probes(
+            || Ok("rustc-stub".to_string()),
+            || Ok("wasm-tools-stub".to_string()),
+        );
+        let mut closure = ClosureCache::new();
+        let freshness = compute_guest_freshness(spec, &temp.0, &mut closure, &probes)
+            .expect("compute fixture freshness");
+        write_freshness_metadata(&temp.0, spec, GuestBuildMode::Ordinary, &freshness, &probes)
+            .expect("write fixture freshness sidecar");
+
+        let inv = Invocation::with_parts(
+            probes,
+            Box::new(|| {
+                crate::wit_verify::world_model_from_text(MEMO_WIT, "canonical.wit").map_err(|e| {
+                    crate::wit_verify::VerifyError::Parse {
+                        artifact: "canonical.wit".to_string(),
+                        reason: e.to_string(),
+                    }
+                })
+            }),
+        );
+        let mut out: Vec<u8> = Vec::new();
+        let outcome = check_command_in_out(&temp.0, &inv, &mut out);
+
+        assert_eq!(
+            outcome.code,
+            EXIT_INFRA_ERROR,
+            "a broken guest is an unformable opinion: stale={:?}, out={:?}",
+            outcome.stale,
+            String::from_utf8_lossy(&out)
+        );
+        assert!(
+            outcome.stale.is_empty(),
+            "a refusal must not report stale guests"
+        );
+        let text = String::from_utf8(out).expect("utf8 check output");
+        assert_eq!(
+            text,
+            format!("{message}\n"),
+            "the refusal must be discovery's own message and nothing else"
+        );
+        assert!(
+            text.contains("crates/slicer-wasm-host/test-guests/broken/Cargo.toml"),
+            "the refusal must name the broken manifest: {text}"
+        );
+        assert!(
+            text.contains("[lib].crate-type does not contain cdylib"),
+            "the refusal must carry the failed predicate: {text}"
+        );
+    }
+
+    /// AC-N5: lock divergence stays an opinion (`EXIT_STALE`), never an
+    /// infrastructure error. One genuinely fresh guest keeps the zero-guest
+    /// refusal out of the decision, so the divergence arm alone sets the code.
+    #[test]
+    fn lock_divergence_is_stale_not_infra_error() {
+        let temp = TempDir::new();
+        let spec = memo_guest(&temp, "divergence-fresh");
+        let _seeded = fresh_ctx(&temp, &spec);
+        let canonical = crate::wit_verify::world_model_from_text(MEMO_WIT, "canonical.wit")
+            .expect("canonical must parse");
+        let locks = vec![
+            (
+                "guest-a".to_string(),
+                vec![("serde".to_string(), "1.0.1".to_string())],
+            ),
+            (
+                "guest-b".to_string(),
+                vec![("serde".to_string(), "1.0.2".to_string())],
+            ),
+        ];
+        let mut out: Vec<u8> = Vec::new();
+        let outcome = check_command_core(
+            &temp.0,
+            Ok("wasm-tools 1.0.0".to_string()),
+            Ok(&canonical),
+            std::slice::from_ref(&spec),
+            &[],
+            &locks,
+            &VersionProbes::probe(),
+            &mut out,
+        );
+        assert_eq!(
+            outcome.code, EXIT_STALE,
+            "divergence is an opinion => EXIT_STALE"
+        );
+        assert_ne!(outcome.code, EXIT_INFRA_ERROR);
+        assert!(
+            outcome.stale.is_empty(),
+            "the seeded guest is fresh, so the per-guest loop cannot be the reason: {:?}",
+            outcome.stale
+        );
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(
+            !text.contains("STALE: divergence-fresh"),
+            "the seeded guest must not be reported stale: {text}"
+        );
+        assert!(
+            text.contains("serde"),
+            "must name the diverging crate: {text}"
+        );
+        assert!(
+            text.contains("1.0.1") && text.contains("1.0.2"),
+            "must name every version: {text}"
+        );
+        assert!(
+            text.contains("--sync-locks"),
+            "must name --sync-locks as the remedy: {text}"
+        );
+        assert_eq!(
+            text.lines().filter(|l| l.contains("--sync-locks")).count(),
+            1,
+            "exactly one line per diverging crate: {text}"
+        );
+    }
+
+    /// AC-13: an incomplete guest set must not be repaired. The refusal fires
+    /// before the lockfile loop, so a fatal skip can neither delete a guest's
+    /// lockfile nor spawn `cargo generate-lockfile` for an incomplete set.
+    #[test]
+    fn sync_locks_refuses_a_fatal_discovery_skip() {
+        let temp = TempDir::new();
+        let owned_dir = temp
+            .0
+            .join("crates/slicer-wasm-host/test-guests/owned-guest");
+        fs::create_dir_all(&owned_dir).expect("create owned guest dir");
+        fs::write(
+            owned_dir.join("Cargo.toml"),
+            "[package]\nname = \"owned-guest\"\nversion = \"0.1.0\"\n\n[workspace]\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n[dependencies]\nwit-bindgen = \"0.1\"\n",
+        )
+        .expect("write owned guest manifest");
+        let marker = "version = 4\n\n# pre-seeded marker: must survive the refusal\n";
+        fs::write(owned_dir.join("Cargo.lock"), marker).expect("seed lockfile");
+
+        let broken_dir = temp.0.join("crates/slicer-wasm-host/test-guests/broken");
+        fs::create_dir_all(&broken_dir).expect("create broken dir");
+        fs::write(
+            broken_dir.join("Cargo.toml"),
+            "[package]\nname = \"broken\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("write broken manifest");
+
+        // Premise: the walker accepts the guest AND it owns its lockfile, so a
+        // missing refusal would delete the seeded file in the loop below.
+        let (guests, skips) = discover_guests(&temp.0);
+        assert_eq!(
+            guests.len(),
+            1,
+            "fixture must discover one guest: {guests:?}"
+        );
+        assert!(
+            guest_owns_lockfile(&guests[0].guest_dir),
+            "fixture guest must own its lockfile, or the untouched-lockfile assertion is vacuous"
+        );
+        assert!(
+            fatal_skip_error(&skips).is_some(),
+            "fixture must carry one fatal skip: {skips:?}"
+        );
+
+        assert_eq!(
+            sync_locks_command(&temp.0),
+            1,
+            "a fatal discovery skip must refuse the lockfile repair"
+        );
+        let after = fs::read_to_string(owned_dir.join("Cargo.lock"))
+            .expect("the refusal must not delete the seeded lockfile");
+        assert_eq!(
+            after, marker,
+            "the refusal must leave the lockfile byte-identical"
+        );
+    }
+
+    /// AC-13: the real tree's single skip is the sanctioned non-guest, so it
+    /// must not redden `--sync-locks`. No guest is owned in this fixture, so
+    /// the repaired set is empty and no subprocess is spawned.
+    #[test]
+    fn sync_locks_ignores_a_sanctioned_non_guest() {
+        let temp = TempDir::new();
+        let witness_dir = temp.0.join("crates/slicer-wasm-host/test-guests/witness");
+        fs::create_dir_all(&witness_dir).expect("create witness dir");
+        fs::write(
+            witness_dir.join("Cargo.toml"),
+            "[package]\nname = \"witness\"\nversion = \"0.1.0\"\n\n[dependencies]\nslicer-ir = { path = \"../../../slicer-ir\" }\n",
+        )
+        .expect("write witness-shaped manifest");
+
+        let (guests, skips) = discover_guests(&temp.0);
+        assert!(
+            guests.is_empty(),
+            "a witness-shaped manifest is not a guest: {guests:?}"
+        );
+        assert_eq!(skips.len(), 1, "exactly one sanctioned skip: {skips:?}");
+        assert!(
+            !skips[0].fatal,
+            "witness must stay informational: {skips:?}"
+        );
+        assert_eq!(fatal_skip_error(&skips), None);
+
+        assert_eq!(
+            sync_locks_command(&temp.0),
+            0,
+            "a sanctioned non-guest must not trip --sync-locks"
         );
     }
 
@@ -4212,6 +5000,84 @@ mod tests {
         );
     }
 
+    /// PD-4: the default `build-guests` path shares `check_command_in`'s
+    /// discovery, so a fatal skip reaches `build_command_with` as
+    /// `EXIT_INFRA_ERROR` and aborts before either rebuild closure runs.
+    #[test]
+    fn build_command_refuses_a_fatal_discovery_skip() {
+        let temp = TempDir::new();
+        let guest_dir = temp
+            .0
+            .join("crates/slicer-wasm-host/test-guests/real-guest");
+        fs::create_dir_all(guest_dir.join("src")).expect("create guest dir");
+        fs::write(
+            guest_dir.join("Cargo.toml"),
+            "[package]\nname = \"real-guest\"\nversion = \"0.1.0\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n[dependencies]\nwit-bindgen = \"0.1\"\n",
+        )
+        .expect("write guest manifest");
+        fs::write(guest_dir.join("src/lib.rs"), "").expect("write guest source");
+
+        let broken_dir = temp.0.join("crates/slicer-wasm-host/test-guests/broken");
+        fs::create_dir_all(&broken_dir).expect("create broken dir");
+        fs::write(
+            broken_dir.join("Cargo.toml"),
+            "[package]\nname = \"broken\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("write broken manifest");
+
+        let inv = Invocation::with_parts(
+            VersionProbes::from_probes(
+                || Ok("rustc-stub".to_string()),
+                || Ok("wasm-tools-stub".to_string()),
+            ),
+            Box::new(|| {
+                crate::wit_verify::world_model_from_text(MEMO_WIT, "canonical.wit").map_err(|e| {
+                    crate::wit_verify::VerifyError::Parse {
+                        artifact: "canonical.wit".to_string(),
+                        reason: e.to_string(),
+                    }
+                })
+            }),
+        );
+        let mut out: Vec<u8> = Vec::new();
+        let stale_called = std::cell::Cell::new(false);
+        let all_called = std::cell::Cell::new(false);
+
+        let code = build_command_with(
+            || check_command_in_out(&temp.0, &inv, &mut out),
+            |_stale| {
+                stale_called.set(true);
+                0
+            },
+            || {
+                all_called.set(true);
+                0
+            },
+            false,
+        );
+
+        assert_eq!(
+            code, EXIT_INFRA_ERROR,
+            "a fatal skip on the default rebuild path must abort with exit 3"
+        );
+        assert_eq!(code, 3);
+        assert!(
+            !stale_called.get(),
+            "a fatal skip must not rebuild the stale set"
+        );
+        assert!(
+            !all_called.get(),
+            "a fatal skip must not fall back to a full rebuild"
+        );
+        let text = String::from_utf8(out).expect("utf8 check output");
+        assert!(
+            text.contains(
+                "guest discovery failed for crates/slicer-wasm-host/test-guests/broken/Cargo.toml"
+            ),
+            "the default path's refusal must name the broken manifest: {text}"
+        );
+    }
+
     #[test]
     fn accelerated_post_build_latch_gate_rejects_latched_session() {
         let temp = TempDir::new();
@@ -4379,6 +5245,7 @@ mod tests {
             Ok(&canonical),
             &[spec],
             &[],
+            &[],
             &probes,
             &mut out,
             GuestBuildMode::Accelerated,
@@ -4415,6 +5282,7 @@ mod tests {
             Ok("wasm-tools test".to_string()),
             Ok(&canonical),
             std::slice::from_ref(&spec),
+            &[],
             &[],
             &probes,
             &mut out,
@@ -4712,11 +5580,13 @@ mod tests {
             )
         };
 
-        // Phase 1 — the freshness check parses the canonical set.
+        // Phase 1 — the freshness check parses the canonical set. An empty temp
+        // tree discovers no guests, so this phase now refuses with
+        // EXIT_INFRA_ERROR rather than reporting a vacuous fresh.
         assert_eq!(
             check_command_in(&temp.0, &inv).code,
-            EXIT_FRESH,
-            "an empty temp tree discovers no guests"
+            EXIT_INFRA_ERROR,
+            "zero discovered guests cannot be reported fresh"
         );
         assert_eq!(loads.get(), 1, "the check phase parses canonical once");
 
@@ -4980,6 +5850,7 @@ mod shared_target_tests {
 #[cfg(test)]
 mod lock_divergence_tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     /// Build a synthetic `Cargo.lock` body from (name, version) pairs.
     /// Never read a real lockfile in these tests — the `[[package]]` shape is
@@ -5317,50 +6188,6 @@ edition = \"2021\"
             lock_divergences(&locks).is_empty(),
             "distinct malformed strings are distinct lines: {:?}",
             lock_divergences(&locks)
-        );
-    }
-
-    #[test]
-    fn lock_divergence_is_stale_not_infra_error() {
-        let wit = "package slicer:layer-infill@1.0.0 { interface infill { run: func() -> string; } } package root:component { world root { export slicer:layer-infill/infill@1.0.0; } }";
-        let canonical = crate::wit_verify::world_model_from_text(wit, "canonical.wit")
-            .expect("canonical must parse");
-        let locks = vec![
-            owned("guest-a", &[("serde", "1.0.1")]),
-            owned("guest-b", &[("serde", "1.0.2")]),
-        ];
-        let mut out: Vec<u8> = Vec::new();
-        let outcome = check_command_core(
-            Path::new("."),
-            Ok("wasm-tools 1.0.0".to_string()),
-            Ok(&canonical),
-            &[],
-            &locks,
-            &VersionProbes::probe(),
-            &mut out,
-        );
-        assert_eq!(
-            outcome.code, EXIT_STALE,
-            "divergence is an opinion => EXIT_STALE"
-        );
-        assert_ne!(outcome.code, EXIT_INFRA_ERROR);
-        let text = String::from_utf8(out).expect("utf8");
-        assert!(
-            text.contains("serde"),
-            "must name the diverging crate: {text}"
-        );
-        assert!(
-            text.contains("1.0.1") && text.contains("1.0.2"),
-            "must name every version: {text}"
-        );
-        assert!(
-            text.contains("--sync-locks"),
-            "must name --sync-locks as the remedy: {text}"
-        );
-        assert_eq!(
-            text.lines().filter(|l| l.contains("--sync-locks")).count(),
-            1,
-            "exactly one line per diverging crate: {text}"
         );
     }
 }

@@ -40,26 +40,20 @@ pub fn support_family_selection() {
 
 pub fn support_family_candidates_are_retained() {
     let make = |id: &str, family: &str| {
-        LoadedModuleBuilder::new(
-            id,
-            version(),
-            "Layer::Support",
-            slicer_schema::TIER_LAYER,
-            PathBuf::from(id),
-        )
-        .claims(vec![
-            "support-generator".into(),
-            format!("support-family:{family}"),
-        ])
-        .min_host_version(version())
-        .min_ir_schema(version())
-        .max_ir_schema(SemVer {
-            major: 2,
-            minor: 0,
-            patch: 0,
-        })
-        .layer_parallel_safe(true)
-        .build()
+        LoadedModuleBuilder::new(id, version(), "Layer::Support", PathBuf::from(id))
+            .claims(vec![
+                "support-generator".into(),
+                format!("support-family:{family}"),
+            ])
+            .min_host_version(version())
+            .min_ir_schema(version())
+            .max_ir_schema(SemVer {
+                major: 2,
+                minor: 0,
+                patch: 0,
+            })
+            .layer_parallel_safe(true)
+            .build()
     };
     let mut modules = vec![
         make("com.core.traditional-support", "traditional"),
@@ -73,23 +67,17 @@ pub fn support_family_candidates_are_retained() {
 #[test]
 fn live_region_dispatch_retains_paired_family_candidates() {
     let make = |id: &str, claims: &[&str]| {
-        LoadedModuleBuilder::new(
-            id,
-            version(),
-            "Layer::Support",
-            slicer_schema::TIER_LAYER,
-            PathBuf::from(id),
-        )
-        .claims(claims.iter().map(|claim| (*claim).to_string()).collect())
-        .min_host_version(version())
-        .min_ir_schema(version())
-        .max_ir_schema(SemVer {
-            major: 2,
-            minor: 0,
-            patch: 0,
-        })
-        .layer_parallel_safe(true)
-        .build()
+        LoadedModuleBuilder::new(id, version(), "Layer::Support", PathBuf::from(id))
+            .claims(claims.iter().map(|claim| (*claim).to_string()).collect())
+            .min_host_version(version())
+            .min_ir_schema(version())
+            .max_ir_schema(SemVer {
+                major: 2,
+                minor: 0,
+                patch: 0,
+            })
+            .layer_parallel_safe(true)
+            .build()
     };
     let planner = make(
         "com.core.tree-support-planner",
@@ -219,23 +207,17 @@ fn live_region_dispatch_retains_paired_family_candidates() {
 
 pub fn support_family_selection_two_planners_coexist() {
     let make = |id: &str, claims: &[&str]| {
-        LoadedModuleBuilder::new(
-            id,
-            version(),
-            "Layer::Support",
-            slicer_schema::TIER_LAYER,
-            PathBuf::from(id),
-        )
-        .claims(claims.iter().map(|claim| (*claim).to_string()).collect())
-        .min_host_version(version())
-        .min_ir_schema(version())
-        .max_ir_schema(SemVer {
-            major: 2,
-            minor: 0,
-            patch: 0,
-        })
-        .layer_parallel_safe(true)
-        .build()
+        LoadedModuleBuilder::new(id, version(), "Layer::Support", PathBuf::from(id))
+            .claims(claims.iter().map(|claim| (*claim).to_string()).collect())
+            .min_host_version(version())
+            .min_ir_schema(version())
+            .max_ir_schema(SemVer {
+                major: 2,
+                minor: 0,
+                patch: 0,
+            })
+            .layer_parallel_safe(true)
+            .build()
     };
     let traditional_planner = make(
         "com.core.traditional-support-planner",

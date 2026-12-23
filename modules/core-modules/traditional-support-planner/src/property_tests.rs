@@ -86,6 +86,7 @@ use proptest::prelude::*;
 use proptest::strategy::{BoxedStrategy, ValueTree};
 use proptest::test_runner::{TestCaseError, TestCaseResult, TestRunner};
 
+use slicer_core::flow::line_width_to_spacing;
 use slicer_sdk::prelude::{
     host, ClipOperation, ExPolygon, PaintValue, Point2, Polygon, SupportAnalysisGeometryEntry,
     SupportAnalysisView, SupportFamilyAssignment,
@@ -97,8 +98,8 @@ use slicer_sdk::test_support::property_testing::oracles::{
 use slicer_sdk::test_support::property_testing::{CaseGuard, PropertyRun};
 
 use super::agg_raster::{
-    dilate_trimming_region, fill_grid_holes, rasterize_polygons, seed_fill_block, GridParams,
-    SupportGrid,
+    dilate_trimming_region, fill_grid_holes, max_in_cell_offset, rasterize_polygons,
+    seed_fill_block, GridParams, SupportGrid,
 };
 use super::{RasterizerMode, SupportPlanner};
 
@@ -1538,41 +1539,42 @@ const GRID_MIN_W: usize = 18;
 const GRID_MIN_H: usize = 6;
 
 /// A `SupportGrid::new` configuration with its hand-derived frame. With
-/// `res = spacing` in units, canonical `oversampling = res / (width + 1)`
-/// (clamped to 1..=8) and `pixel = max(width + 1, spacing / oversampling)`.
-/// Every combo has `res = oversampling * pixel`, so the grid origin (aligned
-/// to `res` minus one pixel) is a multiple of `pixel`, and every macro block
-/// spans exactly one `res`-aligned square.
+/// `res = base_spacing + flow_spacing` in units, canonical
+/// `oversampling = res / (flow_spacing + 1)` (clamped to 1..=8) and
+/// `pixel = max(flow_spacing + 1, res / oversampling)`. Every combo has
+/// `res = oversampling * pixel`, so the grid origin (aligned to `res` minus
+/// one pixel) is a multiple of `pixel`, and every macro block spans exactly
+/// one `res`-aligned square.
 #[derive(Debug, Clone, Copy)]
 struct Combo {
-    spacing_mm: f32,
-    width_mm: f32,
+    base_spacing_mm: f32,
+    flow_spacing_mm: f32,
     pixel: i64,
     os: usize,
     res: i64,
 }
 
 const COMBOS: [Combo; 3] = [
-    // 20000 / 4001 = 4; max(4001, 5000) = 5000.
+    // (1.6 + 0.4) = 2.0 mm: 20000 / 4001 = 4; max(4001, 5000) = 5000.
     Combo {
-        spacing_mm: 2.0,
-        width_mm: 0.4,
+        base_spacing_mm: 1.6,
+        flow_spacing_mm: 0.4,
         pixel: 5_000,
         os: 4,
         res: 20_000,
     },
-    // 10000 / 2001 = 4; max(2001, 2500) = 2500.
+    // (0.8 + 0.2) = 1.0 mm: 10000 / 2001 = 4; max(2001, 2500) = 2500.
     Combo {
-        spacing_mm: 1.0,
-        width_mm: 0.2,
+        base_spacing_mm: 0.8,
+        flow_spacing_mm: 0.2,
         pixel: 2_500,
         os: 4,
         res: 10_000,
     },
-    // 10000 / 4001 = 2; max(4001, 5000) = 5000.
+    // (0.6 + 0.4) = 1.0 mm: 10000 / 4001 = 2; max(4001, 5000) = 5000.
     Combo {
-        spacing_mm: 1.0,
-        width_mm: 0.4,
+        base_spacing_mm: 0.6,
+        flow_spacing_mm: 0.4,
         pixel: 5_000,
         os: 2,
         res: 10_000,
@@ -1687,7 +1689,14 @@ impl SceneCase {
         let c = self.combo();
         let support: Vec<ExPolygon> = self.support.iter().map(Shape::expoly).collect();
         let trim: Vec<ExPolygon> = self.trim.iter().map(Shape::expoly).collect();
-        SupportGrid::new(&support, &trim, c.spacing_mm, c.width_mm)
+        let grid = SupportGrid::new(&support, &trim, c.base_spacing_mm, c.flow_spacing_mm);
+        let expected = GridParams::from_polygons(
+            &support,
+            c.base_spacing_mm + c.flow_spacing_mm,
+            c.flow_spacing_mm,
+        );
+        assert_eq!(grid.params(), &expected, "base-plus-flow/flow derivation");
+        grid
     }
 }
 
@@ -2403,7 +2412,13 @@ fn check_grid_case(case: &GridCase, l: &GridLimits) -> Result<GridStats, CheckFa
         (GridMode::Islands, GridBody::Islands(ic)) => {
             validate_islands(ic, l)?;
             let sg = SupportGrid::for_test(ic.params(), ic.buffer(), ic.trimming());
-            let all = sg.extract_islands(ic.offset, ic.fill_holes);
+            // `validate_islands` (just above) rejects any generated offset
+            // outside the strict in-cell bound, so the `Err` arm is
+            // unreachable here; packet 08 (MX-020) turned the old assert into
+            // a typed error.
+            let all = sg
+                .extract_islands(ic.offset, ic.fill_holes)
+                .expect("validate_islands clamps every generated offset inside the in-cell bound");
             let outside = ic.global_outside();
             stats.islands = check_islands(&ic.specs(), &outside, &all)?;
             let selected = sg.filter_islands_by_samples(all, &ic.samples());
@@ -2798,7 +2813,9 @@ fn grid_witness_observations(l: &GridLimits) -> Result<GridWitnessStats, String>
     if s.seed.proven_seeded != 1 || s.seed.filled == 0 {
         return Err("halo scene did not flood its block".to_owned());
     }
-    let islands = grid.extract_islands(0, true);
+    let islands = grid
+        .extract_islands(0, true)
+        .map_err(|e| format!("halo extraction offset: {e}"))?;
     check_islands(&[halo_spec()], &[], &islands).map_err(|e| format!("halo extraction: {e}"))?;
     let kept = grid.filter_islands_by_samples(islands, &[halo_spec().sample]);
     check_islands(&[halo_spec()], &[], &kept).map_err(|e| format!("halo selection: {e}"))?;
@@ -2825,7 +2842,9 @@ fn grid_witness_observations(l: &GridLimits) -> Result<GridWitnessStats, String>
     let mut none = two_island_case();
     none.no_samples = true;
     let sg = SupportGrid::for_test(none.params(), none.buffer(), Vec::new());
-    let all = sg.extract_islands(0, false);
+    let all = sg
+        .extract_islands(0, false)
+        .map_err(|e| format!("no-samples extraction offset: {e}"))?;
     if all.len() != 2 || !sg.filter_islands_by_samples(all, &[]).is_empty() {
         return Err("no samples must select no island".to_owned());
     }
@@ -2842,7 +2861,15 @@ fn grid_witness_observations(l: &GridLimits) -> Result<GridWitnessStats, String>
         vec![0, 0, 0, 0, 0, 0, 1, 1, 0, 0],
         Vec::new(),
     );
-    if !tiny.extract_islands(0, false).is_empty() || !short.extract_islands(0, true).is_empty() {
+    if !tiny
+        .extract_islands(0, false)
+        .map_err(|e| format!("tiny extraction offset: {e}"))?
+        .is_empty()
+        || !short
+            .extract_islands(0, true)
+            .map_err(|e| format!("short extraction offset: {e}"))?
+            .is_empty()
+    {
         return Err("tiny/short extraction buffers produced islands".to_owned());
     }
     out.empty_extraction += 1;
@@ -3227,6 +3254,7 @@ fn planner(line_width_mm: f32) -> SupportPlanner {
         independent_support_layer_height: false,
         support_object_xy_distance: 0.0,
         line_width_mm,
+        support_flow_spacing_mm: line_width_to_spacing(line_width_mm, 0.2).unwrap_or(line_width_mm),
         support_base_pattern_spacing_mm: 2.0,
         support_area_rasterizer: RasterizerMode::LegacySemantic,
         belt_floor: None,
@@ -4046,7 +4074,9 @@ fn traditional_planner_controls() {
     // Sample selection: adding the unsampled island is a failure.
     let two = two_island_case();
     let sg = SupportGrid::for_test(two.params(), two.buffer(), two.trimming());
-    let all = sg.extract_islands(0, false);
+    let all = sg
+        .extract_islands(0, false)
+        .expect("offset 0 is inside the in-cell bound");
     let outside = two.global_outside();
     check_islands(&two.specs(), &outside, &all).expect("both islands extracted");
     assert_eq!(two.samples(), vec![pt(15, 15)], "the charter sample");
@@ -4075,14 +4105,17 @@ fn traditional_planner_controls() {
     // Trim: the retained (17,15) material of the untrimmed island fails.
     let trim = trim_island_case();
     let sg = SupportGrid::for_test(trim.params(), trim.buffer(), trim.trimming());
-    let trimmed = sg.extract_islands(0, false);
+    let trimmed = sg
+        .extract_islands(0, false)
+        .expect("offset 0 is inside the in-cell bound");
     let spec = trim.specs();
     assert_eq!(spec[0].sample, pt(12, 15));
     assert!(spec[0].outside.contains(&pt(17, 15)));
     assert_eq!(trim.trimming(), vec![rect_poly((15, 10, 20, 20))]);
     check_islands(&spec, &trim.global_outside(), &trimmed).expect("trimmed island");
-    let untrimmed =
-        SupportGrid::for_test(trim.params(), trim.buffer(), Vec::new()).extract_islands(0, false);
+    let untrimmed = SupportGrid::for_test(trim.params(), trim.buffer(), Vec::new())
+        .extract_islands(0, false)
+        .expect("offset 0 is inside the in-cell bound");
     expect_failure(
         check_islands(&spec, &trim.global_outside(), &untrimmed),
         "missing trim",
@@ -4092,7 +4125,9 @@ fn traditional_planner_controls() {
     // Hole exclusion: dropping the extracted hole fails.
     let holed = holed_island_case();
     let sg = SupportGrid::for_test(holed.params(), holed.buffer(), Vec::new());
-    let islands = sg.extract_islands(holed.offset, holed.fill_holes);
+    let islands = sg
+        .extract_islands(holed.offset, holed.fill_holes)
+        .expect("the holed-island witness offset is inside the in-cell bound");
     check_islands(&holed.specs(), &holed.global_outside(), &islands).expect("holed island");
     let mut no_hole = islands.clone();
     no_hole[0].holes.clear();
@@ -4106,7 +4141,9 @@ fn traditional_planner_controls() {
     let scene = halo_scene();
     let grid = scene.build();
     check_scene(&scene, &gl, &grid).expect("halo scene");
-    let islands = grid.extract_islands(0, true);
+    let islands = grid
+        .extract_islands(0, true)
+        .expect("offset 0 is inside the in-cell bound");
     check_islands(&[halo_spec()], &[], &islands).expect("block-local halo");
     let polygon_only = vec![scene.support[0].expoly()];
     expect_failure(
@@ -4115,24 +4152,40 @@ fn traditional_planner_controls() {
         |e| matches!(e, CheckFailure::Island(_)),
     );
 
-    // The legal boundary offset is accepted; one more unit hits the guard.
+    // AC-N9 (packet 08, MX-020): the legal boundary offset is accepted; one
+    // more unit is REPORTED as `Err(InCellOffsetError)` instead of panicking.
+    // The `catch_unwind` wrapper is dropped; the module's `catch_unwind` /
+    // `AssertUnwindSafe` import and its `panic_message` helper stay, both
+    // still used by the mask/grid-length-mismatch pin higher in this test.
     let legal = legal_offset_max(10);
     assert_eq!(legal, 4, "largest o with 2o < 10 - 1");
     let sg = SupportGrid::for_test(two.params(), two.buffer(), Vec::new());
-    assert_eq!(sg.extract_islands(legal, false).len(), 2);
-    assert_eq!(sg.extract_islands(-legal, false).len(), 2);
+    assert_eq!(
+        sg.extract_islands(legal, false)
+            .expect("the legal boundary offset is accepted")
+            .len(),
+        2
+    );
+    assert_eq!(
+        sg.extract_islands(-legal, false)
+            .expect("the legal boundary offset is accepted")
+            .len(),
+        2
+    );
     for bad in [legal + 1, -(legal + 1)] {
-        let panicked = catch_unwind(AssertUnwindSafe(|| sg.extract_islands(bad, false)));
-        let message = panic_message(
-            panicked
-                .as_ref()
-                .expect_err("invalid offset must panic")
-                .as_ref(),
+        let err = sg
+            .extract_islands(bad, false)
+            .expect_err("an out-of-cell offset must be reported, not panic");
+        assert_eq!(
+            err.max_offset,
+            max_in_cell_offset(10),
+            "offset {bad}: Err must carry max_offset == max_in_cell_offset(10)"
         );
-        assert!(
-            message.contains("escapes the macro cell"),
-            "offset {bad}: unexpected panic {message}"
+        assert_eq!(
+            err.offset_in_grid, bad,
+            "offset {bad}: Err names the offset"
         );
+        assert_eq!(err.pixel_size, 10, "offset {bad}: Err names the pixel size");
     }
 
     // ── Traditional territory ─────────────────────────────────────────────

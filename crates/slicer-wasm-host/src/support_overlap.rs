@@ -70,22 +70,7 @@ pub(crate) fn clipper_positive_overlap(a: &ExPolygon, b: &ExPolygon) -> bool {
 /// Signed-area magnitude of an `ExPolygon` (contour minus holes), as the
 /// support gate has always measured overlap.
 pub(crate) fn expolygon_area(poly: &ExPolygon) -> f64 {
-    fn ring_area(points: &[Point2]) -> f64 {
-        if points.len() < 3 {
-            return 0.0;
-        }
-        points
-            .iter()
-            .enumerate()
-            .map(|(i, a)| {
-                let b = &points[(i + 1) % points.len()];
-                (a.x as f64) * (b.y as f64) - (b.x as f64) * (a.y as f64)
-            })
-            .sum::<f64>()
-            .abs()
-            * 0.5
-    }
-    ring_area(&poly.contour.points) - poly.holes.iter().map(|h| ring_area(&h.points)).sum::<f64>()
+    slicer_ir::polygon_measure::expolygon_area_units2(poly)
 }
 
 /// Bounds over every point of every ring, degenerate rings included: a
@@ -369,6 +354,10 @@ fn winding_number(p: Point2, poly: &ChunkedPoly) -> i64 {
     }
     winding
 }
+
+#[cfg(test)]
+#[cfg(feature = "property_testing")]
+mod property_tests;
 
 #[cfg(test)]
 mod tests {

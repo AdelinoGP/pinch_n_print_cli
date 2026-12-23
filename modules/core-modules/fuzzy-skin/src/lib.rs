@@ -166,6 +166,11 @@ impl Rng {
 /// - min_dist = fuzzy_skin_point_distance * 3/4
 /// - range = fuzzy_skin_point_distance / 2
 /// - For determinism we use a fixed factor (1.0) for the distance jitter
+/// - Inserted samples take their width on BOTH channels from the segment end
+///   (canonical `fuzzy_extrusion_line`'s `FuzzySkinMode::Displacement` arm emits
+///   `p1.w`), their flag from the segment start, and an interpolated
+///   `flow_factor` (canonical has no per-junction flow factor at this seam);
+///   overhang annotations reset.
 ///
 /// Returns (new_points, new_flags, new_widths) all with matching lengths.
 #[allow(clippy::too_many_arguments)]
@@ -211,7 +216,6 @@ fn apply_fuzzy_skin(
         let p0 = &points[seg_idx];
         let p1 = &points[seg_idx + 1];
         let seg_flag = flag_for_index(feature_flags, seg_idx);
-        let seg_width = width_for_index(&width_profile.widths, seg_idx);
         let next_flag = flag_for_index(feature_flags, seg_idx + 1);
         let next_width = width_for_index(&width_profile.widths, seg_idx + 1);
 
@@ -244,14 +248,14 @@ fn apply_fuzzy_skin(
                         x: base_x + perp_x * displacement,
                         y: base_y + perp_y * displacement,
                         z: base_z,
-                        width: p0.width + (p1.width - p0.width) * t,
+                        width: p1.width,
                         flow_factor: p0.flow_factor + (p1.flow_factor - p0.flow_factor) * t,
                         overhang_quartile: None,
                         dist_to_top_mm: 0.0,
                         overhang_distance_mm: None,
                     });
                     out_flags.push(seg_flag.clone());
-                    out_widths.push(seg_width);
+                    out_widths.push(next_width);
                     emitted_sample = true;
 
                     dist += min_dist + rng.next_f32().abs() * range;
@@ -268,14 +272,14 @@ fn apply_fuzzy_skin(
                         x: base_x + perp_x * displacement,
                         y: base_y + perp_y * displacement,
                         z: base_z,
-                        width: p0.width + (p1.width - p0.width) * t,
+                        width: p1.width,
                         flow_factor: p0.flow_factor + (p1.flow_factor - p0.flow_factor) * t,
                         overhang_quartile: None,
                         dist_to_top_mm: 0.0,
                         overhang_distance_mm: None,
                     });
                     out_flags.push(seg_flag.clone());
-                    out_widths.push(seg_width);
+                    out_widths.push(next_width);
                 }
             }
         }

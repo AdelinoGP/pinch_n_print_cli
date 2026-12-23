@@ -191,148 +191,15 @@ impl From<voronoi_graph::MmuGraphError> for PaintSegmentationError {
     }
 }
 
-/// Multiplier used to stride synthesized painted-chain `region_id`s above any
-/// base region_id observed in production. Base region_ids are typically 0..a
-/// few-hundred; striding by 1_000_000 keeps all painted-chain synthesized ids
-/// well above that floor while leaving room for the per-variant hash.
-///
-/// Wired into `paint_variant_region_id`. See Fix 1 in
-/// `docs/spec_packets/_OLD/95_paint-segmentation-orca-port.md`
-/// (Step 19 dispatch wiring).
-pub const PAINT_VARIANT_REGION_ID_STRIDE: u64 = 1_000_000;
+// Region-id namespace items are owned by `slicer_ir::region_id` (packet 10);
+// re-exported here so every `paint_segmentation::` path keeps resolving.
+pub use slicer_ir::{
+    paint_variant_region_id, try_paint_variant_region_id, PaintedRegionIdOutOfRange,
+    PAINT_VARIANT_REGION_ID_STRIDE,
+};
 
 /// Default nozzle diameter used when a width config carries the auto sentinel.
 const DEFAULT_NOZZLE_DIAMETER_MM: f32 = 0.4;
-
-/// Deterministic content hash of a single `(semantic, value)` chain
-/// entry, used to synthesize a deterministic `region_id` per painted variant chain in
-/// `execute_paint_segmentation`.
-///
-/// The scheme is deliberately simple and stable (no `DefaultHasher` — its seed
-/// is per-process random). For `Material/ToolIndex(N)` it returns `N + 1` so
-/// the four-color cube fixture lands on tidy 1..=4 hashes (multiplied by the
-/// stride to keep them comfortably above base-region floor). For other
-/// variants it XOR-folds the semantic-name bytes with a value-discriminant
-/// prime and the value payload bits. `paint_variant_region_id` bounds the
-/// result to the stride payload so painted ids cannot enter the modifier
-/// namespace.
-fn paint_variant_hash(chain_key: &[(String, slicer_ir::PaintValue)]) -> u64 {
-    // BASE chain (no variants) hashes to 0 by definition.
-    if chain_key.is_empty() {
-        return 0;
-    }
-
-    // Per Option B′: cube_4color paints exactly one `Material/ToolIndex` entry
-    // per chain. Fast-path the common case so it's trivially auditable: the
-    // synthesized region_id is `base * STRIDE + (N + 1)` where N is the tool
-    // index. Other variants fall through to the deterministic XOR-fold.
-    if chain_key.len() == 1 {
-        let (sem_name, value) = &chain_key[0];
-        if sem_name == "material" {
-            if let slicer_ir::PaintValue::ToolIndex(n) = value {
-                return (*n as u64) + 1;
-            }
-        }
-    }
-
-    // Deterministic XOR-fold for arbitrary chains. Primes per discriminant
-    // keep distinct value variants from collapsing onto each other.
-    let mut h: u64 = 0xCBF2_9CE4_8422_2325; // FNV-64 offset basis
-    for (sem_name, value) in chain_key {
-        for chunk in sem_name.as_bytes().chunks(8) {
-            let mut buf = [0u8; 8];
-            buf[..chunk.len()].copy_from_slice(chunk);
-            h ^= u64::from_le_bytes(buf);
-            h = h.wrapping_mul(0x100_0000_01B3); // FNV-64 prime
-        }
-        let (disc_prime, payload): (u64, u64) = match value {
-            slicer_ir::PaintValue::Flag(b) => (0x9E37_79B9_7F4A_7C15, *b as u64),
-            slicer_ir::PaintValue::Scalar(f) => (0xBF58_476D_1CE4_E5B9, (*f).to_bits() as u64),
-            slicer_ir::PaintValue::ToolIndex(n) => (0x94D0_49BB_1331_11EB, *n as u64),
-            slicer_ir::PaintValue::Custom(s) => {
-                let mut fold: u64 = 0;
-                for chunk in s.as_bytes().chunks(8) {
-                    let mut buf = [0u8; 8];
-                    buf[..chunk.len()].copy_from_slice(chunk);
-                    fold ^= u64::from_le_bytes(buf);
-                    fold = fold.wrapping_mul(0x100_0000_01B3);
-                }
-                (0x0A0B_0C0D_0E0F_0101, fold)
-            }
-        };
-        h = h
-            .wrapping_add(disc_prime)
-            .wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        h ^= payload;
-    }
-    // Ensure non-zero (0 is reserved for BASE).
-    if h == 0 {
-        1
-    } else {
-        h
-    }
-}
-
-/// Compute the synthesized `region_id` for a painted variant chain rooted at
-/// `base_region_id`. For the BASE chain (`chain_key.is_empty()`) returns
-/// `base_region_id` unchanged so D14 modifier-volume annotation routing and
-/// downstream consumers that key off the source region's id keep working.
-pub fn paint_variant_region_id(
-    base_region_id: u64,
-    chain_key: &[(String, slicer_ir::PaintValue)],
-) -> u64 {
-    try_paint_variant_region_id(base_region_id, chain_key)
-        .expect("painted variant region id exceeds the non-modifier namespace")
-}
-
-/// The synthesized painted id would leave the non-modifier namespace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PaintedRegionIdOutOfRange {
-    /// Base region id the chain was minted from.
-    pub base_region_id: u64,
-}
-
-impl std::fmt::Display for PaintedRegionIdOutOfRange {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "painted variant region id from base {} exceeds the non-modifier namespace",
-            self.base_region_id
-        )
-    }
-}
-
-impl std::error::Error for PaintedRegionIdOutOfRange {}
-
-/// Checked form of [`paint_variant_region_id`].
-///
-/// Paths that mint from input IR use this form. The panicking wrapper remains
-/// for call sites where a preceding guard proves the base fits (the
-/// region-mapping modifier guard) and for tests that pin historical values.
-pub fn try_paint_variant_region_id(
-    base_region_id: u64,
-    chain_key: &[(String, slicer_ir::PaintValue)],
-) -> Result<u64, PaintedRegionIdOutOfRange> {
-    if chain_key.is_empty() {
-        return Ok(base_region_id);
-    }
-    // Keep the historical values for the common material fast path (for
-    // example, ToolIndex(1) remains payload 2) while bounding arbitrary hash
-    // values below the paint stride. The payload is deliberately finite, so
-    // distinct chains *can* share an id: `ToolIndex(0)` and `ToolIndex(999_999)`
-    // both yield payload 1. The two callers handle that differently and neither
-    // gives hash injectivity. `RegionMapping` keys entries by the full chain, so
-    // both chains coexist as distinct `RegionKey`s. `execute_paint_segmentation`
-    // is the caller that rejects a same-object collision, through
-    // `register_paint_variant_region_id`. Do not restate this as a region-map
-    // rejection; `prepass_regionmap_rejection_controls` pins both behaviours.
-    let hash = ((paint_variant_hash(chain_key) - 1) % (PAINT_VARIANT_REGION_ID_STRIDE - 1)) + 1;
-    base_region_id
-        .checked_mul(PAINT_VARIANT_REGION_ID_STRIDE)
-        .and_then(|payload| payload.checked_add(hash))
-        .filter(|id| *id < (1u64 << 63) && *id != u64::MAX)
-        .ok_or(PaintedRegionIdOutOfRange { base_region_id })
-}
 
 /// Reject a synthesized painted id that is already owned by another chain for
 /// the same object. The bounded hash has a finite payload by design; detecting
@@ -458,90 +325,6 @@ fn mesh_has_any_paint(mesh: &slicer_ir::MeshIR) -> bool {
     false
 }
 
-/// Phase 2–4f pipeline for one layer: build contours, build EdgeGrid, collect
-/// painted lines, colorize, build MMU graph, prune, extract segments.
-///
-/// Returns `Vec<(poly_idx, Option<PaintValue>)>` — one entry per ColoredSegment —
-/// ready for conversion to ExPolygons.
-///
-/// Retained for reference; superseded by the B-4 cell-decomposition path in
-/// `execute_paint_segmentation` (which calls `cells_to_expolygons_by_color` directly).
-#[cfg(feature = "host-algos")]
-#[allow(dead_code)]
-fn run_kernel_for_layer(
-    layer_slice: &slicer_ir::SliceIR,
-    mesh: &slicer_ir::MeshIR,
-    num_color_states: usize,
-) -> Result<Vec<extract_segments::ColoredSegment>, PaintSegmentationError> {
-    use colorize::Contour;
-    use triangle_intersect::Line;
-
-    // Build per-region contours from polygons.
-    let mut contours: Vec<Contour> = Vec::new();
-    for region in &layer_slice.regions {
-        for exp in &region.polygons {
-            let pts = &exp.contour.points;
-            if pts.len() < 2 {
-                continue;
-            }
-            let edges: Vec<Line> = pts
-                .windows(2)
-                .map(|w| Line {
-                    start: w[0],
-                    end: w[1],
-                })
-                .chain(std::iter::once(Line {
-                    start: *pts.last().unwrap(),
-                    end: pts[0],
-                }))
-                .collect();
-            if !edges.is_empty() {
-                contours.push(Contour { edges });
-            }
-        }
-    }
-
-    if contours.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    // Phase 3 — collect painted lines.
-    let painted_lines =
-        painted_line_collection::collect_painted_lines(layer_slice, mesh, &contours);
-    if painted_lines.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    // Phase 4a — post-process.
-    let filtered = colorize::post_process_painted_lines(&contours, painted_lines);
-
-    // Phase 4b — colorize contours.
-    let colored_per_contour = colorize::colorize_contours(&contours, &filtered);
-
-    // Flatten to one Vec<ColoredLine>.
-    let colored_lines: Vec<colorize::ColoredLine> =
-        colored_per_contour.iter().flatten().cloned().collect();
-
-    if colored_lines.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    // Phase 4c — build MMU graph.
-    let mut graph = voronoi_graph::MMU_Graph::from_colored_lines(&colored_lines)?;
-
-    // Phase 4d/4e — prune.
-    // remove_multiple_edges_in_vertices expects &[Vec<ColoredLine>] (colored_per_contour).
-    if std::env::var("PNP_PAINTSEG_NOPRUNE").is_err() {
-        voronoi_prune::remove_multiple_edges_in_vertices(&mut graph, &colored_per_contour);
-        voronoi_prune::remove_nodes_with_one_arc(&mut graph);
-    }
-
-    // Phase 4f — extract segments.
-    let segments = extract_segments::extract_colored_segments(&graph, num_color_states);
-
-    Ok(segments)
-}
-
 /// Convert colored segments for one layer into ExPolygons keyed by paint value.
 ///
 /// Emits exactly ONE `ExPolygon` per walk under the walk's SEED colour.
@@ -576,22 +359,6 @@ fn segments_to_expolygons_by_color(
         walk_seed_color
             .entry(seg.poly_idx)
             .or_insert_with(|| seg.color.clone());
-    }
-
-    // Signed area (shoelace) over an open point ring (first != last assumed).
-    // Positive = counter-clockwise in this coordinate system.
-    fn signed_area(pts: &[slicer_ir::Point2]) -> f64 {
-        let n = pts.len();
-        if n < 3 {
-            return 0.0;
-        }
-        let mut a = 0.0_f64;
-        for i in 0..n {
-            let p = pts[i];
-            let q = pts[(i + 1) % n];
-            a += (p.x as f64) * (q.y as f64) - (q.x as f64) * (p.y as f64);
-        }
-        a * 0.5
     }
 
     // Collapse consecutive near-duplicate and collinear vertices on an OPEN ring.
@@ -662,7 +429,7 @@ fn segments_to_expolygons_by_color(
         // so every emitted region carries positive area. Drop near-zero slivers
         // (degenerate walks closed only by the synthetic repair chord) — they
         // contribute no area and only seed cross-colour bleed.
-        let area = signed_area(&pts);
+        let area = slicer_ir::polygon_measure::signed_area_units2(&pts) * 0.5;
         if area.abs() < 1.0e6 {
             continue;
         }
@@ -683,43 +450,6 @@ fn segments_to_expolygons_by_color(
     }
 
     result
-}
-
-/// Legacy single-color variant: returns all painted polygons as one flat Vec.
-/// Used only by the `#[cfg(not(feature = "host-algos"))]` stub path.
-#[allow(dead_code)]
-fn segments_to_expolygons(
-    segments: &[extract_segments::ColoredSegment],
-) -> Vec<slicer_ir::ExPolygon> {
-    use slicer_ir::{ExPolygon, Point2, Polygon};
-    use std::collections::BTreeMap;
-
-    if segments.is_empty() {
-        return Vec::new();
-    }
-
-    // Group by poly_idx.
-    let mut by_poly: BTreeMap<usize, Vec<Point2>> = BTreeMap::new();
-    for seg in segments {
-        let pts = by_poly.entry(seg.poly_idx).or_default();
-        pts.push(seg.line.start);
-    }
-    // Close each polygon.
-    for (poly_idx, pts) in &mut by_poly {
-        let _ = poly_idx; // suppress unused warning
-        if let Some(&first) = pts.first() {
-            pts.push(first);
-        }
-    }
-
-    by_poly
-        .into_values()
-        .filter(|pts| pts.len() >= 3)
-        .map(|points| ExPolygon {
-            contour: Polygon { points },
-            holes: Vec::new(),
-        })
-        .collect()
 }
 
 /// Ordered semantic axis names for every pre-paint parent, keyed by
@@ -858,7 +588,7 @@ fn partition_painted_regions(
     for object in &mut region_split_mesh.objects {
         if let Some(paint) = &mut object.paint_data {
             paint.layers.retain(|layer| {
-                let name = compose_variants::semantic_name(&layer.semantic);
+                let name = layer.semantic.key().to_owned();
                 let declared = declared_by_object
                     .get(&object.id)
                     .is_some_and(|names| names.contains(&name));
@@ -938,9 +668,10 @@ fn partition_painted_regions(
                 // deterministic per-semantic discovery order.
                 let mut ordered: Vec<usize> = Vec::new();
                 for name in &axis_order {
-                    if let Some(index) = semantic_runs.iter().position(|(semantic, _)| {
-                        compose_variants::semantic_name(semantic) == *name
-                    }) {
+                    if let Some(index) = semantic_runs
+                        .iter()
+                        .position(|(semantic, _)| semantic.key() == name.as_str())
+                    {
                         if !ordered.contains(&index) {
                             ordered.push(index);
                         }
@@ -953,7 +684,7 @@ fn partition_painted_regions(
                 }
                 for index in ordered {
                     let (semantic, output) = &semantic_runs[index];
-                    let name = compose_variants::semantic_name(semantic);
+                    let name = semantic.key();
                     let mut by_value: std::collections::BTreeMap<_, Vec<_>> =
                         std::collections::BTreeMap::new();
                     for region in &output[i].regions {
@@ -1198,13 +929,7 @@ fn partition_painted_regions(
         // carries modifier-volume annotations (D14 invariant).
         {
             // Helper: produce a chain key `[(semantic_name, value)]` for one color.
-            let sem_name: String = match &single_semantic {
-                slicer_ir::PaintSemantic::Material => "material".to_owned(),
-                slicer_ir::PaintSemantic::FuzzySkin => "fuzzy_skin".to_owned(),
-                slicer_ir::PaintSemantic::SupportEnforcer => "support_enforcer".to_owned(),
-                slicer_ir::PaintSemantic::SupportBlocker => "support_blocker".to_owned(),
-                slicer_ir::PaintSemantic::Custom(name) => name.clone(),
-            };
+            let sem_name: String = single_semantic.key().to_owned();
 
             let mut new_regions: Vec<slicer_ir::SlicedRegion> = Vec::new();
 
@@ -1622,15 +1347,7 @@ fn partition_painted_regions(
             ),
         > = BTreeMap::new();
 
-        let sem_name = |s: &slicer_ir::PaintSemantic| -> String {
-            match s {
-                slicer_ir::PaintSemantic::Material => "material".to_owned(),
-                slicer_ir::PaintSemantic::FuzzySkin => "fuzzy_skin".to_owned(),
-                slicer_ir::PaintSemantic::SupportEnforcer => "support_enforcer".to_owned(),
-                slicer_ir::PaintSemantic::SupportBlocker => "support_blocker".to_owned(),
-                slicer_ir::PaintSemantic::Custom(name) => name.clone(),
-            }
-        };
+        let sem_name = |s: &slicer_ir::PaintSemantic| -> String { s.key().to_owned() };
 
         // The Phase 6 slab projection runs in WORLD space (it is intersected with
         // the world-space layer contours and sliced against world `layer_zs`), so
@@ -2094,9 +1811,16 @@ struct Phase5BaseFootprint {
 }
 
 /// Recover the owning base region id from a painted variant region id.
+///
+/// A namespace-marked id is not invertible through the paint path, so it keys
+/// its own bucket (`unwrap_or(region_id)`) instead of dividing into an
+/// unrelated number. The modifier arm is unreachable at this stage —
+/// `slicer-runtime::region_partition` splits modifiers after this prepass
+/// commits — but the boundary still fixes the value per the packet's
+/// non-negotiables.
 #[cfg(feature = "host-algos")]
 fn phase5_base_id(region_id: u64) -> u64 {
-    region_id / PAINT_VARIANT_REGION_ID_STRIDE
+    slicer_ir::paint_variant_base_region_id(region_id).unwrap_or(region_id)
 }
 
 /// Read Phase 5 config from `region_map`, guard on `!interlocking_beam`, build
@@ -2348,12 +2072,12 @@ fn run_phase5_width_limit(
 // Per-variant-chain shell-config resolution (packet 207)
 // ---------------------------------------------------------------------------
 //
-// Placeholder-behaviour stubs (Step 1 / TDD RED). These reproduce today's
-// behaviour so the crate compiles while the six unit ACs fail on an assertion.
-// Step 2 replaces the bodies with the real per-`variant_chain` resolution.
+// Per-`variant_chain` shell-config resolution reached from
+// `partition_painted_regions` (the path `execute_paint_segmentation` delegates
+// to). `resolve_shell_params` owns the lookup ladder; both lookup tiers in
+// `region_key_for_chain` go through it.
 
 /// Resolved shell parameters for one painted variant chain.
-#[allow(dead_code)]
 struct ShellParams {
     top: usize,
     bottom: usize,
@@ -2365,7 +2089,6 @@ struct ShellParams {
 /// equals `chain_key`. `entries` is a `HashMap`, so the selection is an
 /// explicit `min_by_key` on `(global_layer_index, region_id)` — never a
 /// first-iteration pick (which would be non-deterministic).
-#[allow(dead_code)]
 fn region_key_for_chain(
     region_map: &slicer_ir::RegionMapIR,
     object_id: &str,
@@ -2386,7 +2109,6 @@ fn region_key_for_chain(
 /// `FloatOrPercent` are already absolute. `Bool`/`Int`/`String`/`List` and a
 /// missing key yield `None` (canonical `get_abs_value` deliberately does not
 /// coerce `Int`). Result is cast to `f32` at the boundary.
-#[allow(dead_code)]
 fn ext_abs_mm(cfg: &slicer_ir::ResolvedConfig, key: &str, base: f32) -> Option<f32> {
     let base = base as f64;
     // Per-filament envelope (canonical `coFloats` wire): `ConfigView::get_abs_value`
@@ -2420,7 +2142,6 @@ fn ext_abs_mm(cfg: &slicer_ir::ResolvedConfig, key: &str, base: f32) -> Option<f
 }
 
 /// Derive shell parameters from a single `ResolvedConfig`.
-#[allow(dead_code)]
 fn shell_params_from_config(cfg: &slicer_ir::ResolvedConfig) -> ShellParams {
     // Nozzle diameter: read from the extension bucket, falling back to the
     // file-local machine default when absent or non-positive (preserving
@@ -2468,7 +2189,6 @@ fn shell_params_from_config(cfg: &slicer_ir::ResolvedConfig) -> ShellParams {
 /// chain's interned config → the object's BASE chain (`&[]`) → the terminal
 /// `ResolvedConfig::default()` (top=3, bottom=3, width=1.125*0.4=0.45,
 /// layer_height=0.2). Both lookup tiers go through `region_key_for_chain`.
-#[allow(dead_code)]
 fn resolve_shell_params(
     region_map: &slicer_ir::RegionMapIR,
     object_id: &str,
@@ -3449,6 +3169,20 @@ mod driver_v2_tests {
             working, working_snapshot,
             "beam=true must leave working unmodified"
         );
+    }
+
+    /// Step 7 negative case (red first): today `phase5_base_id` is a bare
+    /// division by `PAINT_VARIANT_REGION_ID_STRIDE`, which maps a minted
+    /// modifier id to an unrelated number; after the change a namespace-marked
+    /// id keys its own bucket and is returned unchanged. The modifier id is
+    /// minted through `slicer_ir::modifier_sub_region_id` so the fixture cannot
+    /// drift from the encoder.
+    #[test]
+    #[cfg(feature = "host-algos")]
+    fn phase5_base_id_leaves_a_modifier_id_alone() {
+        let parent = 11_000_003u64;
+        let child_id = slicer_ir::modifier_sub_region_id(parent, "model", &[]);
+        assert_eq!(super::phase5_base_id(child_id), child_id);
     }
 
     /// Ticket 150: Phase 5 must return the eroded interior to BASE instead of

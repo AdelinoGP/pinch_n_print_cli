@@ -36,6 +36,7 @@ fn baseline_config() -> ConfigViewBuilder {
         .float("sparse_infill_density", 20.0)
         .float("infill_direction", 45.0)
         .float("line_width", 0.45)
+        .float("nozzle_diameter", 0.4)
         .float("bridge_line_width", 0.0)
         .float("initial_layer_line_width", 0.0)
         .float("top_surface_line_width", 0.0)

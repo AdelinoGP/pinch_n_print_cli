@@ -161,6 +161,7 @@ fn historical_invocation_config() -> Arc<ConfigView> {
     for (key, value) in [
         ("sparse_infill_density", 20.0),
         ("line_width", 0.8),
+        ("nozzle_diameter", 0.4),
         ("resolution", 0.01),
         ("bridge_line_width", 0.0),
         ("initial_layer_line_width", 0.0),
@@ -1798,6 +1799,7 @@ fn historical_width_witness() {
             top_fill_holder: "com.test.other".into(),
             bottom_fill_holder: "com.test.other".into(),
             bridge_fill_holder: "com.test.other".into(),
+            extensions: BTreeMap::from([("nozzle_diameter".into(), ConfigValue::Float(0.4))]),
             ..ResolvedConfig::default()
         };
         insert(

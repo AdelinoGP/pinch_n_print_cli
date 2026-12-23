@@ -582,3 +582,104 @@ fn reduce_fan_idle_at_min() {
         "reduce idle must sit at fan_min 20% (S51): {l5:?}"
     );
 }
+
+/// AC-7 (MX-009): two overhang runs on one layer reuse a single cached event
+/// speed, and the layer's annotation stream is exactly the duty, bump,
+/// restore, bump, restore pair plus the trailing end-of-print M107.
+#[test]
+fn two_overhang_runs_on_one_layer_reuse_the_cached_event_speed() {
+    let layers = vec![layer_view(
+        0,
+        &[
+            ExtrusionRole::BridgeInfill,
+            ExtrusionRole::OuterWall,
+            ExtrusionRole::BridgeInfill,
+            ExtrusionRole::OuterWall,
+        ],
+    )];
+    let output = run(
+        &[
+            ("fan_max_speed", ConfigValue::Percent(50.0)),
+            ("enable_overhang_bridge_fan", ConfigValue::Bool(true)),
+            ("overhang_fan_speed", ConfigValue::Int(100)),
+            ("close_fan_the_first_x_layers", ConfigValue::Int(0)),
+        ],
+        &layers,
+    );
+
+    let l0 = raws_for_layer(&output, 0);
+    assert_eq!(
+        l0,
+        vec![
+            "M106 S127".to_string(),
+            "M106 S255".to_string(),
+            "M106 S127".to_string(),
+            "M106 S255".to_string(),
+            "M106 S127".to_string(),
+            "M107".to_string(),
+        ],
+        "duty, bump, restore, bump, restore, trailing M107: {l0:?}"
+    );
+
+    // Bumps anchored at after_entity_index 0 and 1; restores at 0 and 2.
+    let bump_anchors: Vec<u32> = output
+        .annotations()
+        .iter()
+        .filter(|(l, a)| {
+            *l == 0 && matches!(&a.kind, LayerAnnotationKind::Raw(s) if s == "M106 S255")
+        })
+        .map(|(_, a)| a.after_entity_index)
+        .collect();
+    assert_eq!(bump_anchors, vec![0, 1], "bump anchors: {bump_anchors:?}");
+
+    let restore_anchors: Vec<u32> = output
+        .annotations()
+        .iter()
+        .filter(|(l, a)| {
+            *l == 0
+                && a.after_entity_index != u32::MAX
+                && matches!(&a.kind, LayerAnnotationKind::Raw(s) if s == "M106 S127")
+        })
+        .map(|(_, a)| a.after_entity_index)
+        .collect();
+    // The first S127 is the layer duty (push_fan_speed); the restores follow.
+    assert_eq!(
+        restore_anchors,
+        vec![0, 0, 2],
+        "duty + restore anchors: {restore_anchors:?}"
+    );
+}
+
+/// AC-N1: a zero base speed still restores through the raw command
+/// (`M106 S0`), not through `push_fan_speed`'s `M107` mapping.
+#[test]
+fn zero_base_speed_restore_stays_a_raw_m106_s0() {
+    let layers = vec![layer_view(
+        0,
+        &[ExtrusionRole::BridgeInfill, ExtrusionRole::OuterWall],
+    )];
+    let output = run(
+        &[
+            ("fan_max_speed", ConfigValue::Percent(100.0)),
+            ("close_fan_the_first_x_layers", ConfigValue::Int(0)),
+            ("enable_overhang_bridge_fan", ConfigValue::Bool(true)),
+            ("overhang_fan_speed", ConfigValue::Int(100)),
+            ("reduce_fan_stop_start_freq", ConfigValue::Bool(false)),
+            ("slow_down_layer_time", ConfigValue::Float(0.0)),
+            ("fan_cooling_layer_time", ConfigValue::Float(0.0)),
+        ],
+        &layers,
+    );
+
+    let l0 = raws_for_layer(&output, 0);
+    assert_eq!(
+        l0,
+        vec![
+            "M107".to_string(),
+            "M106 S255".to_string(),
+            "M106 S0".to_string(),
+            "M107".to_string(),
+        ],
+        "duty M107 (zero base), bump, raw restore M106 S0, trailing M107: {l0:?}"
+    );
+}

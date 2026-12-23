@@ -19,7 +19,8 @@
 //! would add state that cannot be cross-checked against the recorded evidence.
 //!
 //! Units: IR integer units (`1 unit = 100 nm`). Distances are returned in units
-//! as `f64`; convert with [`crate::polygon::units_to_mm`] when reporting mm.
+//! as `f64`; convert with [`slicer_ir::units_to_mm`] when reporting mm (it
+//! returns `f32`).
 
 use slicer_ir::{ExPolygon, Point2};
 

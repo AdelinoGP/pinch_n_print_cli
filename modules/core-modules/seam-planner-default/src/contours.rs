@@ -228,14 +228,7 @@ fn finish_contour(chain: Vec<Key>) -> Option<Contour> {
 
 /// Shoelace signed area of a closed polygon. Units: mm^2 (positive = CCW).
 fn signed_area(points: &[[f32; 2]]) -> f32 {
-    let n = points.len();
-    let mut acc = 0.0f32;
-    for i in 0..n {
-        let a = points[i];
-        let b = points[(i + 1) % n];
-        acc += a[0] * b[1] - b[0] * a[1];
-    }
-    acc * 0.5
+    slicer_ir::polygon_measure::signed_area_f32(points) * 0.5
 }
 
 /// Per-vertex local CCW turn angle (radians) of a CCW polygon.
@@ -259,11 +252,22 @@ fn compute_local_ccw_angles(points: &[[f32; 2]]) -> Vec<f32> {
 /// Signed distance (mm) from `p` to the nearest contour line of `contours`;
 /// NEGATIVE = inside (even-odd rule over all contours). Points exactly on a
 /// contour return ~0.
-pub(crate) fn signed_distance_to_contours(contours: &[Contour], p: [f32; 2]) -> f32 {
+///
+/// Packet 08 (MX-010): returns `None` when no contour segment was visited —
+/// an empty `contours` slice, or one whose contours all have fewer than two
+/// points (zero geometric edges) — instead of the old `f32::INFINITY`
+/// sentinel, which escaped into
+/// `overhang`/`unsupported_dist`/`embedded_distance` arithmetic at the call
+/// sites. `None` means "no contour segment exists", NOT "zero distance"; each
+/// caller states what that means for its own scoring.
+pub(crate) fn signed_distance_to_contours(contours: &[Contour], p: [f32; 2]) -> Option<f32> {
     let mut min_dist = f32::INFINITY; // mm
     let mut crossings = 0usize;
     for contour in contours {
         let n = contour.points.len();
+        if n < 2 {
+            continue;
+        }
         for i in 0..n {
             let a = contour.points[i];
             let b = contour.points[(i + 1) % n];
@@ -278,13 +282,13 @@ pub(crate) fn signed_distance_to_contours(contours: &[Contour], p: [f32; 2]) -> 
         }
     }
     if min_dist == f32::INFINITY {
-        return f32::INFINITY;
+        return None;
     }
-    if crossings % 2 == 1 {
+    Some(if crossings % 2 == 1 {
         -min_dist
     } else {
         min_dist
-    }
+    })
 }
 
 /// Closest-point projection of `p` (mm) onto segment `a`-`b` (mm).
@@ -501,14 +505,57 @@ mod tests {
         let (vertices, triangles) = cuboid(10.0, 10.0, 4.0);
         let contours = extract_layer_contours(&vertices, &triangles, 2.0);
         // Center: 5 mm inside -> -5.
-        let inside = signed_distance_to_contours(&contours, [5.0, 5.0]);
+        let inside = signed_distance_to_contours(&contours, [5.0, 5.0])
+            .expect("the square contour has segments");
         assert!((inside + 5.0).abs() < 1e-3, "got {inside}");
         // 2 mm outside the x=10 edge -> +2.
-        let outside = signed_distance_to_contours(&contours, [12.0, 5.0]);
+        let outside = signed_distance_to_contours(&contours, [12.0, 5.0])
+            .expect("the square contour has segments");
         assert!((outside - 2.0).abs() < 1e-3, "got {outside}");
         // On the boundary: ~0.
-        let on_edge = signed_distance_to_contours(&contours, [10.0, 5.0]);
+        let on_edge = signed_distance_to_contours(&contours, [10.0, 5.0])
+            .expect("the square contour has segments");
         assert!(on_edge.abs() < 1e-3, "got {on_edge}");
+    }
+
+    /// AC-10 (packet 08, MX-010): `None` — not an `INFINITY` sentinel — when no
+    /// contour segment exists: an empty slice, or one whose contours all have
+    /// no points. `None` means "no contour segment", not "zero distance".
+    #[test]
+    fn signed_distance_to_contours_returns_none_without_contours() {
+        assert!(signed_distance_to_contours(&[], [5.0, 5.0]).is_none());
+
+        let empty_contour = Contour {
+            points: Vec::new(),
+            local_ccw_angles: Vec::new(),
+        };
+        assert!(
+            signed_distance_to_contours(&[empty_contour], [5.0, 5.0]).is_none(),
+            "a contour with no points visits no segment"
+        );
+    }
+
+    /// MX-010: a one-point contour has zero geometric edges, so it must not
+    /// produce `Some(distance(p, points[0]))` (which for a query at that point
+    /// would be `Some(0.0)`).
+    #[test]
+    fn signed_distance_to_contours_returns_none_for_single_point_contour() {
+        let single_point = Contour {
+            points: vec![[5.0, 5.0]],
+            local_ccw_angles: vec![0.0],
+        };
+        assert!(
+            signed_distance_to_contours(&[single_point], [5.0, 5.0]).is_none(),
+            "a one-point contour has no geometric edges"
+        );
+        let single_point = Contour {
+            points: vec![[5.0, 5.0]],
+            local_ccw_angles: vec![0.0],
+        };
+        assert!(
+            signed_distance_to_contours(&[single_point], [8.0, 9.0]).is_none(),
+            "a one-point contour has no geometric edges even from a distant query"
+        );
     }
 
     #[test]

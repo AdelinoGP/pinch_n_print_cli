@@ -41,3 +41,7 @@ gate. `TEST_QUALITY_ENFORCED` is `true`, and the constant lives in
 test` runs it as a blocking preflight, and the scan covers
 `modules/core-modules/**` and `xtask/src/**` in addition to the crate test
 trees. The Decision text is left as written.
+
+### Amendment — a file that cannot be parsed is not a finding-less file (rust-audit-remediation_01_ci-gate-fail-closed)
+
+The Decision's "prints findings and exits 0" for report mode has a second carve-out, alongside the pre-existing zero-file guard: report mode downgrades real findings, never a scan that could not read its input. A file that cannot be parsed refuses to pass in report mode too. `xtask/src/check_test_quality.rs::scan_violations` returns `Err(ScanFailure::Unparseable(..))` when any enforced file fails to parse, and `run_with` writes one `check-test-quality: error: cannot parse <label>: <error>` line per unreadable file and returns 1 before the report/enforce fallthrough — the same refusal the zero-file guard already makes when `ScanFailure::NoFiles` is returned. `xtask/src/check_literals.rs` follows the same rule through its `run_with` seam. The Decision text is left as written.

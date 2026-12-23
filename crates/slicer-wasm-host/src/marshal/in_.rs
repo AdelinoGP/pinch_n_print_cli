@@ -6,6 +6,7 @@
 //!
 //! Moved from `host.rs` (packet 113, Step 7 / ADR-0021).
 
+use super::{bbox_overlaps, expolygons_bbox};
 use crate::host::{
     self, ir_to_wit_expolygons, ir_to_wit_paint_layer_view, ir_to_wit_paint_semantic,
     ir_to_wit_paint_value, ir_to_wit_wall_loop, PerimeterRegionData, Point3,
@@ -754,48 +755,6 @@ pub fn sliced_region_to_data_with_prepared(
     }
 }
 
-/// Axis-aligned bounding box in slice-space units (1 unit = 100 nm). `None`
-/// when the polygon set is empty (e.g. an unsliced region).
-type Bbox = (i64, i64, i64, i64);
-
-/// Bounding box (min_x, min_y, max_x, max_y) over every contour/hole vertex
-/// across the given polygons. Returns `None` for an empty slice.
-fn expolygons_bbox(polys: &[slicer_ir::ExPolygon]) -> Option<Bbox> {
-    let mut acc: Option<Bbox> = None;
-    for poly in polys {
-        for pt in poly
-            .contour
-            .points
-            .iter()
-            .chain(poly.holes.iter().flat_map(|h| h.points.iter()))
-        {
-            acc = Some(match acc {
-                None => (pt.x, pt.y, pt.x, pt.y),
-                Some((min_x, min_y, max_x, max_y)) => (
-                    min_x.min(pt.x),
-                    min_y.min(pt.y),
-                    max_x.max(pt.x),
-                    max_y.max(pt.y),
-                ),
-            });
-        }
-    }
-    acc
-}
-
-/// Cheap AABB-overlap prefilter between a region's bounding box and a
-/// candidate overhang polygon. Not an exact boolean intersection — sufficient
-/// for gating which overhang quartile polygons are relevant to a region
-/// (AC-1, packet 107).
-fn bbox_overlaps(region_bbox: Bbox, poly: &slicer_ir::ExPolygon) -> bool {
-    let Some(poly_bbox) = expolygons_bbox(std::slice::from_ref(poly)) else {
-        return false;
-    };
-    let (r_min_x, r_min_y, r_max_x, r_max_y) = region_bbox;
-    let (p_min_x, p_min_y, p_max_x, p_max_y) = poly_bbox;
-    r_min_x <= p_max_x && p_min_x <= r_max_x && r_min_y <= p_max_y && p_min_y <= r_max_y
-}
-
 /// Convert a `PerimeterRegion` from the IR into a `PerimeterRegionData` WIT resource.
 pub fn perimeter_region_to_data(region: &slicer_ir::PerimeterRegion) -> PerimeterRegionData {
     let view = slicer_sdk::views::PerimeterRegionView::from_ir(region);
@@ -1164,14 +1123,23 @@ pub(crate) fn harvest_support_plan_ir_from(
             )
         })?;
 
-        if let Some(skeleton) = entry.skeleton.as_ref() {
-            if skeleton.wall_counts.len() != skeleton.points.len() {
-                return Err(format!(
-                    "support-generation-output: skeleton wall-counts length {} does not match points length {}",
-                    skeleton.wall_counts.len(),
-                    skeleton.points.len()
-                ));
-            }
+        // Convert first so the paired-vector rule is checked by its one owner
+        // (`slicer_ir::SupportPlanSkeleton::validate`) on the IR value.
+        let skeleton = entry.skeleton.map(|s| SupportPlanSkeleton {
+            points: s
+                .points
+                .into_iter()
+                .map(|p| slicer_ir::Point3 {
+                    x: p.x,
+                    y: p.y,
+                    z: p.z,
+                })
+                .collect(),
+            wall_counts: s.wall_counts,
+        });
+        if let Some(skeleton) = skeleton.as_ref() {
+            let validation = skeleton.validate();
+            validation.map_err(|e| format!("support-generation-output: skeleton {e}"))?;
         }
 
         entries.push(SupportPlanEntry {
@@ -1203,18 +1171,7 @@ pub(crate) fn harvest_support_plan_ir_from(
                     regions: crate::marshal::wit_to_ir_expolygons(&r.regions),
                 })
                 .collect(),
-            skeleton: entry.skeleton.map(|s| SupportPlanSkeleton {
-                points: s
-                    .points
-                    .into_iter()
-                    .map(|p| slicer_ir::Point3 {
-                        x: p.x,
-                        y: p.y,
-                        z: p.z,
-                    })
-                    .collect(),
-                wall_counts: s.wall_counts,
-            }),
+            skeleton,
             capabilities: entry.capabilities,
             provenance: entry.provenance,
             decline_reason: entry.decline_reason.map(|r| match r {
@@ -1334,6 +1291,7 @@ mod tests {
 
     #[test]
     fn base_interface_role_round_trips_both_legs() {
+        // exhaustive: WIT SupportPlanEntry has no Default; the fixture pins every field explicitly
         let wit_entry = SupportPlanEntry {
             global_layer_index: 3,
             object_id: "object-a".into(),
@@ -1371,6 +1329,7 @@ mod tests {
     fn layer_plan_rejects_host_reserved_modifier_region_ids() {
         let proposal = LayerProposal {
             z: 0.2,
+            // exhaustive: WIT RegionLayerProposal has no Default; the fixture pins every field explicitly
             active_regions: vec![RegionLayerProposal {
                 object_id: "object-a".into(),
                 region_id: (1_u64 << 63).to_string(),
@@ -1391,6 +1350,7 @@ mod tests {
     fn layer_plan_accepts_ordinary_ids_that_need_no_modifier_children() {
         let proposal = LayerProposal {
             z: 0.2,
+            // exhaustive: WIT RegionLayerProposal has no Default; the fixture pins every field explicitly
             active_regions: vec![RegionLayerProposal {
                 object_id: "object-a".into(),
                 region_id: ((1_u64 << 63) - 1).to_string(),
@@ -1415,6 +1375,7 @@ mod tests {
         seq.iter()
             .map(|&(z, is_raft)| LayerProposal {
                 z,
+                // exhaustive: WIT RegionLayerProposal has no Default; the fixture pins every field explicitly
                 active_regions: vec![RegionLayerProposal {
                     object_id: "object-a".into(),
                     region_id: "1".into(),
@@ -1438,8 +1399,7 @@ mod tests {
                         object_id: "object-a".into(),
                         region_id: "1".into(),
                         effective_layer_height: 0.2,
-                        is_catchup: false,
-                        catchup_z_bottom: 0.0,
+                        ..Default::default()
                     }],
                     is_raft,
                     is_sync_layer: false,

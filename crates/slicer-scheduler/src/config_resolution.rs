@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, HashMap};
 use slicer_config::{
     assemble_registry, canonical_config_key, resolve_scope_stack, ConfigIngestionError,
     ConfigIngestor, ConfigSchemaRegistry, ConfigScope, ExpansionContext, HostChannels,
-    ModuleDeclaration, ResolutionError, ResolutionTarget, ScopeDelta, ScopedConfig,
-    CONFIG_KEY_ALIASES,
+    ModuleDeclaration, RegistryLoadError, ResolutionError, ResolutionTarget, ScopeDelta,
+    ScopedConfig, CONFIG_KEY_ALIASES,
 };
 use slicer_ir::{ConfigKey, ConfigValue, PaintSemantic, ResolvedConfig};
 
@@ -64,14 +64,14 @@ impl NumericBounds {
 }
 
 /// Pseudo-module id recorded as the contributor for the host `[speeds]`
-/// bounds seeded by [`ConfigBoundsIndex::from_modules`]. It names no real
+/// bounds seeded by [`ConfigBoundsIndex::try_from_modules`]. It names no real
 /// module; it exists so the empty-intersection warning can say where a bound
 /// came from when a module manifest declares a speed key more strictly than
 /// the host does.
 const HOST_SPEEDS_PSEUDO_MODULE: &str = "<host [speeds]>";
 
 /// Per-key numeric bounds aggregated from every loaded module's manifest
-/// schema. Built once at host startup via [`ConfigBoundsIndex::from_modules`]
+/// schema. Built once at host startup via [`ConfigBoundsIndex::try_from_modules`]
 /// and threaded into the resolver entry points so out-of-range CLI values are
 /// rejected the same way variant TypeMismatches are.
 ///
@@ -108,7 +108,7 @@ impl ConfigBoundsIndex {
             bounds: HashMap::new(),
             enum_values: HashMap::new(),
             schema_defaults: HashMap::new(),
-            registry: assemble_config_registry(&[]),
+            registry: host_only_registry(),
         }
     }
 
@@ -123,7 +123,12 @@ impl ConfigBoundsIndex {
     /// default (`ConfigFieldEntry::parsed_default`) additionally populate the
     /// schema-default table consumed by unified scope resolution; on
     /// collision the first module's default wins.
-    pub fn from_modules<'a, I>(modules: I) -> Self
+    ///
+    /// A reconciliation failure across declarers is returned as
+    /// `RegistryLoadError` per ADR-0067's reconciliation rule ("Type must
+    /// agree across all declarers. Disagreement is a load error.") instead of
+    /// panicking.
+    pub fn try_from_modules<'a, I>(modules: I) -> Result<Self, RegistryLoadError>
     where
         I: IntoIterator<Item = &'a LoadedModule>,
     {
@@ -136,7 +141,7 @@ impl ConfigBoundsIndex {
                 claim_exclusive_group: None,
             })
             .collect::<Vec<_>>();
-        let registry = assemble_config_registry(&declarations);
+        let registry = assemble_config_registry(&declarations)?;
         let mut schema_defaults: HashMap<String, ConfigValue> = HashMap::new();
         let mut enum_values: HashMap<String, Vec<String>> = HashMap::new();
         for module in &modules {
@@ -193,20 +198,20 @@ impl ConfigBoundsIndex {
             Self::from_declarations_with_registry(host_speeds.chain(bounds_declarations), registry);
         index.schema_defaults = schema_defaults;
         index.enum_values = enum_values;
-        index
+        Ok(index)
     }
 
     /// Build the index from an explicit iterator of per-module
     /// `(key, min, max, module_id)` declarations.
     ///
-    /// Used by [`ConfigBoundsIndex::from_modules`] internally and exposed for
+    /// Used by [`ConfigBoundsIndex::try_from_modules`] internally and exposed for
     /// integration tests so they can construct a bounds index without
     /// fabricating full `LoadedModule` values.
     pub fn from_declarations<I>(declarations: I) -> Self
     where
         I: IntoIterator<Item = BoundsDeclaration>,
     {
-        Self::from_declarations_with_registry(declarations, assemble_config_registry(&[]))
+        Self::from_declarations_with_registry(declarations, host_only_registry())
     }
 
     fn from_declarations_with_registry<I>(declarations: I, registry: ConfigSchemaRegistry) -> Self
@@ -280,7 +285,7 @@ impl ConfigBoundsIndex {
     }
 
     /// Iterate the parsed `percent` / `float_or_percent` schema defaults
-    /// collected by [`ConfigBoundsIndex::from_modules`].
+    /// collected by [`ConfigBoundsIndex::try_from_modules`].
     pub fn schema_defaults(&self) -> impl Iterator<Item = (&String, &ConfigValue)> {
         self.schema_defaults.iter()
     }
@@ -292,10 +297,22 @@ impl ConfigBoundsIndex {
     }
 }
 
-fn assemble_config_registry(declarations: &[ModuleDeclaration]) -> ConfigSchemaRegistry {
-    assemble_registry(declarations, &HostChannels::from_live())
-        .unwrap_or_else(|error| panic!("loaded module config schemas must reconcile: {error}"))
-        .registry
+fn assemble_config_registry(
+    declarations: &[ModuleDeclaration],
+) -> Result<ConfigSchemaRegistry, RegistryLoadError> {
+    assemble_registry(declarations, &HostChannels::from_live()).map(|outcome| outcome.registry)
+}
+
+/// The host-only registry: `assemble_config_registry(&[])` over the static
+/// `HostChannels::from_live()` rows. A `RegistryLoadError` needs two
+/// declarations for one key, and an empty declaration list cannot produce
+/// one, so this expect is not reachable from module data — it guards a
+/// compile-time invariant (the host's own rows must reconcile), not user
+/// input. `ConfigBoundsIndex::empty()` and `from_declarations` point here so
+/// they keep the host keys `resolve_scope_stack`'s admission set needs.
+fn host_only_registry() -> ConfigSchemaRegistry {
+    assemble_config_registry(&[])
+        .expect("static HostChannels::from_live() rows must reconcile on their own")
 }
 
 /// Compatibility ingestion for callers that still enter through the legacy
@@ -598,16 +615,12 @@ impl UnknownSemanticWarning {
 /// Map a [`PaintSemantic`] to the snake_case string used in the
 /// `paint_config:<semantic>:<key>` namespace.
 ///
-/// Built-in variants serialize as `material`/`fuzzy_skin`/`support_enforcer`/
-/// `support_blocker`; `Custom(s)` serializes as the raw `s`.
+/// The spelling is owned by [`PaintSemantic::key`] (the `slicer_ir::paint_wire`
+/// registry); this delegate only allocates the `String` the namespace grammar
+/// needs. It stays `pub` because `slicer_scheduler` and `slicer_runtime` both
+/// re-export it.
 pub fn paint_semantic_namespace_key(s: &PaintSemantic) -> String {
-    match s {
-        PaintSemantic::Material => "material".to_string(),
-        PaintSemantic::FuzzySkin => "fuzzy_skin".to_string(),
-        PaintSemantic::SupportEnforcer => "support_enforcer".to_string(),
-        PaintSemantic::SupportBlocker => "support_blocker".to_string(),
-        PaintSemantic::Custom(name) => name.clone(),
-    }
+    s.key().to_string()
 }
 
 /// Validate per-object `support_layer_height_mm` settings against each

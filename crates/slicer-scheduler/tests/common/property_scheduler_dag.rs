@@ -505,7 +505,6 @@ fn modules_for_nodes(nodes: &[ModuleNode]) -> Vec<LoadedModule> {
                 node.module_id.clone(),
                 semver(1, 0, 0),
                 String::from(PROPERTY_STAGE),
-                slicer_schema::TIER_LAYER,
                 PathBuf::from(format!("fixtures/{}.wasm", node.module_id)),
             )
             .ir_reads(node.ir_reads.clone())
@@ -769,7 +768,6 @@ fn plan_modules(declarations: &[PlanDeclaration]) -> Vec<LoadedModule> {
                 declaration.module_id.clone(),
                 semver(1, 0, 0),
                 String::from(PROPERTY_STAGE),
-                slicer_schema::TIER_LAYER,
                 PathBuf::from(format!("fixtures/{}.wasm", declaration.module_id)),
             )
             .ir_reads(declaration.ir_reads.clone())

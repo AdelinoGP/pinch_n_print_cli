@@ -55,12 +55,6 @@ pub enum BeadCountError {
     /// [`SkeletalTrapezoidationGraph::centrality_filtered`] and this
     /// module's AC-N1 doc section.
     CentralityNotRun,
-    /// The graph's topology could not be resolved well enough to assign bead
-    /// counts. Reserved for future stricter validation; [`assign_bead_counts`]
-    /// does not currently return this variant (its per-edge walk is
-    /// panic-free and total over any [`SkeletalTrapezoidationGraph`]
-    /// produced by [`SkeletalTrapezoidationGraph::from_polygons`]).
-    InvalidGraph(String),
 }
 
 impl fmt::Display for BeadCountError {
@@ -71,9 +65,6 @@ impl fmt::Display for BeadCountError {
                 "assign_bead_counts: filter_central has not been run on this graph yet \
                  (SkeletalTrapezoidationGraph::centrality_filtered is false)"
             ),
-            BeadCountError::InvalidGraph(msg) => {
-                write!(f, "assign_bead_counts: invalid graph: {msg}")
-            }
         }
     }
 }

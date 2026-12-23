@@ -28,8 +28,7 @@ mod geometry;
 use std::collections::HashMap;
 
 use slicer_ir::{
-    ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, LayerCollectionIR, Point3WithWidth,
-    PrintEntity, RegionKey,
+    ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point3WithWidth, PrintEntity, RegionKey,
 };
 use slicer_sdk::error::ModuleError;
 use slicer_sdk::host::OffsetJoinType;
@@ -37,8 +36,7 @@ use slicer_sdk::slicer_module;
 use slicer_sdk::traits::{FinalizationModule, FinalizationOutputBuilder, LayerCollectionView};
 
 /// One generated bed-adhesion entity, addressed by its position in the input
-/// layer slice so both the legacy `process()` path and `run_finalization` can
-/// place it without duplicating the generator.
+/// layer slice so `run_finalization` can place it through the output builder.
 struct GeneratedEntity {
     layer_pos: usize,
     path: ExtrusionPath3D,
@@ -137,61 +135,6 @@ impl SkirtBrim {
             enabled,
             belt_floor,
         })
-    }
-
-    /// Process all layers, inserting skirt and/or brim paths.
-    ///
-    /// If the module is disabled, returns immediately without modification.
-    #[allow(clippy::ptr_arg)]
-    pub fn process(&self, layers: &mut Vec<LayerCollectionIR>) -> Result<(), ModuleError> {
-        let snapshots: Vec<LayerSnapshot<'_>> = layers
-            .iter()
-            .map(|layer| LayerSnapshot {
-                layer_index: layer.global_layer_index,
-                z: layer.z,
-                entities: layer.ordered_entities.as_slice(),
-            })
-            .collect();
-        let generated = self.generate(&snapshots);
-        if generated.is_empty() {
-            return Ok(());
-        }
-
-        let mut additions: Vec<Vec<(ExtrusionPath3D, RegionKey)>> = vec![Vec::new(); layers.len()];
-        for entity in generated {
-            if let Some(slot) = additions.get_mut(entity.layer_pos) {
-                slot.push((entity.path, entity.region_key));
-            }
-        }
-
-        for (layer, mut add) in layers.iter_mut().zip(additions) {
-            if add.is_empty() {
-                continue;
-            }
-            // TODO(packet-41): retire this legacy `process()` path; live
-            // path is `run_finalization` which routes through the builder API.
-            let mut new_entities: Vec<PrintEntity> = add
-                .drain(..)
-                .map(|(path, region_key)| {
-                    let role = path.role.clone();
-                    PrintEntity {
-                        entity_id: 0,
-                        path,
-                        role,
-                        // Skirt/brim print with the base tool (T0). region_id is a
-                        // pure region identity post region_id↔tool split — never the
-                        // tool selector (D-125-TOOL-IDENTITY-SPLIT invariant).
-                        tool_index: 0,
-                        region_key,
-                        topo_order: 0,
-                    }
-                })
-                .collect();
-            new_entities.append(&mut layer.ordered_entities);
-            layer.ordered_entities = new_entities;
-        }
-
-        Ok(())
     }
 
     /// Generates every bed-adhesion entity for the given layer set.
@@ -884,9 +827,8 @@ impl SkirtBrim {
 }
 
 // `from_config` delegates to `from_config`; `run_finalization` is
-// fully implemented via `LayerCollectionView` + `FinalizationOutputBuilder`
-// (packet 16, TASK-142). The legacy `process()` helper remains for tests
-// but is no longer called on the live host path.
+// implemented via `LayerCollectionView` + `FinalizationOutputBuilder`
+// (packet 16, TASK-142).
 #[slicer_module]
 impl FinalizationModule for SkirtBrim {
     fn from_config(config: &ConfigView) -> Result<Self, ModuleError> {

@@ -70,6 +70,7 @@
 
 #[cfg(feature = "host-algos")]
 pub mod generate_toolpaths;
+pub mod params;
 #[cfg(feature = "host-algos")]
 pub mod pipeline;
 pub mod preprocess;
@@ -82,8 +83,9 @@ pub mod stitch;
 
 #[cfg(feature = "host-algos")]
 pub use generate_toolpaths::generate_toolpaths;
+pub use params::ArachneParams;
 #[cfg(feature = "host-algos")]
-pub use pipeline::{run_arachne_pipeline, ArachneParams, ArachnePipelineError};
+pub use pipeline::{run_arachne_pipeline, ArachnePipelineError};
 pub use preprocess::{preprocess_input_outline, preprocess_per_color_inputs, PreprocessParams};
 pub use remove_small::remove_small_lines;
 pub use separate_inner_contour::{remove_empty_toolpaths, separate_out_inner_contour};

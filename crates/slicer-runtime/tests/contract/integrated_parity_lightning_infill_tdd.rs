@@ -53,10 +53,16 @@ fn integrated_parity_lightning_infill() {
         line_width: 0.45,
         sparse_infill_density: 20.0,
         layer_height: 0.2,
-        extensions: std::collections::BTreeMap::from([(
-            "prepared_plan_diagnostic".into(),
-            slicer_ir::ConfigValue::String("none".into()),
-        )]),
+        extensions: std::collections::BTreeMap::from([
+            (
+                "prepared_plan_diagnostic".into(),
+                slicer_ir::ConfigValue::String("none".into()),
+            ),
+            (
+                "canonical_lightning_width:parity-object".into(),
+                slicer_ir::ConfigValue::Float(0.45),
+            ),
+        ]),
         ..Default::default()
     };
     let config = region_map.intern_config(resolved);
@@ -112,9 +118,9 @@ fn integrated_parity_lightning_infill() {
         claims: vec!["claim:sparse-fill".into()],
         // Bound-view shape (packet 06 5c-prime): `bridge_line_width` /
         // `initial_layer_line_width` are contract-required reads
-        // (`require_abs_value` over the fixed 0.4 nozzle base); a bound
-        // view holds them at their resolved defaults (lightning_infill_tdd.rs
-        // fixtures) and carries the host-expanded `line_width`.
+        // (`require_abs_value` over the declared nozzle base); this bound
+        // view holds them at 0.4 with its declared 0.4 mm nozzle and carries
+        // the host-expanded `line_width`.
         // `sparse_infill_density` is a declared required read since the
         // guest's config-literal fallbacks migrated to `require_*`; seed the
         // manifest defaults (lightning-infill.toml, 20 = 20%).
@@ -142,6 +148,14 @@ fn integrated_parity_lightning_infill() {
             ),
             (
                 "line_width".to_string(),
+                slicer_ir::ConfigValue::Float(0.45),
+            ),
+            (
+                "nozzle_diameter".to_string(),
+                slicer_ir::ConfigValue::Float(0.4),
+            ),
+            (
+                "canonical_lightning_width:parity-object".to_string(),
                 slicer_ir::ConfigValue::Float(0.45),
             ),
         ]))),

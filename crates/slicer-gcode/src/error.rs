@@ -64,4 +64,23 @@ pub enum GCodeEmitError {
         /// The inclusive upper bound that was violated.
         max: u32,
     },
+
+    /// A duplicate `entity_id` within one layer. The side-data lookups in
+    /// `emit_instance` (`speed_profiles_by_entity`, travel moves) key on
+    /// `entity_id`, so a duplicate would silently alias one entity's profile
+    /// onto another; this error is the boundary that rejects the layer
+    /// instead of emitting aliased side data. Maps to
+    /// `PostpassError::GCodeEmit { message }` at the runtime seam like its
+    /// neighbours.
+    #[error(
+        "duplicate entity_id {entity_id} in layer {layer_index}; \
+         entity_ids must be unique per layer"
+    )]
+    DuplicateEntityId {
+        /// Global layer index (`LayerCollectionIR::global_layer_index`) whose
+        /// entities collided.
+        layer_index: u32,
+        /// The duplicated entity id.
+        entity_id: u64,
+    },
 }

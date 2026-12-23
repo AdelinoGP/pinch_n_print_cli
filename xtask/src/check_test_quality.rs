@@ -14,11 +14,11 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use proc_macro2::TokenTree;
+use proc_macro2::{Span, TokenTree};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
-use syn::{Expr, ExprField, ExprIf, ItemFn, Member, PathArguments, Stmt, Token};
+use syn::{Expr, ExprField, ItemFn, Member, PathArguments, Stmt, Token};
 use walkdir::WalkDir;
 
 #[derive(Debug)]
@@ -48,14 +48,16 @@ struct TestVisitor<'a> {
     fn_stack: Vec<FnContext>,
 }
 
-/// Per-`fn` state for the R3 fixture-skip rule: a silent-exit guard is only a
-/// *silent skip* when the fn it belongs to reaches no assertion afterwards.
+/// Per-`fn` state for the R3 fixture-skip rule. A silent-exit guard is an R3
+/// finding when it sits in a `#[test]` fn and its condition mentions a fixture
+/// lookup. The presence or absence of assertions elsewhere in the fn is not an
+/// input: the canonical false green this rule catches asserts *after* the
+/// guard, so the assertion count and the finding are independent.
 #[derive(Default)]
 struct FnContext {
     is_test: bool,
-    has_assert: bool,
-    /// `(line, condition-mentions-fixture)` for silent-exit if-arms, resolved
-    /// when the fn closes.
+    /// `(line, condition-mentions-fixture)` for silent-exit guards (`if` arms
+    /// and `let … else` diverge blocks), resolved when the fn closes.
     silent_exits: Vec<(usize, bool)>,
 }
 impl<'a> TestVisitor<'a> {
@@ -182,7 +184,6 @@ impl<'ast> Visit<'ast> for TestVisitor<'_> {
         let is_test = item.attrs.iter().any(|attr| attr.path().is_ident("test"));
         self.fn_stack.push(FnContext {
             is_test,
-            has_assert: false,
             silent_exits: Vec::new(),
         });
         syn::visit::visit_item_fn(self, item);
@@ -193,12 +194,38 @@ impl<'ast> Visit<'ast> for TestVisitor<'_> {
 
     fn visit_stmt(&mut self, stmt: &'ast Stmt) {
         match stmt {
-            // R3: silent-exit `if` arm inside a test-reaching fn; resolved at
-            // fn close against whether any assertion follows (docs/22 §2.6).
+            // R3: silent-exit `if` arm inside a `#[test]` fn; resolved at fn
+            // close against the fixture mention and the waiver (docs/22 §2.6).
             Stmt::Expr(Expr::If(iff), None) => {
                 if silent_exit_arm(&iff.then_branch) {
                     let line = iff.span().start().line;
-                    let mentions = self.cond_mentions_fixture(iff);
+                    let mentions = self.cond_mentions_fixture(iff.span());
+                    if let Some(ctx) = self.fn_stack.last_mut() {
+                        ctx.silent_exits.push((line, mentions));
+                    }
+                }
+            }
+            // R3: the same silent-exit predicate applied to a `let … else`
+            // diverge block; reported at the `let`'s first line so a waiver on
+            // a preceding line sits inside has_waiver's two-line window.
+            Stmt::Local(local) => {
+                let is_silent = local
+                    .init
+                    .as_ref()
+                    .and_then(|init| init.diverge.as_ref())
+                    .and_then(|(_, diverge)| match &**diverge {
+                        Expr::Block(block) => Some(&block.block),
+                        _ => None,
+                    })
+                    .is_some_and(silent_exit_arm);
+                if is_silent {
+                    let line = local.span().start().line;
+                    let mention_span = local
+                        .init
+                        .as_ref()
+                        .map(|init| init.expr.span())
+                        .unwrap_or_else(|| local.span());
+                    let mentions = self.cond_mentions_fixture(mention_span);
                     if let Some(ctx) = self.fn_stack.last_mut() {
                         ctx.silent_exits.push((line, mentions));
                     }
@@ -212,11 +239,6 @@ impl<'ast> Visit<'ast> for TestVisitor<'_> {
                         "R8",
                         "std::thread::sleep in test code (use a gated/bench target or an explicit join)".to_owned(),
                     );
-                }
-                if let Some(ctx) = self.fn_stack.last_mut() {
-                    if expr_is_assert(expr) {
-                        ctx.has_assert = true;
-                    }
                 }
             }
             _ => {}
@@ -234,16 +256,8 @@ impl<'ast> Visit<'ast> for TestVisitor<'_> {
             .last()
             .map(|s| s.ident.to_string())
             .unwrap_or_default();
-        if name.starts_with("assert") {
-            if group_is_single_true_stream(&mac.tokens) {
-                self.flag_if_unwaived(mac.span().start().line, "R1", "assert!(true)".to_owned());
-            }
-            // An assert! in any form marks the enclosing fn as asserting
-            // (R3 resolution: a guard *before* real coverage is a skip; a
-            // guard inside a fn that later asserts is ordinary control flow).
-            if let Some(ctx) = self.fn_stack.last_mut() {
-                ctx.has_assert = true;
-            }
+        if name.starts_with("assert") && group_is_single_true_stream(&mac.tokens) {
+            self.flag_if_unwaived(mac.span().start().line, "R1", "assert!(true)".to_owned());
         }
         // R1: `assert_eq!(X, X)` has no `==` token for the scan below to see.
         if name == "assert_eq" || name == "debug_assert_eq" {
@@ -269,22 +283,7 @@ impl<'ast> Visit<'ast> for TestVisitor<'_> {
                 "self-comparison of the same local".to_owned(),
             );
         }
-        if let Some(ctx) = self.fn_stack.last_mut() {
-            ctx.has_assert = true;
-        }
         syn::visit::visit_expr_binary(self, bin);
-    }
-
-    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
-        if matches!(
-            call.method.to_string().as_str(),
-            "expect" | "unwrap" | "unwrap_err"
-        ) {
-            if let Some(ctx) = self.fn_stack.last_mut() {
-                ctx.has_assert = true;
-            }
-        }
-        syn::visit::visit_expr_method_call(self, call);
     }
 }
 
@@ -336,7 +335,7 @@ impl TestVisitor<'_> {
                 self.push(
                     line,
                     "R3",
-                    "silent fixture skip (if-arm ending in bare `return`, or log then `continue`)"
+                    "silent fixture skip (if-arm or `let ... else` diverge block ending in bare `return`, or log then `continue`)"
                         .to_owned(),
                 );
             }
@@ -344,21 +343,15 @@ impl TestVisitor<'_> {
     }
 }
 
-/// Expression-position `assert!` (`assert!(cond);` is Stmt::Macro, but
-/// `let _ = assert!(..)`-style or `if cond { assert!(..); }` nested forms
-/// surface as Expr::Macro).
-fn expr_is_assert(expr: &Expr) -> bool {
-    matches!(expr, Expr::Macro(mac)
-        if mac.mac.path.segments.last().map(|s| s.ident.to_string().starts_with("assert")).unwrap_or(false))
-}
-
 impl TestVisitor<'_> {
-    /// The fixture condition is recognized from the source text of the `if`
-    /// header (condition spans source lines, and the parse tree's condition
-    /// tokens are not re-rendered cheaply). Words: the fixture-lookup calls
-    /// this codebase actually uses for optional fixtures.
-    fn cond_mentions_fixture(&self, iff: &ExprIf) -> bool {
-        let start = iff.span().start().line;
+    /// The fixture condition is recognized from the source text of the guard
+    /// header (the parse tree's condition tokens are not re-rendered cheaply).
+    /// The window is the span's start line and the line after it (1-based
+    /// `L..=L+1`), never the line before — every in-tree calibration depends on
+    /// that direction. Words: the fixture-lookup calls this codebase actually
+    /// uses for optional fixtures.
+    fn cond_mentions_fixture(&self, span: Span) -> bool {
+        let start = span.start().line;
         let window: String = self
             .lines
             .get(start.saturating_sub(1)..=(start).min(self.lines.len().saturating_sub(1)))
@@ -514,14 +507,11 @@ fn collect_enforced_files(ws: &Path, filters: &[String]) -> Vec<PathBuf> {
     files
 }
 
-fn scan_source(file_label: &str, src: &str) -> Vec<Violation> {
-    let file = match syn::parse_file(src) {
-        Ok(file) => file,
-        Err(error) => {
-            eprintln!("xtask: cannot parse {file_label}: {error}");
-            return Vec::new();
-        }
-    };
+fn scan_source(file_label: &str, src: &str) -> Result<Vec<Violation>, String> {
+    // An unparseable file contributes no findings, so the caller must be able
+    // to tell "read, found nothing" from "could not read". The label rides in
+    // the payload so the caller can print one line per unreadable file.
+    let file = syn::parse_file(src).map_err(|error| format!("{file_label}: {error}"))?;
     let lines: Vec<&str> = src.lines().collect();
 
     let mut visitor = TestVisitor {
@@ -554,75 +544,117 @@ fn scan_source(file_label: &str, src: &str) -> Vec<Violation> {
     }
 
     visitor.violations.sort_by_key(|v| (v.line, v.rule));
-    visitor.violations
+    Ok(visitor.violations)
 }
 
-/// Scan every collected file. `None` means the scan collected zero files: a
-/// poisoned workspace root or a path filter that matches nothing. The caller
-/// turns that into the loud zero-file error; it is never a green result.
-fn scan_violations(ws: &Path, path_filters: &[String]) -> Option<Vec<Violation>> {
+/// Why a scan produced no verdict. `NoFiles` is the poisoned-root case; the
+/// `Debug` derive is load-bearing, because the existing self-tests call
+/// `scan_violations(..).expect(..)` and `Result::expect` requires `E: Debug`.
+#[derive(Debug, PartialEq, Eq)]
+enum ScanFailure {
+    NoFiles,
+    Unparseable(Vec<String>),
+}
+
+/// Scan every collected file. `Err(ScanFailure::NoFiles)` means the scan
+/// collected zero files: a poisoned workspace root or a path filter that
+/// matches nothing. `Err(ScanFailure::Unparseable(..))` means at least one
+/// enforced file could not be parsed, so the scan is incomplete. The caller
+/// turns both into a loud refusal; neither is ever a green result.
+fn scan_violations(ws: &Path, path_filters: &[String]) -> Result<Vec<Violation>, ScanFailure> {
     let files = collect_enforced_files(ws, path_filters);
     if files.is_empty() {
-        return None;
+        return Err(ScanFailure::NoFiles);
     }
     let mut violations = Vec::new();
+    let mut unparseable: Vec<String> = Vec::new();
     for path in &files {
         let relative = path.strip_prefix(ws).unwrap_or(path);
         let label = normalized_path(relative);
         match fs::read_to_string(path) {
-            Ok(source) => violations.extend(scan_source(&label, &source)),
+            Ok(source) => match scan_source(&label, &source) {
+                Ok(found) => violations.extend(found),
+                Err(line) => unparseable.push(line),
+            },
             Err(error) => eprintln!("xtask: cannot read {}: {error}", label),
         }
     }
+    // A parse failure means the scan is incomplete, so neither the findings nor
+    // a finding-count summary would be an opinion about the tree.
+    if !unparseable.is_empty() {
+        return Err(ScanFailure::Unparseable(unparseable));
+    }
     violations.sort_by(|l, r| l.file.cmp(&r.file).then(l.line.cmp(&r.line)));
-    Some(violations)
+    Ok(violations)
 }
 
 pub(crate) fn run(ws: &Path, report: bool, path_filters: &[String]) -> i32 {
-    let Some(violations) = scan_violations(ws, path_filters) else {
-        // A scan that saw nothing proves nothing; exit 0 here would be the
-        // false green of a poisoned workspace root (perf-vs-orca ticket 71).
-        // This guard fires in report mode too: report mode downgrades real
-        // findings, never a missing scan.
-        let scope = if path_filters.is_empty() {
-            String::from("no path filters")
-        } else {
-            format!("path filters {}", path_filters.join(", "))
-        };
-        eprintln!(
-            "check-test-quality: error: scan collected zero files from workspace root {} ({scope}); \
-             refusing to pass. If this root or path is not the checkout you meant, this xtask \
-             binary may have been built in another checkout — purge its cached build units \
-             (target/debug/xtask.exe, deps/xtask-*, .fingerprint/xtask-*) and rebuild.",
-            ws.display()
-        );
-        return 1;
-    };
-    for violation in &violations {
-        println!(
-            "{}:{}: {} {}",
-            violation.file, violation.line, violation.rule, violation.detail
-        );
-    }
-    let files_with = violations
-        .iter()
-        .map(|v| v.file.as_str())
-        .collect::<BTreeSet<_>>()
-        .len();
-    println!(
-        "check-test-quality: {} finding(s) in {} file(s) [{} mode]",
-        violations.len(),
-        files_with,
-        if TEST_QUALITY_ENFORCED {
-            "enforce"
-        } else {
-            "report"
+    run_with(ws, report, path_filters, &mut std::io::stdout())
+}
+
+/// `run` against an injected report writer. The gate's verdict and its evidence
+/// share one channel, so a caller (or a unit test) can read exactly what the
+/// gate reported without capturing stdio.
+fn run_with(ws: &Path, report: bool, path_filters: &[String], out: &mut dyn std::io::Write) -> i32 {
+    match scan_violations(ws, path_filters) {
+        Ok(violations) => {
+            for violation in &violations {
+                let _ = writeln!(
+                    out,
+                    "{}:{}: {} {}",
+                    violation.file, violation.line, violation.rule, violation.detail
+                );
+            }
+            let files_with = violations
+                .iter()
+                .map(|v| v.file.as_str())
+                .collect::<BTreeSet<_>>()
+                .len();
+            let _ = writeln!(
+                out,
+                "check-test-quality: {} finding(s) in {} file(s) [{} mode]",
+                violations.len(),
+                files_with,
+                if TEST_QUALITY_ENFORCED {
+                    "enforce"
+                } else {
+                    "report"
+                }
+            );
+            if violations.is_empty() || report || !TEST_QUALITY_ENFORCED {
+                0
+            } else {
+                1
+            }
         }
-    );
-    if violations.is_empty() || report || !TEST_QUALITY_ENFORCED {
-        0
-    } else {
-        1
+        Err(ScanFailure::NoFiles) => {
+            // A scan that saw nothing proves nothing; exit 0 here would be the
+            // false green of a poisoned workspace root (perf-vs-orca ticket 71).
+            // This guard fires in report mode too: report mode downgrades real
+            // findings, never a missing scan.
+            let scope = if path_filters.is_empty() {
+                String::from("no path filters")
+            } else {
+                format!("path filters {}", path_filters.join(", "))
+            };
+            eprintln!(
+                "check-test-quality: error: scan collected zero files from workspace root {} ({scope}); \
+                 refusing to pass. If this root or path is not the checkout you meant, this xtask \
+                 binary may have been built in another checkout — purge its cached build units \
+                 (target/debug/xtask.exe, deps/xtask-*, .fingerprint/xtask-*) and rebuild.",
+                ws.display()
+            );
+            1
+        }
+        Err(ScanFailure::Unparseable(lines)) => {
+            // A parse failure means the scan is incomplete, so a finding count
+            // would not be an opinion about the tree. Refuse before the
+            // report/enforce fallthrough.
+            for line in &lines {
+                let _ = writeln!(out, "check-test-quality: error: cannot parse {line}");
+            }
+            1
+        }
     }
 }
 
@@ -632,7 +664,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use super::{matches_filter, run, scan_source, scan_violations};
+    use super::{matches_filter, run, run_with, scan_source, scan_violations, ScanFailure};
 
     struct TempDir(PathBuf);
 
@@ -697,6 +729,82 @@ mod tests {
     fn minimal_clean_workspace_still_passes() {
         let temp = minimal_clean_workspace();
         assert_eq!(run(&temp.0, false, &[]), 0);
+    }
+
+    /// A workspace whose only enforced file is invalid Rust.
+    fn unparseable_workspace() -> TempDir {
+        let temp = TempDir::new("unparseable");
+        let tests = temp.0.join("crates").join("demo").join("tests");
+        fs::create_dir_all(&tests).expect("create tests dir");
+        fs::write(tests.join("broken.rs"), "fn broken( {\n").expect("write unparseable sample");
+        temp
+    }
+
+    /// AC-6: a file the scanner cannot parse contributes no findings — the scan
+    /// must report `Unparseable` and the gate must fail, in both channels.
+    #[test]
+    fn check_test_quality_refuses_to_pass_on_an_unparseable_file() {
+        let temp = unparseable_workspace();
+        let failure = scan_violations(&temp.0, &[])
+            .expect_err("an unparseable enforced file must fail the scan");
+        let ScanFailure::Unparseable(lines) = failure else {
+            panic!("expected ScanFailure::Unparseable, got {failure:?}");
+        };
+        assert_eq!(
+            lines.len(),
+            1,
+            "one payload entry per unreadable file: {lines:?}"
+        );
+        assert!(
+            lines[0].starts_with("crates/demo/tests/broken.rs: "),
+            "the payload must carry `<label>: <error>`, got {:?}",
+            lines[0]
+        );
+
+        let mut sink: Vec<u8> = Vec::new();
+        let code = run_with(&temp.0, false, &[], &mut sink);
+        let text = String::from_utf8(sink).expect("utf8 sink");
+        assert_eq!(
+            code, 1,
+            "an unparseable enforced file must fail the gate: {text}"
+        );
+        let refusals: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("cannot parse"))
+            .collect();
+        assert_eq!(refusals.len(), 1, "exactly one refusal line: {text}");
+        assert!(
+            refusals[0].starts_with(
+                "check-test-quality: error: cannot parse crates/demo/tests/broken.rs: "
+            ),
+            "the refusal must name the file: {text}"
+        );
+        assert!(
+            text.contains(&lines[0]),
+            "the sink must carry the same `<label>: <error>` payload as the scan: {text}"
+        );
+        assert!(
+            !text.contains("finding(s)"),
+            "a refusal must not report a finding summary: {text}"
+        );
+    }
+
+    /// AC-N2 (check-test-quality half): `--report` downgrades findings, never a
+    /// scan that could not read its input.
+    #[test]
+    fn report_mode_does_not_hide_an_unparseable_file() {
+        let temp = unparseable_workspace();
+        let mut sink: Vec<u8> = Vec::new();
+        let code = run_with(&temp.0, true, &[], &mut sink);
+        let text = String::from_utf8(sink).expect("utf8 sink");
+        assert_eq!(
+            code, 1,
+            "report mode must not hide an unparseable file: {text}"
+        );
+        assert!(
+            text.contains("check-test-quality: error: cannot parse crates/demo/tests/broken.rs: "),
+            "report mode must still name the unparseable file: {text}"
+        );
     }
 
     #[test]
@@ -764,7 +872,7 @@ mod tests {
             #[test]
             fn t() { assert!(true); }
         "#;
-        let violations = scan_source("fixture.rs", src);
+        let violations = scan_source("fixture.rs", src).expect("scan fixture parses");
         assert!(
             violations
                 .iter()
@@ -779,7 +887,7 @@ mod tests {
             #[test]
             fn t() { let x = make(); assert!(x == x); }
         "#;
-        let violations = scan_source("fixture.rs", src);
+        let violations = scan_source("fixture.rs", src).expect("scan fixture parses");
         assert!(
             violations.iter().any(|v| v.rule == "R1"),
             "got {violations:?}"
@@ -795,7 +903,7 @@ mod tests {
                 assert_eq!(run(fixture_path()), 1);
             }
         "#;
-        let violations = scan_source("fixture.rs", src);
+        let violations = scan_source("fixture.rs", src).expect("scan fixture parses");
         assert!(
             violations.iter().any(|v| v.rule == "R3"),
             "got {violations:?}"
@@ -804,6 +912,7 @@ mod tests {
 
     fn r3_lines(src: &str) -> Vec<usize> {
         scan_source("fixture.rs", src)
+            .expect("scan fixture parses")
             .iter()
             .filter(|v| v.rule == "R3")
             .map(|v| v.line)
@@ -876,12 +985,137 @@ fn t() {
     }
 
     #[test]
+    fn r3_fires_regardless_of_whether_the_fn_asserts() {
+        // AC-7: the canonical false green asserts *after* the guard, so the
+        // finding cannot depend on whether the enclosing fn asserts at all.
+        // The no-assert fn pins the other direction: a per-fn assertion flag
+        // cannot satisfy both fixtures.
+        let asserting = r#"#[test]
+fn t() {
+    if !path.exists() { return; }
+    assert_eq!(run(&fixture), 1);
+}
+"#;
+        let non_asserting = r#"#[test]
+fn t() {
+    if !path.exists() { return; }
+    println!("did not run the fixture");
+}
+"#;
+        assert_eq!(r3_lines(asserting), vec![3]);
+        assert_eq!(r3_lines(non_asserting), vec![3]);
+    }
+
+    #[test]
+    fn flags_silent_fixture_skip_in_let_else() {
+        let bare_return = r#"#[test]
+fn t() {
+    let Some(fixture) = load_fixture() else {
+        eprintln!("SKIP: no fixture");
+        return;
+    };
+    assert_eq!(run(&fixture), 1);
+}
+"#;
+        assert_eq!(r3_lines(bare_return), vec![3]);
+
+        let logged_continue = r#"#[test]
+fn t() {
+    for fixture in fixtures {
+        let Some(fixture) = load_fixture() else {
+            eprintln!("SKIP: no fixture");
+            continue;
+        };
+        assert_eq!(run(&fixture), 1);
+    }
+}
+"#;
+        assert_eq!(r3_lines(logged_continue), vec![4]);
+    }
+
+    /// MR-007: the R3 detail must name both guard forms, because the same
+    /// finding is emitted for an `if` arm and a `let ... else` diverge block.
+    #[test]
+    fn r3_detail_names_both_if_arm_and_let_else() {
+        let src = r#"#[test]
+fn t() {
+    if !path.exists() { return; }
+    let Some(fixture) = load_fixture() else { return; };
+    assert_eq!(run(&fixture), 1);
+}
+"#;
+        let violations = scan_source("fixture.rs", src).expect("scan fixture parses");
+        let details: Vec<&str> = violations
+            .iter()
+            .filter(|v| v.rule == "R3")
+            .map(|v| v.detail.as_str())
+            .collect();
+        assert_eq!(
+            details.len(),
+            2,
+            "both guards must be R3 findings: {violations:?}"
+        );
+        for detail in details {
+            assert!(
+                detail.contains("if-arm") && detail.contains("`let ... else`"),
+                "R3 detail must name both guard forms, got: {detail}"
+            );
+        }
+    }
+
+    #[test]
+    fn let_else_finding_honours_the_two_line_waiver() {
+        let waived = r#"#[test]
+fn t() {
+    // test-quality: intentional env-gated skip — FIXTURE_ROOT dispatch
+    let Some(fixture) = load_fixture() else { return; };
+    assert_eq!(run(&fixture), 1);
+}
+"#;
+        assert_eq!(r3_lines(waived), Vec::<usize>::new());
+
+        let distant_waiver = r#"// test-quality: intentional env-gated skip — FIXTURE_ROOT dispatch
+#[test]
+fn t() {
+    let Some(fixture) = load_fixture() else { return; };
+    assert_eq!(run(&fixture), 1);
+}
+"#;
+        assert_eq!(r3_lines(distant_waiver), vec![4]);
+    }
+
+    #[test]
+    fn does_not_flag_loud_or_unrelated_let_else_arms() {
+        // Each negative names load_fixture() on the `let` line so the window's
+        // fixture-mention test is true; only silent_exit_arm (or, for the
+        // helper fn, the is_test gate) keeps it clean.
+        let src = r#"#[test]
+fn t() {
+    let Some(x) = load_fixture() else { panic!("fixture missing") };
+    let Some(p) = load_fixture() else { generate(&p); return; };
+    for item in items {
+        let Some(x) = load_fixture() else { continue; };
+        assert_eq!(x, item);
+    }
+    let Some(x) = load_fixture() else { return Err(missing) };
+    assert_eq!(x, 1);
+}
+
+fn helper() {
+    let Some(fixture) = load_fixture() else { return; };
+    assert_eq!(run(&fixture), 1);
+}
+"#;
+        assert_eq!(r3_lines(src), Vec::<usize>::new());
+    }
+
+    #[test]
     fn flags_thread_sleep_in_test() {
         let src = r#"
             #[test]
             fn t() { std::thread::sleep(std::time::Duration::from_millis(1)); }
         "#;
-        let violations = scan_source("fixture.rs", src);
+        let violations = scan_source("fixture.rs", src).expect("scan fixture parses");
         assert!(
             violations.iter().any(|v| v.rule == "R8"),
             "got {violations:?}"
@@ -894,7 +1128,7 @@ fn t() {
             #[test] fn same() { assert_eq!(1, 1); }
             #[test] fn same() { assert_eq!(2, 2); }
         "#;
-        let violations = scan_source("fixture.rs", src);
+        let violations = scan_source("fixture.rs", src).expect("scan fixture parses");
         assert!(
             violations.iter().any(|v| v.rule == "R6"),
             "got {violations:?}"
@@ -911,7 +1145,9 @@ fn t() {
                 assert!(v.iter().all(|x| *x > 0));
             }
         "#;
-        assert!(scan_source("fixture.rs", src).is_empty());
+        assert!(scan_source("fixture.rs", src)
+            .expect("scan fixture parses")
+            .is_empty());
     }
 
     #[test]
@@ -920,7 +1156,7 @@ fn t() {
             #[test]
             fn t() { assert!(true); } // test-quality:
         "#;
-        let violations = scan_source("fixture.rs", src);
+        let violations = scan_source("fixture.rs", src).expect("scan fixture parses");
         assert!(
             violations.iter().any(|v| v.rule == "R1"),
             "got {violations:?}"
@@ -936,7 +1172,7 @@ fn t() {
                 let _ = prelude::Everything;
             }
         "#;
-        let violations = scan_source("fixture.rs", src);
+        let violations = scan_source("fixture.rs", src).expect("scan fixture parses");
         assert!(violations.iter().all(|v| v.rule != "R1"));
         // The bare-expression body still triggers R4-free scan: no assert-like
         // statement exists but this waiver covers the witness form; R4 is a
@@ -951,7 +1187,7 @@ fn t() {
             "debug_assert_eq!(x, x, \"with a message {}\", 1);",
         ] {
             let src = format!("#[test]\nfn t() {{ {body} }}");
-            let violations = scan_source("fixture.rs", &src);
+            let violations = scan_source("fixture.rs", &src).expect("scan fixture parses");
             assert!(
                 violations.iter().any(|v| v.rule == "R1"),
                 "{body}: got {violations:?}"
@@ -969,7 +1205,7 @@ fn t() {
             "assert_ne!(x, x);",
         ] {
             let src = format!("#[test]\nfn t() {{ {body} }}");
-            let violations = scan_source("fixture.rs", &src);
+            let violations = scan_source("fixture.rs", &src).expect("scan fixture parses");
             assert!(
                 violations.iter().all(|v| v.rule != "R1"),
                 "{body}: got {violations:?}"

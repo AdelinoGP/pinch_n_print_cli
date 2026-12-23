@@ -28,7 +28,7 @@
 use slicer_core::arachne::generate_toolpaths::generate_toolpaths;
 use slicer_core::beading::{Beading, BeadingStrategy};
 use slicer_core::skeletal_trapezoidation::{
-    EdgeType, RibData, STHalfEdge, STVertex, SkeletalTrapezoidationGraph,
+    EdgeType, STHalfEdge, STVertex, SkeletalTrapezoidationGraph,
 };
 use slicer_core::voronoi::{Vertex, NO_INDEX};
 use slicer_ir::UNITS_PER_MM;
@@ -132,7 +132,6 @@ fn two_bead_single_edge_graph() -> SkeletalTrapezoidationGraph {
         vertices: vec![v0, v1],
         edges: vec![edge0, edge1],
         centrality_filtered: true,
-        rib: RibData::default(),
         ..Default::default()
     };
     // Peak (v0) beading: three in-band beads within the edge's

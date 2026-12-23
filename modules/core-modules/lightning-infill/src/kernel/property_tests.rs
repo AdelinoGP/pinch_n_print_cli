@@ -1100,7 +1100,12 @@ pub fn verify_driver() -> Result<(), String> {
         line_width: 0.4,
         ..slicer_ir::ResolvedConfig::default()
     };
-    let plan = super::generate_lightning_trees(&slices, &config);
+    config.extensions.insert(
+        crate::planning_input::canonical_width_transport_key("obj_0"),
+        slicer_ir::ConfigValue::Float(0.4),
+    );
+    let plan =
+        super::generate_lightning_trees(&slices, &config).map_err(|error| error.to_string())?;
 
     // Every entry names a declared source.
     for entry in &plan.entries {
@@ -1147,9 +1152,12 @@ pub fn verify_driver() -> Result<(), String> {
         }
     }
 
-    // The holder gate: another sparse-fill holder publishes nothing.
+    // The holder gate: another sparse-fill holder publishes nothing and does
+    // not require a canonical width.
     config.sparse_fill_holder = "rectilinear-infill".to_owned();
-    let gated = super::generate_lightning_trees(&slices, &config);
+    config.extensions.clear();
+    let gated =
+        super::generate_lightning_trees(&slices, &config).map_err(|error| error.to_string())?;
     if !gated.entries.is_empty() {
         return Err(String::from(
             "a non-lightning sparse-fill holder must publish no lightning entries",
@@ -1191,14 +1199,19 @@ pub fn driver_positive_witness() -> Result<(), String> {
         ),
     ];
     let slices = driver_slice(&layers, "obj_0", 3, &[]);
-    let config = slicer_ir::ResolvedConfig {
+    let mut config = slicer_ir::ResolvedConfig {
         sparse_fill_holder: "lightning-infill".to_owned(),
         sparse_infill_density: 15.0,
         layer_height: 0.2,
         line_width: 0.4,
         ..slicer_ir::ResolvedConfig::default()
     };
-    let plan = super::generate_lightning_trees(&slices, &config);
+    config.extensions.insert(
+        crate::planning_input::canonical_width_transport_key("obj_0"),
+        slicer_ir::ConfigValue::Float(0.4),
+    );
+    let plan =
+        super::generate_lightning_trees(&slices, &config).map_err(|error| error.to_string())?;
     let segments: usize = plan
         .entries
         .iter()

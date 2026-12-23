@@ -55,12 +55,11 @@ fn percent_schema_bounds() -> ConfigBoundsIndex {
             patch: 0,
         },
         "Layer::Perimeter",
-        "legacy",
         PathBuf::from("fixtures/percent-fixture.wasm"),
     )
     .config_schema(ConfigSchema { entries })
     .build();
-    ConfigBoundsIndex::from_modules([&module])
+    ConfigBoundsIndex::try_from_modules([&module]).expect("fixture schemas reconcile")
 }
 
 /// AC-1: A known field (top_shell_layers) is applied; unlisted fields keep
@@ -110,7 +109,7 @@ fn resolver_unknown_key_routes_nowhere() {
 /// A percent default parsed from a `[config.schema.*]` manifest entry must
 /// retain its percent variant while crossing config resolution: with no
 /// profile value present, the parsed schema default lands in `extensions`
-/// via the live `ConfigBoundsIndex::from_modules` → `resolve_global_config`
+/// via the live `ConfigBoundsIndex::try_from_modules` → `resolve_global_config`
 /// path (packet 185 / AC-6, TASK-303).
 #[test]
 fn percent_round_trip() {

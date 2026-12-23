@@ -118,7 +118,8 @@ fn flow_width_from_resolved_config() {
     let (vertices, triangles, layers, contours) = prism_setup();
     let candidates = build_seam_candidates(
         &vertices, &triangles, &layers, &contours, false, 0.8, None, 0,
-    );
+    )
+    .expect("counts agree");
     let candidate = &candidates[1][0];
 
     assert_eq!(candidate.flow_width, 0.8);
@@ -139,7 +140,8 @@ fn determinism_two_runs_bit_identical() {
         None,
         9876,
         Some(100),
-    );
+    )
+    .expect("counts agree");
     let right = build_seam_candidates_with_sample_count(
         &vertices,
         &triangles,
@@ -150,7 +152,8 @@ fn determinism_two_runs_bit_identical() {
         None,
         9876,
         Some(100),
-    );
+    )
+    .expect("counts agree");
 
     assert_eq!(left.len(), right.len());
     for (left_layer, right_layer) in left.iter().zip(&right) {
@@ -195,7 +198,8 @@ fn paint_annotations_set_point_type() {
         Some(&paint_annotations),
         0,
         Some(100),
-    );
+    )
+    .expect("counts agree");
     let layer = &candidates[0];
 
     assert_eq!(

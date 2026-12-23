@@ -30,7 +30,6 @@ pub mod report;
 pub mod run;
 /// Sequential-print clearance validation (packet 57, `print_sequence = "by object"`).
 pub mod sequential_print;
-pub mod slice_postprocess;
 pub mod slice_postprocess_commit;
 pub mod slice_postprocess_prepass;
 pub mod visual_debug_render;
@@ -173,7 +172,7 @@ pub use layer_finalization::{
 pub use manifest::{
     build_config_schema_json, load_module_from_paths, load_modules_from_roots, ConfigFieldEntry,
     ConfigSchema, DiagnosticLevel, LoadDiagnostic, LoadError, LoadErrorKind, LoadModulesReport,
-    LoadedModule, LoadedModuleBuilder, ModuleProvenance,
+    LoadedModule, LoadedModuleBuilder, ModuleProvenance, SkippedModule,
 };
 pub use module_search_path::{assemble_search_roots, SLICER_MODULE_PATH_ENV};
 pub use postpass::execute_postpass;
@@ -199,13 +198,7 @@ pub use progress_instrumentation::ProgressPipelineInstrumentation;
 pub use run::{
     prepare_prepass_context, run_slice, run_slice_preparation_capture,
     run_slice_preparation_visual_capture, run_slice_with_runtime_extensions, PrepassContext,
-    SliceOutcome, SliceRunError, SliceRunOptions,
-};
-pub use slice_postprocess::{
-    execute_slice_postprocess_paint_annotation, paint_annotation_warning_to_progress_event,
-    paint_annotation_warnings_to_progress_events, SlicePostProcessPaintAnnotationError,
-    SlicePostProcessPaintAnnotationRequest, SlicePostProcessPaintAnnotationResult,
-    SlicePostProcessPaintAnnotationWarning, SlicePostProcessPaintAnnotationWarningReason,
+    SliceOutcome, SliceRunError, SliceRunErrorKind, SliceRunOptions,
 };
 pub use slice_postprocess_prepass::{
     commit_shell_classification_builtin, ShellClassificationError,

@@ -129,6 +129,60 @@ mod tests {
         test_serde_roundtrip!(transform);
     }
 
+    // Packet rust-audit-remediation_10 step 1 (AC-2 reader half). Asserts
+    // nothing about `Default` — that is step 3's `transform3d_default_is_the_identity`.
+    #[test]
+    fn identity_readers_distinguish_zero_identity_and_translation() {
+        let zero = [0.0; 16];
+
+        assert!(Transform3d::is_all_zero_matrix(&zero));
+        assert!(!Transform3d::is_all_zero_matrix(
+            &Transform3d::IDENTITY.matrix
+        ));
+
+        // The legacy `[0.0; 16]` fixture convention decodes as identity too.
+        assert!(Transform3d::is_identity_matrix(&zero));
+        assert!(Transform3d::is_identity_matrix(
+            &Transform3d::IDENTITY.matrix
+        ));
+
+        let zero_transform = Transform3d { matrix: zero };
+        assert_eq!(
+            zero_transform.effective_matrix(),
+            Transform3d::IDENTITY.matrix
+        );
+
+        // A real translation: identity diagonal, `m[12] = 5.0`, `m[15] = 1.0`.
+        let mut translation = Transform3d::IDENTITY.matrix;
+        translation[12] = 5.0;
+        translation[15] = 1.0;
+        let translation_transform = Transform3d {
+            matrix: translation,
+        };
+        assert_eq!(translation_transform.effective_matrix(), translation);
+        assert!(!Transform3d::is_all_zero_matrix(&translation));
+        assert!(!Transform3d::is_identity_matrix(&translation));
+    }
+
+    // AC-1 (packet rust-audit-remediation_10 step 3). The only test in the
+    // packet that asserts anything about `Default`: a regression that
+    // restores the derived all-zeros `Default` fails exactly this test.
+    #[test]
+    fn transform3d_default_is_the_identity() {
+        assert_eq!(Transform3d::default(), Transform3d::IDENTITY);
+
+        let m = Transform3d::IDENTITY.matrix;
+        assert_eq!(m[0], 1.0);
+        assert_eq!(m[5], 1.0);
+        assert_eq!(m[10], 1.0);
+        assert_eq!(m[15], 1.0);
+        for (i, v) in m.iter().enumerate() {
+            if i != 0 && i != 5 && i != 10 && i != 15 {
+                assert_eq!(*v, 0.0, "IDENTITY.matrix[{i}] must be 0.0");
+            }
+        }
+    }
+
     #[test]
     fn test_indexed_triangle_set() {
         let triangles = IndexedTriangleSet {
@@ -999,4 +1053,47 @@ fn config_for_works_on_default_region_map_with_default_config_id() {
         &ResolvedConfig::default(),
         "config_for(&key) on a default RegionMapIR with ConfigId::default() must return ResolvedConfig::default()"
     );
+}
+
+/// AC-10 (packet 09, step 13): one region-id rule, with the canonical
+/// spelling as the only accepted form. `slicer_ir::parse_canonical_region_id`
+/// accepts exactly the decimal `u64` spelling that round-trips through
+/// `to_string` — leading zeros, signs, whitespace, hex and floats all fail —
+/// and every rejection's `Display` quotes the offending input with the host's
+/// established wording, so no operator-visible text moves when the host
+/// delegates to this parser (AC-N6).
+///
+/// RED (pre-fix): the parser does not exist yet, so this test fails to
+/// compile until step 13 adds it — an add-then-fill RED, the same shape
+/// `config_bounds_enforcement_tdd.rs` uses for capacity-rejecting builders.
+#[test]
+fn canonical_region_id_accepts_only_the_canonical_spelling() {
+    assert_eq!(parse_canonical_region_id("0"), Ok(0));
+    assert_eq!(
+        parse_canonical_region_id("18446744073709551615"),
+        Ok(u64::MAX),
+        "the largest decimal u64 is canonical — the namespace range check is a separate rule"
+    );
+    for rejected in [
+        "",
+        "00",
+        "007",
+        "+7",
+        " 7",
+        "7 ",
+        "-1",
+        "0x7",
+        "7.0",
+        "18446744073709551616",
+    ] {
+        let error = parse_canonical_region_id(rejected)
+            .expect_err("a non-canonical spelling must be rejected");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "expected canonical decimal u64 string with no leading zeros, got '{rejected}'"
+            ),
+            "the error Display must quote the rejected input {rejected:?} with the host's wording"
+        );
+    }
 }

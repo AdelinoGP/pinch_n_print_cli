@@ -104,7 +104,6 @@ fn run_wasm(layer: u32) -> Vec<Vec<ExPolygon>> {
         "raft-default",
         semver(1, 0, 0),
         "Layer::Infill",
-        String::new(),
         std::path::PathBuf::from("modules/core-modules/raft-default/raft-default.wasm"),
     )
     .min_host_version(semver(0, 1, 0))

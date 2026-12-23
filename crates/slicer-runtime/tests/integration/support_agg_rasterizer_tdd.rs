@@ -1330,44 +1330,139 @@ fn agg_wall_leakage_measurement_beats_baseline() {
     );
 }
 
-/// Planner defaults mirrored from `SupportPlanner::from_config`
-/// (`DEFAULT_LINE_WIDTH_MM` and `DEFAULT_BASE_PATTERN_SPACING_MM` in
-/// `modules/core-modules/traditional-support-planner/src/lib.rs`). Used ONLY
-/// when the tracked config fixture omits the key, exactly as the planner does,
-/// so the derived bound below tracks the profile rather than a constant.
-const PLANNER_DEFAULT_LINE_WIDTH_MM: f32 = 0.4;
-/// See [`PLANNER_DEFAULT_LINE_WIDTH_MM`].
-const PLANNER_DEFAULT_BASE_PATTERN_SPACING_MM: f32 = 2.5;
+/// Registry defaults mirrored from `traditional-support-planner.toml`. They
+/// are used only when the tracked raw config fixture omits a key; the resolved
+/// guest view receives these defaults from the registry.
+const PLANNER_DEFAULT_LINE_WIDTH_MM: f64 = 0.4;
+const PLANNER_DEFAULT_LAYER_HEIGHT_MM: f64 = 0.2;
+const PLANNER_DEFAULT_BASE_PATTERN_SPACING_MM: f64 = 2.5;
+const PLANNER_DEFAULT_NOZZLE_DIAMETER_MM: f64 = 0.4;
+const PLANNER_DEFAULT_SUPPORT_LINE_WIDTH_MM: f64 = 0.0;
 
-/// Numeric config lookup with the planner's own fallback semantic: `Float` or
-/// `Int` accepted, anything else - including absence - falls back.
-fn config_f32(config: &HashMap<String, ConfigValue>, key: &str, default: f32) -> f32 {
+/// Numeric config lookup with the planner's typed-read spelling rules:
+/// `Float` or `Int` accepted, anything else - including absence - falls back.
+fn config_f64(config: &HashMap<String, ConfigValue>, key: &str, default: f64) -> f64 {
     match config.get(key) {
-        Some(ConfigValue::Float(value)) => *value as f32,
-        Some(ConfigValue::Int(value)) => *value as f32,
+        Some(ConfigValue::Float(value)) => *value,
+        Some(ConfigValue::Int(value)) => *value as f64,
         _ => default,
     }
 }
 
+/// Absolute-value lookup mirroring `ConfigView::get_abs_value`, with the
+/// registry default supplied for an absent raw key.
+fn config_abs_f64(
+    config: &HashMap<String, ConfigValue>,
+    key: &str,
+    base: f64,
+    default: f64,
+) -> f64 {
+    let percent = |value: f64| {
+        if base > 0.0 {
+            value / 100.0 * base
+        } else {
+            default
+        }
+    };
+    match config.get(key) {
+        Some(ConfigValue::Percent(value)) => percent(*value),
+        Some(ConfigValue::FloatOrPercent { value, is_percent }) => {
+            if *is_percent {
+                percent(*value)
+            } else {
+                *value
+            }
+        }
+        Some(ConfigValue::Float(value)) => *value,
+        Some(ConfigValue::Int(value)) => *value as f64,
+        Some(ConfigValue::String(value)) => value
+            .strip_suffix('%')
+            .and_then(|number| number.trim().parse::<f64>().ok())
+            .map(percent)
+            .unwrap_or(default),
+        _ => default,
+    }
+}
+
+/// The planner's resolved support-flow inputs, mirrored from raw config plus
+/// registry defaults. Both width values are retained: the first is the
+/// absolute `support_line_width` read, and the second applies the canonical
+/// line-width/nozzle fallback when that read is non-positive.
+#[derive(Debug, Clone, Copy)]
+struct SupportFlowInputs {
+    base_spacing_mm: f32,
+    line_width_mm: f64,
+    nozzle_diameter_mm: f64,
+    resolved_support_line_width_mm: f64,
+    support_line_width_mm: f32,
+    layer_height_mm: f32,
+    flow_spacing_mm: f32,
+}
+
+fn support_flow_inputs(config: &HashMap<String, ConfigValue>) -> SupportFlowInputs {
+    let base_spacing_mm = config_f64(
+        config,
+        "support_base_pattern_spacing",
+        PLANNER_DEFAULT_BASE_PATTERN_SPACING_MM,
+    ) as f32;
+    let line_width_mm = config_f64(config, "line_width", PLANNER_DEFAULT_LINE_WIDTH_MM);
+    let nozzle_diameter_mm = config_f64(
+        config,
+        "nozzle_diameter",
+        PLANNER_DEFAULT_NOZZLE_DIAMETER_MM,
+    );
+    let layer_height_mm =
+        config_f64(config, "layer_height", PLANNER_DEFAULT_LAYER_HEIGHT_MM) as f32;
+    let resolved_support_line_width_mm = config_abs_f64(
+        config,
+        "support_line_width",
+        nozzle_diameter_mm,
+        PLANNER_DEFAULT_SUPPORT_LINE_WIDTH_MM,
+    );
+    let line_width_fallback = if line_width_mm > 0.0 {
+        line_width_mm
+    } else if nozzle_diameter_mm > 0.0 {
+        nozzle_diameter_mm
+    } else {
+        PLANNER_DEFAULT_LINE_WIDTH_MM
+    };
+    let support_line_width_mm = if resolved_support_line_width_mm > 0.0 {
+        resolved_support_line_width_mm as f32
+    } else {
+        line_width_fallback as f32
+    };
+    let spacing = support_line_width_mm - layer_height_mm * (1.0 - std::f32::consts::PI / 4.0);
+    let flow_spacing_mm = if spacing > 0.0 {
+        spacing
+    } else {
+        support_line_width_mm
+    };
+    SupportFlowInputs {
+        base_spacing_mm,
+        line_width_mm,
+        nozzle_diameter_mm,
+        resolved_support_line_width_mm,
+        support_line_width_mm,
+        layer_height_mm,
+        flow_spacing_mm,
+    }
+}
+
 /// The macro-block geometry canonical `SupportGridPattern` derives, re-derived
-/// host-side from the same two config inputs the planner feeds to
-/// `GridParams::from_polygons`
-/// (`modules/core-modules/traditional-support-planner/src/agg_raster.rs`).
-///
-/// The module is a WASM guest crate and is not a dependency of
-/// `slicer-runtime`, so `GridParams` cannot be called from here; the arithmetic
-/// is mirrored instead, and [`MacroBlockExtent::assert_consistent`] re-derives
-/// every field from the two mm inputs so a drifted mirror fails loudly.
-/// All lengths are PnP units (1 unit = 100 nm).
+/// host-side from the same resolved inputs the planner feeds to
+/// `SupportGrid::new`. The module is a WASM guest crate and is not a dependency
+/// of `slicer-runtime`, so the arithmetic is mirrored here;
+/// [`MacroBlockExtent::assert_consistent`] independently re-derives every
+/// field so a drifted mirror fails loudly. All lengths are PnP units
+/// (1 unit = 100 nm) unless the field name ends in `_mm`.
 #[derive(Debug, Clone, Copy)]
 struct MacroBlockExtent {
-    /// `support_base_pattern_spacing` as configured (mm).
-    spacing_mm: f32,
-    /// `line_width` as configured (mm).
-    width_mm: f32,
+    inputs: SupportFlowInputs,
+    /// `base_spacing_mm + flow_spacing_mm`, before conversion to units.
+    grid_resolution_mm: f32,
     /// Canonical `grid_resolution`: the UNOVERSAMPLED spacing, units.
     grid_resolution: i64,
-    /// `mm_to_units(line_width)`, units.
+    /// `mm_to_units(flow_spacing_mm)`, units.
     width_units: i64,
     /// Canonical oversampling factor, clamped into `1..=8`.
     oversampling: i64,
@@ -1383,26 +1478,54 @@ impl MacroBlockExtent {
         self.extent_units as f32 / 10_000.0
     }
 
-    /// Re-derives every field from `spacing_mm` / `width_mm` and asserts the
-    /// stored values agree. This is what makes the bound move with the profile:
-    /// if the fixture's `line_width` or `support_base_pattern_spacing` changes,
-    /// the inputs change and the extent changes with them.
+    /// Re-derives the support-width fallback, flow spacing, base-plus-flow
+    /// grid resolution, and every integer field from the stored raw inputs.
     fn assert_consistent(&self) {
-        assert!(
-            self.spacing_mm > 0.0 && self.width_mm > 0.0,
-            "grid inputs must be positive (spacing={} mm, width={} mm)",
-            self.spacing_mm,
-            self.width_mm
+        let inputs = &self.inputs;
+        let line_width_fallback = if inputs.line_width_mm > 0.0 {
+            inputs.line_width_mm
+        } else if inputs.nozzle_diameter_mm > 0.0 {
+            inputs.nozzle_diameter_mm
+        } else {
+            PLANNER_DEFAULT_LINE_WIDTH_MM
+        };
+        let support_line_width_mm = if inputs.resolved_support_line_width_mm > 0.0 {
+            inputs.resolved_support_line_width_mm as f32
+        } else {
+            line_width_fallback as f32
+        };
+        assert_eq!(
+            inputs.support_line_width_mm, support_line_width_mm,
+            "resolved support line width"
         );
-        let grid_resolution = slicer_ir::mm_to_units(self.spacing_mm).max(1);
-        let width_units = slicer_ir::mm_to_units(self.width_mm).max(0);
+        let spacing =
+            support_line_width_mm - inputs.layer_height_mm * (1.0 - std::f32::consts::PI / 4.0);
+        let flow_spacing_mm = if spacing > 0.0 {
+            spacing
+        } else {
+            support_line_width_mm
+        };
+        assert_eq!(inputs.flow_spacing_mm, flow_spacing_mm, "flow spacing");
+        let grid_resolution_mm = inputs.base_spacing_mm + flow_spacing_mm;
+        assert_eq!(
+            self.grid_resolution_mm, grid_resolution_mm,
+            "base-plus-flow grid resolution"
+        );
+        assert!(
+            inputs.base_spacing_mm > 0.0 && flow_spacing_mm > 0.0,
+            "grid inputs must be positive (base={} mm, flow={} mm)",
+            inputs.base_spacing_mm,
+            flow_spacing_mm
+        );
+        let grid_resolution = slicer_ir::mm_to_units(grid_resolution_mm).max(1);
+        let width_units = slicer_ir::mm_to_units(flow_spacing_mm).max(0);
         // Canonical `+100` orca nm == 1 PnP unit (`OVERSAMPLING_EPSILON`).
         let oversampling = (grid_resolution / (width_units + 1)).clamp(1, 8);
         // Canonical `+21` orca nm == 0.21 PnP units, rounded up to 1
         // (`PIXEL_SIZE_EPSILON`).
         let pixel_size = std::cmp::max(
             width_units + 1,
-            slicer_ir::mm_to_units(self.spacing_mm / oversampling as f32),
+            slicer_ir::mm_to_units(grid_resolution_mm / oversampling as f32),
         )
         .max(1);
         assert_eq!(grid_resolution, self.grid_resolution, "grid_resolution");
@@ -1428,23 +1551,19 @@ impl MacroBlockExtent {
 
 /// Derives [`MacroBlockExtent`] from the config the run actually used.
 fn macro_block_extent(config: &HashMap<String, ConfigValue>) -> MacroBlockExtent {
-    let spacing_mm = config_f32(
-        config,
-        "support_base_pattern_spacing",
-        PLANNER_DEFAULT_BASE_PATTERN_SPACING_MM,
-    );
-    let width_mm = config_f32(config, "line_width", PLANNER_DEFAULT_LINE_WIDTH_MM);
-    let grid_resolution = slicer_ir::mm_to_units(spacing_mm).max(1);
-    let width_units = slicer_ir::mm_to_units(width_mm).max(0);
+    let inputs = support_flow_inputs(config);
+    let grid_resolution_mm = inputs.base_spacing_mm + inputs.flow_spacing_mm;
+    let grid_resolution = slicer_ir::mm_to_units(grid_resolution_mm).max(1);
+    let width_units = slicer_ir::mm_to_units(inputs.flow_spacing_mm).max(0);
     let oversampling = (grid_resolution / (width_units + 1)).clamp(1, 8);
     let pixel_size = std::cmp::max(
         width_units + 1,
-        slicer_ir::mm_to_units(spacing_mm / oversampling as f32),
+        slicer_ir::mm_to_units(grid_resolution_mm / oversampling as f32),
     )
     .max(1);
     let extent = MacroBlockExtent {
-        spacing_mm,
-        width_mm,
+        inputs,
+        grid_resolution_mm,
         grid_resolution,
         width_units,
         oversampling,
@@ -1694,17 +1813,37 @@ fn measure_containment() -> Result<ContainmentReport, String> {
 /// `seed_fill_block` (`SupportMaterial.cpp`) floods each
 /// `oversampling * oversampling` macro block independently, so the carry grows
 /// by at most one macro-block extent and that halo **adds material by design**.
-/// Measured 2026-09-03: legacy 225789129333 units^2 (2257.89 mm^2) vs agg
-/// 354695221947 units^2 (3546.95 mm^2), i.e. **+57.09%**. The total-area figures
-/// are still measured and printed here as a RECORDED metric; they no longer
-/// gate.
+/// Re-measured 2026-12-19 after MX-025 folded canonical base-plus-flow/flow
+/// into `SupportGrid::new`: legacy 234589896907.5 units^2 (2345.90 mm^2), drops
+/// 3, vs agg 387695395450.0 units^2 (3876.95 mm^2), drops 6, i.e. **+65.27%**.
+/// The derived inputs were base 2.5 mm, line width 0.4 mm, nozzle 0.5 mm,
+/// resolved support width 0 -> 0.4 mm, layer height 0.2 mm, and flow
+/// 0.35707965 mm, producing grid resolution 2.8570797 mm / 28571 units, width
+/// 3571 units, oversampling 7, pixel size 4082, and extent 28574 units
+/// (2.8574 mm). Containment compared 25 layers with no agg-only layers, zero
+/// outside area over zero difference pieces, and a bisected smallest containing
+/// grow of 11886 units on layer 0 (margin 16688, not saturated). The total-area
+/// figures remain a RECORDED metric; they do not gate.
+///
+/// Provenance (docs/spec_packets/README.md gotcha 9): HEAD
+/// 1138978a840f69ef15a80b29a14bf81b06251dd3 with uncommitted paths
+/// crates/slicer-runtime/tests/integration/support_agg_rasterizer_tdd.rs and
+/// modules/core-modules/traditional-support-planner/src/agg_raster.rs, src/lib.rs,
+/// src/property_tests.rs, and tests/agg_rasterizer_tdd.rs in that module; cargo
+/// test profile (dev, unoptimized + debuginfo), default features,
+/// CARGO_TARGET_DIR unset (default target/). `cargo xtask build-guests` built 68
+/// guests and `cargo xtask build-guests --check` exited 0 before measurement;
+/// the in-tree traditional-support-planner.wasm was mtime-verified newer than
+/// both production sources. Fresh AC-6 measured 0 events / 0.0 units^2 in both
+/// modes; fresh AC-8 measured legacy 27 body layers, agg 25, and 27 diverging
+/// layers across their union, with both modes reaching the plate.
 ///
 /// The replacement is strictly stronger than an area ratio and is tied to the
 /// real mechanism: a ratio cannot tell a block-scale halo from support
 /// appearing somewhere else entirely, whereas containment forbids the latter
-/// outright. The extent is derived from the config the run actually used
-/// (`support_base_pattern_spacing`, `line_width`) through the same arithmetic as
-/// `GridParams::from_polygons`; see [`macro_block_extent`].
+/// outright. The extent is derived from the config the run actually used through
+/// the support-width fallback, flow spacing, and base-plus-flow/flow arithmetic
+/// mirrored by [`macro_block_extent`].
 #[test]
 fn agg_column_continuity_measurement_beats_baseline() {
     let baseline = load_tracked_baseline();
@@ -1725,11 +1864,18 @@ fn agg_column_continuity_measurement_beats_baseline() {
         ADVERSARIAL_FIXTURE_LABEL, report.legacy_drops, base_area, report.agg_drops, agg_area,
     );
     eprintln!(
-        "P241-AC7 macro-block extent derived from config: spacing={} mm line_width={} mm -> \
-         grid_resolution={} units, width={} units, oversampling={}, pixel_size={} units, \
-         extent={} units ({:.4} mm)",
-        extent.spacing_mm,
-        extent.width_mm,
+        "P241-AC7 macro-block extent derived from config: base={} mm line_width={} mm \
+         nozzle={} mm resolved_support_width={} mm support_width={} mm layer_height={} mm \
+         flow={} mm -> grid_resolution={} mm / {} units, width={} units, oversampling={}, \
+         pixel_size={} units, extent={} units ({:.4} mm)",
+        extent.inputs.base_spacing_mm,
+        extent.inputs.line_width_mm,
+        extent.inputs.nozzle_diameter_mm,
+        extent.inputs.resolved_support_line_width_mm,
+        extent.inputs.support_line_width_mm,
+        extent.inputs.layer_height_mm,
+        extent.inputs.flow_spacing_mm,
+        extent.grid_resolution_mm,
         extent.grid_resolution,
         extent.width_units,
         extent.oversampling,
@@ -1843,11 +1989,18 @@ fn agg_column_continuity_measurement_beats_baseline() {
     );
 }
 
-/// `offset_to_slice` exactly as the planner's agg arm computes it at the
-/// fixture's 0.4 mm line width: `mm_to_units(0.4) / 2 + OFFSET_TO_SLICE_EPSILON`
-/// (`SupportPlanner::plan_candidate`, `RasterizerMode::Agg` arm, in
-/// `modules/core-modules/traditional-support-planner/src/lib.rs`). PnP units.
-const CONTROL_OFFSET_TO_SLICE_UNITS: i64 = 2001;
+/// `offset_to_slice` exactly as the planner's agg arm computes it from the
+/// config the run actually used: the resolved support flow spacing halved plus
+/// `OFFSET_TO_SLICE_EPSILON` (`SupportPlanner::plan_candidate`,
+/// `RasterizerMode::Agg` arm, in
+/// `modules/core-modules/traditional-support-planner/src/lib.rs`). Mirrors
+/// [`macro_block_extent`]'s derive-from-the-config shape -- the module is a
+/// WASM guest crate and is not a dependency of `slicer-runtime`, so the
+/// resolution arithmetic is mirrored here. PnP units.
+fn control_offset_to_slice_units(config: &HashMap<String, ConfigValue>) -> i64 {
+    let inputs = support_flow_inputs(config);
+    slicer_ir::mm_to_units(inputs.flow_spacing_mm) / 2 + 1
+}
 
 /// Per-layer / aggregate numbers of the review-finding F-I1 control experiment.
 #[derive(Debug)]
@@ -1873,7 +2026,7 @@ struct ControlComparison {
 ///
 /// ```text
 /// CONTROL(layer) = difference(
-///     offset(legacy_body(layer), 0.2001 mm, Miter),
+///     offset(legacy_body(layer), 0.1786 mm, Miter),
 ///     offset(occupancy(layer), support_object_xy_distance, Miter))
 /// ```
 ///
@@ -1902,7 +2055,7 @@ fn compare_control_vs_agg() -> Result<ControlComparison, String> {
     let agg = compute_agg_metrics()?;
     let config = matched_config_for(true, BASELINE_SUPPORT_TYPE);
     let xy_distance = xy_distance_mm(&config);
-    let offset_to_slice_mm = CONTROL_OFFSET_TO_SLICE_UNITS as f32 / 10_000.0;
+    let offset_to_slice_mm = control_offset_to_slice_units(&config) as f32 / 10_000.0;
     let printable_layers: BTreeSet<i32> = legacy.occupancy_by_layer.keys().copied().collect();
     let empty: Vec<ExPolygon> = Vec::new();
 
@@ -1995,6 +2148,31 @@ fn compare_control_vs_agg() -> Result<ControlComparison, String> {
 /// layers with symdiff > 1e-3 mm^2     = 27 of 27
 /// ```
 ///
+/// Re-measured 2026-12-19 after MX-025 folded base-plus-flow/flow into the agg
+/// grid. The CONTROL grow remains the independently derived 1786 units
+/// (0.1786 mm), and the fresh drop pins remain exact equalities:
+///
+/// ```text
+/// legacy   drops=3  area=2345.90 mm^2
+/// control  drops=1  area=2629.05 mm^2
+/// agg      drops=6  area=3876.95 mm^2
+/// grid contribution   (agg - control)    = 1247.905942 mm^2  (+47.4661 % of control)
+/// offset contribution (control - legacy) =  283.149043 mm^2
+/// max per-layer symdiff(control, agg) =   99.1998 mm^2
+/// layers with symdiff > 1e-3 mm^2     =   27 of 27
+/// ```
+///
+/// Provenance (docs/spec_packets/README.md gotcha 9): HEAD
+/// 1138978a840f69ef15a80b29a14bf81b06251dd3 with uncommitted paths
+/// crates/slicer-runtime/tests/integration/support_agg_rasterizer_tdd.rs and
+/// modules/core-modules/traditional-support-planner/src/agg_raster.rs, src/lib.rs,
+/// src/property_tests.rs, and tests/agg_rasterizer_tdd.rs in that module; cargo
+/// test profile (dev, unoptimized + debuginfo), default features, CARGO_TARGET_DIR
+/// unset (default target/). `cargo xtask build-guests` built 68 guests and
+/// `cargo xtask build-guests --check` exited 0 before measurement; the in-tree
+/// traditional-support-planner.wasm was mtime-verified newer than agg_raster.rs
+/// and src/lib.rs.
+///
 /// Interpretation. The drop counts are a fixture-phase effect: the pre-t139
 /// top planes cut exactly through this fixture's slot roofs, which is what
 /// produced the clean `agg drops=0`. At the canonical planes the control
@@ -2039,9 +2217,24 @@ fn agg_printed_area_exceeds_global_offset_control() {
         cmp.compared_layers > 0,
         "no body layers to compare ({cmp:?})"
     );
-    // Re-measured under canonical mid-layer sampling (DEV-202): the control
-    // removes two of the three legacy drops (3 -> 1), and agg records six. Both
-    // are pinned records of the canonical-sampling fixture, not thresholds.
+    // The derived control offset at the tracked profile (orca-matched-config.json
+    // carries line_width 0.4, layer_height 0.2 and no support_line_width, so the
+    // auto sentinel falls through to line_width): canonical rounded-rectangle
+    // spacing 0.4 - 0.2 * (1 - PI/4) = 0.35707963 mm -> mm_to_units 3571 ->
+    // 3571 / 2 + 1 = 1786 units (0.1786 mm). Pinned as an exact equality so a
+    // profile or resolution change is loud, mirroring macro_block_extent's
+    // assert_consistent.
+    let config = matched_config_for(true, BASELINE_SUPPORT_TYPE);
+    assert_eq!(
+        control_offset_to_slice_units(&config),
+        1786,
+        "the derived control offset at the tracked profile moved; re-derive it \
+         against orca-matched-config.json and update the diagram and record table"
+    );
+    // Re-measured 2026-12-19 with the provenance in this test's documentation:
+    // the control still removes two of the three legacy drops (3 -> 1) and agg
+    // still records six, so both drop pins survive as exact equalities, not
+    // relaxed bounds.
     assert_eq!(
         cmp.control_drops, 1,
         "the offset_to_slice control's canonical-sampling drop count moved ({cmp:?})"
@@ -2054,6 +2247,11 @@ fn agg_printed_area_exceeds_global_offset_control() {
     // area on top of the control rather than tracking it.
     let grid_contribution = cmp.agg_area_mm2 - cmp.control_area_mm2;
     let offset_contribution = cmp.control_area_mm2 - cmp.legacy_area_mm2;
+    eprintln!(
+        "P05-MX025 F-I1 contributions: grid={grid_contribution:.6} mm^2 \
+         ({:.4}% of control) offset={offset_contribution:.6} mm^2",
+        grid_contribution / cmp.control_area_mm2 * 100.0
+    );
     assert!(
         grid_contribution > 0.0,
         "agg printed area does not exceed the global-offset control; the grid pipeline \

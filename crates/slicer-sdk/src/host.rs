@@ -64,6 +64,7 @@ package slicer:common {
         tool-count: func() -> u32;
         extruder-count: func() -> u32;
         extruder-for-tool: func(tool-index: u32) -> option<u32>;
+        canonical-lightning-width: func(object-id: object-id) -> option<f64>;
     }
 }
 
@@ -596,11 +597,14 @@ fn offset_polygons_with_optional_miter_limit(
     }
 }
 
-/// Simplifies a polygon by removing collinear vertices, mirroring the
-/// host's `simplify_polygon` impl in `wit_host.rs`. The `tolerance_mm`
-/// parameter is reserved for a future Douglas-Peucker variant; today it
-/// is ignored — the call is no longer a no-op clone, it actually drops
-/// collinear vertices.
+/// Simplifies a polygon ring to a Douglas-Peucker tolerance given in
+/// millimetres, mirroring the host's `simplify_polygon` impl.
+///
+/// `tolerance_mm > 0.0` runs Douglas-Peucker; zero, negative and `NaN`
+/// tolerances take the exact collinear drop. Both branches live in the
+/// shared owner `slicer_core::polygon_ops::simplify_polygon_mm`, so the
+/// native arm, the wasm arm (through the host) and the host impl cannot
+/// drift apart.
 #[must_use]
 pub fn simplify_polygon(polygon: &Polygon, tolerance_mm: f32) -> Polygon {
     #[cfg(target_arch = "wasm32")]
@@ -613,41 +617,7 @@ pub fn simplify_polygon(polygon: &Polygon, tolerance_mm: f32) -> Polygon {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = tolerance_mm;
-        let mut points = polygon.points.clone();
-        if points.len() < 3 {
-            return Polygon { points };
-        }
-        let mut changed = true;
-        while changed {
-            changed = false;
-            let n = points.len();
-            if n < 3 {
-                break;
-            }
-            let mut keep = vec![true; n];
-            for i in 0..n {
-                let prev = points[(i + n - 1) % n];
-                let curr = points[i];
-                let next = points[(i + 1) % n];
-                // Cross product of (curr - prev) × (next - curr) on i64 lattice.
-                let cross = (curr.x - prev.x) as i128 * (next.y - curr.y) as i128
-                    - (curr.y - prev.y) as i128 * (next.x - curr.x) as i128;
-                if cross == 0 {
-                    keep[i] = false;
-                    changed = true;
-                }
-            }
-            if changed {
-                points = points
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(i, _)| keep[*i])
-                    .map(|(_, p)| p)
-                    .collect();
-            }
-        }
-        Polygon { points }
+        slicer_core::polygon_ops::simplify_polygon_mm(polygon, tolerance_mm)
     }
 }
 
@@ -782,133 +752,11 @@ world sdk-medial-axis {
 
 // ── Arachne wall generation (host-only Voronoi/SKT; cfg-split native vs wasm32) ─
 
-/// Parameters for [`generate_arachne_walls`], mirroring
-/// `slicer_core::arachne::pipeline::ArachneParams` field-for-field.
+/// Shared Arachne parameters, available on native and wasm32 targets.
 ///
-/// Defined locally rather than re-exported from `slicer_core`:
-/// `slicer_core::arachne::pipeline` (and the `skeletal_trapezoidation`/
-/// `beading` stack it orchestrates) is gated behind the `host-algos`
-/// feature, which `crates/slicer-sdk/Cargo.toml` enables only for this
-/// crate's native target (`cfg(not(target_arch = "wasm32"))`) — the wasm32
-/// guest build has no such type to alias. Matches [`medial_axis`]'s own
-/// native-vs-wasm32 type-boundary handling (that function's inputs/outputs
-/// happen to be plain `slicer_ir` types available on both targets, so it
-/// needed no equivalent mirror struct; `ArachneParams` does, since its
-/// canonical home is host-algos-gated).
-///
-/// Every distance/width field is in millimeters, matching
-/// `slicer_core::arachne::pipeline::ArachneParams`'s own convention.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ArachneParams {
-    /// Nominal wall width (mm).
-    pub optimal_width: f64,
-    /// Target width for the outermost/innermost bead (mm).
-    pub preferred_bead_width_outer: f64,
-    /// Maximum bead count the composed beading strategy will ever request.
-    pub max_bead_count: u32,
-    /// Gaussian decay radius (bead-count units) for the base distribution
-    /// strategy.
-    pub distribution_count: u32,
-    /// Whisker-dissolve length budget (mm) for the centrality filter.
-    pub transition_filter_dist: f64,
-    /// Depth floor (mm) for the centrality filter.
-    pub min_central_distance: f64,
-    /// Visvalingam-Whyatt width-weighted area threshold (mm²) for toolpath
-    /// simplification.
-    /// Length-factor multiplier for the small-line removal threshold.
-    pub min_length_factor: f64,
-    /// Nominal width (mm) used by the small-line removal threshold.
-    pub min_width: f64,
-    /// Gates whether the composed beading-strategy stack's thin-wall
-    /// decorator (`WideningBeadingStrategy`) is wrapped in at all. Maps to
-    /// the `detect_thin_wall` config key (packet 112, Step 9C).
-    pub print_thin_walls: bool,
-    /// Threshold (mm) below which the thin-wall decorator reports no beads
-    /// at all. Maps to the `min_feature_size` config key.
-    pub min_feature_size: f64,
-    /// Minimum bead width (mm) the thin-wall decorator clamps its emitted
-    /// bead up to. Maps to the `min_bead_width` config key.
-    pub min_bead_width: f64,
-    /// Layer height (mm). Used by `create_stack` to convert the bead-width
-    /// spacings back to extrusion widths for the canonical middle-threshold
-    /// denominators.
-    pub layer_height: f64,
-    /// Transition-ramp length (mm) for the base distribution strategy. Maps
-    /// to the `wall_transition_length` config key.
-    pub wall_transition_length: f64,
-    /// Transition angle (radians) used by beading strategies that reject a
-    /// transition when the turn exceeds this angle. Converted from the
-    /// `wall_transition_angle` config key (degrees) by
-    /// `arachne_params_from_config`.
-    pub wall_transition_angle: f64,
-    /// Minimum bead width (mm) for the initial layer, overriding the general
-    /// thin-wall clamp where the strategy supports layer-specific output.
-    /// Maps to the `initial_layer_min_bead_width` config key.
-    pub initial_layer_min_bead_width: f64,
-    /// Inward offset (mm) applied to the outer wall's toolpath location.
-    /// Maps to the `outer_wall_offset` config key.
-    pub outer_wall_offset: f64,
-    /// Whether this run corresponds to the initial layer, which lets layer-
-    /// aware beading strategies override `min_output_width` with
-    /// `initial_layer_min_bead_width`.
-    pub is_initial_layer: bool,
-    /// Whether this run corresponds to the bottom layer of the object (layer
-    /// index 0 in object coordinates). Mirrors `is_initial_layer` but kept
-    /// distinct (per packet 152): the classic "first/last layer" small-line
-    /// threshold keys on this alone. Both fire on layer 0.
-    pub is_bottom_layer: bool,
-    /// Whether this run corresponds to the topmost shell of the object
-    /// (`top_shell_index == Some(0)`, Orca's `upper_slices == nullptr`).
-    /// Region metadata, not a layer-wide property — only meaningful in the
-    /// per-region module path. Combined with `is_bottom_layer` it derives
-    /// `is_top_or_bottom_layer` for the G10 lenient small-line threshold.
-    pub is_topmost_layer: bool,
-    /// Squared distance gate (mm²) from meshfix_maximum_resolution.
-    pub smallest_line_segment_squared: f64,
-    /// Squared error distance gate (mm²) from meshfix_maximum_deviation.
-    pub allowed_error_distance_squared: f64,
-    /// Area deviation threshold (mm²) for near-colinear fast-path guard.
-    pub maximum_extrusion_area_deviation: f64,
-    /// Wall emission sequence, matching the core Arachne pipeline.
-    pub wall_sequence: WallSequence,
-}
-
-impl Default for ArachneParams {
-    /// Mirrors `slicer_core::arachne::pipeline::ArachneParams::default()`
-    /// exactly (see that type's own doc comment for the rationale behind
-    /// each default value).
-    fn default() -> Self {
-        Self {
-            optimal_width: 0.4,
-            preferred_bead_width_outer: 0.4,
-            max_bead_count: 9,
-            distribution_count: 1,
-            transition_filter_dist: 0.1,
-            min_central_distance: 0.0,
-            min_length_factor: 0.5,
-            min_width: 0.4,
-            print_thin_walls: false,
-            min_feature_size: 0.1,
-            min_bead_width: 0.34,
-            layer_height: 0.2,
-            wall_transition_length: 0.4,
-            wall_transition_angle: 10.0_f64.to_radians(),
-            initial_layer_min_bead_width: 0.34,
-            outer_wall_offset: 0.0,
-            is_initial_layer: false,
-            is_bottom_layer: false,
-            is_topmost_layer: false,
-            smallest_line_segment_squared: 0.0025,
-            allowed_error_distance_squared: 0.000025,
-            // 2e-6 mm², derived from canonical's `scaled<coord_t>(2.)`; must
-            // stay in step with `ArachneParams::default` in
-            // `crates/slicer-core/src/arachne/pipeline.rs`, which carries the
-            // full derivation.
-            maximum_extrusion_area_deviation: 2e-6,
-            wall_sequence: WallSequence::InnerOuter,
-        }
-    }
-}
+/// The canonical definition is ungated in `slicer_core::arachne::params`;
+/// this re-export preserves the SDK path and its `Copy` contract.
+pub use slicer_core::arachne::params::ArachneParams;
 
 /// Runs the full Arachne beading-strategy pipeline over `polygons`, producing
 /// variable-width wall [`slicer_ir::ExtrusionLine`]s.
@@ -925,35 +773,10 @@ pub fn generate_arachne_walls(
 ) -> Result<(Vec<slicer_ir::ExtrusionLine>, Vec<slicer_ir::ExtrusionLine>), String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let core_params = slicer_core::arachne::pipeline::ArachneParams {
-            optimal_width: params.optimal_width,
-            preferred_bead_width_outer: params.preferred_bead_width_outer,
-            max_bead_count: params.max_bead_count,
-            distribution_count: params.distribution_count,
-            transition_filter_dist: params.transition_filter_dist,
-            min_central_distance: params.min_central_distance,
-            min_length_factor: params.min_length_factor,
-            min_width: params.min_width,
-            print_thin_walls: params.print_thin_walls,
-            min_feature_size: params.min_feature_size,
-            min_bead_width: params.min_bead_width,
-            layer_height: params.layer_height,
-            wall_transition_length: params.wall_transition_length,
-            wall_transition_angle: params.wall_transition_angle,
-            initial_layer_min_bead_width: params.initial_layer_min_bead_width,
-            outer_wall_offset: params.outer_wall_offset,
-            is_initial_layer: params.is_initial_layer,
-            is_bottom_layer: params.is_bottom_layer,
-            is_topmost_layer: params.is_topmost_layer,
-            smallest_line_segment_squared: params.smallest_line_segment_squared,
-            allowed_error_distance_squared: params.allowed_error_distance_squared,
-            maximum_extrusion_area_deviation: params.maximum_extrusion_area_deviation,
-            wall_sequence: params.wall_sequence,
-        };
         slicer_core::arachne::pipeline::run_arachne_pipeline(
             polygons,
-            &core_params,
-            core_params.is_initial_layer,
+            params,
+            params.is_initial_layer,
         )
         .map_err(|e| format!("{:?}", e))
     }
@@ -1246,6 +1069,71 @@ pub fn extruder_for_tool(tool_index: u32) -> Option<u32> {
     }
 }
 
+/// Transport prefix for the host-computed per-object lightning widths.
+pub const CANONICAL_LIGHTNING_WIDTH_PREFIX: &str = "canonical_lightning_width:";
+
+/// Complete per-object width map installed for one native module invocation.
+pub type CanonicalLightningWidths = std::collections::BTreeMap<String, f64>;
+
+/// Return the canonical lightning width carried for `object_id`, if any.
+///
+/// Native integrated modules read the innermost [`with_canonical_lightning_widths`]
+/// scope. WASM guests call the same `host-services` function through WIT.
+#[must_use]
+pub fn canonical_lightning_width(object_id: &str) -> Option<f64> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        CANONICAL_LIGHTNING_WIDTHS.with(|scope| {
+            scope
+                .borrow()
+                .as_ref()
+                .and_then(|widths| widths.get(object_id).copied())
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        __sdk_host_services_import::slicer::common::host_services::canonical_lightning_width(
+            object_id,
+        )
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    /// Innermost call-local canonical width map for this native worker.
+    static CANONICAL_LIGHTNING_WIDTHS: RefCell<Option<CanonicalLightningWidths>> =
+        const { RefCell::new(None) };
+}
+
+/// Install a complete per-object width map for the duration of `run` on this
+/// thread. The previous map is restored on normal return and on unwind.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn with_canonical_lightning_widths<R>(
+    widths: CanonicalLightningWidths,
+    run: impl FnOnce() -> R,
+) -> R {
+    struct Restore(Option<CanonicalLightningWidths>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            CANONICAL_LIGHTNING_WIDTHS.with(|scope| *scope.borrow_mut() = previous);
+        }
+    }
+    let previous = CANONICAL_LIGHTNING_WIDTHS.with(|scope| scope.borrow_mut().replace(widths));
+    let _restore = Restore(previous);
+    run()
+}
+
+/// WASM reads the map from `host-services`; this pass-through keeps native
+/// module call sites target-independent.
+#[cfg(target_arch = "wasm32")]
+pub fn with_canonical_lightning_widths<R>(
+    _widths: CanonicalLightningWidths,
+    run: impl FnOnce() -> R,
+) -> R {
+    run()
+}
+
 // ── Native tool topology scope ──────────────────────────────────────────
 
 /// Host-computed tool/extruder topology for one native module invocation.
@@ -1375,5 +1263,71 @@ pub mod test_support {
     /// Uninstall the per-thread mesh source.
     pub fn clear_mesh_source() {
         MESH_SOURCE.with(|cell| *cell.borrow_mut() = None);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod canonical_lightning_width_tests {
+    use super::*;
+
+    fn widths(entries: &[(&str, f64)]) -> CanonicalLightningWidths {
+        entries
+            .iter()
+            .map(|(object_id, width)| ((*object_id).to_owned(), *width))
+            .collect()
+    }
+
+    #[test]
+    fn canonical_width_scope_is_nested_and_restored_after_unwind() {
+        assert_eq!(canonical_lightning_width("object"), None);
+        let outer = widths(&[("object", 0.675), ("other", 0.9)]);
+        with_canonical_lightning_widths(outer, || {
+            assert_eq!(canonical_lightning_width("object"), Some(0.675));
+            assert_eq!(canonical_lightning_width("other"), Some(0.9));
+            with_canonical_lightning_widths(widths(&[("object", 0.5)]), || {
+                assert_eq!(canonical_lightning_width("object"), Some(0.5));
+                assert_eq!(canonical_lightning_width("other"), None);
+            });
+            assert_eq!(canonical_lightning_width("object"), Some(0.675));
+
+            let panicked = std::panic::catch_unwind(|| {
+                with_canonical_lightning_widths(widths(&[("object", 1.2)]), || {
+                    panic!("scope unwind witness");
+                });
+            });
+            assert!(panicked.is_err());
+            assert_eq!(canonical_lightning_width("object"), Some(0.675));
+        });
+        assert_eq!(canonical_lightning_width("object"), None);
+    }
+
+    #[test]
+    fn canonical_width_scope_does_not_leak_across_worker_threads() {
+        with_canonical_lightning_widths(widths(&[("object", 0.675)]), || {
+            std::thread::spawn(|| {
+                assert_eq!(canonical_lightning_width("object"), None);
+            })
+            .join()
+            .expect("worker thread");
+            assert_eq!(canonical_lightning_width("object"), Some(0.675));
+        });
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod arachne_params_tests {
+    use super::ArachneParams;
+
+    #[test]
+    fn arachne_params_public_paths_share_copy_and_default_ten() {
+        let sdk = ArachneParams::default();
+        let core = slicer_core::arachne::ArachneParams::default();
+        let pipeline = slicer_core::arachne::pipeline::ArachneParams::default();
+
+        assert_eq!(sdk.max_bead_count, 10);
+        assert_eq!(core, sdk);
+        assert_eq!(pipeline, sdk);
+        let copied = sdk;
+        assert_eq!(copied, sdk);
     }
 }

@@ -85,7 +85,6 @@ fn make_loaded(id: &str) -> LoadedModule {
         id,
         semver(1, 0, 0),
         "PostPass::LayerFinalization",
-        slicer_schema::TIER_FINALIZATION,
         std::path::PathBuf::from("/dev/null"),
     )
     .min_host_version(semver(0, 1, 0))

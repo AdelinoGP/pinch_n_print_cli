@@ -16,6 +16,9 @@
 //!
 //! - the `pub struct ResolvedConfig { ... }` definition with all fields,
 //! - `impl Default for ResolvedConfig` with all initializers,
+//! - `impl PartialEq` / `impl Eq` / `impl Hash` for `ResolvedConfig`, generated
+//!   from the same list through [`ConfigFieldCompare`], plus the
+//!   `ResolvedConfig::FIELD_NAMES` declared-field roster,
 //! - `impl ResolvedConfig { pub fn apply_cli_key(...) -> Result<bool, _> }`
 //!   that dispatches a `(ConfigKey, ConfigValue)` pair onto the matching field
 //!   with strict per-variant type checking.
@@ -24,7 +27,8 @@
 //! host-side resolver in `slicer-runtime::config_resolution` is a thin loop over
 //! `apply_cli_key`.
 
-use std::collections::{BTreeMap, HashMap};
+#[cfg(test)]
+use std::collections::HashMap;
 
 use crate::config_schema::VectorScope;
 
@@ -2844,6 +2848,126 @@ impl HostMapField for SupportType {
     }
 }
 
+// ── Generated config identity (packet 18, BUG-02) ──────────────────────────
+
+/// Per-field comparison and hashing behind [`ResolvedConfig`]'s generated
+/// `PartialEq` / `Eq` / `Hash` impls.
+///
+/// `declare_resolved_config!` emits a `config_eq` / `config_hash` call for
+/// **every** declared field, so a declared field whose type has no
+/// [`ConfigFieldCompare`] impl is a compile error (E0277) at the expansion
+/// site. That fail-closed behaviour is intended: a field type that cannot be
+/// compared cannot be declared without a deliberate impl here, which is what
+/// keeps a hand-maintained parallel field list from growing back.
+///
+/// Float-bearing types compare and hash via `to_bits()`, exactly as the former
+/// hand-written impls did, so `Eq`/`Hash` stay consistent, `-0.0` and `0.0`
+/// stay distinct, and NaN payloads remain distinct (the portability caveat in
+/// docs/02_ir_schemas.md §H-CONFIG-INTERN depends on the bitwise rule).
+///
+/// A blanket `impl<T: Eq + Hash> ConfigFieldCompare for T` cannot coexist with
+/// the float impls (rustc E0119: upstream crates could add `Eq`/`Hash` for
+/// `f32`), so the `Eq + Hash` field types get explicit delegating impls below
+/// and `Option` / `Vec` get generic impls over this local trait.
+pub trait ConfigFieldCompare {
+    /// This field's contribution to config identity equality.
+    fn config_eq(&self, other: &Self) -> bool;
+    /// This field's contribution to config identity hashing; consistent with
+    /// [`ConfigFieldCompare::config_eq`] (`config_eq(a, b)` implies equal
+    /// hashes).
+    fn config_hash<H: std::hash::Hasher>(&self, state: &mut H);
+}
+
+/// Delegating impl for a field type whose own `PartialEq`/`Hash` already carry
+/// the required semantics: the `Eq + Hash` scalar types, the bitwise-manual
+/// [`ResolvedFloatOrPercent`], and the three `plain` enums.
+macro_rules! impl_config_field_compare_delegating {
+    ($($ty:ty),* $(,)?) => {
+        $(impl ConfigFieldCompare for $ty {
+            fn config_eq(&self, other: &Self) -> bool {
+                self == other
+            }
+            fn config_hash<H: std::hash::Hasher>(&self, state: &mut H) {
+                std::hash::Hash::hash(self, state)
+            }
+        })*
+    };
+}
+
+impl_config_field_compare_delegating!(
+    u32,
+    bool,
+    String,
+    ResolvedFloatOrPercent,
+    WallGenerator,
+    InfillType,
+    SupportType,
+);
+
+impl ConfigFieldCompare for f32 {
+    fn config_eq(&self, other: &Self) -> bool {
+        self.to_bits() == other.to_bits()
+    }
+    fn config_hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&self.to_bits(), state)
+    }
+}
+
+impl ConfigFieldCompare for f64 {
+    fn config_eq(&self, other: &Self) -> bool {
+        self.to_bits() == other.to_bits()
+    }
+    fn config_hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&self.to_bits(), state)
+    }
+}
+
+impl ConfigFieldCompare for MachineLimitPair {
+    fn config_eq(&self, other: &Self) -> bool {
+        (self.normal.to_bits(), self.stealth.to_bits())
+            == (other.normal.to_bits(), other.stealth.to_bits())
+    }
+    fn config_hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&(self.normal.to_bits(), self.stealth.to_bits()), state)
+    }
+}
+
+/// Generic `Option` impl: the `None`/`Some` discriminant plus the element's own
+/// contribution, so `Option<f32>` / `Option<f64>` compare via `to_bits()`,
+/// `Option<MachineLimitPair>` via the pair's bits, and `Option<u32>` /
+/// `Option<bool>` via the derived equality — the same relations the former
+/// hand-written impls used.
+impl<T: ConfigFieldCompare> ConfigFieldCompare for Option<T> {
+    fn config_eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.config_eq(b),
+            _ => false,
+        }
+    }
+    fn config_hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&self.is_some(), state);
+        if let Some(v) = self {
+            v.config_hash(state);
+        }
+    }
+}
+
+/// Generic `Vec` impl: length plus the elementwise contribution — the current
+/// `printable_area` rule (`Vec<f64>`, bitwise elements) generalized; for
+/// `Vec<String>` it is the derived relation.
+impl<T: ConfigFieldCompare> ConfigFieldCompare for Vec<T> {
+    fn config_eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.iter().zip(other.iter()).all(|(a, b)| a.config_eq(b))
+    }
+    fn config_hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&self.len(), state);
+        for v in self {
+            v.config_hash(state);
+        }
+    }
+}
+
 /// Declare every `ResolvedConfig` field in one place. Each line is one of:
 ///
 /// - `plain <field>: <Ty> = <default>;` — struct field + Default only; the
@@ -2869,12 +2993,13 @@ impl HostMapField for SupportType {
 #[macro_export]
 macro_rules! declare_resolved_config {
     ( $($t:tt)* ) => {
-        // The trailing three idents are the parameter names threaded through
+        // The trailing idents are the parameter names threaded through
         // the recursion. They become metavariables in every `__drc!` arm,
         // giving the per-field match arms a shared hygiene context with the
-        // `apply_cli_key` body emitted by the terminal arm. (We cannot
-        // reference `self` directly across separate macro arms — see the
-        // `let __drc_cfg = ...` binding in the terminal arm.)
+        // bodies emitted by the terminal arm. (We cannot reference `self`
+        // directly across separate macro arms — see the `let __drc_cfg = ...`
+        // binding in the terminal arm. `cmp_self` / `cmp_other` / `cmp_state`
+        // serve the generated `PartialEq` / `Hash` bodies the same way.)
         $crate::__drc!(@parse
             fields:    { }
             defaults:  { }
@@ -2882,6 +3007,9 @@ macro_rules! declare_resolved_config {
             host_keys: { }
             map_arms:  { }
             typed_keys: { }
+            cmp_eq:    { }
+            cmp_hash:  { }
+            roster:    { }
             cfg:       __drc_cfg
             key:       __drc_key
             value:     __drc_value
@@ -2889,6 +3017,9 @@ macro_rules! declare_resolved_config {
             map:       __drc_map
             mapval:    __drc_mapval
             mapped:    __drc_mapped
+            cmp_self:  __drc_cmp_self
+            cmp_other: __drc_cmp_other
+            cmp_state: __drc_cmp_state
             input:     { $($t)* }
         );
     };
@@ -2897,7 +3028,8 @@ macro_rules! declare_resolved_config {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __drc {
-    // Done parsing — emit struct, Default, and apply_cli_key.
+    // Done parsing — emit struct, Default, the generated identity
+    // (PartialEq / Eq / Hash + FIELD_NAMES), and apply_cli_key.
     (@parse
         fields:    { $($sf:tt)* }
         defaults:  { $($df:tt)* }
@@ -2905,6 +3037,9 @@ macro_rules! __drc {
         host_keys: { $($hk:tt)* }
         map_arms:  { $($ma:tt)* }
         typed_keys: { $($tk:tt)* }
+        cmp_eq:    { $($ce:tt)* }
+        cmp_hash:  { $($ch:tt)* }
+        roster:    { $($ro:tt)* }
         cfg:       $cfg:ident
         key:       $key:ident
         value:     $value:ident
@@ -2912,6 +3047,9 @@ macro_rules! __drc {
         map:       $map:ident
         mapval:    $mapval:ident
         mapped:    $mapped:ident
+        cmp_self:  $cs:ident
+        cmp_other: $co:ident
+        cmp_state: $cst:ident
         input:     { }
     ) => {
         /// Fully merged config produced by the host resolver and consumed by
@@ -2934,6 +3072,50 @@ macro_rules! __drc {
                     extensions: ::std::collections::BTreeMap::new(),
                 }
             }
+        }
+
+        // Generated config identity (packet 18, BUG-02): every declared field
+        // participates in `==` and `Hash` through `ConfigFieldCompare`, so a
+        // field cannot be declared without joining the identity. `extensions`
+        // is named explicitly in all three emissions — it has no declaration
+        // arm of its own and stays part of the identity (it is what keeps
+        // `configs[0]` a pure placeholder; docs/02_ir_schemas.md §IR 4).
+        impl ::core::cmp::PartialEq for ResolvedConfig {
+            fn eq(&self, other: &Self) -> bool {
+                let $cs: &ResolvedConfig = self;
+                let $co: &ResolvedConfig = other;
+                $($ce)*
+                $cs.extensions == $co.extensions
+            }
+        }
+
+        impl ::core::cmp::Eq for ResolvedConfig {}
+
+        /// # Hash consistency note
+        ///
+        /// Hash is consistent within one process; not portable across architectures
+        /// with differing NaN bit patterns. Float-bearing fields are hashed via
+        /// `to_bits()` (through [`ConfigFieldCompare`]) so that
+        /// `a == b → hash(a) == hash(b)` holds.
+        impl ::core::hash::Hash for ResolvedConfig {
+            fn hash<H: ::core::hash::Hasher>(&self, state: &mut H) {
+                let $cs: &ResolvedConfig = self;
+                let $cst: &mut H = state;
+                $($ch)*
+                ::core::hash::Hash::hash(&$cs.extensions, $cst);
+            }
+        }
+
+        impl ResolvedConfig {
+            /// The declared-field roster: every typed field declared via
+            /// [`declare_resolved_config!`], by field ident (never by CLI
+            /// spelling — they differ for `support_enabled`), plus
+            /// `extensions`.
+            ///
+            /// Generated from the same declaration list as the struct itself,
+            /// so a newly declared field appears here automatically; tests
+            /// iterate this roster instead of a hand-maintained list.
+            pub const FIELD_NAMES: &'static [&'static str] = &[ $($ro)* "extensions" ];
         }
 
         impl ResolvedConfig {
@@ -3044,6 +3226,9 @@ macro_rules! __drc {
         host_keys: { $($hk:tt)* }
         map_arms:  { $($ma:tt)* }
         typed_keys: { $($tk:tt)* }
+        cmp_eq:    { $($ce:tt)* }
+        cmp_hash:  { $($ch:tt)* }
+        roster:    { $($ro:tt)* }
         cfg:       $cfg:ident
         key:       $key:ident
         value:     $value:ident
@@ -3051,6 +3236,9 @@ macro_rules! __drc {
         map:       $map:ident
         mapval:    $mapval:ident
         mapped:    $mapped:ident
+        cmp_self:  $cs:ident
+        cmp_other: $co:ident
+        cmp_state: $cst:ident
         input: {
             $(#[$m:meta])*
             carrier $field:ident : $ty:ty = $default:expr ;
@@ -3071,6 +3259,18 @@ macro_rules! __drc {
             host_keys: { $($hk)* }
             map_arms:  { $($ma)* }
             typed_keys: { $($tk)* }
+            cmp_eq: {
+                $($ce)*
+                $cs.$field.config_eq(&$co.$field) &&
+            }
+            cmp_hash: {
+                $($ch)*
+                $cs.$field.config_hash($cst);
+            }
+            roster: {
+                $($ro)*
+                ::core::stringify!($field),
+            }
             cfg:       $cfg
             key:       $key
             value:     $value
@@ -3078,6 +3278,9 @@ macro_rules! __drc {
             map:       $map
             mapval:    $mapval
             mapped:    $mapped
+            cmp_self:  $cs
+            cmp_other: $co
+            cmp_state: $cst
             input:     { $($rest)* }
         );
     };
@@ -3090,6 +3293,9 @@ macro_rules! __drc {
         host_keys: { $($hk:tt)* }
         map_arms:  { $($ma:tt)* }
         typed_keys: { $($tk:tt)* }
+        cmp_eq:    { $($ce:tt)* }
+        cmp_hash:  { $($ch:tt)* }
+        roster:    { $($ro:tt)* }
         cfg:       $cfg:ident
         key:       $key:ident
         value:     $value:ident
@@ -3097,6 +3303,9 @@ macro_rules! __drc {
         map:       $map:ident
         mapval:    $mapval:ident
         mapped:    $mapped:ident
+        cmp_self:  $cs:ident
+        cmp_other: $co:ident
+        cmp_state: $cst:ident
         input: {
             $(#[$m:meta])*
             plain $field:ident : $ty:ty = $default:expr ;
@@ -3124,6 +3333,18 @@ macro_rules! __drc {
                 }
             }
             typed_keys: { $($tk)* ::core::stringify!($field), }
+            cmp_eq: {
+                $($ce)*
+                $cs.$field.config_eq(&$co.$field) &&
+            }
+            cmp_hash: {
+                $($ch)*
+                $cs.$field.config_hash($cst);
+            }
+            roster: {
+                $($ro)*
+                ::core::stringify!($field),
+            }
             cfg:       $cfg
             key:       $key
             value:     $value
@@ -3131,6 +3352,9 @@ macro_rules! __drc {
             map:       $map
             mapval:    $mapval
             mapped:    $mapped
+            cmp_self:  $cs
+            cmp_other: $co
+            cmp_state: $cst
             input:     { $($rest)* }
         );
     };
@@ -3145,6 +3369,9 @@ macro_rules! __drc {
         host_keys: { $($hk:tt)* }
         map_arms:  { $($ma:tt)* }
         typed_keys: { $($tk:tt)* }
+        cmp_eq:    { $($ce:tt)* }
+        cmp_hash:  { $($ch:tt)* }
+        roster:    { $($ro:tt)* }
         cfg:       $cfg:ident
         key:       $key:ident
         value:     $value:ident
@@ -3152,6 +3379,9 @@ macro_rules! __drc {
         map:       $map:ident
         mapval:    $mapval:ident
         mapped:    $mapped:ident
+        cmp_self:  $cs:ident
+        cmp_other: $co:ident
+        cmp_state: $cst:ident
         input: {
             $(#[$m:meta])*
             cli @ $scope:ident $cli_key:literal $field:ident : $ty:ty = $default:expr => $extractor:ident ;
@@ -3167,6 +3397,9 @@ macro_rules! __drc {
             host_keys: { $($hk)* }
             map_arms:  { $($ma)* }
             typed_keys: { $($tk)* }
+            cmp_eq:    { $($ce)* }
+            cmp_hash:  { $($ch)* }
+            roster:    { $($ro)* }
             cfg:       $cfg
             key:       $key
             value:     $value
@@ -3174,6 +3407,9 @@ macro_rules! __drc {
             map:       $map
             mapval:    $mapval
             mapped:    $mapped
+            cmp_self:  $cs
+            cmp_other: $co
+            cmp_state: $cst
             input: {
                 $(#[$m])*
                 cli @ $scope $cli_key $field : $ty = $default => $extractor @ { } ;
@@ -3191,6 +3427,9 @@ macro_rules! __drc {
         host_keys: { $($hk:tt)* }
         map_arms:  { $($ma:tt)* }
         typed_keys: { $($tk:tt)* }
+        cmp_eq:    { $($ce:tt)* }
+        cmp_hash:  { $($ch:tt)* }
+        roster:    { $($ro:tt)* }
         cfg:       $cfg:ident
         key:       $key:ident
         value:     $value:ident
@@ -3198,6 +3437,9 @@ macro_rules! __drc {
         map:       $map:ident
         mapval:    $mapval:ident
         mapped:    $mapped:ident
+        cmp_self:  $cs:ident
+        cmp_other: $co:ident
+        cmp_state: $cst:ident
         input: {
             $(#[$m:meta])*
             cli_opt @ $scope:ident $cli_key:literal $field:ident : $ty:ty = $default:expr => $extractor:ident ;
@@ -3213,6 +3455,9 @@ macro_rules! __drc {
             host_keys: { $($hk)* }
             map_arms:  { $($ma)* }
             typed_keys: { $($tk)* }
+            cmp_eq:    { $($ce)* }
+            cmp_hash:  { $($ch)* }
+            roster:    { $($ro)* }
             cfg:       $cfg
             key:       $key
             value:     $value
@@ -3220,6 +3465,9 @@ macro_rules! __drc {
             map:       $map
             mapval:    $mapval
             mapped:    $mapped
+            cmp_self:  $cs
+            cmp_other: $co
+            cmp_state: $cst
             input: {
                 $(#[$m])*
                 cli_opt @ $scope $cli_key $field : $ty = $default => $extractor @ { } ;
@@ -3237,6 +3485,9 @@ macro_rules! __drc {
         host_keys: { $($hk:tt)* }
         map_arms:  { $($ma:tt)* }
         typed_keys: { $($tk:tt)* }
+        cmp_eq:    { $($ce:tt)* }
+        cmp_hash:  { $($ch:tt)* }
+        roster:    { $($ro:tt)* }
         cfg:       $cfg:ident
         key:       $key:ident
         value:     $value:ident
@@ -3244,6 +3495,9 @@ macro_rules! __drc {
         map:       $map:ident
         mapval:    $mapval:ident
         mapped:    $mapped:ident
+        cmp_self:  $cs:ident
+        cmp_other: $co:ident
+        cmp_state: $cst:ident
         input: {
             $(#[$m:meta])*
             cli_opt $cli_key:literal $field:ident : $ty:ty = $default:expr => $extractor:ident ;
@@ -3259,6 +3513,9 @@ macro_rules! __drc {
             host_keys: { $($hk)* }
             map_arms:  { $($ma)* }
             typed_keys: { $($tk)* }
+            cmp_eq:    { $($ce)* }
+            cmp_hash:  { $($ch)* }
+            roster:    { $($ro)* }
             cfg:       $cfg
             key:       $key
             value:     $value
@@ -3266,6 +3523,9 @@ macro_rules! __drc {
             map:       $map
             mapval:    $mapval
             mapped:    $mapped
+            cmp_self:  $cs
+            cmp_other: $co
+            cmp_state: $cst
             input: {
                 $(#[$m])*
                 cli_opt $cli_key $field : $ty = $default => $extractor @ { } ;
@@ -3284,6 +3544,9 @@ macro_rules! __drc {
         host_keys: { $($hk:tt)* }
         map_arms:  { $($ma:tt)* }
         typed_keys: { $($tk:tt)* }
+        cmp_eq:    { $($ce:tt)* }
+        cmp_hash:  { $($ch:tt)* }
+        roster:    { $($ro:tt)* }
         cfg:       $cfg:ident
         key:       $key:ident
         value:     $value:ident
@@ -3291,6 +3554,9 @@ macro_rules! __drc {
         map:       $map:ident
         mapval:    $mapval:ident
         mapped:    $mapped:ident
+        cmp_self:  $cs:ident
+        cmp_other: $co:ident
+        cmp_state: $cst:ident
         input: {
             $(#[$m:meta])*
             cli @ $scope:ident $cli_key:literal $field:ident : $ty:ty = $default:expr => $extractor:ident @ { $($meta:tt)* } ;
@@ -3338,6 +3604,18 @@ macro_rules! __drc {
                 }
             }
             typed_keys: { $($tk)* $cli_key, }
+            cmp_eq: {
+                $($ce)*
+                $cs.$field.config_eq(&$co.$field) &&
+            }
+            cmp_hash: {
+                $($ch)*
+                $cs.$field.config_hash($cst);
+            }
+            roster: {
+                $($ro)*
+                ::core::stringify!($field),
+            }
             cfg:       $cfg
             key:       $key
             value:     $value
@@ -3345,6 +3623,9 @@ macro_rules! __drc {
             map:       $map
             mapval:    $mapval
             mapped:    $mapped
+            cmp_self:  $cs
+            cmp_other: $co
+            cmp_state: $cst
             input:     { $($rest)* }
         );
     };
@@ -3358,6 +3639,9 @@ macro_rules! __drc {
         host_keys: { $($hk:tt)* }
         map_arms:  { $($ma:tt)* }
         typed_keys: { $($tk:tt)* }
+        cmp_eq:    { $($ce:tt)* }
+        cmp_hash:  { $($ch:tt)* }
+        roster:    { $($ro:tt)* }
         cfg:       $cfg:ident
         key:       $key:ident
         value:     $value:ident
@@ -3365,6 +3649,9 @@ macro_rules! __drc {
         map:       $map:ident
         mapval:    $mapval:ident
         mapped:    $mapped:ident
+        cmp_self:  $cs:ident
+        cmp_other: $co:ident
+        cmp_state: $cst:ident
         input: {
             $(#[$m:meta])*
             cli_opt @ $scope:ident $cli_key:literal $field:ident : $ty:ty = $default:expr => $extractor:ident @ { $($meta:tt)* } ;
@@ -3416,6 +3703,18 @@ macro_rules! __drc {
                 }
             }
             typed_keys: { $($tk)* $cli_key, }
+            cmp_eq: {
+                $($ce)*
+                $cs.$field.config_eq(&$co.$field) &&
+            }
+            cmp_hash: {
+                $($ch)*
+                $cs.$field.config_hash($cst);
+            }
+            roster: {
+                $($ro)*
+                ::core::stringify!($field),
+            }
             cfg:       $cfg
             key:       $key
             value:     $value
@@ -3423,6 +3722,9 @@ macro_rules! __drc {
             map:       $map
             mapval:    $mapval
             mapped:    $mapped
+            cmp_self:  $cs
+            cmp_other: $co
+            cmp_state: $cst
             input:     { $($rest)* }
         );
     };
@@ -3436,6 +3738,9 @@ macro_rules! __drc {
         host_keys: { $($hk:tt)* }
         map_arms:  { $($ma:tt)* }
         typed_keys: { $($tk:tt)* }
+        cmp_eq:    { $($ce:tt)* }
+        cmp_hash:  { $($ch:tt)* }
+        roster:    { $($ro:tt)* }
         cfg:       $cfg:ident
         key:       $key:ident
         value:     $value:ident
@@ -3443,6 +3748,9 @@ macro_rules! __drc {
         map:       $map:ident
         mapval:    $mapval:ident
         mapped:    $mapped:ident
+        cmp_self:  $cs:ident
+        cmp_other: $co:ident
+        cmp_state: $cst:ident
         input: {
             $(#[$m:meta])*
             cli $cli_key:literal $field:ident : $ty:ty = $default:expr => $extractor:ident ;
@@ -3458,6 +3766,9 @@ macro_rules! __drc {
             host_keys: { $($hk)* }
             map_arms:  { $($ma)* }
             typed_keys: { $($tk)* }
+            cmp_eq:    { $($ce)* }
+            cmp_hash:  { $($ch)* }
+            roster:    { $($ro)* }
             cfg:       $cfg
             key:       $key
             value:     $value
@@ -3465,6 +3776,9 @@ macro_rules! __drc {
             map:       $map
             mapval:    $mapval
             mapped:    $mapped
+            cmp_self:  $cs
+            cmp_other: $co
+            cmp_state: $cst
             input: {
                 $(#[$m])*
                 cli $cli_key $field : $ty = $default => $extractor @ { } ;
@@ -3484,6 +3798,9 @@ macro_rules! __drc {
         host_keys: { $($hk:tt)* }
         map_arms:  { $($ma:tt)* }
         typed_keys: { $($tk:tt)* }
+        cmp_eq:    { $($ce:tt)* }
+        cmp_hash:  { $($ch:tt)* }
+        roster:    { $($ro:tt)* }
         cfg:       $cfg:ident
         key:       $key:ident
         value:     $value:ident
@@ -3491,6 +3808,9 @@ macro_rules! __drc {
         map:       $map:ident
         mapval:    $mapval:ident
         mapped:    $mapped:ident
+        cmp_self:  $cs:ident
+        cmp_other: $co:ident
+        cmp_state: $cst:ident
         input: {
             $(#[$m:meta])*
             cli $cli_key:literal $field:ident : $ty:ty = $default:expr => $extractor:ident @ { $($meta:tt)* } ;
@@ -3538,6 +3858,18 @@ macro_rules! __drc {
                 }
             }
             typed_keys: { $($tk)* $cli_key, }
+            cmp_eq: {
+                $($ce)*
+                $cs.$field.config_eq(&$co.$field) &&
+            }
+            cmp_hash: {
+                $($ch)*
+                $cs.$field.config_hash($cst);
+            }
+            roster: {
+                $($ro)*
+                ::core::stringify!($field),
+            }
             cfg:       $cfg
             key:       $key
             value:     $value
@@ -3545,6 +3877,9 @@ macro_rules! __drc {
             map:       $map
             mapval:    $mapval
             mapped:    $mapped
+            cmp_self:  $cs
+            cmp_other: $co
+            cmp_state: $cst
             input:     { $($rest)* }
         );
     };
@@ -3558,6 +3893,9 @@ macro_rules! __drc {
         host_keys: { $($hk:tt)* }
         map_arms:  { $($ma:tt)* }
         typed_keys: { $($tk:tt)* }
+        cmp_eq:    { $($ce:tt)* }
+        cmp_hash:  { $($ch:tt)* }
+        roster:    { $($ro:tt)* }
         cfg:       $cfg:ident
         key:       $key:ident
         value:     $value:ident
@@ -3565,6 +3903,9 @@ macro_rules! __drc {
         map:       $map:ident
         mapval:    $mapval:ident
         mapped:    $mapped:ident
+        cmp_self:  $cs:ident
+        cmp_other: $co:ident
+        cmp_state: $cst:ident
         input: {
             $(#[$m:meta])*
             cli_opt $cli_key:literal $field:ident : $ty:ty = $default:expr => $extractor:ident @ { $($meta:tt)* } ;
@@ -3616,6 +3957,18 @@ macro_rules! __drc {
                 }
             }
             typed_keys: { $($tk)* $cli_key, }
+            cmp_eq: {
+                $($ce)*
+                $cs.$field.config_eq(&$co.$field) &&
+            }
+            cmp_hash: {
+                $($ch)*
+                $cs.$field.config_hash($cst);
+            }
+            roster: {
+                $($ro)*
+                ::core::stringify!($field),
+            }
             cfg:       $cfg
             key:       $key
             value:     $value
@@ -3623,6 +3976,9 @@ macro_rules! __drc {
             map:       $map
             mapval:    $mapval
             mapped:    $mapped
+            cmp_self:  $cs
+            cmp_other: $co
+            cmp_state: $cst
             input:     { $($rest)* }
         );
     };
@@ -4122,276 +4478,6 @@ pub fn host_key_denied_scopes(key: &str) -> &'static [&'static str] {
         // tool scope stays statable.
         "filament_density" | "filament_diameter" | "retract_length" => TOOL_CAPABLE_SCOPES,
         _ => &[],
-    }
-}
-
-// Touch the imports the macro expansion implicitly relies on, so a future
-// reviewer doesn't think they're unused.
-#[allow(dead_code)]
-const _: fn() = || {
-    let _: BTreeMap<String, ConfigValue> = BTreeMap::new();
-    let _: HashMap<String, ConfigValue> = HashMap::new(); // to_config_map still returns HashMap
-};
-
-impl PartialEq for ResolvedConfig {
-    fn eq(&self, other: &Self) -> bool {
-        // f32/f64 fields compared via to_bits() so that Eq and Hash are consistent.
-        self.layer_height.to_bits() == other.layer_height.to_bits()
-            && self.line_width.to_bits() == other.line_width.to_bits()
-            && self.initial_layer_print_height.to_bits()
-                == other.initial_layer_print_height.to_bits()
-            && self.initial_layer_line_width == other.initial_layer_line_width
-            && self.filament_diameter.to_bits() == other.filament_diameter.to_bits()
-            && self.wall_loops == other.wall_loops
-            && self.outer_wall_speed.to_bits() == other.outer_wall_speed.to_bits()
-            && self.inner_wall_speed.to_bits() == other.inner_wall_speed.to_bits()
-            && self.wall_generator == other.wall_generator
-            && self.arachne_min_feature_size.map(|f| f.to_bits())
-                == other.arachne_min_feature_size.map(|f| f.to_bits())
-            && self.infill_type == other.infill_type
-            && self.sparse_infill_density.to_bits() == other.sparse_infill_density.to_bits()
-            && self.infill_overlap.to_bits() == other.infill_overlap.to_bits()
-            && self.infill_direction.to_bits() == other.infill_direction.to_bits()
-            && self.sparse_infill_speed.to_bits() == other.sparse_infill_speed.to_bits()
-            && self.solid_infill_speed.to_bits() == other.solid_infill_speed.to_bits()
-            && self.top_shell_layers == other.top_shell_layers
-            && self.bottom_shell_layers == other.bottom_shell_layers
-            && self.top_fill_holder == other.top_fill_holder
-            && self.bottom_fill_holder == other.bottom_fill_holder
-            && self.bridge_fill_holder == other.bridge_fill_holder
-            && self.sparse_fill_holder == other.sparse_fill_holder
-            && self.fill_authored_coloring == other.fill_authored_coloring
-            && self.gcode_resolution.to_bits() == other.gcode_resolution.to_bits()
-            && self.infill_resolution.to_bits() == other.infill_resolution.to_bits()
-            && self.support_resolution.to_bits() == other.support_resolution.to_bits()
-            && self.min_segment_length.to_bits() == other.min_segment_length.to_bits()
-            && self.gcode_xy_decimals == other.gcode_xy_decimals
-            && self.perimeter_arc_tolerance.to_bits() == other.perimeter_arc_tolerance.to_bits()
-            && self.slice_closing_radius.to_bits() == other.slice_closing_radius.to_bits()
-            && self.flat_bridge_closing_join == other.flat_bridge_closing_join
-            && self.support_enabled == other.support_enabled
-            && self.support_type == other.support_type
-            && self.support_threshold_angle.to_bits() == other.support_threshold_angle.to_bits()
-            && self.support_layer_height_mm.to_bits() == other.support_layer_height_mm.to_bits()
-            && self.support_expansion.to_bits() == other.support_expansion.to_bits()
-            && self.support_top_z_distance.to_bits() == other.support_top_z_distance.to_bits()
-            && self.support_bottom_z_distance.to_bits() == other.support_bottom_z_distance.to_bits()
-            && self.support_threshold_overlap == other.support_threshold_overlap
-            && self.support_line_width == other.support_line_width
-            && self.bridge_no_support == other.bridge_no_support
-            && self.enforce_support_layers == other.enforce_support_layers
-            && self.support_critical_regions_only == other.support_critical_regions_only
-            && self.support_remove_small_overhang == other.support_remove_small_overhang
-            && self.support_object_first_layer_gap.to_bits()
-                == other.support_object_first_layer_gap.to_bits()
-            && self.nonplanar_max_angle_deg.map(|f| f.to_bits())
-                == other.nonplanar_max_angle_deg.map(|f| f.to_bits())
-            && self.nonplanar_shell_count == other.nonplanar_shell_count
-            && self.nonplanar_amplitude.map(|f| f.to_bits())
-                == other.nonplanar_amplitude.map(|f| f.to_bits())
-            && self.smoothificator_target_height.map(|f| f.to_bits())
-                == other.smoothificator_target_height.map(|f| f.to_bits())
-            && self.smoothificator_adaptive == other.smoothificator_adaptive
-            && self.printable_area.len() == other.printable_area.len()
-            && self
-                .printable_area
-                .iter()
-                .zip(other.printable_area.iter())
-                .all(|(a, b)| a.to_bits() == b.to_bits())
-            && self.retract_length.to_bits() == other.retract_length.to_bits()
-            && self.enable_pressure_advance == other.enable_pressure_advance
-            && self.pressure_advance.to_bits() == other.pressure_advance.to_bits()
-            && self.manual_filament_change == other.manual_filament_change
-            && self.filament_flush_temp == other.filament_flush_temp
-            && self.filament_flush_volumetric_speed.to_bits()
-                == other.filament_flush_volumetric_speed.to_bits()
-            && self.enable_prime_tower == other.enable_prime_tower
-            && self.mmu_segmented_region_max_width.to_bits()
-                == other.mmu_segmented_region_max_width.to_bits()
-            && self.mmu_segmented_region_interlocking_depth.to_bits()
-                == other.mmu_segmented_region_interlocking_depth.to_bits()
-            && self.mmu_segmented_region_interlocking_beam
-                == other.mmu_segmented_region_interlocking_beam
-            && self.silent_mode == other.silent_mode
-            && self
-                .machine_max_acceleration_extruding
-                .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-                == other
-                    .machine_max_acceleration_extruding
-                    .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-            && self
-                .machine_max_acceleration_travel
-                .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-                == other
-                    .machine_max_acceleration_travel
-                    .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-            && self
-                .machine_max_speed_x
-                .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-                == other
-                    .machine_max_speed_x
-                    .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-            && self
-                .machine_max_speed_y
-                .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-                == other
-                    .machine_max_speed_y
-                    .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-            && self
-                .machine_max_speed_z
-                .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-                == other
-                    .machine_max_speed_z
-                    .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-            && self
-                .machine_max_speed_e
-                .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-                == other
-                    .machine_max_speed_e
-                    .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-            && self
-                .machine_max_jerk_x
-                .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-                == other
-                    .machine_max_jerk_x
-                    .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-            && self
-                .machine_max_jerk_y
-                .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-                == other
-                    .machine_max_jerk_y
-                    .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-            && self
-                .machine_max_jerk_z
-                .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-                == other
-                    .machine_max_jerk_z
-                    .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-            && self
-                .machine_max_jerk_e
-                .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-                == other
-                    .machine_max_jerk_e
-                    .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-            && self.filament_density.map(f64::to_bits) == other.filament_density.map(f64::to_bits)
-            && self.extensions == other.extensions
-    }
-}
-
-impl Eq for ResolvedConfig {}
-
-/// # Hash consistency note
-///
-/// Hash is consistent within one process; not portable across architectures
-/// with differing NaN bit patterns. f32/f64 fields are hashed via `to_bits()`
-/// so that `a == b → hash(a) == hash(b)` holds.
-impl std::hash::Hash for ResolvedConfig {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.layer_height.to_bits().hash(state);
-        self.line_width.to_bits().hash(state);
-        self.initial_layer_print_height.to_bits().hash(state);
-        self.initial_layer_line_width.hash(state);
-        self.filament_diameter.to_bits().hash(state);
-        self.wall_loops.hash(state);
-        self.outer_wall_speed.to_bits().hash(state);
-        self.inner_wall_speed.to_bits().hash(state);
-        self.wall_generator.hash(state);
-        self.arachne_min_feature_size
-            .map(|f| f.to_bits())
-            .hash(state);
-        self.infill_type.hash(state);
-        self.sparse_infill_density.to_bits().hash(state);
-        self.infill_overlap.to_bits().hash(state);
-        self.infill_direction.to_bits().hash(state);
-        self.sparse_infill_speed.to_bits().hash(state);
-        self.solid_infill_speed.to_bits().hash(state);
-        self.top_shell_layers.hash(state);
-        self.bottom_shell_layers.hash(state);
-        self.top_fill_holder.hash(state);
-        self.bottom_fill_holder.hash(state);
-        self.bridge_fill_holder.hash(state);
-        self.sparse_fill_holder.hash(state);
-        self.fill_authored_coloring.hash(state);
-        self.gcode_resolution.to_bits().hash(state);
-        self.infill_resolution.to_bits().hash(state);
-        self.support_resolution.to_bits().hash(state);
-        self.min_segment_length.to_bits().hash(state);
-        self.gcode_xy_decimals.hash(state);
-        self.perimeter_arc_tolerance.to_bits().hash(state);
-        self.slice_closing_radius.to_bits().hash(state);
-        self.flat_bridge_closing_join.hash(state);
-        self.support_enabled.hash(state);
-        self.support_type.hash(state);
-        self.support_threshold_angle.to_bits().hash(state);
-        self.support_layer_height_mm.to_bits().hash(state);
-        self.support_expansion.to_bits().hash(state);
-        self.support_top_z_distance.to_bits().hash(state);
-        self.support_bottom_z_distance.to_bits().hash(state);
-        self.support_threshold_overlap.hash(state);
-        self.support_line_width.hash(state);
-        self.bridge_no_support.hash(state);
-        self.enforce_support_layers.hash(state);
-        self.support_critical_regions_only.hash(state);
-        self.support_remove_small_overhang.hash(state);
-        self.support_object_first_layer_gap.to_bits().hash(state);
-        self.nonplanar_max_angle_deg
-            .map(|f| f.to_bits())
-            .hash(state);
-        self.nonplanar_shell_count.hash(state);
-        self.nonplanar_amplitude.map(|f| f.to_bits()).hash(state);
-        self.smoothificator_target_height
-            .map(|f| f.to_bits())
-            .hash(state);
-        self.smoothificator_adaptive.hash(state);
-        self.printable_area.len().hash(state);
-        for f in &self.printable_area {
-            f.to_bits().hash(state);
-        }
-        self.retract_length.to_bits().hash(state);
-        self.enable_pressure_advance.hash(state);
-        self.pressure_advance.to_bits().hash(state);
-        self.manual_filament_change.hash(state);
-        self.filament_flush_temp.hash(state);
-        self.filament_flush_volumetric_speed.to_bits().hash(state);
-        self.enable_prime_tower.hash(state);
-        self.mmu_segmented_region_max_width.to_bits().hash(state);
-        self.mmu_segmented_region_interlocking_depth
-            .to_bits()
-            .hash(state);
-        self.mmu_segmented_region_interlocking_beam.hash(state);
-        self.silent_mode.hash(state);
-        self.machine_max_acceleration_extruding
-            .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-            .hash(state);
-        self.machine_max_acceleration_travel
-            .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-            .hash(state);
-        self.machine_max_speed_x
-            .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-            .hash(state);
-        self.machine_max_speed_y
-            .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-            .hash(state);
-        self.machine_max_speed_z
-            .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-            .hash(state);
-        self.machine_max_speed_e
-            .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-            .hash(state);
-        self.machine_max_jerk_x
-            .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-            .hash(state);
-        self.machine_max_jerk_y
-            .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-            .hash(state);
-        self.machine_max_jerk_z
-            .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-            .hash(state);
-        self.machine_max_jerk_e
-            .map(|p| (p.normal.to_bits(), p.stealth.to_bits()))
-            .hash(state);
-        self.filament_density.map(f64::to_bits).hash(state);
-        self.extensions.hash(state);
     }
 }
 

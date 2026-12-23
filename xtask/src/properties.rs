@@ -1451,7 +1451,10 @@ bounds = { positive = 7 }
             start.elapsed()
         );
         for skip in skips {
-            println!("property guest discovery: {skip}");
+            println!(
+                "property guest discovery: {}: {}",
+                skip.manifest, skip.reason
+            );
         }
     }
 

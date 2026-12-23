@@ -379,3 +379,80 @@ fn repair_disjoint_cubes_warns_multiple_components() {
         vec![RepairWarning::MultipleComponents { count: 2 }]
     );
 }
+
+// ---------------------------------------------------------------------------
+// AC-12: out-of-range index guards (packet 07 four-site hardening)
+// ---------------------------------------------------------------------------
+
+/// A closed cube plus one bomb triangle whose index is out of range. Phase 1
+/// must drop the bomb triangle from the kept set without counting it as
+/// degenerate and without a warning; the valid cube passes through unchanged.
+/// Pre-guard this input panicked on `vertices[99]`; the guard makes repair
+/// total over arbitrary index tables.
+#[test]
+fn repair_drops_out_of_range_triangle_without_counting_it() {
+    let mut its = valid_cube();
+    let cube_indices = its.indices.clone();
+    let vertex_count = its.vertices.len() as u32;
+    // Bomb triangle: two valid indices plus one far out of range.
+    its.indices.extend_from_slice(&[0, 1, vertex_count + 91]);
+
+    let result: RepairResult =
+        repair(single_object_mesh(its)).expect("repair must not panic or error");
+
+    assert_eq!(
+        result.stats.degenerate_removed, 0,
+        "an out-of-range triangle is not a degenerate triangle"
+    );
+    assert_eq!(result.stats.faces_reoriented, 0);
+    assert_eq!(result.stats.open_edges_closed, 0);
+    assert!(
+        result.stats.warnings.is_empty(),
+        "the skip must not add a RepairWarning: {:?}",
+        result.stats.warnings
+    );
+    assert_eq!(
+        result.mesh.objects[0].mesh.indices, cube_indices,
+        "the bomb triangle is dropped and the valid cube is byte-identical"
+    );
+    assert!(
+        result.mesh.objects[0]
+            .mesh
+            .indices
+            .iter()
+            .all(|&i| (i as usize) < result.mesh.objects[0].mesh.vertices.len()),
+        "every output index must be inside the vertex table"
+    );
+}
+
+/// A mesh whose every triangle carries an out-of-range index: phase 1 drops
+/// all of them, the later phases see an empty table, and repair returns Ok
+/// with zeroed stats instead of panicking.
+#[test]
+fn repair_all_invalid_triangles_yields_empty_index_table() {
+    let its = IndexedTriangleSet {
+        vertices: vec![
+            Point3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            Point3 {
+                x: 1.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        ],
+        indices: vec![0, 1, 99, 99, 98, 97],
+    };
+
+    let result: RepairResult =
+        repair(single_object_mesh(its)).expect("repair must not panic or error");
+
+    assert!(result.mesh.objects[0].mesh.indices.is_empty());
+    assert_eq!(result.stats.degenerate_removed, 0);
+    assert_eq!(result.stats.faces_reoriented, 0);
+    assert_eq!(result.stats.open_edges_closed, 0);
+    assert_eq!(result.stats.components, 0);
+    assert!(result.stats.warnings.is_empty());
+}

@@ -20,6 +20,11 @@ fn geometry_controls_boolean_and_clip_mutations() {
 }
 
 #[test]
+fn geometry_controls_bvh_query_mutations() {
+    property_geometry_common::controls_bvh_query::run();
+}
+
+#[test]
 fn geometry_controls_profile_bounds_and_envelopes() {
     property_geometry_common::bounds::controls_run();
 }

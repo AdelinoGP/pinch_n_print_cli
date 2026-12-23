@@ -26,9 +26,9 @@ use slicer_gcode::{
     DefaultGCodeEmitter, DefaultGCodeSerializer, GCodeEmitError, GCodeEmitter, GCodeSerializer,
 };
 use slicer_ir::{
-    ConfigValue, ExtrusionPath3D, ExtrusionRole, GCodeCommand, GCodeIR, LayerCollectionIR,
-    ObjectId, ObjectMesh, Point3WithWidth, PrintEntity, PrintMetadata, RegionKey, ResolvedConfig,
-    RetractMode, ToolChange, ZHop,
+    ConfigValue, EntitySpeedProfile, ExtrusionPath3D, ExtrusionRole, GCodeCommand, GCodeIR,
+    LayerCollectionIR, ObjectId, ObjectMesh, Point3WithWidth, PrintEntity, PrintMetadata,
+    RegionKey, ResolvedConfig, RetractMode, ToolChange, ZHop,
 };
 use slicer_sdk::test_support::fixtures::extrusion_path3d_base;
 use slicer_sdk::test_support::fixtures::print_entity_base;
@@ -2578,5 +2578,210 @@ fn unconfigured_filament_density_omits_the_weight_line() {
             "; filament used [cm3] = 1.00, 1.00".to_string(),
         ],
         "the length and volume statistics stay when only the density is unset"
+    );
+}
+
+// ============================================================================
+// Packet 09 steps 8-9 (INV-05): duplicate `entity_id` tests
+//
+// The invariant under test lives in `DefaultGCodeEmitter`'s per-layer entity
+// loop (`emit_instance`, crates/slicer-gcode/src/emit.rs): `entity_id` must be
+// unique within a layer because the side-data lookups
+// (`speed_profiles_by_entity`, travel moves) key on it — a duplicate silently
+// aliases one entity's profile onto another. Step 8 pinned the pre-fix
+// behaviour (a `debug_assert!` panic on `seen_entity_ids.insert(entity_id)`);
+// step 9 replaced that panic with the typed `GCodeEmitError::DuplicateEntityId`
+// returned from the same loop.
+// ============================================================================
+
+/// AC-7: a duplicate `entity_id` inside one layer is a typed emit error.
+///
+/// One layer (`global_layer_index == 3`, `z == 1.5`) carrying two entities
+/// that both carry `entity_id == 7`; `emit_gcode` must return
+/// `Err(GCodeEmitError::DuplicateEntityId { layer_index: 3, entity_id: 7 })`
+/// with both fields carrying the fixture's values. The pre-fix RED (step 8,
+/// recorded in target/test-output.step8-red.log) was the `debug_assert!`
+/// panic "gcode_emit: duplicate entity_id 7 in layer Z=1.5 — entity_ids must
+/// be unique per layer" from the same loop.
+#[test]
+fn duplicate_entity_id_is_a_typed_emit_error() {
+    let emitter = DefaultGCodeEmitter::new("1.0.0-test".to_string());
+    let layer = LayerCollectionIR {
+        global_layer_index: 3,
+        z: 1.5,
+        ordered_entities: vec![
+            print_entity_fixture_with_id(
+                vec![
+                    point3_with_width(0.0, 0.0, 1.5),
+                    point3_with_width(10.0, 0.0, 1.5),
+                ],
+                ExtrusionRole::OuterWall,
+                7,
+            ),
+            print_entity_fixture_with_id(
+                vec![
+                    point3_with_width(0.0, 50.0, 1.5),
+                    point3_with_width(10.0, 50.0, 1.5),
+                ],
+                ExtrusionRole::OuterWall,
+                7,
+            ),
+        ],
+        ..Default::default()
+    };
+
+    let result = emitter.emit_gcode(&[layer]);
+
+    match result {
+        Err(GCodeEmitError::DuplicateEntityId {
+            layer_index,
+            entity_id,
+        }) => {
+            assert_eq!(layer_index, 3, "the error must name the fixture's layer");
+            assert_eq!(entity_id, 7, "the error must name the duplicated id");
+        }
+        other => panic!(
+            "expected Err(GCodeEmitError::DuplicateEntityId {{ layer_index: 3, entity_id: 7 }}), \
+             got {other:?}"
+        ),
+    }
+}
+
+/// AC-N4: distinct ids are unaffected — each entity's feedrate matches its
+/// own `speed_profiles` row, and one entity's factor never reaches the other
+/// entity's `F` values (the aliasing AC-7's duplicate would cause).
+///
+/// The same two-entity layer shape as AC-7 (`global_layer_index == 3`,
+/// `z == 1.5`) but with distinct ids 7 and 8 and one `EntitySpeedProfile` row
+/// per entity. Entity 8's row is listed FIRST in `speed_profiles`: any
+/// keying by row position instead of `entity_id` would swap the profiles and
+/// fail the assertions below. Moves are attributed to entities by their
+/// disjoint Y geometry (0.0 vs 100.0), not by stream position, so inter-entity
+/// commands cannot confuse the attribution. Two-point paths are used because
+/// `simplify_and_prune_indices` keeps every point when `n <= 2`, making the
+/// move counts deterministic.
+///
+/// Expected feedrates are exact: the default `FeedrateConfig` sets
+/// `outer_wall_speed = 60.0` mm/s and `feedrate_from_base_mm_per_s` computes
+/// `round(base * 60 * factor.clamp(0.05, 5.0) * 1000) / 1000`, so factor 1.0
+/// gives exactly 3600.0 and factor 2.0 gives exactly 7200.0 mm/min.
+#[test]
+fn distinct_entity_ids_keep_their_own_speed_profiles() {
+    let emitter = DefaultGCodeEmitter::new("1.0.0-test".to_string());
+    let layer = LayerCollectionIR {
+        global_layer_index: 3,
+        z: 1.5,
+        ordered_entities: vec![
+            print_entity_fixture_with_id(
+                vec![
+                    point3_with_width(0.0, 0.0, 1.5),
+                    point3_with_width(10.0, 0.0, 1.5),
+                ],
+                ExtrusionRole::OuterWall,
+                7,
+            ),
+            print_entity_fixture_with_id(
+                vec![
+                    point3_with_width(0.0, 100.0, 1.5),
+                    point3_with_width(10.0, 100.0, 1.5),
+                ],
+                ExtrusionRole::OuterWall,
+                8,
+            ),
+        ],
+        speed_profiles: vec![
+            EntitySpeedProfile {
+                entity_id: 8,
+                factors: vec![2.0, 2.0],
+            },
+            EntitySpeedProfile {
+                entity_id: 7,
+                factors: vec![1.0, 1.0],
+            },
+        ],
+        ..Default::default()
+    };
+
+    let gcode_ir = emitter
+        .emit_gcode(&[layer])
+        .expect("distinct entity_ids with per-entity profiles must emit");
+
+    // Attribute moves to entities by their disjoint Y geometry.
+    let moves_at_y = |y: f32| -> Vec<&GCodeCommand> {
+        moves(&gcode_ir)
+            .into_iter()
+            .filter(|command| {
+                matches!(command, GCodeCommand::Move { y: Some(move_y), .. } if *move_y == y)
+            })
+            .collect()
+    };
+    let feedrate_of = |command: &&GCodeCommand| -> Option<f32> {
+        match command {
+            GCodeCommand::Move { f, .. } => *f,
+            _ => None,
+        }
+    };
+    let extrusion_count = |commands: &[&GCodeCommand]| -> usize {
+        commands
+            .iter()
+            .filter(|command| matches!(command, GCodeCommand::Move { e: Some(_), .. }))
+            .count()
+    };
+
+    let entity7_moves = moves_at_y(0.0);
+    let entity8_moves = moves_at_y(100.0);
+
+    // Both entities are fully emitted: two moves each (two-point paths), and
+    // each contributes an extrusion command (the second point extrudes; the
+    // first only positions).
+    assert_eq!(
+        entity7_moves.len(),
+        2,
+        "entity 7 must emit both of its points' moves, got {entity7_moves:?}"
+    );
+    assert_eq!(
+        entity8_moves.len(),
+        2,
+        "entity 8 must emit both of its points' moves, got {entity8_moves:?}"
+    );
+    assert_eq!(
+        extrusion_count(&entity7_moves),
+        1,
+        "entity 7 must contribute an extrusion command, got {entity7_moves:?}"
+    );
+    assert_eq!(
+        extrusion_count(&entity8_moves),
+        1,
+        "entity 8 must contribute an extrusion command, got {entity8_moves:?}"
+    );
+
+    // Each entity's feedrate matches its own speed_profiles row: entity 7's
+    // row is all 1.0 (F = 3600.0), entity 8's row is all 2.0 (F = 7200.0).
+    assert!(
+        entity7_moves
+            .iter()
+            .all(|command| feedrate_of(command) == Some(3600.0)),
+        "every entity-7 move must carry its own row's feedrate 3600.0, got {entity7_moves:?}"
+    );
+    assert!(
+        entity8_moves
+            .iter()
+            .all(|command| feedrate_of(command) == Some(7200.0)),
+        "every entity-8 move must carry its own row's feedrate 7200.0, got {entity8_moves:?}"
+    );
+
+    // The aliasing AC-7's duplicate would cause: entity 8's factor must never
+    // reach entity 7's F values, and vice versa.
+    assert!(
+        entity7_moves
+            .iter()
+            .all(|command| feedrate_of(command) != Some(7200.0)),
+        "entity 8's factor must never reach entity 7's F token, got {entity7_moves:?}"
+    );
+    assert!(
+        entity8_moves
+            .iter()
+            .all(|command| feedrate_of(command) != Some(3600.0)),
+        "entity 7's factor must never reach entity 8's F token, got {entity8_moves:?}"
     );
 }

@@ -16,10 +16,9 @@
 #![warn(missing_docs)]
 #![warn(unused_imports)]
 
-use slicer_ir::{
-    ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point3WithWidth,
-};
+use slicer_ir::{ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point3WithWidth};
 use slicer_sdk::builders::SupportOutputBuilder;
+use slicer_sdk::config_predicates::required_percent_magnitude;
 use slicer_sdk::error::ModuleError;
 use slicer_sdk::slicer_module;
 use slicer_sdk::traits::LayerModule;
@@ -170,14 +169,6 @@ impl SupportSurfaceIroning {
     }
 }
 
-/// Required `percent` read: the raw magnitude, not the fraction.
-fn required_percent_magnitude(config: &ConfigView, key: &str) -> Result<f32, ModuleError> {
-    match config.get(key) {
-        Some(ConfigValue::Percent(magnitude)) => Ok(*magnitude as f32),
-        _ => Err(slicer_ir::slice_ir::ConfigReadError::new(key, "percent").into()),
-    }
-}
-
 #[slicer_module]
 impl LayerModule for SupportSurfaceIroning {
     fn from_config(config: &ConfigView) -> Result<Self, ModuleError> {
@@ -217,6 +208,10 @@ impl LayerModule for SupportSurfaceIroning {
             // (empty object_id / family_id), and the native leg diverges from
             // the wasm leg — which recovers an origin anyway via the host's
             // `touch_slice_region` fallback on the first view accessor call.
+            // This is the region's ONE `begin_region` call:
+            // `SupportOutputBuilder::begin_region`'s contract is "call once per
+            // region before pushing that region's support output", and it must
+            // cover empty regions too (they push nothing but still iterate).
             output.begin_region(
                 region.object_id(),
                 *region.region_id(),
@@ -228,16 +223,16 @@ impl LayerModule for SupportSurfaceIroning {
             if polygons.is_empty() {
                 continue;
             }
-            output.begin_region(
-                region.object_id().as_str(),
-                *region.region_id(),
-                region.variant_chain(),
-            );
 
             for expoly in polygons {
                 let paths = self.fill_expolygon(expoly, z, speed_factor);
                 for path in paths {
-                    let _ = output.push_support_path(path);
+                    // A rejected push (e.g. a capacity-limited builder) is
+                    // fatal, never discarded: dropping it would silently lose
+                    // ironing output (MX-012).
+                    output
+                        .push_support_path(path)
+                        .map_err(|message| ModuleError::fatal(2, message))?;
                 }
             }
         }

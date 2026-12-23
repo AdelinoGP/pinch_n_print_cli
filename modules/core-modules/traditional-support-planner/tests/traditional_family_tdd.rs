@@ -171,6 +171,12 @@ fn planner_config_with(
         "support_base_pattern_spacing".into(),
         ConfigValue::Float(2.5),
     );
+    // Packet 05 (MX-003): the support flow's width inputs are required reads
+    // since step 2; seed at their manifest defaults. The inline fixtures below
+    // copy every key from this base view, so they inherit these seeds.
+    values.insert("layer_height".into(), ConfigValue::Float(0.2));
+    values.insert("nozzle_diameter".into(), ConfigValue::Float(0.4));
+    values.insert("support_line_width".into(), ConfigValue::Float(0.0));
     ConfigView::from_map(values)
 }
 

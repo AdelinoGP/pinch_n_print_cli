@@ -1544,6 +1544,10 @@ pub struct HostExecutionContext {
     /// fall back to these when no explicit region entry exists.
     pub(crate) default_config_fields: HashMap<String, ConfigValueStorage>,
 
+    /// Canonical per-object lightning widths retained from root config views.
+    /// Keyed by bare object id, without the transport prefix.
+    pub(crate) canonical_lightning_widths: HashMap<String, f64>,
+
     /// Host-computed tool/extruder topology for this invocation (ADR-0075).
     ///
     /// Answers the `host-services` `tool-count` / `extruder-count` /
@@ -1706,6 +1710,7 @@ impl HostExecutionContextBuilder {
             indexed_delivery: false,
             indexed_region_origins: HashMap::new(),
             default_config_fields: HashMap::new(),
+            canonical_lightning_widths: HashMap::new(),
             tool_topology: slicer_ir::ConfigTopology::single(),
             raft_plan: None,
             diagnostics: Vec::new(),
@@ -2028,6 +2033,16 @@ impl HostExecutionContext {
         self.tool_topology.extruder_for_tool(tool_index)
     }
 
+    /// Canonical lightning width retained for `object_id`, if this invocation
+    /// carried one. Missing objects return `None`; a non-float transport value
+    /// or conflicting values for the same object are recorded as `NaN` so
+    /// requiring that object fails closed, matching native
+    /// `canonical_widths_from_views`.
+    #[must_use]
+    pub fn canonical_lightning_width(&self, object_id: &str) -> Option<f64> {
+        self.canonical_lightning_widths.get(object_id).copied()
+    }
+
     /// WIT `config-view.get-float`: the scalar float for `key`, mirroring
     /// `slicer_ir::ConfigView::get_float` (integer elements read as floats, a
     /// literal non-percent `FloatOrPercent` yields its value).
@@ -2194,6 +2209,31 @@ impl HostExecutionContext {
         // counts (ADR-0075). A flat child never overrides them.
         if !data.flat && data.topology.tool_count > 0 {
             self.tool_topology = data.topology.clone();
+        }
+        if !data.flat {
+            for (key, value) in &data.fields {
+                let Some(object_id) =
+                    key.strip_prefix(slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX)
+                else {
+                    continue;
+                };
+                // Match native `canonical_widths_from_views`: wrong-typed
+                // entries become NaN, and conflicting values across root
+                // views for the same object also collapse to NaN so requiring
+                // that object fails closed instead of last-write-winning.
+                let width = match value {
+                    ConfigValueStorage::Float(width) => normalize_subnormal_boundary(*width),
+                    _ => f64::NAN,
+                };
+                if let Some(existing) = self.canonical_lightning_widths.get_mut(object_id) {
+                    if existing.to_bits() != width.to_bits() {
+                        *existing = f64::NAN;
+                    }
+                } else {
+                    self.canonical_lightning_widths
+                        .insert(object_id.to_owned(), width);
+                }
+            }
         }
         Ok(self.table.push(data)?)
     }
@@ -2458,7 +2498,7 @@ pub(crate) fn transform_mesh_point(
     point: &slicer_ir::Point3,
 ) -> slicer_ir::Point3 {
     let matrix = &transform.matrix;
-    if matrix.iter().all(|value| *value == 0.0) {
+    if slicer_ir::Transform3d::is_all_zero_matrix(matrix) {
         return *point;
     }
 
@@ -2657,42 +2697,6 @@ fn expolygon_vertex_count(polygons: &[ExPolygon]) -> u64 {
             (p.contour.points.len() + p.holes.iter().map(|h| h.points.len()).sum::<usize>()) as u64
         })
         .sum()
-}
-
-/// Collinearity-based simplification: remove points that are collinear with
-/// their neighbors. The WIT signature's `tolerance_mm` is reserved for future
-/// Douglas-Peucker support; this uses exact collinearity and ignores it.
-fn simplify_polygon_collinear(polygon: Polygon) -> Polygon {
-    let mut points = polygon.points;
-    if points.len() < 3 {
-        return Polygon { points };
-    }
-    let mut changed = true;
-    while changed {
-        changed = false;
-        let n = points.len();
-        if n < 3 {
-            break;
-        }
-        let mut keep = vec![true; n];
-        for i in 0..n {
-            let a = &points[i];
-            let b = &points[(i + 1) % n];
-            let c = &points[(i + 2) % n];
-            let cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-            if cross == 0 {
-                keep[(i + 1) % n] = false;
-                changed = true;
-            }
-        }
-        points = points
-            .into_iter()
-            .enumerate()
-            .filter(|(i, _)| keep[*i])
-            .map(|(_, p)| p)
-            .collect();
-    }
-    Polygon { points }
 }
 
 pub(crate) fn raycast_z_down_against(
@@ -3023,9 +3027,23 @@ impl hs::Host for HostExecutionContext {
     fn simplify_polygon(
         &mut self,
         polygon: Polygon,
-        _tolerance_mm: f32,
+        tolerance_mm: f32,
     ) -> wasmtime::Result<Polygon> {
-        Ok(simplify_polygon_collinear(polygon))
+        let ring = slicer_ir::Polygon {
+            points: polygon
+                .points
+                .iter()
+                .map(|p| slicer_ir::Point2 { x: p.x, y: p.y })
+                .collect(),
+        };
+        let simplified = slicer_core::polygon_ops::simplify_polygon_mm(&ring, tolerance_mm);
+        Ok(Polygon {
+            points: simplified
+                .points
+                .iter()
+                .map(|p| Point2 { x: p.x, y: p.y })
+                .collect(),
+        })
     }
 
     fn offset_polygons_batch(
@@ -3090,7 +3108,25 @@ impl hs::Host for HostExecutionContext {
         let (results, _mode) = crate::batch::map_batch(
             &requests,
             |r| r.polygon.points.len() as u64,
-            |r| simplify_polygon_collinear(r.polygon.clone()),
+            |r| {
+                let ring = slicer_ir::Polygon {
+                    points: r
+                        .polygon
+                        .points
+                        .iter()
+                        .map(|p| slicer_ir::Point2 { x: p.x, y: p.y })
+                        .collect(),
+                };
+                let simplified =
+                    slicer_core::polygon_ops::simplify_polygon_mm(&ring, r.tolerance_mm);
+                Polygon {
+                    points: simplified
+                        .points
+                        .iter()
+                        .map(|p| Point2 { x: p.x, y: p.y })
+                        .collect(),
+                }
+            },
         );
         Ok(results)
     }
@@ -3296,6 +3332,15 @@ impl hs::Host for HostExecutionContext {
     fn extruder_for_tool(&mut self, tool_index: u32) -> wasmtime::Result<Option<u32>> {
         Ok(self.topology_extruder_for_tool(tool_index))
     }
+
+    fn canonical_lightning_width(
+        &mut self,
+        object_id: hs::ObjectId,
+    ) -> wasmtime::Result<Option<f64>> {
+        Ok(HostExecutionContext::canonical_lightning_width(
+            self, &object_id,
+        ))
+    }
 }
 
 // ── WIT ↔ slicer-ir polygon conversion — moved to marshal/leaf.rs ─────
@@ -3324,7 +3369,7 @@ pub fn paint_region_ir_to_layer_data(_ir: &(), layer_index: u32) -> PaintRegionL
     }
 }
 
-// ir_to_wit_paint_semantic, paint_semantic_to_string, ir_to_wit_paint_value_view,
+// ir_to_wit_paint_semantic, ir_to_wit_paint_value_view,
 // ir_to_wit_paint_stroke_view, ir_to_wit_paint_layer_view moved to marshal/leaf.rs (packet 113).
 // Re-exported above via pub(crate) use crate::marshal::leaf::*.
 
@@ -3395,6 +3440,63 @@ mod region_origin_tests {
         assert!(
             message.contains("region-id") && message.contains("01"),
             "diagnostic must explain the rejected non-canonical region-id: {message}"
+        );
+    }
+
+    #[test]
+    fn touch_slice_region_rejects_the_host_staging_marker_region_id() {
+        let mut ctx =
+            HostExecutionContextBuilder::new("com.test.slice-origin-marker".to_string(), 0.0, 0.2)
+                .build();
+        let handle = ctx
+            .push_slice_region(
+                // exhaustive: rejects the host staging marker with a fully specified fixture
+                SliceRegionData {
+                    object_id: "obj-1".to_string(),
+                    region_id: "18446744073709551615".to_string(),
+                    polygons: Vec::new(),
+                    prev_layer_boundary: Vec::new(),
+                    infill_areas: Vec::new(),
+                    effective_layer_height: 0.2,
+                    z: 0.2,
+                    has_nonplanar: false,
+                    segment_annotations: Vec::new(),
+                    variant_chain: Vec::new(),
+                    needs_support: true,
+                    top_shell_index: None,
+                    bottom_shell_index: None,
+                    top_solid_fill: Vec::new(),
+                    bottom_solid_fill: Vec::new(),
+                    internal_solid_fill: Vec::new(),
+                    is_bridge: false,
+                    bridge_areas: Vec::new(),
+                    internal_bridge_areas: Vec::new(),
+                    internal_bridge_angles_deg: Vec::new(),
+                    bridge_orientation_deg: 0.0,
+                    sparse_infill_area: Vec::new(),
+                    raft_fill: Vec::new(),
+                    held_claims: Vec::new(),
+                    overhang_areas: Vec::new(),
+                    overhang_band_width_mm: 0.0,
+                    overhang_quartile_polygons: Vec::new(),
+                    surface_group: None,
+                },
+            )
+            .expect("push slice region");
+
+        let err = ctx
+            .touch_slice_region(&handle)
+            .expect_err("the host staging marker must be rejected at the guest boundary");
+        let message = err.to_string();
+
+        assert!(
+            message.contains("invalid region-id")
+                && message.contains("MODIFIER_FOOTPRINT_REGION_ID"),
+            "diagnostic must name the rejected staging marker: {message}"
+        );
+        assert!(
+            ctx.current_slice_region.is_none(),
+            "a rejected region-id must not record an origin: {message}"
         );
     }
 
@@ -3500,21 +3602,24 @@ pub fn ir_simplify_polygon(points: Vec<slicer_ir::Point2>) -> Vec<slicer_ir::Poi
 
 /// Parse a guest-supplied region-id string into its canonical `u64`.
 ///
-/// The canonical host form is a decimal `u64` with no leading zeros; any other
-/// spelling is rejected as a fatal contract error. This is the single owner of
-/// the rule — `dispatch.rs`'s harvest cores call it rather than re-implementing
-/// it (packet 75, Phase 2 / TASK-217). Kept host-side (not in `slicer-ir`) so a
-/// host-only boundary validator does not force a guest rebuild.
+/// The canonical form is a decimal `u64` with no leading zeros; any other
+/// spelling is rejected as a fatal contract error. The spelling rule itself
+/// is owned by `slicer_ir::parse_canonical_region_id`: both sides of the WIT
+/// boundary need one rule (packet 09, INC-01), so the guest glue's
+/// `__slicer_parse_region_id` delegates to the same parser and a spelling
+/// verdict can never diverge across the boundary. This wrapper keeps the
+/// host's namespace-range half — after the shared spelling check,
+/// `slicer_ir::validate_guest_region_id` rejects the host's staging marker,
+/// the one value no guest may supply. ADR-0003 does not forbid moving the
+/// spelling rule into `slicer-ir`: the parser names no `wit_bindgen` type
+/// (a `&str` -> `Result<u64, _>` decode), so it is not one of the per-world
+/// conversions ADR-0003 keeps generated inside each guest. `dispatch.rs`'s
+/// harvest cores call this wrapper rather than re-implementing the rule
+/// (packet 75, Phase 2 / TASK-217).
 pub(crate) fn parse_canonical_region_id(raw: &str) -> Result<u64, String> {
-    let parsed = raw.parse::<u64>().map_err(|_| {
-        format!("expected canonical decimal u64 string with no leading zeros, got '{raw}'")
-    })?;
+    let parsed = slicer_ir::parse_canonical_region_id(raw).map_err(|error| error.to_string())?;
 
-    if parsed.to_string() != raw {
-        return Err(format!(
-            "expected canonical decimal u64 string with no leading zeros, got '{raw}'"
-        ));
-    }
+    slicer_ir::validate_guest_region_id(parsed).map_err(|e| e.to_string())?;
 
     Ok(parsed)
 }
@@ -4680,24 +4785,33 @@ impl ir::HostSupportOutputBuilder for HostExecutionContext {
     }
 }
 
+/// Borrow the canonical paint-semantic key for a WIT `PaintSemantic`.
+/// The four built-in arms delegate to the IR registry, so this function
+/// owns no spelling; the `Custom` arm reborrows the payload after rejecting
+/// any name that collides with a built-in registry key.
+fn wit_paint_semantic_key(semantic: &PaintSemantic) -> wasmtime::Result<&str> {
+    match semantic {
+        PaintSemantic::Material => Ok(slicer_ir::PaintSemantic::Material.key()),
+        PaintSemantic::FuzzySkin => Ok(slicer_ir::PaintSemantic::FuzzySkin.key()),
+        PaintSemantic::SupportEnforcer => Ok(slicer_ir::PaintSemantic::SupportEnforcer.key()),
+        PaintSemantic::SupportBlocker => Ok(slicer_ir::PaintSemantic::SupportBlocker.key()),
+        PaintSemantic::Custom(s) if slicer_ir::PaintSemantic::is_builtin_key(s) => {
+            Err(wasmtime::Error::msg(format!(
+                "paint semantic name {s:?} collides with a built-in registry key"
+            )))
+        }
+        PaintSemantic::Custom(s) => Ok(s.as_str()),
+    }
+}
+
 impl ir::HostPaintRegionLayerView for HostExecutionContext {
     fn get_regions(
         &mut self,
         self_: Resource<PaintRegionLayerData>,
         semantic: PaintSemantic,
     ) -> wasmtime::Result<Vec<SemanticRegion>> {
+        let key = wit_paint_semantic_key(&semantic)?;
         let data = self.table.get(&self_)?;
-        let key = match semantic {
-            PaintSemantic::Material => "material",
-            PaintSemantic::FuzzySkin => "fuzzy_skin",
-            PaintSemantic::SupportEnforcer => "support_enforcer",
-            PaintSemantic::SupportBlocker => "support_blocker",
-            PaintSemantic::Custom(ref s) => {
-                // Leak the string so the &str is valid for the HashMap lookup.
-                // The HashMap lookup is immediate; no lingering reference afterward.
-                Box::leak(s.clone().into_boxed_str())
-            }
-        };
         Ok(data
             .regions_by_semantic
             .get(key)
@@ -4771,8 +4885,29 @@ fn wit_chain_to_ir_key(
 /// projection is macro-driven over the world's module path.
 macro_rules! wit_support_plan_entry {
     ($($wit:ident)::+) => {
-        |entry: &slicer_ir::SupportPlanEntry| -> $($wit)::+::SupportPlanEntryView {
-            $($wit)::+::SupportPlanEntryView {
+        |entry: &slicer_ir::SupportPlanEntry| -> Result<$($wit)::+::SupportPlanEntryView, String> {
+            let skeleton = match entry.skeleton.as_ref() {
+                Some(s) => {
+                    // The paired-vector rule has one owner (slicer_ir): a
+                    // mismatched skeleton is a typed error the guest sees at
+                    // the call, never a host panic.
+                    s.validate().map_err(|e| e.to_string())?;
+                    Some($($wit)::+::SupportPlanViewSkeleton {
+                        points: s
+                            .points
+                            .iter()
+                            .map(|p| layer_perimeters::slicer::types::geometry::Point3 {
+                                x: p.x,
+                                y: p.y,
+                                z: p.z,
+                            })
+                            .collect(),
+                        wall_counts: s.wall_counts.clone(),
+                    })
+                }
+                None => None,
+            };
+            Ok($($wit)::+::SupportPlanEntryView {
                 global_layer_index: entry.global_layer_index,
                 object_id: entry.object_id.clone(),
                 region_id: entry.region_id.to_string(),
@@ -4805,21 +4940,7 @@ macro_rules! wit_support_plan_entry {
                         regions: ir_to_wit_expolygons(&role.regions),
                     })
                     .collect(),
-                skeleton: entry.skeleton.as_ref().map(|s| {
-                    assert_eq!(s.wall_counts.len(), s.points.len());
-                    $($wit)::+::SupportPlanViewSkeleton {
-                        points: s
-                            .points
-                            .iter()
-                            .map(|p| layer_perimeters::slicer::types::geometry::Point3 {
-                                x: p.x,
-                                y: p.y,
-                                z: p.z,
-                            })
-                            .collect(),
-                        wall_counts: s.wall_counts.clone(),
-                    }
-                }),
+                skeleton,
                 capabilities: entry.capabilities.clone(),
                 provenance: entry.provenance.clone(),
                 decline_reason: entry.decline_reason.map(|reason| match reason {
@@ -4836,7 +4957,7 @@ macro_rules! wit_support_plan_entry {
                         $($wit)::+::SupportPlanViewDeclineReason::UnsupportedMode
                     }
                 }),
-            }
+            })
         }
     };
 }
@@ -4889,20 +5010,16 @@ impl layer_infill::slicer::support_queries::support_queries::HostSupportQueryVie
     > {
         self.runtime_reads.push(String::from("SupportPlanIR"));
         let key = wit_chain_to_ir_key(object_id, region_id, variant_chain);
-        Ok(self
-            .table
-            .get(&self_)?
-            .support_plan_entries
-            .get(&key)
-            .map(|entries| {
-                entries
-                    .iter()
-                    .map(wit_support_plan_entry!(
-                        layer_infill::slicer::support_queries::support_queries
-                    ))
-                    .collect()
-            })
-            .unwrap_or_default())
+        match self.table.get(&self_)?.support_plan_entries.get(&key) {
+            Some(entries) => entries
+                .iter()
+                .map(wit_support_plan_entry!(
+                    layer_infill::slicer::support_queries::support_queries
+                ))
+                .collect::<Result<Vec<_>, String>>()
+                .map_err(wasmtime::Error::msg),
+            None => Ok(Vec::new()),
+        }
     }
     fn raft_plan(
         &mut self,
@@ -4958,20 +5075,16 @@ impl layer_support::slicer::support_queries::support_queries::HostSupportQueryVi
     > {
         self.runtime_reads.push(String::from("SupportPlanIR"));
         let key = wit_chain_to_ir_key(object_id, region_id, variant_chain);
-        Ok(self
-            .table
-            .get(&self_)?
-            .support_plan_entries
-            .get(&key)
-            .map(|entries| {
-                entries
-                    .iter()
-                    .map(wit_support_plan_entry!(
-                        layer_support::slicer::support_queries::support_queries
-                    ))
-                    .collect()
-            })
-            .unwrap_or_default())
+        match self.table.get(&self_)?.support_plan_entries.get(&key) {
+            Some(entries) => entries
+                .iter()
+                .map(wit_support_plan_entry!(
+                    layer_support::slicer::support_queries::support_queries
+                ))
+                .collect::<Result<Vec<_>, String>>()
+                .map_err(wasmtime::Error::msg),
+            None => Ok(Vec::new()),
+        }
     }
     fn raft_plan(
         &mut self,
@@ -5326,7 +5439,8 @@ mod finalization_impls {
     // world's (Phase 3 remap); reused via `use super::*`, not regenerated.
 
     /// Host-to-guest finalization region key. `PaintValue::Custom` has no
-    /// WIT case and is shown as `ToolIndex(0)`, as on every other view.
+    /// WIT case; the single owner `slicer_ir::paint_wire::degrade_paint_value`
+    /// degrades it, as on every other view.
     fn finalization_region_key_ir_to_wit(key: &slicer_ir::RegionKey) -> fm::RegionKey {
         fm::RegionKey {
             layer_index: key.global_layer_index,
@@ -5336,11 +5450,13 @@ mod finalization_impls {
                 .variant_chain
                 .iter()
                 .map(|(name, value)| {
-                    let value = match value {
-                        slicer_ir::PaintValue::Flag(v) => fm::PaintValue::Flag(*v),
-                        slicer_ir::PaintValue::Scalar(v) => fm::PaintValue::Scalar(*v),
-                        slicer_ir::PaintValue::ToolIndex(v) => fm::PaintValue::ToolIndex(*v),
-                        slicer_ir::PaintValue::Custom(_) => fm::PaintValue::ToolIndex(0),
+                    let value = match slicer_ir::paint_wire::degrade_paint_value(value) {
+                        slicer_ir::PaintValue::Flag(v) => fm::PaintValue::Flag(v),
+                        slicer_ir::PaintValue::Scalar(v) => fm::PaintValue::Scalar(v),
+                        slicer_ir::PaintValue::ToolIndex(v) => fm::PaintValue::ToolIndex(v),
+                        slicer_ir::PaintValue::Custom(_) => {
+                            unreachable!("degrade_paint_value maps every Custom value away")
+                        }
                     };
                     (name.clone(), value)
                 })
@@ -6266,11 +6382,12 @@ mod tests {
         assert_eq!(restored[0].entity_id, 99);
     }
 
-    /// Cross-crate pin: the native `slicer_sdk::host::simplify_polygon` copy
-    /// and this host's `simplify_polygon_collinear` must agree exactly,
-    /// including surviving vertex order. Each crate's own tests can stay green
-    /// while the two copies drift apart; a native-path regression (collinear
-    /// vertex retained, or a short input altered) fails here instead.
+    /// Cross-crate pin: the native `slicer_sdk::host::simplify_polygon` arm
+    /// and this host's `Host::simplify_polygon` impl must agree exactly at
+    /// tolerance 0.0 (the exact collinear drop), including surviving vertex
+    /// order. Each crate's own tests can stay green while the two paths drift
+    /// apart; a native-path regression (collinear vertex retained, or a short
+    /// input altered) fails here instead.
     #[test]
     fn sdk_native_simplify_polygon_matches_wasm_host_collinear_drop() {
         fn sdk_points(points: &[(i64, i64)]) -> Vec<(i64, i64)> {
@@ -6287,9 +6404,15 @@ mod tests {
         }
 
         fn host_points(points: &[(i64, i64)]) -> Vec<(i64, i64)> {
-            let polygon = simplify_polygon_collinear(Polygon {
-                points: points.iter().map(|&(x, y)| Point2 { x, y }).collect(),
-            });
+            let mut ctx = HostExecutionContextBuilder::new("test-mod", 0.0, 0.0).build();
+            let polygon = hs::Host::simplify_polygon(
+                &mut ctx,
+                Polygon {
+                    points: points.iter().map(|&(x, y)| Point2 { x, y }).collect(),
+                },
+                0.0,
+            )
+            .expect("host simplify_polygon must succeed");
             polygon.points.iter().map(|p| (p.x, p.y)).collect()
         }
 
@@ -6351,5 +6474,224 @@ mod tests {
             vec![(0, 0), (100_000, 0), (100_000, 100_000), (0, 100_000)]
         );
         assert_eq!(host_points(&primary), sdk_points(&primary));
+    }
+
+    /// Cross-crate pin at positive tolerances (packet 12, AC-10): the native
+    /// `slicer_sdk::host::simplify_polygon` arm and this host's
+    /// `Host::simplify_polygon` impl must agree vertex-for-vertex on a fixed
+    /// ring table at four tolerances, and each ring carries one literal
+    /// expected output so the pin is not merely two implementations agreeing.
+    #[test]
+    fn sdk_native_simplify_polygon_matches_wasm_host_rdp() {
+        fn sdk_points(points: &[(i64, i64)], tolerance_mm: f32) -> Vec<(i64, i64)> {
+            let polygon = slicer_sdk::host::simplify_polygon(
+                &slicer_ir::Polygon {
+                    points: points
+                        .iter()
+                        .map(|&(x, y)| slicer_ir::Point2 { x, y })
+                        .collect(),
+                },
+                tolerance_mm,
+            );
+            polygon.points.iter().map(|p| (p.x, p.y)).collect()
+        }
+
+        fn host_points(points: &[(i64, i64)], tolerance_mm: f32) -> Vec<(i64, i64)> {
+            let mut ctx = HostExecutionContextBuilder::new("test-mod", 0.0, 0.0).build();
+            let polygon = hs::Host::simplify_polygon(
+                &mut ctx,
+                Polygon {
+                    points: points.iter().map(|&(x, y)| Point2 { x, y }).collect(),
+                },
+                tolerance_mm,
+            )
+            .expect("host simplify_polygon must succeed");
+            polygon.points.iter().map(|p| (p.x, p.y)).collect()
+        }
+
+        let rings: Vec<(&str, Vec<(i64, i64)>)> = vec![
+            (
+                "bump ring",
+                vec![
+                    (0, 0),
+                    (50_000, 200),
+                    (100_000, 0),
+                    (100_000, 100_000),
+                    (0, 100_000),
+                ],
+            ),
+            (
+                "densified square",
+                vec![
+                    (0, 0),
+                    (25_000, 0),
+                    (50_000, 0),
+                    (75_000, 0),
+                    (100_000, 0),
+                    (100_000, 50_000),
+                    (100_000, 100_000),
+                    (50_000, 100_000),
+                    (0, 100_000),
+                    (0, 50_000),
+                ],
+            ),
+            (
+                "spiral",
+                vec![
+                    (0, 0),
+                    (40_000, 0),
+                    (40_000, 40_000),
+                    (10_000, 40_000),
+                    (10_000, 10_000),
+                    (30_000, 10_000),
+                    (30_000, 30_000),
+                    (20_000, 30_000),
+                    (20_000, 20_000),
+                ],
+            ),
+            ("collapsing ring", vec![(0, 0), (10, 0), (10, 10), (0, 10)]),
+        ];
+        let tolerances = [0.00005f32, 0.001, 0.05, 1.0];
+
+        for (label, ring) in &rings {
+            for &tolerance_mm in &tolerances {
+                assert_eq!(
+                    sdk_points(ring, tolerance_mm),
+                    host_points(ring, tolerance_mm),
+                    "case {label} at tolerance_mm {tolerance_mm}: native SDK and wasm-host simplified polygons diverged"
+                );
+            }
+        }
+
+        // One literal expected output per ring, so the pin is not only an
+        // agreement of two implementations that could drift together.
+        assert_eq!(
+            sdk_points(&rings[0].1, 0.05),
+            vec![(0, 0), (100_000, 0), (100_000, 100_000), (0, 100_000)],
+            "bump ring at 0.05 mm must retire the 200-unit bump"
+        );
+        assert_eq!(
+            host_points(&rings[1].1, 0.05),
+            vec![(0, 0), (100_000, 0), (100_000, 100_000), (0, 100_000)],
+            "densified square at 0.05 mm must collapse to its four corners"
+        );
+        assert_eq!(
+            sdk_points(&rings[2].1, 0.00005),
+            rings[2].1,
+            "spiral at 0.00005 mm (epsilon 0.5 units) must keep all nine vertices"
+        );
+        assert_eq!(
+            host_points(&rings[3].1, 1.0),
+            vec![(0, 0)],
+            "collapsing ring at 1.0 mm must simplify to fewer than three vertices"
+        );
+    }
+
+    #[test]
+    fn canonical_lightning_width_host_service_reads_root_config_extensions() {
+        let prefix = slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX;
+        let mut ctx = HostExecutionContextBuilder::new("canonical-width-host", 0.0, 0.2).build();
+        let fields = HashMap::from([
+            (format!("{prefix}a"), ConfigValueStorage::Float(0.675)),
+            (format!("{prefix}b"), ConfigValueStorage::Float(0.9)),
+            (
+                format!("{prefix}wrong-type"),
+                ConfigValueStorage::Str("0.5".to_owned()),
+            ),
+        ]);
+        ctx.push_config_view(ConfigViewData::new(fields))
+            .expect("root config view");
+
+        assert_eq!(ctx.canonical_lightning_width("a"), Some(0.675));
+        assert_eq!(ctx.canonical_lightning_width("b"), Some(0.9));
+        assert_eq!(ctx.canonical_lightning_width("missing"), None);
+        let wrong_type = ctx
+            .canonical_lightning_width("wrong-type")
+            .expect("wrong-typed transport entry records a fail-closed NaN");
+        assert!(
+            wrong_type.is_nan(),
+            "non-float transport values must fail closed as NaN, got {wrong_type}"
+        );
+        assert_eq!(
+            hs::Host::canonical_lightning_width(&mut ctx, "a".to_owned())
+                .expect("WIT host call")
+                .expect("width for object a"),
+            0.675
+        );
+
+        // Flat children neither install nor override the invocation map.
+        ctx.push_config_view(ConfigViewData::child(HashMap::from([(
+            format!("{prefix}a"),
+            ConfigValueStorage::Float(1.2),
+        )])))
+        .expect("child config view");
+        assert_eq!(ctx.canonical_lightning_width("a"), Some(0.675));
+
+        let other =
+            HostExecutionContextBuilder::new("other-canonical-width-host", 0.0, 0.2).build();
+        assert_eq!(
+            other.canonical_lightning_width("a"),
+            None,
+            "one invocation's map must not leak into another"
+        );
+    }
+
+    #[test]
+    fn canonical_lightning_width_conflicting_root_views_fail_closed() {
+        let prefix = slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX;
+        let mut ctx =
+            HostExecutionContextBuilder::new("canonical-width-conflict", 0.0, 0.2).build();
+        ctx.push_config_view(ConfigViewData::new(HashMap::from([
+            (format!("{prefix}same"), ConfigValueStorage::Float(0.675)),
+            (
+                format!("{prefix}conflict"),
+                ConfigValueStorage::Float(0.675),
+            ),
+            (
+                format!("{prefix}wrong"),
+                ConfigValueStorage::Str("0.5".to_owned()),
+            ),
+        ])))
+        .expect("first root config view");
+        ctx.push_config_view(ConfigViewData::new(HashMap::from([
+            (format!("{prefix}same"), ConfigValueStorage::Float(0.675)),
+            (format!("{prefix}conflict"), ConfigValueStorage::Float(0.9)),
+            (format!("{prefix}wrong"), ConfigValueStorage::Float(1.0)),
+            (format!("{prefix}new"), ConfigValueStorage::Float(0.5)),
+        ])))
+        .expect("second root config view");
+
+        assert_eq!(
+            ctx.canonical_lightning_width("same"),
+            Some(0.675),
+            "identical values across root views agree"
+        );
+        for object_id in ["conflict", "wrong"] {
+            let width = ctx
+                .canonical_lightning_width(object_id)
+                .expect("conflicting entry recorded");
+            assert!(
+                width.is_nan(),
+                "conflicting/wrong-typed entry for {object_id} must fail closed as NaN, got {width}"
+            );
+        }
+        assert_eq!(ctx.canonical_lightning_width("new"), Some(0.5));
+
+        // A flat child still cannot override or introduce root authority.
+        ctx.push_config_view(ConfigViewData::child(HashMap::from([
+            (format!("{prefix}same"), ConfigValueStorage::Float(1.4)),
+            (
+                format!("{prefix}new"),
+                ConfigValueStorage::Str("x".to_owned()),
+            ),
+            (
+                format!("{prefix}child-only"),
+                ConfigValueStorage::Float(0.3),
+            ),
+        ])))
+        .expect("flat child config view");
+        assert_eq!(ctx.canonical_lightning_width("same"), Some(0.675));
+        assert_eq!(ctx.canonical_lightning_width("new"), Some(0.5));
+        assert_eq!(ctx.canonical_lightning_width("child-only"), None);
     }
 }

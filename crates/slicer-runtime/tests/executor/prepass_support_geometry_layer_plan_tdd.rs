@@ -351,26 +351,20 @@ fn default_planner_config_map() -> HashMap<String, ConfigValue> {
 }
 
 fn loaded_support_planner_module(id: &str, wasm_path: std::path::PathBuf) -> LoadedModule {
-    LoadedModuleBuilder::new(
-        id,
-        semver(0, 1, 0),
-        "PrePass::SupportGeometry",
-        slicer_schema::TIER_PREPASS,
-        wasm_path,
-    )
-    .ir_reads(vec![
-        "MeshIR.objects".into(),
-        "SurfaceClassificationIR.per_object".into(),
-        "LayerPlanIR.global_layers".into(),
-        "RegionMapIR.entries".into(),
-        "SupportGeometryIR.entries".into(),
-    ])
-    .ir_writes(vec!["SupportPlanIR.entries".into()])
-    .claims(vec!["support-planner".into()])
-    .min_host_version(semver(0, 1, 0))
-    .min_ir_schema(semver(1, 0, 0))
-    .max_ir_schema(semver(2, 0, 0))
-    .build()
+    LoadedModuleBuilder::new(id, semver(0, 1, 0), "PrePass::SupportGeometry", wasm_path)
+        .ir_reads(vec![
+            "MeshIR.objects".into(),
+            "SurfaceClassificationIR.per_object".into(),
+            "LayerPlanIR.global_layers".into(),
+            "RegionMapIR.entries".into(),
+            "SupportGeometryIR.entries".into(),
+        ])
+        .ir_writes(vec!["SupportPlanIR.entries".into()])
+        .claims(vec!["support-planner".into()])
+        .min_host_version(semver(0, 1, 0))
+        .min_ir_schema(semver(1, 0, 0))
+        .max_ir_schema(semver(2, 0, 0))
+        .build()
 }
 
 fn compile_support_planner(engine: &Arc<WasmEngine>) -> TestModuleBundle {

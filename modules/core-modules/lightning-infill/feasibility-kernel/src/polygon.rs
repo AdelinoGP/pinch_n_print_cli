@@ -13,8 +13,9 @@
 
 //! Portable polygon primitives for the isolated Lightning feasibility kernel.
 //!
-//! Unit discipline: every length is an IR integer unit where **1 unit = 100 nm**
-//! (`10_000` units per millimetre). OrcaSlicer works in 1 nm units, so every
+//! Unit discipline: every length is an IR integer unit where **1 unit = 100 nm**;
+//! the millimetre-to-unit factor is owned by the `slicer-ir` crate, not defined
+//! here. OrcaSlicer works in 1 nm units, so every
 //! canonical length constant crosses this module's boundary divided by `100`
 //! (see `CANONICAL_NM_PER_UNIT`). Ported canonical constants are named with a
 //! `_UNITS` suffix so the conversion is visible at every use site.
@@ -39,9 +40,6 @@ use slicer_ir::{ExPolygon, Point2, Polygon};
 
 use crate::model::Rational;
 
-/// IR units per millimetre (`1 unit = 100 nm`).
-pub const UNITS_PER_MM: f64 = 10_000.0;
-
 /// Canonical nm represented by one IR unit. Canonical constants in nm are
 /// divided by this value at the module boundary.
 pub const CANONICAL_NM_PER_UNIT: f64 = 100.0;
@@ -55,31 +53,11 @@ pub const SCALED_EPSILON_UNITS: f64 = 1.0;
 /// Canonical `DefaultMiterLimit` (`ClipperUtils`).
 pub const DEFAULT_MITER_LIMIT: f64 = 3.0;
 
-/// Convert millimetres to IR integer units (`coord_t` truncation).
-#[inline]
-pub fn mm_to_units(mm: f64) -> i64 {
-    (mm * UNITS_PER_MM) as i64
-}
-
-/// Convert IR integer units to millimetres.
-#[inline]
-pub fn units_to_mm(units: i64) -> f64 {
-    units as f64 / UNITS_PER_MM
-}
-
 /// Shoelace signed area of a closed ring, in units². Positive means CCW.
+/// This public kernel path retains its value contract by halving the shared
+/// owner's twice-area result.
 pub fn signed_area(ring: &[Point2]) -> f64 {
-    if ring.len() < 3 {
-        return 0.0;
-    }
-    let mut acc: i128 = 0;
-    let n = ring.len();
-    for i in 0..n {
-        let a = ring[i];
-        let b = ring[(i + 1) % n];
-        acc += a.x as i128 * b.y as i128 - b.x as i128 * a.y as i128;
-    }
-    acc as f64 / 2.0
+    slicer_ir::polygon_measure::signed_area_units2(ring) * 0.5
 }
 
 /// True when the ring winds counter-clockwise (positive shoelace area).
@@ -87,13 +65,10 @@ pub fn is_ccw(ring: &[Point2]) -> bool {
     signed_area(ring) > 0.0
 }
 
-/// Area of one expolygon (contour minus holes) in units².
+/// Area of one expolygon (contour minus holes) in units². The feasibility
+/// domain retains its public saturating wrapper; the shared owner is signed.
 pub fn expolygon_area(poly: &ExPolygon) -> f64 {
-    let mut acc = signed_area(&poly.contour.points).abs();
-    for hole in &poly.holes {
-        acc -= signed_area(&hole.points).abs();
-    }
-    acc.max(0.0)
+    slicer_ir::polygon_measure::expolygon_area_units2(poly).max(0.0)
 }
 
 /// Total area of a set of disjoint expolygons in units².
@@ -222,27 +197,7 @@ pub fn bounding_box(polys: &[ExPolygon]) -> Option<(Point2, Point2)> {
 /// Points exactly on an edge are reported as inside only when the ray cast
 /// happens to keep them so; callers must not depend on boundary classification.
 pub fn point_in_ring(pt: Point2, ring: &[Point2]) -> bool {
-    let n = ring.len();
-    if n < 3 {
-        return false;
-    }
-    let mut inside = false;
-    let mut j = n - 1;
-    for i in 0..n {
-        let a = ring[i];
-        let b = ring[j];
-        if (a.y > pt.y) != (b.y > pt.y) {
-            let dy = (b.y - a.y) as f64;
-            if dy != 0.0 {
-                let x_cross = a.x as f64 + (pt.y - a.y) as f64 * (b.x - a.x) as f64 / dy;
-                if (pt.x as f64) < x_cross {
-                    inside = !inside;
-                }
-            }
-        }
-        j = i;
-    }
-    inside
+    slicer_ir::polygon_predicate::point_in_ring_units_f64(ring, pt.x as f64, pt.y as f64)
 }
 
 /// Point-in-expolygon: inside the contour and outside every hole.
@@ -645,11 +600,12 @@ mod tests {
     }
 
     #[test]
-    fn mm_unit_boundary_matches_the_documented_ratio() {
-        assert_eq!(mm_to_units(0.45), 4500);
-        assert_eq!(units_to_mm(4500), 0.45);
-        // Canonical 3 mm expansion constant becomes 30_000 IR units.
-        assert_eq!(mm_to_units(3.0), 30_000);
+    fn clipper_safety_offset_matches_the_documented_ratio() {
+        // The three millimetre-conversion assertions that used to live here
+        // (0.45 mm -> 4500 units, 4500 units -> 0.45 mm, 3.0 mm -> 30_000
+        // units) moved to slicer-ir's `coordinate_conversion_tests`
+        // (packet rust-audit-remediation_10 step 4) when this module stopped
+        // owning a conversion; the truncation rule stays pinned at the owner.
         // The canonical 10 nm Clipper safety offset is a tenth of one IR unit.
         assert!((CLIPPER_SAFETY_OFFSET_UNITS - 0.1).abs() < 1e-12);
     }

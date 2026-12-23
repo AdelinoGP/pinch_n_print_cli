@@ -145,7 +145,6 @@ fn make_split_target_graph() -> SkeletalTrapezoidationGraph {
         vertices: vec![v0, v1],
         edges: vec![e0, e1],
         centrality_filtered: true,
-        rib: Default::default(),
         ..Default::default()
     }
 }

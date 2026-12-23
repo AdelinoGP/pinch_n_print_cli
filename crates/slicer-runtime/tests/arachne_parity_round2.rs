@@ -71,7 +71,7 @@ fn arachne_parity_wall_region_order_odd_after_enclosing() {
 
     let unordered_params = ArachneParams {
         wall_sequence: slicer_core::perimeter_utils::WallSequence::InnerOuter,
-        ..params.clone()
+        ..params
     };
     let baseline = run_arachne_pipeline(
         &fixtures::ex_polygons_concentric_islands_mm(),
@@ -197,7 +197,6 @@ fn run_real_arachne_guest(layer_index: u32, wall_sequence: &str) {
             patch: 0,
         },
         "Layer::Perimeters",
-        slicer_schema::TIER_LAYER,
         wasm_path,
     )
     .ir_reads(vec!["SliceIR".to_string(), "PaintRegionIR".to_string()])

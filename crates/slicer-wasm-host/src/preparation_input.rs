@@ -583,11 +583,9 @@ impl CommittedPreparationInputs {
             for entry in &plan.entries {
                 chain_finite(&entry.variant_chain, "support_plan.entries.variant_chain")?;
                 if let Some(skeleton) = &entry.skeleton {
-                    if skeleton.points.len() != skeleton.wall_counts.len() {
-                        return Err(invalid(
-                            "support_plan.entries.skeleton.wall_counts must align with points",
-                        ));
-                    }
+                    let validation = skeleton.validate();
+                    validation
+                        .map_err(|e| invalid(format!("support_plan.entries.skeleton: {e}")))?;
                     for point in &skeleton.points {
                         point_finite(point, "support_plan.entries.skeleton.points")?;
                     }
@@ -1147,7 +1145,7 @@ impl OwnerPreparationInput {
                         .flat_map(|paint| &paint.layers)
                         .map(|layer| {
                             Ok(PreparationPaintLayer {
-                                semantic: crate::marshal::paint_semantic_to_string(&layer.semantic),
+                                semantic: layer.semantic.key().to_owned(),
                                 facet_values: layer
                                     .facet_values
                                     .iter()
@@ -1173,9 +1171,7 @@ impl OwnerPreparationInput {
                                             .collect::<InputResult<Vec<_>>>()?;
                                         Ok(PreparationPaintStroke {
                                             triangles,
-                                            semantic: crate::marshal::paint_semantic_to_string(
-                                                &stroke.semantic,
-                                            ),
+                                            semantic: stroke.semantic.key().to_owned(),
                                             value: (&stroke.value).into(),
                                         })
                                     })

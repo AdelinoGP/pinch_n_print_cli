@@ -4,8 +4,11 @@ use std::io::Write;
 use std::path::PathBuf;
 use tempfile::NamedTempFile;
 
-use slicer_ir::{PaintSemantic, PaintValue};
-use slicer_model_io::loader::{detect_format, load_model, ModelFormat, ModelLoadError};
+use slicer_ir::{BoundingBox3, MeshValidationError, PaintSemantic, PaintValue, Point3};
+use slicer_model_io::loader::{
+    detect_format, load_model, load_model_with_options, ModelFormat, ModelLoadError,
+};
+use slicer_model_io::{ModelLoadLimits, ModelLoadOptions};
 
 // ---------------------------------------------------------------------------
 // Helper: generate a minimal binary STL cube (12 triangles, 8 unique vertices)
@@ -228,6 +231,448 @@ fn threemf_custom_paint_file(vertices_xml: &str, triangle_xml: &str) -> NamedTem
     f.write_all(&buf).unwrap();
     f.flush().unwrap();
     f
+}
+
+/// Two-file 3MF whose object XML reaches the loader through a `p:path`
+/// sub-model reference instead of inline in `3D/3dmodel.model`: the main model
+/// carries an object whose only content is a `<component p:path>` pointing at
+/// `3D/Objects/part.model`, and that sub-model file carries the mesh object
+/// (id 2) built from `triangle_xml` against a four-vertex table. This is the
+/// shape that routes the same triangle XML through `parse_sub_model_objects`
+/// rather than `parse_3mf_model_xml`.
+fn threemf_submodel_file(triangle_xml: &str) -> NamedTempFile {
+    use std::io::Cursor;
+    let main_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06">
+  <resources>
+    <object id="1" type="model">
+      <components>
+        <component objectid="2" p:path="/3D/Objects/part.model" />
+      </components>
+    </object>
+  </resources>
+  <build>
+    <item objectid="1" />
+  </build>
+</model>"#;
+    let sub_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="2" type="model">
+      <mesh>
+        <vertices>
+          <vertex x="0" y="0" z="0" />
+          <vertex x="1" y="0" z="0" />
+          <vertex x="1" y="1" z="0" />
+          <vertex x="0" y="1" z="0" />
+        </vertices>
+        <triangles>
+{triangle_xml}
+        </triangles>
+      </mesh>
+    </object>
+  </resources>
+</model>"#
+    );
+
+    let mut buf = Vec::new();
+    {
+        let cursor = Cursor::new(&mut buf);
+        let mut zip_writer = zip::ZipWriter::new(cursor);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        zip_writer.start_file("3D/3dmodel.model", options).unwrap();
+        zip_writer.write_all(main_xml.as_bytes()).unwrap();
+        zip_writer
+            .start_file("3D/Objects/part.model", options)
+            .unwrap();
+        zip_writer.write_all(sub_xml.as_bytes()).unwrap();
+        zip_writer.finish().unwrap();
+    }
+
+    let mut f = tempfile::Builder::new().suffix(".3mf").tempfile().unwrap();
+    f.write_all(&buf).unwrap();
+    f.flush().unwrap();
+    f
+}
+
+// ---------------------------------------------------------------------------
+// Hostile-fixture helpers (packet 07, step 7: the validator gate)
+// ---------------------------------------------------------------------------
+
+/// Binary STL whose single triangle carries a NaN y coordinate on its third
+/// vertex. stl_io parses the NaN bit pattern without complaint, so only the
+/// mesh validator can reject it.
+fn binary_stl_nan_vertex_file() -> NamedTempFile {
+    let mut f = tempfile::Builder::new().suffix(".stl").tempfile().unwrap();
+    // 80-byte header
+    f.write_all(&[0u8; 80]).unwrap();
+    // triangle count: 1
+    f.write_all(&1u32.to_le_bytes()).unwrap();
+    // normal (unused, 3 floats)
+    for _ in 0..3 {
+        f.write_all(&0.0f32.to_le_bytes()).unwrap();
+    }
+    // vertices: (0,0,0), (1,0,0), (0,NaN,0)
+    for v in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, f32::NAN, 0.0]] {
+        for c in v {
+            f.write_all(&c.to_le_bytes()).unwrap();
+        }
+    }
+    // attribute byte count
+    f.write_all(&0u16.to_le_bytes()).unwrap();
+    f.flush().unwrap();
+    f
+}
+
+/// OBJ whose third vertex is NaN and is referenced by the only face. tobj's
+/// `single_index` mode emits only face-referenced vertices, so an unreferenced
+/// NaN vertex would be dropped and the load would succeed — the face reference
+/// is load-bearing.
+fn obj_nan_vertex_file() -> NamedTempFile {
+    let mut f = tempfile::Builder::new().suffix(".obj").tempfile().unwrap();
+    write!(
+        f,
+        r#"v 0.0 0.0 0.0
+v 1.0 0.0 0.0
+v NaN 0.0 0.0
+f 1 2 3
+"#
+    )
+    .unwrap();
+    f.flush().unwrap();
+    f
+}
+
+// ---------------------------------------------------------------------------
+// Byte-limit fixtures (packet 07, step 8: capped ZIP member reads)
+// ---------------------------------------------------------------------------
+
+/// Minimal valid model XML (one object, one triangle, one build item), written
+/// as single-line `concat!` pieces so its byte length is independent of the
+/// source file's line endings. Base for the size-padded 3MF fixtures.
+const MINIMAL_MODEL_XML: &str = concat!(
+    r#"<?xml version="1.0"?>"#,
+    r#"<model unit="millimeter">"#,
+    r#"<resources>"#,
+    r#"<object id="1" type="model">"#,
+    r#"<mesh>"#,
+    r#"<vertices>"#,
+    r#"<vertex x="0" y="0" z="0"/>"#,
+    r#"<vertex x="1" y="0" z="0"/>"#,
+    r#"<vertex x="0" y="1" z="0"/>"#,
+    r#"</vertices>"#,
+    r#"<triangles>"#,
+    r#"<triangle v1="0" v2="1" v3="2"/>"#,
+    r#"</triangles>"#,
+    r#"</mesh>"#,
+    r#"</object>"#,
+    r#"</resources>"#,
+    r#"<build>"#,
+    r#"<item objectid="1"/>"#,
+    r#"</build>"#,
+    r#"</model>"#,
+);
+
+/// Pad `xml` with a trailing XML comment to exactly `target` bytes. The
+/// loader's event loop ignores comment events, so the padded document parses
+/// exactly like the unpadded one.
+fn pad_xml_to_size(xml: &str, target: usize) -> Vec<u8> {
+    assert!(
+        xml.len() + 7 <= target,
+        "target {target} too small to pad a {}-byte document",
+        xml.len()
+    );
+    let mut padded = String::with_capacity(target);
+    padded.push_str(xml);
+    padded.push_str("<!--");
+    padded.push_str(&" ".repeat(target - xml.len() - 7));
+    padded.push_str("-->");
+    assert_eq!(padded.len(), target);
+    padded.into_bytes()
+}
+
+/// Build an in-memory 3MF archive carrying `members` and return its bytes.
+fn build_3mf_bytes(members: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    use std::io::Cursor;
+    let mut buf = Vec::new();
+    {
+        let cursor = Cursor::new(&mut buf);
+        let mut writer = zip::ZipWriter::new(cursor);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, bytes) in members {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+    buf
+}
+
+/// Write `bytes` to a temp `.3mf` file.
+fn temp_3mf_file(bytes: &[u8]) -> NamedTempFile {
+    let mut f = tempfile::Builder::new().suffix(".3mf").tempfile().unwrap();
+    f.write_all(bytes).unwrap();
+    f.flush().unwrap();
+    f
+}
+
+/// 3MF whose `3D/3dmodel.model` member is exactly `member_bytes` long.
+fn threemf_sized_model_file(member_bytes: usize) -> NamedTempFile {
+    temp_3mf_file(&build_3mf_bytes(&[(
+        "3D/3dmodel.model",
+        pad_xml_to_size(MINIMAL_MODEL_XML, member_bytes),
+    )]))
+}
+
+/// 3MF with a 512-byte main model and two 1000-byte sub-model members: each
+/// sub-model is under a 1024-byte member cap, but their accumulated total
+/// with the main model exceeds a 2048-byte total cap.
+fn threemf_two_submodel_file() -> NamedTempFile {
+    temp_3mf_file(&build_3mf_bytes(&[
+        ("3D/3dmodel.model", pad_xml_to_size(MINIMAL_MODEL_XML, 512)),
+        (
+            "3D/Objects/a.model",
+            pad_xml_to_size(MINIMAL_MODEL_XML, 1000),
+        ),
+        (
+            "3D/Objects/b.model",
+            pad_xml_to_size(MINIMAL_MODEL_XML, 1000),
+        ),
+    ]))
+}
+
+/// AC-N5 (packet 07 step 8): a 3MF whose `3D/3dmodel.model` member is 4096
+/// bytes must be rejected at `max_3mf_member_bytes = 1024` with
+/// `ThreeMfMemberTooLarge { byte_len: 4096, limit: 1024, .. }` naming that
+/// member, and no partial MeshIR; the same archive at a cap equal to the
+/// member size loads (the cap is inclusive — only OVER the cap is rejected).
+/// Red-first evidence: HEAD loaded this exact fixture as `Ok(1)` with the
+/// same options.
+#[test]
+fn load_3mf_member_over_the_limit_is_rejected() {
+    let f = threemf_sized_model_file(4096);
+    let tight = ModelLoadOptions {
+        limits: ModelLoadLimits {
+            max_3mf_member_bytes: 1024,
+            max_3mf_total_bytes: 1024 * 1024,
+        },
+    };
+    let err = load_model_with_options(f.path(), &tight)
+        .expect_err("a 4096-byte model member must be rejected at a 1024-byte cap");
+    let msg = err.to_string();
+    match &err {
+        ModelLoadError::ThreeMfMemberTooLarge {
+            member,
+            byte_len,
+            limit,
+        } => {
+            assert_eq!(member.as_str(), "3D/3dmodel.model");
+            assert_eq!(*byte_len, 4096);
+            assert_eq!(*limit, 1024);
+        }
+        other => panic!("expected ThreeMfMemberTooLarge, got {other:?}"),
+    }
+    assert!(
+        msg.contains("3D/3dmodel.model") && msg.contains("4096") && msg.contains("1024"),
+        "display must name the member, the byte length and the limit: {msg}"
+    );
+
+    // The same archive at a cap equal to the member size loads.
+    let inclusive = ModelLoadOptions {
+        limits: ModelLoadLimits {
+            max_3mf_member_bytes: 4096,
+            max_3mf_total_bytes: 1024 * 1024,
+        },
+    };
+    let mesh_ir = load_model_with_options(f.path(), &inclusive)
+        .expect("the same archive loads at a 4096-byte cap");
+    assert_eq!(mesh_ir.objects.len(), 1);
+}
+
+/// AC-N7 (packet 07 step 8): two sub-model members each under the member cap
+/// whose accumulated total with the main model exceeds the total cap must be
+/// rejected with an error naming the running total and the limit. Fixture: a
+/// 512-byte main model plus two 1000-byte sub-models against
+/// `max_3mf_member_bytes = 1024` / `max_3mf_total_bytes = 2048`; reading the
+/// second sub-model would project the running total to 2512 > 2048.
+/// Red-first evidence: HEAD loaded this exact fixture as `Ok(1)` with the
+/// same options.
+#[test]
+fn load_3mf_total_bytes_over_the_limit_is_rejected() {
+    let f = threemf_two_submodel_file();
+    let options = ModelLoadOptions {
+        limits: ModelLoadLimits {
+            max_3mf_member_bytes: 1024,
+            max_3mf_total_bytes: 2048,
+        },
+    };
+    let err = load_model_with_options(f.path(), &options)
+        .expect_err("an accumulated total over the cap must be rejected");
+    let msg = err.to_string();
+    match &err {
+        ModelLoadError::ThreeMfMemberTooLarge {
+            member,
+            byte_len,
+            limit,
+        } => {
+            assert_eq!(member.as_str(), "3D/Objects/b.model");
+            assert_eq!(*byte_len, 2512, "byte_len is the projected running total");
+            assert_eq!(*limit, 2048);
+        }
+        other => panic!("expected ThreeMfMemberTooLarge, got {other:?}"),
+    }
+    assert!(
+        msg.contains("2512") && msg.contains("2048"),
+        "display must name the running total and the limit: {msg}"
+    );
+}
+
+/// Packet 07 (BUG-05): the `Metadata/model_settings.config` sidecar's
+/// decompressed bytes count toward `max_3mf_total_bytes`. Fixture: a 512-byte
+/// main model, a 1000-byte sidecar, and an 800-byte sub-model against a
+/// 1024-byte member cap and a 2048-byte total cap. Every member fits the
+/// member cap, and main+sidecar (1512) and main+sub-model (1312) each fit the
+/// total cap alone, but main+sidecar+sub-model (2312) exceeds it.
+/// Red-first evidence: before the fix the sidecar's 1000 bytes were not
+/// subtracted from the remaining total, so the 800-byte sub-model loaded.
+#[test]
+fn load_3mf_sidecar_bytes_count_toward_the_total_limit() {
+    const SIDECAR: &str = concat!(
+        r#"<?xml version="1.0"?>"#,
+        r#"<config>"#,
+        r#"<object id="1">"#,
+        r#"<metadata key="extruder" value="1"/>"#,
+        r#"</object>"#,
+        r#"</config>"#,
+    );
+    let f = temp_3mf_file(&build_3mf_bytes(&[
+        ("3D/3dmodel.model", pad_xml_to_size(MINIMAL_MODEL_XML, 512)),
+        (
+            "Metadata/model_settings.config",
+            pad_xml_to_size(SIDECAR, 1000),
+        ),
+        (
+            "3D/Objects/a.model",
+            pad_xml_to_size(MINIMAL_MODEL_XML, 800),
+        ),
+    ]));
+    let options = ModelLoadOptions {
+        limits: ModelLoadLimits {
+            max_3mf_member_bytes: 1024,
+            max_3mf_total_bytes: 2048,
+        },
+    };
+    let err = load_model_with_options(f.path(), &options)
+        .expect_err("sidecar bytes must count toward the 3MF total byte cap");
+    let msg = err.to_string();
+    match &err {
+        ModelLoadError::ThreeMfMemberTooLarge {
+            member,
+            byte_len,
+            limit,
+        } => {
+            assert_eq!(member.as_str(), "3D/Objects/a.model");
+            assert_eq!(
+                *byte_len, 2312,
+                "byte_len is the projected running total including the sidecar"
+            );
+            assert_eq!(*limit, 2048);
+        }
+        other => panic!("expected ThreeMfMemberTooLarge, got {other:?}"),
+    }
+    assert!(
+        msg.contains("2312") && msg.contains("2048"),
+        "display must name the running total and the limit: {msg}"
+    );
+}
+
+/// AC-7 (packet 07 step 7): a 3MF `<triangle>` naming a vertex ordinal past
+/// its object's vertex table must fail the load as
+/// `Mesh(IndexOutOfRange)`, not load silently with a bomb index sitting in the
+/// table. Red-first evidence: HEAD loaded this exact fixture as `Ok(1)`.
+#[test]
+fn load_model_rejects_a_3mf_triangle_outside_its_object_vertex_table() {
+    let f = threemf_custom_paint_file(
+        r#"<vertex x="0" y="0" z="0" />
+          <vertex x="1" y="0" z="0" />
+          <vertex x="1" y="1" z="0" />
+          <vertex x="0" y="1" z="0" />"#,
+        r#"<triangle v1="0" v2="1" v3="7" />"#,
+    );
+    let err = load_model(f.path())
+        .expect_err("vertex ordinal 7 against a 4-vertex table must be rejected");
+    match &err {
+        ModelLoadError::Mesh(inner) => {
+            assert!(
+                matches!(
+                    inner,
+                    MeshValidationError::IndexOutOfRange {
+                        triangle: 0,
+                        index: 7,
+                        vertex_count: 4
+                    }
+                ),
+                "expected IndexOutOfRange {{ triangle: 0, index: 7, vertex_count: 4 }}, got {inner:?}"
+            );
+            assert!(
+                err.to_string().contains(&inner.to_string()),
+                "ModelLoadError::Mesh display must delegate to the inner error: {err}"
+            );
+        }
+        other => panic!("expected ModelLoadError::Mesh, got {other:?}"),
+    }
+}
+
+/// AC-7 (packet 07 step 7): an STL carrying a NaN vertex must fail the load as
+/// `Mesh(NonFiniteVertex)` naming the vertex ordinal. stl_io parses the NaN
+/// bit pattern without complaint, so only the validator gate can reject it.
+/// Red-first evidence: HEAD loaded this exact fixture as `Ok(1)` with the NaN
+/// vertex at ordinal 2 in the deduped table.
+#[test]
+fn load_model_rejects_an_stl_with_a_nan_vertex() {
+    let f = binary_stl_nan_vertex_file();
+    let err = load_model(f.path()).expect_err("a NaN vertex must be rejected");
+    match &err {
+        ModelLoadError::Mesh(inner) => {
+            assert!(
+                matches!(inner, MeshValidationError::NonFiniteVertex { index: 2 }),
+                "expected NonFiniteVertex {{ index: 2 }}, got {inner:?}"
+            );
+            assert!(
+                err.to_string().contains(&inner.to_string()),
+                "ModelLoadError::Mesh display must delegate to the inner error: {err}"
+            );
+        }
+        other => panic!("expected ModelLoadError::Mesh, got {other:?}"),
+    }
+}
+
+/// AC-7 (packet 07 step 7): an OBJ whose face references a `v NaN 0 0` vertex
+/// must fail the load as `Mesh(NonFiniteVertex)`. The face reference is
+/// load-bearing: tobj's `single_index` mode emits only face-referenced
+/// vertices, so an unreferenced NaN vertex would be dropped and the load would
+/// succeed. Red-first evidence: HEAD loaded this exact fixture as `Ok(1)` with
+/// the NaN vertex at ordinal 2.
+#[test]
+fn load_model_rejects_an_obj_whose_face_references_a_nan_vertex() {
+    let f = obj_nan_vertex_file();
+    let err = load_model(f.path()).expect_err("a face-referenced NaN vertex must be rejected");
+    match &err {
+        ModelLoadError::Mesh(inner) => {
+            assert!(
+                matches!(inner, MeshValidationError::NonFiniteVertex { index: 2 }),
+                "expected NonFiniteVertex {{ index: 2 }}, got {inner:?}"
+            );
+            assert!(
+                err.to_string().contains(&inner.to_string()),
+                "ModelLoadError::Mesh display must delegate to the inner error: {err}"
+            );
+        }
+        other => panic!("expected ModelLoadError::Mesh, got {other:?}"),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -543,7 +988,10 @@ fn load_3mf_extracts_mmu_color() {
 
 /// `paint_color` accepts states up to canonical `EnforcerBlockerType::ExtruderMax`
 /// (32), including inside subdivided facets, and maps state N to
-/// `ToolIndex(N - 1)`.
+/// `ToolIndex(N - 1)`. A subdivided facet's per-leaf strokes are authoritative:
+/// the shared decoder clears the coarse per-facet dominant after a non-empty
+/// stroke set (packet 02 step 4), so the `"1FC4443"` triangle reports `None`
+/// in `facet_values` while its four strokes carry the leaf tools.
 #[test]
 fn load_3mf_paint_color_accepts_up_to_32_states() {
     let vertices_xml = r#"          <vertex x="0" y="0" z="0" />
@@ -570,7 +1018,9 @@ fn load_3mf_paint_color_accepts_up_to_32_states() {
         vec![
             Some(PaintValue::ToolIndex(16)),
             Some(PaintValue::ToolIndex(31)),
-            Some(PaintValue::ToolIndex(0)),
+            // The subdivided facet's coarse dominant is cleared: its paint
+            // lives only in the per-leaf strokes below.
+            None,
         ]
     );
     let mut stroke_values: Vec<PaintValue> =
@@ -664,8 +1114,23 @@ fn load_3mf_invalid_paint_hex_rejects() {
     );
 }
 
+// NOTE (packet 02, step 4, ADR-0064): `load_3mf_subdivision_dominant_state`
+// is retired in favour of `load_3mf_subdivided_only_paint_keeps_material_strokes`
+// below. Both drove the same `paint_color="401"` fixture; the old test pinned
+// the pre-fix contract (coarse per-facet dominant `Some(ToolIndex(0))`), which
+// the shared decoder's subdivided-colour reset deliberately replaces — the
+// per-leaf strokes are now the facet's only Material authority. Keeping both
+// would assert the same three facts twice with contradictory expectations.
+
+/// AC-6 (packet 02): a 3MF whose ONLY painted facet is a subdivided
+/// `paint_color` keeps its paint. `"401"` is a root split into a state-0 leaf
+/// and a state-1 leaf, so the single stroke carries ToolIndex(0). The
+/// subdivided-colour reset clears the coarse per-facet dominant, so the
+/// facet's Material authority lives only in the per-leaf strokes — and
+/// `build_paint_data` must still push the Material layer when every
+/// `color_states` entry was cleared.
 #[test]
-fn load_3mf_subdivision_dominant_state() {
+fn load_3mf_subdivided_only_paint_keeps_material_strokes() {
     let vertices_xml = r#"          <vertex x="0" y="0" z="0" />
           <vertex x="1" y="0" z="0" />
           <vertex x="1" y="1" z="0" />
@@ -676,21 +1141,86 @@ fn load_3mf_subdivision_dominant_state() {
     let paint_data = mesh_ir.objects[0]
         .paint_data
         .as_ref()
-        .expect("paint data should exist");
-    let material_layer = paint_data
+        .expect("paint_data must be Some: the subdivided facet's strokes are its paint");
+    let material = paint_data
         .layers
         .iter()
         .find(|l| l.semantic == PaintSemantic::Material)
-        .expect("Material layer should exist");
-    assert_eq!(material_layer.facet_values.len(), 1);
-    assert!(
-        matches!(
-            material_layer.facet_values[0],
-            Some(PaintValue::ToolIndex(0))
-        ),
-        "expected dominant state to map to ToolIndex(0) (0-based), got {:?}",
-        material_layer.facet_values[0]
+        .expect("Material layer must be present even when every color_state was cleared");
+    assert_eq!(
+        material.facet_values[0], None,
+        "the subdivided-colour reset clears the coarse per-facet dominant, got {:?}",
+        material.facet_values[0]
     );
+    assert!(
+        !material.strokes.is_empty(),
+        "the subdivided facet's per-leaf strokes must survive the reset"
+    );
+    for stroke in &material.strokes {
+        assert_eq!(
+            stroke.value,
+            PaintValue::ToolIndex(0),
+            "every leaf of paint_color=\"401\" is state 1, got {:?}",
+            stroke.value
+        );
+    }
+}
+
+/// Packet 02 AC-N3 regression guard, updated for packet 07 step 7: a painted
+/// triangle naming a vertex outside the table must not panic. `paint_supports="441"`
+/// is a root split into two state-1 leaves (subdivided, dominant state 1 =
+/// enforcer), and the main path used to index `mc.vertices[7]` unchecked and
+/// panic; the shared decoder still skips the stroke decode (pinned at the parse
+/// seam by `loader::tests::parse_3mf_painted_out_of_range_triangle_keeps_facet_value`
+/// in `src/loader.rs`). What changed in packet 07: AC-7 makes `load_model`
+/// reject any 3MF whose triangle references a vertex ordinal outside its
+/// object's vertex list with `ModelLoadError::Mesh(IndexOutOfRange)`, so these
+/// fixtures no longer load at all — on the inline path, the `p:path` sub-model
+/// path, and the unpainted control alike. The no-panic property is preserved
+/// and strengthened: a regression to unchecked vertex indexing in the decoder
+/// would panic during parsing, before the typed error could be returned, and
+/// fail this test.
+#[test]
+fn load_3mf_painted_triangle_out_of_range_vertex_does_not_panic() {
+    let vertices_xml = r#"          <vertex x="0" y="0" z="0" />
+          <vertex x="1" y="0" z="0" />
+          <vertex x="1" y="1" z="0" />
+          <vertex x="0" y="1" z="0" />"#;
+    let painted_triangle = r#"          <triangle v1="7" v2="1" v3="2" paint_supports="441" />"#;
+
+    // Every leg must return the same typed rejection — and must not panic on
+    // the way there (a panic would unwind through `expect_err` and fail here).
+    let assert_rejected = |path: &std::path::Path, leg: &str| {
+        let err = load_model(path).expect_err(&format!("{leg} must be rejected, not loaded"));
+        match &err {
+            ModelLoadError::Mesh(MeshValidationError::IndexOutOfRange {
+                triangle: 0,
+                index: 7,
+                vertex_count: 4,
+            }) => {}
+            other => panic!(
+                "{leg}: expected Mesh(IndexOutOfRange {{ triangle: 0, index: 7, vertex_count: 4 }}), got {other:?}"
+            ),
+        }
+    };
+
+    // Main path: the object XML inline in 3D/3dmodel.model.
+    let f = threemf_custom_paint_file(vertices_xml, painted_triangle);
+    assert_rejected(f.path(), "main path");
+
+    // Sub-model path: the same object XML via a p:path reference — the gate
+    // covers the sub-model leg too.
+    let g = threemf_submodel_file(painted_triangle);
+    assert_rejected(g.path(), "sub-model path");
+
+    // Unpainted control: the same out-of-range indices with no paint are
+    // rejected identically. Packet 07 removed the old "loads exactly as
+    // before" contract; the loader rejects, it never filters.
+    let h = threemf_custom_paint_file(
+        vertices_xml,
+        r#"          <triangle v1="7" v2="1" v3="2" />"#,
+    );
+    assert_rejected(h.path(), "unpainted control");
 }
 
 // NOTE (packet 89, Step 6): two retired-benchy load tests that previously sat
@@ -777,6 +1307,9 @@ fn load_3mf_cube_4color_material_spans_4_tool_indices() {
         .iter()
         .find(|l| l.semantic == PaintSemantic::Material)
         .expect("no Material layer");
+    // Both paint channels count (packet 02 step 4): a subdivided facet's tool
+    // lives only in `strokes` after the decoder's colour reset, so the span
+    // is the union of `facet_values` and `stroke.value` ToolIndex values.
     let indices: std::collections::HashSet<u32> = mat
         .facet_values
         .iter()
@@ -787,6 +1320,13 @@ fn load_3mf_cube_4color_material_spans_4_tool_indices() {
                 None
             }
         })
+        .chain(mat.strokes.iter().filter_map(|s| {
+            if let PaintValue::ToolIndex(n) = &s.value {
+                Some(*n)
+            } else {
+                None
+            }
+        }))
         .collect();
     assert_eq!(
         indices.len(),
@@ -871,9 +1411,13 @@ fn load_3mf_cube_4color_facet_coverage() {
         .count();
     let none: usize = mat.facet_values.iter().filter(|v| v.is_none()).count();
     assert_eq!(facet_painted + none, 12, "all facets accounted for");
-    assert!(
-        facet_painted >= 6,
-        "solid-painted facets must carry per-facet Material values, got {facet_painted}"
+    assert_eq!(
+        facet_painted, 7,
+        "the 7 solid-painted facets carry per-facet Material values, got {facet_painted}"
+    );
+    assert_eq!(
+        none, 5,
+        "the 4 subdivided facets (colour reset moves them to strokes) plus the 1 unpainted facet are None, got {none}"
     );
     assert!(
         !mat.strokes.is_empty(),
@@ -1482,4 +2026,148 @@ fn same_path_repeated_is_not_a_collision() {
     std::fs::write(&a, b"a").expect("write a");
     slicer_model_io::check_basename_collisions(&[a.clone(), a])
         .expect("the same path repeated must not be reported as a collision");
+}
+
+// ---------------------------------------------------------------------------
+// Packet 07 step 5: ModelLoadLimits / ModelLoadOptions / load_model_with_options
+// ---------------------------------------------------------------------------
+
+/// AC-N6: invalid limits are rejected with `ModelLoadError::InvalidLoadOptions`
+/// whose display names the offending field and says the value is not
+/// "unlimited" — and this happens BEFORE format detection, so a `.nope` path
+/// still reports the options failure rather than the format error.
+#[test]
+fn invalid_load_options_are_rejected() {
+    let nope = PathBuf::from("/nonexistent/model.nope");
+    let cube = binary_stl_cube_file();
+
+    let cases: [(&str, ModelLoadLimits); 4] = [
+        (
+            "max_3mf_member_bytes",
+            ModelLoadLimits {
+                max_3mf_member_bytes: 0,
+                ..Default::default()
+            },
+        ),
+        (
+            "max_3mf_member_bytes",
+            ModelLoadLimits {
+                max_3mf_member_bytes: usize::MAX,
+                ..Default::default()
+            },
+        ),
+        (
+            "max_3mf_total_bytes",
+            ModelLoadLimits {
+                max_3mf_total_bytes: 0,
+                ..Default::default()
+            },
+        ),
+        (
+            "max_3mf_total_bytes",
+            ModelLoadLimits {
+                max_3mf_total_bytes: usize::MAX,
+                ..Default::default()
+            },
+        ),
+    ];
+
+    for (field, limits) in cases {
+        let options = ModelLoadOptions { limits };
+        // A real cube path and an unknown-extension path both report the
+        // options failure: the limits are validated before format detection
+        // and before the file is opened.
+        for path in [cube.path().to_path_buf(), nope.clone()] {
+            let err = load_model_with_options(&path, &options).unwrap_err();
+            assert!(
+                matches!(err, ModelLoadError::InvalidLoadOptions { .. }),
+                "{field} on {path:?}: expected InvalidLoadOptions, got {err:?}"
+            );
+            let msg = err.to_string();
+            assert!(
+                msg.contains(field),
+                "{field}: display must name the offending field, got: {msg}"
+            );
+            assert!(
+                msg.contains("unlimited"),
+                "{field}: display must say the value is not 'unlimited', got: {msg}"
+            );
+        }
+    }
+
+    // Negative control: with VALID (default) options the same `.nope` path
+    // reaches format detection and reports the unsupported extension — the
+    // options check precedes detection but does not mask its errors.
+    let err = load_model_with_options(&nope, &ModelLoadOptions::default()).unwrap_err();
+    assert!(
+        matches!(err, ModelLoadError::UnsupportedFormat(_)),
+        "valid options must still reach format detection, got {err:?}"
+    );
+}
+
+/// AC-N9: `load_model` (default limits) produces byte-identical MeshIR for the
+/// three cube fixtures — same object count, vertex counts, index tables,
+/// build_volume and per-object world_z_extent — and is exactly
+/// `load_model_with_options` with default options (the delegation pin).
+///
+/// The expected index tables are pinned literals: the 3MF table is the XML
+/// document order, and the STL/OBJ tables are the loaders' deterministic
+/// first-seen dedup order, so any loader change that reorders them fails here.
+#[test]
+fn load_model_with_default_limits_preserves_cube_fixture_mesh_ir() {
+    let stl_obj_table: &[u32] = &[
+        0, 1, 2, 0, 3, 1, 4, 5, 6, 4, 6, 7, 0, 4, 7, 0, 7, 3, 2, 1, 6, 2, 6, 5, 0, 2, 5, 0, 5, 4,
+        3, 7, 6, 3, 6, 1,
+    ];
+    let threemf_table: &[u32] = &[
+        0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5, 0, 1, 5, 0, 5, 4,
+        3, 7, 6, 3, 6, 2,
+    ];
+    let cases: [(&str, NamedTempFile, &[u32]); 3] = [
+        ("stl", binary_stl_cube_file(), stl_obj_table),
+        ("obj", obj_cube_file(), stl_obj_table),
+        ("3mf", threemf_cube_file(), threemf_table),
+    ];
+
+    for (label, f, expected_indices) in cases {
+        let via_entry =
+            load_model(f.path()).unwrap_or_else(|e| panic!("{label}: load_model failed: {e}"));
+        let via_options = load_model_with_options(f.path(), &ModelLoadOptions::default())
+            .unwrap_or_else(|e| panic!("{label}: load_model_with_options failed: {e}"));
+        assert_eq!(
+            via_entry, via_options,
+            "{label}: load_model must equal load_model_with_options with default options"
+        );
+
+        assert_eq!(via_entry.objects.len(), 1, "{label}: object count");
+        let obj = &via_entry.objects[0];
+        assert_eq!(obj.mesh.vertices.len(), 8, "{label}: vertex count");
+        assert_eq!(obj.mesh.indices.len(), 36, "{label}: index count");
+        assert_eq!(
+            obj.mesh.indices.as_slice(),
+            expected_indices,
+            "{label}: index table must be unchanged"
+        );
+        assert_eq!(
+            via_entry.build_volume,
+            BoundingBox3 {
+                min: Point3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                max: Point3 {
+                    x: 1.0,
+                    y: 1.0,
+                    z: 1.0,
+                },
+            },
+            "{label}: build_volume must be unchanged"
+        );
+        assert_eq!(
+            obj.world_z_extent,
+            Some((0.0, 1.0)),
+            "{label}: world_z_extent must be unchanged"
+        );
+    }
 }

@@ -18,7 +18,6 @@ fn module(id: &str, claims: &[&str]) -> LoadedModule {
             patch: 0,
         },
         "Layer::Infill",
-        String::new(),
         PathBuf::from(format!("fixtures/{id}.wasm")),
     )
     .claims(claims.iter().map(|claim| (*claim).to_string()).collect())

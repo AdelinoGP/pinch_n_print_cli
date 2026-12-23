@@ -6,7 +6,18 @@
 //! work that a consumer still reads (or keep doing work nobody reads).
 
 use slicer_ir::slice_ir::ConfigReadError;
-use slicer_ir::ConfigView;
+use slicer_ir::{ConfigValue, ConfigView};
+
+/// Read a required percent key's raw magnitude without dividing by 100.
+///
+/// Consumption sites apply their own canonical ratio conversion. Missing and
+/// mistyped keys fail through the same `ConfigReadError` path as `require_*`.
+pub fn required_percent_magnitude(config: &ConfigView, key: &str) -> Result<f32, ConfigReadError> {
+    match config.get(key) {
+        Some(ConfigValue::Percent(magnitude)) => Ok(*magnitude as f32),
+        _ => Err(ConfigReadError::new(key, "percent")),
+    }
+}
 
 /// Whether this slice's config makes any consumer read the per-vertex
 /// overhang annotations (`overhang_quartile` / `overhang_distance_mm`).
@@ -108,5 +119,26 @@ mod tests {
             true,
             [0.0, 0.0, 30.0, 0.0]
         )));
+    }
+
+    #[test]
+    fn required_percent_magnitude_preserves_raw_value_and_type_errors() {
+        let mut fields = HashMap::new();
+        fields.insert(
+            ConfigKey::from("support_interface_flow"),
+            ConfigValue::Percent(125.0),
+        );
+        fields.insert(ConfigKey::from("line_width"), ConfigValue::Float(0.4));
+        let config = ConfigView::from_map(fields);
+
+        assert_eq!(
+            required_percent_magnitude(&config, "support_interface_flow").unwrap(),
+            125.0
+        );
+        for key in ["missing", "line_width"] {
+            let error = required_percent_magnitude(&config, key).unwrap_err();
+            assert_eq!(error.key, key);
+            assert_eq!(error.expected, "percent");
+        }
     }
 }

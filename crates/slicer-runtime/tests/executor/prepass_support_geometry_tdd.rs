@@ -209,26 +209,20 @@ fn loaded_support_planner_module_with_family_claim(
     if family_claim {
         claims.push("support-family:tree".into());
     }
-    LoadedModuleBuilder::new(
-        id,
-        semver(0, 1, 0),
-        "PrePass::SupportGeometry",
-        slicer_schema::TIER_PREPASS,
-        wasm_path,
-    )
-    .ir_reads(vec![
-        "MeshIR.objects".into(),
-        "SurfaceClassificationIR.per_object".into(),
-        "LayerPlanIR.global_layers".into(),
-        "RegionMapIR.entries".into(),
-        "SupportGeometryIR.entries".into(),
-    ])
-    .ir_writes(vec!["SupportPlanIR.entries".into()])
-    .claims(claims)
-    .min_host_version(semver(0, 1, 0))
-    .min_ir_schema(semver(1, 0, 0))
-    .max_ir_schema(semver(2, 0, 0))
-    .build()
+    LoadedModuleBuilder::new(id, semver(0, 1, 0), "PrePass::SupportGeometry", wasm_path)
+        .ir_reads(vec![
+            "MeshIR.objects".into(),
+            "SurfaceClassificationIR.per_object".into(),
+            "LayerPlanIR.global_layers".into(),
+            "RegionMapIR.entries".into(),
+            "SupportGeometryIR.entries".into(),
+        ])
+        .ir_writes(vec!["SupportPlanIR.entries".into()])
+        .claims(claims)
+        .min_host_version(semver(0, 1, 0))
+        .min_ir_schema(semver(1, 0, 0))
+        .max_ir_schema(semver(2, 0, 0))
+        .build()
 }
 
 fn compile_support_planner(engine: &Arc<WasmEngine>) -> TestModuleBundle {
@@ -750,7 +744,6 @@ fn compiled_native_module(stage_id: &str, module_id: &str) -> CompiledModule {
         module_id,
         semver(0, 1, 0),
         stage_id,
-        slicer_schema::TIER_PREPASS,
         PathBuf::from(format!("fixtures/{module_id}.wasm")),
     )
     .claims(vec!["support-planner".to_string()])

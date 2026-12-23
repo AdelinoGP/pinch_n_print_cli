@@ -970,6 +970,9 @@ exposes redacted metadata: module identity, phase/readiness, names/lengths,
 separate staged/retained payload-byte and UTF-8-name-byte totals, accepted
 `put_calls`, successful `read_calls`, `requested_read_bytes`,
 `returned_read_bytes`, and adapter-boundary `prepare_invocations`.
+The phase's type is `PreparationPhase` (`Unready`, `Staging`, `Ready`,
+`Disposed`), and readiness is derived from it — `ready()` is exactly the
+`Ready` phase rather than a separate flag, so the two can never disagree.
 Conversions and additions are checked; transfer accounting updates commit
 together or not at all. Requested bytes count the original maximum, while
 returned bytes count the EOF-clipped transfer. No raw payload dump is exposed.
@@ -1368,6 +1371,15 @@ generation order into the configured `wall_sequence` print order:
 `OuterInner`, `InnerOuter`, or `InnerOuterInner`). Per ADR-0011, perimeter modules
 own wall sequencing; the in-module wall tree is discarded after `wall_sequence_reorder`
 returns and the ordered `Vec<WallLoop>` is committed to `PerimeterIR`.
+
+Packet 17 moved the shared area measures to `slicer_ir::polygon_measure` and the
+region-map contributor aggregate to `slicer_ir::region_map_contributors`;
+`slicer_core::polygon_ops` retains its public area paths as delegating wrappers.
+For bridge flow, `slicer_core::flow::bridge_flow_factor` is the single owner of
+the gyroid-infill, rectilinear-infill, and wave-overhangs thread-base/emitted-bead
+derivation. Classic-perimeters and arachne-perimeters deliberately retain their
+direct `bridging_flow` perimeter calls because their thread and bead semantics
+differ from those infill sites.
 
 Packet 110 added three further modules to `crates/slicer-core/src/`, laying the M2
 real-Arachne foundations:

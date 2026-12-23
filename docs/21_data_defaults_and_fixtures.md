@@ -34,7 +34,7 @@ stale cached xtask binary resolving a foreign checkout's dead root
 (perf-vs-orca tickets 71/70 — "0 violations / watchlist: 0 types" while the
 real watchlist was 159). The workspace root is resolved at runtime by walking
 up from the current directory for a directory holding both `Cargo.toml` and
-`crates/`, never from the binary's compile-time path.
+`crates/`, never from the binary's compile-time path. A file that cannot be parsed refuses to pass the same way: the scan would see fewer findings than exist, so `check-literals` and `check-test-quality` emit a `cannot parse` error naming the file and exit 1, including under `--report` (report mode downgrades findings, never a scan that could not read its input).
 
 ```rust
 // OK — functional record update from Default
@@ -184,21 +184,31 @@ The scanner is syn-based and cannot see through everything. Known gaps:
 
 The enforced scan covers `crates/*/tests/**`,
 `modules/core-modules/*/tests/**`, `crates/*/benches/**`, and inline
-`#[cfg(test)]` subtrees in `crates/*/src/**`. The tree
-`crates/slicer-wasm-host/test-guests/*/src` is intentionally exempt so its
-WIT adapter shims remain compiler-enforced.
+`#[cfg(test)]` subtrees in `crates/*/src/**`. The rule is item-level: any item
+inside `crates/*/src/**` gated by `#[cfg(test)]` or `#[cfg(all(test, …))]` is
+test scope, including non-module items such as free functions and `impl`
+blocks and associated functions inside a test-gated `impl`. Conversely,
+`#[cfg(any(test, …))]`, `#[cfg(not(test))]` and `cfg_attr(test, …)` stay
+production and exempt, as recorded in §7 item 4 (the
+`#[cfg(any(test, feature = "test"))]` entry under `## 7. Known blind spots`).
+The tree `crates/slicer-wasm-host/test-guests/*/src` is intentionally exempt so
+its WIT adapter shims remain compiler-enforced.
 
 An out-of-line `#[cfg(test)]` module declaration is not followed into its
-separately declared module file; only inline `#[cfg(test)]` subtrees are
-scanned. In particular, `modules/core-modules/*/src/property_tests.rs` files
-(such as the classic-perimeter and fuzzy-skin property modules) are outside the
-scanner and require the manual FRU/waiver review recorded in their evidence.
-A green `check-literals` run is not evidence for those files.
+separately declared module file; only inline `#[cfg(test)]` and
+`#[cfg(all(test, …))]` subtrees are scanned. In particular,
+`modules/core-modules/*/src/property_tests.rs` files (such as the
+classic-perimeter and fuzzy-skin property modules) are outside the scanner and
+require the manual FRU/waiver review recorded in their evidence. A green
+`check-literals` run is not evidence for those files.
 
-`modules/core-modules/*/src/**` and `xtask/src/**` are not scan roots at all,
-and `cargo xtask check-test-quality` uses the same roots
-(`collect_enforced_files` in `xtask/src/check_test_quality.rs`). Out-of-line
-crate-source test files such as
+`modules/core-modules/*/src/**` and `xtask/src/**` are not scan roots at all.
+`cargo xtask check-test-quality` does not use the same roots:
+`xtask/src/check_test_quality.rs::collect_enforced_files` scans
+`crates/*/{tests,benches,src}/**` whole, every `modules/core-modules/*/**`
+directory, and `xtask/src/**` (matching `AGENTS.md` §Test-quality gate), while
+`check-literals` scans neither `modules/core-modules/*/src/**` nor
+`xtask/src/**`. Out-of-line crate-source test files such as
 `crates/slicer-runtime/src/region_partition/property_tests.rs` are also unread.
 The per-site manual FRU/waiver review for the property-test blind spots is
 recorded in `docs/testing/proptest-rollout-evidence.md` § 10.

@@ -1,6 +1,7 @@
-//! Opt-in property tests for `slicer-model-io`'s public placement and extent
-//! seams (packet `proptest-openrscad_16_pbt-io-gcode`, charters `H-IO-EXTENT`
-//! and `H-IO-PLACEMENT`). The generated properties live here; deterministic
+//! Opt-in property tests for `slicer-model-io`'s public placement, extent and
+//! archive-bound seams (packet `proptest-openrscad_16_pbt-io-gcode`, charters
+//! `H-IO-EXTENT` and `H-IO-PLACEMENT`; packet `rust-audit-remediation_07_mesh-input-hardening`,
+//! charter `H-IO-3MF-LIMITS`). The generated properties live here; deterministic
 //! controls share the same checkers.
 //!
 //! Gated by the `property_testing` selection feature through the manifest
@@ -46,13 +47,37 @@
 //! no finite box exists. Both must return `None` and leave the mesh untouched;
 //! the checker accepts either no world AABB or a non-finite Y/Z extent as the
 //! `None` condition.
+//!
+//! # H-IO-3MF-LIMITS oracle
+//!
+//! The generated domain is a 3MF archive whose every member is the same minimal
+//! valid model document padded with a trailing XML comment to a drawn
+//! uncompressed size, plus drawn `max_3mf_member_bytes` / `max_3mf_total_bytes`
+//! caps. The main member is always `3D/3dmodel.model`; any further members are
+//! unreferenced `3D/Objects/partN.model` files, which `load_3mf` reads through
+//! the capped reader (so their bytes count) but never parses (no `p:path`
+//! references them). Every document parses to exactly one valid object, the
+//! sidecar member is absent, and the caps are drawn inside `[1, max_cap]`, so
+//! the only possible load failure is a byte-cap violation. The expected
+//! verdict is therefore a pure arithmetic predicate over the drawn sizes and
+//! caps — accept iff every member size is at most the member cap and the sum
+//! of all member sizes is at most the total cap — computed without consulting
+//! the reader. The generator's boundary branches snap members to exactly the
+//! member cap and one byte over it, and the total cap to exactly the sum and
+//! one byte under it, so both boundary pairs are generator coverage rather
+//! than hand-written cases.
+
+use std::io::Write;
 
 use proptest::prelude::*;
 use proptest::strategy::{BoxedStrategy, ValueTree};
 use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestCaseError, TestRunner};
 use slicer_ir::{BoundingBox3, IndexedTriangleSet, MeshIR, ObjectMesh, Point3, Transform3d};
 use slicer_model_io::loader::object_world_z_extent;
-use slicer_model_io::{place_bare_mesh_on_bed, BedPlacement};
+use slicer_model_io::{
+    load_model_with_options, place_bare_mesh_on_bed, BedPlacement, ModelLoadError, ModelLoadLimits,
+    ModelLoadOptions,
+};
 use slicer_sdk::test_support::property_testing::domains::{
     analytical_meshes, rigid_transforms, MeshCase, SolidKind,
 };
@@ -66,6 +91,10 @@ const EXTENT_TEST_NAME: &str = "proptest_object_world_z_extent";
 const PLACEMENT_PROPERTY_ID: &str = "H-IO-PLACEMENT";
 /// Exact registry test name (must match `test-properties.toml`).
 const PLACEMENT_TEST_NAME: &str = "proptest_place_bare_mesh_on_bed";
+/// Registry identity of the `H-IO-3MF-LIMITS` charter.
+const LIMITS_PROPERTY_ID: &str = "H-IO-3MF-LIMITS";
+/// Exact registry test name (must match `test-properties.toml`).
+const LIMITS_TEST_NAME: &str = "proptest_three_mf_member_limits";
 
 /// `2^4` vertices per millimetre: the dyadic `2^-4` mm coordinate grid.
 const VERTEX_GRID_PER_MM: f32 = 16.0;
@@ -2229,4 +2258,396 @@ fn io_placement_controls() {
     .expect("the refreshed build_volume must satisfy the identity-scene contract");
 
     run_placement_shrink_probe(limits);
+}
+
+// ===========================================================================
+// H-IO-3MF-LIMITS.
+// ===========================================================================
+
+/// Minimal valid single-object 3MF model document: three vertices, one
+/// in-range triangle, one build item. Every generated archive member carries
+/// this document padded with a trailing XML comment, so every member parses
+/// exactly like the unpadded one and the only possible load failure is a
+/// byte-cap violation.
+const MINIMAL_MODEL_XML: &str = concat!(
+    r#"<?xml version="1.0"?>"#,
+    r#"<model unit="millimeter">"#,
+    r#"<resources>"#,
+    r#"<object id="1" type="model">"#,
+    r#"<mesh>"#,
+    r#"<vertices>"#,
+    r#"<vertex x="0" y="0" z="0"/>"#,
+    r#"<vertex x="1" y="0" z="0"/>"#,
+    r#"<vertex x="0" y="1" z="0"/>"#,
+    r#"</vertices>"#,
+    r#"<triangles>"#,
+    r#"<triangle v1="0" v2="1" v3="2"/>"#,
+    r#"</triangles>"#,
+    r#"</mesh>"#,
+    r#"</object>"#,
+    r#"</resources>"#,
+    r#"<build>"#,
+    r#"<item objectid="1"/>"#,
+    r#"</build>"#,
+    r#"</model>"#,
+);
+
+/// Smallest paddable member size: the document plus the `<!--` / `-->`
+/// comment delimiters (7 bytes).
+const MIN_MEMBER_BYTES: usize = MINIMAL_MODEL_XML.len() + 7;
+
+/// Sanity ceiling for the registry bounds, keeping fixture builds fast.
+const MAX_SANE_BYTES: usize = 1 << 20;
+
+/// Validated `H-IO-3MF-LIMITS` registry bounds.
+#[derive(Debug, Clone, Copy)]
+struct IoLimits {
+    /// Largest drawn uncompressed member size.
+    max_member_bytes: usize,
+    /// Largest drawn member count (main model plus sub-models).
+    max_members: usize,
+    /// Largest drawn cap for either limit field.
+    max_cap: usize,
+}
+
+impl IoLimits {
+    fn from_bounds(max_member_bytes: u64, max_members: u64, max_cap: u64) -> Result<Self, String> {
+        let max_member_bytes = usize::try_from(max_member_bytes)
+            .map_err(|_| "max_member_bytes does not fit usize".to_string())?;
+        let max_members = usize::try_from(max_members)
+            .map_err(|_| "max_members does not fit usize".to_string())?;
+        let max_cap =
+            usize::try_from(max_cap).map_err(|_| "max_cap does not fit usize".to_string())?;
+        if !(MIN_MEMBER_BYTES..=MAX_SANE_BYTES).contains(&max_member_bytes) {
+            return Err(format!(
+                "max_member_bytes {max_member_bytes} outside {MIN_MEMBER_BYTES}..={MAX_SANE_BYTES}"
+            ));
+        }
+        if !(1..=16).contains(&max_members) {
+            return Err(format!("max_members {max_members} outside 1..=16"));
+        }
+        if !(MIN_MEMBER_BYTES..=MAX_SANE_BYTES).contains(&max_cap) {
+            return Err(format!(
+                "max_cap {max_cap} outside {MIN_MEMBER_BYTES}..={MAX_SANE_BYTES}: \
+                 no padded member could ever fit under the cap"
+            ));
+        }
+        Ok(Self {
+            max_member_bytes,
+            max_members,
+            max_cap,
+        })
+    }
+}
+
+/// Generator branch shaping one archive case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaseMode {
+    /// One small member under caps raised to cover it: always accepted.
+    AcceptBiased,
+    /// One cap pinned to a single byte: always rejected.
+    RejectBiased,
+    /// Every value drawn uniformly inside the bounds.
+    Uniform,
+    /// Members snapped to exactly the member cap and one byte over it.
+    MemberBoundary,
+    /// Members snapped under the member cap, total cap snapped around the sum.
+    TotalBoundary,
+}
+
+/// Independently drawn raw values; the branch shaping happens in
+/// [`materialize_case`] so no strategy ever filters a draw.
+#[derive(Debug, Clone)]
+struct RawCase {
+    /// Which branch shapes this case.
+    mode: CaseMode,
+    /// Raw member cap and total cap draws, each inside `1..=max_cap`.
+    caps_raw: (usize, usize),
+    /// Raw member size draws, each inside `MIN_MEMBER_BYTES..=max_member_bytes`.
+    sizes_raw: Vec<usize>,
+    /// Selects boundary variants deterministically inside the branch.
+    boundary_pick: u32,
+}
+
+/// One archive member: its name and its exact uncompressed size.
+#[derive(Debug, Clone)]
+struct MemberSpec {
+    /// Member path inside the archive.
+    name: String,
+    /// Uncompressed size in bytes (the padded document length).
+    size: usize,
+}
+
+/// One fully shaped archive case plus the caps to load it under.
+#[derive(Debug, Clone)]
+struct LimitsCase {
+    /// Members in archive order; `members[0]` is the main model.
+    members: Vec<MemberSpec>,
+    /// `max_3mf_member_bytes` for the load.
+    member_cap: usize,
+    /// `max_3mf_total_bytes` for the load.
+    total_cap: usize,
+}
+
+/// Draw the raw values for one case. Every component strategy is total over
+/// its range — nothing is ever filtered, so `max_local_rejects = 0` holds.
+fn raw_case_strategy(limits: IoLimits) -> BoxedStrategy<RawCase> {
+    let mode = prop_oneof![
+        2 => Just(CaseMode::AcceptBiased),
+        2 => Just(CaseMode::RejectBiased),
+        3 => Just(CaseMode::Uniform),
+        2 => Just(CaseMode::MemberBoundary),
+        2 => Just(CaseMode::TotalBoundary),
+    ];
+    let size = MIN_MEMBER_BYTES..=limits.max_member_bytes;
+    (
+        mode,
+        1..=limits.max_cap,
+        1..=limits.max_cap,
+        proptest::collection::vec(size, 1..=limits.max_members),
+        any::<u32>(),
+    )
+        .prop_map(
+            |(mode, member_cap_raw, total_cap_raw, sizes_raw, boundary_pick)| RawCase {
+                mode,
+                caps_raw: (member_cap_raw, total_cap_raw),
+                sizes_raw,
+                boundary_pick,
+            },
+        )
+        .boxed()
+}
+
+/// Shape a raw draw into a concrete archive case. All snapping is
+/// deterministic post-processing of the draw, so shrinking stays meaningful
+/// and no branch can emit a value outside the registry bounds.
+fn materialize_case(raw: RawCase, limits: IoLimits) -> LimitsCase {
+    let clamp_size = |value: usize| value.clamp(MIN_MEMBER_BYTES, limits.max_member_bytes);
+    let clamp_cap = |value: usize| value.clamp(1, limits.max_cap);
+    let (member_cap_raw, total_cap_raw) = raw.caps_raw;
+    let mut sizes = raw.sizes_raw;
+    let member_cap;
+    let total_cap;
+    match raw.mode {
+        CaseMode::AcceptBiased => {
+            // One member small enough for every cap in range; both caps are
+            // raised to cover it while staying inside `1..=max_cap`.
+            sizes.truncate(1);
+            let size = sizes[0].clamp(
+                MIN_MEMBER_BYTES,
+                limits.max_cap.min(limits.max_member_bytes),
+            );
+            sizes[0] = size;
+            member_cap = member_cap_raw.max(size);
+            total_cap = total_cap_raw.max(size);
+        }
+        CaseMode::RejectBiased => {
+            // One cap pinned to a single byte: every padded member is over it.
+            if raw.boundary_pick % 2 == 0 {
+                member_cap = 1;
+                total_cap = limits.max_cap;
+            } else {
+                member_cap = limits.max_cap;
+                total_cap = 1;
+            }
+        }
+        CaseMode::Uniform => {
+            member_cap = member_cap_raw;
+            total_cap = total_cap_raw;
+        }
+        CaseMode::MemberBoundary => {
+            member_cap = member_cap_raw;
+            for (index, size) in sizes.iter_mut().enumerate() {
+                match (raw.boundary_pick as usize + index) % 3 {
+                    // Exactly at the member cap whenever the cap is paddable.
+                    0 => *size = clamp_size(member_cap),
+                    // One byte over the member cap.
+                    1 => *size = clamp_size(member_cap + 1),
+                    _ => {}
+                }
+            }
+            // The total cap sits exactly at the sum whenever that is inside
+            // the bounds, so the member cap is the decider.
+            let sum: usize = sizes.iter().sum();
+            total_cap = clamp_cap(sum);
+        }
+        CaseMode::TotalBoundary => {
+            member_cap = member_cap_raw;
+            if member_cap >= MIN_MEMBER_BYTES {
+                // Every member fits under the member cap, so the total cap is
+                // the decider.
+                for size in sizes.iter_mut() {
+                    *size = (*size).min(member_cap);
+                }
+            }
+            let sum: usize = sizes.iter().sum();
+            total_cap = match raw.boundary_pick % 3 {
+                // Exactly at the sum: accepted when the members fit.
+                0 => clamp_cap(sum),
+                // One byte under the sum: the sum is one byte over the cap.
+                1 => clamp_cap(sum.saturating_sub(1)),
+                // One byte of slack above the sum.
+                _ => clamp_cap(sum + 1),
+            };
+        }
+    }
+    let members = sizes
+        .iter()
+        .enumerate()
+        .map(|(index, &size)| MemberSpec {
+            name: if index == 0 {
+                "3D/3dmodel.model".to_string()
+            } else {
+                format!("3D/Objects/part{index}.model")
+            },
+            size,
+        })
+        .collect();
+    LimitsCase {
+        members,
+        member_cap,
+        total_cap,
+    }
+}
+
+/// The full case strategy: raw draw plus deterministic branch shaping.
+fn limits_case_strategy(limits: IoLimits) -> BoxedStrategy<LimitsCase> {
+    raw_case_strategy(limits)
+        .prop_map(move |raw| materialize_case(raw, limits))
+        .boxed()
+}
+
+/// The independent oracle: acceptance iff every member's uncompressed size is
+/// at most the member cap and the sum of all member sizes is at most the total
+/// cap. Pure arithmetic over the drawn case — it never consults the reader.
+///
+/// This is exact for the generated domain because every member is read in
+/// archive order against a running remaining total that starts at the total
+/// cap, and every size is strictly positive, so all reads succeed iff every
+/// size fits the member cap and the full sum fits the total cap.
+fn expected_acceptance(case: &LimitsCase) -> bool {
+    let members_fit = case
+        .members
+        .iter()
+        .all(|member| member.size <= case.member_cap);
+    let total: u64 = case.members.iter().map(|member| member.size as u64).sum();
+    members_fit && total <= case.total_cap as u64
+}
+
+/// Pad the minimal model document with a trailing XML comment to exactly
+/// `target` bytes. The loader's event loop ignores comment events, so the
+/// padded document parses exactly like the unpadded one.
+fn pad_model_xml_to_size(target: usize) -> Vec<u8> {
+    assert!(
+        target >= MIN_MEMBER_BYTES,
+        "target {target} too small to pad a {}-byte document",
+        MINIMAL_MODEL_XML.len()
+    );
+    let mut padded = String::with_capacity(target);
+    padded.push_str(MINIMAL_MODEL_XML);
+    padded.push_str("<!--");
+    padded.push_str(&" ".repeat(target - MINIMAL_MODEL_XML.len() - 7));
+    padded.push_str("-->");
+    assert_eq!(padded.len(), target);
+    padded.into_bytes()
+}
+
+/// Build the case's archive in memory and write it to a temp `.3mf` file.
+fn build_case_file(case: &LimitsCase) -> Result<tempfile::NamedTempFile, String> {
+    let mut buf = Vec::new();
+    {
+        let cursor = std::io::Cursor::new(&mut buf);
+        let mut writer = zip::ZipWriter::new(cursor);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for member in &case.members {
+            writer
+                .start_file(&member.name, options)
+                .map_err(|e| format!("start_file {} failed: {e}", member.name))?;
+            writer
+                .write_all(&pad_model_xml_to_size(member.size))
+                .map_err(|e| format!("write {} failed: {e}", member.name))?;
+        }
+        writer
+            .finish()
+            .map_err(|e| format!("zip finish failed: {e}"))?;
+    }
+    let mut file = tempfile::Builder::new()
+        .suffix(".3mf")
+        .tempfile()
+        .map_err(|e| format!("tempfile failed: {e}"))?;
+    file.write_all(&buf)
+        .map_err(|e| format!("tempfile write failed: {e}"))?;
+    file.flush()
+        .map_err(|e| format!("tempfile flush failed: {e}"))?;
+    Ok(file)
+}
+
+/// Check one case against the oracle: the load must succeed exactly when the
+/// arithmetic predicate accepts, and every rejection must be the cap
+/// violation — in this domain no other failure mode is reachable.
+fn check_limits_case(case: &LimitsCase) -> Result<(), String> {
+    let file = build_case_file(case)?;
+    let options = ModelLoadOptions {
+        limits: ModelLoadLimits {
+            max_3mf_member_bytes: case.member_cap,
+            max_3mf_total_bytes: case.total_cap,
+        },
+    };
+    let result = load_model_with_options(file.path(), &options);
+    match (expected_acceptance(case), result) {
+        (true, Ok(_)) => Ok(()),
+        (true, Err(error)) => Err(format!(
+            "oracle accepts (every member <= {} and sum <= {}) but the load failed: {error:?}",
+            case.member_cap, case.total_cap
+        )),
+        (false, Ok(mesh)) => Err(format!(
+            "oracle rejects but the load succeeded with {} object(s)",
+            mesh.objects.len()
+        )),
+        (false, Err(ModelLoadError::ThreeMfMemberTooLarge { .. })) => Ok(()),
+        (false, Err(other)) => Err(format!(
+            "oracle rejects but the error is not the cap violation: {other:?}"
+        )),
+    }
+}
+
+/// AC-10 (packet 07 step 10): `load_model_with_options` accepts a 3MF exactly
+/// when every member's uncompressed size is at most `max_3mf_member_bytes`
+/// and the sum of all member sizes is at most `max_3mf_total_bytes`, over
+/// drawn member sizes and drawn caps, with the boundary pair (exactly at the
+/// cap, one byte over) covered by the generator's boundary branches.
+#[test]
+fn proptest_three_mf_member_limits() {
+    let run = PropertyRun::new(LIMITS_PROPERTY_ID, LIMITS_TEST_NAME)
+        .expect("H-IO-3MF-LIMITS registry context");
+    let limits = IoLimits::from_bounds(
+        run.bound("max_member_bytes").expect("max_member_bytes"),
+        run.bound("max_members").expect("max_members"),
+        run.bound("max_cap").expect("max_cap"),
+    )
+    .expect("H-IO-3MF-LIMITS domain bounds");
+
+    let accepted_cases = std::cell::Cell::new(0_usize);
+    let rejected_cases = std::cell::Cell::new(0_usize);
+    let strategy = limits_case_strategy(limits);
+    run.check(&strategy, |case, _guard| {
+        if expected_acceptance(&case) {
+            accepted_cases.set(accepted_cases.get() + 1);
+        } else {
+            rejected_cases.set(rejected_cases.get() + 1);
+        }
+        check_limits_case(&case).map_err(TestCaseError::fail)
+    })
+    .expect("H-IO-3MF-LIMITS archive byte-cap contract");
+    assert!(
+        accepted_cases.get() > 0,
+        "the generated run must execute at least one accepting archive so the \
+         accept direction is exercised through the property"
+    );
+    assert!(
+        rejected_cases.get() > 0,
+        "the generated run must execute at least one rejected archive so the \
+         cap-violation direction is exercised through the property"
+    );
 }

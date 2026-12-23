@@ -220,15 +220,16 @@ pub(crate) fn modal_non_zero_width(widths: &[f32]) -> Option<f32> {
 /// Area of a polygon ring in mm² (shoelace). Used only to pick the outer
 /// contour of an offset result, never as a geometry input.
 pub(crate) fn ring_area_mm2(contour: &Polygon) -> f32 {
-    let pts: Vec<(f32, f32)> = contour.points.iter().map(Point2::to_mm).collect();
+    let pts: Vec<[f32; 2]> = contour
+        .points
+        .iter()
+        .map(|point| {
+            let (x, y) = point.to_mm();
+            [x, y]
+        })
+        .collect();
     if pts.len() < 3 {
         return 0.0;
     }
-    let mut twice_area = 0.0f32;
-    for i in 0..pts.len() {
-        let (x0, y0) = pts[i];
-        let (x1, y1) = pts[(i + 1) % pts.len()];
-        twice_area += x0 * y1 - x1 * y0;
-    }
-    (twice_area * 0.5).abs()
+    (slicer_ir::polygon_measure::signed_area_f32(&pts) * 0.5).abs()
 }

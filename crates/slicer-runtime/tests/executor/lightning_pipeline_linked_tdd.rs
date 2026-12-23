@@ -105,6 +105,10 @@ fn lightning_region_map() -> RegionMapIR {
                 "prepared_plan_diagnostic".into(),
                 ConfigValue::String("none".into()),
             ),
+            (
+                "canonical_lightning_width:lightning-object".into(),
+                ConfigValue::Float(0.4),
+            ),
         ]),
         ..ResolvedConfig::default()
     });
@@ -161,21 +165,15 @@ fn module_bundle(module_id: &str, stage: &str, wasm_name: &str) -> TestModuleBun
     );
     let claims = manifest_holds(wasm_name);
 
-    let loaded = LoadedModuleBuilder::new(
-        module_id,
-        semver(0, 1, 0),
-        stage,
-        slicer_schema::TIER_LAYER,
-        wasm_path.clone(),
-    )
-    .ir_reads(vec!["SliceIR".to_string(), "InfillIR".to_string()])
-    .ir_writes(vec!["InfillIR".to_string()])
-    .claims(claims.clone())
-    .min_host_version(semver(0, 1, 0))
-    .min_ir_schema(semver(3, 0, 0))
-    .max_ir_schema(semver(5, 0, 0))
-    .layer_parallel_safe(true)
-    .build();
+    let loaded = LoadedModuleBuilder::new(module_id, semver(0, 1, 0), stage, wasm_path.clone())
+        .ir_reads(vec!["SliceIR".to_string(), "InfillIR".to_string()])
+        .ir_writes(vec!["InfillIR".to_string()])
+        .claims(claims.clone())
+        .min_host_version(semver(0, 1, 0))
+        .min_ir_schema(semver(3, 0, 0))
+        .max_ir_schema(semver(5, 0, 0))
+        .layer_parallel_safe(true)
+        .build();
 
     let pool = Arc::new(
         build_wasm_instance_pool(
@@ -189,7 +187,7 @@ fn module_bundle(module_id: &str, stage: &str, wasm_name: &str) -> TestModuleBun
         )
         .expect("instance pool must build"),
     );
-    let config = slicer_ir::ConfigView::from_map(HashMap::from([
+    let mut config_values = HashMap::from([
         (
             "sparse_infill_density".to_string(),
             ConfigValue::Float(20.0),
@@ -221,7 +219,15 @@ fn module_bundle(module_id: &str, stage: &str, wasm_name: &str) -> TestModuleBun
             "initial_layer_line_width".to_string(),
             ConfigValue::Float(0.0),
         ),
-    ]));
+    ]);
+    if module_id == "com.core.lightning-infill" {
+        config_values.insert("nozzle_diameter".into(), ConfigValue::Float(0.4));
+        config_values.insert(
+            "canonical_lightning_width:lightning-object".into(),
+            ConfigValue::Float(0.4),
+        );
+    }
+    let config = slicer_ir::ConfigView::from_map(config_values);
     let module = CompiledModuleBuilder::new(loaded.id().to_string())
         .config_view(Arc::new(config))
         .claims(claims)

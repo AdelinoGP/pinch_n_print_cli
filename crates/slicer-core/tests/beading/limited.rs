@@ -88,6 +88,13 @@ fn load_fixture() -> Fixture {
 }
 
 fn build_strategy(fixture: &Fixture) -> LimitedBeadingStrategy {
+    build_strategy_with_cap(fixture, fixture.max_bead_count)
+}
+
+/// `build_strategy` with an explicit cap. The golden fixture's own cap is
+/// non-zero, so the packet-08 zero-cap cases (BUG-19) cannot reuse
+/// `build_strategy` unchanged.
+fn build_strategy_with_cap(fixture: &Fixture, max_bead_count: usize) -> LimitedBeadingStrategy {
     let parent = DistributedBeadingStrategy::new(
         fixture.parent_params.optimal_width,
         fixture.parent_params.default_transition_length,
@@ -97,7 +104,7 @@ fn build_strategy(fixture: &Fixture) -> LimitedBeadingStrategy {
         0.99,
         0.99,
     );
-    LimitedBeadingStrategy::new(Box::new(parent), fixture.max_bead_count)
+    LimitedBeadingStrategy::new(Box::new(parent), max_bead_count)
 }
 
 /// AC-6: the even at-cap branch inserts one centre sentinel, unlike the
@@ -288,4 +295,68 @@ fn limited_raw_compute_retains_sentinels() {
         plain.bead_widths.iter().all(|&w| w > 0.0),
         "under-cap compute must not introduce sentinels"
     );
+}
+
+/// AC-2 (packet 08, BUG-19): a zero cap must not underflow
+/// `max_bead_count / 2 - 1` in the under-cap sentinel branch. With
+/// `max_bead_count == 0` and `bead_count == 0` the old entry condition
+/// (`0` is even and equals the cap) admitted the branch and panicked on the
+/// `usize` subtraction; the `actual_count >= 2` guard narrows only the
+/// sentinel insertion, so the parent's empty beading passes through with the
+/// full thickness as `left_over` and no sentinel.
+#[test]
+fn limited_zero_cap_inserts_no_sentinel() {
+    let fixture = load_fixture();
+    let strategy = build_strategy_with_cap(&fixture, 0);
+    let thickness = 24000.0;
+
+    let beading = strategy.compute(thickness, 0);
+    assert!(
+        beading.bead_widths.is_empty(),
+        "zero cap at zero count must return no beads, got {:?}",
+        beading.bead_widths
+    );
+    assert!(
+        beading.toolpath_locations.is_empty(),
+        "zero cap at zero count must return no locations, got {:?}",
+        beading.toolpath_locations
+    );
+    assert_close(beading.left_over, thickness, "left_over");
+    assert_close(beading.total_thickness, thickness, "total_thickness");
+}
+
+/// AC-N2 (packet 08, BUG-19 negative): the zero cap stays total on the
+/// over-cap path — the guard narrows only the under-cap branch. With
+/// `max_bead_count == 0` and `bead_count == 1` the over-cap branch recomputes
+/// the parent at the cap (zero beads), carries the full thickness as
+/// `left_over`, and inserts the `bead_count - max_bead_count == 1` sentinel
+/// pair, so `bead_widths == [0.0, 0.0]`; `compute_and_strip` removes them and
+/// returns an empty beading.
+#[test]
+fn limited_zero_cap_over_cap_path_still_inserts_sentinels() {
+    let fixture = load_fixture();
+    let strategy = build_strategy_with_cap(&fixture, 0);
+    let thickness = 24000.0;
+
+    let beading = strategy.compute(thickness, 1);
+    assert_eq!(
+        beading.bead_widths,
+        vec![0.0, 0.0],
+        "over-cap at a zero cap still inserts the sentinel pair"
+    );
+    assert_eq!(
+        beading.toolpath_locations.len(),
+        2,
+        "toolpath_locations.len() == bead_widths.len()"
+    );
+    assert_close(beading.left_over, thickness, "left_over");
+
+    let stripped = strategy.compute_and_strip(thickness, 1);
+    assert!(
+        stripped.bead_widths.is_empty(),
+        "compute_and_strip must remove the sentinel pair, got {:?}",
+        stripped.bead_widths
+    );
+    assert!(stripped.toolpath_locations.is_empty());
+    assert_close(stripped.left_over, thickness, "stripped left_over");
 }

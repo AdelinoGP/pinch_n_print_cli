@@ -33,6 +33,7 @@ mod property_tests;
 use std::collections::btree_map;
 use std::collections::{BTreeMap, BTreeSet};
 
+use slicer_core::flow::line_width_to_spacing;
 use slicer_ir::SupportPlanDeclineReason;
 use slicer_sdk::prelude::*;
 
@@ -48,7 +49,9 @@ const ISLAND_SAMPLE_INSET_MM: f32 = -0.0001;
 const OFFSET_TO_PROPAGATE: i64 = -1;
 /// Canonical `expansion_to_slice` is `scaled_spacing / 2 + 5` orca nm on the
 /// support extrusion flow. The `+5` is 0.05 PnP units, rounded UP to `1` (the
-/// conservative direction: the printed area may never under-cover).
+/// conservative direction: the printed area may never under-cover). The agg
+/// arm feeds the base from `support_flow_spacing_mm` -- the resolved support
+/// flow spacing from `from_config` -- matching canonical's input.
 const OFFSET_TO_SLICE_EPSILON: i64 = 1;
 
 /// Which area-propagation path the traditional planner uses.
@@ -93,8 +96,15 @@ pub struct SupportPlanner {
     /// Extrusion line width in mm. Canonical expands the bottom contact area by
     /// one support-flow width (`bottom_contact_layers_and_layer_support_areas`).
     line_width_mm: f32,
+    /// Support extrusion flow spacing in mm: canonical
+    /// `SupportParameters::support_material_flow` (`Flow.cpp`) resolved through
+    /// `slicer_core::flow::line_width_to_spacing` (OrcaSlicer
+    /// `Flow::rounded_rectangle_extrusion_spacing`). The object-constant flow
+    /// spacing, not a per-layer quantity.
+    support_flow_spacing_mm: f32,
     /// Support base pattern spacing in mm. Canonical `SupportGridPattern`
-    /// derives `grid_resolution` and the oversampling factor from it.
+    /// derives `grid_resolution` from this base plus the resolved support-flow
+    /// spacing, and derives its extrusion width from that flow spacing.
     support_base_pattern_spacing_mm: f32,
     /// Packet 241: which area-propagation path to run. `LegacySemantic` (the
     /// default) keeps the pre-241 propagate-without-growth behaviour; `Agg`
@@ -139,6 +149,46 @@ impl PrepassModule for SupportPlanner {
         // resolved config and hands this planner finished contacts.
         let support_object_xy_distance = config.require_float("support_object_xy_distance")? as f32;
         let line_width_mm = config.require_float("line_width")? as f32;
+        // Packet 05 (MX-003): the support extrusion flow's own width inputs.
+        // `nozzle_diameter` and `layer_height` are required reads (declared in
+        // this module's manifest with seeded defaults); `support_line_width`
+        // resolves through `require_abs_value` against the nozzle base.
+        // `layer_height` is the object's declared layer height -- not
+        // `support_layer_height_mm` (the 0.0 same-as-model sentinel) and not
+        // the per-layer `LayerPlanViewEntry::effective_layer_height`.
+        let nozzle_diameter = config.require_float("nozzle_diameter")?;
+        let layer_height_mm = config.require_float("layer_height")? as f32;
+        let resolved_support_line_width =
+            config.require_abs_value("support_line_width", nozzle_diameter)? as f32;
+        // Canonical auto rule (canonical `Flow::support_material_flow`,
+        // `Flow.cpp`), applied verbatim from `TreeSupport::from_config`
+        // (`modules/core-modules/tree-support/src/lib.rs`): a non-positive
+        // `support_line_width` falls back to `line_width`, a non-positive
+        // `line_width` (Orca's auto `0`) to the nozzle diameter, and a
+        // non-positive nozzle to the `0.4` literal -- all four arms, so a
+        // `nozzle_diameter = 0.0` config with a non-positive `line_width`
+        // still lands on canonical's nozzle-default width instead of 0.0,
+        // which `line_width_to_spacing` would reject.
+        let line_width_fallback = match config.get("line_width") {
+            Some(ConfigValue::Float(w)) if *w > 0.0 => *w as f32,
+            _ if nozzle_diameter > 0.0 => nozzle_diameter as f32,
+            _ => 0.4,
+        };
+        let support_line_width_mm = if resolved_support_line_width > 0.0 {
+            resolved_support_line_width
+        } else {
+            line_width_fallback
+        };
+        // `line_width_to_spacing` rejects a non-positive spacing
+        // (`NegativeSpacingError`); the `unwrap_or` fallback follows the
+        // `GyroidInfill::run_infill` bridging-arm precedent
+        // (`modules/core-modules/gyroid-infill/src/lib.rs`) and keeps the flow
+        // spacing -- and therefore the agg arm's `offset_to_slice` derivation
+        // (packet 05 step 3) -- non-negative across the declared
+        // `support_line_width` `min = 0.0` range instead of panicking or
+        // inverting.
+        let support_flow_spacing_mm = line_width_to_spacing(support_line_width_mm, layer_height_mm)
+            .unwrap_or(support_line_width_mm);
         let support_base_pattern_spacing_mm =
             config.require_float("support_base_pattern_spacing")? as f32;
         // A present-but-unknown string is fatal; a missing or wrong-typed value
@@ -171,6 +221,7 @@ impl PrepassModule for SupportPlanner {
             independent_support_layer_height,
             support_object_xy_distance,
             line_width_mm,
+            support_flow_spacing_mm,
             support_base_pattern_spacing_mm,
             support_area_rasterizer,
             belt_floor,
@@ -358,9 +409,24 @@ impl SupportPlanner {
         pending_entries: &mut Vec<SupportPlanEntry>,
         output: &mut SupportGeometryOutput,
     ) -> Result<(), ModuleError> {
-        let num_layers = layer_plan.layers.len() as u32;
         let demand_id = format!("demand-{}", candidate.id);
         let body_id = format!("traditional-body-{}-{}", obj.object_id, candidate.id);
+
+        // Packet 08 (M-02): second line of defence against the `num_layers - 1`
+        // underflow below. `plan_for_object` already early-returns on an empty
+        // plan; this guard gives `plan_candidate` its own, declining the
+        // candidate instead of underflowing `0 - 1`. `plan_for_object`'s guard
+        // stays untouched — this is the second line of defence, not a
+        // replacement.
+        let Some(last_layer) = layer_plan.layers.len().checked_sub(1) else {
+            return push_declined(
+                output,
+                obj,
+                candidate,
+                demand_id,
+                SupportPlanDeclineReason::NoRoute,
+            );
+        };
 
         if candidate.blocked {
             return push_declined(
@@ -388,7 +454,7 @@ impl SupportPlanner {
             );
         }
 
-        let contact_layer = candidate.global_layer_index.min(num_layers - 1);
+        let contact_layer = candidate.global_layer_index.min(last_layer as u32);
 
         // The candidate *is* the contact. `PrePass::SupportAnalysis` derives it
         // with canonical `detect_overhangs` semantics — the angle-thresholded
@@ -567,25 +633,33 @@ impl SupportPlanner {
                         &carry,
                         &trimming,
                         self.support_base_pattern_spacing_mm,
-                        self.line_width_mm,
+                        self.support_flow_spacing_mm,
                     );
-                    // `contours_simplified` asserts the in-cell bound in release
-                    // builds too, so both offsets are clamped into it first.
+                    // Both offsets are clamped into the in-cell bound first, so
+                    // the `Err` arm is unreachable here; it is mapped to a
+                    // fatal `ModuleError` with the error's Display text rather
+                    // than unwrapped, because `extract_islands` now reports the
+                    // violation as a typed error instead of asserting (packet
+                    // 08, MX-020).
                     let max_offset = agg_raster::max_in_cell_offset(grid.params().pixel_size);
-                    let offset_to_slice = (mm_to_units(self.line_width_mm) / 2
+                    let offset_to_slice = (mm_to_units(self.support_flow_spacing_mm) / 2
                         + OFFSET_TO_SLICE_EPSILON)
                         .clamp(0, max_offset);
                     let offset_to_propagate = OFFSET_TO_PROPAGATE.clamp(-max_offset, 0);
 
                     // Expanding extraction: canonical samples the union of the
                     // support polygons themselves.
-                    let slice_islands = grid.extract_islands(offset_to_slice, true);
+                    let slice_islands = grid
+                        .extract_islands(offset_to_slice, true)
+                        .map_err(|e| ModuleError::fatal(1, e.to_string()))?;
                     let slice_area =
                         grid.filter_islands_by_samples(slice_islands, &island_samples(&carry));
 
                     // Shrinking extraction: canonical samples the support
                     // polygons intersected with the extracted islands.
-                    let propagate_islands = grid.extract_islands(offset_to_propagate, true);
+                    let propagate_islands = grid
+                        .extract_islands(offset_to_propagate, true)
+                        .map_err(|e| ModuleError::fatal(1, e.to_string()))?;
                     let seeded = host::clip_polygons(
                         &carry,
                         &propagate_islands,
@@ -594,14 +668,11 @@ impl SupportPlanner {
                     let propagate_area =
                         grid.filter_islands_by_samples(propagate_islands, &island_samples(&seeded));
 
-                    // WIP PROBE (packet 241, step 10). The asymmetric clamp
-                    // that used to sit here -- propagated carry intersected
-                    // with the pre-grid carry, printed area intersected with
-                    // the pre-grid carry grown by `offset_to_slice` -- has
-                    // been REMOVED. The agg arm now returns the rasterizer's
-                    // own output for both the carry and the printed area, so
-                    // the unclamped failure modes can be characterised. Do not
-                    // restore the clamp; see the step-10 root-cause probe.
+                    // The propagation carry and printed area are the
+                    // rasterizer's own output. The former asymmetric clamp was
+                    // deliberately removed; the territory bar below is
+                    // re-applied to both extractions because it must hold on
+                    // the emitted geometry, not only on the pre-grid carry.
                     carry = propagate_area;
 
                     // The grid extraction snaps to macro blocks, so both
@@ -1783,4 +1854,248 @@ fn occupancy_at(
 /// Whether any polygon in `a` overlaps any polygon in `b` (positive area).
 fn expolygons_overlap(a: &[ExPolygon], b: &[ExPolygon]) -> bool {
     !host::clip_polygons(a, b, ClipOperation::Intersection).is_empty()
+}
+
+/// Packet 05 (module-canonical-parity) step 2: the support extrusion flow's
+/// resolved spacing (`support_flow_spacing_mm`, MX-003). These tests read the
+/// private field from inside the crate; the external `agg_rasterizer_tdd`
+/// binary cannot, which is why step 1 carries only the emission half of
+/// AC-N1.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slicer_sdk::test_prelude::ConfigViewBuilder;
+
+    /// A config view seeding every key `SupportPlanner::from_config` requires
+    /// at its manifest default, with the MX-003 width inputs under test
+    /// overridden. `support_line_width` arrives as a `ConfigValue` so the
+    /// percent form (`FloatOrPercent`) sits beside the plain floats.
+    fn planner_view(
+        line_width: f64,
+        layer_height: f64,
+        nozzle_diameter: f64,
+        support_line_width: ConfigValue,
+    ) -> ConfigView {
+        let builder = ConfigViewBuilder::new()
+            .bool("enable_support", true)
+            .int("support_interface_top_layers", 2)
+            .int("support_interface_bottom_layers", -1)
+            .string("support_base_pattern", "rectilinear")
+            .float("support_top_z_distance", 0.2)
+            .float("support_layer_height_mm", 0.0)
+            .bool("independent_support_layer_height", true)
+            .float("support_object_xy_distance", 0.35)
+            .float("line_width", line_width)
+            .float("support_base_pattern_spacing", 2.5)
+            .float("nozzle_diameter", nozzle_diameter)
+            .float("layer_height", layer_height);
+        let builder = match support_line_width {
+            ConfigValue::Float(w) => builder.float("support_line_width", w),
+            ConfigValue::FloatOrPercent { value, is_percent } => {
+                builder.float_or_percent("support_line_width", value, is_percent)
+            }
+            other => panic!("unsupported support_line_width fixture value: {other:?}"),
+        };
+        builder.build()
+    }
+
+    /// AC-2 (MX-003): the resolved spacing is canonical's rounded-rectangle
+    /// spacing, graded against analytic f32 literals -- never against a call
+    /// to `line_width_to_spacing`, which would grade the production formula
+    /// against a re-implementation of itself (docs/22_test_quality.md §2.1).
+    // The AC-2 analytic literals are kept verbatim (0.357_079_63 / 0.757_079_63
+    // / 0.157_079_63); f32 rounds 0.757_079_63 to the same bits as 0.7570796,
+    // which is all the lint objects to (the seam-planner-default precedent).
+    #[allow(clippy::excessive_precision)]
+    #[test]
+    fn support_flow_spacing_matches_canonical_rounded_rectangle() {
+        // Auto sentinel 0.0: the fallback chain lands on the 0.4 mm line
+        // width, and canonical `Flow::rounded_rectangle_extrusion_spacing`
+        // gives 0.4 - 0.2 * (1 - PI/4).
+        let auto =
+            SupportPlanner::from_config(&planner_view(0.4, 0.2, 0.4, ConfigValue::Float(0.0)))
+                .expect("auto support_line_width config is valid");
+        assert!(
+            (auto.support_flow_spacing_mm - 0.357_079_63_f32).abs() <= 1e-6,
+            "auto support_line_width must resolve to 0.357_079_63, got {}",
+            auto.support_flow_spacing_mm
+        );
+
+        // Explicit 0.8 mm support line width.
+        let wide =
+            SupportPlanner::from_config(&planner_view(0.4, 0.2, 0.4, ConfigValue::Float(0.8)))
+                .expect("explicit support_line_width config is valid");
+        assert!(
+            (wide.support_flow_spacing_mm - 0.757_079_63_f32).abs() <= 1e-6,
+            "support_line_width=0.8 must resolve to 0.757_079_63, got {}",
+            wide.support_flow_spacing_mm
+        );
+
+        // "50%" of the 0.4 mm nozzle diameter -> 0.2 mm absolute.
+        let percent = SupportPlanner::from_config(&planner_view(
+            0.4,
+            0.2,
+            0.4,
+            ConfigValue::FloatOrPercent {
+                value: 50.0,
+                is_percent: true,
+            },
+        ))
+        .expect("percent support_line_width config is valid");
+        assert!(
+            (percent.support_flow_spacing_mm - 0.157_079_63_f32).abs() <= 1e-6,
+            "support_line_width=50% of a 0.4 mm nozzle must resolve to 0.157_079_63, got {}",
+            percent.support_flow_spacing_mm
+        );
+    }
+
+    /// AC-N1 (MX-003 negative), `--lib` half: at `support_line_width = 0.02`
+    /// with `layer_height = 0.2`, 0.02 < 0.2 * (1 - PI/4) so
+    /// `line_width_to_spacing` returns `Err`; the resolution must fall back to
+    /// the width itself instead of panicking or inverting, and the agg arm's
+    /// offset derivation on that field stays non-negative. The external half
+    /// (emission only) lives in `tests/agg_rasterizer_tdd.rs`.
+    #[test]
+    fn sub_correction_support_line_width_falls_back() {
+        let planner =
+            SupportPlanner::from_config(&planner_view(0.4, 0.2, 0.4, ConfigValue::Float(0.02)))
+                .expect("a sub-correction support_line_width must not fail from_config");
+        // Asserted first so a RED records the offset mismatch with the field's
+        // actual value in the message.
+        let offset = mm_to_units(planner.support_flow_spacing_mm) / 2 + OFFSET_TO_SLICE_EPSILON;
+        assert_eq!(
+            offset, 101,
+            "the agg arm's offset derivation on the fallen-back spacing must be 101 (non-negative); support_flow_spacing_mm = {}",
+            planner.support_flow_spacing_mm
+        );
+        assert_eq!(
+            planner.support_flow_spacing_mm, 0.02,
+            "the degenerate spacing falls back to the width itself"
+        );
+    }
+}
+
+/// Packet 08 numeric-guard tests (AC-8/AC-N8). Bare `#[cfg(test)]` module,
+/// separate from the feature-gated `property_tests`.
+#[cfg(test)]
+mod numeric_guard_tests {
+    use super::*;
+    use slicer_sdk::test_prelude::ConfigViewBuilder;
+
+    /// A config view seeding every key `SupportPlanner::from_config` requires
+    /// at its manifest default (mirrors `tests::planner_view`).
+    fn planner_config() -> ConfigView {
+        ConfigViewBuilder::new()
+            .bool("enable_support", true)
+            .int("support_interface_top_layers", 2)
+            .int("support_interface_bottom_layers", -1)
+            .string("support_base_pattern", "rectilinear")
+            .float("support_top_z_distance", 0.2)
+            .float("support_layer_height_mm", 0.0)
+            .bool("independent_support_layer_height", true)
+            .float("support_object_xy_distance", 0.35)
+            .float("line_width", 0.4)
+            .float("support_base_pattern_spacing", 2.5)
+            .float("nozzle_diameter", 0.4)
+            .float("layer_height", 0.2)
+            .float("support_line_width", 0.0)
+            .build()
+    }
+
+    /// AC-8/AC-N8 (packet 08, M-02): `plan_candidate` declines a candidate
+    /// instead of underflowing `num_layers - 1` when `layer_plan.layers` is
+    /// empty. Pre-fix the `min(num_layers - 1)` clamp panicked on `0 - 1` in
+    /// debug builds. The decline pushes exactly one entry whose
+    /// `decline_reason` is `Some(NoRoute)` with empty `body_ids`, empty
+    /// `roles` and a `None` skeleton — no fabricated geometry.
+    #[test]
+    fn plan_candidate_declines_on_empty_layer_plan() {
+        let planner =
+            SupportPlanner::from_config(&planner_config()).expect("planner config is valid");
+        let obj = MeshObjectView {
+            object_id: "obj-1".to_string(),
+            ..Default::default()
+        };
+        let layer_plan = LayerPlanView { layers: Vec::new() };
+        let analysis = SupportAnalysisView::default();
+        // A candidate with real geometry, so the decline is unambiguously the
+        // empty-plan guard and not the empty-geometry decline.
+        let candidate = SupportAnalysisCandidate {
+            id: 7,
+            geometry: vec![ExPolygon {
+                contour: Polygon {
+                    points: vec![
+                        Point2 { x: 0, y: 0 },
+                        Point2 { x: 1000, y: 0 },
+                        Point2 { x: 1000, y: 1000 },
+                    ],
+                },
+                holes: Vec::new(),
+            }],
+            object_id: "obj-1".to_string(),
+            region_id: "region-0".to_string(),
+            global_layer_index: 0,
+            ..Default::default()
+        };
+        let mut pending_entries = Vec::new();
+        let mut output = SupportGeometryOutput::new();
+
+        planner
+            .plan_candidate(
+                &obj,
+                &layer_plan,
+                &analysis,
+                &candidate,
+                &mut pending_entries,
+                &mut output,
+            )
+            .expect("an empty layer plan declines the candidate instead of erroring");
+
+        let entries = output.entries();
+        assert_eq!(
+            entries.len(),
+            1,
+            "exactly one SupportPlanEntry must be pushed, got {}",
+            entries.len()
+        );
+        let entry = &entries[0];
+        assert_eq!(
+            entry.decline_reason,
+            Some(SupportPlanDeclineReason::NoRoute),
+            "the empty-plan decline reason must be NoRoute"
+        );
+        assert!(
+            entry.body_ids.is_empty(),
+            "a declined entry carries no body_ids"
+        );
+        assert!(entry.roles.is_empty(), "a declined entry carries no roles");
+        assert!(
+            entry.skeleton.is_none(),
+            "a declined entry carries no skeleton"
+        );
+
+        // AC-N8: the anchor bound is scoped to entries that claim geometry
+        // (`decline_reason.is_none()`). `anchor_layer_index` is `u32`, so on an
+        // empty plan EVERY possible value is at or past the `len() == 0` bound
+        // and the unqualified form of the criterion is unsatisfiable; the
+        // filtered set is what the test asserts. The bound clause holds
+        // vacuously here (the only entry emitted is the declined one) and is a
+        // guard against a future second emission path, not the witness — the
+        // discriminating assertions are the declined entry's own shape above,
+        // which a fabricated-geometry regression fails.
+        let claiming: Vec<&SupportPlanEntry> = entries
+            .iter()
+            .filter(|entry| entry.decline_reason.is_none())
+            .collect();
+        for entry in &claiming {
+            assert!(
+                (entry.anchor_layer_index as usize) < layer_plan.layers.len(),
+                "a geometry-claiming entry must anchor below the plan length"
+            );
+        }
+        assert!(
+            claiming.is_empty(),
+            "on an empty plan no entry may claim geometry (the bound clause holds vacuously)"
+        );
+    }
 }

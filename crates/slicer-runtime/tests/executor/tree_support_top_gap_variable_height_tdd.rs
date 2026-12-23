@@ -200,7 +200,6 @@ fn compile_planner(engine: &Arc<WasmEngine>) -> TestModuleBundle {
         "com.core.tree-support-planner",
         semver(0, 1, 0),
         "PrePass::SupportGeometry",
-        slicer_schema::TIER_PREPASS,
         wasm_path,
     )
     .ir_reads(vec![

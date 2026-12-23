@@ -122,6 +122,26 @@ Zero rejection budgets are honest for this property because its generator is tot
 than silently consuming budget. Both bound pairs permit empty, singleton, repeated-anchor,
 missing-anchor, and reordered cases.
 
+### Packet `rust-audit-remediation_07_mesh-input-hardening` pilots (H-MESH-BOUNDARY, H-IO-3MF-LIMITS)
+
+Measured on the Windows development machine through the registry lane
+(`cargo xtask test --summary --properties --property <ID> --tier routine`), warm builds, `dev`
+profile, Proptest 1.11.0, `generator_version = 1`, features `["slicer-core/property_testing"]`
+and `["slicer-model-io/property_testing"]` respectively (both records carry
+`requires_host_algos = false`, proven by the lane run commands carrying no host-algos feature).
+
+| Pilot | property | cases | accepted_cases | accepted_test_calls | rejected_test_calls | call_counts_complete | shrink_completed | libtest wall | run token |
+|---|---|---:|---:|---:|---:|---|---|---:|---|
+| routine | `H-MESH-BOUNDARY` | 64 | 64 | 64 | 0 | true | null | 0.07s | `cd47eeb99d0bd2fa4cccc084f3dfba43` |
+| routine | `H-IO-3MF-LIMITS` | 64 | 64 | 64 | 0 | true | null | 0.47s | `362e4fcc45aa7a1b331ac4e5808683a7` |
+
+Both pilots reported `accepted_cases` equal to `cases`, `rejected_test_calls = 0`,
+`call_counts_complete = true` and `shrink_completed = null`, with runner statistics
+"successes: 64, local rejects: 0, global rejects: 0", `completion_eligible = true`,
+`outcome = "passed"`, and lane census `property_census: lane=core targets=52 status=0` (no
+`unregistered_property_test`, no `missing_property_execution`). Each pilot's charter (above)
+carries the same numbers in its Execution subheading.
+
 ### Direct-domain pilots (packet `proptest-openrscad_02_pbt-domains`)
 
 Measured on the Windows development machine on 2026-11-10, rustc 1.96.0, `dev` profile,
@@ -278,6 +298,36 @@ cannot report completion. Profiles: 64/32/64 and 256/128/256, zero rejection/reg
 Retained-seed replay `--property H-SKIRT-BRIM --tier routine --seed 4285591042002023685` passed 64/64.
 The 1/8 mm thin-tail case in `H-SKIRT-BRIM` was found by the extended tier and is recorded in
 [proptest-io-gcode-evidence.md](proptest-io-gcode-evidence.md) §7 and §10.
+
+### Transform and region-id owner pilots (packet `rust-audit-remediation_10_transform-and-coord-ssot`)
+
+Measured on the Windows development machine (rustc 1.96.0 (ac68faa20 2026-05-25), `dev`
+profile, workspace `target/`, Proptest 1.11, warm binaries) through the registry-backed
+command `cargo xtask test --summary --properties --tier routine --property <ID> --seed 37`.
+Source state at measurement: `source_revision = 6d130453a443f865e4a8c8a31a94b94215973b0c`,
+dirty paths `["crates/slicer-ir/tests/property_ir.rs", "docs/testing/properties.md",
+"test-properties.toml"]`, `source_state_digest =
+f34b818c87798d16a9896f9e3103237878c0d217b7f11e95f0541f07f7c4ec41` (retained run contexts
+under `target/property-testing/48143ae3373e1baa54030f0a4dab2015/H-TRANSFORM/` and
+`target/property-testing/e9f40dda7527f468fec1296b30211941/H-REGION-IDS/`).
+
+| ID | rustc | routine cases / bounds (committed) | extended cases / bounds (committed) | routine libtest wall | accepted / rejected |
+|---|---|---|---|---:|---|
+| `H-TRANSFORM` | 1.96.0 | 64 / `max_matrix_magnitude = 1000` | 1024 / `max_matrix_magnitude = 1000000` | 0.07 s | 64 / 0 |
+| `H-REGION-IDS` | 1.96.0 | 64 / `max_chain_len = 4`, `max_footprint_points = 8` | 1024 / `max_chain_len = 16`, `max_footprint_points = 32` | 0.04 s | 64 / 0 |
+
+Both runs reported `VERDICT: PASS` with the whole-target census `targets=52 status=0` — no
+`unregistered_property_test`, `missing_property_execution`, or `unapproved_property_record`
+finding — and the census discovery for `slicer-ir/test/property_ir` lists both new tests in
+`discovered` and `registered` with `exempt={}`. Every run reported `accepted_cases = 64`,
+`rejected_test_calls = 0`, `call_counts_complete = true`, and `shrink_completed = null`
+(Proptest 1.11 cannot report whether shrinking finished); the retained per-case observations
+show all 64 cases passed for each property. Extended-tier walls are not claimed from this
+workstation run; the extended profile numbers above are the committed values. The two records
+and the two `proptest_*` tests landed in the same step because the census fails on a
+discovered test with no record and on a record with no executed test, and the `## H-TRANSFORM`
+/ `## H-REGION-IDS` headings above are themselves the approved-ids matrix the census checks
+(`approved_ids` reads this file).
 
 ## Context and event schema
 
@@ -902,7 +952,7 @@ Registry record: `id = "H-CONFIG-INTERN"`, `package = "slicer-ir"`, `target_kind
 `production_symbol = "slicer_ir::RegionMapIR::intern_config"`,
 `production_path = "crates/slicer-ir/src/slice_ir.rs"`,
 `features = ["slicer-ir/property_testing"]`, `requires_host_algos = false`,
-`requires_scad = false`, `generator_version = 1`,
+`requires_scad = false`, `generator_version = 2`,
 `charter = "docs/testing/properties.md#h-config-intern"`.
 
 ### Stable property ID
@@ -942,7 +992,7 @@ Unequal hashes are **never** required for unequal values, and no digest is persi
 
 ### Domain
 
-Two clearly labelled input modes per generated item:
+Three clearly labelled input modes per generated item:
 
 1. **Finite compatible owner fixtures** built from `ResolvedConfig::default()` with explicit
    positive `layer_height`, `initial_layer_print_height` and `line_width`, plus a varied
@@ -953,6 +1003,17 @@ Two clearly labelled input modes per generated item:
 2. **Raw representation-contract fixtures** with signed zeros, infinities and distinct/same NaN
    payloads in `layer_height`/`outer_wall_speed`/`arachne_min_feature_size`. These exercise
    Eq/Hash/serde mechanics only and are never claimed to be valid configs.
+3. **Declared-roster fixtures** (`ConfigSeed::Declared { arm }`, added in generator version 2):
+   a fresh `ResolvedConfig::default()` whose `printable_area` and `fill_authored_coloring`
+   sequences are cleared (the charter's total-list budget rule, which the default's
+   eight-element bed already exceeds), then `max_declared_mutations` distinct roster indices —
+   drawn deterministically from the case's `arm` byte by a seeded partial Fisher-Yates over
+   `ResolvedConfig::FIELD_NAMES`, no `rand` — each applied in order through the same
+   `mutate`-style change the roster test uses (`apply_cli_key` for the CLI-bound declarations,
+   a direct field assignment for the four non-CLI ones and the `extensions` bucket). This axis
+   puts every declared field — including the previously omitted `minimum_sparse_infill_area`,
+   `disable_m73` and `printable_height` — into the varied set, so a newly declared field cannot
+   be omitted from `==`/`Hash` without a red property.
 
 `0 < max_abs_config_value ≤ 2^24` (4096 routine / 16384 extended) is checked before narrowing
 into the f32-backed fields; positive/cross-field compatible subsets are chosen explicitly
@@ -960,29 +1021,44 @@ rather than inferred from that magnitude bound. `max_list_len` (4 / 8) bounds th
 generated list elements across one config's extension trees (the extension shape is clamped to
 `breadth^depth` nodes plus the two sequence lengths), and `max_list_depth` (2 / 3) bounds
 nesting, so a per-node branching bound cannot hide exponential allocation.
+`max_declared_mutations` (8 routine / 16 extended) bounds how many distinct roster fields one
+declared-roster fixture mutates; the roster mutations add at most three list elements
+(`printable_area` two, `fill_authored_coloring` one), inside the routine `max_list_len` of 4.
 
 ### Strategy
 
-`ConfigSeed::{Finite, Raw, Repeat, Scalar, Holder}` with structural tags. `Repeat` rebuilds the
-previous configuration from its canonical Postcard bytes, so equal pairs come from an
-independent construction path rather than `clone == clone`; unequal pairs arise from real
+`ConfigSeed::{Finite, Raw, Repeat, Scalar, Holder, Declared}` with structural tags. `Repeat`
+rebuilds the previous configuration from its canonical Postcard bytes, so equal pairs come from
+an independent construction path rather than `clone == clone`; unequal pairs arise from real
 field/value/variant/length changes across the finite and raw arms; `Scalar`/`Holder` push
-bounded `ScalarConfigDomain` values through the real `ResolvedConfig::apply_cli_key` seam.
-Mandatory deterministic witnesses run before sampling: `-0.0` vs `0.0`, two distinct NaN
-payloads, percent vs absolute `FloatOrPercent`, an independently reconstructed equal pair
-(equality and hash agree), `ConfigId(0)` for the default seed, rank-1 insertion + idempotence
-for a nondefault config, and a real keyed plan reading the nondefault config.
+bounded `ScalarConfigDomain` values through the real `ResolvedConfig::apply_cli_key` seam;
+`Declared` (generator version 2) applies `max_declared_mutations` distinct declared-roster
+mutations to a sequence-cleared default, indexing `ResolvedConfig::FIELD_NAMES` by a
+deterministic seeded draw from the case's `arm` byte. The `property_oracles::mode_locked`
+vector grew from `[0, 1, 2, 3, 4, 5]` to `[0, 1, 2, 3, 4, 5, 6]` — existing modes keep their
+indices and behaviour (`5` stays the non-finite fallback arm), but the mode distribution
+changes, which is why `generator_version` bumped to 2 and the retained-seed table records the
+new version. Mandatory deterministic witnesses run before sampling: `-0.0` vs `0.0`, two
+distinct NaN payloads, percent vs absolute `FloatOrPercent`, an independently reconstructed
+equal pair (equality and hash agree), `ConfigId(0)` for the default seed, rank-1 insertion +
+idempotence for a nondefault config, a real keyed plan reading the nondefault config, the
+mutation control (below), and a roster-coverage witness asserting that the deterministic arm
+draws reach `minimum_sparse_infill_area`, `disable_m73` and `printable_height`.
 
 ### Oracle
 
 `property_oracles::{representation_key, struct_eq, hash_of, pool_model, with_*}`.
 `representation_key` is the canonical Postcard encoding of the whole `ResolvedConfig`, used as
-an equality oracle **independent of the handwritten Eq/Hash**. Its premise — that Postcard
+an equality oracle **independent of the declaration-generated Eq/Hash**. Its premise — that Postcard
 preserves scalar float bits and ordered `BTreeMap` content on these structures — is validated
 first, on deliberate signed-zero / NaN-payload / option / list / extension counterexamples, by
 `ir_config_oracle_counterexamples`. `pool_model` computes first-occurrence ranks over those
 keys, seeded with the serialized default. `hash_of` uses `DefaultHasher`, a within-run
-observation, never a persisted digest.
+observation, never a persisted digest. Generator version 2 adds a **mutation control**: for
+every name in `ResolvedConfig::FIELD_NAMES`, a sequence-cleared default mutated in exactly that
+one field must compare unequal to its base and produce a different `representation_key`, so an
+implementation that returns `true` from `eq` regardless of fields — or that omits a declared
+field from `==`/`Hash` — fails the property deterministically, before any sampling.
 
 ### Field-family coverage (reviewed against the live declaration)
 
@@ -997,12 +1073,16 @@ The generated axes are a deliberate subset, not an exhaustive roster. Dispositio
 | `Vec<f64>` / `Vec<String>` | `printable_area`, `fill_authored_coloring` | varied length and content | `config_map_parity_tests` |
 | `BTreeMap` extensions | `extensions` | varied depth/breadth/content | `config_map_parity_tests::resolution_extension_reaches_the_config_map_and_participates_in_eq`, `filament_max_volumetric_speed_tests::extension_value_participates_in_equality_and_hash` |
 | `u32` / `String` | `wall_loops`, `top_fill_holder` | varied through `apply_cli_key` | `resolved_config_defaults_tdd` |
-| `bool` and enumerated plain fields | `support_enabled`, `wall_generator`, `infill_type`, `support_type` | **not varied here** | read by the handwritten `PartialEq`; covered structurally, not by this property |
-| serialization-only `carrier` field | `flat_bridge_closing_join` | **not varied here** | it exists only to keep the Postcard field order; `flat_bridge_closing_join_is_a_serialization_only_carrier` pins that it is absent from `to_config_map`/`typed_field_keys` and still round-trips |
-| remaining `f32`/`u32`/`Option` support, machine-limit and MMU keys | `support_*`, `machine_max_*`, `mmu_*` | **not varied here** | `machine_limit_config_tests`, `config_map_parity_tests` |
+| `bool` and enumerated plain fields | `support_enabled`, `wall_generator`, `infill_type`, `support_type` | varied by the declared-roster axis (version 2) | `resolved_config_field_roster_participates_in_equality_and_hash` in `resolved_config_eq_hash_cover_tdd` iterates the whole roster |
+| serialization-only `carrier` field | `flat_bridge_closing_join` | varied by the declared-roster axis (version 2) | it exists only to keep the Postcard field order; `flat_bridge_closing_join_is_a_serialization_only_carrier` pins that it is absent from `to_config_map`/`typed_field_keys` and still round-trips |
+| remaining `f32`/`u32`/`Option` support, machine-limit and MMU keys | `support_*`, `machine_max_*`, `mmu_*` | varied by the declared-roster axis (version 2) | `machine_limit_config_tests`, `config_map_parity_tests` |
 
-A defect confined to a field family listed as "not varied here" would not be caught by this
-property; the property's claim is scoped to the varied axes plus the representation contract.
+Every declared field is now varied by at least one arm — the structural arms above plus the
+declared-roster axis, which walks `ResolvedConfig::FIELD_NAMES` — so no field family is
+"not varied here" as of generator version 2. The roster axis mutates one field at a time from
+a sequence-cleared default, which keeps each mutation inside the total-list budget; the
+structural arms keep their deeper extension-tree shapes. The mutation control in the oracle
+section pins that each roster mutation actually moves equality and the representation key.
 
 ### Tolerance
 
@@ -1025,8 +1105,9 @@ asserted in `ir_config_oracle_counterexamples`.
 Both tiers, `in_process`, `timeout_ms = 0`, chacha, `cases = 64 / 1024`,
 `max_default_size_range = 32 / 256`, `max_shrink_iters = 64 / 256`, rejection budgets `0`.
 Bounds `max_configs = 4 → 8`, `max_list_len = 4 → 8`, `max_list_depth = 2 → 3`,
-`max_text_bytes = 16 → 32`, `max_abs_config_value = 4096 → 16384`. Measured on Windows; see
-`docs/testing/proptest-ir-config-evidence.md`.
+`max_text_bytes = 16 → 32`, `max_abs_config_value = 4096 → 16384`,
+`max_declared_mutations = 8 → 16` (declared-roster axis, generator version 2). Measured on
+Windows; see `docs/testing/proptest-ir-config-evidence.md`.
 
 ### Failure record
 
@@ -2335,6 +2416,126 @@ four records maps to AC-5, and defect disposition maps to AC-N3, both carried by
 with 64/512/64 accepted cases and zero rejects, and the one confirmed SUT defect is fixed with a
 red/green regression.
 
+## H-RUNTIME-TOOL-DOMINANCE
+
+Registry record: `id = "H-RUNTIME-TOOL-DOMINANCE"`, `package = "slicer-runtime"`,
+`target_kind = "lib"`, `target_name = "slicer_runtime"`,
+`test_name = "layer_executor::property_tests::proptest_dominant_tool_index_is_permutation_invariant"`,
+`production_symbol = "slicer_runtime::layer_executor::dominant_tool_index"`,
+`production_path = "crates/slicer-runtime/src/layer_executor.rs"`,
+`features = ["slicer-runtime/property_testing"]`, `requires_host_algos = true`,
+`requires_scad = false`, `generator_version = 1`,
+`charter = "docs/testing/properties.md#h-runtime-tool-dominance"`.
+
+### Stable property ID
+
+`H-RUNTIME-TOOL-DOMINANCE` — the paint-derived dominant tool is a function of the input
+multiset alone: most occurrences wins, equal counts resolve to the lowest tool index, and
+`None` when no flag carries a tool.
+
+### Owner
+
+Package `slicer-runtime`; library target `slicer_runtime`, submodule
+`layer_executor::property_tests`
+(`crates/slicer-runtime/src/layer_executor/property_tests.rs`), test
+`proptest_dominant_tool_index_is_permutation_invariant`. Production surface:
+`slicer_runtime::layer_executor::dominant_tool_index`
+(`crates/slicer-runtime/src/layer_executor.rs`), a private fn reached through the module's
+own child module. The inline deterministic controls live in
+`layer_executor::dominant_tool_index_tests` (same file) and run under a plain
+`cargo test -p slicer-runtime --lib -- dominant_tool_index`.
+
+### Contract
+
+Per the doc comment on `dominant_tool_index`: across one wall loop's
+`WallFeatureFlags::tool_index` values, the tool with the most occurrences wins; equal counts
+resolve to the lowest tool index; `None` when no flag carries a tool. The answer must be
+identical for every permutation of the same multiset (insertion order, hash seeding and
+thread count cannot influence it), the returned tool must be present in the input, and it
+must carry the maximum count. ADR-0078 records the rule and its lowest-index direction.
+
+### Domain
+
+Profiles carry `max_flags` and `max_tools`: routine `8 / 4`, extended `32 / 8`, with
+`cases = 64 / 512` and `max_default_size_range = 32 / 128`. Generated flag multisets have
+length `0..=max_flags` (empty and all-`None` draws are in scope and must answer `None`) over
+tools `0..max_tools`, each flag independently `None` with probability 1/2. Measured Windows
+wall time from this packet's pilot run (archived under `target/evidence/step-3-pilot-*.log`
+with per-run `context.json`): 0.03 s routine libtest wall (64 cases) and 0.26 s extended
+libtest wall (512 cases); the whole registry-backed command including the lane-wide census
+measured 79.6 s routine and 98.5 s extended (see Execution).
+
+### Strategy
+
+The generator draws the flag multiset, up to four shuffle seeds (each seed drives a
+deterministic splitmix64 Fisher-Yates shuffle of the same multiset), and two distinct
+mutation tools (`incumbent = (challenger + delta) % max_tools` with
+`delta in 1..max_tools`, so the pair is distinct by construction and no rejection budget is
+ever consumed). The generator is total: any rejection is an exhausted run, not a filtered
+case. `max_tools >= 2` is asserted up front because the mutation control needs two distinct
+tools.
+
+### Oracle
+
+`oracle` (`crates/slicer-runtime/src/layer_executor/property_tests.rs`): an independent
+`BTreeMap` fold that finds the maximum count first and then takes the smallest tool among
+those reaching it — deliberately not production's single `max_by_key((count, Reverse(tool)))`
+pass — and it never calls `dominant_tool_index`. Per case the body asserts oracle equality,
+membership of the returned tool in the input (`None` only when no flag carries a tool),
+permutation invariance across the drawn shuffle sequence, the tie control (a drawn multiset
+whose maximum count is shared by two or more tools returns the lowest tied index and never
+the highest; a counter asserts at least one tie was exercised so the control cannot pass
+vacuously), and the mutation control (base `[challenger, incumbent, incumbent]` strictly
+elects the incumbent; changing exactly one flag tool gives
+`[challenger, challenger, incumbent]`, which strictly elects the challenger, and the answer
+must follow the new maximum).
+
+### Tolerance
+
+Exact equality on `Option<u64>`. No numeric tolerance applies; tool indices are exact
+integers.
+
+### Shrinking
+
+May simplify: multiset length and elements (`Some` shrinks to `None`), shuffle seeds, and
+the mutation tool pair. Must remain valid: the contract is total over every multiset, so
+every shrink step is checked against the same oracle and controls with no mode filter.
+Shrink limits are profile-bounded (`max_shrink_iters` 64/128, `max_shrink_time_ms = 0`);
+completion is reported `null`/unknown.
+
+### Execution
+
+Both tiers run `in_process` with `timeout_ms = 0`, chacha, zero rejection budgets and a
+total generator. The registry-backed command is
+`cargo xtask test --summary --properties --property H-RUNTIME-TOOL-DOMINANCE --tier routine|extended`;
+`--seed <u64>` replays a retained stream. Under a plain
+`cargo test -p slicer-runtime --features property_testing --lib -- --exact layer_executor::property_tests::proptest_dominant_tool_index_is_permutation_invariant`
+the body fails loudly with `missing_property_context` — the intended plain-run result, not
+a skipped test. Measured Windows runs from this packet's pilot (run tokens archived under
+`target/evidence/step-3-pilot-*-context.json`): routine 64/64 accepted cases, 0 rejected
+test calls, 0.03 s libtest wall, 79.6 s whole-command wall including the lane-wide census;
+extended 512/512 accepted cases, 0 rejected test calls, 0.26 s libtest wall, 98.5 s
+whole-command wall.
+
+### Failure record
+
+`PropertyRun` writes the context/case/failure artifacts under
+`target/property-testing/<run-token>/H-RUNTIME-TOOL-DOMINANCE/` with the tier-bearing
+reproduction command
+(`cargo xtask test --summary --properties --property H-RUNTIME-TOOL-DOMINANCE --tier <routine|extended> --seed <seed>`),
+full context, concrete/debug input, direct reproduction and shrink status. Committed
+regressions are named concrete inputs, never seeds; the deterministic control home is the
+inline `dominant_tool_index_tests` module in `crates/slicer-runtime/src/layer_executor.rs`.
+
+### Acceptance
+
+This charter maps to AC-4 and AC-N2 of packet
+`rust-audit-remediation_02_live-bugs-and-soundness`. The target is actually executed with
+`--exact --nocapture` through the registry lane (never compile-only); the oracle is checked
+every case; the tie and mutation controls run inside the recorded test body on every tier
+run; the inline `dominant_tool_index_tests` controls pin the four concrete multisets; and
+the full `cargo test -p slicer-runtime --lib` suite stays green.
+
 ## Direct-domain charters (packet `proptest-openrscad_02_pbt-domains`)
 
 These five records certify the shared direct-input helpers in
@@ -3171,6 +3372,93 @@ never used as a byte oracle and production smoothing is unmodified.
 Maps to AC-3 and AC-N1. The control must reject a setback equal to the chord, a rounded-up setback
 `3536`, a missing chamfer and an unchanged tiny CW ring, while the real SUT passes the same checker.
 
+## H-MESH-BOUNDARY
+
+Registry record: `id = "H-MESH-BOUNDARY"`, `package = "slicer-core"`, `target_kind = "test"`,
+`target_name = "property_geometry"`, `test_name = "proptest_mesh_boundary_totality"`,
+`production_symbol = "slicer_core::triangle_mesh_slicer::slice_mesh_ex"`,
+`production_path = "crates/slicer-core/src/triangle_mesh_slicer.rs"`,
+`features = ["slicer-core/property_testing"]`, `requires_host_algos = false`,
+`requires_scad = false`, `generator_version = 1`,
+`charter = "docs/testing/properties.md#h-mesh-boundary"`.
+
+### Stable property ID
+
+`H-MESH-BOUNDARY` — totality of `slice_mesh_ex` over arbitrary index tables and plane vectors, and
+the exact accept/reject predicate of `slicer_ir::validate_mesh`, judged by an independent
+three-clause oracle. Registered by packet `rust-audit-remediation_07_mesh-input-hardening` (AC-9).
+
+### Owner
+
+Package `slicer-core`; standalone target `property_geometry`, body
+`property_geometry_common::mesh_boundary::run_property` in
+`crates/slicer-core/tests/property_geometry_common/mesh_boundary.rs`. Production surfaces
+`slicer_core::triangle_mesh_slicer::slice_mesh_ex` and `slicer_ir::validate_mesh`
+(`crates/slicer-ir/src/validation.rs`).
+
+### Contract
+
+`slice_mesh_ex` returns exactly `zs.len()` layers for every drawn `(mesh, zs)` and never panics,
+whatever the index table and plane vector contain. `validate_mesh` returns `Ok` if and only if the
+index table is a triangle multiple, every index is inside the vertex table, and every vertex is
+finite — three clauses, in that order, each with its own `MeshValidationError` variant. A mesh whose
+every vertex is non-finite yields no geometry at any plane.
+
+### Domain
+
+Profiles carry `max_indices = 32`, `max_planes = 6` and `max_coord_mm = 8` in both tiers. Index
+tables are arbitrary `u32` values, deliberately not masked into range, so the out-of-range branch is
+genuinely exercised; plane vectors mix finite, duplicate, descending, signed-zero, `NaN` and
+`±INFINITY` entries; vertex coordinates mix finite and non-finite values.
+
+### Strategy
+
+One generator of `(vertices, indices, zs)` with a weighted `prop_oneof!` over valid tables (every
+clause holds by construction), hostile tables (out-of-range indices, trailing partial triples,
+non-finite vertices) and all-non-finite meshes. Deterministic witnesses pin the exact variants — a
+len-7 table, an index exactly one past the vertex table, a `NaN` at vertex ordinal 2 — plus the
+empty conventions and the all-`NaN` no-geometry case.
+
+### Oracle
+
+Wholly independent of the SUT: the expected `validate_mesh` verdict is the three-clause predicate
+computed directly from the drawn table, and the expected layer count is `zs.len()`. The checker
+asserts the iff in both directions and that an all-non-finite mesh emits no geometry at any plane.
+No production validator or slicer call participates in forming the expectation.
+
+### Tolerance
+
+None — layer counts are exact integers and the verdict is a boolean. Geometry content is not
+compared; totality and the verdict predicate are the contract.
+
+### Shrinking
+
+Index tables, plane vectors and coordinates shrink within their ranges; the deterministic witnesses
+are fixed and cannot be shrunk away. `shrink_completed` is reported `null` (proptest 1.11 cannot
+report whether minimization finished).
+
+### Execution
+
+Both tiers run `in_process`, chacha, `timeout_ms = 0`, zero rejection budgets, features
+`["slicer-core/property_testing"]` only — `requires_host_algos = false` is proven by the lane run,
+whose command carries no host-algos feature. The routine pilot recorded 64 accepted cases, 64
+accepted test calls, 0 rejected test calls, `call_counts_complete = true`, `shrink_completed = null`,
+libtest wall 0.07s (run token `cd47eeb99d0bd2fa4cccc084f3dfba43`), with census
+`property_census: lane=core targets=52 status=0`.
+
+### Failure record
+
+A failing case is written by the harness under the run's artifact directory with the full
+`PNP_PROPERTY_CONTEXT`; the deterministic witnesses name the exact variant each hostile shape must
+produce, so a regression names the broken clause rather than a bare mismatch.
+
+### Acceptance
+
+Maps to AC-9 and pins the AC-1..AC-N3 validator contract at property scale. The deterministic
+witnesses exercise both directions of the iff (accept and each reject variant) on every run, the
+generator's weighted branches exercise valid and hostile tables through `run.check`, and the lane
+census must report no `unregistered_property_test` and no `missing_property_execution`.
+
 ## H-MESH-SLICE
 
 Registry record: `id = "H-MESH-SLICE"`, `package = "slicer-core"`, `target_kind = "test"`,
@@ -3200,8 +3488,12 @@ A box interior cross-section is the rectangle `[x0,x0+w] × [y0,y0+d]`; a prism 
 the XY triangle `(x0,y0), (x0+w,y0), (x0,y0+d)` extruded over `z0..=z0+h`. A plane exactly at the
 bottom is empty (horizontal facets are ignored) and a plane exactly at the top yields the full
 section (upper-edge ownership). Empty `zs` returns an empty layer vector; an empty mesh yields one
-empty layer per plane. Unsorted or duplicate planes, invalid indices and open meshes are outside any
-rejection contract and are never fed.
+empty layer per plane. Duplicate and descending planes and open meshes stay legal, a triangle whose
+indices are not all in range is skipped, and `slice_mesh_ex` stays total, returning exactly
+`zs.len()` layers either way. `sort_slice_planes` is all-or-nothing and rejects any plane list containing a non-finite plane
+with `SlicePlaneError::NonFinitePlane { index, z_mm }` naming the caller's index, and an `Err`
+returns no plane vector at all. It returns finite lists in ascending order with duplicates preserved;
+a descending list is normalized, not rejected.
 
 ### Domain
 
@@ -3348,6 +3640,110 @@ Maps to AC-5 and AC-N1. The control must reject all three named mutants, explici
 identity witnesses must be separate assertions, and the inspected tree contains no non-test
 `AabbTree::new` caller, so this charter claims a library contract rather than pipeline wiring.
 
+## H-MESH-BVH
+
+Registry record: `id = "H-MESH-BVH"`, `package = "slicer-core"`, `target_kind = "test"`,
+`target_name = "property_geometry"`, `test_name = "proptest_bvh_matches_linear_reference"`,
+`production_symbol = "slicer_core::aabb_tree::AabbTree::raycast_all_hits"`,
+`production_path = "crates/slicer-core/src/aabb_tree.rs"`,
+`features = ["slicer-core/property_testing", "slicer-core/host-algos"]`,
+`requires_host_algos = true`, `requires_scad = false`, `generator_version = 1`,
+`charter = "docs/testing/properties.md#h-mesh-bvh"`.
+
+### Stable property ID
+
+`H-MESH-BVH` — the BVH traversal behind `AabbTree` against the retained linear reference:
+`raycast_all_hits`, `raycast_first_hit` and `closest_point` must return exactly the reference
+scan's results on random meshes, with `bounds` and `is_empty` pinned against the generator's own
+skip-set expectation.
+
+### Owner
+
+Package `slicer-core`; standalone target `property_geometry`, body
+`property_geometry_common::mesh_bvh::run_property` in
+`crates/slicer-core/tests/property_geometry_common/mesh_bvh.rs`. Production surfaces
+`slicer_core::aabb_tree::{AabbTree, RayHit, ClosestPointHit}` including the retained `#[doc(hidden)]`
+reference methods `raycast_all_hits_reference` / `closest_point_reference`. Controls:
+`geometry_controls_bvh_query_mutations`.
+
+### Contract
+
+`AabbTree::raycast_all_hits` returns hits sorted by distance then point with consecutive hits within
+`1e-5` deduplicated; `raycast_first_hit` returns the first after sort and dedup; `closest_point`
+returns the `closest_hit_cmp` minimum; `bounds` is the component-wise min/max over surviving
+triangles and `None` for an empty tree; `is_empty` reports no surviving triangles.
+Skip-invalid-triples is unchanged: out-of-range indices, trailing partial triples and non-finite
+vertices are skipped. Non-finite query components return an empty hit vector / `None` on both paths
+(ADR-0079's one deliberate behaviour change). `RayHit::distance` is the parametric `t`; the tree
+never normalizes, so no millimetre claim is made about distances.
+
+### Domain
+
+Profiles carry `max_abs_mm` 40/64, `max_triangles` 12/32 and `max_queries` 8/16 (routine/extended).
+Every generated coordinate lies on a half-millimetre lattice within `±max_abs_mm`, so all values are
+exactly representable in `f32` while reaching past the `32 mm` `f32` precision boundary.
+`max_triangles` is floored at 9 so a generated mesh can force a multi-leaf tree (`LEAF_MAX = 8`).
+
+### Strategy
+
+One case pairs a generated `IndexedTriangleSet` with generated queries. The mesh draws a triangle
+count, a vertex pool on the lattice, and an index stream, then applies at most one drawn fault: an
+out-of-range index, a trailing partial triple, or a non-finite vertex (no fault is the common arm).
+Rays are drawn as `(origin, target)` lattice pairs with `dir = target − origin` — aimed rays that
+frequently hit, plus zero directions when the pair coincides — and probes are lattice points. The
+generator derives the expected surviving count and bounds itself, from the documented skip rules,
+never from the SUT.
+
+### Oracle
+
+The retained linear reference: `AabbTree::raycast_all_hits_reference` and
+`AabbTree::closest_point_reference`, the pre-acceleration scans kept as `#[doc(hidden)]` oracle
+methods (ADR-0079). Both paths evaluate the same per-triangle predicates over the same triangle
+values and order output with total comparators, so the comparison is exact `==`. `bounds` and
+`is_empty` are pinned against the generator's independent skip-set expectation. The checker
+additionally asserts the accelerated hit list satisfies the output contract on its own — ordered by
+`(distance, point)`, no consecutive duplicates under the `1e-5` same-hit rule — so a
+right-multiset-wrong-order traversal is rejected.
+
+### Tolerance
+
+None. The comparison is exact `PartialEq` on `Vec<RayHit>` and `Option<ClosestPointHit>` with no
+envelope, because both paths share the per-triangle predicates and the total ordering.
+Shared-predicate limit, stated rather than discovered: the property proves traversal and pruning
+equivalence, not the per-triangle predicate, which is shared with the reference by design;
+per-triangle coverage stays in `H-MESH-QUERY` and `crates/slicer-core/tests/aabb_tree_tdd.rs`.
+
+### Shrinking
+
+Triangle counts, vertex counts, lattice coordinates, index streams and query counts shrink within
+their ranges; every shrunk value stays admissible by construction (the lattice and the skip rules
+are total). The deterministic witnesses are fixed and cannot be shrunk away.
+
+### Execution
+
+Both tiers run `in_process`, chacha, `timeout_ms = 0`, zero rejection budgets, 64/512 cases. The
+measured pilot is recorded in `docs/testing/proptest-geometry-evidence.md`, and the registry-backed
+routine and extended lanes passed at packet 13 closure and follow-up audit hardening.
+
+### Failure record
+
+Deterministic control home: `geometry_controls_bvh_query_mutations`, which feeds the property's own
+checker five fabricated accelerated results — a dropped hit, an extra hit, a reordered pair, a
+distance perturbed by `1e-3`, and a `closest_point` answer picking the lexicographically larger of
+two equidistant candidates — each rejected with its own message, while the real `AabbTree` passes
+the same checker on the unit-cube fixture. Named witnesses: the empty tree, the unit cube (two
+deduped hits through the centre and a six-way equidistant closest-point tie), an equidistant pair,
+an out-of-range-index mesh, a NaN-vertex mesh, a non-finite query, and a large-coordinate
+(`x` up to `200 mm`) grazing and subnormal-direction mesh witness.
+
+### Acceptance
+
+Maps to AC-3, AC-5 and AC-6 of `rust-audit-remediation_13_aabb-tree-bvh`. The lane must report 64
+accepted cases (routine) with a controller end event `outcome = "passed"` and neither
+`unregistered_property_test` nor `missing_property_execution`; the control must reject all five
+named mutants with distinct messages while the real SUT passes the same checker; the registry
+record and this charter must exist at the pinned id and anchor.
+
 ## H-HELPERS-SPLIT
 
 Registry record: `id = "H-HELPERS-SPLIT"`, `package = "slicer-helpers"`, `target_kind = "test"`,
@@ -3379,6 +3775,8 @@ carrying `(a→b)` joins face B carrying `(b→a)`. Vertex-only contact does not
 traversed in the same direction does not join. Components are seeded in ascending first-face order,
 each component's faces appear in ascending original face index, and every component is emitted,
 including a single-triangle fragment. Every input face appears in exactly one output component.
+A malformed face is not an error: a face whose three indices are not all inside the vertex table is skipped
+rather than indexed, so it neither panics the partition nor silently joins a component.
 
 ### Domain
 
@@ -3435,7 +3833,9 @@ extra/missing face.
 Maps to AC-6 and AC-N1. The oracle asserts the **oriented face partition** only: per-component vertex
 compaction and unreferenced-vertex dropping are production implementation choices, not claimed
 contract, so no vertex-array or `concat(split(m)) == m` identity is asserted. No repair or decimation
-geometry-preservation claim is made, and no malformed-index error contract exists.
+geometry-preservation claim is made. Malformed indices are handled by the skip contract stated in
+Contract above — `split_connected_components` has no error channel and stays total — so no
+malformed-index error contract is claimed either way.
 
 ## H-BOOL-SCAD
 
@@ -5094,6 +5494,123 @@ empty analysis is `None`; a layer with no territory clips to `None`; a distinct
 region id does not match a minted entry. This checks the host clipping seam, not
 planner routing, aggregation ownership or whole-print support, and it is a PnP
 territory rule (DEV-165), not an OrcaSlicer parity claim.
+
+## H-SUPPORT-OVERLAP
+
+Registry record: `id = "H-SUPPORT-OVERLAP"`, `package = "slicer-wasm-host"`,
+`target_kind = "lib"`, `target_name = "slicer_wasm_host"`,
+`test_name = "support_overlap::property_tests::proptest_support_overlap_certificate_matches_clipper"`,
+`production_symbol = "slicer_wasm_host::support_overlap::PreparedOverlap::overlaps"`,
+`production_path = "crates/slicer-wasm-host/src/support_overlap.rs"`,
+`features = ["slicer-wasm-host/property_testing"]`, `requires_host_algos = true`,
+`requires_scad = false`, `generator_version = 1`,
+`charter = "docs/testing/properties.md#h-support-overlap"`.
+
+### Stable property ID
+
+`H-SUPPORT-OVERLAP` — the host support-overlap certificate and its exact Clipper2
+differential, including near-contact and adversarial integer geometry.
+
+### Owner
+
+Package `slicer-wasm-host`; lib target `slicer_wasm_host`; test
+`support_overlap::property_tests::proptest_support_overlap_certificate_matches_clipper`.
+Production surface: `PreparedOverlap::overlaps` and the private `certify_disjoint`
+(`crates/slicer-wasm-host/src/support_overlap.rs`). The property module is crate-internal
+and is declared with stacked `#[cfg(test)]` and
+`#[cfg(feature = "property_testing")]` attributes.
+
+### Contract
+
+For every generated operand pair, in both directions,
+`PreparedOverlap::overlaps` must equal the original `clipper_positive_overlap` result.
+Strictly separated bounding boxes may answer disjoint without Clipper2; otherwise the
+exact certificate may prove disjointness; every other pair must fall back to Clipper2.
+The certificate must never hide positive-area overlap, and any wrong prepared result,
+including a false overlap rejection, is a mismatch. Degenerate rings and coordinates outside
+`MAX_CERTIFIED_COORD` are explicit fallback cases, not assumed preconditions.
+
+### Domain
+
+Raw `i64` workspace units, never millimetres. Routine bounds are `max_rings = 2`,
+`max_vertices_per_ring = 8`, `max_abs_units = 65536`, and
+`max_near_contact_units = 3`; extended bounds are `4`, `16`, `262144`, and `3`.
+Each accepted case deterministically runs the scenario set in both directions: strict
+separation beyond the margin, `Margin` and `Near` arrangements with overlapping bounding
+boxes that force `certify_disjoint` against Clipper2, exact touching, concentric fill, a
+hole-nested certificate, reversed winding, a vertex inside the other fill, slanted and
+concave shapes (non-axis-aligned edges and reflex vertices), a degenerate ring,
+coordinates up to `MAX_CERTIFIED_COORD` exercising the certificate-domain boundary, and
+coordinates beyond the certificate domain. The beyond-domain scenario ignores random X
+translation so every X coordinate is provably outside the certificate domain.
+
+### Strategy
+
+The generated case supplies translation, width, height, near gap, vertex count, ring
+count, winding direction, and slanted/concave shape parameters. `Scenario::ALL` supplies
+the geometric arrangements for every accepted case, so rare boundary, certificate
+(`Margin`/`Near` with overlapping bounding boxes), and fallback paths do not depend on
+random frequency. There are no `prop_assume` rejections; the profile's zero rejection
+budgets are therefore intentional. Every case asserts that all scenario bits were
+executed and that bbox, certificate, and Clipper2 each decided at least one direction.
+
+### Oracle
+
+`clipper_positive_overlap` is the independent oracle: it calls the original
+`slicer_core::polygon_ops::intersection` Clipper2 path and measures positive intersection
+area. It does not call `certify_disjoint` or use the certificate's winding model. The
+subject is `PreparedOverlap::overlaps`; `decision_path` separately records whether the
+bounding box, certificate, or Clipper2 path decided each direction.
+
+### Tolerance
+
+`SUPPORT_OVERLAP_TOLERANCE = 0`: any positive-area intersection is overlap. The
+comparison is exact Boolean equality in both directions. Exactly touching operands have
+zero intersection area and must remain disjoint; no floating-point tolerance is added
+to the property assertion.
+
+### Shrinking
+
+Proptest shrinks the generated case fields under the selected profile's
+`max_shrink_iters` and `max_shrink_time_ms = 0`. Every shrink re-runs the complete
+deterministic fourteen-scenario suite and its per-case coverage guards, so a shrunk failure
+cannot discard the boundary condition that exposed it. Shrink completion is reported
+`null`/unknown by the harness; no minimality claim is made.
+
+### Execution
+
+Both tiers use `in_process`, chacha, `timeout_ms = 0`, and zero local/global/flat-map
+rejection budgets. Measured on Windows on 2026-12-22 with warm builds, seed 37, and a
+subprocess-local context derived from the registered profile: routine `cases = 64`,
+`max_default_size_range = 32`, `max_shrink_iters = 64`, libtest `0.08 s` (Cargo prep
+`0.76 s`); extended `cases = 256`, `max_default_size_range = 256`,
+`max_shrink_iters = 256`, libtest `0.31 s` (Cargo prep `0.82 s`). Routine coverage was
+`bbox=384`, `certificate=128`, `clipper=768`, `overlap=512`, `disjoint=768`,
+`scenarios=0x3ff`; extended coverage was `bbox=1536`, `certificate=512`,
+`clipper=3072`, `overlap=2048`, `disjoint=3072`, `scenarios=0x3ff`. These were direct
+lib-target pilots with retained contexts and logs under `target/packet19-evidence/`.
+The registry-backed `cargo xtask test --summary --properties --property H-SUPPORT-OVERLAP
+--tier routine` and `--tier extended` acceptance runs completed after guest refresh at
+packet 19 closure (routine 64 and extended 256 accepted cases, console `VERDICT: PASS`;
+see `docs/specs/rust-audit-remediation-plan.md` §6, packet 19).
+
+### Failure record
+
+Artifacts are under `target/property-testing/<run-token>/H-SUPPORT-OVERLAP/`; pilot
+contexts, logs, and the expected-failure mutation log are retained under
+`target/packet19-evidence/`. Root-cause regression destination is a named concrete
+`support_overlap::tests` case, never a seed. The mutation control temporarily forced
+`certify_disjoint` to return `true` for every pair, produced the expected
+`Concentric: prepared/Clipper2 mismatch: got false, want true` failure, was reverted,
+and was followed by a green rerun.
+
+### Acceptance
+
+Every accepted case executes all fourteen scenarios in both directions and agrees with
+Clipper2. Bbox, certificate, and Clipper2 paths, positive-overlap and disjoint outcomes,
+and the complete scenario mask are non-vacuous. The property checks the host overlap
+seam only; it makes no planner-feasibility, support-routing, or whole-print support
+claim.
 
 ## H-SUPPORT-ANALYSIS
 
@@ -7304,6 +7821,11 @@ filter_islands_by_samples, extract_support}` and `seed_fill_block`, `dilate_trim
 `extract_support`, so `extract_support` is exercised as a public composition seam only and is never
 presented as a production caller.
 
+Packet 08 (MX-020): `extract_islands`, `extract_support` and `contours_simplified` now return
+`Result<_, InCellOffsetError>` — an out-of-cell offset is reported as a typed error instead of
+asserted. The generated domain is unchanged: every generated `Islands` case is still clamped inside
+the bound by `validate_islands`, so `generator_version` stays `1`.
+
 ### Contract
 
 Two separate contracts are checked and they are not interchangeable:
@@ -7332,7 +7854,9 @@ reported, so each run states how much of its population was exactly modelled rat
 substituting a weaker oracle silently. Separately: a mask/grid length mismatch
 (the source asserts, so it is tested as the specified panic), zero size or stride, a blocked
 source, a blocked destination, an empty mask, neighbouring-block isolation, a tiny or short
-extraction buffer with a valid offset, and an invalid offset with its own assertion guard.
+extraction buffer with a valid offset, and an invalid offset reported as `Err(InCellOffsetError)`
+rather than panicked (packet 08, MX-020; the mask/grid length mismatch above keeps its specified
+panic).
 Extraction uses analytic single-cell and rectangular islands separated by at least one pixel.
 Bounds are `max_abs_units`, `max_pixel_units`, `max_grid_width`, `max_grid_height`, `max_blocks`,
 `max_cells`.
@@ -7388,6 +7912,15 @@ seed `(1,1)` or into a masked destination `(2,1)`; selecting the second of two s
 `SupportGrid::for_test` islands at pixel size 10 with sample `(15,15)` grid units; and retained
 trim material at `(17,15)` when the trim covers `[15,20] x [10,20]` grid units and the sample is the
 untrimmed point `(12,15)`.
+
+Packet-qualified addition — `rust-audit-remediation_08_numeric-and-allocator-hardening` AC-9/AC-N9
+(these AC numbers belong to that packet, not to the AC-1/AC-8/AC-N1 mapping above, which belongs to
+the packet that authored the property): `extract_islands`, `extract_support` and
+`contours_simplified` return `Result<_, InCellOffsetError>`; the legal in-cell boundary
+(`±max_in_cell_offset(10)` at pixel size 10) still returns `Ok` with two islands, while `±(max + 1)`
+each return `Err` carrying `max_offset == max_in_cell_offset(10)`, asserted directly in
+`traditional_planner_controls` (the `catch_unwind` wrapper is dropped) and in
+`agg_rasterizer_tdd::extract_islands_reports_out_of_cell_offset`.
 
 ## M-SUPPORT-TERRITORY
 
@@ -8812,13 +9345,17 @@ Bound keys: `max_base_speed_mm_s`, `max_factor_milli` (factor = milli/1000).
 ### Contract
 
 `resolve_feedrate(role, factor)` always returns `Some`: the role selects a configured base speed (an
-independent 23-slot table covering every `ExtrusionRole`, the `InternalBridgeInfill` percent-versus-absolute
-rule, the `filament_ironing_speed > 0` override and the `Custom("Travel"/"Wipe"/"GapInfill")` names), the
+independent 23-slot table covering every `ExtrusionRole`, the `InternalSolidInfill` arm reading
+`internal_solid_infill_speed` directly — canonical `GCode::_extrude` reads `internal_solid_infill_speed`
+for `erSolidInfill`, and the sparse alias is rejected by the `InternalSolidAlias` control mutation — the
+`InternalBridgeInfill` percent-versus-absolute rule, the `filament_ironing_speed > 0` override and the
+`Custom("Travel"/"Wipe"/"GapInfill")` names), the
 factor is clamped to `[0.05, 5.0]`, and the wire value is
 `round(f64(base) * 60.0 * f64(clamped) * 1000.0) / 1000.0` narrowed to f32. A zero base yields
 `Some(0.0)`, never an error and never a fabricated automatic speed (`resolve_extrusion_feedrate` is the
 automatic path and is covered separately by `H-GCODE-EMIT`). **The clamp is PnP ADR-0052, not OrcaSlicer
-parity**: a delegated read of the canonical checkout found no such clamp in `GCode::_extrude_piece`,
+parity**: a delegated read of the canonical checkout (OrcaSlicerDocumented
+`src/libslic3r/GCode/GCode.cpp`) found no such clamp in `GCode::_extrude`,
 `GCodeWriter::set_speed` or the `GCode/` extrusion path.
 
 ### Domain
@@ -8871,8 +9408,10 @@ Proptest).
 
 Maps to AC-4, AC-N2 and AC-N4. Passes over 64 routine cases with zero rejects; the role table, clamp,
 60x conversion and round-to-millidegree match by bits. `gcode_feedrate_controls` rejects a missing 60x
-conversion, a `[0,1]` clamp, truncation instead of round-to-millidegree, a role-table swap and an
-unjustified exact-roundtrip claim, each by the same checker. The three
+conversion, a `[0,1]` clamp, truncation instead of round-to-millidegree, a role-table swap, an
+unjustified exact-roundtrip claim and the internal-solid sparse alias (`InternalSolidAlias`: aliasing
+`InternalSolidInfill` to `sparse_infill_speed` while the fixture pins `internal_solid_infill_speed` to a
+distinct value), each by the same checker. The three
 `gcode_feedrate_emission_tdd` baselines and the `gcode_emit_format_tdd` formatter baseline pass unchanged.
 
 ## H-GCODE-EMIT
@@ -8918,7 +9457,9 @@ including `GapFill`, `SupportBaseInterface` and `RaftInfill` (the confirmed defe
 0..=`max_layers` layers with 0..=`max_entities_per_layer` entities of 0..=`max_points_per_entity` dyadic
 points; distinct per-layer `entity_id`s; `order_lock = Some(0)` (simplification bypassed); `disable_m73`;
 wipe-tower synthesis off in the positive domain; role base speeds nonzero so `f` follows the explicit
-feedrate path. Includes empty layers, a skipped empty layer between nonempty layers, an entity-less
+feedrate path, with the fixture pinning `internal_solid_infill_speed = 66.0` distinct from
+`sparse_infill_speed = 65.0` so an `InternalSolidInfill` entity discriminates the internal-solid arm
+from the sparse alias. Includes empty layers, a skipped empty layer between nonempty layers, an entity-less
 side-table layer, annotations, singleton/zero-length entities, a `#11`-ordered nonempty
 `RegionKey.variant_chain` as fixture input only, `emit_gcode`/`emit_gcode_owned` parity and the negative
 modes: wipe tower enabled with a tool change and no `WipeTower` entity (`MissingToolchangePurge`), a tool
@@ -9317,6 +9858,97 @@ stale box to be refreshed. The named regressions
 `identity_matrix_placement_updates_build_volume_to_the_world_union` and
 `zero_shift_placement_still_refreshes_build_volume` pass, as does the CLI consumer-path test
 `pnp_cli::scad_placement_refreshes_build_volume_to_world_union`, and the model-io baselines pass.
+
+## H-IO-3MF-LIMITS
+
+Registry record: `id = "H-IO-3MF-LIMITS"`, `package = "slicer-model-io"`, `target_kind = "test"`,
+`target_name = "property_io"`, `test_name = "proptest_three_mf_member_limits"`,
+`production_symbol = "slicer_model_io::load_model_with_options"`,
+`production_path = "crates/slicer-model-io/src/loader.rs"`,
+`features = ["slicer-model-io/property_testing"]`, `requires_host_algos = false`,
+`requires_scad = false`, `generator_version = 1`,
+`charter = "docs/testing/properties.md#h-io-3mf-limits"`.
+
+### Stable property ID
+
+`H-IO-3MF-LIMITS` — the 3MF archive byte caps of `load_model_with_options` over drawn member sizes
+and drawn caps, judged by a pure arithmetic oracle. Registered by packet
+`rust-audit-remediation_07_mesh-input-hardening` (AC-10).
+
+### Owner
+
+Package `slicer-model-io`; standalone target `property_io`, body in-file in
+`crates/slicer-model-io/tests/property_io.rs` (that target has no aggregator module). Production
+surface `slicer_model_io::load_model_with_options` with `ModelLoadLimits` /
+`ModelLoadOptions` (`crates/slicer-model-io/src/limits.rs`).
+
+### Contract
+
+Acceptance is exactly: every member's uncompressed size is at most `max_3mf_member_bytes` and the
+sum of all member sizes is at most `max_3mf_total_bytes`. A member one byte over the cap is always
+rejected with `ModelLoadError::ThreeMfMemberTooLarge`; `0` and `usize::MAX` caps are rejected as
+`InvalidLoadOptions` before format detection and are never drawn.
+
+### Domain
+
+Profiles carry `max_member_bytes = 4096`, `max_members = 3` and `max_cap = 2048` in both tiers.
+Every archive member is the same minimal valid model document padded with a trailing XML comment to
+a drawn uncompressed size; `members[0]` is always `3D/3dmodel.model` and further members are
+unreferenced `3D/Objects/partN.model` files, which `load_3mf` reads through the capped reader (their
+bytes count) but never parses (no `p:path` references them). Every document parses to exactly one
+valid object and the sidecar member is absent, so the only reachable load failure is a cap
+violation; caps are drawn inside `1..=max_cap`.
+
+### Strategy
+
+A weighted `prop_oneof!` over five branches: accept-biased (one small member under caps raised to
+cover it), reject-biased (one cap pinned to a single byte), uniform, member-boundary (members
+snapped to exactly the member cap and one byte over it, total cap at the sum) and total-boundary
+(members snapped under the member cap, total cap snapped to exactly the sum, one under, one over).
+All shaping is deterministic `prop_map` post-processing of independently drawn values — no
+`prop_filter` anywhere, so the zero rejection budgets hold — and the boundary pair (exactly at the
+cap, one byte over) is generator coverage, not a hand-written case.
+
+### Oracle
+
+Pure arithmetic over the drawn case, never consulting the reader: accept iff every member size is at
+most the member cap and the sum of all sizes is at most the total cap. This is exact for the domain
+because `load_3mf` reads members in archive order against a running remaining total that starts at
+the total cap and every size is strictly positive, so all reads succeed iff both clauses hold. The
+reject direction additionally asserts the error is `ThreeMfMemberTooLarge`, the only failure mode
+reachable in this domain.
+
+### Tolerance
+
+None — sizes and caps are exact integers and the verdict is a boolean.
+
+### Shrinking
+
+Raw draws shrink within their ranges and the deterministic branch shaping keeps every shrunk case
+admissible and inside the registry bounds. `shrink_completed` is reported `null`.
+
+### Execution
+
+Both tiers run `in_process`, chacha, `timeout_ms = 0`, zero rejection budgets, features
+`["slicer-model-io/property_testing"]` only — `requires_host_algos = false` is proven by the lane
+run, whose command carries no host-algos feature. The routine pilot recorded 64 accepted cases, 64
+accepted test calls, 0 rejected test calls, `call_counts_complete = true`, `shrink_completed = null`,
+libtest wall 0.47s (run token `362e4fcc45aa7a1b331ac4e5808683a7`), with census
+`property_census: lane=core targets=52 status=0`.
+
+### Failure record
+
+A failing case is written by the harness under the run's artifact directory with the full
+`PNP_PROPERTY_CONTEXT`; the checker's message names the drawn sizes, both caps and the oracle
+verdict, so a regression names the broken clause (member cap, total cap, or a non-cap failure).
+
+### Acceptance
+
+Maps to AC-10. The run asserts at least one accepting and at least one rejecting archive executed
+through the property (run-level `Cell` counters checked after `run.check`), so both directions of
+the iff are exercised, and the lane census must report no `unregistered_property_test` and no
+`missing_property_execution`.
+
 ## H-WIPE-TOWER
 
 Registry record: `id = "H-WIPE-TOWER"`, `package = "wipe-tower"`, `target_kind = "lib"`,
@@ -9324,7 +9956,7 @@ Registry record: `id = "H-WIPE-TOWER"`, `package = "wipe-tower"`, `target_kind =
 `production_symbol = "wipe_tower::WipeTower::generate_purge_paths"`,
 `production_path = "modules/core-modules/wipe-tower/src/lib.rs"`,
 `features = ["wipe-tower/property_testing"]`, `requires_host_algos = false`, `requires_scad = false`,
-`generator_version = 1`, `charter = "docs/testing/properties.md#h-wipe-tower"`.
+`generator_version = 2`, `charter = "docs/testing/properties.md#h-wipe-tower"`.
 
 ### Stable property ID
 
@@ -9340,55 +9972,87 @@ from `src/lib.rs` under stacked `#[cfg(test)]` / `#[cfg(feature = "property_test
 
 ### Contract
 
-For one tool change, `generate_purge_paths(z, layer_height, layer_index, tc)` returns, in order: one
-zero-flow travel pair at `(tower_x, tower_y)`; a sequence of rectilinear scan pairs at
-`y = tower_y + line_width/2 + k*line_width` while `y < y_max`, alternating `x_min -> x_max` and
-`x_max -> x_min`, each with two points, flow `1.0` and width `line_width`; and one prime pair from
-`(tower_x, tower_y)` (flow `0.0`) to `(tower_x + min(purge_volume/(line_width*layer_height), tower_width),
-tower_y)` (flow `1.0`). Every pair carries role `WipeTower`, region `__wipe_tower__`, `region_id = 0`, an
+For one tool change, `generate_purge_paths(z, layer_height, layer_index, tc, purge_volume)` returns, in
+order: one zero-flow travel pair at `(tower_x, tower_y)`; then exactly `rows` rectilinear scan pairs at
+`y = tower_y + line_width/2 + k*line_width` for `k = 0..rows-1`, alternating `x_min -> x_max` and
+`x_max -> x_min`, each with two points, flow `1.0` and width `line_width`. There is no prime entity and
+no second extrusion source (packet `rust-audit-remediation_04_wipe-tower-purge-parity`, step 2).
+
+The volume quotient is a row count, not a millimetre extent: `cross_section = line_width *
+layer_height * tower_width` is the mm³ one full-width row carries, `row_count = purge_volume /
+cross_section` is dimensionless, `rows = trunc(row_count) + 1` (canonical `WipeTower2::get_wipe_depth`,
+`WipeTower2.cpp`: `int(...) + 1` rows, one more than `ceil` on an exact quotient), and the emitted depth
+is `depth = rows * line_width` — the **row pitch** (`line_width`) times the row count, with `y_max =
+tower_y + depth`. One tool change therefore lays down `rows * cross_section` mm³ exactly once.
+
+Every pair carries role `WipeTower`, region `__wipe_tower__`, `region_id = 0`, an
 empty chain, the argument layer index, `speed_factor = 1.0`, `tool_index = None` and `order_lock = None`.
 `cross_section = line_width * layer_height * tower_width <= 0` yields an empty vector; a zero purge volume
-with a positive cross-section yields the zero-length travel and prime pair and no scan rows. **Bed
+with a positive cross-section yields `rows = 1`: the travel pair plus exactly one full-width floor row at
+`y = tower_y + line_width/2`. **Bed
 containment is not part of this seam** (packet `## Deviations` item 2): the production `bed_shape` check
 lives in `WipeTower::run_finalization`; the property uses a convex bed only as an independent scene witness.
-Canonical `WipeTower::tool_change`/`toolchange_Wipe`/`finish_layer` has no direct equivalent; this is a PnP
-rectilinear generator, not a canonical-parity claim.
+Canonical `WipeTower2::get_wipe_depth` (`WipeTower2.cpp`) supplies the `int(...) + 1` row rounding this
+contract mirrors; canonical `WipeTower::tool_change`/`toolchange_Wipe`/`finish_layer` has no direct
+equivalent otherwise — this is a PnP rectilinear generator, not a canonical-parity claim.
 
 ### Domain
 
 `line_width` a power of two in `[1/8, 2]` mm, `tower_width` a 1/16 mm multiple, `tower_x`/`tower_y`/`z` on
 the 1/16 mm grid inside `max_abs_mm`, `layer_height` a 1/16 mm multiple (with 0.2 mm, the module default and
-off-grid, as a labelled classified control), `purge_volume` in `[0, max_purge_volume_mm3]`, a bounded
+off-grid, as a labelled inexact-cross-section control witness), `purge_volume` in `[0, max_purge_volume_mm3]`, a bounded
 `global_layer_index`, and a `ToolChange` fixture. Zero `line_width`/`tower_width`/`purge_volume`/
-`layer_height` are separate labelled zero modes. `no_shrink` pins the zero/positive, row-count class and
-bed-shape modes; sizes shrink.
+`layer_height` are separate labelled zero modes. `no_shrink` pins the zero/positive, volume-mode, row-edge
+and bed-shape modes; sizes shrink.
+
+Retired at `generator_version = 2` (packet `rust-audit-remediation_04_wipe-tower-purge-parity`): the
+strict-`<` row-boundary class — with `depth = rows * line_width` the last row always sits `line_width/2`
+below `y_max`, so no input can land a row exactly on `y_max` and no regression input exists to name the
+mode (ADR-0064 retire-if-unjustified). In its place the **integer-quotient class** — `row_count` exactly
+integral, so `rows = row_count + 1`, one more than `ceil` — is a labelled population; it is exactly the
+set of witnesses whose emitted volume lands on the closed upper bound of the volume clause below.
 
 ### Strategy
 
-Construction-first cases with a row-count ladder (zero, one, many, near-boundary), a `n_upper =
-ceil(purge_depth/line_width) + 1` exhaustion guard checked before the model iterates, and strict
-`y += line_width` progress. Non-vacuity counters cover positive cross-sections, empty cross-sections, each
-zero mode, row counts, exact/classified row counts, both bed shapes and the volume ceiling.
+Construction-first cases with a deterministic row-count ladder in `wipe_tower_controls` (floor row, one
+row, exact-integer quotients, deep stacks), an `n_upper = trunc(row_count) + 2` exhaustion guard checked
+before the model iterates, and strict `y += line_width` progress. The volume construction caps `units` so
+`row_count = units * line_width/2` stays below `max_scan_lines - 1` (one unit of margin absorbs the
+arbitrary fractional mode, whose fraction can be exactly 1, plus f32 rounding slop). Non-vacuity counters
+cover positive cross-sections, empty cross-sections, each zero mode, one-row and deep row stacks, both bed
+shapes and the volume ceiling; the integer-quotient population is reported and pinned deterministically by
+the ladder rather than by a random-population assert.
 
 ### Oracle
 
-An independent rational/geometric model: the travel/scan/prime sequence and alternating x-order from the
-documented formulas; the scan-row count from an f64 rational quotient (exact `ceil` only when the f32
-additions are exact, otherwise a classified within-one observation, never claimed exact); tower-rectangle
-containment within a derived envelope; positive scan-segment lengths; capped prime length; exact region keys;
-and independent half-plane containment against a convex rectangle or right triangle. The generator is never
+An independent model that mirrors the generator's f32 operation order (each `+`, `*` and `/` computed in
+`f64` and narrowed once, which equals the f32 operation): the travel/scan sequence and alternating x-order
+from the documented formulas; the scan-row count from the closed form `trunc(row_count) + 1`, self-checked
+against the model's own bounded walk — the two always agree on this domain (the walk margin is
+`line_width/2`, far above the f32 ulp), so the observed count must equal the closed form exactly;
+tower-rectangle containment within a derived envelope; positive scan-segment lengths; exact region keys;
+independent half-plane containment against a convex rectangle or right triangle; and the **emitted-volume
+clause**: the summed `Σ segments len * mean(width) * layer_height * flow_factor` must lie in the closed
+window `[purge_volume - tol, purge_volume + cross_section + tol]` — the volume that `rows =
+floor(purge_volume / cross_section) + 1` rows carry. The generator is never
 called to derive an expected value.
 
 ### Tolerance
 
-Exact counts/keys/roles/flows on the exact sub-domain; a derived f32 envelope for rectangle containment; a
-classified `+-1` count on non-exact/boundary witnesses (never presented as exact); no optimality or
-tessellation claim.
+Exact counts/keys/roles/flows on the whole generated domain (no ±1 class exists any more); a derived f32
+envelope for rectangle containment; `tol = 1e-3` mm³ on the emitted-volume window. The window is closed at
+both ends on purpose: the upper end is reached exactly by exact-integer quotients (`8.0 / 0.5 = 16.0` → 17
+rows → `emitted = 8.5 = 8.0 + 0.5`) and by every zero-volume witness (`purge_volume = 0` → `rows = 1` →
+`emitted = cross_section = 0 + cross_section`), so a strict `<` on it rejects correct output; the lower end
+is approached but never reached (`floor(q) + 1` rows always exceed `q` rows) and carries `tol` only because
+the oracle sums up to `max_scan_lines` f32 products. The clause is skipped only when `cross_section <= 0`
+(the zero-dimension scale modes emit nothing); `ScaleMode::ZeroVolume` keeps a positive cross-section and is
+not skipped. No optimality or tessellation claim.
 
 ### Shrinking
 
-Scan rows/volume/dimensions simplify; the zero/positive mode, the row-count class and the convex-bed mode
-survive via `no_shrink`. A real shrink/complicate probe re-validates.
+Scan rows/volume/dimensions simplify; the zero/positive mode, the volume mode, the row-edge mode and the
+convex-bed mode survive via `no_shrink`. A real shrink/complicate probe re-validates.
 
 ### Execution
 
@@ -9409,11 +10073,18 @@ file header and the evidence doc.
 
 ### Acceptance
 
-Maps to AC-11, AC-N3 and AC-N4. Passes over 64 routine and 256 extended cases with zero rejects and **no
-confirmed SUT defect**. `wipe_tower_controls` rejects a scan row outside the rectangle, an off-by-one row
-count, an over-wide prime segment, a false positive-length claim and a concave-bed containment assertion --
-each by the same checker. The concave-bed control is explicitly a test-oracle demonstration, not a
-production-rejection claim. The `wipe_tower_tdd` and `bed_bounds_tdd` baselines pass unchanged.
+Maps to AC-5 of packet `rust-audit-remediation_04_wipe-tower-purge-parity`. Passes over 64 routine and 256
+extended cases with `generator_version = 2`, zero rejects and `accepted_cases` equal to `cases`. The
+emitted-volume clause is a closed window (see Tolerance): a strict `<` upper end is rejected by the
+honest exact-quotient witness and by every zero-volume witness, and a model that predicts the pre-fix
+extent (rows derived as `purge_volume / cross_section` millimetres rather than rows) reports its volume
+outside `[purge_volume - tol, purge_volume + cross_section + tol]`. `wipe_tower_controls` rejects a scan
+row outside the rectangle, an off-by-one row count, a half-open volume window on both the exact-quotient
+witness and the zero-volume floor-row witness, an integer-quotient row count claimed without the
+canonical +1 extra row, and a concave-bed containment assertion -- each by the same checker. The
+concave-bed control is explicitly a test-oracle demonstration, not a
+production-rejection claim. The `wipe_tower_tdd`, `bed_bounds_tdd` and `finalization_live_tdd` baselines
+pass.
 ## H-SKIRT-BRIM
 
 Registry record: `id = "H-SKIRT-BRIM"`, `package = "skirt-brim"`, `target_kind = "lib"`,
@@ -9550,3 +10221,285 @@ enclosure, a dropped brim loop and a fabricated rectangle-shape equality, and
 routine `decimation_classified=0`; `max_clearance_dev=0`, `max_bbox_excess=0`, `enclosed_loops` 52-57
 routine / 207-238 extended. The two `skirt_brim_tdd` baselines pass unchanged. No production code changed
 for this family.
+
+## H-TRANSFORM
+
+Registry record: `id = "H-TRANSFORM"`, `package = "slicer-ir"`, `target_kind = "test"`,
+`target_name = "property_ir"`, `test_name = "proptest_transform_identity_equivalence"`,
+`production_symbol = "slicer_ir::Transform3d::effective_matrix"`,
+`production_path = "crates/slicer-ir/src/slice_ir.rs"`,
+`features = ["slicer-ir/property_testing"]`, `requires_host_algos = false`,
+`requires_scad = false`, `generator_version = 1`,
+`charter = "docs/testing/properties.md#h-transform"`.
+
+### Stable property ID
+
+`H-TRANSFORM` — the shared transform reader classifies the three matrix shapes.
+
+### Owner
+
+Package `slicer-ir`; test target `property_ir` with required-features `["property_testing"]`
+(enabled by the record's `features = ["slicer-ir/property_testing"]`); test
+`proptest_transform_identity_equivalence` in `crates/slicer-ir/tests/property_ir.rs`.
+Production surface: `Transform3d::{IDENTITY, is_all_zero_matrix, is_identity_matrix,
+effective_matrix}` (`crates/slicer-ir/src/slice_ir.rs`).
+
+### Contract
+
+`effective_matrix()` returns `IDENTITY.matrix` for the legacy all-zero matrix and the matrix
+unchanged otherwise; `is_identity_matrix` is true for the all-zero matrix or exactly
+`IDENTITY.matrix`; `is_all_zero_matrix` implies `is_identity_matrix`. The property pins the
+cross-function equality `is_identity_matrix(m) == (effective_matrix(m) == IDENTITY.matrix)`
+for every generated matrix — a cross-function comparison against the IDENTITY constant, not a
+self-comparison. It claims nothing about `-0.0` bit patterns beyond the documented predicate
+semantics (signed zeros compare equal, which is why the readers keep early returns rather
+than routing points through a multiply); no compose or multiply behaviour is exercised here.
+
+### Domain
+
+- Matrices: `[f64; 16]` in three structural arms — all-zero (every element a signed zero),
+  identity (diagonal `1.0` built from a signed-zero payload, off-diagonal signed zeros), and
+  arbitrary (finite elements bounded by `max_matrix_magnitude`, fixed up in a total `prop_map`
+  so the arm never degenerates to all-zero).
+- No `prop_assume!` or `prop_filter`: rejection budgets are zero, so every generator is total.
+
+### Strategy
+
+A `mode_locked` three-arm tagged enum, so shrinking cannot move a case between shapes; element
+strategies are the shared `finite_f64` domain (signed-zero range for the first two arms,
+`±max_matrix_magnitude` for the arbitrary arm). Mandatory witnesses on every execution: the
+all-zero matrix, `Transform3d::IDENTITY.matrix`, and a translation matrix (`m[12] = 5.0`,
+`m[15] = 1.0`) each classified through all three readers.
+
+### Oracle
+
+The cross-function equality above plus the per-arm assertions (all-zero decodes to
+`IDENTITY.matrix`; IDENTITY is effective unchanged; any other matrix is effective unchanged).
+Exact array equality throughout; no numeric tolerance exists on this surface.
+
+### Execution
+
+Both tiers, `in_process`, `timeout_ms = 0`, chacha, `cases = 64 / 1024`,
+`max_default_size_range = 32 / 256`, `max_shrink_iters = 64 / 256`, zero rejection budgets.
+Bound `max_matrix_magnitude = 1000 → 1000000`. Measured on Windows through the
+registry-backed command; see §Measured profiles.
+
+### Acceptance
+
+Maps to AC-2's reader classification, randomized at the owner: every generated matrix
+classifies consistently across `is_all_zero_matrix`, `is_identity_matrix`, and
+`effective_matrix`, and the three shapes each appear every run through the structural arms.
+
+## H-REGION-IDS
+
+Registry record: `id = "H-REGION-IDS"`, `package = "slicer-ir"`, `target_kind = "test"`,
+`target_name = "property_ir"`, `test_name = "proptest_region_id_namespace_round_trip"`,
+`production_symbol = "slicer_ir::region_id::paint_variant_region_id"`,
+`production_path = "crates/slicer-ir/src/region_id.rs"`,
+`features = ["slicer-ir/property_testing"]`, `requires_host_algos = false`,
+`requires_scad = false`, `generator_version = 1`,
+`charter = "docs/testing/properties.md#h-region-ids"`.
+
+### Stable property ID
+
+`H-REGION-IDS` — encode/decode round-trips at the region-id namespace owner.
+
+### Owner
+
+Package `slicer-ir`; test target `property_ir` with required-features `["property_testing"]`
+(enabled by the record's `features = ["slicer-ir/property_testing"]`); test
+`proptest_region_id_namespace_round_trip` in `crates/slicer-ir/tests/property_ir.rs`.
+Production surface: `region_id::{try_paint_variant_region_id, paint_variant_base_region_id,
+map_space_region_id, modifier_sub_region_id, modifier_base_region_id}`
+(`crates/slicer-ir/src/region_id.rs`).
+
+### Contract
+
+For a base within `property_oracles::representable_parent_limit()` and a non-empty variant
+chain, `try_paint_variant_region_id` mints an unmarked id (high bit clear, never
+`MODIFIER_FOOTPRINT_REGION_ID`), `paint_variant_base_region_id` recovers `Some(base)`, and
+`map_space_region_id` returns `base`; the empty chain returns the base unchanged through both
+paths; and `modifier_base_region_id(modifier_sub_region_id(base, object, footprint))` is
+`Some(base)` for the same bounded base. No injectivity claim beyond the round-trip: distinct
+chains can share a paint id inside the bounded stride (documented on the encoder), and
+`paint_variant_base_region_id` cannot tell an unmarked base id from a paint-variant id — the
+caller's `variant_chain` decides, which is why the empty chain is a separate arm.
+
+### Domain
+
+- Bases: `0..=representable_parent_limit()` — the modifier-namespace representable limit,
+  which also keeps every paint encode below `2^63` (witnessed at the boundary every run).
+- Chains: `1..=max_chain_len` entries of (`[a-z]{1,4}` semantic, shared `paint_value_cases()`
+  value); the empty chain is a separate structural arm.
+- Modifier inputs: object id `[a-z]{1,8}` and integer-grid footprints with at most
+  `max_footprint_points` total points (shared `footprint_cases`).
+
+### Strategy
+
+A `mode_locked` three-arm tagged enum (painted / empty-chain / modifier), so shrinking cannot
+move a case between arms; mandatory witnesses on every execution: the representable parent
+limit mints through both encoders and round-trips, and the empty chain returns `7` unchanged
+through both paths.
+
+### Oracle
+
+The round-trip pair itself, named as an encode/decode pair in a comment per
+`docs/22_test_quality.md` R7's legitimate form: `try_paint_variant_region_id` encodes,
+`paint_variant_base_region_id` and `map_space_region_id` decode;
+`modifier_sub_region_id`/`modifier_base_region_id` likewise. Exact integer equality
+throughout; no numeric tolerance exists on this surface.
+
+### Execution
+
+Both tiers, `in_process`, `timeout_ms = 0`, chacha, `cases = 64 / 1024`,
+`max_default_size_range = 32 / 256`, `max_shrink_iters = 64 / 256`, zero rejection budgets.
+Bounds `max_chain_len = 4 → 16`, `max_footprint_points = 8 → 32`. Measured on Windows through
+the registry-backed command; see §Measured profiles.
+
+### Acceptance
+
+Maps to AC-10's owner round-trips, randomized: every generated case round-trips exactly
+(paint encode → both decodes; modifier mint → base decode; empty chain → unchanged), and the
+representable-limit boundary is witnessed from the minting side every run.
+
+## H-SIMPLIFY-PARITY
+
+Registry record: `id = "H-SIMPLIFY-PARITY"`, `package = "slicer-wasm-host"`,
+`target_kind = "test"`, `target_name = "property_host_services"`,
+`test_name = "proptest_simplify_polygon_parity"`,
+`production_symbol = "slicer_core::polygon_ops::simplify_polygon_mm"`,
+`production_path = "crates/slicer-core/src/polygon_ops.rs"`,
+`features = ["slicer-wasm-host/property_testing"]`, `requires_host_algos = true`,
+`requires_scad = false`, `generator_version = 1`,
+`charter = "docs/testing/properties.md#h-simplify-parity"`.
+
+### Stable property ID
+
+`H-SIMPLIFY-PARITY` — the simplify-polygon branch rule and the two-form
+(native SDK arm vs host WIT impl) agreement, randomized. Packet
+`rust-audit-remediation_12_simplify-tolerance`, census row INC-06.
+
+### Owner
+
+Package `slicer-wasm-host`; target `property_host_services`; test
+`proptest_simplify_polygon_parity`. Production surface:
+`slicer_core::polygon_ops::simplify_polygon_mm`
+(`crates/slicer-core/src/polygon_ops.rs`), reached through
+`slicer_sdk::host::simplify_polygon` and
+`slicer_sdk::host_batch::simplify_polygon_batch` on the native side and
+`hs::Host::simplify_polygon` / `hs::Host::simplify_polygon_batch` (driven
+through a real `HostExecutionContext`) on the host WIT side. Model:
+`crates/slicer-wasm-host/tests/property_host_services_common/parity.rs`.
+Controls: `simplify_polygon_parity_controls_reject_wrong_branches` (same
+target, AC-N4).
+
+### Contract
+
+`tolerance_mm > 0.0` runs ring Douglas-Peucker: every input vertex lands
+within `tolerance_mm + 1` unit of the output ring, and the output is a
+subsequence of the input starting at the input's first vertex. Any other
+tolerance — zero, negative, `-0.0`, `NaN`, `-infinity` — is the exact
+collinear drop: repeat-until-stable removal of every vertex exactly
+collinear with its two current ring neighbours. Per case the native SDK arm
+and the host WIT impl return byte-equal results from both the singular and
+the batch forms, and every batch result equals the singular result for its
+own item, positionally, on both forms.
+
+### Domain
+
+`max_vertices = 32`, `max_abs_units = 200000`, `max_batch_items = 8` (both
+tiers). Rings of up to 32 vertices on the ±200000-unit lattice, walked as
+random points, exact straight continuations, duplicates and reversal spikes;
+1–8 batch items, each with its own ring and its own tolerance drawn from a
+menu covering `0.0`, `-0.0`, `-1.0`, `NaN`, `-infinity`, `0.00005`, `0.0002`,
+`0.001`, `0.01`, `0.05`, `0.2`, `1.0`, `1.0e30` and `+infinity` mm.
+
+### Strategy
+
+A total generator, so the zero rejection budgets are honest (no
+`prop_assume`, no filter): each ring is a walk of up to `max_vertices`
+steps — random point, straight continuation (`2b − a`), duplicate, or
+reversal spike (`2a − b`) — where a derived point that would leave the
+declared coordinate bound falls back to the random point, keeping the bound
+honest. Deterministic witnesses run before the generated cases: the AC-1
+bump ring at 0.05/0.0/0.001 mm, the collinear ring at 0.0/−1.0/NaN, the
+900-unit bump at 0.0/0.2, the sub-unit ring at 0.00005/0.0002, the reversal
+spike at 0.05/0.0, the projection-beyond-endpoint ring at 0.01, a
+collapsing triangle, degenerate rings (empty, 1, 2, identical points),
+extreme tolerances (−inf, MIN_POSITIVE, 1e30, +inf, MAX) and the
+plate-extreme i64 ring.
+
+### Oracle
+
+`property_host_services_common::parity`, written from the definitions: an
+independent collinear filter (i128 cross product with each coordinate cast
+before subtracting, simultaneous repeat-until-stable marking) for the
+non-positive branch; a clamped point-to-segment distance for the
+`tolerance_mm + 1` unit bound over the closed output ring; an
+index-subsequence walk for order and start-vertex preservation. No oracle
+runs a reference Douglas-Peucker. The cross-form checks compare the native
+SDK arm against the host WIT impl on plain coordinate lists, so the WIT
+types a guest receives are what gets compared.
+
+### Tolerance
+
+Exact vertex-list equality across the two forms and against the collinear
+model. The positive branch allows `tolerance_mm + 1` unit of slack over the
+exact Douglas-Peucker bound to cover f64 square-root rounding; coordinates
+are cast to f64 before subtracting, so at the declared lattice scale the
+rounding is orders of magnitude below one unit. The bound holds because
+every dropped vertex was within epsilon of its range chord and that chord
+is a final ring segment (its endpoints are kept with no kept index between
+them; the range ending at the duplicated closing vertex becomes the ring's
+closing segment after the pop), and the degenerate-chord fallback drops only
+when every point is within epsilon of the kept endpoint, which is on the
+ring.
+
+### Shrinking
+
+Proptest shrinks the item list, the ring walk and the tolerance menu index;
+the witnesses are deterministic. Shrink completion is reported `null`
+(Proptest 1.11 cannot report whether minimization finished).
+
+### Execution
+
+Both tiers, `in_process`, chacha, `timeout_ms = 0`, zero rejection budgets,
+`cases = 64 / 1024`, `max_default_size_range = 32 / 256`,
+`max_shrink_iters = 64 / 256`, bounds `max_vertices = 32`,
+`max_abs_units = 200000`, `max_batch_items = 8`. Measured on Windows on
+2026-12-18 (rustc 1.96.0, dev profile, warm binaries) through the
+registry-backed command `cargo xtask test --properties --property
+H-SIMPLIFY-PARITY --tier <tier> --seed 37`, each tier run twice against the
+committed record: routine libtest wall 0.05–0.07 s across the two runs
+(64/64 accepted, 0 rejected in each), extended libtest wall 0.67–0.74 s
+(1024/1024 accepted, 0 rejected in each). Every run reported `call_counts_complete = true`,
+`rejected_test_calls = 0` and `shrink_completed = null`; the lane-wide census
+reported `targets=53 status=0` with this target
+`discovered={"proptest_simplify_polygon_parity"}`
+`registered=["proptest_simplify_polygon_parity"]`.
+
+### Failure record
+
+Artifacts under `target/property-testing/<run-token>/H-SIMPLIFY-PARITY/`.
+Root-cause regression destination: the `slicer-core` `polygon_ops::tests`
+literals (AC-1…AC-4, AC-N1…AC-N3) or the cross-crate pins
+`sdk_native_simplify_polygon_matches_wasm_host_collinear_drop` /
+`sdk_native_simplify_polygon_matches_wasm_host_rdp`, never a seed.
+
+### Acceptance
+
+Maps to AC-13 and AC-N4 of packet
+`rust-audit-remediation_12_simplify-tolerance`: per case the two forms agree
+byte-for-byte on singular and batch results, batch equals singular
+positionally, the non-positive branch is exactly the collinear drop, and the
+positive branch keeps every input vertex within tolerance + 1 unit on a
+subsequence starting at the input's first vertex. The control
+`simplify_polygon_parity_controls_reject_wrong_branches` proves the oracle
+rejects three deliberate mutants — collinear drop applied at a positive
+tolerance, DP with the unclamped infinite-line distance, and a batch
+returned in reverse order — each caught by a different independent rule
+(the distance bound twice, the positional check once), so the green is not
+vacuous; the same control table must also pass with the real
+implementations on both sides. This checks the simplify seam only — not
+`ir_simplify_polygon`, planner routing, or G-code output, which this packet
+expects to move nothing.

@@ -1,8 +1,8 @@
 // T3 Code workflow: read-only adversarial spec-review for Pinch 'n Print.
 //
 // Pipeline:
-//   1. recon-verify       -> DeepSeek V4.1 Flash (auto-spread across Ollama Cloud & Mistral Vibe)
-//   2. adversarial-review -> Claude Agent (claude-opus-5-5, effort=high)
+//   1. recon-verify       -> Mistral 5 Flash Max
+//   2. adversarial-review -> Gemini 4 Neon Medium (thought_level=medium)
 //
 // Start manually from the T3 Workflows UI (Command Palette -> "Open workflows")
 // with payload e.g.:
@@ -16,13 +16,11 @@ import { DEFAULT_PROJECT, resolveRoles } from "./roles.ts";
 const { workflow, agent, title } = T3;
 
 const Scope = Schema.Literals(["packet", "code", "session"]);
-const DeepSeekProvider = Schema.Literals(["auto", "ollama-cloud", "mistral"]);
 
 const Payload = Schema.Struct({
   target: Schema.String,
   scope: Schema.optional(Scope),
   project: Schema.optional(Schema.String),
-  deepseekProvider: Schema.optional(DeepSeekProvider),
 });
 
 const ReconReport = Schema.Struct({
@@ -70,17 +68,14 @@ const ReviewVerdict = Schema.Struct({
 workflow(
   "pinch-spec-review",
   {
-    version: 1,
+    version: 2,
     payload: Payload,
     returns: ReviewVerdict,
   },
   Effect.fn(function* (input) {
     const project = input.project ?? DEFAULT_PROJECT;
     const scopeHint = input.scope ?? "auto-detect from target";
-    const roles = resolveRoles(
-      `pinch-spec-review:${input.target}:${scopeHint}`,
-      input.deepseekProvider ?? "auto",
-    );
+    const roles = resolveRoles();
 
     yield* title(`spec-review: ${input.target}`);
 

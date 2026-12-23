@@ -10,7 +10,7 @@
 // -----------------------------------------------------------------------------
 //! Deterministic resolution of typed configuration scope deltas.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use slicer_ir::slice_ir::cli_bool_spelling;
@@ -281,6 +281,14 @@ fn apply_delta(
     let admission = registry.admission_set(scope);
     for (key, _) in delta.iter() {
         let key = canonical_config_key(key);
+        // Host-injected canonical lightning widths are global transport
+        // extensions, not authored module reads. The runtime computes them
+        // before resolution and overwrites any global spelling with the raw
+        // derivation. Every narrower scope remains denied by the wildcard's
+        // admission set, so a region cannot override the object-canonical W.
+        if matches!(scope, ConfigScope::Global) && key.starts_with("canonical_lightning_width:") {
+            continue;
+        }
         if !admission.contains(key) {
             return Err(ResolutionError::ScopeDenied {
                 key: key.to_owned(),
@@ -426,6 +434,377 @@ fn parse_registry_default(entry: &RegistryEntry, default: &str) -> Result<Config
         })),
         _ => Err(()),
     }
+}
+
+/// Failure deriving one object's canonical lightning width from raw inputs.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CanonicalLightningWidthError {
+    /// The registry cannot supply a required raw source or its default.
+    MissingSource {
+        /// Object whose width derivation failed.
+        object_id: String,
+        /// Required configuration key.
+        key: String,
+    },
+    /// An authored or defaulted value has the wrong shape or numeric domain.
+    InvalidInput {
+        /// Object whose width derivation failed.
+        object_id: String,
+        /// Configuration key carrying the invalid value.
+        key: String,
+        /// Raw scope that supplied the value.
+        scope: String,
+        /// Typed reason the value cannot be used.
+        detail: String,
+    },
+}
+
+impl fmt::Display for CanonicalLightningWidthError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingSource { object_id, key } => write!(
+                formatter,
+                "object {object_id:?} has no raw {key} value or registry default"
+            ),
+            Self::InvalidInput {
+                object_id,
+                key,
+                scope,
+                detail,
+            } => write!(
+                formatter,
+                "object {object_id:?} raw {key} at {scope} scope is invalid: {detail}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CanonicalLightningWidthError {}
+
+fn canonical_width_invalid(
+    object_id: &str,
+    key: &str,
+    scope: &str,
+    detail: impl Into<String>,
+) -> CanonicalLightningWidthError {
+    CanonicalLightningWidthError::InvalidInput {
+        object_id: object_id.to_owned(),
+        key: key.to_owned(),
+        scope: scope.to_owned(),
+        detail: detail.into(),
+    }
+}
+
+fn canonical_width_default(
+    registry: &ConfigSchemaRegistry,
+    object_id: &str,
+    key: &str,
+) -> Result<ConfigValue, CanonicalLightningWidthError> {
+    let entry = registry
+        .entry(key)
+        .ok_or_else(|| CanonicalLightningWidthError::MissingSource {
+            object_id: object_id.to_owned(),
+            key: key.to_owned(),
+        })?;
+    let default =
+        entry
+            .default
+            .as_deref()
+            .ok_or_else(|| CanonicalLightningWidthError::MissingSource {
+                object_id: object_id.to_owned(),
+                key: key.to_owned(),
+            })?;
+    parse_registry_default(entry, default).map_err(|()| {
+        canonical_width_invalid(
+            object_id,
+            key,
+            "registry default",
+            format!("unrenderable default {default:?}"),
+        )
+    })
+}
+
+/// Read one raw object-level source with `Global < Object` precedence. This
+/// deliberately runs before automatic expansion so zero and percent sentinels
+/// remain available to the canonical lightning formula.
+fn canonical_width_owned_source(
+    registry: &ConfigSchemaRegistry,
+    scoped: &ScopedConfig,
+    object_id: &str,
+    key: &str,
+) -> Result<(ConfigValue, String), CanonicalLightningWidthError> {
+    let global = scoped
+        .global()
+        .and_then(|delta| delta.values.get(key))
+        .map(|value| (value, "global"));
+    let object = scoped
+        .delta(&ConfigScope::Object(object_id.to_owned()))
+        .and_then(|delta| delta.values.get(key))
+        .map(|value| (value, "object"));
+    if let Some((value, scope)) = object.or(global) {
+        return Ok((value.clone(), scope.to_owned()));
+    }
+    Ok((
+        canonical_width_default(registry, object_id, key)?,
+        "registry default".to_owned(),
+    ))
+}
+
+fn canonical_nozzle_number(
+    object_id: &str,
+    value: &ConfigValue,
+    scope: &str,
+) -> Result<f64, CanonicalLightningWidthError> {
+    let number = match value {
+        ConfigValue::Float(value) => *value,
+        ConfigValue::Int(value) => *value as f64,
+        ConfigValue::FloatOrPercent {
+            value,
+            is_percent: false,
+        } => *value,
+        ConfigValue::String(text) => text.trim().parse::<f64>().map_err(|_| {
+            canonical_width_invalid(
+                object_id,
+                "nozzle_diameter",
+                scope,
+                format!("expected an absolute numeric nozzle, got {text:?}"),
+            )
+        })?,
+        other => {
+            return Err(canonical_width_invalid(
+                object_id,
+                "nozzle_diameter",
+                scope,
+                format!("expected an absolute numeric nozzle, got {other:?}"),
+            ));
+        }
+    };
+    if !number.is_finite() || number <= 0.0 {
+        return Err(canonical_width_invalid(
+            object_id,
+            "nozzle_diameter",
+            scope,
+            format!("nozzle diameter must be positive and finite, got {number}"),
+        ));
+    }
+    Ok(number)
+}
+
+/// Maximum raw nozzle over every configured physical extruder. Element zero
+/// lives in `Global`; later Orca vector elements live in `Extruder(n)`.
+/// Observed vector lengths and explicit extruder scopes retain configured but
+/// unused indices. Logical tool and region overrides are intentionally outside
+/// this object-level ruling (packet 05 Open Questions).
+fn canonical_max_nozzle(
+    registry: &ConfigSchemaRegistry,
+    scoped: &ScopedConfig,
+    object_id: &str,
+) -> Result<f64, CanonicalLightningWidthError> {
+    let global = scoped
+        .global()
+        .and_then(|delta| delta.values.get("nozzle_diameter"))
+        .cloned()
+        .map_or_else(
+            || canonical_width_default(registry, object_id, "nozzle_diameter"),
+            Ok,
+        )?;
+    let global_scope = if scoped
+        .global()
+        .is_some_and(|delta| delta.values.contains_key("nozzle_diameter"))
+    {
+        "global"
+    } else {
+        "registry default"
+    };
+    let (global_values, inherited) = match &global {
+        ConfigValue::List(values) if values.is_empty() => {
+            return Err(canonical_width_invalid(
+                object_id,
+                "nozzle_diameter",
+                global_scope,
+                "empty nozzle vectors carry no configured value",
+            ));
+        }
+        ConfigValue::List(values) => (
+            values
+                .iter()
+                .map(|value| canonical_nozzle_number(object_id, value, global_scope))
+                .collect::<Result<Vec<_>, _>>()?,
+            None,
+        ),
+        value => {
+            let number = canonical_nozzle_number(object_id, value, global_scope)?;
+            (vec![number], Some(number))
+        }
+    };
+    let inherited = inherited.unwrap_or(global_values[0]);
+    let mut indices = BTreeSet::from([0_u32]);
+    indices.extend(0..u32::try_from(scoped.observed_extruder_vector_len).unwrap_or(u32::MAX));
+    for scope in scoped.scopes() {
+        if let ConfigScope::Extruder(index) = scope {
+            indices.insert(*index);
+        }
+    }
+    indices.extend(0..u32::try_from(global_values.len()).unwrap_or(u32::MAX));
+
+    let mut maximum: f64 = 0.0;
+    for index in indices {
+        let explicit = scoped
+            .delta(&ConfigScope::Extruder(index))
+            .and_then(|delta| delta.values.get("nozzle_diameter"));
+        let (value, scope) = match explicit {
+            Some(value) => (value, "extruder"),
+            None => {
+                let inherited_value = global_values
+                    .get(usize::try_from(index).unwrap_or(usize::MAX))
+                    .copied()
+                    .unwrap_or(inherited);
+                maximum = maximum.max(inherited_value);
+                continue;
+            }
+        };
+        let number = canonical_nozzle_number(object_id, value, scope)?;
+        maximum = maximum.max(number);
+    }
+    if !maximum.is_finite() || maximum <= 0.0 {
+        return Err(canonical_width_invalid(
+            object_id,
+            "nozzle_diameter",
+            "configured extruders",
+            format!("maximum nozzle must be positive and finite, got {maximum}"),
+        ));
+    }
+    Ok(maximum)
+}
+
+fn canonical_width_number(
+    object_id: &str,
+    key: &str,
+    value: &ConfigValue,
+    scope: &str,
+    nozzle: f64,
+) -> Result<f64, CanonicalLightningWidthError> {
+    let (magnitude, is_percent) = match value {
+        // Per-filament envelope parity with `validate_extension` /
+        // `canonical_max_nozzle`: a scalar width may arrive as a one-element
+        // `List`, whose element carries the value. Empty and multi-element
+        // lists remain invalid inputs.
+        ConfigValue::List(values) => match values.as_slice() {
+            [single] => return canonical_width_number(object_id, key, single, scope, nozzle),
+            _ => {
+                return Err(canonical_width_invalid(
+                    object_id,
+                    key,
+                    scope,
+                    format!("expected a single numeric or percent width, got {value:?}"),
+                ));
+            }
+        },
+        ConfigValue::Float(value) => (*value, false),
+        ConfigValue::Int(value) => (*value as f64, false),
+        ConfigValue::Percent(value) => (*value, true),
+        ConfigValue::FloatOrPercent { value, is_percent } => (*value, *is_percent),
+        ConfigValue::String(text) => {
+            let trimmed = text.trim();
+            if let Some(percent) = trimmed.strip_suffix('%') {
+                (
+                    percent.trim().parse::<f64>().map_err(|_| {
+                        canonical_width_invalid(
+                            object_id,
+                            key,
+                            scope,
+                            format!("invalid percent value {text:?}"),
+                        )
+                    })?,
+                    true,
+                )
+            } else {
+                (
+                    trimmed.parse::<f64>().map_err(|_| {
+                        canonical_width_invalid(
+                            object_id,
+                            key,
+                            scope,
+                            format!("invalid numeric value {text:?}"),
+                        )
+                    })?,
+                    false,
+                )
+            }
+        }
+        other => {
+            return Err(canonical_width_invalid(
+                object_id,
+                key,
+                scope,
+                format!("expected a numeric or percent width, got {other:?}"),
+            ));
+        }
+    };
+    if !magnitude.is_finite() {
+        return Err(canonical_width_invalid(
+            object_id,
+            key,
+            scope,
+            format!("width magnitude must be finite, got {magnitude}"),
+        ));
+    }
+    let resolved = if is_percent {
+        magnitude / 100.0 * nozzle
+    } else {
+        magnitude
+    };
+    if !resolved.is_finite() || resolved < 0.0 {
+        return Err(canonical_width_invalid(
+            object_id,
+            key,
+            scope,
+            format!("width must be finite and non-negative, got {resolved}"),
+        ));
+    }
+    Ok(resolved)
+}
+
+/// Derive canonical lightning's one object-scoped width from raw, pre-expansion
+/// inputs: positive sparse width, then positive line width, then `1.125 * N`,
+/// where `N` is the maximum nozzle across all configured physical extruders.
+///
+/// Canonical references: `Fill/Lightning/Generator.cpp::Generator::Generator`
+/// and `Flow.cpp::{auto_extrusion_width,new_from_config_width}` (ADR-0029).
+pub fn canonical_lightning_width(
+    registry: &ConfigSchemaRegistry,
+    scoped: &ScopedConfig,
+    object_id: &str,
+) -> Result<f64, CanonicalLightningWidthError> {
+    let nozzle = canonical_max_nozzle(registry, scoped, object_id)?;
+    let (sparse, sparse_scope) =
+        canonical_width_owned_source(registry, scoped, object_id, "sparse_infill_line_width")?;
+    let (line, line_scope) =
+        canonical_width_owned_source(registry, scoped, object_id, "line_width")?;
+    let sparse = canonical_width_number(
+        object_id,
+        "sparse_infill_line_width",
+        &sparse,
+        &sparse_scope,
+        nozzle,
+    )?;
+    let line = canonical_width_number(object_id, "line_width", &line, &line_scope, nozzle)?;
+    let width = if sparse > 0.0 {
+        sparse
+    } else if line > 0.0 {
+        line
+    } else {
+        1.125 * nozzle
+    };
+    if !width.is_finite() || width <= 0.0 {
+        return Err(canonical_width_invalid(
+            object_id,
+            "canonical_lightning_width",
+            "resolved",
+            format!("resolved width must be positive and finite, got {width}"),
+        ));
+    }
+    Ok(width)
 }
 
 fn render_type_name(field_type: &str) -> &'static str {
@@ -1437,5 +1816,299 @@ mod tests {
         let modifier_contains_delimiter =
             resolved_target_key("object", &["1|a".to_owned()], &[], None);
         assert_ne!(object_contains_delimiter, modifier_contains_delimiter);
+    }
+
+    use super::{canonical_lightning_width, CanonicalLightningWidthError};
+    use crate::{
+        assemble_registry, ConfigIngestor, ConfigSchemaRegistry, ConfigScope, HostChannels,
+        ModuleDeclaration, ScopedConfig,
+    };
+    use slicer_ir::config_schema::{ConfigFieldEntry, ConfigSchema, VectorScope};
+    use slicer_ir::ConfigValue;
+    use std::collections::HashMap;
+
+    fn width_registry_with_sparse_default(sparse_default: Option<&str>) -> ConfigSchemaRegistry {
+        let mut schema = ConfigSchema::default();
+        for (key, field_type, default) in [
+            ("nozzle_diameter", "float", Some("0.4")),
+            ("line_width", "float", Some("0.0")),
+            (
+                "sparse_infill_line_width",
+                "float_or_percent",
+                sparse_default,
+            ),
+        ] {
+            schema.entries.insert(
+                key.to_owned(),
+                ConfigFieldEntry {
+                    field_type: field_type.to_owned(),
+                    default: default.map(str::to_owned),
+                    vector_scope: if key == "nozzle_diameter" {
+                        VectorScope::Extruder
+                    } else {
+                        VectorScope::None
+                    },
+                    ..ConfigFieldEntry::default()
+                },
+            );
+        }
+        assemble_registry(
+            &[ModuleDeclaration {
+                module_id: "dev.pinch.test.canonical-lightning-width".to_owned(),
+                schema,
+                ..ModuleDeclaration::default()
+            }],
+            &HostChannels::from_parts(Vec::new(), Vec::new(), Vec::new()),
+        )
+        .expect("canonical-width fixture registry must be valid")
+        .registry
+    }
+
+    fn width_registry() -> ConfigSchemaRegistry {
+        width_registry_with_sparse_default(Some("0.0"))
+    }
+
+    fn ingested_scoped(
+        registry: &ConfigSchemaRegistry,
+        global: HashMap<String, ConfigValue>,
+        objects: &[(&str, HashMap<String, ConfigValue>)],
+    ) -> ScopedConfig {
+        let mut ingestor = ConfigIngestor::tolerant(registry);
+        ingestor
+            .ingest_delta(ConfigScope::Global, &global)
+            .expect("global fixture ingestion");
+        for (object_id, values) in objects {
+            ingestor
+                .ingest_delta(ConfigScope::Object((*object_id).to_owned()), values)
+                .expect("object fixture ingestion");
+        }
+        ingestor.finish().scoped
+    }
+
+    fn manual_scoped(scope: ConfigScope, key: &str, value: ConfigValue) -> ScopedConfig {
+        ScopedConfig {
+            deltas: std::collections::BTreeMap::from([(
+                scope,
+                crate::ScopeDelta {
+                    values: std::collections::BTreeMap::from([(key.to_owned(), value)]),
+                },
+            )]),
+            ..ScopedConfig::default()
+        }
+    }
+
+    fn assert_width(scoped: &ScopedConfig, object_id: &str, expected: f64) {
+        let actual = canonical_lightning_width(&width_registry(), scoped, object_id)
+            .expect("canonical width derivation");
+        assert!(
+            (actual - expected).abs() <= 1.0e-12,
+            "object {object_id}: expected {expected}, got {actual}"
+        );
+    }
+
+    #[test]
+    fn canonical_width_auto_percent_and_literal_match_canonical() {
+        let auto = ingested_scoped(
+            &width_registry(),
+            HashMap::from([("nozzle_diameter".to_owned(), ConfigValue::Float(0.6))]),
+            &[],
+        );
+        assert_width(&auto, "object", 0.675);
+
+        let percent = ingested_scoped(
+            &width_registry(),
+            HashMap::from([
+                ("nozzle_diameter".to_owned(), ConfigValue::Float(0.6)),
+                (
+                    "sparse_infill_line_width".to_owned(),
+                    ConfigValue::FloatOrPercent {
+                        value: 150.0,
+                        is_percent: true,
+                    },
+                ),
+            ]),
+            &[],
+        );
+        assert_width(&percent, "object", 0.9);
+
+        let literal = ingested_scoped(
+            &width_registry(),
+            HashMap::from([
+                ("nozzle_diameter".to_owned(), ConfigValue::Float(0.6)),
+                (
+                    "sparse_infill_line_width".to_owned(),
+                    ConfigValue::Float(0.5),
+                ),
+            ]),
+            &[],
+        );
+        assert_width(&literal, "object", 0.5);
+    }
+
+    #[test]
+    fn canonical_width_uses_mixed_and_configured_but_unused_extruders() {
+        let mixed = ingested_scoped(
+            &width_registry(),
+            HashMap::from([(
+                "nozzle_diameter".to_owned(),
+                ConfigValue::List(vec![ConfigValue::Float(0.4), ConfigValue::Float(0.6)]),
+            )]),
+            &[],
+        );
+        assert_width(&mixed, "object", 0.675);
+        assert!(
+            mixed
+                .delta(&ConfigScope::Extruder(1))
+                .is_some_and(|delta| delta.values.contains_key("nozzle_diameter")),
+            "the real ingestor must retain the second raw nozzle at Extruder(1)"
+        );
+
+        for (sparse, expected) in [
+            (ConfigValue::Float(0.0), 0.9),
+            (
+                ConfigValue::FloatOrPercent {
+                    value: 150.0,
+                    is_percent: true,
+                },
+                1.2,
+            ),
+        ] {
+            let unused = ingested_scoped(
+                &width_registry(),
+                HashMap::from([
+                    (
+                        "nozzle_diameter".to_owned(),
+                        ConfigValue::List(vec![ConfigValue::Float(0.4), ConfigValue::Float(0.8)]),
+                    ),
+                    ("sparse_infill_line_width".to_owned(), sparse),
+                ]),
+                &[],
+            );
+            assert_width(&unused, "object", expected);
+        }
+    }
+
+    #[test]
+    fn canonical_width_literals_are_base_independent_and_object_values_win() {
+        for nozzle in [0.4, 0.6, 0.8] {
+            for (sparse, line) in [
+                (ConfigValue::Float(0.5), ConfigValue::Float(0.0)),
+                (ConfigValue::Float(0.0), ConfigValue::Float(0.5)),
+            ] {
+                let scoped = ingested_scoped(
+                    &width_registry(),
+                    HashMap::from([
+                        ("nozzle_diameter".to_owned(), ConfigValue::Float(nozzle)),
+                        ("sparse_infill_line_width".to_owned(), sparse),
+                        ("line_width".to_owned(), line),
+                    ]),
+                    &[],
+                );
+                assert_width(&scoped, "object", 0.5);
+            }
+        }
+
+        let scoped = ingested_scoped(
+            &width_registry(),
+            HashMap::from([("nozzle_diameter".to_owned(), ConfigValue::Float(0.6))]),
+            &[(
+                "object",
+                HashMap::from([(
+                    "sparse_infill_line_width".to_owned(),
+                    ConfigValue::FloatOrPercent {
+                        value: 150.0,
+                        is_percent: true,
+                    },
+                )]),
+            )],
+        );
+        assert_width(&scoped, "object", 0.9);
+        assert_width(&scoped, "other-object", 0.675);
+    }
+
+    #[test]
+    fn canonical_width_unwraps_single_element_list_and_rejects_other_lists() {
+        let literal = manual_scoped(
+            ConfigScope::Global,
+            "sparse_infill_line_width",
+            ConfigValue::List(vec![ConfigValue::String("0.5".to_string())]),
+        );
+        assert_width(&literal, "object", 0.5);
+
+        let percent = manual_scoped(
+            ConfigScope::Global,
+            "sparse_infill_line_width",
+            ConfigValue::List(vec![ConfigValue::FloatOrPercent {
+                value: 150.0,
+                is_percent: true,
+            }]),
+        );
+        assert_width(&percent, "object", 0.6);
+
+        for values in [
+            Vec::new(),
+            vec![ConfigValue::Float(0.5), ConfigValue::Float(0.6)],
+        ] {
+            let invalid = manual_scoped(
+                ConfigScope::Global,
+                "sparse_infill_line_width",
+                ConfigValue::List(values),
+            );
+            assert!(matches!(
+                canonical_lightning_width(&width_registry(), &invalid, "object"),
+                Err(CanonicalLightningWidthError::InvalidInput { key, .. })
+                    if key == "sparse_infill_line_width"
+            ));
+        }
+    }
+
+    #[test]
+    fn canonical_width_rejects_invalid_and_absent_sources() {
+        let wrong_type = manual_scoped(
+            ConfigScope::Global,
+            "sparse_infill_line_width",
+            ConfigValue::Bool(true),
+        );
+        assert!(matches!(
+            canonical_lightning_width(&width_registry(), &wrong_type, "object"),
+            Err(CanonicalLightningWidthError::InvalidInput { key, .. })
+                if key == "sparse_infill_line_width"
+        ));
+
+        let non_finite = manual_scoped(
+            ConfigScope::Global,
+            "line_width",
+            ConfigValue::Float(f64::NAN),
+        );
+        assert!(canonical_lightning_width(&width_registry(), &non_finite, "object").is_err());
+
+        let negative = manual_scoped(
+            ConfigScope::Global,
+            "sparse_infill_line_width",
+            ConfigValue::Float(-0.1),
+        );
+        assert!(canonical_lightning_width(&width_registry(), &negative, "object").is_err());
+
+        let bad_nozzle = manual_scoped(
+            ConfigScope::Global,
+            "nozzle_diameter",
+            ConfigValue::Float(0.0),
+        );
+        assert!(matches!(
+            canonical_lightning_width(&width_registry(), &bad_nozzle, "object"),
+            Err(CanonicalLightningWidthError::InvalidInput { key, .. })
+                if key == "nozzle_diameter"
+        ));
+
+        let absent = canonical_lightning_width(
+            &width_registry_with_sparse_default(None),
+            &ScopedConfig::default(),
+            "object",
+        );
+        assert!(matches!(
+            absent,
+            Err(CanonicalLightningWidthError::MissingSource { key, .. })
+                if key == "sparse_infill_line_width"
+        ));
     }
 }

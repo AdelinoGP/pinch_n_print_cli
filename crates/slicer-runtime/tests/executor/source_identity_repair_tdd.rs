@@ -621,21 +621,16 @@ fn guest_bundle(module_id: &str, stage: &str, wasm_name: &str) -> TestModuleBund
     } else {
         vec!["claim:infill-link".to_string()]
     };
-    let loaded = LoadedModuleBuilder::new(
-        module_id,
-        fixture_semver(0, 1, 0),
-        stage,
-        slicer_schema::TIER_LAYER,
-        wasm_path.clone(),
-    )
-    .ir_reads(vec!["SliceIR".to_string(), "InfillIR".to_string()])
-    .ir_writes(vec!["InfillIR".to_string()])
-    .claims(claims.clone())
-    .min_host_version(fixture_semver(0, 1, 0))
-    .min_ir_schema(fixture_semver(3, 0, 0))
-    .max_ir_schema(fixture_semver(5, 0, 0))
-    .layer_parallel_safe(true)
-    .build();
+    let loaded =
+        LoadedModuleBuilder::new(module_id, fixture_semver(0, 1, 0), stage, wasm_path.clone())
+            .ir_reads(vec!["SliceIR".to_string(), "InfillIR".to_string()])
+            .ir_writes(vec!["InfillIR".to_string()])
+            .claims(claims.clone())
+            .min_host_version(fixture_semver(0, 1, 0))
+            .min_ir_schema(fixture_semver(3, 0, 0))
+            .max_ir_schema(fixture_semver(5, 0, 0))
+            .layer_parallel_safe(true)
+            .build();
     let pool = Arc::new(
         build_wasm_instance_pool(
             loaded.id(),
@@ -648,7 +643,7 @@ fn guest_bundle(module_id: &str, stage: &str, wasm_name: &str) -> TestModuleBund
         )
         .expect("instance pool"),
     );
-    let config = ConfigView::from_map(HashMap::from([
+    let mut config_values = HashMap::from([
         ("layer_height".to_string(), ConfigValue::Float(0.2)),
         (
             "infill_anchor_max".to_string(),
@@ -669,7 +664,15 @@ fn guest_bundle(module_id: &str, stage: &str, wasm_name: &str) -> TestModuleBund
             "initial_layer_line_width".to_string(),
             ConfigValue::Float(0.0),
         ),
-    ]));
+    ]);
+    if module_id == "com.core.lightning-infill" {
+        config_values.insert("nozzle_diameter".into(), ConfigValue::Float(0.4));
+        config_values.insert(
+            "canonical_lightning_width:lightning-object".into(),
+            ConfigValue::Float(0.4),
+        );
+    }
+    let config = ConfigView::from_map(config_values);
     let module = CompiledModuleBuilder::new(loaded.id().to_string())
         .config_view(Arc::new(config))
         .claims(claims)
@@ -1701,7 +1704,6 @@ fn guest_bundle_traditional_support() -> TestModuleBundle {
         "com.core.traditional-support",
         fixture_semver(0, 1, 0),
         "Layer::Support",
-        slicer_schema::TIER_LAYER,
         wasm_path.clone(),
     )
     .ir_reads(vec![
@@ -1797,7 +1799,8 @@ fn guest_bundle_r8(stem: &str, overrides: HashMap<String, ConfigValue>) -> TestM
         &wasm_path,
     )
     .expect("real support manifest");
-    let bounds = slicer_runtime::ConfigBoundsIndex::from_modules([&loaded]);
+    let bounds = slicer_runtime::ConfigBoundsIndex::try_from_modules([&loaded])
+        .expect("fixture schemas reconcile");
     let resolved = slicer_runtime::config_resolution::resolve_config(
         &overrides,
         &bounds,
@@ -2711,10 +2714,16 @@ fn leg_r9_lightning_generator_guest() -> Result<(), String> {
             line_width: 0.4,
             sparse_infill_density: 20.0,
             layer_height: 0.3,
-            extensions: BTreeMap::from([(
-                "prepared_plan_diagnostic".into(),
-                ConfigValue::String("none".into()),
-            )]),
+            extensions: BTreeMap::from([
+                (
+                    "prepared_plan_diagnostic".into(),
+                    ConfigValue::String("none".into()),
+                ),
+                (
+                    "canonical_lightning_width:lightning-object".into(),
+                    ConfigValue::Float(0.4),
+                ),
+            ]),
             ..Default::default()
         };
         let config_id = map.intern_config(resolved);
@@ -2732,6 +2741,10 @@ fn leg_r9_lightning_generator_guest() -> Result<(), String> {
         config_values.insert(
             "prepared_plan_diagnostic".into(),
             ConfigValue::String("none".into()),
+        );
+        config_values.insert(
+            "canonical_lightning_width:lightning-object".into(),
+            ConfigValue::Float(0.4),
         );
         let (binding, _store, owner) = crate::common::prepare_lightning(
             board

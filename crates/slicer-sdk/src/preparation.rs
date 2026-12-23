@@ -58,6 +58,64 @@ pub trait LayerPreparation {
     ) -> Result<(), ModuleError>;
 }
 
+/// Per-instance configuration verdict for the preparation capability.
+///
+/// The `#[slicer_module]` glue keeps one of these per component instance:
+/// `configure-preparation` records an explicit verdict, and `prepare-print`'s
+/// implicit empty-configuration fallback records a provisional one that the
+/// first explicit verdict replaces. Keeping the rule here — instead of in
+/// emitted `quote!` — makes it unit-testable without compiling a guest.
+#[derive(Debug, Default)]
+pub enum PreparationConfiguration {
+    /// No `from_config` attempt has run on this instance.
+    #[default]
+    Unset,
+    /// The implicit empty-configuration attempt `prepare-print` makes for a
+    /// driver that never calls `configure-preparation`. Provisional.
+    Implicit(Result<(), ModuleError>),
+    /// The `configure-preparation` verdict; authoritative for this instance.
+    Explicit(Result<(), ModuleError>),
+}
+
+impl PreparationConfiguration {
+    /// `configure-preparation`: an explicit verdict replaces a provisional
+    /// implicit one and is reused thereafter. `attempt` runs only when no
+    /// explicit verdict has been recorded yet, so `from_config` keeps its
+    /// current cost for a configured instance.
+    pub fn configure(
+        &mut self,
+        attempt: impl FnOnce() -> Result<(), ModuleError>,
+    ) -> Result<(), ModuleError> {
+        if let PreparationConfiguration::Explicit(verdict) = self {
+            return verdict.clone();
+        }
+        let verdict = attempt();
+        *self = PreparationConfiguration::Explicit(verdict.clone());
+        verdict
+    }
+
+    /// `prepare-print`: reuse an explicit verdict, else an implicit one, else
+    /// run and record the implicit verdict. `attempt` is a closure so
+    /// `from_config` runs only while the state is `Unset`, preserving the
+    /// current cost of a legacy driver's repeated `prepare-print` and the
+    /// current behaviour of a configured instance.
+    pub fn defaulted(
+        &mut self,
+        attempt: impl FnOnce() -> Result<(), ModuleError>,
+    ) -> Result<(), ModuleError> {
+        if let PreparationConfiguration::Unset = self {
+            let verdict = attempt();
+            *self = PreparationConfiguration::Implicit(verdict.clone());
+            return verdict;
+        }
+        match self {
+            PreparationConfiguration::Implicit(verdict)
+            | PreparationConfiguration::Explicit(verdict) => verdict.clone(),
+            PreparationConfiguration::Unset => unreachable!("unset handled above"),
+        }
+    }
+}
+
 /// Errors exposed by the `slicer:layer-preparation` resource interfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreparationError {

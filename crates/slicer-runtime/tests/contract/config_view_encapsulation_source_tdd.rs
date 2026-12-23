@@ -83,7 +83,6 @@ fn main_production_entry_path_uses_bind_module_config_view() {
         "com.example.binding-probe",
         sem,
         "PrePass::MeshAnalysis",
-        slicer_schema::TIER_PREPASS,
         PathBuf::from("fixtures/binding-probe.wasm"),
     )
     .min_host_version(SemVer {
@@ -118,7 +117,7 @@ fn main_production_entry_path_uses_bind_module_config_view() {
     })
     .build();
     let source = HashMap::from([("layer_height".to_string(), ConfigValue::Float(0.28))]);
-    let bounds = ConfigBoundsIndex::from_modules([&module]);
+    let bounds = ConfigBoundsIndex::try_from_modules([&module]).expect("fixture schemas reconcile");
     let default_resolved_config = resolve_config(
         &source,
         &bounds,

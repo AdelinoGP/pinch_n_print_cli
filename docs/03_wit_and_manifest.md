@@ -806,6 +806,19 @@ imports live in `crates/slicer-schema/wit/deps/common.wit`, package
     `slicer_sdk::host::extruder_for_tool()`.
   - `offset-polygons` and `offset-request` carry `arc-tolerance-mm: f32` in
     millimeters; the value is passed through unchanged.
+  - `simplify-polygon` carries `tolerance-mm: f32`, and the argument is
+    implemented, not reserved: a positive tolerance runs Douglas-Peucker,
+    while a zero, negative or `NaN` tolerance takes the exact collinear
+    drop. Both branches are owned by
+    `slicer_core::polygon_ops::simplify_polygon_mm`
+    (`crates/slicer-core/src/polygon_ops.rs`), which the host impl and the
+    native SDK arm both delegate to, so the guest, the host and native
+    builds cannot drift apart. SDK wrappers:
+    `slicer_sdk::host::simplify_polygon()` and
+    `slicer_sdk::host_batch::simplify_polygon_batch()`; the batch form
+    (`simplify-polygon-batch`) applies the same rule per item, each
+    `simplify-request` carrying its own `tolerance-mm`, and returns one
+    result per request in request order.
 - `module-errors` — the shared `module-error` record. Every world imports it as
   `slicer:common/module-errors.{module-error}` rather than redefining it.
 - `profiling` — the optional fuel-based profiling marks and scope registration
@@ -1924,7 +1937,7 @@ constructed in-process and marshalled over WIT, never persisted — no
 
 The namespace `paint_config:<semantic>:<key>` is recognised at module-load time as a per-paint-region config override.
 
-Built-in `PaintSemantic` variants serialise as: `material`, `fuzzy_skin`, `support_enforcer`, `support_blocker`. `PaintSemantic::Custom(s)` uses the inner string verbatim as the `<semantic>` segment.
+Both the `<semantic>` config segment and the `paint-layer-view.semantic` / `paint-stroke-view.semantic` wire strings are `PaintSemantic::key()` — owned by `BUILTIN_PAINT_SEMANTIC_KEYS` in `crates/slicer-ir/src/paint_wire.rs` (see `02_ir_schemas.md` § "PaintSemantic key registry (Normative)"): `material`, `fuzzy_skin`, `support_enforcer`, `support_blocker` for the built-ins, and the inner string verbatim for a community `PaintSemantic::Custom(s)`. Hyphenated or PascalCase spellings are not aliases on either path.
 
 Override precedence (lowest → highest):
 
@@ -2507,7 +2520,12 @@ remain separate workspaces.
   `.component.wasm` artifact and compares its embedded WIT world against the
   canonical WIT for its stage, answering freshness by exit code: `0` fresh,
   `1` stale (embedded world drift), `3` infrastructure error when
-  `wasm-tools` is unavailable. The check has a second staleness source:
+  `wasm-tools` is unavailable, the canonical WIT set is unreadable/empty, zero guests are discovered, or a guest manifest fails its shape predicate during discovery (a fatal skip). Skip lines are informational only for directories
+  on the `NON_GUEST_DIRS` roster in `xtask/src/build_guests.rs` — today the
+  single sanctioned non-guest is
+  `crates/slicer-wasm-host/test-guests/witness` — never for a manifest under a
+  guest walk root that stopped matching the guest contract. The check has a
+  second staleness source:
   **guest-lockfile divergence**, where two guest lockfiles resolve different
   versions of the same crate within one semver-compatibility line. It prints one
   deterministic line per diverging crate naming `--sync-locks` as the remedy, and

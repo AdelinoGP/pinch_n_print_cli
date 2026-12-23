@@ -246,8 +246,12 @@ fn packet_dirs(old: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(dirs)
 }
 
-fn read_opt(path: &Path) -> String {
-    fs::read_to_string(path).unwrap_or_default()
+fn read_opt(path: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("cannot read {}: {error}", disp(path))),
+    }
 }
 
 /// Repo-style path display: forward slashes, no `\\?\` verbatim prefix.
@@ -271,9 +275,33 @@ pub fn run(ws: &Path, dry_run: bool) -> i32 {
     let (mut digested, mut failed, mut superseded) = (0usize, 0usize, 0usize);
     for dir in &dirs {
         let slug = dir.file_name().unwrap().to_string_lossy().to_string();
-        let spec = read_opt(&dir.join("packet.spec.md"));
-        let requirements = read_opt(&dir.join("requirements.md"));
-        let design = read_opt(&dir.join("design.md"));
+        let spec = match read_opt(&dir.join("packet.spec.md")) {
+            Ok(Some(text)) => text,
+            Ok(None) => String::new(),
+            Err(error) => {
+                eprintln!("  FAIL {slug}: {error}");
+                failed += 1;
+                continue;
+            }
+        };
+        let requirements = match read_opt(&dir.join("requirements.md")) {
+            Ok(Some(text)) => text,
+            Ok(None) => String::new(),
+            Err(error) => {
+                eprintln!("  FAIL {slug}: {error}");
+                failed += 1;
+                continue;
+            }
+        };
+        let design = match read_opt(&dir.join("design.md")) {
+            Ok(Some(text)) => text,
+            Ok(None) => String::new(),
+            Err(error) => {
+                eprintln!("  FAIL {slug}: {error}");
+                failed += 1;
+                continue;
+            }
+        };
         if spec.trim().is_empty() && requirements.trim().is_empty() && design.trim().is_empty() {
             eprintln!("  SKIP {slug}: no packet.spec.md / requirements.md / design.md");
             failed += 1;
@@ -579,6 +607,130 @@ recorded rationale
             assert!(!digest.contains(text), "unexpected {text:?} in {digest}");
         }
         fs::remove_dir_all(workspace).unwrap();
+    }
+
+    fn compact_workspace(tag: &str) -> PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let workspace =
+            std::env::temp_dir().join(format!("pnp-compact-{tag}-{}-{nonce}", std::process::id()));
+        fs::create_dir_all(workspace.join("docs/spec_packets/_OLD")).unwrap();
+        workspace
+    }
+
+    #[test]
+    fn read_opt_separates_absent_from_unreadable() {
+        let workspace = compact_workspace("ac9");
+        let missing = workspace.join("absent.md");
+        assert_eq!(
+            read_opt(&missing),
+            Ok(None::<String>),
+            "an absent path must be Ok(None)"
+        );
+        let readable = workspace.join("readable.md");
+        fs::write(&readable, "fixture text").unwrap();
+        assert_eq!(read_opt(&readable), Ok(Some("fixture text".to_string())));
+
+        let unreadable = workspace.join("unreadable.md");
+        fs::write(&unreadable, [0xFF, 0xFE]).unwrap();
+        let error = read_opt(&unreadable).expect_err("invalid UTF-8 must be an error");
+        assert!(
+            error.contains(&disp(&unreadable)),
+            "the error must name the path: {error}"
+        );
+        fs::remove_dir_all(&workspace).unwrap();
+    }
+
+    #[test]
+    fn run_refuses_to_digest_a_packet_with_an_unreadable_source() {
+        let workspace = compact_workspace("ac10");
+        let old = workspace.join("docs/spec_packets/_OLD");
+        let packet = old.join("01_demo");
+        fs::create_dir_all(&packet).unwrap();
+        fs::write(packet.join("packet.spec.md"), [0xFF, 0xFE]).unwrap();
+        fs::write(
+            packet.join("requirements.md"),
+            "# Requirements: demo\n\n## Problem Statement\nreadable requirement\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            run(&workspace, false),
+            1,
+            "an unreadable source must fail the packet"
+        );
+        assert!(
+            packet.is_dir(),
+            "the unreadable packet source directory must survive"
+        );
+        assert!(
+            !old.join("01_demo.md").exists(),
+            "no digest may be written from a partial read"
+        );
+        fs::remove_dir_all(&workspace).unwrap();
+    }
+
+    #[test]
+    fn run_digests_healthy_packets_beside_an_unreadable_one() {
+        let workspace = compact_workspace("acn3");
+        let old = workspace.join("docs/spec_packets/_OLD");
+        let broken = old.join("01_demo");
+        fs::create_dir_all(&broken).unwrap();
+        fs::write(broken.join("packet.spec.md"), [0xFF, 0xFE]).unwrap();
+        fs::write(
+            broken.join("requirements.md"),
+            "# Requirements: demo\n\n## Problem Statement\nreadable requirement\n",
+        )
+        .unwrap();
+
+        let clean = old.join("02_clean");
+        fs::create_dir_all(&clean).unwrap();
+        fs::write(
+            clean.join("packet.spec.md"),
+            "---\nstatus: implemented\npacket: 02_clean\n---\n\n# Clean\n\n## Goal\nthe clean goal\n\n## Why\nthe clean reason\n",
+        )
+        .unwrap();
+        fs::write(
+            clean.join("requirements.md"),
+            "# Requirements: clean\n\n## Problem Statement\nreadable requirement\n",
+        )
+        .unwrap();
+        fs::write(
+            clean.join("design.md"),
+            "# Design: clean\n\n## Architecture Constraints\nclean design constraint\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            run(&workspace, false),
+            1,
+            "one unreadable packet must make the run fail"
+        );
+        let digest = fs::read_to_string(old.join("02_clean.md"))
+            .expect("healthy packet digest must be written");
+        assert!(
+            digest.contains("the clean goal"),
+            "digest must keep the design goal: {digest}"
+        );
+        assert!(
+            digest.contains("clean design constraint"),
+            "digest must keep the design content: {digest}"
+        );
+        assert!(
+            !clean.exists(),
+            "the healthy packet source must be removed after digesting"
+        );
+        assert!(
+            broken.is_dir(),
+            "the unreadable packet source directory must remain intact"
+        );
+        assert!(
+            !old.join("01_demo.md").exists(),
+            "no digest may be written from a partial read"
+        );
+        fs::remove_dir_all(&workspace).unwrap();
     }
 
     #[test]

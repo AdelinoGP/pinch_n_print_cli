@@ -74,3 +74,9 @@ The closure walks path dependencies from normal, target-specific, and
 build-dependency tables, includes optional path dependencies, excludes
 dev-dependencies, and canonicalizes and deduplicates manifests with cycle
 protection.
+
+### Amendment — fail-closed discovery (rust-audit-remediation_01_ci-gate-fail-closed)
+
+The Decision's "Candidates that fail validation surface as `SKIP:` lines (informational, not fatal)" is refined: skip lines are informational only for directories on the `NON_GUEST_DIRS` roster in `xtask/src/build_guests.rs`. The single sanctioned non-guest is `crates/slicer-wasm-host/test-guests/witness` — a root-workspace helper crate (rlib, no `cdylib`, no `wit-bindgen`) colocated under the test-guest root, not a guest. A manifest under a guest walk root that fails its shape predicate is a fatal discovery skip: the directory's presence there is the claim that a guest lives there, so the guest set is incomplete and every consumer refuses before planning from it. `build_guests::fatal_skip_error` is the one message builder; `build-guests --check` maps any fatal skip to `EXIT_INFRA_ERROR` (exit 3), and `build-guests --sync-locks`, `dist` and `editions` refuse at their own gates. A zero-guest discovery is likewise `EXIT_INFRA_ERROR`, not fresh.
+
+A sentinel-derived rule was measured and rejected: 27 of the 44 discovered test guests carry no `[workspace]` sentinel, so treating a sentinel-less guest as informational would silently downgrade a majority of real guests. Deriving the exemption from `[lib].crate-type` would likewise hide a real guest that lost `cdylib` — which is exactly what the one non-guest looks like. The Decision text is left as written.

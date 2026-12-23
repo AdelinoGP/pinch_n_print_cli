@@ -68,6 +68,7 @@ fn config() -> Arc<ConfigView> {
             ("internal_bridge_angle".into(), ConfigValue::Float(0.0)),
             ("infill_shift_step".into(), ConfigValue::Float(0.0)),
             ("line_width".into(), ConfigValue::Float(0.4)),
+            ("nozzle_diameter".into(), ConfigValue::Float(0.4)),
             ("bridge_line_width".into(), ConfigValue::Float(0.0)),
             ("initial_layer_line_width".into(), ConfigValue::Float(0.0)),
             ("bridge_density".into(), ConfigValue::Float(1.0)),

@@ -444,7 +444,7 @@ const _: () = assert!(SPEED_KEYS.len() == SPEED_BOUNDS.len());
 /// The host speed keys paired with their bounds, for the config-resolution
 /// bounds index.
 ///
-/// `ConfigBoundsIndex::from_modules` (`crates/slicer-scheduler`) seeds itself
+/// `ConfigBoundsIndex::try_from_modules` (`crates/slicer-scheduler`) seeds itself
 /// from this so a host `[speeds]` key is range-checked at config resolution by
 /// the same code path, with the same error, as a module-manifest key. Before
 /// ticket 113 only the 14 speed keys that happened to also be declared in some

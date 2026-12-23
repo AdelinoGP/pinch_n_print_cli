@@ -492,22 +492,27 @@ pub struct WasmRuntimeDispatcher {
     /// Accumulated runtime reads from postpass dispatch calls.
     /// Populated by `run_gcode_postprocess` and `run_text_postprocess`,
     /// consumed by `take_runtime_reads`.
-    postpass_runtime_reads: std::cell::RefCell<Vec<Vec<String>>>,
+    postpass_runtime_reads: std::sync::Mutex<Vec<Vec<String>>>,
     /// Accumulated batched host-service calls from postpass dispatch calls,
-    /// one inner `Vec` per call. Populated by `dispatch_postpass_gcode_call` /
+    /// one inner `Vec` per call that made a batched host-service call.
+    /// Populated by `dispatch_postpass_gcode_call` /
     /// `dispatch_postpass_text_call`, consumed by `take_batch_calls`.
     /// A parallel stash rather than a wider tuple return, so the existing
-    /// `(Result, Vec<String>)` dispatch signatures are untouched.
-    postpass_batch_calls: std::cell::RefCell<Vec<Vec<(String, u32)>>>,
+    /// `(Result, Vec<String>)` dispatch signatures are untouched. Mutex-guarded
+    /// because postpass dispatch runs through shared `&self` references and may
+    /// be called concurrently.
+    postpass_batch_calls: std::sync::Mutex<Vec<Vec<(String, u32)>>>,
     /// Accumulated profile marks from postpass dispatch calls, one inner `Vec`
-    /// per call. Postpass runs on the caller's thread through `&mut self`
-    /// accessors, so it uses a field rather than the thread-local the
-    /// layer/prepass paths use — same split as `postpass_batch_calls`.
-    postpass_profile_marks: std::cell::RefCell<Vec<Vec<crate::profiling::ProfileMark>>>,
-    /// Total fuel consumed per postpass dispatch call, in call order. One entry
-    /// per call including calls that consumed nothing, so the vector lines up
-    /// index-for-index with the postpass invocations.
-    postpass_call_fuel: std::cell::RefCell<Vec<u64>>,
+    /// per call. Postpass dispatch runs through shared `&self` references and
+    /// may run concurrently, so the stash is mutex-guarded like the other
+    /// postpass captures; entries are appended in completion order, not
+    /// invocation order.
+    postpass_profile_marks: std::sync::Mutex<Vec<Vec<crate::profiling::ProfileMark>>>,
+    /// Total fuel consumed per postpass dispatch call. One entry per call
+    /// including calls that consumed nothing. Each call pushes exactly one
+    /// entry, but under concurrent dispatch the separate capture mutexes do
+    /// not establish a stable per-call pairing across channels.
+    postpass_call_fuel: std::sync::Mutex<Vec<u64>>,
 }
 
 impl WasmRuntimeDispatcher {
@@ -516,10 +521,10 @@ impl WasmRuntimeDispatcher {
         Self {
             engine,
             layer_planning_objects: Arc::from([]),
-            postpass_runtime_reads: std::cell::RefCell::new(Vec::new()),
-            postpass_batch_calls: std::cell::RefCell::new(Vec::new()),
-            postpass_profile_marks: std::cell::RefCell::new(Vec::new()),
-            postpass_call_fuel: std::cell::RefCell::new(Vec::new()),
+            postpass_runtime_reads: std::sync::Mutex::new(Vec::new()),
+            postpass_batch_calls: std::sync::Mutex::new(Vec::new()),
+            postpass_profile_marks: std::sync::Mutex::new(Vec::new()),
+            postpass_call_fuel: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -551,11 +556,15 @@ impl WasmRuntimeDispatcher {
     /// per-dispatcher stashes `take_profile_marks` / `take_call_fuel` drain.
     fn stash_postpass_profile(&self, store: &mut wasmtime::Store<HostExecutionContext>) {
         self.postpass_call_fuel
-            .borrow_mut()
+            .lock()
+            .expect("postpass call-fuel capture mutex poisoned")
             .push(call_fuel_consumed(store));
         let marks: Vec<crate::profiling::ProfileMark> =
             std::mem::take(&mut store.data_mut().profile_marks);
-        self.postpass_profile_marks.borrow_mut().push(marks);
+        self.postpass_profile_marks
+            .lock()
+            .expect("postpass profile-marks capture mutex poisoned")
+            .push(marks);
     }
 
     /// Move a finished postpass call's batched host-service records into the
@@ -566,7 +575,10 @@ impl WasmRuntimeDispatcher {
             return;
         }
         let calls: Vec<(String, u32)> = std::mem::take(&mut ctx.batch_calls);
-        self.postpass_batch_calls.borrow_mut().push(calls);
+        self.postpass_batch_calls
+            .lock()
+            .expect("postpass batch-calls capture mutex poisoned")
+            .push(calls);
     }
 
     // ── Typed layer-world dispatch ─────────────────────────────────────
@@ -699,7 +711,6 @@ impl WasmRuntimeDispatcher {
                     layer_z,
                     surface_classification,
                     layer,
-                    false,
                     false,
                 )
                 .map_err(mk_ctx_err)?;
@@ -863,7 +874,6 @@ impl WasmRuntimeDispatcher {
                     surface_classification,
                     layer,
                     true,
-                    stage_id == "Layer::Infill",
                 )
                 .map_err(mk_ctx_err)?;
                 let paint_data = build_paint_layer_data(None, layer_index, layer.is_raft);
@@ -996,7 +1006,6 @@ impl WasmRuntimeDispatcher {
                     surface_classification,
                     layer,
                     false,
-                    stage_id == "Layer::Infill",
                 )
                 .map_err(mk_ctx_err)?;
                 let (paint_data, support_data) = build_paint_layer_data_with_plan(
@@ -1085,7 +1094,6 @@ impl WasmRuntimeDispatcher {
                     surface_classification,
                     layer,
                     false,
-                    stage_id == "Layer::Infill",
                 )
                 .map_err(mk_ctx_err)?;
                 let snapshot = project_ordered_entities_from(layer_collection);
@@ -1154,7 +1162,6 @@ impl WasmRuntimeDispatcher {
                     surface_classification,
                     layer,
                     false,
-                    stage_id == "Layer::Infill",
                 )
                 .map_err(mk_ctx_err)?;
                 let output = store
@@ -2384,7 +2391,6 @@ fn push_slice_regions<T: LayerCallState>(
     surface_classification: Option<&slicer_ir::SurfaceClassificationIR>,
     layer: &GlobalLayer,
     perimeter_sources: bool,
-    map_space: bool,
 ) -> Result<Vec<Resource<host::SliceRegionData>>, wasmtime::Error> {
     let current_slice = current_slice.filter(|slice| slice.global_layer_index == layer.index);
     let views: &[crate::marshal::transport::CurrentModelView<'_>] = if perimeter_sources {
@@ -2430,12 +2436,7 @@ fn push_slice_regions<T: LayerCallState>(
             layer.index,
             Some(&view.prepared),
         );
-        data.region_id = if map_space {
-            crate::selection::map_space_region_id(region.region_id, &region.variant_chain)
-                .to_string()
-        } else {
-            region.region_id.to_string()
-        };
+        data.region_id = region.region_id.to_string();
         let handle = store.data_mut().push_slice_region(data)?;
         store
             .data_mut()
@@ -2642,7 +2643,7 @@ pub(crate) fn is_modifier_namespace_id(id: u64) -> bool {
 /// Returns `Some(base_region_id)` iff `region` borrows another region's walls:
 ///   * a paint-variant region (non-empty `variant_chain`) WITHOUT its own
 ///     `PerimeterIR` entry — inverts `paint_segmentation::paint_variant_region_id`
-///     (`base * STRIDE + hash`) by integer division; or
+///     (`base * STRIDE + hash`) via `slicer_ir::paint_variant_base_region_id`; or
 ///   * a modifier sub-region (packet 132): id in the modifier namespace with an
 ///     empty `variant_chain` and no own `PerimeterIR` entry — masks the namespace
 ///     bit and inverts the payload to the base id.
@@ -2662,11 +2663,13 @@ pub fn wall_source_region_id(
         return slicer_ir::modifier_base_region_id(region.region_id);
     }
     // Paint-variant arm (ADR-0028 §Amendment): non-empty variant_chain, no own
-    // perimeter entry → shares the base region's walls.
+    // perimeter entry → shares the base region's walls. A namespace-marked id
+    // is not invertible through the paint path; the modifier arm above already
+    // returned for those, so a `None` here is defensive.
     if region.variant_chain.is_empty() {
         return None;
     }
-    Some(region.region_id / slicer_core::algos::paint_segmentation::PAINT_VARIANT_REGION_ID_STRIDE)
+    slicer_ir::paint_variant_base_region_id(region.region_id)
 }
 
 /// ADR-0028 §Amendment tool-index precedence — pinned HERE, in one function:
@@ -3967,7 +3970,10 @@ impl PostpassStageRunner for WasmRuntimeDispatcher {
             commands,
         );
         if !reads.is_empty() {
-            self.postpass_runtime_reads.borrow_mut().push(reads);
+            self.postpass_runtime_reads
+                .lock()
+                .expect("postpass runtime-read capture mutex poisoned")
+                .push(reads);
         }
         match result {
             Ok(Some(new_commands)) => {
@@ -4064,7 +4070,10 @@ impl PostpassStageRunner for WasmRuntimeDispatcher {
             &text,
         );
         if !reads.is_empty() {
-            self.postpass_runtime_reads.borrow_mut().push(reads);
+            self.postpass_runtime_reads
+                .lock()
+                .expect("postpass runtime-read capture mutex poisoned")
+                .push(reads);
         }
         match result {
             Ok(result_text) => Ok(slicer_ir::PostpassOutput::TextSuccess { text: result_text }),
@@ -4084,11 +4093,19 @@ impl PostpassStageRunner for WasmRuntimeDispatcher {
     }
 
     fn take_runtime_reads(&mut self) -> Vec<Vec<String>> {
-        self.postpass_runtime_reads.borrow_mut().drain(..).collect()
+        self.postpass_runtime_reads
+            .get_mut()
+            .expect("postpass runtime-read capture mutex poisoned")
+            .drain(..)
+            .collect()
     }
 
     fn take_batch_calls(&mut self) -> Vec<Vec<(String, u32)>> {
-        self.postpass_batch_calls.borrow_mut().drain(..).collect()
+        self.postpass_batch_calls
+            .get_mut()
+            .expect("postpass batch-calls capture mutex poisoned")
+            .drain(..)
+            .collect()
     }
 
     fn last_log_messages(&self) -> Vec<(String, String)> {
@@ -4096,17 +4113,21 @@ impl PostpassStageRunner for WasmRuntimeDispatcher {
     }
 
     fn take_profile_marks(&mut self) -> Vec<Vec<crate::profiling::ProfileMark>> {
-        self.postpass_profile_marks.borrow_mut().drain(..).collect()
+        self.postpass_profile_marks
+            .get_mut()
+            .expect("postpass profile-marks capture mutex poisoned")
+            .drain(..)
+            .collect()
     }
 
     fn take_call_fuel(&mut self) -> Vec<u64> {
-        self.postpass_call_fuel.borrow_mut().drain(..).collect()
+        self.postpass_call_fuel
+            .get_mut()
+            .expect("postpass call-fuel capture mutex poisoned")
+            .drain(..)
+            .collect()
     }
 }
-
-// Safety: WasmRuntimeDispatcher is Sync because WasmEngine (wrapping wasmtime::Engine)
-// is Send+Sync, and all mutable state is created per-call (not shared).
-unsafe impl Sync for WasmRuntimeDispatcher {}
 
 // ── Layer-envelope helper (no LayerArena) ─────────────────────────────────────
 
@@ -4624,7 +4645,6 @@ fn apply_finalization_pushes(
     pushes: Vec<host::FinalizationBuilderPush>,
     layers: &mut Vec<LayerCollectionIR>,
 ) -> Result<slicer_ir::FinalizationOutput, slicer_ir::FinalizationError> {
-    use slicer_ir::LayerEntityIdGen;
     use slicer_sdk::traits::{FinalizationOutputBuilder, SyntheticLayerData};
 
     let mut sdk_builder = FinalizationOutputBuilder::new();
@@ -4769,54 +4789,44 @@ fn apply_finalization_pushes(
     // `malformed_finalization_merge_rolls_back_prior_entity_push_on_both_transports`
     // pins.
     if infallible_stream && lock_remap_noop {
-        sdk_builder
-            .apply_to(layers)
-            .map_err(|msg| slicer_ir::FinalizationError::FatalModule {
+        sdk_builder.apply_to(layers).map_err(|error| {
+            slicer_ir::FinalizationError::FatalModule {
                 stage_id: stage_id.clone(),
                 module_id: module_id.to_string(),
-                message: format!("finalization merge failed: {msg}"),
-            })?;
+                message: format!("finalization merge failed: {error}"),
+            }
+        })?;
         return Ok(slicer_ir::FinalizationOutput::Success);
     }
 
     let mut candidate = layers.clone();
-    sdk_builder.apply_to(&mut candidate).map_err(|msg| {
+    sdk_builder.apply_to(&mut candidate).map_err(|error| {
         slicer_ir::FinalizationError::FatalModule {
             stage_id: stage_id.clone(),
             module_id: module_id.to_string(),
-            message: format!("finalization merge failed: {msg}"),
+            message: format!("finalization merge failed: {error}"),
         }
     })?;
 
-    for (z, paths) in legacy_synthetic_layers {
-        let new_index = candidate.len() as u32;
-        let id_gen = LayerEntityIdGen::new();
-        let entities: Vec<_> = paths
-            .into_iter()
-            .enumerate()
-            .map(|(i, path)| {
-                let role = path.role.clone();
-                slicer_ir::PrintEntity {
-                    entity_id: id_gen.next(),
-                    path,
-                    role,
-                    tool_index: 0,
-                    region_key: slicer_ir::RegionKey {
-                        global_layer_index: new_index,
-                        object_id: String::new(),
-                        region_id: 0,
-                        variant_chain: Vec::new(),
-                    },
-                    topo_order: i as u32,
-                }
-            })
-            .collect();
-        candidate.push(LayerCollectionIR {
-            global_layer_index: new_index,
-            z,
-            ordered_entities: entities,
-            ..Default::default()
-        });
+    // AC-12/13: drain legacy synthetic layers through the shared helper.
+    // Entity IDs allocate above the collection-wide max; the helper rejects
+    // order_lock-bearing paths (AC-18) and overflow (AC-12) before mutation.
+    if !legacy_synthetic_layers.is_empty() {
+        let max_entity_id = candidate
+            .iter()
+            .flat_map(|l| l.ordered_entities.iter().map(|e| e.entity_id))
+            .max()
+            .unwrap_or(0);
+        crate::finalization_drain::append_legacy_synthetic_layers(
+            &mut candidate,
+            &legacy_synthetic_layers,
+            max_entity_id,
+        )
+        .map_err(|error| slicer_ir::FinalizationError::FatalModule {
+            stage_id: stage_id.clone(),
+            module_id: module_id.to_string(),
+            message: format!("finalization merge failed: {error}"),
+        })?;
     }
 
     *layers = candidate;
@@ -4976,6 +4986,36 @@ mod fatal_policy_tests {
         assert!(
             error.reason.contains("82"),
             "fatal error must carry the guest code 0x52 (82): {error}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod wall_source_region_id_tests {
+    use super::*;
+
+    // PIN, not a red-first driver: the modifier arm already precedes the paint
+    // arm today, so this test is green before and after the step-7 change. It
+    // exists because the paint arm now returns `None` for a namespace-marked id
+    // (`slicer_ir::paint_variant_base_region_id`), which makes the arm ordering
+    // load-bearing: an inverted ordering would route a modifier id through the
+    // paint arm and lose the parent (`None` instead of `Some(parent)`).
+    #[test]
+    fn wall_source_region_id_reads_the_modifier_arm_before_the_paint_arm() {
+        let parent = 11_000_003u64;
+        let child_id = slicer_ir::modifier_sub_region_id(parent, "model", &[]);
+        let region = slicer_ir::SlicedRegion {
+            object_id: "model".to_string(),
+            region_id: child_id,
+            variant_chain: vec![("material".into(), slicer_ir::PaintValue::ToolIndex(2))],
+            ..Default::default()
+        };
+        // The modifier arm wins even with a non-empty variant chain: the exact
+        // parent id, not the paint arm's `None` (or a bare-division quotient).
+        assert_eq!(wall_source_region_id(false, &region), Some(parent));
+        assert_eq!(
+            wall_source_region_id(false, &region),
+            slicer_ir::modifier_base_region_id(child_id),
         );
     }
 }

@@ -277,19 +277,11 @@ pub fn build_layer_selection_index(
     }
     Ok(index)
 }
-/// Invert `paint_variant_region_id` with `PAINT_VARIANT_REGION_ID_STRIDE` to
-/// recover the base id used by `RegionMapIR`; modifier sub-ids and empty chains
-/// already occupy map space and remain unchanged.
-pub(crate) fn map_space_region_id(
-    region_id: u64,
-    variant_chain: &[(String, slicer_ir::PaintValue)],
-) -> u64 {
-    if slicer_ir::modifier_base_region_id(region_id).is_some() || variant_chain.is_empty() {
-        region_id
-    } else {
-        region_id / slicer_core::algos::paint_segmentation::PAINT_VARIANT_REGION_ID_STRIDE
-    }
-}
+
+// Owner: `slicer_ir::region_id` (packet 10); re-exported so every
+// `crate::selection::map_space_region_id` path keeps resolving.
+pub(crate) use slicer_ir::region_id::map_space_region_id;
+
 fn key_for(layer: u32, region: &SlicedRegion) -> RegionKey {
     RegionKey {
         global_layer_index: layer,
@@ -635,17 +627,6 @@ pub(crate) fn support_carrier_regions(
 mod tests {
     use super::*;
     use slicer_ir::{ConfigValue, PaintValue, RegionPlan, ResolvedConfig};
-
-    #[test]
-    fn map_space_region_id_inverts_paint_but_preserves_modifiers_and_empty_chains() {
-        let chain = vec![("material".into(), PaintValue::ToolIndex(2))];
-        assert_eq!(map_space_region_id(3, &chain), 0);
-        assert_eq!(map_space_region_id(11_000_003, &chain), 11);
-        assert_eq!(map_space_region_id(11_000_003, &[]), 11_000_003);
-        let child_id = slicer_ir::modifier_sub_region_id(11_000_003, "model", &[]);
-        assert_eq!(map_space_region_id(child_id, &chain), child_id);
-        assert_eq!(map_space_region_id(child_id, &[]), child_id);
-    }
 
     #[test]
     fn model_identity_and_non_region_authority() {

@@ -6,10 +6,32 @@ use slicer_ir::ConfigView;
 use slicer_ir::{ExtrusionPath3D, ExtrusionRole, Point3WithWidth, RegionKey};
 use slicer_sdk::error::ModuleError;
 use slicer_sdk::slicer_module;
-use slicer_sdk::traits::{FinalizationModule, FinalizationOutputBuilder, LayerCollectionView};
+use slicer_sdk::traits::{
+    FinalizationModule, FinalizationOutputBuilder, LayerCollectionView, SyntheticLayerData,
+};
 use witness::{SdkFinalizationLayerWitness, SdkFinalizationLayerWitness1};
 
 pub struct SdkFinalizationModule;
+
+/// Build a minimal extrusion path for drain-case synthetic layers.
+fn drain_path(z: f32, role: ExtrusionRole, order_lock: Option<u64>) -> ExtrusionPath3D {
+    ExtrusionPath3D {
+        points: vec![Point3WithWidth {
+            overhang_distance_mm: None,
+            x: 0.0,
+            y: 0.0,
+            z,
+            width: 0.4,
+            flow_factor: 1.0,
+            overhang_quartile: None,
+            dist_to_top_mm: 0.0,
+        }],
+        role,
+        speed_factor: 1.0,
+        tool_index: None,
+        order_lock,
+    }
+}
 
 #[slicer_module]
 impl FinalizationModule for SdkFinalizationModule {
@@ -23,6 +45,116 @@ impl FinalizationModule for SdkFinalizationModule {
         output: &mut FinalizationOutputBuilder,
         config: &ConfigView,
     ) -> Result<(), ModuleError> {
+        // AC-14 drain-case matrix (packet 11, user-approved test-guest extension).
+        // This path returns before the default witness loop so shared-index
+        // inputs reach the legacy drain rather than failing in the unrelated
+        // witness path. Every case is config-gated: when `drain_case` is absent
+        // the guest behaves exactly as before.
+        if let Some(case) = config.get_int("drain_case") {
+            match case {
+                // Dense: one legacy append.
+                1 => {
+                    output
+                        .insert_synthetic_layer(
+                            0.25,
+                            vec![drain_path(0.25, ExtrusionRole::Ironing, None)],
+                        )
+                        .map_err(|e| ModuleError::fatal(2, e))?;
+                }
+                // ADR-0059 shared-index: one legacy append. Returns before the
+                // witness loop so the shared-index input reaches the drain.
+                2 => {
+                    output
+                        .insert_synthetic_layer(
+                            0.40,
+                            vec![drain_path(0.40, ExtrusionRole::Ironing, None)],
+                        )
+                        .map_err(|e| ModuleError::fatal(2, e))?;
+                }
+                // Gapped: one legacy append.
+                3 => {
+                    output
+                        .insert_synthetic_layer(
+                            0.55,
+                            vec![drain_path(0.55, ExtrusionRole::Ironing, None)],
+                        )
+                        .map_err(|e| ModuleError::fatal(2, e))?;
+                }
+                // Composed: a real insert_synthetic_layer_after recorded op
+                // followed by the legacy append.
+                4 => {
+                    output
+                        .insert_synthetic_layer_after(
+                            0,
+                            SyntheticLayerData {
+                                z: 0.15,
+                                paths: vec![drain_path(
+                                    0.15,
+                                    ExtrusionRole::Custom("drain-composed-synth".into()),
+                                    None,
+                                )],
+                            },
+                        )
+                        .map_err(|e| ModuleError::fatal(2, e))?;
+                    output
+                        .insert_synthetic_layer(
+                            0.35,
+                            vec![drain_path(0.35, ExtrusionRole::Ironing, None)],
+                        )
+                        .map_err(|e| ModuleError::fatal(2, e))?;
+                }
+                // Empty: no ops at all.
+                5 => {}
+                // Multiple appends: three legacy appends in one run.
+                6 => {
+                    for (z, role) in [
+                        (0.25, ExtrusionRole::Ironing),
+                        (0.30, ExtrusionRole::OuterWall),
+                        (0.35, ExtrusionRole::InnerWall),
+                    ] {
+                        output
+                            .insert_synthetic_layer(z, vec![drain_path(z, role, None)])
+                            .map_err(|e| ModuleError::fatal(2, e))?;
+                    }
+                }
+                // Overflow: one legacy append; the test supplies a u32::MAX
+                // input row so the drain's renumber overflows.
+                7 => {
+                    output
+                        .insert_synthetic_layer(
+                            0.25,
+                            vec![drain_path(0.25, ExtrusionRole::Ironing, None)],
+                        )
+                        .map_err(|e| ModuleError::fatal(2, e))?;
+                }
+                // AC-18 order-lock rejection: legacy append carrying an
+                // order_lock path must be rejected by the drain helper.
+                8 => {
+                    output
+                        .insert_synthetic_layer(
+                            0.25,
+                            vec![drain_path(0.25, ExtrusionRole::Ironing, Some(42))],
+                        )
+                        .map_err(|e| ModuleError::fatal(2, e))?;
+                }
+                // AC-15 ID exhaustion: one legacy append; the test supplies an
+                // input entity with entity_id = u64::MAX so the drain's
+                // checked_add overflows.
+                9 => {
+                    output
+                        .insert_synthetic_layer(
+                            0.25,
+                            vec![drain_path(0.25, ExtrusionRole::Ironing, None)],
+                        )
+                        .map_err(|e| ModuleError::fatal(2, e))?;
+                }
+                other => {
+                    return Err(ModuleError::fatal(2, format!("unknown drain_case {other}")));
+                }
+            }
+            return Ok(());
+        }
+
         // Region-key chain witness: push one entity on layer 0 keyed by the
         // first input entity's region key (`1`, echo), or by a key holding a
         // `PaintValue::Custom` (`2`, must be a fatal code-12 error).

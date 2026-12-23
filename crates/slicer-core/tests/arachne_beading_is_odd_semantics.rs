@@ -33,7 +33,7 @@ use slicer_core::arachne::generate_toolpaths::generate_toolpaths;
 use slicer_core::arachne::remove_small_lines;
 use slicer_core::beading::{Beading, BeadingStrategy};
 use slicer_core::skeletal_trapezoidation::{
-    EdgeType, RibData, STHalfEdge, STVertex, SkeletalTrapezoidationGraph,
+    EdgeType, STHalfEdge, STVertex, SkeletalTrapezoidationGraph,
 };
 use slicer_core::voronoi::{Vertex, NO_INDEX};
 use slicer_ir::UNITS_PER_MM;
@@ -151,7 +151,6 @@ fn even_bead_strip_ring_graph() -> SkeletalTrapezoidationGraph {
         vertices,
         edges,
         centrality_filtered: true,
-        rib: RibData::default(),
         ..Default::default()
     }
 }

@@ -458,3 +458,77 @@ fn boundary_child_views_are_whitelisted_and_out_of_range_is_none() {
     assert!(ctx.config_view_for_tool(&root, 7).unwrap().is_none());
     assert!(ctx.config_view_for_extruder(&root, 7).unwrap().is_none());
 }
+
+/// AC-N5 (packet 18, INV-08): the WIT leg is type-directed and must stay
+/// that way — pinned next to the native leg's AC-8 requirement
+/// (`scalar_reads_are_type_directed_and_never_read_a_list_element` in
+/// `slicer-ir`) so a future change cannot reintroduce the first-element
+/// envelope on one leg only.
+///
+/// The fixture's `machine_max_jerk_x` entry is a two-element numeric list,
+/// which `config_value_to_storage` collapses to
+/// `ConfigValueStorage::FloatList(vec![9.0, 5.0])`. Every scalar arm — the
+/// inherent `config_view_float` helper and the `ct::HostConfigView`
+/// `get_float` / `get_int` / `get_string` / `get_bool` trait arms on
+/// `HostExecutionContext` — matches the storage variant directly and answers
+/// `None` without consulting an element; only the vector accessor returns
+/// the whole list.
+#[test]
+fn boundary_scalar_arms_never_consult_a_list_element() {
+    use slicer_ir::ConfigValue;
+    use slicer_wasm_host::host::layer::slicer::config::config_types::HostConfigView;
+    use slicer_wasm_host::host::ConfigValueStorage;
+    use wasmtime::component::Resource;
+
+    // Pin the fixture's storage variant: the two-element list crosses the
+    // boundary as a FloatList, not as a scalar.
+    let listed = ConfigValue::List(vec![ConfigValue::Float(9.0), ConfigValue::Float(5.0)]);
+    match config_value_to_storage(&listed) {
+        ConfigValueStorage::FloatList(xs) => assert_eq!(xs, vec![9.0, 5.0]),
+        other => panic!("expected FloatList storage, got {other:?}"),
+    }
+
+    let tiers = slicer_ir::ScopedConfigTiers::default();
+    let (mut ctx, handle) = scoped_resource(
+        &["machine_max_jerk_x"],
+        &[("machine_max_jerk_x", listed)],
+        &tiers,
+    );
+
+    // The inherent helper the WIT get-float dispatches through.
+    assert_eq!(
+        ctx.config_view_float(&handle, "machine_max_jerk_x")
+            .unwrap(),
+        None,
+        "the WIT leg must not read a FloatList as its element 0"
+    );
+    assert_eq!(
+        ctx.config_view_float_list(&handle, "machine_max_jerk_x")
+            .unwrap(),
+        Some(vec![9.0, 5.0]),
+        "the vector accessor returns both elements"
+    );
+
+    // The ct::HostConfigView trait arms match the storage variant directly.
+    let key = "machine_max_jerk_x".to_string();
+    assert_eq!(
+        HostConfigView::get_float(&mut ctx, Resource::new_own(handle.rep()), key.clone()).unwrap(),
+        None,
+        "HostConfigView::get_float must not consult a FloatList element"
+    );
+    assert_eq!(
+        HostConfigView::get_int(&mut ctx, Resource::new_own(handle.rep()), key.clone()).unwrap(),
+        None,
+        "HostConfigView::get_int must not consult a FloatList element"
+    );
+    assert_eq!(
+        HostConfigView::get_string(&mut ctx, Resource::new_own(handle.rep()), key.clone()).unwrap(),
+        None,
+        "HostConfigView::get_string must not consult a FloatList element"
+    );
+    assert_eq!(
+        HostConfigView::get_bool(&mut ctx, Resource::new_own(handle.rep()), key).unwrap(),
+        None,
+        "HostConfigView::get_bool must not consult a FloatList element"
+    );
+}

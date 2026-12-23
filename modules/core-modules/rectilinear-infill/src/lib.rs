@@ -24,8 +24,8 @@
 #![warn(unused_imports)]
 
 use slicer_core::flow::{
-    bridging_flow, canonical_bridging_flow, line_width_to_spacing, resolve_role_width,
-    RoleWidthContext,
+    bridge_flow_factor, canonical_bridging_flow, line_width_to_spacing, resolve_role_width,
+    BridgeFlowRequest, RoleWidthContext,
 };
 use slicer_ir::{
     ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point3WithWidth,
@@ -96,6 +96,10 @@ impl LayerModule for RectilinearInfill {
         // Canonical `infill_direction` (Orca `coFloat`, default 45).
         let base_angle = config.require_float("infill_direction")? as f32;
 
+        // Packet 05 (MX-023): the declared per-extruder nozzle is the single
+        // from-config base for the width context and both absolute-width reads.
+        let nozzle_diameter = config.require_float("nozzle_diameter")?;
+
         // `top_surface_speed`, `internal_solid_infill_speed`,
         // `sparse_infill_speed`, and `internal_bridge_angle` are declared
         // `float` with literal defaults in the manifest: required reads.
@@ -124,15 +128,16 @@ impl LayerModule for RectilinearInfill {
                 Some(ConfigValue::Int(w)) => *w as f32,
                 _ => 0.0,
             },
-            nozzle_diameter: 0.4,
+            nozzle_diameter: nozzle_diameter as f32,
             // Both keys are typed `float_or_percent` with
             // `base_key = "nozzle_diameter"` in the manifest: read with
-            // `require_abs_value` against the module's fixed 0.4 mm nozzle
-            // base (the nozzle key is not part of this module's declared
-            // config set), NOT `require_float` (packet 06 locked assumption,
-            // mirrors arachne-perimeters).
-            bridge_line_width: config.require_abs_value("bridge_line_width", 0.4)? as f32,
-            initial_layer_line_width: config.require_abs_value("initial_layer_line_width", 0.4)?
+            // `require_abs_value` against the declared nozzle base, NOT
+            // `require_float` (packet 06 locked assumption, mirrors
+            // arachne-perimeters).
+            bridge_line_width: config.require_abs_value("bridge_line_width", nozzle_diameter)?
+                as f32,
+            initial_layer_line_width: config
+                .require_abs_value("initial_layer_line_width", nozzle_diameter)?
                 as f32,
             top_surface_line_width: width_value("top_surface_line_width"),
             internal_solid_infill_line_width: width_value("internal_solid_infill_line_width"),
@@ -288,6 +293,13 @@ impl LayerModule for RectilinearInfill {
                 "bridge_line_width",
                 self.width_context.bridge_line_width,
             );
+            // Packet 05 (MX-023): read the declared region nozzle directly;
+            // generic SDK width resolvers are not substitutes for this read.
+            region_width_context.nozzle_diameter = region
+                .config()
+                .and_then(|c| c.get_float("nozzle_diameter"))
+                .map(|value| value as f32)
+                .unwrap_or(self.width_context.nozzle_diameter);
 
             let sparse_spacing = if region_density > 0.0 {
                 slicer_ir::mm_to_units(region_line_width / region_density)
@@ -584,17 +596,14 @@ impl LayerModule for RectilinearInfill {
                 } else {
                     1.0
                 };
-                let thread_base_width = if region_width_context.bridge_line_width > 0.0 {
-                    bridge_width
-                } else {
-                    region_width_context.nozzle_diameter
-                };
-                let bridge_flow_factor = bridging_flow(
-                    bridge_flow_ratio,
-                    thick_bridges,
-                    thread_base_width,
-                    bridge_width,
-                    layer_height,
+                let bridge_flow_factor = bridge_flow_factor(
+                    &region_width_context,
+                    &BridgeFlowRequest {
+                        flow_ratio: bridge_flow_ratio,
+                        thick_bridges,
+                        first_layer: layer_index == 0,
+                        layer_height_mm: layer_height,
+                    },
                 );
                 for expoly in bridge {
                     let paths = scan_expolygon(
@@ -895,6 +904,7 @@ mod tests {
         );
         fields.insert("infill_direction".to_string(), ConfigValue::Float(45.0));
         fields.insert("line_width".to_string(), ConfigValue::Float(0.45));
+        fields.insert("nozzle_diameter".to_string(), ConfigValue::Float(0.4));
         fields.insert("bridge_line_width".to_string(), ConfigValue::Float(0.0));
         fields.insert(
             "initial_layer_line_width".to_string(),

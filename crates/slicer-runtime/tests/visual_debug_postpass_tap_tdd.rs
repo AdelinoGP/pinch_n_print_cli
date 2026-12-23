@@ -274,7 +274,6 @@ fn compiled_module_fixture(stage_id: &str, module_id: &str) -> CompiledModule {
         module_id,
         semver_1_0_0(),
         stage_id,
-        String::new(),
         PathBuf::from(format!("fixtures/{module_id}.wasm")),
     )
     .min_host_version(SemVer {

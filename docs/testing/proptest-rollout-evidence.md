@@ -10,8 +10,8 @@ is **not** itself a claimed pass. A row is `PASS` only when it links an actual a
 | Field | Value |
 |---|---|
 | Source plan | `docs/specs/proptest-openrscad-adoption.md` (§10 host matrix, §11 module matrix, §12 runner/CI, §13 measurement gates, §16 handoff) |
-| Registry | `test-properties.toml` — **93** `[[property]]` records, 93 unique `id`s |
-| Charters | `docs/testing/properties.md` — **93** `## <ID>` charter headings; the heading set equals the registry ID set (symmetric difference empty) |
+| Registry | `test-properties.toml` — **101** `[[property]]` records, 101 unique `id`s (re-derived 2026-12-23 with the command below; was 94 on 2026-12-17 and 93 at packet 17's closure — later remediation packets added records through `H-SUPPORT-OVERLAP` in packet 19) |
+| Charters | `docs/testing/properties.md` — **101** `## <ID>` charter headings; the heading set equals the registry ID set (symmetric difference empty; re-derived 2026-12-23, was 94 on 2026-12-17 and 93 at packet 17's closure) |
 | Re-derivation command | `grep -cE '^\[\[property\]\]' test-properties.toml` and `grep -cE '^## [A-Z]+-[A-Z0-9-]+\s*$' docs/testing/properties.md`; set equality checked with a `tomllib` load of the registry against `re.findall(r'^## ([A-Z]+-[A-Z0-9-]+)\s*$', …)` over the charter file |
 | `git rev-parse HEAD` at drafting | `6f3e2b7f3f65cd341769fecf86226c17dc2d2fb7` (branch `feature/proptest-openrscad`) |
 | Working tree during implementation | Dirty until the status commit; the final provenance row below records the shipped heads. Local lanes ran at `f952bd07` (13 dirty paths, before master's ticket-162 merge); final-head coverage is the PR run at `312e5278`, the dispatch runs at `fd9d5463`, and the final workspace ceremony at `834b46bb` |
@@ -24,6 +24,17 @@ both extended lanes (89/89 core and 93/93 SCAD-inclusive records), both SCAD geo
 items, the PR-hosted Windows checks, the required-check ruleset (id 28214978), both manual
 dispatches (extended PASS; failure-probe failed as designed with its artifact), and the gated
 workspace ceremony (`VERDICT: PASS`, exit 0). The packet status is `implemented`.
+
+> **Present-registry annotation (updated 2026-12-23).** The
+> closure verdict above and the lane tables in §5/§6 record what packet 17 measured at its own
+> closure heads (89/89 core, 93/93 SCAD-inclusive, 93 records / 93 charters / 32 owners). The
+> present registry holds **101** records / **101** charters / 32 owners: 97 non-SCAD routine
+> records and 4 SCAD records, with 96 records at `generator_version = 1` and 5 at
+> `generator_version = 2` (`H-CONFIG-INTERN`, `M-LAYERS-SEQ`, `M-LAYERS-MERGE`,
+> `M-SEAM-PLANNER-PICK`, `H-WIPE-TOWER`). The present-tense counts in §1, §4, §6.1 and §8.1 are
+> re-derived below with the header row's own command; every measured statement (the verdict's
+> lane sentences, the `P-*` tables, the CI run and ruleset rows, §8.1's disposition) stays as
+> that packet measured it.
 
 ## 2. Verdict and closure gaps
 
@@ -63,13 +74,22 @@ re-run green; the current `summary.txt` contains only `batch=controls`, `batch=r
 `Properties (Windows)` in `H-WIPE-TOWER`: the 64-case random sample missed the rare
 `Positive × Grid × Boundary` combination, so the `boundary_rows > 0` population assertion panicked
 after all 64 accepted cases had passed
-(`target/ci-evidence/final-4554c031/properties-windows/test-output.log`). The assertion is replaced
-by a deterministic live-profile boundary witness in `proptest_generate_purge_paths`, which builds
-`Positive`/`Grid`/`Boundary`, calls the real `run_check`, and asserts the strict-`<` flag before the
-random run; `wipe_tower_controls` retains the independent row-count ladder. The clean repair head
+(`target/ci-evidence/final-4554c031/properties-windows/test-output.log`). At the repair head `834b46bb`
+the assertion was replaced by a deterministic live-profile boundary witness in
+`proptest_generate_purge_paths`, which built `Positive`/`Grid`/`Boundary`, called the real `run_check`,
+and asserted the strict-`<` flag before the random run; `wipe_tower_controls` retained the independent
+row-count ladder. The clean repair head
 `834b46bb` passed the registry lane (64 accepted observations, `VERDICT: PASS`;
 `target/evidence/proptest-rollout/H-WIPE-TOWER-repair/runner-clean.log`) and the four required
 Windows jobs in run `46072440736`; the full workspace ceremony at `834b46bb` also passed (§10.2).
+
+**2026-12-17 update — packet `rust-audit-remediation_04_wipe-tower-purge-parity`.** Step 6 of that
+packet retired the strict-`<` boundary witness and the strict-`<` row ladder described above: with
+`depth = rows * line_width` the last row always sits `line_width/2` below `y_max`, so no input can land
+a row exactly on `y_max`. They are replaced by the integer-quotient class (exact-integral `row_count`,
+`rows = row_count + 1`, one more than `ceil`) and the closed emitted-volume window
+`[purge_volume - tol, purge_volume + cross_section + tol]`. The paragraph above now describes the state
+at `834b46bb`, not the current code; the archived run indexes and CI links are unchanged.
 
 ## 3. Family and inventory matrix
 
@@ -95,15 +115,15 @@ Charter anchors are `docs/testing/properties.md#<id-lowercase>` (for example
 | H-DAG | `H-DAG` | `slicer-scheduler` | #7 | `docs/testing/proptest-scheduler-evidence.md` |
 | H-CLAIMS | `H-CLAIMS` | `slicer-scheduler` | #7 | `docs/testing/proptest-scheduler-evidence.md` |
 | H-REGISTRY | `H-REGISTRY` | `slicer-scheduler` | #7 | `docs/testing/proptest-scheduler-evidence.md` |
-| H-RUNTIME | `H-RUNTIME-DISPATCH`, `H-RUNTIME-SELECTION`, `H-RUNTIME-MODIFIERS`, `H-RUNTIME-PARTITION` | `slicer-runtime` | #8 | `docs/testing/proptest-runtime-evidence.md` |
+| H-RUNTIME | `H-RUNTIME-DISPATCH`, `H-RUNTIME-SELECTION`, `H-RUNTIME-MODIFIERS`, `H-RUNTIME-PARTITION` (#8), `H-RUNTIME-TOOL-DOMINANCE` (packet `rust-audit-remediation_02` step 3) | `slicer-runtime` | #8, packet 02 | `docs/testing/proptest-runtime-evidence.md` |
 | H-BOOL | `H-BOOL-SET`, `H-BOOL-CLIP`, `H-BOOL-SCAD` (scripted enrichment) | `slicer-core` | #9 | `docs/testing/proptest-geometry-evidence.md` |
 | H-OFFSET | `H-OFFSET-MITER`, `H-OFFSET-SMOOTH` | `slicer-core` | #9 | `docs/testing/proptest-geometry-evidence.md` |
-| H-MESH | `H-MESH-SLICE`, `H-MESH-QUERY`, `H-MESH-SCAD` (scripted enrichment) | `slicer-core` | #9 | `docs/testing/proptest-geometry-evidence.md` |
+| H-MESH | `H-MESH-SLICE`, `H-MESH-QUERY`, `H-MESH-BVH` (packet `rust-audit-remediation_13`), `H-MESH-SCAD` (scripted enrichment) | `slicer-core` | #9, packet 13 | `docs/testing/proptest-geometry-evidence.md` |
 | slicer-helpers | `H-HELPERS-SPLIT` | `slicer-helpers` | #9 | `docs/testing/proptest-geometry-evidence.md` |
 | H-ARACHNE | `H-ARACHNE-BEADING`, `H-ARACHNE-GRAPH`, `H-ARACHNE-PIPELINE` (+ §11 `M-ARACHNE-*`) | `slicer-core` | #10 | `docs/testing/proptest-arachne-evidence.md` |
 | H-REGIONMAP | `H-REGIONMAP` (distinct from `H-CHAINS`/`H-REGISTRY`) | `slicer-core` | #11 | `docs/testing/proptest-prepass-evidence.md` |
 | H-PAINT | `H-PAINT-COMPOSE`, `H-PAINT-DRIVER`, `H-PAINT-OVERHANG` | `slicer-core` | #11 | `docs/testing/proptest-prepass-evidence.md` |
-| H-SUPPORT (host) | `H-SUPPORT-SCHEDULE`, `H-SUPPORT-CONTACT`, `H-SUPPORT-ROLES` (`slicer-core`); `H-SUPPORT-ANALYSIS` (`slicer-runtime`); `H-SUPPORT-TERRITORY` (`slicer-wasm-host`) | as listed | #11 (host analysis/territory; distinct from #14 planners/renderers) | `docs/testing/proptest-prepass-evidence.md` |
+| H-SUPPORT (host) | `H-SUPPORT-SCHEDULE`, `H-SUPPORT-CONTACT`, `H-SUPPORT-ROLES` (`slicer-core`); `H-SUPPORT-ANALYSIS` (`slicer-runtime`); `H-SUPPORT-TERRITORY`, `H-SUPPORT-OVERLAP` (`slicer-wasm-host`) | as listed | #11 (host analysis/territory; distinct from #14 planners/renderers) | `docs/testing/proptest-prepass-evidence.md` |
 | H-LIGHTNING | `H-LIGHTNING-SEEDS`, `H-LIGHTNING-TREES` | `lightning-infill` (native generator) | #11 | `docs/testing/proptest-prepass-evidence.md` |
 | H-IO | `H-IO-ID`, `H-IO-EXTENT`, `H-IO-PLACEMENT` | `slicer-model-io` | #16 | `docs/testing/proptest-io-gcode-evidence.md` |
 | H-GCODE | `H-GCODE-FEEDRATE`, `H-GCODE-EMIT`, `H-GCODE-SERIALIZE` (`slicer-gcode`); `H-GCODE-TEMPLATE` (`machine-gcode-emit`) | as listed | #16 | `docs/testing/proptest-io-gcode-evidence.md` |
@@ -167,17 +187,18 @@ modules and are not counted.
 ## 4. Registry inventory
 
 Generated mechanically from `test-properties.toml` (`target/scratch/gen_registry_table.py`); the
-runner validates the registry itself on every `--properties` invocation. Re-derived counts:
+runner validates the registry itself on every `--properties` invocation. Re-derived counts
+(re-derived again 2026-12-23 on the present 101-record registry):
 
 | Count | Value | Method |
 |---|---:|---|
-| Records | 93 | `[[property]]` count; 93 unique `id` |
-| Core-lane records (`requires_scad = false`) | 89 | `tomllib` load |
+| Records | 101 | `[[property]]` count; 101 unique `id` (93 at packet 17's closure) |
+| Core-lane records (`requires_scad = false`) | 97 | `tomllib` load (89 at packet 17's closure) |
 | SCAD records (`requires_scad = true`) | 4 — `D-SCAD-2D`, `D-SCAD-3D`, `H-BOOL-SCAD`, `H-MESH-SCAD` | `tomllib` load |
 | Owner packages | 32 (23 modules + 9 host crates: `slicer-core`, `slicer-gcode`, `slicer-helpers`, `slicer-ir`, `slicer-model-io`, `slicer-runtime`, `slicer-scheduler`, `slicer-sdk`, `slicer-wasm-host`) | distinct `package` |
-| Distinct `(package, target_kind, target_name)` | 40 across all records; 38 with at least one core record (the two SCAD-only targets are `slicer-core/test/property_geometry_scad` and `slicer-sdk/test/property_scripted`) | distinct triples |
-| `requires_host_algos = true` | 24 | `tomllib` load |
-| `generator_version` | 92 records at `1`; `M-SEAM-PLANNER-PICK` at `2` | `tomllib` load |
+| Distinct `(package, target_kind, target_name)` | 42 across all records; 40 with at least one core record (the two SCAD-only targets are `slicer-core/test/property_geometry_scad` and `slicer-sdk/test/property_scripted`) | distinct triples |
+| `requires_host_algos = true` | 28 | `tomllib` load (24 at packet 17's closure) |
+| `generator_version` | 96 records at `1`; 5 at `2` (`M-LAYERS-SEQ`, `M-LAYERS-MERGE`, `M-SEAM-PLANNER-PICK` — the `M-LAYERS-*` bumps landed in `e864a1c8`, packet 25, after this ledger's closure; `H-WIPE-TOWER` in packet 4 `60ad5c40`; `H-CONFIG-INTERN` in packet 18 `784168b7`) | `tomllib` load |
 
 **Harness-fixture exception.** `crates/slicer-sdk/tests/property_harness.rs` contains two
 `proptest_`-named tests, `proptest_fixture_context_child` and `proptest_fixture_all_rejecting`,
@@ -226,6 +247,7 @@ property records.
 | `H-BOOL-CLIP` | `slicer-core` | `test`:`property_geometry` | `proptest_clip_polylines_full_segments` | `slicer-core/property_testing`, `slicer-core/host-algos` | no | 64 cases, in_process, max_abs_units = 60000, max_vertices = 32, max_holes = 4, max_components = 3, max_shrink_candidates = 32, max_queries = 64, max_polylines = 12 | 512 cases, in_process, max_abs_units = 120000, max_vertices = 64, max_holes = 8, max_components = 4, max_shrink_candidates = 64, max_queries = 128, max_polylines = 16 | `slicer_core::polygon_ops::clip_polylines` |
 | `H-BOOL-SET` | `slicer-core` | `test`:`property_geometry` | `proptest_boolean_set_algebra` | `slicer-core/property_testing`, `slicer-core/host-algos` | no | 64 cases, in_process, max_abs_units = 60000, max_vertices = 32, max_holes = 4, max_components = 3, max_shrink_candidates = 32, max_queries = 64 | 512 cases, in_process, max_abs_units = 120000, max_vertices = 64, max_holes = 8, max_components = 4, max_shrink_candidates = 64, max_queries = 128 | `slicer_core::polygon_ops::union` |
 | `H-MESH-QUERY` | `slicer-core` | `test`:`property_geometry` | `proptest_mesh_transform_and_aabb` | `slicer-core/property_testing`, `slicer-core/host-algos` | no | 64 cases, in_process, max_extent_mm = 8, max_translation_mm = 8, max_queries = 8 | 512 cases, in_process, max_extent_mm = 16, max_translation_mm = 16, max_queries = 16 | `slicer_core::transform_point3` |
+| `H-MESH-BVH` | `slicer-core` | `test`:`property_geometry` | `proptest_bvh_matches_linear_reference` | `slicer-core/property_testing`, `slicer-core/host-algos` | no | 64 cases, in_process, max_abs_mm = 8, max_triangles = 12, max_queries = 8 | 512 cases, in_process, max_abs_mm = 16, max_triangles = 32, max_queries = 16 | `slicer_core::aabb_tree::AabbTree::raycast_all_hits` |
 | `H-MESH-SLICE` | `slicer-core` | `test`:`property_geometry` | `proptest_slice_analytical_solids` | `slicer-core/property_testing`, `slicer-core/host-algos` | no | 64 cases, in_process, max_extent_mm = 8, max_translation_mm = 8, max_planes = 6 | 512 cases, in_process, max_extent_mm = 16, max_translation_mm = 16, max_planes = 10 | `slicer_core::triangle_mesh_slicer::slice_mesh_ex` |
 | `H-OFFSET-MITER` | `slicer-core` | `test`:`property_geometry` | `proptest_offset_rectangular_clearance` | `slicer-core/property_testing`, `slicer-core/host-algos` | no | 64 cases, in_process, max_abs_units = 120000, max_side_mm = 8, max_offset_mm = 3 | 512 cases, in_process, max_abs_units = 200000, max_side_mm = 16, max_offset_mm = 5 | `slicer_core::polygon_ops::offset2_ex` |
 | `H-OFFSET-SMOOTH` | `slicer-core` | `test`:`property_geometry` | `proptest_smooth_outward_safe_families` | `slicer-core/property_testing`, `slicer-core/host-algos` | no | 64 cases, in_process, max_abs_units = 120000, max_side_units = 40000, max_clip_units = 5000 | 512 cases, in_process, max_abs_units = 200000, max_side_units = 80000, max_clip_units = 8000 | `slicer_core::smooth_outward::smooth_outward_polygon` |
@@ -243,7 +265,7 @@ property records.
 | `H-GCODE-SERIALIZE` | `slicer-gcode` | `test`:`property_gcode` | `proptest_serializer_extrusion_state` | `slicer-gcode/property_testing` | no | 64 cases, in_process, max_commands = 12, max_abs_mm = 64, max_abs_e_mm = 100 | 256 cases, in_process, max_commands = 12, max_abs_mm = 64, max_abs_e_mm = 100 | `slicer_gcode::serialize::DefaultGCodeSerializer::serialize_gcode` |
 | `H-HELPERS-SPLIT` | `slicer-helpers` | `test`:`property_helpers` | `proptest_helpers_split_components` | `slicer-helpers/property_testing` | no | 64 cases, in_process, max_components = 4, max_faces = 12, max_abs_mm = 8 | 512 cases, in_process, max_components = 8, max_faces = 24, max_abs_mm = 16 | `slicer_helpers::split_connected_components` |
 | `H-CHAINS` | `slicer-ir` | `test`:`property_ir` | `proptest_canonical_chain_product` | `slicer-ir/property_testing` | no | 64 cases, in_process, max_semantics = 3, max_values_per_semantic = 3, max_chains = 64, max_text_bytes = 16 | 1024 cases, in_process, max_semantics = 4, max_values_per_semantic = 4, max_chains = 625, max_text_bytes = 32 | `slicer_ir::region_split_registry::enumerate_canonical_chains` |
-| `H-CONFIG-INTERN` | `slicer-ir` | `test`:`property_ir` | `proptest_config_equality_hash_and_interning` | `slicer-ir/property_testing` | no | 64 cases, in_process, max_configs = 4, max_list_len = 4, max_list_depth = 2, max_text_bytes = 16, max_abs_config_value = 4096 | 1024 cases, in_process, max_configs = 8, max_list_len = 8, max_list_depth = 3, max_text_bytes = 32, max_abs_config_value = 16384 | `slicer_ir::RegionMapIR::intern_config` |
+| `H-CONFIG-INTERN` | `slicer-ir` | `test`:`property_ir` | `proptest_config_equality_hash_and_interning` | `slicer-ir/property_testing` | no | 64 cases, in_process, max_configs = 4, max_list_len = 4, max_list_depth = 2, max_text_bytes = 16, max_abs_config_value = 4096, max_declared_mutations = 8 | 1024 cases, in_process, max_configs = 8, max_list_len = 8, max_list_depth = 3, max_text_bytes = 32, max_abs_config_value = 16384, max_declared_mutations = 16 | `slicer_ir::RegionMapIR::intern_config` |
 | `H-COORD` | `slicer-ir` | `test`:`property_ir` | `proptest_coord_conversion_envelopes` | `slicer-ir/property_testing` | no | 64 cases, in_process, max_abs_mm = 25, max_abs_units = 250000 | 1024 cases, in_process, max_abs_mm = 100, max_abs_units = 1000000 | `slicer_ir::mm_to_units` |
 | `H-IDS` | `slicer-ir` | `test`:`property_ir` | `proptest_entity_and_modifier_ids` | `slicer-ir/property_testing` | no | 64 cases, in_process, max_allocations = 256, max_id_bytes = 64, max_footprint_points = 8 | 1024 cases, in_process, max_allocations = 4096, max_id_bytes = 256, max_footprint_points = 32 | `slicer_ir::LayerEntityIdGen::next` |
 | `H-IR-ANCHORS` | `slicer-ir` | `test`:`property_ir` | `proptest_ir_travel_anchors_membership` | `slicer-ir/property_testing` | no | 64 cases, in_process, max_entities = 32, max_travels = 64 | 1024 cases, in_process, max_entities = 256, max_travels = 512 | `slicer_ir::validate_travel_anchors` |
@@ -256,6 +278,7 @@ property records.
 | `H-RUNTIME-SELECTION` | `slicer-runtime` | `test`:`property_runtime` | `proptest_runtime_selection_authority` | `slicer-runtime/property_testing` | no | 64 cases, in_process, max_layers = 3, max_regions = 3, max_modules = 2, max_chain_len = 3 | 512 cases, in_process, max_layers = 4, max_regions = 4, max_modules = 4, max_chain_len = 4 | `slicer_runtime::layer_executor::build_and_commit_layer_selection_index` |
 | `H-RUNTIME-MODIFIERS` | `slicer-runtime` | `lib`:`slicer_runtime` | `region_partition::property_tests::proptest_runtime_modifier_transactions` | `slicer-runtime/property_testing` | no | 64 cases, in_process, max_regions = 3, max_footprints = 3, max_abs_units = 512, max_cells = 512 | 512 cases, in_process, max_regions = 4, max_footprints = 4, max_abs_units = 4096, max_cells = 2048 | `slicer_runtime::region_partition::split_regions_by_modifier_footprints` |
 | `H-RUNTIME-PARTITION` | `slicer-runtime` | `lib`:`slicer_runtime` | `region_partition::property_tests::proptest_runtime_fill_partition` | `slicer-runtime/property_testing` | no | 64 cases, in_process, max_regions = 3, max_abs_units = 512, max_cells = 512 | 512 cases, in_process, max_regions = 4, max_abs_units = 4096, max_cells = 2048 | `slicer_runtime::region_partition::sync_perimeter_infill_areas_into_slice` |
+| `H-RUNTIME-TOOL-DOMINANCE` | `slicer-runtime` | `lib`:`slicer_runtime` | `layer_executor::property_tests::proptest_dominant_tool_index_is_permutation_invariant` | `slicer-runtime/property_testing` | no | 64 cases, in_process, max_flags = 8, max_tools = 4 | 512 cases, in_process, max_flags = 32, max_tools = 8 | `slicer_runtime::layer_executor::dominant_tool_index` |
 | `H-CONFIG-BOUNDS` | `slicer-scheduler` | `test`:`property_config` | `proptest_config_scalar_bounds` | `slicer-scheduler/property_testing` | no | 64 cases, in_process, max_declarations = 4, max_list_len = 4, max_abs_bound = 1000 | 1024 cases, in_process, max_declarations = 8, max_list_len = 8, max_abs_bound = 100000 | `slicer_scheduler::config_resolution::ConfigBoundsIndex::check` |
 | `H-CLAIMS` | `slicer-scheduler` | `test`:`property_scheduler` | `proptest_scheduler_claim_models` | `slicer-scheduler/property_testing` | no | 64 cases, in_process, max_modules = 4, max_claims = 4, max_observations = 8, max_layers = 3, max_text_bytes = 36 | 1024 cases, in_process, max_modules = 7, max_claims = 8, max_observations = 16, max_layers = 4, max_text_bytes = 64 | `slicer_scheduler::validation::validate_startup_dag` |
 | `H-DAG` | `slicer-scheduler` | `test`:`property_scheduler` | `proptest_scheduler_dag_models` | `slicer-scheduler/property_testing` | no | 64 cases, in_process, max_nodes = 5 | 1024 cases, in_process, max_nodes = 7 | `slicer_scheduler::topological_sort` |
@@ -268,6 +291,7 @@ property records.
 | `D-SCAD-2D` | `slicer-sdk` | `test`:`property_scripted` | `proptest_scripted_contour_domains` | `slicer-sdk/property_testing_scad` | yes | 24 cases, fork, timeout 30000 ms, max_abs_units = 20000, max_vertices = 64, max_holes = 4, max_components = 4, max_shrink_candidates = 32, max_recipe_nodes = 24, max_recipe_depth = 6, max_facets = 16, max_source_bytes = 16384, max_evaluations = 48, max_scad_vertices = 200000, max_scad_triangles = 400000, evaluation_steps = 5000000, worker_stack_bytes = 268435456, test_process_timeout_ms = 120000 | 96 cases, fork, timeout 60000 ms, max_abs_units = 40000, max_vertices = 96, max_holes = 8, max_components = 8, max_shrink_candidates = 64, max_recipe_nodes = 32, max_recipe_depth = 8, max_facets = 24, max_source_bytes = 32768, max_evaluations = 128, max_scad_vertices = 400000, max_scad_triangles = 800000, evaluation_steps = 20000000, worker_stack_bytes = 268435456, test_process_timeout_ms = 600000 | `slicer_sdk::test_support::property_testing::scripted::scripted_cases` |
 | `D-SCAD-3D` | `slicer-sdk` | `test`:`property_scripted` | `proptest_scripted_solid_domains` | `slicer-sdk/property_testing_scad` | yes | 24 cases, fork, timeout 30000 ms, max_abs_units = 20000, max_vertices = 64, max_holes = 4, max_components = 4, max_shrink_candidates = 32, max_recipe_nodes = 24, max_recipe_depth = 6, max_facets = 16, max_source_bytes = 16384, max_evaluations = 48, max_scad_vertices = 200000, max_scad_triangles = 400000, evaluation_steps = 5000000, worker_stack_bytes = 268435456, test_process_timeout_ms = 120000 | 96 cases, fork, timeout 60000 ms, max_abs_units = 40000, max_vertices = 96, max_holes = 8, max_components = 8, max_shrink_candidates = 64, max_recipe_nodes = 32, max_recipe_depth = 8, max_facets = 24, max_source_bytes = 32768, max_evaluations = 128, max_scad_vertices = 400000, max_scad_triangles = 800000, evaluation_steps = 20000000, worker_stack_bytes = 268435456, test_process_timeout_ms = 600000 | `slicer_sdk::test_support::property_testing::scripted::scripted_cases` |
 | `H-SUPPORT-TERRITORY` | `slicer-wasm-host` | `test`:`property_prepass` | `proptest_support_territory_clearance` | `slicer-wasm-host/property_testing` | no | 64 cases, in_process, max_objects = 1, max_regions = 3, max_abs_units = 200000, max_clearance_units = 8000, max_cells = 16 | 256 cases, in_process, max_objects = 1, max_regions = 3, max_abs_units = 200000, max_clearance_units = 8000, max_cells = 32 | `slicer_wasm_host::support_territory::TerritoryClipper::clip` |
+| `H-SUPPORT-OVERLAP` | `slicer-wasm-host` | `lib`:`slicer_wasm_host` | `support_overlap::property_tests::proptest_support_overlap_certificate_matches_clipper` | `slicer-wasm-host/property_testing` | no | 64 cases, in_process, max_rings = 2, max_vertices_per_ring = 8, max_abs_units = 65536, max_near_contact_units = 3 | 256 cases, in_process, max_rings = 4, max_vertices_per_ring = 16, max_abs_units = 262144, max_near_contact_units = 3 | `slicer_wasm_host::support_overlap::PreparedOverlap::overlaps` |
 | `M-SUPPORT-IRONING` | `support-surface-ironing` | `lib`:`support_surface_ironing` | `property_tests::proptest_support_ironing_fill` | `support-surface-ironing/property_testing` | no | 64 cases, in_process, max_abs_units = 100000, max_vertices = 8, max_holes = 1, max_components = 1, max_shrink_candidates = 1, max_spacing_units = 10000, max_rows = 10 | 256 cases, in_process, max_abs_units = 500000, max_vertices = 8, max_holes = 1, max_components = 1, max_shrink_candidates = 1, max_spacing_units = 10000, max_rows = 128 | `support_surface_ironing::SupportSurfaceIroning::fill_expolygon` |
 | `M-IRONING-ZIGZAG` | `top-surface-ironing` | `lib`:`top_surface_ironing` | `property_tests::proptest_ironing_full_paths` | `top-surface-ironing/property_testing` | no | 64 cases, in_process, max_abs_units = 80000, max_vertices = 16, max_holes = 2, max_components = 1, max_shrink_candidates = 16, max_spacing_units = 15000, max_rows = 64 | 256 cases, in_process, max_abs_units = 80000, max_vertices = 16, max_holes = 2, max_components = 1, max_shrink_candidates = 16, max_spacing_units = 15000, max_rows = 64 | `top_surface_ironing::generate_zigzag_strokes_for_polygon` |
 | `M-TRADITIONAL-SCAN` | `traditional-support` | `lib`:`traditional_support` | `property_tests::proptest_traditional_support_fill` | `traditional-support/property_testing` | no | 64 cases, in_process, max_abs_units = 200000, max_vertices = 16, max_holes = 2, max_components = 1, max_shrink_candidates = 1, max_spacing_units = 10000, max_rows = 16 | 256 cases, in_process, max_abs_units = 200000, max_vertices = 16, max_holes = 2, max_components = 1, max_shrink_candidates = 1, max_spacing_units = 10000, max_rows = 16 | `traditional_support::TraditionalSupport::fill_expolygon` |
@@ -381,19 +405,20 @@ the registry lane executes them (D-SCALARS re-run PASS). The workspace ceremony 
 
 The per-record measured profiles, pilots and methods are in `docs/testing/properties.md`
 § Measured profiles and each charter's profile paragraph; they are not duplicated here. Registry-wide
-distribution, re-derived from `test-properties.toml`:
+distribution, re-derived from `test-properties.toml` (re-derived 2026-12-23 on the present
+101-record registry; packet 17's closure-time distribution covered 93 records):
 
 | Key | routine | extended |
 |---|---|---|
-| `cases` | 64 ×88, 24 ×4 (SCAD), 32 ×1 (`M-WAVE-TRIM`) | 256 ×56, 1024 ×21, 512 ×11, 96 ×4 (SCAD), 128 ×1 (`M-WAVE-TRIM`) |
-| `isolation` | `in_process` ×89, `fork` ×4 (SCAD) | same |
-| `timeout_ms` | 0 ×89, 30000 ×4 | 0 ×89, 60000 ×4 |
-| `max_local_rejects` / `max_global_rejects` | 0/0 ×89; 32/128 ×4 | 0/0 ×89; 128/512 ×4 |
-| `max_flat_map_regens` | 0 ×93 | 0 ×93 |
-| `max_shrink_iters` | 64 ×93 | 256 ×78, 128 ×15 (the #8 runtime and #11 prepass records) |
-| `max_shrink_time_ms` | 0 ×93 | 0 ×93 |
-| `max_default_size_range` | 32 ×93 | 256 ×21, 128 ×72 |
-| `rng_algorithm` | `chacha` ×93 | `chacha` ×93 |
+| `cases` | 64 ×96, 24 ×4 (SCAD), 32 ×1 (`M-WAVE-TRIM`) | 256 ×57, 1024 ×24, 512 ×15, 96 ×4 (SCAD), 128 ×1 (`M-WAVE-TRIM`) |
+| `isolation` | `in_process` ×97, `fork` ×4 (SCAD) | same |
+| `timeout_ms` | 0 ×97, 30000 ×4 | 0 ×97, 60000 ×4 |
+| `max_local_rejects` / `max_global_rejects` | 0/0 ×97; 32/128 ×4 | 0/0 ×97; 128/512 ×4 |
+| `max_flat_map_regens` | 0 ×101 | 0 ×101 |
+| `max_shrink_iters` | 64 ×101 | 256 ×85, 128 ×16 (the #8 runtime and #11 prepass records, now including `H-RUNTIME-TOOL-DOMINANCE`) |
+| `max_shrink_time_ms` | 0 ×101 | 0 ×101 |
+| `max_default_size_range` | 32 ×101 | 256 ×25, 128 ×76 |
+| `rng_algorithm` | `chacha` ×101 | `chacha` ×101 |
 | SCAD `bounds.test_process_timeout_ms` | 120000 ×4 | 600000 ×4 |
 
 Observed resolved values from the recorded successful closure runs (archived `context.json` per record; counts are the lane's unique records, not every retained attempt):
@@ -552,7 +577,7 @@ was resolved in this closure by the passing `H-PAINT-OVERHANG-extended` run.
 
 | #17 `[FWD]` | Current disposition |
 |---|---|
-| Re-derive statuses, registry/target/feature identities, predecessor `[FWD]` dispositions, workspace membership, scanner scope | Done and re-derived at the closure heads: all 16 predecessors `implemented`; 93 records / 93 charters / 32 owners; §8 ledger; §10 scanner scope |
+| Re-derive statuses, registry/target/feature identities, predecessor `[FWD]` dispositions, workspace membership, scanner scope | Done and re-derived at the closure heads: all 16 predecessors `implemented`; 93 records / 93 charters / 32 owners; §8 ledger; §10 scanner scope. *(Packet 17's closure-head measurement — the present registry holds 101 records / 101 charters / 32 owners; see the §1 annotation.)* |
 | Measure Windows compile/execution/generation/render/shrink; validate profiles and replay; obtain ruleset/check-run and dispatch artifacts | **Closed** — §5, §5.1, §6, §10.2 |
 | Resolve #9 scripted enrichment, #4 combined decision, SCAD feasibility/product, collision/candidate follow-ups | #4 `hybrid_sufficient` and #9 `H-BOOL-SCAD`/`H-MESH-SCAD` are implemented with a historical hosted job; SCAD product commands PASS (SCAD-product, SCAD-import, SCAD-cli-all 10/10, SCAD-model-all 5/5); every §7 candidate has a disposition (none-found/recorded limitation) as listed there |
 
@@ -642,7 +667,7 @@ production-defect-blind pattern remains; it is not a line-by-line claim beyond t
 | Severity | File | Finding | Disposition |
 |---|---|---|---|
 | **Medium** | `layer-planner-default/src/property_tests.rs` | The four `model_*` plane builders transcribe the production merge (`merge_raft_sequences`, `merge_same_height`, `merge_different_heights`, `raft_top`), including the f32 `1e-6` dedup and catch-up guards. `compare_planes` checks the merge against its own copy. | **Resolved by explicit disposition:** `// test-quality:` characterisation-pin waiver added above the model builders; the `M-LAYERS-SEQ`/`M-LAYERS-MERGE` Oracle charters now state the limitation and credit the independent native-top model plus the deterministic A/B, raft, mixed and exact-end witnesses instead. G13 is closed as a recorded limitation, not as independent correctness. |
-| **Medium** | `wipe-tower/src/property_tests.rs` | The `boundary_rows > 0` population assertion required a rare `Positive × Grid × Boundary` random combination; the 64-case sample missed it in Windows run `46068735871`, so the test failed after all 64 cases passed. | **Fixed:** `proptest_generate_purge_paths` now builds a deterministic live-profile `Positive`/`Grid`/`Boundary` case and checks it through the real `run_check` before the random run; the population counter is still reported but no longer asserted, and `wipe_tower_controls` keeps the strict-`<` row ladder. Repair head `834b46bb` passes the registry lane and Windows CI. |
+| **Medium** | `wipe-tower/src/property_tests.rs` | The `boundary_rows > 0` population assertion required a rare `Positive × Grid × Boundary` random combination; the 64-case sample missed it in Windows run `46068735871`, so the test failed after all 64 cases passed. | **Fixed at `834b46bb`:** `proptest_generate_purge_paths` built a deterministic live-profile `Positive`/`Grid`/`Boundary` case and checked it through the real `run_check` before the random run; the population counter was still reported but no longer asserted, and `wipe_tower_controls` kept the strict-`<` row ladder. Repair head `834b46bb` passed the registry lane and Windows CI. **Superseded 2026-12-17** by packet `rust-audit-remediation_04_wipe-tower-purge-parity` step 6: the strict-`<` witness and row ladder are retired (no input can land a row on `y_max` under `depth = rows * line_width`); the integer-quotient class and the closed emitted-volume window replace them — see the dated note in §2. |
 | Low | `classic-perimeters/src/property_tests.rs` | `mode_counts` and `single_band_cases` counted generated input cases, not nonempty SUT output. | **Fixed:** the counters now increment only inside the `!output.is_empty()` branch. |
 | Low | `infill-linker/src/property_tests.rs` | Two terminal assertions (`chain_only + chain_connect + orchestrate == cases`, `queries + empty_graphs > 0`) hold for every successful callback. | **Fixed:** both removed; the deterministic per-mode witnesses and per-case checkers remain. |
 | Low ×3 | `path-optimization-default/src/property_tests.rs` | Decorative `witness_*` counters, self-built `.no_shrink()` selector probes with mislabelled waivers, and a probe-bound map mirrored by literal assertions. | **Fixed:** witness counters removed from the assertion loops (still reported); selector probes removed; probe-map literal equality removed while the bound-key presence check remains. The real strategies are covered by `shrink_probe`/`shrink_transitions`. |

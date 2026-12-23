@@ -301,7 +301,8 @@ mod perimeter_spatial_tests {
         )
         .map_err(|e| PerimeterHarnessError(format!("failed to load modules: {e}")))?;
         let config_bounds =
-            ConfigBoundsIndex::from_modules(loaded.bindings.iter().map(|b| &b.module));
+            ConfigBoundsIndex::try_from_modules(loaded.bindings.iter().map(|b| &b.module))
+                .expect("fixture schemas reconcile");
         let scoped = ingest_resolution_config(&config_source, &config_bounds)
             .map_err(|e| PerimeterHarnessError(format!("config ingestion failed: {e:?}")))?;
         let expansion = ExpansionContext {

@@ -38,7 +38,8 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::graph::{
-    STHalfEdge, STVertex, SkeletalTrapezoidationGraph, TransitionEnd, TransitionMiddle,
+    edge_length, resolve_to_vertex, STHalfEdge, STVertex, SkeletalTrapezoidationGraph,
+    TransitionEnd, TransitionMiddle,
 };
 use super::rib::EdgeType;
 use crate::beading::{Beading, BeadingStrategy};
@@ -49,43 +50,6 @@ use crate::voronoi::NO_INDEX;
 /// fraction of the edge's length (upstream uses an absolute tolerance; we keep
 /// it proportional because the graph's unit scale varies across fixtures).
 const SNAP_FRAC: f64 = 1e-6;
-
-/// Resolves a half-edge's "to" vertex index via its twin's `start_vertex`,
-/// matching [`super::graph`]'s own convention (see that module's doc comment,
-/// and [`super::centrality`]'s identically-named private helper — duplicated
-/// here rather than shared, matching this packet's existing per-module
-/// convention of small self-contained helpers). Returns [`NO_INDEX`] if
-/// unresolvable (missing/out-of-range twin).
-fn resolve_to_vertex(graph: &SkeletalTrapezoidationGraph, edge_idx: usize) -> usize {
-    let Some(edge) = graph.edges.get(edge_idx) else {
-        return NO_INDEX;
-    };
-    if edge.twin == NO_INDEX {
-        return NO_INDEX;
-    }
-    graph
-        .edges
-        .get(edge.twin)
-        .map(|twin_edge| twin_edge.start_vertex)
-        .unwrap_or(NO_INDEX)
-}
-
-/// Euclidean length of edge `edge_idx` in the scaled-integer unit space.
-fn edge_length(graph: &SkeletalTrapezoidationGraph, edge_idx: usize) -> f64 {
-    let Some(edge) = graph.edges.get(edge_idx) else {
-        return 0.0;
-    };
-    let Some(start_v) = graph.vertices.get(edge.start_vertex) else {
-        return 0.0;
-    };
-    let to_idx = resolve_to_vertex(graph, edge_idx);
-    let Some(end_v) = graph.vertices.get(to_idx) else {
-        return 0.0;
-    };
-    let dx = end_v.position.x - start_v.position.x;
-    let dy = end_v.position.y - start_v.position.y;
-    (dx * dx + dy * dy).sqrt()
-}
 
 /// Linearly interpolates between two vertex positions by parameter `t`
 /// (`t = 0.0` returns `start`, `t = 1.0` returns `end`).
@@ -211,10 +175,13 @@ pub fn generate_transition_mids(
             continue;
         }
 
-        let edge_size = edge_length(graph, edge_idx);
-        if edge_size <= 0.0 || !edge_size.is_finite() {
+        // Form 1: an unresolvable half-edge has no resolvable `to` endpoint,
+        // so no transition mid can be placed on it. The length value itself
+        // is unused here (mids are placed by radius ratio), so only the
+        // `None` skip matters.
+        let Some(_edge_size) = edge_length(graph, edge_idx) else {
             continue;
-        }
+        };
 
         for lower_bc in start_bc..end_bc {
             let mid_r = strategy.get_transition_thickness(lower_bc as usize) / 2.0;
@@ -721,7 +688,13 @@ pub fn filter_transition_mids(
             continue;
         }
         let twin_idx = graph.edges[edge_idx].twin;
-        let ab_size = edge_length(graph, edge_idx);
+        // Form 1: only `generate_transition_mids` writes `transition_mids`,
+        // and it refuses an unresolvable edge, so no twin-less edge ever
+        // carries a mid — skipping an unresolvable length here is equivalent
+        // to the old zero-length behaviour.
+        let Some(ab_size) = edge_length(graph, edge_idx) else {
+            continue;
+        };
 
         // Back: walk up from the highest mid.
         let back = graph.edges[edge_idx]
@@ -932,11 +905,20 @@ impl TransitionFilter {
                 return Vec::new();
             }
 
-            let ab_size = edge_length(graph, edge_idx);
             // Mids live on the upward half-edge only (see
             // `generate_transition_mids`); an equidistant edge carries none.
             let is_aligned = from_r < to_r;
             let aligned_idx = if is_aligned { edge_idx } else { edge.twin };
+            // Form 1: only `generate_transition_mids` writes
+            // `transition_mids`, and it refuses an unresolvable edge, so no
+            // twin-less edge ever carries a mid — skipping an unresolvable
+            // length here is equivalent to the old zero-length behaviour.
+            // The read sits below `aligned_idx` so a mid's `pos` is scaled by
+            // the length of the edge the mid lives on, not the edge the walk
+            // arrived on (the two are equal wherever both endpoints resolve).
+            let Some(ab_size) = edge_length(graph, aligned_idx) else {
+                continue;
+            };
             let mut seen_transition_on_this_edge = false;
             if let Some(aligned) = graph.edges.get(aligned_idx) {
                 for (mid_idx, mid) in aligned.transition_mids.iter().enumerate() {
@@ -1026,7 +1008,9 @@ fn filter_end_of_central_transition(
     let mut should_dissolve = false;
     for next in outgoing_edges(graph, edge_to_start) {
         if graph.edges.get(next).is_some_and(|e| e.central) {
-            let length = edge_length(graph, next);
+            let Some(length) = edge_length(graph, next) else {
+                continue;
+            };
             should_dissolve |= filter_end_of_central_transition(
                 graph,
                 next,
@@ -1074,10 +1058,9 @@ pub fn generate_all_transition_ends(
         if !edge.central || edge.transition_mids.is_empty() {
             continue;
         }
-        let edge_len = edge_length(graph, edge_idx);
-        if edge_len <= 0.0 || !edge_len.is_finite() {
+        let Some(edge_len) = edge_length(graph, edge_idx) else {
             continue;
-        }
+        };
         let to_v = resolve_to_vertex(graph, edge_idx);
         let start_v = edge.start_vertex;
         for mid in edge.transition_mids.clone() {
@@ -1174,10 +1157,9 @@ fn push_upper_end_on_successors(
         if !edge.central {
             continue;
         }
-        let edge_len = edge_length(graph, edge_idx);
-        if edge_len <= 0.0 || !edge_len.is_finite() {
+        let Some(edge_len) = edge_length(graph, edge_idx) else {
             continue;
-        }
+        };
         let pos = (rem / edge_len).min(1.0);
         graph.edges[edge_idx].transition_ends.push(TransitionEnd {
             pos,
@@ -1367,7 +1349,9 @@ pub fn generate_extra_ribs(
         if from_r >= to_r {
             continue;
         }
-        let edge_len = edge_length(graph, edge_idx);
+        let Some(edge_len) = edge_length(graph, edge_idx) else {
+            continue;
+        };
         if edge_len <= DISCRETIZATION_STEP_UNITS {
             continue;
         }
@@ -1560,7 +1544,8 @@ pub fn propagate_beadings_upward(graph: &mut SkeletalTrapezoidationGraph) {
         // what lets `propagate_beadings_downward` overwrite it once it is
         // farther than the transition distance from that source.
         let from_dist = graph.beading_dist_to_bottom_source[from_v];
-        graph.beading_dist_to_bottom_source[to_v] = from_dist + edge_length(graph, edge_idx);
+        graph.beading_dist_to_bottom_source[to_v] =
+            from_dist + edge_length(graph, edge_idx).unwrap_or(0.0);
     }
 }
 
@@ -1887,10 +1872,9 @@ pub fn propagate_beadings_downward_with_transition_dist(
         {
             continue;
         }
-        let edge_len = edge_length(graph, edge_idx);
-        if !edge_len.is_finite() || edge_len <= 0.0 {
+        let Some(edge_len) = edge_length(graph, edge_idx) else {
             continue;
-        }
+        };
 
         let top_dist_from_source = dist_from_top_source.get(&peak_v).copied().unwrap_or(0.0);
         // Canonical's branch predicate is `!edge_to_peak->from->data.hasBeading()`

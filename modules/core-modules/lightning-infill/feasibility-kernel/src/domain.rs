@@ -57,7 +57,7 @@
 //!
 //! Every length entering this module is an IR unit (`1 unit = 100 nm`, 10 000
 //! units per millimetre). Canonical millimetre constants are therefore
-//! multiplied by [`crate::polygon::UNITS_PER_MM`], never by the canonical
+//! multiplied by [`slicer_ir::UNITS_PER_MM`], never by the canonical
 //! 1 nm-per-unit factor.
 
 use std::collections::BTreeMap;
@@ -77,11 +77,11 @@ use crate::polygon;
 
 /// Canonical `expand(surface.new_polys, scaled<float>(3.0))` of
 /// `PrintObject::bridge_over_infill` Phase 2, in IR units (3 mm).
-pub const PHASE2_ANCHOR_EXPANSION_UNITS: f64 = 3.0 * polygon::UNITS_PER_MM;
+pub const PHASE2_ANCHOR_EXPANSION_UNITS: f64 = 3.0 * slicer_ir::UNITS_PER_MM;
 
 /// Canonical `scale_(12.0)` from the small-leftover merge-back rule of
 /// `PrintObject::bridge_over_infill`, in IR units (12 mm).
-const LEFTOVER_MERGE_LENGTH_UNITS: f64 = 12.0 * polygon::UNITS_PER_MM;
+const LEFTOVER_MERGE_LENGTH_UNITS: f64 = 12.0 * slicer_ir::UNITS_PER_MM;
 
 /// Canonical `EPSILON` (`1e-4`) used by the candidate area comparison.
 const AREA_EPSILON: f64 = 1e-4;
@@ -1166,7 +1166,8 @@ fn solid_width_mm(object: &RawObjectConfig, nozzle_mm: f64) -> f64 {
 ///
 /// `spacing = width - height * (1 - PI/4)` in 32-bit floats (canonical
 /// `Flow::rounded_rectangle_extrusion_spacing`), then `coord_t(scale_(spacing))`
-/// truncates to IR units.
+/// truncates to IR units — [`slicer_ir::mm_to_units_truncating`], the named
+/// owner of that canonical truncation (packet rust-audit-remediation_10).
 fn solid_spacing_units(width_mm: f64, layer_height_mm: f64) -> i64 {
     let width = width_mm as f32;
     let height = layer_height_mm as f32;
@@ -1174,7 +1175,7 @@ fn solid_spacing_units(width_mm: f64, layer_height_mm: f64) -> i64 {
     if spacing <= 0.0 {
         return 0;
     }
-    (spacing as f64 * polygon::UNITS_PER_MM) as i64
+    slicer_ir::mm_to_units_truncating(spacing.into())
 }
 
 fn derive_policies(

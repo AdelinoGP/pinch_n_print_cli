@@ -104,6 +104,14 @@ pub fn wire_segment_annotations(
     annotations
         .iter()
         .map(|(semantic, polygons)| {
+            let semantic = match semantic {
+                // A custom tag colliding with a built-in registry key is
+                // rejected exactly like the WASM leg's `convert_paint_semantic`.
+                PaintSemantic::Custom(name) => {
+                    PaintSemantic::custom(name.clone()).map_err(custom_semantic_error)?
+                }
+                builtin => builtin.clone(),
+            };
             let polygons = polygons
                 .iter()
                 .map(|values| {
@@ -118,7 +126,7 @@ pub fn wire_segment_annotations(
                         .collect::<Result<Vec<_>, ModuleError>>()
                 })
                 .collect::<Result<Vec<_>, ModuleError>>()?;
-            Ok((semantic.clone(), polygons))
+            Ok((semantic, polygons))
         })
         .collect()
 }
@@ -150,6 +158,23 @@ pub fn check_seam_planning_output(output: &SeamPlanningOutput) -> Result<(), Mod
 /// `module-error` code the WASM glue reports when a host output-builder
 /// call returns `Err` (the prepass `push-*` / `set-*` contract).
 pub const OUTPUT_BUILDER_REJECTED_CODE: u32 = 11;
+
+/// `module-error` code for a guest→host `PaintSemantic::Custom` whose name
+/// collides with a built-in registry key (packet 14, paint-semantic-ssot).
+pub const COLLIDING_CUSTOM_SEMANTIC_CODE: u32 = 14;
+
+/// Project a `slicer_ir::CustomSemanticError` into the SDK `ModuleError` the
+/// generated WIT→IR converters propagate. The return type is spelled fully
+/// qualified on purpose: the generated glue in `slicer-macros` names the WIT
+/// `slicer::common::module_errors::ModuleError`, and a bare `ModuleError`
+/// here would read as if the two were the same type. The per-world
+/// `__slicer_error_out` shim carries code 14 and this message across
+/// verbatim, field-wise.
+pub fn custom_semantic_error(
+    error: slicer_ir::CustomSemanticError,
+) -> ::slicer_sdk::error::ModuleError {
+    ::slicer_sdk::error::ModuleError::fatal(COLLIDING_CUSTOM_SEMANTIC_CODE, error.to_string())
+}
 
 /// Host rejection for an empty `region-key.object-id` on
 /// `slice-postprocess-output`.
@@ -604,5 +629,35 @@ mod tests {
             push(&mut custom);
             assert_fatal(check_support_output(&custom), CHAIN, label);
         }
+    }
+
+    #[test]
+    fn segment_annotations_reject_builtin_key_collision_and_pass_custom_tags() {
+        let colliding = HashMap::from([(
+            PaintSemantic::Custom("material".to_string()),
+            vec![vec![Some(PaintValue::Flag(true))]],
+        )]);
+        assert_eq!(
+            wire_segment_annotations(&colliding),
+            Err(ModuleError::fatal(
+                COLLIDING_CUSTOM_SEMANTIC_CODE,
+                "paint semantic name \"material\" collides with the built-in key \"material\"",
+            )),
+            "a custom semantic name colliding with a built-in key must be rejected"
+        );
+
+        let valid = HashMap::from([(
+            PaintSemantic::custom("seam_enforcer").expect("custom semantic key"),
+            vec![vec![Some(PaintValue::Flag(true))]],
+        )]);
+        let wire = wire_segment_annotations(&valid)
+            .expect("a non-colliding custom semantic tag crosses the WIT boundary");
+        assert_eq!(wire.len(), 1);
+        assert!(
+            matches!(&wire[0].0, PaintSemantic::Custom(name) if name == "seam_enforcer"),
+            "the custom tag must survive the wire conversion: {:?}",
+            wire[0].0
+        );
+        assert_eq!(wire[0].1, vec![vec![Some(WirePaintValue::Flag(true))]]);
     }
 }

@@ -76,10 +76,15 @@ fn associate_perimeter<'a>(
             variant_chain: region.variant_chain.clone(),
         }
     } else if !region.variant_chain.is_empty() {
+        // A namespace-marked id is not invertible through the paint path; the
+        // modifier arm above already built its donor, so this `None` is
+        // defensive and falls into the existing (None, None) return.
+        let Some(base) = slicer_ir::paint_variant_base_region_id(region.region_id) else {
+            return (None, None);
+        };
         OriginId {
             object_id: region.object_id.clone(),
-            region_id: region.region_id
-                / slicer_core::algos::paint_segmentation::PAINT_VARIANT_REGION_ID_STRIDE,
+            region_id: base,
             variant_chain: Vec::new(),
         }
     } else {

@@ -146,3 +146,153 @@ fn construction_goes_through_named_factories_only() {
     let _ = ConfigView::from_map(HashMap::new());
     let _ = ConfigView::from_declared(&HashMap::new(), std::iter::empty::<&str>());
 }
+
+/// AC-8 (packet 18, INV-08): a scalar read must be type-directed — a
+/// `List` value is never silently read as its element 0.
+///
+/// The native leg used to apply a first-element envelope
+/// (`extract_float_or_first`'s shape leniency) inside `ConfigView`'s scalar
+/// getters, so `get_float("machine_max_jerk_x")` answered `Some(9.0)` for a
+/// two-element list while the WIT leg (`HostExecutionContext::config_view_float`
+/// in `slicer-wasm-host`) answered `None` for the same storage variant. The
+/// two legs of the module SDK must agree: a list is only readable through the
+/// vector accessors, and every scalar accessor fails closed on it.
+#[test]
+fn scalar_reads_are_type_directed_and_never_read_a_list_element() {
+    use slicer_ir::slice_ir::ConfigReadError;
+
+    let mut m: HashMap<String, ConfigValue> = HashMap::new();
+    m.insert(
+        "machine_max_jerk_x".into(),
+        ConfigValue::List(vec![ConfigValue::Float(9.0), ConfigValue::Float(5.0)]),
+    );
+    let view = ConfigView::from_map(m);
+
+    // Every scalar read fails closed on the list — no element is consulted.
+    assert_eq!(
+        view.get_float("machine_max_jerk_x"),
+        None,
+        "a list must not read as its element 0 through get_float"
+    );
+    assert_eq!(
+        view.get_int("machine_max_jerk_x"),
+        None,
+        "a list must not read as its element 0 through get_int"
+    );
+    assert_eq!(
+        view.get_bool("machine_max_jerk_x"),
+        None,
+        "a list must not read as its element 0 through get_bool"
+    );
+    assert_eq!(
+        view.get_string("machine_max_jerk_x"),
+        None,
+        "a list must not read as its element 0 through get_string"
+    );
+    assert_eq!(
+        view.get_abs_value("machine_max_jerk_x", 10.0),
+        None,
+        "a list must not read as its element 0 through get_abs_value"
+    );
+    match view.require_float("machine_max_jerk_x") {
+        Err(ConfigReadError { key, .. }) => assert_eq!(key, "machine_max_jerk_x"),
+        Ok(value) => panic!("require_float must fail closed on a list, got Ok({value})"),
+    }
+
+    // The vector accessor still reads the whole list.
+    assert_eq!(
+        view.get_float_list("machine_max_jerk_x"),
+        Some(vec![9.0, 5.0]),
+        "the vector accessor keeps the whole list"
+    );
+
+    // The scalar spellings keep their current answers: removing the
+    // envelope must not disturb any scalar arm.
+    let mut scalars: HashMap<String, ConfigValue> = HashMap::new();
+    scalars.insert("f".into(), ConfigValue::Float(1.5));
+    scalars.insert("i".into(), ConfigValue::Int(7));
+    scalars.insert("b".into(), ConfigValue::Bool(true));
+    scalars.insert("s".into(), ConfigValue::String("hello".into()));
+    scalars.insert("cli_bool".into(), ConfigValue::String("true".into()));
+    scalars.insert("pct_text".into(), ConfigValue::String("2.5%".into()));
+    scalars.insert("p".into(), ConfigValue::Percent(25.0));
+    scalars.insert(
+        "fop_literal".into(),
+        ConfigValue::FloatOrPercent {
+            value: 1.2,
+            is_percent: false,
+        },
+    );
+    scalars.insert(
+        "fop_percent".into(),
+        ConfigValue::FloatOrPercent {
+            value: 25.0,
+            is_percent: true,
+        },
+    );
+    let scalar_view = ConfigView::from_map(scalars);
+
+    assert_eq!(scalar_view.get_float("f"), Some(1.5), "Float spelling");
+    assert_eq!(
+        scalar_view.get_abs_value("f", 10.0),
+        Some(1.5),
+        "Float is absolute under get_abs_value"
+    );
+    assert_eq!(scalar_view.get_int("i"), Some(7), "Int spelling");
+    assert_eq!(
+        scalar_view.get_float("i"),
+        Some(7.0),
+        "Int reads as a float (ticket 131)"
+    );
+    assert_eq!(
+        scalar_view.get_abs_value("i", 10.0),
+        Some(7.0),
+        "Int reads as an absolute value"
+    );
+    assert_eq!(scalar_view.get_bool("b"), Some(true), "Bool spelling");
+    assert_eq!(
+        scalar_view.get_string("s"),
+        Some("hello"),
+        "String spelling"
+    );
+    assert_eq!(
+        scalar_view.get_bool("cli_bool"),
+        Some(true),
+        "canonical CLI bool spelling still reads through get_bool"
+    );
+    assert_eq!(
+        scalar_view.get_float("pct_text"),
+        Some(2.5),
+        "trailing-% string still parses through get_float"
+    );
+    assert_eq!(
+        scalar_view.get_float("p"),
+        None,
+        "Percent never coerces through get_float"
+    );
+    assert_eq!(
+        scalar_view.get_abs_value("p", 10.0),
+        Some(2.5),
+        "Percent resolves against the base"
+    );
+    assert_eq!(
+        scalar_view.get_float("fop_literal"),
+        Some(1.2),
+        "non-percent FloatOrPercent yields its literal"
+    );
+    assert_eq!(
+        scalar_view.get_abs_value("fop_literal", 10.0),
+        Some(1.2),
+        "non-percent FloatOrPercent is absolute"
+    );
+    assert_eq!(
+        scalar_view.get_float("fop_percent"),
+        None,
+        "percent FloatOrPercent never coerces through get_float"
+    );
+    assert_eq!(
+        scalar_view.get_abs_value("fop_percent", 10.0),
+        Some(2.5),
+        "percent FloatOrPercent resolves against the base"
+    );
+}

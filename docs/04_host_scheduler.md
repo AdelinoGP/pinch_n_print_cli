@@ -87,7 +87,7 @@ pub struct LoadedModule {
     pub priority:              u32,          // from manifest [module].priority
     pub min_host_version:      SemVer,      // from manifest [compatibility].min-host-version
     pub min_ir_schema:         SemVer,      // from manifest [compatibility].min-ir-schema
-    pub max_ir_schema:         SemVer,      // from manifest [compatibility].max-ir-schema
+    pub max_ir_schema:         Option<SemVer>, // from manifest [compatibility].max-ir-schema; absent means no upper bound (packet 09)
     pub config_schema:         ConfigSchema,
     pub layer_parallel_safe:   bool,
     pub wasm_path:             PathBuf,
@@ -139,7 +139,7 @@ consumes them at resolution (see "Config scope admission (ADR-0069)" below).
 
 The manifest naming is canonical for author-facing docs and examples. Runtime field names are internal and must not appear in user-facing manifest examples.
 
-Ingestion scans all module search paths and deserializes every `.toml`. TOML schema errors produce a structured `LoadError` with file path and field name. No module is silently skipped.
+Ingestion scans all module search paths and deserializes every `.toml`. No module is silently skipped, but ingestion failures are two-tier (packet 09, BUG-11): an **external** manifest that fails ingestion is recorded as an `Error`-level diagnostic plus a `SkippedModule` row (whose `reason` is the structured `LoadError` with file path and field name) and the scan continues — a bad disk manifest no longer aborts the scan; an **integrated** (embedded) manifest that fails is fatal, because it is a build-time invariant rather than user input. Two hard failures remain by design: the integrated tier-5 failure above, and a disk manifest that violates one of the three ADR-mandated fatal invariants (`CorePriorityMismatch`, `CommunityPriorityBelowFloor`, `PaintOnlyWithoutRegionSplit`). A skipped module that a loaded module declares in `compatibility.requires` fails the live load with `LiveModuleLoadError::SkippedRequiredModule` naming both modules and the ingest reason, so a required module cannot silently go missing; a skip that nothing requires stays a reported diagnostic and never escalates.
 
 Ingestion is generalized over manifest source: a module may come from a disk
 file or embedded TOML. `LoadedModule` carries a `ModuleProvenance` marker
@@ -543,6 +543,7 @@ Runtime enforcement requirements:
 
 - Every host read call checks requested path/semantic against `module.ir_reads`.
 - Every output-builder commit checks written path against `module.ir_writes`.
+- Undeclared-read checking matches at `ir_root` granularity because an SDK view materialisation touches every field label of a root, whereas undeclared-write checking matches the declared field path exactly because a module names the fields it commits.
 - Violations are fatal contract errors and are emitted as `module_error(status=fatal_error)`.
 - Enforcement must be identical for SDK-based modules and raw WIT callers.
 
@@ -1276,7 +1277,10 @@ Minimum diagnostics on overflow:
 - top contributing `(object_id, region_count, layer_count)` tuples — bounded to
   the five highest contributors, ordered by region count, then layer count, then
   object id, so the diagnostic stays actionable and deterministic on huge maps
-  (`REGION_MAP_TOP_CONTRIBUTORS`, `crates/slicer-scheduler/src/execution_plan.rs`)
+  (`REGION_MAP_TOP_CONTRIBUTORS`, `crates/slicer-scheduler/src/execution_plan.rs`).
+  Its value derives from
+  `slicer_ir::region_map_contributors::DEFAULT_TOP_CONTRIBUTOR_LIMIT` (five), so
+  the scheduler does not own a second contributor-limit literal.
 - remediation hint (`reduce region granularity`, `raise cap`, or `split job`)
 
 ### LayerCollectionIR Lifecycle & Memory Strategy (Normative)
@@ -1385,10 +1389,18 @@ keeps capability requirements explicit in the scheduler plan.
 Runner trait signatures (`PrepassStageRunner::run_prepass`,
 `LayerStageRunner::run_layer`,
 `FinalizationStageRunner::run_finalization`,
-`PostpassStageRunner::run_postpass`) accept IR-typed `*StageInput<'a>`
+`PostpassStageRunner::run_gcode_postprocess` / `run_text_postprocess`)
+accept IR-typed `*StageInput<'a>`
 borrow structs rather than raw `&Blackboard` or `&LayerArena`. This
 decouples the dispatcher (which lives in `slicer-wasm-host`) from
-runtime-owned aggregates (which stay in `slicer-runtime`):
+runtime-owned aggregates (which stay in `slicer-runtime`). The postpass
+pair is the real signature set on `PostpassStageRunner`
+(`crates/slicer-wasm-host/src/traits.rs`): `run_gcode_postprocess` mutates the
+command vec in place and `run_text_postprocess` consumes and returns the G-code
+string. Both stay `&self` because the dispatcher's postpass capture state
+(call fuel, profile marks, batch calls, `postpass_runtime_reads`) is `Mutex`-guarded — packet
+`rust-audit-remediation_02` step 1 replaced the previous `RefCell` fields and
+removed the unsound `unsafe impl Sync` over them.
 
 ```rust
 // Illustrative shape — the authoritative definitions are `LayerStageInput`,
@@ -1625,7 +1637,8 @@ multi-thread utilisation is exposed via report wall-clock timing
 `DeterministicConflict` Timing (Normative — Packet 64): overlapping
 `Custom` paint regions with equal `paint_order` are detected at
 `PrePass::PaintSegmentation` time and surfaced as a fatal prepass
-error (`SlicePostProcessPaintAnnotationError::DeterministicConflict`). This is a
+error from that stage. The no-op `slice_postprocess.rs` paint-annotation helper
+was retired in packet 19 and no longer owns this path. This is a
 correctness improvement over the pre-Packet-64 path where the same
    conflict failed per-layer at query time.
 
@@ -2170,6 +2183,9 @@ pub struct Blackboard {
 
     // Written by per-layer (one slot per layer, written once, read after join)
     layer_outputs: Option<Vec<Option<LayerCollectionIR>>>,
+
+    // Write-phase authority (PrePass -> Tier2, one-way; see below)
+    phase: BlackboardWritePhase,
 }
 ```
 
@@ -2177,6 +2193,22 @@ The authoritative definition is `Blackboard` in
 `crates/slicer-runtime/src/blackboard.rs`; per-layer slots are
 `Option<Vec<Option<LayerCollectionIR>>>` (not a `SlotVec` type — that name does not
 exist in the codebase).
+
+Write legality is enforced by one authority, `Blackboard::check_slot_write`
+(`crates/slicer-runtime/src/blackboard.rs`), over the slot roster
+`BlackboardPrepassSlot::ALL` (`crates/slicer-ir/src/stage_io.rs`): a second
+`commit_*` on a populated slot is `BlackboardError::DuplicatePrepassCommit`, a
+`replace_*` on an uncommitted slot is `BlackboardError::MissingRequiredPrepass`,
+and the whole `replace_*` family is refused after the first Tier-2 write with
+`BlackboardError::ReplaceAfterTier2Write` in every build profile. The phase
+itself is `BlackboardWritePhase` (`PrePass` / `Tier2`) and the operation kind
+is `BlackboardWriteOp` (`Commit` / `Replace`); the PrePass → Tier2 transition
+is one-way because a blackboard is per-slice and has no reset, and a plain
+`commit_*` is deliberately not phase-gated. `commit_support_plan` is the one
+merging prepass slot — same-schema commits extend `entries` and fold
+`raft_plan` through `raft_plan_min`, and only a `schema_version` mismatch
+returns `DuplicatePrepassCommit` — so the duplicate-commit rule covers the
+other seven slots, and a support-plan commit never moves the phase.
 
 ---
 

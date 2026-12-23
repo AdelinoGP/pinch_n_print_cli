@@ -47,6 +47,20 @@ const OVERSAMPLING_MIN: i64 = 1;
 /// Canonical upper clamp bound on the oversampling factor.
 const OVERSAMPLING_MAX: i64 = 8;
 
+/// Derives the two numeric inputs canonical `SupportGridPattern` consumes from
+/// the planner's base pattern spacing and resolved support-flow spacing.
+/// Keeping this derivation in the constructor path makes production, external
+/// tests, and property tests execute exactly the same base-plus-flow/flow fold.
+pub(crate) fn derive_grid_inputs(
+    support_base_pattern_spacing_mm: f32,
+    support_flow_spacing_mm: f32,
+) -> (f32, f32) {
+    (
+        support_base_pattern_spacing_mm + support_flow_spacing_mm,
+        support_flow_spacing_mm,
+    )
+}
+
 /// Sampling-grid geometry derived from the support polygons.
 ///
 /// Mirrors the state canonical `SupportGridPattern` computes in its constructor
@@ -103,8 +117,10 @@ impl GridParams {
 
     /// Ports the canonical `SupportGridPattern` constructor arithmetic.
     ///
-    /// `support_spacing_mm` is the support base pattern spacing and
-    /// `extrusion_width_mm` the support extrusion width, both in mm.
+    /// `support_spacing_mm` is the already-derived canonical grid resolution
+    /// (base pattern spacing plus support-flow spacing) and
+    /// `extrusion_width_mm` is the resolved support-flow spacing, both in mm.
+    /// Most callers should use [`SupportGrid::new`], which performs that fold.
     pub fn from_polygons(
         support: &[ExPolygon],
         support_spacing_mm: f32,
@@ -394,6 +410,35 @@ pub fn max_in_cell_offset(pixel_size: i64) -> i64 {
     }
 }
 
+/// Packet 08 (MX-020): an `offset_in_grid` that violates
+/// [`in_cell_offset_is_valid`]. Canonical `contours_simplified` asserts the
+/// in-cell bound at the top of the function; this port reports the violation
+/// as a typed error instead, because the function is `pub` and an SDK caller
+/// or a guest-side arithmetic mistake must get a reported contract violation
+/// rather than a panic (in a guest, a trap with no diagnostic).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InCellOffsetError {
+    /// The offending offset, in grid cells.
+    pub offset_in_grid: i64,
+    /// The grid's pixel size the bound was checked against.
+    pub pixel_size: i64,
+    /// The largest legal offset for this `pixel_size`
+    /// ([`max_in_cell_offset`]).
+    pub max_offset: i64,
+}
+
+impl std::fmt::Display for InCellOffsetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "offset_in_grid {} escapes the macro cell (pixel_size {}, max legal offset {})",
+            self.offset_in_grid, self.pixel_size, self.max_offset
+        )
+    }
+}
+
+impl std::error::Error for InCellOffsetError {}
+
 /// One canonical propagation step: copy "set" from `addr2` into `addr` when the
 /// dilated trimming mask is clear at **both** endpoints.
 #[inline]
@@ -516,11 +561,12 @@ struct GridLine {
 /// turn direction. Collinear points are dropped outright — that is the
 /// "simplified" in the canonical name.
 ///
-/// `offset_in_grid` must satisfy [`in_cell_offset_is_valid`]; canonical asserts
-/// the same bound at the top of the function. Restricting the expansion to
-/// within one macro cell is what stops support from leaking through a thin wall
-/// (upstream `fb7b995050`) — an unbounded global polygon offset does not have
-/// that property.
+/// `offset_in_grid` must satisfy [`in_cell_offset_is_valid`]; canonical
+/// asserts the same bound at the top of the function, and this port reports
+/// the violation as [`InCellOffsetError`] instead (packet 08, MX-020).
+/// Restricting the expansion to within one macro cell is what stops support
+/// from leaking through a thin wall (upstream `fb7b995050`) — an unbounded
+/// global polygon offset does not have that property.
 ///
 /// The grid's boundary ring must be unset, which the full-pixel margin in
 /// [`GridParams::from_polygons`] guarantees.
@@ -537,15 +583,17 @@ pub fn contours_simplified(
     grid: &[u8],
     offset_in_grid: i64,
     fill_holes: bool,
-) -> Vec<ExPolygon> {
-    assert!(
-        in_cell_offset_is_valid(offset_in_grid, pixel_size),
-        "contours_simplified: offset_in_grid {offset_in_grid} escapes the macro cell \
-         (canonical asserts abs(2 * offset) < pixel_size - epsilon, pixel_size {pixel_size})"
-    );
+) -> Result<Vec<ExPolygon>, InCellOffsetError> {
+    if !in_cell_offset_is_valid(offset_in_grid, pixel_size) {
+        return Err(InCellOffsetError {
+            offset_in_grid,
+            pixel_size,
+            max_offset: max_in_cell_offset(pixel_size),
+        });
+    }
     let (w, h) = grid_size;
     if w < 2 || h < 2 || grid.len() < w * h {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     debug_assert!(
         (0..w).all(|c| grid[c] == 0 && grid[(h - 1) * w + c] == 0)
@@ -599,7 +647,7 @@ pub fn contours_simplified(
         }
     }
     if lines.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
 
     // Chain the edges into closed loops via a sorted index of start points.
@@ -669,7 +717,7 @@ pub fn contours_simplified(
             rings.push(ring);
         }
     }
-    assemble_expolygons(rings)
+    Ok(assemble_expolygons(rings))
 }
 
 /// Rescales a grid-space loop into PnP units and emits only its corners,
@@ -709,15 +757,11 @@ fn emit_corners(
 }
 
 /// Twice the signed area of a ring; positive is counter-clockwise.
+///
+/// The exact `i128` result is required here so raster contour ordering never
+/// depends on a floating-point tie.
 fn signed_area2(ring: &[Point2]) -> i128 {
-    let n = ring.len();
-    let mut acc: i128 = 0;
-    for i in 0..n {
-        let a = ring[i];
-        let b = ring[(i + 1) % n];
-        acc += a.x as i128 * b.y as i128 - b.x as i128 * a.y as i128;
-    }
-    acc
+    slicer_ir::polygon_measure::signed_area_units2_i128(ring)
 }
 
 /// Groups extracted rings into `ExPolygon`s.
@@ -772,24 +816,7 @@ type Point2Ring = Vec<Point2>;
 
 /// Odd-crossing ray test of a single ring.
 fn ring_contains(ring: &[Point2], p: Point2) -> bool {
-    let n = ring.len();
-    if n < 3 {
-        return false;
-    }
-    let mut inside = false;
-    let mut j = n - 1;
-    for i in 0..n {
-        let (a, b) = (ring[j], ring[i]);
-        if (a.y > p.y) != (b.y > p.y) {
-            let cross = (b.x - a.x) as i128 * (p.y - a.y) as i128
-                - (b.y - a.y) as i128 * (p.x - a.x) as i128;
-            if (cross > 0) == (b.y > a.y) {
-                inside = !inside;
-            }
-        }
-        j = i;
-    }
-    inside
+    slicer_ir::polygon_predicate::point_in_ring_units(ring, p.x, p.y)
 }
 
 /// Crossing-parity containment against an island's contour AND all its holes,
@@ -835,6 +862,11 @@ pub struct SupportGrid {
 impl SupportGrid {
     /// Builds the grid from support and trimming polygons.
     ///
+    /// The numeric inputs are the configured support base pattern spacing and
+    /// the resolved support-flow spacing. [`derive_grid_inputs`] folds them
+    /// into canonical's `base + flow` grid resolution and `flow` extrusion
+    /// width before [`GridParams::from_polygons`] derives the sampling frame.
+    ///
     /// Mirrors the canonical constructor's `smsGrid` branch: derive the grid,
     /// rasterize both polygon sets, erode the trimming raster
     /// ([`dilate_trimming_region`]) into the seed-fill mask, then run
@@ -847,9 +879,11 @@ impl SupportGrid {
     pub fn new(
         support: &[ExPolygon],
         trimming: &[ExPolygon],
-        support_spacing_mm: f32,
-        extrusion_width_mm: f32,
+        support_base_pattern_spacing_mm: f32,
+        support_flow_spacing_mm: f32,
     ) -> Self {
+        let (support_spacing_mm, extrusion_width_mm) =
+            derive_grid_inputs(support_base_pattern_spacing_mm, support_flow_spacing_mm);
         let params = GridParams::from_polygons(support, support_spacing_mm, extrusion_width_mm);
         let mut support_grid = rasterize_polygons(support, &params);
         let trimming_grid = rasterize_polygons(trimming, &params);
@@ -906,9 +940,11 @@ impl SupportGrid {
         offset_in_grid: i64,
         fill_holes: bool,
         samples: &[Point2],
-    ) -> Vec<ExPolygon> {
-        let islands = self.extract_islands(offset_in_grid, fill_holes);
-        self.filter_islands_by_samples(islands, samples)
+    ) -> Result<Vec<ExPolygon>, InCellOffsetError> {
+        // Propagates the `Err` rather than flattening it, so the new return
+        // type reaches `extract_support`'s own contract (packet 08, MX-020).
+        let islands = self.extract_islands(offset_in_grid, fill_holes)?;
+        Ok(self.filter_islands_by_samples(islands, samples))
     }
 
     /// Extract the raw islands (contours simplified, then the trimming polygons
@@ -919,7 +955,11 @@ impl SupportGrid {
     /// `intersection(support_polygons, islands)` — it needs the islands in hand.
     /// The caller generates the samples from these and calls
     /// [`SupportGrid::filter_islands_by_samples`].
-    pub fn extract_islands(&self, offset_in_grid: i64, fill_holes: bool) -> Vec<ExPolygon> {
+    pub fn extract_islands(
+        &self,
+        offset_in_grid: i64,
+        fill_holes: bool,
+    ) -> Result<Vec<ExPolygon>, InCellOffsetError> {
         let simplified = contours_simplified(
             self.params.grid_size,
             self.params.pixel_size,
@@ -927,13 +967,17 @@ impl SupportGrid {
             &self.support,
             offset_in_grid,
             fill_holes,
-        );
+        )?;
         if self.trimming_polys.is_empty() {
             // Difference against nothing is the identity; short-circuited so an
             // empty clip set can never be mistaken for an empty subject.
-            simplified
+            Ok(simplified)
         } else {
-            host::clip_polygons(&simplified, &self.trimming_polys, ClipOperation::Difference)
+            Ok(host::clip_polygons(
+                &simplified,
+                &self.trimming_polys,
+                ClipOperation::Difference,
+            ))
         }
     }
 

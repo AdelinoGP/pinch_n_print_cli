@@ -46,7 +46,7 @@ fn valid_manifest_is_normalized_into_loaded_module_runtime_fields() {
     );
     assert_eq!(module.min_host_version(), semver(0, 5, 0));
     assert_eq!(module.min_ir_schema(), semver(1, 2, 0));
-    assert_eq!(module.max_ir_schema(), semver(2, 0, 0));
+    assert_eq!(module.max_ir_schema(), Some(semver(2, 0, 0)));
     assert!(module.layer_parallel_safe());
 }
 

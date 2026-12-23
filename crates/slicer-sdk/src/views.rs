@@ -1018,7 +1018,6 @@ fn point_in_ring(pt: slicer_ir::Point2, ring: &[slicer_ir::Point2]) -> i8 {
     if n < 3 {
         return -1;
     }
-    let mut inside = false;
     let mut j = n - 1;
     for i in 0..n {
         let pi = ring[i];
@@ -1037,18 +1036,9 @@ fn point_in_ring(pt: slicer_ir::Point2, ring: &[slicer_ir::Point2]) -> i8 {
                 return 0;
             }
         }
-        if (pi.y > pt.y) != (pj.y > pt.y) {
-            let dy = pj.y as i128 - pi.y as i128;
-            let lhs = (pt.x as i128 - pi.x as i128) * dy;
-            let rhs = (pj.x as i128 - pi.x as i128) * (pt.y as i128 - pi.y as i128);
-            let crosses_right = if dy > 0 { lhs < rhs } else { lhs > rhs };
-            if crosses_right {
-                inside = !inside;
-            }
-        }
         j = i;
     }
-    if inside {
+    if slicer_ir::polygon_predicate::point_in_ring_units_strict(ring, pt.x, pt.y) {
         1
     } else {
         -1

@@ -759,13 +759,16 @@ impl ArgParser {
             }
             self.is_probe = true;
         }
-        // Build-script compiler probes do not carry Cargo's unit-compilation
-        // markers.  Their target/profile arguments still went through the
-        // structural grammar above, but they must not be held to a release
-        // profile that Cargo never supplied.  A single marker is sufficient:
-        // Cargo unit invocations use `--error-format=json`, `-C metadata`,
-        // and/or `-C extra-filename`.
-        self.is_probe = !self.has_cargo_unit_signature();
+        // Probe classification is monotone: a probe signal already observed by
+        // the token loop (version/print/explain) or the LLVM-emission arm is
+        // never erased by a Cargo unit marker in the rest of the arguments.
+        // In the other direction, build-script compiler probes do not carry
+        // Cargo's unit-compilation markers.  Their target/profile arguments
+        // still went through the structural grammar above, but they must not
+        // be held to a release profile that Cargo never supplied.  A single
+        // marker is sufficient: Cargo unit invocations use
+        // `--error-format=json`, `-C metadata`, and/or `-C extra-filename`.
+        self.is_probe |= !self.has_cargo_unit_signature();
         Ok(())
     }
 

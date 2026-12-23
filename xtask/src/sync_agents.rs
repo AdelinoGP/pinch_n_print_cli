@@ -9,10 +9,11 @@
 //!   `CLAUDE.md` from the canonical home. All three are gitignored; the
 //!   mirror is disposable and regenerated on demand.
 //! - `--check`: lint the canonical home — no `.claude/` path references in
-//!   `.agents/**` or the live docs, and every skill's frontmatter carries
-//!   `name` + `description` with `name` matching its directory. CI runs this
-//!   lint; the mirror itself is not committed, so there is nothing to
-//!   compare against.
+//!   `.agents/**` or the live docs, every skill's frontmatter carries
+//!   `name` + `description` with `name` matching its directory, every
+//!   `.agents/agents/*.md` body carries valid frontmatter, and no leading
+//!   frontmatter block repeats a key. CI runs this lint; the mirror itself
+//!   is not committed, so there is nothing to compare against.
 
 use std::fs;
 use std::path::Path;
@@ -158,6 +159,22 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 fn lint_canonical_home(ws: &Path) -> i32 {
+    let violations = canonical_home_violations(ws);
+    if violations.is_empty() {
+        println!("sync-agents --check: canonical home clean");
+        0
+    } else {
+        for v in &violations {
+            eprintln!("sync-agents --check: {v}");
+        }
+        eprintln!("sync-agents --check: {} violation(s)", violations.len());
+        1
+    }
+}
+
+/// Collect every canonical-home lint finding. `lint_canonical_home` prints
+/// these; tests read them directly.
+fn canonical_home_violations(ws: &Path) -> Vec<String> {
     let mut violations = Vec::new();
 
     // 1. No harness markers anywhere under .agents/.
@@ -232,6 +249,12 @@ fn lint_canonical_home(ws: &Path) -> i32 {
                     continue;
                 }
             };
+            for (line, key) in duplicate_frontmatter_keys(&content) {
+                violations.push(format!(
+                    "{}:{line}: duplicate frontmatter key {key}",
+                    skill_file.display()
+                ));
+            }
             let dir_name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
             match parse_frontmatter(&content) {
                 None => violations.push(format!("{}: missing frontmatter", skill_file.display())),
@@ -260,16 +283,66 @@ fn lint_canonical_home(ws: &Path) -> i32 {
         violations.push(format!("read {}: not a directory", skills_dir.display()));
     }
 
-    if violations.is_empty() {
-        println!("sync-agents --check: canonical home clean");
-        0
-    } else {
-        for v in &violations {
-            eprintln!("sync-agents --check: {v}");
+    // 4. Every agent body carries the frontmatter `sync_agents` requires —
+    //    `name` matching the file stem and `description` — and no duplicate
+    //    keys, so the mirror cannot silently rename or drop a body.
+    let agents_dir = ws.join(".agents/agents");
+    if let Ok(entries) = fs::read_dir(&agents_dir) {
+        let mut agent_files: Vec<std::path::PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_file())
+            .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("md"))
+            .collect();
+        agent_files.sort();
+        for agent_file in agent_files {
+            let content = match fs::read_to_string(&agent_file) {
+                Ok(c) => c,
+                Err(e) => {
+                    violations.push(format!("read {}: {e}", agent_file.display()));
+                    continue;
+                }
+            };
+            for (line, key) in duplicate_frontmatter_keys(&content) {
+                violations.push(format!(
+                    "{}:{line}: duplicate frontmatter key {key}",
+                    agent_file.display()
+                ));
+            }
+            let stem = agent_file
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            match parse_frontmatter(&content) {
+                None => violations.push(format!("{}: missing frontmatter", agent_file.display())),
+                Some(fm) => {
+                    if !fm.contains_key("name") {
+                        violations.push(format!(
+                            "{}: frontmatter missing `name`",
+                            agent_file.display()
+                        ));
+                    } else if fm.get("name").map(String::as_str) != Some(stem) {
+                        violations.push(format!(
+                            "{}: frontmatter `name` does not match file stem `{stem}`",
+                            agent_file.display()
+                        ));
+                    }
+                    if !fm.contains_key("description") {
+                        violations.push(format!(
+                            "{}: frontmatter missing `description`",
+                            agent_file.display()
+                        ));
+                    }
+                }
+            }
         }
-        eprintln!("sync-agents --check: {} violation(s)", violations.len());
-        1
     }
+    // A missing `.agents/agents` directory is not a violation: like
+    // `sync_agents`, an absent directory simply means there are no canonical
+    // agent bodies to lint or mirror. The skills walk keeps its own
+    // missing-directory arm because every skill lives under `.agents/skills`.
+
+    violations
 }
 
 /// Parse a `SKILL.md`-style YAML frontmatter block into key -> value pairs.
@@ -290,6 +363,45 @@ fn parse_frontmatter(content: &str) -> Option<std::collections::BTreeMap<String,
         }
     }
     None
+}
+
+/// Find keys written more than once inside a leading YAML frontmatter block.
+/// Returns `(file_line_number, key)` in file order, with the opening `---`
+/// counted as line 1 (the same convention as the harness-marker lint). A file
+/// without a leading `---` block yields no entries; `parse_frontmatter`
+/// already reports that shape. Extraction mirrors `parse_frontmatter`:
+/// `split_once(':')` with the key trimmed.
+fn duplicate_frontmatter_keys(content: &str) -> Vec<(usize, String)> {
+    let mut lines = content.lines().enumerate();
+    let Some((_, first)) = lines.next() else {
+        return Vec::new();
+    };
+    if first.trim() != "---" {
+        return Vec::new();
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut duplicates = Vec::new();
+    let mut closed = false;
+    for (index, line) in lines {
+        if line.trim() == "---" {
+            closed = true;
+            break;
+        }
+        if let Some((key, _value)) = line.split_once(':') {
+            let key = key.trim().to_string();
+            if !seen.insert(key.clone()) {
+                duplicates.push((index + 1, key));
+            }
+        }
+    }
+    // An unclosed opening `---` has no frontmatter block: `parse_frontmatter`
+    // reports `missing frontmatter`, and the markdown body must not be scanned
+    // to EOF for keys that only look like frontmatter entries.
+    if closed {
+        duplicates
+    } else {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]
@@ -349,6 +461,27 @@ mod tests {
         assert!(parse_frontmatter("---\nname: demo\n").is_none()); // never closed
     }
 
+    /// MR-017: an unclosed frontmatter block is reported as missing
+    /// frontmatter; body lines after it must not be scanned for duplicate
+    /// `key: value`-looking lines.
+    #[test]
+    fn duplicate_frontmatter_keys_ignores_unclosed_block_body() {
+        let unclosed =
+            "---\nname: demo\n\ndescription: unclosed\n\nNote: repeated body line\nNote: repeated body line\n";
+        assert!(
+            duplicate_frontmatter_keys(unclosed).is_empty(),
+            "unclosed frontmatter must not scan the body for duplicates"
+        );
+
+        // Positive control: the same repeated key inside a closed block is
+        // still reported with its file line number.
+        let closed = "---\nname: demo\nNote: repeated\nNote: repeated\n---\n";
+        assert_eq!(
+            duplicate_frontmatter_keys(closed),
+            vec![(4, "Note".to_string())]
+        );
+    }
+
     #[test]
     fn lint_flags_harness_reference_in_skill() {
         let tmp = TempDir::new();
@@ -363,6 +496,19 @@ mod tests {
         for rel in LIVE_DOCS.iter().skip(2) {
             write(ws, rel, "# doc\n");
         }
+        fs::create_dir_all(ws.join(".agents/agents")).expect("create agents dir");
+        let violations = canonical_home_violations(ws);
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("SKILL.md") && v.contains("harness reference")),
+            "the harness reference itself must be the reported finding: {violations:?}"
+        );
+        assert_eq!(
+            violations.len(),
+            1,
+            "no unrelated finding may prop up the fixture: {violations:?}"
+        );
         let code = lint_canonical_home(ws);
         assert_eq!(code, 1, "harness reference in a skill must fail the lint");
     }
@@ -381,6 +527,25 @@ mod tests {
         for rel in LIVE_DOCS.iter().skip(2) {
             write(ws, rel, "# doc\n");
         }
+        fs::create_dir_all(ws.join(".agents/agents")).expect("create agents dir");
+        let violations = canonical_home_violations(ws);
+        assert!(
+            violations.iter().any(|v| v.contains("SKILL.md")
+                && v.contains("`name`")
+                && v.contains("does not match")),
+            "the skill name mismatch must be reported: {violations:?}"
+        );
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("SKILL.md") && v.contains("description")),
+            "the missing skill description must be reported: {violations:?}"
+        );
+        assert_eq!(
+            violations.len(),
+            2,
+            "only the two skill findings may be reported: {violations:?}"
+        );
         let code = lint_canonical_home(ws);
         assert_eq!(code, 1, "name mismatch and missing description must fail");
     }
@@ -401,6 +566,123 @@ mod tests {
             write(ws, rel, "# doc\n");
         }
         assert_eq!(lint_canonical_home(ws), 0);
+    }
+
+    /// Write the live docs and empty skills dir so a fixture's findings can only
+    /// come from the tree under test.
+    fn write_live_surface(ws: &Path) {
+        write(ws, "AGENTS.md", "# AGENTS.md\n");
+        write(ws, "CONTEXT.md", "# Context\n");
+        for rel in LIVE_DOCS.iter().skip(2) {
+            write(ws, rel, "# doc\n");
+        }
+        fs::create_dir_all(ws.join(".agents/skills")).expect("create skills dir");
+    }
+
+    /// AC-12: the canonical-home lint accepts nothing from `.agents/agents`
+    /// that `sync_agents` would reject or silently rename.
+    #[test]
+    fn lint_flags_agent_frontmatter_gaps() {
+        let tmp = TempDir::new();
+        let ws = tmp.path();
+        write_live_surface(ws);
+
+        write(
+            ws,
+            ".agents/agents/demo.md",
+            "---\nname: demo\n---\n\nBody.\n",
+        );
+        let missing = canonical_home_violations(ws);
+        assert!(
+            missing
+                .iter()
+                .any(|v| v.contains("demo.md") && v.contains("description")),
+            "an agent missing `description` must be named: {missing:?}"
+        );
+        assert_eq!(
+            lint_canonical_home(ws),
+            1,
+            "lint_canonical_home must return 1 in step with a non-empty list"
+        );
+
+        write(
+            ws,
+            ".agents/agents/demo.md",
+            "---\nname: other\ndescription: A demo agent.\n---\n\nBody.\n",
+        );
+        let mismatch = canonical_home_violations(ws);
+        assert!(
+            mismatch.iter().any(|v| v.contains("demo.md")
+                && v.contains("`name`")
+                && v.contains("does not match")),
+            "an agent whose `name` differs from the file stem must be named: {mismatch:?}"
+        );
+        assert_eq!(lint_canonical_home(ws), 1);
+
+        write(
+            ws,
+            ".agents/agents/demo.md",
+            "---\nname: demo\ndescription: A demo agent.\n---\n\nBody.\n",
+        );
+        let clean = canonical_home_violations(ws);
+        assert!(
+            clean.is_empty(),
+            "a matching name plus description must produce no finding: {clean:?}"
+        );
+        assert_eq!(
+            lint_canonical_home(ws),
+            0,
+            "lint_canonical_home must return 0 when the list is empty"
+        );
+    }
+
+    /// AC-N1: a key written twice in one frontmatter block is a duplicate, in
+    /// both the skills walk and the agents walk. File line numbers count the
+    /// opening `---` as line 1, so the second `name:` below is line 3.
+    #[test]
+    fn lint_rejects_duplicate_frontmatter_keys() {
+        let tmp = TempDir::new();
+        let ws = tmp.path();
+        write_live_surface(ws);
+
+        let duplicate_skill =
+            "---\nname: demo\nname: demo\ndescription: A demo skill.\n---\n\n# Demo\n";
+        write(ws, ".agents/skills/demo/SKILL.md", duplicate_skill);
+        let skill_findings = canonical_home_violations(ws);
+        let skill_line = skill_findings
+            .iter()
+            .find(|v| v.contains("duplicate frontmatter key"))
+            .unwrap_or_else(|| {
+                panic!("a duplicate key in SKILL.md must be reported: {skill_findings:?}")
+            });
+        assert!(
+            skill_line.contains("SKILL.md")
+                && skill_line.contains(":3:")
+                && skill_line.contains("name"),
+            "the SKILL.md finding must carry the file, line 3 and key `name`: {skill_line}"
+        );
+        assert_eq!(lint_canonical_home(ws), 1);
+
+        write(ws, ".agents/skills/demo/SKILL.md", SKILL);
+        write(
+            ws,
+            ".agents/agents/demo.md",
+            "---\nname: demo\nname: demo\ndescription: A demo agent.\n---\n\nBody.\n",
+        );
+        let agent_findings = canonical_home_violations(ws);
+        let agent_line = agent_findings
+            .iter()
+            .find(|v| v.contains("duplicate frontmatter key"))
+            .unwrap_or_else(|| {
+                panic!("a duplicate key in an agent body must be reported: {agent_findings:?}")
+            });
+        assert!(
+            agent_line.contains("demo.md")
+                && agent_line.contains(":3:")
+                && agent_line.contains("name"),
+            "the agent finding must carry the file, line 3 and key `name`: {agent_line}"
+        );
+        assert_eq!(lint_canonical_home(ws), 1);
     }
 
     #[test]

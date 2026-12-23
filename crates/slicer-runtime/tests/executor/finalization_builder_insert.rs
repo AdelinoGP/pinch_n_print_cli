@@ -182,7 +182,7 @@ fn insert_at_oob_position_rejected() {
         "apply_to should return Err for OOB position"
     );
 
-    let err = result.unwrap_err();
+    let err = result.unwrap_err().to_string();
     assert!(
         err.contains("position 99 out of bounds"),
         "error message should mention 'position 99 out of bounds', got: {err}"

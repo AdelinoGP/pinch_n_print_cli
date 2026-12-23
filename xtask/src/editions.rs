@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use crate::build_guests::{discover_guests, GuestTree};
+use crate::build_guests::{discover_guests, fatal_skip_error, GuestTree};
 
 // packet 205 consumes this staged export surface
 #[allow(dead_code)]
@@ -68,7 +68,13 @@ fn load_editions_from(
         );
     }
 
-    let (guests, _skips) = discover_guests(ws_root);
+    let (guests, skips) = discover_guests(ws_root);
+    // A broken guest is not "an unknown module": validating edition names
+    // against an incomplete guest set would report the wrong defect (or pass)
+    // for a crate whose manifest merely stopped satisfying the walker.
+    if let Some(message) = fatal_skip_error(&skips) {
+        return Err(message);
+    }
     let known_stems = guests
         .into_iter()
         .filter(|guest| guest.tree == GuestTree::Core)
@@ -104,6 +110,32 @@ fn validate_edition_names(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// Fixture root with cleanup. Never gated on existence: a missing fixture
+    /// must fail the test, not skip it.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system clock before unix epoch")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "pnp-xtask-editions-{tag}-{}-{nonce}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).expect("create temporary test directory");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     fn workspace_root() -> PathBuf {
         // Runtime-first so a cached test binary built in another checkout
@@ -174,5 +206,37 @@ integrated_modules = []
         fs::remove_dir_all(&temp_dir).expect("remove temporary editions directory");
         assert!(error.contains("not-a-module"));
         assert!(error.contains(EDITIONS_CONFIG_PATH));
+    }
+
+    /// AC-4 (editions half): a broken guest manifest makes the discovered guest
+    /// set incomplete, so the loader must refuse even when the editions config
+    /// is well-formed and names no module that could be reported unknown.
+    #[test]
+    fn load_editions_refuses_a_fatal_discovery_skip() {
+        let temp = TempDir::new("broken-guest");
+        let broken_dir = temp.0.join("crates/slicer-wasm-host/test-guests/broken");
+        fs::create_dir_all(&broken_dir).expect("create broken guest dir");
+        fs::write(
+            broken_dir.join("Cargo.toml"),
+            "[package]\nname = \"broken\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("write broken manifest");
+        // Well-formed config naming no modules: without the guard this loads.
+        let config_dir = temp.0.join("dist");
+        fs::create_dir_all(&config_dir).expect("create dist dir");
+        fs::write(
+            config_dir.join("editions.toml"),
+            "[edition.developer]\nintegrate_all = false\nintegrated_modules = []\n",
+        )
+        .expect("write well-formed editions config");
+
+        let expected = crate::build_guests::fatal_skip_error(&discover_guests(&temp.0).1)
+            .expect("fixture must carry a fatal discovery skip");
+        let error = load_editions(&temp.0)
+            .expect_err("a fatal discovery skip must refuse the editions loader");
+        assert_eq!(
+            error, expected,
+            "the refusal must be discovery's own message, not a config error"
+        );
     }
 }

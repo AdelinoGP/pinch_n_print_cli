@@ -128,6 +128,63 @@ fn autocfg_llvm_probe_is_accepted_only_with_stdin_source() {
     );
 }
 
+/// AC-N4: a Cargo unit marker (`--error-format=json` here) must not erase
+/// the probe classification that the LLVM-emission arm already made.
+#[test]
+fn llvm_probe_stays_a_probe_when_the_invocation_carries_a_unit_marker() {
+    let info = validate_rustc_invocation(
+        REAL_RUSTC_VV,
+        &args(&[
+            "--crate-name",
+            "autocfg_probe",
+            "--crate-type=lib",
+            "--emit=llvm-ir",
+            "--error-format=json",
+            "-",
+        ]),
+        DriverMode::Ordinary,
+    )
+    .expect("LLVM stdin probe carrying a unit marker is accepted");
+    assert_eq!(info.kind, InvocationKind::Probe);
+}
+
+/// AC-N5: the monotone union must not over-classify a real unit compilation
+/// as a probe, and the LLVM-emission gate stays unchanged.
+#[test]
+fn probe_classification_does_not_over_classify() {
+    let llvm_non_probe = args(&[
+        "--crate-name",
+        "autocfg_probe",
+        "--crate-type=lib",
+        "--emit=llvm-ir",
+        "--error-format=json",
+        "src/lib.rs",
+    ]);
+    assert!(
+        validate_rustc_invocation(REAL_RUSTC_VV, &llvm_non_probe, DriverMode::Ordinary).is_err(),
+        "LLVM emission for a source-file compilation must remain rejected"
+    );
+
+    let unit_compilation = args(&[
+        "--crate-name",
+        "xtask",
+        "-C",
+        "metadata=unit",
+        "-C",
+        "extra-filename=-unit",
+        "--error-format=json",
+        "src/main.rs",
+    ]);
+    let info = validate_rustc_invocation(REAL_RUSTC_VV, &unit_compilation, DriverMode::Ordinary)
+        .expect("real Cargo unit compilation is accepted");
+    assert_eq!(info.kind, InvocationKind::Compilation);
+
+    let version_probe =
+        validate_rustc_invocation(REAL_RUSTC_VV, &args(&["-vV"]), DriverMode::Ordinary)
+            .expect("version probe is accepted");
+    assert_eq!(version_probe.kind, InvocationKind::Probe);
+}
+
 #[test]
 fn accelerated_guest_release_accepts_workspace_strip_profile() {
     let mut invocation = args(&[

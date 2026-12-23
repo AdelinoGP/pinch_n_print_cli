@@ -38,10 +38,7 @@ use slicer_config::{
     ConfigIngestor, ConfigSchemaRegistry, ConfigScope, ExpansionContext, IngestionWarning,
     RegistryWarning, ScopedConfig,
 };
-use slicer_ir::{
-    ConfigKey, ConfigValue, MeshIR, ModifierKind, PaintSemantic, PaintValue, ResolvedConfig,
-    StageId,
-};
+use slicer_ir::{ConfigKey, ConfigValue, MeshIR, ModifierKind, ResolvedConfig, StageId};
 use slicer_sdk::traits::LayerPlanningObject;
 
 /// Parse Orca-style 1-indexed support filament selections into the runtime's
@@ -252,16 +249,6 @@ fn typed_global_config(scoped: &ScopedConfig) -> std::collections::HashMap<Confi
 pub(crate) const RESOLVED_PAINT_PREFIX: &str = "\0resolved-paint:";
 const RESOLVED_TOOL_PREFIX: &str = "\0resolved-tool:";
 
-fn paint_semantic_name(semantic: &PaintSemantic) -> String {
-    match semantic {
-        PaintSemantic::Material => "material".to_owned(),
-        PaintSemantic::FuzzySkin => "fuzzy_skin".to_owned(),
-        PaintSemantic::SupportEnforcer => "support_enforcer".to_owned(),
-        PaintSemantic::SupportBlocker => "support_blocker".to_owned(),
-        PaintSemantic::Custom(name) => name.clone(),
-    }
-}
-
 fn ordered_subsets(values: &[String]) -> Vec<Vec<String>> {
     let mut subsets = vec![Vec::new()];
     for value in values {
@@ -314,12 +301,12 @@ fn validate_modifier_deltas(
                 continue;
             };
             if entry.denied_scopes.iter().any(|scope| scope == "modifier") {
-                return Err(SliceRunError(format!(
+                return Err(SliceRunError::config_ingestion(format!(
                     "modifier config ingestion failed: ScopeDenied {{ key: \"{key}\", scope: Modifier }}"
                 )));
             }
             if let Some(value) = first_out_of_bounds_value(value, entry.min, entry.max) {
-                return Err(SliceRunError(format!(
+                return Err(SliceRunError::config_ingestion(format!(
                     "modifier config ingestion failed: BoundsViolation {{ key: \"{key}\", value: {value}, min: {:?}, max: {:?}, scope: Modifier }}",
                     entry.min, entry.max
                 )));
@@ -341,7 +328,9 @@ fn merge_model_scopes(
     for object in &mesh.objects {
         model_ingestor
             .ingest_delta(ConfigScope::Object(object.id.clone()), &object.config.data)
-            .map_err(|error| SliceRunError(format!("object config ingestion failed: {error}")))?;
+            .map_err(|error| {
+                SliceRunError::config_ingestion(format!("object config ingestion failed: {error}"))
+            })?;
         for modifier in &object.modifier_volumes {
             let scope = ConfigScope::Modifier {
                 object_id: object.id.clone(),
@@ -362,7 +351,9 @@ fn merge_model_scopes(
             model_ingestor
                 .ingest_delta(scope, &values)
                 .map_err(|error| {
-                    SliceRunError(format!("modifier config ingestion failed: {error}"))
+                    SliceRunError::config_ingestion(format!(
+                        "modifier config ingestion failed: {error}"
+                    ))
                 })?;
         }
     }
@@ -398,6 +389,15 @@ struct RuntimeResolvedScopes {
     extruder_configs: std::collections::BTreeMap<u32, ResolvedConfig>,
     object_layer_configs: Vec<ResolvedObjectLayerConfig>,
     expansion_context: ExpansionContext,
+    /// Packet 18 (BUG-06): the number of `resolve_scope_stack` calls actually
+    /// performed through the two scope-resolution memos (seed context and
+    /// expansion context), summed — a diagnostic that makes the
+    /// contributable-composition bound observable. No threshold constant and
+    /// no warning: `run.rs` has no channel to carry one, and surfacing it in
+    /// production would be a new finding and a user decision (step-6 plan).
+    /// Read by the AC-6 test `resolve_runtime_scopes_resolution_count_is_independent_of_delta_less_modifiers`.
+    #[cfg(test)]
+    resolved_target_count: usize,
 }
 
 /// The tool index an object-level `extruder` names, when it names one.
@@ -418,12 +418,196 @@ fn model_tool_reference(values: &std::collections::HashMap<String, ConfigValue>)
     }
 }
 
+/// Every tool index an object's paint references, unioned across BOTH paint
+/// channels: the per-facet `facet_values` and the sub-facet `strokes`.
+///
+/// The union is load-bearing because the 3MF decoder's subdivided-colour
+/// reset (`decode_facet_paint` in `slicer_model_io::loader`) clears a
+/// subdivided facet's coarse per-facet dominant and leaves its tool only in
+/// `strokes` — a reader that walks `facet_values` alone silently loses that
+/// tool. This is the one definition every host reader uses (ADR-0075
+/// referenced-tool resolution in `resolve_runtime_scopes`, the MMU wipe-tower
+/// auto-enable via `paint_references_multiple_tools`), so the readers cannot
+/// drift apart again.
+fn painted_tool_indices(object: &slicer_ir::ObjectMesh) -> std::collections::BTreeSet<u32> {
+    let mut tools = std::collections::BTreeSet::new();
+    if let Some(paint_data) = &object.paint_data {
+        for layer in &paint_data.layers {
+            for value in layer.facet_values.iter().flatten() {
+                if let slicer_ir::PaintValue::ToolIndex(tool) = value {
+                    tools.insert(*tool);
+                }
+            }
+            for stroke in &layer.strokes {
+                if let slicer_ir::PaintValue::ToolIndex(tool) = &stroke.value {
+                    tools.insert(*tool);
+                }
+            }
+        }
+    }
+    tools
+}
+
+/// Whether the model's paint references two or more distinct tool indices —
+/// the condition for the MMU wipe-tower auto-enable in `run_slice_shared`.
+/// Pure so the branch condition is unit-testable without a slice.
+fn paint_references_multiple_tools(mesh: &slicer_ir::MeshIR) -> bool {
+    let mut tools = std::collections::BTreeSet::new();
+    for object in &mesh.objects {
+        tools.extend(painted_tool_indices(object));
+    }
+    tools.len() >= 2
+}
+
+/// Correctness key for the scope-resolution memo (packet 18, BUG-06): one
+/// field per `ResolutionTarget` field this call varies.
+///
+/// Do NOT key the memo on `resolved_target_key`: that encoder takes no
+/// `extruder_index` and excludes `layer_top_z`, so `ResolutionTarget::default()`
+/// and every `ResolutionTarget { extruder_index: Some(e), ..Default::default() }`
+/// encode to the same key and all `topology.extruder_count` extruder lookups
+/// would return `default_config` — the ADR-0075 tier collapses. `MemoKey` is a
+/// correctness key, not the publication key: `target_configs` / `tool_configs` /
+/// `extruder_configs` keep their `resolved_target_key` strings because the
+/// enumeration loop always passes `extruder_index: None` and lets
+/// `resolve_scope_stack` derive the extruder from `filament_map`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct MemoKey {
+    object_id: String,
+    /// Order-sensitive: modifier deltas apply in ascending priority order.
+    modifier_ids: Vec<String>,
+    /// Normalized sort-then-dedup exactly as `resolve_scope_stack` does.
+    paint_semantics: Vec<String>,
+    tool_index: Option<u32>,
+    extruder_index: Option<u32>,
+    /// `f64` is neither `Eq` nor `Hash`, and `layer_top_z` selects layer-range
+    /// deltas, so it rides as bits and cannot be dropped.
+    layer_top_z_bits: Option<u64>,
+}
+
+fn memo_key(target: &ResolutionTarget) -> MemoKey {
+    let mut paint_semantics = target.paint_semantics.clone();
+    paint_semantics.sort();
+    paint_semantics.dedup();
+    MemoKey {
+        object_id: target.object_id.clone(),
+        modifier_ids: target.modifier_ids.clone(),
+        paint_semantics,
+        tool_index: target.tool_index,
+        extruder_index: target.extruder_index,
+        layer_top_z_bits: target.layer_top_z.map(f64::to_bits),
+    }
+}
+
+/// One memoized resolver per expansion context (packet 18, BUG-06).
+///
+/// `resolve_scope_stack` is pure for fixed `(registry, scoped, expansion)`, so
+/// a cache hit and a recomputation are indistinguishable; the memo makes each
+/// distinct target cost exactly one resolution and counts the calls actually
+/// performed. `resolve_runtime_scopes` constructs two instances — one over
+/// `seed_context`, one over `expansion_context` — and must never merge them:
+/// the same `MemoKey`s recur against both contexts, and a shared cache would
+/// hand the final pass the seeded configs and defeat the Phase-B expansion
+/// `build_expansion_context` exists to seed.
+struct ScopeResolutionMemo<'a> {
+    registry: &'a slicer_config::ConfigSchemaRegistry,
+    scoped: &'a slicer_config::ScopedConfig,
+    expansion: &'a slicer_config::ExpansionContext,
+    cache: std::collections::HashMap<MemoKey, ResolvedConfig>,
+    /// The number of `resolve_scope_stack` calls actually performed.
+    #[cfg(test)]
+    resolutions: usize,
+}
+
+impl<'a> ScopeResolutionMemo<'a> {
+    fn new(
+        registry: &'a slicer_config::ConfigSchemaRegistry,
+        scoped: &'a slicer_config::ScopedConfig,
+        expansion: &'a slicer_config::ExpansionContext,
+    ) -> Self {
+        Self {
+            registry,
+            scoped,
+            expansion,
+            cache: std::collections::HashMap::new(),
+            #[cfg(test)]
+            resolutions: 0,
+        }
+    }
+
+    /// Resolve `target`, performing at most one `resolve_scope_stack` call per
+    /// distinct `MemoKey`; `resolutions` counts the calls actually performed.
+    /// The error mapping is byte-identical to the direct call sites.
+    fn resolve(&mut self, target: &ResolutionTarget) -> Result<&ResolvedConfig, SliceRunError> {
+        match self.cache.entry(memo_key(target)) {
+            std::collections::hash_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let config =
+                    resolve_scope_stack(self.registry, self.scoped, target, self.expansion)
+                        .map_err(|error| {
+                            SliceRunError::config_resolution(format!(
+                                "config resolution failed: {error}"
+                            ))
+                        })?;
+                #[cfg(test)]
+                {
+                    self.resolutions += 1;
+                }
+                Ok(entry.insert(config))
+            }
+        }
+    }
+}
+
 fn resolve_runtime_scopes(
     registry: &slicer_config::ConfigSchemaRegistry,
-    scoped: &ScopedConfig,
+    scoped: &mut ScopedConfig,
     mesh: &MeshIR,
 ) -> Result<RuntimeResolvedScopes, SliceRunError> {
     use std::collections::{BTreeMap, BTreeSet};
+
+    // Packet 05 (MX-024): canonical lightning widths are transport extensions
+    // consumed by `lightning-infill`, whose manifest is the only declaration
+    // of the `canonical_lightning_width:*` wildcard. A module set without that
+    // wildcard has no consumer and therefore no raw sources to derive from, so
+    // skip derivation entirely; a minimal/custom module set succeeds cleanly.
+    // When lightning IS loaded, derivation still runs and fails closed on
+    // missing or invalid raw inputs.
+    if registry.entry("canonical_lightning_width:*").is_some() {
+        // Derive from the untouched raw scopes first, then install the complete
+        // map as host-only global transport extensions. Every early and late
+        // `resolve_scope_stack` call now carries the same object-canonical widths;
+        // narrower authored scopes cannot override them. The raw global snapshot
+        // used for emission is captured by callers before this function runs.
+        let canonical_widths: BTreeMap<String, f64> = mesh
+            .objects
+            .iter()
+            .map(|object| {
+                let width = slicer_config::resolution::canonical_lightning_width(
+                    registry, &*scoped, &object.id,
+                )
+                .map_err(|error| {
+                    SliceRunError::config_resolution(format!(
+                        "canonical lightning width derivation failed: {error}"
+                    ))
+                })?;
+                Ok((object.id.clone(), width))
+            })
+            .collect::<Result<_, SliceRunError>>()?;
+        let global = scoped.deltas.entry(ConfigScope::Global).or_default();
+        global
+            .values
+            .retain(|key, _| !key.starts_with(slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX));
+        for (object_id, width) in canonical_widths {
+            global.values.insert(
+                format!(
+                    "{}{object_id}",
+                    slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX
+                ),
+                ConfigValue::Float(width),
+            );
+        }
+    }
 
     let configured_tools: BTreeSet<u32> = scoped
         .deltas
@@ -441,19 +625,14 @@ fn resolve_runtime_scopes(
     let mut per_object: Vec<Vec<String>> = Vec::with_capacity(mesh.objects.len());
     for object in &mesh.objects {
         let mut paint_semantics = BTreeSet::new();
-        let mut painted_tools = BTreeSet::new();
         if let Some(paint_data) = &object.paint_data {
             for layer in &paint_data.layers {
                 if layer.facet_values.iter().any(Option::is_some) || !layer.strokes.is_empty() {
-                    paint_semantics.insert(paint_semantic_name(&layer.semantic));
-                }
-                for value in layer.facet_values.iter().flatten() {
-                    if let PaintValue::ToolIndex(tool_index) = value {
-                        painted_tools.insert(*tool_index);
-                    }
+                    paint_semantics.insert(layer.semantic.key().to_owned());
                 }
             }
         }
+        let painted_tools = painted_tool_indices(object);
         for modifier in &object.modifier_volumes {
             match modifier.kind() {
                 ModifierKind::SupportEnforcer => {
@@ -472,17 +651,17 @@ fn resolve_runtime_scopes(
         per_object.push(paint_semantics.into_iter().collect());
     }
     let referenced_tools: Vec<u32> = referenced_tools.into_iter().collect();
-    let topology = resolve_tool_topology(scoped, &referenced_tools)
-        .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?;
+    let topology = resolve_tool_topology(scoped, &referenced_tools).map_err(|error| {
+        SliceRunError::config_resolution(format!("config resolution failed: {error}"))
+    })?;
 
     let seed_context = seed_expansion_context(registry, scoped)?;
-    let preliminary_default = resolve_scope_stack(
-        registry,
-        scoped,
-        &ResolutionTarget::default(),
-        &seed_context,
-    )
-    .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?;
+    // Packet 18 (BUG-06): one memo per expansion context, never one shared
+    // map — the same MemoKeys recur against seed_context here and
+    // expansion_context in the final pass, and a shared cache would hand the
+    // final pass the seeded configs.
+    let mut seed_memo = ScopeResolutionMemo::new(registry, scoped, &seed_context);
+    let preliminary_default = seed_memo.resolve(&ResolutionTarget::default())?.clone();
     // Pass 1: every tool and extruder resolved against the *seeded* context,
     // whose base maps are empty. Those configs supply the absolute base values
     // (`nozzle_diameter` per extruder, geometry per tool) that Pass 2 expands
@@ -493,11 +672,7 @@ fn resolve_runtime_scopes(
             tool_index: Some(tool_index),
             ..ResolutionTarget::default()
         };
-        preliminary_tools.insert(
-            tool_index,
-            resolve_scope_stack(registry, scoped, &target, &seed_context)
-                .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?,
-        );
+        preliminary_tools.insert(tool_index, seed_memo.resolve(&target)?.clone());
     }
     let mut preliminary_extruders = BTreeMap::new();
     for extruder_index in 0..topology.extruder_count {
@@ -505,17 +680,14 @@ fn resolve_runtime_scopes(
             extruder_index: Some(extruder_index),
             ..ResolutionTarget::default()
         };
-        preliminary_extruders.insert(
-            extruder_index,
-            resolve_scope_stack(registry, scoped, &target, &seed_context)
-                .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?,
-        );
+        preliminary_extruders.insert(extruder_index, seed_memo.resolve(&target)?.clone());
     }
     let expansion_context = build_expansion_context(
         &preliminary_default,
         &preliminary_tools,
         &preliminary_extruders,
     )?;
+    let mut memo = ScopeResolutionMemo::new(registry, scoped, &expansion_context);
 
     // Resolve every modifier once before composing target subsets. Parameter
     // modifiers are resolved again below as applicable target combinations;
@@ -524,23 +696,21 @@ fn resolve_runtime_scopes(
     // and bounds contract. No resolved config escapes if any modifier fails.
     for object in &mesh.objects {
         for modifier in &object.modifier_volumes {
+            // Packet 18 (BUG-06): a volume with no keys has none to admit,
+            // type or bound, so the pass restricts to deltas that carry keys.
+            if !modifier.config_delta.carries_overrides() {
+                continue;
+            }
             let target = ResolutionTarget {
                 object_id: object.id.clone(),
                 modifier_ids: vec![modifier.id.clone()],
                 ..ResolutionTarget::default()
             };
-            resolve_scope_stack(registry, scoped, &target, &expansion_context)
-                .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?;
+            memo.resolve(&target)?;
         }
     }
 
-    let default_config = resolve_scope_stack(
-        registry,
-        scoped,
-        &ResolutionTarget::default(),
-        &expansion_context,
-    )
-    .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?;
+    let default_config = memo.resolve(&ResolutionTarget::default())?.clone();
 
     let mut tool_configs = BTreeMap::new();
     for tool_index in 0..topology.tool_count {
@@ -548,11 +718,7 @@ fn resolve_runtime_scopes(
             tool_index: Some(tool_index),
             ..ResolutionTarget::default()
         };
-        tool_configs.insert(
-            tool_index,
-            resolve_scope_stack(registry, scoped, &target, &expansion_context)
-                .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?,
-        );
+        tool_configs.insert(tool_index, memo.resolve(&target)?.clone());
     }
     let mut extruder_configs = BTreeMap::new();
     for extruder_index in 0..topology.extruder_count {
@@ -560,11 +726,7 @@ fn resolve_runtime_scopes(
             extruder_index: Some(extruder_index),
             ..ResolutionTarget::default()
         };
-        extruder_configs.insert(
-            extruder_index,
-            resolve_scope_stack(registry, scoped, &target, &expansion_context)
-                .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?,
-        );
+        extruder_configs.insert(extruder_index, memo.resolve(&target)?.clone());
     }
 
     let mut target_configs = BTreeMap::new();
@@ -579,6 +741,13 @@ fn resolve_runtime_scopes(
                     ModifierKind::SupportEnforcer | ModifierKind::SupportBlocker
                 )
             })
+            // Packet 18, BUG-06: a volume whose delta states no key cannot
+            // change a resolved config, so it contributes no target key — the
+            // map is keyed by contributable composition, not authored volume
+            // count. The consumer side applies the same predicate in
+            // `slicer_core::algos::region_mapping::ordered_modifier_ids`, so
+            // both sides of `resolved_target_key` drop the same volumes.
+            .filter(|(_, modifier)| modifier.config_delta.carries_overrides())
             .map(|(index, modifier)| {
                 (
                     modifier.priority,
@@ -611,10 +780,7 @@ fn resolve_runtime_scopes(
                         // so the cached target key keeps its tool-index shape.
                         extruder_index: None,
                     };
-                    let config = resolve_scope_stack(registry, scoped, &target, &expansion_context)
-                        .map_err(|error| {
-                            SliceRunError(format!("config resolution failed: {error}"))
-                        })?;
+                    let config = memo.resolve(&target)?.clone();
                     target_configs.insert(
                         resolved_target_key(&object.id, &modifiers, &paints, tool_index),
                         config,
@@ -624,16 +790,23 @@ fn resolve_runtime_scopes(
         }
     }
 
-    for semantic in scoped.deltas.keys().filter_map(|scope| match scope {
-        ConfigScope::PaintSemantic(semantic) => Some(semantic.clone()),
-        _ => None,
-    }) {
+    let paint_semantic_deltas: Vec<String> = scoped
+        .deltas
+        .keys()
+        .filter_map(|scope| match scope {
+            ConfigScope::PaintSemantic(semantic) => Some(semantic.clone()),
+            _ => None,
+        })
+        .collect();
+    for semantic in paint_semantic_deltas {
         let target = ResolutionTarget {
             paint_semantics: vec![semantic.clone()],
             ..ResolutionTarget::default()
         };
-        let config = resolve_scope_stack(registry, scoped, &target, &expansion_context)
-            .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?;
+        // Packet 18 (BUG-06): route the paint-semantic prefix targets through
+        // the same expansion-context memo as every other final-pass target, so
+        // their resolutions are counted and deduplicated like the rest.
+        let config = memo.resolve(&target)?.clone();
         target_configs.insert(format!("{RESOLVED_PAINT_PREFIX}{semantic}"), config);
     }
     for (&tool_index, config) in &tool_configs {
@@ -660,7 +833,9 @@ fn resolve_runtime_scopes(
         })
         .collect();
     let object_layer_configs = query_z_grid(registry, scoped, &object_heights, &expansion_context)
-        .map_err(|error| SliceRunError(format!("config resolution failed: {error}")))?;
+        .map_err(|error| {
+            SliceRunError::config_resolution(format!("config resolution failed: {error}"))
+        })?;
     // Positional layer-planning contract (`validate_layer_planning_object_configs`):
     // object configs pair with `mesh.objects` index-wise at dispatch, so
     // restore mesh order here — the z-grid query iterates its sorted
@@ -679,6 +854,10 @@ fn resolve_runtime_scopes(
             .unwrap_or(usize::MAX)
     });
 
+    // Packet 18 (BUG-06): sum the two memos' performed resolutions before the
+    // contexts move into the result (the memos borrow them).
+    #[cfg(test)]
+    let resolved_target_count = seed_memo.resolutions + memo.resolutions;
     Ok(RuntimeResolvedScopes {
         topology,
         default_config,
@@ -687,6 +866,8 @@ fn resolve_runtime_scopes(
         extruder_configs,
         object_layer_configs,
         expansion_context,
+        #[cfg(test)]
+        resolved_target_count,
     })
 }
 
@@ -753,20 +934,20 @@ fn seed_expansion_context(
         // An authored entry is authoritative: a non-absolute authored value
         // is still a hard error, never a silent fallback.
         Some(authored) => absolute_config_number(authored).ok_or_else(|| {
-            SliceRunError(
+            SliceRunError::config_resolution(
                 "automatic value expansion failed: unknown base key nozzle_diameter required by line_width"
                     .to_string(),
             )
         })?,
         None => registry_numeric_default(registry, "nozzle_diameter").ok_or_else(|| {
-            SliceRunError(
+            SliceRunError::config_resolution(
                 "automatic value expansion failed: unknown base key nozzle_diameter required by line_width"
                     .to_string(),
             )
         })?,
     };
     if !nozzle_diameter_mm.is_finite() || nozzle_diameter_mm <= 0.0 {
-        return Err(SliceRunError(format!(
+        return Err(SliceRunError::config_resolution(format!(
             "automatic value expansion failed: base key nozzle_diameter required by line_width must be positive and finite, got {nozzle_diameter_mm}"
         )));
     }
@@ -829,13 +1010,13 @@ fn build_expansion_context(
         .get("nozzle_diameter")
         .and_then(absolute_config_number)
         .ok_or_else(|| {
-            SliceRunError(
+            SliceRunError::config_resolution(
                 "automatic value expansion failed: unknown base key nozzle_diameter required by line_width"
                     .to_string(),
             )
         })?;
     if !nozzle_diameter_mm.is_finite() || nozzle_diameter_mm <= 0.0 {
-        return Err(SliceRunError(format!(
+        return Err(SliceRunError::config_resolution(format!(
             "automatic value expansion failed: base key nozzle_diameter required by line_width must be positive and finite, got {nozzle_diameter_mm}"
         )));
     }
@@ -1045,7 +1226,11 @@ impl Default for SliceRunOptions {
 pub struct SliceOutcome {
     /// The final G-code text.
     pub gcode_text: String,
-    /// Number of layers sliced (best-effort: derived from gcode markers).
+    /// Number of layers sliced: `PrintMetadata.layer_count` from the final
+    /// `GCodeIR` — the same value the `slice_stats` event reports. For a
+    /// by-object print this sums per-instance rows, so it can exceed the
+    /// global-layer count; `0` when no postpass stashed a final IR (a real
+    /// slice always does, on both postpass exits).
     pub layer_count: u32,
     /// Wall-clock time of the pipeline in milliseconds.
     pub wallclock_ms: u64,
@@ -1071,16 +1256,103 @@ pub struct SliceOutcome {
     pub region_map: Option<Arc<slicer_ir::RegionMapIR>>,
 }
 
+/// Machine-readable class of a [`SliceRunError`], chosen at the construction
+/// site that knows which boundary failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SliceRunErrorKind {
+    /// The model source could not be ingested into `MeshIR`.
+    ModelIngestion,
+    /// Authored configuration could not be ingested (parse, scope, or bounds).
+    ConfigIngestion,
+    /// Authored configuration was rejected while being resolved.
+    ConfigResolution,
+    /// Module discovery, manifest ingestion, or live loading failed.
+    ModuleLoading,
+    /// The execution plan or its DAG validation could not be assembled.
+    PlanAssembly,
+    /// A pipeline stage, prepass, or post-process step failed mid-run.
+    Execution,
+    /// A visual-capture request or capture step failed.
+    VisualCapture,
+    /// The class was genuinely lost at an error-collapse boundary.
+    Internal,
+}
+
 /// Error returned by `run_slice`.
 ///
 /// Wraps the underlying cause as a formatted string so the library does not
-/// require `anyhow` as a public dependency.
+/// require `anyhow` as a public dependency, and carries a machine-readable
+/// [`SliceRunErrorKind`] so callers can classify the failure without parsing
+/// the message.
 #[derive(Debug)]
-pub struct SliceRunError(pub String);
+pub struct SliceRunError {
+    kind: SliceRunErrorKind,
+    message: String,
+}
+
+impl SliceRunError {
+    /// Build an error of `kind` carrying the operator-facing `message`.
+    pub fn new(kind: SliceRunErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    /// The machine-readable class of this failure.
+    pub fn kind(&self) -> SliceRunErrorKind {
+        self.kind
+    }
+
+    /// The operator-facing message; identical to the pre-class text.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// [`SliceRunErrorKind::ModelIngestion`].
+    pub fn model_ingestion(message: impl Into<String>) -> Self {
+        Self::new(SliceRunErrorKind::ModelIngestion, message)
+    }
+
+    /// [`SliceRunErrorKind::ConfigIngestion`].
+    pub fn config_ingestion(message: impl Into<String>) -> Self {
+        Self::new(SliceRunErrorKind::ConfigIngestion, message)
+    }
+
+    /// [`SliceRunErrorKind::ConfigResolution`].
+    pub fn config_resolution(message: impl Into<String>) -> Self {
+        Self::new(SliceRunErrorKind::ConfigResolution, message)
+    }
+
+    /// [`SliceRunErrorKind::ModuleLoading`].
+    pub fn module_loading(message: impl Into<String>) -> Self {
+        Self::new(SliceRunErrorKind::ModuleLoading, message)
+    }
+
+    /// [`SliceRunErrorKind::PlanAssembly`].
+    pub fn plan_assembly(message: impl Into<String>) -> Self {
+        Self::new(SliceRunErrorKind::PlanAssembly, message)
+    }
+
+    /// [`SliceRunErrorKind::Execution`].
+    pub fn execution(message: impl Into<String>) -> Self {
+        Self::new(SliceRunErrorKind::Execution, message)
+    }
+
+    /// [`SliceRunErrorKind::VisualCapture`].
+    pub fn visual_capture(message: impl Into<String>) -> Self {
+        Self::new(SliceRunErrorKind::VisualCapture, message)
+    }
+
+    /// [`SliceRunErrorKind::Internal`].
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self::new(SliceRunErrorKind::Internal, message)
+    }
+}
 
 impl std::fmt::Display for SliceRunError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 
@@ -1088,13 +1360,13 @@ impl std::error::Error for SliceRunError {}
 
 impl From<String> for SliceRunError {
     fn from(s: String) -> Self {
-        SliceRunError(s)
+        SliceRunError::internal(s)
     }
 }
 
 impl From<&str> for SliceRunError {
     fn from(s: &str) -> Self {
-        SliceRunError(s.to_string())
+        SliceRunError::internal(s)
     }
 }
 
@@ -1109,7 +1381,7 @@ impl From<SliceRunError> for PreparationVisualCaptureError {
 fn into_slice_run_error(error: PreparationVisualCaptureError) -> SliceRunError {
     match error {
         PreparationVisualCaptureError::Slice(error) => error,
-        other => SliceRunError(other.to_string()),
+        other => SliceRunError::internal(other.to_string()),
     }
 }
 
@@ -1250,23 +1522,29 @@ fn freeze_selected_preparation_bindings(
                         .then(|| registration.manifest_toml.to_owned())
                 })
                 .ok_or_else(|| {
-                    SliceRunError(format!("selected native manifest missing: {}", module.id()))
+                    SliceRunError::module_loading(format!(
+                        "selected native manifest missing: {}",
+                        module.id()
+                    ))
                 })?
         } else {
             std::fs::read_to_string(module.wasm_path().with_extension("toml")).map_err(|error| {
-                SliceRunError(format!("selected manifest {}: {error}", module.id()))
+                SliceRunError::module_loading(format!("selected manifest {}: {error}", module.id()))
             })?
         };
         let declaration = slicer_scheduler::preparation::parse_preparation_declaration(&manifest)
             .map_err(|error| {
-            SliceRunError(format!(
+            SliceRunError::module_loading(format!(
                 "selected preparation declaration {}: {error}",
                 module.id()
             ))
         })?;
         let (binding, artifact_identity) = if native {
             let entry = live.native_entry.ok_or_else(|| {
-                SliceRunError(format!("selected native entry missing: {}", module.id()))
+                SliceRunError::module_loading(format!(
+                    "selected native entry missing: {}",
+                    module.id()
+                ))
             })?;
             let artifact = match lifecycle
                 .prepared_native
@@ -1284,7 +1562,9 @@ fn freeze_selected_preparation_bindings(
                     std::env::current_exe()
                         .and_then(std::fs::read)
                         .map_err(|error| {
-                            SliceRunError(format!("selected native artifact identity: {error}"))
+                            SliceRunError::module_loading(format!(
+                                "selected native artifact identity: {error}"
+                            ))
                         })?;
                 native_identity = Some(fingerprint(&executable));
             }
@@ -1298,13 +1578,16 @@ fn freeze_selected_preparation_bindings(
             )
         } else {
             let component = live.wasm_component.as_ref().ok_or_else(|| {
-                SliceRunError(format!("selected component missing: {}", module.id()))
+                SliceRunError::module_loading(format!(
+                    "selected component missing: {}",
+                    module.id()
+                ))
             })?;
             let compiled = component
                 .wasmtime_component()
                 .serialize()
                 .map_err(|error| {
-                    SliceRunError(format!(
+                    SliceRunError::module_loading(format!(
                         "selected component identity {}: {error}",
                         module.id()
                     ))
@@ -1326,7 +1609,10 @@ fn freeze_selected_preparation_bindings(
             artifact_identity,
             consumer_stage: module.stage().into(),
             binding: binding.map_err(|error| {
-                SliceRunError(format!("freeze selected module {}: {error}", module.id()))
+                SliceRunError::module_loading(format!(
+                    "freeze selected module {}: {error}",
+                    module.id()
+                ))
             })?,
         });
     }
@@ -1517,7 +1803,7 @@ fn run_pipeline_fork(
         }
         #[cfg(not(feature = "report"))]
         (Some(_), _) => {
-            return Err(SliceRunError(
+            return Err(SliceRunError::internal(
                 "--report support not compiled (build with default features or --features report)"
                     .to_string(),
             ));
@@ -1552,7 +1838,7 @@ fn run_pipeline_fork(
                 now_unix_ms(),
             ));
         }
-        SliceRunError(format!("{e}"))
+        SliceRunError::internal(format!("{e}"))
     })
 }
 
@@ -1759,7 +2045,7 @@ fn validate_preparation_visual_request(
             });
         }
         if crate::layer_executor::POSTPASS_TAP_STAGE_IDS.contains(&tap.as_str()) {
-            return Err(VisualError::Slice(SliceRunError(format!(
+            return Err(VisualError::Slice(SliceRunError::visual_capture(format!(
                 "preparation visual capture: whole-print postpass tap '{tap}' is not forwarded by \
                  the Step 12 truncated capture path; Step 13 must route it through the existing \
                  whole-print closure (seam: crates/slicer-runtime/src/pipeline.rs::\
@@ -1863,10 +2149,12 @@ fn run_slice_shared(
     // Parse user-facing JSON config (empty map when not supplied).
     let mut config_source = match opts.config_path.as_ref() {
         Some(path) => {
-            let text = std::fs::read_to_string(path)
-                .map_err(|e| SliceRunError(format!("failed to read --config file: {e}")))?;
-            parse_cli_config_source(&text)
-                .map_err(|e| SliceRunError(format!("failed to parse --config: {e}")))?
+            let text = std::fs::read_to_string(path).map_err(|e| {
+                SliceRunError::config_ingestion(format!("failed to read --config file: {e}"))
+            })?;
+            parse_cli_config_source(&text).map_err(|e| {
+                SliceRunError::config_ingestion(format!("failed to parse --config: {e}"))
+            })?
         }
         None => std::collections::HashMap::new(),
     };
@@ -1921,7 +2209,7 @@ fn run_slice_shared(
     // `machine_start_gcode` and other custom G-code templates.
     let imex_plan = {
         let imex_cfg = ResolvedConfig::imex_config_from_source(&config_source)
-            .map_err(|e| SliceRunError(format!("{e}")))?;
+            .map_err(|e| SliceRunError::config_ingestion(format!("{e}")))?;
         let plate_mode = match config_source.get("imex_parallel_mode") {
             Some(ConfigValue::String(s)) => s.clone(),
             _ => String::new(),
@@ -1957,7 +2245,7 @@ fn run_slice_shared(
         };
         let plan =
             slicer_ir::imex::resolve_imex_plan(&imex_cfg, &plate_mode, &plate_head_map, &bed_shape)
-                .map_err(|e| SliceRunError(format!("{e}")))?;
+                .map_err(|e| SliceRunError::config_resolution(format!("{e}")))?;
         for w in &plan.warnings {
             eprintln!("warning: {w}");
         }
@@ -1986,8 +2274,8 @@ fn run_slice_shared(
     // emitter's back-transform and the belt-floor-aware modules read the same
     // frame. `belt_printer = 0` is a no-op.
     let mesh_ir = {
-        let belt =
-            belt_config_from_source(&config_source).map_err(|e| SliceRunError(format!("{e}")))?;
+        let belt = belt_config_from_source(&config_source)
+            .map_err(|e| SliceRunError::config_ingestion(format!("{e}")))?;
         // A raft is a stack of flat layers under the part; on a belt the first
         // slicing layers are tilted planes that meet the belt only along a
         // strip, so a raft has nothing to stand on. Upstream refuses it in
@@ -1999,7 +2287,7 @@ fn run_slice_shared(
                 _ => 0,
             };
             if raft > 0 {
-                return Err(SliceRunError(format!(
+                return Err(SliceRunError::config_ingestion(format!(
                     "support_raft_layers={raft}: rafts are not available on belt printers (belt_printer=1)"
                 ))
                 .into());
@@ -2080,23 +2368,10 @@ fn run_slice_shared(
     // default (false) and are unaffected. (The wipe-tower module is fully
     // implemented and wired; it was simply gated off by the resolved-config
     // default of `false` with no auto-enable signal.)
-    if !config_source.contains_key("enable_prime_tower") {
-        use std::collections::BTreeSet;
-        let mut tools: BTreeSet<u32> = BTreeSet::new();
-        for object in &mesh_ir.objects {
-            if let Some(pd) = &object.paint_data {
-                for layer in &pd.layers {
-                    for fv in layer.facet_values.iter().flatten() {
-                        if let slicer_ir::PaintValue::ToolIndex(n) = fv {
-                            tools.insert(*n);
-                        }
-                    }
-                }
-            }
-        }
-        if tools.len() >= 2 {
-            config_source.insert("enable_prime_tower".to_string(), ConfigValue::Bool(true));
-        }
+    if !config_source.contains_key("enable_prime_tower")
+        && paint_references_multiple_tools(&mesh_ir)
+    {
+        config_source.insert("enable_prime_tower".to_string(), ConfigValue::Bool(true));
     }
 
     // Discover and plan every module under --module-dir.
@@ -2120,14 +2395,20 @@ fn run_slice_shared(
     // overlap belongs to the scheduler's config-aware arbitration below.
     let extension_modules =
         slicer_scheduler::load_modules_from_roots_with_integrated(&[], &extension_registrations)
-            .map_err(|error| SliceRunError(format!("invalid extension registration: {error:?}")))?;
+            .map_err(|error| {
+                SliceRunError::module_loading(format!("invalid extension registration: {error:?}"))
+            })?;
     let builtins = slicer_scheduler::load_modules_from_roots_with_integrated(&[], &integrated_regs)
-        .map_err(|error| SliceRunError(format!("invalid integrated registration: {error:?}")))?;
+        .map_err(|error| {
+            SliceRunError::module_loading(format!("invalid integrated registration: {error:?}"))
+        })?;
     let extension_winners = slicer_scheduler::load_modules_from_roots_with_integrated(
         &search_roots,
         &extension_registrations,
     )
-    .map_err(|error| SliceRunError(format!("extension provenance discovery: {error:?}")))?;
+    .map_err(|error| {
+        SliceRunError::module_loading(format!("extension provenance discovery: {error:?}"))
+    })?;
     let suppressed: std::collections::HashSet<_> = builtins
         .modules
         .iter()
@@ -2174,7 +2455,7 @@ fn run_slice_shared(
         &native_entries,
     )
     .map_err(|e| {
-        SliceRunError(format!(
+        SliceRunError::module_loading(format!(
             "failed to load modules from {} root(s) {:?}: {e}",
             search_roots.len(),
             search_roots
@@ -2209,7 +2490,12 @@ fn run_slice_shared(
         );
     }
 
-    let config_bounds = ConfigBoundsIndex::from_modules(loaded.bindings.iter().map(|b| &b.module));
+    let config_bounds = ConfigBoundsIndex::try_from_modules(
+        loaded.bindings.iter().map(|b| &b.module),
+    )
+    .map_err(|error| {
+        SliceRunError::module_loading(format!("config registry assembly failed: {error}"))
+    })?;
     let RuntimeResolvedScopes {
         topology,
         default_config: mut default_resolved_config,
@@ -2220,9 +2506,12 @@ fn run_slice_shared(
         extruder_configs: per_extruder_configs_map,
         object_layer_configs,
         expansion_context,
-    } = resolve_runtime_scopes(&registry, &scoped_config, mesh_ir.as_ref())?;
+        // Packet 18 (BUG-06): diagnostic only — no threshold or warning channel.
+        #[cfg(test)]
+            resolved_target_count: _,
+    } = resolve_runtime_scopes(&registry, &mut scoped_config, mesh_ir.as_ref())?;
     validate_support_layer_heights(&resolved_configs_map)
-        .map_err(|e| SliceRunError(format!("{e}")))?;
+        .map_err(|e| SliceRunError::config_resolution(format!("{e}")))?;
 
     // Build-volume height gate. Canonical rejects the same condition in
     // `Print::validate` (`Print.cpp`); here it runs on the object's world-space
@@ -2236,7 +2525,7 @@ fn run_slice_shared(
             .unwrap_or(&default_resolved_config)
             .printable_height;
         slicer_model_io::loader::validate_printable_height(object, printable_height)
-            .map_err(|e| SliceRunError(format!("{e}")))?;
+            .map_err(|e| SliceRunError::config_resolution(format!("{e}")))?;
     }
 
     // Sequential-print mode (`print_sequence = "by object"`). Canonical runs
@@ -2248,9 +2537,11 @@ fn run_slice_shared(
     // prepass capture, not model G-code emission.
     let sequential = default_resolved_config
         .sequential_print_config()
-        .map_err(|error| SliceRunError(format!("sequential print config: {error}")))?;
+        .map_err(|error| {
+            SliceRunError::config_resolution(format!("sequential print config: {error}"))
+        })?;
     crate::sequential_print::validate_sequential_print_clearance(&mesh_ir.objects, &sequential)
-        .map_err(|error| SliceRunError(format!("{error}")))?;
+        .map_err(|error| SliceRunError::config_resolution(format!("{error}")))?;
 
     // Prime tower off under by-object printing. Canonical
     // `DynamicPrintConfig::normalize_fdm_2` (`src/libslic3r/PrintConfig.cpp`) clears
@@ -2350,7 +2641,9 @@ fn run_slice_shared(
                         crate::progress_events::VALIDATION_DAG_CONSTRUCTION_CODE,
                         &msg,
                     );
-                    return Err(PreparationVisualCaptureError::Slice(SliceRunError(msg)));
+                    return Err(PreparationVisualCaptureError::Slice(
+                        SliceRunError::plan_assembly(msg),
+                    ));
                 }
             }
         }
@@ -2408,7 +2701,9 @@ fn run_slice_shared(
                 .join("; ");
             let msg = format!("startup DAG claim-holder validation failed: {detail}");
             emit_validation_failure(crate::progress_events::VALIDATION_CLAIM_HOLDER_CODE, &msg);
-            return Err(PreparationVisualCaptureError::Slice(SliceRunError(msg)));
+            return Err(PreparationVisualCaptureError::Slice(
+                SliceRunError::plan_assembly(msg),
+            ));
         }
 
         let version_errors: Vec<_> = report
@@ -2430,7 +2725,9 @@ fn run_slice_shared(
                 .join("; ");
             let msg = format!("startup DAG version-compatibility validation failed: {detail}");
             emit_validation_failure(crate::progress_events::VALIDATION_VERSION_COMPAT_CODE, &msg);
-            return Err(PreparationVisualCaptureError::Slice(SliceRunError(msg)));
+            return Err(PreparationVisualCaptureError::Slice(
+                SliceRunError::plan_assembly(msg),
+            ));
         }
 
         for diag in &report.errors {
@@ -2509,7 +2806,7 @@ fn run_slice_shared(
         Arc::new(std::collections::HashMap::new()),
         &mut loaded.diagnostics,
     )
-    .map_err(|e| SliceRunError(format!("failed to build execution plan: {e}")))?;
+    .map_err(|e| SliceRunError::plan_assembly(format!("failed to build execution plan: {e}")))?;
 
     let engine = Arc::clone(&loaded.engine);
     let flavor = match expanded_global_source.get("gcode_flavor") {
@@ -2535,7 +2832,7 @@ fn run_slice_shared(
     // saying so.
     let post_process_scripts = parse_post_process_scripts(&config_source)?;
     if !post_process_scripts.is_empty() && opts.output_path.is_none() {
-        return Err(PreparationVisualCaptureError::Slice(SliceRunError(
+        return Err(PreparationVisualCaptureError::Slice(SliceRunError::config_ingestion(
             "post_process requires an output file: the configured scripts rewrite the exported G-code in place, so this run needs --output".to_string(),
         )));
     }
@@ -2655,7 +2952,7 @@ fn run_slice_shared(
             true,
             None,
         )
-        .map_err(|error| SliceRunError(error.to_string()))
+        .map_err(|error| SliceRunError::internal(error.to_string()))
     } else if matches!(completion, SliceCompletion::PreparationVisual { .. }) {
         crate::pipeline::run_pipeline_until_preparation(
             pipeline_config,
@@ -2675,7 +2972,7 @@ fn run_slice_shared(
             false,
             visual_completion.as_mut(),
         )
-        .map_err(|error| SliceRunError(error.to_string()))
+        .map_err(|error| SliceRunError::internal(error.to_string()))
     } else {
         run_pipeline_fork(
             &opts,
@@ -2717,7 +3014,7 @@ fn run_slice_shared(
         // Cleanup belongs to the run, not the lifetime of an outlet-held Arc.
         let cleanup = lifecycle.dispose_after_run();
         if pipeline_result.is_ok() {
-            cleanup.map_err(|error| SliceRunError(error.to_string()))?;
+            cleanup.map_err(|error| SliceRunError::internal(error.to_string()))?;
         }
         // Preserve an original failed/cancelled pipeline outcome even if cleanup
         // reports an invariant violation.
@@ -2727,9 +3024,11 @@ fn run_slice_shared(
         match pipeline_result {
             Ok(Some(_)) => {
                 let _ = lifecycle.dispose_after_run();
-                return Err(PreparationVisualCaptureError::Slice(SliceRunError(
-                    "preparation visual capture: pipeline completed a non-visual output".into(),
-                )));
+                return Err(PreparationVisualCaptureError::Slice(
+                    SliceRunError::visual_capture(
+                        "preparation visual capture: pipeline completed a non-visual output",
+                    ),
+                ));
             }
             Ok(None) => {
                 if let Some(error) = visual.error.take() {
@@ -2777,7 +3076,7 @@ fn run_slice_shared(
         let Some(pipeline_output) = pipeline_result? else {
             let capture = lifecycle
                 .snapshot_and_dispose()
-                .map_err(|error| SliceRunError(error.to_string()))?;
+                .map_err(|error| SliceRunError::internal(error.to_string()))?;
             return Ok(SliceRunResult::PreparationOnly(capture));
         };
         pipeline_output
@@ -2794,9 +3093,6 @@ fn run_slice_shared(
 
     let wallclock_ms = t0.elapsed().as_millis() as u64;
 
-    // Derive layer_count: count layer-change markers in gcode (best-effort proxy).
-    let layer_count = count_layer_change_markers(pipeline_output.gcode_text.as_bytes());
-
     // slice_stats + slice_complete (packet 169 Step 3): slice_stats is
     // emitted whenever the slice produced a G-code artifact (including
     // degraded-but-successful runs), strictly before the success-only,
@@ -2806,7 +3102,15 @@ fn run_slice_shared(
     // `GCodePostProcess` proved kinematic invariance and the estimator inputs
     // match; otherwise fall back to full `estimate_print`.
     let cached_estimate = crate::postpass::take_final_gcode_estimate();
-    let stats = crate::postpass::take_final_gcode_ir().map(|ir| {
+    // Packet 02 step 6: take the final GCodeIR once — `take_final_gcode_ir`
+    // is a take(), so a second call would return None. `SliceOutcome.layer_count`
+    // and the slice_stats computation both read `PrintMetadata.layer_count`
+    // from this one owned value; 0 when the stash is empty
+    // (`stash_final_gcode_ir` runs on both postpass exits, so a real slice
+    // never hits the 0 case).
+    let final_ir = crate::postpass::take_final_gcode_ir();
+    let layer_count = final_ir.as_ref().map_or(0, |ir| ir.metadata.layer_count);
+    let stats = final_ir.map(|ir| {
         let estimate = match cached_estimate {
             Some((est, limits, diameters))
                 if limits == estimator_limits && diameters == stats_tool_diameters =>
@@ -2877,7 +3181,7 @@ fn run_slice_shared(
         pipeline_output.gcode_text
     } else {
         let output_path = opts.output_path.as_ref().ok_or_else(|| {
-            SliceRunError(
+            SliceRunError::config_ingestion(
                 "post_process requires an output file: the configured scripts rewrite the exported G-code in place, so this run needs --output".to_string(),
             )
         })?;
@@ -2939,12 +3243,12 @@ fn parse_post_process_scripts(
             .enumerate()
             .map(|(index, item)| match item {
                 ConfigValue::String(script) => Ok(script.clone()),
-                _ => Err(SliceRunError(format!(
+                _ => Err(SliceRunError::config_ingestion(format!(
                     "post_process entry {index} must be a string"
                 ))),
             })
             .collect(),
-        Some(_) => Err(SliceRunError(
+        Some(_) => Err(SliceRunError::config_ingestion(
             "post_process must be a string or a list of strings".to_string(),
         )),
     }
@@ -2968,14 +3272,14 @@ fn run_post_process_scripts(
     if let Some(parent) = working_copy.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|e| {
-                SliceRunError(format!(
+                SliceRunError::execution(format!(
                     "failed to create the output directory for post-processing: {e}"
                 ))
             })?;
         }
     }
     std::fs::write(&working_copy, text).map_err(|e| {
-        SliceRunError(format!(
+        SliceRunError::execution(format!(
             "failed to write the post-processing working copy {}: {e}",
             working_copy.display()
         ))
@@ -2992,7 +3296,7 @@ fn run_post_process_scripts(
             }
         }
         std::fs::read_to_string(&working_copy).map_err(|e| {
-            SliceRunError(format!(
+            SliceRunError::execution(format!(
                 "post-processing left {} unreadable: {e}",
                 working_copy.display()
             ))
@@ -3053,7 +3357,7 @@ fn run_post_process_script(
         .env("SLIC3R_PP_OUTPUT_NAME", output_path)
         .output()
         .map_err(|e| {
-            SliceRunError(format!(
+            SliceRunError::execution(format!(
                 "failed to start post-processing script {script}: {e}"
             ))
         })?;
@@ -3068,10 +3372,10 @@ fn run_post_process_script(
         if !stderr.is_empty() {
             message.push_str(&format!("\nOutput:\n{stderr}"));
         }
-        return Err(SliceRunError(message));
+        return Err(SliceRunError::execution(message));
     }
     if !working_copy.exists() {
-        return Err(SliceRunError(format!(
+        return Err(SliceRunError::execution(format!(
             "Post-processing script {script} failed.\nThe script deleted or renamed {} instead of modifying it in place.",
             working_copy.display()
         )));
@@ -3093,27 +3397,6 @@ fn shell_quote(path: &Path) -> String {
     }
     quoted.push('\'');
     quoted
-}
-
-/// Fast byte-slice counter matching
-/// `gcode_text.lines().filter(|l| l.starts_with(";LAYER_CHANGE") || l.starts_with("; layer")).count()`.
-fn count_layer_change_markers(bytes: &[u8]) -> u32 {
-    const LAYER_CHANGE: &[u8] = b";LAYER_CHANGE";
-    const LAYER_COMMENT: &[u8] = b"; layer";
-    let mut count = 0u32;
-    let mut pos = 0usize;
-    let len = bytes.len();
-    while pos < len {
-        let rest = &bytes[pos..];
-        if rest.starts_with(LAYER_CHANGE) || rest.starts_with(LAYER_COMMENT) {
-            count += 1;
-        }
-        match rest.iter().position(|&b| b == b'\n') {
-            Some(nl) => pos += nl + 1,
-            None => break,
-        }
-    }
-    count
 }
 
 /// Assembled scheduler/runtime context after prepass execution, ready for a
@@ -3217,7 +3500,7 @@ pub fn prepare_prepass_context(
         &native_entries,
     )
     .map_err(|e| {
-        SliceRunError(format!(
+        SliceRunError::module_loading(format!(
             "failed to load modules from {} root(s) {:?}: {e}",
             search_roots.len(),
             search_roots
@@ -3253,7 +3536,12 @@ pub fn prepare_prepass_context(
         );
     }
 
-    let config_bounds = ConfigBoundsIndex::from_modules(loaded.bindings.iter().map(|b| &b.module));
+    let config_bounds = ConfigBoundsIndex::try_from_modules(
+        loaded.bindings.iter().map(|b| &b.module),
+    )
+    .map_err(|error| {
+        SliceRunError::module_loading(format!("config registry assembly failed: {error}"))
+    })?;
     let RuntimeResolvedScopes {
         topology,
         default_config: default_resolved_config,
@@ -3262,7 +3550,10 @@ pub fn prepare_prepass_context(
         extruder_configs: per_extruder_configs_map,
         object_layer_configs,
         expansion_context,
-    } = resolve_runtime_scopes(&registry, &scoped_config, mesh_ir.as_ref())?;
+        // Packet 18 (BUG-06): diagnostic only — no threshold or warning channel.
+        #[cfg(test)]
+            resolved_target_count: _,
+    } = resolve_runtime_scopes(&registry, &mut scoped_config, mesh_ir.as_ref())?;
     let module_config_source = typed_module_config_source(&config_source, &typed_global_config);
     let expanded_global_source =
         overlay_expanded_global(&module_config_source, &default_resolved_config);
@@ -3305,7 +3596,7 @@ pub fn prepare_prepass_context(
         Arc::new(std::collections::HashMap::new()),
         &mut loaded.diagnostics,
     )
-    .map_err(|e| SliceRunError(format!("failed to build execution plan: {e}")))?;
+    .map_err(|e| SliceRunError::plan_assembly(format!("failed to build execution plan: {e}")))?;
 
     let engine = Arc::clone(&loaded.engine);
     let prepass_runner = WasmRuntimeDispatcher::new(Arc::clone(&engine))
@@ -3328,7 +3619,7 @@ pub fn prepare_prepass_context(
             scoped_selection: Some(&scoped_selection),
         },
     )
-    .map_err(|e| SliceRunError(format!("prepass failed: {e}")))?;
+    .map_err(|e| SliceRunError::execution(format!("prepass failed: {e}")))?;
 
     crate::layer_executor::promote_global_layers(&mut plan, &blackboard);
     crate::layer_executor::build_and_commit_layer_selection_index(
@@ -3336,7 +3627,9 @@ pub fn prepare_prepass_context(
         &mut blackboard,
         Some(&scoped_selection),
     )
-    .map_err(|e| SliceRunError(format!("layer selection construction failed: {e}")))?;
+    .map_err(|e| {
+        SliceRunError::plan_assembly(format!("layer selection construction failed: {e}"))
+    })?;
 
     let layer_runner = WasmRuntimeDispatcher::new(Arc::clone(&engine));
 
@@ -3535,9 +3828,11 @@ mod tests {
         let error = run_post_process_scripts("G1 X0 Y0\n", &output, &scripts)
             .expect_err("a script that cannot run must fail the slice");
         assert!(
-            error.0.contains("definitely-not-a-real-command-pnp-92"),
+            error
+                .message()
+                .contains("definitely-not-a-real-command-pnp-92"),
             "the failure must name the script, got: {}",
-            error.0
+            error.message()
         );
         assert!(
             !dir.path().join("artifact.gcode.pp").exists(),
@@ -3557,9 +3852,9 @@ mod tests {
         let error = run_post_process_scripts("G1 X0 Y0\n", &output, &scripts)
             .expect_err("a script that deletes the artifact must fail the slice");
         assert!(
-            error.0.contains("deleted"),
+            error.message().contains("deleted"),
             "the failure must say the artifact was deleted, got: {}",
-            error.0
+            error.message()
         );
     }
 
@@ -3640,7 +3935,7 @@ mod tests {
             ..Default::default()
         };
         super::merge_model_scopes(&registry, &mut scoped, &mesh).unwrap();
-        let resolved = super::resolve_runtime_scopes(&registry, &scoped, &mesh)
+        let resolved = super::resolve_runtime_scopes(&registry, &mut scoped, &mesh)
             .expect("runtime must ingest model strings before resolving typed keys");
         assert_eq!(
             resolved.target_configs["object"].to_config_map()["nozzle_diameter"],
@@ -3655,6 +3950,644 @@ mod tests {
             1,
             "model ingestion must not manufacture defaults"
         );
+    }
+
+    /// AC-5/AC-N3 fixture builder (packet 18, BUG-06): one object, one tool,
+    /// no paint data, `n` delta-less `ParameterModifier` volumes. Written once
+    /// here and reused by the AC-6 resolution-count test in step 6.
+    fn mesh_with_delta_less_modifiers(n: usize) -> slicer_ir::MeshIR {
+        let modifier_volumes = (0..n)
+            .map(|index| {
+                slicer_ir::ModifierVolume::new(
+                    format!("mod-{index}"),
+                    slicer_ir::IndexedTriangleSet::default(),
+                    slicer_ir::ConfigDelta::default(),
+                    0,
+                    slicer_ir::ModifierKind::ParameterModifier,
+                )
+            })
+            .collect();
+        slicer_ir::MeshIR {
+            objects: vec![slicer_ir::ObjectMesh {
+                id: "object".into(),
+                modifier_volumes,
+                world_z_extent: Some((0.0, 1.0)),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    /// Ingest a fixture mesh and resolve its runtime scopes — the same
+    /// merge-then-resolve path `run_slice` takes. Shared with step 6.
+    fn resolve_fixture(
+        registry: &slicer_config::ConfigSchemaRegistry,
+        mesh: &slicer_ir::MeshIR,
+    ) -> super::RuntimeResolvedScopes {
+        let mut scoped = global_nozzle(Some(0.4));
+        super::merge_model_scopes(registry, &mut scoped, mesh)
+            .expect("fixture ingestion must succeed");
+        super::resolve_runtime_scopes(registry, &mut scoped, mesh)
+            .expect("fixture resolution must succeed")
+    }
+
+    #[test]
+    fn runtime_canonical_width_map_reaches_every_resolved_config() {
+        let registry = nozzle_registry(Some("0.4"));
+        let mut ingestor = slicer_config::ConfigIngestor::tolerant(&registry);
+        ingestor
+            .ingest_delta(
+                slicer_config::ConfigScope::Global,
+                &HashMap::from([
+                    (
+                        "nozzle_diameter".to_owned(),
+                        ConfigValue::List(vec![ConfigValue::Float(0.4), ConfigValue::Float(0.6)]),
+                    ),
+                    (
+                        "sparse_infill_line_width".to_owned(),
+                        ConfigValue::FloatOrPercent {
+                            value: 150.0,
+                            is_percent: true,
+                        },
+                    ),
+                ]),
+            )
+            .expect("global canonical-width fixture");
+        ingestor
+            .ingest_delta(
+                slicer_config::ConfigScope::Object("b".to_owned()),
+                &HashMap::from([(
+                    "sparse_infill_line_width".to_owned(),
+                    ConfigValue::Float(0.5),
+                )]),
+            )
+            .expect("object canonical-width fixture");
+        let mut scoped = ingestor.finish().scoped;
+        let mesh = slicer_ir::MeshIR {
+            objects: vec![
+                slicer_ir::ObjectMesh {
+                    id: "a".to_owned(),
+                    world_z_extent: Some((0.0, 1.0)),
+                    ..Default::default()
+                },
+                slicer_ir::ObjectMesh {
+                    id: "b".to_owned(),
+                    world_z_extent: Some((0.0, 1.0)),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let resolved = super::resolve_runtime_scopes(&registry, &mut scoped, &mesh)
+            .expect("runtime canonical-width resolution");
+        assert!(
+            resolved.extruder_configs.len() >= 2,
+            "the fixture must exercise both physical extruders"
+        );
+
+        let assert_config = |config: &ResolvedConfig| {
+            for (object_id, expected) in [("a", 0.9), ("b", 0.5)] {
+                let key = format!(
+                    "{}{object_id}",
+                    slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX
+                );
+                match config.extensions.get(&key) {
+                    Some(ConfigValue::Float(actual)) if (actual - expected).abs() <= 1.0e-12 => {}
+                    other => panic!("{key}: expected {expected}, got {other:?}"),
+                }
+            }
+        };
+        assert_config(&resolved.default_config);
+        let late = slicer_config::resolve_scope_stack(
+            &registry,
+            &scoped,
+            &slicer_config::ResolutionTarget {
+                object_id: "a".to_owned(),
+                layer_top_z: Some(0.1),
+                ..Default::default()
+            },
+            &resolved.expansion_context,
+        )
+        .expect("late layer-time resolution carries the same transport map");
+        assert_config(&late);
+        let wildcard = format!("{}*", slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX);
+        let projected = slicer_scheduler::execution_plan::project_declared_config_view(
+            &late,
+            [wildcard.as_str()],
+        );
+        for (object_id, expected) in [("a", 0.9), ("b", 0.5)] {
+            let key = format!(
+                "{}{object_id}",
+                slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX
+            );
+            match projected.get_float(&key) {
+                Some(actual) if (actual - expected).abs() <= 1.0e-12 => {}
+                other => panic!("projected {key}: expected {expected}, got {other:?}"),
+            }
+        }
+
+        let mut checked = 0_usize;
+        for config in resolved
+            .target_configs
+            .values()
+            .chain(resolved.tool_configs.values())
+            .chain(resolved.extruder_configs.values())
+        {
+            assert_config(config);
+            checked += 1;
+        }
+        assert!(checked > 0, "the transport assertion must not be vacuous");
+
+        let block = registry.config_block_map(&resolved.default_config);
+        assert!(
+            block
+                .keys()
+                .all(|key| !key.starts_with(slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX)),
+            "transport-only extensions must not leak into CONFIG_BLOCK: {block:?}"
+        );
+    }
+
+    /// AC-5 (packet 18, BUG-06): the resolved-target map is keyed by
+    /// contributable composition, not by authored volume count. A modifier
+    /// whose `config_delta` states no key cannot change a resolved config
+    /// ([`slicer_ir::ConfigDelta::carries_overrides`]), so enumerating a
+    /// target for every subset that includes it stored `2^n` configs that all
+    /// resolve identically. One object, one tool, no paint data: the map must
+    /// hold exactly three keys — the object key, the `\0resolved-target:` key
+    /// for tool 0, and the `\0resolved-tool:0` key — for any delta-less
+    /// modifier count.
+    #[test]
+    fn resolve_runtime_scopes_drops_delta_less_modifier_combinations() {
+        let expected_tool_target =
+            slicer_config::resolution::resolved_target_key("object", &[], &[], Some(0));
+        for n in [4_usize, 8, 12] {
+            let resolved = resolve_fixture(
+                &nozzle_registry(Some("0.4")),
+                &mesh_with_delta_less_modifiers(n),
+            );
+            let keys: Vec<&String> = resolved.target_configs.keys().collect();
+            assert_eq!(
+                keys.len(),
+                3,
+                "n = {n}: delta-less modifiers must not multiply the target map; got {} keys {keys:?}",
+                keys.len()
+            );
+            assert!(
+                keys.iter().any(|key| key.as_str() == "object"),
+                "n = {n}: the object key must be present; got {keys:?}"
+            );
+            assert!(
+                keys.iter().any(|key| **key == expected_tool_target),
+                "n = {n}: the tool-0 resolved-target key must be present; got {keys:?}"
+            );
+            assert!(
+                keys.iter().any(|key| key.as_str() == "\0resolved-tool:0"),
+                "n = {n}: the tool-prefix key must be present; got {keys:?}"
+            );
+        }
+    }
+
+    fn declare_canonical_width_test_keys(schema: &mut slicer_ir::config_schema::ConfigSchema) {
+        use slicer_ir::config_schema::{ConfigFieldEntry, VectorScope};
+
+        if let Some(nozzle) = schema.entries.get_mut("nozzle_diameter") {
+            nozzle.vector_scope = VectorScope::Extruder;
+        }
+        for (key, field_type) in [
+            ("line_width", "float"),
+            ("sparse_infill_line_width", "float_or_percent"),
+            ("canonical_lightning_width:*", "float"),
+        ] {
+            schema.entries.insert(
+                key.to_owned(),
+                ConfigFieldEntry {
+                    field_type: field_type.to_owned(),
+                    default: (key != "canonical_lightning_width:*").then(|| "0.0".to_owned()),
+                    ..ConfigFieldEntry::default()
+                },
+            );
+        }
+    }
+
+    /// Registry fixture for the AC-N3 carrying modifier: declares
+    /// `nozzle_diameter` and `minimum_sparse_infill_area`. Undeclared keys are
+    /// warn-then-dropped at ingestion (`ConfigIngestor::prepare_entry`) and
+    /// denied by `apply_delta`'s admission gate, so the key the carrying
+    /// modifier states must be declared here or the fixture cannot exercise
+    /// the filter at all.
+    fn modifier_carry_registry() -> slicer_config::ConfigSchemaRegistry {
+        use slicer_config::{HostChannels, ModuleDeclaration};
+        use slicer_ir::config_schema::{ConfigFieldEntry, ConfigSchema};
+
+        let mut schema = ConfigSchema::default();
+        for (key, default) in [
+            ("nozzle_diameter", "0.4"),
+            ("minimum_sparse_infill_area", "15"),
+        ] {
+            schema.entries.insert(
+                key.to_owned(),
+                ConfigFieldEntry {
+                    field_type: "float".to_owned(),
+                    default: Some(default.to_owned()),
+                    ..ConfigFieldEntry::default()
+                },
+            );
+        }
+        declare_canonical_width_test_keys(&mut schema);
+        slicer_config::assemble_registry(
+            &[ModuleDeclaration {
+                module_id: "dev.pinch.test.modifier-carry".to_owned(),
+                schema,
+                ..ModuleDeclaration::default()
+            }],
+            &HostChannels::from_parts(Vec::new(), Vec::new(), Vec::new()),
+        )
+        .expect("modifier-carry fixture registry must be valid")
+        .registry
+    }
+
+    /// AC-N3 (packet 18, BUG-06): a modifier whose delta carries keys is never
+    /// filtered, and only a delta-less modifier is key-free. One object, one
+    /// tool, no paint data: eleven delta-less `ParameterModifier` volumes, one
+    /// delta-less `NegativePart` volume, and one `ParameterModifier` whose
+    /// `config_delta` states `minimum_sparse_infill_area = 0.0` must produce
+    /// exactly five keys — two modifier subsets (empty, {carrying}) × two tool
+    /// columns (tool-less, tool 0), plus the tool-prefix key — and the key
+    /// built from the carrying modifier must resolve its delta.
+    ///
+    /// AC-N3 fixture (packet 18, BUG-06): one object, one tool, no paint data,
+    /// eleven delta-less `ParameterModifier` volumes, one delta-less
+    /// `NegativePart` volume, and one `ParameterModifier` whose `config_delta`
+    /// states `minimum_sparse_infill_area = 0.0`. Shared with the AC-6
+    /// resolution-count test; the `SupportEnforcer` variant is built by the
+    /// AC-N3 test itself.
+    fn ac_n3_five_key_mesh() -> slicer_ir::MeshIR {
+        let mut modifier_volumes: Vec<slicer_ir::ModifierVolume> = (0..11)
+            .map(|index| {
+                slicer_ir::ModifierVolume::new(
+                    format!("delta-less-{index}"),
+                    slicer_ir::IndexedTriangleSet::default(),
+                    slicer_ir::ConfigDelta::default(),
+                    0,
+                    slicer_ir::ModifierKind::ParameterModifier,
+                )
+            })
+            .collect();
+        modifier_volumes.push(slicer_ir::ModifierVolume::new(
+            "negative-part".into(),
+            slicer_ir::IndexedTriangleSet::default(),
+            slicer_ir::ConfigDelta::default(),
+            0,
+            slicer_ir::ModifierKind::NegativePart,
+        ));
+        modifier_volumes.push(slicer_ir::ModifierVolume::new(
+            "carrying".into(),
+            slicer_ir::IndexedTriangleSet::default(),
+            slicer_ir::ConfigDelta {
+                fields: HashMap::from([(
+                    "minimum_sparse_infill_area".to_owned(),
+                    ConfigValue::Float(0.0),
+                )]),
+            },
+            0,
+            slicer_ir::ModifierKind::ParameterModifier,
+        ));
+        slicer_ir::MeshIR {
+            objects: vec![slicer_ir::ObjectMesh {
+                id: "object".into(),
+                modifier_volumes,
+                world_z_extent: Some((0.0, 1.0)),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    /// The delta-less `NegativePart` stays in the fixture: its explicit
+    /// no-key assertion and the `SupportEnforcer` paint-axis assertion (the
+    /// nine-key extension of this same test) are asserted below, in step 6,
+    /// which owns the memo and the resolution count.
+    #[test]
+    fn resolve_runtime_scopes_keeps_delta_carrying_modifier_targets() {
+        let mesh = ac_n3_five_key_mesh();
+        let resolved = resolve_fixture(&modifier_carry_registry(), &mesh);
+        let carrying = vec!["carrying".to_owned()];
+        let no_modifiers: Vec<String> = Vec::new();
+        let expected_keys: std::collections::BTreeSet<String> = [
+            slicer_config::resolution::resolved_target_key("object", &no_modifiers, &[], None),
+            slicer_config::resolution::resolved_target_key("object", &no_modifiers, &[], Some(0)),
+            slicer_config::resolution::resolved_target_key("object", &carrying, &[], None),
+            slicer_config::resolution::resolved_target_key("object", &carrying, &[], Some(0)),
+            "\0resolved-tool:0".to_owned(),
+        ]
+        .into_iter()
+        .collect();
+        let actual_keys: std::collections::BTreeSet<String> =
+            resolved.target_configs.keys().cloned().collect();
+        assert_eq!(
+            actual_keys, expected_keys,
+            "eleven delta-less parameter modifiers and one delta-less NegativePart must contribute no key; only the carrying modifier's two subsets x two tool columns plus the tool-prefix key remain"
+        );
+
+        for tool_index in [None, Some(0)] {
+            let key = slicer_config::resolution::resolved_target_key(
+                "object",
+                &carrying,
+                &[],
+                tool_index,
+            );
+            let config = resolved
+                .target_configs
+                .get(&key)
+                .expect("the carrying modifier's target must be precomputed");
+            assert_eq!(
+                config.minimum_sparse_infill_area, 0.0,
+                "the key built from the carrying modifier must resolve its delta (tool column {tool_index:?})"
+            );
+        }
+
+        // (iii) Step 6 (packet 18, BUG-06): a SupportEnforcer is dropped from
+        // `modifiers` by kind, so its id reaches no key's modifier segment,
+        // but it still inserts "support_enforcer" into paint_semantics, which
+        // ordered_subsets enumerates: two modifier subsets x two paint subsets
+        // x two tool columns, plus the tool-prefix key = nine keys.
+        let mut enforcer_mesh = ac_n3_five_key_mesh();
+        enforcer_mesh.objects[0]
+            .modifier_volumes
+            .push(slicer_ir::ModifierVolume::new(
+                "enforcer".into(),
+                slicer_ir::IndexedTriangleSet::default(),
+                slicer_ir::ConfigDelta::default(),
+                0,
+                slicer_ir::ModifierKind::SupportEnforcer,
+            ));
+        let enforcer_resolved = resolve_fixture(&modifier_carry_registry(), &enforcer_mesh);
+        let enforcer_paint = vec!["support_enforcer".to_owned()];
+        let no_paints: Vec<String> = Vec::new();
+        let mut expected_nine: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
+        for modifiers in [&no_modifiers, &carrying] {
+            for paints in [&no_paints, &enforcer_paint] {
+                for tool_index in [None, Some(0)] {
+                    expected_nine.insert(slicer_config::resolution::resolved_target_key(
+                        "object", modifiers, paints, tool_index,
+                    ));
+                }
+            }
+        }
+        expected_nine.insert("\0resolved-tool:0".to_owned());
+        let actual_nine: std::collections::BTreeSet<String> =
+            enforcer_resolved.target_configs.keys().cloned().collect();
+        assert_eq!(
+            actual_nine, expected_nine,
+            "a SupportEnforcer contributes its paint axis but no modifier segment: two modifier subsets x two paint subsets x two tool columns plus the tool-prefix key = nine keys"
+        );
+
+        // The paint segment (between the second and third `|` of a
+        // `\0resolved-target:` key) carries the single length-prefixed
+        // `16:support_enforcer,` entry in exactly four of the nine keys.
+        fn paint_segment(key: &str) -> &str {
+            key.split('|').nth(2).unwrap_or("")
+        }
+        let with_enforcer_paint = actual_nine
+            .iter()
+            .filter(|key| paint_segment(key).contains("16:support_enforcer,"))
+            .count();
+        assert_eq!(
+            with_enforcer_paint, 4,
+            "exactly the four keys whose paint subset is support_enforcer must carry its paint segment; got {actual_nine:?}"
+        );
+
+        // (b) The delta-less NegativePart's id appears in no key, and the
+        // SupportEnforcer's id appears in no key's modifier segment (the
+        // segment between the first and second `|` of a `\0resolved-target:`
+        // key) — support kinds are filtered out of `modifiers` before
+        // ordered_subsets.
+        for key in &actual_nine {
+            assert!(
+                !key.contains("negative-part"),
+                "the delta-less NegativePart is key-free; got {key}"
+            );
+            let modifier_segment = key.split('|').nth(1).unwrap_or("");
+            assert!(
+                !modifier_segment.contains("enforcer"),
+                "a SupportEnforcer is filtered out of `modifiers` by kind, so its id reaches no modifier segment; got {key}"
+            );
+        }
+    }
+
+    /// AC-6 (packet 18, BUG-06): the memo makes the resolution cost
+    /// independent of the delta-less modifier count.
+    /// `RuntimeResolvedScopes::resolved_target_count` — the number of
+    /// `resolve_scope_stack` calls actually performed, summed over the seed
+    /// and expansion contexts — must be equal for the `n = 4 / 8 / 12`
+    /// fixtures of AC-5, and for the five-key AC-N3 fixture strictly greater
+    /// than that value and no more than twice it.
+    #[test]
+    fn resolve_runtime_scopes_resolution_count_is_independent_of_delta_less_modifiers() {
+        let count_for = |n: usize| {
+            let resolved = resolve_fixture(
+                &nozzle_registry(Some("0.4")),
+                &mesh_with_delta_less_modifiers(n),
+            );
+            assert_eq!(
+                resolved.target_configs.len(),
+                3,
+                "n = {n}: the target map stays at three keys (AC-5)"
+            );
+            resolved.resolved_target_count
+        };
+        let counts: Vec<usize> = [4_usize, 8, 12].into_iter().map(count_for).collect();
+        assert_eq!(
+            counts[0], counts[1],
+            "n = 4 vs n = 8: the resolution count must not grow with the delta-less modifier count; got {counts:?}"
+        );
+        assert_eq!(
+            counts[1], counts[2],
+            "n = 8 vs n = 12: the resolution count must not grow with the delta-less modifier count; got {counts:?}"
+        );
+
+        let five_key = resolve_fixture(&modifier_carry_registry(), &ac_n3_five_key_mesh());
+        let base = counts[0];
+        assert!(
+            five_key.resolved_target_count > base,
+            "the five-key AC-N3 fixture must perform strictly more resolutions than the three-key fixtures ({} vs {base})",
+            five_key.resolved_target_count
+        );
+        assert!(
+            five_key.resolved_target_count <= 2 * base,
+            "the five-key AC-N3 fixture must perform no more than twice the three-key count ({} vs 2 x {base})",
+            five_key.resolved_target_count
+        );
+    }
+
+    /// Registry fixture declaring `nozzle_diameter` and, when `wildcard` is
+    /// set, the `canonical_lightning_width:*` transport wildcard — but none of
+    /// the raw width sources `canonical_lightning_width` derives from.
+    fn lightning_gate_registry(wildcard: bool) -> slicer_config::ConfigSchemaRegistry {
+        use slicer_config::{HostChannels, ModuleDeclaration};
+        use slicer_ir::config_schema::{ConfigFieldEntry, ConfigSchema};
+
+        let mut schema = ConfigSchema::default();
+        schema.entries.insert(
+            "nozzle_diameter".to_owned(),
+            ConfigFieldEntry {
+                field_type: "float".to_owned(),
+                default: Some("0.4".to_owned()),
+                ..ConfigFieldEntry::default()
+            },
+        );
+        if wildcard {
+            schema.entries.insert(
+                "canonical_lightning_width:*".to_owned(),
+                ConfigFieldEntry {
+                    field_type: "float".to_owned(),
+                    ..ConfigFieldEntry::default()
+                },
+            );
+        }
+        slicer_config::assemble_registry(
+            &[ModuleDeclaration {
+                module_id: "dev.pinch.test.lightning-gate".to_owned(),
+                schema,
+                ..ModuleDeclaration::default()
+            }],
+            &HostChannels::from_parts(Vec::new(), Vec::new(), Vec::new()),
+        )
+        .expect("lightning-gate fixture registry must be valid")
+        .registry
+    }
+
+    /// Packet 05 (MX-024): canonical lightning width derivation is gated on the
+    /// `canonical_lightning_width:*` registry wildcard. Without it (no
+    /// lightning module loaded) a minimal registry missing the raw width
+    /// sources resolves cleanly and carries no transport keys; with it the
+    /// same missing sources fail closed with the derivation error.
+    #[test]
+    fn resolve_runtime_scopes_gates_canonical_lightning_width_on_wildcard_entry() {
+        let mesh = mesh_with_delta_less_modifiers(0);
+        let resolved = resolve_fixture(&lightning_gate_registry(false), &mesh);
+        let prefix = slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX;
+        assert!(
+            resolved
+                .default_config
+                .extensions
+                .keys()
+                .all(|key| !key.starts_with(prefix)),
+            "lightning-absent registry must not receive canonical width transport keys: {:?}",
+            resolved
+                .default_config
+                .extensions
+                .keys()
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            !resolved.target_configs.is_empty(),
+            "the fixture must resolve at least one target config"
+        );
+        assert!(
+            resolved
+                .target_configs
+                .values()
+                .all(|config| config.extensions.keys().all(|key| !key.starts_with(prefix))),
+            "no target config may carry canonical width transport keys without the wildcard"
+        );
+
+        let mut scoped = global_nozzle(Some(0.4));
+        let error =
+            match super::resolve_runtime_scopes(&lightning_gate_registry(true), &mut scoped, &mesh)
+            {
+                Ok(_) => panic!(
+                    "a lightning-declaring registry without raw width sources must fail closed"
+                ),
+                Err(error) => error,
+            };
+        assert!(
+            error
+                .message()
+                .contains("canonical lightning width derivation failed"),
+            "error must name the canonical lightning width derivation, got: {}",
+            error.message()
+        );
+    }
+
+    /// AC-9 (packet 02 step 4): paint-derived tool discovery reads BOTH paint
+    /// channels. A subdivided-only Material paint moves its tool out of
+    /// `facet_values` (the decoder's colour reset clears the per-facet state)
+    /// and leaves it only in `strokes`, so every host reader must union the
+    /// two channels or silently lose the tool — ADR-0075 referenced-tool
+    /// resolution, the MMU wipe-tower auto-enable, and the region-split
+    /// Material axis all read this union.
+    #[test]
+    fn subdivided_only_paint_tools_are_discovered_by_host_readers() {
+        fn strokes_only_object(id: &str, tools: &[u32]) -> slicer_ir::ObjectMesh {
+            slicer_ir::ObjectMesh {
+                id: id.into(),
+                paint_data: Some(slicer_ir::FacetPaintData {
+                    layers: vec![slicer_ir::PaintLayer {
+                        semantic: slicer_ir::PaintSemantic::Material,
+                        facet_values: vec![None],
+                        strokes: tools
+                            .iter()
+                            .map(|tool| slicer_ir::PaintStroke {
+                                triangles: vec![[slicer_ir::Point3::default(); 3]],
+                                semantic: slicer_ir::PaintSemantic::Material,
+                                value: slicer_ir::PaintValue::ToolIndex(*tool),
+                            })
+                            .collect(),
+                    }],
+                }),
+                ..Default::default()
+            }
+        }
+
+        fn resolve_tool_count(mesh: &slicer_ir::MeshIR) -> u32 {
+            let registry = nozzle_registry(Some("0.4"));
+            let mut scoped = global_nozzle(Some(0.4));
+            super::merge_model_scopes(&registry, &mut scoped, mesh).unwrap();
+            super::resolve_runtime_scopes(&registry, &mut scoped, mesh)
+                .expect("strokes-only paint must resolve")
+                .topology
+                .tool_count
+        }
+
+        // Two-tool strokes-only object: the union must see both tools.
+        let object = strokes_only_object("object", &[0, 2]);
+        assert_eq!(
+            super::painted_tool_indices(&object),
+            std::collections::BTreeSet::from([0, 2]),
+            "painted_tool_indices must union facet_values with stroke values"
+        );
+        let mesh = slicer_ir::MeshIR {
+            objects: vec![object],
+            ..Default::default()
+        };
+        assert!(
+            super::paint_references_multiple_tools(&mesh),
+            "the wipe-tower predicate must see both stroke-carried tools"
+        );
+        assert_eq!(
+            resolve_tool_count(&mesh),
+            3,
+            "tools 0 and 2 must lift tool_count 1 -> 3 with no tool_config: statement"
+        );
+
+        // Single-tool control keeps ONLY ToolIndex(1): resolve_tool_topology
+        // starts at tool_count = 1 and raises via referenced_tool.saturating_add(1),
+        // so a lone ToolIndex(0) would leave the count at 1 and assert nothing
+        // about the union; {1} makes the union lift it 1 -> 2 while the
+        // multi-tool predicate stays false.
+        let object = strokes_only_object("object", &[1]);
+        assert_eq!(
+            super::painted_tool_indices(&object),
+            std::collections::BTreeSet::from([1])
+        );
+        let mesh = slicer_ir::MeshIR {
+            objects: vec![object],
+            ..Default::default()
+        };
+        assert!(!super::paint_references_multiple_tools(&mesh));
+        assert_eq!(resolve_tool_count(&mesh), 2);
     }
 
     #[test]
@@ -4225,6 +5158,7 @@ mod tests {
                 ..ConfigFieldEntry::default()
             },
         );
+        declare_canonical_width_test_keys(&mut schema);
         slicer_config::assemble_registry(
             &[ModuleDeclaration {
                 module_id: "dev.pinch.test.seed-expansion".to_owned(),
@@ -4323,7 +5257,7 @@ mod tests {
         let error = super::seed_expansion_context(&registry, &global_nozzle(None))
             .expect_err("absent authored value and absent registry default must error");
         assert!(
-            error.0.contains("nozzle_diameter"),
+            error.message().contains("nozzle_diameter"),
             "the missing-base error must name nozzle_diameter, got {error:?}"
         );
     }

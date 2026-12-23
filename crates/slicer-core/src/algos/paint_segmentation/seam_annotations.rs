@@ -156,7 +156,8 @@ pub(crate) fn stamp_seam_paint_annotations(
                 Some((projection, a.z.min(b.z).min(c.z), a.z.max(b.z).max(c.z)))
             })
             .collect();
-        let semantic = slicer_ir::PaintSemantic::Custom(name);
+        let semantic = slicer_ir::PaintSemantic::custom(name)
+            .expect("seam annotation names are never built-in paint semantic keys");
         for layer in layers.iter_mut() {
             for region in &mut layer.regions {
                 let band_min = layer.z - region.effective_layer_height / 2.0;

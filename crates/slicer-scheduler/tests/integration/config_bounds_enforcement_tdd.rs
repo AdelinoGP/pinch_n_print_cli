@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
-use slicer_config::{ExpansionContext, ResolutionError, ResolutionTarget};
+use slicer_config::{ExpansionContext, RegistryLoadError, ResolutionError, ResolutionTarget};
 use slicer_ir::{ConfigValue, ResolvedConfig, SemVer};
 use slicer_scheduler::config_resolution::resolve_config;
 use slicer_scheduler::{
@@ -93,7 +93,6 @@ fn fixture_module(module_id: &str, entries: BTreeMap<String, ConfigFieldEntry>) 
             patch: 0,
         },
         "Layer::Perimeter",
-        "legacy",
         PathBuf::from("fixtures/bounds-fixture.wasm"),
     )
     .config_schema(ConfigSchema { entries })
@@ -119,10 +118,11 @@ fn nozzle_only_fixture(module_id: &str) -> LoadedModule {
 /// `[min, max]` and registers `nozzle_diameter`, so warn-then-drop ingestion
 /// retains the fixture keys and the bounds assertions below actually run.
 fn single_module_bounds(key: &str, min: Option<f64>, max: Option<f64>) -> ConfigBoundsIndex {
-    ConfigBoundsIndex::from_modules([&fixture_module(
+    ConfigBoundsIndex::try_from_modules([&fixture_module(
         "test.module",
         fixture_entries(key, min, max),
     )])
+    .expect("fixture schemas reconcile")
 }
 
 fn assert_out_of_range(
@@ -168,7 +168,7 @@ fn rejects_value_above_max() {
 }
 
 // KEEP-review (scheduler): builder-fixture route; catches a ConfigFieldEntry
-// min/max lost in ConfigBoundsIndex::from_modules.
+// min/max lost in ConfigBoundsIndex::try_from_modules.
 #[test]
 fn out_of_range_support_threshold_angle_is_rejected() {
     let bounds = single_module_bounds("support_threshold_angle", Some(0.0), Some(90.0));
@@ -189,7 +189,7 @@ fn rejects_unknown_support_style_value() {
         .join("../../modules/core-modules/tree-support-planner/tree-support-planner.toml");
     let wasm = manifest.with_extension("wasm");
     let module = load_module_from_paths(&manifest, &wasm).expect("real support manifest must load");
-    let bounds = ConfigBoundsIndex::from_modules([&module]);
+    let bounds = ConfigBoundsIndex::try_from_modules([&module]).expect("fixture schemas reconcile");
     let mut source = HashMap::new();
     source.insert(
         "support_style".to_string(),
@@ -216,7 +216,7 @@ fn manifest_declared_bound_rejects_out_of_range_value() {
     );
     let wasm = manifest.with_extension("wasm");
     let module = load_module_from_paths(&manifest, &wasm).expect("real support manifest must load");
-    let bounds = ConfigBoundsIndex::from_modules([&module]);
+    let bounds = ConfigBoundsIndex::try_from_modules([&module]).expect("fixture schemas reconcile");
 
     let mut source = HashMap::new();
     source.insert(
@@ -252,7 +252,7 @@ fn module_owned_speeds_accept_values_above_the_retired_300_cap() {
             panic!("real {module_name} manifest must load: {error:?}");
         });
         // `base_key = "nozzle_diameter"` rows reconcile against a declarer of
-        // that key and `ConfigBoundsIndex::from_modules` fails closed without
+        // that key and `ConfigBoundsIndex::try_from_modules` fails closed without
         // one, so pair each subject with `classic-perimeters` (a declarer the
         // subject modules that omit `nozzle_diameter` do not ship).
         let nozzle_manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -262,7 +262,8 @@ fn module_owned_speeds_accept_values_above_the_retired_300_cap() {
             load_module_from_paths(&nozzle_manifest, &nozzle_wasm).unwrap_or_else(|error| {
                 panic!("real classic-perimeters manifest must load: {error:?}");
             });
-        let bounds = ConfigBoundsIndex::from_modules([&nozzle_module, &module]);
+        let bounds = ConfigBoundsIndex::try_from_modules([&nozzle_module, &module])
+            .expect("fixture schemas reconcile");
 
         let mut source = HashMap::new();
         source.insert(key.to_string(), ConfigValue::Float(320.0));
@@ -293,7 +294,7 @@ fn host_owned_wall_and_gap_speeds_accept_values_above_the_retired_300_cap() {
     let wasm = manifest.with_extension("wasm");
     let module = load_module_from_paths(&manifest, &wasm)
         .unwrap_or_else(|error| panic!("real classic-perimeters manifest must load: {error:?}"));
-    let bounds = ConfigBoundsIndex::from_modules([&module]);
+    let bounds = ConfigBoundsIndex::try_from_modules([&module]).expect("fixture schemas reconcile");
 
     for key in ["outer_wall_speed", "inner_wall_speed", "gap_infill_speed"] {
         let mut above_cap = HashMap::new();
@@ -322,7 +323,7 @@ fn rejects_max_bridge_length_below_min() {
         .join("../../modules/core-modules/tree-support-planner/tree-support-planner.toml");
     let wasm = manifest.with_extension("wasm");
     let module = load_module_from_paths(&manifest, &wasm).expect("real support manifest must load");
-    let bounds = ConfigBoundsIndex::from_modules([&module]);
+    let bounds = ConfigBoundsIndex::try_from_modules([&module]).expect("fixture schemas reconcile");
 
     let mut source = HashMap::new();
     source.insert("max_bridge_length".to_string(), ConfigValue::Float(-1.0));
@@ -338,7 +339,7 @@ fn rejects_support_max_branches_per_layer_zero() {
         .join("../../modules/core-modules/tree-support-planner/tree-support-planner.toml");
     let wasm = manifest.with_extension("wasm");
     let module = load_module_from_paths(&manifest, &wasm).expect("real support manifest must load");
-    let bounds = ConfigBoundsIndex::from_modules([&module]);
+    let bounds = ConfigBoundsIndex::try_from_modules([&module]).expect("fixture schemas reconcile");
 
     let mut source = HashMap::new();
     source.insert(
@@ -357,7 +358,7 @@ fn rejects_negative_support_branch_merge_distance() {
         .join("../../modules/core-modules/tree-support-planner/tree-support-planner.toml");
     let wasm = manifest.with_extension("wasm");
     let module = load_module_from_paths(&manifest, &wasm).expect("real support manifest must load");
-    let bounds = ConfigBoundsIndex::from_modules([&module]);
+    let bounds = ConfigBoundsIndex::try_from_modules([&module]).expect("fixture schemas reconcile");
 
     let mut source = HashMap::new();
     source.insert(
@@ -495,7 +496,8 @@ fn no_bounds_declared_accepts_any_value() {
     // should occur on any numeric value. The fixture module only carries the
     // `nozzle_diameter` registration (no bounds) so the injected nozzle
     // diameter survives ingestion for Phase-B expansion.
-    let bounds = ConfigBoundsIndex::from_modules([&nozzle_only_fixture("test.module")]);
+    let bounds = ConfigBoundsIndex::try_from_modules([&nozzle_only_fixture("test.module")])
+        .expect("fixture schemas reconcile");
     let mut source = HashMap::new();
     source.insert("layer_height".to_string(), ConfigValue::Float(-1.0));
 
@@ -539,7 +541,7 @@ fn list_element_out_of_range_reports_index() {
 fn intersection_strictest_min_max_wins() {
     // Module A declares [0, 10]; module B declares [5, 100]; effective
     // range is [5, 10] â€” strictest of each side.
-    let bounds = ConfigBoundsIndex::from_modules([
+    let bounds = ConfigBoundsIndex::try_from_modules([
         &fixture_module(
             "mod.a",
             fixture_entries("wall_loops", Some(0.0), Some(10.0)),
@@ -548,7 +550,8 @@ fn intersection_strictest_min_max_wins() {
             "mod.b",
             fixture_entries("wall_loops", Some(5.0), Some(100.0)),
         ),
-    ]);
+    ])
+    .expect("fixture schemas reconcile");
 
     let mut below = HashMap::new();
     below.insert("wall_loops".to_string(), ConfigValue::Int(3));
@@ -700,7 +703,8 @@ fn percent_bounds_accepts_float_or_percent_value_within_range() {
 
 /// The bounds index seeds host speed bounds even with no modules loaded.
 fn host_speed_bounds() -> ConfigBoundsIndex {
-    ConfigBoundsIndex::from_modules(std::iter::empty::<&slicer_scheduler::LoadedModule>())
+    ConfigBoundsIndex::try_from_modules(std::iter::empty::<&slicer_scheduler::LoadedModule>())
+        .expect("fixture schemas reconcile")
 }
 
 #[test]
@@ -829,5 +833,56 @@ fn every_speed_key_is_bounds_checked() {
             .err()
             .unwrap_or_else(|| panic!("`{key}` must reject a value below its min {min}"));
         assert_out_of_range(err, key, min - 1.0, None);
+    }
+}
+
+/// AC-4 (packet 09 steps 4-5): a module-schema disagreement must become a typed
+/// `Err` instead of a panic. The step-4 failing-first RED drove the old
+/// panicking constructor (since deleted) and panicked inside
+/// `assemble_config_registry`
+/// (`crates/slicer-scheduler/src/config_resolution.rs`) with "loaded module
+/// config schemas must reconcile" — the panic step 5 removed. The call below now uses
+/// `ConfigBoundsIndex::try_from_modules` and asserts the
+/// `RegistryLoadError::TypeDisagreement` match, including the sorted
+/// declarer ids. No `#[should_panic]`:
+/// asserting on the `Err` is the panic-free proof.
+#[test]
+fn config_schema_type_disagreement_is_a_typed_error() {
+    // Two modules declaring the same key with different field_types.
+    // `test_conflict_key` is deliberately NOT a host-declared key (unlike
+    // `layer_height`), so host provenance cannot become a third declarer.
+    let conflict_entries = |field_type: &str| {
+        let mut entries = BTreeMap::new();
+        entries.insert(
+            "test_conflict_key".to_string(),
+            ConfigFieldEntry {
+                field_type: field_type.to_string(),
+                ..Default::default()
+            },
+        );
+        entries
+    };
+    let float_module = fixture_module("com.test.conflict-a", conflict_entries("float"));
+    let int_module = fixture_module("com.test.conflict-b", conflict_entries("int"));
+
+    let error = ConfigBoundsIndex::try_from_modules([&float_module, &int_module])
+        .expect_err("a type disagreement must be a typed Err, not a panic");
+    assert!(
+        matches!(
+            error,
+            RegistryLoadError::TypeDisagreement { ref key, ref declarers }
+                if key == "test_conflict_key" && declarers.len() == 2
+        ),
+        "expected TypeDisagreement for test_conflict_key with two declarers, got: {error:?}"
+    );
+    match &error {
+        RegistryLoadError::TypeDisagreement { declarers, .. } => assert_eq!(
+            declarers,
+            &vec![
+                "com.test.conflict-a".to_string(),
+                "com.test.conflict-b".to_string()
+            ]
+        ),
+        other => panic!("expected TypeDisagreement, got {other:?}"),
     }
 }

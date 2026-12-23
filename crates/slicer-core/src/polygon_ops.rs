@@ -141,19 +141,31 @@ fn expolygon_to_paths(exp: &ExPolygon) -> Vec<Vec<Point64>> {
 }
 
 /// Reconstructs `ExPolygon` contour/hole/island nesting from a Clipper2
-/// `PolyTree64` (boolean-op or offset result). The root's direct children are
-/// top-level outer contours; each contour's direct children are its holes;
-/// islands nested inside a hole are fresh outer contours one level deeper
-/// (recursed). Every ring is re-oriented to the Slic3r convention (contour
-/// CCW, hole CW). Mirrors `triangle_mesh_slicer::polygons_to_expolygons`'s
-/// tree walk — see that function's doc comment for why PolyTree
-/// reconstruction is required instead of treating every result path as an
-/// independent solid contour (the latter silently drops holes, which for a
-/// Union/Difference/offset result means treating cutouts as solid area).
-fn expolygons_from_tree(tree: &clipper2_rust::PolyTree64) -> Vec<ExPolygon> {
+/// `PolyTree64`. The root's direct children are top-level outer contours; each
+/// contour's direct children are its holes; islands nested inside a hole are
+/// fresh outer contours one level deeper. Every ring is re-oriented to the
+/// Slic3r convention without otherwise changing its vertices.
+///
+/// This raw walk is shared with `triangle_mesh_slicer::polygons_to_expolygons`.
+/// Boolean/offset callers use [`expolygons_from_tree_normalized`], which also
+/// removes zero-width excursions as their existing contract requires.
+pub(crate) fn expolygons_from_tree(tree: &clipper2_rust::PolyTree64) -> Vec<ExPolygon> {
+    expolygons_from_tree_impl(tree, false)
+}
+
+/// Reconstructs a PolyTree with this module's zero-width-excursion
+/// normalization enabled.
+fn expolygons_from_tree_normalized(tree: &clipper2_rust::PolyTree64) -> Vec<ExPolygon> {
+    expolygons_from_tree_impl(tree, true)
+}
+
+fn expolygons_from_tree_impl(
+    tree: &clipper2_rust::PolyTree64,
+    normalize_excursions: bool,
+) -> Vec<ExPolygon> {
     let mut out = Vec::new();
     for &child in tree.nodes[0].children() {
-        collect_expolygon_from_tree(tree, child, &mut out);
+        collect_expolygon_from_tree(tree, child, &mut out, normalize_excursions);
     }
     out
 }
@@ -164,18 +176,19 @@ fn collect_expolygon_from_tree(
     tree: &clipper2_rust::PolyTree64,
     node_idx: usize,
     out: &mut Vec<ExPolygon>,
+    normalize_excursions: bool,
 ) {
-    let contour = oriented_ring(tree.nodes[node_idx].polygon(), true);
+    let contour = oriented_ring(tree.nodes[node_idx].polygon(), true, normalize_excursions);
 
     let mut holes = Vec::new();
     for &hole_idx in tree.nodes[node_idx].children() {
-        let hole = oriented_ring(tree.nodes[hole_idx].polygon(), false);
+        let hole = oriented_ring(tree.nodes[hole_idx].polygon(), false, normalize_excursions);
         if hole.len() >= 3 {
             holes.push(Polygon { points: hole });
         }
         // Islands sitting inside this hole are outer contours one level deeper.
         for &inner_idx in tree.nodes[hole_idx].children() {
-            collect_expolygon_from_tree(tree, inner_idx, out);
+            collect_expolygon_from_tree(tree, inner_idx, out, normalize_excursions);
         }
     }
 
@@ -187,15 +200,15 @@ fn collect_expolygon_from_tree(
     }
 }
 
-/// Orients a Clipper ring to the Slic3r convention: `want_ccw` forces CCW
-/// (positive signed area) for outer contours, else CW (negative area) for
-/// holes. Zero-width excursions are normalised away first, so no emitted ring
-/// can contain a collinear backtracking spike (see
-/// [`remove_zero_width_excursions`]); a ring that consisted only of excursions
-/// comes back empty and the tree walk drops it.
-fn oriented_ring(path: &[Point64], want_ccw: bool) -> Vec<Point2> {
+/// Orients a Clipper ring to the Slic3r convention. When `normalize_excursions`
+/// is set, zero-width excursions are removed first under
+/// [`remove_zero_width_excursions`]; the raw mesh-slicer walk leaves every
+/// vertex untouched.
+fn oriented_ring(path: &[Point64], want_ccw: bool, normalize_excursions: bool) -> Vec<Point2> {
     let mut points: Vec<Point2> = path.iter().map(|p| Point2 { x: p.x, y: p.y }).collect();
-    remove_zero_width_excursions(&mut points);
+    if normalize_excursions {
+        remove_zero_width_excursions(&mut points);
+    }
     let is_ccw = signed_area_points(&points) > 0.0;
     if is_ccw != want_ccw {
         points.reverse();
@@ -572,7 +585,7 @@ pub fn clip_polygons(
         &mut tree,
     );
 
-    expolygons_from_tree(&tree)
+    expolygons_from_tree_normalized(&tree)
 }
 
 /// Net area of one `ExPolygon` in squared coordinate units (contour area
@@ -583,17 +596,7 @@ pub fn clip_polygons(
 /// value must scale it twice, exactly as canonical `scale_(scale_(v))` does.
 #[must_use]
 pub fn expolygon_area(polygon: &ExPolygon) -> f64 {
-    fn ring_area(ring: &slicer_ir::Polygon) -> f64 {
-        ring.points
-            .iter()
-            .zip(ring.points.iter().cycle().skip(1))
-            .take(ring.points.len())
-            .map(|(a, b)| a.x as f64 * b.y as f64 - b.x as f64 * a.y as f64)
-            .sum::<f64>()
-            .abs()
-            / 2.0
-    }
-    ring_area(&polygon.contour) - polygon.holes.iter().map(ring_area).sum::<f64>()
+    slicer_ir::polygon_measure::expolygon_area_units2(polygon)
 }
 
 /// Computes the union of polygon sets.
@@ -912,7 +915,7 @@ fn inflate_once(
     let mut tree = PolyTree64::new();
     clip_offset.execute_tree(delta_units, &mut tree);
 
-    expolygons_from_tree(&tree)
+    expolygons_from_tree_normalized(&tree)
 }
 
 /// Union of all subject ExPolygons with each other (no separate clip set).
@@ -1045,7 +1048,7 @@ pub fn offset2_ex(
     let mut tree = PolyTree64::new();
     clip_offset.execute_tree(delta2_units, &mut tree);
 
-    expolygons_from_tree(&tree)
+    expolygons_from_tree_normalized(&tree)
 }
 
 /// Pass 1 of [`offset2_ex`], shared by the two-pass entry point and the
@@ -1174,16 +1177,20 @@ fn signed_area(poly: &Polygon) -> f64 {
 
 /// Signed area of a point ring using the shoelace formula. Returns a
 /// positive value for CCW winding, negative for CW.
+///
+/// The cross products accumulate in `i128`, not `i64`: the siblings
+/// (`is_zero_width_excursion`, `ring_double_area`) already run this arithmetic
+/// in `i128` under a `|coordinate| <= 2^30` bound that keeps their LOCAL
+/// deltas under `2^63`, but the shoelace sums over the whole ring, so that
+/// bound does not carry — a CCW square with corners at `(±2^30, ±2^30)` units
+/// sums four `2^61` terms to `2^63`, one past `i64::MAX`. That half-extent is
+/// about 107 m at 1 unit = 100 nm, so the trigger is synthetic rather than
+/// print-reachable; the width is widened anyway because every guest and SDK
+/// caller can reach this utility with coordinates decoded from a
+/// user-supplied 3MF. The `f64` return type is unchanged (D1): only the
+/// accumulator widens, converting once at the end.
 fn signed_area_points(pts: &[Point2]) -> f64 {
-    if pts.len() < 3 {
-        return 0.0;
-    }
-    let mut area = 0i64;
-    for i in 0..pts.len() {
-        let j = (i + 1) % pts.len();
-        area += pts[i].x * pts[j].y - pts[j].x * pts[i].y;
-    }
-    area as f64 * 0.5
+    slicer_ir::polygon_measure::signed_area_units2(pts) * 0.5
 }
 
 /// Filter out polygons whose contour area is below `min_area`, and remove
@@ -1198,9 +1205,37 @@ pub fn remove_small_and_small_holes(polys: &mut Vec<ExPolygon>, min_area: f64, m
     }
 }
 
+/// Simplify a polygon ring to a Douglas-Peucker tolerance given in millimetres.
+///
+/// `tolerance_mm > 0.0` runs canonical `Polygon::simplify`: the ring is
+/// closed, Douglas-Peucker'd as an open polyline, and the duplicated closing
+/// vertex dropped. Zero, negative and `NaN` tolerances take the exact
+/// collinear-drop path, which is this function's pre-`INC-06` behaviour.
+///
+/// The tolerance is converted in `f64` (`f64::from(tolerance_mm) *
+/// slicer_ir::UNITS_PER_MM`), never through `mm_to_units`, so a sub-unit
+/// tolerance is not quantised onto the integer grid. Rings shorter than
+/// three vertices are returned unchanged on both branches.
+#[must_use]
+pub fn simplify_polygon_mm(polygon: &Polygon, tolerance_mm: f32) -> Polygon {
+    if polygon.points.len() < 3 {
+        return polygon.clone();
+    }
+    if tolerance_mm > 0.0 {
+        simplify_ring_rdp(polygon, f64::from(tolerance_mm) * slicer_ir::UNITS_PER_MM)
+    } else {
+        drop_collinear_vertices(polygon)
+    }
+}
+
 /// Simplify all contours (outer + holes) of each ExPolygon using the
 /// Ramer-Douglas-Peucker algorithm with the given `tolerance` (in workspace
-/// units).
+/// units). Each ring is closed before simplification — canonical
+/// `Polygon::simplify` semantics — through the same [`simplify_ring_rdp`]
+/// that the mm-facing [`simplify_polygon_mm`] owner uses. Zero, negative,
+/// `NaN` and infinite tolerances take the exact collinear-drop path
+/// ([`drop_collinear_vertices`]) instead of squaring to a positive or `NaN`
+/// threshold.
 pub fn expolygons_simplify(polygons: &[ExPolygon], tolerance: f64) -> Vec<ExPolygon> {
     polygons
         .iter()
@@ -1215,60 +1250,157 @@ pub fn expolygons_simplify(polygons: &[ExPolygon], tolerance: f64) -> Vec<ExPoly
         .collect()
 }
 
-/// Ramer-Douglas-Peucker simplification of a polygon ring.
+/// Ramer-Douglas-Peucker simplification of a polygon ring (workspace units).
+///
+/// A negative tolerance must not square to a positive one and a `NaN` or
+/// infinite tolerance must not collapse the ring to a single vertex, so every
+/// non-positive or non-finite tolerance falls back to the exact collinear
+/// drop, matching [`simplify_polygon_mm`]'s non-positive path.
 fn simplify_polygon(poly: &Polygon, tolerance: f64) -> Polygon {
-    let pts = &poly.points;
-    if pts.len() <= 2 {
-        return poly.clone();
-    }
-    let mut keep = vec![false; pts.len()];
-    rdp(pts, 0, pts.len() - 1, tolerance, &mut keep);
-    // Always keep first and last (which are the same for a closed ring,
-    // but we keep all marked points).
-    keep[0] = true;
-    keep[pts.len() - 1] = true;
-    Polygon {
-        points: pts
-            .iter()
-            .zip(keep.iter())
-            .filter_map(|(p, &k)| if k { Some(*p) } else { None })
-            .collect(),
+    if !tolerance.is_finite() || tolerance <= 0.0 {
+        drop_collinear_vertices(poly)
+    } else {
+        simplify_ring_rdp(poly, tolerance)
     }
 }
 
-/// Recursive Ramer-Douglas-Peucker helper.
-fn rdp(points: &[Point2], start: usize, end: usize, epsilon: f64, keep: &mut [bool]) {
-    if end <= start + 1 {
-        return;
+/// Canonical `Polygon::simplify` ring Douglas-Peucker, in workspace units.
+///
+/// The ring is closed (the first vertex is appended), Douglas-Peucker'd as an
+/// open polyline with an explicit stack — `polygon_ops` is linked into every
+/// guest, whose wasm stack is small — and the duplicated closing vertex is
+/// dropped. The first and last vertices of the closed polyline are always
+/// kept, so the output starts at the input's first vertex and is a
+/// subsequence of the input in input order. Distances are clamped
+/// point-to-segment projections (matching Slic3r's
+/// `MultiPoint::douglas_peucker`), with a point-distance fallback for
+/// degenerate segments; every coordinate is cast to `f64` before
+/// subtracting, so plate-extreme neighbours cannot overflow an `i64`
+/// subtraction.
+fn simplify_ring_rdp(ring: &Polygon, tolerance_units: f64) -> Polygon {
+    let points = &ring.points;
+    if points.len() < 3 {
+        return ring.clone();
     }
-    let (mut max_dist, mut max_idx) = (0.0f64, start + 1);
-    let sx = points[start].x as f64;
-    let sy = points[start].y as f64;
-    let ex = points[end].x as f64;
-    let ey = points[end].y as f64;
-    let dx = ex - sx;
-    let dy = ey - sy;
-    let line_len_sq = dx * dx + dy * dy;
+    let mut closed: Vec<Point2> = points.clone();
+    closed.push(points[0]);
+    let last = closed.len() - 1;
+    let mut keep = vec![false; closed.len()];
+    keep[0] = true;
+    keep[last] = true;
+    let tol_sq = tolerance_units * tolerance_units;
 
-    for i in (start + 1)..end {
-        let px = points[i].x as f64;
-        let py = points[i].y as f64;
-        let dist = if line_len_sq < 1.0 {
-            ((px - sx) * (px - sx) + (py - sy) * (py - sy)).sqrt()
-        } else {
-            ((dy * px - dx * py + ex * sy - ey * sx).abs()) / line_len_sq.sqrt()
-        };
-        if dist > max_dist {
-            max_dist = dist;
-            max_idx = i;
+    let mut stack: Vec<(usize, usize)> = vec![(0, last)];
+    while let Some((lo, hi)) = stack.pop() {
+        if hi <= lo + 1 {
+            continue;
+        }
+        let a = closed[lo];
+        let b = closed[hi];
+        let ax = a.x as f64;
+        let ay = a.y as f64;
+        let dx = b.x as f64 - ax;
+        let dy = b.y as f64 - ay;
+        let seg_len_sq = dx * dx + dy * dy;
+        let mut best_idx = lo;
+        let mut best_dist_sq = -1.0_f64;
+        for (offset, p) in closed[lo + 1..hi].iter().enumerate() {
+            let px = p.x as f64 - ax;
+            let py = p.y as f64 - ay;
+            let dist_sq = if seg_len_sq <= f64::EPSILON {
+                px * px + py * py
+            } else {
+                // Perpendicular distance to the *segment*: the projection is
+                // clamped to [0, 1], matching Slic3r's
+                // `MultiPoint::douglas_peucker`.
+                let t = ((px * dx + py * dy) / seg_len_sq).clamp(0.0, 1.0);
+                let ex = px - t * dx;
+                let ey = py - t * dy;
+                ex * ex + ey * ey
+            };
+            if dist_sq > best_dist_sq {
+                best_dist_sq = dist_sq;
+                best_idx = lo + 1 + offset;
+            }
+        }
+        if best_dist_sq > tol_sq {
+            keep[best_idx] = true;
+            stack.push((lo, best_idx));
+            stack.push((best_idx, hi));
         }
     }
 
-    if max_dist > epsilon {
-        keep[max_idx] = true;
-        rdp(points, start, max_idx, epsilon, keep);
-        rdp(points, max_idx, end, epsilon, keep);
+    let mut simplified: Vec<Point2> = closed
+        .iter()
+        .zip(keep)
+        .filter_map(|(p, k)| if k { Some(*p) } else { None })
+        .collect();
+    // Drop the duplicated closing vertex (always present: `keep[last]`).
+    simplified.pop();
+    Polygon { points: simplified }
+}
+
+/// The exact collinear drop: repeat-until-stable removal of every vertex
+/// exactly collinear with its two ring neighbours.
+///
+/// This is the pre-`INC-06` `simplify_polygon` behaviour that
+/// [`simplify_polygon_mm`] preserves for zero, negative and `NaN`
+/// tolerances. The cross product `(curr - prev) x (next - curr)` is compared
+/// overflow-free: coordinate differences are computed in `i128` (so an `i64`
+/// span subtraction cannot overflow) and the products are compared as signs
+/// plus `u128` magnitudes, whose maximum `(2^64 - 1)^2` still fits in `u128`.
+/// A direct `i128` product overflows for full-range `i64` spans.
+fn drop_collinear_vertices(ring: &Polygon) -> Polygon {
+    fn cross_is_zero(prev: Point2, curr: Point2, next: Point2) -> bool {
+        let dx1 = i128::from(curr.x) - i128::from(prev.x);
+        let dy1 = i128::from(curr.y) - i128::from(prev.y);
+        let dx2 = i128::from(next.x) - i128::from(curr.x);
+        let dy2 = i128::from(next.y) - i128::from(curr.y);
+        // Cross product of (curr - prev) x (next - curr) is
+        // dx1 * dy2 - dy1 * dx2. Compare the two products by sign and
+        // unsigned magnitude so no product can overflow.
+        let lhs_mag = dx1.unsigned_abs() * dy2.unsigned_abs();
+        let rhs_mag = dy1.unsigned_abs() * dx2.unsigned_abs();
+        if lhs_mag == 0 || rhs_mag == 0 {
+            lhs_mag == rhs_mag
+        } else {
+            let lhs_negative = (dx1 < 0) ^ (dy2 < 0);
+            let rhs_negative = (dy1 < 0) ^ (dx2 < 0);
+            lhs_negative == rhs_negative && lhs_mag == rhs_mag
+        }
     }
+
+    let mut points = ring.points.clone();
+    if points.len() < 3 {
+        return Polygon { points };
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        let n = points.len();
+        if n < 3 {
+            break;
+        }
+        let mut keep = vec![true; n];
+        for i in 0..n {
+            let prev = points[(i + n - 1) % n];
+            let curr = points[i];
+            let next = points[(i + 1) % n];
+            if cross_is_zero(prev, curr, next) {
+                keep[i] = false;
+                changed = true;
+            }
+        }
+        if changed {
+            points = points
+                .into_iter()
+                .enumerate()
+                .filter(|(i, _)| keep[*i])
+                .map(|(_, p)| p)
+                .collect();
+        }
+    }
+    Polygon { points }
 }
 
 /// Andrew's monotone-chain convex hull of `points`, counter-clockwise.
@@ -1833,7 +1965,7 @@ mod tests {
         assert!(polys[0].holes.is_empty(), "small hole should be removed");
     }
 
-    // KEEP-review (core-cross): core RDP simplify counterpart, distinct from the SDK inline collinear drop.
+    // KEEP-review (core-cross): core RDP simplify counterpart — since packet 12 step 1 it shares the canonical ring-closing DP with simplify_polygon_mm instead of carrying a distinct copy.
     #[test]
     fn expolygons_simplify_preserves_square() {
         let sq = square_10();
@@ -1841,6 +1973,419 @@ mod tests {
         assert_eq!(result.len(), 1);
         // A square has 4 corners; RDP should keep all of them at tolerance 0.1
         assert!(result[0].contour.points.len() >= 4);
+    }
+
+    // --- packet 12 (INC-06): simplify_polygon_mm ------------------------------
+    //
+    // Failing-first tests for the shared mm-facing simplify owner. Every
+    // expected point list is derived from the canonical ring-closing
+    // Douglas-Peucker (close the ring, DP it as an open polyline with the
+    // projection clamped to the segment, drop the duplicated closing vertex)
+    // and from the pre-packet exact collinear drop — never from the
+    // implementation under test.
+
+    /// The AC-1 ring: a 100000-unit square with a 200-unit (0.02 mm) bump
+    /// above the midpoint of its bottom edge.
+    fn bump_ring() -> Polygon {
+        make_polygon(&[
+            (0, 0),
+            (50_000, 200),
+            (100_000, 0),
+            (100_000, 100_000),
+            (0, 100_000),
+        ])
+    }
+
+    #[test]
+    fn simplify_polygon_mm_drops_a_bump_within_tolerance() {
+        let ring = bump_ring();
+        // 0.05 mm = 500 units: the 200-unit bump is inside the tolerance and
+        // is retired; the four corners survive in input order.
+        assert_eq!(
+            simplify_polygon_mm(&ring, 0.05).points,
+            make_polygon(&[(0, 0), (100_000, 0), (100_000, 100_000), (0, 100_000)]).points
+        );
+        // 0.001 mm = 10 units: the bump is far outside the tolerance, so all
+        // five input vertices survive in input order.
+        assert_eq!(
+            simplify_polygon_mm(&ring, 0.001).points,
+            make_polygon(&[
+                (0, 0),
+                (50_000, 200),
+                (100_000, 0),
+                (100_000, 100_000),
+                (0, 100_000),
+            ])
+            .points
+        );
+    }
+
+    #[test]
+    fn simplify_polygon_mm_non_positive_tolerance_is_the_collinear_drop() {
+        // The only removable vertex of this ring is exactly collinear.
+        let ring = make_polygon(&[
+            (0, 0),
+            (50_000, 0),
+            (100_000, 0),
+            (100_000, 100_000),
+            (0, 100_000),
+        ]);
+        let expected = make_polygon(&[(0, 0), (100_000, 0), (100_000, 100_000), (0, 100_000)]);
+        let at_zero = simplify_polygon_mm(&ring, 0.0);
+        let at_negative = simplify_polygon_mm(&ring, -1.0);
+        let at_nan = simplify_polygon_mm(&ring, f32::NAN);
+        assert_eq!(at_zero.points, expected.points);
+        assert_eq!(at_negative.points, expected.points);
+        assert_eq!(at_nan.points, expected.points);
+        // The three non-positive spellings agree with one another.
+        assert_eq!(at_zero.points, at_negative.points);
+        assert_eq!(at_zero.points, at_nan.points);
+
+        // A non-collinear 900-unit (0.09 mm) bump: the exact collinear drop
+        // keeps it at 0.0, and a 0.2 mm (2000-unit) tolerance retires it.
+        let bump = make_polygon(&[
+            (0, 0),
+            (50_000, 900),
+            (100_000, 0),
+            (100_000, 100_000),
+            (0, 100_000),
+        ]);
+        assert_eq!(simplify_polygon_mm(&bump, 0.0).points, bump.points);
+        assert_eq!(
+            simplify_polygon_mm(&bump, 0.2).points,
+            make_polygon(&[(0, 0), (100_000, 0), (100_000, 100_000), (0, 100_000)]).points
+        );
+    }
+
+    #[test]
+    fn simplify_polygon_mm_sub_unit_tolerance_is_not_quantised() {
+        // One interior vertex exactly 1 unit (0.0001 mm) off the bottom-edge
+        // chord between its neighbours.
+        let ring = make_polygon(&[
+            (0, 0),
+            (50_000, 1),
+            (100_000, 0),
+            (100_000, 100_000),
+            (0, 100_000),
+        ]);
+        // 0.00005 mm = 0.5 units: 1.0 > 0.5, so the vertex survives. A
+        // mm_to_units-based conversion rounds 0.5 up to a whole unit and
+        // drops it, failing this half.
+        assert_eq!(
+            simplify_polygon_mm(&ring, 0.00005).points,
+            make_polygon(&[
+                (0, 0),
+                (50_000, 1),
+                (100_000, 0),
+                (100_000, 100_000),
+                (0, 100_000),
+            ])
+            .points
+        );
+        // 0.0002 mm = 2 units: 1.0 < 2.0, so the vertex is retired.
+        assert_eq!(
+            simplify_polygon_mm(&ring, 0.0002).points,
+            make_polygon(&[(0, 0), (100_000, 0), (100_000, 100_000), (0, 100_000)]).points
+        );
+    }
+
+    #[test]
+    fn simplify_polygon_mm_preserves_the_start_vertex_and_input_order() {
+        // A 12-vertex ring: a 100000-unit square whose edges carry eight
+        // interior vertices — some exactly collinear, some perturbed by less
+        // than the 0.1 mm (1000-unit) tolerance.
+        let ring = make_polygon(&[
+            (0, 0),
+            (20_000, 400),
+            (40_000, 0),
+            (60_000, -300),
+            (80_000, 0),
+            (100_000, 0),
+            (100_000, 50_000),
+            (100_000, 100_000),
+            (50_000, 100_000),
+            (0, 100_000),
+            (0, 60_000),
+            (0, 20_000),
+        ]);
+        let simplified = simplify_polygon_mm(&ring, 0.1);
+        // Literal expectation: all eight interior vertices are inside the
+        // tolerance, so the four corners survive (8 >= 3 removed).
+        assert_eq!(
+            simplified.points,
+            make_polygon(&[(0, 0), (100_000, 0), (100_000, 100_000), (0, 100_000)]).points
+        );
+        // The start vertex is preserved.
+        assert_eq!(simplified.points[0], ring.points[0]);
+        // The output is a subsequence of the input: every output vertex is
+        // found at a strictly later input index than the previous one.
+        let mut cursor = 0usize;
+        for p in &simplified.points {
+            let Some(offset) = ring.points[cursor..].iter().position(|q| q == p) else {
+                panic!("output vertex {p:?} is not a subsequence member of the input");
+            };
+            cursor += offset + 1;
+        }
+        // No repeated point in the output.
+        for (i, p) in simplified.points.iter().enumerate() {
+            for q in &simplified.points[i + 1..] {
+                assert_ne!(p, q, "output must not repeat the point {p:?}");
+            }
+        }
+        // The ExPolygon fan-out yields the same point list as the singular
+        // entry point on the same contour and the same epsilon.
+        let expolygon = ExPolygon {
+            contour: ring.clone(),
+            holes: Vec::new(),
+        };
+        let tolerance_units = f64::from(0.1f32) * slicer_ir::UNITS_PER_MM;
+        let via_expolygons = expolygons_simplify(&[expolygon], tolerance_units);
+        assert_eq!(via_expolygons.len(), 1);
+        assert_eq!(via_expolygons[0].contour.points, simplified.points);
+    }
+
+    #[test]
+    fn simplify_polygon_mm_extreme_tolerances_never_grow_the_ring() {
+        let ring = bump_ring();
+        let input_len = ring.points.len();
+        let all_five = make_polygon(&[
+            (0, 0),
+            (50_000, 200),
+            (100_000, 0),
+            (100_000, 100_000),
+            (0, 100_000),
+        ]);
+
+        // +inf takes the RDP branch (`inf > 0.0`) with an infinite epsilon:
+        // no vertex is further than infinity, so the ring collapses to its
+        // start vertex — no panic, no growth.
+        let at_infinity = simplify_polygon_mm(&ring, f32::INFINITY);
+        assert_eq!(at_infinity.points, vec![Point2 { x: 0, y: 0 }]);
+        assert!(at_infinity.points.len() <= input_len);
+
+        // f32::MAX: a finite epsilon of ~3.4e42 units, still far beyond every
+        // chord distance in this ring.
+        let at_max = simplify_polygon_mm(&ring, f32::MAX);
+        assert_eq!(at_max.points, vec![Point2 { x: 0, y: 0 }]);
+        assert!(at_max.points.len() <= input_len);
+
+        // 1.0e30: same collapse.
+        let at_huge = simplify_polygon_mm(&ring, 1.0e30);
+        assert_eq!(at_huge.points, vec![Point2 { x: 0, y: 0 }]);
+        assert!(at_huge.points.len() <= input_len);
+
+        // Zero, negative zero, NaN, -inf and f32::MIN all fail `> 0.0` and
+        // take the exact collinear drop, which keeps all five vertices of
+        // this ring (none is collinear).
+        for tolerance in [0.0f32, -0.0, f32::NAN, f32::NEG_INFINITY, f32::MIN] {
+            let out = simplify_polygon_mm(&ring, tolerance);
+            assert_eq!(
+                out.points, all_five.points,
+                "tolerance {tolerance:?} must take the exact collinear drop"
+            );
+            assert!(out.points.len() <= input_len);
+        }
+
+        // f32::MIN_POSITIVE is > 0.0, so it takes the RDP branch with an
+        // epsilon far below one unit: no vertex is within it and all five
+        // survive.
+        let at_tiny = simplify_polygon_mm(&ring, f32::MIN_POSITIVE);
+        assert_eq!(at_tiny.points, all_five.points);
+        assert!(at_tiny.points.len() <= input_len);
+    }
+
+    #[test]
+    fn simplify_polygon_mm_degenerate_and_extreme_inputs() {
+        // Rings shorter than three vertices are returned unchanged on both
+        // branches.
+        let empty = make_polygon(&[]);
+        assert_eq!(
+            simplify_polygon_mm(&empty, 0.0).points,
+            Vec::<Point2>::new()
+        );
+        assert_eq!(
+            simplify_polygon_mm(&empty, 0.2).points,
+            Vec::<Point2>::new()
+        );
+
+        let one = make_polygon(&[(5, 5)]);
+        assert_eq!(simplify_polygon_mm(&one, 0.0).points, one.points);
+        assert_eq!(simplify_polygon_mm(&one, 0.2).points, one.points);
+
+        let two = make_polygon(&[(0, 0), (10, 0)]);
+        assert_eq!(simplify_polygon_mm(&two, 0.0).points, two.points);
+        assert_eq!(simplify_polygon_mm(&two, 0.2).points, two.points);
+
+        // A plain triangle: no vertex is collinear, so the collinear drop
+        // keeps all three; at 0.2 mm (2000 units) every vertex is within
+        // tolerance of the degenerate start segment and the ring collapses
+        // to its start vertex.
+        let triangle = make_polygon(&[(0, 0), (10, 0), (0, 10)]);
+        assert_eq!(simplify_polygon_mm(&triangle, 0.0).points, triangle.points);
+        assert_eq!(
+            simplify_polygon_mm(&triangle, 0.2).points,
+            vec![Point2 { x: 0, y: 0 }]
+        );
+
+        // A ring of identical points: every cross product is zero, so the
+        // collinear drop retires every vertex; the RDP branch collapses to
+        // the start vertex. Neither panics.
+        let identical = make_polygon(&[(7, 7), (7, 7), (7, 7), (7, 7)]);
+        assert_eq!(
+            simplify_polygon_mm(&identical, 0.0).points,
+            Vec::<Point2>::new()
+        );
+        assert_eq!(
+            simplify_polygon_mm(&identical, 0.2).points,
+            vec![Point2 { x: 7, y: 7 }]
+        );
+
+        // Plate-extreme neighbours. The spans (i64::MAX - i64::MIN) overflow
+        // an i64 subtraction, so this ring panics any implementation that
+        // subtracts before casting; every cross-product term fits in i128
+        // because each is the span times at most 2^63.
+        let extreme = make_polygon(&[(i64::MAX, 0), (i64::MIN, 0), (0, i64::MIN)]);
+        // None of the three vertices is collinear, so the exact collinear
+        // drop returns the input unchanged.
+        assert_eq!(simplify_polygon_mm(&extreme, 0.0).points, extreme.points);
+        // The RDP branch measures distances in f64 after casting: every
+        // vertex is astronomically far outside the 2000-unit tolerance, so
+        // all three survive.
+        assert_eq!(simplify_polygon_mm(&extreme, 0.2).points, extreme.points);
+    }
+
+    /// Packet 12 follow-up: full-range `i64` spans must not overflow the
+    /// collinear cross-product test. `(i64::MAX - i64::MIN)^2` exceeds
+    /// `i128::MAX`, so the sign + `u128`-magnitude comparison is what keeps
+    /// these rings exact without panicking.
+    #[test]
+    fn drop_collinear_vertices_handles_full_range_i64_spans() {
+        let non_collinear = make_polygon(&[
+            (i64::MIN, i64::MIN),
+            (i64::MAX, i64::MIN),
+            (i64::MAX, i64::MAX),
+        ]);
+        assert_eq!(
+            simplify_polygon_mm(&non_collinear, 0.0).points,
+            non_collinear.points,
+            "a full-range right triangle has no collinear vertex"
+        );
+
+        // (0, 0) is the exact midpoint of the diagonal from (i64::MIN,
+        // i64::MIN) to (i64::MAX, i64::MAX), so only it is dropped.
+        let with_collinear = make_polygon(&[
+            (i64::MIN, i64::MIN),
+            (0, 0),
+            (i64::MAX, i64::MAX),
+            (i64::MIN, i64::MAX),
+        ]);
+        let expected = make_polygon(&[
+            (i64::MIN, i64::MIN),
+            (i64::MAX, i64::MAX),
+            (i64::MIN, i64::MAX),
+        ]);
+        assert_eq!(
+            simplify_polygon_mm(&with_collinear, 0.0).points,
+            expected.points,
+            "only the exact diagonal midpoint (0, 0) is collinear"
+        );
+    }
+
+    /// Packet 12 follow-up: `expolygons_simplify` must not square a negative
+    /// tolerance into a positive one, and must not collapse a ring to one
+    /// vertex on a `NaN` or infinite tolerance.
+    #[test]
+    fn expolygons_simplify_non_positive_or_non_finite_tolerance_is_the_collinear_drop() {
+        let ring = bump_ring();
+        let expected = ring.points.clone();
+        let exp = ExPolygon {
+            contour: ring,
+            holes: vec![],
+        };
+        for tolerance in [-500.0, 0.0, f64::NAN, f64::NEG_INFINITY, f64::INFINITY] {
+            let out = expolygons_simplify(&[exp.clone()], tolerance);
+            assert_eq!(
+                out[0].contour.points, expected,
+                "tolerance {tolerance:?} must take the exact collinear drop (no vertex of this ring is collinear)"
+            );
+        }
+        // Positive tolerances still run RDP: the 200-unit bump survives 0.1
+        // units and is retired at 500 units.
+        assert_eq!(
+            expolygons_simplify(&[exp.clone()], 0.1)[0].contour.points,
+            expected
+        );
+        let smoothed = expolygons_simplify(&[exp], 500.0);
+        assert_eq!(
+            smoothed[0].contour.points,
+            make_polygon(&[(0, 0), (100_000, 0), (100_000, 100_000), (0, 100_000)]).points
+        );
+    }
+
+    #[test]
+    fn simplify_polygon_mm_never_invents_a_vertex() {
+        // A fixed table of six rings — bump, collinear vertex, densified
+        // square, plain square, jagged outline, identical points.
+        let rings: [Polygon; 6] = [
+            bump_ring(),
+            make_polygon(&[
+                (0, 0),
+                (50_000, 0),
+                (100_000, 0),
+                (100_000, 100_000),
+                (0, 100_000),
+            ]),
+            make_polygon(&[
+                (0, 0),
+                (20_000, 400),
+                (40_000, 0),
+                (60_000, -300),
+                (80_000, 0),
+                (100_000, 0),
+                (100_000, 50_000),
+                (100_000, 100_000),
+                (50_000, 100_000),
+                (0, 100_000),
+                (0, 60_000),
+                (0, 20_000),
+            ]),
+            make_polygon(&[(0, 0), (10_000, 0), (10_000, 10_000), (0, 10_000)]),
+            make_polygon(&[
+                (0, 0),
+                (30_000, 1_000),
+                (60_000, -2_000),
+                (90_000, 500),
+                (100_000, 100_000),
+                (0, 100_000),
+            ]),
+            make_polygon(&[(7, 7), (7, 7), (7, 7), (7, 7)]),
+        ];
+        for (ring_index, ring) in rings.iter().enumerate() {
+            for tolerance in [0.00005f32, 0.05, 0.2] {
+                let out = simplify_polygon_mm(ring, tolerance);
+                assert!(
+                    !out.points.is_empty(),
+                    "ring {ring_index} at {tolerance:?}: positive-branch output must be nonempty"
+                );
+                // Set membership: every output vertex is present in the input.
+                for p in &out.points {
+                    assert!(
+                        ring.points.contains(p),
+                        "ring {ring_index} at {tolerance:?}: output vertex {p:?} is not present in the input"
+                    );
+                }
+                // Monotonic index: the output preserves input order.
+                let mut cursor = 0usize;
+                for p in &out.points {
+                    let Some(offset) = ring.points[cursor..].iter().position(|q| q == p) else {
+                        panic!(
+                            "ring {ring_index} at {tolerance:?}: output vertex {p:?} breaks input order"
+                        );
+                    };
+                    cursor += offset + 1;
+                }
+            }
+        }
     }
 
     #[test]
@@ -2005,6 +2550,44 @@ mod tests {
         assert_eq!(
             two.points,
             vec![Point2 { x: 0, y: 0 }, Point2 { x: 100, y: 0 }]
+        );
+    }
+
+    /// AC-1 (BUG-21): the shoelace accumulates in `i128`. A CCW square whose
+    /// corners sit at `(±2^30, ±2^30)` units is the smallest power-of-two
+    /// half-extent at which the four-term sum leaves `i64`: each term is
+    /// `2^61` (fits), their sum is `2^63` (`i64::MAX + 1`, overflows), and the
+    /// exact area is `(2^31)^2 = 2^62`. An `i64` accumulator panics here in a
+    /// debug build; `i128` returns the exact value. The half-extent is about
+    /// 107 m at 1 unit = 100 nm, so the witness is synthetic — the width is
+    /// pinned because SDK/guest callers can reach the utility with
+    /// user-supplied coordinates.
+    #[test]
+    fn signed_area_points_accumulates_in_i128() {
+        const H: i64 = 1 << 30; // 2^30 units
+        let ccw = [
+            Point2 { x: H, y: H },
+            Point2 { x: -H, y: H },
+            Point2 { x: -H, y: -H },
+            Point2 { x: H, y: -H },
+        ];
+        // 2^62 = 4611686018427387904.0, the square's area (2^31)^2.
+        assert_eq!(signed_area_points(&ccw), 4611686018427387904.0);
+
+        let cw: Vec<Point2> = ccw.iter().rev().copied().collect();
+        assert_eq!(signed_area_points(&cw), -4611686018427387904.0);
+    }
+
+    /// AC-N1 (BUG-21 negative): the degenerate contract is untouched by the
+    /// widened accumulator — an empty ring, a 1-point ring and a 2-point ring
+    /// each return `0.0`.
+    #[test]
+    fn signed_area_points_rejects_degenerate_rings_with_zero() {
+        assert_eq!(signed_area_points(&[]), 0.0);
+        assert_eq!(signed_area_points(&[Point2 { x: 5, y: 7 }]), 0.0);
+        assert_eq!(
+            signed_area_points(&[Point2 { x: 5, y: 7 }, Point2 { x: -3, y: 11 }]),
+            0.0
         );
     }
 }

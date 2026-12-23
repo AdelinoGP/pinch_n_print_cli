@@ -13,12 +13,13 @@ use std::fmt;
 use std::io::{BufReader, Read, Seek};
 use std::path::Path;
 
-use crate::sidecar::{parse_3mf_sidecar, ParsedSidecar, PartSubtype};
+use crate::limits::{read_zip_member_capped, MemberReadError, ModelLoadLimits, ModelLoadOptions};
+use crate::sidecar::{parse_3mf_sidecar_with_limits, ParsedSidecar, PartSubtype};
 
 use slicer_ir::{
     BoundingBox3, ConfigDelta, ConfigValue, FacetPaintData, IndexedTriangleSet, MeshIR,
-    ModifierKind, ModifierVolume, ObjectConfig, ObjectId, ObjectMesh, PaintLayer, PaintSemantic,
-    PaintStroke, PaintValue, Point3, Transform3d,
+    MeshValidationError, ModifierKind, ModifierVolume, ObjectConfig, ObjectId, ObjectMesh,
+    PaintLayer, PaintSemantic, PaintStroke, PaintValue, Point3, Transform3d,
 };
 
 /// Detected model file format.
@@ -43,12 +44,38 @@ pub enum ModelLoadError {
     Io(std::io::Error),
     /// File extension not recognized.
     UnsupportedFormat(String),
+    /// The caller supplied invalid [`ModelLoadOptions`]: a limit was `0` or
+    /// `usize::MAX`, neither of which means "unlimited". Returned before
+    /// format detection, so it is reported even when the path is also wrong.
+    InvalidLoadOptions {
+        /// Human-readable reason naming the offending field.
+        detail: String,
+    },
     /// STL parse error.
     StlParse(String),
     /// OBJ parse error.
     ObjParse(String),
     /// 3MF parse error.
     ThreeMfParse(String),
+    /// A 3MF archive member exceeded a byte limit from [`ModelLoadLimits`].
+    /// `byte_len` is the member's declared or actual size for a per-member
+    /// violation, or the projected running total for a total-budget
+    /// violation; `limit` is the cap that fired. The load is rejected whole —
+    /// no partial MeshIR is produced.
+    ThreeMfMemberTooLarge {
+        /// Archive member that triggered the rejection.
+        member: String,
+        /// Offending byte count (member size or projected running total).
+        byte_len: u64,
+        /// The cap that fired, in bytes.
+        limit: usize,
+    },
+    /// A loader-produced mesh failed `slicer_ir::validate_mesh`. The inner
+    /// error crosses the crate boundary unchanged: downstream consumers match
+    /// the exact `MeshValidationError` variant, so this wrapper never rewrites,
+    /// reorders, or summarises it. The load is rejected whole — the offending
+    /// face is never filtered out (see `checked_mesh`).
+    Mesh(MeshValidationError),
     /// DUPLICATE_INPUT_BASENAME — two distinct model inputs in one job share a
     /// file name. Object ids are derived from the basename, so these inputs would
     /// mint colliding ids. Rename or stage one of the files apart.
@@ -110,9 +137,19 @@ impl fmt::Display for ModelLoadError {
         match self {
             Self::Io(e) => write!(f, "I/O error: {e}"),
             Self::UnsupportedFormat(ext) => write!(f, "unsupported format: {ext}"),
+            Self::InvalidLoadOptions { detail } => write!(f, "invalid load options: {detail}"),
             Self::StlParse(msg) => write!(f, "STL parse error: {msg}"),
             Self::ObjParse(msg) => write!(f, "OBJ parse error: {msg}"),
             Self::ThreeMfParse(msg) => write!(f, "3MF parse error: {msg}"),
+            Self::ThreeMfMemberTooLarge {
+                member,
+                byte_len,
+                limit,
+            } => write!(
+                f,
+                "3MF member '{member}' over the byte limit: {byte_len} bytes against a {limit}-byte cap"
+            ),
+            Self::Mesh(e) => write!(f, "mesh validation error: {e}"),
             Self::DuplicateInputBasename {
                 basename,
                 first,
@@ -172,6 +209,7 @@ impl fmt::Display for ModelLoadError {
 impl std::error::Error for ModelLoadError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::Mesh(e) => Some(e),
             #[cfg(feature = "scad")]
             Self::ScadEvaluation(e) => Some(e),
             _ => None,
@@ -313,10 +351,39 @@ pub fn check_basename_collisions(paths: &[std::path::PathBuf]) -> Result<(), Mod
 /// and with it enabled this returns [`ModelLoadError::ScadOptionsRequired`].
 /// Call `load_scad_model` for explicit SCAD evaluation.
 ///
+/// Delegates to [`load_model_with_options`] with [`ModelLoadOptions::default`].
+///
 /// # Errors
 ///
 /// Returns [`ModelLoadError`] on I/O failure, unsupported format, or parse error.
 pub fn load_model(path: &Path) -> Result<MeshIR, ModelLoadError> {
+    load_model_with_options(path, &ModelLoadOptions::default())
+}
+
+/// Load a model file under explicit [`ModelLoadOptions`], producing a [`MeshIR`].
+///
+/// The limits are validated first — before format detection and before the
+/// file is opened — so a caller who passed nonsense limits is told so even
+/// when the path is also wrong ([`ModelLoadError::InvalidLoadOptions`]).
+/// With default options this is exactly [`load_model`].
+///
+/// Apart from the options check the behaviour is identical to [`load_model`]:
+/// format detection by extension, geometry parsing, vertex deduplication, and
+/// bounding-box computation.
+///
+/// # Errors
+///
+/// Returns [`ModelLoadError`] on invalid options, I/O failure, unsupported
+/// format, or parse error.
+pub fn load_model_with_options(
+    path: &Path,
+    options: &ModelLoadOptions,
+) -> Result<MeshIR, ModelLoadError> {
+    if let Some(detail) = options.limits.first_violation() {
+        return Err(ModelLoadError::InvalidLoadOptions {
+            detail: detail.to_string(),
+        });
+    }
     let format = detect_format(path)?;
     // Refuse SCAD before opening the file: detection is not evaluation, and a
     // path that does not exist must still produce the feature-appropriate SCAD
@@ -355,7 +422,7 @@ pub fn load_model(path: &Path) -> Result<MeshIR, ModelLoadError> {
             )]
         }
         ModelFormat::ThreeMf => {
-            let items = load_3mf(&mut reader)?;
+            let items = load_3mf(&mut reader, &options.limits)?;
             items
                 .into_iter()
                 .enumerate()
@@ -572,7 +639,13 @@ fn load_stl(reader: &mut (impl Read + Seek)) -> Result<IndexedTriangleSet, Model
 
     for v in &stl.vertices {
         let key = [v[0].to_bits(), v[1].to_bits(), v[2].to_bits()];
-        let idx = vertices.len() as u32;
+        let idx = u32::try_from(vertices.len()).map_err(|_| {
+            ModelLoadError::StlParse(format!(
+                "STL vertex count {} exceeds the u32 index limit {}",
+                vertices.len(),
+                u32::MAX
+            ))
+        })?;
         vertex_map.entry(key).or_insert_with(|| {
             vertices.push(Point3 {
                 x: v[0],
@@ -583,15 +656,50 @@ fn load_stl(reader: &mut (impl Read + Seek)) -> Result<IndexedTriangleSet, Model
         });
     }
 
-    for tri in &stl.faces {
+    for (face_ordinal, tri) in stl.faces.iter().enumerate() {
         for &vi in &tri.vertices {
-            let v = &stl.vertices[vi];
+            let v = stl.vertices.get(vi).ok_or_else(|| {
+                ModelLoadError::StlParse(format!(
+                    "STL face {face_ordinal} references vertex index {vi} outside the {} vertex table",
+                    stl.vertices.len()
+                ))
+            })?;
             let key = [v[0].to_bits(), v[1].to_bits(), v[2].to_bits()];
-            indices.push(vertex_map[&key]);
+            let mapped = vertex_map.get(&key).ok_or_else(|| {
+                ModelLoadError::StlParse(format!(
+                    "STL face {face_ordinal} vertex index {vi} is missing from the dedup map"
+                ))
+            })?;
+            indices.push(*mapped);
         }
     }
 
-    Ok(IndexedTriangleSet { vertices, indices })
+    checked_mesh(IndexedTriangleSet { vertices, indices })
+}
+
+/// Checked `base + index` for merging two index tables.
+///
+/// The one owner of the "merge two index tables" arithmetic, used by
+/// [`load_obj`] and [`resolve_object`]: adding a component's indices to an
+/// accumulated vertex offset must not wrap (release) or panic (debug) when the
+/// combined table exceeds the u32 index range. Returns `None` on overflow so
+/// each caller maps it to its own format's parse error.
+fn checked_vertex_offset(base: u32, index: u32) -> Option<u32> {
+    base.checked_add(index)
+}
+
+/// Validate a loader-produced mesh at the one seam where parsed bytes become
+/// an [`IndexedTriangleSet`], rejecting the whole load on failure.
+///
+/// A caller must never filter the offending face instead of rejecting:
+/// [`FacetPaintData`] layers are positionally aligned with facets and
+/// [`resolve_object`] back-pads paint semantics by component facet count, so
+/// dropping a face would silently misalign every paint value that follows it.
+/// Takes ownership so no large mesh is cloned; the set is validated in place
+/// through [`IndexedTriangleSet::validate`] and handed back unchanged.
+fn checked_mesh(set: IndexedTriangleSet) -> Result<IndexedTriangleSet, ModelLoadError> {
+    set.validate().map_err(ModelLoadError::Mesh)?;
+    Ok(set)
 }
 
 // ---------------------------------------------------------------------------
@@ -607,9 +715,15 @@ fn load_obj(path: &Path) -> Result<IndexedTriangleSet, ModelLoadError> {
     let mut indices = Vec::new();
 
     // Merge all meshes into a single ITS (like OrcaSlicer does)
-    for model in &models {
+    for (model_ordinal, model) in models.iter().enumerate() {
         let m = &model.mesh;
-        let vertex_offset = vertices.len() as u32;
+        let vertex_offset = u32::try_from(vertices.len()).map_err(|_| {
+            ModelLoadError::ObjParse(format!(
+                "OBJ model {model_ordinal} merges at vertex offset {} beyond the u32 index limit {}",
+                vertices.len(),
+                u32::MAX
+            ))
+        })?;
 
         // tobj stores positions as flat [x0, y0, z0, x1, y1, z1, ...]
         for chunk in m.positions.as_chunks::<3>().0 {
@@ -621,7 +735,12 @@ fn load_obj(path: &Path) -> Result<IndexedTriangleSet, ModelLoadError> {
         }
 
         for &idx in &m.indices {
-            indices.push(vertex_offset + idx);
+            let merged = checked_vertex_offset(vertex_offset, idx).ok_or_else(|| {
+                ModelLoadError::ObjParse(format!(
+                    "OBJ model {model_ordinal} index {idx} overflows the u32 range at vertex offset {vertex_offset}"
+                ))
+            })?;
+            indices.push(merged);
         }
     }
 
@@ -629,7 +748,7 @@ fn load_obj(path: &Path) -> Result<IndexedTriangleSet, ModelLoadError> {
         return Err(ModelLoadError::ObjParse("no geometry found".into()));
     }
 
-    Ok(IndexedTriangleSet { vertices, indices })
+    checked_mesh(IndexedTriangleSet { vertices, indices })
 }
 
 // ---------------------------------------------------------------------------
@@ -759,7 +878,7 @@ fn identity_3mf_transform() -> [f64; 16] {
 }
 
 fn apply_transform_to_vertex(v: &Point3, m: &[f64; 16]) -> Point3 {
-    if m.iter().all(|x| *x == 0.0) {
+    if Transform3d::is_all_zero_matrix(m) {
         return *v;
     }
     let x = f64::from(v.x);
@@ -981,9 +1100,24 @@ fn resolve_object(
                 // NormalPart: merge into solid mesh as before.
                 let comp_facet_count = comp_mesh.indices.len() / 3;
 
-                let offset = merged_vertices.len() as u32;
+                let offset = u32::try_from(merged_vertices.len()).map_err(|_| {
+                    ModelLoadError::ThreeMfParse(format!(
+                        "3MF component object {} merges at vertex offset {} beyond the u32 index limit {}",
+                        comp.objectid,
+                        merged_vertices.len(),
+                        u32::MAX
+                    ))
+                })?;
                 merged_vertices.extend(comp_mesh.vertices);
-                merged_indices.extend(comp_mesh.indices.iter().map(|&i| i + offset));
+                for &i in &comp_mesh.indices {
+                    let merged_index = checked_vertex_offset(offset, i).ok_or_else(|| {
+                        ModelLoadError::ThreeMfParse(format!(
+                            "3MF component object {} index {i} overflows the u32 range at vertex offset {offset}",
+                            comp.objectid
+                        ))
+                    })?;
+                    merged_indices.push(merged_index);
+                }
 
                 // Per-semantic alignment: every layer in merged_paint must end up with
                 // facet_values.len() == accumulated_facet_count + comp_facet_count.
@@ -1220,23 +1354,37 @@ type ThreeMfPart = (
     HashMap<String, ConfigValue>,
 );
 
-fn load_3mf(reader: &mut (impl Read + Seek)) -> Result<Vec<ThreeMfPart>, ModelLoadError> {
+/// Map a capped member read failure onto the load error channel: a cap
+/// violation becomes [`ModelLoadError::ThreeMfMemberTooLarge`] naming the
+/// member, and an open/read failure stays a [`ModelLoadError::ThreeMfParse`]
+/// exactly as the uncapped reads reported it.
+fn map_member_read_error(err: MemberReadError, member: &str) -> ModelLoadError {
+    match err {
+        MemberReadError::TooLarge(m) => ModelLoadError::ThreeMfMemberTooLarge {
+            member: member.to_string(),
+            byte_len: m.byte_len,
+            limit: m.limit,
+        },
+        MemberReadError::Unreadable(msg) => ModelLoadError::ThreeMfParse(msg),
+    }
+}
+
+fn load_3mf(
+    reader: &mut (impl Read + Seek),
+    limits: &ModelLoadLimits,
+) -> Result<Vec<ThreeMfPart>, ModelLoadError> {
     let mut archive =
         zip::ZipArchive::new(reader).map_err(|e| ModelLoadError::ThreeMfParse(e.to_string()))?;
 
     let model_path = find_model_path(&archive)?;
-    let xml_bytes = {
-        let mut model_file = archive
-            .by_name(&model_path)
-            .map_err(|e| ModelLoadError::ThreeMfParse(e.to_string()))?;
-        let mut buf = Vec::new();
-        model_file
-            .read_to_end(&mut buf)
-            .map_err(|e| ModelLoadError::ThreeMfParse(e.to_string()))?;
-        buf
-    }; // model_file is dropped here, releasing borrow on archive
+    let mut remaining_total = limits.max_3mf_total_bytes;
+    let xml_bytes = read_zip_member_capped(&mut archive, &model_path, remaining_total, limits)
+        .map_err(|e| map_member_read_error(e, &model_path))?;
+    remaining_total = remaining_total.saturating_sub(xml_bytes.len());
 
-    let sidecar = parse_3mf_sidecar(&mut archive);
+    let (sidecar, sidecar_bytes) =
+        parse_3mf_sidecar_with_limits(&mut archive, limits, remaining_total);
+    remaining_total = remaining_total.saturating_sub(sidecar_bytes);
 
     // Pre-read all sub-model files (referenced via <component p:path="...">)
     let mut sub_models: std::collections::HashMap<String, Vec<u8>> =
@@ -1252,19 +1400,40 @@ fn load_3mf(reader: &mut (impl Read + Seek)) -> Result<Vec<ThreeMfPart>, ModelLo
         }
     }
     for name in &sub_model_names {
-        let read_result = {
-            let mut file = archive
-                .by_name(name)
-                .map_err(|e| ModelLoadError::ThreeMfParse(e.to_string()))?;
-            let mut buf = Vec::new();
-            file.read_to_end(&mut buf)
-                .map_err(|e| ModelLoadError::ThreeMfParse(e.to_string()))?;
-            buf
-        };
-        sub_models.insert(name.clone(), read_result);
+        let buf = read_zip_member_capped(&mut archive, name, remaining_total, limits)
+            .map_err(|e| map_member_read_error(e, name))?;
+        remaining_total = remaining_total.saturating_sub(buf.len());
+        sub_models.insert(name.clone(), buf);
     }
 
-    parse_3mf_model_xml(&xml_bytes, &sidecar, &sub_models)
+    // Every part mesh — and every modifier volume mesh, so a modifier cannot
+    // smuggle an invalid table past the gate — goes through the validator
+    // before the parts leave the loader. ThreeMfPart is a positional tuple
+    // alias, so it is destructured and rebuilt in the same order.
+    let parts = parse_3mf_model_xml(&xml_bytes, &sidecar, &sub_models)?;
+    let mut checked_parts: Vec<ThreeMfPart> = Vec::with_capacity(parts.len());
+    for (mesh, paint, modifiers, metadata) in parts {
+        let mesh = checked_mesh(mesh)?;
+        let mut checked_modifiers: Vec<ModifierVolume> = Vec::with_capacity(modifiers.len());
+        for modifier in modifiers {
+            let ModifierVolume {
+                id,
+                mesh,
+                config_delta,
+                priority,
+                kind,
+            } = modifier;
+            checked_modifiers.push(ModifierVolume {
+                id,
+                mesh: checked_mesh(mesh)?,
+                config_delta,
+                priority,
+                kind,
+            });
+        }
+        checked_parts.push((mesh, paint, checked_modifiers, metadata));
+    }
+    Ok(checked_parts)
 }
 
 /// Read ALL project-level configuration from a 3MF's
@@ -1279,6 +1448,18 @@ fn load_3mf(reader: &mut (impl Read + Seek)) -> Result<Vec<ThreeMfPart>, ModelLo
 /// or the JSON is malformed (logged at `warn`). When the sidecar is absent
 /// and the file is a valid 3MF, returns `Some(empty_map)`.
 pub fn read_3mf_project_settings(path: &Path) -> Option<HashMap<String, ConfigValue>> {
+    read_3mf_project_settings_with_limits(path, &ModelLoadLimits::default())
+}
+
+/// Crate-private seam taking explicit limits, so the member cap is testable
+/// at kilobyte scale without a 512 MiB fixture. This function opens its own
+/// archive, so the whole total budget is available for the one member it
+/// reads. Over-cap is `None` plus a `warn`, matching the module's
+/// silent-default contract for unreadable sidecars.
+pub(crate) fn read_3mf_project_settings_with_limits(
+    path: &Path,
+    limits: &ModelLoadLimits,
+) -> Option<HashMap<String, ConfigValue>> {
     let file = std::fs::File::open(path).ok()?;
     let mut archive = zip::ZipArchive::new(BufReader::new(file)).ok()?;
     let name = (0..archive.len()).find_map(|i| {
@@ -1289,21 +1470,48 @@ pub fn read_3mf_project_settings(path: &Path) -> Option<HashMap<String, ConfigVa
             None
         }
     })?;
-    let mut text = String::new();
-    archive
-        .by_name(&name)
-        .ok()?
-        .read_to_string(&mut text)
-        .ok()?;
+    // Presence is verified by the enumeration above, so the capped read
+    // cannot fail on an absent member.
+    let bytes = match read_zip_member_capped(
+        &mut archive,
+        &name,
+        limits.max_3mf_total_bytes,
+        limits,
+    ) {
+        Ok(bytes) => bytes,
+        Err(MemberReadError::TooLarge(m)) => {
+            log::warn!(
+                target: "slicer_model_io::loader",
+                "project_settings member {name} over the byte limit ({} bytes against {}); treating as unreadable",
+                m.byte_len,
+                m.limit
+            );
+            return None;
+        }
+        Err(MemberReadError::Unreadable(_)) => return None,
+    };
+    let text = String::from_utf8(bytes).ok()?;
     Some(parse_project_settings_json(&text))
 }
 
 /// Read `<plate>` metadata key-value pairs from a 3MF's `Metadata/model_settings.config`
 /// sidecar (ticket 09, P1.0). Returns `None` when the file is not a readable 3MF.
 pub fn read_3mf_plate_metadata(path: &Path) -> Option<std::collections::BTreeMap<String, String>> {
+    read_3mf_plate_metadata_with_limits(path, &ModelLoadLimits::default())
+}
+
+/// Crate-private seam taking explicit limits; see
+/// [`read_3mf_project_settings_with_limits`] for the contract. Over-cap is
+/// the empty plate map the sidecar's silent default produces, plus a `warn`
+/// from the sidecar seam itself.
+pub(crate) fn read_3mf_plate_metadata_with_limits(
+    path: &Path,
+    limits: &ModelLoadLimits,
+) -> Option<std::collections::BTreeMap<String, String>> {
     let file = std::fs::File::open(path).ok()?;
     let mut archive = zip::ZipArchive::new(BufReader::new(file)).ok()?;
-    let sidecar = parse_3mf_sidecar(&mut archive);
+    let (sidecar, _) =
+        parse_3mf_sidecar_with_limits(&mut archive, limits, limits.max_3mf_total_bytes);
     Some(sidecar.plate_metadata)
 }
 
@@ -1600,168 +1808,26 @@ fn parse_sub_model_objects(
                                 }
                             }
 
-                            if let Some(hex) = &color_hex {
-                                if is_subdivided(hex) && color_state.is_some_and(|s| s != 0) {
-                                    let v1_idx = v1.unwrap_or(0) as usize;
-                                    let v2_idx = v2.unwrap_or(0) as usize;
-                                    let v3_idx = v3.unwrap_or(0) as usize;
-                                    if v1_idx < mc.vertices.len()
-                                        && v2_idx < mc.vertices.len()
-                                        && v3_idx < mc.vertices.len()
-                                    {
-                                        let tri_verts = [
-                                            mc.vertices[v1_idx],
-                                            mc.vertices[v2_idx],
-                                            mc.vertices[v3_idx],
-                                        ];
-                                        let strokes = decode_strokes_for_channel(
-                                            hex,
-                                            tri_verts,
-                                            color_byte_offset,
-                                            |s| {
-                                                if s == 0 {
-                                                    None
-                                                } else {
-                                                    Some((
-                                                        PaintSemantic::Material,
-                                                        PaintValue::ToolIndex(s.saturating_sub(1)),
-                                                    ))
-                                                }
-                                            },
-                                        )?;
-                                        if !strokes.is_empty() {
-                                            mc.color_strokes.extend(strokes);
-                                            // Subdivided facet: the per-leaf strokes are the
-                                            // authoritative paint and tile the whole facet.
-                                            // Clear the coarse per-facet dominant so phase3 does
-                                            // not ALSO project a half-face line that conflicts
-                                            // with the strokes and creates a spurious colour
-                                            // boundary / wall along the facet's triangle diagonal.
-                                            color_state = None;
-                                        }
-                                    }
-                                }
-                            }
-                            if let Some(hex) = &support_hex {
-                                if is_subdivided(hex) && support_state.is_some_and(|s| s != 0) {
-                                    let v1_idx = v1.unwrap_or(0) as usize;
-                                    let v2_idx = v2.unwrap_or(0) as usize;
-                                    let v3_idx = v3.unwrap_or(0) as usize;
-                                    if v1_idx < mc.vertices.len()
-                                        && v2_idx < mc.vertices.len()
-                                        && v3_idx < mc.vertices.len()
-                                    {
-                                        let tri_verts = [
-                                            mc.vertices[v1_idx],
-                                            mc.vertices[v2_idx],
-                                            mc.vertices[v3_idx],
-                                        ];
-                                        let strokes = decode_strokes_for_channel(
-                                            hex,
-                                            tri_verts,
-                                            support_byte_offset,
-                                            |s| match s {
-                                                1 => Some((
-                                                    PaintSemantic::SupportEnforcer,
-                                                    PaintValue::Flag(true),
-                                                )),
-                                                2 => Some((
-                                                    PaintSemantic::SupportBlocker,
-                                                    PaintValue::Flag(true),
-                                                )),
-                                                _ => None,
-                                            },
-                                        )?;
-                                        for stroke in strokes {
-                                            if stroke.semantic == PaintSemantic::SupportEnforcer {
-                                                mc.support_strokes_enforcer.push(stroke);
-                                            } else {
-                                                mc.support_strokes_blocker.push(stroke);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if let Some(hex) = &seam_hex {
-                                if is_subdivided(hex) && seam_state.is_some_and(|s| s != 0) {
-                                    let v1_idx = v1.unwrap_or(0) as usize;
-                                    let v2_idx = v2.unwrap_or(0) as usize;
-                                    let v3_idx = v3.unwrap_or(0) as usize;
-                                    if v1_idx < mc.vertices.len()
-                                        && v2_idx < mc.vertices.len()
-                                        && v3_idx < mc.vertices.len()
-                                    {
-                                        let tri_verts = [
-                                            mc.vertices[v1_idx],
-                                            mc.vertices[v2_idx],
-                                            mc.vertices[v3_idx],
-                                        ];
-                                        let strokes = decode_strokes_for_channel(
-                                            hex,
-                                            tri_verts,
-                                            seam_byte_offset,
-                                            |s| match s {
-                                                1 => Some((
-                                                    PaintSemantic::Custom(
-                                                        "seam_enforcer".to_string(),
-                                                    ),
-                                                    PaintValue::Flag(true),
-                                                )),
-                                                2 => Some((
-                                                    PaintSemantic::Custom(
-                                                        "seam_blocker".to_string(),
-                                                    ),
-                                                    PaintValue::Flag(true),
-                                                )),
-                                                _ => None,
-                                            },
-                                        )?;
-                                        for stroke in strokes {
-                                            if matches!(
-                                                &stroke.semantic,
-                                                PaintSemantic::Custom(t) if t == "seam_enforcer"
-                                            ) {
-                                                mc.seam_strokes_enforcer.push(stroke);
-                                            } else {
-                                                mc.seam_strokes_blocker.push(stroke);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if let Some(hex) = &fuzzy_hex {
-                                if is_subdivided(hex) && fuzzy_state.is_some_and(|s| s != 0) {
-                                    let v1_idx = v1.unwrap_or(0) as usize;
-                                    let v2_idx = v2.unwrap_or(0) as usize;
-                                    let v3_idx = v3.unwrap_or(0) as usize;
-                                    if v1_idx < mc.vertices.len()
-                                        && v2_idx < mc.vertices.len()
-                                        && v3_idx < mc.vertices.len()
-                                    {
-                                        let tri_verts = [
-                                            mc.vertices[v1_idx],
-                                            mc.vertices[v2_idx],
-                                            mc.vertices[v3_idx],
-                                        ];
-                                        let strokes = decode_strokes_for_channel(
-                                            hex,
-                                            tri_verts,
-                                            fuzzy_byte_offset,
-                                            |s| {
-                                                if s == 0 {
-                                                    None
-                                                } else {
-                                                    Some((
-                                                        PaintSemantic::FuzzySkin,
-                                                        PaintValue::Flag(true),
-                                                    ))
-                                                }
-                                            },
-                                        )?;
-                                        mc.fuzzy_strokes.extend(strokes);
-                                    }
-                                }
-                            }
+                            color_state = decode_facet_paint(
+                                mc,
+                                &FacetPaintAttrs {
+                                    v1,
+                                    v2,
+                                    v3,
+                                    color_hex: color_hex.as_deref(),
+                                    color_byte_offset,
+                                    color_state,
+                                    support_hex: support_hex.as_deref(),
+                                    support_byte_offset,
+                                    support_state,
+                                    seam_hex: seam_hex.as_deref(),
+                                    seam_byte_offset,
+                                    seam_state,
+                                    fuzzy_hex: fuzzy_hex.as_deref(),
+                                    fuzzy_byte_offset,
+                                    fuzzy_state,
+                                },
+                            )?;
                             mc.indices.push(v1.ok_or_else(|| {
                                 ModelLoadError::ThreeMfParse("triangle missing v1".into())
                             })?);
@@ -2085,135 +2151,26 @@ fn parse_3mf_model_xml(
                                 }
                             }
 
-                            if let Some(hex) = &color_hex {
-                                if is_subdivided(hex) && color_state.is_some_and(|s| s != 0) {
-                                    let v1_idx = v1.unwrap_or(0) as usize;
-                                    let v2_idx = v2.unwrap_or(0) as usize;
-                                    let v3_idx = v3.unwrap_or(0) as usize;
-                                    let tri_verts = [
-                                        mc.vertices[v1_idx],
-                                        mc.vertices[v2_idx],
-                                        mc.vertices[v3_idx],
-                                    ];
-                                    let strokes = decode_strokes_for_channel(
-                                        hex,
-                                        tri_verts,
-                                        color_byte_offset,
-                                        |s| {
-                                            if s == 0 {
-                                                None
-                                            } else {
-                                                Some((
-                                                    PaintSemantic::Material,
-                                                    PaintValue::ToolIndex(s.saturating_sub(1)),
-                                                ))
-                                            }
-                                        },
-                                    )?;
-                                    mc.color_strokes.extend(strokes);
-                                }
-                            }
-                            if let Some(hex) = &support_hex {
-                                if is_subdivided(hex) && support_state.is_some_and(|s| s != 0) {
-                                    let v1_idx = v1.unwrap_or(0) as usize;
-                                    let v2_idx = v2.unwrap_or(0) as usize;
-                                    let v3_idx = v3.unwrap_or(0) as usize;
-                                    let tri_verts = [
-                                        mc.vertices[v1_idx],
-                                        mc.vertices[v2_idx],
-                                        mc.vertices[v3_idx],
-                                    ];
-                                    let strokes = decode_strokes_for_channel(
-                                        hex,
-                                        tri_verts,
-                                        support_byte_offset,
-                                        |s| match s {
-                                            1 => Some((
-                                                PaintSemantic::SupportEnforcer,
-                                                PaintValue::Flag(true),
-                                            )),
-                                            2 => Some((
-                                                PaintSemantic::SupportBlocker,
-                                                PaintValue::Flag(true),
-                                            )),
-                                            _ => None,
-                                        },
-                                    )?;
-                                    for stroke in strokes {
-                                        if stroke.semantic == PaintSemantic::SupportEnforcer {
-                                            mc.support_strokes_enforcer.push(stroke);
-                                        } else {
-                                            mc.support_strokes_blocker.push(stroke);
-                                        }
-                                    }
-                                }
-                            }
-                            if let Some(hex) = &seam_hex {
-                                if is_subdivided(hex) && seam_state.is_some_and(|s| s != 0) {
-                                    let v1_idx = v1.unwrap_or(0) as usize;
-                                    let v2_idx = v2.unwrap_or(0) as usize;
-                                    let v3_idx = v3.unwrap_or(0) as usize;
-                                    let tri_verts = [
-                                        mc.vertices[v1_idx],
-                                        mc.vertices[v2_idx],
-                                        mc.vertices[v3_idx],
-                                    ];
-                                    let strokes = decode_strokes_for_channel(
-                                        hex,
-                                        tri_verts,
-                                        seam_byte_offset,
-                                        |s| match s {
-                                            1 => Some((
-                                                PaintSemantic::Custom("seam_enforcer".to_string()),
-                                                PaintValue::Flag(true),
-                                            )),
-                                            2 => Some((
-                                                PaintSemantic::Custom("seam_blocker".to_string()),
-                                                PaintValue::Flag(true),
-                                            )),
-                                            _ => None,
-                                        },
-                                    )?;
-                                    for stroke in strokes {
-                                        if matches!(
-                                            &stroke.semantic,
-                                            PaintSemantic::Custom(t) if t == "seam_enforcer"
-                                        ) {
-                                            mc.seam_strokes_enforcer.push(stroke);
-                                        } else {
-                                            mc.seam_strokes_blocker.push(stroke);
-                                        }
-                                    }
-                                }
-                            }
-                            if let Some(hex) = &fuzzy_hex {
-                                if is_subdivided(hex) && fuzzy_state.is_some_and(|s| s != 0) {
-                                    let v1_idx = v1.unwrap_or(0) as usize;
-                                    let v2_idx = v2.unwrap_or(0) as usize;
-                                    let v3_idx = v3.unwrap_or(0) as usize;
-                                    let tri_verts = [
-                                        mc.vertices[v1_idx],
-                                        mc.vertices[v2_idx],
-                                        mc.vertices[v3_idx],
-                                    ];
-                                    let strokes = decode_strokes_for_channel(
-                                        hex,
-                                        tri_verts,
-                                        fuzzy_byte_offset,
-                                        |s| {
-                                            if s == 0 {
-                                                None
-                                            } else {
-                                                Some((
-                                                    PaintSemantic::FuzzySkin,
-                                                    PaintValue::Flag(true),
-                                                ))
-                                            }
-                                        },
-                                    )?;
-                                    mc.fuzzy_strokes.extend(strokes);
-                                }
-                            }
+                            color_state = decode_facet_paint(
+                                mc,
+                                &FacetPaintAttrs {
+                                    v1,
+                                    v2,
+                                    v3,
+                                    color_hex: color_hex.as_deref(),
+                                    color_byte_offset,
+                                    color_state,
+                                    support_hex: support_hex.as_deref(),
+                                    support_byte_offset,
+                                    support_state,
+                                    seam_hex: seam_hex.as_deref(),
+                                    seam_byte_offset,
+                                    seam_state,
+                                    fuzzy_hex: fuzzy_hex.as_deref(),
+                                    fuzzy_byte_offset,
+                                    fuzzy_state,
+                                },
+                            )?;
 
                             mc.indices.push(v1.ok_or_else(|| {
                                 ModelLoadError::ThreeMfParse("triangle missing v1".into())
@@ -2467,7 +2424,8 @@ impl MeshCollector {
 
         if self.seam_states.iter().any(|s| s == &Some(1)) {
             layers.push(PaintLayer {
-                semantic: PaintSemantic::Custom("seam_enforcer".into()),
+                semantic: PaintSemantic::custom("seam_enforcer")
+                    .expect("seam_enforcer is not a built-in paint semantic key"),
                 facet_values: self
                     .seam_states
                     .iter()
@@ -2485,7 +2443,8 @@ impl MeshCollector {
 
         if self.seam_states.iter().any(|s| s == &Some(2)) {
             layers.push(PaintLayer {
-                semantic: PaintSemantic::Custom("seam_blocker".into()),
+                semantic: PaintSemantic::custom("seam_blocker")
+                    .expect("seam_blocker is not a built-in paint semantic key"),
                 facet_values: self
                     .seam_states
                     .iter()
@@ -2501,7 +2460,7 @@ impl MeshCollector {
             });
         }
 
-        if self.color_states.iter().any(|s| s.is_some()) {
+        if self.color_states.iter().any(|s| s.is_some()) || !self.color_strokes.is_empty() {
             layers.push(PaintLayer {
                 semantic: PaintSemantic::Material,
                 facet_values: self
@@ -2769,6 +2728,152 @@ fn walk_triangle_selector_strokes(
 /// place two midpoint vertices at the same coordinate.
 fn is_degenerate_triangle(tri: &[Point3; 3]) -> bool {
     tri[0] == tri[1] || tri[1] == tri[2] || tri[0] == tri[2]
+}
+
+/// Per-triangle paint attributes collected during attribute parsing, handed to
+/// [`decode_facet_paint`]. Both 3MF parsers (`parse_3mf_model_xml` and
+/// `parse_sub_model_objects`) collect the same shape, so the subdivided-stroke
+/// decode lives in exactly one place and the two paths cannot drift apart
+/// again (packet 02 step 4).
+struct FacetPaintAttrs<'a> {
+    v1: Option<u32>,
+    v2: Option<u32>,
+    v3: Option<u32>,
+    color_hex: Option<&'a str>,
+    color_byte_offset: usize,
+    color_state: Option<u32>,
+    support_hex: Option<&'a str>,
+    support_byte_offset: usize,
+    support_state: Option<u32>,
+    seam_hex: Option<&'a str>,
+    seam_byte_offset: usize,
+    seam_state: Option<u32>,
+    fuzzy_hex: Option<&'a str>,
+    fuzzy_byte_offset: usize,
+    fuzzy_state: Option<u32>,
+}
+
+/// Decode one triangle's subdivided paint channels into strokes — the single
+/// definition both 3MF parsers call.
+///
+/// - The vertex triple must resolve and every index must be `< mc.vertices.len()`
+///   before any `mc.vertices[...]` read, so untrusted XML can never panic the
+///   loader with an index out of bounds; an out-of-range painted triangle
+///   keeps its per-facet dominant state and simply decodes no stroke.
+/// - Each channel decodes through [`decode_strokes_for_channel`] with the same
+///   per-channel `map_state` closures and the same stashing conditions as
+///   before (`is_subdivided(hex)` and a non-zero dominant state).
+/// - After a non-empty subdivided `paint_color` stroke set the coarse
+///   per-facet dominant is cleared — the per-leaf strokes are authoritative
+///   and tile the whole facet — and the cleared state is reported back so the
+///   caller pushes `None` into `color_states`.
+///
+/// Returns the (possibly cleared) `color_state` for the caller to push.
+fn decode_facet_paint(
+    mc: &mut MeshCollector,
+    attrs: &FacetPaintAttrs<'_>,
+) -> Result<Option<u32>, ModelLoadError> {
+    let (Some(v1), Some(v2), Some(v3)) = (attrs.v1, attrs.v2, attrs.v3) else {
+        return Ok(attrs.color_state);
+    };
+    let (v1_idx, v2_idx, v3_idx) = (v1 as usize, v2 as usize, v3 as usize);
+    if v1_idx >= mc.vertices.len() || v2_idx >= mc.vertices.len() || v3_idx >= mc.vertices.len() {
+        return Ok(attrs.color_state);
+    }
+    let tri_verts = [
+        mc.vertices[v1_idx],
+        mc.vertices[v2_idx],
+        mc.vertices[v3_idx],
+    ];
+
+    let mut color_state = attrs.color_state;
+    if let Some(hex) = attrs.color_hex {
+        if is_subdivided(hex) && color_state.is_some_and(|s| s != 0) {
+            let strokes =
+                decode_strokes_for_channel(hex, tri_verts, attrs.color_byte_offset, |s| {
+                    if s == 0 {
+                        None
+                    } else {
+                        Some((
+                            PaintSemantic::Material,
+                            PaintValue::ToolIndex(s.saturating_sub(1)),
+                        ))
+                    }
+                })?;
+            if !strokes.is_empty() {
+                mc.color_strokes.extend(strokes);
+                // Subdivided facet: the per-leaf strokes are the authoritative
+                // paint and tile the whole facet. Clear the coarse per-facet
+                // dominant so phase3 does not ALSO project a half-face line
+                // that conflicts with the strokes and creates a spurious
+                // colour boundary / wall along the facet's triangle diagonal.
+                color_state = None;
+            }
+        }
+    }
+    if let Some(hex) = attrs.support_hex {
+        if is_subdivided(hex) && attrs.support_state.is_some_and(|s| s != 0) {
+            let strokes = decode_strokes_for_channel(
+                hex,
+                tri_verts,
+                attrs.support_byte_offset,
+                |s| match s {
+                    1 => Some((PaintSemantic::SupportEnforcer, PaintValue::Flag(true))),
+                    2 => Some((PaintSemantic::SupportBlocker, PaintValue::Flag(true))),
+                    _ => None,
+                },
+            )?;
+            for stroke in strokes {
+                if stroke.semantic == PaintSemantic::SupportEnforcer {
+                    mc.support_strokes_enforcer.push(stroke);
+                } else {
+                    mc.support_strokes_blocker.push(stroke);
+                }
+            }
+        }
+    }
+    if let Some(hex) = attrs.seam_hex {
+        if is_subdivided(hex) && attrs.seam_state.is_some_and(|s| s != 0) {
+            let strokes =
+                decode_strokes_for_channel(hex, tri_verts, attrs.seam_byte_offset, |s| match s {
+                    1 => Some((
+                        PaintSemantic::custom("seam_enforcer")
+                            .expect("seam_enforcer is not a built-in paint semantic key"),
+                        PaintValue::Flag(true),
+                    )),
+                    2 => Some((
+                        PaintSemantic::custom("seam_blocker")
+                            .expect("seam_blocker is not a built-in paint semantic key"),
+                        PaintValue::Flag(true),
+                    )),
+                    _ => None,
+                })?;
+            for stroke in strokes {
+                if matches!(
+                    &stroke.semantic,
+                    PaintSemantic::Custom(t) if t == "seam_enforcer"
+                ) {
+                    mc.seam_strokes_enforcer.push(stroke);
+                } else {
+                    mc.seam_strokes_blocker.push(stroke);
+                }
+            }
+        }
+    }
+    if let Some(hex) = attrs.fuzzy_hex {
+        if is_subdivided(hex) && attrs.fuzzy_state.is_some_and(|s| s != 0) {
+            let strokes =
+                decode_strokes_for_channel(hex, tri_verts, attrs.fuzzy_byte_offset, |s| {
+                    if s == 0 {
+                        None
+                    } else {
+                        Some((PaintSemantic::FuzzySkin, PaintValue::Flag(true)))
+                    }
+                })?;
+            mc.fuzzy_strokes.extend(strokes);
+        }
+    }
+    Ok(color_state)
 }
 
 /// Decode a TriangleSelector hex-encoded paint channel into [`PaintStroke`] values.
@@ -3086,7 +3191,7 @@ pub fn validate_printable_height(
 #[must_use]
 pub fn object_world_z_extent(object: &ObjectMesh) -> Option<(f32, f32)> {
     let m = &object.transform.matrix;
-    let identity = m.iter().all(|v| *v == 0.0);
+    let identity = Transform3d::is_all_zero_matrix(m);
     let mut z_min = f32::INFINITY;
     let mut z_max = f32::NEG_INFINITY;
     for v in &object.mesh.vertices {
@@ -3118,7 +3223,7 @@ pub fn object_world_z_extent(object: &ObjectMesh) -> Option<(f32, f32)> {
 /// [`object_world_z_extent`].
 fn object_world_aabb(object: &ObjectMesh) -> Option<(Point3, Point3)> {
     let m = &object.transform.matrix;
-    let identity = m.iter().all(|v| *v == 0.0);
+    let identity = Transform3d::is_all_zero_matrix(m);
     let mut min = Point3 {
         x: f32::INFINITY,
         y: f32::INFINITY,
@@ -3238,14 +3343,84 @@ pub fn bed_extent_mm(bed_shape: &[f64]) -> Option<(f32, f32, f32, f32)> {
     Some((min_x as f32, max_x as f32, min_y as f32, max_y as f32))
 }
 
-/// How far a model's XY footprint spills past the plate, in millimetres.
+/// Why a `bed_shape` slice cannot describe a plate.
 ///
-/// Returns `None` when the model fits. Nothing in the pipeline knows the
+/// Classified by `bed_overflow_mm` before any overflow arithmetic, so a
+/// malformed plate is its own answer instead of reading as "fits" (packet 09,
+/// INV-06).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BedShapeDefect {
+    /// Fewer than six coordinates (fewer than three points).
+    TooFewPoints,
+    /// An odd coordinate count (a dangling half-point).
+    OddCoordinateCount,
+    /// A non-finite coordinate component.
+    NonFinite,
+    /// A zero-area polygon (`max_x <= min_x || max_y <= min_y`).
+    Degenerate,
+}
+
+/// The classified answer to "does this model fit this plate".
+///
+/// Returned by `bed_overflow_mm` instead of the pre-packet-09
+/// `Option<(f32, f32)>`, whose `None` conflated "the model fits" with "the
+/// plate could not be classified" (INV-06).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BedOverflow {
+    /// The model fits the plate.
+    Fits,
+    /// The model spills past the plate.
+    Exceeds {
+        /// Millimetres past the plate in X.
+        x_mm: f32,
+        /// Millimetres past the plate in Y.
+        y_mm: f32,
+    },
+    /// The plate polygon is malformed, so fit cannot be determined.
+    Undetermined {
+        /// Why the plate polygon cannot describe a plate.
+        reason: BedShapeDefect,
+    },
+}
+
+/// How far a model's XY footprint spills past the plate, classified.
+///
+/// Returns `BedOverflow::Undetermined` when the `bed_shape` slice cannot
+/// describe a plate — a malformed plate is never reported as `Fits`
+/// (packet 09, INV-06). Returns `BedOverflow::Fits` when the model fits
+/// (including a mesh with no finite world AABB, which cannot spill — the same
+/// reading the pre-classification `None` gave), and `BedOverflow::Exceeds`
+/// with the millimetre spill otherwise. Nothing in the pipeline knows the
 /// printer volume — `MeshIR::build_volume` is the *model* AABB, not the plate
-/// — so without this a too-large model slices silently and prints off the bed.
+/// — so without this a too-large model slices silently and prints off the
+/// bed. The AABB-overflow arithmetic itself is unchanged from the
+/// pre-classification `Option<(f32, f32)>` return.
 #[must_use]
-pub fn bed_overflow_mm(mesh: &MeshIR, bed_shape: &[f64]) -> Option<(f32, f32)> {
-    let (bed_min_x, bed_max_x, bed_min_y, bed_max_y) = bed_extent_mm(bed_shape)?;
+pub fn bed_overflow_mm(mesh: &MeshIR, bed_shape: &[f64]) -> BedOverflow {
+    // Classify the plate slice first, in the order packet 09 step 11
+    // prescribes, so each malformed input maps to exactly one defect.
+    if bed_shape.len() < 6 {
+        return BedOverflow::Undetermined {
+            reason: BedShapeDefect::TooFewPoints,
+        };
+    }
+    if !bed_shape.len().is_multiple_of(2) {
+        return BedOverflow::Undetermined {
+            reason: BedShapeDefect::OddCoordinateCount,
+        };
+    }
+    if bed_shape.iter().any(|component| !component.is_finite()) {
+        return BedOverflow::Undetermined {
+            reason: BedShapeDefect::NonFinite,
+        };
+    }
+    let Some((bed_min_x, bed_max_x, bed_min_y, bed_max_y)) = bed_extent_mm(bed_shape) else {
+        // Length, parity and finiteness are validated above, so the only
+        // remaining `bed_extent_mm` rejection is the degenerate polygon.
+        return BedOverflow::Undetermined {
+            reason: BedShapeDefect::Degenerate,
+        };
+    };
     let mut lo_x = f32::INFINITY;
     let mut hi_x = f32::NEG_INFINITY;
     let mut lo_y = f32::INFINITY;
@@ -3259,11 +3434,20 @@ pub fn bed_overflow_mm(mesh: &MeshIR, bed_shape: &[f64]) -> Option<(f32, f32)> {
         }
     }
     if !lo_x.is_finite() || !lo_y.is_finite() {
-        return None;
+        // No finite model geometry: there is nothing to spill, which reads as
+        // Fits exactly as the pre-classification `None` did.
+        return BedOverflow::Fits;
     }
     let over_x = (bed_min_x - lo_x).max(hi_x - bed_max_x).max(0.0);
     let over_y = (bed_min_y - lo_y).max(hi_y - bed_max_y).max(0.0);
-    (over_x > 0.0 || over_y > 0.0).then_some((over_x, over_y))
+    if over_x > 0.0 || over_y > 0.0 {
+        BedOverflow::Exceeds {
+            x_mm: over_x,
+            y_mm: over_y,
+        }
+    } else {
+        BedOverflow::Fits
+    }
 }
 
 /// Translation applied by [`place_bare_mesh_on_bed`], in millimetres.
@@ -3359,7 +3543,7 @@ pub fn place_bare_mesh_on_bed(mesh: &mut MeshIR, bed_center: (f32, f32)) -> Opti
     if placement.dx != 0.0 || placement.dy != 0.0 || placement.dz != 0.0 {
         for object in &mut mesh.objects {
             let m = &mut object.transform.matrix;
-            if m.iter().all(|v| *v == 0.0) {
+            if Transform3d::is_all_zero_matrix(m) {
                 // Zero matrix is the identity convention, and `assemble_object`
                 // bakes authored transforms into vertices, so shifting vertices
                 // keeps the "world transform lives in the vertices" invariant the
@@ -3429,6 +3613,15 @@ pub fn place_bare_mesh_on_bed(mesh: &mut MeshIR, bed_center: (f32, f32)) -> Opti
 /// Returns `false` for a file that is not a readable 3MF.
 #[must_use]
 pub fn is_project_3mf(path: &Path) -> bool {
+    is_project_3mf_with_limits(path, &ModelLoadLimits::default())
+}
+
+/// Crate-private seam taking explicit limits, so the member cap is testable
+/// at kilobyte scale. Over-cap is `false` plus a `warn`: the public function
+/// keeps returning `bool` because its callers use it as a heuristic, not as
+/// a validation result.
+#[must_use]
+pub(crate) fn is_project_3mf_with_limits(path: &Path, limits: &ModelLoadLimits) -> bool {
     let Ok(file) = std::fs::File::open(path) else {
         return false;
     };
@@ -3438,13 +3631,25 @@ pub fn is_project_3mf(path: &Path) -> bool {
     let Ok(model_path) = find_model_path(&archive) else {
         return false;
     };
-    let mut xml = Vec::new();
-    let Ok(mut model_file) = archive.by_name(&model_path) else {
-        return false;
+    // find_model_path verified the member's presence by name enumeration.
+    let xml = match read_zip_member_capped(
+        &mut archive,
+        &model_path,
+        limits.max_3mf_total_bytes,
+        limits,
+    ) {
+        Ok(xml) => xml,
+        Err(MemberReadError::TooLarge(m)) => {
+            log::warn!(
+                target: "slicer_model_io::loader",
+                "3MF model member {model_path} over the byte limit ({} bytes against {}); not classifying the file as a project",
+                m.byte_len,
+                m.limit
+            );
+            return false;
+        }
+        Err(MemberReadError::Unreadable(_)) => return false,
     };
-    if model_file.read_to_end(&mut xml).is_err() {
-        return false;
-    }
     model_metadata_marks_project(&xml)
 }
 
@@ -3532,9 +3737,7 @@ pub fn ensure_objects_on_bed(mesh: &mut MeshIR) -> Vec<(ObjectId, f32)> {
             continue;
         }
         let m = &mut object.transform.matrix;
-        let zero_identity = m.iter().all(|v| *v == 0.0);
-        let real_identity = *m == identity_transform().matrix;
-        if zero_identity || real_identity {
+        if Transform3d::is_identity_matrix(m) {
             // The loader bakes authored transforms into the vertices, so the
             // shift stays in the vertices too.
             for v in &mut object.mesh.vertices {
@@ -3656,6 +3859,98 @@ mod tests {
         assert_eq!(t.matrix[5], 1.0);
         assert_eq!(t.matrix[10], 1.0);
         assert_eq!(t.matrix[15], 1.0);
+    }
+
+    /// AC-4 differential leg (packet rust-audit-remediation_10 step 2) for the
+    /// private loader readers — `apply_transform_to_vertex`,
+    /// `object_world_aabb` and `compute_world_bounding_box_union` are private
+    /// `fn`s with no public path from an integration binary, so they are
+    /// driven here under `--lib`. Each must agree across the legacy
+    /// `[0.0; 16]` matrix and `Transform3d::IDENTITY`, and the shared result
+    /// must be non-degenerate so an error path cannot pass.
+    #[test]
+    fn world_aabb_and_union_treat_a_zero_transform_as_identity() {
+        let zero = [0.0f64; 16];
+        let identity = Transform3d::IDENTITY.matrix;
+
+        // apply_transform_to_vertex returns the input vertex for both.
+        let vertex = Point3 {
+            x: 1.5,
+            y: -2.5,
+            z: 7.0,
+        };
+        assert_eq!(apply_transform_to_vertex(&vertex, &zero), vertex);
+        assert_eq!(apply_transform_to_vertex(&vertex, &identity), vertex);
+
+        // One fixture built twice, zero matrix vs identity diagonal.
+        let make_object = |id: &str, matrix: [f64; 16], vertices: Vec<Point3>| ObjectMesh {
+            id: id.to_string(),
+            mesh: IndexedTriangleSet {
+                vertices,
+                indices: vec![],
+            },
+            transform: Transform3d { matrix },
+            ..Default::default()
+        };
+        let first_vertices = || {
+            vec![
+                Point3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 1.0,
+                },
+                Point3 {
+                    x: 10.0,
+                    y: 4.0,
+                    z: 9.0,
+                },
+            ]
+        };
+        let second_vertices = || {
+            vec![
+                Point3 {
+                    x: 20.0,
+                    y: -3.0,
+                    z: 2.0,
+                },
+                Point3 {
+                    x: 24.0,
+                    y: 5.0,
+                    z: 6.0,
+                },
+            ]
+        };
+
+        // object_world_aabb returns the same (min, max) pair for both.
+        let zero_aabb = object_world_aabb(&make_object("first", zero, first_vertices()));
+        let identity_aabb = object_world_aabb(&make_object("first", identity, first_vertices()));
+        assert_eq!(
+            zero_aabb, identity_aabb,
+            "zero matrix and identity diagonal must give the same world AABB"
+        );
+        let (lo, hi) =
+            identity_aabb.expect("non-degenerate fixture must yield a world AABB, not None");
+        assert_eq!((lo.x, lo.y, lo.z), (0.0, 0.0, 1.0));
+        assert_eq!((hi.x, hi.y, hi.z), (10.0, 4.0, 9.0));
+
+        // compute_world_bounding_box_union over a two-object world equals the
+        // union the identity transforms produce.
+        let union_zero = compute_world_bounding_box_union(&[
+            make_object("first", zero, first_vertices()),
+            make_object("second", zero, second_vertices()),
+        ]);
+        let union_identity = compute_world_bounding_box_union(&[
+            make_object("first", identity, first_vertices()),
+            make_object("second", identity, second_vertices()),
+        ]);
+        assert_eq!(
+            union_zero, union_identity,
+            "zero matrix and identity diagonal must give the same world AABB union"
+        );
+        let union =
+            union_identity.expect("non-degenerate two-object world must yield a union, not None");
+        assert_eq!((union.min.x, union.min.y, union.min.z), (0.0, -3.0, 1.0));
+        assert_eq!((union.max.x, union.max.y, union.max.z), (24.0, 5.0, 9.0));
     }
 
     #[test]
@@ -3800,6 +4095,439 @@ mod tests {
         assert_eq!(
             reassembled.world_z_extent, parent.world_z_extent,
             "recomputed extent must equal the reused parent extent for a single solid"
+        );
+    }
+
+    /// AC-8 (packet 07 step 6), second half: `load_obj` on a merged
+    /// (multi-model) fixture still produces the same indices after the
+    /// checked-offset refactor. The fixture is two `o` models whose faces
+    /// reference the file-global vertex ordinals; tobj re-bases each model's
+    /// indices and `load_obj` merges them with the accumulated vertex offset,
+    /// so the merged table is [0,1,2] then [3,4,5]. Pinned as literals so any
+    /// change to the merge arithmetic that alters representable output fails
+    /// here. Lives in the ungated `mod tests` so a plain `--lib` run executes
+    /// it (the property_tests module below is feature-gated out of plain runs).
+    #[test]
+    fn load_obj_merged_fixture_keeps_the_same_indices() {
+        use std::io::Write;
+        let mut f = tempfile::Builder::new().suffix(".obj").tempfile().unwrap();
+        write!(
+            f,
+            "o first\nv 0.0 0.0 0.0\nv 1.0 0.0 0.0\nv 0.0 1.0 0.0\nf 1 2 3\no second\nv 10.0 0.0 0.0\nv 11.0 0.0 0.0\nv 10.0 1.0 0.0\nf 4 5 6\n"
+        )
+        .unwrap();
+        f.flush().unwrap();
+
+        let its = load_obj(f.path()).expect("merged OBJ loads");
+        assert_eq!(its.vertices.len(), 6, "two models of three vertices each");
+        assert_eq!(
+            its.indices,
+            vec![0, 1, 2, 3, 4, 5],
+            "the second model's indices are offset by the first model's vertex count"
+        );
+        assert_eq!(
+            its.vertices[3],
+            Point3 {
+                x: 10.0,
+                y: 0.0,
+                z: 0.0
+            },
+            "the second model's vertices follow the first model's in the merged table"
+        );
+    }
+
+    /// AC-8 (packet 07 step 6), first half: the merge arithmetic is checked at
+    /// the u32 boundary — `None` on overflow instead of wrapping (release) or
+    /// panicking (debug) — testable at `u32::MAX` without a four-billion-vertex
+    /// fixture.
+    #[test]
+    fn checked_vertex_offset_is_checked_at_the_u32_boundary() {
+        assert_eq!(checked_vertex_offset(u32::MAX - 1, 5), None);
+        assert_eq!(checked_vertex_offset(u32::MAX - 5, 5), Some(u32::MAX));
+        assert_eq!(checked_vertex_offset(0, 0), Some(0));
+    }
+
+    /// AC-7 / AC-N3 (packet 07 step 7), loader seam: a 7-index set must reach
+    /// the caller as `ModelLoadError::Mesh(IndexCountNotTriangleMultiple {
+    /// len: 7 })` — the loader neither drops the trailing partial triple nor
+    /// filters the offending face. `load_model` itself can never produce this
+    /// error for OBJ input (tobj `GPU_LOAD_OPTIONS` triangulates), so this unit
+    /// test is the seam that pins it.
+    #[test]
+    fn checked_mesh_rejects_a_trailing_partial_triangle() {
+        let set = IndexedTriangleSet {
+            vertices: vec![
+                Point3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                Point3 {
+                    x: 1.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                Point3 {
+                    x: 0.0,
+                    y: 1.0,
+                    z: 0.0,
+                },
+            ],
+            indices: vec![0, 1, 2, 0, 1, 2, 0],
+        };
+        let err = checked_mesh(set).expect_err("7 indices must not pass the loader gate");
+        assert!(
+            matches!(
+                err,
+                ModelLoadError::Mesh(MeshValidationError::IndexCountNotTriangleMultiple { len: 7 })
+            ),
+            "expected Mesh(IndexCountNotTriangleMultiple {{ len: 7 }}), got {err:?}"
+        );
+    }
+
+    /// Packet 02 AC-N3 regression guard, re-pinned at the parse seam after
+    /// packet 07 step 7 made `load_model` reject out-of-range index tables at
+    /// `checked_mesh`: the shared paint-stroke decoder must still skip the
+    /// stroke decode for a facet whose vertex ordinal is outside the table (no
+    /// unchecked `mc.vertices[7]` panic) while the facet keeps the per-facet
+    /// value its attribute parsing produced. That behaviour is only observable
+    /// before the validator gate, so it is pinned here on
+    /// `parse_3mf_model_xml` directly; the load-level rejection of the same
+    /// fixture is pinned by
+    /// `load_3mf_painted_triangle_out_of_range_vertex_does_not_panic` in
+    /// `tests/model_loader_tdd.rs`.
+    #[test]
+    fn parse_3mf_painted_out_of_range_triangle_keeps_facet_value() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="1" type="model">
+      <mesh>
+        <vertices>
+          <vertex x="0" y="0" z="0" />
+          <vertex x="1" y="0" z="0" />
+          <vertex x="1" y="1" z="0" />
+          <vertex x="0" y="1" z="0" />
+        </vertices>
+        <triangles>
+          <triangle v1="7" v2="1" v3="2" paint_supports="441" />
+        </triangles>
+      </mesh>
+    </object>
+  </resources>
+  <build>
+    <item objectid="1" />
+  </build>
+</model>"#;
+        let sidecar = ParsedSidecar {
+            objects: HashMap::new(),
+            plate_metadata: std::collections::BTreeMap::new(),
+        };
+        let parts = parse_3mf_model_xml(xml.as_bytes(), &sidecar, &HashMap::new())
+            .expect("parsing an out-of-range painted triangle must not panic");
+        let (_, paint, _, _) = &parts[0];
+        let paint = paint.as_ref().expect("paint data must be present");
+        let layer = paint
+            .layers
+            .iter()
+            .find(|l| l.semantic == PaintSemantic::SupportEnforcer)
+            .expect("SupportEnforcer layer must be present");
+        assert_eq!(
+            layer.facet_values[0],
+            Some(PaintValue::Flag(true)),
+            "the out-of-range facet keeps its per-facet support value"
+        );
+        assert!(
+            layer.strokes.is_empty(),
+            "an out-of-range triangle decodes no stroke, got {:?}",
+            layer.strokes
+        );
+    }
+
+    // -------------------------------------------------------------------
+    // AC-N8 (packet 07 step 8): the sidecar, project-settings and
+    // project-classification caps at kilobyte scale, through the
+    // crate-private `*_with_limits` seams. Each arm builds its own
+    // 2048-byte member, checks the over-cap contract at a 1024-byte cap,
+    // and checks that a 4096-byte cap returns what the default limits
+    // return for the same archive.
+    // -------------------------------------------------------------------
+
+    use crate::limits::ModelLoadLimits;
+
+    /// Minimal valid model XML, single-line `concat!` pieces so the byte
+    /// length is independent of the source file's line endings.
+    const MINIMAL_MODEL_XML: &str = concat!(
+        r#"<?xml version="1.0"?>"#,
+        r#"<model unit="millimeter">"#,
+        r#"<resources>"#,
+        r#"<object id="1" type="model">"#,
+        r#"<mesh>"#,
+        r#"<vertices>"#,
+        r#"<vertex x="0" y="0" z="0"/>"#,
+        r#"<vertex x="1" y="0" z="0"/>"#,
+        r#"<vertex x="0" y="1" z="0"/>"#,
+        r#"</vertices>"#,
+        r#"<triangles>"#,
+        r#"<triangle v1="0" v2="1" v3="2"/>"#,
+        r#"</triangles>"#,
+        r#"</mesh>"#,
+        r#"</object>"#,
+        r#"</resources>"#,
+        r#"<build>"#,
+        r#"<item objectid="1"/>"#,
+        r#"</build>"#,
+        r#"</model>"#,
+    );
+
+    /// Model XML carrying project-marking metadata before `<resources>`
+    /// (`model_metadata_marks_project` stops at the first `<resources>`).
+    const PROJECT_MODEL_XML: &str = concat!(
+        r#"<?xml version="1.0"?>"#,
+        r#"<model unit="millimeter">"#,
+        r#"<metadata name="Application">BambuStudio-1.0.0</metadata>"#,
+        r#"<resources>"#,
+        r#"<object id="1" type="model">"#,
+        r#"<mesh>"#,
+        r#"<vertices>"#,
+        r#"<vertex x="0" y="0" z="0"/>"#,
+        r#"<vertex x="1" y="0" z="0"/>"#,
+        r#"<vertex x="0" y="1" z="0"/>"#,
+        r#"</vertices>"#,
+        r#"<triangles>"#,
+        r#"<triangle v1="0" v2="1" v3="2"/>"#,
+        r#"</triangles>"#,
+        r#"</mesh>"#,
+        r#"</object>"#,
+        r#"</resources>"#,
+        r#"<build>"#,
+        r#"<item objectid="1"/>"#,
+        r#"</build>"#,
+        r#"</model>"#,
+    );
+
+    /// Sidecar XML parsing to a non-empty [`ParsedSidecar`]: one object with
+    /// object-scoped metadata and one build-plate metadata entry.
+    const SIDECAR_XML: &str = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>"#,
+        r#"<config>"#,
+        r#"<object id="1">"#,
+        r#"<metadata key="extruder" value="1"/>"#,
+        r#"</object>"#,
+        r#"<plate>"#,
+        r#"<metadata key="filament_map_mode" value="1"/>"#,
+        r#"</plate>"#,
+        r#"</config>"#,
+    );
+
+    /// Pad `xml` with a trailing XML comment to exactly `target` bytes. The
+    /// parsers' event loops ignore comment events, so the padded document
+    /// parses exactly like the unpadded one.
+    fn pad_xml_to_size(xml: &str, target: usize) -> Vec<u8> {
+        assert!(
+            xml.len() + 7 <= target,
+            "target {target} too small to pad a {}-byte document",
+            xml.len()
+        );
+        let mut padded = String::with_capacity(target);
+        padded.push_str(xml);
+        padded.push_str("<!--");
+        padded.push_str(&" ".repeat(target - xml.len() - 7));
+        padded.push_str("-->");
+        assert_eq!(padded.len(), target);
+        padded.into_bytes()
+    }
+
+    /// Build an in-memory 3MF archive carrying `members` and return its bytes.
+    fn build_3mf_bytes(members: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        use std::io::Cursor;
+        use std::io::Write;
+        let mut buf = Vec::new();
+        {
+            let cursor = Cursor::new(&mut buf);
+            let mut writer = zip::ZipWriter::new(cursor);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            for (name, bytes) in members {
+                writer.start_file(name, options).unwrap();
+                writer.write_all(bytes).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        buf
+    }
+
+    /// Write `bytes` to a temp `.3mf` file (the path-taking seams need one).
+    fn temp_3mf_file(bytes: &[u8]) -> tempfile::NamedTempFile {
+        use std::io::Write;
+        let mut f = tempfile::Builder::new().suffix(".3mf").tempfile().unwrap();
+        f.write_all(bytes).unwrap();
+        f.flush().unwrap();
+        f
+    }
+
+    /// Limits with the given member cap and a 1 MiB total cap, so only the
+    /// member cap can fire in these kilobyte-scale fixtures.
+    fn kilobyte_limits(member_cap: usize) -> ModelLoadLimits {
+        ModelLoadLimits {
+            max_3mf_member_bytes: member_cap,
+            max_3mf_total_bytes: 1024 * 1024,
+        }
+    }
+
+    /// AC-N8 arm 1: the sidecar cap. A 2048-byte
+    /// `Metadata/model_settings.config` member yields the empty
+    /// [`ParsedSidecar`] default at a 1024-byte cap, and the same non-empty
+    /// parse at 4096 and at the default limits. The plate-metadata seam
+    /// threads the same limits.
+    #[test]
+    fn sidecar_member_cap_is_enforced_at_kilobyte_scale() {
+        let bytes = build_3mf_bytes(&[
+            ("3D/3dmodel.model", MINIMAL_MODEL_XML.as_bytes().to_vec()),
+            (
+                "Metadata/model_settings.config",
+                pad_xml_to_size(SIDECAR_XML, 2048),
+            ),
+        ]);
+
+        let tight = kilobyte_limits(1024);
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone())).unwrap();
+        let (capped, capped_bytes) = crate::sidecar::parse_3mf_sidecar_with_limits(
+            &mut archive,
+            &tight,
+            tight.max_3mf_total_bytes,
+        );
+        assert_eq!(
+            capped_bytes, 0,
+            "an over-cap sidecar reads no bytes into the budget"
+        );
+        assert!(
+            capped.objects.is_empty() && capped.plate_metadata.is_empty(),
+            "an over-cap sidecar yields the empty default"
+        );
+
+        let loose = kilobyte_limits(4096);
+        let mut archive_loose = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone())).unwrap();
+        let (at_loose, loose_bytes) = crate::sidecar::parse_3mf_sidecar_with_limits(
+            &mut archive_loose,
+            &loose,
+            loose.max_3mf_total_bytes,
+        );
+        assert_eq!(
+            loose_bytes, 2048,
+            "a successful sidecar read reports its decompressed byte count"
+        );
+        let mut archive_default =
+            zip::ZipArchive::new(std::io::Cursor::new(bytes.clone())).unwrap();
+        let at_default = crate::sidecar::parse_3mf_sidecar(&mut archive_default);
+
+        assert!(
+            at_default.objects.contains_key(&1),
+            "the fixture must parse to a non-empty sidecar at the default limits"
+        );
+        assert_eq!(
+            at_default.objects[&1]
+                .object_metadata
+                .get("extruder")
+                .map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            at_default
+                .plate_metadata
+                .get("filament_map_mode")
+                .map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            at_loose.objects.len(),
+            at_default.objects.len(),
+            "the 4096 cap returns what the default limits return"
+        );
+        assert_eq!(
+            at_loose.objects.get(&1).map(|o| &o.object_metadata),
+            at_default.objects.get(&1).map(|o| &o.object_metadata)
+        );
+        assert_eq!(at_loose.plate_metadata, at_default.plate_metadata);
+
+        // The plate-metadata seam threads the same limits: over-cap yields
+        // the empty plate map, at 4096 it returns the default result.
+        let f = temp_3mf_file(&bytes);
+        assert_eq!(
+            read_3mf_plate_metadata_with_limits(f.path(), &tight),
+            Some(std::collections::BTreeMap::new()),
+            "an over-cap sidecar yields the empty plate metadata"
+        );
+        assert_eq!(
+            read_3mf_plate_metadata_with_limits(f.path(), &loose),
+            read_3mf_plate_metadata(f.path()),
+            "the 4096 cap returns what the default limits return"
+        );
+    }
+
+    /// AC-N8 arm 2: the project-settings cap. A 2048-byte
+    /// `Metadata/project_settings.config` member yields `None` at a 1024-byte
+    /// cap, and the same non-empty map at 4096 and at the default limits.
+    #[test]
+    fn project_settings_member_cap_is_enforced_at_kilobyte_scale() {
+        let base = r##"{"filament_colour": ["#FF9B00", "#02BF06"]}"##;
+        let mut json = String::from(base);
+        json.push_str(&" ".repeat(2048 - base.len()));
+        assert_eq!(json.len(), 2048);
+
+        let bytes = build_3mf_bytes(&[
+            ("3D/3dmodel.model", MINIMAL_MODEL_XML.as_bytes().to_vec()),
+            ("Metadata/project_settings.config", json.into_bytes()),
+        ]);
+        let f = temp_3mf_file(&bytes);
+        let tight = kilobyte_limits(1024);
+        let loose = kilobyte_limits(4096);
+
+        assert!(
+            read_3mf_project_settings_with_limits(f.path(), &tight).is_none(),
+            "an over-cap project_settings member yields None"
+        );
+
+        let at_loose = read_3mf_project_settings_with_limits(f.path(), &loose);
+        let at_default = read_3mf_project_settings(f.path());
+        assert_eq!(
+            at_loose, at_default,
+            "the 4096 cap returns what the default limits return"
+        );
+        let map = at_default.expect("default limits read the 2048-byte member");
+        assert_eq!(
+            map.get("filament_colour"),
+            Some(&ConfigValue::List(vec![
+                ConfigValue::String("#FF9B00".to_string()),
+                ConfigValue::String("#02BF06".to_string()),
+            ]))
+        );
+    }
+
+    /// AC-N8 arm 3: the project-classification cap. A 2048-byte model member
+    /// carrying project-marking metadata yields `false` at a 1024-byte cap,
+    /// and `true` at 4096 and at the default limits.
+    #[test]
+    fn project_classification_member_cap_is_enforced_at_kilobyte_scale() {
+        let bytes =
+            build_3mf_bytes(&[("3D/3dmodel.model", pad_xml_to_size(PROJECT_MODEL_XML, 2048))]);
+        let f = temp_3mf_file(&bytes);
+        let tight = kilobyte_limits(1024);
+        let loose = kilobyte_limits(4096);
+
+        assert!(
+            !is_project_3mf_with_limits(f.path(), &tight),
+            "an over-cap model member is not classified as a project"
+        );
+        let at_loose = is_project_3mf_with_limits(f.path(), &loose);
+        let at_default = is_project_3mf(f.path());
+        assert!(
+            at_default,
+            "default limits classify the fixture as a project"
+        );
+        assert_eq!(
+            at_loose, at_default,
+            "the 4096 cap returns what the default limits return"
         );
     }
 }

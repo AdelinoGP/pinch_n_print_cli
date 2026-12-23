@@ -70,5 +70,6 @@ mod raft_object_bottom_tdd;
 mod region_preparation_sharing_tdd;
 mod resolved_config_view_tdd;
 mod slice_region_view_overhang_areas_non_empty_tdd;
+mod support_builder_capacity_error_tdd;
 mod wit_drift_detection_tdd;
 mod wit_single_source_tdd;

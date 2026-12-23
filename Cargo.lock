@@ -4163,6 +4163,7 @@ dependencies = [
  "log",
  "proptest",
  "quick-xml 0.39.2",
+ "serde",
  "serde_json",
  "slicer-ir",
  "slicer-scad",
@@ -4763,6 +4764,7 @@ name = "traditional-support-planner"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "slicer-core",
  "slicer-ir",
  "slicer-schema",
  "slicer-sdk",

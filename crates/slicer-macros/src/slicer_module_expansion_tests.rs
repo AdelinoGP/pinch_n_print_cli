@@ -3,7 +3,7 @@
 //! `StageGlueKind` to builder match). Expectations come from
 //! `slicer_schema::STAGES`.
 
-use super::{expand_slicer_module, STAGES};
+use super::{expand_slicer_module, native_layer_entry_body, native_prepass_entry_body, STAGES};
 use proc_macro2::{TokenStream as TokenStream2, TokenTree};
 use quote::{format_ident, quote, ToTokens};
 use slicer_schema::StageSpec;
@@ -189,6 +189,85 @@ fn a_trait_impl_without_a_stage_method_gets_no_glue() {
         assert!(emitted.worlds.is_empty(), "{trait_name}");
         assert!(emitted.guests.is_empty(), "{trait_name}");
     }
+}
+
+// ── Native-entry arm roster ─────────────────────────────────────────────
+
+#[test]
+fn native_entry_arms_cover_every_guest_exportable_layer_and_prepass_stage() {
+    let self_ty: syn::Type = syn::parse_quote!(Probe);
+    let mut layer_count = 0usize;
+    let mut prepass_count = 0usize;
+
+    for stage in STAGES.iter().filter(|stage| !stage.wit_export.is_empty()) {
+        let body = if stage.tier_id == slicer_schema::TIER_LAYER {
+            layer_count += 1;
+            native_layer_entry_body(&self_ty, stage.method)
+        } else if stage.tier_id == slicer_schema::TIER_PREPASS {
+            prepass_count += 1;
+            native_prepass_entry_body(&self_ty, stage.method)
+        } else {
+            continue;
+        };
+        assert!(
+            body.is_some(),
+            "{}: method `{}` has no native-entry arm",
+            stage.stage_id,
+            stage.method
+        );
+    }
+
+    assert_eq!(layer_count, 8, "Layer native-arm roster changed");
+    assert_eq!(prepass_count, 6, "PrePass native-arm roster changed");
+    assert!(native_layer_entry_body(&self_ty, "run_no_such_method").is_none());
+
+    let host_only: Vec<_> = STAGES
+        .iter()
+        .filter(|stage| stage.wit_export.is_empty() && stage.tier_id == slicer_schema::TIER_PREPASS)
+        .collect();
+    assert_eq!(host_only.len(), 1, "host-only PrePass roster changed");
+    assert_eq!(host_only[0].stage_id, "PrePass::PaintSegmentation");
+    assert!(native_prepass_entry_body(&self_ty, host_only[0].method).is_none());
+}
+
+#[test]
+fn host_only_native_stage_emits_a_sibling_compile_error() {
+    let stage = STAGES
+        .iter()
+        .find(|stage| stage.stage_id == "PrePass::PaintSegmentation")
+        .expect("host-only PaintSegmentation stage");
+    let output = expand_slicer_module(
+        TokenStream2::new(),
+        module_impl(Some(stage.trait_name), &[stage.method]),
+    );
+    let rendered = output.to_string();
+    assert!(!rendered.contains("unreachable"), "{rendered}");
+    assert!(!rendered.contains("__slicer_native_entry"), "{rendered}");
+
+    // Parsing the expansion as a file and finding the macro at file scope
+    // proves the error is a sibling item, not inside the native-entry cfg.
+    let file = syn::parse2::<syn::File>(output)
+        .unwrap_or_else(|error| panic!("unparsable expansion: {error}: {rendered}"));
+    let messages: Vec<String> = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Macro(item)
+                if item.mac.path.segments.last().expect("macro path").ident == "compile_error" =>
+            {
+                Some(
+                    item.mac
+                        .parse_body::<syn::LitStr>()
+                        .expect("compile_error! literal")
+                        .value(),
+                )
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(messages.len(), 1, "{rendered}");
+    assert!(messages[0].contains(stage.stage_id), "{}", messages[0]);
+    assert!(messages[0].contains(stage.method), "{}", messages[0]);
 }
 
 // ── Rejections ──────────────────────────────────────────────────────────

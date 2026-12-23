@@ -1,12 +1,13 @@
-//! Opt-in property tests for the wipe-tower purge/prime path generator.
+//! Opt-in property tests for the wipe-tower purge path generator.
 //!
-//! Charter: `docs/spec_packets/proptest-openrscad_16_pbt-io-gcode/packet.spec.md`
-//! § H-WIPE-TOWER and `## Deviations` item 2; registry record `H-WIPE-TOWER`
-//! in `test-properties.toml`.
+//! Charter: `docs/testing/properties.md#h-wipe-tower` (authoritative) and the
+//! registry record `H-WIPE-TOWER` in `test-properties.toml` (routine 64 /
+//! extended 256 cases; `generator_version` is bumped by the packet that
+//! changes the model).
 //!
 //! * `H-WIPE-TOWER` — the real private
 //!   `WipeTower::generate_purge_paths` against an independent
-//!   travel/scan/prime model over the tower rectangle, plus a convex bed
+//!   travel/scan-row model over the tower rectangle, plus a convex bed
 //!   polygon used as an independent scene witness.
 //!
 //! Registered from `src/lib.rs` with the required stacked, separate gates:
@@ -30,62 +31,89 @@
 //! ```text
 //! cross_section = line_width * layer_height * tower_width        (f32 storage)
 //! if cross_section <= 0                       -> no pairs at all
-//! purge_depth   = purge_volume / cross_section
-//! y_min, y_max   = tower_y, tower_y + purge_depth
+//! row_count     = purge_volume / cross_section  (dimensionless quotient)
+//! rows          = trunc(row_count) + 1          (canonical int(...) + 1)
+//! depth         = rows * line_width
+//! y_min, y_max   = tower_y, tower_y + depth
 //! x_min, x_max   = tower_x, tower_x + tower_width
 //!
 //! travel pair : (tower_x, tower_y) twice, flow 0.0 both, width line_width
 //! scan rows   : y = tower_y + line_width/2 + k*line_width while y < y_max,
 //!               alternating x_min -> x_max / x_max -> x_min, flow 1.0 both
-//! prime pair  : (tower_x, tower_y) flow 0.0 ->
-//!               (tower_x + min(purge_volume / (line_width * layer_height),
-//!                             tower_width), tower_y) flow 1.0
 //! ```
 //!
-//! The f32 evaluation order of `cross_section` and of the prime denominator is
-//! mirrored explicitly: the model computes each product in `f64` and narrows
-//! once, which is the same result as the f32 operation because `f64` carries
-//! `53 >= 2*24+2` bits (double rounding is innocuous for one round-trip of
-//! `+`, `-`, `*`, `/`). That is float-storage semantics, not a copy of the
-//! generator's algorithm: the row positions, the row count, the prime cap and
-//! every key/role/flow/width expectation come from the formula above.
+//! The burst is the travel pair plus exactly `rows` scan pairs; there is no
+//! second extrusion source (packet 04 removed the prime entity). The f32
+//! evaluation order of every operation is mirrored explicitly: the model
+//! computes each `+`, `*` and `/` in `f64` and narrows once, which is the same
+//! result as the f32 operation because `f64` carries `53 >= 2*24+2` bits
+//! (double rounding is innocuous for one round-trip). That is float-storage
+//! semantics, not a copy of the generator's algorithm: the row positions, the
+//! row count and every key/role/flow/width expectation come from the formula
+//! above.
 //!
-//! ## Scan-row count: exact class versus classified class
+//! ## Scan-row count: walk versus closed form
 //!
 //! The row count has two independent derivations that must agree:
 //!
 //! 1. a bounded loop that starts at `tower_y + line_width/2` and steps
-//!    `y += line_width` (the model's own arithmetic on the f32 grid), and
-//! 2. the closed form `ceil((y_max - (tower_y + line_width/2)) / line_width)`,
-//!    computed in `f64` from the f32 endpoints.
+//!    `y += line_width` while `y < y_max` (the model's own arithmetic on the
+//!    f32 grid, mirroring the generator operation for operation), and
+//! 2. the closed form `rows = trunc(purge_volume / cross_section) + 1`.
 //!
-//! Before the loop the model computes
-//! `n_upper = ceil(purge_depth / line_width) + 1` in checked `f64` arithmetic
-//! and requires `n_upper <= max_scan_lines`, `line_width > 0`, and finite
-//! `purge_depth`/`y_min`/`y_max`; inside the loop every `y += line_width` must
-//! be finite and strictly increasing and the loop may not exceed `n_upper`.
-//! Any failure is a domain/exhaustion diagnostic — the model never enters an
-//! unbounded loop.
+//! Before the loop the model computes `n_upper = trunc(row_count) + 2` in
+//! checked `f64` arithmetic and requires `n_upper <= max_scan_lines`,
+//! `line_width > 0`, and a finite nonnegative `row_count`; inside the loop
+//! every `y += line_width` must be finite and strictly increasing and the loop
+//! may not exceed `n_upper`. Any failure is a domain/exhaustion diagnostic —
+//! the model never enters an unbounded loop.
+//!
+//! On the generated domain the two derivations always agree exactly: with
+//! `depth = rows * line_width` the last row sits `line_width / 2` below
+//! `y_max` and the next step would sit `line_width / 2` above it — a margin of
+//! at least `1/16 mm` that dwarfs the f32 ulp at these magnitudes (<= ~200 mm)
+//! — so no input can make the walk drop or gain a row. The pre-fix strict-`<`
+//! boundary class (a last row landing exactly on `y_max`) is therefore
+//! retired: no regression input exists to name it (ADR-0064 retire-if-
+//! unjustified; the retirement is recorded in the charter's Domain section).
+//! The count check requires the observed count to equal the closed form
+//! exactly; a ±1 tolerance would also accept the pre-fix depth.
 //!
 //! The generator's volume is constructed from the profile bounds so that the
-//! scan budget can never be exceeded: `purge_depth = units * line_width/2`
+//! scan budget can never be exceeded: `row_count = units * line_width/2`
 //! where `units` is capped by both `max_purge_volume_mm3` and
-//! `2*(max_scan_lines-1) - 2`.
+//! `2*(max_scan_lines-2)/line_width - 1` (one unit of margin absorbs the
+//! arbitrary fractional mode, whose fraction can be exactly 1, plus f32
+//! rounding slop).
 //!
-//! **Exact class.** When the chosen f32 inputs make every addition exact —
-//! `line_width` a power of two in `[1/8, 2]`, `tower_x`/`tower_y` on the
-//! 1/16 mm grid, and `purge_depth` an exact multiple of `line_width/2` (so
-//! `tower_y + purge_depth` is exact) — the property requires *exactly*
-//! `ceil((y_max - (tower_y + line_width/2)) / line_width)` rows (zero when that
-//! difference is not positive). On this domain every `y += line_width` step is
-//! exact, so the closed form is the true count, including the near-boundary
-//! witness where `y_last == y_max` and the strict `<` drops the last row.
+//! **Integer-quotient class (the redefined `RowEdge::Boundary`).** When
+//! `row_count` is exactly an integer, `rows = row_count + 1` — one row more
+//! than `ceil` — and the emitted volume `rows * cross_section` lands exactly
+//! on the volume clause's closed upper bound `purge_volume + cross_section`.
+//! That class is the labelled evidence that the bound is `<=` and not `<`;
+//! the deterministic ladder in `wipe_tower_controls` pins it.
 //!
-//! **Classified class.** When `purge_depth` is not an exact multiple of
-//! `line_width/2` (or the cross-section product itself rounded), the property
-//! requires the observed count to be within one of the rational `ceil` and
-//! counts the case in the classified population. A ±1 observation is never
-//! presented as an exact count.
+//! # Emitted-volume clause (packet 04, AC-5)
+//!
+//! For `cross_section > 0` the checker sums every segment's
+//! `len * mean(width) * layer_height * flow_factor` (each product in f32,
+//! accumulated in f64) and requires the closed window
+//!
+//! ```text
+//! purge_volume - tol <= emitted <= purge_volume + cross_section + tol,  tol = 1e-3 mm^3
+//! ```
+//!
+//! — the volume that `rows = floor(purge_volume / cross_section) + 1` rows
+//! carry. The upper end is reached exactly by an exact-integer quotient
+//! (`8.0 / 0.5 = 16.0` -> 17 rows -> `emitted = 8.5 = 8.0 + 0.5`) and by every
+//! zero-volume witness (`purge_volume = 0` -> `rows = 1` -> `emitted =
+//! cross_section = 0 + cross_section`), so a strict `<` on the upper end
+//! rejects correct output; the window is closed at both ends on purpose. The
+//! lower end is approached but never reached (`floor(q) + 1` rows always
+//! exceed `q` rows); it carries `tol` only because the oracle sums up to
+//! `max_scan_lines` f32 products. The clause is skipped only when
+//! `cross_section <= 0` (the zero-dimension scale modes emit nothing at all);
+//! `ScaleMode::ZeroVolume` keeps a positive cross-section and is NOT skipped.
 //!
 //! # Containment envelope
 //!
@@ -94,8 +122,8 @@
 //! `a + b` satisfies `|fl(a+b) - (a+b)| <= 2^-24 * |fl(a+b)| <= 2^-23 * M`.
 //! With `M = max_abs_mm + max(max_scan_lines * max_line_width_mm,
 //! tower-width cap)` the envelope is `M * 2^-23` (≈ 2.3e-5 mm on the measured
-//! profile), which covers the single rounding of `tower_x + tower_width`,
-//! `tower_y + purge_depth` and `tower_x + prime_length`. Only centre points are
+//! profile), which covers the single rounding of `tower_x + tower_width` and
+//! `tower_y + depth`. Only centre points are
 //! asserted, so no half-stroke term is added.
 //!
 //! # Bed containment is a scene witness, not a production check (deviation 2)
@@ -121,8 +149,10 @@
 //!
 //! `line_width = 0`, `tower_width = 0` and `layer_height = 0` make
 //! `cross_section <= 0`, which must return an empty vector. `purge_volume = 0`
-//! with a positive cross-section gives `purge_depth = 0`: no scan rows, one
-//! zero-length travel pair and one zero-length prime pair. Those modes assert
+//! with a positive cross-section gives `row_count = 0`, so `rows = 1`: one
+//! zero-flow travel pair and exactly one full-width floor row at
+//! `y = tower_y + line_width/2`, whose emitted volume is `cross_section` —
+//! exactly the closed upper bound `0 + cross_section`. Those modes assert
 //! exact counts and closure only — no positive-length and no extra enclosure
 //! claim.
 //!
@@ -159,8 +189,10 @@
 //! model on a deterministic witness, then rejects exactly one mutated
 //! expectation. The property requires non-vacuous positive populations (counters
 //! asserted after the run), so a generator regression that stopped producing a
-//! scan row, an exact-class case, a classified case, a zero mode or either bed
-//! shape fails instead of passing silently. There is no hand-maintained roster
+//! scan row, a one-row floor witness, a deep row stack, a zero mode or either
+//! bed shape fails instead of passing silently. The integer-quotient class is
+//! pinned deterministically by the `wipe_tower_controls` ladder rather than by
+//! a random-population assert. There is no hand-maintained roster
 //! and no source grep. The bed-independence observation is a determinism pin
 //! (two constructions of the same generator with different `bed_shape` values
 //! must produce identical output) and is marked as such. The shrink probe walks
@@ -203,8 +235,8 @@ const TOWER_WIDTH_CAP_MM: f32 = 16.0;
 const LAYER_HEIGHT_UNITS_MAX: u32 = 8;
 /// The module's documented default layer height (`DEFAULT_LAYER_HEIGHT` in
 /// `src/lib.rs`). 0.2 mm is **not** a 1/16 multiple (0.2 × 16 = 3.2), so it is a
-/// control-only witness that exercises the classified row-count branch; the
-/// generated domain stays on the exact 1/16 mm grid.
+/// control-only witness that exercises the inexact-cross-section storage path;
+/// the generated domain stays on the exact 1/16 mm grid.
 const PRODUCTION_DEFAULT_LAYER_HEIGHT_MM: f32 = 0.2;
 /// Bed padding choices, in 1/16 mm units: 1/16, 1/4 and 4 mm. Every choice is
 /// far above the derived containment envelope (≈ 2.3e-5 mm).
@@ -315,12 +347,12 @@ const SCALE_MODES: [ScaleMode; 9] = [
 
 /// How `purge_volume` is constructed inside the positive mode. Selected with
 /// `prop::sample::select(...).no_shrink()` so shrinking cannot move a witness
-/// between the exact-class and classified-class populations.
+/// between volume-construction populations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VolumeMode {
-    /// `purge_depth` is an exact multiple of `line_width/2` (exact class).
+    /// `row_count = units * line_width/2` on the half-line grid.
     Grid,
-    /// Off-grid quotient (classified class).
+    /// Off-grid quotient (fractional `units`).
     Arbitrary,
     /// Push `purge_volume` to `max_purge_volume_mm3` exactly.
     Ceiling,
@@ -329,16 +361,19 @@ enum VolumeMode {
 const VOLUME_MODES: [VolumeMode; 3] =
     [VolumeMode::Grid, VolumeMode::Arbitrary, VolumeMode::Ceiling];
 
-/// Structured scan-row witnesses for the exact (`Grid`) volume mode, selected
+/// Structured scan-row witnesses for the `Grid` volume mode, selected
 /// with `prop::sample::select(...).no_shrink()` so the zero / one / many /
-/// boundary row populations are structural rather than luck-based.
+/// integer-quotient row populations are structural rather than luck-based.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RowEdge {
     Zero,
     One,
     Many,
-    /// The largest odd `units`, so `n_real = units/2 - 1/2` is an exact integer
-    /// and the last row lands exactly on `y_max` (dropped by the strict `<`).
+    /// Integer-quotient class (packet 04 redefinition of the retired strict-`<`
+    /// boundary): `units` is the largest multiple of `1/(line_width/2)` within
+    /// the cap, so `row_count = units * line_width/2` is an exact integer and
+    /// `rows = row_count + 1` — one more than `ceil`; the emitted volume lands
+    /// exactly on the volume clause's closed upper bound.
     Boundary,
     Random,
 }
@@ -357,19 +392,22 @@ const ROW_EDGES: [RowEdge; 9] = [
     RowEdge::Random,
 ];
 
-/// Exact-class `units` of `line_width/2` for a row edge. `rows =
-/// ceil(units / 2)` for an even `units`, so `One` is two units.
-fn edge_units(edge: RowEdge, units_cap: u32, seed: [u32; 6]) -> f64 {
+/// `units` of `line_width/2` for a row edge. `row_count = units * half`, so
+/// `One` (two units) is a one-row witness whenever `half < 1/2`.
+/// `half` is `line_width/2`, always an exact power of two on the generated
+/// domain, so `1/half` is an integer and the `Boundary` arm can pick a
+/// multiple of it.
+fn edge_units(edge: RowEdge, units_cap: u32, seed: [u32; 6], half: f64) -> f64 {
     let units = match edge {
         RowEdge::Zero => 0,
         RowEdge::One => 2,
         RowEdge::Many => 34,
         RowEdge::Boundary => {
-            if units_cap.is_multiple_of(2) {
-                units_cap.saturating_sub(1)
-            } else {
-                units_cap
-            }
+            // Integer-quotient class: the largest multiple of `step = 1/half`
+            // within the cap (at least one step when the cap allows), so
+            // `row_count = units * half` is an exact positive integer.
+            let step = ((1.0 / half).round() as u32).max(1);
+            (units_cap / step).max(1) * step
         }
         RowEdge::Random => (seed[5] >> 16) % (units_cap + 1),
     };
@@ -432,6 +470,16 @@ fn add(a: f32, b: f32) -> f32 {
     (f64::from(a) + f64::from(b)) as f32
 }
 
+/// Mirror one f32 multiplication: the exact product in `f64`, narrowed once.
+fn mul(a: f32, b: f32) -> f32 {
+    (f64::from(a) * f64::from(b)) as f32
+}
+
+/// Mirror one f32 division: the exact quotient in `f64`, narrowed once.
+fn div(a: f32, b: f32) -> f32 {
+    (f64::from(a) / f64::from(b)) as f32
+}
+
 fn is_power_of_two(value: f32) -> bool {
     value.is_finite()
         && value > 0.0
@@ -457,17 +505,32 @@ fn cross_section_is_exact(line_width: f32, layer_height: f32, tower_width: f32) 
     f64::from(cross) == real
 }
 
-fn purge_depth_mm(line_width: f32, layer_height: f32, tower_width: f32, purge_volume: f32) -> f32 {
+/// The scan-row count with its f32 storage points: `row_count` is the f32
+/// quotient `purge_volume / cross_section` and `rows = trunc(row_count) + 1`
+/// (canonical `int(...) + 1`). Returns 0.0 when the cross-section is not
+/// positive — the generator returns before computing any row, so no scan
+/// model exists.
+fn scan_rows_f32(line_width: f32, layer_height: f32, tower_width: f32, purge_volume: f32) -> f32 {
     let cross = cross_section_f32(line_width, layer_height, tower_width);
     if !(cross > 0.0) {
-        // The generator returns before computing a depth; no scan model exists.
         return 0.0;
     }
-    (f64::from(purge_volume) / f64::from(cross)) as f32
+    let row_count = div(purge_volume, cross);
+    add(row_count.trunc(), 1.0)
 }
 
-fn purge_depth(case: &WipeCase) -> f32 {
-    purge_depth_mm(
+/// The emitted scan depth in mm: `rows * line_width` (0.0 when the
+/// cross-section is not positive).
+fn scan_depth_mm(line_width: f32, layer_height: f32, tower_width: f32, purge_volume: f32) -> f32 {
+    let rows = scan_rows_f32(line_width, layer_height, tower_width, purge_volume);
+    if !(rows > 0.0) {
+        return 0.0;
+    }
+    mul(rows, line_width)
+}
+
+fn scan_depth(case: &WipeCase) -> f32 {
+    scan_depth_mm(
         case.line_width,
         case.layer_height,
         case.tower_width,
@@ -480,7 +543,7 @@ fn tower_rect(case: &WipeCase) -> TowerRect {
         x_min: case.tower_x,
         x_max: add(case.tower_x, case.tower_width),
         y_min: case.tower_y,
-        y_max: add(case.tower_y, purge_depth(case)),
+        y_max: add(case.tower_y, scan_depth(case)),
     }
 }
 
@@ -594,12 +657,12 @@ fn build_bed(
     tower_x: f32,
     tower_width: f32,
     tower_y: f32,
-    purge_depth: f32,
+    depth: f32,
     shape: BedShape,
     pad_units: i64,
 ) -> BedPolygon {
     let x_max = add(tower_x, tower_width);
-    let y_max = add(tower_y, purge_depth);
+    let y_max = add(tower_y, depth);
     let x0 = grid_mm(grid_floor_units(tower_x) - pad_units);
     let x1 = grid_mm(grid_ceil_units(x_max) + pad_units);
     let y0 = grid_mm(grid_floor_units(tower_y) - pad_units);
@@ -723,17 +786,19 @@ fn volume_mm3(
     if !(cross > 0.0) {
         return 0.0;
     }
-    let half = line_width * 0.5;
-    let per_unit = f64::from(half) * f64::from(cross);
+    let half = f64::from(line_width) / 2.0;
+    let per_unit = half * f64::from(cross);
     if !(per_unit > 0.0) {
         return 0.0;
     }
     let volume_budget = f64::from(limits.max_purge_volume_mm3) / per_unit;
-    // `purge_depth = units * line_width/2`, so `purge_depth / line_width =
-    // units / 2` and `n_upper = ceil(units / 2) + 1`; the scan budget keeps
-    // `n_upper <= max_scan_lines` with two units of margin for the arbitrary
-    // fractional mode.
-    let scan_budget = 2.0 * (limits.max_scan_lines as f64 - 1.0) - 2.0;
+    // Packet 04 scan budget: `row_count = units * line_width/2` and the row
+    // model requires `n_upper = trunc(row_count) + 2 <= max_scan_lines`, so
+    // `row_count < max_scan_lines - 1`. One unit of margin absorbs the
+    // arbitrary fractional mode (whose fraction can be exactly 1) and f32
+    // rounding slop: `units <= 2*(max_scan_lines-2)/line_width - 1`.
+    let scan_budget =
+        (2.0 * (limits.max_scan_lines as f64 - 2.0) / f64::from(line_width) - 1.0).max(0.0);
     let units_cap = volume_budget.floor().min(scan_budget).max(0.0);
     let units_cap = if units_cap.is_finite() {
         units_cap as u32
@@ -741,7 +806,7 @@ fn volume_mm3(
         0
     };
     let raw_units = match volume_mode {
-        VolumeMode::Grid => edge_units(row_edge, units_cap, seed),
+        VolumeMode::Grid => edge_units(row_edge, units_cap, seed, half),
         VolumeMode::Arbitrary => {
             let units = if units_cap > 0 {
                 (u64::from(seed[5] >> 8) % u64::from(units_cap)) as f64
@@ -809,7 +874,7 @@ fn build_case(
         tower_x,
         tower_width,
         tower_y,
-        purge_depth_mm(line_width, layer_height, tower_width, purge_volume),
+        scan_depth_mm(line_width, layer_height, tower_width, purge_volume),
         bed_shape,
         pad_units,
     );
@@ -993,17 +1058,16 @@ fn validate_case_domain(case: &WipeCase, limits: &WipeLimits) -> Result<(), Stri
 struct RowModel {
     /// Model row positions, in emission order.
     ys: Vec<f32>,
-    /// Rational quotient `(y_max - y_first) / line_width`.
-    n_real: f64,
-    /// Every addition on the f32 grid was exact: the closed form is the count.
-    exact: bool,
-    /// `n_real` is within 1e-3 of an integer (counted for the report).
-    near_integer: bool,
-    /// `purge_depth / line_width` is exactly an integer.
+    /// Volume quotient `purge_volume / cross_section` (f64 view of the f32
+    /// storage the generator truncates).
+    row_count: f64,
+    /// Closed-form row count `trunc(row_count) + 1`; the walk self-checks
+    /// against it.
+    rows: usize,
+    /// `row_count` is exactly an integer: `rows = row_count + 1`, one more
+    /// than `ceil`, and the emitted volume lands exactly on the volume
+    /// clause's closed upper bound (the redefined `RowEdge::Boundary` class).
     integer_quotient: bool,
-    /// `n_real` is exactly an integer: the last scan row lands exactly on
-    /// `y_max` and the strict `<` drops it.
-    boundary_rows: bool,
     y_max: f32,
     x_min: f32,
     x_max: f32,
@@ -1027,34 +1091,34 @@ fn row_model(case: &WipeCase, cross: f32, limits: &WipeLimits) -> Result<RowMode
             "domain: line_width {line_width} is not positive in the positive-cross-section branch"
         ));
     }
-    let half = line_width * 0.5;
+    let half = div(line_width, 2.0);
     if !(half >= GRID_MM) {
         return Err(format!(
             "domain: line_width/2 = {half} is below the 1/16 mm grid"
         ));
     }
-    let depth = purge_depth(case);
-    if !depth.is_finite() || depth < 0.0 {
+    // row_count = purge_volume / cross_section (f32 storage mirrored), then
+    // rows = trunc(row_count) + 1 — canonical int(...) + 1, one more than
+    // ceil on an exact quotient.
+    let row_count_f = div(case.purge_volume, cross);
+    if !row_count_f.is_finite() || row_count_f < 0.0 {
         return Err(format!(
-            "domain: purge_depth {depth} is not finite and nonnegative"
+            "domain: row_count {row_count_f} is not finite and nonnegative"
         ));
     }
-    let quotient = f64::from(depth) / f64::from(line_width);
-    if !quotient.is_finite() {
-        return Err(format!(
-            "domain: purge_depth / line_width = {quotient} is not finite"
-        ));
-    }
-    let n_upper_value = quotient.ceil() + 1.0;
+    let rows_f = add(row_count_f.trunc(), 1.0);
+    let n_upper_value = f64::from(rows_f) + 1.0;
     if !(n_upper_value <= limits.max_scan_lines as f64) {
         return Err(format!(
-            "domain/exhaustion: n_upper = ceil(purge_depth/line_width)+1 = {n_upper_value} exceeds max_scan_lines = {}",
+            "domain/exhaustion: n_upper = trunc(row_count)+2 = {n_upper_value} exceeds max_scan_lines = {}",
             limits.max_scan_lines
         ));
     }
     let n_upper = n_upper_value as usize;
+    let rows = rows_f as usize;
 
     let y_min = case.tower_y;
+    let depth = mul(rows_f, line_width);
     let y_max = add(y_min, depth);
     if !y_max.is_finite() {
         return Err(format!("domain: y_max {y_max} is not finite"));
@@ -1082,34 +1146,22 @@ fn row_model(case: &WipeCase, cross: f32, limits: &WipeLimits) -> Result<RowMode
         y = next;
     }
 
-    let n_real = (f64::from(y_max) - f64::from(y_first)) / f64::from(line_width);
-    let closed = if n_real > 0.0 {
-        n_real.ceil() as usize
-    } else {
-        0
-    };
-    if closed != ys.len() {
+    // Self-check: the walk and the closed form must agree exactly. On this
+    // domain the last row sits line_width/2 below y_max (margin >= 1/16 mm,
+    // far above the f32 ulp), so no input can separate the two derivations.
+    if ys.len() != rows {
         return Err(format!(
-            "model self-check: closed-form ceil {closed} disagrees with the {}-row step loop",
+            "model self-check: closed-form rows {rows} disagrees with the {}-row step loop",
             ys.len()
         ));
     }
-    let depth_on_half_grid = {
-        let units = f64::from(depth) / f64::from(half);
-        units.fract() == 0.0
-    };
-    let y_max_exact = f64::from(y_max) == f64::from(y_min) + f64::from(depth);
-    let cross_exact = cross_section_is_exact(case.line_width, case.layer_height, case.tower_width);
-    let exact = depth_on_half_grid && y_max_exact && cross_exact;
-    let rounded = quotient.round();
 
+    let row_count = f64::from(row_count_f);
     Ok(RowModel {
         ys,
-        n_real,
-        exact,
-        near_integer: (quotient - rounded).abs() <= 1e-3,
-        integer_quotient: quotient == rounded,
-        boundary_rows: n_real == n_real.round(),
+        row_count,
+        rows,
+        integer_quotient: row_count == row_count.round(),
         y_max,
         x_min: case.tower_x,
         x_max: add(case.tower_x, case.tower_width),
@@ -1128,10 +1180,13 @@ struct OracleModel {
     outside_scan_row: bool,
     /// Predict one scan row too many.
     scan_count_off_by_one: bool,
-    /// Predict the prime endpoint one `tower_width` past the cap.
-    prime_beyond_width: bool,
-    /// Claim a positive prime length even for the zero-volume witness.
-    require_positive_prime: bool,
+    /// Use a strict `<` upper end without tolerance on the emitted-volume
+    /// window — rejects the honest exact-quotient witness (emitted ==
+    /// purge_volume + cross_section exactly) and the zero-volume floor row.
+    half_open_volume_window: bool,
+    /// Claim the `ceil` row count (without the canonical +1 extra row) when
+    /// the volume quotient is exactly an integer.
+    integer_quotient_without_extra_row: bool,
     /// Validate only the four corners of the point set's bounding box.
     corner_only_bed: bool,
 }
@@ -1142,10 +1197,7 @@ struct WipeObservation {
     purge_positive: bool,
     observed_rows: usize,
     expected_rows: usize,
-    exact_rows: bool,
-    near_integer: bool,
     integer_quotient: bool,
-    boundary_rows: bool,
     ceiling_volume: bool,
 }
 
@@ -1276,75 +1328,6 @@ fn check_travel(case: &WipeCase, path: &ExtrusionPath3D) -> Result<(), String> {
     Ok(())
 }
 
-fn check_prime(case: &WipeCase, path: &ExtrusionPath3D, model: &OracleModel) -> Result<(), String> {
-    let denominator = (f64::from(case.line_width) * f64::from(case.layer_height)) as f32;
-    let full = if case.layer_height > 0.0 && denominator > 0.0 {
-        (f64::from(case.purge_volume) / f64::from(denominator)) as f32
-    } else {
-        0.0
-    };
-    let capped = full.min(case.tower_width);
-    let expected_length = if model.prime_beyond_width {
-        capped + case.tower_width
-    } else {
-        capped
-    };
-    let expected_x = add(case.tower_x, expected_length);
-
-    let start = &path.points[0];
-    let end = &path.points[1];
-    if start.x != case.tower_x || start.y != case.tower_y {
-        return Err(format!(
-            "prime start ({}, {}), expected ({}, {})",
-            start.x, start.y, case.tower_x, case.tower_y
-        ));
-    }
-    if end.x != expected_x {
-        return Err(format!(
-            "prime end x {} does not equal the capped expectation {} (prime_length {}, capped {})",
-            end.x, expected_x, expected_length, capped
-        ));
-    }
-    if end.y != case.tower_y {
-        return Err(format!(
-            "prime end y {} does not equal tower_y {}",
-            end.y, case.tower_y
-        ));
-    }
-    if start.flow_factor != 0.0 {
-        return Err(format!(
-            "prime first point carries flow {}, expected 0.0",
-            start.flow_factor
-        ));
-    }
-    if end.flow_factor != 1.0 {
-        return Err(format!(
-            "prime second point carries flow {}, expected 1.0",
-            end.flow_factor
-        ));
-    }
-    let length = end.x - start.x;
-    let require_positive = model.require_positive_prime || case.purge_volume > 0.0;
-    if require_positive && !(length > 0.0) {
-        return Err(format!(
-            "prime segment length {length} is claimed positive but is not (purge_volume {})",
-            case.purge_volume
-        ));
-    }
-    if case.purge_volume == 0.0 && length != 0.0 {
-        return Err(format!(
-            "zero-volume prime must be zero-length, observed {length}"
-        ));
-    }
-    if length > case.tower_width {
-        return Err(format!(
-            "prime segment length {length} exceeds tower_width {}",
-            case.tower_width
-        ));
-    }
-    Ok(())
-}
-
 fn check_scan_row(
     case: &WipeCase,
     path: &ExtrusionPath3D,
@@ -1428,7 +1411,7 @@ fn check_purge_paths(
 
     if pairs.len() < 2 {
         return Err(format!(
-            "expected at least one travel pair and one prime pair, got {}",
+            "expected at least the travel pair and one scan row, got {}",
             pairs.len()
         ));
     }
@@ -1436,10 +1419,56 @@ fn check_purge_paths(
         check_path_shape(case, path, key, index)?;
     }
     check_travel(case, &pairs[0].0)?;
-    check_prime(case, &pairs[pairs.len() - 1].0, model)?;
+
+    // Emitted-volume clause (packet 04, AC-5). Evaluated before the rectangle
+    // and count checks so a generator that regressed to the pre-fix depth
+    // (the quotient treated as millimetres rather than rows) is caught by
+    // this clause first. The window is CLOSED at both ends on purpose: the
+    // upper end is reached exactly by an exact-integer quotient and by every
+    // zero-volume witness (`rows = 1` emits `cross_section = 0 +
+    // cross_section`), so a strict `<` rejects correct output. Skipped only
+    // when `cross_section <= 0` (the early return above);
+    // `ScaleMode::ZeroVolume` keeps a positive cross-section and is NOT
+    // skipped. Each segment product is computed in f32 and accumulated in
+    // f64, so the summation error stays far below `tol`.
+    let tol = 1e-3f64;
+    let mut emitted = 0.0f64;
+    for (path, _) in pairs.iter() {
+        for segment in path.points.windows(2) {
+            let (a, b) = (&segment[0], &segment[1]);
+            if b.flow_factor <= 0.0 {
+                continue;
+            }
+            let dx = b.x - a.x;
+            let dy = b.y - a.y;
+            let len = (dx * dx + dy * dy).sqrt();
+            let mean_width = (a.width + b.width) / 2.0;
+            let volume = ((len * mean_width) * case.layer_height) * b.flow_factor;
+            emitted += f64::from(volume);
+        }
+    }
+    let window_lo = f64::from(case.purge_volume) - tol;
+    let window_hi = f64::from(case.purge_volume) + f64::from(cross) + tol;
+    let (upper, upper_inclusive) = if model.half_open_volume_window {
+        (f64::from(case.purge_volume) + f64::from(cross), false)
+    } else {
+        (window_hi, true)
+    };
+    let inside = emitted >= window_lo
+        && if upper_inclusive {
+            emitted <= upper
+        } else {
+            emitted < upper
+        };
+    if !inside {
+        return Err(format!(
+            "emitted purge volume {emitted} mm^3 is outside the window [{window_lo}, {upper}] (purge_volume {}, cross_section {cross}, tol {tol})",
+            case.purge_volume
+        ));
+    }
 
     let rows = row_model(case, cross, limits)?;
-    let observed_rows = pairs.len() - 2;
+    let observed_rows = pairs.len() - 1;
 
     // Every generated point stays inside the closed tower rectangle.
     for (index, (path, _)) in pairs.iter().enumerate() {
@@ -1469,18 +1498,19 @@ fn check_purge_paths(
         }
     }
 
-    let expected_count = rows.ys.len() + usize::from(model.scan_count_off_by_one);
-    if rows.exact {
-        if observed_rows != expected_count {
-            return Err(format!(
-                "exact scan-row count: rational ceil = {expected_count}, observed {observed_rows} (n_real = {})",
-                rows.n_real
-            ));
-        }
-    } else if observed_rows.abs_diff(expected_count) > 1 {
+    // The count check is exact on purpose: on the generated domain the walk
+    // and the closed form `trunc(row_count) + 1` always agree (the last row
+    // sits line_width/2 below y_max), so a ±1 tolerance would also accept the
+    // pre-fix depth. The `integer_quotient_without_extra_row` mutation claims
+    // the ceil-only count on an exact-integer quotient.
+    let mut expected_count = rows.ys.len() + usize::from(model.scan_count_off_by_one);
+    if model.integer_quotient_without_extra_row && rows.integer_quotient {
+        expected_count = expected_count.saturating_sub(1);
+    }
+    if observed_rows != expected_count {
         return Err(format!(
-            "classified scan-row count: observed {observed_rows} is more than one away from the rational ceil {expected_count} (n_real = {})",
-            rows.n_real
+            "scan-row count: expected {expected_count}, observed {observed_rows} (row_count = {}, rows = {})",
+            rows.row_count, rows.rows
         ));
     }
     let common = observed_rows.min(rows.ys.len());
@@ -1505,10 +1535,7 @@ fn check_purge_paths(
 
     observation.observed_rows = observed_rows;
     observation.expected_rows = expected_count;
-    observation.exact_rows = rows.exact;
-    observation.near_integer = rows.near_integer;
     observation.integer_quotient = rows.integer_quotient;
-    observation.boundary_rows = rows.boundary_rows;
     Ok(observation)
 }
 
@@ -1526,14 +1553,11 @@ struct Counters {
     zero_layer_height: u64,
     zero_volume: u64,
     scan_rows_positive: u64,
-    rows_zero: u64,
     rows_one: u64,
     rows_many: u64,
-    exact_rows: u64,
-    classified_rows: u64,
-    near_integer: u64,
+    /// Reported only: the integer-quotient class is pinned deterministically
+    /// by the `wipe_tower_controls` ladder, not by a random-population assert.
     integer_quotient: u64,
-    boundary_rows: u64,
     ceiling_volume: u64,
     rectangle_bed: u64,
     triangle_bed: u64,
@@ -1556,24 +1580,6 @@ fn proptest_generate_purge_paths() {
     assert!(
         ceiling_witness_reaches_bound(&limits),
         "profile bounds cannot form the volume-ceiling witness"
-    );
-    // The strict-`<` row boundary needs `Positive` × `Grid` × `Boundary`; a
-    // 64-case random sample can miss that combination (it did in Windows CI
-    // run 46068735871). Check it deterministically against the live profile
-    // instead of requiring the population to contain it.
-    let boundary_case = build_case(
-        ScaleMode::Positive,
-        VolumeMode::Grid,
-        RowEdge::Boundary,
-        BedShape::Rectangle,
-        [0; 6],
-        &limits,
-    );
-    let boundary_observation = run_check(&boundary_case, &OracleModel::default(), &limits)
-        .expect("the deterministic strict-`<` boundary witness is accepted");
-    assert!(
-        boundary_observation.boundary_rows,
-        "the deterministic boundary witness must land exactly on y_max"
     );
 
     let strategy = (
@@ -1620,28 +1626,19 @@ fn proptest_generate_purge_paths() {
             next.scan_rows_positive += 1;
         }
         if observation.cross_positive {
-            if observation.observed_rows == 0 {
-                next.rows_zero += 1;
-            } else if observation.observed_rows == 1 {
+            // `rows = trunc(row_count) + 1` emits at least one floor row for
+            // every positive cross-section, so the zero-row population is
+            // retired; `ScaleMode::ZeroVolume` and `RowEdge::Zero` both land
+            // in rows_one.
+            if observation.observed_rows == 1 {
                 next.rows_one += 1;
             }
             if observation.observed_rows >= 8 {
                 next.rows_many += 1;
             }
-            if observation.exact_rows {
-                next.exact_rows += 1;
-            } else {
-                next.classified_rows += 1;
-            }
-        }
-        if observation.near_integer {
-            next.near_integer += 1;
         }
         if observation.integer_quotient {
             next.integer_quotient += 1;
-        }
-        if observation.boundary_rows {
-            next.boundary_rows += 1;
         }
         if observation.ceiling_volume {
             next.ceiling_volume += 1;
@@ -1653,7 +1650,7 @@ fn proptest_generate_purge_paths() {
         counters.set(next);
         Ok(())
     })
-    .expect("H-WIPE-TOWER purge/prime path model");
+    .expect("H-WIPE-TOWER purge path model");
 
     let totals = counters.get();
     println!("H-WIPE-TOWER populations: {totals:?}");
@@ -1683,33 +1680,14 @@ fn proptest_generate_purge_paths() {
         "no zero-purge-volume mode was generated"
     );
     assert!(totals.scan_rows_positive > 0, "no case produced a scan row");
-    assert!(
-        totals.rows_zero > 0,
-        "no positive-cross-section case produced zero scan rows"
-    );
     assert!(totals.rows_one > 0, "no case produced exactly one scan row");
     assert!(
         totals.rows_many > 0,
         "no case produced a deep scan-row stack"
     );
-    assert!(
-        totals.exact_rows > 0,
-        "no case landed in the exact scan-row class"
-    );
-    assert!(
-        totals.classified_rows > 0,
-        "no case landed in the classified scan-row class"
-    );
-    assert!(
-        totals.near_integer > 0,
-        "no case was near an integer scan-row quotient"
-    );
-    assert!(
-        totals.integer_quotient > 0,
-        "no case had an exactly integer purge_depth/line_width quotient"
-    );
-    // `boundary_rows` is checked deterministically above; the random sample is
-    // not required to contain the rare Positive x Grid x Boundary combination.
+    // `integer_quotient` is reported but not asserted: the class is pinned
+    // deterministically by the `wipe_tower_controls` ladder (a random sample
+    // is not required to contain it).
     assert!(
         totals.ceiling_volume > 0,
         "no case reached max_purge_volume_mm3"
@@ -1723,13 +1701,22 @@ fn ceiling_witness_reaches_bound(limits: &WipeLimits) -> bool {
     widths.iter().any(|line_width| {
         let tower_width = tower_width_cap(limits);
         let cross = cross_section_f32(*line_width, 0.5, tower_width);
-        let per_unit = f64::from(*line_width * 0.5) * f64::from(cross);
+        let per_unit = f64::from(*line_width) / 2.0 * f64::from(cross);
         if !(per_unit > 0.0) {
             return false;
         }
         let units = (f64::from(limits.max_purge_volume_mm3) / per_unit).floor();
         let volume = (units * per_unit) as f32;
-        volume == limits.max_purge_volume_mm3
+        if volume != limits.max_purge_volume_mm3 {
+            return false;
+        }
+        // The reaching shape must also fit the corrected scan budget:
+        // rows = trunc(volume / cross) + 1 with n_upper = rows + 1 <=
+        // max_scan_lines (re-derived for packet 04, not copied from the
+        // pre-fix ceiling witness).
+        let row_count = f64::from(volume) / f64::from(cross);
+        let rows = row_count.trunc() + 1.0;
+        rows + 1.0 <= limits.max_scan_lines as f64
     })
 }
 
@@ -1754,7 +1741,7 @@ fn control_case(
         tower_x,
         tower_width,
         tower_y,
-        purge_depth_mm(line_width, layer_height, tower_width, purge_volume),
+        scan_depth_mm(line_width, layer_height, tower_width, purge_volume),
         bed_shape,
         pad_units,
     );
@@ -1794,20 +1781,25 @@ fn wipe_tower_controls() {
     let limits = control_limits();
     let honest = OracleModel::default();
 
-    // Witness: 0.5 mm line, 0.25 mm layer, 4 mm tower, 8 mm^3 purge ->
-    // cross-section 0.5, depth 16 mm, exactly 32 half-line-width units, so the
-    // row count is in the exact class (n_real = 31.5, ceil = 32).
+    // Witness (power-of-two inputs only, so every quotient below is an exact
+    // f32 fact): 0.5 mm line, 0.25 mm layer, 4 mm tower, 8 mm^3 purge ->
+    // cross_section = 0.5 exactly, row_count = 8.0 / 0.5 = 16.0 exactly,
+    // rows = trunc(16) + 1 = 17 (one more than ceil), depth = 17 * 0.5 =
+    // 8.5 mm, emitted = 17 * 0.5 = 8.5 mm^3 = purge_volume + cross_section
+    // exactly — accepted only under the CLOSED upper bound of the volume
+    // clause.
     let positive = control_case(0.5, 0.25, 10.0, 10.0, 4.0, 8.0, BedShape::Rectangle, 1);
     let observation = run_check(&positive, &honest, &limits)
         .expect("the deterministic positive witness is accepted");
     assert!(
-        observation.exact_rows,
-        "the control witness must be exact-class"
+        observation.integer_quotient,
+        "the control witness quotient 16.0 must be exactly integral"
     );
     assert_eq!(
-        observation.observed_rows, 32,
+        observation.observed_rows, 17,
         "unexpected witness row count"
     );
+    assert!(observation.purge_positive);
 
     // 1. A predicted scan row outside the rectangle is rejected by the same
     // containment predicate the property uses.
@@ -1834,56 +1826,123 @@ fn wipe_tower_controls() {
     .expect_err("an off-by-one scan count must be rejected");
     assert!(error.contains("scan-row count"), "{error}");
 
-    // 3. A prime segment beyond tower_width is rejected. The witness caps the
-    // prime at tower_width (8 / (0.5 * 0.25) = 64 > 4).
+    // 3. A strict `<` upper end on the emitted-volume window is rejected: the
+    // honest witness lands exactly on purge_volume + cross_section (8.5 =
+    // 8.0 + 0.5), which only the closed bound accepts.
     let error = run_check(
         &positive,
         &OracleModel {
-            prime_beyond_width: true,
+            half_open_volume_window: true,
             ..OracleModel::default()
         },
         &limits,
     )
-    .expect_err("a prime segment beyond tower_width must be rejected");
-    assert!(error.contains("prime end x"), "{error}");
-    assert!(observation.purge_positive);
+    .expect_err("a strict upper volume bound must reject the exact-quotient witness");
+    assert!(error.contains("outside the window"), "{error}");
 
-    // 4. A negative/zero extrusion length claimed positive is rejected: the
-    // zero-volume witness has one zero-length prime pair.
+    // 4. The zero-volume witness emits exactly one floor row whose volume is
+    // cross_section = 0 + cross_section — also exactly on the closed upper
+    // bound, so a strict `<` rejects it too (AC-5: ZeroVolume is not skipped).
     let zero_volume = control_case(0.5, 0.25, 10.0, 10.0, 4.0, 0.0, BedShape::Rectangle, 1);
     let zero_observation =
         run_check(&zero_volume, &honest, &limits).expect("the zero-volume witness is accepted");
     assert_eq!(
-        zero_observation.observed_rows, 0,
-        "the zero-volume witness must have no scan rows"
+        zero_observation.observed_rows, 1,
+        "the zero-volume witness must emit exactly one floor row"
+    );
+    assert!(
+        !zero_observation.purge_positive,
+        "the zero-volume witness must have zero purge volume"
     );
     let error = run_check(
         &zero_volume,
         &OracleModel {
-            require_positive_prime: true,
+            half_open_volume_window: true,
             ..OracleModel::default()
         },
         &limits,
     )
-    .expect_err("a zero-length prime claimed positive must be rejected");
-    assert!(error.contains("claimed positive"), "{error}");
+    .expect_err("a strict upper volume bound must reject the zero-volume floor row");
+    assert!(error.contains("outside the window"), "{error}");
 
-    // 5. A concave-bed containment assertion is rejected by the same bed
+    // 5. An integer-quotient row count claimed without the canonical +1 extra
+    // row (the ceil-only rounding) is rejected on the exact-quotient witness.
+    let error = run_check(
+        &positive,
+        &OracleModel {
+            integer_quotient_without_extra_row: true,
+            ..OracleModel::default()
+        },
+        &limits,
+    )
+    .expect_err("a ceil-only row count must be rejected on an exact quotient");
+    assert!(error.contains("scan-row count"), "{error}");
+
+    // 6. A concave-bed containment assertion is rejected by the same bed
     // checker: the four tower corners are inside, the tower interior is not.
     // This is a control about the test oracle, never a production claim.
     concave_bed_control(&limits);
 
-    // Deterministic row-count ladder on the exact grid (cross-section 0.5,
-    // line_width/2 = 0.25 mm): zero rows, one row, the strict-`<` boundary where
-    // the last row lands exactly on `y_max`, and a deep stack.
-    for (purge_volume, expected_rows, boundary) in [
-        (0.0, 0, false),   // depth 0 -> n_real = -0.5
-        (0.125, 0, true),  // units 1 -> n_real = 0.0
-        (0.25, 1, false),  // units 2 -> n_real = 0.5
-        (0.375, 1, true),  // units 3 -> n_real = 1.0
-        (0.5, 2, false),   // units 4 -> n_real = 1.5
-        (4.25, 17, false), // units 34 -> n_real = 16.5
-        (15.5, 62, false), // units 124 -> n_real = 61.5
+    // 7. A pre-fix extent (packet 04, AC-5 negative control): lay out the scan
+    // rows over a depth of `purge_volume / cross_section` millimetres — the
+    // volume quotient treated as an extent rather than a row count — with the
+    // loop stepping by `line_width`. That emits 32 rows (16.0 mm^3) for the
+    // 8.0 mm^3 witness instead of 17 rows (8.5 mm^3), so the emitted-volume
+    // clause must reject it as outside [purge_volume - tol, purge_volume +
+    // cross_section + tol].
+    let honest_pairs = generate(&positive, &build_tower(&positive).expect("tower"));
+    let cross = cross_section_f32(
+        positive.line_width,
+        positive.layer_height,
+        positive.tower_width,
+    );
+    let pre_fix_depth = positive.purge_volume / cross;
+    let mut pre_fix_pairs = vec![honest_pairs[0].clone()];
+    let row_template = &honest_pairs[1];
+    let mut y = positive.tower_y + positive.line_width / 2.0;
+    let mut forward = true;
+    let x_min = positive.tower_x;
+    let x_max = positive.tower_x + positive.tower_width;
+    while y < positive.tower_y + pre_fix_depth {
+        let (start_x, end_x) = if forward {
+            (x_min, x_max)
+        } else {
+            (x_max, x_min)
+        };
+        let mut row = row_template.clone();
+        row.0.points[0].x = start_x;
+        row.0.points[0].y = y;
+        row.0.points[1].x = end_x;
+        row.0.points[1].y = y;
+        pre_fix_pairs.push(row);
+        forward = !forward;
+        y += positive.line_width;
+    }
+    assert_ne!(
+        pre_fix_pairs.len(),
+        honest_pairs.len(),
+        "the pre-fix layout must emit a different pair count than the fixed one"
+    );
+    let error = check_purge_paths(&positive, &pre_fix_pairs, &honest, &limits)
+        .expect_err("a pre-fix volume-quotient-as-extent layout must be rejected");
+    assert!(
+        error.contains("emitted purge volume") && error.contains("outside the window"),
+        "the emitted-volume clause must reject the pre-fix extent, got: {error}"
+    );
+
+    // Deterministic row-count ladder at cross_section = 0.5 exactly
+    // (0.5 mm line, 0.25 mm layer, 4 mm tower): row_count = purge_volume / 0.5
+    // = 2 * purge_volume is exact in f32 (division by a power of two), so
+    // rows = trunc(row_count) + 1 and the integer-quotient flag are exact
+    // facts, not decimals to trust.
+    for (purge_volume, expected_rows, integer_quotient) in [
+        (0.0, 1, true),    // row_count 0.0  -> rows 1 (the floor row)
+        (0.125, 1, false), // row_count 0.25 -> rows 1
+        (0.25, 1, false),  // row_count 0.5  -> rows 1
+        (0.375, 1, false), // row_count 0.75 -> rows 1
+        (0.5, 2, true),    // row_count 1.0  -> rows 2 (one more than ceil)
+        (4.25, 9, false),  // row_count 8.5  -> rows 9
+        (15.5, 32, true),  // row_count 31.0 -> rows 32 (one more than ceil)
     ] {
         let case = control_case(
             0.5,
@@ -1896,28 +1955,24 @@ fn wipe_tower_controls() {
             1,
         );
         let observation = run_check(&case, &honest, &limits).expect("row-count ladder witness");
-        assert!(
-            observation.exact_rows,
-            "purge_volume {purge_volume} must be exact-class"
-        );
         assert_eq!(
             observation.observed_rows, expected_rows,
             "purge_volume {purge_volume} row count"
         );
         assert_eq!(
-            observation.boundary_rows, boundary,
-            "purge_volume {purge_volume} strict-`<` boundary flag"
+            observation.integer_quotient, integer_quotient,
+            "purge_volume {purge_volume} integer-quotient flag"
         );
         println!(
-            "row ladder: purge_volume={purge_volume} rows={} boundary={boundary}",
+            "row ladder: purge_volume={purge_volume} rows={} integer_quotient={integer_quotient}",
             observation.observed_rows
         );
     }
 
-    // The documented production layer height (0.2 mm) is off the 1/16 mm grid;
-    // it must be classified, never claimed as an exact count. The 3 mm tower
-    // width makes `purge_depth / (line_width/2)` non-integral
-    // (8 / 0.30000000447034836 / 0.25 = 106.66...).
+    // The documented production layer height (0.2 mm) is off the 1/16 mm grid
+    // and makes the cross-section product inexact; the corrected row count is
+    // still exact (the walk margin is line_width/2, far above the f32 ulp),
+    // and the witness exercises the inexact-cross-section storage path.
     let off_grid = control_case(
         0.5,
         PRODUCTION_DEFAULT_LAYER_HEIGHT_MM,
@@ -1928,17 +1983,16 @@ fn wipe_tower_controls() {
         BedShape::RightTriangle,
         4,
     );
+    assert!(
+        !cross_section_is_exact(0.5, PRODUCTION_DEFAULT_LAYER_HEIGHT_MM, 3.0),
+        "the 0.2 mm witness must exercise an inexact cross-section"
+    );
     let off_grid_observation =
         run_check(&off_grid, &honest, &limits).expect("the 0.2 mm witness is accepted");
-    assert!(
-        !off_grid_observation.exact_rows,
-        "the 0.2 mm layer height is off the 1/16 mm grid and must be classified"
-    );
-    let observed = off_grid_observation.observed_rows as i64;
-    let expected = off_grid_observation.expected_rows as i64;
-    assert!(
-        (observed - expected).abs() <= 1,
-        "0.2 mm witness: observed {observed} rows, rational ceil {expected}"
+    assert_eq!(
+        off_grid_observation.observed_rows, off_grid_observation.expected_rows,
+        "0.2 mm witness: observed {} rows, expected {}",
+        off_grid_observation.observed_rows, off_grid_observation.expected_rows
     );
 
     // Deviation 2 determinism pin: the generator never reads `bed_shape`, so two
@@ -2081,8 +2135,8 @@ fn check_witness(case: &WipeCase, scale_mode: ScaleMode, bed_shape: BedShape, li
         run_check(case, &OracleModel::default(), limits).expect("the witness case checks");
     if scale_mode == ScaleMode::ZeroVolume {
         assert_eq!(
-            observation.observed_rows, 0,
-            "the zero-volume mode gained rows"
+            observation.observed_rows, 1,
+            "the zero-volume mode must emit exactly one floor row"
         );
         assert!(
             !observation.purge_positive,

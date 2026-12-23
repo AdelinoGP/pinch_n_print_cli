@@ -296,23 +296,6 @@ pub const STAGES: &[StageSpec] = &[
     },
 ];
 
-/// Kind of a single WIT export carried by a module's binding surface.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExportKind {
-    /// The stage-specific export detected in the impl (e.g. `run-infill`).
-    Stage,
-}
-
-/// One WIT export entry in a module's binding schema: the kebab-case
-/// export name the guest provides as a stage export.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ExportBinding {
-    /// Kebab-case WIT export name, e.g. `"run-infill"`.
-    pub name: &'static str,
-    /// Classification of this export.
-    pub kind: ExportKind,
-}
-
 /// Complete compile-time binding-schema surface emitted by
 /// `#[slicer_module]` for a single module type (docs/05 §Module Entry
 /// Point). Consumed by host plan/build tooling and by module test
@@ -333,9 +316,6 @@ pub struct SlicerModuleSchema {
     pub stage_method: &'static str,
     /// Kebab-case stage export name (e.g. `"run-infill"`) or `""`.
     pub stage_export: &'static str,
-    /// Complete ordered export surface: the detected stage export, if any
-    /// (0 or 1 entries).
-    pub exports: &'static [ExportBinding],
 }
 
 /// Preparation capability package with its pinned version.

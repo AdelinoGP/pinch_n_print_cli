@@ -507,7 +507,6 @@ fn path_optimization_loaded_module() -> LoadedModule {
         "com.core.path-optimization-default",
         semver(),
         "Layer::PathOptimization",
-        String::new(),
         PathBuf::from("fixtures/com.core.path-optimization-default.wasm"),
     )
     .min_host_version(SemVer {
@@ -669,7 +668,6 @@ fn compiled_module(stage_id: &str, module_id: &str) -> CompiledModule {
             patch: 0,
         },
         stage_id,
-        String::new(),
         PathBuf::from(format!("fixtures/{module_id}.wasm")),
     )
     .min_host_version(SemVer {

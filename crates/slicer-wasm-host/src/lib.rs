@@ -12,6 +12,7 @@ mod component_cache;
 pub mod dispatch;
 pub mod exact_z_query;
 pub mod execution_plan_live;
+mod finalization_drain;
 pub mod host;
 pub mod instance;
 /// IR-to-WIT and WIT-to-IR marshalling helpers for the WASM stage boundary.

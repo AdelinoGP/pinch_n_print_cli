@@ -34,8 +34,8 @@
 #![warn(unused_imports)]
 
 use slicer_core::flow::{
-    bridging_flow, canonical_bridging_flow, line_width_to_spacing, resolve_role_width,
-    RoleWidthContext,
+    bridge_flow_factor, canonical_bridging_flow, line_width_to_spacing, resolve_role_width,
+    BridgeFlowRequest, RoleWidthContext,
 };
 use slicer_ir::{
     ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point2, Point3WithWidth,
@@ -141,6 +141,10 @@ impl LayerModule for GyroidInfill {
         // Canonical `infill_direction` (Orca `coFloat`, default 45).
         let base_angle = config.require_float("infill_direction")? as f32;
 
+        // Packet 05 (MX-022): the declared per-extruder nozzle is the single
+        // from-config base for the width context and both absolute-width reads.
+        let nozzle_diameter = config.require_float("nozzle_diameter")?;
+
         let width = |key: &str, fallback: f32| match config.get(key) {
             Some(ConfigValue::Float(w)) => *w as f32,
             Some(ConfigValue::Int(w)) => *w as f32,
@@ -155,13 +159,15 @@ impl LayerModule for GyroidInfill {
             // Packet 185 (AC-5): absent `line_width` is the canonical
             // auto-0 sentinel (1.125 × nozzle), not the legacy 0.4 mm.
             line_width: width("line_width", 0.0),
-            nozzle_diameter: 0.4,
+            nozzle_diameter: nozzle_diameter as f32,
             // Packet 06 (AC-3): both keys are declared
             // `float_or_percent` with `base_key = "nozzle_diameter"`
-            // (0.4) in the manifest, so a bound view always holds them;
+            // in the manifest, so a bound view always holds them;
             // a missing value is a contract violation, not a fallback.
-            bridge_line_width: config.require_abs_value("bridge_line_width", 0.4)? as f32,
-            initial_layer_line_width: config.require_abs_value("initial_layer_line_width", 0.4)?
+            bridge_line_width: config.require_abs_value("bridge_line_width", nozzle_diameter)?
+                as f32,
+            initial_layer_line_width: config
+                .require_abs_value("initial_layer_line_width", nozzle_diameter)?
                 as f32,
             sparse_infill_line_width: width("sparse_infill_line_width", 0.0),
             internal_solid_infill_line_width: width("internal_solid_infill_line_width", 0.0),
@@ -258,6 +264,13 @@ impl LayerModule for GyroidInfill {
                 "bridge_line_width",
                 self.width_context.bridge_line_width,
             );
+            // Packet 05 (MX-022): read the declared region nozzle directly;
+            // generic SDK width resolvers are not substitutes for this read.
+            region_width_context.nozzle_diameter = region
+                .config()
+                .and_then(|c| c.get_float("nozzle_diameter"))
+                .map(|value| value as f32)
+                .unwrap_or(self.width_context.nozzle_diameter);
             let layer_height = region.effective_layer_height();
 
             // `gate_role` decides ownership (claim) and `role` is the emitted
@@ -454,33 +467,27 @@ impl LayerModule for GyroidInfill {
                 // Canonical `LayerRegion::bridging_flow` (through
                 // `Fill::params.spacing`): thick bridges use the round-thread
                 // diameter and its spacing; flat bridges use the resolved
-                // width and `line_width_to_spacing`. `bridging_flow` takes the
-                // *base* diameter (bridge line width, or the nozzle when it is
-                // the auto sentinel) and applies the flow ratio itself.
-                let (spacing_base_mm, thread_base_width) = if thick_bridge {
-                    let base_width = if region_width_context.bridge_line_width > 0.0 {
-                        bridge_width
-                    } else {
-                        region_width_context.nozzle_diameter
-                    };
-                    let spec = canonical_bridging_flow(
+                // width and `line_width_to_spacing`. Shape B's shared owner
+                // derives the flow's thread base and emitted bead; the local
+                // `bridge_width` binding remains necessary for spacing/emission.
+                let spacing_base_mm = if thick_bridge {
+                    canonical_bridging_flow(
                         region_width_context.bridge_line_width,
                         flow_ratio,
                         region_width_context.nozzle_diameter,
-                    );
-                    (spec.spacing_mm, base_width)
-                } else {
-                    (
-                        line_width_to_spacing(bridge_width, layer_height).unwrap_or(bridge_width),
-                        bridge_width,
                     )
+                    .spacing_mm
+                } else {
+                    line_width_to_spacing(bridge_width, layer_height).unwrap_or(bridge_width)
                 };
-                let flow_factor = bridging_flow(
-                    flow_ratio,
-                    thick_bridge,
-                    region_width_context.nozzle_diameter,
-                    thread_base_width,
-                    layer_height,
+                let flow_factor = bridge_flow_factor(
+                    &region_width_context,
+                    &BridgeFlowRequest {
+                        flow_ratio,
+                        thick_bridges: thick_bridge,
+                        first_layer,
+                        layer_height_mm: layer_height,
+                    },
                 );
                 let role = if is_internal_bridge {
                     ExtrusionRole::InternalBridgeInfill
@@ -967,9 +974,10 @@ mod tests {
         // Packet 04 (TASK-565): the host expands the line_width auto-0
         // sentinel (1.125 × nozzle_diameter) before guests see the view, so
         // a bound view already holds the expanded width (0.45 at the
-        // module's fixed 0.4 mm nozzle). Seed the bound value; the
+        // default 0.4 mm nozzle). Seed the bound value; the
         // production auto-expansion lives host-side now.
         values.insert("line_width".into(), ConfigValue::Float(0.45));
+        values.insert("nozzle_diameter".into(), ConfigValue::Float(0.4));
         // Declared keys (gyroid-infill.toml) seeded at their manifest
         // defaults, mirroring the production `seed_registry_defaults` step.
         // `sparse_infill_density` is the canonical percent key (20 = 20%).
@@ -991,7 +999,7 @@ mod tests {
         assert!((module.density - 0.2).abs() < 0.001);
         // Packet 185 (AC-5): a bound view's line_width resolves to the
         // canonical auto width 1.125 × nozzle_diameter (0.45 at the
-        // module's fixed 0.4 mm nozzle), not the legacy 0.4 mm default.
+        // default 0.4 mm nozzle), not the legacy 0.4 mm default.
         assert!((module.line_width - 0.45).abs() < 0.001);
     }
 

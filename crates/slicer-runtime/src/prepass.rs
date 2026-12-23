@@ -839,16 +839,6 @@ fn execute_prepass_with_builtins_configured_instr_collecting(
         use crate::run::RESOLVED_PAINT_PREFIX;
         use slicer_ir::PaintSemantic;
 
-        fn semantic_name(semantic: &PaintSemantic) -> &str {
-            match semantic {
-                PaintSemantic::Material => "material",
-                PaintSemantic::FuzzySkin => "fuzzy_skin",
-                PaintSemantic::SupportEnforcer => "support_enforcer",
-                PaintSemantic::SupportBlocker => "support_blocker",
-                PaintSemantic::Custom(name) => name,
-            }
-        }
-
         let mesh = blackboard.mesh();
         let mut present: Vec<PaintSemantic> = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -884,7 +874,7 @@ fn execute_prepass_with_builtins_configured_instr_collecting(
             .into_iter()
             .filter_map(|semantic| {
                 let mut key = RESOLVED_PAINT_PREFIX.to_owned();
-                key.push_str(semantic_name(&semantic));
+                key.push_str(semantic.key());
                 resolved_configs
                     .get(&key)
                     .cloned()

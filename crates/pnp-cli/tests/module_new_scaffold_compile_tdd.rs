@@ -18,6 +18,7 @@
 //! build-guests` is the preflight that fetches the wasm-only `wit-bindgen`
 //! package).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Instant;
@@ -113,30 +114,69 @@ fn cargo_check(workspace: &Path, cache: &Path, target: Option<&str>) -> Output {
         .expect("spawn cargo check for the generated scaffold workspace")
 }
 
-fn assert_check_succeeded(output: &Output, label: &str, elapsed: std::time::Duration) {
-    if output.status.success() {
-        return;
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr);
+fn host_only_scaffold() -> (String, &'static slicer_schema::StageSpec) {
+    let host_only: Vec<_> = STAGES
+        .iter()
+        .enumerate()
+        .filter(|(_, spec)| spec.wit_export.is_empty())
+        .collect();
+    assert_eq!(host_only.len(), 1, "host-only STAGES roster changed");
+    let (index, spec) = host_only[0];
+    (format!("scaffold-{index:02}"), spec)
+}
+
+fn stderr_tail(stderr: &str) -> String {
     let tail: Vec<&str> = stderr.lines().rev().take(120).collect();
-    let tail = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
-    panic!(
-        "generated scaffolds failed the {label} check (cargo check exit {:?}, {elapsed:?}); \
-         stderr tail:\n{tail}",
+    tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+}
+
+fn assert_check_matches_stage_contract(output: &Output, label: &str, elapsed: std::time::Duration) {
+    let (expected_crate, stage) = host_only_scaffold();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let tail = stderr_tail(&stderr);
+    assert!(
+        !output.status.success(),
+        "host-only {} unexpectedly compiled in the {label} check (cargo check exit {:?}, {elapsed:?})",
+        stage.stage_id,
         output.status.code()
+    );
+    let native_tier = stage
+        .stage_id
+        .split("::")
+        .next()
+        .expect("stage id carries a tier prefix");
+    let expected_error = format!(
+        "slicer_module: no native {} entry for stage `{}` method `{}`",
+        native_tier, stage.stage_id, stage.method
+    );
+    assert!(
+        stderr.contains(&expected_error),
+        "the {label} check did not emit the required AC-9 error `{expected_error}`; stderr tail:\n{tail}"
+    );
+    let failed_crates: BTreeSet<&str> = stderr
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("error: could not compile `")
+                .and_then(|rest| rest.split('`').next())
+        })
+        .collect();
+    assert_eq!(
+        failed_crates,
+        BTreeSet::from([expected_crate.as_str()]),
+        "the {label} check failed crates other than the sole host-only scaffold {expected_crate}; stderr tail:\n{tail}"
     );
 }
 
-// test-quality: compile witness — the assertion is cargo check's exit status over the generated crates (host + wasm32); there is no runtime value to assert
+// test-quality: compile witness — host + wasm32 cargo checks assert every guest-exportable scaffold compiles and pin the sole host-only failed-crate roster and exact AC-9 expansion error; there is no runtime value to assert
 #[test]
-fn every_generated_scaffold_compiles_against_the_sdk_traits() {
+fn generated_scaffolds_match_stage_export_contracts() {
     let root = workspace_root();
     let workspace = generate_scaffold_workspace(&root);
 
     let host_cache = root.join("target").join("scaffold-compile-cache");
     let started = Instant::now();
     let host = cargo_check(workspace.path(), &host_cache, None);
-    assert_check_succeeded(&host, "host", started.elapsed());
+    assert_check_matches_stage_contract(&host, "host", started.elapsed());
 
     // The scaffold's product is a wasm component; a host-only check would miss
     // the `wit_bindgen`-backed export glue. Fail loudly (not skip) when the
@@ -156,11 +196,13 @@ fn every_generated_scaffold_compiles_against_the_sdk_traits() {
     let wasm_cache = root.join("target").join("scaffold-compile-wasm-cache");
     let started = Instant::now();
     let wasm = cargo_check(workspace.path(), &wasm_cache, Some(target));
-    assert_check_succeeded(&wasm, target, started.elapsed());
+    assert_check_matches_stage_contract(&wasm, target, started.elapsed());
 
+    let (expected_crate, stage) = host_only_scaffold();
     eprintln!(
-        "compiled {} generated scaffolds for the host and {target} (caches {} and {})",
+        "checked {} generated scaffolds for the host and {target}: every guest-exportable scaffold compiled; {expected_crate} ({}) was rejected with the required AC-9 error (caches {} and {})",
         STAGES.len(),
+        stage.stage_id,
         host_cache.display(),
         wasm_cache.display()
     );

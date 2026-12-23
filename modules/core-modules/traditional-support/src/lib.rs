@@ -35,39 +35,14 @@
 #![warn(missing_docs)]
 #![warn(unused_imports)]
 
-use slicer_ir::{
-    ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point3WithWidth,
-};
+use slicer_ir::{ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point3WithWidth};
 use slicer_sdk::builders::SupportOutputBuilder;
+use slicer_sdk::config_predicates::required_percent_magnitude;
 use slicer_sdk::error::ModuleError;
 use slicer_sdk::slicer_module;
 use slicer_sdk::traits::{LayerModule, PaintRegionLayerView};
 use slicer_sdk::views::SliceRegionView;
 use slicer_sdk::LayerCollectionBuilder;
-
-/// Fallback layer height (mm) used only when the region view reports a
-/// non-positive `effective_layer_height`. Interface pitch degenerates to the
-/// configured gap in that case, which is the pre-flow-term behaviour.
-const FALLBACK_LAYER_HEIGHT_MM: f32 = 0.0;
-
-/// Required read of a `percent`-declared key's raw magnitude.
-///
-/// `percent` values are consumed here as a ratio
-/// (`resolved_interface_flow_ratio`), never resolved against a base, so
-/// neither `require_float` (which refuses `Percent` by design — no base is
-/// available) nor `require_abs_value` (appropriate only for width-like keys
-/// with a declared `base_key`) fits. The registry seeds this
-/// manifest-declared key as `ConfigValue::Percent` and ingestion coerces
-/// every authored spelling to the same variant, so a missing or mistyped
-/// value is a config defect that must abort rather than fall back to a
-/// literal. The error travels the same `ConfigReadError` → fatal
-/// `ModuleError` path as the `require_*` accessors.
-fn required_percent_magnitude(config: &ConfigView, key: &str) -> Result<f32, ModuleError> {
-    match config.get(key) {
-        Some(ConfigValue::Percent(magnitude)) => Ok(*magnitude as f32),
-        _ => Err(slicer_ir::slice_ir::ConfigReadError::new(key, "percent").into()),
-    }
-}
 
 /// Traditional support fill generator.
 ///
@@ -204,9 +179,14 @@ impl LayerModule for TraditionalSupport {
         let cos_a = angle_rad.cos();
         let sin_a = angle_rad.sin();
 
-        // Neutral: the host emitter selects `support_speed` /
-        // `support_interface_speed` as the per-role base (ticket 168).
-        let speed_factor = 1.0;
+        // Packet 02 step 5: off-grid paths from EVERY handled plan entry in
+        // this dispatch accumulate here, in role-then-path order, so they can
+        // be proposed as ONE anchored collection per dispatch (the builder
+        // rejects a second proposal). `local_id` is the running position in
+        // this vec, which keeps ids unique across entries for
+        // `commit_ordered_event_collections`' physical-Z-then-local_id sort.
+        let mut off_grid_entities: Vec<slicer_ir::AnchoredEntity> = Vec::new();
+
         for region in regions {
             let z = region.z();
             // Canonical `SupportParameters` derives the interface *pitch* as
@@ -286,11 +266,6 @@ impl LayerModule for TraditionalSupport {
                     z
                 };
 
-                // Off-grid paths accumulate here in role order so they can be
-                // proposed as ONE anchored collection per dispatch (the
-                // builder rejects a second proposal).
-                let mut off_grid_entities: Vec<slicer_ir::AnchoredEntity> = Vec::new();
-
                 output.begin_region(
                     region.object_id(),
                     *region.region_id(),
@@ -365,7 +340,7 @@ impl LayerModule for TraditionalSupport {
                             cos_a,
                             sin_a,
                             print_z_mm,
-                            speed_factor,
+                            1.0,
                             interface,
                             if interface {
                                 interface_width_mm
@@ -433,20 +408,27 @@ impl LayerModule for TraditionalSupport {
                         }
                     }
                 }
-                // Packet 239c Step 4: propose the whole off-grid batch as one
-                // atomic anchored collection through 239b's drain: declared
-                // plane `entry.anchor_z`, anchor index
-                // `entry.anchor_layer_index` (the nearest object layer).
-                if !off_grid_entities.is_empty() {
-                    anchored_collection
-                        .set_anchored_event_collection(slicer_ir::OrderedEventCollection {
-                            anchor_global_layer_index: entry.anchor_layer_index,
-                            events: off_grid_entities,
-                            runtime_hooks: slicer_ir::AnchoredEventRuntimeHooks::default(),
-                        })
-                        .map_err(|e| ModuleError::non_fatal(336, e))?;
-                }
             }
+        }
+
+        // Packet 239c Step 4 + packet 02 step 5: propose the whole dispatch's
+        // off-grid batch as ONE atomic anchored collection through 239b's
+        // drain, after every region and entry has accumulated into
+        // `off_grid_entities`. The declared plane stays per entity
+        // (`entry.anchor_z`); the collection anchor is `layer_index` — every
+        // handled entry already satisfies `entry.anchor_layer_index ==
+        // layer_index`, which is what the plan-entry filter above guarantees.
+        // The builder rejects a second proposal, so this must stay the only
+        // call in the dispatch; the `non_fatal(336)` mapping remains the
+        // contract defence.
+        if !off_grid_entities.is_empty() {
+            anchored_collection
+                .set_anchored_event_collection(slicer_ir::OrderedEventCollection {
+                    anchor_global_layer_index: layer_index,
+                    events: off_grid_entities,
+                    runtime_hooks: slicer_ir::AnchoredEventRuntimeHooks::default(),
+                })
+                .map_err(|e| ModuleError::non_fatal(336, e))?;
         }
 
         Ok(())
@@ -454,67 +436,30 @@ impl LayerModule for TraditionalSupport {
 }
 
 impl TraditionalSupport {
-    /// Interface scan-fill pitch, in scaled units, for the top and bottom
-    /// interface roles at a given layer height.
-    ///
-    /// Canonical `SupportParameters` (`SupportParameters.hpp`):
-    /// `interface_spacing = support_interface_spacing + interface_flow.spacing()`.
-    /// `spacing()` is `Flow::rounded_rectangle_extrusion_spacing`, exposed
-    /// in-tree as `slicer_core::flow::line_width_to_spacing`. A width/layer
-    /// height pair that yields a non-positive spacing falls back to the bare
-    /// configured gap rather than failing the layer.
-    /// `(interface_flow_spacing_mm, top_pitch_mm, bottom_pitch_mm)`.
-    ///
-    /// The bare flow spacing is exposed alongside the pitches because canonical
-    /// `generate_interface_layers` derives both its smoothing/closing distance
-    /// (`scaled_spacing() * 1.5`) and its minimum island radii
-    /// (`scaled_spacing() / interface_density`) from it.
+    /// Return `(interface width, interface flow spacing, body pitch, top pitch, bottom pitch)`
+    /// from the shared canonical support-flow derivation.
     fn pitches_mm(&self, layer_height_mm: f32) -> Result<(f32, f32, f32, f32, f32), ModuleError> {
-        let layer_height = if layer_height_mm > 0.0 {
-            layer_height_mm
-        } else {
-            FALLBACK_LAYER_HEIGHT_MM
-        };
-        let body_density = slicer_core::support_regularize::body_density(
+        let slicer_core::support_regularize::SupportPitches {
+            interface_width_mm,
+            interface_flow_spacing_mm,
+            body_pitch_mm,
+            top_pitch_mm,
+            bottom_pitch_mm,
+        } = slicer_core::support_regularize::support_pitches_mm(
             self.line_width,
-            layer_height,
+            self.interface_flow_percent,
             self.base_pattern_spacing_mm,
+            self.top_interface_spacing_mm,
+            self.bottom_interface_spacing_mm,
+            layer_height_mm,
         )
         .map_err(|error| ModuleError::non_fatal(333, error.to_string()))?;
-        let interface_width = self.line_width
-            * (slicer_core::support_regularize::resolved_interface_flow_ratio(
-                self.interface_flow_percent,
-            ) / 100.0);
-        let body_flow_spacing =
-            slicer_core::flow::line_width_to_spacing(self.line_width, layer_height)
-                .map_err(|error| ModuleError::non_fatal(333, error.to_string()))?;
-        let interface_flow_spacing =
-            slicer_core::flow::line_width_to_spacing(interface_width, layer_height)
-                .map_err(|error| ModuleError::non_fatal(333, error.to_string()))?;
-        let top_gap = self.top_interface_spacing_mm.max(0.0);
-        let bottom_gap = self.bottom_interface_spacing_mm.max(0.0);
-        let top_density = slicer_core::support_regularize::interface_density(
-            interface_width,
-            layer_height,
-            top_gap,
-        )
-        .map_err(|error| ModuleError::non_fatal(333, error.to_string()))?;
-        let bottom_density = slicer_core::support_regularize::bottom_interface_density(
-            interface_width,
-            layer_height,
-            bottom_gap,
-        )
-        .map_err(|error| ModuleError::non_fatal(333, error.to_string()))?;
-        let pitch = |density: f32| {
-            (interface_flow_spacing / density.max(f32::EPSILON)).max(interface_width)
-        };
-        let body_pitch = (body_flow_spacing / body_density.max(f32::EPSILON)).max(self.line_width);
         Ok((
-            interface_width,
-            interface_flow_spacing,
-            body_pitch,
-            pitch(top_density),
-            pitch(bottom_density),
+            interface_width_mm,
+            interface_flow_spacing_mm,
+            body_pitch_mm,
+            top_pitch_mm,
+            bottom_pitch_mm,
         ))
     }
 
@@ -772,6 +717,7 @@ mod property_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use slicer_ir::ConfigValue;
 
     /// Packet 06 made `nozzle_diameter` and `support_base_pattern_spacing`
     /// required reads (`require_float`) in `from_config`; the fail-closed

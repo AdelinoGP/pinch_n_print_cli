@@ -410,12 +410,9 @@ fn fixture(
 
 /// The `PaintSemantic` whose namespace spelling is `name`. Core names keep
 /// their typed variants so the fixture exercises the real matching rule.
+/// Delegates to the registry owner `PaintSemantic::from_builtin_key`.
 fn paint_semantic(name: &str) -> PaintSemantic {
-    match name {
-        "material" => PaintSemantic::Material,
-        "fuzzy_skin" => PaintSemantic::FuzzySkin,
-        other => PaintSemantic::Custom(other.to_string()),
-    }
+    PaintSemantic::from_builtin_key(name).unwrap_or_else(|| PaintSemantic::Custom(name.to_string()))
 }
 
 /// The declared compatibility paint overlays for a case.

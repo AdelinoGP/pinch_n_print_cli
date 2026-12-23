@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use slicer_scheduler::{
-    load_modules_from_roots, sha256_file_hex, LoadErrorKind, PLUGIN_AUDIT_FILENAME,
+    load_modules_from_roots, sha256_file_hex, DiagnosticLevel, LoadErrorKind, PLUGIN_AUDIT_FILENAME,
 };
 
 fn fixtures_root() -> PathBuf {
@@ -303,13 +303,43 @@ fn plugin_manifest_refuses_duplicate_page_name() {
     );
     fs::write(&manifest_path, text).expect("write duplicate manifest");
 
-    let err = load_modules_from_roots(&[bundle.clone()]).expect_err("duplicate page must fail");
-    assert_eq!(err.kind, LoadErrorKind::Validation);
+    // Packet 09 step 2: a recoverable ingest failure no longer aborts the
+    // scan — it is an Error diagnostic plus a skipped row, and the module
+    // still does not load.
+    let report = load_modules_from_roots(&[bundle.clone()])
+        .expect("duplicate page must be diagnosed and skipped, not abort the scan");
     assert!(
-        err.message.contains("duplicate") && err.message.contains("status"),
-        "error must name duplicate page, got: {}",
-        err.message
+        report.modules.is_empty(),
+        "the duplicate-page module must not load: {:?}",
+        report.modules.iter().map(|m| m.id()).collect::<Vec<_>>()
     );
+
+    let errors: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.level == DiagnosticLevel::Error)
+        .collect();
+    assert_eq!(
+        errors.len(),
+        1,
+        "expected exactly one Error diagnostic: {errors:?}"
+    );
+    assert_eq!(errors[0].path, manifest_path);
+    assert_eq!(errors[0].field.as_deref(), Some("pages[1].name"));
+    assert!(
+        errors[0].message.contains("duplicate") && errors[0].message.contains("status"),
+        "diagnostic must name duplicate page, got: {}",
+        errors[0].message
+    );
+
+    assert_eq!(
+        report.skipped.len(),
+        1,
+        "expected exactly one skipped row: {:?}",
+        report.skipped
+    );
+    assert_eq!(report.skipped[0].path, manifest_path);
+    assert_eq!(report.skipped[0].reason.kind, LoadErrorKind::Validation);
 }
 
 #[test]
@@ -346,13 +376,40 @@ fn plugin_installed_bundle_audit_refuses_modified_wasm() {
     fs::write(&wasm_path, bytes).expect("tamper wasm");
 
     // Both loader and CLI must refuse with a 'modified' diagnostic.
-    let err = load_modules_from_roots(&[bundle.clone()]).expect_err("tampered wasm must fail");
-    assert_eq!(err.kind, LoadErrorKind::AuditModified);
+    // Packet 09 step 2: the tampered bundle is diagnosed and skipped, not a
+    // scan-aborting Err; the audit failure points at the tampered file.
+    let report = load_modules_from_roots(&[bundle.clone()])
+        .expect("tampered wasm must be diagnosed and skipped, not abort the scan");
     assert!(
-        err.message.to_lowercase().contains("modified"),
-        "loader error must contain 'modified', got: {}",
-        err.message
+        report.modules.is_empty(),
+        "the tampered bundle's module must not load: {:?}",
+        report.modules.iter().map(|m| m.id()).collect::<Vec<_>>()
     );
+    let errors: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.level == DiagnosticLevel::Error)
+        .collect();
+    assert_eq!(
+        errors.len(),
+        1,
+        "expected exactly one Error diagnostic: {errors:?}"
+    );
+    assert_eq!(errors[0].path, bundle.join("plugin.wasm"));
+    assert_eq!(errors[0].field.as_deref(), Some("plugin.wasm"));
+    assert!(
+        errors[0].message.to_lowercase().contains("modified"),
+        "loader diagnostic must contain 'modified', got: {}",
+        errors[0].message
+    );
+    assert_eq!(
+        report.skipped.len(),
+        1,
+        "expected exactly one skipped row: {:?}",
+        report.skipped
+    );
+    assert_eq!(report.skipped[0].path, bundle.join("plugin.toml"));
+    assert_eq!(report.skipped[0].reason.kind, LoadErrorKind::AuditModified);
 
     let bad_out = Command::new(&cli)
         .args([
@@ -366,6 +423,8 @@ fn plugin_installed_bundle_audit_refuses_modified_wasm() {
         .output()
         .expect("spawn tampered page-data");
     assert_eq!(bad_out.status.code(), Some(1));
+    // Packet 09 step 3 (AC-3): the skipped bundle names its ingest reason
+    // instead of falling through to "not found in search paths".
     let stderr = String::from_utf8_lossy(&bad_out.stderr);
     assert!(
         stderr.to_lowercase().contains("modified"),
@@ -376,14 +435,68 @@ fn plugin_installed_bundle_audit_refuses_modified_wasm() {
 #[test]
 fn plugin_broken_manifest_without_stage_is_refused() {
     let broken = broken_manifest_dir();
-    let err = load_modules_from_roots(&[broken.clone()]).expect_err("missing [stage] must fail");
-    assert_eq!(err.kind, LoadErrorKind::Schema);
+    let manifest_path = broken.join("plugin.toml");
+    // Packet 09 step 2: diagnosed and skipped, not a scan-aborting Err.
+    let report = load_modules_from_roots(&[broken.clone()])
+        .expect("missing [stage] must be diagnosed and skipped, not abort the scan");
     assert!(
-        err.message.contains("[stage]"),
-        "diagnostic must name missing '[stage]' section, got: {}",
-        err.message
+        report.modules.is_empty(),
+        "the broken module must not load: {:?}",
+        report.modules.iter().map(|m| m.id()).collect::<Vec<_>>()
     );
+    let errors: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.level == DiagnosticLevel::Error)
+        .collect();
+    assert_eq!(
+        errors.len(),
+        1,
+        "expected exactly one Error diagnostic: {errors:?}"
+    );
+    assert_eq!(errors[0].path, manifest_path);
+    assert_eq!(errors[0].field.as_deref(), Some("stage"));
+    assert!(
+        errors[0].message.contains("[stage]"),
+        "diagnostic must name missing '[stage]' section, got: {}",
+        errors[0].message
+    );
+    assert_eq!(
+        report.skipped.len(),
+        1,
+        "expected exactly one skipped row: {:?}",
+        report.skipped
+    );
+    assert_eq!(report.skipped[0].path, manifest_path);
+    assert_eq!(report.skipped[0].reason.kind, LoadErrorKind::Schema);
 
+    let cli = pnp_cli_bin();
+    let out = Command::new(&cli)
+        .args([
+            "plugin",
+            "page-data",
+            "--no-default-module-paths",
+            "--module-dir",
+        ])
+        .arg(&broken)
+        .args(["--module", "com.pnp.broken-no-stage", "--page", "status"])
+        .output()
+        .expect("spawn broken_manifest page-data");
+    assert_eq!(out.status.code(), Some(1));
+    // Packet 09 step 3 (AC-3): the skipped module names its ingest reason
+    // instead of falling through to "not found in search paths".
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("[stage]"),
+        "CLI diagnostic must name '[stage]', got: {stderr}"
+    );
+}
+
+/// AC-3 (packet 09 step 3): `pnp_cli plugin page-data` names the ingest
+/// reason for a skipped module instead of "not found in search paths".
+#[test]
+fn plugin_skipped_manifest_reports_ingest_reason() {
+    let broken = broken_manifest_dir();
     let cli = pnp_cli_bin();
     let out = Command::new(&cli)
         .args([
@@ -399,7 +512,15 @@ fn plugin_broken_manifest_without_stage_is_refused() {
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
+        stderr.contains("com.pnp.broken-no-stage"),
+        "stderr must name the requested module id, got: {stderr}"
+    );
+    assert!(
         stderr.contains("[stage]"),
-        "CLI diagnostic must name '[stage]', got: {stderr}"
+        "stderr must name the missing-section ingest reason, got: {stderr}"
+    );
+    assert!(
+        !stderr.contains("not found in search paths"),
+        "stderr must not fall back to the not-found message, got: {stderr}"
     );
 }

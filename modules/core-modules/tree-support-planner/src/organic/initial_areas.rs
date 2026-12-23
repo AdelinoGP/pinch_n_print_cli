@@ -14,6 +14,7 @@
 
 use std::collections::BTreeSet;
 use std::f64::consts::PI;
+use std::num::NonZeroUsize;
 
 use slicer_core::polygon_ops::hatch_areas;
 use slicer_ir::slice_ir::{ExPolygon, Point2, Polygon};
@@ -72,8 +73,166 @@ impl Default for AreaIncreaseSettings {
     }
 }
 
+/// Pending downward roof-slice recovery carried by one element.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RoofRecovery {
+    /// No recovery pending; no depth is retained.
+    #[default]
+    Inactive,
+    /// `remaining_layers` tip layers still move pending slices into the placer;
+    /// `roof_depth` is the interface depth passed to `InterfacePlacer::add_roof`.
+    Pending {
+        /// Tip layers still moving pending slices into the placer.
+        remaining_layers: NonZeroUsize,
+        /// Interface depth passed to `InterfacePlacer::add_roof`.
+        roof_depth: usize,
+    },
+}
+
+impl RoofRecovery {
+    /// Arm a pending recovery; `0` pending layers maps to [`RoofRecovery::Inactive`].
+    #[must_use]
+    pub fn pending(pending_layers: usize, recovery_depth: usize) -> Self {
+        match NonZeroUsize::new(pending_layers) {
+            Some(remaining_layers) => Self::Pending {
+                remaining_layers,
+                roof_depth: recovery_depth,
+            },
+            None => Self::Inactive,
+        }
+    }
+
+    /// One `propagate_down` step: the last pending layer retires the depth with it.
+    #[must_use]
+    pub fn tick(self) -> Self {
+        match self {
+            Self::Inactive => Self::Inactive,
+            Self::Pending {
+                remaining_layers,
+                roof_depth,
+            } => {
+                if remaining_layers.get() == 1 {
+                    Self::Inactive
+                } else {
+                    Self::Pending {
+                        remaining_layers: NonZeroUsize::new(remaining_layers.get() - 1)
+                            .expect("remaining_layers > 1"),
+                        roof_depth: roof_depth + 1,
+                    }
+                }
+            }
+        }
+    }
+
+    /// The interface depth, present exactly while a recovery is pending.
+    #[must_use]
+    pub fn depth(self) -> Option<usize> {
+        match self {
+            Self::Inactive => None,
+            Self::Pending { roof_depth, .. } => Some(roof_depth),
+        }
+    }
+
+    /// Pending tip-layer count (`0` when inactive).
+    #[must_use]
+    pub fn remaining(self) -> usize {
+        match self {
+            Self::Inactive => 0,
+            Self::Pending {
+                remaining_layers, ..
+            } => remaining_layers.get(),
+        }
+    }
+
+    /// Merge two recoveries: max per component when both are pending, the armed
+    /// one when only one is. A ticked-out (`Inactive`) element contributes no
+    /// stale depth.
+    #[must_use]
+    pub fn merge_of(first: Self, second: Self) -> Self {
+        match (first, second) {
+            (
+                Self::Pending {
+                    remaining_layers: a_remaining,
+                    roof_depth: a_depth,
+                },
+                Self::Pending {
+                    remaining_layers: b_remaining,
+                    roof_depth: b_depth,
+                },
+            ) => Self::Pending {
+                remaining_layers: NonZeroUsize::new(a_remaining.get().max(b_remaining.get()))
+                    .expect("both pending"),
+                roof_depth: a_depth.max(b_depth),
+            },
+            (Self::Pending { .. }, Self::Inactive) => first,
+            (Self::Inactive, Self::Pending { .. }) => second,
+            (Self::Inactive, Self::Inactive) => Self::Inactive,
+        }
+    }
+}
+
+/// How this element's influence area grew on the layer it was created for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PropagationOutcome {
+    /// Grew on a normal avoidance tier.
+    #[default]
+    Regular,
+    /// Grew only through the emergency thickened-area fallback (`no_error == false`).
+    Recovered,
+    /// Every propagation tier failed; no element grows below this one.
+    Lost,
+}
+
+impl PropagationOutcome {
+    /// True when every propagation tier failed on this element.
+    #[must_use]
+    pub fn is_lost(self) -> bool {
+        matches!(self, Self::Lost)
+    }
+
+    /// True when growth needed the emergency thickened-area fallback.
+    #[must_use]
+    pub fn is_recovered(self) -> bool {
+        matches!(self, Self::Recovered)
+    }
+}
+
+/// Bottom-up placement progress of one element inside `create_nodes_from_area`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlacementState {
+    /// Not reached from the layer below; still eligible for placement.
+    #[default]
+    Unreached,
+    /// Reached from the layer below by `set_points_on_areas`.
+    Reached,
+    /// Tombstoned for `remove_deleted_elements`; terminal for this sweep.
+    Deleted,
+}
+
+impl PlacementState {
+    /// True when this element is tombstoned for `remove_deleted_elements`.
+    #[must_use]
+    pub fn is_deleted(self) -> bool {
+        matches!(self, Self::Deleted)
+    }
+
+    /// True when this element was reached from the layer below.
+    #[must_use]
+    pub fn is_reached(self) -> bool {
+        matches!(self, Self::Reached)
+    }
+
+    /// Reset a `Reached` element to `Unreached`; a no-op on `Deleted`, so a
+    /// per-layer reset cannot resurrect a tombstone.
+    pub fn clear_reached(&mut self) {
+        if *self == Self::Reached {
+            *self = Self::Unreached;
+        }
+    }
+}
+
 /// Per-node state carried top-down during area propagation and bottom-up during node placement.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct SupportElementState {
     /// Layer index of the original overhang tip target.
     pub target_height: usize,
@@ -97,10 +256,8 @@ pub struct SupportElementState {
     pub dont_move_until: usize,
     /// Tier settings used to create this state from its parent.
     pub last_area_increase: AreaIncreaseSettings,
-    /// Pending downward roof recovery slice count (`0` when inactive).
-    pub missing_roof_layers: usize,
-    /// Interface/contact depth passed to `InterfacePlacer::add_roof` during roof recovery.
-    pub roof_recovery_dtt: usize,
+    /// Pending downward roof-slice recovery (`Inactive` when none).
+    pub roof_recovery: RoofRecovery,
     /// True when the branch can reach the build plate.
     pub to_buildplate: bool,
     /// True when the branch may land gracefully on a flat buildplate or model area.
@@ -113,44 +270,10 @@ pub struct SupportElementState {
     pub can_use_safe_radius: bool,
     /// True when ovalisation smoothing toward parent/child should be skipped.
     pub skip_ovalisation: bool,
-    /// True if emergency fallback recovery was needed while growing down.
-    pub lost: bool,
-    /// True if all propagation tiers failed on this element.
-    pub verylost: bool,
-    /// Marked for deletion during bottom-up node placement.
-    pub deleted: bool,
-    /// General traversal marker used by node placement and branch extraction.
-    pub marked: bool,
-}
-
-impl Default for SupportElementState {
-    fn default() -> Self {
-        Self {
-            target_height: 0,
-            target_position: Point2 { x: 0, y: 0 },
-            next_position: Point2 { x: 0, y: 0 },
-            layer_idx: 0,
-            effective_radius_height: 0,
-            distance_to_top: 0,
-            result_on_layer: None,
-            increased_to_model_radius: 0,
-            elephant_foot_increases: 0.0,
-            dont_move_until: 0,
-            last_area_increase: AreaIncreaseSettings::default(),
-            missing_roof_layers: 0,
-            roof_recovery_dtt: 0,
-            to_buildplate: false,
-            to_model_gracious: false,
-            use_min_xy_dist: false,
-            supports_roof: false,
-            can_use_safe_radius: false,
-            skip_ovalisation: false,
-            lost: false,
-            verylost: false,
-            deleted: false,
-            marked: false,
-        }
-    }
+    /// How this element's influence area grew on the layer it was created for.
+    pub propagation: PropagationOutcome,
+    /// Bottom-up placement progress inside `create_nodes_from_area`.
+    pub placement: PlacementState,
 }
 
 impl SupportElementState {
@@ -160,35 +283,16 @@ impl SupportElementState {
         let mut dst = self.clone();
         dst.distance_to_top += 1;
         dst.layer_idx = dst.layer_idx.saturating_sub(1);
-        if dst.missing_roof_layers > 0 {
-            dst.missing_roof_layers -= 1;
-            dst.roof_recovery_dtt += 1;
-        }
+        dst.roof_recovery = dst.roof_recovery.tick();
         dst.result_on_layer = None;
         dst.skip_ovalisation = false;
         dst
-    }
-
-    /// Arm pending roof-slice recovery from this node downward.
-    pub fn set_pending_roof_recovery(&mut self, pending_layers: usize, recovery_depth: usize) {
-        self.missing_roof_layers = pending_layers;
-        self.roof_recovery_dtt = if pending_layers > 0 {
-            recovery_depth
-        } else {
-            0
-        };
     }
 
     /// True while lateral movement is locked below an interface tip.
     #[must_use]
     pub fn locked(&self) -> bool {
         self.distance_to_top < self.dont_move_until
-    }
-
-    /// True if pending tip slices should still be moved into top contacts/interfaces.
-    #[must_use]
-    pub fn has_pending_roof_recovery(&self) -> bool {
-        self.missing_roof_layers > 0
     }
 
     /// Canonical `support_element_radius(settings, state)` in PnP units.
@@ -537,7 +641,7 @@ impl<'a> RichInterfacePlacer<'a> {
             ..SupportElementState::default()
         };
         if self.force_tip_to_roof {
-            state.set_pending_roof_recovery(dont_move_until, roof_recovery_dtt);
+            state.roof_recovery = RoofRecovery::pending(dont_move_until, roof_recovery_dtt);
         }
         self.move_bounds[insert_layer].push(SupportElement {
             state,

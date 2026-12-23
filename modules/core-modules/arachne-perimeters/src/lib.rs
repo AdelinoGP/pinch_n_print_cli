@@ -126,13 +126,11 @@ fn signed_area_of_points(pts: &[slicer_ir::Point3WithWidth]) -> f64 {
     if pts.len() < 2 {
         return 0.0;
     }
-    let mut area = 0.0;
-    for i in 0..pts.len() {
-        let a = &pts[i];
-        let b = &pts[(i + 1) % pts.len()];
-        area += (a.x as f64) * (b.y as f64) - (b.x as f64) * (a.y as f64);
-    }
-    area / 2.0
+    let points: Vec<[f64; 2]> = pts
+        .iter()
+        .map(|point| [f64::from(point.x), f64::from(point.y)])
+        .collect();
+    slicer_ir::polygon_measure::signed_area_f64(&points) * 0.5
 }
 
 /// Module-local error code for a negative flow spacing (D-162): the config's

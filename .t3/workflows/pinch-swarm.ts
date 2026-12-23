@@ -1,12 +1,12 @@
 // T3 Code workflow: Swarm (Planner-Worker spec packet implementation) for Pinch 'n Print.
 //
 // Mirrors `.agents/skills/swarm/SKILL.md`:
-//   1. load-and-plan   -> Claude Sonnet 5.5 (reads packet, sanity-checks tree, builds step ledger)
-//   2. implement-step  -> DeepSeek V4.1 Flash (auto-spread across Ollama Cloud & Mistral Vibe)
-//   3. workspace-verify-> DeepSeek V4.1 Flash (opposite provider from implementer in auto mode)
-//   4. review-pass-N   -> Claude Opus 5.5 effort=high (cold adversarial spec-review)
-//      fix-pass-N      -> DeepSeek V4.1 Flash (continued implementer thread)
-//   5. close-packet    -> Claude Sonnet 5.5 (sets status: implemented only on full APPROVED)
+//   1. load-and-plan   -> Mistral 5 Flash Max (reads packet, sanity-checks tree, builds step ledger)
+//   2. implement-step  -> Mistral 5 Flash Max
+//   3. workspace-verify-> Mistral 5 Flash Max
+//   4. review-pass-N   -> Gemini 4 Neon Medium (cold adversarial spec-review)
+//      fix-pass-N      -> Mistral 5 Flash Max (continued implementer thread)
+//   5. close-packet    -> Mistral 5 Flash Max (sets status: implemented only on full APPROVED)
 //
 // Example payload:
 //   { "packet": "257b-brim-ears", "mode": "implement", "stepTimeout": "12 hours" }
@@ -19,7 +19,6 @@ import { DEFAULT_PROJECT, resolveRoles } from "./roles.ts";
 const { workflow, agent, title } = T3;
 
 const Mode = Schema.Literals(["implement", "refine-draft", "review-only"]);
-const DeepSeekProvider = Schema.Literals(["auto", "ollama-cloud", "mistral"]);
 
 const Payload = Schema.Struct({
   packet: Schema.String,
@@ -28,7 +27,6 @@ const Payload = Schema.Struct({
   scope: Schema.optional(Schema.Array(Schema.String)),
   baseBranch: Schema.optional(Schema.String),
   project: Schema.optional(Schema.String),
-  deepseekProvider: Schema.optional(DeepSeekProvider),
   stepTimeout: Schema.optional(Schema.String),
 });
 
@@ -129,17 +127,14 @@ const REVIEWER_CHARTER =
 workflow(
   "pinch-swarm",
   {
-    version: 1,
+    version: 2,
     payload: Payload,
     returns: SwarmReport,
   },
   Effect.fn(function* (input) {
     const project = input.project ?? DEFAULT_PROJECT;
     const mode = input.mode ?? "implement";
-    const roles = resolveRoles(
-      `pinch-swarm:${input.packet}`,
-      input.deepseekProvider ?? "auto",
-    );
+    const roles = resolveRoles();
     const maxIterations = Math.max(1, Math.min(4, Math.floor(input.maxIterations ?? 4)));
     const stepTimeout = input.stepTimeout?.trim() || "12 hours";
     const workspace =
@@ -149,7 +144,7 @@ workflow(
 
     yield* title(`swarm (${mode}): ${input.packet}`);
 
-    // 1. Load packet & build step ledger (Planner - Claude Sonnet 5.5)
+    // 1. Load packet & build step ledger (Planner - Mistral 5 Flash Max)
     const { value: plan } = yield* agent("load-and-plan", {
       project,
       model: roles.planner,
@@ -233,7 +228,7 @@ workflow(
       };
     }
 
-    // 2. Dispatch Implementer steps on a single continued thread (DeepSeek V4.1 Flash)
+    // 2. Dispatch Implementer steps on a single continued thread (Mistral 5 Flash Max)
     let implThread: { threadId: string; environment?: string } | undefined = undefined;
     const stepSummaries: Array<{ stepId: string; status: "DONE" | "PARTIAL" | "BLOCKED"; evidence: string }> = [];
 
@@ -298,7 +293,7 @@ workflow(
       }
     }
 
-    // 3. Workspace verification gate (Verifier - DeepSeek V4.1 Flash, opposite provider from implementer)
+    // 3. Workspace verification gate (Verifier - Mistral 5 Flash Max)
     const { value: verification } = yield* agent("workspace-verify", {
       project,
       model: roles.verifier,
@@ -316,7 +311,7 @@ workflow(
       ].join("\n"),
     });
 
-    // 4. Cold adversarial review + fix loop (Reviewer - Claude Opus 5.5)
+    // 4. Cold adversarial review + fix loop (Reviewer - Gemini 4 Neon Medium)
     let iterations = 0;
     let finalReview: {
       verdict: "APPROVED" | "APPROVED WITH NOTES" | "CHANGES REQUESTED" | "BLOCKED" | "DEFERRED";
