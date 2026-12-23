@@ -183,14 +183,10 @@ fn point_in_polygon(px: f32, py: f32, polygon: &[(f32, f32)]) -> bool {
     if n < 3 {
         return false;
     }
-    let mut inside = false;
     let mut j = n - 1;
     for i in 0..n {
         let (xi, yi) = polygon[i];
         let (xj, yj) = polygon[j];
-        if ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi) {
-            inside = !inside;
-        }
         // On-edge: if the point lies on the segment, treat as inside.
         let on_edge = {
             let cross = (xj - xi) * (py - yi) - (yj - yi) * (px - xi);
@@ -203,7 +199,8 @@ fn point_in_polygon(px: f32, py: f32, polygon: &[(f32, f32)]) -> bool {
         }
         j = i;
     }
-    inside
+    let points: Vec<[f32; 2]> = polygon.iter().map(|&(x, y)| [x, y]).collect();
+    slicer_ir::polygon_predicate::point_in_ring_f32(&points, px, py)
 }
 
 impl WipeTower {
@@ -1039,6 +1036,15 @@ mod tests {
             "AC4 FAIL: expected 16 pairs (one travel + 15 scan rows), got {}",
             pairs.len()
         );
+    }
+
+    #[test]
+    fn point_in_polygon_counts_printable_area_edges_as_inside() {
+        let square = vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        assert!(point_in_polygon(0.0, 5.0, &square));
+        assert!(point_in_polygon(5.0, 0.0, &square));
+        assert!(point_in_polygon(5.0, 5.0, &square));
+        assert!(!point_in_polygon(-0.001, 5.0, &square));
     }
 
     /// NC4 — tower placed outside config-supplied bed returns a fatal ModuleError

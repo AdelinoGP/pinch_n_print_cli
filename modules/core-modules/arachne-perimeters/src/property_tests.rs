@@ -32,10 +32,10 @@
 //! name (re-derived from `crates/*/src/**` `pub` structs with >= 5 named fields)
 //! are `Point3WithWidth`, `ExtrusionPath3D`, `WallFeatureFlags`, `WallLoop`
 //! (`crates/slicer-ir/src/slice_ir.rs`) and `ArachneParams`
-//! (`crates/slicer-sdk/src/host.rs`). The last is the SDK's host-side *mirror*
-//! struct, not `slicer_core::arachne::pipeline::ArachneParams` (which is
-//! `host-algos`-gated and so not nameable from this wasm guest crate). Every
-//! literal of those five uses a `..` rest; `ExtrusionLine` (4 fields),
+//! (`crates/slicer-core/src/arachne/params.rs`), re-exported through
+//! `slicer_sdk::host`. The same ungated core type is nameable from this wasm
+//! guest crate; `slicer_core::arachne::pipeline` remains `host-algos`-gated.
+//! Every literal of those five uses a `..` rest; `ExtrusionLine` (4 fields),
 //! `ExtrusionJunction` (2) and `WidthProfile` (1) are below the watch
 //! threshold.
 //!

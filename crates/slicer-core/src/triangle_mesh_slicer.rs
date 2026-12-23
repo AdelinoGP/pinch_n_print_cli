@@ -702,7 +702,9 @@ fn chain_open_polylines_exact(
                         open_polylines[seed].points.pop();
                         if open_polylines[seed].points.len() >= 3 {
                             if try_connect_reversed
-                                && signed_area(&open_polylines[seed].points) < 0.0
+                                && slicer_ir::polygon_measure::signed_area_units2(
+                                    &open_polylines[seed].points,
+                                ) < 0.0
                             {
                                 open_polylines[seed].points.reverse();
                             }
@@ -815,7 +817,9 @@ fn chain_open_polylines_close_gaps(
                 if open_polylines[seed].points.len() >= 3 {
                     if try_connect_reversed
                         && n_joined > 1
-                        && signed_area(&open_polylines[seed].points) < 0.0
+                        && slicer_ir::polygon_measure::signed_area_units2(
+                            &open_polylines[seed].points,
+                        ) < 0.0
                     {
                         open_polylines[seed].points.reverse();
                     }
@@ -863,20 +867,6 @@ fn polyline_length(points: &[Point2]) -> f64 {
         len += (dx * dx + dy * dy).sqrt();
     }
     len
-}
-
-fn signed_area(points: &[Point2]) -> f64 {
-    let n = points.len();
-    if n < 3 {
-        return 0.0;
-    }
-    let mut a = 0.0;
-    for i in 0..n {
-        let p = points[i];
-        let q = points[(i + 1) % n];
-        a += (p.x as f64) * (q.y as f64) - (q.x as f64) * (p.y as f64);
-    }
-    a / 2.0
 }
 
 fn simplify_polygon_points(mut points: Vec<Point2>) -> Vec<Point2> {
@@ -973,53 +963,10 @@ fn polygons_to_expolygons(polygons: &[Polygon]) -> Vec<ExPolygon> {
         &mut tree,
     );
 
-    // Root (nodes[0]) is a synthetic container; its children are the top-level
-    // outer contours. `is_hole` alternates by nesting depth (odd = contour,
-    // even = hole), so every contour node owns its direct-child holes, and any
-    // island nested inside a hole becomes a fresh outer contour one level down.
-    let mut out = Vec::new();
-    let root_children: Vec<usize> = tree.nodes[0].children().to_vec();
-    for child in root_children {
-        collect_expolygon(&tree, child, &mut out);
-    }
-    out
-}
-
-/// Build the `ExPolygon` rooted at contour node `node_idx`, attaching its direct
-/// hole children and recursing into islands nested inside those holes.
-fn collect_expolygon(tree: &clipper2_rust::PolyTree64, node_idx: usize, out: &mut Vec<ExPolygon>) {
-    let contour = oriented_ring(tree.nodes[node_idx].polygon(), true);
-
-    let mut holes = Vec::new();
-    for &hole_idx in tree.nodes[node_idx].children() {
-        let hole = oriented_ring(tree.nodes[hole_idx].polygon(), false);
-        if hole.len() >= 3 {
-            holes.push(Polygon { points: hole });
-        }
-        // Islands sitting inside this hole are outer contours one level deeper.
-        for &inner_idx in tree.nodes[hole_idx].children() {
-            collect_expolygon(tree, inner_idx, out);
-        }
-    }
-
-    if contour.len() >= 3 {
-        out.push(ExPolygon {
-            contour: Polygon { points: contour },
-            holes,
-        });
-    }
-}
-
-/// Convert a Clipper ring to `Point2`s oriented per the Slic3r convention:
-/// `want_ccw` forces CCW (positive signed area) for outer contours, else CW
-/// (negative area) for holes.
-fn oriented_ring(path: &[clipper2_rust::Point64], want_ccw: bool) -> Vec<Point2> {
-    let mut points: Vec<Point2> = path.iter().map(|p| Point2 { x: p.x, y: p.y }).collect();
-    let is_ccw = signed_area(&points) > 0.0;
-    if is_ccw != want_ccw {
-        points.reverse();
-    }
-    points
+    // The shared raw walk preserves this function's existing vertex-for-vertex
+    // ring contract; polygon_ops' boolean/offset callers opt into their own
+    // zero-width-excursion normalization separately.
+    crate::polygon_ops::expolygons_from_tree(&tree)
 }
 
 /// Project a mesh face (upward or downward facing) onto the XY plane as a `Polygon`.
@@ -1557,12 +1504,21 @@ mod tests {
         // Smallest-min-corner ExPolygon is the outer (min corner 0,0).
         let outer_ex = &result[0];
         assert_eq!(outer_ex.holes.len(), 1, "outer must own exactly the hole");
-        assert!(signed_area(&outer_ex.contour.points) > 0.0, "contour CCW");
-        assert!(signed_area(&outer_ex.holes[0].points) < 0.0, "hole CW");
+        assert!(
+            slicer_ir::polygon_measure::signed_area_units2(&outer_ex.contour.points) > 0.0,
+            "contour CCW"
+        );
+        assert!(
+            slicer_ir::polygon_measure::signed_area_units2(&outer_ex.holes[0].points) < 0.0,
+            "hole CW"
+        );
 
         let island_ex = &result[1];
         assert!(island_ex.holes.is_empty(), "island has no holes");
-        assert!(signed_area(&island_ex.contour.points) > 0.0, "island CCW");
+        assert!(
+            slicer_ir::polygon_measure::signed_area_units2(&island_ex.contour.points) > 0.0,
+            "island CCW"
+        );
         let island_min = island_ex.contour.points.iter().map(|p| p.x).min().unwrap();
         assert_eq!(island_min, mm_to_units(7.0) as i64);
     }
@@ -1679,11 +1635,11 @@ mod tests {
         );
         // Contour must be CCW (positive area); hole must be CW (negative area).
         assert!(
-            signed_area(&layer[0].contour.points) > 0.0,
+            slicer_ir::polygon_measure::signed_area_units2(&layer[0].contour.points) > 0.0,
             "outer contour must be oriented CCW"
         );
         assert!(
-            signed_area(&layer[0].holes[0].points) < 0.0,
+            slicer_ir::polygon_measure::signed_area_units2(&layer[0].holes[0].points) < 0.0,
             "hole must be oriented CW"
         );
     }

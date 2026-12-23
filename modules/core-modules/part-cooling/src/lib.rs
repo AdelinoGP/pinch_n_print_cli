@@ -16,18 +16,11 @@
 #![warn(missing_docs)]
 #![warn(unused_imports)]
 
-use slicer_ir::{ConfigValue, ConfigView, ExtrusionRole, LayerAnnotation, LayerAnnotationKind};
+use slicer_ir::{ConfigView, ExtrusionRole, LayerAnnotation, LayerAnnotationKind};
+use slicer_sdk::config_predicates::required_percent_magnitude;
 use slicer_sdk::error::ModuleError;
 use slicer_sdk::slicer_module;
 use slicer_sdk::traits::{FinalizationModule, FinalizationOutputBuilder, LayerCollectionView};
-
-/// Required `percent` read: the raw magnitude (`0..=100`), not the fraction.
-fn required_percent_magnitude(config: &ConfigView, key: &str) -> Result<f32, ModuleError> {
-    match config.get(key) {
-        Some(ConfigValue::Percent(magnitude)) => Ok(*magnitude as f32),
-        _ => Err(slicer_ir::slice_ir::ConfigReadError::new(key, "percent").into()),
-    }
-}
 
 /// One layer's overhang fan-run state inside `PartCooling::run_finalization`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

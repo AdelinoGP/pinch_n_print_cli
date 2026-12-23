@@ -169,33 +169,14 @@ fn dist_sq(a: Point2, b: Point2) -> f64 {
     dx * dx + dy * dy
 }
 
-/// Signed doubled area of a closed contour, in squared scaled units.
-fn contour_area2(poly: &Polygon) -> f64 {
-    let n = poly.points.len();
-    if n < 3 {
-        return 0.0;
-    }
-    let mut acc = 0.0_f64;
-    for i in 0..n {
-        let a = poly.points[i];
-        let b = poly.points[(i + 1) % n];
-        acc += (a.x as f64) * (b.y as f64) - (b.x as f64) * (a.y as f64);
-    }
-    acc
-}
-
-/// Absolute area of an `ExPolygon` (contour minus holes), in squared units.
-fn expolygon_area(exp: &ExPolygon) -> f64 {
-    let mut area = contour_area2(&exp.contour).abs();
-    for hole in &exp.holes {
-        area -= contour_area2(hole).abs();
-    }
-    (area / 2.0).max(0.0)
-}
-
 /// Total absolute area of a polygon set, in squared scaled units.
+/// The per-expolygon clamp is this module's domain contract; the shared set
+/// sum is signed, so this delegating fold cannot be replaced by that bare sum.
 fn total_area(polys: &[ExPolygon]) -> f64 {
-    polys.iter().map(expolygon_area).sum()
+    polys
+        .iter()
+        .map(|exp| slicer_ir::polygon_measure::expolygon_area_units2(exp).max(0.0))
+        .sum()
 }
 
 /// Perimeter length of a closed contour, in scaled units.
@@ -276,26 +257,11 @@ fn rect(min_x: i64, min_y: i64, max_x: i64, max_y: i64) -> ExPolygon {
 
 /// Even-odd containment test against a single ring.
 fn point_in_ring(p: Point2, ring: &Polygon) -> bool {
-    let pts = &ring.points;
-    let n = pts.len();
-    if n < 3 {
-        return false;
-    }
-    let (px, py) = (p.x as f64, p.y as f64);
-    let mut inside = false;
-    let mut j = n - 1;
-    for i in 0..n {
-        let (xi, yi) = (pts[i].x as f64, pts[i].y as f64);
-        let (xj, yj) = (pts[j].x as f64, pts[j].y as f64);
-        if (yi > py) != (yj > py) {
-            let t = (py - yi) / (yj - yi);
-            if px < xi + t * (xj - xi) {
-                inside = !inside;
-            }
-        }
-        j = i;
-    }
-    inside
+    slicer_ir::polygon_predicate::point_in_ring_units_f64_div_mul(
+        &ring.points,
+        p.x as f64,
+        p.y as f64,
+    )
 }
 
 /// Containment test against a polygon set (contour minus holes).

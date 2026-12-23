@@ -10,8 +10,8 @@
 //! vestigial `nozzle_diameter` parameter is gone.
 
 use slicer_core::flow::{
-    bridging_flow, flow_to_width, line_width_to_spacing, resolve_role_width, ExtrusionRole,
-    RoleWidthContext,
+    bridge_flow_factor, bridging_flow, flow_to_width, line_width_to_spacing, resolve_role_width,
+    BridgeFlowRequest, ExtrusionRole, RoleWidthContext,
 };
 
 /// Canonical OrcaSlicer case: width=0.4 mm, layer_height=0.2 mm.
@@ -354,4 +354,201 @@ fn role_width_dispatch_uses_expanded_line_width() {
             "an unexpanded zero base width must remain zero"
         );
     }
+}
+
+fn bridge_request(flow_ratio: f32, thick_bridges: bool, first_layer: bool) -> BridgeFlowRequest {
+    BridgeFlowRequest {
+        flow_ratio,
+        thick_bridges,
+        first_layer,
+        layer_height_mm: 0.2,
+    }
+}
+
+fn bridge_context(
+    line_width: f32,
+    nozzle_diameter: f32,
+    bridge_line_width: f32,
+    initial_layer_line_width: f32,
+) -> RoleWidthContext {
+    // exhaustive: Shape B context shapes must pin every width-precedence input.
+    RoleWidthContext {
+        line_width,
+        nozzle_diameter,
+        bridge_line_width,
+        initial_layer_line_width,
+        outer_wall_line_width: 0.0,
+        inner_wall_line_width: 0.0,
+        top_surface_line_width: 0.0,
+        internal_solid_infill_line_width: 0.0,
+        sparse_infill_line_width: 0.0,
+    }
+}
+
+#[test]
+#[allow(clippy::approx_constant)] // Absolute OrcaSlicer PI anchors, not approximations used as the formula.
+fn bridge_flow_factor_uses_resolved_bridge_width_as_thread_base() {
+    let context = bridge_context(0.4, 0.4, 0.6, 0.0);
+    let request = bridge_request(1.0, true, false);
+    let actual = bridge_flow_factor(&context, &request);
+    let direct = bridging_flow(1.0, true, 0.6, 0.6, 0.2);
+    assert_eq!(actual, direct);
+    assert!(
+        (actual - 2.35619).abs() < 1e-5,
+        "0.6 mm bridge over a 0.6 mm bead must give the absolute PI anchor 2.35619, got {actual}"
+    );
+
+    let nozzle_drift = bridging_flow(1.0, true, 0.4, 0.6, 0.2);
+    assert!(
+        (nozzle_drift - 1.04720).abs() < 1e-5,
+        "the pre-MX-008 nozzle-slot discriminator must be 1.04720, got {nozzle_drift}"
+    );
+    assert!(
+        (actual - nozzle_drift).abs() > 1e-3,
+        "using the 0.4 mm nozzle instead of the 0.6 mm bridge thread base must fail: {actual} vs {nozzle_drift}"
+    );
+}
+
+#[test]
+fn bridge_flow_factor_unset_bridge_distinguishes_bead_from_nozzle_thread() {
+    let context = bridge_context(0.5, 0.4, 0.0, 0.0);
+    let request = bridge_request(1.0, true, false);
+    let actual = bridge_flow_factor(&context, &request);
+    let direct = bridging_flow(1.0, true, 0.4, 0.5, 0.2);
+    assert_eq!(actual, direct);
+    assert!(
+        (actual - 1.25664).abs() < 1e-5,
+        "unset bridge width must emit the 0.5 mm line-width bead around a 0.4 mm nozzle thread, got {actual}"
+    );
+    assert!(
+        (actual - bridging_flow(1.0, true, 0.5, 0.5, 0.2)).abs() > 1e-3,
+        "the emitted line-width bead must not become the thread base when bridge width is unset"
+    );
+    assert!(
+        (actual - bridging_flow(1.0, true, 0.4, 0.4, 0.2)).abs() > 1e-3,
+        "the nozzle thread must not replace the emitted line-width bead"
+    );
+}
+
+#[test]
+fn bridge_flow_factor_non_thick_returns_ratio_verbatim() {
+    for context in [
+        bridge_context(0.4, 0.4, 0.6, 0.0),
+        bridge_context(0.5, 0.4, 0.0, 0.0),
+        bridge_context(0.0, 0.4, 0.0, 0.0),
+    ] {
+        for ratio in [0.7, 1.0, 1.2] {
+            for first_layer in [false, true] {
+                let request = bridge_request(ratio, false, first_layer);
+                assert_eq!(
+                    bridge_flow_factor(&context, &request),
+                    ratio,
+                    "non-thick ratio must survive verbatim for {context:?}, first_layer={first_layer}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn bridge_flow_factor_wave_zero_line_degenerate_fallback() {
+    let context = bridge_context(0.0, 0.4, 0.0, 0.0);
+    let request = bridge_request(0.7, true, false);
+    assert_eq!(
+        resolve_role_width(ExtrusionRole::BridgeInfill, false, true, &context),
+        0.0,
+        "the wave-shaped fixture must retain its zero emitted line width"
+    );
+    assert_eq!(
+        bridge_flow_factor(&context, &request),
+        0.7,
+        "a zero emitted bead must trigger bridging_flow's raw-ratio guard exactly"
+    );
+}
+
+#[test]
+#[allow(clippy::approx_constant)] // Absolute OrcaSlicer PI anchors, not approximations used as the formula.
+fn bridge_flow_factor_wrapper_direct_equivalence_matrix() {
+    let shapes = [
+        ("gyroid", bridge_context(0.4, 0.4, 0.0, 0.5)),
+        ("rectilinear", bridge_context(0.45, 0.4, 0.0, 0.55)),
+        ("wave", bridge_context(0.0, 0.4, 0.0, 0.0)),
+    ];
+    let mut cases = 0;
+    let mut absolute_anchors = 0;
+
+    for (shape, shape_context) in shapes {
+        for bridge_line_width in [0.0, 0.6] {
+            let mut context = shape_context;
+            context.bridge_line_width = bridge_line_width;
+            for thick_bridges in [false, true] {
+                for flow_ratio in [0.7, 1.0, 1.2] {
+                    for first_layer in [false, true] {
+                        let request = bridge_request(flow_ratio, thick_bridges, first_layer);
+                        let emitted = resolve_role_width(
+                            ExtrusionRole::BridgeInfill,
+                            first_layer,
+                            true,
+                            &context,
+                        );
+                        let thread_base = if context.bridge_line_width > 0.0 {
+                            emitted
+                        } else {
+                            context.nozzle_diameter
+                        };
+                        let direct = bridging_flow(
+                            flow_ratio,
+                            thick_bridges,
+                            thread_base,
+                            emitted,
+                            request.layer_height_mm,
+                        );
+                        let wrapped = bridge_flow_factor(&context, &request);
+                        assert_eq!(
+                            wrapped, direct,
+                            "wrapper/direct mismatch: shape={shape}, bridge={bridge_line_width}, thick={thick_bridges}, ratio={flow_ratio}, first_layer={first_layer}"
+                        );
+
+                        let independent = if !thick_bridges
+                            || emitted <= 0.0
+                            || thread_base <= 0.0
+                            || request.layer_height_mm <= 0.0
+                        {
+                            flow_ratio
+                        } else {
+                            let thread = thread_base * flow_ratio.sqrt();
+                            std::f32::consts::PI * thread * thread
+                                / (4.0 * emitted * request.layer_height_mm)
+                        };
+                        assert!(
+                            (wrapped - independent).abs() <= 1e-6,
+                            "independent formula mismatch: shape={shape}, bridge={bridge_line_width}, thick={thick_bridges}, ratio={flow_ratio}, first_layer={first_layer}, wrapped={wrapped}, independent={independent}"
+                        );
+                        cases += 1;
+
+                        if bridge_line_width == 0.6
+                            && thick_bridges
+                            && flow_ratio == 1.0
+                            && !first_layer
+                        {
+                            assert!(
+                                (wrapped - 2.35619).abs() < 1e-5,
+                                "absolute PI anchor failed for {shape}: {wrapped}"
+                            );
+                            let nozzle_drift = bridging_flow(flow_ratio, true, 0.4, emitted, 0.2);
+                            assert!((nozzle_drift - 1.04720).abs() < 1e-5);
+                            assert!((wrapped - nozzle_drift).abs() > 1e-3);
+                            absolute_anchors += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    assert_eq!(cases, 72, "the full Shape B matrix must be non-vacuous");
+    assert_eq!(
+        absolute_anchors, 3,
+        "each site shape must exercise the absolute PI/nozzle-drift discriminator"
+    );
 }

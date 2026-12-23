@@ -816,3 +816,46 @@ fn macro_generated_paint_semantic_converters_reject_a_builtin_key() {
         custom_calls.len()
     );
 }
+
+// test-quality: source guard — proc-macro output is wasm32-only; protects the exhaustive role emitters and every frozen helper name
+#[test]
+fn macro_role_tables_have_no_outer_wall_fallback() {
+    let src = macro_src();
+    let fallbacks: Vec<_> = src
+        .lines()
+        .filter(|line| line.contains("_ =>") && line.contains("OuterWall"))
+        .collect();
+    assert!(
+        fallbacks.is_empty(),
+        "role conversion wildcard fallbacks survive: {fallbacks:?}"
+    );
+    assert_eq!(
+        src.matches("::OuterWall =>").count(),
+        2,
+        "only the two shared emitter arms may remain"
+    );
+
+    for name in [
+        "__slicer_wit_role_to_sdk",
+        "__slicer_sdk_role_to_wit",
+        "__slicer_role_wit_to_ir",
+        "__slicer_role_ir_to_wit",
+        "__slicer_wit_role_to_ir",
+        "__slicer_ir_role_to_wit",
+        "__slicer_ir_anchored_role_to_wit",
+    ] {
+        assert!(
+            src.contains(&format!("format_ident!(\"{name}\")")),
+            "{name} is not registered with a shared role emitter"
+        );
+    }
+    let stage_helpers = top_level_fn(&src, "fn layer_stage_helpers(");
+    let path_optimization = stage_helpers
+        .split("\"layer_path_optimization\" =>")
+        .nth(1)
+        .expect("path-optimization stage arm exists");
+    assert!(
+        path_optimization.contains("#ir_role_and_path_helpers"),
+        "path optimization must interpolate the shared IR-role/path helpers"
+    );
+}

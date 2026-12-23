@@ -15,8 +15,8 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::f64::consts::PI;
 
-use slicer_core::polygon_ops::expolygon_area;
 use slicer_core::{slice_mesh_ex, smooth_outward};
+use slicer_ir::polygon_measure::expolygon_area_units2;
 use slicer_ir::slice_ir::{ExPolygon, IndexedTriangleSet, Point2, Point3};
 use slicer_sdk::coords::{mm_to_units, units_to_mm};
 
@@ -1430,5 +1430,5 @@ pub fn region_needs_extra_wall(
     if tree_support_wall_count == 1 {
         return false;
     }
-    expolygon_area(expoly) > OrganicTreeSettings::double_wall_area_threshold_units2(0)
+    expolygon_area_units2(expoly) > OrganicTreeSettings::double_wall_area_threshold_units2(0)
 }

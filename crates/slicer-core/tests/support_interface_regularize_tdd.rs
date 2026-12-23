@@ -1,6 +1,6 @@
 #![allow(missing_docs)]
 
-use slicer_core::support_regularize::regularize_entry_roles;
+use slicer_core::support_regularize::{regularize_entry_roles, support_pitches_mm};
 use slicer_ir::{mm_to_units, ExPolygon, Point2, Polygon, SupportPlanRole, SupportPlanRoleRegion};
 
 fn square(min_mm: f32, max_mm: f32) -> ExPolygon {
@@ -108,4 +108,65 @@ fn roof_and_floor_do_not_overlap() {
     let out = regularize_entry_roles(&src, 0.35, 0.75, 0.75, true).expect("regularized");
     let total: f64 = out.iter().map(|(_, p)| area_mm2(p)).sum();
     assert!(total <= 100.0 + 1e-3);
+}
+
+fn independent_pitches(
+    line_width: f32,
+    interface_flow_percent: f32,
+    base_pattern_spacing: f32,
+    top_gap: f32,
+    bottom_gap: f32,
+    layer_height: f32,
+) -> (f32, f32, f32, f32, f32) {
+    let layer_height = layer_height.max(0.0);
+    let resolved_percent = if interface_flow_percent <= 0.0 {
+        100.0
+    } else {
+        interface_flow_percent
+    };
+    let interface_width = line_width * (resolved_percent / 100.0);
+    let body_flow = slicer_core::flow::line_width_to_spacing(line_width, layer_height).unwrap();
+    let interface_flow =
+        slicer_core::flow::line_width_to_spacing(interface_width, layer_height).unwrap();
+    let density = |flow: f32, configured_gap: f32| (flow / (configured_gap + flow)).min(1.0);
+    let body_density = density(body_flow, base_pattern_spacing);
+    let top_density = density(interface_flow, top_gap.max(0.0));
+    let bottom_density = density(interface_flow, bottom_gap.max(0.0));
+    let interface_pitch =
+        |density: f32| (interface_flow / density.max(f32::EPSILON)).max(interface_width);
+    (
+        interface_width,
+        interface_flow,
+        (body_flow / body_density.max(f32::EPSILON)).max(line_width),
+        interface_pitch(top_density),
+        interface_pitch(bottom_density),
+    )
+}
+
+#[test]
+fn support_pitches_match_independent_values_and_shared_layer_clamp() {
+    for percent in [0.0, 125.0] {
+        for layer_height in [0.2, 0.0, -0.3, f32::NAN] {
+            let actual = support_pitches_mm(0.4, percent, 2.5, 0.6, 0.5, layer_height)
+                .expect("valid support pitches");
+            let actual = (
+                actual.interface_width_mm,
+                actual.interface_flow_spacing_mm,
+                actual.body_pitch_mm,
+                actual.top_pitch_mm,
+                actual.bottom_pitch_mm,
+            );
+            assert_eq!(
+                actual,
+                independent_pitches(0.4, percent, 2.5, 0.6, 0.5, layer_height),
+                "percent={percent}, layer_height={layer_height:?}"
+            );
+        }
+    }
+
+    let zero = support_pitches_mm(0.4, 100.0, 2.5, 0.6, 0.5, 0.0).unwrap();
+    let negative = support_pitches_mm(0.4, 100.0, 2.5, 0.6, 0.5, -1.0).unwrap();
+    let nan = support_pitches_mm(0.4, 100.0, 2.5, 0.6, 0.5, f32::NAN).unwrap();
+    assert_eq!(negative, zero);
+    assert_eq!(nan, zero);
 }

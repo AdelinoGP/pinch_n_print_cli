@@ -34,8 +34,8 @@
 #![warn(unused_imports)]
 
 use slicer_core::flow::{
-    bridging_flow, canonical_bridging_flow, line_width_to_spacing, resolve_role_width,
-    RoleWidthContext,
+    bridge_flow_factor, canonical_bridging_flow, line_width_to_spacing, resolve_role_width,
+    BridgeFlowRequest, RoleWidthContext,
 };
 use slicer_ir::{
     ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point2, Point3WithWidth,
@@ -467,41 +467,27 @@ impl LayerModule for GyroidInfill {
                 // Canonical `LayerRegion::bridging_flow` (through
                 // `Fill::params.spacing`): thick bridges use the round-thread
                 // diameter and its spacing; flat bridges use the resolved
-                // width and `line_width_to_spacing`. `bridging_flow` takes the
-                // *base* diameter and applies the flow ratio itself: canonical
-                // passes `has_bridge_width ? bridge_width : nozzle_diameter`
-                // as that base — the `thread_base_width` binding below — and
-                // normalises the round thread's area against the flat bead
-                // actually emitted, which is `bridge_width`, not
-                // `thread_base_width`: the pre-ratio base can differ from the
-                // emitted bead when the bridge width is unset (nozzle base vs
-                // the line-width bead `resolve_role_width` falls back to).
-                // Matches rectilinear-infill and wave-overhangs, which already
-                // pass (thread_base_width, bridge_width).
-                let (spacing_base_mm, thread_base_width) = if thick_bridge {
-                    let base_width = if region_width_context.bridge_line_width > 0.0 {
-                        bridge_width
-                    } else {
-                        region_width_context.nozzle_diameter
-                    };
-                    let spec = canonical_bridging_flow(
+                // width and `line_width_to_spacing`. Shape B's shared owner
+                // derives the flow's thread base and emitted bead; the local
+                // `bridge_width` binding remains necessary for spacing/emission.
+                let spacing_base_mm = if thick_bridge {
+                    canonical_bridging_flow(
                         region_width_context.bridge_line_width,
                         flow_ratio,
                         region_width_context.nozzle_diameter,
-                    );
-                    (spec.spacing_mm, base_width)
-                } else {
-                    (
-                        line_width_to_spacing(bridge_width, layer_height).unwrap_or(bridge_width),
-                        bridge_width,
                     )
+                    .spacing_mm
+                } else {
+                    line_width_to_spacing(bridge_width, layer_height).unwrap_or(bridge_width)
                 };
-                let flow_factor = bridging_flow(
-                    flow_ratio,
-                    thick_bridge,
-                    thread_base_width,
-                    bridge_width,
-                    layer_height,
+                let flow_factor = bridge_flow_factor(
+                    &region_width_context,
+                    &BridgeFlowRequest {
+                        flow_ratio,
+                        thick_bridges: thick_bridge,
+                        first_layer,
+                        layer_height_mm: layer_height,
+                    },
                 );
                 let role = if is_internal_bridge {
                     ExtrusionRole::InternalBridgeInfill

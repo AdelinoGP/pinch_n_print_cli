@@ -1372,6 +1372,15 @@ generation order into the configured `wall_sequence` print order:
 own wall sequencing; the in-module wall tree is discarded after `wall_sequence_reorder`
 returns and the ordered `Vec<WallLoop>` is committed to `PerimeterIR`.
 
+Packet 17 moved the shared area measures to `slicer_ir::polygon_measure` and the
+region-map contributor aggregate to `slicer_ir::region_map_contributors`;
+`slicer_core::polygon_ops` retains its public area paths as delegating wrappers.
+For bridge flow, `slicer_core::flow::bridge_flow_factor` is the single owner of
+the gyroid-infill, rectilinear-infill, and wave-overhangs thread-base/emitted-bead
+derivation. Classic-perimeters and arachne-perimeters deliberately retain their
+direct `bridging_flow` perimeter calls because their thread and bead semantics
+differ from those infill sites.
+
 Packet 110 added three further modules to `crates/slicer-core/src/`, laying the M2
 real-Arachne foundations:
 `voronoi` — thin wrapper around the `boostvoronoi` crate; `voronoi_from_segments`

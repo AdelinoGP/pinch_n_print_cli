@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 
+use slicer_core::flow::bridging_flow;
 use slicer_ir::{ConfigValue, ConfigView, ExtrusionRole, Point2, Polygon};
 use slicer_sdk::builders::InfillOutputBuilder;
 use slicer_sdk::prelude::LayerModule;
@@ -944,4 +945,59 @@ fn nozzle_04_control_matches_pre_fix_fingerprint() {
         (9_426, 3_308_327_217_109_035_755),
         "the 0.4 nozzle control moved from the pre-MX-023 production output"
     );
+}
+
+/// Packet 17 Shape B (AC-N8): both rectilinear bridge arms derive the round
+/// thread from the resolved 0.6 mm bridge bead, not the 0.4 mm nozzle. The
+/// direct-call and absolute PI assertions are independent value anchors for
+/// the behavior-preserving wrapper migration.
+#[test]
+#[allow(clippy::approx_constant)] // Absolute OrcaSlicer PI anchors, not approximations used as the formula.
+fn thick_bridge_flow_uses_resolved_width_on_external_and_internal_arms() {
+    let direct = bridging_flow(1.0, true, 0.6, 0.6, 0.2);
+    let nozzle_drift = bridging_flow(1.0, true, 0.4, 0.6, 0.2);
+    assert!((direct - 2.35619).abs() < 1e-5);
+    assert!((nozzle_drift - 1.04720).abs() < 1e-5);
+    assert!((direct - nozzle_drift).abs() > 1e-3);
+
+    for internal in [false, true] {
+        let config = baseline_config()
+            .float("line_width", 0.4)
+            .float("nozzle_diameter", 0.4)
+            .float("bridge_line_width", 0.6)
+            .float("bridge_flow", 1.0)
+            .bool("thick_bridges", true)
+            .float("internal_bridge_flow", 1.0)
+            .bool("thick_internal_bridges", true)
+            .build();
+        let paths = bridge_paths_for(&config, internal);
+        assert!(
+            !paths.is_empty(),
+            "internal={internal} bridge arm emitted no paths"
+        );
+        for path in &paths {
+            assert!(!path.points.is_empty());
+            for point in &path.points {
+                assert!(
+                    (point.width - 0.6).abs() < 1e-6,
+                    "internal={internal} emitted bead must remain the local 0.6 mm binding, got {}",
+                    point.width
+                );
+                assert!(
+                    (point.flow_factor - direct).abs() < 1e-6,
+                    "internal={internal} wrapper result must equal the direct canonical call: expected {direct}, got {}",
+                    point.flow_factor
+                );
+                assert!(
+                    (point.flow_factor - 2.35619).abs() < 1e-5,
+                    "internal={internal} absolute PI anchor failed: {}",
+                    point.flow_factor
+                );
+                assert!(
+                    (point.flow_factor - nozzle_drift).abs() > 1e-3,
+                    "internal={internal} must not drift to the literal-nozzle value {nozzle_drift}"
+                );
+            }
+        }
+    }
 }

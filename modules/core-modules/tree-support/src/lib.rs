@@ -47,31 +47,13 @@ use slicer_ir::{
     ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point3WithWidth,
 };
 use slicer_sdk::builders::SupportOutputBuilder;
+use slicer_sdk::config_predicates::required_percent_magnitude;
 use slicer_sdk::error::ModuleError;
 use slicer_sdk::host::{self, OffsetJoinType};
 use slicer_sdk::slicer_module;
 use slicer_sdk::traits::{LayerModule, PaintRegionLayerView, SupportPaintPolicy};
 use slicer_sdk::views::SliceRegionView;
 use slicer_sdk::LayerCollectionBuilder;
-
-/// Required read of a `percent`-declared key's raw magnitude.
-///
-/// `support_interface_flow` is consumed here as a ratio
-/// (`resolved_interface_flow_ratio`), never resolved against a base, so
-/// neither `require_float` (which refuses `Percent` by design — no base is
-/// available) nor `require_abs_value` (appropriate only for width-like keys
-/// with a declared `base_key`) fits. The registry seeds the declared key as
-/// `ConfigValue::Percent(100.0)` and ingestion coerces every authored
-/// spelling to the same variant, so a missing or mistyped value is a config
-/// defect that must abort rather than fall back to a literal. The error
-/// travels the same `ConfigReadError` → fatal `ModuleError` path as the
-/// `require_*` accessors.
-fn required_percent_magnitude(config: &ConfigView, key: &str) -> Result<f32, ModuleError> {
-    match config.get(key) {
-        Some(ConfigValue::Percent(magnitude)) => Ok(*magnitude as f32),
-        _ => Err(slicer_ir::slice_ir::ConfigReadError::new(key, "percent").into()),
-    }
-}
 
 /// Tree-support renderer.
 ///
@@ -99,61 +81,30 @@ pub struct TreeSupport {
 }
 
 impl TreeSupport {
-    /// Interface scan-fill pitch in millimetres for the top and bottom
-    /// interface roles at a given layer height.
-    ///
-    /// Canonical `SupportParameters` (`SupportParameters.hpp`):
-    /// `interface_spacing = support_interface_spacing + interface_flow.spacing()`,
-    /// where `spacing()` is `Flow::rounded_rectangle_extrusion_spacing`
-    /// (in-tree: `slicer_core::flow::line_width_to_spacing`).
-    /// Returns `(interface_width_mm, interface_flow_spacing_mm, body_pitch_mm,
-    /// top_pitch_mm, bottom_pitch_mm)`.
-    /// The bare flow spacing is exposed because canonical
-    /// `generate_interface_layers` derives its smoothing/closing distance
-    /// (`scaled_spacing() * 1.5`) and its minimum island radii
-    /// (`scaled_spacing() / interface_density`) from it.
+    /// Return `(interface width, interface flow spacing, body pitch, top pitch, bottom pitch)`
+    /// from the shared canonical support-flow derivation.
     fn pitches_mm(&self, layer_height_mm: f32) -> Result<(f32, f32, f32, f32, f32), ModuleError> {
-        let layer_height = layer_height_mm.max(0.0);
-        let interface_width = self.line_width
-            * (slicer_core::support_regularize::resolved_interface_flow_ratio(
-                self.interface_flow_percent,
-            ) / 100.0);
-        let body_flow_spacing =
-            slicer_core::flow::line_width_to_spacing(self.line_width, layer_height)
-                .map_err(|error| ModuleError::non_fatal(333, error.to_string()))?;
-        let interface_flow_spacing =
-            slicer_core::flow::line_width_to_spacing(interface_width, layer_height)
-                .map_err(|error| ModuleError::non_fatal(333, error.to_string()))?;
-        let top_gap = self.top_interface_spacing_mm.max(0.0);
-        let bottom_gap = self.bottom_interface_spacing_mm.max(0.0);
-        let body_density = slicer_core::support_regularize::body_density(
+        let slicer_core::support_regularize::SupportPitches {
+            interface_width_mm,
+            interface_flow_spacing_mm,
+            body_pitch_mm,
+            top_pitch_mm,
+            bottom_pitch_mm,
+        } = slicer_core::support_regularize::support_pitches_mm(
             self.line_width,
-            layer_height,
+            self.interface_flow_percent,
             self.base_pattern_spacing_mm,
+            self.top_interface_spacing_mm,
+            self.bottom_interface_spacing_mm,
+            layer_height_mm,
         )
         .map_err(|error| ModuleError::non_fatal(333, error.to_string()))?;
-        let top_density = slicer_core::support_regularize::interface_density(
-            interface_width,
-            layer_height,
-            top_gap,
-        )
-        .map_err(|error| ModuleError::non_fatal(333, error.to_string()))?;
-        let bottom_density = slicer_core::support_regularize::bottom_interface_density(
-            interface_width,
-            layer_height,
-            bottom_gap,
-        )
-        .map_err(|error| ModuleError::non_fatal(333, error.to_string()))?;
-        let pitch = |density: f32| {
-            (interface_flow_spacing / density.max(f32::EPSILON)).max(interface_width)
-        };
-        let body_pitch = (body_flow_spacing / body_density.max(f32::EPSILON)).max(self.line_width);
         Ok((
-            interface_width,
-            interface_flow_spacing,
-            body_pitch,
-            pitch(top_density),
-            pitch(bottom_density),
+            interface_width_mm,
+            interface_flow_spacing_mm,
+            body_pitch_mm,
+            top_pitch_mm,
+            bottom_pitch_mm,
         ))
     }
 
@@ -186,20 +137,7 @@ fn ring_bbox_units(points: &[slicer_ir::Point2]) -> (i64, i64, i64, i64) {
 
 /// Ray-cast a point in workspace scaled units against a single polygon ring.
 fn point_in_ring_units(ring: &[slicer_ir::Point2], x: i64, y: i64) -> bool {
-    let mut result = false;
-    let mut previous = ring.len().saturating_sub(1);
-    for current in 0..ring.len() {
-        let a = ring[current];
-        let b = ring[previous];
-        if (a.y > y) != (b.y > y) {
-            let crossing = (b.x - a.x) as f64 * (y - a.y) as f64 / (b.y - a.y) as f64 + a.x as f64;
-            if (x as f64) < crossing {
-                result = !result;
-            }
-        }
-        previous = current;
-    }
-    result
+    slicer_ir::polygon_predicate::point_in_ring_units_f64(ring, x as f64, y as f64)
 }
 
 /// Ray-cast a scaled-unit point against an IR polygon using precomputed

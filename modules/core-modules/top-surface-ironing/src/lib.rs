@@ -198,12 +198,18 @@ fn point_in_expolygon(poly: &ExPolygon, x: f32, y: f32) -> bool {
     if on_boundary(poly, x, y) {
         return true;
     }
-    let mut xs: Vec<f32> = Vec::new();
-    collect_x_crossings(&poly.contour, y, &mut xs);
-    for hole in &poly.holes {
-        collect_x_crossings(hole, y, &mut xs);
+    let mut inside = false;
+    for ring in std::iter::once(&poly.contour).chain(poly.holes.iter()) {
+        let points: Vec<[f32; 2]> = ring
+            .points
+            .iter()
+            .map(|point| [units_to_mm(point.x), units_to_mm(point.y)])
+            .collect();
+        inside ^= slicer_ir::polygon_predicate::point_in_ring_f32_forward_with_epsilon(
+            &points, x, y, 1.0e-9,
+        );
     }
-    xs.iter().filter(|crossing| **crossing < x).count() % 2 == 1
+    inside
 }
 
 /// Parameter `t` in `[0, 1]` where segment `a -> b` meets segment `p -> q`,
@@ -504,6 +510,36 @@ impl LayerModule for TopSurfaceIroning {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod containment_tests {
+    use super::*;
+    use slicer_ir::Point2;
+
+    fn rectangle(min: f32, max: f32) -> Polygon {
+        Polygon {
+            points: vec![
+                Point2::from_mm(min, min),
+                Point2::from_mm(max, min),
+                Point2::from_mm(max, max),
+                Point2::from_mm(min, max),
+            ],
+        }
+    }
+
+    #[test]
+    fn point_in_expolygon_preserves_epsilon_boundary_and_hole_parity() {
+        let poly = ExPolygon {
+            contour: rectangle(0.0, 10.0),
+            holes: vec![rectangle(4.0, 6.0)],
+        };
+        assert!(point_in_expolygon(&poly, 0.0, 2.0));
+        assert!(point_in_expolygon(&poly, -0.00005, 2.0));
+        assert!(!point_in_expolygon(&poly, -0.001, 2.0));
+        assert!(point_in_expolygon(&poly, 2.0, 2.0));
+        assert!(!point_in_expolygon(&poly, 5.0, 5.0));
     }
 }
 

@@ -1202,26 +1202,7 @@ fn point_to_seg_dist_sq(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) ->
 }
 
 fn point_in_ring(px: f64, py: f64, ring: &[Point2]) -> bool {
-    let n = ring.len();
-    if n < 3 {
-        return false;
-    }
-    let mut inside = false;
-    let mut j = n - 1;
-    for i in 0..n {
-        let yi = ring[i].y as f64;
-        let yj = ring[j].y as f64;
-        if (yi > py) != (yj > py) {
-            let xi = ring[i].x as f64;
-            let xj = ring[j].x as f64;
-            let x_int = xi + (py - yi) * (xj - xi) / (yj - yi);
-            if px < x_int {
-                inside = !inside;
-            }
-        }
-        j = i;
-    }
-    inside
+    slicer_ir::polygon_predicate::point_in_ring_units_f64(ring, px, py)
 }
 
 fn point_in_decimated_lower(px: f64, py: f64, lower: &[DecimatedExPoly]) -> bool {

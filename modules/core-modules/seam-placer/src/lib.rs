@@ -545,6 +545,9 @@ fn local_corner_angle(
     Some((angle, toward_corner))
 }
 
+/// Closed-path containment adapter: preserves the inclusive on-edge check and
+/// excludes the repeated closing point before delegating interior ray casting
+/// to the shared forward-`f32` predicate.
 fn point_in_closed_contour(
     point: &slicer_ir::Point3WithWidth,
     contour: &slicer_ir::ExtrusionPath3D,
@@ -554,7 +557,6 @@ fn point_in_closed_contour(
     }
 
     let points = &contour.points[..contour.points.len() - 1];
-    let mut inside = false;
     for index in 0..points.len() {
         let start = points[index];
         let end = points[(index + 1) % points.len()];
@@ -572,30 +574,27 @@ fn point_in_closed_contour(
         {
             return true;
         }
-
-        if (start.y > point.y) != (end.y > point.y)
-            && point.x < start.x + (point.y - start.y) * dx / dy
-        {
-            inside = !inside;
-        }
     }
-    inside
+    let ring: Vec<[f32; 2]> = points.iter().map(|point| [point.x, point.y]).collect();
+    slicer_ir::polygon_predicate::point_in_ring_f32_forward(&ring, point.x, point.y)
 }
 
+/// Signed-area value adapter for a closed `ExtrusionPath3D`: preserves `None`
+/// for open/short paths, removes the repeated closing point, and halves the
+/// shared `f64` owner's twice-area result.
 fn signed_shoelace_area(contour: &slicer_ir::ExtrusionPath3D) -> Option<f64> {
     if !contour.is_closed() || contour.points.len() < 4 {
         return None;
     }
 
-    let points = &contour.points[..contour.points.len() - 1];
-    let twice_area = (0..points.len()).fold(0.0_f64, |area, index| {
-        let start = points[index];
-        let end = points[(index + 1) % points.len()];
-        area + f64::from(start.x) * f64::from(end.y) - f64::from(end.x) * f64::from(start.y)
-    });
-    Some(twice_area * 0.5)
+    let points: Vec<[f64; 2]> = contour.points[..contour.points.len() - 1]
+        .iter()
+        .map(|point| [f64::from(point.x), f64::from(point.y)])
+        .collect();
+    Some(slicer_ir::polygon_measure::signed_area_f64(&points) * 0.5)
 }
 
+/// Absolute-value variant retaining the same `Option` path contract.
 fn absolute_shoelace_area(contour: &slicer_ir::ExtrusionPath3D) -> Option<f64> {
     signed_shoelace_area(contour).map(f64::abs)
 }

@@ -76,15 +76,7 @@ pub struct RegionMappingPlanProjection<'a> {
 }
 
 /// Top contributing module/object for overflow diagnostics.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TopContributor {
-    /// Object that contributed the most regions.
-    pub object_id: String,
-    /// Number of regions contributed by this object.
-    pub region_count: usize,
-    /// Number of layers this object appears on.
-    pub layer_count: usize,
-}
+pub use slicer_ir::region_map_contributors::TopContributor;
 
 /// Structured region-mapping failure.
 #[derive(Debug, Clone, PartialEq)]
@@ -216,29 +208,10 @@ fn collect_top_contributors<I>(pairs: I) -> Vec<TopContributor>
 where
     I: IntoIterator<Item = (String, u32)>,
 {
-    let mut by_object: HashMap<String, (usize, BTreeSet<u32>)> = HashMap::new();
-    for (object_id, layer_index) in pairs {
-        let (region_count, layers) = by_object.entry(object_id).or_default();
-        *region_count += 1;
-        layers.insert(layer_index);
-    }
-
-    let mut contributors: Vec<TopContributor> = by_object
-        .into_iter()
-        .map(|(object_id, (region_count, layers))| TopContributor {
-            object_id,
-            region_count,
-            layer_count: layers.len(),
-        })
-        .collect();
-    contributors.sort_by(|a, b| {
-        b.region_count
-            .cmp(&a.region_count)
-            .then_with(|| b.layer_count.cmp(&a.layer_count))
-            .then_with(|| a.object_id.cmp(&b.object_id))
-    });
-    contributors.truncate(5);
-    contributors
+    slicer_ir::region_map_contributors::top_contributors_by_object(
+        pairs,
+        slicer_ir::region_map_contributors::DEFAULT_TOP_CONTRIBUTOR_LIMIT,
+    )
 }
 
 /// Build the `CapExceeded` error for a map that would exceed `cap` at

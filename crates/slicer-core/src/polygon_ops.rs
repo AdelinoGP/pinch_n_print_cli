@@ -141,19 +141,31 @@ fn expolygon_to_paths(exp: &ExPolygon) -> Vec<Vec<Point64>> {
 }
 
 /// Reconstructs `ExPolygon` contour/hole/island nesting from a Clipper2
-/// `PolyTree64` (boolean-op or offset result). The root's direct children are
-/// top-level outer contours; each contour's direct children are its holes;
-/// islands nested inside a hole are fresh outer contours one level deeper
-/// (recursed). Every ring is re-oriented to the Slic3r convention (contour
-/// CCW, hole CW). Mirrors `triangle_mesh_slicer::polygons_to_expolygons`'s
-/// tree walk — see that function's doc comment for why PolyTree
-/// reconstruction is required instead of treating every result path as an
-/// independent solid contour (the latter silently drops holes, which for a
-/// Union/Difference/offset result means treating cutouts as solid area).
-fn expolygons_from_tree(tree: &clipper2_rust::PolyTree64) -> Vec<ExPolygon> {
+/// `PolyTree64`. The root's direct children are top-level outer contours; each
+/// contour's direct children are its holes; islands nested inside a hole are
+/// fresh outer contours one level deeper. Every ring is re-oriented to the
+/// Slic3r convention without otherwise changing its vertices.
+///
+/// This raw walk is shared with `triangle_mesh_slicer::polygons_to_expolygons`.
+/// Boolean/offset callers use [`expolygons_from_tree_normalized`], which also
+/// removes zero-width excursions as their existing contract requires.
+pub(crate) fn expolygons_from_tree(tree: &clipper2_rust::PolyTree64) -> Vec<ExPolygon> {
+    expolygons_from_tree_impl(tree, false)
+}
+
+/// Reconstructs a PolyTree with this module's zero-width-excursion
+/// normalization enabled.
+fn expolygons_from_tree_normalized(tree: &clipper2_rust::PolyTree64) -> Vec<ExPolygon> {
+    expolygons_from_tree_impl(tree, true)
+}
+
+fn expolygons_from_tree_impl(
+    tree: &clipper2_rust::PolyTree64,
+    normalize_excursions: bool,
+) -> Vec<ExPolygon> {
     let mut out = Vec::new();
     for &child in tree.nodes[0].children() {
-        collect_expolygon_from_tree(tree, child, &mut out);
+        collect_expolygon_from_tree(tree, child, &mut out, normalize_excursions);
     }
     out
 }
@@ -164,18 +176,19 @@ fn collect_expolygon_from_tree(
     tree: &clipper2_rust::PolyTree64,
     node_idx: usize,
     out: &mut Vec<ExPolygon>,
+    normalize_excursions: bool,
 ) {
-    let contour = oriented_ring(tree.nodes[node_idx].polygon(), true);
+    let contour = oriented_ring(tree.nodes[node_idx].polygon(), true, normalize_excursions);
 
     let mut holes = Vec::new();
     for &hole_idx in tree.nodes[node_idx].children() {
-        let hole = oriented_ring(tree.nodes[hole_idx].polygon(), false);
+        let hole = oriented_ring(tree.nodes[hole_idx].polygon(), false, normalize_excursions);
         if hole.len() >= 3 {
             holes.push(Polygon { points: hole });
         }
         // Islands sitting inside this hole are outer contours one level deeper.
         for &inner_idx in tree.nodes[hole_idx].children() {
-            collect_expolygon_from_tree(tree, inner_idx, out);
+            collect_expolygon_from_tree(tree, inner_idx, out, normalize_excursions);
         }
     }
 
@@ -187,15 +200,15 @@ fn collect_expolygon_from_tree(
     }
 }
 
-/// Orients a Clipper ring to the Slic3r convention: `want_ccw` forces CCW
-/// (positive signed area) for outer contours, else CW (negative area) for
-/// holes. Zero-width excursions are normalised away first, so no emitted ring
-/// can contain a collinear backtracking spike (see
-/// [`remove_zero_width_excursions`]); a ring that consisted only of excursions
-/// comes back empty and the tree walk drops it.
-fn oriented_ring(path: &[Point64], want_ccw: bool) -> Vec<Point2> {
+/// Orients a Clipper ring to the Slic3r convention. When `normalize_excursions`
+/// is set, zero-width excursions are removed first under
+/// [`remove_zero_width_excursions`]; the raw mesh-slicer walk leaves every
+/// vertex untouched.
+fn oriented_ring(path: &[Point64], want_ccw: bool, normalize_excursions: bool) -> Vec<Point2> {
     let mut points: Vec<Point2> = path.iter().map(|p| Point2 { x: p.x, y: p.y }).collect();
-    remove_zero_width_excursions(&mut points);
+    if normalize_excursions {
+        remove_zero_width_excursions(&mut points);
+    }
     let is_ccw = signed_area_points(&points) > 0.0;
     if is_ccw != want_ccw {
         points.reverse();
@@ -572,7 +585,7 @@ pub fn clip_polygons(
         &mut tree,
     );
 
-    expolygons_from_tree(&tree)
+    expolygons_from_tree_normalized(&tree)
 }
 
 /// Net area of one `ExPolygon` in squared coordinate units (contour area
@@ -583,17 +596,7 @@ pub fn clip_polygons(
 /// value must scale it twice, exactly as canonical `scale_(scale_(v))` does.
 #[must_use]
 pub fn expolygon_area(polygon: &ExPolygon) -> f64 {
-    fn ring_area(ring: &slicer_ir::Polygon) -> f64 {
-        ring.points
-            .iter()
-            .zip(ring.points.iter().cycle().skip(1))
-            .take(ring.points.len())
-            .map(|(a, b)| a.x as f64 * b.y as f64 - b.x as f64 * a.y as f64)
-            .sum::<f64>()
-            .abs()
-            / 2.0
-    }
-    ring_area(&polygon.contour) - polygon.holes.iter().map(ring_area).sum::<f64>()
+    slicer_ir::polygon_measure::expolygon_area_units2(polygon)
 }
 
 /// Computes the union of polygon sets.
@@ -912,7 +915,7 @@ fn inflate_once(
     let mut tree = PolyTree64::new();
     clip_offset.execute_tree(delta_units, &mut tree);
 
-    expolygons_from_tree(&tree)
+    expolygons_from_tree_normalized(&tree)
 }
 
 /// Union of all subject ExPolygons with each other (no separate clip set).
@@ -1045,7 +1048,7 @@ pub fn offset2_ex(
     let mut tree = PolyTree64::new();
     clip_offset.execute_tree(delta2_units, &mut tree);
 
-    expolygons_from_tree(&tree)
+    expolygons_from_tree_normalized(&tree)
 }
 
 /// Pass 1 of [`offset2_ex`], shared by the two-pass entry point and the
@@ -1187,16 +1190,7 @@ fn signed_area(poly: &Polygon) -> f64 {
 /// user-supplied 3MF. The `f64` return type is unchanged (D1): only the
 /// accumulator widens, converting once at the end.
 fn signed_area_points(pts: &[Point2]) -> f64 {
-    if pts.len() < 3 {
-        return 0.0;
-    }
-    let mut area = 0i128;
-    for i in 0..pts.len() {
-        let j = (i + 1) % pts.len();
-        area += i128::from(pts[i].x) * i128::from(pts[j].y)
-            - i128::from(pts[j].x) * i128::from(pts[i].y);
-    }
-    area as f64 * 0.5
+    slicer_ir::polygon_measure::signed_area_units2(pts) * 0.5
 }
 
 /// Filter out polygons whose contour area is below `min_area`, and remove

@@ -461,6 +461,9 @@ fn point_on_collinear_segment(p: Point2, a: Point2, b: Point2) -> bool {
 /// boundary), exact even when edges contain collinear intermediate vertices.
 ///
 /// Precondition: `convex` satisfies [`is_convex_ccw`].
+///
+/// Retained deliberately: this logarithmic convex sign test is not the
+/// even-odd ring predicate in `slicer_ir::polygon_predicate`.
 fn point_in_convex_ccw(p: Point2, convex: &[Point2]) -> bool {
     let n = convex.len();
     if n < 3 {

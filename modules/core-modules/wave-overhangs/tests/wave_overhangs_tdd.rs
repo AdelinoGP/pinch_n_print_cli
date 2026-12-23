@@ -10,6 +10,7 @@
 //! - AC-7 `speed_and_flow_factors_resolved`
 //! - AC-9 `deterministic_double_run`
 
+use slicer_core::flow::bridging_flow;
 use slicer_ir::{ExPolygon, ExtrusionPath3D, ExtrusionRole, Point2, Polygon};
 use slicer_sdk::builders::InfillOutputBuilder;
 use slicer_sdk::test_prelude::*;
@@ -1250,7 +1251,7 @@ fn wave_bead_footprint_stays_inside_trim_boundary() {
 /// Module config for the fallback bridge fill, with the density pair spelled
 /// explicitly. Both are `float_or_percent` in the manifest; a bare float is
 /// read as a fraction, so `1.0` is the manifest's `"100%"`.
-fn density_config(bridge_density: f64, internal_bridge_density: f64) -> slicer_ir::ConfigView {
+fn density_config_builder(bridge_density: f64, internal_bridge_density: f64) -> ConfigViewBuilder {
     ConfigViewBuilder::new()
         .float("nozzle_diameter", f64::from(NOZZLE_MM))
         .float("layer_height", f64::from(LAYER_HEIGHT_MM))
@@ -1277,7 +1278,10 @@ fn density_config(bridge_density: f64, internal_bridge_density: f64) -> slicer_i
         .float("wave_overhang_min_length", 0.0)
         .int("wave_overhang_max_iterations", 0)
         .float("wave_overhang_anchor_depth_mm", 0.0)
-        .build()
+}
+
+fn density_config(bridge_density: f64, internal_bridge_density: f64) -> slicer_ir::ConfigView {
+    density_config_builder(bridge_density, internal_bridge_density).build()
 }
 
 /// Unanchored mixed bridge region: two disjoint 10x10 mm squares.
@@ -1553,5 +1557,96 @@ fn internal_bridge_flow_drives_internal_group_flow_only() {
                 .all(|point| (point.flow_factor - 1.0).abs() < 1e-6),
             "internal_bridge_flow must not drive the external group's flow"
         );
+    }
+}
+
+/// Packet 17 Shape B (AC-N8): both conventional wave fallback arms use the
+/// resolved 0.6 mm bridge bead as the round-thread base. Unlocked output is
+/// required so the assertions cannot accidentally inspect locked wave flow.
+#[test]
+#[allow(clippy::approx_constant)] // Absolute OrcaSlicer PI anchors, not approximations used as the formula.
+fn thick_bridge_flow_uses_resolved_width_on_external_and_internal_fallbacks() {
+    let config = density_config_builder(1.0, 1.0)
+        .float("bridge_line_width", 0.6)
+        .float("bridge_flow", 1.0)
+        .bool("thick_bridges", true)
+        .float("internal_bridge_flow", 1.0)
+        .bool("thick_internal_bridges", true)
+        .build();
+    let (external, internal) = fallback_group_paths(&config);
+    let direct = bridging_flow(1.0, true, 0.6, 0.6, LAYER_HEIGHT_MM);
+    let nozzle_drift = bridging_flow(1.0, true, NOZZLE_MM, 0.6, LAYER_HEIGHT_MM);
+    assert!((direct - 2.35619).abs() < 1e-5);
+    assert!((nozzle_drift - 1.04720).abs() < 1e-5);
+    assert!((direct - nozzle_drift).abs() > 1e-3);
+
+    for (label, paths) in [("external", external), ("internal", internal)] {
+        assert!(!paths.is_empty(), "{label} fallback emitted no paths");
+        for path in &paths {
+            assert!(
+                path.order_lock.is_none(),
+                "{label} fixture must exercise conventional fallback, not locked wave flow"
+            );
+            assert!(!path.points.is_empty());
+            for point in &path.points {
+                assert!(
+                    (point.width - 0.6).abs() < 1e-6,
+                    "{label} emitted bead must remain the local 0.6 mm binding, got {}",
+                    point.width
+                );
+                assert!(
+                    (point.flow_factor - direct).abs() < 1e-6,
+                    "{label} wrapper result must equal the direct canonical call: expected {direct}, got {}",
+                    point.flow_factor
+                );
+                assert!(
+                    (point.flow_factor - 2.35619).abs() < 1e-5,
+                    "{label} absolute PI anchor failed: {}",
+                    point.flow_factor
+                );
+                assert!(
+                    (point.flow_factor - nozzle_drift).abs() > 1e-3,
+                    "{label} must not drift to the literal-nozzle value {nozzle_drift}"
+                );
+            }
+        }
+    }
+}
+
+/// Packet 17 Shape B (AC-N8): wave's zero base-line-width context emits a
+/// zero-width bead, so the unchanged helper's degenerate guard returns the
+/// thick internal ratio verbatim rather than evaluating the PI formula.
+#[test]
+fn unset_bridge_line_width_preserves_degenerate_ratio_fallback() {
+    let config = density_config_builder(1.0, 1.0)
+        .float("bridge_line_width", 0.0)
+        .float("internal_bridge_flow", 0.7)
+        .bool("thick_internal_bridges", true)
+        .build();
+    let bridge = rect_mm(0.0, 0.0, 10.0, 10.0);
+    let region = bridge_region(vec![bridge.clone()], vec![bridge], Vec::new());
+    let output = run_with(&config, &region).expect("internal degenerate fallback must emit");
+    let internal: Vec<_> = output
+        .solid_paths()
+        .iter()
+        .filter(|path| path.role == ExtrusionRole::InternalBridgeInfill)
+        .collect();
+    let direct = bridging_flow(0.7, true, NOZZLE_MM, 0.0, LAYER_HEIGHT_MM);
+    assert_eq!(direct, 0.7);
+    assert!(!internal.is_empty());
+
+    for path in &internal {
+        assert!(!path.points.is_empty());
+        for point in &path.points {
+            assert_eq!(
+                point.width, 0.0,
+                "wave's zero line width must reach the wire"
+            );
+            assert_eq!(
+                point.flow_factor, 0.7,
+                "the zero-bead guard must preserve the thick internal ratio exactly"
+            );
+            assert_eq!(point.flow_factor, direct);
+        }
     }
 }

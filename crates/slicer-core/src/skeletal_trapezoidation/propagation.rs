@@ -38,7 +38,8 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::graph::{
-    edge_length, STHalfEdge, STVertex, SkeletalTrapezoidationGraph, TransitionEnd, TransitionMiddle,
+    edge_length, resolve_to_vertex, STHalfEdge, STVertex, SkeletalTrapezoidationGraph,
+    TransitionEnd, TransitionMiddle,
 };
 use super::rib::EdgeType;
 use crate::beading::{Beading, BeadingStrategy};
@@ -49,26 +50,6 @@ use crate::voronoi::NO_INDEX;
 /// fraction of the edge's length (upstream uses an absolute tolerance; we keep
 /// it proportional because the graph's unit scale varies across fixtures).
 const SNAP_FRAC: f64 = 1e-6;
-
-/// Resolves a half-edge's "to" vertex index via its twin's `start_vertex`,
-/// matching [`super::graph`]'s own convention (see that module's doc comment,
-/// and [`super::centrality`]'s identically-named private helper — duplicated
-/// here rather than shared, matching this packet's existing per-module
-/// convention of small self-contained helpers). Returns [`NO_INDEX`] if
-/// unresolvable (missing/out-of-range twin).
-fn resolve_to_vertex(graph: &SkeletalTrapezoidationGraph, edge_idx: usize) -> usize {
-    let Some(edge) = graph.edges.get(edge_idx) else {
-        return NO_INDEX;
-    };
-    if edge.twin == NO_INDEX {
-        return NO_INDEX;
-    }
-    graph
-        .edges
-        .get(edge.twin)
-        .map(|twin_edge| twin_edge.start_vertex)
-        .unwrap_or(NO_INDEX)
-}
 
 /// Linearly interpolates between two vertex positions by parameter `t`
 /// (`t = 0.0` returns `start`, `t = 1.0` returns `end`).
