@@ -1,9 +1,9 @@
 # 139 — Author packet P42 (re-filed) — Multimaterial / Ooze prevention keys
 
 Type: task
-Status: open
-Assignee: —
-Blocked by: 171 (125 resolved 2026-11-27 as ADR-0075)
+Status: resolved
+Assignee: design-subagent
+Blocked by: — (125 resolved as ADR-0075; packet 54 implemented; packet 66 drafted)
 Packet standard: two-file `docs/spec_packets/orca-feature-gaps_<NN>_<slug>/` (`packet.spec.md` + `implementation-plan.md`), Authoring Rules 1–6 + `docs/22_test_quality.md` — do not author a legacy 5-file packet (map Notes ruling 2).
 Map: ../map.md
 
@@ -104,3 +104,26 @@ points with tests asserting the change at non-default values, or consciously
 ruled out of scope per rule 3 with the queue count shrunk accordingly.
 
 ## Answer
+
+Authored two-file SOTA spec packet [`orca-feature-gaps_71_multimaterial-ooze-prevention`](../../../spec_packets/orca-feature-gaps_71_multimaterial-ooze-prevention/packet.spec.md) (`status: draft`) with [`implementation-plan.md`](../../../spec_packets/orca-feature-gaps_71_multimaterial-ooze-prevention/implementation-plan.md). All 5 P42 keys are covered with **zero declaration-only keys** (Authoring Rules 1, 3, 6) and **zero `ORCA_CONFIG_PADDING` edits** (Rule 2 — confirmed `ooze_prevention` is absent from `ORCA_CONFIG_PADDING` and appears only in the `viewer_consumed` banned list of `padding_never_fabricates_viewer_consumed_keys` in `crates/slicer-gcode/src/serialize.rs`).
+
+### Dependencies
+
+- [`orca-feature-gaps_54_two-tier-extruder-and-tool-config-model`](../../../spec_packets/orca-feature-gaps_54_two-tier-extruder-and-tool-config-model/packet.spec.md) (`status: implemented`) — supplies `VectorScope::Tool`, `TOOL_CAPABLE_SCOPES`, `WHOLE_PRINT_ONLY_SCOPES`, `per_tool_configs_map`, and `ConfigSchemaRegistry::config_block_map_with_scopes`.
+- [`orca-feature-gaps_66_per-filament-nozzle-chamber-temperature`](../../../spec_packets/orca-feature-gaps_66_per-filament-nozzle-chamber-temperature/packet.spec.md) (`status: draft`, must land first) — supplies `nozzle_temperature`, aligns `nozzle_temperature_initial_layer` to canonical `200`, adds `DefaultGCodeEmitter::tool_extension_i64`, and adds the `second_layer_things_done` loop in `DefaultGCodeEmitter::emit_instance`.
+
+### Key resolutions (against `OrcaSlicerDocumented` & the tree)
+
+- **Owner & registration (`HOST_RUNTIME_KEYS` + `crates/slicer-gcode`):** all 5 keys (`ooze_prevention`, `standby_temperature_delta`, `preheat_time`, `preheat_steps`, `idle_temperature`) register in `HOST_RUNTIME_KEYS` (`crates/slicer-ir/src/resolved_config.rs`) and `docs/config/host-keys.toml` (locked by `host_keys_doc_lock_tdd`), matching ticket 139's tiered owner (`crates/slicer-gcode`) without `ModuleDefaultForHostKey` warnings, WIT changes, or `RegionMapIR` bumps.
+- **No usage-block builder needed:** inspecting `OrcaSlicerDocumented/src/libslic3r/GCode/GCodeProcessor.cpp` `GCodeProcessor::post_process` confirmed that `m_filament_blocks` / `m_extruder_blocks` serve Bambu's separate `m_enable_pre_heating` / `NOZZLE_CHANGE_*` pipeline, **not** `ooze_prevention` / `preheat_time` / `preheat_steps`. The P42 preheat backtrace is simply `ExportLines::insert_lines` + `process_line_T`, which maps cleanly onto `crates/slicer-gcode/src/ooze.rs` using the existing `estimate_print_with_elapsed` (`crates/slicer-gcode/src/estimator.rs`) cumulative timeline (spliced before `inject_m73` with `elapsed` kept 1:1 synced).
+- **Rule 4 bugfix divergence (recorded in packet 71):** canonical `OozePrevention::post_toolchange` (`GCode.cpp`) checks only `standby_temperature_delta.value != 0`, so setting `standby_temperature_delta = 0` with a non-zero `idle_temperature` cools the nozzle in `pre_toolchange` and never restores it on return. Packet 71 checks `standby_delta != 0 || idle_incoming != 0` so an `idle_temperature`-parked tool is always restored with blocking `wait: true`.
+- **Safety clamp on delta arm:** `(base + standby_delta).max(0)` avoids unsigned wraparound when a negative `standby_temperature_delta` exceeds `base`.
+- **Layer-2 inactive-extruder skip:** extends packet 66's `second_layer_things_done` loop in `DefaultGCodeEmitter::emit_instance` to skip tools `!= state.current_tool` when `ooze_prevention` is `true` (matching `GCode::process_layer`).
+- **Rule 8 live differential:** specified in packet 71 `implementation-plan.md` Step 5 (cases D1–D7 against `C:\Program Files\OrcaSlicer\orca-slicer.exe` using `target/orca-vendor` presets); executed at `/swarm` closure, not during authoring.
+- **Rule 9 deferral drafts (returned to orchestrator for sequential numbering):**
+  1. `single_extruder_multi_material` gating (shared with packet 66 / ticket 119).
+  2. `printer_notes` / `is_XL_printer` / `M104.1` dual-cache preheat command.
+  3. `physical_extruder_map` tool-number remapping in `GCodeProcessor` preheat (distinct from ADR-0075 `filament_map`).
+  4. `GCode::_print_first_layer_extruder_temperatures` at `InjectionSite::PrintStart` (including non-initial extruder standby drop).
+  5. Re-confirmation of packet 66's existing `GcodeFlavor::set_temperature` formatting deferral (`crates/slicer-gcode/src/flavor.rs`).
+

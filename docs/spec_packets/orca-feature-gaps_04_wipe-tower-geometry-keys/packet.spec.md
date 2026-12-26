@@ -1,91 +1,153 @@
 ---
-status: draft
 packet: orca-feature-gaps_04_wipe-tower-geometry-keys
+status: draft
 legacy_id: 255-wipe-tower-geometry-keys (P03)
-task_ids: []
-backlog_source: docs/specs/orca-feature-gap/issues/10-author-packet-p03-multimaterial-prime-tower-wipe-tower.md (wayfinder map: Close the OrcaSlicer FFF feature gap — packet P03; re-authored under the map's Authoring rules 1–6)
-context_cost_estimate: L
-tier: B
 ---
 
-# Packet Contract: orca-feature-gaps_04_wipe-tower-geometry-keys
-
-Re-authored in place (number and slug retained) with explicit user approval. The prior revision declared 12 keys in the `wipe-tower` manifest and wired one; a later audit (`docs/specs/orca-feature-gap/issues/key-correction-inventory.md`) found **zero** of the 12 read anywhere in the tree, making every one of them a rule-1 declaration-only key. This revision keeps seven keys, each of which drives geometry this packet builds, and returns six to the queue.
+# Wipe-tower wall shapes, rotation, and extra purge flow
 
 ## Goal
 
-Give the `wipe-tower` core module a real **tower wall**, a real **footprint rotation**, and a real **purge flow multiplier**, so that seven OrcaSlicer P03 keys drive behaviour instead of sitting in a manifest. `wipe_tower_wall_type` selects among three wall generators the packet builds — `rectangle` (the footprint loop), `cone` (canonical's corner arcs of radius `tan(cone_angle/2) × (tower_top_z − z)`, tapering to nothing at the top), and `rib` (canonical's two thickened diagonals unioned with the footprint, giving four corner arms whose reach comes from `wipe_tower_rib_width` and `wipe_tower_extra_rib_length`) — with `wipe_tower_fillet_wall` rounding the rib junctions. `wipe_tower_rotation_angle` rotates every emitted tower point about the tower origin and moves the bed-bounds check onto the rotated wall. `wipe_tower_extra_flow` becomes the purge lines' effective-width multiplier, preserving purge volume as canonical does.
+Add configurable **tower walls**, **footprint rotation**, and **extra purge flow** to `modules/core-modules/wipe-tower` so seven P03 OrcaSlicer keys drive real geometry:
 
-## Scope Boundaries
+1. `wipe_tower_wall_type` (`rectangle` / `cone` / `rib`, default `rib`) selects among three closed wall loops emitted ahead of the layer's scan lines, reusing [`orca-feature-gaps_20_prime-tower-body-parity`](../orca-feature-gaps_20_prime-tower-body-parity/packet.spec.md)'s planned `layer_depth` (and leaving `plan_tower_depths` untouched — no rib-mode square-tower re-planning, `DIV-1`).
+2. `wipe_tower_cone_angle` controls the cone wall's two 40-segment arcs (top edge `ru → lu` and mirrored bottom edge `ld → rd`), tapering linearly to the top tower layer.
+3. `wipe_tower_rib_width`, `wipe_tower_extra_rib_length`, and `wipe_tower_fillet_wall` control the rib wall's thickened diagonal arms, height-tapered extension, and junction rounding (`rounding_polygon`).
+4. `wipe_tower_rotation_angle` rotates every emitted tower point about `(tower_x, tower_y)` and validates the **rotated wall vertices** against both `printable_area` and `bed_exclude_area` (absorbed from `05(b)` into `_20`).
+5. `wipe_tower_extra_flow` scales effective purge line width, point `width`, `flow_factor`, scan-line pitch, and cross-section together so purge volume is conserved.
 
-In scope: `modules/core-modules/wipe-tower/wipe-tower.toml` (seven new `[config.schema.*]` tables), `modules/core-modules/wipe-tower/src/lib.rs` (`from_config`, `generate_purge_paths`, `run_finalization`'s bed check, plus new wall-polygon, fillet and rotation helpers), the module's test files plus one new test binary, one scheduler bounds arm, one runtime leakage arm, and the generated `docs/15_config_keys_reference.md`.
+Delete the `ORCA_CONFIG_PADDING` twin `("wipe_tower_rotation_angle", "0")` in `crates/slicer-gcode/src/serialize.rs` in the same change so the e2e canary (`crates/slicer-runtime/tests/e2e/slice_end_to_end_tdd.rs`) stays green.
 
-Out of scope: the six keys listed in `requirements.md` § Returned to Queue; canonical's rib-mode **square-tower re-planning** (`WipeTower::plan_tower_new` — recorded as divergence DIV-1); canonical's gap-wall / skip-point cutting (`construct_gap_for_skip_points`, driven by `prime_tower_skip_points`, which packet `254a` returned to the queue); the prime-tower keys owned by `254a` / `254b`; and — per map Authoring rule 2 — **any** edit to `ORCA_CONFIG_PADDING` (`crates/slicer-gcode/src/serialize.rs`), which carries a hardcoded `wipe_tower_rotation_angle` twin that this packet neither corrects nor removes.
+## Why
 
-## Prerequisites and Blockers
+Phase 2 re-authoring under ticket [209](../../specs/orca-feature-gap/issues/209-reauthor-prime-tower-stack.md) fixes five drift items found in [158](../../specs/orca-feature-gap/issues/158-asset-packet-drift-triage.md) and by re-reading `OrcaSlicerDocumented`:
 
-- **Ordering, not gating — `orca-feature-gaps_02_prime-tower-geometry-keys` (`status: draft`; re-derive from its own frontmatter before starting).** `254a` rewrites the same `generate_purge_paths` (per-layer depth model, scan-line pitch from `prime_tower_infill_gap`, brim) and the same bed-bounds check. Land `254a`, then `254b`, then this packet. Every formula below is written against the pitch and depth the module computes **at implementation time**: where this packet says "the scan-line pitch", read `line_width` pre-`254a` and `(prime_tower_infill_gap / 100) × line_width` post-`254a`; where it says `layer_depth`, read `purge_volume / (line_width × layer_height × tower_width)` pre-`254a` and `254a`'s per-layer depth post-`254a`. If `254a` has not landed, this packet's Step 1 also authors `wipe_tower_config_schema_tdd.rs` and adds `toml = "0.8"` to the module's dev-dependencies (today it carries only `slicer-sdk`).
-- Depends on: wayfinder tickets 06 (packet numbering — re-derived from disk at authoring), 05 (P03 key membership), 100 (the wipe-tower rename workstream whose `printable_area` value-format adaptation this manifest already carries).
-- Unblocks: wayfinder ticket 10's resolution.
-- Activation blockers: none. No `[BLOCK]` in `design.md`.
+1. **Systemic S4 (padding twin):** the legacy draft told implementers to leave `("wipe_tower_rotation_angle", "0")` in `ORCA_CONFIG_PADDING` (`crates/slicer-gcode/src/serialize.rs`). The e2e canary fails if any `ORCA_CONFIG_PADDING` row names a registry-declared key — this packet deletes it.
+2. **Systemic S3 (bounds path):** bounds/enum validation and `percent` default seeding go through `assemble_registry` → `resolve_scope_stack` → `validate_extension` / `seed_registry_defaults` (`crates/slicer-config/src/lib.rs`, `crates/slicer-config/src/resolution.rs`), not retired `ConfigBoundsIndex`.
+3. **Cone geometry correction from `OrcaSlicerDocumented`:** the legacy draft said "a 40-segment arc at each corner". Reading `WipeTower2::generate_support_cone_wall` (`WipeTower2.cpp`) shows **two** 40-segment arcs — one along the top edge (`ru → lu`) and one mirrored along the bottom edge (`ld → rd`), centered on `center = (lu + rd) / 2` with `r = tan(angle / 2) * (tower_top_z - z)`.
+4. **Fillet angle tolerance correction from `OrcaSlicerDocumented`:** reading `rounding_polygon` (`WipeTower2.cpp`) shows the corner test is `abs(ab.dot(bc)) < abs(cos(30°))` (turns strictly between `30°` and `150°`), not simply "turn > 30°".
+5. **Reconciled key ownership across `_04` and `_20`:** `wipe_tower_bridging` and `wipe_tower_no_sparse_layers` moved into [`orca-feature-gaps_20_prime-tower-body-parity`](../orca-feature-gaps_20_prime-tower-body-parity/packet.spec.md), and `wipe_tower_max_purge_speed` is **already live** in `crates/slicer-ir/src/feedrate.rs` (`default = 90.0`, `min = 10.0`). Only `purge_in_prime_tower`, `single_extruder_multi_material`, and `wipe_tower_extra_spacing` remain unimplemented (Rule 9 deferral ticket drafts returned in ticket 209's reply).
 
-## Acceptance Criteria
+## Scope
 
-- **AC-1. Given** the `wipe-tower` manifest after this packet, **when** its `[config.schema]` is parsed, **then** it declares **exactly seven new tables** with canonical values: `wipe_tower_wall_type` (`type = "enum"`, `values = ["rectangle", "cone", "rib"]`, `default = "rib"`), `wipe_tower_cone_angle` (`float`, `30.0`, `min = 0.0`, `max = 90.0`), `wipe_tower_rib_width` (`float`, `8.0`, `min = 0.0`, `max = 300.0`), `wipe_tower_extra_rib_length` (`float`, `0.0`, `max = 300.0`, **no `min`**), `wipe_tower_fillet_wall` (`bool`, `true`), `wipe_tower_rotation_angle` (`float`, `0.0`, no `min`/`max`), `wipe_tower_extra_flow` (`percent`, `"100%"`, `min = 100`, `max = 300`) — and declares **none** of the six keys in `requirements.md` § Returned to Queue, nor `wipe_tower_max_purge_speed`. | `cargo test -p wipe-tower --test wipe_tower_config_schema_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-2. Given** `wipe_tower_wall_type = "rectangle"` (non-default), **when** `run_finalization` emits a tower layer, **then** exactly one closed `ExtrusionRole::WipeTower` loop precedes that layer's scan lines, its vertex ring is the four footprint corners `(tower_x, tower_y)`, `(tower_x + tower_width, tower_y)`, `(tower_x + tower_width, tower_y + layer_depth)`, `(tower_x, tower_y + layer_depth)` with the first vertex repeated to close, and no arc or arm vertex appears; `wipe_tower_fillet_wall` does not change this ring in either state (canonical rounds only in the rib branch — DIV-5). | `cargo test -p wipe-tower --test wipe_tower_wall_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-3. Given** `wipe_tower_wall_type = "cone"` (non-default) and `wipe_tower_cone_angle = 60.0` (non-default), **when** a layer at `z` is emitted for a tower whose top tower-bearing layer is `tower_top_z`, **then** the wall loop is the footprint ring plus a 40-segment arc at each corner of radius `r = tan(30°) × (tower_top_z − z)`, emitted only while `r > 0.5 × layer_depth + 0.01`; at `wipe_tower_cone_angle = 30.0` the same fixture yields `r = tan(15°) × (tower_top_z − z)` — a strictly smaller radius at every layer — and at `wipe_tower_cone_angle = 0.0` the loop is vertex-identical to AC-2's rectangle ring. The topmost tower layer always degenerates to the rectangle ring (`r = 0`). | `cargo test -p wipe-tower --test wipe_tower_wall_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-4. Given** `wipe_tower_wall_type = "rib"` (the manifest default) and `wipe_tower_rib_width = 16.0` (non-default; default `8.0`), **when** a layer is emitted, **then** the wall loop is the footprint ring unioned with two diagonal bars — `(x_min, y_min)→(x_max, y_max)` and `(x_max, y_min)→(x_min, y_max)`, each thickened to `wipe_tower_rib_width` about its centreline — producing four arms, one per corner; the arm half-width at `16.0` is exactly twice the arm half-width the same fixture produces at `8.0`; and the effective width is clamped to `min(layer_depth, tower_width) / 2` so an over-large value cannot detach the arms from the purge block (canonical's `m_rib_width` clamp). | `cargo test -p wipe-tower --test wipe_tower_wall_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-5. Given** `wipe_tower_wall_type = "rib"` and `wipe_tower_extra_rib_length = 20.0` (non-default; default `0.0`), **when** a layer at `z` is emitted, **then** `rib_length = diagonal + 20.0` where `diagonal = hypot(tower_width, layer_depth)`, each arm extends `(rib_length − diagonal) / 2` beyond the footprint along its diagonal, and the extension is tapered per layer by `|tower_top_z − z| / tower_top_z` so the arms vanish at the top layer; at `wipe_tower_extra_rib_length = -50.0` the length is re-clamped to `diagonal` (canonical's re-clamp: a negative extra cannot shrink the arms below the bare diagonal), and at `0.0` the arms are exactly the thickened diagonals with no extension. | `cargo test -p wipe-tower --test wipe_tower_wall_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-6. Given** `wipe_tower_wall_type = "rib"` and `wipe_tower_fillet_wall = false` (non-default; canonical default `true`), **when** a layer is emitted, **then** every arm-to-footprint junction of the wall loop is a single sharp vertex; with `wipe_tower_fillet_wall = true` each junction whose turn exceeds `30°` is replaced by a tangent arc of radius `min(2.0, ab_len / 2.1, bc_len / 2.1)` mm (canonical `rounding_polygon`), strictly increasing the loop's vertex count for the same fixture, while the four convex footprint corners are unchanged in both states. | `cargo test -p wipe-tower --test wipe_tower_wall_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-7. Given** `wipe_tower_rotation_angle = 45.0` (non-default), **when** a tower layer is emitted, **then** **every** emitted point — wall loop, travel, scan lines and prime — equals its unrotated counterpart mapped by `p → tower_origin + R(45°)·(p − tower_origin)` where `tower_origin = (tower_x, tower_y)` (canonical `WipeTowerIntegration::transform_wt_pt` and `Print::first_layer_wipe_tower_corners` rotate about the origin, then translate); the emitted point **count** is unchanged from `0.0`; and at `0.0` every coordinate is bit-identical to the pre-rotation output. | `cargo test -p wipe-tower --test wipe_tower_wall_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-8. Given** `wipe_tower_rotation_angle = 45.0` and a tower placed so that its unrotated footprint fits the bed but a rotated wall vertex falls outside the `printable_area` polygon, **when** `run_finalization` runs, **then** it returns `ModuleError::fatal(3, …)` naming the offending rotated vertex — the bed check validates the emitted wall loop's vertices, not an axis-aligned square; and the same tower at `wipe_tower_rotation_angle = 0.0` returns `Ok`. | `cargo test -p wipe-tower --test bed_bounds_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-9. Given** `wipe_tower_extra_flow = "200%"` (non-default), **when** `generate_purge_paths` emits a layer's purge block, **then** every scan-line point carries `width = 2.0 × line_width` and `flow_factor = 2.0`, and the scan-line **count** for a fixed purge volume is half the count the same fixture produces at `"100%"` — the effective width feeds the cross-section, the pitch and the point width alike, so the ordered purge volume is preserved (canonical divides `x_to_wipe` by `m_extra_flow` for the same reason); the travel entity's `flow_factor` stays `0.0` in both cases. | `cargo test -p wipe-tower --test wipe_tower_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-10. Given** the scheduler's bounds index built from the real `wipe-tower` manifest, **when** config resolution runs, **then** `wipe_tower_cone_angle = 91.0`, `wipe_tower_rib_width = 301.0`, `wipe_tower_extra_rib_length = 301.0` and `wipe_tower_extra_flow = "99%"` / `"301%"` are each rejected by `ConfigBoundsIndex::check` with an out-of-range error naming the key, while `wipe_tower_extra_rib_length = -50.0` (canonical declares no `min`) and `wipe_tower_rotation_angle = -270.0` (canonical declares no bounds) are accepted; `wipe_tower_wall_type = "hexagon"` is rejected by the enum-membership check while `"cone"` is accepted; and the percent default `"100%"` threads into `ResolvedConfig.extensions` as `ConfigValue::Percent(100.0)` (the packet-185 path via `ConfigBoundsIndex::schema_defaults`) while the enum/bool/float defaults stay manifest-side. **This packet authors the arms** in the already-registered `crates/slicer-scheduler/tests/integration/config_bounds_enforcement_tdd.rs`; no file named `wipe_tower_p03_config_bounds_tdd.rs` exists in the tree, contrary to the prior revision's citation, and the scheduler's integration test binary is named `scheduler_integration`, not `integration`. | `cargo test -p slicer-scheduler --test scheduler_integration config_bounds_enforcement_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-11. Given** `cargo xtask gen-config-docs` has run, **when** `docs/15_config_keys_reference.md`'s generated tables are checked, **then** the seven keys appear under owner `wipe-tower` and `--check` exits 0. | `cargo xtask gen-config-docs --check && rg -q 'wipe_tower_wall_type' docs/15_config_keys_reference.md && rg -q 'wipe_tower_extra_flow' docs/15_config_keys_reference.md && rg -q 'wipe_tower_fillet_wall' docs/15_config_keys_reference.md; echo "exit=$?"`
+- In:
+  - `modules/core-modules/wipe-tower/wipe-tower.toml`: 7 new `[config.schema.*]` tables (exact specs in disposition table).
+  - `modules/core-modules/wipe-tower/src/lib.rs`: read the 7 keys in `WipeTower::from_config`; add `wall_loop`, `rib_polygon`, `cone_polygon`, `round_corners`, and `place` helpers; emit the rotated wall loop ahead of scan lines; apply `effective_width` in `generate_purge_paths` and `purge_depth_for`; extend `run_finalization`'s bed check (for both `printable_area` and `bed_exclude_area`) to validate the placed wall vertices; clip wall vertices via `belt_floor.clip_polyline_above_floor` when on a belt without `belt_purge_tower_enabled`.
+  - `crates/slicer-gcode/src/serialize.rs`: delete `("wipe_tower_rotation_angle", "0")` from `ORCA_CONFIG_PADDING` (Authoring Rule 2 + S4 canary disjointness).
+  - Tests: extend `modules/core-modules/wipe-tower/tests/wipe_tower_config_schema_tdd.rs` (created by `_20`), add `modules/core-modules/wipe-tower/tests/wipe_tower_wall_tdd.rs`, extend `bed_bounds_tdd.rs`, `wipe_tower_tdd.rs`, `finalization_live_tdd.rs`, `crates/slicer-scheduler/tests/integration/config_bounds_enforcement_tdd.rs`, and `crates/slicer-runtime/tests/contract/config_view_binding_tdd.rs`.
+  - Rebuild `wipe-tower` guest WASM via `cargo xtask build-guests`.
+  - Regenerate `docs/15_config_keys_reference.md` via `cargo xtask gen-config-docs`.
+- Out:
+  - `wipe_tower_bridging`, `wipe_tower_no_sparse_layers`, `prime_tower_infill_gap`, `prime_tower_brim_width`, `prime_tower_enable_framework`, `prime_tower_skip_points`, `wipe_tower_filament`, `timelapse_type`, `bed_exclude_area`, `filament_prime_volume`, `tool_change_on_wipe_tower`, `wait_for_temp_on_wipe_tower` — owned by [`orca-feature-gaps_20_prime-tower-body-parity`](../orca-feature-gaps_20_prime-tower-body-parity/packet.spec.md).
+  - `wipe_tower_max_purge_speed` — already live in `crates/slicer-ir/src/feedrate.rs`.
+  - `purge_in_prime_tower`, `single_extruder_multi_material`, `wipe_tower_extra_spacing` — unimplemented; Rule 9 deferral ticket drafts returned in ticket 209's Answer.
+  - Rib-mode square-tower re-planning (`WipeTower::plan_tower_new`) — excluded by `DIV-1`, reconciled with `_20`'s `plan_tower_depths`.
+  - Zero WIT changes, zero new core modules, zero new typed `ResolvedConfig` fields.
 
-## Negative Test Cases
+## Depends on
 
-- **AC-N1. Given** a `LoadedModule` whose manifest declares none of the seven keys, **when** `bind_module_config_view` binds it against a source map containing `wipe_tower_wall_type` and `wipe_tower_extra_flow`, **then** `ConfigView::get` returns `None` for both — the declarations leak no wipe-tower config into modules that did not opt in. The arm lands in the already-registered `crates/slicer-runtime/tests/contract/config_view_binding_tdd.rs`, which already exercises `bind_module_config_view` hiding undeclared keys. | `cargo test -p slicer-runtime --test contract config_view_binding_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-N2. Given** `enable_prime_tower = false`, **when** `run_finalization` runs with all seven keys at non-default values, **then** no entity is pushed and no bed-bounds error is raised — the wall, rotation and flow work stays behind the module's existing enable gate. | `cargo test -p wipe-tower --test finalization_live_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
-- **AC-N3. Given** the manifest schema guard, **when** any of the seven keys is removed from `wipe-tower.toml` or its `type` / `default` / `min` / `max` / `values` drifts from AC-1's exact table, **or** any of the six returned keys appears in this manifest, **then** the guard fails naming the offending key. | `cargo test -p wipe-tower --test wipe_tower_config_schema_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"`
+- [`orca-feature-gaps_20_prime-tower-body-parity`](../orca-feature-gaps_20_prime-tower-body-parity/packet.spec.md) (`status: draft`, FORWARD-DEP) — supplies `plan_tower_depths`, planned `layer_depth` / `tower_top_z`, `bed_exclude_area` validation site, `wipe_tower_config_schema_tdd.rs`, and `toml = "0.8"` dev-dep.
+- [`orca-feature-gaps_03_prime-tower-interface-and-ramming`](../orca-feature-gaps_03_prime-tower-interface-and-ramming/packet.spec.md) (`status: draft`, ordering) — shares `wipe-tower.toml` and `generate_purge_paths`. Recommended landing order: `66` → `20` → `03` → `04`.
+
+## Design notes
+
+### Key disposition table (Authoring Rules 1, 3, 4, 6)
+
+Zero declaration-only keys. All 7 keys are `vector_scope = "none"` with `denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]` (`WHOLE_PRINT_ONLY`):
+
+| Key | Type | Default | Bounds / values | Canonical read site (`OrcaSlicerDocumented`) | Non-default AC |
+|---|---|---|---|---|---|
+| `wipe_tower_wall_type` | `enum` | `"rib"` | `["rectangle", "cone", "rib"]` | `PrintConfig.hpp` (`WipeTowerWallType`), `WipeTower2.cpp::generate_support_cone_wall` / `generate_support_rib_wall` | AC-2, AC-3, AC-4 |
+| `wipe_tower_cone_angle` | `float` | `30.0` | `[0.0, 90.0]` | `WipeTower2.cpp::get_wipe_tower_cone_base` & `generate_support_cone_wall` | AC-3 |
+| `wipe_tower_rib_width` | `float` | `8.0` | `[0.0, 300.0]` | `WipeTower2.cpp::generate_rib_polygon` (`m_rib_width` clamped to `min(depth, width) / 2`) | AC-4 |
+| `wipe_tower_extra_rib_length` | `float` | `0.0` | `max = 300.0` (no `min`) | `WipeTower2.cpp::generate_rib_polygon` (`max(diagonal, diagonal + extra)`, height-tapered) | AC-5 |
+| `wipe_tower_fillet_wall` | `bool` | `true` | — | `WipeTower2.cpp::generate_support_rib_wall` → `rounding_polygon` (rib branch only) | AC-6 (`false`) |
+| `wipe_tower_rotation_angle` | `float` | `0.0` | none | `GCode.cpp::WipeTowerIntegration::transform_wt_pt`, `Print.cpp::first_layer_wipe_tower_corners` | AC-7, AC-8 |
+| `wipe_tower_extra_flow` | `percent` | `"100%"` | `[100, 300]` | `WipeTower2.cpp::toolchange_Wipe`, `get_wipe_depth`, `set_toolchange` | AC-9 |
+
+### Rule 4 Q8 / ADR-0076 check on `wipe_tower_wall_type`
+
+`wipe_tower_wall_type` is **in-module mode branching** (Rule 4 Q8), not a cross-module algorithm selector governed by [ADR-0076](../../adr/0076-pattern-selection-is-holder-only-via-extension-keys.md): all three shapes are variations of the single tower rectangle owned exclusively by `com.core.wipe-tower` (`writes = ["LayerCollectionIR.wipe-tower"]`), sharing the same planned `layer_depth` and rotation frame. Creating a claim ID and two extra core modules for three polygons of one rectangle would duplicate `wipe-tower` with zero extensibility gain.
+
+### Reconciling `DIV-1` with `_20`'s `plan_tower_depths`
+
+- **`DIV-1` (no rib-mode square-tower re-planning):** canonical `WipeTower::plan_tower_new` forces rib towers to a square width (`width = align_ceil(sqrt(max_depth * width), perimeter_width)`) and re-plans every toolchange. Packet `_20`'s `plan_tower_depths` already computes each layer's planned `layer_depth` (via backward max-propagation with `wipe_tower_no_sparse_layers` and `prime_tower_enable_framework`). Re-planning to a square width here would fight `_20`'s planner and silently mutate the user's `prime_tower_width`.
+- **Contract between `_20` and `_04`:** `_20` supplies `(tower_width, planned_layer_depth, tower_top_z)` to `_04`'s `wall_loop(z, layer_depth, tower_top_z)`; `_04` builds the rectangle/cone/rib loop directly over that rectangle without changing `tower_width` or `planned_layer_depth`.
+- **`DIV-2` (taper height):** `tower_top_z` is the max `z` over tower-bearing layers computed by `_20`'s `plan_tower_depths`.
+- **`DIV-3` (generation-time rotation):** rotate inside `wipe-tower` via `place(p) = origin + R(θ)·(p - origin)` about `origin = (tower_x, tower_y)` instead of adding a host transform stage.
+- **`DIV-4` (`extra_flow` single effective width):** `effective_width = line_width * (extra_flow / 100.0)` drives scan-line `width`, pitch, and cross-section together, with `flow_factor = extra_flow / 100.0` (matching canonical `WipeTower2::get_wipe_depth`'s `length_to_extrude / extra_flow`).
+- **`DIV-5` (fillet is rib-only):** `round_corners` runs only in the `rib` branch, never in `rectangle` or `cone`, matching `WipeTower2::generate_support_rib_wall`.
+
+### Exact geometry formulas (`OrcaSlicerDocumented/src/libslic3r/GCode/WipeTower2.cpp`)
+
+- **Rectangle:** `[(x, y), (x+w, y), (x+w, y+d), (x, y+d), (x, y)]`.
+- **Cone (`WipeTower2::generate_support_cone_wall`):**
+  - `r = tan(deg2rad(cone_angle / 2.0)) * (tower_top_z - z)`, `center = (x + w/2, y + d/2)`.
+  - If `r > 0.5 * d + 0.01`, emit a 40-segment arc along the top side (`alpha` from `asin(0.5 * d / r)` to `π - alpha_start`, `x = center.x + r * cos(alpha) / support_scale`, `y = center.y + r * sin(alpha)` where `support_scale` comes from `get_wipe_tower_cone_base`), and mirror it symmetrically across `y = center.y` for the bottom side (`ld → rd`). Otherwise degenerate to the rectangle corners.
+- **Rib (`WipeTower2::generate_rib_polygon`):**
+  - `diagonal = hypot(w, d)`, `rib_length = (diagonal + extra_rib_length).max(diagonal)`.
+  - `effective_rib_width = rib_width.min(d.min(w) / 2.0)`.
+  - `extra_ext = ((rib_length - diagonal) / 2.0).max(0.0) * ((tower_top_z - z).abs() / tower_top_z)` (guard `tower_top_z > 0.0`).
+  - Thicken both diagonals `(0,0)→(w,d)` and `(w,0)→(0,d)` extended by `extra_ext` to width `effective_rib_width`, union analytically with the footprint rectangle (no new boolean crate dependency).
+- **Fillet (`rounding_polygon`):**
+  - For consecutive vertices `a, b, c`, compute unit vectors `ab`, `bc` and `cosangle = ab.dot(bc).clamp(-1.0, 1.0)`.
+  - If `cosangle.abs() < cos(30°)` (turns strictly between `30°` and `150°`), replace `b` with a tangent arc using `real_rounding_dis = min(2.0, ab_len / 2.1, bc_len / 2.1)`.
+- **Belt compatibility (late-merge delta):** when `self.belt_floor.is_some()` and `!self.belt_purge_tower_enabled`, pass wall loops through `belt_floor.clip_polyline_above_floor` before emitting; when `self.belt_floor.is_some() && self.belt_purge_tower_enabled`, `run_finalization` returns early (unchanged).
+- **Coordinate system:** plain mm `f32` throughout (`docs/08_coordinate_system.md`); never port `scaled()`/`scale_()` literals.
+- **Note on canonical fork:** `WipeTower2.cpp` in `OrcaSlicerDocumented` contains locally commented `ORCA:` rib parity logic; follow that checkout as the canonical oracle for this effort.
+
+## OrcaSlicer references
+
+Read from `D:\slicerProject\pinch_n_print_cli\OrcaSlicerDocumented` by file + function name (never line numbers):
+
+- `OrcaSlicerDocumented/src/libslic3r/PrintConfig.cpp` `init_fff_params` & `s_keys_map_WipeTowerWallType`; `PrintConfig.hpp` `WipeTowerWallType`: types, defaults, bounds, and enum values for all 7 keys.
+- `OrcaSlicerDocumented/src/libslic3r/GCode/WipeTower2.cpp` `get_wipe_tower_cone_base`, `generate_support_cone_wall`, `generate_rib_polygon`, `generate_support_rib_wall`, `rounding_polygon`, `toolchange_Wipe`, `get_wipe_depth`.
+- `OrcaSlicerDocumented/src/libslic3r/GCode/WipeTower.cpp` `generate_support_wall_new`, `plan_tower_new` (`DIV-1` non-borrow).
+- `OrcaSlicerDocumented/src/libslic3r/GCode.cpp` `WipeTowerIntegration::transform_wt_pt`; `OrcaSlicerDocumented/src/libslic3r/Print.cpp` `first_layer_wipe_tower_corners`.
+
+## Acceptance criteria
+
+All tests follow `docs/22_test_quality.md`: independent hand-derived expectations, no self-referential oracles, no vacuous loops, no silent skips, and test comments naming the canonical oracle function.
+
+- **AC-1** Manifest schema guard. `modules/core-modules/wipe-tower/wipe-tower.toml` declares all 7 keys with exact `type`, `default`, `min`, `max`, `values`, `vector_scope = "none"`, and `denied_scopes = WHOLE_PRINT_ONLY`; none of the 3 deferred keys (`purge_in_prime_tower`, `single_extruder_multi_material`, `wipe_tower_extra_spacing`) appear. `cargo test -p wipe-tower --test wipe_tower_config_schema_tdd 2>&1 | tee target/test-output.log`
+- **AC-2** Rectangle wall. With `wipe_tower_wall_type = "rectangle"`, emits one closed `ExtrusionRole::WipeTower` loop matching the 4 footprint corners `(x, y), (x+w, y), (x+w, y+d), (x, y+d), (x, y)` ahead of scan lines; `wipe_tower_fillet_wall = true` vs `false` produces vertex-identical rings. `cargo test -p wipe-tower --test wipe_tower_wall_tdd 2>&1 | tee target/test-output.log`
+- **AC-3** Cone wall (two 40-segment arcs). With `wipe_tower_wall_type = "cone"` and `wipe_tower_cone_angle = 60.0` (vs `30.0` vs `0.0`), mid-layer loop emits two symmetric 40-segment arcs along the top and bottom sides when `r = tan(angle/2) * (tower_top_z - z) > 0.5 * d + 0.01`, `60.0` yields strictly larger `r` than `30.0`, and both `angle = 0.0` and `z == tower_top_z` degenerate to AC-2's rectangle ring. `cargo test -p wipe-tower --test wipe_tower_wall_tdd 2>&1 | tee target/test-output.log`
+- **AC-4** Rib wall & width clamp. With `wipe_tower_wall_type = "rib"` (default), arm half-width at `wipe_tower_rib_width = 16.0` is 2× the half-width at `8.0` (when below `min(d, w) / 2`), and an oversized value (e.g. `200.0`) clamps cleanly to `min(d, w) / 2` so arms stay attached to the footprint. `cargo test -p wipe-tower --test wipe_tower_wall_tdd 2>&1 | tee target/test-output.log`
+- **AC-5** Rib extension, taper & negative clamp. With `wipe_tower_extra_rib_length = 20.0`, arms extend beyond the footprint diagonal and taper linearly by `(tower_top_z - z).abs() / tower_top_z` (vanishing at `z == tower_top_z`); with `-50.0`, `rib_length` re-clamps to `diagonal` (identical to `0.0`). `cargo test -p wipe-tower --test wipe_tower_wall_tdd 2>&1 | tee target/test-output.log`
+- **AC-6** Fillet rounding (rib-only). With `wipe_tower_wall_type = "rib"`, `wipe_tower_fillet_wall = false` leaves sharp arm-to-footprint vertices, whereas `true` replaces junctions satisfying `abs(cosangle) < cos(30°)` with tangent arcs of radius `min(2.0, ab_len / 2.1, bc_len / 2.1)`, strictly increasing vertex count. `cargo test -p wipe-tower --test wipe_tower_wall_tdd 2>&1 | tee target/test-output.log`
+- **AC-7** Footprint rotation about `(tower_x, tower_y)`. With `wipe_tower_rotation_angle = 45.0`, every emitted point (wall, travel, ramming, scan lines, ironing, brim) equals `origin + R(45°)·(p - origin)` with identical point count; at `0.0`, output is bit-identical to pre-rotation output. `cargo test -p wipe-tower --test wipe_tower_wall_tdd 2>&1 | tee target/test-output.log`
+- **AC-8** Rotated wall bed & exclusion validation. With `wipe_tower_rotation_angle = 45.0` where the unrotated rectangle fits `printable_area` (and clears `bed_exclude_area`) but a rotated wall vertex exits `printable_area` (or enters `bed_exclude_area`), `run_finalization` returns `ModuleError::fatal(3, ...)` naming the offending vertex; at `0.0` the same tower returns `Ok`. `cargo test -p wipe-tower --test bed_bounds_tdd 2>&1 | tee target/test-output.log`
+- **AC-9** Extra flow volume conservation. With `wipe_tower_extra_flow = "200%"`, scan-line points carry `width = 2.0 * line_width` and `flow_factor = 2.0`, and line count is halved relative to `"100%"` for a fixed purge volume; travel `flow_factor` remains `0.0`. `cargo test -p wipe-tower --test wipe_tower_tdd 2>&1 | tee target/test-output.log`
+- **AC-10** Registry bounds, enum rejection, percent seeding & padding canary.
+  - `wipe_tower_cone_angle = 91.0`, `wipe_tower_rib_width = 301.0`, `wipe_tower_extra_rib_length = 301.0`, `wipe_tower_extra_flow = "99%"` / `"301%"`, and `wipe_tower_wall_type = "hexagon"` fail `validate_extension` naming the key; `wipe_tower_extra_rib_length = -50.0` and `wipe_tower_rotation_angle = -270.0` pass; `seed_registry_defaults` seeds `wipe_tower_extra_flow` as `ConfigValue::Percent(100.0)`.
+  - `ORCA_CONFIG_PADDING` (`crates/slicer-gcode/src/serialize.rs`) no longer contains `wipe_tower_rotation_angle`, and the e2e disjointness canary passes.
+  - `cargo test -p slicer-scheduler --test scheduler_integration -- config_bounds_enforcement_tdd 2>&1 | tee target/test-output.log` and `cargo test -p slicer-runtime --test e2e -- slice_end_to_end_tdd 2>&1 | tee target/test-output.log`
+- **AC-N1** Cross-module leakage guard. A module not declaring these 7 keys sees `None` for each via `bind_module_config_view`. `cargo test -p slicer-runtime --test contract -- config_view_binding_tdd 2>&1 | tee target/test-output.log`
+- **AC-N2** Enable-gate silence. With `enable_prime_tower = false` and all 7 keys non-default, `run_finalization` emits zero entities and raises zero bed errors. `cargo test -p wipe-tower --test finalization_live_tdd 2>&1 | tee target/test-output.log`
+- **AC-N3** Belt clipping & `belt_purge_tower_enabled` early return. With `belt_floor = Some(_)` and `belt_purge_tower_enabled = false`, wall vertices are clipped above the belt floor; with `belt_purge_tower_enabled = true`, zero entities are emitted. `cargo test -p wipe-tower --test wipe_tower_wall_tdd 2>&1 | tee target/test-output.log`
 
 ## Verification
 
+Capture every `cargo test` run with `2>&1 | tee target/test-output.log` and confirm `rg 'test result: ok\. [1-9]' target/test-output.log`.
+
+- `cargo test -p wipe-tower --test wipe_tower_config_schema_tdd 2>&1 | tee target/test-output.log`
+- `cargo test -p wipe-tower --test wipe_tower_wall_tdd 2>&1 | tee target/test-output.log`
+- `cargo test -p wipe-tower --test bed_bounds_tdd 2>&1 | tee target/test-output.log`
+- `cargo test -p wipe-tower --test wipe_tower_tdd 2>&1 | tee target/test-output.log`
+- `cargo test -p wipe-tower --test finalization_live_tdd 2>&1 | tee target/test-output.log`
+- `cargo test -p slicer-scheduler --test scheduler_integration -- config_bounds_enforcement_tdd 2>&1 | tee target/test-output.log`
+- `cargo test -p slicer-runtime --test contract -- config_view_binding_tdd 2>&1 | tee target/test-output.log`
+- `cargo test -p slicer-runtime --test e2e -- slice_end_to_end_tdd 2>&1 | tee target/test-output.log`
+- `cargo xtask gen-config-docs --check`
+- `cargo xtask build-guests --check` (exit `0` after rebuilding `wipe-tower`)
 - `cargo check --workspace --all-targets`
 - `cargo clippy --workspace --all-targets -- -D warnings`
-- `cargo test -p wipe-tower --test wipe_tower_wall_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"` and `cargo test -p wipe-tower --test bed_bounds_tdd 2>&1 | tee target/test-output.log | grep -E "^test result"` (primary contracts), then `cargo xtask build-guests --check; echo "exit=$?"` — the manifest and `src/lib.rs` are guest-fingerprint inputs (`guest_input_paths`, `xtask/src/build_guests.rs`), so this must return exit `0` before closure. Exit `3` is `wasm-tools` missing — an infrastructure error, not clean.
+- `cargo xtask check-literals`
+- `cargo xtask check-fmt`
+- `cargo xtask check-test-quality`
+- **Rule 8 live differential** against installed `C:\Program Files\OrcaSlicer\orca-slicer.exe` (presets from `target/orca-vendor`), executed at `/swarm` closure per `implementation-plan.md` Step 5.
 
-## Authoritative Docs
+## Docs impact
 
-- `docs/03_wit_and_manifest.md` § Host-Boundary Access Enforcement (Normative) — a module sees only its declared keys; governs AC-N1 and the enum declaration.
-- `docs/08_coordinate_system.md` — the module works in plain mm `f32`, not scaled units; canonical's `scaled()` rib and rounding arithmetic must be de-scaled on port, and any carried-over OrcaSlicer constant divided by 100.
-- `docs/02_ir_schemas.md` § CONFIG_BLOCK viewer-key contract — forbids padding edits (map Authoring rule 2); delegated SUMMARY only.
-- `docs/15_config_keys_reference.md` — generated by `cargo xtask gen-config-docs`, never hand-edited.
-
-## Doc Impact Statement (Required)
-
-- `docs/15_config_keys_reference.md` module-config-keys table — regenerated; verification grep in AC-11.
-- No prose doc claims the port's wipe tower is axis-aligned or wall-less today; if implementation finds one (`rg -n 'wipe tower' docs/*.md`), it names this packet in its amendment.
-
-<!-- snippet: orca-delegation -->
-## OrcaSlicer Reference Obligations
-
-All OrcaSlicer reads MUST be delegated to a sub-agent. Never load `OrcaSlicerDocumented/` into the implementer's own context. Dispatch contract: return `LOCATIONS` (file:line + 1-line context, ≤ 20 entries) or `SUMMARY` (≤ 200 words, no code unless asked). Code snippets in returns are capped at 30 lines.
-
-Files to inspect for this packet (the checkout is the **sibling** path `..\pinch_n_print_cli\OrcaSlicerDocumented` — not `./OrcaSlicerDocumented`; re-derive the absolute path on first use):
-
-- `src/libslic3r/PrintConfig.cpp` / `PrintConfig.hpp` — `PrintConfigDef` and the `WipeTowerWallType` enum + `s_keys_map_WipeTowerWallType`: the seven declaration facts asserted in AC-1.
-- `src/libslic3r/GCode/WipeTower2.cpp` — `get_wipe_tower_cone_base` and `generate_support_cone_wall` (cone radius and 40-segment arcs), `generate_rib_polygon` and `generate_support_rib_wall` (two thickened diagonals, arm taper, `m_rib_width` clamp), the file-static `rounding_polygon` (fillet radius and angle tolerance), `toolchange_Wipe` and `set_toolchange` (`m_extra_flow` on flow, line width and `x_to_wipe`).
-- `src/libslic3r/GCode/WipeTower.cpp` — `generate_support_wall_new` and `plan_tower_new` (the rib-mode square-tower re-planning this packet deliberately does not port — DIV-1).
-- `src/libslic3r/GCode.cpp` — `WipeTowerIntegration::transform_wt_pt`; `src/libslic3r/Print.cpp` — `first_layer_wipe_tower_corners` (rotation about the tower origin — AC-7).
-<!-- snippet: context-discipline -->
-## Context Discipline Note
-
-This packet was generated against the context_discipline preamble shared by `spec-packet-generator`, `swarm`, and `spec-review`. Downstream agents implementing or reviewing this packet must:
-
-- treat `design.md`'s code change surface as the authoritative files-in-scope list
-- honor `design.md`'s out-of-bounds list — those files must not be loaded directly
-- delegate every cargo run and authoritative-doc fact-check
-- obey the shared absolute context bands: 120k reading budget with hand-off at 150k (standard); the extended band (240k reading / 300k hard stop) only via swarm's escalation protocol
-
-Aggregate context cost above is the sum of per-step costs in `implementation-plan.md`. If any single step is rated L, the packet must be split before activation (an extended-band run may carry a single L step only when `design.md` justifies why it cannot be split).
+- `docs/15_config_keys_reference.md`: regenerate via `cargo xtask gen-config-docs` (adds all 7 keys under `wipe-tower`). Verify: `cargo xtask gen-config-docs --check`.
+- `docs/DEVIATION_LOG.md`: append rows for `DIV-1..DIV-5` only if output-affecting (re-derive next `DEV-###` ID via `rg -o '^\| DEV-[0-9]{3}' docs/DEVIATION_LOG.md | sort -u | tail -1`).
