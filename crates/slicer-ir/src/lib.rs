@@ -107,6 +107,7 @@ pub use slice_ir::{
     ConfigTopology,
     ConfigValue,
     ConfigView,
+    EntityPointAnnotation,
     EntitySpeedProfile,
     ExPolygon,
     ExtrusionJunction,

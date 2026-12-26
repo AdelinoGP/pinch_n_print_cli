@@ -74,6 +74,19 @@ fn parity_config(slow_down_for_layer_cooling: bool) -> Arc<ConfigView> {
             ("enable_overhang_bridge_fan".into(), ConfigValue::Bool(true)),
             ("overhang_fan_speed".into(), ConfigValue::Int(100)),
             (
+                "overhang_fan_threshold".into(),
+                ConfigValue::String("95%".into()),
+            ),
+            ("initial_layer_fan_speed".into(), ConfigValue::Int(-1)),
+            ("internal_bridge_fan_speed".into(), ConfigValue::Int(-1)),
+            (
+                "support_material_interface_fan_speed".into(),
+                ConfigValue::Int(-1),
+            ),
+            ("ironing_fan_speed".into(), ConfigValue::Int(-1)),
+            ("additional_cooling_fan_speed".into(), ConfigValue::Int(0)),
+            ("auxiliary_fan".into(), ConfigValue::Bool(false)),
+            (
                 "reduce_fan_stop_start_freq".into(),
                 ConfigValue::Bool(false),
             ),

@@ -329,7 +329,7 @@ impl LayerModule for ClassicPerimeters {
         // per-layer producer skips both spatial queries when nobody reads
         // them; when live, the exact same modes as before are used.
         let overhang_annotations_consumed =
-            slicer_sdk::config_predicates::overhang_annotations_consumed_or_inactive(_config);
+            slicer_sdk::config_predicates::overhang_distances_consumed_or_inactive(_config);
         let planar_annotation_mode = if overhang_annotations_consumed {
             PathAnnotationMode::Planar
         } else {

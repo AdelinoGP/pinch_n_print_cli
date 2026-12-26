@@ -14,6 +14,7 @@ mod exact_z_support_query;
 mod finalization_annotation_access_tdd;
 mod finalization_annotation_relay_tdd;
 mod finalization_legacy_drain_parity_tdd;
+mod finalization_point_annotation_tdd;
 mod finalization_region_chain_tdd;
 mod finalization_role_round_trip_tdd;
 mod finalization_view_motion_data_tdd;

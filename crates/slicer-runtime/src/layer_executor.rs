@@ -245,6 +245,13 @@ pub fn execute_per_layer_with_anchored_events(
 }
 
 /// One committed item in global-layer execution order.
+///
+/// `LayerCollectionIR` crossed clippy's `large_enum_variant` threshold when
+/// packet 62 added its `point_annotations` side-table vector (216 → 240
+/// bytes). Boxing the `Model` payload would churn every public
+/// construction/destructure site (including the anchored-event tests) for no
+/// real allocation win, so the variant shape stays as-is.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum CommittedLayerEvent {
     /// Planar work that executes before its anchor's ordinary model event.

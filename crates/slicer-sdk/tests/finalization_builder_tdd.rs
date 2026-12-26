@@ -2397,3 +2397,82 @@ fn ac16_overflow_sort_and_annotation_fail_closed() {
     );
     assert_eq!(layers, expected);
 }
+
+// =============================================================================
+// Packet 62 AC-3: point-annotation builder carrier
+// =============================================================================
+
+#[test]
+fn point_annotation_push_and_apply_round_trip_in_push_order() {
+    use slicer_ir::{EntityPointAnnotation, LayerAnnotationKind};
+    let mut layer = make_layer(0, 0.2, vec![make_entity(1, ExtrusionRole::OuterWall)]);
+    layer.ordered_entities[0].path.points = vec![
+        slicer_ir::Point3WithWidth::default(),
+        slicer_ir::Point3WithWidth::default(),
+    ];
+    let mut layers = vec![layer];
+    let mut builder = FinalizationOutputBuilder::new();
+    builder
+        .push_point_annotation(0, 1, 2, LayerAnnotationKind::Raw("A".to_string()))
+        .expect("record first point annotation");
+    builder
+        .push_point_annotation(0, 1, 4, LayerAnnotationKind::Comment("mid".to_string()))
+        .expect("record second point annotation");
+    builder
+        .apply_to(&mut layers)
+        .expect("apply_to must succeed");
+    assert_eq!(
+        layers[0].point_annotations,
+        vec![
+            EntityPointAnnotation {
+                entity_id: 1,
+                point_index: 2,
+                kind: LayerAnnotationKind::Raw("A".to_string()),
+            },
+            EntityPointAnnotation {
+                entity_id: 1,
+                point_index: 4,
+                kind: LayerAnnotationKind::Comment("mid".to_string()),
+            },
+        ],
+        "apply_to stores the point annotations in push order"
+    );
+}
+
+#[test]
+fn point_annotation_unknown_layer_and_unknown_entity_reject() {
+    use slicer_ir::LayerAnnotationKind;
+    use slicer_sdk::traits::FinalizationApplyError;
+    let layer = make_layer(0, 0.2, vec![make_entity(1, ExtrusionRole::OuterWall)]);
+
+    let mut layers = vec![layer.clone()];
+    let mut builder = FinalizationOutputBuilder::new();
+    builder
+        .push_point_annotation(99, 1, 0, LayerAnnotationKind::Raw("A".to_string()))
+        .expect("record point annotation");
+    let error = builder
+        .apply_to(&mut layers)
+        .expect_err("unknown layer must reject");
+    assert_eq!(
+        error,
+        FinalizationApplyError::AnnotationUnknownLayer { layer_index: 99 }
+    );
+    assert_eq!(layers, vec![layer.clone()], "atomic rollback");
+
+    let mut layers = vec![layer.clone()];
+    let mut builder = FinalizationOutputBuilder::new();
+    builder
+        .push_point_annotation(0, 42, 0, LayerAnnotationKind::Raw("A".to_string()))
+        .expect("record point annotation");
+    let error = builder
+        .apply_to(&mut layers)
+        .expect_err("unknown entity must reject");
+    assert_eq!(
+        error,
+        FinalizationApplyError::PointAnnotationUnknownEntity {
+            layer: 0,
+            entity_id: 42,
+        }
+    );
+    assert_eq!(layers, vec![layer], "atomic rollback");
+}

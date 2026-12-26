@@ -1293,6 +1293,28 @@ fn compare_finalization_layer(
             ));
         }
     }
+    // (f) mid-path point annotations: entity id, point index and kind, exact
+    // (packet 62, ADR-0080).
+    if native.point_annotations.len() != wasm.point_annotations.len() {
+        return Err(format!(
+            "point_annotations count mismatch at {label}: native={} wasm={}",
+            native.point_annotations.len(),
+            wasm.point_annotations.len()
+        ));
+    }
+    for (annotation_idx, (n_annotation, w_annotation)) in native
+        .point_annotations
+        .iter()
+        .zip(&wasm.point_annotations)
+        .enumerate()
+    {
+        if n_annotation != w_annotation {
+            return Err(format!(
+                "point_annotation mismatch at {label} annotation {annotation_idx}: \
+                 native={n_annotation:?} wasm={w_annotation:?}"
+            ));
+        }
+    }
     Ok(())
 }
 

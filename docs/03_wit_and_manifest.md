@@ -64,7 +64,7 @@ crates/slicer-schema/wit/
     prepass-support-geometry/prepass-support-geometry.wit                    # package slicer:prepass-support-geometry@2.1.0
     postpass-gcode-postprocess/postpass-gcode-postprocess.wit          # package slicer:postpass-gcode-postprocess@1.0.0
     postpass-text-postprocess/postpass-text-postprocess.wit             # package slicer:postpass-text-postprocess@1.0.0
-    finalization-layer-finalization/finalization-layer-finalization.wit  # package slicer:finalization-layer-finalization@1.3.0
+    finalization-layer-finalization/finalization-layer-finalization.wit  # package slicer:finalization-layer-finalization@1.4.0
 ```
 
 **Host** consumption is defined in `crates/slicer-wasm-host/src/host.rs`. That file
@@ -1155,7 +1155,10 @@ is the idiomatic component-model spelling (cf. `wasi:cli/run@0.2.0#run`).
 ### `finalization-layer-finalization/finalization-layer-finalization.wit`
 
 **Source of truth:** `crates/slicer-schema/wit/deps/finalization-layer-finalization/finalization-layer-finalization.wit`
-(package `slicer:finalization-layer-finalization@1.3.0` — 1.2.0 → 1.3.0 added
+(package `slicer:finalization-layer-finalization@1.4.0` — 1.3.0 → 1.4.0 added
+the additive `finalization-output-builder.push-point-annotation` method, the
+guest channel for the entity-keyed mid-path `LayerCollectionIR.point_annotations`
+side table (packet 62, ADR-0080). 1.2.0 → 1.3.0 added
 the local view records `travel-move-view`, `retract-mode-view`,
 `travel-retract-view` and `entity-speed-profile-view`, and four read-only
 `layer-collection-view` accessors: `travel-moves: func`, `retracts: func`,

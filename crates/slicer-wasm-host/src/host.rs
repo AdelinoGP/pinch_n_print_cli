@@ -1025,6 +1025,9 @@ pub enum FinalizationBuilderPush {
     // Ticket 47: guest-emitted annotation (comment/raw). Anchors and payload
     // travel inside the recorded `LayerAnnotation`.
     Annotation(u32, slicer_ir::LayerAnnotation),
+    /// Guest requested `push-point-annotation(layer-index, entity-id,
+    /// point-index, kind)` (packet 62, ADR-0080).
+    PointAnnotation(u32, slicer_ir::EntityPointAnnotation),
     /// Guest requested `push-entity-to-layer(layer_index, path, tool_index, region_key)`.
     EntityToLayer {
         /// Layer index the entity was pushed to.
@@ -1117,6 +1120,9 @@ pub struct FinalizationOutputBuilderData {
     /// Guest-emitted annotation stream (comment/raw, per layer) in
     /// emission order (ticket 47).
     pub annotations: Vec<(u32, slicer_ir::LayerAnnotation)>,
+    /// Guest-emitted mid-path point annotation stream in emission order
+    /// (packet 62, ADR-0080).
+    pub point_annotations: Vec<(u32, slicer_ir::EntityPointAnnotation)>,
     /// Layer indices that have already been permuted via `set-entity-order`
     /// within this builder's lifetime. Used to enforce the packet-58 locked
     /// invariant "single permutation per layer per `run_finalization`
@@ -1624,15 +1630,26 @@ pub fn check_finalization_annotation_write(
     stage_id: &str,
     writes: &[String],
 ) -> Result<(), String> {
-    const PATH: &str = "LayerCollectionIR.annotations";
-    if writes.iter().any(|path| path == PATH) {
+    check_finalization_write_path(module_id, stage_id, writes, "LayerCollectionIR.annotations")
+}
+
+/// Check that a finalization module's manifest declares `path` in
+/// `[ir-access].writes`. Used for `LayerCollectionIR.point_annotations`
+/// (ADR-0080) and shared with the annotation check.
+pub fn check_finalization_write_path(
+    module_id: &str,
+    stage_id: &str,
+    writes: &[String],
+    path: &str,
+) -> Result<(), String> {
+    if writes.iter().any(|declared| declared == path) {
         return Ok(());
     }
     let mut sorted = writes.to_vec();
     sorted.sort();
     sorted.dedup();
     Err(format!(
-        "module {module_id} stage {stage_id}: attempted write requested path {PATH}; manifest writes={sorted:?}"
+        "module {module_id} stage {stage_id}: attempted write requested path {path}; manifest writes={sorted:?}"
     ))
 }
 
@@ -5846,6 +5863,41 @@ mod finalization_impls {
             self.record_write("LayerCollectionIR.annotations");
             Ok(Ok(()))
         }
+        fn push_point_annotation(
+            &mut self,
+            self_: Resource<fm::FinalizationOutputBuilder>,
+            layer_index: u32,
+            entity_id: u64,
+            point_index: u32,
+            kind: fm::AnnotationKind,
+        ) -> wasmtime::Result<Result<(), String>> {
+            if let Err(message) = check_finalization_write_path(
+                &self.module_id,
+                "PostPass::LayerFinalization",
+                &self.finalization_ir_writes,
+                "LayerCollectionIR.point_annotations",
+            ) {
+                self.finalization_write_denial
+                    .get_or_insert_with(|| message.clone());
+                return Ok(Err(message));
+            }
+            let typed: Resource<FinalizationOutputBuilderData> = Resource::new_borrow(self_.rep());
+            let data = self.table.get_mut(&typed)?;
+            let kind = match kind {
+                fm::AnnotationKind::Comment(text) => slicer_ir::LayerAnnotationKind::Comment(text),
+                fm::AnnotationKind::Raw(text) => slicer_ir::LayerAnnotationKind::Raw(text),
+            };
+            data.point_annotations.push((
+                layer_index,
+                slicer_ir::EntityPointAnnotation {
+                    entity_id,
+                    point_index,
+                    kind,
+                },
+            ));
+            self.record_write("LayerCollectionIR.point_annotations");
+            Ok(Ok(()))
+        }
         fn push_entity_to_layer(
             &mut self,
             self_: Resource<fm::FinalizationOutputBuilder>,
@@ -6176,6 +6228,13 @@ mod finalization_impls {
             for (layer_index, annotation) in data.annotations.drain(..) {
                 self.finalization_pushes
                     .push(FinalizationBuilderPush::Annotation(layer_index, annotation));
+            }
+            for (layer_index, point_annotation) in data.point_annotations.drain(..) {
+                self.finalization_pushes
+                    .push(FinalizationBuilderPush::PointAnnotation(
+                        layer_index,
+                        point_annotation,
+                    ));
             }
             self.finalization_pushes.append(&mut data.pushes);
             Ok(())

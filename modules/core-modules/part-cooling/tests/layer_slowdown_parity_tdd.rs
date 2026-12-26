@@ -48,6 +48,25 @@ fn base_fields() -> HashMap<String, ConfigValue> {
         ),
         ("overhang_fan_speed".to_string(), ConfigValue::Int(100)),
         (
+            "overhang_fan_threshold".to_string(),
+            ConfigValue::String("95%".to_string()),
+        ),
+        ("initial_layer_fan_speed".to_string(), ConfigValue::Int(-1)),
+        (
+            "internal_bridge_fan_speed".to_string(),
+            ConfigValue::Int(-1),
+        ),
+        (
+            "support_material_interface_fan_speed".to_string(),
+            ConfigValue::Int(-1),
+        ),
+        ("ironing_fan_speed".to_string(), ConfigValue::Int(-1)),
+        (
+            "additional_cooling_fan_speed".to_string(),
+            ConfigValue::Int(0),
+        ),
+        ("auxiliary_fan".to_string(), ConfigValue::Bool(false)),
+        (
             "reduce_fan_stop_start_freq".to_string(),
             ConfigValue::Bool(false),
         ),

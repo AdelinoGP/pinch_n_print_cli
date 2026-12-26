@@ -27,11 +27,21 @@ fn entity(role: ExtrusionRole) -> PrintEntity {
     PrintEntity {
         entity_id: 1,
         path: ExtrusionPath3D {
-            points: vec![Point3WithWidth {
-                z: 0.2,
-                width: 0.4,
-                ..Default::default()
-            }],
+            // Two coincident points: one zero-length extruding segment so the
+            // per-segment request machine evaluates this role without adding
+            // elapsed time to the layer estimate.
+            points: vec![
+                Point3WithWidth {
+                    z: 0.2,
+                    width: 0.4,
+                    ..Default::default()
+                },
+                Point3WithWidth {
+                    z: 0.2,
+                    width: 0.4,
+                    ..Default::default()
+                },
+            ],
             ..extrusion_path_base(role.clone())
         },
         region_key: RegionKey {
@@ -132,6 +142,21 @@ fn raws_for_layer(output: &FinalizationOutputBuilder, layer: u32) -> Vec<String>
 /// Required declared keys (part-cooling.toml) seeded at their manifest
 /// defaults when a test config omits them, mirroring the production
 /// `seed_registry_defaults` step so per-test pairs remain the only overrides.
+fn point_raws_for_layer(output: &FinalizationOutputBuilder, layer: u32) -> Vec<(u32, String)> {
+    output
+        .point_annotations()
+        .iter()
+        .filter(|(l, _)| *l == layer)
+        .map(|(_, a)| {
+            let text = match &a.kind {
+                LayerAnnotationKind::Raw(text) => text.clone(),
+                LayerAnnotationKind::Comment(text) => format!("; {text}"),
+            };
+            (a.point_index, text)
+        })
+        .collect()
+}
+
 fn seeded_config(config_pairs: &[(&str, ConfigValue)]) -> ConfigView {
     let mut fields = std::collections::HashMap::from([
         ("fan_max_speed".to_string(), ConfigValue::Percent(100.0)),
@@ -145,6 +170,25 @@ fn seeded_config(config_pairs: &[(&str, ConfigValue)]) -> ConfigView {
             ConfigValue::Bool(true),
         ),
         ("overhang_fan_speed".to_string(), ConfigValue::Int(100)),
+        (
+            "overhang_fan_threshold".to_string(),
+            ConfigValue::String("95%".to_string()),
+        ),
+        ("initial_layer_fan_speed".to_string(), ConfigValue::Int(-1)),
+        (
+            "internal_bridge_fan_speed".to_string(),
+            ConfigValue::Int(-1),
+        ),
+        (
+            "support_material_interface_fan_speed".to_string(),
+            ConfigValue::Int(-1),
+        ),
+        ("ironing_fan_speed".to_string(), ConfigValue::Int(-1)),
+        (
+            "additional_cooling_fan_speed".to_string(),
+            ConfigValue::Int(0),
+        ),
+        ("auxiliary_fan".to_string(), ConfigValue::Bool(false)),
         (
             "reduce_fan_stop_start_freq".to_string(),
             ConfigValue::Bool(false),
@@ -321,13 +365,17 @@ fn overhang_region_bumps_fan() {
     );
 
     let l0 = raws_for_layer(&output, 0);
-    assert!(
-        l0.contains(&"M106 S255".to_string()),
-        "overhang entity must bump the fan to S255 (absolute overhang): {l0:?}"
+    assert_eq!(
+        l0,
+        vec!["M106 S127".to_string(), "M107".to_string()],
+        "layer duty S127 (50%) then trailing M107: {l0:?}"
     );
-    assert!(
-        l0.contains(&"M106 S127".to_string()),
-        "base and restore must be S127 (50% via trunc(255.5*50/100)): {l0:?}"
+    // Packet 62: the BridgeInfill request switches at point_index 1 to the
+    // overhang speed S255, and the next OuterWall restores S127 at its own
+    // point_index 1 (per-segment point annotations, not whole-entity bumps).
+    assert_eq!(
+        point_raws_for_layer(&output, 0),
+        vec![(1, "M106 S255".to_string()), (1, "M106 S127".to_string()),]
     );
 }
 
@@ -365,6 +413,11 @@ fn overhang_at_or_below_base_does_not_bump() {
         l0.iter().all(|s| s == "M106 S255" || s == "M107"),
         "with overhang==base the gate must not change the fan value: {l0:?}"
     );
+    assert!(
+        point_raws_for_layer(&output, 0).is_empty(),
+        "no per-segment command repeats the current base percent: {:?}",
+        point_raws_for_layer(&output, 0)
+    );
 }
 
 #[test]
@@ -387,6 +440,11 @@ fn overhang_fan_disabled_no_bump() {
     assert!(
         !l0.contains(&"M106 S255".to_string()),
         "with enable_overhang_bridge_fan=false there must be no overhang bump: {l0:?}"
+    );
+    assert!(
+        point_raws_for_layer(&output, 0).is_empty(),
+        "disabled overhang requests push no point annotation: {:?}",
+        point_raws_for_layer(&output, 0)
     );
 }
 
@@ -619,43 +677,20 @@ fn two_overhang_runs_on_one_layer_reuse_the_cached_event_speed() {
     let l0 = raws_for_layer(&output, 0);
     assert_eq!(
         l0,
-        vec![
-            "M106 S127".to_string(),
-            "M106 S255".to_string(),
-            "M106 S127".to_string(),
-            "M106 S255".to_string(),
-            "M106 S127".to_string(),
-            "M107".to_string(),
-        ],
-        "duty, bump, restore, bump, restore, trailing M107: {l0:?}"
+        vec!["M106 S127".to_string(), "M107".to_string()],
+        "layer duty S127 then trailing M107; the overhang runs live in point_annotations: {l0:?}"
     );
 
-    // Bumps anchored at after_entity_index 0 and 1; restores at 0 and 2.
-    let bump_anchors: Vec<u32> = output
-        .annotations()
-        .iter()
-        .filter(|(l, a)| {
-            *l == 0 && matches!(&a.kind, LayerAnnotationKind::Raw(s) if s == "M106 S255")
-        })
-        .map(|(_, a)| a.after_entity_index)
-        .collect();
-    assert_eq!(bump_anchors, vec![0, 1], "bump anchors: {bump_anchors:?}");
-
-    let restore_anchors: Vec<u32> = output
-        .annotations()
-        .iter()
-        .filter(|(l, a)| {
-            *l == 0
-                && a.after_entity_index != u32::MAX
-                && matches!(&a.kind, LayerAnnotationKind::Raw(s) if s == "M106 S127")
-        })
-        .map(|(_, a)| a.after_entity_index)
-        .collect();
-    // The first S127 is the layer duty (push_fan_speed); the restores follow.
+    // Two overhang runs on one layer alternate S255/S127 at each entity's
+    // point_index 1 (packet 62 per-segment requests).
     assert_eq!(
-        restore_anchors,
-        vec![0, 0, 2],
-        "duty + restore anchors: {restore_anchors:?}"
+        point_raws_for_layer(&output, 0),
+        vec![
+            (1, "M106 S255".to_string()),
+            (1, "M106 S127".to_string()),
+            (1, "M106 S255".to_string()),
+            (1, "M106 S127".to_string()),
+        ]
     );
 }
 
@@ -683,12 +718,12 @@ fn zero_base_speed_restore_stays_a_raw_m106_s0() {
     let l0 = raws_for_layer(&output, 0);
     assert_eq!(
         l0,
-        vec![
-            "M107".to_string(),
-            "M106 S255".to_string(),
-            "M106 S0".to_string(),
-            "M107".to_string(),
-        ],
-        "duty M107 (zero base), bump, raw restore M106 S0, trailing M107: {l0:?}"
+        vec!["M107".to_string(), "M107".to_string()],
+        "duty M107 (zero base) then trailing M107: {l0:?}"
+    );
+    assert_eq!(
+        point_raws_for_layer(&output, 0),
+        vec![(1, "M106 S255".to_string()), (1, "M106 S0".to_string()),],
+        "bump S255 then raw restore M106 S0 (not M107)"
     );
 }

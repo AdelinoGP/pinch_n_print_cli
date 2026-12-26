@@ -26,6 +26,7 @@ mod inner_wall_boundary_type_tdd;
 mod integrated_parity_arachne_perimeters_tdd;
 mod integrated_parity_classic_perimeters_tdd;
 mod integrated_parity_crosshatch_infill_tdd;
+mod integrated_parity_fan_mover_tdd;
 mod integrated_parity_fuzzy_skin_tdd;
 mod integrated_parity_gyroid_infill_tdd;
 mod integrated_parity_infill_linker_tdd;

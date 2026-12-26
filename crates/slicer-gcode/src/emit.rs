@@ -1630,6 +1630,20 @@ impl DefaultGCodeEmitter {
                 .iter()
                 .map(|sp| (sp.entity_id, &sp.factors))
                 .collect();
+            // point_annotations: entity_id -> annotations in push order
+            // (ADR-0080). Absent entity id means no mid-path annotations.
+            let mut point_annotations_by_entity: std::collections::HashMap<
+                u64,
+                Vec<&slicer_ir::EntityPointAnnotation>,
+            > = std::collections::HashMap::new();
+            if !layer.point_annotations.is_empty() {
+                for point_annotation in &layer.point_annotations {
+                    point_annotations_by_entity
+                        .entry(point_annotation.entity_id)
+                        .or_default()
+                        .push(point_annotation);
+                }
+            }
             let entity_count = layer.ordered_entities.len() as u32;
             let mut annotations_by_entity: std::collections::HashMap<
                 u32,
@@ -1730,10 +1744,37 @@ impl DefaultGCodeEmitter {
 
                 // Per-point speed factors for this entity, if any.
                 let profile = speed_profiles_by_entity.get(&entity.entity_id).copied();
+                // Mid-path annotations for this entity, in push order (ADR-0080).
+                let point_annotations: &[&slicer_ir::EntityPointAnnotation] =
+                    point_annotations_by_entity
+                        .get(&entity.entity_id)
+                        .map(|annotations| annotations.as_slice())
+                        .unwrap_or(&[]);
+                // Roll-forward emission: before each kept Move at original
+                // point index k, emit (in push order) every annotation whose
+                // point_index lies in (previous kept index, k]; the previous
+                // kept index starts at -1 so index 0 lands before the first
+                // move. Annotations past the last kept index flush after the
+                // entity's last move, before the after-entity block.
+                let mut previous_kept_index: i64 = -1;
 
                 // Emit Move commands for each point in the path
                 let mut prev_point: Option<&slicer_ir::Point3WithWidth> = None;
                 for &original_index in &kept_indices_buf {
+                    for point_annotation in point_annotations {
+                        let point_index = i64::from(point_annotation.point_index);
+                        if point_index > previous_kept_index && point_index <= original_index as i64
+                        {
+                            match &point_annotation.kind {
+                                LayerAnnotationKind::Comment(text) => {
+                                    commands.push(GCodeCommand::Comment { text: text.clone() });
+                                }
+                                LayerAnnotationKind::Raw(text) => {
+                                    commands.push(GCodeCommand::Raw { text: text.clone() });
+                                }
+                            }
+                        }
+                    }
                     let point = &points[original_index];
                     // Calculate extrusion (E) based on travel distance and width
                     let active_tool = state.current_tool;
@@ -1792,6 +1833,22 @@ impl DefaultGCodeEmitter {
                     });
 
                     prev_point = Some(point);
+                    previous_kept_index = original_index as i64;
+                }
+
+                // Annotations whose point_index is past the last kept index
+                // roll forward to just after the entity's last Move.
+                for point_annotation in point_annotations {
+                    if i64::from(point_annotation.point_index) > previous_kept_index {
+                        match &point_annotation.kind {
+                            LayerAnnotationKind::Comment(text) => {
+                                commands.push(GCodeCommand::Comment { text: text.clone() });
+                            }
+                            LayerAnnotationKind::Raw(text) => {
+                                commands.push(GCodeCommand::Raw { text: text.clone() });
+                            }
+                        }
+                    }
                 }
 
                 // Emit canonical retract/z-hop/travel/unretract sequence after this entity,
@@ -2530,6 +2587,12 @@ pub fn partition_instance_rows(
             .filter(|identity| kept_ids.contains(&identity.entity_id))
             .cloned()
             .collect();
+        let point_annotations = layer
+            .point_annotations
+            .iter()
+            .filter(|annotation| kept_ids.contains(&annotation.entity_id))
+            .cloned()
+            .collect();
 
         rows.push(LayerCollectionIR {
             schema_version: layer.schema_version,
@@ -2543,6 +2606,7 @@ pub fn partition_instance_rows(
             retracts,
             travel_moves,
             speed_profiles,
+            point_annotations,
         });
     }
     rows

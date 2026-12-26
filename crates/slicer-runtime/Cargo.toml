@@ -31,6 +31,7 @@ slicer-integrated-modules = { path = "../slicer-integrated-modules", features = 
     "lightning-infill",
     "overhang-classifier-default",
     "part-cooling",
+    "fan-mover",
     "rectilinear-infill",
     "seam-placer",
     "seam-planner-default",
@@ -164,6 +165,9 @@ path = "../../modules/core-modules/overhang-classifier-default"
 
 [dev-dependencies.part-cooling]
 path = "../../modules/core-modules/part-cooling"
+
+[dev-dependencies.fan-mover]
+path = "../../modules/core-modules/fan-mover"
 
 [dev-dependencies.seam-planner-default]
 path = "../../modules/core-modules/seam-planner-default"

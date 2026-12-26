@@ -2496,6 +2496,26 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
                             kind: wit_kind,
                         });
                     }
+                    // Packet 62 (ADR-0080): replay mid-path point annotations
+                    // across the WIT boundary in push order. The host records
+                    // them and `apply_finalization_pushes` writes them into
+                    // `LayerCollectionIR.point_annotations`.
+                    for (layer_index, point_annotation) in sdk_output.point_annotations() {
+                        let wit_kind = match &point_annotation.kind {
+                            ::slicer_ir::LayerAnnotationKind::Comment(text) => {
+                                AnnotationKind::Comment(text.clone())
+                            }
+                            ::slicer_ir::LayerAnnotationKind::Raw(text) => {
+                                AnnotationKind::Raw(text.clone())
+                            }
+                        };
+                        let _ = output.push_point_annotation(
+                            *layer_index,
+                            point_annotation.entity_id,
+                            point_annotation.point_index,
+                            &wit_kind,
+                        );
+                    }
 
                     match out {
                         Ok(()) => Ok(()),

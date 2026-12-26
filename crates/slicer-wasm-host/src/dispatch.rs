@@ -4668,7 +4668,7 @@ pub fn deconstruct_layer_ctx(
 /// `slicer-runtime::dispatch`. Now lives in `slicer-wasm-host` because
 /// `FinalizationBuilderPush` is a wasm-host-internal type. The runtime-side
 /// `FinalizationStageRunner` impl calls this and applies the result to `layers`.
-fn apply_finalization_pushes(
+pub fn apply_finalization_pushes(
     stage_id: &StageId,
     module_id: &str,
     pushes: Vec<host::FinalizationBuilderPush>,
@@ -4797,6 +4797,20 @@ fn apply_finalization_pushes(
                 sdk_builder
                     .push_annotation(layer_index, annotation)
                     .unwrap_or_else(|e| log::warn!("finalization: push_annotation rejected: {e}"));
+            }
+            host::FinalizationBuilderPush::PointAnnotation(layer_index, point_annotation) => {
+                // Packet 62 (ADR-0080): mid-path point annotation relay, in
+                // the same push order the native leg records through the SDK.
+                sdk_builder
+                    .push_point_annotation(
+                        layer_index,
+                        point_annotation.entity_id,
+                        point_annotation.point_index,
+                        point_annotation.kind,
+                    )
+                    .unwrap_or_else(|e| {
+                        log::warn!("finalization: push_point_annotation rejected: {e}")
+                    });
             }
         }
     }

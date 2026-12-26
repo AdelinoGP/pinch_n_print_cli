@@ -1352,6 +1352,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fan-mover"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "toml 0.8.23",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4128,6 +4140,7 @@ dependencies = [
  "arachne-perimeters",
  "classic-perimeters",
  "crosshatch-infill",
+ "fan-mover",
  "fuzzy-skin",
  "gyroid-infill",
  "infill-linker",
@@ -4222,6 +4235,7 @@ dependencies = [
  "criterion",
  "crosshatch-infill",
  "directories",
+ "fan-mover",
  "fuzzy-skin",
  "gyroid-infill",
  "infill-linker",

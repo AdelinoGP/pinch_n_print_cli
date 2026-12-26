@@ -16,7 +16,9 @@
 #![warn(missing_docs)]
 #![warn(unused_imports)]
 
-use slicer_ir::{ConfigView, ExtrusionRole, LayerAnnotation, LayerAnnotationKind};
+use slicer_ir::{
+    ConfigView, ExtrusionRole, LayerAnnotation, LayerAnnotationKind, Point3WithWidth, PrintEntity,
+};
 use slicer_sdk::config_predicates::required_percent_magnitude;
 use slicer_sdk::error::ModuleError;
 use slicer_sdk::slicer_module;
@@ -27,15 +29,52 @@ use slicer_sdk::traits::{
 /// Canonical `CoolingBuffer.cpp` `EPSILON`.
 const EPSILON: f32 = 1e-4;
 
-/// One layer's overhang fan-run state inside `PartCooling::run_finalization`.
+/// Canonical `OverhangFanThreshold` enum (`PrintConfig.cpp`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OverhangRun {
-    /// No overhang entity seen on this layer; the event decision is not computed.
-    Idle,
-    /// Inside a run; `fan_s` is this layer's cached whole-layer event decision.
-    Open { fan_s: u8 },
-    /// Between runs; `fan_s` is retained for a later run on the same layer.
-    Closed { fan_s: u8 },
+enum OverhangFanThreshold {
+    /// `"0%"` — every external perimeter point, regardless of overlap.
+    None,
+    /// `"10%"` — `overlap <= 0.9`.
+    Ten,
+    /// `"25%"` — `overlap <= 0.75`.
+    TwentyFive,
+    /// `"50%"` — `overlap <= 0.5`.
+    Fifty,
+    /// `"75%"` — `overlap <= 0.25`.
+    SeventyFive,
+    /// `"95%"` — `overlap <= 0.05`.
+    NinetyFive,
+}
+
+impl OverhangFanThreshold {
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "0%" => Some(Self::None),
+            "10%" => Some(Self::Ten),
+            "25%" => Some(Self::TwentyFive),
+            "50%" => Some(Self::Fifty),
+            "75%" => Some(Self::SeventyFive),
+            "95%" => Some(Self::NinetyFive),
+            _ => None,
+        }
+    }
+}
+
+/// One layer's fan-decision state, port of canonical
+/// `CoolingBuffer::apply_layer_cooldown`'s `change_extruder_set_fan` prologue.
+/// Every speed is in percent.
+#[derive(Debug, Clone, Copy)]
+struct LayerFanState {
+    base: f32,
+    overhang: f32,
+    overhang_control: bool,
+    internal_bridge: f32,
+    internal_bridge_control: bool,
+    supp_interface: f32,
+    supp_interface_control: bool,
+    ironing: f32,
+    ironing_control: bool,
+    additional: i32,
 }
 
 /// One timed move in the canonical layer-time model (port of
@@ -72,6 +111,13 @@ pub struct PartCooling {
     close_fan_the_first_x_layers: u32,
     enable_overhang_bridge_fan: bool,
     overhang_fan_speed: i32,
+    overhang_fan_threshold: OverhangFanThreshold,
+    initial_layer_fan_speed: i32,
+    internal_bridge_fan_speed: i32,
+    support_material_interface_fan_speed: i32,
+    ironing_fan_speed: i32,
+    additional_cooling_fan_speed: i32,
+    auxiliary_fan: bool,
     reduce_fan_stop_start_freq: bool,
     slow_down_layer_time: f32,
     slow_down_for_layer_cooling: bool,
@@ -123,6 +169,33 @@ impl PartCooling {
         let enable_overhang_bridge_fan = config.require_bool("enable_overhang_bridge_fan")?;
 
         let overhang_fan_speed = config.require_int("overhang_fan_speed")? as i32;
+        let overhang_fan_threshold_text = config.require_string("overhang_fan_threshold")?;
+        let overhang_fan_threshold =
+            OverhangFanThreshold::parse(overhang_fan_threshold_text).ok_or_else(|| {
+                ModuleError::fatal(
+                    1,
+                    format!(
+                        "config key 'overhang_fan_threshold' has invalid value '{overhang_fan_threshold_text}'"
+                    ),
+                )
+            })?;
+        let initial_layer_fan_speed = config.require_int("initial_layer_fan_speed")? as i32;
+        let internal_bridge_fan_speed = config.require_int("internal_bridge_fan_speed")? as i32;
+        let support_material_interface_fan_speed =
+            config.require_int("support_material_interface_fan_speed")? as i32;
+        let ironing_fan_speed = config.require_int("ironing_fan_speed")? as i32;
+        let additional_cooling_fan_speed =
+            config.require_int("additional_cooling_fan_speed")? as i32;
+        // Strict bool: a CLI-spelling string ("yes") is not a bool value for
+        // this key (packet 62 AC-N1).
+        let auxiliary_fan = match config.get("auxiliary_fan") {
+            Some(slicer_ir::ConfigValue::Bool(value)) => *value,
+            _ => {
+                return Err(
+                    slicer_ir::slice_ir::ConfigReadError::new("auxiliary_fan", "bool").into(),
+                )
+            }
+        };
         let reduce_fan_stop_start_freq = config.require_bool("reduce_fan_stop_start_freq")?;
         let slow_down_layer_time = config.require_float("slow_down_layer_time")? as f32;
         let slow_down_for_layer_cooling = config.require_bool("slow_down_for_layer_cooling")?;
@@ -146,6 +219,13 @@ impl PartCooling {
             close_fan_the_first_x_layers,
             enable_overhang_bridge_fan,
             overhang_fan_speed,
+            overhang_fan_threshold,
+            initial_layer_fan_speed,
+            internal_bridge_fan_speed,
+            support_material_interface_fan_speed,
+            ironing_fan_speed,
+            additional_cooling_fan_speed,
+            auxiliary_fan,
             reduce_fan_stop_start_freq,
             slow_down_layer_time,
             slow_down_for_layer_cooling,
@@ -618,167 +698,277 @@ impl PartCooling {
         self.stretched_layer_time(view, &units)
     }
 
-    /// Canonical `change_extruder_set_fan` curve, returning the base fan
-    /// percent (0..=100) for one layer.
-    ///
-    /// Mirrors `CoolingBuffer.cpp::apply_layer_cooldown`'s branch chain:
-    /// base = `reduce ? fan_min : 0`; first layers force 0; `layer_time <
-    /// slow_down` → max; `slow_down ≤ layer_time < fan_cooling` →
-    /// linear interpolation from ceiling to floor; `layer_time ≥ fan_cooling`
-    /// → base. The `full_fan_speed_layer` ramp then scales the result.
-    fn base_fan_percent(&self, layer_index: u32, layer_time: f32) -> f32 {
+    /// Canonical `GCode::_extrude` `check_overhang_fan`: whether the overhang
+    /// fan requests the overhang speed at `overlap` for `role`.
+    fn check_overhang_fan(&self, overlap: f32, role: &ExtrusionRole) -> bool {
+        if matches!(role, ExtrusionRole::BridgeInfill) {
+            return true;
+        }
+        match self.overhang_fan_threshold {
+            OverhangFanThreshold::Ten => overlap <= 0.9,
+            OverhangFanThreshold::TwentyFive => overlap <= 0.75,
+            OverhangFanThreshold::Fifty => overlap <= 0.5,
+            OverhangFanThreshold::SeventyFive => overlap <= 0.25,
+            OverhangFanThreshold::NinetyFive => overlap <= 0.05,
+            OverhangFanThreshold::None => {
+                matches!(role, ExtrusionRole::OuterWall | ExtrusionRole::ThinWall)
+            }
+        }
+    }
+
+    /// Canonical `ExtrusionQualityEstimator::estimate_extrusion_quality`
+    /// overlap at point `index`: `min(1 - d_i / w_i, 1 - d_{i+1} / w_i)`,
+    /// with `next = index` at the end and a `None` distance counting as
+    /// overlap `1`.
+    fn point_overlap(points: &[Point3WithWidth], index: usize) -> f32 {
+        let width = points[index].width;
+        let term = |point: &Point3WithWidth| -> f32 {
+            match point.overhang_distance_mm {
+                Some(distance) if width > 0.0 => 1.0 - distance / width,
+                _ => 1.0,
+            }
+        };
+        let current = term(&points[index]);
+        let next = if index + 1 < points.len() {
+            term(&points[index + 1])
+        } else {
+            current
+        };
+        current.min(next)
+    }
+
+    /// Canonical `change_extruder_set_fan`: the layer-level fan decision for
+    /// one layer (override, anchored ramp, factor ramp, gates, close-window
+    /// zeros and the auxiliary fan speed). All values in percent.
+    fn layer_fan_state(&self, layer_index: u32, layer_time: f32) -> LayerFanState {
         let fan_min = self.fan_min_speed;
-        let base: f32 = if self.reduce_fan_stop_start_freq {
+        let fan_max = self.fan_max_speed;
+        let mut fan_speed_new: f32 = if self.reduce_fan_stop_start_freq {
             fan_min
         } else {
             0.0
         };
-        if layer_index < self.close_fan_the_first_x_layers {
-            return 0.0;
-        }
-        let fan_max = self.fan_max_speed;
-        let mut fan_speed_new: f32 = base;
-        if layer_time < self.slow_down_layer_time {
-            fan_speed_new = fan_max;
-        } else if layer_time < self.fan_cooling_layer_time {
-            // Interpolation band. Canonical asserts `layer_time >= slow_down`
-            // here (guaranteed by the first arm) and divides by
-            // `fan_cooling - slow_down`; guard the degenerate window.
-            let denom = self.fan_cooling_layer_time - self.slow_down_layer_time;
-            if denom > 0.0 {
+        let mut additional_fan_speed_new: i32 = self.additional_cooling_fan_speed;
+        let close_layers = self.close_fan_the_first_x_layers as i32;
+        let full_fan_speed_layer = self.full_fan_speed_layer as i32;
+        let initial = self.initial_layer_fan_speed;
+        let has_initial_layer_override = initial >= 0 && close_layers <= 0;
+        let mut overhang_fan_speed: i32;
+        let overhang_fan_control: bool;
+        let mut internal_bridge_fan_speed: i32;
+        let mut internal_bridge_fan_control: bool;
+        let supp_interface_fan_speed: i32;
+        let supp_interface_fan_control: bool;
+        let ironing_fan_speed: i32;
+        let ironing_fan_control: bool;
+
+        if has_initial_layer_override && layer_index == 0 {
+            fan_speed_new = initial as f32;
+            overhang_fan_speed = initial;
+            overhang_fan_control = false;
+            internal_bridge_fan_speed = initial;
+            internal_bridge_fan_control = false;
+            supp_interface_fan_speed = initial;
+            supp_interface_fan_control = false;
+            ironing_fan_speed = initial;
+            ironing_fan_control = false;
+            // additional_fan_speed_new stays at its configured value: the
+            // auxiliary fan is independent of the part-cooling override.
+        } else if layer_index as i32 >= close_layers {
+            if layer_time < self.slow_down_layer_time {
+                fan_speed_new = fan_max;
+            } else if layer_time < self.fan_cooling_layer_time {
                 // Canonical `change_extruder_set_fan`:
-                //   `int(floor(t * fan_min + (1. - t) * fan_max) + 0.5)`.
+                //   `int(floor(t * fan_min_speed + (1. - t) * fan_max_speed) + 0.5)`.
                 // `floor(..) + 0.5` is a `double` and the `int(..)` cast
                 // truncates it, so the result is `floor(x)` — truncation, NOT
                 // rounding. `t` is a `double` canonically; compute in f64.
-                let t = f64::from(layer_time - self.slow_down_layer_time) / f64::from(denom);
-                let x = t * f64::from(fan_min) + (1.0 - t) * f64::from(fan_max);
-                fan_speed_new = x.floor() as f32;
+                let denom = self.fan_cooling_layer_time - self.slow_down_layer_time;
+                if denom > 0.0 {
+                    let t = f64::from(layer_time - self.slow_down_layer_time) / f64::from(denom);
+                    let x = t * f64::from(fan_min) + (1.0 - t) * f64::from(fan_max);
+                    fan_speed_new = x.floor() as f32;
+                }
+            }
+            overhang_fan_speed = self.overhang_fan_speed;
+            if layer_index as i32 + 1 < full_fan_speed_layer {
+                if has_initial_layer_override && close_layers == 0 && full_fan_speed_layer > 1 {
+                    // Canonical Option-B anchored ramp: interpolate from the
+                    // first-layer override anchor on layer 0 to the computed
+                    // target on layer `full_fan_speed_layer - 1`.
+                    let anchor = initial as f32;
+                    let denom = (full_fan_speed_layer - 1) as f32;
+                    let t = layer_index as f32 / denom;
+                    fan_speed_new = (anchor + t * (fan_speed_new - anchor) + 0.5)
+                        .trunc()
+                        .clamp(0.0, 255.0);
+                    overhang_fan_speed = (anchor + t * (overhang_fan_speed as f32 - anchor) + 0.5)
+                        .trunc()
+                        .clamp(0.0, 255.0) as i32;
+                } else {
+                    // Ramp from `close_fan_the_first_x_layers` to
+                    // `full_fan_speed_layer`.
+                    let factor = (layer_index as i32 + 1 - close_layers) as f32
+                        / (full_fan_speed_layer - close_layers) as f32;
+                    fan_speed_new = (fan_speed_new * factor + 0.5).trunc().clamp(0.0, 255.0);
+                    overhang_fan_speed = (overhang_fan_speed as f32 * factor + 0.5)
+                        .trunc()
+                        .clamp(0.0, 255.0) as i32;
+                }
+            }
+            supp_interface_fan_speed = self.support_material_interface_fan_speed;
+            supp_interface_fan_control = supp_interface_fan_speed >= 0;
+            overhang_fan_control = overhang_fan_speed as f32 > fan_speed_new;
+            internal_bridge_fan_speed = self.internal_bridge_fan_speed;
+            internal_bridge_fan_control = internal_bridge_fan_speed >= 0;
+            if internal_bridge_fan_speed < 0 {
+                // Backwards compatibility: -1 (default) reuses the overhang
+                // fan speed and control.
+                internal_bridge_fan_speed = overhang_fan_speed;
+                internal_bridge_fan_control = overhang_fan_control;
+            }
+            ironing_fan_speed = self.ironing_fan_speed;
+            ironing_fan_control = ironing_fan_speed >= 0;
+        } else {
+            overhang_fan_control = false;
+            overhang_fan_speed = 0;
+            fan_speed_new = 0.0;
+            additional_fan_speed_new = 0;
+            supp_interface_fan_control = false;
+            supp_interface_fan_speed = 0;
+            internal_bridge_fan_control = false;
+            internal_bridge_fan_speed = 0;
+            ironing_fan_control = false;
+            ironing_fan_speed = 0;
+        }
+
+        LayerFanState {
+            base: fan_speed_new,
+            overhang: overhang_fan_speed as f32,
+            overhang_control: overhang_fan_control,
+            internal_bridge: internal_bridge_fan_speed as f32,
+            internal_bridge_control: internal_bridge_fan_control,
+            supp_interface: supp_interface_fan_speed as f32,
+            supp_interface_control: supp_interface_fan_control,
+            ironing: ironing_fan_speed as f32,
+            ironing_control: ironing_fan_control,
+            additional: additional_fan_speed_new,
+        }
+    }
+
+    /// Per-segment fan request machine, port of the `GCode::_extrude`
+    /// role-based fan markers. Returns `(point_index, target_percent,
+    /// overhang_target)` for every extruding segment `i - 1 -> i` (`i >= 1`)
+    /// of `entity`, in order. The target is the first active request whose
+    /// control is true (OVERHANG, INTERNAL_BRIDGE, SUPP_INTERFACE, IRONING),
+    /// or the layer base; `overhang_target` marks the OVERHANG winner so the
+    /// caller can re-assert it after the anchor-0 layer-duty command.
+    fn segment_requests(
+        &self,
+        entity: &PrintEntity,
+        state: &LayerFanState,
+    ) -> Vec<(u32, f32, bool)> {
+        let points = &entity.path.points;
+        let role = &entity.path.role;
+        let mut requests = Vec::new();
+        if points.len() < 2 || !Self::is_extruding_role(role) {
+            return requests;
+        }
+
+        let overhang_enabled = self.enable_overhang_bridge_fan;
+        let has_any_distance = points
+            .iter()
+            .any(|point| point.overhang_distance_mm.is_some());
+        let mut overhang_constant = false;
+        let mut overhang_per_point = false;
+        let mut pre = false;
+        if overhang_enabled {
+            match role {
+                ExtrusionRole::BridgeInfill => {
+                    // External bridge: on for every segment.
+                    overhang_constant = true;
+                }
+                ExtrusionRole::OuterWall | ExtrusionRole::InnerWall | ExtrusionRole::ThinWall => {
+                    if has_any_distance {
+                        overhang_per_point = true;
+                        pre = self.check_overhang_fan(Self::point_overlap(points, 0), role);
+                    } else {
+                        // Constant arm: only 0% on an external role.
+                        overhang_constant =
+                            matches!(self.overhang_fan_threshold, OverhangFanThreshold::None)
+                                && matches!(
+                                    role,
+                                    ExtrusionRole::OuterWall | ExtrusionRole::ThinWall
+                                );
+                    }
+                }
+                ExtrusionRole::InternalBridgeInfill if has_any_distance => {
+                    overhang_per_point = true;
+                    // Canonical forces `pre_fan_enabled = true` for
+                    // internal bridges.
+                    pre = true;
+                }
+                _ => {}
             }
         }
-        // Ramp: when `layer+1 < full_fan_speed_layer`, scale by
-        // `(layer+1 − close) / (full − close)`.
-        if (layer_index + 1) < self.full_fan_speed_layer
-            && self.full_fan_speed_layer > self.close_fan_the_first_x_layers
-        {
-            let factor = (layer_index + 1 - self.close_fan_the_first_x_layers) as f32
-                / (self.full_fan_speed_layer - self.close_fan_the_first_x_layers) as f32;
-            fan_speed_new = (fan_speed_new * factor + 0.5).floor();
-        }
-        fan_speed_new.clamp(0.0, 100.0)
-    }
+        let internal_bridge_requested =
+            overhang_enabled && matches!(role, ExtrusionRole::InternalBridgeInfill);
+        let supp_interface_requested = matches!(
+            role,
+            ExtrusionRole::SupportInterface | ExtrusionRole::SupportBaseInterface
+        ) && self.support_material_interface_fan_speed >= 0;
+        let ironing_requested =
+            matches!(role, ExtrusionRole::Ironing) && self.ironing_fan_speed >= 0;
 
-    /// Overhang percent for the layer, after the canonical `>` gate.
-    ///
-    /// Canonical `overhang_fan_control = overhang_fan_speed > fan_speed_new`;
-    /// only then does the overhang value replace the base outright (no `max`
-    /// merge, no scaling). The ramp applies to the overhang value too.
-    fn overhang_percent(&self, layer_index: u32, layer_time: f32) -> Option<f32> {
-        if layer_index < self.close_fan_the_first_x_layers {
-            return None;
+        for i in 1..points.len() {
+            let overhang_requested = if overhang_enabled {
+                if overhang_constant {
+                    true
+                } else if overhang_per_point {
+                    let cur = self.check_overhang_fan(Self::point_overlap(points, i), role);
+                    let requested = pre && cur;
+                    pre = cur;
+                    requested
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            let (target, overhang_target) = if overhang_requested && state.overhang_control {
+                (state.overhang, true)
+            } else if internal_bridge_requested && state.internal_bridge_control {
+                (state.internal_bridge, false)
+            } else if supp_interface_requested && state.supp_interface_control {
+                (state.supp_interface, false)
+            } else if ironing_requested && state.ironing_control {
+                (state.ironing, false)
+            } else {
+                (state.base, false)
+            };
+            requests.push((i as u32, target, overhang_target));
         }
-        let base = self.base_fan_percent(layer_index, layer_time);
-        let mut overhang = self.overhang_fan_speed as f32;
-        if (layer_index + 1) < self.full_fan_speed_layer
-            && self.full_fan_speed_layer > self.close_fan_the_first_x_layers
-        {
-            let factor = (layer_index + 1 - self.close_fan_the_first_x_layers) as f32
-                / (self.full_fan_speed_layer - self.close_fan_the_first_x_layers) as f32;
-            overhang = (overhang * factor + 0.5).floor();
-        }
-        if overhang > base {
-            Some(overhang)
-        } else {
-            None
-        }
-    }
-
-    /// Whether the given extrusion role represents an overhang region.
-    fn is_overhang_role(role: &ExtrusionRole) -> bool {
-        matches!(role, ExtrusionRole::BridgeInfill)
+        requests
     }
 
     /// Compute the cooling decision for one independently executed event view.
     ///
-    /// This is the per-event counterpart to the ordinary full-layer
-    /// finalization pass and does not emit commands or annotations.
+    /// Returns the `S` value of the first non-base target any segment request
+    /// yields in the view, or of the layer base when no request fires. This is
+    /// the per-event counterpart to the ordinary full-layer finalization pass
+    /// and does not emit commands or annotations.
     pub fn cooling_decision_for_event(&self, view: &LayerCollectionView) -> u8 {
         let layer_time = self.layer_time_for_fan(view);
         let layer_index = view.layer_index();
-        let base_percent = self.base_fan_percent(layer_index, layer_time);
-        if self.enable_overhang_bridge_fan
-            && view
-                .ordered_entities()
-                .iter()
-                .any(|entity| Self::is_overhang_role(&entity.path.role))
-        {
-            if let Some(overhang_pct) = self.overhang_percent(layer_index, layer_time) {
-                return self.percent_to_fan_s(overhang_pct);
-            }
-        }
-        self.percent_to_fan_s(base_percent)
-    }
-
-    /// Walk one layer's entities emitting overhang fan bump/restore annotations.
-    ///
-    /// The six-arm match is the protocol: the state set is the variant set, and
-    /// a fourth meaning cannot be added without a compile error. The emitted
-    /// annotations are byte-identical to the previous `in_overhang` +
-    /// `cached_event_speed` locals: the bump anchor stays
-    /// `entity_idx.saturating_sub(1)`, the restore anchor stays
-    /// `entity_idx - 1`, and the restore stays a raw `M106 S{base_fan_s}`.
-    fn emit_overhang_fan_runs(
-        &self,
-        view: &LayerCollectionView,
-        layer_index: u32,
-        base_fan_s: u8,
-        output: &mut FinalizationOutputBuilder,
-    ) {
-        let entities = view.ordered_entities();
-        let mut run = OverhangRun::Idle;
-
-        for (entity_idx, entity) in entities.iter().enumerate() {
-            let is_overhang = Self::is_overhang_role(&entity.path.role);
-            match (run, is_overhang) {
-                (OverhangRun::Idle, false) => {}
-                (OverhangRun::Idle, true) => {
-                    let fan_s = self.cooling_decision_for_event(view);
-                    let anchor = (entity_idx.saturating_sub(1)) as u32;
-                    let _ = output.push_annotation(
-                        layer_index,
-                        LayerAnnotation {
-                            after_entity_index: anchor,
-                            kind: LayerAnnotationKind::Raw(format!("M106 S{fan_s}")),
-                        },
-                    );
-                    run = OverhangRun::Open { fan_s };
-                }
-                (OverhangRun::Open { .. }, true) => {}
-                (OverhangRun::Open { fan_s }, false) => {
-                    let anchor = (entity_idx - 1) as u32;
-                    let _ = output.push_annotation(
-                        layer_index,
-                        LayerAnnotation {
-                            after_entity_index: anchor,
-                            kind: LayerAnnotationKind::Raw(format!("M106 S{base_fan_s}")),
-                        },
-                    );
-                    run = OverhangRun::Closed { fan_s };
-                }
-                (OverhangRun::Closed { .. }, false) => {}
-                (OverhangRun::Closed { fan_s }, true) => {
-                    let anchor = (entity_idx.saturating_sub(1)) as u32;
-                    let _ = output.push_annotation(
-                        layer_index,
-                        LayerAnnotation {
-                            after_entity_index: anchor,
-                            kind: LayerAnnotationKind::Raw(format!("M106 S{fan_s}")),
-                        },
-                    );
-                    run = OverhangRun::Open { fan_s };
+        let state = self.layer_fan_state(layer_index, layer_time);
+        for entity in view.ordered_entities() {
+            for (_, target, _) in self.segment_requests(entity, &state) {
+                if target != state.base {
+                    return self.percent_to_fan_s(target);
                 }
             }
         }
+        self.percent_to_fan_s(state.base)
     }
 }
 
@@ -1110,13 +1300,58 @@ impl FinalizationModule for PartCooling {
             return Ok(());
         }
 
-        // fan_max_speed == 0% → single M107 on the first layer, nothing else.
+        // Canonical `GCodeWriter::set_additional_fan`: truncating `(int)(255.0
+        // * speed / 100.0)` with no `part_cooling_fan_min_pwm` floor.
+        let additional_raw = |percent: i32| -> String {
+            let s = (255.0 * f64::from(percent) / 100.0) as i32;
+            format!("M106 P2 S{s}")
+        };
+        // The auxiliary channel is independent of the part-cooling
+        // `fan_max_speed == 0%` short-circuit (packet 62 AC-11).
+        let push_additional =
+            |percent: i32,
+             previous: &mut i32,
+             layer_index: u32,
+             output: &mut FinalizationOutputBuilder| {
+                if percent != *previous {
+                    *previous = percent;
+                    if self.auxiliary_fan {
+                        let _ = output.push_annotation(
+                            layer_index,
+                            LayerAnnotation {
+                                after_entity_index: 0,
+                                kind: LayerAnnotationKind::Raw(additional_raw(percent)),
+                            },
+                        );
+                    }
+                }
+            };
+
+        // fan_max_speed == 0% → single M107 on the first layer, plus the
+        // auxiliary-fan channel and its trailing zero.
         if self.fan_max_speed == 0.0 {
             let first_layer = layers[0].layer_index();
             let _ = output.push_fan_speed(first_layer, 0);
+            let mut previous_additional = -1_i32;
+            for view in layers {
+                let layer_index = view.layer_index();
+                let additional = self.layer_fan_state(layer_index, 0.0).additional;
+                push_additional(additional, &mut previous_additional, layer_index, output);
+            }
+            let last_layer = layers[layers.len() - 1].layer_index();
+            if self.auxiliary_fan {
+                let _ = output.push_annotation(
+                    last_layer,
+                    LayerAnnotation {
+                        after_entity_index: u32::MAX,
+                        kind: LayerAnnotationKind::Raw("M106 P2 S0".to_string()),
+                    },
+                );
+            }
             return Ok(());
         }
 
+        let mut previous_additional = -1_i32;
         for view in layers {
             let layer_index = view.layer_index();
             // Canonical layer-time model + slowdown solver. Mutations are
@@ -1130,19 +1365,56 @@ impl FinalizationModule for PartCooling {
                     EntityMutation::SetPointSpeedFactors(factors),
                 );
             }
-            // Route layer/entity cooling through the canonical curve: the
-            // post-slowdown layer time feeds the base/ceiling/interpolation/
-            // ramp bands, then percent converts to S via `percent_to_fan_s`.
+            // Route layer/entity cooling through the canonical
+            // `change_extruder_set_fan` state: post-slowdown layer time,
+            // override, anchored/factor ramp, gates and close-window zeros.
             let layer_time = self.stretched_layer_time(view, &units);
-            let base_speed = self.percent_to_fan_s(self.base_fan_percent(layer_index, layer_time));
+            let state = self.layer_fan_state(layer_index, layer_time);
+            let base_speed = self.percent_to_fan_s(state.base);
             let _ = output.push_fan_speed(layer_index, base_speed);
+            // Auxiliary fan command goes after `push_fan_speed` (the by-object
+            // remap treats the row's first anchor-0 annotation as the part-fan
+            // duty).
+            push_additional(
+                state.additional,
+                &mut previous_additional,
+                layer_index,
+                output,
+            );
 
-            if self.enable_overhang_bridge_fan {
-                self.emit_overhang_fan_runs(view, layer_index, base_speed, output);
+            // Per-segment requests: switch the fan at the exact extrusion
+            // segment, emitting only when the target percent changes.
+            let mut current_percent = state.base;
+            // The layer-duty `push_fan_speed` annotation is anchored at
+            // `after_entity_index: 0`, so the emitter writes it after the
+            // layer's first entity. Track the fan duty the emitted G-code
+            // actually leaves behind so a persistent request (e.g. a second
+            // overhang entity in the same layer) re-asserts its speed after
+            // that base command when the two differ.
+            let mut physical_percent = state.base;
+            for (entity_idx, entity) in view.ordered_entities().iter().enumerate() {
+                for (point_index, target, overhang_target) in self.segment_requests(entity, &state)
+                {
+                    if target != current_percent || (overhang_target && target != physical_percent)
+                    {
+                        current_percent = target;
+                        physical_percent = target;
+                        let fan_s = self.percent_to_fan_s(target);
+                        let _ = output.push_point_annotation(
+                            layer_index,
+                            entity.entity_id,
+                            point_index,
+                            LayerAnnotationKind::Raw(format!("M106 S{fan_s}")),
+                        );
+                    }
+                }
+                if entity_idx == 0 {
+                    physical_percent = state.base;
+                }
             }
         }
 
-        // Fan off after the last layer.
+        // Fan off after the last layer, then the auxiliary fan off.
         let last_layer = layers[layers.len() - 1].layer_index();
         let _ = output.push_annotation(
             last_layer,
@@ -1151,6 +1423,15 @@ impl FinalizationModule for PartCooling {
                 kind: LayerAnnotationKind::Raw("M107".to_string()),
             },
         );
+        if self.auxiliary_fan {
+            let _ = output.push_annotation(
+                last_layer,
+                LayerAnnotation {
+                    after_entity_index: u32::MAX,
+                    kind: LayerAnnotationKind::Raw("M106 P2 S0".to_string()),
+                },
+            );
+        }
 
         Ok(())
     }

@@ -596,9 +596,12 @@ pub const CURRENT_SUPPORT_IR_SCHEMA_VERSION: SemVer = SemVer {
 /// `ExtrusionPath3D.tool_index` per-path authored-coloring carrier (ADR-0058).
 /// 1.4.0 — packet `244-order-locked-extrusion-sequences` added the additive
 /// `ExtrusionPath3D.order_lock` per-path ordering carrier.
+/// 1.5.0 — packet `62-part-cooling-fan-family-and-fan-mover` added the
+/// additive `LayerCollectionIR.point_annotations` entity-keyed mid-path
+/// annotation carrier (ADR-0080).
 pub const CURRENT_LAYER_COLLECTION_IR_SCHEMA_VERSION: SemVer = SemVer {
     major: 1,
-    minor: 4,
+    minor: 5,
     patch: 0,
 };
 
@@ -4052,6 +4055,31 @@ impl EntitySpeedProfile {
     }
 }
 
+/// Mid-path annotation anchored to one entity at a point index, stored in
+/// `LayerCollectionIR.point_annotations`.
+///
+/// This is an `entity_id`-keyed additive side table that extends ADR-0052's
+/// per-point speed-factor pattern: it survives entity reordering and by-object
+/// row partition because the anchor is the stable entity id, not a row index.
+///
+/// `point_index` refers to the entity's final `path.points`. A segment
+/// `(i - 1) -> i` carries the annotation at `point_index == i`; index `0`
+/// lands before the entity's first move. An index past the end is legal and
+/// flushes after the entity's last move. The emitter emits each annotation
+/// before the first kept move whose original point index is `>= point_index`
+/// (the "first kept index >= k" roll-forward), so a point pruned by
+/// simplification never loses its annotation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntityPointAnnotation {
+    /// Stable identifier of the entity in `LayerCollectionIR.ordered_entities`
+    /// this annotation attaches to.
+    pub entity_id: u64,
+    /// Index into the entity's final `path.points`.
+    pub point_index: u32,
+    /// The annotation body.
+    pub kind: LayerAnnotationKind,
+}
+
 /// Layer collection IR
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LayerCollectionIR {
@@ -4082,6 +4110,10 @@ pub struct LayerCollectionIR {
     /// `ExtrusionPath3D::speed_factor` behaviour unchanged.
     #[serde(default)]
     pub speed_profiles: Vec<EntitySpeedProfile>,
+    /// Mid-path raw/comment annotations keyed by `PrintEntity.entity_id` and a
+    /// point index within the entity's final path (ADR-0080).
+    #[serde(default)]
+    pub point_annotations: Vec<EntityPointAnnotation>,
 }
 
 impl Default for LayerCollectionIR {
@@ -4098,6 +4130,7 @@ impl Default for LayerCollectionIR {
             retracts: Vec::new(),
             travel_moves: Vec::new(),
             speed_profiles: Vec::new(),
+            point_annotations: Vec::new(),
         }
     }
 }

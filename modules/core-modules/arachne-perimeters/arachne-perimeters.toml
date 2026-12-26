@@ -500,6 +500,19 @@ display = "Overhang 4/4 Speed"
 group   = "Speed"
 denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
+[config.schema.enable_overhang_bridge_fan]
+type    = "bool"
+default = true
+display = "Enable Overhang Fan"
+group   = "Cooling"
+
+[config.schema.overhang_fan_threshold]
+type    = "enum"
+values  = ["0%", "10%", "25%", "50%", "75%", "95%"]
+default = "95%"
+display = "Overhang Fan Threshold"
+group   = "Cooling"
+
 # Region-split activation. Declaring `material` registers it in the
 # cross-manifest aggregate at plan-build time. `paint_only` is deliberately
 # absent (defaults to false): Arachne perimeters must run on unpainted layers

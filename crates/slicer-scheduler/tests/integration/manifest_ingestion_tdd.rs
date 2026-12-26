@@ -623,11 +623,12 @@ fn core_modules_directory_is_discoverable_and_all_load() {
         "loaded modules must match the independent filesystem scan"
     );
     // Base 24 + Packet 12 (crosshatch-infill, monotonic-infill) + Packet 61
-    // (support-linker, traditional-support-body, traditional-support-body-honeycomb) = 29.
+    // (support-linker, traditional-support-body, traditional-support-body-honeycomb)
+    // + Packet 62 (fan-mover) = 30.
     assert_eq!(
         report.modules.len(),
-        29,
-        "the core-module tree must report exactly 29 core modules"
+        30,
+        "the core-module tree must report exactly 30 core modules"
     );
 
     // Verify no errors in diagnostics (warnings are ok)

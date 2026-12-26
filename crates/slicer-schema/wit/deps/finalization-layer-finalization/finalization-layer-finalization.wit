@@ -1,4 +1,4 @@
-package slicer:finalization-layer-finalization@1.3.0;
+package slicer:finalization-layer-finalization@1.4.0;
 
 interface layer-finalization-types {
     use slicer:types/geometry.{extrusion-path3d, extrusion-role, point3-with-width};
@@ -147,6 +147,15 @@ interface layer-finalization-types {
         // dropped every guest annotation (part-cooling's M106/M107 fan
         // commands never reached the external leg's emitted G-code).
         push-annotation: func(annotation: annotation-view) -> result<_, string>;
+        // 1.4.0: mid-path annotation anchored to one entity at a point index
+        // (packet 62, ADR-0080). Mirrors
+        // `FinalizationOutputBuilder::push_point_annotation`.
+        push-point-annotation: func(
+            layer-index: layer-idx,
+            entity-id: u64,
+            point-index: u32,
+            kind: annotation-kind,
+        ) -> result<_, string>;
         push-entity-to-layer: func(
             layer-index: layer-idx,
             path: extrusion-path3d,

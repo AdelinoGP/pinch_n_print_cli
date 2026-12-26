@@ -24,6 +24,7 @@ layer-planner-default = { path = "../../modules/core-modules/layer-planner-defau
 lightning-infill = { path = "../../modules/core-modules/lightning-infill", optional = true }
 overhang-classifier-default = { path = "../../modules/core-modules/overhang-classifier-default", optional = true }
 part-cooling = { path = "../../modules/core-modules/part-cooling", optional = true }
+fan-mover = { path = "../../modules/core-modules/fan-mover", optional = true }
 rectilinear-infill = { path = "../../modules/core-modules/rectilinear-infill", optional = true }
 seam-placer = { path = "../../modules/core-modules/seam-placer", optional = true }
 seam-planner-default = { path = "../../modules/core-modules/seam-planner-default", optional = true }
@@ -56,6 +57,7 @@ layer-planner-default = ["dep:layer-planner-default"]
 lightning-infill = ["dep:lightning-infill"]
 overhang-classifier-default = ["dep:overhang-classifier-default"]
 part-cooling = ["dep:part-cooling"]
+fan-mover = ["dep:fan-mover"]
 rectilinear-infill = ["dep:rectilinear-infill"]
 seam-placer = ["dep:seam-placer"]
 seam-planner-default = ["dep:seam-planner-default"]
