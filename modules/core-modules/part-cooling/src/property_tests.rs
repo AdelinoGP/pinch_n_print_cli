@@ -501,6 +501,25 @@ fn seeded_fields() -> HashMap<String, ConfigValue> {
         ),
         ("overhang_fan_speed".to_string(), ConfigValue::Int(100)),
         (
+            "overhang_fan_threshold".to_string(),
+            ConfigValue::String("95%".to_string()),
+        ),
+        ("initial_layer_fan_speed".to_string(), ConfigValue::Int(-1)),
+        (
+            "internal_bridge_fan_speed".to_string(),
+            ConfigValue::Int(-1),
+        ),
+        (
+            "support_material_interface_fan_speed".to_string(),
+            ConfigValue::Int(-1),
+        ),
+        ("ironing_fan_speed".to_string(), ConfigValue::Int(-1)),
+        (
+            "additional_cooling_fan_speed".to_string(),
+            ConfigValue::Int(0),
+        ),
+        ("auxiliary_fan".to_string(), ConfigValue::Bool(false)),
+        (
             "reduce_fan_stop_start_freq".to_string(),
             ConfigValue::Bool(false),
         ),
@@ -671,6 +690,13 @@ fn view_for(case: &CoolingCase) -> LayerCollectionView {
                 ..Default::default()
             }];
         }
+        // Duplicate the sole point so the entity carries one zero-length
+        // extruding segment `0 -> 1`: the per-segment request machine
+        // evaluates requests on segments, and a zero-length segment adds no
+        // time to the layer estimate.
+        if let Some(point) = entity.path.points.first().cloned() {
+            entity.path.points.push(point);
+        }
         entities.push(entity);
     }
     LayerCollectionView::new(LayerCollectionIR {
@@ -702,8 +728,9 @@ struct CoolingModel {
     no_overhang_gate: bool,
     /// Apply the overhang bump even when the feature is disabled.
     bump_when_disabled: bool,
-    /// Treat `InternalBridgeInfill` as an overhang role too.
-    internal_bridge_is_overhang: bool,
+    /// Ignore `InternalBridgeInfill`'s copied overhang fan control (with the
+    /// default `internal_bridge_fan_speed = -1` it reuses the overhang speed).
+    ignore_internal_bridge_fan_role: bool,
     /// Compare the PWM floor against the already-converted `S` value.
     floor_compared_in_s: bool,
 }
@@ -711,7 +738,7 @@ struct CoolingModel {
 fn is_overhang_role(role: &ExtrusionRole, model: &CoolingModel) -> bool {
     match role {
         ExtrusionRole::BridgeInfill => true,
-        ExtrusionRole::InternalBridgeInfill => model.internal_bridge_is_overhang,
+        ExtrusionRole::InternalBridgeInfill => !model.ignore_internal_bridge_fan_role,
         _ => false,
     }
 }
@@ -856,7 +883,7 @@ fn check_cooling_case(case: &CoolingCase, model: &CoolingModel) -> Result<(), St
     }
 
     let expected_base = expected_base_percent(case, model);
-    let actual_base = module.base_fan_percent(case.layer_index, expected_time);
+    let actual_base = module.layer_fan_state(case.layer_index, expected_time).base;
     if actual_base != expected_base {
         return Err(format!(
             "base_fan_percent({}, {expected_time}) on {case:?} returned {actual_base}, expected \
@@ -908,6 +935,15 @@ fn has_bridge(case: &CoolingCase) -> bool {
     case.roles
         .iter()
         .any(|role| matches!(role, ExtrusionRole::BridgeInfill))
+}
+
+fn has_fan_role(case: &CoolingCase) -> bool {
+    case.roles.iter().any(|role| {
+        matches!(
+            role,
+            ExtrusionRole::BridgeInfill | ExtrusionRole::InternalBridgeInfill
+        )
+    })
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -994,7 +1030,7 @@ fn proptest_cooling_decision_table() {
                 ramp_cases.set(ramp_cases.get() + 1);
             }
             let base = expected_base_percent(&case, &honest);
-            let chosen = if has_bridge(&case) && case.enable_overhang_bridge_fan {
+            let chosen = if has_fan_role(&case) && case.enable_overhang_bridge_fan {
                 ramped_overhang(&case, &honest).filter(|overhang| *overhang > base)
             } else {
                 None
@@ -1260,8 +1296,9 @@ fn cooling_controls() {
         "cooling_decision_for_event",
     );
 
-    // 7. Only `BridgeInfill` is an overhang role (canonical's
-    //    `erBridgeInfill`; `erInternalBridgeInfill` has its own control).
+    // 7. `InternalBridgeInfill` carries its own control, but with the default
+    //    `internal_bridge_fan_speed = -1` canonical copies the overhang speed
+    //    and its `>` control, so it reaches the overhang speed too.
     let role_set = control_case(
         50,
         20,
@@ -1275,12 +1312,13 @@ fn cooling_controls() {
         2,
         vec![ExtrusionRole::InternalBridgeInfill],
     );
-    check_cooling_case(&role_set, &honest).expect("InternalBridgeInfill is not an overhang role");
+    check_cooling_case(&role_set, &honest)
+        .expect("InternalBridgeInfill reuses the overhang fan control at -1");
     expect_mutation_rejected(
         &role_set,
         &honest,
         &CoolingModel {
-            internal_bridge_is_overhang: true,
+            ignore_internal_bridge_fan_role: true,
             ..Default::default()
         },
         "cooling_decision_for_event",

@@ -1,6 +1,8 @@
 use slicer_scheduler::IntegratedModuleRegistration;
 use slicer_sdk::native::NativeStageEntry;
 
+#[cfg(feature = "fan-mover")]
+use fan_mover::FanMover;
 #[cfg(feature = "fuzzy-skin")]
 use fuzzy_skin::FuzzySkinModule;
 #[cfg(feature = "gyroid-infill")]
@@ -105,6 +107,11 @@ manifest_const!(
     PART_COOLING_MANIFEST,
     "part-cooling",
     "../../../modules/core-modules/part-cooling/part-cooling.toml"
+);
+manifest_const!(
+    FAN_MOVER_MANIFEST,
+    "fan-mover",
+    "../../../modules/core-modules/fan-mover/fan-mover.toml"
 );
 manifest_const!(
     RECTILINEAR_INFILL_MANIFEST,
@@ -386,6 +393,13 @@ integrated_registry!(
         "com.core.raft-default",
         "integrated://raft-default"
     ),
+    (
+        "fan-mover",
+        FAN_MOVER_MANIFEST,
+        FanMover,
+        "com.core.fan-mover",
+        "integrated://fan-mover"
+    ),
 );
 
 /// Return the generated prepared pair for every integrated module that declares
@@ -490,7 +504,8 @@ mod classic_perimeters_tests {
     not(feature = "path-optimization-default"),
     not(feature = "machine-gcode-emit"),
     not(feature = "wave-overhangs"),
-    not(feature = "raft-default")
+    not(feature = "raft-default"),
+    not(feature = "fan-mover")
 ))]
 #[test]
 fn integrated_registrations_are_empty_by_default() {
@@ -522,7 +537,8 @@ fn integrated_registrations_are_empty_by_default() {
     not(feature = "path-optimization-default"),
     not(feature = "machine-gcode-emit"),
     not(feature = "wave-overhangs"),
-    not(feature = "raft-default")
+    not(feature = "raft-default"),
+    not(feature = "fan-mover")
 ))]
 mod hybrid_pilot_tests {
     use super::{integrated_registrations, native_entries};
@@ -605,7 +621,8 @@ mod hybrid_pilot_tests {
     feature = "path-optimization-default",
     feature = "machine-gcode-emit",
     feature = "wave-overhangs",
-    feature = "raft-default"
+    feature = "raft-default",
+    feature = "fan-mover"
 ))]
 mod full_coverage_tests {
     use super::{integrated_registrations, native_entries};
@@ -767,8 +784,8 @@ mod full_coverage_tests {
 
         let unique: BTreeSet<_> = dependency_features.iter().collect();
         assert_eq!(unique.len(), dependency_features.len());
-        // Packet 62 adds fan-mover: bump this pin from 24 to 25 with its registry row.
-        assert_eq!(dependency_features.len(), 24);
+        // Packet 62 adds fan-mover (25 integrated modules).
+        assert_eq!(dependency_features.len(), 25);
         assert_eq!(native_entries().len(), dependency_features.len());
         assert_eq!(integrated_registrations().len(), dependency_features.len());
     }

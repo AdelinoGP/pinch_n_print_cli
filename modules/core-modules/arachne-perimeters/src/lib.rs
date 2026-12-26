@@ -631,7 +631,7 @@ impl LayerModule for ArachnePerimeters {
         // per-layer producer skips both spatial query loops when nobody reads
         // them; when live, the exact same stamps as before are produced.
         let overhang_annotations_consumed =
-            slicer_sdk::config_predicates::overhang_annotations_consumed_or_inactive(config);
+            slicer_sdk::config_predicates::overhang_distances_consumed_or_inactive(config);
 
         // Per-color (MMU) wiring (P112 Step 10B): `regions` already contains
         // one entry per paint-color cell (see PrePass::PaintSegmentation) plus

@@ -1202,6 +1202,9 @@ pub struct FinalizationOutputBuilder {
     merge_ops: Vec<MergeOp>,
     /// Per-layer annotations (raw GCode / comments) to splice into the emitted output.
     annotations: Vec<(u32, LayerAnnotation)>,
+    /// Mid-path point annotations keyed by layer, entity id and point index,
+    /// in push order.
+    point_annotations: Vec<(u32, slicer_ir::EntityPointAnnotation)>,
     /// Layer indices already permuted via `set_entity_order` within this builder's
     /// lifetime. Enforces the packet-58 locked invariant "single permutation per
     /// layer per `run_finalization` invocation".
@@ -1356,6 +1359,14 @@ pub enum FinalizationApplyError {
         /// The layer index the annotation was keyed by.
         layer_index: u32,
     },
+    /// A recorded point annotation targets an entity id that is not in the
+    /// resolved target layer.
+    PointAnnotationUnknownEntity {
+        /// The layer index the point annotation was keyed by.
+        layer: u32,
+        /// The entity_id that was not found.
+        entity_id: u64,
+    },
     /// `remap_order_locks_to_global` rejected a tag; the message is held
     /// verbatim because that helper owns tag validity.
     OrderLockRemap(String),
@@ -1442,6 +1453,10 @@ impl std::fmt::Display for FinalizationApplyError {
             Self::AnnotationUnknownLayer { layer_index } => {
                 write!(f, "annotation references unknown layer {layer_index}")
             }
+            Self::PointAnnotationUnknownEntity { layer, entity_id } => write!(
+                f,
+                "point annotation references unknown entity {entity_id} in layer {layer}"
+            ),
             Self::OrderLockRemap(message) => write!(f, "{message}"),
         }
     }
@@ -1491,6 +1506,7 @@ impl FinalizationOutputBuilder {
             priority_pushes: Vec::new(),
             merge_ops: Vec::new(),
             annotations: Vec::new(),
+            point_annotations: Vec::new(),
             permuted_layers: std::collections::HashSet::new(),
         }
     }
@@ -1759,6 +1775,38 @@ impl FinalizationOutputBuilder {
     ) -> Result<(), String> {
         self.annotations.push((layer_index, annotation));
         Ok(())
+    }
+
+    /// Push a mid-path annotation anchored to `(entity_id, point_index)` on
+    /// `layer_index` (ADR-0080).
+    ///
+    /// Layer and entity validation happen in [`Self::apply_to`], matching
+    /// [`Self::push_annotation`]: an unknown layer yields
+    /// [`FinalizationApplyError::AnnotationUnknownLayer`] and an unknown
+    /// entity yields [`FinalizationApplyError::PointAnnotationUnknownEntity`].
+    /// Annotations accumulate in push order.
+    pub fn push_point_annotation(
+        &mut self,
+        layer_index: u32,
+        entity_id: u64,
+        point_index: u32,
+        kind: LayerAnnotationKind,
+    ) -> Result<(), String> {
+        self.point_annotations.push((
+            layer_index,
+            slicer_ir::EntityPointAnnotation {
+                entity_id,
+                point_index,
+                kind,
+            },
+        ));
+        Ok(())
+    }
+
+    /// Get all recorded point annotations (for testing / WIT drain-back).
+    #[doc(hidden)]
+    pub fn point_annotations(&self) -> &[(u32, slicer_ir::EntityPointAnnotation)] {
+        &self.point_annotations
     }
 
     /// Push a fan speed command as a raw GCode annotation.
@@ -2457,6 +2505,34 @@ impl FinalizationOutputBuilder {
                     layer_index: resolved_identity,
                 })?;
             layer.annotations.push(annotation.clone());
+        }
+
+        // Merge guest-emitted mid-path point annotations into target layers in
+        // push order (ADR-0080). The layer validates like `annotations` above;
+        // the entity id must name an entity in the resolved layer.
+        for (layer_index, point_annotation) in &self.point_annotations {
+            let Some(resolved_identity) = addr.resolve(*layer_index) else {
+                return Err(FinalizationApplyError::AnnotationUnknownLayer {
+                    layer_index: *layer_index,
+                });
+            };
+            let layer = layers
+                .iter_mut()
+                .find(|l| l.global_layer_index == resolved_identity)
+                .ok_or(FinalizationApplyError::AnnotationUnknownLayer {
+                    layer_index: resolved_identity,
+                })?;
+            if !layer
+                .ordered_entities
+                .iter()
+                .any(|entity| entity.entity_id == point_annotation.entity_id)
+            {
+                return Err(FinalizationApplyError::PointAnnotationUnknownEntity {
+                    layer: resolved_identity,
+                    entity_id: point_annotation.entity_id,
+                });
+            }
+            layer.point_annotations.push(point_annotation.clone());
         }
 
         // Finalization is an output boundary for invocation-local lock tags.

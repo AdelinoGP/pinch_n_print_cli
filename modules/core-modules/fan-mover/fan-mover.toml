@@ -1,0 +1,65 @@
+[module]
+id           = "com.core.fan-mover"
+version      = "0.1.0"
+display-name = "Fan Mover"
+description  = "Canonical FanMover text post-pass: moves part-cooling fan increases earlier by elapsed feedrate time (fan_speedup_time) and emits a full-speed kickstart (fan_kickstart)."
+author       = "modular-slicer"
+license      = "MIT"
+
+[stage]
+id = "PostPass::TextPostProcess"
+
+[ir-access]
+reads  = ["GCodeIR"]
+writes = ["GCodeIR"]
+
+[claims]
+holds    = []
+requires = []
+
+[compatibility]
+incompatible-with = []
+requires          = []
+min-host-version  = "0.1.0"
+min-ir-schema     = "1.0.0"
+max-ir-schema     = "5.0.0"
+
+[config.schema]
+
+[config.schema.fan_speedup_time]
+# Canonical `coFloat`, seconds, default 0, no bounds (sign selects early vs
+# late; `abs` is the delay used by FanMover).
+type    = "float"
+default = 0.0
+display = "Fan Speed-up Time"
+group   = "Cooling"
+
+[config.schema.fan_speedup_overhangs]
+# Canonical `coBool`, default true.
+type    = "bool"
+default = true
+display = "Only Overhangs"
+group   = "Cooling"
+
+[config.schema.fan_kickstart]
+# Canonical `coFloat`, seconds, default 0, minimum 0.
+type    = "float"
+default = 0.0
+min     = 0.0
+display = "Fan Kick-start Time"
+group   = "Cooling"
+
+[config.schema.part_cooling_fan_min_pwm]
+# Canonical `coInt` percent (0..100, default 0). Declaration is identical to
+# part-cooling's; `FanMover::_set_fan` applies the same floor to rewritten
+# fan commands.
+type    = "int"
+default = 0
+min     = 0
+max     = 100
+display = "Part Cooling Fan Min PWM"
+group   = "Cooling"
+
+[hints]
+estimated-ms-per-layer = 5
+layer-parallel-safe    = false

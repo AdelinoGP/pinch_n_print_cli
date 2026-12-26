@@ -2173,7 +2173,7 @@ Gate A/B outcomes remain unchanged.
 ## IR 10 — LayerCollectionIR
 
 **Stage:** Output of `Layer::PathOptimization`
-**Current schema_version: 1.4.0** (authoritative source: `CURRENT_LAYER_COLLECTION_IR_SCHEMA_VERSION` in `crates/slicer-ir/src/slice_ir.rs`). Introduced at 1.0.0; packet 244 added the additive `ExtrusionPath3D.order_lock: Option<u64>` field (optional per-path ordering lock tag; `None`/absent preserves pre-1.4.0 behavior; local tags (bit 63 clear) are remapped to layer-unique global tags (bit 63 set) at host output boundaries), bumping 1.3.0→1.4.0; packet 226 added the additive `ExtrusionPath3D.tool_index: Option<u32>` authored-coloring carrier (ADR-0058), bumping 1.2.0→1.3.0 — additive semver-minor, the field is `#[serde(default)]` so pre-1.3.0 serialized fixtures still parse and deserialize to `None` (host-resolved region tool, i.e. unchanged behaviour); packet 125 added the additive `PrintEntity.tool_index: u32` field (region_id↔tool split), bumping 1.0.0→1.1.0; packet 189 added the additive `LayerCollectionIR.speed_profiles: Vec<EntitySpeedProfile>` side table (per-point speed-factor carrier), bumping 1.1.0→1.2.0. Packet 39 earlier renamed `TravelMove.entity_idx: u32` → `entity_id: u64` and added `entity_id: u64` on `PrintEntity`, decoupling travel anchors from positional indices so finalization-stage entity insertion no longer invalidates anchors (these landed without bumping the constant beyond 1.x).
+**Current schema_version: 1.5.0** (authoritative source: `CURRENT_LAYER_COLLECTION_IR_SCHEMA_VERSION` in `crates/slicer-ir/src/slice_ir.rs`). Introduced at 1.0.0; packet 62 added the additive `LayerCollectionIR.point_annotations: Vec<EntityPointAnnotation>` entity-keyed mid-path annotation side table (ADR-0080), bumping 1.4.0→1.5.0; packet 244 added the additive `ExtrusionPath3D.order_lock: Option<u64>` field (optional per-path ordering lock tag; `None`/absent preserves pre-1.4.0 behavior; local tags (bit 63 clear) are remapped to layer-unique global tags (bit 63 set) at host output boundaries), bumping 1.3.0→1.4.0; packet 226 added the additive `ExtrusionPath3D.tool_index: Option<u32>` authored-coloring carrier (ADR-0058), bumping 1.2.0→1.3.0 — additive semver-minor, the field is `#[serde(default)]` so pre-1.3.0 serialized fixtures still parse and deserialize to `None` (host-resolved region tool, i.e. unchanged behaviour); packet 125 added the additive `PrintEntity.tool_index: u32` field (region_id↔tool split), bumping 1.0.0→1.1.0; packet 189 added the additive `LayerCollectionIR.speed_profiles: Vec<EntitySpeedProfile>` side table (per-point speed-factor carrier), bumping 1.1.0→1.2.0. Packet 39 earlier renamed `TravelMove.entity_idx: u32` → `entity_id: u64` and added `entity_id: u64` on `PrintEntity`, decoupling travel anchors from positional indices so finalization-stage entity insertion no longer invalidates anchors (these landed without bumping the constant beyond 1.x).
 
 **Finalization guest read access (packet 56, no IR schema change):**
 `LayerCollectionIR.travel_moves`, `retracts`, `speed_profiles` and
@@ -2191,7 +2191,8 @@ bits, travel anchors and their optional coordinate bits, `speed_profiles` factor
 `support_entity_identities` rows intact; integer `Point2` geometry stays exact through both
 codecs including `i64::MIN`/`i64::MAX`. The actually-defaulted legacy-JSON fields are exactly
 `PrintEntity.tool_index → 0`, `ExtrusionPath3D.tool_index → None`,
-`ExtrusionPath3D.order_lock → None`, `LayerCollectionIR.speed_profiles → []` and
+`ExtrusionPath3D.order_lock → None`, `LayerCollectionIR.speed_profiles → []`,
+`LayerCollectionIR.point_annotations → []` and
 `LayerCollectionIR.support_entity_identities → []`; omission of the required `entity_id`, a
 mistyped ID, or a JSON `null` in a required numeric field is rejected. Omission defaults are a
 **JSON map-compatibility** guarantee, not a claim that serde can recover an arbitrary truncated
@@ -2328,6 +2329,19 @@ length rejection through `EntitySpeedProfile::validate_for` while keeping its
 existing `Err` shape and atomicity — on a mismatch nothing lands, neither the
 `speed_profiles` row nor the entity's whole-entity `path.speed_factor`.
 
+**`point_annotations` side table (packet 62, ADR-0080):**
+`LayerCollectionIR.point_annotations: Vec<EntityPointAnnotation>` carries
+mid-path `Raw`/`Comment` annotations keyed by `entity_id`
+(`EntityPointAnnotation { entity_id: u64, point_index: u32, kind:
+LayerAnnotationKind }`, `#[serde(default)]`). Emitted in push order by
+`DefaultGCodeEmitter::emit_instance`: before each kept `Move` whose original
+point index is `k`, every annotation whose `point_index` lies in `(previous
+kept index, k]` is emitted; annotations past the last kept index flush after
+the entity's last move, before the after-entity retract/travel block. A point
+pruned by `simplify_and_prune_indices` therefore rolls its annotation forward
+to the first kept index `>= point_index`. `partition_instance_rows` filters
+the table by kept `entity_id`, like `speed_profiles`.
+
 <!-- VERIFY: LayerCollectionIR.global_layer_index and the positive raft band
      are both `u32`-indexed in crates/slicer-ir/src/slice_ir.rs. SupportPlanEntry
      retains `i32` for historical reasons because deterministic negative
@@ -2362,7 +2376,8 @@ it, but must not reorder across physical event boundaries. An
 `CapabilityDerivedEventClosure` describes the stages required by the declared
 capabilities, and `AnchoredEventRuntimeHooks` covers path optimization,
 cooling accounting, and time accounting. These types are additive beside the
-layer IR; `CURRENT_LAYER_COLLECTION_IR_SCHEMA_VERSION` remains `1.4.0`.
+layer IR; `CURRENT_LAYER_COLLECTION_IR_SCHEMA_VERSION` is the current constant
+(1.5.0 after packet 62).
 
 At host emission, planar anchored collections are lowered into ordinary
 `LayerCollectionIR` rows at declared Z. A collection merges with an object row

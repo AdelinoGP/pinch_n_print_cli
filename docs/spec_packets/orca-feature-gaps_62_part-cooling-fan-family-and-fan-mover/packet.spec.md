@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_62_part-cooling-fan-family-and-fan-mover
-status: draft
+status: implemented
 ---
 
 # Part-cooling fan-decision family and the FanMover pass
@@ -270,3 +270,180 @@ Capture every `cargo test` run with `2>&1 | tee target/test-output.log` (AGENTS.
 - None blocking.
 - [FWD] The oracle (`3e1daccd`) removed canonical's silent `close_fan_the_first_x_layers` 0→1 promotion and added the anchored ramp. Step 7's differential must run AC-5's settings and the plain `close = 0` ramp against installed 2.5.1. If the two disagree, record both versions and file a ticket (Rule 8). Do not pick one silently.
 
+## Deviations
+
+1. **AC-9 `"25%"` bullet contradicts the canonical check mapping and the packet's own table.**
+   AC-9's fixture has overlaps `1, 0.375, 0.375, 0.375, 1`. Canonical
+   `GCode.cpp::_extrude` `check_overhang_fan` maps `"25%"` to `overlap <= 0.75`
+   (`Overhang_threshold_2_4`), so that fixture's checks are `F, T, T, T, F` —
+   identical to `"50%"` — and `pre && cur` turns on at `i = 2` (S255) and off
+   at `i = 4` (S102). The packet's earlier sentence ("25% to `<= 0.75`") and
+   verification against installed OrcaSlicer 2.5.1 agree with this; only the
+   AC-9 bullet "With `"25%"`, nothing is pushed" is wrong (it would require a
+   threshold below 0.375). `overhang_wall_threshold_pre_and_cur` pins the
+   canonical result (S255 at `point_index 2`, S102 at `point_index 4` for both
+   25% and 50%). On the live wedge model both engines correctly emit no
+   overhang toggle at 25%, 50% or 95% (the wedge's overlaps exceed all three
+   thresholds).
+2. **Consecutive overhang entities re-assert after the anchor-0 layer duty.**
+   `FinalizationOutputBuilder::push_fan_speed` anchors the layer base command
+   at `after_entity_index: 0`, which the emitter writes after the layer's first
+   entity (packet 58's by-object contract). A canonical role request persists
+   across entities (`m_is_role_based_fan_on`), but the emitted base command
+   resets the physical fan between entity 0 and entity 1. The per-segment walk
+   therefore tracks the actual emitted duty and re-asserts an OVERHANG winner
+   at the next entity's `point_index 1` when the base command intervened; pinned
+   by `consecutive_overhang_entities_reassert_after_layer_base`
+   (`modules/core-modules/part-cooling/tests/fan_family_parity_tdd.rs`). This
+   matches the live differential's two-wedge overhang model after the fix.
+   Consecutive ironing entities still emit one command as AC-7 requires.
+
+## Closure record
+
+### Implementation summary
+
+- **IR carrier (Steps 1–2).** `slicer_ir::EntityPointAnnotation { entity_id,
+  point_index, kind }` in `LayerCollectionIR.point_annotations` (`#[serde(default)]`),
+  `CURRENT_LAYER_COLLECTION_IR_SCHEMA_VERSION` 1.4.0 → 1.5.0, re-exported from
+  `crates/slicer-ir/src/lib.rs`; `FinalizationOutputBuilder::push_point_annotation`
+  with layer and entity validation and push-order `apply_to`; WIT
+  `finalization-output-builder.push-point-annotation` with package
+  `slicer:finalization-layer-finalization@1.4.0` (re-derived after packet 56's
+  1.3.0); host marshalling in `crates/slicer-wasm-host/src/{dispatch.rs,host.rs,marshal/native.rs}`
+  and guest macro forwarding in `crates/slicer-macros/src/lib.rs`;
+  `DefaultGCodeEmitter::emit_instance` roll-forward placement and
+  `partition_instance_rows` entity-id filtering; ADR
+  [0080](../../adr/0080-entity-point-annotations-side-table.md).
+- **Producer predicate (Step 3).**
+  `slicer_sdk::config_predicates::overhang_fan_consumes_distances` and
+  `overhang_distances_consumed_or_inactive`; classic and arachne perimeter
+  producers switched to it and declare `enable_overhang_bridge_fan` +
+  `overhang_fan_threshold`.
+- **part-cooling (Steps 4–5).** Seven new manifest keys, `LayerCollectionIR.point_annotations`
+  in `writes`; `LayerFanState` ports the override, anchored ramp, factor ramp,
+  gates, close-window zeros and auxiliary fan; per-segment
+  `segment_requests` implements the OVERHANG / INTERNAL_BRIDGE / SUPP_INTERFACE
+  / IRONING priority and emits `M106 S…` point annotations only on change;
+  `fan_max_speed == 0%` path keeps its single `M107` and still drives `M106 P2`;
+  `cooling_decision_for_event` and its property oracle updated.
+- **fan-mover (Step 6).** New core module `com.core.fan-mover` at
+  `PostPass::TextPostProcess` (`modules/core-modules/fan-mover`) porting
+  `GCode/FanMover.cpp` with `fan_speedup_time`, `fan_speedup_overhangs`,
+  `fan_kickstart` and shared `part_cooling_fan_min_pwm`; registered in the root
+  workspace, `slicer-integrated-modules` (25 modules) and `pnp-cli`'s
+  `integrated-fan-mover` feature; `target/debug/pnp_cli.exe slice` output with
+  and without `fan-mover` in the module dir is byte-identical on
+  `target/scratch/orca-diff-62/models/cube_10x10x5.stl` (106603 bytes each,
+  `cmp` exit 0):
+  - with: `target/debug/pnp_cli.exe slice --model target/scratch/orca-diff-62/models/cube_10x10x5.stl --module-dir modules/core-modules --output target/scratch/out_with_fm.gcode --no-progress-events`
+  - without: same with `--module-dir target/scratch/mod-without-fan-mover` (copy without `fan-mover`)
+- **Docs (Step 7).** `docs/02_ir_schemas.md` (IR 10 1.5.0 + `point_annotations`
+  side table/roll-forward), `docs/03_wit_and_manifest.md` (1.4.0 history +
+  `push-point-annotation`), `crates/slicer-schema/wit/README.md` (1.4.0),
+  `docs/15_config_keys_reference.md` regenerated with `cargo xtask gen-config-docs`
+  (clean, 399 module keys); ADR 0080 added.
+
+### Verification results (closing tree)
+
+- `cargo build --workspace` — exit 0.
+- `cargo check --workspace --all-targets` — exit 0.
+- `cargo clippy --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo xtask check-literals` — exit 0 (0 violations).
+- `cargo xtask check-fmt` — exit 0 (72 packages clean).
+- `cargo xtask check-test-quality --report` and enforced `cargo xtask check-test-quality` — exit 0 (0 findings).
+- `cargo xtask gen-config-docs` — exit 0 ("generated sections already current").
+- `cargo xtask build-guests --force` then `cargo xtask build-guests --check` — exit 0 (69 guests built, check fresh).
+- `cargo test -p part-cooling` — 10 (`fan_family_parity_tdd`) + 10 (`cooling_config_schema_tdd`)
+  + 15 (`layer_slowdown_parity_tdd`) + 16 (`part_cooling_tdd`) + 1
+  (`slicer_module_binding_tdd`) passed, 0 failed.
+- `cargo xtask test --summary --properties --property H-COOLING --tier routine` — 1 passed, VERDICT: PASS.
+- `cargo test -p fan-mover` — 2 (`fan_mover_config_schema_tdd`) + 4 (`fan_mover_tdd`) passed, 0 failed.
+- `cargo test -p slicer-gcode --test point_annotation_emission_tdd --test by_object_emission_tdd` — 20 + 1 passed.
+- `cargo test -p slicer-sdk --lib config_predicates` — 8 passed;
+  `cargo test -p slicer-sdk --features test --test finalization_builder_tdd -- point_annotation` — 2 passed.
+- `cargo test -p slicer-wasm-host --test contract -- finalization_point_annotation` — 2 passed.
+- `cargo test -p slicer-schema` — 6 + 2 + 3 passed.
+- `cargo test -p classic-perimeters --test overhang_distance_stamping_tdd` — 1 passed;
+  `cargo test -p arachne-perimeters` — all green.
+- `cargo test -p slicer-integrated-modules` — green (full-coverage pin 25);
+  `cargo test -p slicer-scheduler --test scheduler_contract core_module_ir_access_contract_tdd` — 9 passed.
+- `cargo test -p slicer-runtime --test contract -- integrated_parity_part_cooling` — 2 passed;
+  `-- integrated_parity_fan_mover` — 1 passed; `-- wit_drift` — 24 passed.
+- `cargo test -p slicer-runtime --test integration -- gcode_part_cooling_emission` — 4 passed.
+- `cargo xtask dist --edition integrated --debug` — exit 0 (1 binary staged).
+- Docs-impact checks: `point_annotations` in `docs/02_ir_schemas.md`,
+  `push-point-annotation` in `docs/03_wit_and_manifest.md`,
+  `finalization-layer-finalization@` in `crates/slicer-schema/wit/README.md`,
+  `EntityPointAnnotation` in `docs/adr/0080-entity-point-annotations-side-table.md`,
+  `fan_kickstart` in `docs/15_config_keys_reference.md` — all match.
+- Rule 9 follow-up statuses re-derived at closure on disk: tickets **173, 189,
+  243, 244 and 245 are all `Status: open`**.
+
+### Rule 8 live differential
+
+- OrcaSlicer: installed `C:\Program Files\OrcaSlicer\orca-slicer.exe`, header
+  `; generated by OrcaSlicer 2.5.1`; presets from `target/orca-vendor`
+  (`Bambu Lab X1 Carbon 0.4 nozzle.json`, `0.20mm Standard @BBL X1C.json`,
+  `Bambu PLA Basic @BBL X1C.json`); `--slice 0 --arrange=0` + CLI overrides.
+- Port: `target/debug/pnp_cli.exe slice --module-dir modules/core-modules`.
+- Models: synthetic STL in `target/scratch/orca-diff-62/models/`
+  (`cube_10x10x5.stl`, `overhang_wedge.stl` with 45°/70° wedges,
+  `supported_shelf.stl`, `iron_plate.stl`, `arch_bridge.stl`, `cube_pair_gap*.stl`).
+  Scripts/results: `target/scratch/orca-diff-62/diff62.py` and
+  `verify62b.py`; port outputs were regenerated after the consecutive-overhang
+  fix.
+- Shared baseline overrides (both engines): `layer_height=0.2`,
+  `initial_layer_print_height=0.2`, `wall_generator=classic`, `wall_loops=2`,
+  `sparse_infill_density=20%`, shell layers 3, speeds `outer=60 inner=60
+  top=100 infill=100 solid=100 bridge=25 gap=30 travel=120 skirt=50 wipe=96`,
+  `enable_arc_fitting=0`, no skirt/brim/retraction/z-hop/wipe,
+  `fan_min_speed=20%`, `reduce_fan_stop_start_freq=0`,
+  `fan_cooling_layer_time=60`, `slow_down_layer_time=5`,
+  `slow_down_min_speed=10`, `slow_down_for_layer_cooling=1`,
+  `dont_slow_down_outer_wall=0`, `full_fan_speed_layer=0`,
+  `part_cooling_fan_min_pwm=0`, `overhang_fan_speed=100%`,
+  `overhang_fan_threshold=95%`, `additional_cooling_fan_speed=0`,
+  `auxiliary_fan=0`, `fan_speedup_time=0`, `fan_speedup_overhangs=1`,
+  `fan_kickstart=0`, `enable_support=0`; per-case overrides below.
+
+| Case | Settings | OrcaSlicer 2.5.1 | Port | Verdict |
+|---|---|---|---|---|
+| 1a override ramp | `initial_layer_fan_speed=30 close=0 full_fan_speed_layer=5 fan_max_speed=100` | layers z0.2..1.0: S`76,120,166,209,252` (anchored ramp over layer-time target 99%) | S`76,120,166,209,252` | Match; installed 2.5.1 agrees with the oracle `3e1daccd` anchored ramp — [FWD] resolved, no disagreement to file |
+| 1b plain `close=0` ramp | `initial_layer_fan_speed=-1 close=0 full=5 fan_max=100` | layers z0.2..1.0: S`51,102,150,201,252` | S`51,102,150,201,252` | Match; factor ramp agrees |
+| 2 internal bridge | `fan_max=40 close=1 enable_overhang_bridge_fan=1 overhang_fan=80 internal_bridge_fan_speed ∈ {-1,10,90}` | Internal Bridge S`204` / `25` / `229`; base S99 | S`204` / `25` / `229`; base S99 | Match on values/role; port's Internal Bridge layer is z4.6 vs Orca z4.2 (infill/shell geometry difference, not a fan decision) |
+| 3 support interface | `fan_max=40 close=1 enable_overhang_bridge_fan=0 support_material_interface_fan_speed=0 enable_support=1` | `M106 S0` at Support interface on layers z9.6, 9.8 | `M106 S0` at Support interface on z9.4, 9.6, 9.8 | Match on fan decision (S0 on support interface); support-layer span differs by one layer (support placement), and base fan differs on those layers from packet-56 layer-time content differences |
+| 4 ironing | `fan_max=40 close=1 enable_overhang_bridge_fan=0 ironing_fan_speed=60 ironing_enabled=1` | `M106 S153` at final-layer Ironing; base S84/S94 before | `M106 S153` at final-layer Ironing; base S84/S94 | Match; trailing fan-off is Orca `M106 S0` vs port `M107` (pre-existing DEV-212 spelling recorded in `docs/DEVIATION_LOG.md`) |
+| 5a threshold 0% | `fan_max=40 close=1 enable_overhang_bridge_fan=1 overhang_fan=100 overhang_fan_threshold=0%` | every layer toggles S255 at both Outer wall passes with base S94/S99/S102 between | every layer toggles S255 at both Outer wall passes with base S91/S94/S99/S102 between | Match after the consecutive-overhang fix; only z0.4 base differs (port S91 vs Orca S94, layer-time content difference) |
+| 5b thresholds 25/50/95% | same with `overhang_fan_threshold ∈ {25%,50%,95%}` | no overhang toggles on the wedge (all overlaps above threshold); base S94/S99/S102 | no overhang toggles; base S91/S94/S99/S102 | Match (z0.4 base difference as above) |
+| 6 auxiliary fan | `fan_max=100 close=1 enable_overhang_bridge_fan=0 auxiliary_fan=1 additional_cooling_fan_speed=70` | `M106 P2 S0` layer0, `M106 P2 S178` layer1, no repeat later, trailing `M106 P2 S0` | identical `M106 P2 S0` / `S178` / trailing `S0`; layer0 part fan off | Match |
+| 7 speed-up | `fan_max=40 close=1 enable_overhang_bridge_fan=1 overhang_fan=80 fan_speedup_time ∈ {0.5,-0.5} fan_speedup_overhangs=0` | no-speedup S204 at 2.782 s in layer; ±0.5 both move it to 2.294 s (Δ0.488 s ≈ 0.5 s) | no-speedup 4.546 s; ±0.5 both 4.046 s (Δ0.500 s) | Match: sign ignored (`abs`), command moves earlier to same relative point; event layer z4.2 Orca vs z4.6 port follows internal-bridge placement difference |
+| 8 kickstart | `fan_max=40 close=1 enable_overhang_bridge_fan=0 fan_kickstart=0.5` | layer1 `M106 S255` then `M106 S99` after 0.19 s (0.5·39/100 ≈ 0.195 s) | `M106 S255` then `M106 S99` after 0.19 s | Match |
+
+Divergences observed beyond the recorded Design-note divergences: none in the
+fan-family decisions. Base-fan differences on individual early/support layers
+(and the internal-bridge layer index shift) trace to the pre-existing packet-56
+layer-time model and per-engine geometry differences, each engine computing the
+fan from its own emitted layer time; the M107 vs `M106 S0` trailing spelling is
+the pre-existing DEV-212 representation row.
+
+### Cost measurement
+
+- Binary: `target/release/pnp_cli.exe` built with `cargo build --release -p
+  pnp-cli --bin pnp_cli` (exit 0), on top of `git rev-parse HEAD`
+  `c8d269667e75493adcbb6c85ea6a58536c72c327` with the packet's uncommitted
+  working tree (89 entries in `git status --short`: 82 modified tracked files
+  plus the packet's 7 untracked test/ADR/module paths, later committed).
+- Model: `target/scratch/orca-diff-62/models/cube_10x10x5.stl`; default slice
+  config (no `--config`).
+- Command shape: `target/release/pnp_cli.exe slice --model
+  target/scratch/orca-diff-62/models/cube_10x10x5.stl --module-dir <dir>
+  --output <out.gcode> --no-progress-events`, run once as warm-up and then
+  five measured runs per arm alternating without/with `fan-mover`, with
+  `<dir>` = `modules/core-modules` vs `target/scratch/mod-without-fan-mover`
+  (same copy minus `fan-mover`).
+- Wall-clock runs (ms): without `fan-mover` `[138.1, 132.8, 136.0, 133.2,
+  134.2]`, median **134.2 ms**; with `fan-mover` `[146.8, 138.8, 140.6, 138.8,
+  137.9]`, median **138.8 ms**; median delta **+4.7 ms** (+3.5%). Both arms
+  produced byte-identical G-code on the reference model (`byte_identical True`
+  in the measurement script). Single-machine wall-clock measurement; no claim
+  beyond these five-run medians.

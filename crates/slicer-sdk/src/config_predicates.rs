@@ -63,6 +63,30 @@ pub fn overhang_annotations_consumed_or_inactive(config: &ConfigView) -> bool {
     overhang_annotations_consumed(config).unwrap_or(false)
 }
 
+/// Whether the overhang fan (`check_overhang_fan` in canonical
+/// `GCode::_extrude`) reads the per-vertex overhang distances: true when
+/// `enable_overhang_bridge_fan` is on and `overhang_fan_threshold` is not
+/// `"0%"`. (The 0% threshold arm only checks `is_external_perimeter(role)` and
+/// never looks at a distance.)
+pub fn overhang_fan_consumes_distances(config: &ConfigView) -> Result<bool, ConfigReadError> {
+    if !config.require_bool("enable_overhang_bridge_fan")? {
+        return Ok(false);
+    }
+    Ok(config.require_string("overhang_fan_threshold")? != "0%")
+}
+
+/// Producer-side predicate: stamp overhang distances when either the
+/// overhang-classifier speed path reads them or the part-cooling overhang fan
+/// does. Mirrors canonical `need_overhang_detection = enable_overhang_speed ||
+/// (enable_overhang_bridge_fan && markers)`; missing/mistyped keys report
+/// "inactive" on the producer side, as in
+/// [`overhang_annotations_consumed_or_inactive`].
+#[must_use]
+pub fn overhang_distances_consumed_or_inactive(config: &ConfigView) -> bool {
+    overhang_annotations_consumed_or_inactive(config)
+        || overhang_fan_consumes_distances(config).unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,5 +164,53 @@ mod tests {
             assert_eq!(error.key, key);
             assert_eq!(error.expected, "percent");
         }
+    }
+
+    fn fan_view(
+        enable_speed: bool,
+        bands: [f64; 4],
+        enable_bridge_fan: bool,
+        threshold: &str,
+    ) -> ConfigView {
+        let base = view(enable_speed, bands);
+        let mut map = std::collections::HashMap::new();
+        for key in base.keys() {
+            if let Some(value) = base.get(&key).cloned() {
+                map.insert(ConfigKey::from(key.as_str()), value);
+            }
+        }
+        map.insert(
+            ConfigKey::from("enable_overhang_bridge_fan"),
+            ConfigValue::Bool(enable_bridge_fan),
+        );
+        map.insert(
+            ConfigKey::from("overhang_fan_threshold"),
+            ConfigValue::String(threshold.to_string()),
+        );
+        ConfigView::from_map(map)
+    }
+
+    // Packet 62 AC-12: the fan consumes distances only when enabled and the
+    // threshold is non-zero; the combined producer predicate is
+    // speed-consumed OR fan-consumed.
+    #[test]
+    fn overhang_fan_consumes_distances_matches_canonical_need_overhang_detection() {
+        let speed_off = [0.0; 4];
+        let with_fan = fan_view(false, speed_off, true, "50%");
+        assert!(overhang_fan_consumes_distances(&with_fan).unwrap());
+        assert!(overhang_distances_consumed_or_inactive(&with_fan));
+        assert!(!overhang_annotations_consumed_or_inactive(&with_fan));
+
+        let zero_threshold = fan_view(false, speed_off, true, "0%");
+        assert!(!overhang_fan_consumes_distances(&zero_threshold).unwrap());
+        assert!(!overhang_distances_consumed_or_inactive(&zero_threshold));
+
+        let disabled_fan = fan_view(false, speed_off, false, "95%");
+        assert!(!overhang_fan_consumes_distances(&disabled_fan).unwrap());
+        assert!(!overhang_distances_consumed_or_inactive(&disabled_fan));
+
+        let speed_on = fan_view(true, [0.0, 0.0, 0.0, 30.0], false, "0%");
+        assert!(!overhang_fan_consumes_distances(&speed_on).unwrap());
+        assert!(overhang_distances_consumed_or_inactive(&speed_on));
     }
 }

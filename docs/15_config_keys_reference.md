@@ -58,6 +58,7 @@ is the authoritative catalog of their defaults and ranges.
 | `bridge_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `arachne-perimeters` |
 | `detect_overhang_wall` | bool | `true` | — | — | `arachne-perimeters` |
 | `detect_thin_wall` | bool | `false` | — | — | `arachne-perimeters` |
+| `enable_overhang_bridge_fan` | bool | `true` | — | — | `arachne-perimeters` |
 | `enable_overhang_speed` | bool | `true` | — | — | `arachne-perimeters` |
 | `extra_perimeters` | int | `0` | [0.0, 10.0] | — | `arachne-perimeters` |
 | `extra_perimeters_on_overhangs` | bool | `false` | — | — | `arachne-perimeters` |
@@ -82,6 +83,7 @@ is the authoritative catalog of their defaults and ranges.
 | `overhang_2_4_speed` | float_or_percent | `0.0` | — | base `outer_wall_speed` | `arachne-perimeters` |
 | `overhang_3_4_speed` | float_or_percent | `0.0` | — | base `outer_wall_speed` | `arachne-perimeters` |
 | `overhang_4_4_speed` | float_or_percent | `0.0` | — | base `outer_wall_speed` | `arachne-perimeters` |
+| `overhang_fan_threshold` | enum | `"95%"` | — (values: 0%|10%|25%|50%|75%|95%) | — | `arachne-perimeters` |
 | `overhang_reverse` | bool | `false` | — | — | `arachne-perimeters` |
 | `overhang_reverse_internal_only` | bool | `false` | — | — | `arachne-perimeters` |
 | `precise_outer_wall` | bool | `false` | — | — | `arachne-perimeters` |
@@ -105,6 +107,7 @@ is the authoritative catalog of their defaults and ranges.
 | `bridge_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `classic-perimeters` |
 | `detect_overhang_wall` | bool | `true` | — | — | `classic-perimeters` |
 | `detect_thin_wall` | bool | `false` | — | — | `classic-perimeters` |
+| `enable_overhang_bridge_fan` | bool | `true` | — | — | `classic-perimeters` |
 | `enable_overhang_speed` | bool | `true` | — | — | `classic-perimeters` |
 | `extra_perimeters` | int | `0` | [0.0, 10.0] | — | `classic-perimeters` |
 | `extra_perimeters_on_overhangs` | bool | `false` | — | — | `classic-perimeters` |
@@ -128,6 +131,7 @@ is the authoritative catalog of their defaults and ranges.
 | `overhang_2_4_speed` | float_or_percent | `0.0` | — | base `outer_wall_speed` | `classic-perimeters` |
 | `overhang_3_4_speed` | float_or_percent | `0.0` | — | base `outer_wall_speed` | `classic-perimeters` |
 | `overhang_4_4_speed` | float_or_percent | `0.0` | — | base `outer_wall_speed` | `classic-perimeters` |
+| `overhang_fan_threshold` | enum | `"95%"` | — (values: 0%|10%|25%|50%|75%|95%) | — | `classic-perimeters` |
 | `overhang_reverse` | bool | `false` | — | — | `classic-perimeters` |
 | `overhang_reverse_internal_only` | bool | `false` | — | — | `classic-perimeters` |
 | `perimeter_arc_tolerance` | float | `0.0125` | [0.0, 1.0] | — | `classic-perimeters` |
@@ -144,6 +148,10 @@ is the authoritative catalog of their defaults and ranges.
 | `top_bottom_infill_wall_overlap` | percent | `"25%"` | — | — | `classic-perimeters` |
 | `wall_loops` | int | `2` | [1.0, 10.0] | — | `classic-perimeters` |
 | `wall_sequence` | string | `"InnerOuter"` | — | — | `classic-perimeters` |
+| `fan_kickstart` | float | `0.0` | >= 0.0 | — | `fan-mover` |
+| `fan_speedup_overhangs` | bool | `true` | — | — | `fan-mover` |
+| `fan_speedup_time` | float | `0.0` | — | — | `fan-mover` |
+| `part_cooling_fan_min_pwm` | int | `0` | [0.0, 100.0] | — | `fan-mover` |
 | `apply_to_all` | bool | `false` | — | — | `fuzzy-skin` |
 | `fuzzy_skin_point_distance` | float | `0.3` | [0.01, 5.0] | — | `fuzzy-skin` |
 | `fuzzy_skin_thickness` | float | `0.2` | [0.0, 2.0] | — | `fuzzy-skin` |
@@ -218,6 +226,8 @@ is the authoritative catalog of their defaults and ranges.
 | `overhang_4_4_speed` | float_or_percent | `0.0` | — | base `outer_wall_speed` | `overhang-classifier-default` |
 | `slowdown_for_curled_perimeters` | bool | `false` | — | — | `overhang-classifier-default` |
 | `thin_wall_speed` | float | `30.0` | — | — | `overhang-classifier-default` |
+| `additional_cooling_fan_speed` | int | `0` | [0.0, 100.0] | — | `part-cooling` |
+| `auxiliary_fan` | bool | `false` | — | — | `part-cooling` |
 | `bottom_surface_speed` | float | `100.0` | >= 0.0 | — | `part-cooling` |
 | `bridge_speed` | float | `25.0` | >= 0.0 | — | `part-cooling` |
 | `close_fan_the_first_x_layers` | int | `1` | >= 0.0 | — | `part-cooling` |
@@ -229,12 +239,16 @@ is the authoritative catalog of their defaults and ranges.
 | `filament_ironing_speed` | float | `0.0` | >= 0.0 | — | `part-cooling` |
 | `full_fan_speed_layer` | int | `0` | [0.0, 1000.0] | — | `part-cooling` |
 | `gap_infill_speed` | float | `30.0` | >= 0.0 | — | `part-cooling` |
+| `initial_layer_fan_speed` | int | `-1` | [-1.0, 100.0] | — | `part-cooling` |
 | `inner_wall_speed` | float | `60.0` | >= 0.0 | — | `part-cooling` |
+| `internal_bridge_fan_speed` | int | `-1` | [-1.0, 100.0] | — | `part-cooling` |
 | `internal_bridge_speed` | float_or_percent | `37.5` | >= 0.0 | — | `part-cooling` |
 | `internal_solid_infill_speed` | float | `100.0` | >= 0.0 | — | `part-cooling` |
+| `ironing_fan_speed` | int | `-1` | [-1.0, 100.0] | — | `part-cooling` |
 | `ironing_speed` | float | `20.0` | >= 0.0 | — | `part-cooling` |
 | `outer_wall_speed` | float | `60.0` | >= 0.0 | — | `part-cooling` |
 | `overhang_fan_speed` | int | `100` | [0.0, 100.0] | — | `part-cooling` |
+| `overhang_fan_threshold` | enum | `"95%"` | — (values: 0%|10%|25%|50%|75%|95%) | — | `part-cooling` |
 | `part_cooling_fan_min_pwm` | int | `0` | [0.0, 100.0] | — | `part-cooling` |
 | `prime_tower_speed` | float | `90.0` | >= 0.0 | — | `part-cooling` |
 | `reduce_fan_stop_start_freq` | bool | `false` | — | — | `part-cooling` |
@@ -244,6 +258,7 @@ is the authoritative catalog of their defaults and ranges.
 | `slow_down_min_speed` | float | `10.0` | >= 0.0 | — | `part-cooling` |
 | `sparse_infill_speed` | float | `100.0` | >= 0.0 | — | `part-cooling` |
 | `support_interface_speed` | float | `80.0` | >= 0.0 | — | `part-cooling` |
+| `support_material_interface_fan_speed` | int | `-1` | [-1.0, 100.0] | — | `part-cooling` |
 | `support_speed` | float | `80.0` | >= 0.0 | — | `part-cooling` |
 | `thin_wall_speed` | float | `30.0` | >= 0.0 | — | `part-cooling` |
 | `top_surface_speed` | float | `100.0` | >= 0.0 | — | `part-cooling` |

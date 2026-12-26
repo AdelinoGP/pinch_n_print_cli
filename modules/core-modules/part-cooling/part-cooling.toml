@@ -11,7 +11,7 @@ id = "PostPass::LayerFinalization"
 
 [ir-access]
 reads  = ["LayerCollectionIR"]
-writes = ["LayerCollectionIR.annotations", "LayerCollectionIR.speed_profiles"]
+writes = ["LayerCollectionIR.annotations", "LayerCollectionIR.speed_profiles", "LayerCollectionIR.point_annotations"]
 
 [claims]
 holds    = []
@@ -99,6 +99,66 @@ group   = "Cooling"
 type    = "bool"
 default = true
 display = "Enable Overhang Fan"
+group   = "Cooling"
+
+[config.schema.overhang_fan_threshold]
+# Canonical `coEnums`, default `"95%"`.
+type    = "enum"
+values  = ["0%", "10%", "25%", "50%", "75%", "95%"]
+default = "95%"
+display = "Overhang Fan Threshold"
+group   = "Cooling"
+
+[config.schema.initial_layer_fan_speed]
+# Canonical `coInts` %, default -1, bounds [-1, 100].
+type    = "int"
+default = -1
+min     = -1
+max     = 100
+display = "First Layer Fan Speed"
+group   = "Cooling"
+
+[config.schema.internal_bridge_fan_speed]
+# Canonical `coInts` %, default -1, bounds [-1, 100].
+type    = "int"
+default = -1
+min     = -1
+max     = 100
+display = "Internal Bridges Fan Speed"
+group   = "Cooling"
+
+[config.schema.support_material_interface_fan_speed]
+# Canonical `coInts` %, default -1, bounds [-1, 100].
+type    = "int"
+default = -1
+min     = -1
+max     = 100
+display = "Support Interface Fan Speed"
+group   = "Cooling"
+
+[config.schema.ironing_fan_speed]
+# Canonical `coInts` %, default -1, bounds [-1, 100].
+type    = "int"
+default = -1
+min     = -1
+max     = 100
+display = "Ironing Fan Speed"
+group   = "Cooling"
+
+[config.schema.additional_cooling_fan_speed]
+# Canonical `coInts` %, default 0, bounds [0, 100].
+type    = "int"
+default = 0
+min     = 0
+max     = 100
+display = "Additional Cooling Fan Speed"
+group   = "Cooling"
+
+[config.schema.auxiliary_fan]
+# Canonical `coBool`, default false.
+type    = "bool"
+default = false
+display = "Auxiliary Fan"
 group   = "Cooling"
 
 [config.schema.slow_down_for_layer_cooling]

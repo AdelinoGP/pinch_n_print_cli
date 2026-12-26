@@ -2684,3 +2684,75 @@ fn object_world_xy_centre_zero_transform_equals_identity() {
          not the instance row centre (58, 20) and not (0, 0)"
     );
 }
+
+// ----------------------------------------------------------------------------
+// Packet 62 AC-2: point_annotations follow their entity rows
+// ----------------------------------------------------------------------------
+
+#[test]
+fn point_annotations_follow_entity_rows() {
+    use slicer_ir::EntityPointAnnotation;
+    let mut source = row(
+        0,
+        0.2,
+        vec![
+            entity(OBJECT_A, 101, 10.0, 0.2, 0),
+            entity(OBJECT_B, 201, 50.0, 0.2, 0),
+            entity(OBJECT_A, 102, 30.0, 0.2, 0),
+        ],
+    );
+    source.point_annotations = vec![
+        EntityPointAnnotation {
+            entity_id: 101,
+            point_index: 1,
+            kind: LayerAnnotationKind::Raw("A101".to_string()),
+        },
+        EntityPointAnnotation {
+            entity_id: 201,
+            point_index: 0,
+            kind: LayerAnnotationKind::Raw("B201".to_string()),
+        },
+        EntityPointAnnotation {
+            entity_id: 102,
+            point_index: 1,
+            kind: LayerAnnotationKind::Raw("A102".to_string()),
+        },
+    ];
+
+    let a_rows = partition_instance_rows(
+        std::slice::from_ref(&source),
+        OBJECT_A,
+        &[OBJECT_A, OBJECT_B],
+        SharedEntities::Excluded,
+    );
+    assert_eq!(a_rows.len(), 1);
+    let a_ids: Vec<u64> = a_rows[0]
+        .point_annotations
+        .iter()
+        .map(|annotation| annotation.entity_id)
+        .collect();
+    assert_eq!(
+        a_ids,
+        vec![101, 102],
+        "object A keeps exactly its own point annotations, in order"
+    );
+    assert_eq!(a_rows[0].point_annotations[0].point_index, 1);
+    assert_eq!(a_rows[0].point_annotations[1].point_index, 1);
+
+    let b_rows = partition_instance_rows(
+        std::slice::from_ref(&source),
+        OBJECT_B,
+        &[OBJECT_A, OBJECT_B],
+        SharedEntities::Excluded,
+    );
+    assert_eq!(b_rows.len(), 1);
+    assert_eq!(
+        b_rows[0]
+            .point_annotations
+            .iter()
+            .map(|annotation| annotation.entity_id)
+            .collect::<Vec<_>>(),
+        vec![201],
+        "object B keeps exactly its own point annotation"
+    );
+}

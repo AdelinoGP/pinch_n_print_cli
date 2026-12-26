@@ -2291,6 +2291,14 @@ pub fn commit_native_finalization_response(
             module.ir_writes,
         )?;
     }
+    if !response.output.point_annotations().is_empty() {
+        crate::host::check_finalization_write_path(
+            module.module_id.as_str(),
+            stage_id,
+            module.ir_writes,
+            "LayerCollectionIR.point_annotations",
+        )?;
+    }
     // AC-12/13: extract legacy synthetic layers before apply_to consumes the
     // builder, then drain them through the shared helper after apply_to.
     let legacy_synthetic = response.output.synthetic_layers().to_vec();

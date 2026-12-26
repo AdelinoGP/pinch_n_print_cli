@@ -95,6 +95,7 @@ fn solo_row(plane: &AnchoredPlane, global_layer_index: u32) -> LayerCollectionIR
         retracts: Vec::new(),
         travel_moves: Vec::new(),
         speed_profiles: Vec::new(),
+        point_annotations: Vec::new(),
     };
     append_entities(&mut row, &plane.events);
     row
