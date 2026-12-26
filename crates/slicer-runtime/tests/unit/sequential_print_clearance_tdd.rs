@@ -65,6 +65,7 @@ fn object(id: &str, mesh: IndexedTriangleSet) -> ObjectMesh {
         modifier_volumes: vec![],
         paint_data: None,
         world_z_extent: None,
+        ..Default::default()
     }
 }
 

@@ -449,9 +449,14 @@ pub const CURRENT_SLICE_IR_SCHEMA_VERSION: SemVer = SemVer {
 /// Schema version for `MeshIR`. The activation-derived minor bump preserves the
 /// recorded major, increments the recorded minor, and resets the patch to zero
 /// for the typed `ModifierVolume.kind` field and one-way legacy deserialization.
+///
+/// Minor bump 1.2.0 -> 1.3.0 (packet 11) adds the additive
+/// `ObjectMesh::model_rotation_z_deg` record field, written on serialize and
+/// defaulted on deserialize, the same kind of additive field bump 1.1.0 ->
+/// 1.2.0 carried for `ModifierVolume.kind`.
 pub const CURRENT_MESH_IR_SCHEMA_VERSION: SemVer = SemVer {
     major: 1,
-    minor: 2,
+    minor: 3,
     patch: 0,
 };
 
@@ -925,6 +930,19 @@ pub struct ObjectMesh {
     /// surface, closing DEV-027 (closed).
     #[serde(skip_deserializing, default)]
     pub world_z_extent: Option<(f32, f32)>,
+    /// Model-instance Z rotation in degrees, recorded at load time from the
+    /// 3MF build item's transform.
+    ///
+    /// This is a *record* of a rotation already baked into `mesh` vertices; it
+    /// is never re-applied to geometry. The canonical source is
+    /// `PrintObject::trafo()` = the ModelInstance (build item) transform,
+    /// read as `atan2(m(1,0), m(0,0))` in canonical `Layer::make_fills`.
+    /// Canonical's producer rule applies: a 3MF produced by Bambu Studio or
+    /// OrcaSlicer (or flagged `orca_published`) retains the rotation, while
+    /// third-party 3MFs bake the instance transform into the mesh and reset it,
+    /// so they record `0.0`. Non-3MF formats record `0.0`.
+    #[serde(default)]
+    pub model_rotation_z_deg: f64,
 }
 
 /// Mesh IR (produced by host mesh loader)
@@ -1745,6 +1763,18 @@ impl ConfigView {
         let mut out: Vec<String> = self.fields.keys().cloned().collect();
         out.sort();
         out
+    }
+
+    /// The declared-read whitelist this view was built with (manifest schema
+    /// keys for `from_declared`, or the carried fields for `from_map`).
+    ///
+    /// Unlike [`ConfigView::keys`], this includes declared keys that have no
+    /// print-wide value. Host-side per-region projection uses this list so a
+    /// per-object value (e.g. host-published `model_rotation_deg`) can reach a
+    /// module that declared the key even when no global default exists.
+    #[must_use]
+    pub fn declared_keys(&self) -> &[String] {
+        &self.declared
     }
 
     /// True if `key` is visible to the module.

@@ -50,6 +50,7 @@ fn anchors(anchor_length_mm: f32, anchor_length_max_mm: f32) -> AnchorParams {
     AnchorParams {
         anchor_length_mm,
         anchor_length_max_mm,
+        multiline_min_arc_mm: 0.0,
     }
 }
 

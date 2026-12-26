@@ -965,6 +965,10 @@ config accessor). The `SupportEnforcer` / `SupportBlocker` kinds remain
 filtered and never produce sub-regions; paint variant-splits remain the other
 per-region producer.
 
+### Host-published per-object keys (Normative)
+
+The config pipeline for a slice is `merge_model_scopes` → `publish_model_rotation` → `resolve_runtime_scopes` (both `run_slice_shared` and `prepare_prepass_context` in `crates/slicer-runtime/src/run.rs`). After each `merge_model_scopes` call, `publish_model_rotation` writes the recorded `ObjectMesh::model_rotation_z_deg` into every object's `ConfigScope::Object` delta as `model_rotation_deg`, creating the object delta when absent and unconditionally overwriting any authored value (a global user statement therefore never reaches any object, and unrotated objects still receive `0.0`). It returns one `ConfigScope` per shadowed authored statement — `ConfigScope::Global` first when the global delta stated the key, then each object delta that stated it in `mesh.objects` order — and each call site logs one warning per returned scope. The publication is ungated: `align_infill_direction_to_model` is evaluated per region by each fill reader, never per object by the host. `model_rotation_deg` declares `MODEL_ROTATION_DENIED_SCOPES` (`layer_range`, `modifier`, `paint_semantic`, `tool`), leaving the object scope statable for the host publication.
+
 ### RegionMapping (Builtin) — `aggregated_region_split` Threading (Normative — Packet 93)
 
 The region-mapping kernel signature is extended to consume

@@ -437,6 +437,7 @@ pub fn inject_belt_purge_prism(
         modifier_volumes: Vec::new(),
         paint_data: None,
         world_z_extent: Some((0.0, height as f32)),
+        model_rotation_z_deg: 0.0,
     });
     Some((
         [x0 as f32, y0 as f32, 0.0],

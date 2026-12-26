@@ -30,6 +30,7 @@ fn empty_paint_view() -> slicer_sdk::traits::PaintRegionLayerView {
 fn baseline_config() -> ConfigViewBuilder {
     ConfigViewBuilder::new()
         .float("sparse_infill_density", 20.0)
+        .int("fill_multiline", 1)
         .float("infill_direction", 45.0)
         .float("line_width", 0.45)
         .float("nozzle_diameter", 0.4)
@@ -60,6 +61,7 @@ fn make_config(density: f64, angle: f64, speed: f64, line_width: f64) -> ConfigV
         // Canonical-percent key (wayfinder ticket 107): fractions in test
         // intent convert to percent at the builder.
         .float("sparse_infill_density", density * 100.0)
+        .int("fill_multiline", 1)
         .float("infill_direction", angle)
         .float("sparse_infill_speed", speed)
         .float("line_width", line_width)

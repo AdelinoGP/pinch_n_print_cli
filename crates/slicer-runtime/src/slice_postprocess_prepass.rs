@@ -973,6 +973,21 @@ fn compute_internal_bridge_layer(
     Some(InternalBridgeLayerResult { qualified, angles })
 }
 
+/// Add the model rotation to every angle of an internal-bridge result when
+/// `internal_bridge_alignment_deg` is `Some` (canonical absolute
+/// `internal_bridge_angle` arm with `align_infill_direction_to_model`).
+fn align_internal_bridge_angles(
+    mut result: Option<InternalBridgeLayerResult>,
+    internal_bridge_alignment_deg: Option<f32>,
+) -> Option<InternalBridgeLayerResult> {
+    if let (Some(result), Some(rotation_deg)) = (result.as_mut(), internal_bridge_alignment_deg) {
+        for angle in &mut result.angles {
+            *angle += rotation_deg;
+        }
+    }
+    result
+}
+
 /// `committed` returns the internal-bridge polygons phase B has already
 /// committed on a slice, if any. A commit appends them to the slice's
 /// `bridge_areas`, so they are appended after the slice's own `bridge_areas`
@@ -1319,6 +1334,18 @@ fn gate_internal_bridge_sites_clustered(
         .spacing_mm;
         // Canonical absolute `internal_bridge_angle` override; 0 = automatic.
         let internal_bridge_angle = ext_float("internal_bridge_angle", 0.0);
+        // Canonical `PrintObject::bridge_over_infill` absolute arm: the model
+        // rotation is added to a positive `internal_bridge_angle` override only
+        // when `align_infill_direction_to_model` is on. The `> 0` gate is
+        // evaluated on the raw key before adding, so a negative sum stays an
+        // override; automatic (detected) angles are never aligned.
+        let internal_bridge_alignment_deg: Option<f32> = if internal_bridge_angle > 0.0
+            && resolved.is_some_and(slicer_ir::ResolvedConfig::align_infill_direction_to_model)
+        {
+            Some(resolved.map_or(0.0, slicer_ir::ResolvedConfig::model_rotation_deg) as f32)
+        } else {
+            None
+        };
 
         // Ascending print_z for this timeline, resolved once. Both bridge-depth
         // windows below are expressed against it, so neither has to materialise
@@ -1515,17 +1542,20 @@ fn gate_internal_bridge_sites_clustered(
                     prep.target_flow_height,
                     slicer_core::algos::bridge_over_infill::BRIDGE_FLOW_HEIGHT_FACTOR,
                 );
-                compute_internal_bridge_layer(
-                    region,
-                    &prep.surface_qualifications,
-                    prep.qualify_spacing_mm,
-                    bridge_spacing_mm,
-                    internal_bridge_angle,
-                    deep_infill_area,
-                    &source_key.object_id,
-                    source_key.region_id,
-                    prep.layer_index,
-                    prep.print_z,
+                align_internal_bridge_angles(
+                    compute_internal_bridge_layer(
+                        region,
+                        &prep.surface_qualifications,
+                        prep.qualify_spacing_mm,
+                        bridge_spacing_mm,
+                        internal_bridge_angle,
+                        deep_infill_area,
+                        &source_key.object_id,
+                        source_key.region_id,
+                        prep.layer_index,
+                        prep.print_z,
+                    ),
+                    internal_bridge_alignment_deg,
                 )
             })
             .collect();
@@ -1659,6 +1689,9 @@ fn gate_internal_bridge_sites_clustered(
                             prep.layer_index,
                             prep.print_z,
                         )
+                    })
+                    .and_then(|result| {
+                        align_internal_bridge_angles(Some(result), internal_bridge_alignment_deg)
                     }),
             )
         };

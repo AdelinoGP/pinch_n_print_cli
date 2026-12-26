@@ -206,6 +206,7 @@ fn make_config_with_host_width(
         // Canonical-percent key (wayfinder ticket 107): fractions in test
         // intent convert to percent at the builder.
         .float("sparse_infill_density", density * 100.0)
+        .int("fill_multiline", 1)
         .float("sparse_infill_speed", speed)
         .float("nozzle_diameter", 0.4)
         // Packet 06 (AC-3): `bridge_line_width` / `initial_layer_line_width`

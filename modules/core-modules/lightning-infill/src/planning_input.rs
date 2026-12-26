@@ -136,6 +136,7 @@ struct PlannerScalars {
     sparse_infill_density: f32,
     layer_height: f64,
     infill_direction: f32,
+    fill_multiline: i64,
 }
 
 impl PlannerScalars {
@@ -147,6 +148,7 @@ impl PlannerScalars {
             sparse_infill_density: view.require_abs_value("sparse_infill_density", 100.0)? as f32,
             layer_height: view.require_float("layer_height")?,
             infill_direction: view.require_float("infill_direction")? as f32,
+            fill_multiline: view.require_int("fill_multiline")?,
         })
     }
 
@@ -159,6 +161,9 @@ impl PlannerScalars {
         }
         if self.infill_direction.to_bits() != other.infill_direction.to_bits() {
             return Err(disagreement("infill_direction"));
+        }
+        if self.fill_multiline != other.fill_multiline {
+            return Err(disagreement("fill_multiline"));
         }
         Ok(())
     }
@@ -302,7 +307,7 @@ pub(crate) fn build_planner_inputs(
         .map(|region| region.object_id.clone())
         .chain(configs.iter().map(|config| config.key.object_id.clone()))
         .collect();
-    let extensions: BTreeMap<String, ConfigValue> =
+    let mut extensions: BTreeMap<String, ConfigValue> =
         slicer_sdk::host::with_canonical_lightning_widths(
             canonical_widths_from_views(configs.iter().map(|config| &config.config)),
             || {
@@ -319,6 +324,10 @@ pub(crate) fn build_planner_inputs(
             },
         )?;
 
+    extensions.insert(
+        "fill_multiline".to_string(),
+        ConfigValue::Int(scalars.fill_multiline),
+    );
     let mut layers: BTreeMap<u32, SliceIR> = BTreeMap::new();
     for region in regions {
         let layer = layers
@@ -382,6 +391,7 @@ mod tests {
         );
         values.insert("layer_height".to_string(), ConfigValue::Float(layer_height));
         values.insert("infill_direction".to_string(), ConfigValue::Float(45.0));
+        values.insert("fill_multiline".to_string(), ConfigValue::Int(1));
         if let Some(transport) = transport {
             values.insert(canonical_width_transport_key(object_id), transport);
         }

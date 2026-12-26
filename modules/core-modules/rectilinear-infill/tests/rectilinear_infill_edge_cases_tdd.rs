@@ -29,6 +29,7 @@ fn baseline_config() -> ConfigViewBuilder {
     ConfigViewBuilder::new()
         // Canonical-percent density; canonical angle/speed names.
         .float("sparse_infill_density", 20.0)
+        .int("fill_multiline", 1)
         .float("infill_direction", 45.0)
         .float("line_width", 0.45)
         .float("nozzle_diameter", 0.4)
@@ -59,6 +60,7 @@ fn config(density: f64) -> ConfigView {
         // Canonical-percent key (wayfinder ticket 107): fractions in test
         // intent convert to percent at the builder.
         .float("sparse_infill_density", density * 100.0)
+        .int("fill_multiline", 1)
         .float("infill_direction", 0.0)
         .float("sparse_infill_speed", 50.0)
         .float("line_width", 0.4)

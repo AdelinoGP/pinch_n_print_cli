@@ -381,6 +381,7 @@ fn polygon_to_mesh_ir(poly: &PolygonMesh, unit_to_mm: f64) -> MeshIR {
         modifier_volumes: Vec::new(),
         paint_data: None,
         world_z_extent,
+        model_rotation_z_deg: 0.0,
     };
 
     MeshIR {

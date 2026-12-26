@@ -129,6 +129,7 @@ fn config(line_width: f64, density: f64) -> ConfigView {
         .float("layer_height", 0.2)
         .float("infill_overlap", 0.45)
         .float_or_percent("infill_anchor_max", 20.0, false)
+        .int("fill_multiline", 1)
         .build()
 }
 
@@ -145,6 +146,7 @@ fn config_with_anchor(
         .float("infill_overlap", 0.45)
         .float("infill_anchor", anchor_length)
         .float("infill_anchor_max", anchor_max)
+        .int("fill_multiline", 1)
         .build()
 }
 
@@ -868,6 +870,7 @@ fn internal_bridge_paths_stay_in_bridge_partition() {
             .float("layer_height", 0.2)
             .float("infill_overlap", 0.45)
             .float_or_percent("infill_anchor_max", 20.0, false)
+            .int("fill_multiline", 1)
             .build(),
     );
     // 45° internal-bridge scan lines clipped to the 10×10 bridge, 0.5 mm apart.
@@ -913,4 +916,125 @@ fn internal_bridge_paths_stay_in_bridge_partition() {
         outside < 0.05,
         "{outside:.2} mm of InternalBridgeInfill linked outside the bridge partition"
     );
+}
+
+fn multiline_view(
+    region_id: u64,
+    area: ExPolygon,
+    fill_multiline: i64,
+) -> slicer_sdk::views::PerimeterRegionView {
+    let mut view = PerimeterRegionViewBuilder::new()
+        .object_id("object")
+        .region_id(region_id)
+        .add_infill_area(area.clone())
+        .sparse_infill_area(vec![area.clone()])
+        .top_solid_fill(vec![area])
+        .wall_source_region_id(None)
+        .tool_index(0)
+        .build();
+    let cfg = ConfigViewBuilder::new()
+        .float("line_width", 0.45)
+        .float("sparse_infill_density", 20.0)
+        .float("layer_height", 0.2)
+        .float("infill_overlap", 0.45)
+        .float_or_percent("infill_anchor_max", 20.0, false)
+        .int("fill_multiline", fill_multiline)
+        .build();
+    view.set_config(cfg);
+    view
+}
+
+fn bottom_segment(x_mm: f32, role: ExtrusionRole) -> ExtrusionPath3D {
+    ExtrusionPath3D {
+        points: vec![
+            Point3WithWidth {
+                x: x_mm,
+                y: 0.0,
+                z: 0.2,
+                width: 0.45,
+                ..Default::default()
+            },
+            Point3WithWidth {
+                x: x_mm,
+                // 4 mm keeps every top endpoint closer to the bottom edge than
+                // to the right edge, so the port's nearest-edge projection
+                // anchors both ends of each segment to the bottom edge.
+                y: 4.0,
+                z: 0.2,
+                width: 0.45,
+                ..Default::default()
+            },
+        ],
+        ..extrusion_path3d_base(role)
+    }
+}
+
+fn orchestrate_bottom_pair(x1_mm: f32, x2_mm: f32, fill_multiline: i64, solid: bool) -> usize {
+    let role = if solid {
+        ExtrusionRole::TopSolidInfill
+    } else {
+        ExtrusionRole::SparseInfill
+    };
+    let paths = vec![
+        bottom_segment(x1_mm, role.clone()),
+        bottom_segment(x2_mm, role),
+    ];
+    let prior = vec![if solid {
+        // exhaustive: this fixture explicitly sets every InfillRegion field used by orchestration.
+        InfillRegion {
+            object_id: "object".to_string(),
+            region_id: 1,
+            variant_chain: Vec::new(),
+            sparse_infill: vec![],
+            solid_infill: paths,
+            ironing: vec![],
+            internal_bridge_infill: Vec::new(),
+        }
+    } else {
+        sparse_region(1, paths)
+    }];
+    let views = vec![multiline_view(1, square(0.0, 20.0), fill_multiline)];
+    let module_config = config(0.45, 0.2);
+    let output = run_with_config(&prior, &views, &module_config);
+    if solid {
+        output.solid_paths().len()
+    } else {
+        output.sparse_paths().len()
+    }
+}
+
+/// AC-8: derived threshold through `orchestrate_infill`. `fill_multiline = 1`
+/// derives `0.0` (canonical's `multiline > 1` guard), so the 0.3 mm sub-`s` arc
+/// still connects; `fill_multiline = 2` derives `2 * anchor_base_mm` and skips
+/// the 0.6 mm and 0.3 mm arcs while the 0.85 mm arc connects.
+#[test]
+fn ac8_orchestrated_multiline_threshold_cases() {
+    assert_eq!(
+        orchestrate_bottom_pair(15.0, 15.3, 1, false),
+        1,
+        "N = 1 keeps a 0.3 mm sub-s arc"
+    );
+    assert_eq!(
+        orchestrate_bottom_pair(5.0, 5.6, 2, false),
+        2,
+        "N = 2 skips a 0.6 mm arc"
+    );
+    assert_eq!(
+        orchestrate_bottom_pair(15.0, 15.3, 2, false),
+        2,
+        "N = 2 skips a 0.3 mm arc"
+    );
+    assert_eq!(
+        orchestrate_bottom_pair(10.0, 10.85, 2, false),
+        1,
+        "N = 2 connects a 0.85 mm arc"
+    );
+}
+
+/// AC-8: the solid bucket keeps the threshold at `0.0` and ignores N.
+#[test]
+fn ac8_orchestrated_solid_bucket_ignores_multiline() {
+    assert_eq!(orchestrate_bottom_pair(5.0, 5.6, 2, true), 1);
+    assert_eq!(orchestrate_bottom_pair(10.0, 10.85, 2, true), 1);
+    assert_eq!(orchestrate_bottom_pair(15.0, 15.3, 2, true), 1);
 }

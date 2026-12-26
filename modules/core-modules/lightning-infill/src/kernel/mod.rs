@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use slicer_core::polygon_ops::clip_polylines;
-use slicer_ir::{mm_to_units, ExPolygon, PaintValue, Point2, ResolvedConfig, SliceIR};
+use slicer_ir::{mm_to_units, ConfigValue, ExPolygon, PaintValue, Point2, ResolvedConfig, SliceIR};
 use slicer_sdk::error::ModuleError;
 
 use self::generator::{flatten_expolygons, Generator};
@@ -131,13 +131,17 @@ pub(crate) fn generate_lightning_trees(
                 format!("flow spacing must be finite and positive, got {spacing_mm}"),
             ));
         }
+        let n_multiline = match config.extensions.get("fill_multiline") {
+            Some(ConfigValue::Int(value)) => u32::try_from(*value).unwrap_or(1).max(1),
+            _ => 1,
+        };
         let mut generator = Generator::new(
             outlines,
             // `sparse_infill_density` is the canonical percent (wayfinder
             // ticket 107); the generator takes the density fraction.
             f64::from(config.sparse_infill_density) / 100.0,
             mm_to_units(line_width_mm),
-            1,
+            i64::from(n_multiline),
             mm_to_units(config.layer_height as f32),
             ORCA_LIGHTNING_OVERHANG_ANGLE_DEG,
             ORCA_LIGHTNING_PRUNE_ANGLE_DEG,
@@ -159,11 +163,19 @@ pub(crate) fn generate_lightning_trees(
                 slicer_core::polygon_ops::OffsetJoinType::Miter,
                 0.0,
             );
-            let polylines: Vec<Vec<Point2>> = generator
+            let mut polylines: Vec<Vec<Point2>> = generator
                 .committed_segments_for_layer(layer_id)
                 .iter()
                 .map(|[start, end]| vec![*start, *end])
                 .collect();
+            // Canonical `FillLightning::_fill_surface_single` applies
+            // `multiline_fill` to the committed polylines before the inset
+            // clip.
+            slicer_core::fill_lines::multiline_fill(
+                &mut polylines,
+                n_multiline,
+                f64::from(spacing_mm),
+            );
             // Canonical `intersection_pl(fill_lines, expolygon)`: holes are
             // preserved here, unlike the earlier flat-ring clip inside
             // `Layer::convertToLines`.

@@ -26,8 +26,8 @@ use std::path::{Path, PathBuf};
 
 use slicer_ir::feedrate::{SPEED_DENIED_SCOPES, SPEED_KEYS, SPEED_KEY_COUNT, SPEED_META};
 use slicer_ir::resolved_config::{
-    ResolvedConfig, EXTRUDER_CAPABLE_SCOPES, HOST_RUNTIME_KEYS, SCOPE_FILAMENT, SCOPE_PRINT,
-    SCOPE_PRINTER, TOOL_CAPABLE_SCOPES, WHOLE_PRINT_ONLY_SCOPES,
+    ResolvedConfig, EXTRUDER_CAPABLE_SCOPES, HOST_RUNTIME_KEYS, MODEL_ROTATION_DENIED_SCOPES,
+    SCOPE_FILAMENT, SCOPE_PRINT, SCOPE_PRINTER, TOOL_CAPABLE_SCOPES, WHOLE_PRINT_ONLY_SCOPES,
 };
 
 use slicer_config::{
@@ -109,12 +109,19 @@ const AC1_TOOL_CAPABLE: &[&str] = &[
     "retract_length",
 ];
 
+/// Packet 11's host-published per-object key: canonical-model denied set
+/// `MODEL_ROTATION_DENIED_SCOPES` keeps `object` statable and denies the
+/// narrower scopes and `tool`.
+const AC1_MODEL_ROTATION: &[&str] = &["model_rotation_deg"];
+
 /// The policy AC-1 authors for `key`, in canonical scope order.
 fn ac1_policy(key: &str) -> &'static [&'static str] {
     if AC1_WHOLE_PRINT_ONLY.contains(&key) {
         WHOLE_PRINT_ONLY_SCOPES
     } else if AC1_TOOL_CAPABLE.contains(&key) {
         TOOL_CAPABLE_SCOPES
+    } else if AC1_MODEL_ROTATION.contains(&key) {
+        MODEL_ROTATION_DENIED_SCOPES
     } else {
         panic!("AC-1 oracle has no roster entry for {key}");
     }
@@ -206,6 +213,18 @@ fn assert_host_denial_roster_is_exact() {
         );
     }
 
+    // Packet 11's host-published per-object key.
+    for key in AC1_MODEL_ROTATION {
+        let policy = policies
+            .get(*key)
+            .unwrap_or_else(|| panic!("AC-1 model-rotation key {key} is not declared"));
+        assert_eq!(
+            policy.as_slice(),
+            MODEL_ROTATION_DENIED_SCOPES,
+            "{key} must deny layer_range/modifier/paint_semantic/tool and allow object"
+        );
+    }
+
     // No spurious denials: a host key outside AC-1's roster (and outside the
     // 27 speed keys, which the feedrate table pins) is not denied.
     for (key, policy) in &policies {
@@ -216,7 +235,8 @@ fn assert_host_denial_roster_is_exact() {
         assert!(
             is_speed_key
                 || AC1_WHOLE_PRINT_ONLY.contains(&key.as_str())
-                || AC1_TOOL_CAPABLE.contains(&key.as_str()),
+                || AC1_TOOL_CAPABLE.contains(&key.as_str())
+                || AC1_MODEL_ROTATION.contains(&key.as_str()),
             "{key} carries authored denials but is absent from AC-1's roster"
         );
     }
@@ -365,7 +385,8 @@ fn whole_print_denials_include_extruder_in_every_manifest_and_registry_entry() {
             if denied.iter().any(|scope| scope == "tool") {
                 authored_whole_print += 1;
                 assert!(
-                    denied.iter().any(|scope| scope == "extruder"),
+                    denied.iter().any(|scope| scope == "extruder")
+                        || AC1_MODEL_ROTATION.contains(&key.as_str()),
                     "{module} denies {key} at tool scope but leaves it statable per extruder"
                 );
             }
@@ -383,7 +404,8 @@ fn whole_print_denials_include_extruder_in_every_manifest_and_registry_entry() {
         if entry.denied_scopes.iter().any(|scope| scope == "tool") {
             denied_entries += 1;
             assert!(
-                entry.denied_scopes.iter().any(|scope| scope == "extruder"),
+                entry.denied_scopes.iter().any(|scope| scope == "extruder")
+                    || AC1_MODEL_ROTATION.contains(&key),
                 "{key} is whole-print but statable per extruder"
             );
         }

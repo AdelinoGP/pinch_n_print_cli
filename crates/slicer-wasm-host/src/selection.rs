@@ -328,7 +328,11 @@ fn config_for(
             Arc::new(
                 slicer_scheduler::execution_plan::project_declared_config_view(
                     map.config_for(key),
-                    module.invocation_config.keys().iter().map(String::as_str),
+                    module
+                        .invocation_config
+                        .declared_keys()
+                        .iter()
+                        .map(String::as_str),
                 ),
             )
         })

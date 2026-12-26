@@ -237,8 +237,23 @@ pub fn orchestrate_infill(
         // throw analog (`FlowErrorNegativeSpacing`); the linker resolves the percent
         // base from user config, must not fail a slice on a non-physical width, and the formula port is exact.
         let anchor_base_mm = line_width_to_spacing(line_width, layer_height).unwrap_or(line_width);
-        let sparse_anchor = AnchorParams::from_config(view.config(), anchor_base_mm)
+        let mut sparse_anchor = AnchorParams::from_config(view.config(), anchor_base_mm)
             .map_err(|error| error.to_string())?;
+        // Canonical `connect_infill` skips sparse arcs shorter than
+        // `spacing * multiline`, and only when `multiline > 1`; at N = 1 every
+        // connection survives, including an arc shorter than `s`. The solid
+        // bucket keeps `0.0` and ignores N.
+        let fill_multiline = view
+            .config()
+            .map(|config| config.require_int("fill_multiline"))
+            .transpose()
+            .map_err(|error| error.to_string())?
+            .unwrap_or(1);
+        sparse_anchor.multiline_min_arc_mm = if fill_multiline > 1 {
+            fill_multiline as f32 * anchor_base_mm
+        } else {
+            0.0
+        };
 
         records.push(RegionRecord {
             prior_index,
@@ -1171,6 +1186,7 @@ mod metadata_tests {
             AnchorParams {
                 anchor_length_mm: 0.0,
                 anchor_length_max_mm: 0.0,
+                multiline_min_arc_mm: 0.0,
             },
             false,
         );

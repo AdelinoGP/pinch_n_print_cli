@@ -100,6 +100,12 @@ pub struct GyroidInfill {
     thick_bridges: bool,
     /// Whether internal bridges use the round-thread flow model.
     thick_internal_bridges: bool,
+    /// Sparse multiline count (`fill_multiline`, canonical `FillParams.multiline`).
+    fill_multiline: i64,
+    /// Canonical `align_infill_direction_to_model` (host key, default false).
+    align_infill_direction_to_model: bool,
+    /// Host-published per-object model rotation in degrees.
+    model_rotation_deg: f32,
 }
 
 /// Maps a top/bottom shell depth index to the emitted extrusion role.
@@ -200,6 +206,14 @@ impl LayerModule for GyroidInfill {
             internal_bridge_flow_ratio,
             thick_bridges,
             thick_internal_bridges,
+            fill_multiline: config.require_int("fill_multiline")?,
+            align_infill_direction_to_model: config
+                .get_bool("align_infill_direction_to_model")
+                .unwrap_or(false),
+            model_rotation_deg: config
+                .get_float("model_rotation_deg")
+                .map(|value| value as f32)
+                .unwrap_or(0.0),
         })
     }
 
@@ -272,6 +286,26 @@ impl LayerModule for GyroidInfill {
                 .map(|value| value as f32)
                 .unwrap_or(self.width_context.nozzle_diameter);
             let layer_height = region.effective_layer_height();
+            let fill_multiline = slicer_sdk::config_resolution::resolve_int(
+                region,
+                "fill_multiline",
+                self.fill_multiline,
+            )
+            .max(1) as u32;
+            let region_angle_deg = self.base_angle as f64
+                + if slicer_sdk::config_resolution::resolve_bool(
+                    region,
+                    "align_infill_direction_to_model",
+                    self.align_infill_direction_to_model,
+                ) {
+                    slicer_sdk::config_resolution::resolve_float(
+                        region,
+                        "model_rotation_deg",
+                        self.model_rotation_deg,
+                    ) as f64
+                } else {
+                    0.0
+                };
 
             // `gate_role` decides ownership (claim) and `role` is the emitted
             // label. Each bucket is now gated on the role it emits (top,
@@ -282,6 +316,7 @@ impl LayerModule for GyroidInfill {
             // `Fill::params.spacing` analogue (gyroid's wave period base);
             // `width_mm` is the emitted stroke width, and `flow_factor` the
             // emitter's volume multiplier.
+            #[allow(clippy::too_many_arguments)]
             let emit_polys = |polys: &[ExPolygon],
                               role: ExtrusionRole,
                               gate_role: ExtrusionRole,
@@ -290,6 +325,9 @@ impl LayerModule for GyroidInfill {
                               width_mm: f32,
                               flow_factor: f32,
                               push_solid: bool,
+                              base_angle_deg: f64,
+                              multiline: u32,
+                              multiline_spacing_mm: f64,
                               output: &mut InfillOutputBuilder| {
                 if polys.is_empty() || !region.should_emit(gate_role) {
                     return;
@@ -303,6 +341,9 @@ impl LayerModule for GyroidInfill {
                         spacing_base_mm,
                         width_mm,
                         flow_factor,
+                        base_angle_deg,
+                        multiline,
+                        multiline_spacing_mm,
                     );
                     for path in &mut paths {
                         path.role = role.clone();
@@ -325,15 +366,20 @@ impl LayerModule for GyroidInfill {
                 false,
                 &region_width_context,
             );
+            let sparse_flow_spacing_mm =
+                line_width_to_spacing(sparse_width, layer_height).unwrap_or(sparse_width) as f64;
             emit_polys(
                 region.sparse_infill_area(),
                 ExtrusionRole::SparseInfill,
                 ExtrusionRole::SparseInfill,
-                region_density,
+                region_density / fill_multiline as f32,
                 sparse_width,
                 sparse_width,
                 1.0,
                 false,
+                region_angle_deg,
+                fill_multiline,
+                sparse_flow_spacing_mm,
                 output,
             );
 
@@ -353,6 +399,9 @@ impl LayerModule for GyroidInfill {
                 top_width,
                 1.0,
                 true,
+                region_angle_deg,
+                1,
+                0.0,
                 output,
             );
 
@@ -375,6 +424,9 @@ impl LayerModule for GyroidInfill {
                 bottom_width,
                 1.0,
                 true,
+                region_angle_deg,
+                1,
+                0.0,
                 output,
             );
 
@@ -395,6 +447,9 @@ impl LayerModule for GyroidInfill {
                 internal_width,
                 1.0,
                 true,
+                region_angle_deg,
+                1,
+                0.0,
                 output,
             );
 
@@ -499,6 +554,9 @@ impl LayerModule for GyroidInfill {
                     bridge_width,
                     flow_factor,
                     true,
+                    self.base_angle as f64,
+                    1,
+                    0.0,
                     output,
                 );
             }
@@ -516,6 +574,7 @@ impl GyroidInfill {
     /// carry its own canonical values (wayfinder ticket 127): the sparse role's
     /// per-region density/width override (packet 131 / TASK-256), the solid
     /// roles' full density, and the bridge roles' density/flow family.
+    #[allow(clippy::too_many_arguments)]
     fn fill_expolygon(
         &self,
         expoly: &ExPolygon,
@@ -525,6 +584,9 @@ impl GyroidInfill {
         spacing_base_mm: f32,
         width_mm: f32,
         flow_factor: f32,
+        base_angle_deg: f64,
+        multiline: u32,
+        multiline_spacing_mm: f64,
     ) -> Vec<ExtrusionPath3D> {
         // Compute density-adjusted spacing in mm. `spacing_base_mm` is
         // canonical `Fill::params.spacing` (the flow spacing for bridges, the
@@ -563,7 +625,7 @@ impl GyroidInfill {
         let cy = (bb_w_min_y + bb_w_max_y) / 2.0;
 
         // Compute rotation angle (base + correction)
-        let infill_direction_rad = ((self.base_angle as f64) + CORRECTION_ANGLE_DEG).to_radians();
+        let infill_direction_rad = (base_angle_deg + CORRECTION_ANGLE_DEG).to_radians();
 
         // Scale factor: converts from normalized gyroid units to mm
         let scale_factor = spacing_mm;
@@ -687,24 +749,62 @@ impl GyroidInfill {
         let cos_a = infill_direction_rad.cos();
         let sin_a = infill_direction_rad.sin();
 
-        let mut result = Vec::new();
+        let world_waves: Vec<Vec<(f64, f64)>> = wave_points_set
+            .iter()
+            .map(|wave_pts| {
+                wave_pts
+                    .iter()
+                    .map(|&(gx, gy)| {
+                        let mx_rot = gx * scale_factor + bb_min_x;
+                        let my_rot = gy * scale_factor + bb_min_y;
+                        let dx = mx_rot - cx;
+                        let dy = my_rot - cy;
+                        let wx = dx * cos_a - dy * sin_a + cx;
+                        let wy = dx * sin_a + dy * cos_a + cy;
+                        (wx, wy)
+                    })
+                    .collect()
+            })
+            .collect();
 
-        for wave_pts in &wave_points_set {
-            // Convert to mm in the rotated frame, then rotate back to world space
-            let mm_points: Vec<(f64, f64)> = wave_pts
+        // Canonical `FillGyroid::_fill_surface_single` applies `multiline_fill`
+        // to the whole wave set before clipping; N = 1 keeps the exact f32
+        // wave coordinates untouched.
+        let wave_point_sets: Vec<Vec<(f64, f64)>> = if multiline > 1 {
+            let mut polylines: Vec<Vec<Point2>> = world_waves
                 .iter()
-                .map(|&(gx, gy)| {
-                    let mx_rot = gx * scale_factor + bb_min_x;
-                    let my_rot = gy * scale_factor + bb_min_y;
-                    // Rotate back by +angle around the world bbox center
-                    let dx = mx_rot - cx;
-                    let dy = my_rot - cy;
-                    let wx = dx * cos_a - dy * sin_a + cx;
-                    let wy = dx * sin_a + dy * cos_a + cy;
-                    (wx, wy)
+                .map(|wave| {
+                    wave.iter()
+                        .map(|&(x, y)| Point2 {
+                            x: slicer_ir::mm_to_units(x as f32),
+                            y: slicer_ir::mm_to_units(y as f32),
+                        })
+                        .collect()
                 })
                 .collect();
+            slicer_core::fill_lines::multiline_fill(
+                &mut polylines,
+                multiline,
+                multiline_spacing_mm,
+            );
+            polylines
+                .into_iter()
+                .map(|polyline| {
+                    polyline
+                        .into_iter()
+                        .map(|p| {
+                            let (x, y) = p.to_mm();
+                            (f64::from(x), f64::from(y))
+                        })
+                        .collect()
+                })
+                .collect()
+        } else {
+            world_waves
+        };
 
+        let mut result = Vec::new();
+        for mm_points in &wave_point_sets {
             // Emit raw — no clipping (ADR-0025 degraded-not-failed)
             if mm_points.len() < 2 {
                 continue;
@@ -979,6 +1079,7 @@ mod tests {
         // `sparse_infill_density` is the canonical percent key (20 = 20%).
         values.insert("sparse_infill_density".into(), ConfigValue::Float(20.0));
         values.insert("infill_direction".into(), ConfigValue::Float(45.0));
+        values.insert("fill_multiline".into(), ConfigValue::Int(1));
         // Wayfinder ticket 127: the bridge density/flow family at manifest
         // defaults (100% / 1.0 / false / true).
         values.insert("bridge_density".into(), ConfigValue::Percent(100.0));

@@ -833,7 +833,7 @@ fn typed_modifier_kind_mesh_ir_minor_contract() {
 
     let pre_activation_mesh_version = SemVer {
         major: 1,
-        minor: 1,
+        minor: 2,
         patch: 0,
     };
     assert_eq!(

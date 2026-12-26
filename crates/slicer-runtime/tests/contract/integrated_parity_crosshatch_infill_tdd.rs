@@ -94,8 +94,8 @@ fn object_mesh() -> Arc<MeshIR> {
     })
 }
 
-fn module_config() -> Arc<ConfigView> {
-    Arc::new(ConfigView::from_map(HashMap::from([
+fn module_config(aligned: bool) -> Arc<ConfigView> {
+    let mut entries = HashMap::from([
         (
             "sparse_infill_density".to_string(),
             ConfigValue::Float(20.0),
@@ -111,12 +111,24 @@ fn module_config() -> Arc<ConfigView> {
             "sparse_infill_line_width".to_string(),
             ConfigValue::Float(0.0),
         ),
-    ])))
+        (
+            "fill_multiline".to_string(),
+            ConfigValue::Int(if aligned { 2 } else { 1 }),
+        ),
+    ]);
+    if aligned {
+        entries.insert(
+            "align_infill_direction_to_model".to_string(),
+            ConfigValue::Bool(true),
+        );
+        entries.insert("model_rotation_deg".to_string(), ConfigValue::Float(30.0));
+    }
+    Arc::new(ConfigView::from_map(entries))
 }
 
-fn run_at(print_z: f32) {
+fn run_at(print_z: f32, aligned: bool) {
     let claims = vec!["claim:sparse-fill".to_string()];
-    let config = module_config();
+    let config = module_config(aligned);
     let region_square = square(50.0, 70.0, 8.0);
     let slice = SliceIR {
         schema_version: slicer_ir::CURRENT_SLICE_IR_SCHEMA_VERSION,
@@ -250,6 +262,7 @@ fn integrated_parity_crosshatch_infill() {
     let repeat_z = (repeat_nm / 1_000_000.0) as f32;
     let transform_z = ((period_nm + repeat_nm + 0.2 * trans_nm - repeat_nm / 2.0 - trans_nm)
         / 1_000_000.0) as f32;
-    run_at(repeat_z);
-    run_at(transform_z);
+    run_at(repeat_z, false);
+    run_at(transform_z, false);
+    run_at(repeat_z, true);
 }

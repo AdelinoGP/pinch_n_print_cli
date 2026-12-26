@@ -162,6 +162,28 @@ max     = 2.0
 display = "Top Surface Line Width"
 group   = "Infill"
 
+[config.schema.fill_multiline]
+type        = "int"
+default     = 1
+min         = 1
+max         = 10
+display     = "Fill Multiline"
+group       = "Infill"
+description = "Number of sparse infill lines emitted per canonical pattern line (canonical FillBase.cpp multiline_fill); values above 1 also apply connect_infill's short-arc skip of N * spacing."
+
+[config.schema.align_infill_direction_to_model]
+type        = "bool"
+display     = "Align directions to model"
+group       = "Infill"
+description = "Rotate this pattern's fill angle by the object's model rotation (canonical Layer::make_fills params.angle += align_offset)."
+
+[config.schema.model_rotation_deg]
+type        = "float"
+unit        = "deg"
+display     = "Model rotation"
+group       = "Infill"
+description = "Host-published per-object model rotation in degrees, added to the fill angle when align_infill_direction_to_model is on."
+
 [hints]
 estimated-ms-per-layer = 10
 layer-parallel-safe    = true

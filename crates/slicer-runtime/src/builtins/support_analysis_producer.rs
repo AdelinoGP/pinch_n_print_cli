@@ -776,6 +776,7 @@ impl ModifierGeometry {
                     modifier_volumes: object.modifier_volumes.clone(),
                     paint_data: None,
                     world_z_extent: object.world_z_extent,
+                    model_rotation_z_deg: 0.0,
                 }],
                 build_volume: mesh.build_volume,
             };

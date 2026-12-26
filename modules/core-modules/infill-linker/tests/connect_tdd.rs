@@ -60,6 +60,7 @@ fn linked_paths() -> Vec<ExtrusionPath3D> {
         AnchorParams {
             anchor_length_mm: 0.0,
             anchor_length_max_mm: 10.0,
+            multiline_min_arc_mm: 0.0,
         },
     )
 }
@@ -82,6 +83,7 @@ fn role_and_speed_preserved() {
         AnchorParams {
             anchor_length_mm: 0.0,
             anchor_length_max_mm: 10.0,
+            multiline_min_arc_mm: 0.0,
         },
     );
 
@@ -116,6 +118,7 @@ fn cross_tool_paths_not_chained() {
             AnchorParams {
                 anchor_length_mm: 0.0,
                 anchor_length_max_mm: 10.0,
+                multiline_min_arc_mm: 0.0,
             },
         )
     }
@@ -216,6 +219,7 @@ fn connector_routes_through_the_reflex_corner_instead_of_chording_the_notch() {
         AnchorParams {
             anchor_length_mm: 0.0,
             anchor_length_max_mm: 10.0,
+            multiline_min_arc_mm: 0.0,
         },
     );
 
@@ -276,6 +280,7 @@ fn outer_ring_connector_never_routes_through_a_hole_ring() {
         AnchorParams {
             anchor_length_mm: 0.0,
             anchor_length_max_mm: 50.0,
+            multiline_min_arc_mm: 0.0,
         },
     );
 
@@ -318,6 +323,7 @@ fn endpoints_on_different_rings_are_never_joined() {
         AnchorParams {
             anchor_length_mm: 0.0,
             anchor_length_max_mm: 50.0,
+            multiline_min_arc_mm: 0.0,
         },
     );
 
@@ -413,6 +419,7 @@ fn merged_path_is_extended_from_the_end_that_owns_the_joined_endpoint() {
         AnchorParams {
             anchor_length_mm: 0.0,
             anchor_length_max_mm: 20.0,
+            multiline_min_arc_mm: 0.0,
         },
     );
 
@@ -455,4 +462,121 @@ fn merged_path_is_extended_from_the_end_that_owns_the_joined_endpoint() {
         1,
         "all three lines share the outer ring and link into one polyline; got {shape:?}"
     );
+}
+
+fn bottom_edge_segment(x_mm: f32, role: ExtrusionRole) -> ExtrusionPath3D {
+    ExtrusionPath3D {
+        points: vec![
+            Point3WithWidth {
+                x: x_mm,
+                y: 0.0,
+                z: 0.2,
+                width: 0.4,
+                ..Default::default()
+            },
+            Point3WithWidth {
+                x: x_mm,
+                // 4 mm keeps every top endpoint closer to the bottom edge than
+                // to the right edge, so the port's nearest-edge projection
+                // anchors both ends of each segment to the bottom edge.
+                y: 4.0,
+                z: 0.2,
+                width: 0.4,
+                ..Default::default()
+            },
+        ],
+        ..extrusion_path3d_base(role)
+    }
+}
+
+/// Two sparse open vertical segments from the bottom edge y = 0 up to y = 5 mm
+/// on a 20 x 20 mm boundary; the bottom endpoints are the on-contour pair.
+fn connect_bottom_pair(x1_mm: f32, x2_mm: f32, multiline_min_arc_mm: f32) -> usize {
+    let boundary = square(20.0);
+    let graph = BoundaryInfillGraph::new(&[boundary]);
+    connect_infill(
+        vec![
+            bottom_edge_segment(x1_mm, ExtrusionRole::SparseInfill),
+            bottom_edge_segment(x2_mm, ExtrusionRole::SparseInfill),
+        ],
+        &graph,
+        AnchorParams {
+            anchor_length_mm: AnchorParams::UNLIMITED_MM,
+            anchor_length_max_mm: AnchorParams::UNLIMITED_MM,
+            multiline_min_arc_mm,
+        },
+    )
+    .len()
+}
+
+/// AC-8: canonical `connect_infill` skips sparse candidates shorter than
+/// `scale_(spacing) * multiline` when `multiline > 1`. At `s = 0.4070796 mm`
+/// and N = 2 the threshold is 0.8141592 mm: a 0.6 mm arc is skipped, a 0.85 mm
+/// arc survives, and a 0.3 mm sub-`s` arc is skipped.
+#[test]
+fn ac8_multiline_skips_short_sparse_arcs() {
+    let threshold = 2.0 * 0.407_079_6_f32;
+    assert_eq!(
+        connect_bottom_pair(5.0, 5.6, threshold),
+        2,
+        "0.6 mm < N*s = 0.814 mm must not connect at N = 2"
+    );
+    assert_eq!(
+        connect_bottom_pair(10.0, 10.85, threshold),
+        1,
+        "0.85 mm > N*s must connect at N = 2"
+    );
+    assert_eq!(
+        connect_bottom_pair(15.0, 15.3, threshold),
+        2,
+        "0.3 mm < s is also below N*s and must not connect at N = 2"
+    );
+}
+
+/// AC-8: with the threshold disabled (`multiline_min_arc_mm = 0`), all three
+/// pairs connect, including the sub-`s` 0.3 mm arc.
+#[test]
+fn ac8_zero_threshold_connects_every_arc() {
+    assert_eq!(connect_bottom_pair(5.0, 5.6, 0.0), 1);
+    assert_eq!(connect_bottom_pair(10.0, 10.85, 0.0), 1);
+    assert_eq!(connect_bottom_pair(15.0, 15.3, 0.0), 1);
+}
+
+/// AC-8: a closed interior outline has no boundary endpoints, so the multiline
+/// short-arc skip leaves it unchanged.
+#[test]
+fn ac8_interior_closed_loop_passes_through_unchanged() {
+    let boundary = square(20.0);
+    let graph = BoundaryInfillGraph::new(&[boundary]);
+    let loop_points = [
+        (9.0, 9.0),
+        (11.0, 9.0),
+        (11.0, 11.0),
+        (9.0, 11.0),
+        (9.0, 9.0),
+    ]
+    .into_iter()
+    .map(|(x, y)| Point3WithWidth {
+        x,
+        y,
+        z: 0.2,
+        width: 0.4,
+        ..Default::default()
+    })
+    .collect::<Vec<_>>();
+    let path = ExtrusionPath3D {
+        points: loop_points.clone(),
+        ..extrusion_path3d_base(ExtrusionRole::SparseInfill)
+    };
+    let output = connect_infill(
+        vec![path],
+        &graph,
+        AnchorParams {
+            anchor_length_mm: AnchorParams::UNLIMITED_MM,
+            anchor_length_max_mm: AnchorParams::UNLIMITED_MM,
+            multiline_min_arc_mm: 2.0 * 0.407_079_6_f32,
+        },
+    );
+    assert_eq!(output.len(), 1);
+    assert_eq!(output[0].points, loop_points);
 }

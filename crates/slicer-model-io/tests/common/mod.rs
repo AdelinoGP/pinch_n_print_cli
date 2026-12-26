@@ -20,5 +20,6 @@ pub fn object_mesh_base() -> ObjectMesh {
         modifier_volumes: vec![],
         paint_data: None,
         world_z_extent: None,
+        model_rotation_z_deg: 0.0,
     }
 }

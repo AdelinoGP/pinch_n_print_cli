@@ -120,6 +120,7 @@ fn fixture_mesh() -> Arc<MeshIR> {
             modifier_volumes: vec![],
             paint_data: None,
             world_z_extent: Some((0.0, 10.0)),
+            ..Default::default()
         }],
         build_volume: BoundingBox3 {
             min: Point3 {

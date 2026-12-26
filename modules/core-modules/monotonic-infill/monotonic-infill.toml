@@ -110,6 +110,20 @@ max     = 2.0
 display = "Top Surface Line Width"
 group   = "Infill"
 
+
+[config.schema.align_infill_direction_to_model]
+type        = "bool"
+display     = "Align directions to model"
+group       = "Infill"
+description = "Rotate this pattern's fill angle by the object's model rotation (canonical Layer::make_fills params.angle += align_offset)."
+
+[config.schema.model_rotation_deg]
+type        = "float"
+unit        = "deg"
+display     = "Model rotation"
+group       = "Infill"
+description = "Host-published per-object model rotation in degrees, added to the fill angle when align_infill_direction_to_model is on."
+
 [hints]
 estimated-ms-per-layer = 10
 layer-parallel-safe    = true

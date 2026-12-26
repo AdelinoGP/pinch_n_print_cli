@@ -526,3 +526,18 @@ ADR-0063 order-locked self-clipping producers such as this packet's
 `monotonic-infill`, which self-link and which the linker passes through
 untouched. `pattern-specific` clipping never authorizes a module to apply the
 linker's overlap offset itself.
+
+## Amendment 2026-12-26 — multiline outlines are raw module output (packet 11)
+
+Multiline sparse infill outlines — the closed round-ended rings produced by
+`multiline_fill`, and the clipped legs that survive the module's contraction
+clip — are raw module output, emitted in place of connected paths for the
+same reason a single-line pattern's clipped segments are. The linker applies
+canonical `connect_infill`'s multiline short-arc skip to the sparse bucket
+only: within that bucket, a boundary-arc candidate shorter than
+`N · spacing` is skipped when `fill_multiline > 1`. At `N = 1` the threshold
+is `0.0` and the linker keeps every connection, including arcs shorter than
+one flow spacing, because canonical's guard is `params.multiline > 1 &&`.
+The solid and bridge buckets ignore `fill_multiline` and keep all
+connections. Interior closed outlines have no boundary endpoints and pass
+through unchanged.

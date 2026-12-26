@@ -386,6 +386,41 @@ fn merge_model_scopes(
     Ok(model_outcome.warnings)
 }
 
+/// Publish each object's recorded model rotation into its `ConfigScope::Object`
+/// delta as `model_rotation_deg` (packet 11).
+///
+/// Every object is written unconditionally, unrotated ones included, so a
+/// global user statement never reaches an object. The returned scopes are the
+/// authored statements this publication shadowed (the global delta first, then
+/// each object delta that stated the key, in `mesh.objects` order) so the
+/// caller can warn once per shadowed statement.
+fn publish_model_rotation(scoped: &mut ScopedConfig, mesh: &MeshIR) -> Vec<ConfigScope> {
+    let key = "model_rotation_deg";
+    let mut shadowed = Vec::new();
+    if scoped
+        .deltas
+        .get(&ConfigScope::Global)
+        .is_some_and(|delta| delta.values.contains_key(key))
+    {
+        shadowed.push(ConfigScope::Global);
+    }
+    for object in &mesh.objects {
+        let scope = ConfigScope::Object(object.id.clone());
+        if scoped
+            .deltas
+            .get(&scope)
+            .is_some_and(|delta| delta.values.contains_key(key))
+        {
+            shadowed.push(scope.clone());
+        }
+        scoped.deltas.entry(scope).or_default().values.insert(
+            ConfigKey::from(key),
+            ConfigValue::Float(object.model_rotation_z_deg),
+        );
+    }
+    shadowed
+}
+
 struct RuntimeResolvedScopes {
     /// Host-computed tool/extruder topology (ADR-0075).
     topology: ToolTopology,
@@ -2484,6 +2519,12 @@ fn run_slice_shared(
         &mut scoped_config,
         mesh_ir.as_ref(),
     )?);
+    for scope in publish_model_rotation(&mut scoped_config, mesh_ir.as_ref()) {
+        log::warn!(
+            target: "slicer_runtime::run",
+            "authored model_rotation_deg statement in {scope:?} is shadowed by the host-published per-object rotation"
+        );
+    }
     append_config_startup_diagnostics(
         &mut loaded.diagnostics,
         &registry_warnings,
@@ -3529,6 +3570,12 @@ pub fn prepare_prepass_context(
         &mut scoped_config,
         mesh_ir.as_ref(),
     )?);
+    for scope in publish_model_rotation(&mut scoped_config, mesh_ir.as_ref()) {
+        log::warn!(
+            target: "slicer_runtime::run",
+            "authored model_rotation_deg statement in {scope:?} is shadowed by the host-published per-object rotation"
+        );
+    }
     append_config_startup_diagnostics(
         &mut loaded.diagnostics,
         &registry_warnings,
@@ -3939,6 +3986,7 @@ mod tests {
                 modifier_volumes: Vec::new(),
                 paint_data: None,
                 world_z_extent: Some((0.0, 1.0)),
+                model_rotation_z_deg: 0.0,
             }],
             ..Default::default()
         };
@@ -3958,6 +4006,85 @@ mod tests {
             1,
             "model ingestion must not manufacture defaults"
         );
+    }
+
+    #[test]
+    fn publish_model_rotation_overwrites_and_is_ungated() {
+        use slicer_config::{ConfigScope, ScopeDelta};
+        let registry =
+            slicer_config::assemble_registry(&[], &slicer_config::HostChannels::from_live())
+                .expect("live host channels registry must assemble")
+                .registry;
+
+        let mesh_with = |a_rotation: f64, b_rotation: f64| slicer_ir::MeshIR {
+            objects: vec![
+                slicer_ir::ObjectMesh {
+                    id: "a".into(),
+                    model_rotation_z_deg: a_rotation,
+                    ..Default::default()
+                },
+                slicer_ir::ObjectMesh {
+                    id: "b".into(),
+                    model_rotation_z_deg: b_rotation,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        // Shadowed fixture: the user states model_rotation_deg globally and in
+        // object a's delta; the host publication overwrites both per object.
+        let mesh = mesh_with(30.0, 0.0);
+        let mut scoped = slicer_config::ScopedConfig::default();
+        scoped.deltas.insert(
+            ConfigScope::Global,
+            ScopeDelta {
+                values: std::collections::BTreeMap::from([(
+                    "model_rotation_deg".to_owned(),
+                    ConfigValue::Float(99.0),
+                )]),
+            },
+        );
+        scoped.deltas.insert(
+            ConfigScope::Object("a".into()),
+            ScopeDelta {
+                values: std::collections::BTreeMap::from([(
+                    "model_rotation_deg".to_owned(),
+                    ConfigValue::Float(99.0),
+                )]),
+            },
+        );
+        super::merge_model_scopes(&registry, &mut scoped, &mesh).unwrap();
+        let shadowed = super::publish_model_rotation(&mut scoped, &mesh);
+        assert_eq!(
+            shadowed,
+            vec![ConfigScope::Global, ConfigScope::Object("a".into()),],
+            "one scope per shadowed authored statement, global then object order"
+        );
+        let resolved = super::resolve_runtime_scopes(&registry, &mut scoped, &mesh)
+            .expect("published per-object rotation must resolve");
+        assert_eq!(resolved.target_configs["a"].model_rotation_deg(), 30.0);
+        assert_eq!(resolved.target_configs["b"].model_rotation_deg(), 0.0);
+        assert!(
+            !resolved.target_configs["a"].align_infill_direction_to_model(),
+            "publication is ungated; the alignment gate defaults off"
+        );
+        assert!(!resolved.target_configs["b"].align_infill_direction_to_model());
+
+        // Clean fixture: no authored model_rotation_deg anywhere.
+        let clean_mesh = mesh_with(-15.0, 7.5);
+        let mut clean_scoped = slicer_config::ScopedConfig::default();
+        super::merge_model_scopes(&registry, &mut clean_scoped, &clean_mesh).unwrap();
+        let clean_shadowed = super::publish_model_rotation(&mut clean_scoped, &clean_mesh);
+        assert!(clean_shadowed.is_empty());
+        let clean_resolved =
+            super::resolve_runtime_scopes(&registry, &mut clean_scoped, &clean_mesh)
+                .expect("clean publication must resolve");
+        assert_eq!(
+            clean_resolved.target_configs["a"].model_rotation_deg(),
+            -15.0
+        );
+        assert_eq!(clean_resolved.target_configs["b"].model_rotation_deg(), 7.5);
     }
 
     /// AC-5/AC-N3 fixture builder (packet 18, BUG-06): one object, one tool,

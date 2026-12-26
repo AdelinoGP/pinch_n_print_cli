@@ -22,6 +22,11 @@ const ENDPOINT_WIDTH_EPSILON: f32 = 0.000001;
 pub struct AnchorParams {
     pub anchor_length_mm: f32,
     pub anchor_length_max_mm: f32,
+    /// Sparse-bucket multiline short-arc skip threshold in millimetres
+    /// (canonical `connect_infill`: `params.multiline > 1 && arc_length <
+    /// scale_(spacing) * params.multiline`). `0.0` disables the skip, which is
+    /// also the solid bucket's value.
+    pub multiline_min_arc_mm: f32,
 }
 
 impl AnchorParams {
@@ -33,6 +38,7 @@ impl AnchorParams {
         Self {
             anchor_length_mm: Self::UNLIMITED_MM,
             anchor_length_max_mm: Self::UNLIMITED_MM,
+            multiline_min_arc_mm: 0.0,
         }
     }
 
@@ -68,6 +74,7 @@ impl AnchorParams {
         Ok(Self {
             anchor_length_mm: anchor_length.min(anchor_length_max),
             anchor_length_max_mm: anchor_length_max,
+            multiline_min_arc_mm: 0.0,
         })
     }
 }
@@ -133,7 +140,19 @@ pub fn connect_infill(
             0.0
         };
 
+    let multiline_min_arc_units =
+        if anchor.multiline_min_arc_mm.is_finite() && anchor.multiline_min_arc_mm > 0.0 {
+            mm_to_units(anchor.multiline_min_arc_mm) as f64
+        } else {
+            0.0
+        };
     let mut candidates = nearest_pair_candidates(&active, graph);
+    if multiline_min_arc_units > 0.0 {
+        // Canonical `connect_infill`: `if (params.multiline > 1 && arc.arc_length
+        // < scale_(spacing) * params.multiline) continue;`. Interior closed
+        // outlines have no boundary endpoints, so they pass through untouched.
+        candidates.retain(|candidate| candidate.distance >= multiline_min_arc_units);
+    }
     candidates.sort_by(|left, right| {
         left.distance
             .total_cmp(&right.distance)

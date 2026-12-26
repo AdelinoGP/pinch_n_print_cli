@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use slicer_ir::{ActiveRegion, ConfigValue, GlobalLayer, LayerPlanIR, ModifierKind, SemVer};
+use slicer_ir::{ActiveRegion, ConfigValue, GlobalLayer, LayerPlanIR, ModifierKind};
 use slicer_runtime::{execute_region_mapping, ExecutionPlan};
 
 use crate::common::model_cache::cached_load_model;
@@ -81,12 +81,8 @@ fn modifier_part_excluded_from_solid_mesh() {
 
     assert_eq!(
         mesh_ir.schema_version,
-        SemVer {
-            major: 1,
-            minor: 2,
-            patch: 0
-        },
-        "expected schema_version 1.2.0, got {:?}",
+        slicer_ir::CURRENT_MESH_IR_SCHEMA_VERSION,
+        "expected the current MeshIR schema version, got {:?}",
         mesh_ir.schema_version
     );
 }

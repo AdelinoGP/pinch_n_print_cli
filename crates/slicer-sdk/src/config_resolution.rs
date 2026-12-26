@@ -41,6 +41,37 @@ pub fn resolve_float(region: &SliceRegionView, key: &str, fallback: f32) -> f32 
     }
 }
 
+/// Resolve a `bool` config value for a region.
+///
+/// Returns `ConfigValue::Bool`, or `Int` `0`/`1`, from the region's per-region
+/// `ConfigView`; anything else (or an absent view/key) returns `fallback`.
+#[must_use]
+pub fn resolve_bool(region: &SliceRegionView, key: &str, fallback: bool) -> bool {
+    let Some(view) = region.config() else {
+        return fallback;
+    };
+    match view.get(key) {
+        Some(ConfigValue::Bool(value)) => *value,
+        Some(ConfigValue::Int(value)) => *value != 0,
+        _ => fallback,
+    }
+}
+
+/// Resolve an `int` config value for a region.
+///
+/// Returns `ConfigValue::Int` from the region's per-region `ConfigView`;
+/// anything else (or an absent view/key) returns `fallback`.
+#[must_use]
+pub fn resolve_int(region: &SliceRegionView, key: &str, fallback: i64) -> i64 {
+    let Some(view) = region.config() else {
+        return fallback;
+    };
+    match view.get(key) {
+        Some(ConfigValue::Int(value)) => *value,
+        _ => fallback,
+    }
+}
+
 /// Resolve a canonical-percent config value for a region, returning it as a
 /// fraction of `1.0` (percent ÷ 100).
 ///

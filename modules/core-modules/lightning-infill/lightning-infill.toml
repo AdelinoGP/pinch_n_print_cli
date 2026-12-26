@@ -139,6 +139,15 @@ description = "Diagnostic publication mode for whole-print preparation. `none` p
 group       = "Diagnostics"
 advanced    = true
 
+[config.schema.fill_multiline]
+type        = "int"
+default     = 1
+min         = 1
+max         = 10
+display     = "Fill Multiline"
+group       = "Infill"
+description = "Number of sparse infill lines emitted per canonical pattern line (canonical FillBase.cpp multiline_fill); values above 1 also apply connect_infill's short-arc skip of N * spacing."
+
 [hints]
 estimated-ms-per-layer = 10
 layer-parallel-safe    = true
