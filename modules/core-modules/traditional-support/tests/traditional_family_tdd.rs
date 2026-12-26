@@ -128,9 +128,12 @@ fn planned_polygon_renderer() {
             &config,
         )
         .unwrap();
+    // ADR-0076 (packet orca-feature-gaps_61 step 4): SupportBody emission moved
+    // to `traditional-support-body` / `traditional-support-body-honeycomb`
+    // holders. traditional-support retains interface + raft roles only.
     assert!(
-        !output.support_paths().is_empty(),
-        "body polygons must be scan-filled"
+        output.support_paths().is_empty(),
+        "body polygons are emitted by the claim:support-base-fill holder, not traditional-support"
     );
     assert!(
         !output.interface_paths().is_empty(),
@@ -143,15 +146,12 @@ fn planned_polygon_renderer() {
         paint.support_plan().expect("fixture plan"),
     )
     .expect("native host join");
-    assert!(support.entries.iter().any(|entry| {
-        entry.family_id == "traditional"
-            && entry.body_id == "body-1"
-            && entry.demand_ids == ["demand-1"]
-            && entry.role == slicer_ir::SupportRole::SupportBody
-            && entry.object_id == "obj1"
-            && entry.region_id == 1
-            && !entry.paths.is_empty()
-    }));
+    // ADR-0076 (packet 61): no SupportBody entry from traditional-support —
+    // body paths come from the claim:support-base-fill holder.
+    assert!(!support
+        .entries
+        .iter()
+        .any(|entry| { entry.role == slicer_ir::SupportRole::SupportBody }));
     assert!(support.entries.iter().any(|entry| {
         entry.family_id == "traditional"
             && entry.body_id == "body-1"

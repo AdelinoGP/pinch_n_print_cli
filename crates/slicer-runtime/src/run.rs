@@ -189,6 +189,43 @@ fn configured_fill_holders<'a>(
             default.internal_solid_fill_holder(),
         ),
     ];
+    // ADR-0076 (packet orca-feature-gaps_61): register the selected
+    // `claim:support-base-fill` holder for every effective config where
+    // support is enabled and the family resolves to traditional. Disabled-
+    // support and tree-family configs are skipped.
+    let mut support_fill_configs: Vec<&ResolvedConfig> = vec![default];
+    support_fill_configs.extend(targets.values());
+    for config in support_fill_configs {
+        if !config.support_enabled {
+            continue;
+        }
+        let support_family = config
+            .extensions
+            .get(slicer_scheduler::execution_plan::SUPPORT_FAMILY_CONFIG_KEY)
+            .and_then(|value| match value {
+                ConfigValue::String(value) => Some(value.as_str()),
+                _ => None,
+            });
+        let support_type = config
+            .extensions
+            .get(slicer_scheduler::execution_plan::SUPPORT_GENERATOR_CONFIG_KEY)
+            .and_then(|value| match value {
+                ConfigValue::String(value) => Some(value.as_str()),
+                _ => None,
+            })
+            .or(config.support_type.family_claim());
+        let family =
+            slicer_scheduler::execution_plan::select_support_family(support_family, support_type);
+        if family != slicer_ir::SUPPORT_FAMILY_TRADITIONAL {
+            continue;
+        }
+        let holder = config.support_base_fill_holder();
+        if !holders.iter().any(|(known_claim, known_holder)| {
+            *known_claim == "claim:support-base-fill" && *known_holder == holder
+        }) {
+            holders.push(("claim:support-base-fill", holder));
+        }
+    }
     for config in targets.values() {
         for (claim, holder) in [
             ("claim:top-fill", config.top_fill_holder.as_str()),

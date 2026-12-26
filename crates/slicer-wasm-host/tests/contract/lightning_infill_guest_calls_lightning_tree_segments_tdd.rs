@@ -126,6 +126,8 @@ fn lightning_infill_guest_calls_prepared_region_queries() {
                 .selection_for(layer.index, &module_id)
                 .expect("bound lightning module"),
         ),
+
+        support: None,
     };
 
     let commit = LayerStageRunner::run_stage(

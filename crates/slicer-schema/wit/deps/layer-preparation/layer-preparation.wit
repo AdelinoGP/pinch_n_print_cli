@@ -540,7 +540,7 @@ world prepared-support-module {
 }
 
 world prepared-support-postprocess-module {
-    include slicer:layer-support-postprocess/support-postprocess-module@1.0.0;
+    include slicer:layer-support-postprocess/support-postprocess-module@2.0.0;
     import preparation-types;
     import plan-access;
     export prepare;

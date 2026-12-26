@@ -626,6 +626,8 @@ pub mod layer_support_postprocess {
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
             "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:support-queries/support-queries@1.0.0.support-query-view":
+                super::SupportQueryViewData,
         },
     });
     pub use self::SupportPostprocessModule as LayerModule;
@@ -797,8 +799,9 @@ pub use layer_perimeters::slicer::ir_handles::ir_handles::RetractMode as WitRetr
 pub use layer_perimeters::slicer::ir_handles::ir_handles::WallBoundaryType as WitWallBoundaryType;
 pub use layer_perimeters::slicer::ir_handles::ir_handles::{
     GcodeMoveCmd, HostPerimeterOutputBuilder, PaintSemantic, PaintValue, PriorInfillRegion,
-    RegionKey, SeamCandidate, SeamPosition, SegmentAnnotationsEntry, SegmentAnnotationsPolygon,
-    SemanticRegion, WallFeatureFlag, WallLoopType, WallLoopView,
+    PriorSupportEntry, RegionKey, SeamCandidate, SeamPosition, SegmentAnnotationsEntry,
+    SegmentAnnotationsPolygon, SemanticRegion, SupportRole as WitSupportRole, WallFeatureFlag,
+    WallLoopType, WallLoopView,
 };
 pub use layer_perimeters::slicer::types::geometry::{
     BoundingBox3, ExPolygon, ExtrusionPath3d, ExtrusionRole, Point2, Point3, Point3WithWidth,
@@ -4916,6 +4919,10 @@ impl ir::Host for HostExecutionContext {}
 
 impl layer_infill::slicer::support_queries::support_queries::Host for HostExecutionContext {}
 impl layer_support::slicer::support_queries::support_queries::Host for HostExecutionContext {}
+impl layer_support_postprocess::slicer::support_queries::support_queries::Host
+    for HostExecutionContext
+{
+}
 
 /// Convert an incoming WIT full-origin query into the IR-keyed form used by
 /// the query-view backing maps: `(object_id, region_id, variant_chain)` with
@@ -5157,6 +5164,71 @@ impl layer_support::slicer::support_queries::support_queries::HostSupportQueryVi
             .as_ref()
             .map(wit_raft_plan!(
                 layer_support::slicer::support_queries::support_queries
+            )))
+    }
+    fn drop(&mut self, rep: Resource<SupportQueryViewData>) -> wasmtime::Result<()> {
+        self.table.delete(rep)?;
+        Ok(())
+    }
+}
+
+impl layer_support_postprocess::slicer::support_queries::support_queries::HostSupportQueryView
+    for HostExecutionContext
+{
+    fn support_plan_segments(
+        &mut self,
+        self_: Resource<SupportQueryViewData>,
+        object_id: String,
+        region_id: String,
+        variant_chain: Vec<(String, ir::PaintValue)>,
+    ) -> wasmtime::Result<Vec<Vec<layer_perimeters::slicer::types::geometry::Point3WithWidth>>>
+    {
+        self.runtime_reads.push(String::from("SupportPlanIR"));
+        let key = wit_chain_to_ir_key(object_id, region_id, variant_chain);
+        Ok(self
+            .table
+            .get(&self_)?
+            .support_plan_segments
+            .get(&key)
+            .cloned()
+            .unwrap_or_default())
+    }
+    fn support_plan_entries(
+        &mut self,
+        self_: Resource<SupportQueryViewData>,
+        object_id: String,
+        region_id: String,
+        variant_chain: Vec<(String, ir::PaintValue)>,
+    ) -> wasmtime::Result<
+        Vec<layer_support_postprocess::slicer::support_queries::support_queries::SupportPlanEntryView>,
+    >{
+        self.runtime_reads.push(String::from("SupportPlanIR"));
+        let key = wit_chain_to_ir_key(object_id, region_id, variant_chain);
+        match self.table.get(&self_)?.support_plan_entries.get(&key) {
+            Some(entries) => entries
+                .iter()
+                .map(wit_support_plan_entry!(
+                    layer_support_postprocess::slicer::support_queries::support_queries
+                ))
+                .collect::<Result<Vec<_>, String>>()
+                .map_err(wasmtime::Error::msg),
+            None => Ok(Vec::new()),
+        }
+    }
+    fn raft_plan(
+        &mut self,
+        self_: Resource<SupportQueryViewData>,
+    ) -> wasmtime::Result<
+        Option<layer_support_postprocess::slicer::support_queries::support_queries::RaftPlanView>,
+    > {
+        self.runtime_reads.push(String::from("SupportPlanIR"));
+        Ok(self
+            .table
+            .get(&self_)?
+            .raft_plan
+            .as_ref()
+            .map(wit_raft_plan!(
+                layer_support_postprocess::slicer::support_queries::support_queries
             )))
     }
     fn drop(&mut self, rep: Resource<SupportQueryViewData>) -> wasmtime::Result<()> {

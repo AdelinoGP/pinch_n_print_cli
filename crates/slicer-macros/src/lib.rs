@@ -237,9 +237,15 @@ fn native_layer_entry_body(self_ty: &syn::Type, stage_method: &str) -> Option<To
         },
         "run_support_postprocess" => quote! {
             let module = <#self_ty as ::slicer_sdk::traits::LayerModule>::from_config(&req.config)?;
+            let prior_support = req.prior_support.as_deref().unwrap_or(&[]);
+            let support_queries = match req.paint.as_ref().and_then(|paint| paint.support_plan().cloned()) {
+                Some(plan) => ::slicer_sdk::views::SupportPlanView::new(req.layer_index)
+                    .with_support_plan(plan),
+                None => ::slicer_sdk::views::SupportPlanView::new(req.layer_index),
+            };
             let mut output = ::slicer_sdk::builders::SupportOutputBuilder::new();
             let result = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_support_postprocess(
-                &module, req.layer_index, &req.regions, &mut output, &req.config,
+                &module, req.layer_index, &req.regions, prior_support, &support_queries, &mut output, &req.config,
             );
             ::slicer_sdk::paint_wire::check_support_output(&output)?;
             result?;
@@ -1022,7 +1028,11 @@ fn emit_world_preamble(world_name: &str, _world_namespace: &str, inline_wit: &st
     // by the capability package, so their parsing closure includes the
     // query package even when the selected stage does not consume the
     // import.
-    if prepared || world_name == "infill-module" || world_name == "support-module" {
+    if prepared
+        || world_name == "infill-module"
+        || world_name == "support-module"
+        || world_name == "support-postprocess-module"
+    {
         expanded_inline_wit.push_str(&format!("\n\n{}", nest_dep(SUPPORT_QUERIES_WIT)));
     }
     if prepared {
@@ -3596,6 +3606,32 @@ fn layer_per_stage_aliases(stage: &str) -> TokenStream2 {
                 ExPolygon as WitExPolygon, Point2 as WitPoint2, Point3, Polygon as WitPolygon,
             };
         },
+        // `layer_support_postprocess@2.0.0` consumes support-queries for its
+        // structural support-plan view and carries the prior-support-entry
+        // records for the shared Layer::SupportPostProcess contract.
+        "layer_support_postprocess" => quote! {
+            use self::slicer::ir_handles::ir_handles::{
+                InfillOutputBuilder, LayerIdx, PaintRegionLayerView,
+                PaintSemantic as WitPaintSemantic, PaintValue as WitPaintValue,
+                PerimeterOutputBuilder, PerimeterRegionView, PriorSupportEntry,
+                QuartileBand as WitQuartileBand,
+                SegmentAnnotationsEntry as WitSegmentAnnotationsEntry,
+                SegmentAnnotationsPolygon as WitSegmentAnnotationsPolygon,
+                SliceRegionView,
+                SurfaceGroup as WitSurfaceGroup, SupportOutputBuilder,
+            };
+            use self::slicer::support_queries::support_queries::{
+                SupportPlanEntryView as WitSupportPlanEntryView,
+                SupportPlanViewRole as WitSupportPlanViewRole,
+                SupportPlanViewRoleRegion as WitSupportPlanViewRoleRegion,
+                SupportPlanViewSkeleton as WitSupportPlanViewSkeleton,
+                SupportPlanViewDeclineReason as WitSupportPlanViewDeclineReason,
+                SupportQueryView,
+            };
+            use self::slicer::types::geometry::{
+                ExPolygon as WitExPolygon, Point2 as WitPoint2, Point3, Polygon as WitPolygon,
+            };
+        },
         // Non-consuming light mods (slice_postprocess, perimeters,
         // support_postprocess, anchored_events) use only the WIT types
         // their own WIT references. The full ir-handles set is NOT
@@ -3978,6 +4014,11 @@ fn layer_light_helpers(stage: &str) -> TokenStream2 {
                     .with_is_raft(paint.is_raft()))
             }
         },
+        // `Layer::SupportPostProcess` @2.0.0 consumes the support-queries
+        // handle for its structural support-plan view; it has no paint view.
+        "layer_support_postprocess" => quote! {
+            #support_query_adapters
+        },
         // Non-consuming light stages (slice_postprocess, perimeters,
         // support_postprocess, anchored_events) never see the specialist
         // query handles; the core ir-handles paint view now supplies
@@ -4245,6 +4286,10 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
     let anchored_role_to_wit = role_ir_to_wit_tokens(
         &format_ident!("__slicer_ir_anchored_role_to_wit"),
         quote!(AnchoredWitExtrusionRole),
+    );
+    let wit_role_to_ir = role_wit_to_ir_tokens(
+        &format_ident!("__slicer_wit_role_to_ir"),
+        quote!(WitExtrusionRole),
     );
 
     let ir_role_and_path_helpers = quote! {
@@ -4672,8 +4717,62 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
                 ExtrusionPath3d as WitExtrusionPath3d, ExtrusionRole as WitExtrusionRole,
                 Point3WithWidth as WitPoint3WithWidth,
             };
+            use self::slicer::ir_handles::ir_handles::SupportRole as WitSupportRole;
             #ir_role_and_path_helpers
+            #wit_role_to_ir
             #drain_support
+
+            fn __slicer_wit_prior_path_to_ir(p: &WitExtrusionPath3d) -> ::slicer_ir::ExtrusionPath3D {
+                ::slicer_ir::ExtrusionPath3D {
+                    points: p.points.iter().map(|pt| ::slicer_ir::Point3WithWidth {
+                        x: pt.x, y: pt.y, z: pt.z, width: pt.width,
+                        flow_factor: pt.flow_factor,
+                        overhang_quartile: pt.overhang_quartile,
+                        dist_to_top_mm: pt.dist_to_top_mm,
+                        overhang_distance_mm: pt.overhang_distance_mm,
+                    }).collect(),
+                    role: __slicer_wit_role_to_ir(&p.role),
+                    speed_factor: p.speed_factor,
+                    tool_index: p.tool_index,
+                    order_lock: p.order_lock,
+                }
+            }
+
+            fn __slicer_wit_support_role_to_ir(role: &WitSupportRole) -> ::slicer_ir::SupportRole {
+                match role {
+                    WitSupportRole::SupportBody => ::slicer_ir::SupportRole::SupportBody,
+                    WitSupportRole::TopInterface => ::slicer_ir::SupportRole::TopInterface,
+                    WitSupportRole::BottomInterface => ::slicer_ir::SupportRole::BottomInterface,
+                    WitSupportRole::Raft => ::slicer_ir::SupportRole::Raft,
+                    WitSupportRole::Ironing => ::slicer_ir::SupportRole::Ironing,
+                }
+            }
+
+            fn __slicer_prior_support_to_ir(
+                prior_support: &[PriorSupportEntry],
+            ) -> ::std::result::Result<
+                ::std::vec::Vec<::slicer_ir::SupportEntry>,
+                ::slicer_sdk::error::ModuleError,
+            > {
+                let mut out = ::std::vec::Vec::with_capacity(prior_support.len());
+                for entry in prior_support {
+                    let region_id = __slicer_parse_region_id(&entry.region_id)
+                        .map_err(|message| ::slicer_sdk::error::ModuleError::fatal(3, message))?;
+                    out.push(::slicer_ir::SupportEntry {
+                        family_id: entry.family_id.clone(),
+                        body_id: entry.body_id.clone(),
+                        demand_ids: entry.demand_ids.clone(),
+                        object_id: entry.object_id.clone(),
+                        region_id,
+                        role: __slicer_wit_support_role_to_ir(&entry.role),
+                        paths: entry.paths.iter().map(__slicer_wit_prior_path_to_ir).collect(),
+                        variant_chain: entry.variant_chain.iter().map(|(semantic, value)| {
+                            (semantic.clone(), __slicer_wit_paintvalue_to_ir(value))
+                        }).collect(),
+                    });
+                }
+                Ok(out)
+            }
         },
         "layer_anchored_events" => quote! {
             #anchored_helpers
@@ -5183,9 +5282,30 @@ fn build_layer_support_postprocess_glue(self_ty: &syn::Type, preparation: bool) 
             Ok(v) => v,
             Err(e) => return Err(__slicer_error_out(e)),
         };
+        let sdk_prior_support = match __slicer_prior_support_to_ir(&prior_support) {
+            Ok(v) => v,
+            Err(e) => return Err(__slicer_error_out(e)),
+        };
+        // Chain-bearing keys: every identity the structural support-plan view
+        // must answer lookups for — the delivered regions plus every prior
+        // support entry's exact source identity.
+        let keys: ::std::vec::Vec<(::std::string::String, ::slicer_ir::RegionId, ::std::vec::Vec<(::std::string::String, ::slicer_ir::PaintValue)>)> = sdk_regions
+            .iter()
+            .map(|r| (r.object_id().clone(), *r.region_id(), r.variant_chain().to_vec()))
+            .chain(sdk_prior_support.iter().map(|entry| {
+                (entry.object_id.clone(), entry.region_id, entry.variant_chain.clone())
+            }))
+            .collect();
+        let support_plan = match __slicer_support_plan_from_view(&support_queries, &keys) {
+            Ok(plan) => plan,
+            Err(e) => return Err(__slicer_error_out(e)),
+        };
+        let sdk_support_queries =
+            ::slicer_sdk::views::SupportPlanView::new(layer_index).with_support_plan(support_plan);
         let mut sdk_output = ::slicer_sdk::builders::SupportOutputBuilder::new();
         let out = <#self_ty as ::slicer_sdk::traits::LayerModule>::run_support_postprocess(
-            &module, layer_index, &sdk_regions, &mut sdk_output, &ir_config,
+            &module, layer_index, &sdk_regions, &sdk_prior_support, &sdk_support_queries,
+            &mut sdk_output, &ir_config,
         );
         if let Err(e) = __slicer_drain_support(&sdk_output, &output) {
             return Err(__slicer_error_out(e));
@@ -5203,7 +5323,7 @@ fn build_layer_support_postprocess_glue(self_ty: &syn::Type, preparation: bool) 
             #preamble #aliases #helpers #stage_helpers
             struct __SlicerLayerSupportPostprocessComponent;
             impl exports::slicer::layer_support_postprocess::support_postprocess::Guest for __SlicerLayerSupportPostprocessComponent {
-                fn run(layer_index: i32, regions: Vec<SliceRegionView>, output: SupportOutputBuilder, config: ConfigView) -> Result<(), ModuleError> {
+                fn run(layer_index: i32, regions: Vec<SliceRegionView>, prior_support: Vec<PriorSupportEntry>, support_queries: SupportQueryView, output: SupportOutputBuilder, config: ConfigView) -> Result<(), ModuleError> {
                     #profile_install
                     #arm
                 }

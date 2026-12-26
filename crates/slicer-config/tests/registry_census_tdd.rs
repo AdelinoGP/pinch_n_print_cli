@@ -248,7 +248,9 @@ fn host_runtime_rows_are_exact() {
     // 51 pre-existing rows + the five packet-57 sequential-print keys + the two
     // ADR-0075 rows (`nozzle_diameter`, `filament_map`) appended at the end +
     // the ADR-0076 `internal_solid_fill_holder` row.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 59);
+    // ADR-0075 rows (`nozzle_diameter`, `filament_map`) + the ADR-0076
+    // `support_base_fill_holder` row appended at the end.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 60);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -500,6 +502,8 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "filament_map",
             // ADR-0076: internal-solid fill holder extension key.
             "internal_solid_fill_holder",
+            // ADR-0076: holder-only traditional support base-fill selection.
+            "support_base_fill_holder",
         ]
     );
 

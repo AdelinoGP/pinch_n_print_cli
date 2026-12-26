@@ -74,6 +74,8 @@ impl LayerModule for CustomPaintSupportPostprocessGuest {
         &self,
         _layer_index: u32,
         regions: &[SliceRegionView],
+        _prior_support: &[slicer_ir::SupportEntry],
+        _support_queries: &slicer_sdk::views::SupportPlanView,
         output: &mut SupportOutputBuilder,
         config: &ConfigView,
     ) -> Result<(), ModuleError> {

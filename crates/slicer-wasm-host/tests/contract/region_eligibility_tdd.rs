@@ -78,6 +78,8 @@ fn marshal_needs_support(overhang: ExPolygon) -> (bool, bool) {
         prepared_perimeter_source_regions: None,
         infill: None,
         selection: None,
+
+        support: None,
     };
     let native = slicer_wasm_host::marshal::native::build_native_layer_request(
         "Layer::Infill",

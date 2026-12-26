@@ -211,6 +211,8 @@ fn run_infill_stage(
                 .selection_for(layer.index, module.module_id)
                 .expect("bound painted holder module"),
         ),
+
+        support: None,
     };
     let stage_id = "Layer::Infill".to_string();
     LayerStageRunner::run_stage(dispatcher, &stage_id, &layer, module, input)

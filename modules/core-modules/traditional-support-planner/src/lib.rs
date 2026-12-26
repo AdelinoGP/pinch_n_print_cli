@@ -77,8 +77,6 @@ pub struct SupportPlanner {
     /// Number of dense interface layers at the bottom of each support column.
     /// Automatic values are expanded by the host before this guest sees config.
     support_interface_bottom_layers: i32,
-    /// Base fill pattern recorded on every body entry.
-    support_base_pattern: String,
     /// Distance in mm from column tops to add intermediate model layers.
     /// Orca key `support_top_z_distance`.
     support_top_z_distance: f32,
@@ -129,7 +127,6 @@ impl PrepassModule for SupportPlanner {
         // config (packet 4), so the delivered value is already concrete.
         let support_interface_bottom_layers =
             config.require_int("support_interface_bottom_layers")? as i32;
-        let support_base_pattern = config.require_string("support_base_pattern")?.to_string();
         let support_top_z_distance = config.require_float("support_top_z_distance")? as f32;
         // `0.0` is the sentinel for "same as the model layer height" (see the
         // manifest declaration), so the zero value must flow through.
@@ -215,7 +212,6 @@ impl PrepassModule for SupportPlanner {
             support_family,
             support_interface_top_layers,
             support_interface_bottom_layers,
-            support_base_pattern,
             support_top_z_distance,
             support_layer_height_mm,
             independent_support_layer_height,
@@ -907,10 +903,9 @@ impl SupportPlanner {
                 });
             }
             let z = layer_plan.layers[layer as usize].z;
-            let mut capabilities = vec![format!(
-                "traditional-base-pattern:{}",
-                self.support_base_pattern
-            )];
+            // ADR-0076 (packet orca-feature-gaps_61): `traditional-base-pattern:<value>`
+            // removed (pattern selection is holder-only via `support_base_fill_holder`).
+            let mut capabilities: Vec<String> = Vec::new();
             // Canonical `LoopInterfaceProcessor::generate` runs on
             // `top_contact_layer` only: the highest support layer of the
             // column, which is the top of the `TopInterface` roof band. The
@@ -1890,7 +1885,6 @@ mod tests {
             .bool("enable_support", true)
             .int("support_interface_top_layers", 2)
             .int("support_interface_bottom_layers", -1)
-            .string("support_base_pattern", "rectilinear")
             .float("support_top_z_distance", 0.2)
             .float("support_layer_height_mm", 0.0)
             .bool("independent_support_layer_height", true)
@@ -1999,7 +1993,6 @@ mod numeric_guard_tests {
             .bool("enable_support", true)
             .int("support_interface_top_layers", 2)
             .int("support_interface_bottom_layers", -1)
-            .string("support_base_pattern", "rectilinear")
             .float("support_top_z_distance", 0.2)
             .float("support_layer_height_mm", 0.0)
             .bool("independent_support_layer_height", true)

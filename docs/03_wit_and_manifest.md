@@ -54,7 +54,7 @@ crates/slicer-schema/wit/
     layer-infill/layer-infill.wit                                            # package slicer:layer-infill@2.0.0
     layer-infill-postprocess/layer-infill-postprocess.wit                    # package slicer:layer-infill-postprocess@1.0.0
     layer-support/layer-support.wit                                          # package slicer:layer-support@2.0.0
-    layer-support-postprocess/layer-support-postprocess.wit                  # package slicer:layer-support-postprocess@1.0.0
+    layer-support-postprocess/layer-support-postprocess.wit                  # package slicer:layer-support-postprocess@2.0.0
     layer-path-optimization/layer-path-optimization.wit                      # package slicer:layer-path-optimization@1.0.0
     layer-anchored-events/layer-anchored-events.wit                            # package slicer:layer-anchored-events@1.0.0
     prepass-mesh-analysis/prepass-mesh-analysis.wit                          # package slicer:prepass-mesh-analysis@1.0.0
@@ -872,7 +872,7 @@ The eight layer stages each have one versioned package, one world, and one expor
 | `Layer::Infill` | `deps/layer-infill/layer-infill.wit` | `slicer:layer-infill@2.0.0` |
 | `Layer::InfillPostProcess` | `deps/layer-infill-postprocess/layer-infill-postprocess.wit` | `slicer:layer-infill-postprocess@1.0.0` |
 | `Layer::Support` | `deps/layer-support/layer-support.wit` | `slicer:layer-support@2.0.0` |
-| `Layer::SupportPostProcess` | `deps/layer-support-postprocess/layer-support-postprocess.wit` | `slicer:layer-support-postprocess@1.0.0` |
+| `Layer::SupportPostProcess` | `deps/layer-support-postprocess/layer-support-postprocess.wit` | `slicer:layer-support-postprocess@2.0.0` |
 | `Layer::PathOptimization` | `deps/layer-path-optimization/layer-path-optimization.wit` | `slicer:layer-path-optimization@1.0.0` |
 | `Layer::AnchoredEvents` | `deps/layer-anchored-events/layer-anchored-events.wit` | `slicer:layer-anchored-events@1.0.0` |
 
@@ -1337,10 +1337,13 @@ requires = []                     # claim slots that MUST be held by another mod
 | `claim:raft-fill`         | Held by `com.core.raft-default` under the SDK's `RaftInfill` role mapping (packet 240b; ADR-0009). |
 | `claim:ironing`           | Held by the module producing `Ironing` extrusions (`top-surface-ironing`). |
 | `claim:authored-coloring` | Capability claim a module discloses to request per-path tool authorship (`ExtrusionPath3D.tool_index`; ADR-0058). Disclosure alone grants nothing: the grant is two-sided, and also requires the fill-role claim the module holds for the region to be listed in that region's `fill_authored_coloring` config key. Ungranted — or out of range against `tool-count` — the authored value is silently stripped to `None` at the infill commit boundary and the host resolves the region tool as before. |
+| `claim:support-base-fill` | Held by traditional support body holders (`traditional-support-body`, `traditional-support-body-honeycomb`); selected per region by the ADR-0076 `support_base_fill_holder` host runtime key, exempt from global single-winner dedup/conflict (`SUPPORT_FILL_CLAIM_IDS`; packet orca-feature-gaps_61). |
+| `claim:support-link`      | Held by the support body linker (`support-linker`) at `Layer::SupportPostProcess` (ADR-0025 support post-process seam; packet orca-feature-gaps_61). |
 
 | Claim ID                 | Kind     | Dedup          | Owner                                                                    |
 |--------------------------|----------|----------------|--------------------------------------------------------------------------|
 | `claim:infill-link`      | non-fill | first-winner   | `infill-linker` (`Layer::InfillPostProcess`, packet 130; ADR-0025)       |
+| `claim:support-link`     | non-fill | first-winner   | `support-linker` (`Layer::SupportPostProcess`, packet orca-feature-gaps_61; ADR-0025) |
 
 ### Support-family claims (Normative — packet 220)
 
@@ -1376,7 +1379,10 @@ key), so an organic-style plan is identical at any value of the two keys.
 
 The traditional family pairs `traditional-support-planner` (planner role,
 `support-family:traditional`) with `traditional-support` (generator role,
-`support-family:traditional`).
+`support-family:traditional`, owning interface and raft roles) and a
+`claim:support-base-fill` body holder (`traditional-support-body` by default, or
+`traditional-support-body-honeycomb`) selected per region through the ADR-0076
+`support_base_fill_holder` host runtime key.
 
 Contact loops (`support_interface_loop_pattern`, canonical
 `LoopInterfaceProcessor::generate` in `Support/SupportCommon.cpp`) are renderer

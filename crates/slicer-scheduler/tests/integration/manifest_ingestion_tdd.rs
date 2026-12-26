@@ -622,12 +622,12 @@ fn core_modules_directory_is_discoverable_and_all_load() {
         loaded, scanned,
         "loaded modules must match the independent filesystem scan"
     );
-    // Pre-packet count was 24; this packet adds crosshatch-infill and
-    // monotonic-infill (+2).
+    // Base 24 + Packet 12 (crosshatch-infill, monotonic-infill) + Packet 61
+    // (support-linker, traditional-support-body, traditional-support-body-honeycomb) = 29.
     assert_eq!(
         report.modules.len(),
-        26,
-        "the core-module tree must report exactly two more modules than the pre-packet 24"
+        29,
+        "the core-module tree must report exactly 29 core modules"
     );
 
     // Verify no errors in diagnostics (warnings are ok)

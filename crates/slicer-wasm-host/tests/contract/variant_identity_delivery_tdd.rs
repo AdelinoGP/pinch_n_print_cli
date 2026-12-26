@@ -292,6 +292,8 @@ fn run(module: &CompiledModuleLive<'_>, slice: &SliceIR, map: &RegionMapIR) -> I
                 .selection_for(layer.index, module.module_id)
                 .expect("bound variant module"),
         ),
+
+        support: None,
     };
     match LayerStageRunner::run_stage(&dispatcher, &"Layer::Infill".into(), &layer, module, input)
         .expect("ordinary variant dispatch must succeed")
@@ -510,6 +512,8 @@ fn rejection_input<'a>(
         prepared_perimeter_source_regions: None,
         infill: None,
         selection,
+
+        support: None,
     }
 }
 

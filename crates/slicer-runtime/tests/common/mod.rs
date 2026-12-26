@@ -697,6 +697,7 @@ pub fn layer_input<'a>(
         prepared_regions: arena.prepared_regions(),
         prepared_perimeter_source_regions: arena.prepared_perimeter_source_regions(),
         infill: arena.infill(),
+        support: arena.support(),
     }
 }
 

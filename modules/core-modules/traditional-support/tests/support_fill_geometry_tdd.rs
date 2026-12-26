@@ -57,7 +57,7 @@ fn paint_with_plan(points: &[(f32, f32)]) -> PaintRegionLayerView {
         region_id: 1,
         family_id: "traditional".into(),
         roles: vec![SupportPlanRoleRegion {
-            role: SupportPlanRole::SupportBody,
+            role: SupportPlanRole::TopInterface,
             regions: vec![ExPolygon {
                 contour: Polygon {
                     points: points.iter().map(|&(x, y)| Point2::from_mm(x, y)).collect(),
@@ -102,7 +102,11 @@ fn run_support(
         &mut slicer_sdk::LayerCollectionBuilder::new(),
         &config,
     )?;
-    Ok(output.support_paths().to_vec())
+    Ok(output
+        .interface_paths()
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect())
 }
 
 #[test]

@@ -111,7 +111,14 @@ fn capacity_zero_support_paths_is_fatal() {
     let region = square_region("object-a", 7, 0.2);
 
     let mut output = SupportOutputBuilder::with_capacity(Some(0), None, None);
-    let result = module.run_support_postprocess(0, &[region], &mut output, &config);
+    let result = module.run_support_postprocess(
+        0,
+        &[region],
+        &[],
+        &slicer_sdk::views::SupportPlanView::new(0),
+        &mut output,
+        &config,
+    );
 
     let err = result.expect_err(
         "a capacity-zero support_paths builder must make run_support_postprocess \
@@ -174,7 +181,14 @@ fn each_region_tags_only_its_own_paths() {
 
     let mut output = SupportOutputBuilder::new();
     module
-        .run_support_postprocess(0, &[first, second], &mut output, &config)
+        .run_support_postprocess(
+            0,
+            &[first, second],
+            &[],
+            &slicer_sdk::views::SupportPlanView::new(0),
+            &mut output,
+            &config,
+        )
         .expect("an unbounded builder must accept every push");
 
     let paths = output.support_paths();

@@ -220,6 +220,8 @@ fn run_layer(
                 .selection_for(layer.index, &module_id)
                 .expect("bound module"),
         ),
+
+        support: None,
     };
     let dispatcher = WasmRuntimeDispatcher::new(crate::common::wasm_cache::shared_engine());
     LayerStageRunner::run_stage(&dispatcher, &stage_id.to_string(), &layer, &module, input).map_err(

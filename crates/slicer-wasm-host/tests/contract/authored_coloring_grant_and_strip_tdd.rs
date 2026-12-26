@@ -441,6 +441,8 @@ fn variant_grants_cover_native_and_wasm_boundaries() {
                     prepared_perimeter_source_regions: None,
                     infill: None,
                     selection: Some(selection),
+
+                    support: None,
                 };
                 let commit = LayerStageRunner::run_stage(
                     &dispatcher,

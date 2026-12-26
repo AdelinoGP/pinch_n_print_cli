@@ -79,6 +79,8 @@ fn native_ordinary_output(
             config: slicer_ir::ConfigView::from_map(Default::default()),
             stage_export: driver::path_stage_id(),
             ordered_entities: Vec::new(),
+
+            prior_support: None,
         };
         let response = entry(&request)?;
         let path = response

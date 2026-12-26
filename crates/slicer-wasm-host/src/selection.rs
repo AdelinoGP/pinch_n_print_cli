@@ -5,7 +5,7 @@ use slicer_ir::{
     SlicedRegion, SupportPlanIR,
 };
 use slicer_scheduler::{
-    execution_plan::module_claims_match_active_region,
+    execution_plan::module_matches_active_region,
     validation::{resolve_held_claims, FillHolders, FILL_CLAIM_IDS},
 };
 pub use slicer_schema::{StageSpec, STAGES};
@@ -408,7 +408,7 @@ fn build_layer(
             resolved_config: resolved.clone(),
             ..ActiveRegion::default()
         };
-        if !module_claims_match_active_region(module.claims, &active) {
+        if !module_matches_active_region(module.module_id, module.claims, &active) {
             continue;
         }
         let held = resolve_held_claims(
@@ -499,9 +499,14 @@ fn build_layer(
             .collect()
     };
     if module.stage_id == "Layer::Support" {
-        for (entry_index, entry) in
-            eligible_carrier_entries(module.claims, layer.index, input.support_plan, slice)
-        {
+        for (entry_index, entry) in eligible_carrier_entries(
+            module.module_id,
+            module.claims,
+            layer.index,
+            input.support_plan,
+            slice,
+            input.region_map,
+        ) {
             result.targets.push(SelectedLayerTarget {
                 source: LayerTargetSource::SupportCarrier {
                     entry_index,
@@ -552,11 +557,47 @@ fn build_layer(
     }
     Ok(result)
 }
+fn carrier_holder_matches(
+    module_id: &str,
+    claims: &[String],
+    entry: &slicer_ir::SupportPlanEntry,
+    region_map: Option<&RegionMapIR>,
+) -> bool {
+    if !claims
+        .iter()
+        .any(|claim| claim == "claim:support-base-fill")
+    {
+        return true;
+    }
+    let holder = region_map
+        .and_then(|map| {
+            let key = region_map_key_for_sliced_region(
+                entry.global_layer_index.max(0) as u32,
+                &SlicedRegion {
+                    object_id: entry.object_id.clone(),
+                    region_id: entry.region_id,
+                    variant_chain: entry.variant_chain.clone(),
+                    ..SlicedRegion::default()
+                },
+            );
+            map.entries.get(&key).map(|_| map.config_for(&key))
+        })
+        .map(|config| config.support_base_fill_holder().to_string())
+        .unwrap_or_else(|| {
+            slicer_ir::ResolvedConfig::default()
+                .support_base_fill_holder()
+                .to_string()
+        });
+    slicer_scheduler::validation::module_id_matches_holder(module_id, &holder)
+}
+
 fn eligible_carrier_entries<'a>(
+    module_id: &str,
     claims: &[String],
     layer: u32,
     plan: Option<&'a SupportPlanIR>,
     slice: Option<&SliceIR>,
+    region_map: Option<&RegionMapIR>,
 ) -> Vec<(usize, &'a slicer_ir::SupportPlanEntry)> {
     let families: Vec<_> = claims
         .iter()
@@ -570,6 +611,7 @@ fn eligible_carrier_entries<'a>(
                 && e.decline_reason.is_none()
                 && e.roles.iter().any(|r| !r.regions.is_empty())
                 && families.contains(&slicer_ir::canonical_support_family(Some(&e.family_id)))
+                && carrier_holder_matches(module_id, claims, e, region_map)
                 && !slice.is_some_and(|s| {
                     // Presence exclusion is full-origin: object, source region
                     // AND exact ordered chain. A row that differs only by chain
@@ -584,13 +626,15 @@ fn eligible_carrier_entries<'a>(
         .collect()
 }
 pub(crate) fn support_carrier_regions(
+    module_id: &str,
     claims: &[String],
     layer: u32,
     plan: Option<&SupportPlanIR>,
     slice: Option<&SliceIR>,
+    region_map: Option<&RegionMapIR>,
 ) -> Vec<SlicedRegion> {
     let mut carriers: Vec<SlicedRegion> = Vec::new();
-    for (_, e) in eligible_carrier_entries(claims, layer, plan, slice) {
+    for (_, e) in eligible_carrier_entries(module_id, claims, layer, plan, slice, region_map) {
         // One wire handle per full source origin (object + source region +
         // exact ordered chain). Same-full-origin entries keep distinct selected
         // contexts but share this handle; different chains stay distinct.
@@ -1000,7 +1044,14 @@ mod tests {
             assert_eq!(target.held_claims, support_claims);
             assert!(!target.authored_coloring);
         }
-        let wire = support_carrier_regions(&support_claims, 7, Some(&plan), None);
+        let wire = support_carrier_regions(
+            "com.core.traditional-support-body",
+            &support_claims,
+            7,
+            Some(&plan),
+            None,
+            None,
+        );
         assert_eq!(
             wire.len(),
             1,
@@ -1025,8 +1076,15 @@ mod tests {
             ..SliceIR::default()
         };
         assert!(
-            support_carrier_regions(&support_claims, 7, Some(&plan), Some(&present_slice))
-                .is_empty(),
+            support_carrier_regions(
+                "com.core.traditional-support-body",
+                &support_claims,
+                7,
+                Some(&plan),
+                Some(&present_slice),
+                None
+            )
+            .is_empty(),
             "identity presence excludes carriers even with empty polygons"
         );
         // exhaustive: absent-support control specifies every optional product channel.

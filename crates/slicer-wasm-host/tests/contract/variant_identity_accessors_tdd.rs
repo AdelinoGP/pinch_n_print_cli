@@ -207,6 +207,8 @@ fn run_native(fx: &Fixture) -> Vec<(OriginId, ConfigView)> {
                 .selection_for(layer.index, &id)
                 .expect("bound native module"),
         ),
+
+        support: None,
     };
     DELIVERED_CONFIGS.with(|records| records.borrow_mut().clear());
     let dispatcher = WasmRuntimeDispatcher::new(crate::common::wasm_cache::shared_engine());

@@ -1739,12 +1739,15 @@ fn base_interface_obstacle() {
             .any(|r| r.role == SupportPlanRole::BottomInterface)),
         "bottom interface must honor support_interface_bottom_layers"
     );
+    // ADR-0076 (packet orca-feature-gaps_61): the `traditional-base-pattern:<value>`
+    // capability stamp is removed — pattern selection is holder-only via
+    // `support_base_fill_holder`, not a value-keyed capability.
     assert!(
         body_entries.iter().all(|e| e
             .capabilities
             .iter()
-            .any(|c| c.contains("traditional-base-pattern"))),
-        "base pattern must be recorded in capabilities"
+            .all(|c| !c.contains("traditional-base-pattern"))),
+        "base pattern capability stamp must be absent (ADR-0076 holder-only selection)"
     );
     assert!(
         output.entries().iter().any(|e| {

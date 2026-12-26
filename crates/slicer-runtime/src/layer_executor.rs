@@ -1134,6 +1134,14 @@ fn execute_single_layer_inner(
                 } else {
                     None
                 },
+                // Committed SupportIR is only marshalled into the
+                // `prior-support` parameter of `run-support-postprocess`
+                // (ADR-0025 / layer-support-postprocess@2.0.0).
+                support: if stage.stage_id == "Layer::SupportPostProcess" {
+                    arena.support()
+                } else {
+                    None
+                },
             };
             // Seam plan consulted by the perimeter arms of `apply` (ADR-0020).
             let seam_plan_ir_for_commit = blackboard.seam_plan().map(|arc| arc.as_ref());
@@ -2155,6 +2163,11 @@ pub fn execute_captured_stages_with_support_tools(
                         // InfillIR feeds only `run-infill-postprocess`.
                         infill: if stage.stage_id == "Layer::InfillPostProcess" {
                             arena.infill()
+                        } else {
+                            None
+                        },
+                        support: if stage.stage_id == "Layer::SupportPostProcess" {
+                            arena.support()
                         } else {
                             None
                         },
@@ -3878,7 +3891,13 @@ pub(crate) fn apply(
                 }
             }
             commit_ordered_event_collections(&mut collections);
-            arena.set_anchored_event_collections(collections);
+            // ADR-0076 (packet orca-feature-gaps_61): accumulate across
+            // multiple Layer::Support writers (traditional-support interface
+            // anchors + body-holder anchors) instead of replacing, so all
+            // off-grid anchored batches survive in one layer.
+            let mut existing = arena.take_anchored_event_collections().unwrap_or_default();
+            existing.extend(collections);
+            arena.set_anchored_event_collections(existing);
         }
         LayerStageCommit::Perimeters(mut ir) => {
             let _ = arena.take_perimeter();

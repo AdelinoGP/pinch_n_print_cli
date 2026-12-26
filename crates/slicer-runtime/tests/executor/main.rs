@@ -65,6 +65,7 @@ static GUARD: OomGuard = OomGuard;
 mod common;
 
 mod anchored_events_roundtrip_tdd;
+mod anchored_support_collections_tdd;
 mod apply_commit_regression_tdd;
 mod arachne_negative_spacing_fatal;
 mod arachne_perimeters_simple_square;

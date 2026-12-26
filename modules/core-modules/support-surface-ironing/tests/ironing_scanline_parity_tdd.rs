@@ -59,7 +59,14 @@ fn run(polygon: ExPolygon, spacing: f32) -> Vec<slicer_ir::ExtrusionPath3D> {
     let region = region_with_polygon(polygon, 1.0);
     let mut output = SupportOutputBuilder::new();
     module
-        .run_support_postprocess(0, &[region], &mut output, &config)
+        .run_support_postprocess(
+            0,
+            &[region],
+            &[],
+            &slicer_sdk::views::SupportPlanView::new(0),
+            &mut output,
+            &config,
+        )
         .unwrap();
     output.support_paths().to_vec()
 }

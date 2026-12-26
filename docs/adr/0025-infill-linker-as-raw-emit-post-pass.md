@@ -526,3 +526,14 @@ ADR-0063 order-locked self-clipping producers such as this packet's
 `monotonic-infill`, which self-link and which the linker passes through
 untouched. `pattern-specific` clipping never authorizes a module to apply the
 linker's overlap offset itself.
+### Amendment (packet orca-feature-gaps_61): Support body holders follow the same raw-emit → post-process split
+
+`Layer::Support` body holders (`traditional-support-body`,
+`traditional-support-body-honeycomb`) are shallow raw-geometry emitters: they
+emit unlinked scan-fill / honeycomb walls and never call
+`chain_or_connect_infill`. Boundary linking belongs to `support-linker` at
+`Layer::SupportPostProcess` (claim `claim:support-link`), mirroring the
+`infill-linker` split. Both linkers share the pure boundary-connect engine
+through the narrow `crates/slicer-path-connect` crate (relocated from
+`infill-linker`'s `graph.rs`/`connect.rs` with zero behaviour change);
+`slicer-core` and all generator modules remain linking-free.

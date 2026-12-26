@@ -98,3 +98,18 @@ for the assigned family AND a holding `support-family:<family_id>` manifest
 claim, warn code `1206` unchanged), the extent bound measured **per body
 cross-section**, `MAX_BODY_EXTENT_UNITS = 1 << 22`, and the size-contract
 fixtures listed in Ruling 3 with their assertions unchanged.
+
+### Ruling 5 (packet orca-feature-gaps_61): `claim:support-base-fill` body writers selected via `support_base_fill_holder`
+
+Traditional support body paths are written by holder modules selected through
+the ADR-0076 `support_base_fill_holder` host runtime key (default
+`traditional-support-body`), NOT by a value-keyed `support_base_pattern` enum
+(which is undeclared). Body holders declare
+`["support-family:traditional", "claim:support-base-fill"]` (not
+`support-generator`), so swapping the holder never suppresses interface or raft
+rendering by `traditional-support`. `claim:support-base-fill` is exempt from
+global single-winner dedup/conflict and resolved per region (including free-air
+carrier regions) via `module_matches_active_region`. Body-path linking runs at
+`Layer::SupportPostProcess` under `claim:support-link` (`support-linker`),
+sharing the `slicer-path-connect` engine with `infill-linker` (ADR-0025). The
+shared first-layer bed flange remains tracked by ticket 242.

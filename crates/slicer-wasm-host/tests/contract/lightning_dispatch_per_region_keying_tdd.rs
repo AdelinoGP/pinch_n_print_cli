@@ -128,6 +128,8 @@ fn prepared_views(
         prepared_perimeter_source_regions: None,
         infill: None,
         selection: Some(index.selection_for(5, &module_id).expect("selected module")),
+
+        support: None,
     };
     slicer_wasm_host::marshal::native::build_native_layer_request(
         "Layer::Infill",

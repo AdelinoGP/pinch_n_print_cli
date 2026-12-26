@@ -15,7 +15,7 @@ use std::sync::Arc;
 use slicer_ir::{
     ConfigView, InfillIR, LayerCollectionIR, LayerPlanIR, MeshIR, ModuleId, PerimeterIR,
     PreparedRegionData, RegionMapIR, SeamPlanIR, SliceIR, SupportAnalysisIR, SupportGeometryIR,
-    SupportPlanIR, SurfaceClassificationIR,
+    SupportIR, SupportPlanIR, SurfaceClassificationIR,
 };
 
 use crate::instance::WasmComponent;
@@ -118,6 +118,11 @@ pub struct LayerStageInput<'a> {
     /// `run-infill-postprocess` (ADR-0028 Option 1b). `None` for every other
     /// stage.
     pub infill: Option<&'a InfillIR>,
+    /// Pre-call read from `arena.support()` — the committed `SupportIR` from
+    /// `Layer::Support`. Marshalled into the `prior-support` parameter of
+    /// `run-support-postprocess` (ADR-0025 / layer-support-postprocess@2.0.0).
+    /// `None` for every other stage.
+    pub support: Option<&'a SupportIR>,
 }
 
 /// Input borrow struct for `PrepassStageRunner::run_stage`. Mesh + optional IR slots

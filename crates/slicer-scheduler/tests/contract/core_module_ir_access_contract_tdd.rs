@@ -255,7 +255,7 @@ fn core_module_reads_are_restricted_to_upstream_ir_root_set() {
                 "SupportPlanIR",
                 "RegionMapIR",
             ],
-            "Layer::SupportPostProcess" => &["SupportIR", "RegionMapIR"],
+            "Layer::SupportPostProcess" => &["SupportIR", "SupportPlanIR", "RegionMapIR"],
             "Layer::PathOptimization" => &["PerimeterIR", "InfillIR", "SupportIR", "RegionMapIR"],
             "PostPass::LayerFinalization" => &[
                 "LayerCollectionIR",

@@ -16,6 +16,15 @@ pub const FILL_CLAIM_IDS: &[&str] = &[
     "claim:internal-solid-fill",
 ];
 
+/// Support base-fill holder claim (ADR-0076, packet orca-feature-gaps_61).
+///
+/// Like `FILL_CLAIM_IDS`, this claim is per-region-configurable via
+/// `ResolvedConfig::support_base_fill_holder` and resolved at dispatch time.
+/// It is exempt from global single-winner dedup and conflict validation:
+/// multiple body-holder modules legitimately declare it and the per-region
+/// resolver picks the active holder.
+pub const SUPPORT_FILL_CLAIM_IDS: &[&str] = &["claim:support-base-fill"];
+
 /// Per-claim configured holders — one module ID per fill-role claim.
 ///
 /// Built from `ResolvedConfig.{top,bottom,bridge,sparse}_fill_holder` and
@@ -723,6 +732,9 @@ fn validate_claim_conflicts(
         // claim to a different module"). The per-region pass still flags
         // genuine collisions at the (layer, object, region) level.
         if global_only && FILL_CLAIM_IDS.contains(&claim.as_str()) {
+            continue;
+        }
+        if global_only && SUPPORT_FILL_CLAIM_IDS.contains(&claim.as_str()) {
             continue;
         }
         if global_only && FAMILY_SCOPED_SUPPORT_CLAIMS.contains(&claim.as_str()) {

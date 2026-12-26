@@ -20,7 +20,7 @@ wit/
     layer-infill/layer-infill.wit                                        # package slicer:layer-infill@1.0.0
     layer-infill-postprocess/layer-infill-postprocess.wit                # package slicer:layer-infill-postprocess@1.0.0
     layer-support/layer-support.wit                                      # package slicer:layer-support@1.0.0
-    layer-support-postprocess/layer-support-postprocess.wit              # package slicer:layer-support-postprocess@1.0.0
+    layer-support-postprocess/layer-support-postprocess.wit              # package slicer:layer-support-postprocess@2.0.0
     layer-path-optimization/layer-path-optimization.wit                  # package slicer:layer-path-optimization@1.0.0
     prepass-mesh-analysis/prepass-mesh-analysis.wit                      # package slicer:prepass-mesh-analysis@1.0.0
     prepass-layer-planning/prepass-layer-planning.wit                    # package slicer:prepass-layer-planning@3.0.0

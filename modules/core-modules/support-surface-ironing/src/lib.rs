@@ -16,13 +16,16 @@
 #![warn(missing_docs)]
 #![warn(unused_imports)]
 
-use slicer_ir::{ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point3WithWidth};
+use slicer_ir::{
+    ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point3WithWidth, SupportEntry,
+    SupportRole,
+};
 use slicer_sdk::builders::SupportOutputBuilder;
 use slicer_sdk::config_predicates::required_percent_magnitude;
 use slicer_sdk::error::ModuleError;
 use slicer_sdk::slicer_module;
 use slicer_sdk::traits::LayerModule;
-use slicer_sdk::views::SliceRegionView;
+use slicer_sdk::views::{SliceRegionView, SupportPlanView};
 
 /// Default base speed used for normalizing speed factors (mm/s).
 const BASE_SPEED: f32 = 50.0;
@@ -192,11 +195,33 @@ impl LayerModule for SupportSurfaceIroning {
         &self,
         _layer_index: u32,
         regions: &[SliceRegionView],
+        prior_support: &[SupportEntry],
+        _support_queries: &SupportPlanView,
         output: &mut SupportOutputBuilder,
         _config: &ConfigView,
     ) -> Result<(), ModuleError> {
         if !self.support_ironing {
             return Ok(());
+        }
+
+        // Forward every prior SupportIR entry before emitting this module's
+        // ironing paths, so a LayerStageCommit::SupportPostProcess replacement
+        // never discards support-linker's linked body or interface/raft output.
+        for entry in prior_support {
+            output.begin_region(&entry.object_id, entry.region_id, &entry.variant_chain);
+            for path in &entry.paths {
+                match entry.role {
+                    SupportRole::SupportBody | SupportRole::Ironing => {
+                        output.push_support_path(path.clone())
+                    }
+                    SupportRole::TopInterface => output.push_interface_path(path.clone(), true),
+                    SupportRole::BottomInterface => {
+                        output.push_base_interface_path(path.clone(), false)
+                    }
+                    SupportRole::Raft => output.push_raft_path(path.clone()),
+                }
+                .map_err(|message| ModuleError::fatal(2, message))?;
+            }
         }
 
         let speed_factor = self.support_ironing_speed / BASE_SPEED;

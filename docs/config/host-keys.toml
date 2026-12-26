@@ -115,3 +115,8 @@ extruder_clearance_height_to_lid = { default = 120.0, owner = "resolved_config.r
 # `host_runtime_keys_match_constants` (host_keys_doc_lock_tdd.rs).
 nozzle_diameter                  = { default = 0.4, type = "float", range = "0.01 to 2.0", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloats (one per extruder), default 0.4 mm; `vector_scope = \"extruder\"`, carried in `ResolvedConfig::extensions`" }
 filament_map                     = { default = [], type = "int-list", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical 1-based `int-list` tool -> extruder map; emptied = unauthored, so absence stays distinguishable from an authored map and defaults from the topology" }
+
+# ADR-0076: holder-only traditional support base-fill selection (packet
+# orca-feature-gaps_61). Carried in `ResolvedConfig::extensions`; validated at
+# startup against loaded `claim:support-base-fill` holders.
+support_base_fill_holder         = { default = "traditional-support-body", type = "string", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "claim:support-base-fill holder per region (ADR-0076); default traditional-support-body, honeycomb selects traditional-support-body-honeycomb" }

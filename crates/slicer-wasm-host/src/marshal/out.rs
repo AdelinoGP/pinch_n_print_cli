@@ -308,6 +308,48 @@ pub fn infill_ir_to_prior_regions(
         .collect()
 }
 
+// ── support_ir_to_prior_entries ───────────────────────────────────────────
+
+/// Marshal the committed `SupportIR` entries into the WIT
+/// `prior-support-entry` records passed to `run-support-postprocess` as the
+/// `prior-support` parameter (ADR-0025 / layer-support-postprocess@2.0.0).
+/// Read-only copies — the `support-output-builder` stays write-only.
+pub fn support_ir_to_prior_entries(
+    support: &slicer_ir::SupportIR,
+) -> Vec<crate::host::PriorSupportEntry> {
+    use crate::host::WitSupportRole;
+    use crate::marshal::leaf::ir_to_wit_extrusion_path;
+    support
+        .entries
+        .iter()
+        .map(|entry| crate::host::PriorSupportEntry {
+            family_id: entry.family_id.clone(),
+            body_id: entry.body_id.clone(),
+            demand_ids: entry.demand_ids.clone(),
+            object_id: entry.object_id.clone(),
+            region_id: entry.region_id.to_string(),
+            role: match entry.role {
+                slicer_ir::SupportRole::SupportBody => WitSupportRole::SupportBody,
+                slicer_ir::SupportRole::TopInterface => WitSupportRole::TopInterface,
+                slicer_ir::SupportRole::BottomInterface => WitSupportRole::BottomInterface,
+                slicer_ir::SupportRole::Raft => WitSupportRole::Raft,
+                slicer_ir::SupportRole::Ironing => WitSupportRole::Ironing,
+            },
+            paths: entry.paths.iter().map(ir_to_wit_extrusion_path).collect(),
+            variant_chain: entry
+                .variant_chain
+                .iter()
+                .map(|(semantic, value)| {
+                    (
+                        semantic.clone(),
+                        crate::marshal::leaf::ir_to_wit_paint_value(value),
+                    )
+                })
+                .collect(),
+        })
+        .collect()
+}
+
 // ── authored-coloring grant ──────────────────────────────────────────────
 
 /// The claim a module must disclose in its manifest to be eligible for the

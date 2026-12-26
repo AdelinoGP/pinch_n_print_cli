@@ -182,12 +182,19 @@ fn priority_tie_break() {
     );
 }
 
-/// The shared-path gate names exactly the four chain stages; every other stage
-/// keeps the strict per-direction `IrWriteRead` rule (AC-9's negative control
-/// at the predicate level).
+/// The shared-path gate names the chain stages (including
+/// `Layer::SupportPostProcess`, where `support-linker` and
+/// `support-surface-ironing` read-modify-write `SupportIR` with
+/// `support-surface-ironing` explicitly requiring `support-linker`); every
+/// other stage keeps the strict per-direction `IrWriteRead` rule (AC-9's
+/// negative control at the predicate level).
 #[test]
 fn shared_path_gate_names_the_four_chain_stages() {
-    for stage in ["PrePass::SliceTransform", "PrePass::SlicePostProcess"] {
+    for stage in [
+        "PrePass::SliceTransform",
+        "PrePass::SlicePostProcess",
+        "Layer::SupportPostProcess",
+    ] {
         assert!(
             stage_allows_shared_path_chain(stage),
             "{stage} must allow the shared path chain"
