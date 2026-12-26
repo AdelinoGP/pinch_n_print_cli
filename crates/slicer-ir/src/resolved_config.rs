@@ -1988,16 +1988,11 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         denied_scopes: &[],
         vector_scope: VectorScope::None,
     },
-    HostRuntimeKey {
-        key: "support_type",
-        field_type: "string",
-        scope: SCOPE_PRINT,
-        default: None,
-        meta: HostKeyMeta::NONE,
-        selector: false,
-        denied_scopes: &[],
-        vector_scope: VectorScope::None,
-    },
+    // `support_type` is intentionally NOT listed here: it is a typed
+    // `plain support_type: SupportType` field on `ResolvedConfig`, and
+    // `ResolvedConfig::host_config_keys()` emits its host declaration derived
+    // from that typed default. Keeping a second row here shadowed the typed
+    // field (audit 01, ticket 04).
     HostRuntimeKey {
         key: "support_family",
         field_type: "string",
@@ -3233,8 +3228,11 @@ macro_rules! __drc {
             ///
             /// Defaults are read off [`ResolvedConfig::default`] rather than
             /// restated, so the wire cannot disagree with the value the
-            /// slicer actually uses. `plain` rows are absent by design: they
-            /// bind to no config key.
+            /// slicer actually uses. `plain` rows are absent by default: they
+            /// bind to no CLI key. `support_type` is the one `plain` row that
+            /// is a real config key; its host declaration is derived from the
+            /// typed field below so the typed value is the single source of
+            /// truth (no duplicate `HOST_RUNTIME_KEYS` row).
             pub fn host_config_keys() -> ::std::vec::Vec<$crate::resolved_config::HostConfigKey> {
                 let $dflt = ResolvedConfig::default();
                 let mut keys = ::std::vec![ $($hk)* ];
@@ -3243,6 +3241,17 @@ macro_rules! __drc {
                     field_type: "int",
                     scope: $crate::resolved_config::SCOPE_PRINT,
                     default: None,
+                    meta: $crate::resolved_config::HostKeyMeta::NONE,
+                    denied_scopes: &[],
+                    vector_scope: $crate::config_schema::VectorScope::None,
+                });
+                keys.push($crate::resolved_config::HostConfigKey {
+                    key: "support_type",
+                    field_type: "string",
+                    scope: $crate::resolved_config::SCOPE_PRINT,
+                    default: ::core::option::Option::Some(
+                        $dflt.support_type.as_canonical_str().to_owned(),
+                    ),
                     meta: $crate::resolved_config::HostKeyMeta::NONE,
                     denied_scopes: &[],
                     vector_scope: $crate::config_schema::VectorScope::None,

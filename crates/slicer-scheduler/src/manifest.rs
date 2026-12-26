@@ -11,6 +11,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
+use slicer_frontend::{
+    CatalogPage, CatalogRegionSplit, ConfigSchemaDoc, FieldMetadata, FieldSchemaEntry,
+    HostSchemaEntry, ModuleCatalogEntry, ModuleSchemaEntry, SchemaCapabilities, UiPlacement,
+    VisibleIf,
+};
 use slicer_ir::resolved_config::HostConfigKey;
 use slicer_ir::{ConfigValue, ModuleId, SemVer, StageId, VectorScope};
 use toml::Value;
@@ -49,14 +54,14 @@ pub use slicer_ir::slice_ir::RegionSplitValueType;
 /// 1.3.0 (owner decision 1) removes the retired per-field `validate` field.
 /// 1.4.0 (UpstreamSyncMap ticket 27, S2) adds the top-level `capabilities`
 /// object (`{"scad": bool}`), additive for wire-1.x consumers.
-pub const CONFIG_SCHEMA_WIRE_VERSION: &str = "1.4.0";
+/// 1.5.0 (PnpModularFrontendMap ticket 04) adds the full `modules[]` catalog,
+/// plus additive per-field metadata (`internal`, `required`, override
+/// granularity, `value_labels`, `ui_placement`, `visible_if`). Owned by
+/// `slicer-frontend`; re-exported here for existing consumers.
+pub const CONFIG_SCHEMA_WIRE_VERSION: &str = slicer_frontend::CONFIG_SCHEMA_WIRE_VERSION;
 
 /// Build-time host capabilities advertised in `module config-schema` (wire 1.4.0+).
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct ConfigSchemaCapabilities {
-    /// Whether `pnp_cli` was compiled with OpenSCAD ingestion (`pnp-cli/scad`).
-    pub scad: bool,
-}
+pub type ConfigSchemaCapabilities = SchemaCapabilities;
 
 /// One declared region-split semantic a module cares about. Parsed from
 /// a top-level `[[region_split]]` TOML array entry. See packet 92.
@@ -187,6 +192,22 @@ pub struct LoadedModule {
     pub region_split_semantics: std::collections::HashSet<String>,
     /// Optional plugin pages declared via `[[pages]]` (P3.5).
     pub(crate) pages: Vec<PluginPageDeclaration>,
+    /// Human-readable module name (`module.display-name`).
+    pub(crate) display_name: Option<String>,
+    /// Module description (`module.description`).
+    pub(crate) description: Option<String>,
+    /// Module author (`module.author`).
+    pub(crate) author: Option<String>,
+    /// Module license (`module.license`).
+    pub(crate) license: Option<String>,
+    /// Keys explicitly declared overridable per region
+    /// (`[config.overridable-per-region] keys = [...]`).
+    pub(crate) overridable_per_region: Vec<String>,
+    /// Keys explicitly declared overridable per layer
+    /// (`[config.overridable-per-layer] keys = [...]`).
+    pub(crate) overridable_per_layer: Vec<String>,
+    /// Extra per-field metadata parsed from `[config.schema.<key>]`.
+    pub(crate) field_metadata: BTreeMap<String, FieldMetadata>,
 }
 
 impl LoadedModule {
@@ -324,6 +345,41 @@ impl LoadedModule {
     pub fn pages(&self) -> &[PluginPageDeclaration] {
         &self.pages
     }
+
+    /// Human-readable module name (`module.display-name`).
+    pub fn display_name(&self) -> Option<&str> {
+        self.display_name.as_deref()
+    }
+
+    /// Module description (`module.description`).
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    /// Module author (`module.author`).
+    pub fn author(&self) -> Option<&str> {
+        self.author.as_deref()
+    }
+
+    /// Module license (`module.license`).
+    pub fn license(&self) -> Option<&str> {
+        self.license.as_deref()
+    }
+
+    /// Keys explicitly declared overridable per region.
+    pub fn overridable_per_region(&self) -> &[String] {
+        &self.overridable_per_region
+    }
+
+    /// Keys explicitly declared overridable per layer.
+    pub fn overridable_per_layer(&self) -> &[String] {
+        &self.overridable_per_layer
+    }
+
+    /// Extra per-field metadata keyed by config key.
+    pub fn field_metadata(&self) -> &BTreeMap<String, FieldMetadata> {
+        &self.field_metadata
+    }
 }
 
 /// Builder for [`LoadedModule`]. Required identity fields
@@ -359,6 +415,13 @@ pub struct LoadedModuleBuilder {
     region_splits: Vec<RegionSplitDeclaration>,
     paint_only: bool,
     pages: Vec<PluginPageDeclaration>,
+    display_name: Option<String>,
+    description: Option<String>,
+    author: Option<String>,
+    license: Option<String>,
+    overridable_per_region: Vec<String>,
+    overridable_per_layer: Vec<String>,
+    field_metadata: BTreeMap<String, FieldMetadata>,
 }
 
 impl LoadedModuleBuilder {
@@ -393,6 +456,13 @@ impl LoadedModuleBuilder {
             region_splits: Vec::new(),
             paint_only: false,
             pages: Vec::new(),
+            display_name: None,
+            description: None,
+            author: None,
+            license: None,
+            overridable_per_region: Vec::new(),
+            overridable_per_layer: Vec::new(),
+            field_metadata: BTreeMap::new(),
         }
     }
 
@@ -525,6 +595,48 @@ impl LoadedModuleBuilder {
         self
     }
 
+    /// Set the human-readable module name (`module.display-name`).
+    pub fn display_name(mut self, display_name: Option<String>) -> Self {
+        self.display_name = display_name;
+        self
+    }
+
+    /// Set the module description (`module.description`).
+    pub fn description(mut self, description: Option<String>) -> Self {
+        self.description = description;
+        self
+    }
+
+    /// Set the module author (`module.author`).
+    pub fn author(mut self, author: Option<String>) -> Self {
+        self.author = author;
+        self
+    }
+
+    /// Set the module license (`module.license`).
+    pub fn license(mut self, license: Option<String>) -> Self {
+        self.license = license;
+        self
+    }
+
+    /// Set the keys explicitly declared overridable per region.
+    pub fn overridable_per_region(mut self, keys: Vec<String>) -> Self {
+        self.overridable_per_region = keys;
+        self
+    }
+
+    /// Set the keys explicitly declared overridable per layer.
+    pub fn overridable_per_layer(mut self, keys: Vec<String>) -> Self {
+        self.overridable_per_layer = keys;
+        self
+    }
+
+    /// Set extra per-field metadata parsed from `[config.schema.<key>]`.
+    pub fn field_metadata(mut self, metadata: BTreeMap<String, FieldMetadata>) -> Self {
+        self.field_metadata = metadata;
+        self
+    }
+
     /// Finalize into a [`LoadedModule`].
     pub fn build(self) -> LoadedModule {
         let region_split_semantics = if self.paint_only {
@@ -560,6 +672,13 @@ impl LoadedModuleBuilder {
             paint_only: self.paint_only,
             region_split_semantics,
             pages: self.pages,
+            display_name: self.display_name,
+            description: self.description,
+            author: self.author,
+            license: self.license,
+            overridable_per_region: self.overridable_per_region,
+            overridable_per_layer: self.overridable_per_layer,
+            field_metadata: self.field_metadata,
         }
     }
 }
@@ -984,7 +1103,17 @@ pub(crate) fn ingest_manifest_text(
         &mut diagnostics,
     );
 
-    let config_schema = read_config_schema(&root, manifest_path)?;
+    let parsed_schema = read_config_schema(&root, manifest_path)?;
+    let config_schema = parsed_schema.schema;
+    let field_metadata = parsed_schema.metadata;
+    let overridable_per_region =
+        read_overridable_keys(&root, manifest_path, "overridable-per-region")?;
+    let overridable_per_layer =
+        read_overridable_keys(&root, manifest_path, "overridable-per-layer")?;
+    let display_name = optional_module_string(&root, manifest_path, "display-name")?;
+    let description = optional_module_string(&root, manifest_path, "description")?;
+    let author = optional_module_string(&root, manifest_path, "author")?;
+    let license = optional_module_string(&root, manifest_path, "license")?;
     let region_splits = parse_region_splits(&root, manifest_path)?;
     validate_region_splits(&region_splits, manifest_path)?;
     let pages = parse_and_validate_pages(&root, manifest_path, provenance)?;
@@ -1079,6 +1208,13 @@ pub(crate) fn ingest_manifest_text(
         .region_splits(region_splits)
         .paint_only(paint_only)
         .pages(pages)
+        .display_name(display_name)
+        .description(description)
+        .author(author)
+        .license(license)
+        .overridable_per_region(overridable_per_region)
+        .overridable_per_layer(overridable_per_layer)
+        .field_metadata(field_metadata)
         .build();
 
     Ok(IngestedManifest {
@@ -1627,9 +1763,17 @@ fn validate_region_splits(
     Ok(())
 }
 
-fn read_config_schema(root: &Value, manifest_path: &Path) -> Result<ConfigSchema, LoadError> {
+struct ParsedConfigSchema {
+    schema: ConfigSchema,
+    metadata: BTreeMap<String, FieldMetadata>,
+}
+
+fn read_config_schema(root: &Value, manifest_path: &Path) -> Result<ParsedConfigSchema, LoadError> {
     let Some(schema) = get_value(root, "config.schema") else {
-        return Ok(ConfigSchema::default());
+        return Ok(ParsedConfigSchema {
+            schema: ConfigSchema::default(),
+            metadata: BTreeMap::new(),
+        });
     };
 
     let table = schema.as_table().ok_or_else(|| LoadError {
@@ -1640,12 +1784,271 @@ fn read_config_schema(root: &Value, manifest_path: &Path) -> Result<ConfigSchema
     })?;
 
     let mut entries = BTreeMap::new();
+    let mut metadata = BTreeMap::new();
     for (key, value) in table {
         let entry = parse_config_field_entry(key, value, manifest_path)?;
         entries.insert(key.clone(), entry);
+        if let Some(field_table) = value.as_table() {
+            let field_metadata = parse_field_metadata(key, field_table, manifest_path)?;
+            if field_metadata != FieldMetadata::default() {
+                metadata.insert(key.clone(), field_metadata);
+            }
+        }
     }
 
-    Ok(ConfigSchema { entries })
+    Ok(ParsedConfigSchema {
+        schema: ConfigSchema { entries },
+        metadata,
+    })
+}
+
+/// Parse optional `[module]` display metadata strings.
+fn optional_module_string(
+    root: &Value,
+    manifest_path: &Path,
+    key: &'static str,
+) -> Result<Option<String>, LoadError> {
+    let Some(value) = root.get("module").and_then(|module| module.get(key)) else {
+        return Ok(None);
+    };
+    let text = value.as_str().ok_or_else(|| LoadError {
+        path: manifest_path.to_path_buf(),
+        field: Some(format!("module.{key}")),
+        kind: LoadErrorKind::Schema,
+        message: format!("manifest field 'module.{key}' must be a string"),
+    })?;
+    Ok(Some(text.to_owned()))
+}
+
+/// Parse `[config.<section>] keys = [...]` (region/layer override key lists).
+fn read_overridable_keys(
+    root: &Value,
+    manifest_path: &Path,
+    section: &'static str,
+) -> Result<Vec<String>, LoadError> {
+    let Some(config) = root.get("config") else {
+        return Ok(Vec::new());
+    };
+    let Some(value) = config.get(section) else {
+        return Ok(Vec::new());
+    };
+    let field = format!("config.{section}");
+    let table = value.as_table().ok_or_else(|| LoadError {
+        path: manifest_path.to_path_buf(),
+        field: Some(field.clone()),
+        kind: LoadErrorKind::Schema,
+        message: format!("manifest field '{field}' must be a TOML table"),
+    })?;
+    let Some(keys) = table.get("keys") else {
+        return Ok(Vec::new());
+    };
+    let keys_field = format!("config.{section}.keys");
+    let array = keys.as_array().ok_or_else(|| LoadError {
+        path: manifest_path.to_path_buf(),
+        field: Some(keys_field.clone()),
+        kind: LoadErrorKind::Schema,
+        message: format!("manifest field '{keys_field}' must be an array of strings"),
+    })?;
+    let mut out = Vec::with_capacity(array.len());
+    for item in array {
+        let key = item.as_str().ok_or_else(|| LoadError {
+            path: manifest_path.to_path_buf(),
+            field: Some(keys_field.clone()),
+            kind: LoadErrorKind::Schema,
+            message: format!("manifest field '{keys_field}' must be an array of strings"),
+        })?;
+        out.push(key.to_owned());
+    }
+    Ok(out)
+}
+
+fn parse_field_metadata(
+    field_key: &str,
+    table: &toml::map::Map<String, Value>,
+    manifest_path: &Path,
+) -> Result<FieldMetadata, LoadError> {
+    let mut metadata = FieldMetadata::default();
+    if let Some(value) = table.get("scope") {
+        let scope = value.as_str().ok_or_else(|| {
+            config_field_type_error(
+                manifest_path,
+                field_key,
+                "scope",
+                "one of \"print\", \"filament\" or \"printer\"",
+            )
+        })?;
+        if !matches!(scope, "print" | "filament" | "printer") {
+            return Err(config_field_type_error(
+                manifest_path,
+                field_key,
+                "scope",
+                "one of \"print\", \"filament\" or \"printer\"",
+            ));
+        }
+        metadata.scope = Some(scope.to_owned());
+    }
+    let read_flag = |key: &'static str| -> Result<Option<bool>, LoadError> {
+        let Some(value) = table.get(key) else {
+            return Ok(None);
+        };
+        value
+            .as_bool()
+            .map(Some)
+            .ok_or_else(|| config_field_type_error(manifest_path, field_key, key, "a boolean"))
+    };
+    metadata.internal = read_flag("internal")?.unwrap_or(false);
+    metadata.required = read_flag("required")?.unwrap_or(false);
+    if let Some(value) = table.get("ratio_over") {
+        let ratio = value
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .ok_or_else(|| {
+                config_field_type_error(
+                    manifest_path,
+                    field_key,
+                    "ratio_over",
+                    "a non-empty string",
+                )
+            })?;
+        metadata.ratio_over = Some(ratio.to_owned());
+    }
+    metadata.overridable_per_object = read_flag("overridable_per_object")?;
+    metadata.overridable_per_region = read_flag("overridable_per_region")?;
+    metadata.overridable_per_layer = read_flag("overridable_per_layer")?;
+
+    if let Some(value) = table.get("value_labels") {
+        let labels_table = value.as_table().ok_or_else(|| {
+            config_field_type_error(
+                manifest_path,
+                field_key,
+                "value_labels",
+                "a table of string labels",
+            )
+        })?;
+        let mut labels = BTreeMap::new();
+        for (label_key, label_value) in labels_table {
+            let label = label_value.as_str().ok_or_else(|| {
+                config_field_type_error(
+                    manifest_path,
+                    field_key,
+                    "value_labels",
+                    "a table of string labels",
+                )
+            })?;
+            labels.insert(label_key.clone(), label.to_owned());
+        }
+        metadata.value_labels = Some(labels);
+    }
+
+    if let Some(value) = table.get("ui_placement") {
+        let ui_table = value.as_table().ok_or_else(|| {
+            config_field_type_error(
+                manifest_path,
+                field_key,
+                "ui_placement",
+                "a table with required string 'tab' and optional 'section', 'group', 'order'",
+            )
+        })?;
+        let tab = ui_table
+            .get("tab")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|tab| !tab.is_empty())
+            .ok_or_else(|| {
+                LoadError {
+                    path: manifest_path.to_path_buf(),
+                    field: Some(format!("config.schema.{field_key}.ui_placement.tab")),
+                    kind: LoadErrorKind::Schema,
+                    message: format!(
+                        "manifest field 'config.schema.{field_key}.ui_placement.tab' must be a non-empty string"
+                    ),
+                }
+            })?
+            .to_owned();
+        let read_opt_string = |key: &str| -> Result<Option<String>, LoadError> {
+            match ui_table.get(key) {
+                None => Ok(None),
+                Some(value) => value.as_str().map(|s| Some(s.to_owned())).ok_or_else(|| {
+                    LoadError {
+                        path: manifest_path.to_path_buf(),
+                        field: Some(format!(
+                            "config.schema.{field_key}.ui_placement.{key}"
+                        )),
+                        kind: LoadErrorKind::Schema,
+                        message: format!(
+                            "manifest field 'config.schema.{field_key}.ui_placement.{key}' must be a string"
+                        ),
+                    }
+                }),
+            }
+        };
+        let section = read_opt_string("section")?;
+        let group = read_opt_string("group")?;
+        let order = match ui_table.get("order") {
+            None => 0,
+            Some(value) => {
+                let integer = value.as_integer().ok_or_else(|| LoadError {
+                    path: manifest_path.to_path_buf(),
+                    field: Some(format!("config.schema.{field_key}.ui_placement.order")),
+                    kind: LoadErrorKind::Schema,
+                    message: format!(
+                        "manifest field 'config.schema.{field_key}.ui_placement.order' must be an integer"
+                    ),
+                })?;
+                i32::try_from(integer).map_err(|_| LoadError {
+                    path: manifest_path.to_path_buf(),
+                    field: Some(format!("config.schema.{field_key}.ui_placement.order")),
+                    kind: LoadErrorKind::Schema,
+                    message: format!(
+                        "manifest field 'config.schema.{field_key}.ui_placement.order' is out of range for i32"
+                    ),
+                })?
+            }
+        };
+        metadata.ui_placement = Some(UiPlacement {
+            tab,
+            section,
+            group,
+            order,
+        });
+    }
+
+    if let Some(value) = table.get("visible_if") {
+        let json = toml_value_to_json(value).ok_or_else(|| {
+            config_field_type_error(
+                manifest_path,
+                field_key,
+                "visible_if",
+                "a JSON-compatible predicate table",
+            )
+        })?;
+        metadata.visible_if = Some(VisibleIf::from_json(&json));
+    }
+
+    Ok(metadata)
+}
+
+fn toml_value_to_json(value: &Value) -> Option<serde_json::Value> {
+    match value {
+        Value::String(text) => Some(serde_json::Value::String(text.clone())),
+        Value::Integer(integer) => Some(serde_json::Value::from(*integer)),
+        Value::Float(float) => serde_json::Number::from_f64(*float).map(serde_json::Value::Number),
+        Value::Boolean(flag) => Some(serde_json::Value::Bool(*flag)),
+        Value::Array(items) => items
+            .iter()
+            .map(toml_value_to_json)
+            .collect::<Option<Vec<_>>>()
+            .map(serde_json::Value::Array),
+        Value::Table(table) => {
+            let mut map = serde_json::Map::new();
+            for (key, item) in table {
+                map.insert(key.clone(), toml_value_to_json(item)?);
+            }
+            Some(serde_json::Value::Object(map))
+        }
+        Value::Datetime(_) => None,
+    }
 }
 
 /// Parses a single `[config.schema.<key>]` entry from a TOML value.
@@ -1773,6 +2176,40 @@ fn parse_config_field_entry(
             })
         })
         .transpose()?;
+    // `ratio_over` is the OrcaSlicer hint for a percent field's relative base
+    // resolved at module runtime (carried in `FieldMetadata::ratio_over` rather
+    // than forcing host-side `expand_automatic_values` via `base_key`). If both
+    // `base_key` and `ratio_over` are declared, they must agree.
+    let ratio_over = table
+        .get("ratio_over")
+        .map(|value| {
+            value
+                .as_str()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(String::from)
+                .ok_or_else(|| {
+                    config_field_type_error(
+                        manifest_path,
+                        field_key,
+                        "ratio_over",
+                        "a non-empty string",
+                    )
+                })
+        })
+        .transpose()?;
+    if let (Some(base), Some(ratio)) = (base_key.as_deref(), ratio_over.as_deref()) {
+        if base != ratio {
+            return Err(LoadError {
+                path: manifest_path.to_path_buf(),
+                field: Some(format!("config.schema.{field_key}.ratio_over")),
+                kind: LoadErrorKind::Schema,
+                message: format!(
+                    "config.schema.{field_key} declares both base_key = \"{base}\" and ratio_over = \"{ratio}\"; they must agree"
+                ),
+            });
+        }
+    }
     let denied_scopes = match table.get("denied_scopes") {
         Some(value) => {
             let values = value.as_array().ok_or_else(|| {
@@ -2237,36 +2674,62 @@ fn module_field_scope() -> &'static str {
 /// `max`/`values`/`advanced`), `null` where the declaring channel annotates
 /// nothing; see [`HostKeyMeta`]. A key may also be declared by a module
 /// manifest; that is not a conflict, and both entries are reported.
-fn build_host_key_entries() -> Vec<serde_json::Value> {
+fn build_host_key_entries() -> Vec<HostSchemaEntry> {
     use slicer_ir::resolved_config::HostKeyMeta;
 
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
 
-    let mut push =
-        |key: &str, field_type: &str, scope: &str, default: Option<String>, meta: &HostKeyMeta| {
-            if !seen.insert(key.to_string()) {
-                return;
-            }
-            let wire_type = meta.wire_type.unwrap_or(field_type);
-            out.push(serde_json::json!({
-                "key": key,
-                "type": wire_type,
-                "default": default,
-                "scope": scope,
-                "display": meta.display,
-                "group": meta.group,
-                "unit": meta.unit,
-                "description": meta.description,
-                "min": meta.min,
-                "max": meta.max,
-                "values": meta.values,
-                "advanced": meta.advanced,
-            }));
-        };
+    let mut push = |key: &str,
+                    field_type: &str,
+                    scope: &str,
+                    default: Option<String>,
+                    meta: &HostKeyMeta,
+                    denied_scopes: &[&str]| {
+        if !seen.insert(key.to_string()) {
+            return;
+        }
+        let wire_type = meta.wire_type.unwrap_or(field_type);
+        let denied: Vec<String> = denied_scopes.iter().map(|s| (*s).to_owned()).collect();
+        let (per_object, per_region, per_layer) =
+            FieldMetadata::default().override_granularity(key, &denied, &[], &[]);
+        out.push(HostSchemaEntry {
+            key: key.to_owned(),
+            field_type: wire_type.to_owned(),
+            default,
+            scope: scope.to_owned(),
+            display: meta.display.map(str::to_owned),
+            group: meta.group.map(str::to_owned),
+            unit: meta.unit.map(str::to_owned),
+            description: meta.description.map(str::to_owned),
+            min: meta.min,
+            max: meta.max,
+            values: meta
+                .values
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect(),
+            advanced: meta.advanced,
+            internal: false,
+            required: false,
+            overridable_per_object: per_object,
+            overridable_per_region: per_region,
+            overridable_per_layer: per_layer,
+            value_labels: None,
+            ui_placement: None,
+            visible_if: None,
+        });
+    };
 
     for hk in slicer_ir::resolved_config::ResolvedConfig::host_config_keys() {
-        push(hk.key, hk.field_type, hk.scope, hk.default, &hk.meta);
+        push(
+            hk.key,
+            hk.field_type,
+            hk.scope,
+            hk.default,
+            &hk.meta,
+            hk.denied_scopes,
+        );
     }
 
     let speed_defaults = slicer_ir::FeedrateConfig::default();
@@ -2283,6 +2746,7 @@ fn build_host_key_entries() -> Vec<serde_json::Value> {
             slicer_ir::resolved_config::SCOPE_PRINT,
             Some(speed_field.default_string()),
             meta,
+            &[],
         );
     }
 
@@ -2302,10 +2766,11 @@ fn build_host_key_entries() -> Vec<serde_json::Value> {
             host_key.scope,
             host_key.default,
             &host_key.meta,
+            host_key.denied_scopes,
         );
     }
 
-    out.sort_by(|a, b| a["key"].as_str().cmp(&b["key"].as_str()));
+    out.sort_by(|a, b| a.key.cmp(&b.key));
     out
 }
 
@@ -2355,13 +2820,17 @@ pub fn build_config_schema_json(modules: &[LoadedModule]) -> serde_json::Value {
     build_config_schema_json_with_capabilities(modules, ConfigSchemaCapabilities::default())
 }
 
-/// Build the documented config-schema JSON response from loaded modules and
-/// host-level build capabilities (wire 1.4.0+).
-pub fn build_config_schema_json_with_capabilities(
+/// Build the typed canonical `config-schema` `1.5.0` document from loaded
+/// modules and host-level build capabilities.
+///
+/// `schema[]` keeps the historical wildcard-filtered per-module field shape
+/// (additive metadata only); `modules[]` carries the complete catalog,
+/// including modules with zero user-facing fields.
+pub fn build_config_schema_doc(
     modules: &[LoadedModule],
     capabilities: ConfigSchemaCapabilities,
-) -> serde_json::Value {
-    let schema_entries: Vec<serde_json::Value> = modules
+) -> ConfigSchemaDoc {
+    let schema_entries: Vec<ModuleSchemaEntry> = modules
         .iter()
         .filter(|m| {
             m.config_schema
@@ -2370,54 +2839,125 @@ pub fn build_config_schema_json_with_capabilities(
                 .any(|key| !is_wildcard_config_key(key))
         })
         .map(|m| {
-            let fields: Vec<serde_json::Value> = m
+            let fields: Vec<FieldSchemaEntry> = m
                 .config_schema
                 .entries
                 .iter()
                 // Wildcard entries (`<prefix>:*`, docs/03 "Config-Key
                 // Wildcard Syntax") declare runtime key-access patterns
                 // (e.g. `object_height:<uuid>`), not user-facing settings.
-                // They carry no display/group/default, which the GUI wire
-                // contract requires as strings, so they are excluded from
-                // the config-schema reply.
                 .filter(|(key, _)| !is_wildcard_config_key(key))
                 .map(|(key, entry)| {
-                    serde_json::json!({
-                        "key": key,
-                        "type": entry.field_type,
-                        "default": entry.default,
-                        "min": entry.min,
-                        "max": entry.max,
-                        "step": entry.step,
-                        "display": entry.display,
-                        "description": entry.description,
-                        "group": entry.group,
-                        "unit": entry.unit,
-                        "advanced": entry.advanced,
-                        "values": entry.values,
-                        "max_length": entry.max_length,
-                        "min_list_length": entry.min_list_length,
-                        "max_list_length": entry.max_list_length,
-                        "tags": entry.tags,
-                        "scope": module_field_scope(),
-                    })
+                    let metadata = m.field_metadata.get(key).cloned().unwrap_or_default();
+                    let (per_object, per_region, per_layer) = metadata.override_granularity(
+                        key,
+                        &entry.denied_scopes,
+                        &m.overridable_per_region,
+                        &m.overridable_per_layer,
+                    );
+                    FieldSchemaEntry {
+                        key: key.clone(),
+                        field_type: entry.field_type.clone(),
+                        default: entry.default.clone(),
+                        min: entry.min,
+                        max: entry.max,
+                        step: entry.step,
+                        display: entry.display.clone(),
+                        description: entry.description.clone(),
+                        group: entry.group.clone(),
+                        unit: entry.unit.clone(),
+                        advanced: entry.advanced,
+                        values: entry.values.clone(),
+                        max_length: entry.max_length,
+                        min_list_length: entry.min_list_length,
+                        max_list_length: entry.max_list_length,
+                        tags: entry.tags.clone(),
+                        scope: metadata
+                            .scope
+                            .clone()
+                            .unwrap_or_else(|| module_field_scope().to_owned()),
+                        internal: metadata.internal,
+                        required: metadata.required,
+                        ratio_over: metadata.ratio_over.clone(),
+                        overridable_per_object: per_object,
+                        overridable_per_region: per_region,
+                        overridable_per_layer: per_layer,
+                        value_labels: metadata.value_labels.clone(),
+                        ui_placement: metadata.ui_placement.clone(),
+                        visible_if: metadata.visible_if.clone(),
+                    }
                 })
                 .collect();
-            serde_json::json!({
-                "module": m.id,
-                "fields": fields,
-            })
+            ModuleSchemaEntry {
+                module: m.id.clone(),
+                fields,
+            }
         })
         .collect();
 
-    serde_json::json!({
-        "schema_version": CONFIG_SCHEMA_WIRE_VERSION,
-        "capabilities": {
-            "scad": capabilities.scad,
-        },
-        "schema": schema_entries,
-        "host": build_host_key_entries(),
-    })
+    let catalog_entries: Vec<ModuleCatalogEntry> = modules
+        .iter()
+        .map(|m| ModuleCatalogEntry {
+            id: m.id.clone(),
+            version: format!(
+                "{}.{}.{}",
+                m.version.major, m.version.minor, m.version.patch
+            ),
+            stage: m.stage.clone(),
+            provenance: match m.provenance {
+                ModuleProvenance::Integrated => "integrated",
+                ModuleProvenance::External => "external",
+            }
+            .to_owned(),
+            claims: m.claims.clone(),
+            requires_claims: m.requires_claims.clone(),
+            pages: m
+                .pages
+                .iter()
+                .map(|page| CatalogPage {
+                    name: page.name.clone(),
+                    title: page.title.clone(),
+                    entry: page.entry.clone(),
+                })
+                .collect(),
+            region_splits: m
+                .region_splits
+                .iter()
+                .map(|split| CatalogRegionSplit {
+                    semantic: split.semantic.clone(),
+                    priority: split.priority,
+                    value_type: match split.value_type {
+                        RegionSplitValueType::Flag => "flag",
+                        RegionSplitValueType::ToolIndex => "tool_index",
+                        RegionSplitValueType::CustomString => "custom_string",
+                    }
+                    .to_owned(),
+                })
+                .collect(),
+            paint_only: m.paint_only,
+            display_name: m.display_name.clone(),
+            description: m.description.clone(),
+            author: m.author.clone(),
+            license: m.license.clone(),
+        })
+        .collect();
+
+    ConfigSchemaDoc::new(
+        capabilities,
+        schema_entries,
+        build_host_key_entries(),
+        catalog_entries,
+    )
+}
+
+/// Build the documented config-schema JSON response from loaded modules and
+/// host-level build capabilities (wire 1.5.0).
+pub fn build_config_schema_json_with_capabilities(
+    modules: &[LoadedModule],
+    capabilities: ConfigSchemaCapabilities,
+) -> serde_json::Value {
+    serde_json::to_value(build_config_schema_doc(modules, capabilities))
+        .expect("canonical config-schema document must serialize")
 }
 
 /// Returns `true` for config-schema keys in the `<prefix>:*` wildcard form
@@ -2736,7 +3276,7 @@ denied_scopes = ["object", "layer_range"]
             Some(CONFIG_SCHEMA_WIRE_VERSION),
             "top-level schema_version must equal CONFIG_SCHEMA_WIRE_VERSION"
         );
-        assert_eq!(CONFIG_SCHEMA_WIRE_VERSION, "1.4.0");
+        assert_eq!(CONFIG_SCHEMA_WIRE_VERSION, "1.5.0");
         assert_eq!(json["capabilities"]["scad"].as_bool(), Some(false));
         assert!(
             json["schema"].is_array(),
@@ -2917,6 +3457,313 @@ denied_scopes = ["object", "layer_range"]
             json["schema"].as_array().unwrap().len(),
             0,
             "a wildcard-only module must not appear in the wire schema"
+        );
+    }
+
+    fn metadata_manifest(schema_extra: &str) -> String {
+        format!(
+            r#"
+[module]
+id = "com.test.metadata"
+version = "1.2.3"
+display-name = "Metadata Module"
+description = "metadata fixture"
+author = "fixture-author"
+license = "MIT"
+[stage]
+id = "Layer::Infill"
+[ir-access]
+reads = []
+writes = []
+[claims]
+holds = []
+requires = []
+[compatibility]
+incompatible-with = []
+requires = []
+min-host-version = "0.1.0"
+min-ir-schema = "1.0.0"
+max-ir-schema = "5.0.0"
+[config.schema.width]
+type = "float"
+default = 0.5
+{schema_extra}
+[config.overridable-per-region]
+keys = ["width"]
+[config.overridable-per-layer]
+keys = ["width"]
+[hints]
+layer-parallel-safe = true
+"#
+        )
+    }
+
+    #[test]
+    fn manifest_parses_ratio_over_required_and_rich_field_metadata() {
+        let text = metadata_manifest(
+            r#"
+internal = true
+required = true
+scope = "filament"
+ratio_over = "nozzle_diameter"
+value_labels = { auto = "Automatic", manual = "Manual" }
+ui_placement = { tab = "Infill", section = "Pattern", group = "Width", order = 7 }
+visible_if = { all = [ { key = "wall_sequence", eq = "InnerOuter" }, { any = [ { key = "enable_support", truthy = true }, { key = "mode", in = ["a", "b"] } ] } ] }
+"#,
+        );
+        let ingested = super::ingest_manifest_text(
+            &text,
+            Path::new("fixture.toml"),
+            Path::new("fixture.wasm"),
+            false,
+            super::ModuleProvenance::External,
+        )
+        .expect("metadata manifest must parse");
+        let module = ingested.module;
+        assert_eq!(module.display_name(), Some("Metadata Module"));
+        assert_eq!(module.description(), Some("metadata fixture"));
+        assert_eq!(module.author(), Some("fixture-author"));
+        assert_eq!(module.license(), Some("MIT"));
+        assert_eq!(module.overridable_per_region(), ["width".to_string()]);
+        assert_eq!(module.overridable_per_layer(), ["width".to_string()]);
+        let metadata = &module.field_metadata()["width"];
+        assert_eq!(
+            metadata.ratio_over.as_deref(),
+            Some("nozzle_diameter"),
+            "ratio_over must be parsed into FieldMetadata::ratio_over"
+        );
+        assert!(metadata.internal);
+        assert!(metadata.required);
+        assert_eq!(metadata.scope.as_deref(), Some("filament"));
+        assert_eq!(metadata.value_labels.as_ref().unwrap()["auto"], "Automatic");
+        let placement = metadata.ui_placement.as_ref().expect("ui_placement");
+        assert_eq!(placement.tab, "Infill");
+        assert_eq!(placement.section.as_deref(), Some("Pattern"));
+        assert_eq!(placement.group.as_deref(), Some("Width"));
+        assert_eq!(placement.order, 7);
+        let visible = metadata.visible_if.as_ref().expect("visible_if");
+        let lookup = |key: &str| match key {
+            "wall_sequence" => Some(serde_json::json!("InnerOuter")),
+            "enable_support" => Some(serde_json::json!(true)),
+            _ => None,
+        };
+        assert!(visible.evaluate(&lookup));
+        let hidden = |key: &str| match key {
+            "wall_sequence" => Some(serde_json::json!("OuterInner")),
+            "enable_support" => Some(serde_json::json!(false)),
+            _ => None,
+        };
+        assert!(!visible.evaluate(&hidden));
+
+        let json = build_config_schema_json(&[module]);
+        assert_eq!(json["schema_version"], "1.5.0");
+        let catalog = &json["modules"][0];
+        assert_eq!(catalog["id"], "com.test.metadata");
+        assert_eq!(catalog["version"], "1.2.3");
+        assert_eq!(catalog["display_name"], "Metadata Module");
+        assert_eq!(catalog["author"], "fixture-author");
+        assert_eq!(catalog["license"], "MIT");
+        let field = &json["schema"][0]["fields"][0];
+        assert_eq!(field["internal"], true);
+        assert_eq!(field["required"], true);
+        assert_eq!(field["scope"], "filament");
+        assert_eq!(field["overridable_per_object"], true);
+        assert_eq!(field["overridable_per_region"], true);
+        assert_eq!(field["overridable_per_layer"], true);
+        assert_eq!(field["value_labels"]["auto"], "Automatic");
+        assert_eq!(field["ui_placement"]["tab"], "Infill");
+        assert_eq!(field["ui_placement"]["order"], 7);
+        assert_eq!(
+            field["visible_if"]["all"][0],
+            serde_json::json!({ "key": "wall_sequence", "eq": "InnerOuter" })
+        );
+    }
+
+    #[test]
+    fn manifest_rejects_malformed_ratio_over_required_and_metadata() {
+        let cases: [(&str, &str); 7] = [
+            ("ratio_over", "ratio_over = \"\"\n"),
+            (
+                "ratio_over",
+                "ratio_over = \"inner_wall_line_width\"\nbase_key = \"nozzle_diameter\"\n",
+            ),
+            ("required", "required = \"yes\"\n"),
+            ("internal", "internal = 1\n"),
+            ("scope", "scope = \"global\"\n"),
+            ("ui_placement", "ui_placement = { section = \"Pattern\" }\n"),
+            ("value_labels", "value_labels = [\"auto\"]\n"),
+        ];
+        for (expected_field, extra) in cases {
+            let text = metadata_manifest(extra);
+            let error = super::ingest_manifest_text(
+                &text,
+                Path::new("fixture.toml"),
+                Path::new("fixture.wasm"),
+                false,
+                super::ModuleProvenance::External,
+            )
+            .expect_err("malformed metadata must be rejected");
+            assert_eq!(
+                error.kind,
+                super::LoadErrorKind::Schema,
+                "case {expected_field}: wrong error kind: {}",
+                error.message
+            );
+            let field = error.field.unwrap_or_default();
+            assert!(
+                field.contains(expected_field),
+                "case {expected_field}: error field '{field}' must name the malformed key"
+            );
+        }
+    }
+
+    #[test]
+    fn real_core_manifests_parse_ratio_over_required_and_internal_flag() {
+        let classic = super::ingest_manifest_text(
+            include_str!(
+                "../../../modules/core-modules/classic-perimeters/classic-perimeters.toml"
+            ),
+            Path::new("classic-perimeters.toml"),
+            Path::new("classic-perimeters.wasm"),
+            false,
+            super::ModuleProvenance::Integrated,
+        )
+        .expect("classic-perimeters manifest must parse");
+        let overlap_meta = &classic.module.field_metadata()["infill_wall_overlap"];
+        assert_eq!(
+            overlap_meta.ratio_over.as_deref(),
+            Some("inner_wall_line_width"),
+            "classic-perimeters ratio_over must parse into FieldMetadata::ratio_over"
+        );
+        assert!(
+            classic.module.field_metadata()["slice_has_paint"].internal,
+            "slice_has_paint must be marked internal = true"
+        );
+        let classic_json = build_config_schema_json(&[classic.module]);
+        let slice_has_paint = classic_json["schema"][0]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["key"] == "slice_has_paint")
+            .expect("slice_has_paint field must exist");
+        assert_eq!(slice_has_paint["internal"], true);
+
+        let wipe = super::ingest_manifest_text(
+            include_str!("../../../modules/core-modules/wipe-tower/wipe-tower.toml"),
+            Path::new("wipe-tower.toml"),
+            Path::new("wipe-tower.wasm"),
+            false,
+            super::ModuleProvenance::Integrated,
+        )
+        .expect("wipe-tower manifest must parse");
+        let printable_area = &wipe.module.field_metadata()["printable_area"];
+        assert!(
+            printable_area.required,
+            "wipe-tower printable_area required = true must parse"
+        );
+    }
+
+    #[test]
+    fn config_schema_1_5_0_emits_full_catalog_and_enriched_host_entries() {
+        let mut entries = BTreeMap::new();
+        entries.insert(
+            "spacing".to_string(),
+            ConfigFieldEntry {
+                field_type: "float".to_string(),
+                default: Some("0.4".to_string()),
+                ..Default::default()
+            },
+        );
+        let mut metadata = BTreeMap::new();
+        metadata.insert(
+            "spacing".to_string(),
+            super::FieldMetadata {
+                internal: true,
+                required: true,
+                ..Default::default()
+            },
+        );
+        let module = builder("com.test.catalog", "Layer::Infill", "fixtures/cat.wasm")
+            .provenance(super::ModuleProvenance::Integrated)
+            .display_name(Some("Catalog Module".to_string()))
+            .description(Some("catalog fixture".to_string()))
+            .author(Some("author".to_string()))
+            .license(Some("MIT".to_string()))
+            .claims(vec!["claim:sparse-fill".to_string()])
+            .requires_claims(vec!["claim:top-fill".to_string()])
+            .pages(vec![super::PluginPageDeclaration {
+                name: "status".to_string(),
+                title: "Status".to_string(),
+                entry: "pages/status.html".to_string(),
+            }])
+            .region_splits(vec![super::RegionSplitDeclaration {
+                semantic: "material".to_string(),
+                priority: 1000,
+                value_type: super::RegionSplitValueType::Flag,
+            }])
+            .paint_only(true)
+            .config_schema(ConfigSchema { entries })
+            .field_metadata(metadata)
+            .build();
+        let json = build_config_schema_json(&[module]);
+        assert_eq!(json["schema_version"], "1.5.0");
+        let catalog = &json["modules"][0];
+        assert_eq!(catalog["id"], "com.test.catalog");
+        assert_eq!(catalog["version"], "1.0.0");
+        assert_eq!(catalog["stage"], "Layer::Infill");
+        assert_eq!(catalog["provenance"], "integrated");
+        assert_eq!(catalog["claims"], serde_json::json!(["claim:sparse-fill"]));
+        assert_eq!(
+            catalog["requires_claims"],
+            serde_json::json!(["claim:top-fill"])
+        );
+        assert_eq!(catalog["pages"][0]["name"], "status");
+        assert_eq!(catalog["region_splits"][0]["semantic"], "material");
+        assert_eq!(catalog["region_splits"][0]["value_type"], "flag");
+        assert_eq!(catalog["paint_only"], true);
+        assert_eq!(catalog["display_name"], "Catalog Module");
+        assert_eq!(catalog["description"], "catalog fixture");
+        assert_eq!(catalog["author"], "author");
+        assert_eq!(catalog["license"], "MIT");
+
+        let host = json["host"].as_array().expect("host array");
+        for entry in host {
+            for key in [
+                "internal",
+                "required",
+                "overridable_per_object",
+                "overridable_per_region",
+                "overridable_per_layer",
+                "value_labels",
+                "ui_placement",
+                "visible_if",
+            ] {
+                assert!(
+                    entry.get(key).is_some(),
+                    "host entry {} must carry '{key}'",
+                    entry["key"]
+                );
+            }
+        }
+        let support_type: Vec<_> = host
+            .iter()
+            .filter(|entry| entry["key"] == "support_type")
+            .collect();
+        assert_eq!(
+            support_type.len(),
+            1,
+            "support_type must be declared once on the host wire"
+        );
+        assert_eq!(support_type[0]["type"], "string");
+        assert_eq!(
+            support_type[0]["default"], "normal(auto)",
+            "support_type default must be derived from the typed field"
+        );
+        assert!(
+            slicer_ir::resolved_config::HOST_RUNTIME_KEYS
+                .iter()
+                .all(|row| row.key != "support_type"),
+            "HOST_RUNTIME_KEYS must not shadow the typed support_type field"
         );
     }
 }

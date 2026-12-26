@@ -1,3 +1,5 @@
+#![allow(missing_docs)]
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,6 +50,33 @@ pub fn run_support_preview(
     module_dirs: &[PathBuf],
     no_default_module_paths: bool,
 ) -> Result<(), String> {
+    let doc = support_preview_doc(input, config, module_dirs, no_default_module_paths)?;
+    let serialized = serde_json::to_string_pretty(&doc)
+        .map_err(|e| format!("failed to serialize preview: {e}"))?;
+    let temporary = output.with_extension("tmp");
+    fs::write(&temporary, serialized.as_bytes()).map_err(|e| {
+        format!(
+            "failed to write temporary output {}: {e}",
+            temporary.display()
+        )
+    })?;
+    fs::rename(&temporary, output).map_err(|e| {
+        format!(
+            "failed to finalize output {} from {}: {e}",
+            output.display(),
+            temporary.display()
+        )
+    })?;
+    Ok(())
+}
+
+/// Build the support-geometry preview document in memory.
+pub fn support_preview_doc(
+    input: &Path,
+    config: Option<&Path>,
+    module_dirs: &[PathBuf],
+    no_default_module_paths: bool,
+) -> Result<SupportPreviewDoc, String> {
     if !input.exists() {
         return Err(format!("input path does not exist: {}", input.display()));
     }
@@ -119,24 +148,7 @@ pub fn run_support_preview(
         },
     };
 
-    let serialized = serde_json::to_string_pretty(&doc)
-        .map_err(|e| format!("failed to serialize preview: {e}"))?;
-    let temporary = output.with_extension("tmp");
-    fs::write(&temporary, serialized.as_bytes()).map_err(|e| {
-        format!(
-            "failed to write temporary output {}: {e}",
-            temporary.display()
-        )
-    })?;
-    fs::rename(&temporary, output).map_err(|e| {
-        format!(
-            "failed to finalize output {} from {}: {e}",
-            output.display(),
-            temporary.display()
-        )
-    })?;
-
-    Ok(())
+    Ok(doc)
 }
 
 pub fn build_preview_doc(

@@ -6,48 +6,20 @@ use std::path::PathBuf;
 use slicer_scheduler::{assemble_search_roots, load_modules_from_roots, ModuleProvenance};
 use slicer_wasm_host::{call_plugin_page_data, PLUGIN_PAGE_MAX_REQUEST_BYTES};
 
-/// Execute `pnp_cli plugin page-data`.
-///
-/// Contract (P3.6):
-/// - stdout is the module's exact JSON string (no wrapper, no log lines).
-/// - exit 0 on success; exit 1 on any error with one diagnostic line on stderr.
-/// - `--page` is validated against the manifest's `[[pages]]` before the module
-///   is instantiated.
-/// - request > 64 KiB or response > 1 MiB is an error, not a truncation.
-pub fn run_plugin_page_data(
+/// Load the declared external plugin module, validate the requested page, and
+/// invoke `slicer:plugin-pages/pages.page-data`, returning the plugin's exact
+/// JSON response string.
+pub fn fetch_plugin_page_data(
     module_dir: &[PathBuf],
     no_default_module_paths: bool,
     module_id: &str,
     page_id: &str,
     request: &str,
-) -> Result<(), String> {
-    let owned_request: String;
-    let effective_request: &str = if request == "-" {
-        let mut buf = Vec::new();
-        let mut limited = std::io::stdin()
-            .lock()
-            .take((PLUGIN_PAGE_MAX_REQUEST_BYTES + 1) as u64);
-        limited
-            .read_to_end(&mut buf)
-            .map_err(|e| format!("failed to read request from stdin: {e}"))?;
-        if buf.len() > PLUGIN_PAGE_MAX_REQUEST_BYTES {
-            return Err(format!(
-                "request payload is at least {} bytes, exceeding the {}-byte cap",
-                buf.len(),
-                PLUGIN_PAGE_MAX_REQUEST_BYTES
-            ));
-        }
-        owned_request =
-            String::from_utf8(buf).map_err(|e| format!("stdin request is not valid UTF-8: {e}"))?;
-        &owned_request
-    } else {
-        request
-    };
-
-    if effective_request.len() > PLUGIN_PAGE_MAX_REQUEST_BYTES {
+) -> Result<String, String> {
+    if request.len() > PLUGIN_PAGE_MAX_REQUEST_BYTES {
         return Err(format!(
             "request payload is {} bytes, exceeding the {}-byte cap",
-            effective_request.len(),
+            request.len(),
             PLUGIN_PAGE_MAX_REQUEST_BYTES
         ));
     }
@@ -97,9 +69,55 @@ pub fn run_plugin_page_data(
         ));
     }
 
-    let response =
-        call_plugin_page_data(module.id(), module.wasm_path(), page_id, effective_request)
-            .map_err(|e| e.to_string())?;
+    call_plugin_page_data(module.id(), module.wasm_path(), page_id, request)
+        .map_err(|e| e.to_string())
+}
+
+/// Execute `pnp_cli plugin page-data`.
+///
+/// Contract (P3.6):
+/// - stdout is the module's exact JSON string (no wrapper, no log lines).
+/// - exit 0 on success; exit 1 on any error with one diagnostic line on stderr.
+/// - `--page` is validated against the manifest's `[[pages]]` before the module
+///   is instantiated.
+/// - request > 64 KiB or response > 1 MiB is an error, not a truncation.
+pub fn run_plugin_page_data(
+    module_dir: &[PathBuf],
+    no_default_module_paths: bool,
+    module_id: &str,
+    page_id: &str,
+    request: &str,
+) -> Result<(), String> {
+    let owned_request: String;
+    let effective_request: &str = if request == "-" {
+        let mut buf = Vec::new();
+        let mut limited = std::io::stdin()
+            .lock()
+            .take((PLUGIN_PAGE_MAX_REQUEST_BYTES + 1) as u64);
+        limited
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("failed to read request from stdin: {e}"))?;
+        if buf.len() > PLUGIN_PAGE_MAX_REQUEST_BYTES {
+            return Err(format!(
+                "request payload is at least {} bytes, exceeding the {}-byte cap",
+                buf.len(),
+                PLUGIN_PAGE_MAX_REQUEST_BYTES
+            ));
+        }
+        owned_request =
+            String::from_utf8(buf).map_err(|e| format!("stdin request is not valid UTF-8: {e}"))?;
+        &owned_request
+    } else {
+        request
+    };
+
+    let response = fetch_plugin_page_data(
+        module_dir,
+        no_default_module_paths,
+        module_id,
+        page_id,
+        effective_request,
+    )?;
 
     let mut stdout = std::io::stdout().lock();
     stdout

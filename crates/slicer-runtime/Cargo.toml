@@ -23,15 +23,25 @@ slicer-sdk = { path = "../slicer-sdk" }
 slicer-helpers = { path = "../slicer-helpers" }
 slicer-scheduler = { path = "../slicer-scheduler" }
 slicer-wasm-host = { path = "../slicer-wasm-host" }
+# Every core module is wired here so the integrated tier (tier 5) exposes the
+# full 30-module catalog by default. Keep this list in sync with
+# `modules/core-modules/*` (guarded by `integrated_registrations` tests).
 slicer-integrated-modules = { path = "../slicer-integrated-modules", features = [
+    "arachne-perimeters",
+    "classic-perimeters",
+    "crosshatch-infill",
+    "fan-mover",
     "fuzzy-skin",
     "gyroid-infill",
     "infill-linker",
     "layer-planner-default",
     "lightning-infill",
+    "machine-gcode-emit",
+    "monotonic-infill",
     "overhang-classifier-default",
     "part-cooling",
-    "fan-mover",
+    "path-optimization-default",
+    "raft-default",
     "rectilinear-infill",
     "seam-placer",
     "seam-planner-default",
@@ -42,10 +52,11 @@ slicer-integrated-modules = { path = "../slicer-integrated-modules", features = 
     "traditional-support",
     "traditional-support-body",
     "traditional-support-body-honeycomb",
+    "traditional-support-planner",
     "tree-support",
+    "tree-support-planner",
+    "wave-overhangs",
     "wipe-tower",
-    "path-optimization-default",
-    "machine-gcode-emit",
 ] }
 slicer-gcode = { path = "../slicer-gcode" }
 # Model validators reached from the slice path (build-volume height gate in
