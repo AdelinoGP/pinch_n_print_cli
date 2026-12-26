@@ -1355,6 +1355,13 @@ Pairing"), and the affected family's regions simply produce no support plan
 The tree family pairs `tree-support-planner` (planner role, `support-family:tree`)
 with `tree-support` (generator role, `support-family:tree`).
 
+The tree brim keys `tree_support_auto_brim` / `tree_support_brim_width` are
+classic-engine first-layer geometry: they are read only by
+`tree-support-planner`'s classic `TreeSupport::draw_circles` emit pass (the
+bed-contact cross-section widening at object layer 0) and are deliberately not
+read by the organic engine (`TreeSupport3D.cpp` has no occurrence of either
+key), so an organic-style plan is identical at any value of the two keys.
+
 The traditional family pairs `traditional-support-planner` (planner role,
 `support-family:traditional`) with `traditional-support` (generator role,
 `support-family:traditional`).

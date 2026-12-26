@@ -121,6 +121,14 @@ const CIRCLE_RESOLUTION_FINE: usize = 100;
 /// Canonical `draw_circles` picks [`CIRCLE_RESOLUTION_COARSE`] when
 /// `avg_node_per_layer` exceeds this.
 const COARSE_CIRCLE_NODE_THRESHOLD: usize = 200;
+/// Canonical `TreeSupport.hpp`'s `MIN_BRANCH_RADIUS_FIRST_LAYER`, in mm: the
+/// floor the automatic first-layer brim width clamps to
+/// (`TreeSupport::draw_circles`' `std::max(MIN_BRANCH_RADIUS_FIRST_LAYER, ...)`).
+const MIN_BRANCH_RADIUS_FIRST_LAYER_MM: f32 = 2.0;
+/// Canonical `TreeSupport.hpp`'s `MAX_BRANCH_RADIUS_FIRST_LAYER`, in mm: the
+/// cap the automatic first-layer brim *radius* clamps to before the node's
+/// own radius is subtracted back out.
+const MAX_BRANCH_RADIUS_FIRST_LAYER_MM: f32 = 12.0;
 /// Multi-layer organic tree-support planner.
 #[allow(dead_code)]
 pub struct SupportPlanner {
@@ -191,6 +199,17 @@ pub struct SupportPlanner {
     /// canonical's contact-point `point_spread`, not a clearance at all.
     support_object_xy_distance: f32,
     max_bridge_length_mm: f32,
+    /// Canonical `tree_support_auto_brim` (`PrintConfig.cpp`: coBool, default
+    /// true). When true, the classic engine's first-layer bed-contact brim
+    /// width is derived from the node's radius and `dist_mm_to_top`; when
+    /// false the literal [`SupportPlanner::tree_support_brim_width_mm`] is
+    /// used. Read only by the classic `draw_circles` emit pass — the organic
+    /// engine never reads either brim key.
+    tree_support_auto_brim: bool,
+    /// Canonical `tree_support_brim_width` (`PrintConfig.cpp`: coFloat,
+    /// default 3, min 0, no max), in mm. The literal first-layer brim width
+    /// used when `tree_support_auto_brim` is false.
+    tree_support_brim_width_mm: f32,
     /// Belt-printer floor plane in the slicing frame (`None` in Cartesian mode).
     belt_floor: Option<slicer_sdk::belt_floor::BeltFloor>,
     /// Organic tree engine settings (`TreeSupportMeshGroupSettings` / `TreeSupportSettings` inputs).
@@ -791,6 +810,31 @@ fn node_ellipse(
         contour: Polygon { points },
         holes: Vec::new(),
     })
+}
+
+/// Canonical `draw_circles`' first-layer brim offset (`Support/TreeSupport.cpp`):
+/// `auto tmp = offset(circle, scale_(brim_width)); if (!tmp.empty()) circle =
+/// tmp[0];` — the widened cross-section replaces the drawn circle, and the
+/// original is kept when the offset comes back empty. The join pair is the
+/// same `Miter` / `arc_tolerance_mm = 0.0` canonical's default `offset()`
+/// models and [`inflate_model_occupancy`] already uses. A non-positive width
+/// returns the input unchanged: canonical's `offset(circle, 0)` is the
+/// identity, and short-circuiting keeps the layer byte-identical to an
+/// un-brimmed run (no clipper round-trip, no empty-polygon risk).
+#[doc(hidden)]
+pub fn apply_brim(ellipse: ExPolygon, brim_mm: f32) -> ExPolygon {
+    if brim_mm <= 0.0 {
+        return ellipse;
+    }
+    host::offset_polygons(
+        std::slice::from_ref(&ellipse),
+        brim_mm,
+        OffsetJoinType::Miter,
+        0.0,
+    )
+    .into_iter()
+    .next()
+    .unwrap_or(ellipse)
 }
 
 /// Assembles a plan entry's roles from structural, roof, and floor segments.
@@ -3214,6 +3258,13 @@ impl PrepassModule for SupportPlanner {
         // is byte-identical to the pre-239c grid-exact behavior.
         let independent_support_layer_height =
             config.require_bool("independent_support_layer_height")?;
+        // Packet 65: canonical `tree_support_auto_brim` / `tree_support_brim_width`
+        // (`PrintConfig.cpp`: coBool default 1 / coFloat default 3, min 0, no
+        // max). Contract-required reads like `nozzle_diameter`: a bound view
+        // always holds them at the manifest defaults, so a missing key is a
+        // contract violation, not a silent fallback.
+        let tree_support_auto_brim = config.require_bool("tree_support_auto_brim")?;
+        let tree_support_brim_width_mm = config.require_float("tree_support_brim_width")? as f32;
         let max_bridge_length_mm = match config.get("max_bridge_length") {
             Some(ConfigValue::Float(length)) if *length > 0.0 => *length as f32,
             Some(ConfigValue::Int(length)) if *length > 0 => *length as f32,
@@ -3247,6 +3298,8 @@ impl PrepassModule for SupportPlanner {
             independent_support_layer_height,
             support_object_xy_distance,
             max_bridge_length_mm,
+            tree_support_auto_brim,
+            tree_support_brim_width_mm,
             belt_floor,
             organic_config,
         })
@@ -3401,6 +3454,35 @@ impl PrepassModule for SupportPlanner {
 }
 
 impl SupportPlanner {
+    /// Canonical `TreeSupport::draw_circles`' first-layer brim width, in mm
+    /// (`Support/TreeSupport.cpp`): with `tree_support_auto_brim` the width is
+    /// `max(MIN_BRANCH_RADIUS_FIRST_LAYER, min(radius + dist_mm_to_top /
+    /// (scale * branch_radius) * 0.5, MAX_BRANCH_RADIUS_FIRST_LAYER) - radius)`.
+    /// Canonical's `scale * branch_radius == node.radius`, so the expression
+    /// reduces to `max(2.0, min(radius + 0.5 * dist / radius, 12.0) - radius)`
+    /// — the `0.5 * dist / radius` term is dimensionless yet added to a
+    /// millimetre radius, and canonical relies on that (the ratio saturates
+    /// the 12 mm clamp for any branch taller than a couple of millimetres).
+    /// Ported verbatim; do not "fix" the units. Without auto brim the literal
+    /// `tree_support_brim_width` is returned unclamped — canonical applies no
+    /// floor to the literal width, so `0.0` is a true no-op.
+    #[doc(hidden)]
+    pub fn first_layer_brim_mm(&self, radius_mm: f32, dist_mm_to_top_mm: f32) -> f32 {
+        if !self.tree_support_auto_brim {
+            return self.tree_support_brim_width_mm;
+        }
+        if radius_mm <= 0.0 {
+            // Canonical divides by `scale * branch_radius == node.radius` and
+            // would divide by zero on a zero-radius node; fall back to the
+            // literal width. Unreachable from the emit pass, where
+            // `node_ellipse` rejects non-positive scales before the brim.
+            return self.tree_support_brim_width_mm;
+        }
+        ((radius_mm + 0.5 * dist_mm_to_top_mm / radius_mm).min(MAX_BRANCH_RADIUS_FIRST_LAYER_MM)
+            - radius_mm)
+            .max(MIN_BRANCH_RADIUS_FIRST_LAYER_MM)
+    }
+
     fn plan_for_object(
         &self,
         obj: &MeshObjectView,
@@ -4941,6 +5023,37 @@ impl SupportPlanner {
                     circle_resolution == CIRCLE_RESOLUTION_COARSE,
                 ) else {
                     continue;
+                };
+                // Canonical `draw_circles`' first-layer brim block
+                // (`Support/TreeSupport.cpp`): it sits OUTSIDE the
+                // ellipse/quad shape test, so the coarse
+                // [`CIRCLE_RESOLUTION_COARSE`] quad is brimmed exactly like a
+                // fine 100-gon — there is deliberately no `circle_resolution`
+                // condition here. The gates are the object layer
+                // (`obj_layer_nr == 0`, the bed-contact layer), zero raft
+                // layers, and the canonical circle-branch condition: the brim
+                // block lives in the `else` of
+                // `if (node.type == ePolygon || (node.distance_to_top < 0 &&
+                // !node.is_sharp_tail))`. Virtual-gap nodes never reach this
+                // loop (`is_virtual_gap` continues above), but this port draws
+                // `ePolygon` nodes through the same circle path (canonical's
+                // overhang draw branch is not ported — `PlannedSupportNode::overhang`
+                // is write-only), so the `ePolygon` exclusion must be explicit
+                // here or a Hybrid polygon node on layer 0 would be brimmed
+                // where canonical draws no circle at all. Widths are taken
+                // from the node before the ellipse is built: `radius` and
+                // `dist_mm_to_top` are both millimetres, so no unit conversion
+                // is involved.
+                let ellipse = if node.obj_layer_nr == 0
+                    && self.support_raft_layers == 0
+                    && node.type_ != TreeNodeType::Polygon
+                {
+                    apply_brim(
+                        ellipse,
+                        self.first_layer_brim_mm(node.radius, node.dist_mm_to_top),
+                    )
+                } else {
+                    ellipse
                 };
                 layer_needs_extra_wall |= node.need_extra_wall;
                 match node_roles[i] {
@@ -9009,6 +9122,8 @@ mod tests {
             independent_support_layer_height: true,
             support_object_xy_distance: DEFAULT_SUPPORT_OBJECT_XY_DISTANCE_MM,
             max_bridge_length_mm: DEFAULT_MAX_BRIDGE_LENGTH_MM,
+            tree_support_auto_brim: true,
+            tree_support_brim_width_mm: 3.0,
             belt_floor: None,
             organic_config: organic::settings::OrganicConfig::default(),
         }
@@ -9646,13 +9761,21 @@ mod tests {
     fn plan_organic_tree_refuses_empty_layer_plan() {
         use std::collections::HashMap;
 
-        // Both required keys at manifest defaults, matching
+        // All four required keys at manifest defaults, matching
         // `support_line_width_explicit_and_auto_forms`'s fail-closed seeds.
         let mut fields = HashMap::new();
         fields.insert("nozzle_diameter".to_string(), ConfigValue::Float(0.4));
         fields.insert(
             "independent_support_layer_height".to_string(),
             ConfigValue::Bool(true),
+        );
+        fields.insert(
+            "tree_support_auto_brim".to_string(),
+            ConfigValue::Bool(true),
+        );
+        fields.insert(
+            "tree_support_brim_width".to_string(),
+            ConfigValue::Float(3.0),
         );
         let planner = <SupportPlanner as PrepassModule>::from_config(&ConfigView::from_map(fields))
             .expect("planner from_config must succeed");
@@ -10232,13 +10355,19 @@ mod tests {
     fn support_line_width_explicit_and_auto_forms() {
         use std::collections::HashMap;
         let from_fields = |mut fields: HashMap<String, ConfigValue>| -> SupportPlanner {
-            // Fail-closed seeds: the two required reads, at manifest defaults.
+            // Fail-closed seeds: the required reads, at manifest defaults.
             fields
                 .entry("nozzle_diameter".to_string())
                 .or_insert(ConfigValue::Float(0.4));
             fields
                 .entry("independent_support_layer_height".to_string())
                 .or_insert(ConfigValue::Bool(true));
+            fields
+                .entry("tree_support_auto_brim".to_string())
+                .or_insert(ConfigValue::Bool(true));
+            fields
+                .entry("tree_support_brim_width".to_string())
+                .or_insert(ConfigValue::Float(3.0));
             <SupportPlanner as PrepassModule>::from_config(&ConfigView::from_map(fields))
                 .expect("planner from_config must succeed")
         };

@@ -382,6 +382,7 @@ is the authoritative catalog of their defaults and ranges.
 | `support_style` | enum | `"default"` | — (values: default|grid|snug|organic|tree_slim|tree_strong|tree_hybrid) | — | `tree-support-planner` |
 | `support_top_z_distance` | float | `0.2` | [0.0, 5.0] | — | `tree-support-planner` |
 | `tree_support_angle_slow` | float | `25.0` | [10.0, 85.0] | — | `tree-support-planner` |
+| `tree_support_auto_brim` | bool | `true` | — | — | `tree-support-planner` |
 | `tree_support_branch_angle` | float | `45.0` | [0.0, 75.0] | — | `tree-support-planner` |
 | `tree_support_branch_angle_organic` | float | `40.0` | [0.0, 60.0] | — | `tree-support-planner` |
 | `tree_support_branch_diameter` | float | `5.0` | [0.5, 20.0] | — | `tree-support-planner` |
@@ -389,6 +390,7 @@ is the authoritative catalog of their defaults and ranges.
 | `tree_support_branch_diameter_organic` | float | `2.0` | [1.0, 10.0] | — | `tree-support-planner` |
 | `tree_support_branch_distance` | float | `1.0` | [0.1, 10.0] | — | `tree-support-planner` |
 | `tree_support_branch_distance_organic` | float | `1.0` | [1.0, 10.0] | — | `tree-support-planner` |
+| `tree_support_brim_width` | float | `3.0` | >= 0.0 | — | `tree-support-planner` |
 | `tree_support_tip_diameter` | float | `0.8` | [0.1, 100.0] | — | `tree-support-planner` |
 | `tree_support_top_rate` | percent | `"30%"` | [5.0, 100.0] | — | `tree-support-planner` |
 | `tree_support_wall_count` | int | `1` | [0.0, 10.0] | — | `tree-support-planner` |

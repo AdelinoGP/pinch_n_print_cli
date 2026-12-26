@@ -323,6 +323,26 @@ min     = 0.0
 display = "Bottom Z Distance"
 group   = "Support"
 
+# Canonical `tree_support_auto_brim` (`PrintConfig.cpp`: coBool, default 1,
+# label "Auto brim width"). Consumed by `SupportPlanner::first_layer_brim_mm`
+# for the classic engine's first-layer bed-contact brim
+# (`TreeSupport::draw_circles`); the organic engine never reads it.
+[config.schema.tree_support_auto_brim]
+type    = "bool"
+default = true
+display = "Auto Brim Width"
+group   = "Support"
+
+# Canonical `tree_support_brim_width` (`PrintConfig.cpp`: coFloat, default 3,
+# min 0, no max, label "Tree support brim width"). The literal first-layer
+# brim width used when `tree_support_auto_brim` is false.
+[config.schema.tree_support_brim_width]
+type    = "float"
+default = 3.0
+min     = 0.0
+display = "Tree Support Brim Width"
+group   = "Support"
+
 [config.schema.support_interface_spacing]
 type    = "float"
 default = 0.4

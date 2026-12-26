@@ -253,6 +253,15 @@ fn base_config(enabled: bool) -> HashMap<String, ConfigValue> {
         "independent_support_layer_height".to_string(),
         ConfigValue::Bool(true),
     );
+    // Packet-65 contract-required keys: brim keys at manifest defaults.
+    map.insert(
+        "tree_support_auto_brim".to_string(),
+        ConfigValue::Bool(true),
+    );
+    map.insert(
+        "tree_support_brim_width".to_string(),
+        ConfigValue::Float(3.0),
+    );
     map
 }
 

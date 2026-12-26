@@ -51,7 +51,9 @@ fn integrated_parity_support_planner_native_matches_wasm() {
     // Bound-view shape (packet 06 5c-prime): `nozzle_diameter` and
     // `independent_support_layer_height` are contract-required reads in
     // `SupportPlanner::from_config`; a bound view holds them at manifest
-    // defaults (tree-support-planner.toml `[config.schema]`).
+    // defaults (tree-support-planner.toml `[config.schema]`). Packet 65 added
+    // `tree_support_auto_brim` / `tree_support_brim_width` to that required
+    // set, at their manifest defaults.
     let config = Arc::new(ConfigView::from_map(std::collections::HashMap::from([
         (
             "enable_support".to_string(),
@@ -64,6 +66,14 @@ fn integrated_parity_support_planner_native_matches_wasm() {
         (
             "independent_support_layer_height".to_string(),
             slicer_ir::ConfigValue::Bool(true),
+        ),
+        (
+            "tree_support_auto_brim".to_string(),
+            slicer_ir::ConfigValue::Bool(true),
+        ),
+        (
+            "tree_support_brim_width".to_string(),
+            slicer_ir::ConfigValue::Float(3.0),
         ),
     ])));
     let stage = StageId::from("PrePass::SupportGeometry");
