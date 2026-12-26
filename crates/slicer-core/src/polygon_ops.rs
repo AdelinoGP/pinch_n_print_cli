@@ -728,6 +728,89 @@ pub fn offset_with_miter_limit(
     )
 }
 
+/// Offsets open polylines by `delta_mm` millimeters and returns the unioned
+/// offset band as [`ExPolygon`]s.
+///
+/// Mirrors canonical `offset(const Polylines &, float, JoinType, double,
+/// EndType)` (`ClipperUtils.cpp`): each polyline is decimated at
+/// `0.005 * |delta|` (Clipper1 `ShortestEdgeLength`), offset individually with
+/// the requested join type and `EndType::Butt` (canonical `etOpenButt`), and
+/// the resulting bands are unioned. Positive deltas expand both sides of the
+/// path, as canonical `raw_offset_polyline` does.
+pub fn offset_polylines(
+    polylines: &[Vec<Point2>],
+    delta_mm: f32,
+    join: OffsetJoinType,
+) -> Vec<ExPolygon> {
+    use clipper2_rust::core::FillRule;
+    use clipper2_rust::{
+        boolean_op_tree_64, ClipType, ClipperOffset, EndType, JoinType, PolyTree64,
+    };
+
+    let delta_units = (delta_mm as f64) * slicer_ir::UNITS_PER_MM;
+    if polylines.is_empty() || delta_units == 0.0 {
+        return Vec::new();
+    }
+    let shortest = shortest_edge_units(delta_units);
+    let shortest_sq = shortest * shortest;
+    let join_type = match join {
+        OffsetJoinType::Miter => JoinType::Miter,
+        OffsetJoinType::Round => JoinType::Round,
+        OffsetJoinType::Square => JoinType::Square,
+    };
+
+    let mut bands: Vec<Vec<Point64>> = Vec::new();
+    for polyline in polylines {
+        let Some(first) = polyline.first() else {
+            continue;
+        };
+        let mut contour: Vec<Point64> = Vec::with_capacity(polyline.len());
+        contour.push(Point64 {
+            x: first.x,
+            y: first.y,
+        });
+        let mut last = *first;
+        for point in &polyline[1..] {
+            let dx = (point.x - last.x) as f64;
+            let dy = (point.y - last.y) as f64;
+            let same = if shortest_sq > 0.0 {
+                dx * dx + dy * dy < shortest_sq
+            } else {
+                dx == 0.0 && dy == 0.0
+            };
+            if same {
+                continue;
+            }
+            contour.push(Point64 {
+                x: point.x,
+                y: point.y,
+            });
+            last = *point;
+        }
+        if contour.len() < 2 {
+            continue;
+        }
+        let mut clip_offset = ClipperOffset::new(0.0, 0.0, false, false);
+        clip_offset.add_path(&contour, join_type, EndType::Butt);
+        let mut offset_paths = Vec::new();
+        clip_offset.execute(delta_units, &mut offset_paths);
+        bands.extend(offset_paths);
+    }
+    if bands.is_empty() {
+        return Vec::new();
+    }
+    let mut tree = PolyTree64::new();
+    let no_clip: Vec<Vec<Point64>> = Vec::new();
+    boolean_op_tree_64(
+        ClipType::Union,
+        FillRule::NonZero,
+        &bands,
+        &no_clip,
+        &mut tree,
+    );
+    expolygons_from_tree_normalized(&tree)
+}
+
 /// OrcaSlicer `ClipperOffsetShortestEdgeFactor` (`ClipperUtils.hpp`): the
 /// pre-offset edge-decimation threshold as a fraction of `|delta|`.
 ///

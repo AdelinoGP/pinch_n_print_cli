@@ -28,6 +28,7 @@ fn config(angle: f64, line_width: f64) -> ConfigView {
         ("support_interface_spacing", ConfigValue::Float(0.4)),
         ("support_bottom_interface_spacing", ConfigValue::Float(0.4)),
         ("support_style", ConfigValue::String("default".to_string())),
+        ("support_interface_loop_pattern", ConfigValue::Bool(false)),
     ])
 }
 

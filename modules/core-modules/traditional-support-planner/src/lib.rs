@@ -907,6 +907,19 @@ impl SupportPlanner {
                 });
             }
             let z = layer_plan.layers[layer as usize].z;
+            let mut capabilities = vec![format!(
+                "traditional-base-pattern:{}",
+                self.support_base_pattern
+            )];
+            // Canonical `LoopInterfaceProcessor::generate` runs on
+            // `top_contact_layer` only: the highest support layer of the
+            // column, which is the top of the `TopInterface` roof band. The
+            // layer projection delivered to `Layer::Support` carries only one
+            // layer's entries, so the planner names that layer explicitly for
+            // the renderer.
+            if is_top_interface && layer == emit_top_layer {
+                capabilities.push("support-top-contact".to_string());
+            }
             let entry = SupportPlanEntry {
                 global_layer_index: layer as i32,
                 object_id: obj.object_id.clone(),
@@ -918,10 +931,7 @@ impl SupportPlanner {
                 anchor_z: mm_to_units(z),
                 roles,
                 skeleton: None,
-                capabilities: vec![format!(
-                    "traditional-base-pattern:{}",
-                    self.support_base_pattern
-                )],
+                capabilities,
                 provenance: vec!["traditional-support-planner".to_string()],
                 decline_reason: None,
                 variant_chain: candidate.variant_chain.clone(),

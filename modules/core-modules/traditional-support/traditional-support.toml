@@ -88,6 +88,15 @@ min     = -1.0
 display = "Support Bottom Interface Spacing"
 group   = "Support"
 
+[config.schema.support_interface_loop_pattern]
+# Canonical PrintConfig.cpp label "Loop pattern interface" (title-cased like
+# every sibling row); canonical tooltip:
+# "This covers the top contact layer of the supports with loops. It is disabled by default."
+type    = "bool"
+default = false
+display = "Loop Pattern Interface"
+group   = "Support"
+
 [config.schema.support_style]
 type    = "enum"
 values  = ["default", "grid", "snug", "organic", "tree_slim", "tree_strong", "tree_hybrid"]

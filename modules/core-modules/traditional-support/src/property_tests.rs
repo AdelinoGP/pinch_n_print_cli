@@ -610,6 +610,10 @@ fn module() -> TraditionalSupport {
         "support_style".to_string(),
         ConfigValue::String("default".to_string()),
     );
+    map.insert(
+        "support_interface_loop_pattern".to_string(),
+        ConfigValue::Bool(false),
+    );
     TraditionalSupport::from_config(&ConfigView::from_map(map)).expect("seeded traditional config")
 }
 

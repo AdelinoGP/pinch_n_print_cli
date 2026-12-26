@@ -1378,6 +1378,12 @@ The traditional family pairs `traditional-support-planner` (planner role,
 `support-family:traditional`) with `traditional-support` (generator role,
 `support-family:traditional`).
 
+Contact loops (`support_interface_loop_pattern`, canonical
+`LoopInterfaceProcessor::generate` in `Support/SupportCommon.cpp`) are renderer
+geometry owned by the `traditional-support` generator, not an interface holder,
+and they apply to the top contact only (`n_contact_loops = 1`, the top-interface
+role); neither tree engine runs them.
+
 The five fill-role claims (`claim:top-fill`, `claim:bottom-fill`, `claim:bridge-fill`, `claim:sparse-fill`, `claim:internal-solid-fill`) were added in packet 37 and the internal-solid packet. A single module may hold multiple fill-role claims (e.g. `rectilinear-infill` holds all five by default). Claim-conflict validation runs in DAG validation pass 2; per-region overrides may transfer a fill-role claim to a different module.
 
 ### Holder identifier matching

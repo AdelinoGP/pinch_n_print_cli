@@ -47,6 +47,7 @@ fn fixture(
         ("support_interface_spacing", ConfigValue::Float(0.4)),
         ("support_bottom_interface_spacing", ConfigValue::Float(0.4)),
         ("support_style", ConfigValue::String("default".to_string())),
+        ("support_interface_loop_pattern", ConfigValue::Bool(false)),
     ]);
     fixture_with_config(config, family, roles)
 }
@@ -193,6 +194,7 @@ fn interface_spacing_config_controls_scan_fill() {
         ("support_interface_spacing", ConfigValue::Float(0.8)),
         ("support_bottom_interface_spacing", ConfigValue::Float(0.8)),
         ("support_style", ConfigValue::String("default".to_string())),
+        ("support_interface_loop_pattern", ConfigValue::Bool(false)),
     ]);
     let (config, region, paint) =
         fixture_with_config(wide_config, "traditional", body_and_interface_roles());

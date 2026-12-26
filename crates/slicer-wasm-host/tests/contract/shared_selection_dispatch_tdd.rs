@@ -128,6 +128,10 @@ pub(crate) fn resolved(width: f64) -> ResolvedConfig {
     );
     extensions.insert("support_style".into(), ConfigValue::String("grid".into()));
     extensions.insert("support_interface_flow".into(), ConfigValue::Percent(100.0));
+    extensions.insert(
+        "support_interface_loop_pattern".into(),
+        ConfigValue::Bool(false),
+    );
     extensions.insert("infill_wall_overlap".into(), ConfigValue::Percent(15.0));
     extensions.insert(
         "top_bottom_infill_wall_overlap".into(),

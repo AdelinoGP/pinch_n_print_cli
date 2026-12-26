@@ -612,6 +612,10 @@ fn compile_support_module(
         "support_style".to_string(),
         slicer_ir::ConfigValue::String("default".into()),
     );
+    config_map.insert(
+        "support_interface_loop_pattern".to_string(),
+        slicer_ir::ConfigValue::Bool(false),
+    );
     config_map.insert("line_width".to_string(), slicer_ir::ConfigValue::Float(0.4));
     config_map.insert(
         "support_base_pattern".to_string(),
@@ -1278,6 +1282,10 @@ mod planner_consuming_tier {
         config_map.insert(
             "support_style".to_string(),
             ConfigValue::String("default".into()),
+        );
+        config_map.insert(
+            "support_interface_loop_pattern".to_string(),
+            ConfigValue::Bool(false),
         );
         config_map.insert(
             "support_base_pattern".to_string(),
