@@ -121,6 +121,58 @@ fn matching_module_without_selected_claim_is_a_distinct_validation_error() {
 }
 
 #[test]
+fn internal_solid_fill_holder_unmatched_module_is_a_validation_error() {
+    let report = validate_startup_dag_with_configured_holders(
+        &request(vec![
+            module(
+                "com.core.rectilinear-infill",
+                &["claim:internal-solid-fill"],
+            ),
+            module("com.core.monotonic-infill", &["claim:internal-solid-fill"]),
+        ]),
+        &[("claim:internal-solid-fill", "no-such-module")],
+    );
+
+    assert!(report.errors.iter().any(|diagnostic| {
+        diagnostic.pass == DagValidationPass::GlobalClaimConflicts
+            && matches!(
+                &diagnostic.detail,
+                SchedulerError::UnmatchedClaimHolder {
+                    claim,
+                    holder,
+                    ..
+                } if claim == "claim:internal-solid-fill" && holder == "no-such-module"
+            )
+    }));
+}
+
+#[test]
+fn internal_solid_fill_holder_without_declared_claim_is_a_validation_error() {
+    let report = validate_startup_dag_with_configured_holders(
+        &request(vec![
+            module(
+                "com.core.rectilinear-infill",
+                &["claim:internal-solid-fill"],
+            ),
+            module("com.core.lightning-infill", &["claim:sparse-fill"]),
+        ]),
+        &[("claim:internal-solid-fill", "lightning-infill")],
+    );
+
+    assert!(report.errors.iter().any(|diagnostic| {
+        diagnostic.pass == DagValidationPass::GlobalClaimConflicts
+            && matches!(
+                &diagnostic.detail,
+                SchedulerError::ClaimHolderDoesNotDeclareClaim {
+                    claim,
+                    holder,
+                    ..
+                } if claim == "claim:internal-solid-fill" && holder == "lightning-infill"
+            )
+    }));
+}
+
+#[test]
 fn full_and_short_holder_names_still_match_declared_claims() {
     let modules = vec![
         module("com.core.rectilinear-infill", &["claim:sparse-fill"]),

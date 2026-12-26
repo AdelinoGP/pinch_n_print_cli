@@ -92,12 +92,13 @@ fn make_test_region(is_top: bool, is_bottom: bool, is_bridge: bool) -> SliceRegi
         .bottom_solid_fill(if is_bottom { vec![s] } else { vec![] })
         .is_bridge(is_bridge)
         .build();
-    // Rectilinear manifest declares all four fill claims.
+    // Rectilinear manifest declares all five fill claims.
     region.set_held_claims(vec![
         "claim:top-fill".into(),
         "claim:bottom-fill".into(),
         "claim:bridge-fill".into(),
         "claim:sparse-fill".into(),
+        "claim:internal-solid-fill".into(),
     ]);
     region
 }
@@ -119,13 +120,14 @@ fn no_surface_fill_roles(paths: &[slicer_ir::ExtrusionPath3D]) -> bool {
     })
 }
 
-/// Add the four rectilinear held claims to a region built inline.
+/// Add the five rectilinear held claims to a region built inline.
 fn with_rectilinear_claims(mut region: SliceRegionView) -> SliceRegionView {
     region.set_held_claims(vec![
         "claim:top-fill".into(),
         "claim:bottom-fill".into(),
         "claim:bridge-fill".into(),
         "claim:sparse-fill".into(),
+        "claim:internal-solid-fill".into(),
     ]);
     region
 }

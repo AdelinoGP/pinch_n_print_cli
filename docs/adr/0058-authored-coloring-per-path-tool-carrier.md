@@ -79,3 +79,12 @@ guest and consumed by the host emitter and the infill linker.
 Worth recording as the bar this clears: `ExtrusionPath3D` has never gained a
 field since its introduction (2026-03-15, commit `84385a90`) — `tool_index` is
 the first — while `Point3WithWidth` grew from 5 to 8 fields over the same period.
+
+## Addendum — internal-solid holder grant
+
+The authored-coloring grant is claim-string generic over the held fill claims.
+A module that holds only `claim:internal-solid-fill` for a region is granted
+only when `fill_authored_coloring` lists `"claim:internal-solid-fill"`; listing
+`claim:top-fill` does not grant it. The `fill_authored_coloring` doc comment in
+`crates/slicer-ir/src/resolved_config.rs` and the `claim:authored-coloring` row
+in `docs/03_wit_and_manifest.md` state the same rule.

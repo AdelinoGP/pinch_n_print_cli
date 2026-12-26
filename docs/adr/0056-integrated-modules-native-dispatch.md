@@ -165,3 +165,15 @@ Thus `PostPass::LayerFinalization` remains a finalization entry while
 also derives its roster count from the integrated crate's Cargo `[features]`
 table, independently counting `dep:` entries and pinning the current 24 rows
 with a packet-62 bump comment.
+
+## Amendment — native mesh queries use `NativeMeshSource`
+
+Native `Layer::Infill` dispatch installs
+`NativeMeshSource { mesh: Arc<MeshIR> }` through
+`install_mesh_source_guard` for the duration of the module call, so the host
+mesh queries (`object_bounds`, `raycast_z_down`, `surface_normal_at`) answer
+from `MeshIR` identically on the native and WASM legs and the previous
+thread-local state is restored on every return and unwind. The Decision 4
+parity tests for `monotonic-infill` and `crosshatch-infill` carry an
+off-origin object `MeshIR` through both legs so the object-bbox anchor is
+checked identically on both.

@@ -622,6 +622,13 @@ fn core_modules_directory_is_discoverable_and_all_load() {
         loaded, scanned,
         "loaded modules must match the independent filesystem scan"
     );
+    // Pre-packet count was 24; this packet adds crosshatch-infill and
+    // monotonic-infill (+2).
+    assert_eq!(
+        report.modules.len(),
+        26,
+        "the core-module tree must report exactly two more modules than the pre-packet 24"
+    );
 
     // Verify no errors in diagnostics (warnings are ok)
     let errors: Vec<_> = report

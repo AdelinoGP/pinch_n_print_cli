@@ -27,11 +27,13 @@ use slicer_runtime::validation::{
 
 #[test]
 fn ac2_full_module_id_resolves_held_claims_per_role() {
+    // exhaustive: FillHolders is a watched test boundary literal with no Default-bearing fixture helper here.
     let holders = FillHolders {
         top: "com.core.rectilinear-infill",
         bottom: "com.core.rectilinear-infill",
         bridge: "com.core.rectilinear-infill",
         sparse: "com.core.gyroid-infill",
+        internal_solid: "com.core.rectilinear-infill",
     };
 
     let rectilinear_declared: Vec<String> = vec![
@@ -78,11 +80,13 @@ fn ac3_short_name_resolves_identically_to_full_id() {
     // Same scenario as AC-2 but with short-name config values. The
     // `module_id_matches_holder` helper strips the `com.core.` namespace
     // before comparison; outcome must be byte-identical to AC-2.
+    // exhaustive: FillHolders is a watched test boundary literal with no Default-bearing fixture helper here.
     let holders = FillHolders {
         top: "rectilinear-infill",
         bottom: "rectilinear-infill",
         bridge: "rectilinear-infill",
         sparse: "gyroid-infill",
+        internal_solid: "rectilinear-infill",
     };
 
     let rectilinear_declared: Vec<String> = vec![
@@ -152,11 +156,13 @@ fn module_id_matcher_accepts_full_and_short_names_for_com_core() {
 
 #[test]
 fn neg1_unknown_holder_yields_empty_held_claims_for_every_module() {
+    // exhaustive: FillHolders is a watched test boundary literal with no Default-bearing fixture helper here.
     let holders = FillHolders {
         top: "com.core.does-not-exist",
         bottom: "com.core.does-not-exist",
         bridge: "com.core.does-not-exist",
         sparse: "com.core.does-not-exist",
+        internal_solid: "com.core.does-not-exist",
     };
 
     let rectilinear_declared: Vec<String> = vec![
@@ -179,20 +185,65 @@ fn neg1_unknown_holder_yields_empty_held_claims_for_every_module() {
     );
 }
 
-// ── Conventions: FILL_CLAIM_IDS is the canonical four ────────────────────────
+// ── Conventions: FILL_CLAIM_IDS is the canonical five ────────────────────────
 
 #[test]
-fn fill_claim_ids_array_contains_exactly_the_four_packet_37_claims() {
+fn fill_claim_ids_array_contains_exactly_the_five_fill_role_claims() {
     let expected: Vec<&str> = vec![
         "claim:top-fill",
         "claim:bottom-fill",
         "claim:bridge-fill",
         "claim:sparse-fill",
+        "claim:internal-solid-fill",
     ];
     assert_eq!(
         FILL_CLAIM_IDS,
         &expected[..],
-        "FILL_CLAIM_IDS must contain exactly the four packet-37 fill-role claims"
+        "FILL_CLAIM_IDS must contain exactly the five fill-role claims"
+    );
+}
+
+#[test]
+fn ac2_internal_solid_claim_resolution_routes_to_its_own_holder() {
+    // exhaustive: FillHolders is a watched test boundary literal with no Default-bearing fixture helper here.
+    let holders = FillHolders {
+        top: "rectilinear-infill",
+        bottom: "rectilinear-infill",
+        bridge: "rectilinear-infill",
+        sparse: "rectilinear-infill",
+        internal_solid: "monotonic-infill",
+    };
+    let rectilinear_declared: Vec<String> = vec![
+        "claim:top-fill".into(),
+        "claim:bottom-fill".into(),
+        "claim:bridge-fill".into(),
+        "claim:sparse-fill".into(),
+        "claim:internal-solid-fill".into(),
+    ];
+    let monotonic_declared: Vec<String> = vec![
+        "claim:top-fill".into(),
+        "claim:bottom-fill".into(),
+        "claim:internal-solid-fill".into(),
+    ];
+
+    let rectilinear = resolve_held_claims(
+        "com.core.rectilinear-infill",
+        &rectilinear_declared,
+        &holders,
+    );
+    assert!(
+        !rectilinear
+            .iter()
+            .any(|claim| claim == "claim:internal-solid-fill"),
+        "rectilinear is no longer the internal-solid holder: {rectilinear:?}"
+    );
+    assert!(rectilinear.iter().any(|claim| claim == "claim:top-fill"));
+
+    let monotonic = resolve_held_claims("com.core.monotonic-infill", &monotonic_declared, &holders);
+    assert_eq!(
+        monotonic,
+        vec![String::from("claim:internal-solid-fill")],
+        "monotonic-infill holds exactly the internal-solid claim here"
     );
 }
 

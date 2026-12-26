@@ -13,7 +13,9 @@
 
 use std::sync::Arc;
 
+use crosshatch_infill::CrossHatchInfill;
 use gyroid_infill::GyroidInfill;
+use monotonic_infill::MonotonicInfill;
 use rectilinear_infill::RectilinearInfill;
 use slicer_ir::{
     ConfigValue, ConfigView, ExPolygon, LayerStageCommit, Point2, Polygon, SliceIR, SlicedRegion,
@@ -82,6 +84,13 @@ fn config() -> Arc<ConfigView> {
                 ConfigValue::Bool(false),
             ),
             ("enable_extra_bridge_layer".into(), ConfigValue::Bool(false)),
+            ("top_surface_line_width".into(), ConfigValue::Float(0.0)),
+            (
+                "internal_solid_infill_line_width".into(),
+                ConfigValue::Float(0.0),
+            ),
+            ("sparse_infill_line_width".into(), ConfigValue::Float(0.0)),
+            ("solid_infill_direction".into(), ConfigValue::Float(0.0)),
         ]
         .into_iter()
         .collect(),
@@ -106,46 +115,144 @@ fn slice_with_sparse_region() -> SliceIR {
     }
 }
 
-/// Run the native `Layer::Infill` dispatch for `module_id` with the given
-/// declared claims, returning the total sparse-path count emitted.
-fn native_sparse_count(module_id: &str, claims: Vec<String>) -> usize {
+fn cube_mesh() -> Arc<slicer_ir::MeshIR> {
+    use slicer_ir::{IndexedTriangleSet, ObjectMesh, Point3, Transform3d};
+    let vertices = vec![
+        Point3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        Point3 {
+            x: 10.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        Point3 {
+            x: 10.0,
+            y: 10.0,
+            z: 0.0,
+        },
+        Point3 {
+            x: 0.0,
+            y: 10.0,
+            z: 0.0,
+        },
+        Point3 {
+            x: 0.0,
+            y: 0.0,
+            z: 5.0,
+        },
+        Point3 {
+            x: 10.0,
+            y: 0.0,
+            z: 5.0,
+        },
+        Point3 {
+            x: 10.0,
+            y: 10.0,
+            z: 5.0,
+        },
+        Point3 {
+            x: 0.0,
+            y: 10.0,
+            z: 5.0,
+        },
+    ];
+    let indices = vec![
+        0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6,
+        3, 0, 4, 3, 4, 7,
+    ];
+    let mut matrix = Transform3d::IDENTITY.matrix;
+    matrix[12] = 40.0;
+    matrix[13] = 60.0;
+    Arc::new(slicer_ir::MeshIR {
+        objects: vec![ObjectMesh {
+            id: "obj".to_string(),
+            mesh: IndexedTriangleSet { vertices, indices },
+            transform: Transform3d { matrix },
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+}
+
+fn slice_with_all_fill_buckets() -> SliceIR {
+    let sq = square();
+    SliceIR {
+        schema_version: slicer_ir::CURRENT_SLICE_IR_SCHEMA_VERSION,
+        global_layer_index: 0,
+        z: 0.2,
+        regions: vec![SlicedRegion {
+            object_id: "obj".into(),
+            region_id: 0,
+            polygons: vec![sq.clone()],
+            infill_areas: vec![sq.clone()],
+            sparse_infill_area: vec![sq.clone()],
+            top_shell_index: Some(1),
+            top_solid_fill: vec![sq.clone()],
+            bottom_shell_index: Some(0),
+            bottom_solid_fill: vec![sq.clone()],
+            internal_solid_fill: vec![sq.clone()],
+            bridge_areas: vec![sq.clone()],
+            is_bridge: true,
+            bridge_orientation_deg: 0.0,
+            effective_layer_height: 0.2,
+            ..Default::default()
+        }],
+    }
+}
+
+#[derive(Debug)]
+struct DispatchOutcome {
+    sparse: usize,
+    solid: usize,
+    bridge: usize,
+    internal_bridge: usize,
+    roles: Vec<slicer_ir::ExtrusionRole>,
+    infill: Option<slicer_ir::InfillIR>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_infill(
+    module_id: &str,
+    claims: Vec<String>,
+    resolved: slicer_ir::ResolvedConfig,
+    mesh: Arc<slicer_ir::MeshIR>,
+    slice: SliceIR,
+    cfg: Arc<ConfigView>,
+    z: f32,
+) -> Result<DispatchOutcome, slicer_ir::LayerStageError> {
     let engine = wasm_cache::shared_engine();
     let dispatcher = WasmRuntimeDispatcher::new(Arc::clone(&engine));
-    let mut blackboard = Blackboard::new(Arc::new(slicer_ir::MeshIR::default()), 1);
+    let mut blackboard = Blackboard::new(mesh, 1);
     let mut arena = LayerArena::new();
-    arena
-        .set_slice(slice_with_sparse_region())
-        .expect("set slice");
-
-    let cfg = config();
-    let slice = arena.slice().expect("staged slice");
+    arena.set_slice(slice).expect("set slice");
+    let slice_ref = arena.slice().expect("staged slice");
     let mut map = slicer_ir::RegionMapIR::default();
-    let config = map.intern_config(slicer_ir::ResolvedConfig {
-        sparse_fill_holder: "rectilinear-infill".into(),
-        extensions: cfg
-            .iter_entries()
-            .map(|(k, v)| (k.to_owned(), v.clone()))
-            .collect(),
-        ..Default::default()
-    });
-    let region = &slice.regions[0];
+    let region = &slice_ref.regions[0];
+    let mut resolved = resolved;
+    for (key, value) in cfg.iter_entries() {
+        resolved.extensions.insert(key.to_owned(), value.clone());
+    }
+    let config_id = map.intern_config(resolved);
     map.entries.insert(
         slicer_ir::RegionKey {
-            global_layer_index: slice.global_layer_index,
+            global_layer_index: slice_ref.global_layer_index,
             object_id: region.object_id.clone(),
             region_id: region.region_id,
             variant_chain: region.variant_chain.clone(),
         },
         slicer_ir::RegionPlan {
-            config,
+            config: config_id,
             ..Default::default()
         },
     );
     blackboard
         .commit_region_map(Arc::new(map))
-        .expect("commit exact sparse holder config");
+        .expect("commit holder config");
     blackboard
-        .commit_slice_ir(Arc::new(vec![slice.clone()]))
+        .commit_slice_ir(Arc::new(vec![slice_ref.clone()]))
         .expect("commit selection slice");
     let module = CompiledModuleBuilder::new(module_id)
         .claims(claims)
@@ -161,12 +268,13 @@ fn native_sparse_count(module_id: &str, claims: Vec<String>) -> usize {
     .with_native_entry(match module_id {
         "com.core.gyroid-infill" => GyroidInfill::__slicer_native_entry(),
         "com.core.rectilinear-infill" => RectilinearInfill::__slicer_native_entry(),
+        "com.core.crosshatch-infill" => CrossHatchInfill::__slicer_native_entry(),
+        "com.core.monotonic-infill" => MonotonicInfill::__slicer_native_entry(),
         other => panic!("unhandled module {other}"),
     });
-
     let layer = slicer_ir::GlobalLayer {
         index: 0,
-        z: 0.2,
+        z,
         ..Default::default()
     };
     let stage: StageId = "Layer::Infill".into();
@@ -177,15 +285,71 @@ fn native_sparse_count(module_id: &str, claims: Vec<String>) -> usize {
         .selection_for(layer.index, module.module_id())
         .expect("fixture selection");
     let input = crate::common::layer_input(&blackboard, &arena, selection);
-    let result = LayerStageRunner::run_stage(&dispatcher, &stage, &layer, &live, input)
-        .expect("native dispatch");
-    match result {
-        None => 0,
-        Some(LayerStageCommit::Infill(infill)) => {
-            infill.regions.iter().map(|r| r.sparse_infill.len()).sum()
+    let result = LayerStageRunner::run_stage(&dispatcher, &stage, &layer, &live, input)?;
+    let infill = match result {
+        None => {
+            return Ok(DispatchOutcome {
+                sparse: 0,
+                solid: 0,
+                bridge: 0,
+                internal_bridge: 0,
+                roles: Vec::new(),
+                infill: None,
+            })
         }
+        Some(LayerStageCommit::Infill(infill)) => infill,
         Some(other) => panic!("unexpected commit {other:?}"),
+    };
+    let mut outcome = DispatchOutcome {
+        sparse: 0,
+        solid: 0,
+        bridge: 0,
+        internal_bridge: 0,
+        roles: Vec::new(),
+        infill: Some(infill),
+    };
+    if let Some(ir) = &outcome.infill {
+        for region in &ir.regions {
+            outcome.sparse += region.sparse_infill.len();
+            outcome.solid += region.solid_infill.len();
+            outcome.internal_bridge += region.internal_bridge_infill.len();
+            for path in region
+                .sparse_infill
+                .iter()
+                .chain(region.solid_infill.iter())
+                .chain(region.internal_bridge_infill.iter())
+            {
+                outcome.roles.push(path.role.clone());
+                if path.role == slicer_ir::ExtrusionRole::BridgeInfill {
+                    outcome.bridge += 1;
+                }
+            }
+        }
     }
+    Ok(outcome)
+}
+
+fn default_resolved(sparse: &str) -> slicer_ir::ResolvedConfig {
+    slicer_ir::ResolvedConfig {
+        sparse_fill_holder: sparse.into(),
+        ..Default::default()
+    }
+}
+
+/// Run the native `Layer::Infill` dispatch for `module_id` with the given
+/// declared claims, returning the total sparse-path count emitted.
+fn native_sparse_count(module_id: &str, claims: Vec<String>) -> usize {
+    let outcome = dispatch_infill(
+        module_id,
+        claims,
+        default_resolved("rectilinear-infill"),
+        Arc::new(slicer_ir::MeshIR::default()),
+        slice_with_sparse_region(),
+        config(),
+        0.2,
+    )
+    .expect("native dispatch");
+    outcome.sparse
 }
 
 /// Negative: gyroid declares `claim:sparse-fill` but the default region's
@@ -216,4 +380,238 @@ fn native_rectilinear_holds_sparse_by_default() {
         count > 0,
         "rectilinear is the default sparse_fill_holder; expected ≥1 sparse path, got {count}"
     );
+}
+
+// ── AC-N2: claim scope ────────────────────────────────────────────────────
+
+#[test]
+fn ac_n2_crosshatch_emits_no_solid_or_bridge_paths() {
+    let outcome = dispatch_infill(
+        "com.core.crosshatch-infill",
+        vec!["claim:sparse-fill".to_string()],
+        default_resolved("crosshatch-infill"),
+        cube_mesh(),
+        slice_with_all_fill_buckets(),
+        config(),
+        0.2,
+    )
+    .expect("crosshatch dispatch");
+    assert!(
+        outcome.sparse > 0,
+        "population guard: crosshatch emits sparse paths"
+    );
+    assert_eq!(outcome.solid, 0, "crosshatch emits no solid paths");
+    assert_eq!(outcome.bridge, 0, "crosshatch emits no bridge paths");
+    assert_eq!(
+        outcome.internal_bridge, 0,
+        "crosshatch emits no internal bridge paths"
+    );
+    assert!(
+        outcome
+            .roles
+            .iter()
+            .all(|role| *role == slicer_ir::ExtrusionRole::SparseInfill),
+        "crosshatch may emit only SparseInfill, got {:?}",
+        outcome.roles
+    );
+}
+
+#[test]
+fn ac_n2_monotonic_emits_no_sparse_or_bridge_and_rectilinear_keeps_them() {
+    let mut resolved = slicer_ir::ResolvedConfig {
+        sparse_fill_holder: "rectilinear-infill".into(),
+        bridge_fill_holder: "rectilinear-infill".into(),
+        top_fill_holder: "monotonic-infill".into(),
+        bottom_fill_holder: "monotonic-infill".into(),
+        ..Default::default()
+    };
+    resolved.extensions.insert(
+        "internal_solid_fill_holder".to_string(),
+        ConfigValue::String("monotonic-infill".to_string()),
+    );
+    let monotonic_claims = vec![
+        "claim:top-fill".to_string(),
+        "claim:bottom-fill".to_string(),
+        "claim:internal-solid-fill".to_string(),
+    ];
+    let monotonic = dispatch_infill(
+        "com.core.monotonic-infill",
+        monotonic_claims,
+        resolved.clone(),
+        cube_mesh(),
+        slice_with_all_fill_buckets(),
+        config(),
+        0.2,
+    )
+    .expect("monotonic dispatch");
+    assert!(
+        monotonic.solid > 0,
+        "population guard: monotonic-emitted solid paths exist"
+    );
+    assert_eq!(monotonic.sparse, 0, "monotonic emits no SparseInfill");
+    assert_eq!(monotonic.bridge, 0, "monotonic emits no BridgeInfill");
+    assert_eq!(
+        monotonic.internal_bridge, 0,
+        "monotonic emits no InternalBridgeInfill"
+    );
+    assert!(
+        monotonic.roles.iter().all(|role| matches!(
+            role,
+            slicer_ir::ExtrusionRole::TopSolidInfill
+                | slicer_ir::ExtrusionRole::BottomSolidInfill
+                | slicer_ir::ExtrusionRole::InternalSolidInfill
+        )),
+        "monotonic may emit only the three solid roles, got {:?}",
+        monotonic.roles
+    );
+
+    let rectilinear_claims = vec![
+        "claim:top-fill".to_string(),
+        "claim:bottom-fill".to_string(),
+        "claim:bridge-fill".to_string(),
+        "claim:sparse-fill".to_string(),
+        "claim:internal-solid-fill".to_string(),
+    ];
+    let rectilinear = dispatch_infill(
+        "com.core.rectilinear-infill",
+        rectilinear_claims,
+        resolved,
+        cube_mesh(),
+        slice_with_all_fill_buckets(),
+        config(),
+        0.2,
+    )
+    .expect("rectilinear dispatch");
+    assert!(
+        rectilinear.sparse > 0,
+        "rectilinear must still hold sparse and emit SparseInfill"
+    );
+    assert!(
+        rectilinear.bridge > 0,
+        "rectilinear must still hold bridge and emit BridgeInfill"
+    );
+    assert!(
+        !rectilinear.roles.iter().any(|role| matches!(
+            role,
+            slicer_ir::ExtrusionRole::TopSolidInfill
+                | slicer_ir::ExtrusionRole::BottomSolidInfill
+                | slicer_ir::ExtrusionRole::InternalSolidInfill
+        )),
+        "rectilinear holds none of the solid claims in this config, got {:?}",
+        rectilinear.roles
+    );
+}
+
+// ── AC-10: native MeshIR object_bounds ────────────────────────────────────
+
+#[test]
+fn ac10_crosshatch_native_dispatch_anchors_to_object_centre_and_restores_guard() {
+    let cfg = Arc::new(ConfigView::from_map(
+        [
+            ("sparse_infill_density".into(), ConfigValue::Float(20.0)),
+            ("infill_direction".into(), ConfigValue::Float(0.0)),
+            ("line_width".into(), ConfigValue::Float(0.45)),
+            ("nozzle_diameter".into(), ConfigValue::Float(0.4)),
+            ("initial_layer_line_width".into(), ConfigValue::Float(0.0)),
+            ("sparse_infill_line_width".into(), ConfigValue::Float(0.0)),
+        ]
+        .into_iter()
+        .collect(),
+    ));
+    let region_square = ExPolygon {
+        contour: Polygon {
+            points: vec![
+                Point2::from_mm(43.0, 63.0),
+                Point2::from_mm(47.0, 63.0),
+                Point2::from_mm(47.0, 67.0),
+                Point2::from_mm(43.0, 67.0),
+            ],
+        },
+        holes: Vec::new(),
+    };
+    // Repeat layer for density 20 at print_z = repeat = ls * repeat_ratio.
+    let s_flow_mm = 0.45_f32 - 0.2_f32 * (1.0 - std::f32::consts::PI / 4.0);
+    let spacing_nm = f64::from(s_flow_mm) * 1_000_000.0;
+    let ls_nm = (((spacing_nm / 0.2) as i64) as f64 * 1.08) as i64;
+    let repeat_nm = ls_nm as f64 * (1.0 - (-5.0_f64 * 0.2).exp());
+    let print_z = (repeat_nm / 1_000_000.0) as f32;
+    let slice = SliceIR {
+        schema_version: slicer_ir::CURRENT_SLICE_IR_SCHEMA_VERSION,
+        global_layer_index: 0,
+        z: print_z,
+        regions: vec![SlicedRegion {
+            object_id: "obj".into(),
+            region_id: 0,
+            polygons: vec![region_square.clone()],
+            infill_areas: vec![region_square.clone()],
+            sparse_infill_area: vec![region_square],
+            effective_layer_height: 0.2,
+            ..Default::default()
+        }],
+    };
+
+    let outcome = dispatch_infill(
+        "com.core.crosshatch-infill",
+        vec!["claim:sparse-fill".to_string()],
+        default_resolved("crosshatch-infill"),
+        cube_mesh(),
+        slice,
+        cfg,
+        print_z,
+    )
+    .expect("crosshatch native dispatch over MeshIR");
+    assert!(
+        outcome.sparse > 0,
+        "population guard: crosshatch emits sparse paths"
+    );
+    let ls_port = ls_nm as f64 / 100.0;
+    let center_y = 65.0_f64 * 10_000.0;
+    let infill = outcome.infill.expect("infill commit");
+    let mut checked_rows = 0usize;
+    for region in &infill.regions {
+        for path in &region.sparse_infill {
+            assert!(path.points.len() >= 2);
+            let y0 = (path.points[0].y as f64) * 10_000.0;
+            let y1 = (path.points[1].y as f64) * 10_000.0;
+            assert!((y0 - y1).abs() < 2.0, "repeat rows are horizontal");
+            let rel = (y0 - center_y).rem_euclid(ls_port);
+            let dist = rel.min(ls_port - rel);
+            assert!(
+                dist <= 2.0,
+                "repeat line y={} is not congruent (mod ls={}) to the object-centre anchor (45,65): offset {rel}",
+                path.points[0].y,
+                ls_port
+            );
+            checked_rows += 1;
+        }
+    }
+    assert!(checked_rows > 0, "population guard: repeat rows checked");
+    let after = slicer_sdk::host::object_bounds("obj");
+    assert!(
+        after.is_err(),
+        "object_bounds must be Err(HostUnavailable) after dispatch returns"
+    );
+}
+
+#[test]
+fn ac10_missing_object_fails_with_fatal_object_bounds_error() {
+    let err = dispatch_infill(
+        "com.core.crosshatch-infill",
+        vec!["claim:sparse-fill".to_string()],
+        default_resolved("crosshatch-infill"),
+        Arc::new(slicer_ir::MeshIR::default()),
+        slice_with_all_fill_buckets(),
+        config(),
+        0.2,
+    )
+    .expect_err("a MeshIR lacking the object must fail dispatch");
+    match err {
+        slicer_ir::LayerStageError::FatalModule { message, .. } => {
+            assert!(
+                message.contains("object_bounds"),
+                "fatal module error must name object_bounds, got: {message}"
+            );
+        }
+        other => panic!("expected FatalModule, got {other:?}"),
+    }
 }

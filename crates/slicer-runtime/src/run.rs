@@ -184,6 +184,10 @@ fn configured_fill_holders<'a>(
         ("claim:bottom-fill", default.bottom_fill_holder.as_str()),
         ("claim:bridge-fill", default.bridge_fill_holder.as_str()),
         ("claim:sparse-fill", default.sparse_fill_holder.as_str()),
+        (
+            "claim:internal-solid-fill",
+            default.internal_solid_fill_holder(),
+        ),
     ];
     for config in targets.values() {
         for (claim, holder) in [
@@ -191,6 +195,10 @@ fn configured_fill_holders<'a>(
             ("claim:bottom-fill", config.bottom_fill_holder.as_str()),
             ("claim:bridge-fill", config.bridge_fill_holder.as_str()),
             ("claim:sparse-fill", config.sparse_fill_holder.as_str()),
+            (
+                "claim:internal-solid-fill",
+                config.internal_solid_fill_holder(),
+            ),
         ] {
             if !holder.is_empty()
                 && !holders.iter().any(|(known_claim, known_holder)| {
@@ -4729,19 +4737,34 @@ mod tests {
     fn configured_fill_holders_include_scoped_overrides() {
         let default = ResolvedConfig::default();
         let mut targets = BTreeMap::new();
-        targets.insert(
-            "object:obj-a".to_string(),
-            ResolvedConfig {
-                top_fill_holder: "com.example.missing".to_string(),
-                ..ResolvedConfig::default()
-            },
+        let mut object_scoped = ResolvedConfig {
+            top_fill_holder: "com.example.missing".to_string(),
+            ..ResolvedConfig::default()
+        };
+        object_scoped.extensions.insert(
+            "internal_solid_fill_holder".to_string(),
+            ConfigValue::String("com.example.missing-internal-solid".to_string()),
         );
+        targets.insert("object:obj-a".to_string(), object_scoped);
         let pairs = super::configured_fill_holders(&default, &targets);
         assert!(
             pairs.iter().any(|(claim, holder)| {
                 *claim == "claim:top-fill" && *holder == "com.example.missing"
             }),
             "an object-scoped holder override must be validated: {pairs:?}"
+        );
+        assert!(
+            pairs.iter().any(|(claim, holder)| {
+                *claim == "claim:internal-solid-fill"
+                    && *holder == "com.example.missing-internal-solid"
+            }),
+            "an object-scoped internal-solid holder override must be validated: {pairs:?}"
+        );
+        assert!(
+            pairs.iter().any(|(claim, holder)| {
+                *claim == "claim:internal-solid-fill" && *holder == "rectilinear-infill"
+            }),
+            "the default internal-solid holder must be validated: {pairs:?}"
         );
         assert_eq!(
             pairs

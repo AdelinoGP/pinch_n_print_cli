@@ -72,3 +72,19 @@ Draft packets 10, 12, 14 and 16 needed one rule.
   an unshipped value would abort the slice.
 - **Packet 53 as a grandfathered exception.** This was the least work, but
   it was rejected because it leaves two selection models.
+
+## Addendum — internal solid is a distinct axis
+
+`internal_solid_infill_pattern` is its own pattern axis, independent of the
+top and bottom surface patterns (canonical `group_fills` in `Fill/Fill.cpp`
+selects every `stInternalSolid` surface from it). The port therefore adds a
+fifth fill-role claim, `claim:internal-solid-fill`, selected by the extension
+holder key `internal_solid_fill_holder` (a `HOST_RUNTIME_KEYS` row, default
+`"rectilinear-infill"`, read through
+`ResolvedConfig::internal_solid_fill_holder()` so the `RegionMapIR` Postcard
+layout is untouched). Folding internal solid into the top/bottom holders was
+coarser than canonical rather than better under Map Authoring Rule 4, and no
+configuration could express canonical's three independent solid axes. Deep top
+shells and the converted-island bucket now follow
+`internal_solid_fill_holder`; exposed surfaces keep `top_fill_holder` /
+`bottom_fill_holder`.

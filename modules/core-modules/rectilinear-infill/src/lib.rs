@@ -334,11 +334,12 @@ impl LayerModule for RectilinearInfill {
             }
 
             // Top solid fill. Depth-0 (exposed) is the Top surface; deeper shell
-            // layers (index ≥ 1) are Internal solid infill. Gating stays on the
-            // top-fill claim. See handoff G4 / OrcaSlicer stTop vs stInternalSolid.
+            // layers (index ≥ 1) are Internal solid infill, gated on the role
+            // actually emitted (the top claim vs the internal-solid claim).
             let top = region.top_solid_fill();
-            if !top.is_empty() && region.should_emit(ExtrusionRole::TopSolidInfill) {
-                let role = solid_fill_role(region.top_shell_index(), ExtrusionRole::TopSolidInfill);
+            let top_role = solid_fill_role(region.top_shell_index(), ExtrusionRole::TopSolidInfill);
+            if !top.is_empty() && region.should_emit(top_role.clone()) {
+                let role = top_role;
                 let solid_line_width = resolve_role_width(
                     role.clone(),
                     layer_index == 0,
@@ -367,13 +368,14 @@ impl LayerModule for RectilinearInfill {
             }
 
             // Bottom solid fill. Depth-0 (exposed) is the Bottom surface; deeper
-            // shell layers are Internal solid infill.
+            // shell layers are Internal solid infill, gated on the role emitted.
             let bottom = region.bottom_solid_fill();
-            if !bottom.is_empty() && region.should_emit(ExtrusionRole::BottomSolidInfill) {
-                let role = solid_fill_role(
-                    region.bottom_shell_index(),
-                    ExtrusionRole::BottomSolidInfill,
-                );
+            let bottom_role = solid_fill_role(
+                region.bottom_shell_index(),
+                ExtrusionRole::BottomSolidInfill,
+            );
+            if !bottom.is_empty() && region.should_emit(bottom_role.clone()) {
+                let role = bottom_role;
                 let solid_line_width = resolve_role_width(
                     role.clone(),
                     layer_index == 0,
@@ -407,12 +409,10 @@ impl LayerModule for RectilinearInfill {
             // so what survives is the converted sparse islands
             // (`minimum_sparse_infill_area`). Emitted as
             // `ExtrusionRole::InternalSolidInfill` — canonical's per-surface
-            // role, at the internal-solid width/speed — and gated on the
-            // top-fill claim, which owns solid fill for this region
-            // (`should_emit` maps `InternalSolidInfill` to "always allowed",
-            // so the gate must name the owning claim explicitly).
+            // role, at the internal-solid width/speed — gated on the
+            // internal-solid claim it emits.
             let internal = region.internal_solid_fill();
-            if !internal.is_empty() && region.should_emit(ExtrusionRole::TopSolidInfill) {
+            if !internal.is_empty() && region.should_emit(ExtrusionRole::InternalSolidInfill) {
                 let role = ExtrusionRole::InternalSolidInfill;
                 let solid_line_width = resolve_role_width(
                     role.clone(),

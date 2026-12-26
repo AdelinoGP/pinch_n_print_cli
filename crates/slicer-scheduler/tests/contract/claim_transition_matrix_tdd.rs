@@ -105,14 +105,9 @@ fn request_with_per_layer_transition(
             scope: region_scope_at(10),
         },
     ];
-    for fill in [
-        "claim:top-fill",
-        "claim:bottom-fill",
-        "claim:bridge-fill",
-        "claim:sparse-fill",
-    ] {
+    for fill in slicer_scheduler::FILL_CLAIM_IDS {
         claim_holders.push(ClaimHolder {
-            claim: fill.to_string(),
+            claim: (*fill).to_string(),
             module_id: module_a.id().to_string(),
             scope: ConflictScope::Global,
         });
@@ -259,49 +254,37 @@ fn stable_holder_across_layers_is_valid_for_non_transitionable_claim() {
         "Layer::Perimeters",
         "perimeter-generator",
     );
+    // Packet 37 fill-role coverage: every fill-role claim must have a holder
+    // for `validate_claim_conflicts(global_only=true)`. The test's purpose is
+    // non-transitionable-claim cross-layer stability for
+    // perimeter-generator; satisfying these is sufficient for global startup
+    // validation.
+    let mut claim_holders = vec![
+        ClaimHolder {
+            claim: String::from("perimeter-generator"),
+            module_id: alpha.id().to_string(),
+            scope: region_scope_at(0),
+        },
+        ClaimHolder {
+            claim: String::from("perimeter-generator"),
+            module_id: alpha.id().to_string(),
+            scope: region_scope_at(10),
+        },
+    ];
+    for fill in slicer_scheduler::FILL_CLAIM_IDS {
+        claim_holders.push(ClaimHolder {
+            claim: (*fill).to_string(),
+            module_id: alpha.id().to_string(),
+            scope: ConflictScope::Global,
+        });
+    }
     // exhaustive: this contract specifies the complete cross-layer request payload.
     let request = DagValidationRequest {
         modules: vec![alpha.clone()],
         stage_dags: vec![stage_dag_for("Layer::Perimeters", &[alpha.clone()])],
         host_ir_schema_version: semver(1, 0, 0),
         host_version: semver(0, 1, 0),
-        claim_holders: vec![
-            ClaimHolder {
-                claim: String::from("perimeter-generator"),
-                module_id: alpha.id().to_string(),
-                scope: region_scope_at(0),
-            },
-            ClaimHolder {
-                claim: String::from("perimeter-generator"),
-                module_id: alpha.id().to_string(),
-                scope: region_scope_at(10),
-            },
-            // Packet 37 fill-role coverage: every fill-role claim must have
-            // a holder for `validate_claim_conflicts(global_only=true)`. The
-            // test's purpose is non-transitionable-claim cross-layer
-            // stability for perimeter-generator; satisfying these is
-            // sufficient for global startup validation.
-            ClaimHolder {
-                claim: String::from("claim:top-fill"),
-                module_id: alpha.id().to_string(),
-                scope: ConflictScope::Global,
-            },
-            ClaimHolder {
-                claim: String::from("claim:bottom-fill"),
-                module_id: alpha.id().to_string(),
-                scope: ConflictScope::Global,
-            },
-            ClaimHolder {
-                claim: String::from("claim:bridge-fill"),
-                module_id: alpha.id().to_string(),
-                scope: ConflictScope::Global,
-            },
-            ClaimHolder {
-                claim: String::from("claim:sparse-fill"),
-                module_id: alpha.id().to_string(),
-                scope: ConflictScope::Global,
-            },
-        ],
+        claim_holders,
         access_audits: Vec::new(),
     };
 
@@ -360,14 +343,9 @@ fn non_transitionable_claim_rejects_holder_change_across_regions_of_one_object()
     ];
     // Packet 37 fill-role coverage: keep the unrelated global setup complete so
     // this test can only fail on the stable-claim witness.
-    for fill in [
-        "claim:top-fill",
-        "claim:bottom-fill",
-        "claim:bridge-fill",
-        "claim:sparse-fill",
-    ] {
+    for fill in slicer_scheduler::FILL_CLAIM_IDS {
         claim_holders.push(ClaimHolder {
-            claim: fill.to_string(),
+            claim: (*fill).to_string(),
             module_id: alpha.id().to_string(),
             scope: ConflictScope::Global,
         });

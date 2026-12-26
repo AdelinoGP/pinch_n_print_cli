@@ -51,6 +51,7 @@ const TOP_FILL: &str = "claim:top-fill";
 const BOTTOM_FILL: &str = "claim:bottom-fill";
 const BRIDGE_FILL: &str = "claim:bridge-fill";
 const SPARSE_FILL: &str = "claim:sparse-fill";
+const INTERNAL_SOLID_FILL: &str = "claim:internal-solid-fill";
 const RAFT_FILL: &str = "claim:raft-fill";
 
 const STAGE_PERIMETERS: &str = "Layer::Perimeters";
@@ -63,7 +64,13 @@ const STAGE_POST_PROCESS: &str = "Layer::InfillPostProcess";
 /// example by absorbing `claim:raft-fill`) is caught here; the validator
 /// exception behaviour itself is owned by
 /// `crates/slicer-scheduler/tests/common/property_scheduler_contracts/claims_controls.rs`.
-const CONFIGURED_FILL_IDS: &[&str] = &[TOP_FILL, BOTTOM_FILL, BRIDGE_FILL, SPARSE_FILL];
+const CONFIGURED_FILL_IDS: &[&str] = &[
+    TOP_FILL,
+    BOTTOM_FILL,
+    BRIDGE_FILL,
+    SPARSE_FILL,
+    INTERNAL_SOLID_FILL,
+];
 
 // ── Shared fixture constructor ────────────────────────────────────────────
 
@@ -171,26 +178,27 @@ const HOLDER_MATCH_TABLE: &[HolderMatchRow] = &[
 // ── 2. `resolve_held_claims` role resolution ──────────────────────────────
 
 /// One declarative `resolve_held_claims` row. `holders` is
-/// `[top, bottom, bridge, sparse]` and is spelled out per row so each row
+/// `[top, bottom, bridge, sparse, internal_solid]` and is spelled out per row so each row
 /// states the whole configured selector state it depends on.
 #[derive(Debug, Clone, Copy)]
 struct HeldClaimsRow {
     label: &'static str,
     module_id: &'static str,
     declared: &'static [&'static str],
-    holders: [&'static str; 4],
+    holders: [&'static str; 5],
     expected: &'static [&'static str],
 }
 
 const HELD_CLAIMS_TABLE: &[HeldClaimsRow] = &[
     HeldClaimsRow {
-        label: "all four configured roles match full and com.core.-short ids; raft survives; non-fill claims are ignored",
+        label: "all five configured roles match full and com.core.-short ids; raft survives; non-fill claims are ignored",
         module_id: "com.core.fill-all",
         declared: &[
             TOP_FILL,
             BOTTOM_FILL,
             BRIDGE_FILL,
             SPARSE_FILL,
+            INTERNAL_SOLID_FILL,
             RAFT_FILL,
             "infill-generator",
         ],
@@ -199,14 +207,23 @@ const HELD_CLAIMS_TABLE: &[HeldClaimsRow] = &[
             "fill-all",
             "com.core.fill-all",
             "fill-all",
+            "com.core.fill-all",
         ],
-        expected: &[TOP_FILL, BOTTOM_FILL, BRIDGE_FILL, SPARSE_FILL, RAFT_FILL],
+        expected: &[
+            TOP_FILL,
+            BOTTOM_FILL,
+            BRIDGE_FILL,
+            SPARSE_FILL,
+            INTERNAL_SOLID_FILL,
+            RAFT_FILL,
+        ],
     },
     HeldClaimsRow {
         label: "a declared fill claim is not held unless the module is the configured holder",
         module_id: "com.control.fill-gyroid",
         declared: &[SPARSE_FILL],
         holders: [
+            "com.core.fill-all",
             "com.core.fill-all",
             "com.core.fill-all",
             "com.core.fill-all",
@@ -223,6 +240,7 @@ const HELD_CLAIMS_TABLE: &[HeldClaimsRow] = &[
             "com.core.fill-all",
             "com.acme.bridge-fill",
             "com.core.fill-all",
+            "com.core.fill-all",
         ],
         expected: &[BRIDGE_FILL],
     },
@@ -230,28 +248,28 @@ const HELD_CLAIMS_TABLE: &[HeldClaimsRow] = &[
         label: "a community module is not matched by its bare tail",
         module_id: "com.acme.bridge-fill",
         declared: &[BRIDGE_FILL],
-        holders: ["", "", "bridge-fill", ""],
+        holders: ["", "", "bridge-fill", "", ""],
         expected: &[],
     },
     HeldClaimsRow {
         label: "a com.core. short configured name is not matched by a community bare tail",
         module_id: "com.acme.wave-overhangs",
         declared: &[BOTTOM_FILL],
-        holders: ["", "wave-overhangs", "", ""],
+        holders: ["", "wave-overhangs", "", "", ""],
         expected: &[],
     },
     HeldClaimsRow {
         label: "a com.core. short configured name matches only the com.core. module",
         module_id: "com.core.wave-overhangs",
         declared: &[BOTTOM_FILL],
-        holders: ["", "wave-overhangs", "", ""],
+        holders: ["", "wave-overhangs", "", "", ""],
         expected: &[BOTTOM_FILL],
     },
     HeldClaimsRow {
         label: "role matching is case-sensitive",
         module_id: "com.core.fill-all",
         declared: &[TOP_FILL],
-        holders: ["Fill-All", "", "", ""],
+        holders: ["Fill-All", "", "", "", ""],
         expected: &[],
     },
     HeldClaimsRow {
@@ -259,6 +277,7 @@ const HELD_CLAIMS_TABLE: &[HeldClaimsRow] = &[
         module_id: "com.core.raft-only",
         declared: &["infill-generator", RAFT_FILL],
         holders: [
+            "com.core.fill-all",
             "com.core.fill-all",
             "com.core.fill-all",
             "com.core.fill-all",
@@ -293,12 +312,18 @@ const DEDUP_DECLARATIONS: &[DedupDeclaration] = &[
         claims: &["perimeter-generator"],
     },
     // Fill candidates: every configured fill claim has two declarers in one
-    // stage, so a dedup that forgot the fill exception would drop all four
+    // stage, so a dedup that forgot the fill exception would drop all five
     // losers and be visible in both the kept set and the diagnostics.
     DedupDeclaration {
         id: "com.control.alpha-fill-all",
         stage: STAGE_INFILL,
-        claims: &[TOP_FILL, BOTTOM_FILL, BRIDGE_FILL, SPARSE_FILL],
+        claims: &[
+            TOP_FILL,
+            BOTTOM_FILL,
+            BRIDGE_FILL,
+            SPARSE_FILL,
+            INTERNAL_SOLID_FILL,
+        ],
     },
     DedupDeclaration {
         id: "com.control.fill-wave",
@@ -319,6 +344,11 @@ const DEDUP_DECLARATIONS: &[DedupDeclaration] = &[
         id: "com.control.fill-gyroid",
         stage: STAGE_INFILL,
         claims: &[SPARSE_FILL],
+    },
+    DedupDeclaration {
+        id: "com.control.fill-internal-solid",
+        stage: STAGE_INFILL,
+        claims: &[INTERNAL_SOLID_FILL],
     },
     // `claim:raft-fill` is ordinary for dedup: one holder is retained, and the
     // separate two-holder witness below drops the lexical loser.
@@ -405,6 +435,7 @@ const CLASSIC_KEPT: &[&str] = &[
     "com.control.fill-bottom",
     "com.control.fill-bridge",
     "com.control.fill-gyroid",
+    "com.control.fill-internal-solid",
     "com.control.fill-raft",
     "com.control.fill-wave",
     "com.control.generic-planner",
@@ -424,6 +455,7 @@ const ARACHNE_KEPT: &[&str] = &[
     "com.control.fill-bottom",
     "com.control.fill-bridge",
     "com.control.fill-gyroid",
+    "com.control.fill-internal-solid",
     "com.control.fill-raft",
     "com.control.fill-wave",
     "com.control.generic-planner",
@@ -853,14 +885,14 @@ fn assert_retention_rule(kept: &BTreeSet<String>) {
 
 #[test]
 fn scheduler_claim_selection_and_pairing_controls() {
-    // ── Configured fill catalog: exactly the four documented ids. ─────────
+    // ── Configured fill catalog: exactly the five documented ids. ─────────
     let mut production_fill_ids: Vec<&str> = FILL_CLAIM_IDS.to_vec();
     production_fill_ids.sort_unstable();
     let mut documented_fill_ids: Vec<&str> = CONFIGURED_FILL_IDS.to_vec();
     documented_fill_ids.sort_unstable();
     assert_eq!(
         production_fill_ids, documented_fill_ids,
-        "FILL_CLAIM_IDS must remain exactly the four configured fill ids; \
+        "FILL_CLAIM_IDS must remain exactly the five configured fill ids; \
          claim:raft-fill is deliberately absent"
     );
     assert!(
@@ -890,11 +922,13 @@ fn scheduler_claim_selection_and_pairing_controls() {
         "the held-claims table must not be empty"
     );
     for row in HELD_CLAIMS_TABLE {
+        // exhaustive: FillHolders is a watched test boundary literal with no Default-bearing fixture helper here.
         let holders = FillHolders {
             top: row.holders[0],
             bottom: row.holders[1],
             bridge: row.holders[2],
             sparse: row.holders[3],
+            internal_solid: row.holders[4],
         };
         let declared: Vec<String> = strings(row.declared);
         assert_eq!(

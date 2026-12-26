@@ -1,6 +1,8 @@
 use slicer_scheduler::IntegratedModuleRegistration;
 use slicer_sdk::native::NativeStageEntry;
 
+#[cfg(feature = "crosshatch-infill")]
+use crosshatch_infill::CrossHatchInfill;
 #[cfg(feature = "fuzzy-skin")]
 use fuzzy_skin::FuzzySkinModule;
 #[cfg(feature = "gyroid-infill")]
@@ -13,6 +15,8 @@ use layer_planner_default::DefaultLayerPlanner;
 use lightning_infill::LightningInfill;
 #[cfg(feature = "machine-gcode-emit")]
 use machine_gcode_emit::MachineGcodeEmit;
+#[cfg(feature = "monotonic-infill")]
+use monotonic_infill::MonotonicInfill;
 #[cfg(feature = "overhang-classifier-default")]
 use overhang_classifier_default::OverhangClassifierDefault;
 #[cfg(feature = "part-cooling")]
@@ -80,6 +84,16 @@ manifest_const!(
     GYROID_INFILL_MANIFEST,
     "gyroid-infill",
     "../../../modules/core-modules/gyroid-infill/gyroid-infill.toml"
+);
+manifest_const!(
+    CROSSHATCH_INFILL_MANIFEST,
+    "crosshatch-infill",
+    "../../../modules/core-modules/crosshatch-infill/crosshatch-infill.toml"
+);
+manifest_const!(
+    MONOTONIC_INFILL_MANIFEST,
+    "monotonic-infill",
+    "../../../modules/core-modules/monotonic-infill/monotonic-infill.toml"
 );
 manifest_const!(
     INFILL_LINKER_MANIFEST,
@@ -259,6 +273,20 @@ integrated_registry!(
         GyroidInfill,
         "com.core.gyroid-infill",
         "integrated://gyroid-infill"
+    ),
+    (
+        "crosshatch-infill",
+        CROSSHATCH_INFILL_MANIFEST,
+        CrossHatchInfill,
+        "com.core.crosshatch-infill",
+        "integrated://crosshatch-infill"
+    ),
+    (
+        "monotonic-infill",
+        MONOTONIC_INFILL_MANIFEST,
+        MonotonicInfill,
+        "com.core.monotonic-infill",
+        "integrated://monotonic-infill"
     ),
     (
         "infill-linker",
@@ -473,6 +501,8 @@ mod classic_perimeters_tests {
     not(feature = "traditional-support-planner"),
     not(feature = "fuzzy-skin"),
     not(feature = "gyroid-infill"),
+    not(feature = "crosshatch-infill"),
+    not(feature = "monotonic-infill"),
     not(feature = "infill-linker"),
     not(feature = "layer-planner-default"),
     not(feature = "lightning-infill"),
@@ -505,6 +535,8 @@ fn integrated_registrations_are_empty_by_default() {
     not(feature = "traditional-support-planner"),
     not(feature = "fuzzy-skin"),
     not(feature = "gyroid-infill"),
+    not(feature = "crosshatch-infill"),
+    not(feature = "monotonic-infill"),
     not(feature = "infill-linker"),
     not(feature = "layer-planner-default"),
     not(feature = "lightning-infill"),
@@ -588,6 +620,8 @@ mod hybrid_pilot_tests {
     feature = "traditional-support-planner",
     feature = "fuzzy-skin",
     feature = "gyroid-infill",
+    feature = "crosshatch-infill",
+    feature = "monotonic-infill",
     feature = "infill-linker",
     feature = "layer-planner-default",
     feature = "lightning-infill",
@@ -767,8 +801,8 @@ mod full_coverage_tests {
 
         let unique: BTreeSet<_> = dependency_features.iter().collect();
         assert_eq!(unique.len(), dependency_features.len());
-        // Packet 62 adds fan-mover: bump this pin from 24 to 25 with its registry row.
-        assert_eq!(dependency_features.len(), 24);
+        // Packet 12 adds crosshatch-infill and monotonic-infill: 24 + 2 = 26.
+        assert_eq!(dependency_features.len(), 26);
         assert_eq!(native_entries().len(), dependency_features.len());
         assert_eq!(integrated_registrations().len(), dependency_features.len());
     }

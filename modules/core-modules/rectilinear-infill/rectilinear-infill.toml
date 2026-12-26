@@ -24,6 +24,7 @@ holds = [
     "claim:bottom-fill",
     "claim:bridge-fill",
     "claim:sparse-fill",
+    "claim:internal-solid-fill",
 ]
 requires = []
 

@@ -7,18 +7,20 @@ use slicer_ir::{ModuleId, SemVer, StageId};
 use crate::dag::ModuleNode;
 use crate::manifest::{DiagnosticLevel, LoadedModule};
 
-/// The four configured fill-role claim IDs registered by the scheduler.
+/// The five configured fill-role claim IDs registered by the scheduler.
 pub const FILL_CLAIM_IDS: &[&str] = &[
     "claim:top-fill",
     "claim:bottom-fill",
     "claim:bridge-fill",
     "claim:sparse-fill",
+    "claim:internal-solid-fill",
 ];
 
 /// Per-claim configured holders — one module ID per fill-role claim.
 ///
 /// Built from `ResolvedConfig.{top,bottom,bridge,sparse}_fill_holder` and
-/// passed to `resolve_held_claims` to filter a module's declared `[claims].holds`
+/// `ResolvedConfig::internal_solid_fill_holder` and passed to
+/// `resolve_held_claims` to filter a module's declared `[claims].holds`
 /// down to the set actually in effect for the current call.
 #[derive(Debug, Clone)]
 pub struct FillHolders<'a> {
@@ -30,6 +32,8 @@ pub struct FillHolders<'a> {
     pub bridge: &'a str,
     /// Module ID configured to hold `claim:sparse-fill`.
     pub sparse: &'a str,
+    /// Module ID configured to hold `claim:internal-solid-fill`.
+    pub internal_solid: &'a str,
 }
 
 impl<'a> FillHolders<'a> {
@@ -41,6 +45,7 @@ impl<'a> FillHolders<'a> {
             "claim:bottom-fill" => Some(self.bottom),
             "claim:bridge-fill" => Some(self.bridge),
             "claim:sparse-fill" => Some(self.sparse),
+            "claim:internal-solid-fill" => Some(self.internal_solid),
             _ => None,
         }
     }
@@ -79,7 +84,7 @@ pub fn module_id_matches_holder(module_id: &str, holder: &str) -> bool {
 /// - `declared` — raw `[claims].holds` array from the module manifest. Entries
 ///   that are not in `FILL_CLAIM_IDS` (e.g. `"infill-generator"`) are ignored
 ///   for fill-role purposes; `claim:raft-fill` is optional and manifest-
-///   declared, while the four configured fill claims gate emission.
+///   declared, while the five configured fill claims gate emission.
 /// - `holders` — global (or per-region) configured holder per claim.
 ///
 /// Output: the subset of declared fill-role claims that this module actually

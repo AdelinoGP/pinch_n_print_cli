@@ -9,7 +9,7 @@
 //! * claim scopes are typed tuples `(object_id, region_id, Option<layer>)`,
 //!   never concatenated strings, so two distinct tuples can never alias;
 //! * global ordinary/raft holders conflict pairwise, duplicate observations of
-//!   one module do not, and the four `FILL_CLAIM_IDS` plus the four finite
+//!   one module do not, and the five `FILL_CLAIM_IDS` plus the four finite
 //!   family-support globals are exact exceptions;
 //! * the four stable claims keep one holder per object across every region and
 //!   layer, while `claim:sparse-fill` / `support-generator` transitions are
@@ -52,16 +52,17 @@ use slicer_scheduler::{
 use slicer_sdk::test_support::property_testing::domains::{id_text, permutations, IdTextKind};
 use slicer_sdk::test_support::property_testing::PropertyRun;
 
-/// The four configured fill-role ids the reviewed exception table names.
+/// The five configured fill-role ids the reviewed exception table names.
 ///
 /// [`FILL_CLAIM_IDS`] is the production catalog; the property asserts the two
 /// sets are equal on every case, so a catalog edit cannot silently become the
 /// oracle.
-pub const EXPECTED_FILL_CLAIM_IDS: [&str; 4] = [
+pub const EXPECTED_FILL_CLAIM_IDS: [&str; 5] = [
     "claim:top-fill",
     "claim:bottom-fill",
     "claim:bridge-fill",
     "claim:sparse-fill",
+    "claim:internal-solid-fill",
 ];
 
 /// Claims whose holder must stay stable for one `(object_id, claim)` across
@@ -90,7 +91,7 @@ pub const TRANSITION_CAPABLE_CLAIM_IDS: [&str; 2] = ["claim:sparse-fill", "suppo
 pub const ORDINARY_CLAIM: &str = "claim:infill-link";
 
 /// `claim:raft-fill` is an ordinary global claim at this API: it is *not* one
-/// of the four configured fill exceptions.
+/// of the five configured fill exceptions.
 pub const RAFT_CLAIM: &str = "claim:raft-fill";
 
 /// Capability required by a retained consumer in the disabled-universe mode.
@@ -116,7 +117,7 @@ pub struct ClaimLimits {
     /// Maximum distinct variable claim ids.
     pub max_claims: u64,
     /// Maximum variable holder observations, in addition to the fixed global
-    /// four-role fill setup.
+    /// five-role fill setup.
     pub max_observations: u64,
     /// Maximum global layer indices.
     pub max_layers: u64,
@@ -333,19 +334,22 @@ impl ClaimMode {
     ///
     /// `ClaimMode::available` filters the variants whose fixed witness cannot fit
     /// a narrow profile; at the packet's full ceilings every variant runs.
-    pub const ALL: [ClaimMode; 49] = [
+    pub const ALL: [ClaimMode; 52] = [
         ClaimMode::FillGlobalMultiplicity(EXPECTED_FILL_CLAIM_IDS[0]),
         ClaimMode::FillGlobalMultiplicity(EXPECTED_FILL_CLAIM_IDS[1]),
         ClaimMode::FillGlobalMultiplicity(EXPECTED_FILL_CLAIM_IDS[2]),
         ClaimMode::FillGlobalMultiplicity(EXPECTED_FILL_CLAIM_IDS[3]),
+        ClaimMode::FillGlobalMultiplicity(EXPECTED_FILL_CLAIM_IDS[4]),
         ClaimMode::FillGlobalAbsent(EXPECTED_FILL_CLAIM_IDS[0]),
         ClaimMode::FillGlobalAbsent(EXPECTED_FILL_CLAIM_IDS[1]),
         ClaimMode::FillGlobalAbsent(EXPECTED_FILL_CLAIM_IDS[2]),
         ClaimMode::FillGlobalAbsent(EXPECTED_FILL_CLAIM_IDS[3]),
+        ClaimMode::FillGlobalAbsent(EXPECTED_FILL_CLAIM_IDS[4]),
         ClaimMode::FillRegionDuplicate(EXPECTED_FILL_CLAIM_IDS[0]),
         ClaimMode::FillRegionDuplicate(EXPECTED_FILL_CLAIM_IDS[1]),
         ClaimMode::FillRegionDuplicate(EXPECTED_FILL_CLAIM_IDS[2]),
         ClaimMode::FillRegionDuplicate(EXPECTED_FILL_CLAIM_IDS[3]),
+        ClaimMode::FillRegionDuplicate(EXPECTED_FILL_CLAIM_IDS[4]),
         ClaimMode::FamilyGlobalExempt(FAMILY_SUPPORT_GLOBAL_CLAIMS[0]),
         ClaimMode::FamilyGlobalExempt(FAMILY_SUPPORT_GLOBAL_CLAIMS[1]),
         ClaimMode::FamilyGlobalExempt(FAMILY_SUPPORT_GLOBAL_CLAIMS[2]),
@@ -391,7 +395,7 @@ impl ClaimMode {
     /// Whether the accepted bounds can carry this mode's fixed witness.
     ///
     /// Only the three-holder mode is conditional: it adds three variable holder
-    /// observations on top of the fixed four-role fill setup, so an
+    /// observations on top of the fixed five-role fill setup, so an
     /// `max_observations` of 2 cannot express it without exceeding the accepted
     /// bound. Every other mode fits every accepted profile.
     #[must_use]
@@ -498,10 +502,10 @@ impl ClaimCase {
             .any(|disabled| disabled.as_str() == module_id)
     }
 
-    /// Every distinct claim id the case mentions, excluding the four documented
+    /// Every distinct claim id the case mentions, excluding the five documented
     /// fixed fill-role ids.
     ///
-    /// The fixed four-role setup is additional budget in the packet's own bound
+    /// The fixed five-role setup is additional budget in the packet's own bound
     /// description (like observations), so it is excluded here; every other id
     /// — including claims a module only *requires* — counts against
     /// `max_claims`.
@@ -2080,7 +2084,7 @@ pub fn check_claim_case(case: &ClaimCase, limits: &ClaimLimits) -> Result<(), Te
 
 /// Every generated case must fit the bounds the profile accepted.
 ///
-/// The fixed four-role fill setup is additional budget, exactly as the packet
+/// The fixed five-role fill setup is additional budget, exactly as the packet
 /// describes observation budget, so it is excluded from the variable-claim and
 /// observation budgets; it is still counted for claim *presence* by
 /// `assert_fixed_fill_setup`.
@@ -2108,11 +2112,11 @@ fn assert_generated_case_within_limits(
 
     let observation_count = u64::try_from(case.claim_holders.len()).expect("count fits u64");
     let observation_budget =
-        limits.max_observations + u64::try_from(FILL_CLAIM_IDS.len()).expect("four fills fit u64");
+        limits.max_observations + u64::try_from(FILL_CLAIM_IDS.len()).expect("five fills fit u64");
     prop_assert!(
         observation_count <= observation_budget,
         "case {:?} generated {observation_count} observations above max_observations {} \
-         plus the fixed four-role fill setup",
+         plus the fixed five-role fill setup",
         case.mode,
         limits.max_observations
     );
@@ -2183,7 +2187,7 @@ fn assert_fill_catalog() -> Result<(), TestCaseError> {
     prop_assert_eq!(
         production,
         documented,
-        "FILL_CLAIM_IDS must be exactly the four documented configured fill ids"
+        "FILL_CLAIM_IDS must be exactly the five documented configured fill ids"
     );
     Ok(())
 }
@@ -2574,6 +2578,7 @@ struct SelectionFillHolders {
     bottom: String,
     bridge: String,
     sparse: String,
+    internal_solid: String,
 }
 
 impl SelectionFillHolders {
@@ -2583,6 +2588,7 @@ impl SelectionFillHolders {
             "claim:bottom-fill" => Some(&self.bottom),
             "claim:bridge-fill" => Some(&self.bridge),
             "claim:sparse-fill" => Some(&self.sparse),
+            "claim:internal-solid-fill" => Some(&self.internal_solid),
             _ => None,
         }
     }
@@ -2607,7 +2613,7 @@ fn selection_fill_holders(case: &ClaimCase) -> SelectionFillHolders {
         .iter()
         .find(|holder| holder.claim == FILL_CLAIM_IDS[0])
         .map(|holder| holder.module_id.clone())
-        .expect("the fixed four-role fill setup always names a holder");
+        .expect("the fixed five-role fill setup always names a holder");
     let short = fill_holder
         .strip_prefix("com.core.")
         .map_or_else(|| fill_holder.clone(), String::from);
@@ -2621,7 +2627,8 @@ fn selection_fill_holders(case: &ClaimCase) -> SelectionFillHolders {
         top: short,
         bottom: fill_holder.clone(),
         bridge: non_holder,
-        sparse: fill_holder,
+        sparse: fill_holder.clone(),
+        internal_solid: fill_holder,
     }
 }
 
@@ -2660,7 +2667,7 @@ fn selection_expectation(case: &ClaimCase) -> SelectionExpectation {
             .any(|claim| claim.starts_with("support-family:"))
     };
 
-    // The reviewed selector table's non-deduplicated claims: the four
+    // The reviewed selector table's non-deduplicated claims: the five
     // configured fill roles, every `support-family:*` marker, every
     // `support-generator` renderer, and a `support-planner` scoped to a family.
     let deduplicated = |module: &LoadedModule, claim: &str| {
@@ -2870,11 +2877,13 @@ fn check_selection_case(
 
     // Seam 2: configured fill-role resolution with a `FillHolders` record.
     let holders = selection_fill_holders(case);
+    // exhaustive: FillHolders is a watched test boundary literal with no Default-bearing fixture helper here.
     let fill_holders = FillHolders {
         top: &holders.top,
         bottom: &holders.bottom,
         bridge: &holders.bridge,
         sparse: &holders.sparse,
+        internal_solid: &holders.internal_solid,
     };
     for module in &case.modules {
         let declared = module.claims().to_vec();

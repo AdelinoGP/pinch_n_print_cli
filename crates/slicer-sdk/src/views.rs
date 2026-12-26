@@ -567,7 +567,7 @@ impl SliceRegionView {
     /// Override the held-claims set (host-only, for testing).
     ///
     /// Modules only emit fill paths for roles they hold. Empty means the
-    /// module holds all four fill-role claims (rectilinear default).
+    /// module holds no fill-role claims and suppresses every fill role.
     #[doc(hidden)]
     pub fn set_held_claims(&mut self, held_claims: Vec<String>) {
         self.held_claims = held_claims;
@@ -579,7 +579,7 @@ impl SliceRegionView {
     /// Used by the infill stage to gate path emission: a module may only
     /// emit TopSolidInfill if it holds `claim:top-fill`, etc.
     /// Empty means the module holds no fill claims for this region —
-    /// `should_emit` returns false for all four fill roles.
+    /// `should_emit` returns false for all five fill roles.
     pub fn held_claims(&self) -> &[String] {
         &self.held_claims
     }
@@ -673,17 +673,18 @@ impl SliceRegionView {
     /// Returns true if this module is allowed to emit `role` for this region.
     ///
     /// Mapping:
-    /// - `TopSolidInfill`     ↔ `claim:top-fill`
-    /// - `BottomSolidInfill`  ↔ `claim:bottom-fill`
-    /// - `BridgeInfill`       ↔ `claim:bridge-fill`
-    /// - `SparseInfill`       ↔ `claim:sparse-fill`
-    /// - `RaftInfill`         ↔ `claim:raft-fill`
+    /// - `TopSolidInfill`       ↔ `claim:top-fill`
+    /// - `BottomSolidInfill`    ↔ `claim:bottom-fill`
+    /// - `InternalSolidInfill`  ↔ `claim:internal-solid-fill`
+    /// - `BridgeInfill`         ↔ `claim:bridge-fill`
+    /// - `SparseInfill`         ↔ `claim:sparse-fill`
+    /// - `RaftInfill`           ↔ `claim:raft-fill`
     ///
-    /// Roles outside the four fill claims (walls, support, ironing, …) are
+    /// Roles outside the five fill claims (walls, support, ironing, …) are
     /// always allowed — `should_emit` returns true for them.
     ///
     /// Convention: an empty `held_claims` means the module holds no fill
-    /// claims for this region — `should_emit` returns `false` for all four
+    /// claims for this region — `should_emit` returns `false` for all five
     /// fill roles. Production dispatch populates the set authoritatively via
     /// `validation::resolve_held_claims`; test fixtures must set the correct
     /// held_claims to match the module's manifest claims.
@@ -692,6 +693,7 @@ impl SliceRegionView {
             ExtrusionRole::TopSolidInfill => "claim:top-fill",
             ExtrusionRole::RaftInfill => "claim:raft-fill",
             ExtrusionRole::BottomSolidInfill => "claim:bottom-fill",
+            ExtrusionRole::InternalSolidInfill => "claim:internal-solid-fill",
             ExtrusionRole::BridgeInfill | ExtrusionRole::InternalBridgeInfill => {
                 "claim:bridge-fill"
             }

@@ -19,6 +19,7 @@ mod cube_painted_e2e_tdd;
 mod cube_painted_overrides_e2e_tdd;
 mod imex_acceptance_tdd;
 mod infill_overlap_changes_gcode_tdd;
+mod internal_solid_holder_axis_e2e_tdd;
 mod lightning_migration_tdd;
 mod mixed_density_internal_bridge_rejection_e2e_tdd;
 mod mm_real_fixture_gcode_tdd;

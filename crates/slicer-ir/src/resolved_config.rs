@@ -413,6 +413,22 @@ impl ResolvedConfig {
         }
     }
 
+    /// Module ID holding `claim:internal-solid-fill` (ADR-0076).
+    ///
+    /// The internal-solid fill axis is an extension holder key declared as a
+    /// [`HOST_RUNTIME_KEYS`] row (`internal_solid_fill_holder`, default
+    /// [`DEFAULT_INTERNAL_SOLID_FILL_HOLDER`]). It is carried in
+    /// [`ResolvedConfig::extensions`] rather than as a typed field so the
+    /// frozen `RegionMapIR` Postcard layout is untouched. An absent or
+    /// non-string value falls back to the default holder.
+    #[must_use]
+    pub fn internal_solid_fill_holder(&self) -> &str {
+        match self.extensions.get("internal_solid_fill_holder") {
+            Some(ConfigValue::String(holder)) => holder.as_str(),
+            _ => DEFAULT_INTERNAL_SOLID_FILL_HOLDER,
+        }
+    }
+
     /// Effective `filament_max_volumetric_speed` in mm³/s for the selected
     /// tool, read from the [`ResolvedConfig::extensions`] carrier.
     ///
@@ -1794,6 +1810,11 @@ impl HostKeyMeta {
 /// Default `wall_generator` value used when the config key is absent.
 pub const DEFAULT_WALL_GENERATOR: &str = "classic";
 
+/// Default `internal_solid_fill_holder` value used when the config key is
+/// absent. Every shipped holder of `claim:internal-solid-fill` defaults to
+/// `rectilinear-infill`, so the default print is unchanged (ADR-0076).
+pub const DEFAULT_INTERNAL_SOLID_FILL_HOLDER: &str = "rectilinear-infill";
+
 /// Denied scopes for a key that can only be stated once per whole print.
 ///
 /// Every sub-print scope is denied. Canonical order, low scope first; the
@@ -2594,6 +2615,31 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    // ADR-0076: the holder-only internal-solid fill axis. Canonical
+    // `group_fills` (`Fill/Fill.cpp`) picks the pattern for every
+    // `stInternalSolid` surface from `internal_solid_infill_pattern`
+    // independently of the top and bottom surface patterns. PnP selects the
+    // module holding `claim:internal-solid-fill` through this extension key.
+    // It is emitted to the CONFIG_BLOCK like the four typed `*_fill_holder`
+    // fields (`omit_from_config_block` stays false) and classified as
+    // Orca-rejected in `crates/slicer-gcode/src/serialize.rs`.
+    HostRuntimeKey {
+        key: "internal_solid_fill_holder",
+        field_type: "string",
+        scope: SCOPE_PRINT,
+        default: Some(DEFAULT_INTERNAL_SOLID_FILL_HOLDER),
+        meta: HostKeyMeta {
+            display: Some("Internal solid fill holder"),
+            group: Some("Infill"),
+            description: Some(
+                "Module holding claim:internal-solid-fill; canonical group_fills selects every stInternalSolid surface from internal_solid_infill_pattern.",
+            ),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
         vector_scope: VectorScope::None,
     },
 ];
@@ -4096,7 +4142,9 @@ declare_resolved_config! {
     /// two-sided authored-coloring grant; the module half is disclosing
     /// `claim:authored-coloring` in its manifest. Empty (the default) means no
     /// module may author tools and every authored `tool_index` is stripped at
-    /// the marshal/commit boundary.
+    /// the marshal/commit boundary. The grant is claim-string generic: a module
+    /// that holds only `claim:internal-solid-fill` for a region is granted only
+    /// when this list names `claim:internal-solid-fill` (ADR-0058 addendum).
     cli "fill_authored_coloring"   fill_authored_coloring: Vec<String> = Vec::new() => extract_string_list @ {
         display: Some("Fill authored coloring"),
         description: Some("Fill-role claims (e.g. claim:sparse-fill) whose holder may author per-path tool indices. Empty: no module may author tools."),

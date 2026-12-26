@@ -742,10 +742,13 @@ must know:
 - **`top_shell_layers` / `bottom_shell_layers` default to 3, which deviates from
   OrcaSlicer's 4** (packet 35). `PrePass::RegionMapping` sets them per region;
   they can be overridden per object or per paint semantic.
-- **The four `*_fill_holder` fields select claim holders, not values.** Each
-  names the module holding the corresponding fill-role claim for the region
-  (default `"rectilinear-infill"`). The claim↔key mapping is in
-  `03_wit_and_manifest.md` § "Known claim IDs"; resolution is in
+- **The four typed `*_fill_holder` fields plus the
+  `internal_solid_fill_holder` extension key select claim holders, not values.**
+  Each names the module holding the corresponding fill-role claim for the
+  region (default `"rectilinear-infill"`). `internal_solid_fill_holder` is a
+  `HOST_RUNTIME_KEYS` extension read via
+  `ResolvedConfig::internal_solid_fill_holder()` (ADR-0076). The claim↔key
+  mapping is in `03_wit_and_manifest.md` § "Known claim IDs"; resolution is in
   `04_host_scheduler.md` § "Claim Resolution".
 - **`extensions: BTreeMap<String, ConfigValue>` carries keys without fixed
   fields**, including registry-declared host runtime keys and keys contributed
@@ -1127,6 +1130,10 @@ An unknown `RegionKey` rejects the whole commit before any mutation, leaving the
 blackboard unchanged.
 
 ### Post-`Layer::Perimeters` invariant: five canonical fill polygons
+
+The `internal_solid_fill` bucket (converted sparse islands and deep shell
+bands) is emitted as `InternalSolidInfill` by the module holding
+`claim:internal-solid-fill`, selected by `internal_solid_fill_holder`.
 
 After the host runs `sync_perimeter_infill_areas_into_slice` at
 `Layer::Perimeters` commit (see

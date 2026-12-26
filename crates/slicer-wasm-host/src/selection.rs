@@ -419,6 +419,7 @@ fn build_layer(
                 bottom: &resolved.bottom_fill_holder,
                 bridge: &resolved.bridge_fill_holder,
                 sparse: &resolved.sparse_fill_holder,
+                internal_solid: resolved.internal_solid_fill_holder(),
             },
         );
         let authored_coloring = crate::marshal::authored_coloring_granted(

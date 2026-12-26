@@ -2699,6 +2699,51 @@ fn expolygon_vertex_count(polygons: &[ExPolygon]) -> u64 {
         .sum()
 }
 
+/// Production native [`slicer_sdk::host::MeshSource`] backed by a `MeshIR`.
+///
+/// Answers `raycast_z_down`, `surface_normal_at` and `object_bounds` through
+/// the same `*_against` helpers the WASM host services use, so native and WASM
+/// dispatch answers are identical by construction.
+pub struct NativeMeshSource {
+    /// The mesh IR queried by object id.
+    pub mesh: std::sync::Arc<slicer_ir::MeshIR>,
+}
+
+impl slicer_sdk::host::MeshSource for NativeMeshSource {
+    fn raycast_z_down(&self, object_id: &str, x: f32, y: f32, start_z: f32) -> Option<f32> {
+        let object = self
+            .mesh
+            .objects
+            .iter()
+            .find(|candidate| candidate.id == object_id)?;
+        raycast_z_down_against(object, x, y, start_z)
+    }
+
+    fn surface_normal_at(
+        &self,
+        object_id: &str,
+        x: f32,
+        y: f32,
+        z: f32,
+    ) -> Option<slicer_ir::Point3> {
+        let object = self
+            .mesh
+            .objects
+            .iter()
+            .find(|candidate| candidate.id == object_id)?;
+        surface_normal_at_against(object, x, y, z)
+    }
+
+    fn object_bounds(&self, object_id: &str) -> Option<slicer_ir::BoundingBox3> {
+        let object = self
+            .mesh
+            .objects
+            .iter()
+            .find(|candidate| candidate.id == object_id)?;
+        object_bounds_against(object)
+    }
+}
+
 pub(crate) fn raycast_z_down_against(
     object: &slicer_ir::ObjectMesh,
     x: f32,

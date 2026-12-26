@@ -704,10 +704,11 @@ pub const CONFIG_BLOCK_ACCEPTED_TARGET: usize = 96;
 /// **not** accept, so they cannot count toward the `>= 80` gate.
 ///
 /// Measured 2026-11-27 against `PrintConfigDef::init_common_params` +
-/// `init_fff_params` (`PrintConfig.cpp`): 57 of the keys the default resolved
-/// view emits are absent from that definition, so
+/// `init_fff_params` (`PrintConfig.cpp`), updated for
+/// `internal_solid_fill_holder`: 58 of the keys the default resolved view emits
+/// are absent from that definition, so
 /// `ConfigBase::set_deserialize_raw` reaches its `UnknownOptionException`
-/// branch and `load_from_gcode_file`'s counter never increments. Five of them
+/// branch and `load_from_gcode_file`'s counter never increments. Six of them
 /// are PnP's own `*_fill_holder`/`infill_type` plumbing, the rest are PnP
 /// module or host key names that canonical never declared (`support_material`,
 /// `retract_length`, `spiral_vase`, the `wave_overhang_*` family, ...).
@@ -737,6 +738,7 @@ pub const ORCA_CONFIG_REJECTED_KEYS: &[&str] = &[
     "infill_resolution",
     "infill_type",
     "interface_raft_layers",
+    "internal_solid_fill_holder",
     "ironing_enabled",
     "max_bead_count",
     "min_central_distance",
@@ -862,7 +864,6 @@ const ORCA_CONFIG_PADDING: &[(&str, &str)] = &[
     // pinned `PrintConfig.cpp` and from OrcaSlicer 2.4.1 output), so they cannot
     // count toward the viewer's minimum-key gate. These four replace them with
     // real cosmetic Orca keys at their upstream defaults.
-    ("solid_infill_direction", "45"),
     ("is_infill_first", "0"),
     ("top_solid_infill_flow_ratio", "1.0"),
     ("top_surface_density", "100%"),

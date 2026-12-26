@@ -274,9 +274,8 @@ impl LayerModule for GyroidInfill {
             let layer_height = region.effective_layer_height();
 
             // `gate_role` decides ownership (claim) and `role` is the emitted
-            // label. They differ only for internal solid infill, where the
-            // top/bottom-fill holder emits deeper shell layers under the
-            // InternalSolidInfill label. See handoff G4.
+            // label. Each bucket is now gated on the role it emits (top,
+            // bottom and internal solid each have their own claim).
             //
             // Wayfinder ticket 127: density, spacing base, extrusion width and
             // flow factor are per-role. `spacing_base_mm` is the canonical
@@ -347,8 +346,8 @@ impl LayerModule for GyroidInfill {
                 resolve_role_width(top_role.clone(), first_layer, false, &region_width_context);
             emit_polys(
                 region.top_solid_fill(),
+                top_role.clone(),
                 top_role,
-                ExtrusionRole::TopSolidInfill,
                 SOLID_DENSITY,
                 top_width,
                 top_width,
@@ -369,8 +368,8 @@ impl LayerModule for GyroidInfill {
             );
             emit_polys(
                 region.bottom_solid_fill(),
+                bottom_role.clone(),
                 bottom_role,
-                ExtrusionRole::BottomSolidInfill,
                 SOLID_DENSITY,
                 bottom_width,
                 bottom_width,
@@ -388,12 +387,9 @@ impl LayerModule for GyroidInfill {
             emit_polys(
                 region.internal_solid_fill(),
                 // The internal bucket's role: the internal-solid label at
-                // `internal_solid_infill_line_width`. Gated on the top-fill
-                // claim, which owns solid fill for this region — `should_emit`
-                // maps `InternalSolidInfill` to "always allowed", so naming it
-                // here would bypass claim gating.
+                // `internal_solid_infill_line_width`, gated on its own claim.
                 ExtrusionRole::InternalSolidInfill,
-                ExtrusionRole::TopSolidInfill,
+                ExtrusionRole::InternalSolidInfill,
                 SOLID_DENSITY,
                 internal_width,
                 internal_width,

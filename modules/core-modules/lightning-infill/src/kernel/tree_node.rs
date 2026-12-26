@@ -18,6 +18,7 @@ use slicer_ir::{slice_ir::BoundingBox2, Point2};
 
 use super::distance_field::{point_hash, point_in_polygons};
 use super::Polygons;
+use slicer_core::fill_lines::Mt19937_64;
 
 // Orca ref: Node::straighten and close_enough (TreeNode.cpp); PnP lengths divide by 100.
 const CLOSE_ENOUGH_PNP_UNITS: f64 = 0.1;
@@ -762,61 +763,6 @@ fn segment_segment_intersection(
     Some((a0.x as f64 + t * rx, a0.y as f64 + t * ry))
 }
 
-/// Minimal `std::mt19937_64` clone, matching libstdc++'s engine.
-///
-/// Canonical `Node::convertToPolylines` uses `std::mt19937_64` seeded from the
-/// root's `PointHash`, then `rng() % children.size()` once per non-leaf node.
-/// The modulus of the raw 64-bit output (rather than a bounded distribution) is
-/// load-bearing for which branch continues a polyline.
-struct Mt19937_64 {
-    state: [u64; 312],
-    index: usize,
-}
-
-impl Mt19937_64 {
-    const N: usize = 312;
-    const M: usize = 156;
-    const MATRIX_A: u64 = 0xB502_6F5A_A966_19E9;
-    const UPPER_MASK: u64 = 0xFFFF_FFFF_8000_0000;
-    const LOWER_MASK: u64 = 0x7FFF_FFFF;
-
-    fn new(seed: u64) -> Self {
-        let mut state = [0_u64; Self::N];
-        state[0] = seed;
-        for i in 1..Self::N {
-            state[i] = 6_364_136_223_846_793_005_u64
-                .wrapping_mul(state[i - 1] ^ (state[i - 1] >> 62))
-                .wrapping_add(i as u64);
-        }
-        Self {
-            state,
-            index: Self::N,
-        }
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        if self.index >= Self::N {
-            for i in 0..Self::N {
-                let x = (self.state[i] & Self::UPPER_MASK)
-                    | (self.state[(i + 1) % Self::N] & Self::LOWER_MASK);
-                let mut x_a = x >> 1;
-                if x & 1 != 0 {
-                    x_a ^= Self::MATRIX_A;
-                }
-                self.state[i] = self.state[(i + Self::M) % Self::N] ^ x_a;
-            }
-            self.index = 0;
-        }
-
-        let mut y = self.state[self.index];
-        self.index += 1;
-        y ^= (y >> 29) & 0x5555_5555_5555_5555;
-        y ^= (y << 17) & 0x71D6_7FFF_EDA6_0000;
-        y ^= (y << 37) & 0xFFF7_EEE0_0000_0000;
-        y ^ (y >> 43)
-    }
-}
-
 fn distance_to_segment_squared(point: Point2, start: Point2, end: Point2) -> f64 {
     let line_x = (end.x - start.x) as f64;
     let line_y = (end.y - start.y) as f64;
@@ -830,19 +776,5 @@ fn distance_to_segment_squared(point: Point2, start: Point2, end: Point2) -> f64
         let dx = point_x - projection * line_x;
         let dy = point_y - projection * line_y;
         dx * dx + dy * dy
-    }
-}
-
-#[cfg(test)]
-mod rng_tests {
-    use super::Mt19937_64;
-
-    #[test]
-    fn mt19937_64_matches_the_standard_seed_zero_vector() {
-        let mut rng = Mt19937_64::new(0);
-        // libstdc++ `std::mt19937_64(0)` output order (do not feed both calls
-        // into one `printf`: C++ argument evaluation is right-to-left).
-        assert_eq!(rng.next_u64(), 2_947_667_278_772_165_694);
-        assert_eq!(rng.next_u64(), 18_301_848_765_998_365_067);
     }
 }

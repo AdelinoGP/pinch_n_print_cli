@@ -17,6 +17,8 @@ tree-support-planner = { path = "../../modules/core-modules/tree-support-planner
 traditional-support-planner = { path = "../../modules/core-modules/traditional-support-planner", optional = true }
 fuzzy-skin = { path = "../../modules/core-modules/fuzzy-skin", optional = true }
 gyroid-infill = { path = "../../modules/core-modules/gyroid-infill", optional = true }
+monotonic-infill = { path = "../../modules/core-modules/monotonic-infill", optional = true }
+crosshatch-infill = { path = "../../modules/core-modules/crosshatch-infill", optional = true }
 infill-linker = { path = "../../modules/core-modules/infill-linker", optional = true }
 layer-planner-default = { path = "../../modules/core-modules/layer-planner-default", optional = true }
 lightning-infill = { path = "../../modules/core-modules/lightning-infill", optional = true }
@@ -44,6 +46,8 @@ tree-support-planner = ["dep:tree-support-planner"]
 traditional-support-planner = ["dep:traditional-support-planner"]
 fuzzy-skin = ["dep:fuzzy-skin"]
 gyroid-infill = ["dep:gyroid-infill"]
+monotonic-infill = ["dep:monotonic-infill"]
+crosshatch-infill = ["dep:crosshatch-infill"]
 infill-linker = ["dep:infill-linker"]
 layer-planner-default = ["dep:layer-planner-default"]
 lightning-infill = ["dep:lightning-infill"]

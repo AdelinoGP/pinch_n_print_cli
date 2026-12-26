@@ -20,6 +20,8 @@ members = [
     "modules/core-modules/layer-planner-default",
     "modules/core-modules/classic-perimeters",
     "modules/core-modules/rectilinear-infill",
+    "modules/core-modules/monotonic-infill",
+    "modules/core-modules/crosshatch-infill",
     "modules/core-modules/traditional-support",
     "modules/core-modules/gyroid-infill",
     "modules/core-modules/lightning-infill",

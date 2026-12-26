@@ -79,6 +79,7 @@ top_fill_holder         = { default = "rectilinear-infill", note = "holder of cl
 bottom_fill_holder      = { default = "rectilinear-infill", note = "holder of claim:bottom-fill (packet 37)" }
 bridge_fill_holder      = { default = "rectilinear-infill", note = "holder of claim:bridge-fill (packet 37)" }
 sparse_fill_holder      = { default = "rectilinear-infill", note = "holder of claim:sparse-fill (packet 37)" }
+internal_solid_fill_holder = { default = "rectilinear-infill", note = "holder of claim:internal-solid-fill (ADR-0076); canonical group_fills selects stInternalSolid from internal_solid_infill_pattern" }
 
 # Host config keys read directly from the CLI/JSON config source (not struct
 # fields). Each default is a named constant in code; the lock test ties the value

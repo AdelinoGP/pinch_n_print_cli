@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 
-use slicer_ir::{ConfigValue, ConfigView, ExtrusionRole};
+use slicer_ir::{ConfigValue, ConfigView, ExPolygon, ExtrusionRole};
 use slicer_sdk::builders::InfillOutputBuilder;
 use slicer_sdk::test_prelude::*;
 use slicer_sdk::traits::LayerModule;
@@ -1826,5 +1826,98 @@ fn nozzle_04_control_matches_pre_fix_fingerprint() {
         fingerprint,
         (145_855, 9_256_050_781_321_051_196),
         "the 0.4 nozzle control moved from the pre-MX-022 production output"
+    );
+}
+
+// ── AC-4: internal-solid claim gating ─────────────────────────────────────
+
+fn internal_solid_claim_fixture(
+    held: &[&str],
+) -> (SliceRegionView, ExPolygon, ExPolygon, ExPolygon) {
+    let top = square_polygon(5.0, 5.0, 4.0);
+    let internal = square_polygon(15.0, 15.0, 4.0);
+    let bottom = square_polygon(25.0, 5.0, 4.0);
+    let mut region = SliceRegionViewBuilder::new()
+        .object_id("obj-internal")
+        .region_id(1)
+        .z(1.0)
+        .effective_layer_height(0.2)
+        .top_shell_index(Some(1))
+        .top_solid_fill(vec![top.clone()])
+        .bottom_shell_index(Some(0))
+        .bottom_solid_fill(vec![bottom.clone()])
+        .build();
+    region.set_internal_solid_fill(vec![internal.clone()]);
+    region.set_held_claims(held.iter().map(|claim| (*claim).to_string()).collect());
+    assert_eq!(region.top_shell_index(), Some(1));
+    assert_eq!(region.bottom_shell_index(), Some(0));
+    assert!(!region.top_solid_fill().is_empty());
+    assert!(!region.internal_solid_fill().is_empty());
+    assert!(!region.bottom_solid_fill().is_empty());
+    (region, top, internal, bottom)
+}
+
+#[test]
+fn gyroid_internal_solid_claim_gating() {
+    let config = make_config(0.2, 45.0, 100.0, 0.45);
+
+    let (exposed_region, _top, _internal, _bottom) =
+        internal_solid_claim_fixture(&["claim:top-fill", "claim:bottom-fill"]);
+    let exposed = run_region(&config, &exposed_region);
+    assert!(
+        !exposed.solid_paths().is_empty(),
+        "population guard: the exposed bottom surface must emit paths"
+    );
+    assert!(
+        !exposed
+            .solid_paths()
+            .iter()
+            .any(|path| path.role == ExtrusionRole::InternalSolidInfill),
+        "holding only top/bottom claims must emit zero InternalSolidInfill paths"
+    );
+    assert!(
+        exposed
+            .solid_paths()
+            .iter()
+            .any(|path| path.role == ExtrusionRole::BottomSolidInfill),
+        "the exposed bottom surface must still emit BottomSolidInfill"
+    );
+
+    let (internal_region, top, internal, _bottom) =
+        internal_solid_claim_fixture(&["claim:internal-solid-fill"]);
+    let internal_output = run_region(&config, &internal_region);
+    assert!(
+        !internal_output.solid_paths().is_empty(),
+        "population guard: the internal-solid holder must emit paths"
+    );
+    assert!(
+        internal_output
+            .solid_paths()
+            .iter()
+            .all(|path| path.role == ExtrusionRole::InternalSolidInfill),
+        "holding only claim:internal-solid-fill must emit only InternalSolidInfill paths"
+    );
+
+    let polylines: Vec<Vec<slicer_ir::Point2>> = internal_output
+        .solid_paths()
+        .iter()
+        .map(|path| {
+            path.points
+                .iter()
+                .map(|p| slicer_ir::Point2::from_mm(p.x, p.y))
+                .collect()
+        })
+        .collect();
+    let top_clipped =
+        slicer_core::polygon_ops::clip_polylines(&polylines, std::slice::from_ref(&top));
+    let internal_clipped =
+        slicer_core::polygon_ops::clip_polylines(&polylines, std::slice::from_ref(&internal));
+    assert!(
+        !top_clipped.is_empty(),
+        "the deep top_solid_fill polygon must receive at least one path"
+    );
+    assert!(
+        !internal_clipped.is_empty(),
+        "the internal_solid_fill bucket must receive at least one path"
     );
 }

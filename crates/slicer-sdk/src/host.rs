@@ -365,9 +365,9 @@ pub fn log_error(message: &str) {
 // ── Mesh source injection ───────────────────────────────────────────────
 
 /// Backing source for mesh queries (`raycast_z_down`, `surface_normal_at`,
-/// `object_bounds`). Installed via [`test_support::install_mesh_source`]
-/// for tests; production embedders install a real implementation that
-/// reads from the host's MeshIR.
+/// `object_bounds`). Production embedders install a real implementation that
+/// reads from the host's MeshIR through [`install_mesh_source_guard`]; tests
+/// use [`test_support::install_mesh_source`].
 pub trait MeshSource: Send + Sync + 'static {
     /// Cast a ray from `(x, y, start_z)` straight down `-Z`. Returns the
     /// hit Z if any, `None` if no surface is hit.
@@ -388,6 +388,36 @@ fn with_mesh_source<R>(f: impl FnOnce(Option<&dyn MeshSource>) -> R) -> R {
         let borrow = cell.borrow();
         f(borrow.as_deref())
     })
+}
+
+/// Restores the previously installed thread-local [`MeshSource`] when dropped.
+///
+/// Returned by [`install_mesh_source_guard`]. Restoration runs on normal
+/// return, on early `return`, and on unwind.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct MeshSourceGuard {
+    previous: Option<Box<dyn MeshSource>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for MeshSourceGuard {
+    fn drop(&mut self) {
+        MESH_SOURCE.with(|cell| {
+            *cell.borrow_mut() = self.previous.take();
+        });
+    }
+}
+
+/// Installs `source` as the per-thread [`MeshSource`] and returns a guard that
+/// restores the previously installed source on drop.
+///
+/// Scoped rather than closure-based because native dispatch legs contain
+/// early `return`s; the guard's `Drop` runs on every exit path and on unwind.
+#[cfg(not(target_arch = "wasm32"))]
+#[must_use]
+pub fn install_mesh_source_guard(source: Box<dyn MeshSource>) -> MeshSourceGuard {
+    let previous = MESH_SOURCE.with(|cell| cell.borrow_mut().replace(source));
+    MeshSourceGuard { previous }
 }
 
 /// Casts a vertical ray downward against an object mesh.
