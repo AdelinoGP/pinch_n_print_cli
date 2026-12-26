@@ -1264,6 +1264,35 @@ fn compare_finalization_layer(
         // (c)+(d) per-path point count and coordinate equality within coord_mm.
         compare_segment(&n_entity.path, &w_entity.path, tol, &entity_label)?;
     }
+    // (e) per-point speed profiles: entity id + factors, exact (packet 56).
+    if native.speed_profiles.len() != wasm.speed_profiles.len() {
+        return Err(format!(
+            "speed_profiles count mismatch at {label}: native={} wasm={}",
+            native.speed_profiles.len(),
+            wasm.speed_profiles.len()
+        ));
+    }
+    for (profile_idx, (n_profile, w_profile)) in native
+        .speed_profiles
+        .iter()
+        .zip(&wasm.speed_profiles)
+        .enumerate()
+    {
+        if n_profile.entity_id != w_profile.entity_id {
+            return Err(format!(
+                "speed_profile entity_id mismatch at {label} profile {profile_idx}: \
+                 native={} wasm={}",
+                n_profile.entity_id, w_profile.entity_id
+            ));
+        }
+        if n_profile.factors != w_profile.factors {
+            return Err(format!(
+                "speed_profile factors mismatch at {label} profile {profile_idx} \
+                 (entity {}): native={:?} wasm={:?}",
+                n_profile.entity_id, n_profile.factors, w_profile.factors
+            ));
+        }
+    }
     Ok(())
 }
 

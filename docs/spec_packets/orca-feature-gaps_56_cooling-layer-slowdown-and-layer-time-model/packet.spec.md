@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_56_cooling-layer-slowdown-and-layer-time-model
-status: draft
+status: implemented
 ---
 
 # Cooling layer slowdown and the canonical layer-time model
@@ -211,3 +211,176 @@ Capture every `cargo test` run with `2>&1 | tee target/test-output.log` (AGENTS.
 
 - None blocking. The `is_external_perimeter` question raised at authoring is resolved: canonical `ExtrusionEntity.hpp` is `role == erExternalPerimeter` only, so overhang perimeters are not excluded. The port's `OuterWall`-only mapping is recorded as divergence 6, carried by [195](../../specs/orca-feature-gap/issues/195-dont-slow-down-outer-wall-overhang-perimeter-mapping.md).
 - [FWD] The Rule 9 follow-ups are filed as [191](../../specs/orca-feature-gap/issues/191-fix-retract-unretract-feedrate-units.md), [192](../../specs/orca-feature-gap/issues/192-relax-cooling-slowdown-factor-clamp-and-f-rounding.md), [193](../../specs/orca-feature-gap/issues/193-accumulate-cooling-support-layer-flush.md), [194](../../specs/orca-feature-gap/issues/194-count-skirt-brim-wipe-tower-and-reconciled-travel-in-layer-time.md) and [195](../../specs/orca-feature-gap/issues/195-dont-slow-down-outer-wall-overhang-perimeter-mapping.md); the closure record must cite their statuses.
+
+## Deviations
+
+1. **WIT package minor version is 1.3.0, not 1.2.0 (plan Step 1 / AC-15).**
+   The packet's plan assumed the finalization package was still at `@1.1.0`.
+   Master commit `d644331d` had already made an additive `1.1.0 → 1.2.0` bump
+   (`variant-chain` on the local `region-key`), so this packet's additive view
+   seam bumps `1.2.0 → 1.3.0`. The WIT header, `crates/slicer-schema/src/lib.rs`
+   `wit_package` + pinned lookups, `modules/core-modules/part-cooling/tests/slicer_module_binding_tdd.rs`,
+   `docs/03_wit_and_manifest.md`, `crates/slicer-schema/wit/README.md` and
+   `docs/02_ir_schemas.md` all name `1.3.0`; the docs-impact checks therefore
+   match `1.3.0` instead of the plan's `1.2.0`.
+2. **AC-N2 type rejection cannot reject `String("yes")` or a numeric string.**
+   `ConfigView::require_bool` / `require_float` deliberately accept canonical
+   CLI wire spellings (`cli_bool_spelling` maps `"yes"`/`"on"`/`"1"` to `true`;
+   `get_float` parses numeric strings, ticket 131). Forcing rejection would
+   diverge from every other module's `require_*` read. `rejects_wrong_key_types`
+   therefore pins genuine type mismatches: `String("maybe")` and `Int(1)` for
+   `dont_slow_down_outer_wall`, and `String("fast")` for `slow_down_min_speed`;
+   `accepts_canonical_wire_spellings_for_new_keys` pins `String("yes")` and
+   `String("10")` being accepted as canonical spellings.
+3. **Rule 8 case 7 (travel-heavy pair, 60 mm gap) is a cross-slicer content
+   difference, not a cooling-model divergence.** OrcaSlicer's layer 6 parses to
+   4.131 s (< target 5.005 s) and is slowed to 4.982 s / F3411 / S252.
+   The port's layer 6 parses to 8.267 s (> target) and is correctly not slowed
+   (F3600/F6000 unchanged, S242). Cause: the port emitter emits inter-object
+   entry moves at the next entity's role base speed (F3600/F6000, 60/100 mm/s),
+   which the packet's time model mirrors (`Entity entry move … base(role) ×
+   factor[0]`), giving 5.112 s of entry/travel time on that layer; OrcaSlicer
+   emits the same inter-object travel at `travel_speed = 120 mm/s` (F7200),
+   0.752 s. Each slowdown decision matches the canonical `CoolingBuffer`
+   arithmetic over that engine's own emitted G-code; no cooling-solver defect
+   was found.
+
+## Closure record
+
+### Implementation summary
+
+- `LayerCollectionIR` motion data is exposed read-only to finalization guests:
+  WIT package `slicer:finalization-layer-finalization@1.3.0` adds local
+  `travel-move-view`, `retract-mode-view`, `travel-retract-view`,
+  `entity-speed-profile-view` records and the four `layer-collection-view`
+  accessors; host (`LayerCollectionViewData`, `HostLayerCollectionView`), SDK
+  (`LayerCollectionView::{travel_moves,retracts,speed_profiles,annotations,speed_profile_for,with_motion_data}`)
+  and the guest macro marshal them (`from_ir_shared` clones; native `new(ir)`
+  fills them; WASM glue reads the accessors eagerly).
+- `com.core.part-cooling` now ports canonical `parse_layer_gcode` (entry move,
+  entity segments with profile/scalar factor clamping, retract/unretract,
+  z-hop up/down, 2D travel at `TravelMove.f` or `travel_speed`, raw `G4 S`
+  dwells, pre-first-extrusion zeroing, `dont_slow_down_outer_wall`,
+  `slow_down_min_speed` `time_max`) into `time_layer`; ports
+  `calculate_layer_slowdown` / `extruder_range_slow_down_non_proportional` /
+  `new_feedrate_to_reach_time_stretch` / the four `PerExtruderAdjustments`
+  helpers with `EPSILON = 1e-4`, target `slow_down_layer_time × 1.001`, strict
+  `total > target` skip and a single scalar-global group; emits one
+  `EntityMutation::SetPointSpeedFactors` per slowed entity with
+  `new[i] = feedrate_new / base(role)` and keeps all other indices; recomputes
+  the fan layer time from the written factors re-clamped to `0.05..5.0`;
+  feeds both `run_finalization` and `cooling_decision_for_event`. The old
+  extrusion-only `estimate_layer_time` is deleted.
+- Manifest: `[ir-access].writes = ["LayerCollectionIR.annotations",
+  "LayerCollectionIR.speed_profiles"]`; new `dont_slow_down_outer_wall`
+  (`bool`, default `false`, Cooling); `slow_down_layer_time` gains
+  `max = 1000.0`; `slow_down_min_speed` keeps `min = 0.0` and no max.
+- DAG (`pnp_cli dag stage PostPass::LayerFinalization --module-dir modules/core-modules`):
+  modules order `overhang-classifier-default → part-cooling → skirt-brim →
+  wipe-tower`; serial edges include `overhang-classifier-default → part-cooling`
+  (`ir_write_read: LayerCollectionIR`) and `part-cooling → wipe-tower`
+  (`explicit_requires`), with no edge back to the classifier and no cycle or
+  write conflict for `LayerCollectionIR.speed_profiles`.
+- Docs updated: `docs/03_wit_and_manifest.md` (tree line, 1.2.0 → 1.3.0 history,
+  records/accessors), `crates/slicer-schema/wit/README.md`,
+  `docs/02_ir_schemas.md` (§ IR 10 read-only finalization guest note + package
+  version), `docs/15_config_keys_reference.md` regenerated by
+  `cargo xtask gen-config-docs`.
+
+### Verification results (closing tree)
+
+- `cargo build --workspace` — exit 0.
+- `cargo check --workspace --all-targets` — exit 0.
+- `cargo clippy --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo xtask check-literals` — exit 0 (0 violations).
+- `cargo xtask check-fmt` — exit 0 (71 packages clean).
+- `cargo xtask check-test-quality --report` and enforced
+  `cargo xtask check-test-quality` — exit 0 (0 findings).
+- `cargo xtask gen-config-docs` + `--check` — clean; `docs/15_config_keys_reference.md`
+  diff adds `dont_slow_down_outer_wall` and `[0.0, 1000.0]` on `slow_down_layer_time`.
+- `cargo xtask build-guests --force` then `cargo xtask build-guests` (1 guest) and
+  `cargo xtask build-guests --check` — exit 0.
+- `cargo test -p part-cooling` — 15 (`layer_slowdown_parity_tdd`) + 16
+  (`part_cooling_tdd`) + 1 (`slicer_module_binding_tdd`) passed, 0 failed;
+  `cooling_config_schema_tdd` 6 passed.
+- `cargo test -p slicer-wasm-host --test contract -- finalization_view_motion_data`
+  — 2 passed.
+- `cargo test -p slicer-sdk --test finalization_module_tdd` — 8 passed.
+- `cargo test -p slicer-runtime --test contract -- integrated_parity_part_cooling`
+  — 2 passed (`integrated_parity_part_cooling`,
+  `integrated_parity_part_cooling_layer_slowdown`).
+- `cargo test -p slicer-runtime --test contract -- wit_drift` — 24 passed.
+- Finalization parity callers with the new `speed_profiles` comparator:
+  `integrated_parity_overhang_classifier` (1), `integrated_parity_skirt_brim` (1),
+  `integrated_parity_wipe_tower` (1), `parity_invariants_selftest` (35) — all passed.
+- `cargo test -p slicer-schema` — all passed (including package-version pins).
+- Rule 9 follow-up statuses re-derived at closure: tickets **191, 192, 193,
+  194, 195 are all `Status: open`** on disk. Live differential case 8 observed
+  both engines emitting retract/unretract `F1800` (master commit `00309d78`
+  `fix(gcode): convert retract speed from mm/s to mm/min` is an ancestor); the
+  ticket's remaining `TravelMove.f` unit item is not exercised by this packet.
+
+### Rule 8 live differential
+
+- Binary: installed `C:\Program Files\OrcaSlicer\orca-slicer.exe`, G-code header
+  `; generated by OrcaSlicer 2.5.1 on 2026-12-26`.
+- Port: `target/debug/pnp_cli.exe` (`pnp_cli 0.1.0`).
+- Presets: version-gated `target/orca-vendor` (`BBL.json` `02.08.00.16` ==
+  installed `resources/profiles/BBL.opc` `2.8.0.16`): `Bambu Lab X1 Carbon 0.4
+  nozzle.json`, `0.20mm Standard @BBL X1C.json`, `Bambu PLA Basic @BBL X1C.json`.
+- Models (synthetic ASCII STL, `target/scratch/orca-diff-56/models/`):
+  `cube_10x10x5.stl` (10×10×5 mm cube), `cylinder_r3_h20.stl` (r = 3 mm,
+  height 20 mm), `cube_pair_gap60.stl` (two 10×10×5 mm cubes, 60 mm edge gap).
+- Commands:
+  - Orca: `orca-slicer.exe --slice 0 --load-settings "<machine>;<process>"
+    --load-filaments "<filament>" --arrange=0 --logfile <dir>\cli.log
+    --outputdir <dir> <overrides> <model>`
+  - Port: `target/debug/pnp_cli.exe slice --model <model> --module-dir
+    modules/core-modules --config <cfg.json> --output <out.gcode>
+    --no-progress-events`
+- Matched common overrides (both engines): `layer_height=0.2`,
+  `initial_layer_print_height=0.2`, `wall_generator=classic`, `wall_loops=2`,
+  `sparse_infill_density=20%`, `top_shell_layers=3`, `bottom_shell_layers=3`,
+  `outer_wall_speed=60`, `inner_wall_speed=60`, `top_surface_speed=100`,
+  `sparse_infill_speed=100`, `internal_solid_infill_speed=100`,
+  `bridge_speed=25`, `gap_infill_speed=30`, `travel_speed=120`,
+  `skirt_speed=50`, `wipe_speed=96`, `enable_arc_fitting=0`, `skirt_loops=0`,
+  `brim_width=0`, `retraction_length=0`, `retraction_speed=30`, `z_hop=0`,
+  `retract_when_changing_layer=0`, `wipe=0`, `fan_max_speed=100%`,
+  `fan_min_speed=20%`, `close_fan_the_first_x_layers=1`,
+  `enable_overhang_bridge_fan=0`, `reduce_fan_stop_start_freq=0`,
+  `full_fan_speed_layer=0`, `part_cooling_fan_min_pwm=0`,
+  `fan_cooling_layer_time=60`, `slow_down_layer_time=5`,
+  `slow_down_min_speed=10`, `slow_down_for_layer_cooling=1`,
+  `dont_slow_down_outer_wall=0`; the port config also sets
+  `bottom_surface_speed=100` (Orca rejects `--bottom-surface-speed` as an
+  invalid option and its preset has no such key).
+- Per-layer times below are parsed from the emitted G-code using canonical
+  move-length ÷ feedrate (with pre-first-extrusion zeroing). Orca prints XY at
+  0.1 mm and `F` as integer mm/min, so its parsed times carry ~0.5 % quantization
+  (e.g. 4.980 s against port 5.005 s at target 5.005 s); port prints higher
+  precision. `F` is mm/min; `S` is the effective non-P `M106 S` value (M107 = 0).
+
+| Case | Model (layer) | OrcaSlicer 2.5.1 | Port | Verdict |
+|---|---|---|---|---|
+| 1 non-prop (`sdlt=5`, `min=10`) | cube10 (L6) | 1.819→4.980 s; slowed F `1525` (21 moves); S252 | 1.883→5.005 s; slowed F `1391.374` (16 moves); S252 | Match: both reach target, fan S252; F differs only by each engine's move lengths |
+| 1 non-prop | cylinder (L10) | 0.713→4.690 s; F `600` (10 mm/s floor); S255 | 0.608→3.635 s; F `600`; S255 | Match: min-speed floor reached, both S255 |
+| 2 proportional (`min=0`) | cube10 (L6) | 1.819→4.982 s; F `2122`/`1273` (ratio 0.354 uniform across base 6000/3600); S252 | 1.883→5.005 s; F `2013.866`/`1208.32` (ratio 0.336 uniform across 6000/3600); S252 | Match: proportional arm scales every feedrate by one factor per engine; target and S252 agree |
+| 2 proportional | cylinder (L10) | 0.713→4.999 s; F `493`/`822` (ratio 0.137); S252 | 0.608→5.005 s; F `416.385`/`693.976` (ratio 0.116); S252 | Match: proportional scaling, target and S252 agree |
+| 3 floor 40 (`min=40`) | cube10 (L6) | 1.819→3.197 s; all F `2400` (40 mm/s); S255 | 1.883→3.030 s; all F `2400`; S255 | Match: floor reached exactly, target unreachable, S255 |
+| 3 floor 40 | cylinder (L10) | 0.713→1.197 s; all F `2400`; S255 | 0.608→0.934 s; all F `2400`; S255 | Match |
+| 4 `dont_slow_down_outer_wall=1` | cube10 (L6) | 1.819→4.982 s; F `1213`×17 + outer-wall `3600`×4 unchanged; S252 | 1.883→5.005 s; F `1045.316`×12 + outer-wall `3600`×4 unchanged; S252 | Match: 4 outer-wall moves unchanged F3600 both; other moves absorb stretch; S252 |
+| 4 `dont_slow_down_outer_wall=1` | cylinder (L10) | 0.713→3.236 s; F `600`×50 + outer-wall `3600`×32 unchanged; S255 | 0.608→2.185 s; F `600`×33 + outer-wall `3600`×32 unchanged; S255 | Match on rule: 32 outer-wall moves unchanged F3600; non-outer moves reach floor 600; S255 |
+| 5 `slow_down_for_layer_cooling=0` | cube10 (L6) | 1.819→1.819 s; F `6000`×13/`3600`×8 unchanged; S255 | 1.883→1.883 s; F `3600`×8/`6000`×8 unchanged; S255 | Match: no mutation, no slowdown, S255 |
+| 5 cooling off | cylinder (L10) | 0.713→0.713 s; unchanged; S255 | 0.608→0.608 s; unchanged; S255 | Match |
+| 6 boundary (`sdlt=1.883`, target 1.8849) | cube10 (L6) | base 1.819→1.876 s; faster-band infill `6000→5403`×13 slowed, walls `3600`×8 unchanged; S252 | base 1.883→1.885 s; infill `6000→5961.649`×8 slowed, walls `3600`×8 unchanged; S252 | Match: strict boundary triggers; non-proportional solver only touches feedrates above the new limit (infill), fan S252 both |
+| 7 travel-heavy pair | pair_gap60 (L6) | base 4.131→4.982 s; all F `3411` (42 moves); S252 | base 8.267→8.267 s; F `3600`/`6000` unchanged; S242 | Cross-slicer content difference (Deviation 3): Orca travel 0.752 s at F7200 vs port entry moves 5.112 s at F3600/F6000; each decision matches its own canonical layer time |
+| 8 retracts (`0.8 mm @ 30 mm/s`, `z_hop=0.4`) | cube10 (L6) | base 1.879→4.933 s; slowed F `1559`×21 + `1800`×1 unretract; retract/unretract F `1800`; S252 | base 1.936→5.005 s; slowed F `1407.345`×16 + `1800`×1; retract/unretract F `1800`; S252 | Match: retract/unretract `F1800` both; slowdown and S252 agree (no mismatch observed; 191 retract emission is already canonical via `00309d78`) |
+| 9 wipe (`wipe=1`, `wipe_distance=2`) | cube10 (L6) | base 1.872→4.929 s; slowed F `1558`×21 + `1800`×1; 2 wipe moves (negative-E wipe at role-based wipe speed F3600); S252 | base 1.936→5.005 s; slowed F `1407.345`×16 + `1800`×1; 0 wipe moves; S252 | Documented absence: port has no wipe entities (0 wipe moves vs Orca 2); extrusion slowdown and fan S252 agree |
+| 10 fan from stretched time (`fan_cooling_layer_time=60`) | cube10 (L6) | 1.819→4.980 s; F `1525`×21; S255→S252 | 1.883→5.005 s; F `1391.374`×16; S255→S252 | Match: both fan curves move from unstretched S255 to stretched-time S252 |
+| 10 fan from stretched time | cylinder (L10) | 0.713→4.690 s; F `600`; S255 | 0.608→3.635 s; F `600`; S255 | Match: floor-capped layer stays below slow-down threshold so fan stays S255 on both |
+
+Note for case 4 cylinder port: the slowed non-outer moves are `F600` on 33
+moves; the outer-wall 32 moves stay `F3600`. All other mismatches are explained
+by each engine's own move count/length (different perimeter/infill geometry) or
+by the recorded deviations above; no further mismatch was found.

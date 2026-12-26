@@ -221,6 +221,7 @@ is the authoritative catalog of their defaults and ranges.
 | `bottom_surface_speed` | float | `100.0` | >= 0.0 | — | `part-cooling` |
 | `bridge_speed` | float | `25.0` | >= 0.0 | — | `part-cooling` |
 | `close_fan_the_first_x_layers` | int | `1` | >= 0.0 | — | `part-cooling` |
+| `dont_slow_down_outer_wall` | bool | `false` | — | — | `part-cooling` |
 | `enable_overhang_bridge_fan` | bool | `true` | — | — | `part-cooling` |
 | `fan_cooling_layer_time` | float | `60.0` | [0.0, 1000.0] | — | `part-cooling` |
 | `fan_max_speed` | percent | `"100%"` | [0.0, 100.0] | — | `part-cooling` |
@@ -239,7 +240,7 @@ is the authoritative catalog of their defaults and ranges.
 | `reduce_fan_stop_start_freq` | bool | `false` | — | — | `part-cooling` |
 | `skirt_speed` | float | `50.0` | >= 0.0 | — | `part-cooling` |
 | `slow_down_for_layer_cooling` | bool | `true` | — | — | `part-cooling` |
-| `slow_down_layer_time` | float | `5.0` | >= 0.0 | — | `part-cooling` |
+| `slow_down_layer_time` | float | `5.0` | [0.0, 1000.0] | — | `part-cooling` |
 | `slow_down_min_speed` | float | `10.0` | >= 0.0 | — | `part-cooling` |
 | `sparse_infill_speed` | float | `100.0` | >= 0.0 | — | `part-cooling` |
 | `support_interface_speed` | float | `80.0` | >= 0.0 | — | `part-cooling` |

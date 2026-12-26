@@ -64,7 +64,7 @@ crates/slicer-schema/wit/
     prepass-support-geometry/prepass-support-geometry.wit                    # package slicer:prepass-support-geometry@2.1.0
     postpass-gcode-postprocess/postpass-gcode-postprocess.wit          # package slicer:postpass-gcode-postprocess@1.0.0
     postpass-text-postprocess/postpass-text-postprocess.wit             # package slicer:postpass-text-postprocess@1.0.0
-    finalization-layer-finalization/finalization-layer-finalization.wit  # package slicer:finalization-layer-finalization@1.2.0
+    finalization-layer-finalization/finalization-layer-finalization.wit  # package slicer:finalization-layer-finalization@1.3.0
 ```
 
 **Host** consumption is defined in `crates/slicer-wasm-host/src/host.rs`. That file
@@ -1155,7 +1155,13 @@ is the idiomatic component-model spelling (cf. `wasi:cli/run@0.2.0#run`).
 ### `finalization-layer-finalization/finalization-layer-finalization.wit`
 
 **Source of truth:** `crates/slicer-schema/wit/deps/finalization-layer-finalization/finalization-layer-finalization.wit`
-(package `slicer:finalization-layer-finalization@1.2.0` — 1.1.0 → 1.2.0 added
+(package `slicer:finalization-layer-finalization@1.3.0` — 1.2.0 → 1.3.0 added
+the local view records `travel-move-view`, `retract-mode-view`,
+`travel-retract-view` and `entity-speed-profile-view`, and four read-only
+`layer-collection-view` accessors: `travel-moves: func`, `retracts: func`,
+`speed-profiles: func` and `annotations: func` (reusing `annotation-view`), so
+part-cooling can run the canonical layer-time and slowdown model (packet 56);
+1.1.0 → 1.2.0 added
 `variant-chain` to the local `region-key`, with a local `paint-value` variant
 of the same cases as `ir-handles`' (before it the WASM glue dropped a painted
 entity's chain in both directions while the native builder kept it); 1.0.0 →
@@ -1171,7 +1177,12 @@ for the exact field order, parameter names, and return types. The imported
 `layer-finalization-types` interface owns the read-only layer views and the
 mutation resource; its local `region-key` has four fields (`layer-index`,
 `object-id`, `region-id`, and the ordered `variant-chain`). `print-entity-view` carries the stable entity ID,
-path, role, explicit tool index, region key, and topology order. The mutation
+path, role, explicit tool index, region key, and topology order.
+`layer-collection-view` exposes the layer metadata plus the motion side tables
+`travel-moves` (`travel-move-view`: entity ID and optional x/y/z/f),
+`retracts` (`travel-retract-view` with `retract-mode-view` gcode/firmware),
+`speed-profiles` (`entity-speed-profile-view`: entity ID and per-point factor
+list) and `annotations`. The mutation
 variant currently includes speed-factor, flow-factor, point-speed-factor, and
 path-point replacement cases.
 

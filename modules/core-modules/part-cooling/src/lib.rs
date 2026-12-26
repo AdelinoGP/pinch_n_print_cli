@@ -20,7 +20,12 @@ use slicer_ir::{ConfigView, ExtrusionRole, LayerAnnotation, LayerAnnotationKind}
 use slicer_sdk::config_predicates::required_percent_magnitude;
 use slicer_sdk::error::ModuleError;
 use slicer_sdk::slicer_module;
-use slicer_sdk::traits::{FinalizationModule, FinalizationOutputBuilder, LayerCollectionView};
+use slicer_sdk::traits::{
+    EntityMutation, FinalizationModule, FinalizationOutputBuilder, LayerCollectionView,
+};
+
+/// Canonical `CoolingBuffer.cpp` `EPSILON`.
+const EPSILON: f32 = 1e-4;
 
 /// One layer's overhang fan-run state inside `PartCooling::run_finalization`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +38,33 @@ enum OverhangRun {
     Closed { fan_s: u8 },
 }
 
+/// One timed move in the canonical layer-time model (port of
+/// `CoolingBuffer.cpp::parse_layer_gcode`'s `CoolingLine`).
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct LayerTimeSegment {
+    /// Index into `LayerCollectionView::ordered_entities`, or `usize::MAX`
+    /// for non-entity moves (retract, z-hop, travel, dwell).
+    pub entity_index: usize,
+    /// Index of the point this segment ends at; `usize::MAX` marks
+    /// non-entity moves.
+    pub point_index: usize,
+    /// Move length in mm.
+    pub length: f32,
+    /// Feedrate before the slowdown solver, in mm/s.
+    pub original_feedrate: f32,
+    /// Current feedrate in mm/s (the solver overwrites this).
+    pub feedrate: f32,
+    /// Current duration in seconds.
+    pub time: f32,
+    /// Maximum duration the segment may be slowed to, in seconds.
+    pub time_max: f32,
+    /// Whether the segment is an adjustable (slowable) unit.
+    pub adjustable: bool,
+    /// Whether the slowdown solver slowed this segment.
+    pub slowed: bool,
+}
+
 /// Part cooling fan command generator.
 pub struct PartCooling {
     fan_max_speed: f32,
@@ -42,6 +74,9 @@ pub struct PartCooling {
     overhang_fan_speed: i32,
     reduce_fan_stop_start_freq: bool,
     slow_down_layer_time: f32,
+    slow_down_for_layer_cooling: bool,
+    slow_down_min_speed: f32,
+    dont_slow_down_outer_wall: bool,
     fan_cooling_layer_time: f32,
     full_fan_speed_layer: u32,
     part_cooling_fan_min_pwm: i32,
@@ -90,6 +125,9 @@ impl PartCooling {
         let overhang_fan_speed = config.require_int("overhang_fan_speed")? as i32;
         let reduce_fan_stop_start_freq = config.require_bool("reduce_fan_stop_start_freq")?;
         let slow_down_layer_time = config.require_float("slow_down_layer_time")? as f32;
+        let slow_down_for_layer_cooling = config.require_bool("slow_down_for_layer_cooling")?;
+        let slow_down_min_speed = config.require_float("slow_down_min_speed")? as f32;
+        let dont_slow_down_outer_wall = config.require_bool("dont_slow_down_outer_wall")?;
         let fan_cooling_layer_time = config.require_float("fan_cooling_layer_time")? as f32;
         let full_fan_speed_layer = config.require_int("full_fan_speed_layer")? as u32;
         let part_cooling_fan_min_pwm = config.require_int("part_cooling_fan_min_pwm")? as i32;
@@ -110,6 +148,9 @@ impl PartCooling {
             overhang_fan_speed,
             reduce_fan_stop_start_freq,
             slow_down_layer_time,
+            slow_down_for_layer_cooling,
+            slow_down_min_speed,
+            dont_slow_down_outer_wall,
             fan_cooling_layer_time,
             full_fan_speed_layer,
             part_cooling_fan_min_pwm,
@@ -189,35 +230,392 @@ impl PartCooling {
         }
     }
 
-    /// Estimate one layer's print time (seconds) from its geometry:
-    /// Σ path length (mm, from consecutive points) ÷ (base speed × speed
-    /// factor). Travels and zero-speed paths contribute nothing, matching the
-    /// estimator's extrusion-only accounting. This is the module's single
-    /// time model.
-    fn estimate_layer_time(&self, view: &LayerCollectionView) -> f32 {
-        let mut total = 0.0_f32;
-        for entity in view.ordered_entities() {
-            let base = self.base_speed_for_role(&entity.path.role);
-            if !(base > 0.0) {
-                continue;
+    /// Whether `role` is an extruding role in the canonical time model.
+    ///
+    /// Every role except `Custom("Travel" | "travel" | "Wipe")` is extruding;
+    /// canonical marks those moves with `;_EXTRUDE_SET_SPEED`.
+    fn is_extruding_role(role: &ExtrusionRole) -> bool {
+        !matches!(role, ExtrusionRole::Custom(s) if matches!(s.as_str(), "Travel" | "travel" | "Wipe"))
+    }
+
+    /// Push one timed move into the layer-time model.
+    ///
+    /// `adjustable_eligible` corresponds to canonical `TYPE_ADJUSTABLE` (set
+    /// on `_EXTRUDE_SET_SPEED` moves that are neither wipes nor excluded outer
+    /// walls). Non-eligible moves mirror canonical `line.time_max = line.time`.
+    fn push_time_unit(
+        &self,
+        units: &mut Vec<LayerTimeSegment>,
+        entity_index: usize,
+        point_index: usize,
+        length: f32,
+        feedrate: f32,
+        adjustable_eligible: bool,
+    ) {
+        let time = if feedrate > 0.0 && length > 0.0 {
+            length / feedrate
+        } else {
+            0.0
+        };
+        let time_max = if adjustable_eligible {
+            if self.slow_down_min_speed == 0.0 {
+                f32::INFINITY
+            } else {
+                time.max(length / self.slow_down_min_speed)
             }
-            let factor = entity.path.speed_factor.clamp(0.05, 5.0);
-            let speed = base * factor;
-            if !(speed > 0.0) {
-                continue;
+        } else {
+            time
+        };
+        let adjustable = adjustable_eligible && time < time_max;
+        units.push(LayerTimeSegment {
+            entity_index,
+            point_index,
+            length,
+            original_feedrate: feedrate,
+            feedrate,
+            time,
+            time_max,
+            adjustable,
+            slowed: false,
+        });
+    }
+
+    /// Push one `G4` dwell unit (`time = time_max = seconds`, non-adjustable).
+    fn push_dwell_unit(units: &mut Vec<LayerTimeSegment>, time: f32) {
+        units.push(LayerTimeSegment {
+            entity_index: usize::MAX,
+            point_index: usize::MAX,
+            length: 0.0,
+            original_feedrate: 0.0,
+            feedrate: 0.0,
+            time,
+            time_max: time,
+            adjustable: false,
+            slowed: false,
+        });
+    }
+
+    /// Port of `CoolingBuffer.cpp::parse_layer_gcode`'s line-time collection.
+    ///
+    /// Walks the layer in `DefaultGCodeEmitter::emit_gcode` order and produces
+    /// the timed units the slowdown solver operates on. Segment `i-1 → i` of an
+    /// entity runs at `base(role) × factor[i]`; the entry move to point 0 runs
+    /// at `base(role) × factor[0]` and is non-adjustable. After each entity:
+    /// retracts, z-hop up, travels, anchored `G4` dwells, z-hop down,
+    /// unretracts. Every move before the layer's first extruding segment is
+    /// zeroed (`layer_had_extrusion`).
+    fn time_layer(&self, view: &LayerCollectionView) -> Vec<LayerTimeSegment> {
+        let mut units: Vec<LayerTimeSegment> = Vec::new();
+        let entities = view.ordered_entities();
+        let entity_count = entities.len() as u32;
+        let layer_z = view.z();
+        let travel_speed = self.travel_speed;
+        let mut pos = (0.0_f32, 0.0_f32, 0.0_f32);
+        let mut first_extrusion_unit: Option<usize> = None;
+
+        for (entity_index, entity) in entities.iter().enumerate() {
+            let role = &entity.path.role;
+            let base = self.base_speed_for_role(role);
+            let points = &entity.path.points;
+            let profile = view.speed_profile_for(entity.entity_id);
+            let effective_factor = |point_index: usize| -> f32 {
+                profile
+                    .and_then(|factors| factors.get(point_index).copied())
+                    .unwrap_or(entity.path.speed_factor)
+                    .clamp(0.05, 5.0)
+            };
+            let speed_at = |point_index: usize| -> f32 {
+                if base > 0.0 {
+                    base * effective_factor(point_index)
+                } else {
+                    0.0
+                }
+            };
+            let extruding = Self::is_extruding_role(role);
+            let adjustable_eligible = extruding
+                && base > 0.0
+                && !(self.dont_slow_down_outer_wall && matches!(role, ExtrusionRole::OuterWall));
+
+            if let Some(first) = points.first() {
+                // Entry move from the tracked position to point 0. It has no E
+                // and is non-adjustable (canonical travels sit outside
+                // `_EXTRUDE_SET_SPEED` blocks).
+                let dx = first.x - pos.0;
+                let dy = first.y - pos.1;
+                let dz = first.z - pos.2;
+                let length = (dx * dx + dy * dy + dz * dz).sqrt();
+                self.push_time_unit(&mut units, entity_index, 0, length, speed_at(0), false);
+                pos = (first.x, first.y, first.z);
+
+                for i in 1..points.len() {
+                    let prev = &points[i - 1];
+                    let point = &points[i];
+                    let dx = point.x - prev.x;
+                    let dy = point.y - prev.y;
+                    let dz = point.z - prev.z;
+                    let length = (dx * dx + dy * dy + dz * dz).sqrt();
+                    if extruding && first_extrusion_unit.is_none() {
+                        first_extrusion_unit = Some(units.len());
+                    }
+                    self.push_time_unit(
+                        &mut units,
+                        entity_index,
+                        i,
+                        length,
+                        speed_at(i),
+                        adjustable_eligible,
+                    );
+                    pos = (point.x, point.y, point.z);
+                }
             }
-            let mut length = 0.0_f32;
-            for pair in entity.path.points.windows(2) {
-                let dx = pair[1].x - pair[0].x;
-                let dy = pair[1].y - pair[0].y;
-                let dz = pair[1].z - pair[0].z;
-                length += (dx * dx + dy * dy + dz * dz).sqrt();
+
+            let entity_idx_u32 = entity_index as u32;
+
+            // 1. Retracts (and unretracts, handled after the z-hop down below).
+            for retract in view
+                .retracts()
+                .iter()
+                .filter(|r| r.after_entity_index == entity_idx_u32 && !r.is_unretract)
+            {
+                if retract.mode == slicer_ir::RetractMode::Gcode {
+                    self.push_time_unit(
+                        &mut units,
+                        usize::MAX,
+                        usize::MAX,
+                        retract.length.abs(),
+                        retract.speed,
+                        false,
+                    );
+                }
             }
-            if length > 0.0 {
-                total += length / speed;
+
+            // 2. Z-hop up.
+            let z_hop = view
+                .z_hops()
+                .iter()
+                .find(|zh| zh.after_entity_index == entity_idx_u32);
+            if let Some(zh) = z_hop {
+                self.push_time_unit(
+                    &mut units,
+                    usize::MAX,
+                    usize::MAX,
+                    zh.hop_height.abs(),
+                    travel_speed,
+                    false,
+                );
+                pos.2 = layer_z + zh.hop_height;
+            }
+
+            // 3. Travel moves (2D Euclidean distance at `f` or `travel_speed`).
+            for travel in view
+                .travel_moves()
+                .iter()
+                .filter(|tm| tm.entity_id == entity.entity_id)
+            {
+                let target_x = travel.x.unwrap_or(pos.0);
+                let target_y = travel.y.unwrap_or(pos.1);
+                let dx = target_x - pos.0;
+                let dy = target_y - pos.1;
+                let length = (dx * dx + dy * dy).sqrt();
+                let feedrate = travel.f.unwrap_or(travel_speed);
+                self.push_time_unit(&mut units, usize::MAX, usize::MAX, length, feedrate, false);
+                pos.0 = target_x;
+                pos.1 = target_y;
+            }
+
+            // 4. `G4` dwells from raw annotations anchored at this entity.
+            for annotation in view
+                .annotations()
+                .iter()
+                .filter(|a| a.after_entity_index == entity_idx_u32)
+            {
+                if let LayerAnnotationKind::Raw(text) = &annotation.kind {
+                    if let Some(seconds) = parse_g4_dwell(text) {
+                        Self::push_dwell_unit(&mut units, seconds);
+                    }
+                }
+            }
+
+            // 5. Z-hop down.
+            if let Some(zh) = z_hop {
+                self.push_time_unit(
+                    &mut units,
+                    usize::MAX,
+                    usize::MAX,
+                    zh.hop_height.abs(),
+                    travel_speed,
+                    false,
+                );
+                pos.2 = layer_z;
+            }
+
+            // 6. Unretracts count like retracts.
+            for retract in view
+                .retracts()
+                .iter()
+                .filter(|r| r.after_entity_index == entity_idx_u32 && r.is_unretract)
+            {
+                if retract.mode == slicer_ir::RetractMode::Gcode {
+                    self.push_time_unit(
+                        &mut units,
+                        usize::MAX,
+                        usize::MAX,
+                        retract.length.abs(),
+                        retract.speed,
+                        false,
+                    );
+                }
             }
         }
+
+        // Trailing annotations (anchor past the last entity) emit after the
+        // entity loop in the emitter.
+        for annotation in view
+            .annotations()
+            .iter()
+            .filter(|a| a.after_entity_index >= entity_count)
+        {
+            if let LayerAnnotationKind::Raw(text) = &annotation.kind {
+                if let Some(seconds) = parse_g4_dwell(text) {
+                    Self::push_dwell_unit(&mut units, seconds);
+                }
+            }
+        }
+
+        // Pre-first-extrusion rule (`layer_had_extrusion`): every move before
+        // the layer's first extruding segment has time = time_max = 0.
+        let zero_until = first_extrusion_unit.unwrap_or(units.len());
+        for unit in &mut units[..zero_until] {
+            unit.time = 0.0;
+            unit.time_max = 0.0;
+            unit.adjustable = false;
+        }
+        units
+    }
+
+    /// Timed-unit breakdown for one layer, before slowdown.
+    ///
+    /// Test-facing view of `time_layer` (packet 56 AC-7/8/10). The returned
+    /// units are in emitter order.
+    #[doc(hidden)]
+    pub fn layer_time_breakdown(&self, view: &LayerCollectionView) -> Vec<LayerTimeSegment> {
+        self.time_layer(view)
+    }
+
+    /// Port of `CoolingBuffer.cpp::calculate_layer_slowdown`, collapsed to a
+    /// single scalar-global group.
+    ///
+    /// Returns the stretched total time (`elapsed_time_total0`). When
+    /// `slow_down_for_layer_cooling` is false (or there are no units), returns
+    /// the unstretched total.
+    fn calculate_layer_slowdown(&self, units: &mut [LayerTimeSegment]) -> f32 {
+        if !self.slow_down_for_layer_cooling || units.is_empty() {
+            return elapsed_time_total(units);
+        }
+
+        let total = elapsed_time_total(units);
+        let max_time = maximum_time_after_slowdown(units);
+        let (order, n_lines_adjustable) = sort_lines_by_decreasing_feedrate(units);
+        let target = self.slow_down_layer_time * 1.001_f32;
+
+        if total > target {
+            // Above the threshold: don't adjust anything.
+        } else if max_time > target {
+            extruder_range_slow_down_non_proportional(
+                units,
+                &order,
+                n_lines_adjustable,
+                self.slow_down_min_speed,
+                target - total,
+            );
+        } else {
+            // Slow down to maximum possible.
+            slowdown_to_minimum_feedrate(units);
+        }
+        elapsed_time_total(units)
+    }
+
+    /// Build the full-length per-point factor vectors for every entity with
+    /// at least one slowed segment (packet 56 mutation carrier).
+    ///
+    /// Each slowed segment `i` gets `new[i] = feedrate_new / base(role)`.
+    /// Every other index, including `factor[0]` (the entry move), keeps its
+    /// current stored value (profile value or scalar, unclamped). Entities
+    /// with no slowed segment produce no mutation.
+    fn slowdown_mutations(
+        &self,
+        view: &LayerCollectionView,
+        units: &[LayerTimeSegment],
+    ) -> Vec<(u64, Vec<f32>)> {
+        let entities = view.ordered_entities();
+        let mut mutations = Vec::new();
+        for (entity_index, entity) in entities.iter().enumerate() {
+            if !units
+                .iter()
+                .any(|unit| unit.entity_index == entity_index && unit.slowed)
+            {
+                continue;
+            }
+            let point_count = entity.path.points.len();
+            let profile = view.speed_profile_for(entity.entity_id);
+            let mut factors: Vec<f32> = (0..point_count)
+                .map(|point_index| {
+                    profile
+                        .and_then(|stored| stored.get(point_index).copied())
+                        .unwrap_or(entity.path.speed_factor)
+                })
+                .collect();
+            let base = self.base_speed_for_role(&entity.path.role);
+            if base > 0.0 {
+                for unit in units
+                    .iter()
+                    .filter(|unit| unit.entity_index == entity_index && unit.slowed)
+                {
+                    if unit.point_index < factors.len() {
+                        factors[unit.point_index] = unit.feedrate / base;
+                    }
+                }
+            }
+            mutations.push((entity.entity_id, factors));
+        }
+        mutations
+    }
+
+    /// Recompute the layer total from the slowed units as written (emitter
+    /// divergence 1: factors are re-clamped to `0.05..5.0`).
+    ///
+    /// For each slowed unit, the written factor is `unit.feedrate / base(role)`;
+    /// the emitted speed is `base(role) × clamp(factor, 0.05, 5.0)`, so the
+    /// emitted time is `length / emitted_speed`. Non-slowed units keep the
+    /// solver's time.
+    fn stretched_layer_time(&self, view: &LayerCollectionView, units: &[LayerTimeSegment]) -> f32 {
+        let entities = view.ordered_entities();
+        let mut total = 0.0_f32;
+        for unit in units {
+            if unit.slowed && unit.entity_index < entities.len() {
+                let base = self.base_speed_for_role(&entities[unit.entity_index].path.role);
+                if base > 0.0 {
+                    let factor = (unit.feedrate / base).clamp(0.05, 5.0);
+                    let speed = base * factor;
+                    total += if speed > 0.0 {
+                        unit.length / speed
+                    } else {
+                        unit.time
+                    };
+                    continue;
+                }
+            }
+            total += unit.time;
+        }
         total
+    }
+
+    /// Time the layer, solve the slowdown, and return the post-slowdown total
+    /// (re-clamped from the written factors) for the fan curve.
+    fn layer_time_for_fan(&self, view: &LayerCollectionView) -> f32 {
+        let mut units = self.time_layer(view);
+        let _ = self.calculate_layer_slowdown(&mut units);
+        self.stretched_layer_time(view, &units)
     }
 
     /// Canonical `change_extruder_set_fan` curve, returning the base fan
@@ -305,7 +703,7 @@ impl PartCooling {
     /// This is the per-event counterpart to the ordinary full-layer
     /// finalization pass and does not emit commands or annotations.
     pub fn cooling_decision_for_event(&self, view: &LayerCollectionView) -> u8 {
-        let layer_time = self.estimate_layer_time(view);
+        let layer_time = self.layer_time_for_fan(view);
         let layer_index = view.layer_index();
         let base_percent = self.base_fan_percent(layer_index, layer_time);
         if self.enable_overhang_bridge_fan
@@ -384,6 +782,318 @@ impl PartCooling {
     }
 }
 
+/// Canonical `PerExtruderAdjustments::elapsed_time_total`.
+fn elapsed_time_total(units: &[LayerTimeSegment]) -> f32 {
+    let mut time_total = 0.0_f32;
+    for unit in units {
+        time_total += unit.time;
+    }
+    time_total
+}
+
+/// Canonical `PerExtruderAdjustments::maximum_time_after_slowdown(true)`.
+fn maximum_time_after_slowdown(units: &[LayerTimeSegment]) -> f32 {
+    let mut time_total = 0.0_f32;
+    for unit in units {
+        if unit.adjustable {
+            if unit.time_max.is_infinite() {
+                return f32::INFINITY;
+            }
+            time_total += unit.time_max;
+        } else {
+            time_total += unit.time;
+        }
+    }
+    time_total
+}
+
+/// Canonical `PerExtruderAdjustments::adjustable_time(true)`.
+fn adjustable_time(units: &[LayerTimeSegment]) -> f32 {
+    let mut time_total = 0.0_f32;
+    for unit in units {
+        if unit.adjustable {
+            time_total += unit.time;
+        }
+    }
+    time_total
+}
+
+/// Canonical `PerExtruderAdjustments::sort_lines_by_decreasing_feedrate`.
+///
+/// Sorts an index vector (adjustable first, higher feedrate first) without
+/// reordering `units`, and returns it with the number of adjustable lines at
+/// the front.
+fn sort_lines_by_decreasing_feedrate(units: &[LayerTimeSegment]) -> (Vec<usize>, usize) {
+    let mut order: Vec<usize> = (0..units.len()).collect();
+    order.sort_by(|&a, &b| {
+        let line_a = &units[a];
+        let line_b = &units[b];
+        let adj_a = line_a.adjustable;
+        let adj_b = line_b.adjustable;
+        if adj_a == adj_b {
+            line_b
+                .feedrate
+                .partial_cmp(&line_a.feedrate)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        } else if adj_a {
+            std::cmp::Ordering::Less
+        } else {
+            std::cmp::Ordering::Greater
+        }
+    });
+    let n_lines_adjustable = order
+        .iter()
+        .take_while(|&&index| units[index].adjustable)
+        .count();
+    (order, n_lines_adjustable)
+}
+
+/// Canonical `PerExtruderAdjustments::time_stretch_when_slowing_down_to_feedrate`.
+fn time_stretch_when_slowing_down_to_feedrate(
+    units: &[LayerTimeSegment],
+    order: &[usize],
+    n_lines_adjustable: usize,
+    min_feedrate: f32,
+) -> f32 {
+    let mut time_stretch = 0.0_f32;
+    for &index in &order[..n_lines_adjustable] {
+        let line = &units[index];
+        if line.feedrate > min_feedrate {
+            time_stretch += line.time * (line.feedrate / min_feedrate - 1.0);
+        }
+    }
+    time_stretch
+}
+
+/// Canonical `PerExtruderAdjustments::slow_down_to_feedrate`.
+fn slow_down_to_feedrate(
+    units: &mut [LayerTimeSegment],
+    order: &[usize],
+    n_lines_adjustable: usize,
+    min_feedrate: f32,
+) -> f32 {
+    let mut time_total = 0.0_f32;
+    for &index in &order[..n_lines_adjustable] {
+        let line = &mut units[index];
+        if line.feedrate > min_feedrate {
+            line.time *= (line.feedrate / min_feedrate).max(1.0);
+            line.feedrate = min_feedrate;
+            line.slowed = true;
+        }
+        time_total += line.time;
+    }
+    time_total
+}
+
+/// Canonical `PerExtruderAdjustments::slow_down_proportional`.
+fn slow_down_proportional(units: &mut [LayerTimeSegment], factor: f32) -> f32 {
+    let mut time_total = 0.0_f32;
+    for line in units.iter_mut() {
+        if line.adjustable {
+            line.slowed = true;
+            line.time = line.time_max.min(line.time * factor);
+            if line.time > 0.0 {
+                line.feedrate = line.length / line.time;
+            }
+        }
+        time_total += line.time;
+    }
+    time_total
+}
+
+/// Canonical `PerExtruderAdjustments::slowdown_to_minimum_feedrate`.
+fn slowdown_to_minimum_feedrate(units: &mut [LayerTimeSegment]) -> f32 {
+    let mut time_total = 0.0_f32;
+    for line in units.iter_mut() {
+        if line.adjustable {
+            line.slowed = true;
+            line.time = line.time_max;
+            if line.time > 0.0 {
+                line.feedrate = line.length / line.time;
+            }
+        }
+        time_total += line.time;
+    }
+    time_total
+}
+
+/// Canonical `new_feedrate_to_reach_time_stretch` (single group).
+///
+/// Returns a new feedrate when slowing down by `time_stretch` for segments
+/// faster than `min_feedrate`; accumulates `nomin`/`denom` in `f64` and caps
+/// at `max_iter = 20` iterations.
+fn new_feedrate_to_reach_time_stretch(
+    units: &[LayerTimeSegment],
+    order: &[usize],
+    n_lines_adjustable: usize,
+    mut min_feedrate: f32,
+    time_stretch: f32,
+    max_iter: usize,
+) -> f32 {
+    let mut new_feedrate = min_feedrate;
+    for _iteration in 0..max_iter {
+        let mut nomin: f64 = 0.0;
+        let mut denom: f64 = f64::from(time_stretch);
+        for &index in &order[..n_lines_adjustable] {
+            let line = &units[index];
+            if line.feedrate > min_feedrate {
+                nomin += f64::from(line.time) * f64::from(line.feedrate);
+                denom += f64::from(line.time);
+            }
+        }
+        if denom < 0.0 {
+            return min_feedrate;
+        }
+        new_feedrate = (nomin / denom) as f32;
+        if new_feedrate < min_feedrate + EPSILON {
+            return new_feedrate;
+        }
+        let mut redo = false;
+        for &index in &order[..n_lines_adjustable] {
+            let line = &units[index];
+            if line.feedrate > min_feedrate && line.feedrate < new_feedrate {
+                // Some of the segments taken into account in nomin/denom are
+                // now slower than new_feedrate; recompute with the new limit
+                // so they are not counted.
+                redo = true;
+                break;
+            }
+        }
+        if !redo {
+            return new_feedrate;
+        }
+        min_feedrate = new_feedrate;
+    }
+    new_feedrate
+}
+
+/// Canonical `extruder_range_slow_down_non_proportional`, collapsed to one
+/// scalar-global group.
+fn extruder_range_slow_down_non_proportional(
+    units: &mut [LayerTimeSegment],
+    order: &[usize],
+    n_lines_adjustable: usize,
+    slow_down_min_speed: f32,
+    mut time_stretch: f32,
+) {
+    if time_stretch <= 0.0 || n_lines_adjustable == 0 {
+        // Zero remaining stretch / nothing adjustable: no-op. (Canonical's
+        // zero-stretch arm reaches 0/0; preserving the emitted time is the
+        // canonical intent of a zero stretch.)
+        return;
+    }
+    // Find the next highest adjustable feedrate among the (one) group.
+    let mut feedrate = 0.0_f32;
+    let mut idx_line_begin = 0usize;
+    let mut idx_line_end;
+    if units[order[idx_line_begin]].feedrate > feedrate {
+        feedrate = units[order[idx_line_begin]].feedrate;
+    }
+    loop {
+        // Find the span of lines with a feedrate close to `feedrate`.
+        idx_line_end = idx_line_begin;
+        while idx_line_end < n_lines_adjustable
+            && units[order[idx_line_end]].feedrate > feedrate - EPSILON
+        {
+            idx_line_end += 1;
+        }
+        // Find the next highest adjustable feedrate.
+        let feedrate_next = if idx_line_end < n_lines_adjustable {
+            units[order[idx_line_end]].feedrate.max(0.0)
+        } else {
+            0.0
+        };
+        if slow_down_min_speed == 0.0 {
+            // All the adjustable speeds are now lowered to the same speed,
+            // and the minimum speed is set to zero.
+            let time_adjustable = adjustable_time(units);
+            let rate = (time_adjustable + time_stretch) / time_adjustable;
+            slow_down_proportional(units, rate);
+            return;
+        }
+        // Slow down, limited by max(feedrate_next, slow_down_min_speed).
+        let mut feedrate_limit = feedrate_next.max(slow_down_min_speed);
+        let mut done = false;
+        let time_stretch_max = time_stretch_when_slowing_down_to_feedrate(
+            units,
+            order,
+            n_lines_adjustable,
+            feedrate_limit,
+        );
+        if time_stretch_max >= time_stretch {
+            feedrate_limit = new_feedrate_to_reach_time_stretch(
+                units,
+                order,
+                n_lines_adjustable,
+                feedrate_limit,
+                time_stretch,
+                20,
+            );
+            done = true;
+        } else {
+            time_stretch -= time_stretch_max;
+        }
+        slow_down_to_feedrate(units, order, n_lines_adjustable, feedrate_limit);
+        if done {
+            return;
+        }
+        if feedrate_next == 0.0 {
+            // There are no other extrusions available for slow down.
+            break;
+        }
+        idx_line_begin = idx_line_end;
+        feedrate = feedrate_next;
+    }
+}
+
+/// Canonical `CoolingBuffer.cpp::parse_layer_gcode` `G4 ` dwell parse.
+///
+/// `S<seconds>` counts. A `P`-only line costs 0: in canonical `pos_S` stays
+/// `npos`, which passes `pos_S > 0`, and `npos + 1` wraps to the start of the
+/// line — `atof("G4 P2000")` parses the leading `G` as 0.
+fn parse_g4_dwell(line: &str) -> Option<f32> {
+    if !line.starts_with("G4 ") {
+        return None;
+    }
+    let pos_s = line[3..].find('S').map(|offset| offset + 3);
+    let seconds = match pos_s {
+        Some(pos) => parse_leading_f32(&line[pos + 1..]),
+        None => 0.0,
+    };
+    Some(seconds)
+}
+
+/// `atof`-like leading-float parse (invalid or empty input yields 0.0).
+fn parse_leading_f32(text: &str) -> f32 {
+    let text = text.trim_start();
+    let mut end = 0;
+    let mut seen_dot = false;
+    let mut seen_exp = false;
+    for (index, ch) in text.char_indices() {
+        let accepted = match ch {
+            '0'..='9' | '+' | '-' => true,
+            '.' if !seen_dot && !seen_exp => {
+                seen_dot = true;
+                true
+            }
+            'e' | 'E' if !seen_exp => {
+                seen_exp = true;
+                true
+            }
+            _ => false,
+        };
+        if !accepted {
+            break;
+        }
+        end = index + ch.len_utf8();
+    }
+    if end == 0 {
+        0.0
+    } else {
+        text[..end].parse::<f32>().unwrap_or(0.0)
+    }
+}
+
 #[slicer_module]
 impl FinalizationModule for PartCooling {
     fn from_config(config: &ConfigView) -> Result<Self, ModuleError> {
@@ -409,10 +1119,21 @@ impl FinalizationModule for PartCooling {
 
         for view in layers {
             let layer_index = view.layer_index();
+            // Canonical layer-time model + slowdown solver. Mutations are
+            // emitted for every entity with at least one slowed segment.
+            let mut units = self.time_layer(view);
+            let _ = self.calculate_layer_slowdown(&mut units);
+            for (entity_id, factors) in self.slowdown_mutations(view, &units) {
+                let _ = output.modify_entity(
+                    layer_index,
+                    entity_id,
+                    EntityMutation::SetPointSpeedFactors(factors),
+                );
+            }
             // Route layer/entity cooling through the canonical curve: the
-            // layer-time estimate feeds the base/ceiling/interpolation/ramp
-            // bands, then percent converts to S via `percent_to_fan_s`.
-            let layer_time = self.estimate_layer_time(view);
+            // post-slowdown layer time feeds the base/ceiling/interpolation/
+            // ramp bands, then percent converts to S via `percent_to_fan_s`.
+            let layer_time = self.stretched_layer_time(view, &units);
             let base_speed = self.percent_to_fan_s(self.base_fan_percent(layer_index, layer_time));
             let _ = output.push_fan_speed(layer_index, base_speed);
 

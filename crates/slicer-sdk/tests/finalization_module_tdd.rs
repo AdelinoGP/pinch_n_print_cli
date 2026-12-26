@@ -215,6 +215,109 @@ fn test_06_default_run_finalization_does_not_panic() {
 }
 
 // =============================================================================
+// Test: LayerCollectionView exposes motion side tables (packet 56)
+// =============================================================================
+
+#[test]
+fn view_exposes_motion_data() {
+    use slicer_ir::{
+        EntitySpeedProfile, LayerAnnotation, LayerAnnotationKind, LayerCollectionIR, RetractMode,
+        TravelMove, TravelRetract,
+    };
+
+    let travel_moves = vec![
+        // exhaustive: TravelMove fields are the fixture
+        TravelMove {
+            entity_id: 11,
+            x: Some(1.5),
+            y: Some(-2.25),
+            z: Some(0.4),
+            f: Some(120.0),
+        },
+        // exhaustive: TravelMove fields are the fixture
+        TravelMove {
+            entity_id: 12,
+            x: None,
+            y: Some(3.0),
+            z: None,
+            f: None,
+        },
+    ];
+    let retracts = vec![
+        // exhaustive: TravelRetract fields are the fixture
+        TravelRetract {
+            after_entity_index: 2,
+            length: 0.8,
+            speed: 30.0,
+            is_unretract: false,
+            mode: RetractMode::Gcode,
+        },
+        // exhaustive: TravelRetract fields are the fixture
+        TravelRetract {
+            after_entity_index: 4,
+            length: 0.6,
+            speed: 45.0,
+            is_unretract: true,
+            mode: RetractMode::Firmware,
+        },
+    ];
+    let speed_profiles = vec![EntitySpeedProfile {
+        entity_id: 11,
+        factors: vec![1.0, 0.5, 0.25],
+    }];
+    let annotations = vec![LayerAnnotation {
+        after_entity_index: 2,
+        kind: LayerAnnotationKind::Raw("G4 S2".to_string()),
+    }];
+
+    let ir = LayerCollectionIR {
+        global_layer_index: 7,
+        z: 1.6,
+        travel_moves: travel_moves.clone(),
+        retracts: retracts.clone(),
+        speed_profiles: speed_profiles.clone(),
+        annotations: annotations.clone(),
+        ..Default::default()
+    };
+
+    let native = LayerCollectionView::new(ir);
+    assert_eq!(native.travel_moves(), travel_moves.as_slice());
+    assert_eq!(native.retracts(), retracts.as_slice());
+    assert_eq!(native.speed_profiles(), speed_profiles.as_slice());
+    assert_eq!(native.annotations(), annotations.as_slice());
+    assert_eq!(
+        native.speed_profile_for(11),
+        Some([1.0_f32, 0.5, 0.25].as_slice())
+    );
+    assert_eq!(native.speed_profile_for(99), None);
+
+    let lazy = LayerCollectionView::new_lazy(7, 1.6, 0, Vec::new(), Vec::new(), Vec::new)
+        .with_motion_data(
+            travel_moves.clone(),
+            retracts.clone(),
+            speed_profiles.clone(),
+            annotations.clone(),
+        );
+    assert_eq!(lazy.travel_moves(), travel_moves.as_slice());
+    assert_eq!(lazy.retracts(), retracts.as_slice());
+    assert_eq!(lazy.speed_profiles(), speed_profiles.as_slice());
+    assert_eq!(lazy.annotations(), annotations.as_slice());
+    assert_eq!(
+        lazy.speed_profile_for(11),
+        Some([1.0_f32, 0.5, 0.25].as_slice())
+    );
+    assert_eq!(lazy.speed_profile_for(99), None);
+
+    let cloned = lazy.clone();
+    assert_eq!(cloned.travel_moves(), travel_moves.as_slice());
+    assert_eq!(cloned.retracts(), retracts.as_slice());
+    assert_eq!(cloned.speed_profiles(), speed_profiles.as_slice());
+    assert_eq!(cloned.annotations(), annotations.as_slice());
+    let debug = format!("{cloned:?}");
+    assert!(debug.contains("travel_moves"), "{debug}");
+}
+
+// =============================================================================
 // Test 7: All finalization types accessible via prelude
 // =============================================================================
 

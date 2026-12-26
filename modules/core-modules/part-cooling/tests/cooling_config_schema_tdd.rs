@@ -87,6 +87,7 @@ fn bool_keys_declared_with_defaults() {
     for (key, default) in [
         ("enable_overhang_bridge_fan", true),
         ("slow_down_for_layer_cooling", true),
+        ("dont_slow_down_outer_wall", false),
         ("reduce_fan_stop_start_freq", false),
     ] {
         let entry = schema_entry(&m, key);
@@ -128,4 +129,48 @@ fn float_keys_declared_with_defaults() {
         );
         assert_group_cooling(entry, key);
     }
+}
+
+#[test]
+fn float_bounds_match_canonical() {
+    let m = manifest();
+    // Canonical `PrintConfig.cpp`: `slow_down_layer_time` is coFloats with
+    // [0, 1000]; `slow_down_min_speed` is coFloats with min = 0 and no max.
+    let layer_time = schema_entry(&m, "slow_down_layer_time");
+    assert_eq!(
+        layer_time.get("max").and_then(Value::as_float),
+        Some(1000.0),
+        "slow_down_layer_time must declare max = 1000.0"
+    );
+    let min_speed = schema_entry(&m, "slow_down_min_speed");
+    assert_eq!(
+        min_speed.get("min").and_then(Value::as_float),
+        Some(0.0),
+        "slow_down_min_speed must declare min = 0.0"
+    );
+    assert!(
+        min_speed.get("max").is_none(),
+        "slow_down_min_speed must declare no max"
+    );
+}
+
+#[test]
+fn ir_access_declares_annotation_and_speed_profile_writes() {
+    let m = manifest();
+    let writes: Vec<&str> = m
+        .get("ir-access")
+        .and_then(|access| access.get("writes"))
+        .and_then(Value::as_array)
+        .expect("part-cooling.toml must declare [ir-access].writes")
+        .iter()
+        .map(|value| value.as_str().expect("writes entries must be strings"))
+        .collect();
+    assert!(
+        writes.contains(&"LayerCollectionIR.annotations"),
+        "writes must retain LayerCollectionIR.annotations: {writes:?}"
+    );
+    assert!(
+        writes.contains(&"LayerCollectionIR.speed_profiles"),
+        "writes must contain LayerCollectionIR.speed_profiles: {writes:?}"
+    );
 }

@@ -827,6 +827,10 @@ pub struct LayerCollectionView {
     entity_count: u32,
     tool_changes: Vec<slicer_ir::ToolChange>,
     z_hops: Vec<slicer_ir::ZHop>,
+    travel_moves: Vec<slicer_ir::TravelMove>,
+    retracts: Vec<slicer_ir::TravelRetract>,
+    speed_profiles: Vec<slicer_ir::EntitySpeedProfile>,
+    annotations: Vec<slicer_ir::LayerAnnotation>,
     ordered_entities: OrderedEntities,
 }
 
@@ -838,6 +842,10 @@ impl std::fmt::Debug for LayerCollectionView {
             .field("entity_count", &self.entity_count)
             .field("tool_changes", &self.tool_changes)
             .field("z_hops", &self.z_hops)
+            .field("travel_moves", &self.travel_moves)
+            .field("retracts", &self.retracts)
+            .field("speed_profiles", &self.speed_profiles)
+            .field("annotations", &self.annotations)
             .field(
                 "ordered_entities_loaded",
                 &match &self.ordered_entities {
@@ -867,6 +875,10 @@ impl Clone for LayerCollectionView {
             entity_count: self.entity_count,
             tool_changes: self.tool_changes.clone(),
             z_hops: self.z_hops.clone(),
+            travel_moves: self.travel_moves.clone(),
+            retracts: self.retracts.clone(),
+            speed_profiles: self.speed_profiles.clone(),
+            annotations: self.annotations.clone(),
             ordered_entities,
         }
     }
@@ -883,8 +895,32 @@ impl LayerCollectionView {
             entity_count,
             tool_changes: layer.tool_changes,
             z_hops: layer.z_hops,
+            travel_moves: layer.travel_moves,
+            retracts: layer.retracts,
+            speed_profiles: layer.speed_profiles,
+            annotations: layer.annotations,
             ordered_entities: OrderedEntities::Ready(layer.ordered_entities),
         }
+    }
+
+    /// Attach the non-entity motion side tables to a lazily-built view.
+    ///
+    /// Used by the WASM glue after it reads the four WIT accessors eagerly;
+    /// the native path goes through [`Self::new`], which fills them from the
+    /// IR directly.
+    #[doc(hidden)]
+    pub fn with_motion_data(
+        mut self,
+        travel_moves: Vec<slicer_ir::TravelMove>,
+        retracts: Vec<slicer_ir::TravelRetract>,
+        speed_profiles: Vec<slicer_ir::EntitySpeedProfile>,
+        annotations: Vec<slicer_ir::LayerAnnotation>,
+    ) -> Self {
+        self.travel_moves = travel_moves;
+        self.retracts = retracts;
+        self.speed_profiles = speed_profiles;
+        self.annotations = annotations;
+        self
     }
 
     /// Create a new LayerCollectionView whose `ordered_entities()` payload is
@@ -907,6 +943,10 @@ impl LayerCollectionView {
             entity_count,
             tool_changes,
             z_hops,
+            travel_moves: Vec::new(),
+            retracts: Vec::new(),
+            speed_profiles: Vec::new(),
+            annotations: Vec::new(),
             ordered_entities: OrderedEntities::Lazy {
                 loader: std::rc::Rc::new(loader),
                 cell: std::cell::OnceCell::new(),
@@ -945,6 +985,35 @@ impl LayerCollectionView {
     /// Returns the Z hops in this layer.
     pub fn z_hops(&self) -> &[slicer_ir::ZHop] {
         &self.z_hops
+    }
+
+    /// Returns the travel moves anchored to this layer's entities.
+    pub fn travel_moves(&self) -> &[slicer_ir::TravelMove] {
+        &self.travel_moves
+    }
+
+    /// Returns the retract/unretract decisions anchored to this layer.
+    pub fn retracts(&self) -> &[slicer_ir::TravelRetract] {
+        &self.retracts
+    }
+
+    /// Returns the per-point speed profiles for this layer.
+    pub fn speed_profiles(&self) -> &[slicer_ir::EntitySpeedProfile] {
+        &self.speed_profiles
+    }
+
+    /// Returns the per-point speed factors for `entity_id`, if a profile row
+    /// exists for it.
+    pub fn speed_profile_for(&self, entity_id: u64) -> Option<&[f32]> {
+        self.speed_profiles
+            .iter()
+            .find(|profile| profile.entity_id == entity_id)
+            .map(|profile| profile.factors.as_slice())
+    }
+
+    /// Returns the layer annotations anchored to this layer.
+    pub fn annotations(&self) -> &[slicer_ir::LayerAnnotation] {
+        &self.annotations
     }
 }
 
