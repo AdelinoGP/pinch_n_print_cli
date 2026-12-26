@@ -590,3 +590,24 @@ fn empty_inputs_are_denied_and_do_not_panic() {
         &[CLAIM.to_string()]
     ));
 }
+
+#[test]
+fn ac12_internal_solid_holder_grant_follows_the_held_claim() {
+    let held = vec!["claim:internal-solid-fill".to_string()];
+    let disclosed = vec![
+        "claim:authored-coloring".to_string(),
+        "claim:internal-solid-fill".to_string(),
+    ];
+    assert!(
+        authored_coloring_granted(
+            &held,
+            &["claim:internal-solid-fill".to_string()],
+            &disclosed
+        ),
+        "a region whose holder holds only claim:internal-solid-fill is granted when that claim is listed"
+    );
+    assert!(
+        !authored_coloring_granted(&held, &["claim:top-fill".to_string()], &disclosed),
+        "listing claim:top-fill must not grant a module that holds only claim:internal-solid-fill"
+    );
+}

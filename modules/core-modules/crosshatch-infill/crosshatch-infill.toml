@@ -1,0 +1,82 @@
+[module]
+id           = "com.core.crosshatch-infill"
+version      = "0.1.0"
+display-name = "CrossHatch Infill"
+description  = "Crosshatch sparse infill holder (canonical FillCrossHatch)"
+author       = "modular-slicer"
+license      = "MIT"
+
+[stage]
+id = "Layer::Infill"
+
+[ir-access]
+reads  = ["SliceIR"]
+writes = ["InfillIR"]
+
+[claims]
+holds    = ["claim:sparse-fill"]
+requires = []
+
+[compatibility]
+incompatible-with = []
+requires          = []
+min-host-version  = "0.1.0"
+min-ir-schema     = "1.0.0"
+max-ir-schema     = "5.0.0"
+
+[config.schema]
+
+# Host keys: no `default` (the host channel owns it; S9).
+[config.schema.sparse_infill_density]
+type    = "float"
+min     = 0.0
+max     = 100.0
+display = "Sparse Infill Density"
+group   = "Infill"
+
+[config.schema.infill_direction]
+type    = "float"
+min     = 0.0
+max     = 360.0
+display = "Infill Direction"
+group   = "Infill"
+
+[config.schema.line_width]
+type    = "float"
+min     = 0.0
+max     = 2.0
+display = "Line Width"
+group   = "Infill"
+
+[config.schema.nozzle_diameter]
+type    = "float"
+vector_scope = "extruder"
+min     = 0.1
+max     = 2.0
+unit    = "mm"
+display = "Nozzle diameter"
+group   = "Infill"
+# ADR-0069: tool-capable — statable at tool scope, denied at every narrower scope.
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.initial_layer_line_width]
+# Host key: omit `default` (the host channel owns it; S9).
+type    = "float_or_percent"
+base_key = "nozzle_diameter"
+min     = 0.0
+max     = 2.0
+display = "Initial Layer Line Width"
+group   = "Infill"
+
+[config.schema.sparse_infill_line_width]
+type    = "float_or_percent"
+base_key = "nozzle_diameter"
+default = 0.0
+min     = 0.0
+max     = 2.0
+display = "Sparse Infill Line Width"
+group   = "Infill"
+
+[hints]
+estimated-ms-per-layer = 10
+layer-parallel-safe    = true

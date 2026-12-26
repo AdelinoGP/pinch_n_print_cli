@@ -1100,8 +1100,8 @@ pub(crate) fn ingest_manifest_text(
 /// holds, surfacing as a structured error at startup. A `holds`-side typo
 /// (claim that nobody requires) is benign — the claim simply never fires.
 ///
-/// Fill-role claims are still privileged: `FILL_CLAIM_IDS` defines the four
-/// interchangeable roles (top, bottom, bridge, sparse) that the dispatch
+/// Fill-role claims are still privileged: `FILL_CLAIM_IDS` defines the five
+/// interchangeable roles (top, bottom, bridge, sparse, internal solid) that the dispatch
 /// pipeline routes to fill modules. Non-fill claims are opaque labels.
 fn validate_claim_ids(holds: &[String], _manifest_path: &Path) -> Result<Vec<String>, LoadError> {
     // No load-time gating beyond the `claim:` prefix convention. Anything
@@ -1704,17 +1704,28 @@ fn parse_config_field_entry(
         &format!("config.schema.{field_key}.type"),
         "type",
     )?;
-    let default = table.get("default").map(toml_default_to_wire);
+    let default_value = table.get("default");
+    let default = default_value.map(toml_default_to_wire);
+    // Host-owned `float_or_percent` / `percent` keys may omit `default`: the
+    // host channel owns the effective default and the module mirrors only the
+    // schema shape (S9). A non-host key still requires a well-formed default.
+    let host_owned = slicer_ir::resolved_config::ResolvedConfig::host_config_keys()
+        .iter()
+        .any(|row| row.key == field_key && row.field_type == field_type);
     // Retain the parsed percent default on the entry (packet 185 / DEV-100)
     // instead of discarding it, so the resolver can thread the
     // `Percent` / `FloatOrPercent` variant into `ResolvedConfig.extensions`.
     let parsed_default = if field_type == "percent" || field_type == "float_or_percent" {
-        Some(parse_percent_default(
-            field_key,
-            &field_type,
-            table.get("default"),
-            manifest_path,
-        )?)
+        if default_value.is_none() && host_owned {
+            None
+        } else {
+            Some(parse_percent_default(
+                field_key,
+                &field_type,
+                default_value,
+                manifest_path,
+            )?)
+        }
     } else {
         None
     };

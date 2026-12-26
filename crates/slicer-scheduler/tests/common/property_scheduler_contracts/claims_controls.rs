@@ -225,7 +225,7 @@ fn scheduler_claim_scope_and_exception_controls() {
     let ids = control_ids(3);
     let modules = plain_modules(&ids);
 
-    // The configured fill catalog is exactly the four documented ids. Deriving
+    // The configured fill catalog is exactly the five documented ids. Deriving
     // expectations from the production constant is only sound with this check.
     let mut production: Vec<&str> = FILL_CLAIM_IDS.to_vec();
     production.sort_unstable();
@@ -233,7 +233,7 @@ fn scheduler_claim_scope_and_exception_controls() {
     documented.sort_unstable();
     assert_eq!(
         production, documented,
-        "FILL_CLAIM_IDS must be exactly the four documented configured fill ids"
+        "FILL_CLAIM_IDS must be exactly the five documented configured fill ids"
     );
     assert!(
         !FILL_CLAIM_IDS.contains(&models::RAFT_CLAIM),
@@ -288,7 +288,7 @@ fn scheduler_claim_scope_and_exception_controls() {
         );
         assert!(
             missing_dependencies(&report).is_empty(),
-            "the four-role fill setup must be complete in the {fill} multiplicity witness"
+            "the five-role fill setup must be complete in the {fill} multiplicity witness"
         );
     }
 

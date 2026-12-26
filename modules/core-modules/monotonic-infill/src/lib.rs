@@ -1,0 +1,248 @@
+// -----------------------------------------------------------------------------
+// Ported from OrcaSlicer (AGPLv3). This file is an LLM-generated Rust port
+// of the monotonic solid infill selection and emission in
+// OrcaSlicerDocumented/src/libslic3r/Fill/Fill.cpp (group_fills,
+// calculate_infill_rotation_angle), FillBase.cpp (_infill_direction,
+// fill_surface_extrusion) and FillRectilinear.cpp (FillMonotonic).
+//
+// Portions of this file are derived from OrcaSlicer, Bambu Studio, PrusaSlicer,
+// and Slic3r, which are licensed under the GNU Affero General Public License,
+// version 3 (AGPLv3).
+//
+// Original C++ source path: src/libslic3r/Fill/FillRectilinear.cpp
+//
+// This file is an LLM-generated Rust port of the original C++ implementation,
+// adapted for the Pinch 'n Print architecture.
+// -----------------------------------------------------------------------------
+//! Monotonic solid infill holder for the `Layer::Infill` stage.
+//!
+//! Holds `claim:top-fill`, `claim:bottom-fill` and `claim:internal-solid-fill`
+//! (ADR-0076). Each expolygon is self-linked and self-clipped by the ungated
+//! `slicer_core::fill_lines` kernel and emitted as one order-locked unit
+//! (ADR-0062), so the infill linker and path optimizer leave the monotonic
+//! sweep intact.
+
+#![warn(missing_docs)]
+#![warn(unused_imports)]
+
+use slicer_core::fill_lines::{fill_surface_by_lines, LinesParams};
+use slicer_core::flow::{
+    flow_to_width, line_width_to_spacing, resolve_role_width, RoleWidthContext,
+};
+use slicer_ir::{
+    ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point3WithWidth,
+};
+use slicer_sdk::builders::InfillOutputBuilder;
+use slicer_sdk::error::ModuleError;
+use slicer_sdk::slicer_module;
+use slicer_sdk::traits::{LayerModule, PaintRegionLayerView};
+use slicer_sdk::views::SliceRegionView;
+use slicer_sdk::OrderLockAllocator;
+
+/// Module-local fatal error code: `object_bounds` returned `HostUnavailable`.
+const ERR_OBJECT_BOUNDS_UNAVAILABLE: u32 = 1;
+/// Fallback layer height (mm) when the region carries none.
+const DEFAULT_LAYER_HEIGHT_MM: f32 = 0.2;
+/// Module-local fatal error code: the order-lock allocator is exhausted.
+const ERR_ORDER_LOCK_EXHAUSTED: u32 = 2;
+/// Module-local fatal error code: the resolved width produced non-positive spacing.
+const ERR_NEGATIVE_SPACING: u32 = 3;
+
+/// Monotonic solid infill generator.
+pub struct MonotonicInfill {
+    /// Base solid infill angle in degrees (`solid_infill_direction`).
+    solid_infill_direction: f32,
+    /// Resolved per-role width inputs.
+    width_context: RoleWidthContext,
+}
+
+fn solid_fill_role(shell_index: Option<u8>, exposed: ExtrusionRole) -> ExtrusionRole {
+    match shell_index {
+        Some(0) | None => exposed,
+        Some(_) => ExtrusionRole::InternalSolidInfill,
+    }
+}
+
+fn width_value(config: &ConfigView, key: &str) -> f32 {
+    match config.get(key) {
+        Some(ConfigValue::Float(w)) => *w as f32,
+        Some(ConfigValue::Int(w)) => *w as f32,
+        _ => 0.0,
+    }
+}
+
+#[slicer_module]
+impl LayerModule for MonotonicInfill {
+    fn from_config(config: &ConfigView) -> Result<Self, ModuleError> {
+        let solid_infill_direction = config.require_float("solid_infill_direction")? as f32;
+        let nozzle_diameter = config.require_float("nozzle_diameter")?;
+        let width_context = RoleWidthContext {
+            line_width: width_value(config, "line_width"),
+            nozzle_diameter: nozzle_diameter as f32,
+            initial_layer_line_width: config
+                .require_abs_value("initial_layer_line_width", nozzle_diameter)?
+                as f32,
+            top_surface_line_width: width_value(config, "top_surface_line_width"),
+            internal_solid_infill_line_width: width_value(
+                config,
+                "internal_solid_infill_line_width",
+            ),
+            sparse_infill_line_width: width_value(config, "sparse_infill_line_width"),
+            ..RoleWidthContext::default()
+        };
+        Ok(Self {
+            solid_infill_direction,
+            width_context,
+        })
+    }
+
+    fn run_infill(
+        &self,
+        layer_index: u32,
+        regions: &[SliceRegionView],
+        _paint: &PaintRegionLayerView,
+        output: &mut InfillOutputBuilder,
+        _config: &ConfigView,
+    ) -> Result<(), ModuleError> {
+        let mut locks = OrderLockAllocator::new();
+        let first_layer = layer_index == 0;
+        // Canonical `_layer_angle`: 0 on even layer ids, pi/2 on odd.
+        let layer_angle = if layer_index % 2 == 1 {
+            std::f64::consts::FRAC_PI_2
+        } else {
+            0.0
+        };
+
+        for region in regions {
+            output.begin_region(
+                region.object_id(),
+                *region.region_id(),
+                region.variant_chain(),
+            );
+            let z = region.z();
+            let layer_height = if region.effective_layer_height() > 0.0 {
+                region.effective_layer_height()
+            } else {
+                DEFAULT_LAYER_HEIGHT_MM
+            };
+
+            // Object-bbox centre: canonical `Fill::_infill_direction` takes
+            // the object bounding-box centre as the pattern reference point.
+            let bounds = slicer_sdk::host::object_bounds(region.object_id()).map_err(|err| {
+                ModuleError::fatal(
+                    ERR_OBJECT_BOUNDS_UNAVAILABLE,
+                    format!(
+                        "monotonic-infill: object_bounds unavailable for {}: {err}",
+                        region.object_id()
+                    ),
+                )
+            })?;
+            let reference = slicer_ir::Point2 {
+                x: slicer_ir::mm_to_units((bounds.min.x + bounds.max.x) / 2.0),
+                y: slicer_ir::mm_to_units((bounds.min.y + bounds.max.y) / 2.0),
+            };
+
+            let solid_infill_direction = slicer_sdk::config_resolution::resolve_float(
+                region,
+                "solid_infill_direction",
+                self.solid_infill_direction,
+            );
+            let angle_rad = f64::from(solid_infill_direction).to_radians() + layer_angle;
+
+            let mut region_width_context = self.width_context;
+            region_width_context.line_width = slicer_sdk::config_resolution::resolve_float(
+                region,
+                "line_width",
+                self.width_context.line_width,
+            );
+            region_width_context.nozzle_diameter = region
+                .config()
+                .and_then(|c| c.get_float("nozzle_diameter"))
+                .map(|value| value as f32)
+                .unwrap_or(self.width_context.nozzle_diameter);
+
+            let mut emit_set = |polys: &[ExPolygon],
+                                role: ExtrusionRole,
+                                output: &mut InfillOutputBuilder|
+             -> Result<(), ModuleError> {
+                if polys.is_empty() || !region.should_emit(role.clone()) {
+                    return Ok(());
+                }
+                let width =
+                    resolve_role_width(role.clone(), first_layer, false, &region_width_context);
+                let spacing_mm = line_width_to_spacing(width, layer_height).map_err(|err| {
+                    ModuleError::fatal(ERR_NEGATIVE_SPACING, format!("monotonic-infill: {err}"))
+                })?;
+                let spacing_units = slicer_ir::mm_to_units(spacing_mm);
+                for expoly in polys {
+                    let lines = fill_surface_by_lines(
+                        expoly,
+                        &LinesParams {
+                            spacing_units,
+                            density: 1.0,
+                            angle_rad,
+                            reference,
+                            monotonic: true,
+                            dont_connect: false,
+                            dont_adjust: false,
+                        },
+                    );
+                    if lines.polylines.is_empty() {
+                        continue;
+                    }
+                    let tag = locks.allocate().ok_or_else(|| {
+                        ModuleError::fatal(
+                            ERR_ORDER_LOCK_EXHAUSTED,
+                            "monotonic-infill: order-lock tag space exhausted",
+                        )
+                    })?;
+                    let adjusted_spacing_mm = slicer_ir::units_to_mm(lines.spacing_units);
+                    let adjusted_width = flow_to_width(adjusted_spacing_mm, layer_height);
+                    for polyline in lines.polylines {
+                        let mut points: Vec<Point3WithWidth> = Vec::with_capacity(polyline.len());
+                        for p in polyline {
+                            let (x, y) = p.to_mm();
+                            points.push(Point3WithWidth {
+                                x,
+                                y,
+                                z,
+                                width: adjusted_width,
+                                flow_factor: 1.0,
+                                overhang_quartile: None,
+                                dist_to_top_mm: 0.0,
+                                overhang_distance_mm: None,
+                            });
+                        }
+                        let path = ExtrusionPath3D {
+                            points,
+                            role: role.clone(),
+                            speed_factor: 1.0,
+                            tool_index: None,
+                            order_lock: Some(tag),
+                        };
+                        let _ = output.push_solid_path(path);
+                    }
+                }
+                Ok(())
+            };
+
+            // Top shells: depth 0 is TopSolidInfill, depth >= 1 internal solid.
+            let top_role = solid_fill_role(region.top_shell_index(), ExtrusionRole::TopSolidInfill);
+            emit_set(region.top_solid_fill(), top_role, output)?;
+
+            let bottom_role = solid_fill_role(
+                region.bottom_shell_index(),
+                ExtrusionRole::BottomSolidInfill,
+            );
+            emit_set(region.bottom_solid_fill(), bottom_role, output)?;
+
+            // Converted islands / internal bucket always use InternalSolidInfill.
+            emit_set(
+                region.internal_solid_fill(),
+                ExtrusionRole::InternalSolidInfill,
+                output,
+            )?;
+        }
+        Ok(())
+    }
+}

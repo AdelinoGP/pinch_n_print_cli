@@ -54,3 +54,12 @@ consumers honor the field without knowing the producer.
   branch (ADR-0026-consistent module-local code); optimizer treats locked blocks
   as single non-reversible candidates; emitter skips simplification for locked
   paths; production literals gain one field.
+
+## Consequences — second order-locked producer: monotonic solid fill
+
+`monotonic-infill` is a second order-locked producer alongside wave-overhangs:
+canonical `FillMonotonic::no_sort()` is true and its connected sweep order is
+the pattern. The module self-links and self-clips through
+`slicer_core::fill_lines::fill_surface_by_lines`, and tags each expolygon's
+emitted polylines with one `OrderLockAllocator` tag so the infill linker and
+path optimizer leave the monotonic sequence intact.

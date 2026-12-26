@@ -25,6 +25,7 @@ mod layer_collection_builder_contract_tdd;
 mod layer_height_transport_tdd;
 mod lightning_dispatch_per_region_keying_tdd;
 mod native_host_view_custom_paint_tdd;
+mod native_mesh_source_tdd;
 // Historical filename retained; coverage now exercises prepared region queries.
 mod lightning_infill_guest_calls_lightning_tree_segments_tdd;
 mod module_load_fallback_tdd;

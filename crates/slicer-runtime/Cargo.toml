@@ -113,6 +113,12 @@ path = "../../modules/core-modules/wave-overhangs"
 [dev-dependencies.gyroid-infill]
 path = "../../modules/core-modules/gyroid-infill"
 
+[dev-dependencies.crosshatch-infill]
+path = "../../modules/core-modules/crosshatch-infill"
+
+[dev-dependencies.monotonic-infill]
+path = "../../modules/core-modules/monotonic-infill"
+
 [dev-dependencies.lightning-infill]
 path = "../../modules/core-modules/lightning-infill"
 

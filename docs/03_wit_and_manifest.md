@@ -1318,7 +1318,7 @@ requires = []                     # claim slots that MUST be held by another mod
 | Claim ID                  | Purpose                                                                   |
 |---------------------------|---------------------------------------------------------------------------|
 | `perimeter-generator`     | Held by the module producing wall loops on a given region.                |
-| `infill-generator`        | **Deprecated 2026-06-09.** Held by the module producing infill paths on a given region. Packet 37's four per-role claims (`claim:top-fill` … `claim:sparse-fill`) supersede this blanket gate. No current core infill manifest declares it. Third-party modules that still declare it continue to load, but cannot coexist with another module holding the same claim (first-winner dedup applies). |
+| `infill-generator`        | **Deprecated 2026-06-09.** Held by the module producing infill paths on a given region. Packet 37's per-role claims (`claim:top-fill` … `claim:sparse-fill`, plus `claim:internal-solid-fill`) supersede this blanket gate. No current core infill manifest declares it. Third-party modules that still declare it continue to load, but cannot coexist with another module holding the same claim (first-winner dedup applies). |
 | `support-generator`       | Held by the module producing support extrusions on a given layer/region.  |
 | `support-planner`         | Held by the PrePass module emitting `SupportPlanIR`.                      |
 | `seam-placer`             | Held by the module placing seam candidates and resolving seam positions.  |
@@ -1333,6 +1333,7 @@ requires = []                     # claim slots that MUST be held by another mod
 | `claim:bottom-fill`       | Held by the module producing `BottomSolidInfill` extrusions.             |
 | `claim:bridge-fill`       | Held by the module producing `BridgeInfill` extrusions.                  |
 | `claim:sparse-fill`       | Held by the module producing `SparseInfill` extrusions.                  |
+| `claim:internal-solid-fill` | Held by the module producing `InternalSolidInfill` extrusions (deep top/bottom shells and converted islands; selected by `internal_solid_fill_holder`, ADR-0076). |
 | `claim:raft-fill`         | Held by `com.core.raft-default` under the SDK's `RaftInfill` role mapping (packet 240b; ADR-0009). |
 | `claim:ironing`           | Held by the module producing `Ironing` extrusions (`top-surface-ironing`). |
 | `claim:authored-coloring` | Capability claim a module discloses to request per-path tool authorship (`ExtrusionPath3D.tool_index`; ADR-0058). Disclosure alone grants nothing: the grant is two-sided, and also requires the fill-role claim the module holds for the region to be listed in that region's `fill_authored_coloring` config key. Ungranted — or out of range against `tool-count` — the authored value is silently stripped to `None` at the infill commit boundary and the host resolves the region tool as before. |
@@ -1377,21 +1378,23 @@ The traditional family pairs `traditional-support-planner` (planner role,
 `support-family:traditional`) with `traditional-support` (generator role,
 `support-family:traditional`).
 
-The four fill-role claims (`claim:top-fill` … `claim:sparse-fill`) were added in packet 37. A single module may hold multiple fill-role claims (e.g. `rectilinear-infill` holds all four by default). Claim-conflict validation runs in DAG validation pass 2; per-region overrides may transfer a fill-role claim to a different module.
+The five fill-role claims (`claim:top-fill`, `claim:bottom-fill`, `claim:bridge-fill`, `claim:sparse-fill`, `claim:internal-solid-fill`) were added in packet 37 and the internal-solid packet. A single module may hold multiple fill-role claims (e.g. `rectilinear-infill` holds all five by default). Claim-conflict validation runs in DAG validation pass 2; per-region overrides may transfer a fill-role claim to a different module.
 
 ### Holder identifier matching
 
-The `ResolvedConfig.{top,bottom,bridge,sparse}_fill_holder` config keys (and any future per-claim holder fields) accept either the full module ID or its short name. The matcher (see `crates/slicer-scheduler/src/validation.rs::module_id_matches_holder`) compares:
+The `ResolvedConfig.{top,bottom,bridge,sparse}_fill_holder` config keys, the `internal_solid_fill_holder` extension holder key, and any future per-claim holder keys accept either the full module ID or its short name. The matcher (see `crates/slicer-scheduler/src/validation.rs::module_id_matches_holder`) compares:
 
 - Exact match (`"com.core.rectilinear-infill" == "com.core.rectilinear-infill"`), OR
 - Short-name match after stripping the canonical built-in namespace `com.core.` from the module ID (`"com.core.rectilinear-infill"` matches `"rectilinear-infill"`).
 
 The `com.core.` prefix is reserved for built-in modules; community modules (e.g. `com.acme.foo`) must be referenced by full ID in config because no other short form is unambiguous.
 
-The configured holder per claim is selected by four `ResolvedConfig` keys —
+The configured holder per claim is selected by five holder keys —
 `top_fill_holder`, `bottom_fill_holder`, `bridge_fill_holder`,
-`sparse_fill_holder` — each defaulting to `"rectilinear-infill"` (defined as
-`ResolvedConfig` fields in `docs/02_ir_schemas.md`; resolved per
+`sparse_fill_holder` (typed `ResolvedConfig` fields) and
+`internal_solid_fill_holder` (a `HOST_RUNTIME_KEYS` extension key, ADR-0076) —
+each defaulting to `"rectilinear-infill"` (defined in
+`docs/02_ir_schemas.md`; resolved per
 `docs/04_host_scheduler.md` § "Claim Resolution with Runtime Disable Rules").
 Per-region
 overrides flow through `RegionMapIR.entries[*].config` (reused from

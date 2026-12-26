@@ -862,6 +862,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0a5c400df2834b80a4c3327b3aad3a4c4cd4de0629063962b03235697506a28"
 
 [[package]]
+name = "crosshatch-infill"
+version = "0.1.0"
+dependencies = [
+ "slicer-core",
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
 name = "crunchy"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2586,6 +2597,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "monotonic-infill"
+version = "0.1.0"
+dependencies = [
+ "slicer-core",
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4104,12 +4126,14 @@ version = "0.1.0"
 dependencies = [
  "arachne-perimeters",
  "classic-perimeters",
+ "crosshatch-infill",
  "fuzzy-skin",
  "gyroid-infill",
  "infill-linker",
  "layer-planner-default",
  "lightning-infill",
  "machine-gcode-emit",
+ "monotonic-infill",
  "overhang-classifier-default",
  "part-cooling",
  "path-optimization-default",
@@ -4185,6 +4209,7 @@ dependencies = [
  "clap",
  "classic-perimeters",
  "criterion",
+ "crosshatch-infill",
  "directories",
  "fuzzy-skin",
  "gyroid-infill",
@@ -4193,6 +4218,7 @@ dependencies = [
  "lightning-infill",
  "log",
  "machine-gcode-emit",
+ "monotonic-infill",
  "overhang-classifier-default",
  "part-cooling",
  "path-optimization-default",

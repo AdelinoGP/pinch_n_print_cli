@@ -522,6 +522,8 @@ Layer::Infill
              claim:sparse-fill → SlicedRegion.sparse_infill_area → SparseInfill
              claim:top-fill    → SlicedRegion.top_solid_fill     → TopSolidInfill
              claim:bottom-fill → SlicedRegion.bottom_solid_fill  → BottomSolidInfill
+             claim:internal-solid-fill → deep top_solid_fill (depth ≥ 1) and
+                                         internal_solid_fill    → InternalSolidInfill
              claim:bridge-fill → SlicedRegion.bridge_areas       → BridgeInfill
              claim:raft-fill   → raft fill carrier (SlicedRegion.raft_fill)
                                  → RaftInfill; raft polygons are supplied by
@@ -1105,16 +1107,17 @@ on write-after-`Ok` to keep the output path absent on cancel.
 > **Where each facet of the claim system lives.** This section owns the concept
 > and the normative **Allowed Claim Transition Matrix** (below). The manifest
 > `[claims]` declaration syntax and the full known-claim catalog (including the
-> four fill-role claims) live in `docs/03_wit_and_manifest.md` § "Known claim
-> IDs"; the fill-role claim-holder config keys are `ResolvedConfig` fields in
-> `docs/02_ir_schemas.md`; runtime claim resolution, the DAG validation passes,
+> five fill-role claims) live in `docs/03_wit_and_manifest.md` § "Known claim
+> IDs"; the fill-role claim-holder config keys are `ResolvedConfig` fields plus
+> the `internal_solid_fill_holder` extension key in `docs/02_ir_schemas.md`;
+> runtime claim resolution, the DAG validation passes,
 > and `effective_claim_holders()` are authoritative in
 > `docs/04_host_scheduler.md` § "Claim Resolution with Runtime Disable Rules".
 
 Claims are named exclusive resource slots. They prevent two modules from both trying to generate perimeters (or infill, or supports) for the same region simultaneously.
 
-The full known-claim catalog — including the four fill-role claims
-(`claim:top-fill` … `claim:sparse-fill`), `claim:raft-fill`, `claim:ironing`,
+The full known-claim catalog — including the five fill-role claims
+(`claim:top-fill` … `claim:sparse-fill`, `claim:internal-solid-fill`), `claim:raft-fill`, `claim:ironing`,
 and `claim:infill-link` — lives in `docs/03_wit_and_manifest.md` § "Known claim
 IDs". The legacy blanket claim `infill-generator` is **deprecated since
 2026-06-09**; in-tree infill modules declare the per-role claims

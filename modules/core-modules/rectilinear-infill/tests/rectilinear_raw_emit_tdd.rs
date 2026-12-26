@@ -827,7 +827,7 @@ fn solid_surfaces_use_full_density_and_role_width() {
         .top_shell_index(Some(1))
         .top_solid_fill(vec![sq])
         .build();
-    internal_region.set_held_claims(vec!["claim:top-fill".into()]);
+    internal_region.set_held_claims(vec!["claim:internal-solid-fill".into()]);
 
     let mut internal_output = InfillOutputBuilder::new();
     module

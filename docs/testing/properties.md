@@ -1452,7 +1452,7 @@ keeps the lexicographically smallest id sequence; `check_success_oracle` checks 
 then exact order, then precedence. `check_cycle_remainder` compares the public blocked `Vec` to
 `slicer_sdk::test_support::property_testing::oracles::graph_cycle_remainder` and additionally
 requires lexical order because only the public `Vec` promises it. `check_validator_cycles` compares
-`CycleDetection`'s cycle set to the same model, with four fixed global fill holders making a
+`CycleDetection`'s cycle set to the same model, with five fixed global fill holders making a
 fill-coverage `MissingDependency` impossible in the cycle-only request. `check_intra_stage_relation`
 derives the expected node, destination, read, write and reason table from the raw graph and asserts
 that the real `build_intra_stage_dag` reproduces it, including the exact
@@ -1552,8 +1552,8 @@ object-wide cross-region regression lives in
 are typed values `(object_id, region_id, Option<layer>)`; the model never concatenates them, so two
 distinct tuples cannot alias. For `ConflictScope::Global`, ordinary holders conflict pairwise and
 duplicate observations of one module collapse; `claim:raft-fill` is ordinary here, not a configured
-fill exception. Exactly the four `FILL_CLAIM_IDS` — `claim:top-fill`, `claim:bottom-fill`,
-`claim:bridge-fill`, `claim:sparse-fill` — allow global multiplicity, and a global absence produces
+fill exception. Exactly the five `FILL_CLAIM_IDS` — `claim:top-fill`, `claim:bottom-fill`,
+`claim:bridge-fill`, `claim:sparse-fill`, `claim:internal-solid-fill` — allow global multiplicity, and a global absence produces
 `MissingDependency { module: "fill-role-claim:<claim>", requires: "no module holds <claim>" }`; a
 per-region duplicate holder still conflicts. Exactly the four family-support globals
 `support-generator`, `support-planner`, `support-family:traditional` and `support-family:tree` are
@@ -1588,7 +1588,7 @@ effective-input behaviour, not config parsing or a nonexistent scheduler disable
 ### Domain
 
 `checked_claim_limits` enforces `max_modules 3..=7`, `max_claims 1..=8`,
-`max_observations 2..=16` (variable observations in addition to the fixed four-role fill setup),
+`max_observations 2..=16` (variable observations in addition to the fixed five-role fill setup),
 `max_layers 2..=4` and `max_text_bytes 36..=64`. The text ceiling is not widened: `check_text_bound`
 rejects any value outside `36..=64` with a named error, because object ids are UUID syntax and need
 36 bytes, so a lower ceiling cannot be honoured without silently changing the declared profile (the
@@ -1599,7 +1599,7 @@ Object ids use the shared UUID-syntax domain plus a separate delimiter-rich raw 
 ids use a bounded prefix with `com.pbt.claim-N-` overhead. Modules carry
 compatible versions, canonical stages (`Layer::Infill`, `PrePass::MeshAnalysis`,
 `PrePass::LayerPlanning`) and placeholder WASM paths. Every unrelated case carries the fixed
-global four-claim fill setup, so an unrelated fill-coverage error can never make a rejection look
+global five-claim fill setup, so an unrelated fill-coverage error can never make a rejection look
 correct; only `FillGlobalAbsent` deliberately drops one.
 
 ### Strategy
@@ -1627,7 +1627,7 @@ holders and stage DAGs. It models only the five named passes (`GlobalClaimConfli
 `PerRegionClaimConflicts`, `MissingDependencies`, `WriteConflicts`,
 `CrossStageDependencyLegality`) and compares the validator's exact error fields, not
 `report.is_valid()`. `ScopeModel` is a typed enum, never a serialized key. `assert_fixed_fill_setup`
-proves the four fill obligations are present. `assert_delimiter_witness` proves two distinct typed
+proves the five fill obligations are present. `assert_delimiter_witness` proves two distinct typed
 tuples collide under the previous concatenated string key, so the test falsifies the
 delimiter-aliasing shape rather than merely omitting it. `assert_transitive` validates the real
 path shape. The model never calls `compute_reachability` or any private validator pass.
@@ -2192,7 +2192,7 @@ explicit failed/exhausted diagnostic, never a pass.
 
 ### Strategy
 
-The generator draws region-field carriers (polygons, the four fill roles, internal solid fill, raft
+The generator draws region-field carriers (polygons, the five fill roles, raft
 fill and index-aligned internal-bridge polygons/angles), footprint rectangles or orthogonal
 polygons, object ids, ordered chains and an object-sharing plan so cross-object and cross-chain
 identities are reachable. A non-shrinkable case plan tags ownership, collision, unsupported parent,

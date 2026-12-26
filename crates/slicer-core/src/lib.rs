@@ -21,6 +21,8 @@ pub mod algos;
 pub mod arachne;
 /// Arachne bead-width distribution strategies (M2 Arachne port, packet 111 step 1).
 pub mod beading;
+/// Ungated solid line-placement kernel (canonical `fill_surface_by_lines`).
+pub mod fill_lines;
 pub mod flow;
 pub mod geometry;
 #[cfg(feature = "host-algos")]

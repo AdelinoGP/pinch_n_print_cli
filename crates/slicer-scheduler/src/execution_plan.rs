@@ -1955,6 +1955,7 @@ mod dedup_tests {
                     "claim:bottom-fill",
                     "claim:bridge-fill",
                     "claim:sparse-fill",
+                    "claim:internal-solid-fill",
                 ],
             ),
             loaded(

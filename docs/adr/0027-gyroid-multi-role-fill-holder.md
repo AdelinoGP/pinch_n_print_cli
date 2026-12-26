@@ -149,3 +149,13 @@ that stays opt-in. The default holders are unchanged.
 - `crates/slicer-ir/tests/fill_holder_cli_binding_tdd.rs` — fill-holder CLI binding tests.
 - OrcaSlicer `src/libslic3r/Fill/Fill.cpp` — OrcaSlicer's sparse-only gyroid + separate solid pattern selection.
 - `docs/04_host_scheduler.md` — "a single module may hold multiple fill-role claims."
+
+## Addendum — fifth claim, internal solid has its own holder
+
+Gyroid declares `claim:internal-solid-fill` in addition to its four original
+claims (ADR-0076 addendum). Its deep top shells and converted-island bucket are
+gated on that claim and therefore follow `internal_solid_fill_holder`, not
+`top_fill_holder` / `bottom_fill_holder`. Opt-in users who previously set
+`top_fill_holder = "gyroid-infill"` to obtain gyroid deep top shells now set
+`internal_solid_fill_holder = "gyroid-infill"`. The default holder remains
+`rectilinear-infill`.

@@ -511,3 +511,18 @@ no single-side anchoring in PnP today.
   the anchor-length rule, DEV-110 (neighbour bookkeeping),
   the percent transport finding, DEV-112 (percent-base width input), and
   the accepted `line_width` behaviour move.
+
+## Amendments — canonical pattern-specific clipping and short drops
+
+A `Layer::Infill` module may clip raw segments to a canonical pattern-specific
+boundary (crosshatch's `Fill::fill_surface` `−0.5·s_flow` inset; queue row
+#2's `fill_surface_by_multilines` contraction and `fill_surface_by_lines`
+outer offset) and apply a canonical pattern-specific short drop (crosshatch's
+`0.8·s_flow` minimum length). The effective clip is the intersection of that
+boundary with the linker's `for_infill_overlap` boundary; the linker's
+`line_width/density`-based clip and short filter remain a recorded divergence
+under ticket 254. Linking stays the linker's job, except for ADR-0062 /
+ADR-0063 order-locked self-clipping producers such as this packet's
+`monotonic-infill`, which self-link and which the linker passes through
+untouched. `pattern-specific` clipping never authorizes a module to apply the
+linker's overlap offset itself.

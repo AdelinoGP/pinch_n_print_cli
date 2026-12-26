@@ -1,0 +1,3172 @@
+// -----------------------------------------------------------------------------
+// Ported from OrcaSlicer (AGPLv3). This file is an LLM-generated Rust port
+// of the monotonic line-placement kernel in
+// OrcaSlicerDocumented/src/libslic3r/Fill/FillRectilinear.cpp
+// (fill_surface_by_lines and its helpers: ExPolygonWithOffset,
+// slice_region_by_vertical_lines, connect_segment_intersections_by_contours,
+// pinch_contours_insert_phony_outer_intersections, generate_montonous_regions,
+// connect_monotonic_regions, chain_monotonic_regions, monotonic_3_opt,
+// polylines_from_paths) and FillBase.cpp (_adjust_solid_spacing).
+//
+// Portions of this file are derived from OrcaSlicer, Bambu Studio, PrusaSlicer,
+// and Slic3r, which are licensed under the GNU Affero General Public License,
+// version 3 (AGPLv3).
+//
+// Original C++ source path: src/libslic3r/Fill/FillRectilinear.cpp
+//
+// This file is an LLM-generated Rust port of the original C++ implementation,
+// adapted for the Pinch 'n Print architecture.
+// -----------------------------------------------------------------------------
+//! Ungated solid line-placement kernel (canonical `fill_surface_by_lines`).
+//!
+//! Coordinates are port units (1 unit = 100 nm). Every constant that canonical
+//! expresses in millimetres is therefore 1 unit on this grid (`SCALED_EPSILON`
+//! and `_adjust_solid_spacing`'s `EPSILON` are both exactly 1 unit).
+//!
+//! The kernel holds the line placement and the monotonic branch only. There is
+//! no `traverse_graph_generate_polylines`: ADR-0025 leaves connection to the
+//! infill linker, so non-monotonic callers receive raw vertical segments
+//! spanning every outer-contour interval of the `ExPolygonWithOffset` outer
+//! polygon.
+
+use std::cmp::Ordering;
+use std::f64::consts::FRAC_PI_2;
+
+use slicer_ir::{ExPolygon, Point2, Polygon};
+
+/// `FillRectilinear::fill_surface_by_lines`' overlap-over-spacing constant.
+const INFILL_OVERLAP_OVER_SPACING: f64 = 0.45;
+/// `_adjust_solid_spacing`'s `EPSILON` on the 100 nm grid: 1 unit exactly.
+const SOLID_SPACING_EPSILON_UNITS: i64 = 1;
+/// Canonical `SCALED_EPSILON` (0.0001 mm) on the 100 nm grid: 1 unit exactly.
+const SCALED_EPSILON_UNITS: i64 = 1;
+/// Canonical `_adjust_solid_spacing` over-cap factor.
+const SOLID_SPACING_FACTOR_MAX: f64 = 1.2;
+
+/// Inputs to [`fill_surface_by_lines`].
+///
+/// `angle_rad` is the final `_infill_direction` angle *excluding* the `+π/2`
+/// that the kernel applies itself. `spacing_units` is the flow spacing in port
+/// units; `reference` is the object-bbox centre used to anchor the non-solid
+/// line grid.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LinesParams {
+    /// Flow spacing in port units (1 unit = 100 nm).
+    pub spacing_units: i64,
+    /// Fill density fraction in `(0, 1]`.
+    pub density: f64,
+    /// Infill angle in radians (layer angle included, `+π/2` excluded).
+    pub angle_rad: f64,
+    /// Object-bbox centre used as the grid reference point.
+    pub reference: Point2,
+    /// Take the canonical monotonic (`FillMonotonic`) branch.
+    pub monotonic: bool,
+    /// Disconnect fill lines from the inner contour (`FillParams::dont_connect`).
+    pub dont_connect: bool,
+    /// Skip `_adjust_solid_spacing` (`FillParams::dont_adjust`).
+    pub dont_adjust: bool,
+}
+
+/// Output of [`fill_surface_by_lines`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LinesOutput {
+    /// Emitted polylines in world port coordinates, in kernel order.
+    pub polylines: Vec<Vec<Point2>>,
+    /// The possibly adjusted line spacing (port units).
+    pub spacing_units: i64,
+}
+
+/// Minimal `std::mt19937_64` clone, matching libstdc++'s engine.
+///
+/// Shared with `lightning-infill` (canonical `TreeNode.cpp` and
+/// `FillRectilinear.cpp` both draw from a default-constructed
+/// `std::mt19937_64`, seed 5489).
+pub struct Mt19937_64 {
+    state: [u64; 312],
+    index: usize,
+}
+
+impl Mt19937_64 {
+    const N: usize = 312;
+    const M: usize = 156;
+    const MATRIX_A: u64 = 0xB502_6F5A_A966_19E9;
+    const UPPER_MASK: u64 = 0xFFFF_FFFF_8000_0000;
+    const LOWER_MASK: u64 = 0x7FFF_FFFF;
+
+    /// Construct the engine with `seed`.
+    #[must_use]
+    pub fn new(seed: u64) -> Self {
+        let mut state = [0_u64; Self::N];
+        state[0] = seed;
+        for i in 1..Self::N {
+            state[i] = 6_364_136_223_846_793_005_u64
+                .wrapping_mul(state[i - 1] ^ (state[i - 1] >> 62))
+                .wrapping_add(i as u64);
+        }
+        Self {
+            state,
+            index: Self::N,
+        }
+    }
+
+    /// Draw the next 64-bit engine output.
+    pub fn next_u64(&mut self) -> u64 {
+        if self.index >= Self::N {
+            for i in 0..Self::N {
+                let x = (self.state[i] & Self::UPPER_MASK)
+                    | (self.state[(i + 1) % Self::N] & Self::LOWER_MASK);
+                let mut x_a = x >> 1;
+                if x & 1 != 0 {
+                    x_a ^= Self::MATRIX_A;
+                }
+                self.state[i] = self.state[(i + Self::M) % Self::N] ^ x_a;
+            }
+            self.index = 0;
+        }
+
+        let mut y = self.state[self.index];
+        self.index += 1;
+        y ^= (y >> 29) & 0x5555_5555_5555_5555;
+        y ^= (y << 17) & 0x71D6_7FFF_EDA6_0000;
+        y ^= (y << 37) & 0xFFF7_EEE0_0000_0000;
+        y ^ (y >> 43)
+    }
+
+    /// Equivalent of `Mt19937_64::max()`.
+    #[must_use]
+    pub fn max() -> u64 {
+        u64::MAX
+    }
+}
+
+/// `std::uniform_int_distribution<>(0, n - 1)(rng)` for `n >= 1`.
+fn uniform_index(rng: &mut Mt19937_64, n: usize) -> usize {
+    debug_assert!(n >= 1);
+    if n == 1 {
+        return 0;
+    }
+    // Standard downscaling rejection (libstdc++ mt19937_64 path). The Rule 8
+    // differential records which STL algorithm reproduces the oracle; this is
+    // the shared `uint64` range path.
+    let range = (n as u64) - 1;
+    let urng_range = Mt19937_64::max();
+    if urng_range > range {
+        let urange = range + 1;
+        let scaling = urng_range / urange;
+        let past = urange.wrapping_mul(scaling);
+        loop {
+            let ret = rng.next_u64();
+            if past == 0 || ret < past {
+                return (ret / scaling) as usize;
+            }
+        }
+    } else {
+        (rng.next_u64() % (n as u64)) as usize
+    }
+}
+
+/// `Fill::_adjust_solid_spacing` (`FillBase.cpp`).
+fn adjust_solid_spacing(width: i64, distance: i64) -> i64 {
+    let adjusted_width = width.saturating_sub(SOLID_SPACING_EPSILON_UNITS);
+    let number_of_intervals = adjusted_width / distance;
+    if number_of_intervals < 1 {
+        return distance;
+    }
+    let distance_new = adjusted_width / number_of_intervals;
+    let factor = (distance_new as f64) / (distance as f64);
+    if factor > SOLID_SPACING_FACTOR_MAX {
+        return (distance as f64 * SOLID_SPACING_FACTOR_MAX + 0.5).floor() as i64;
+    }
+    distance_new
+}
+
+/// Canonical `Point::rotate` / `Polygon::rotate` about the origin.
+fn rotate_point(p: Point2, angle: f64) -> Point2 {
+    let cos_a = angle.cos();
+    let sin_a = angle.sin();
+    let x = p.x as f64;
+    let y = p.y as f64;
+    Point2 {
+        x: (cos_a * x - sin_a * y).round() as i64,
+        y: (cos_a * y + sin_a * x).round() as i64,
+    }
+}
+
+fn rotate_ring(points: &mut [Point2], cos_a: f64, sin_a: f64) {
+    for p in points.iter_mut() {
+        let x = p.x as f64;
+        let y = p.y as f64;
+        p.x = (cos_a * x - sin_a * y).round() as i64;
+        p.y = (cos_a * y + sin_a * x).round() as i64;
+    }
+}
+
+fn rotate_expolygon(expoly: &ExPolygon, angle: f64) -> ExPolygon {
+    if angle == 0.0 {
+        return expoly.clone();
+    }
+    let cos_a = angle.cos();
+    let sin_a = angle.sin();
+    let mut contour = expoly.contour.clone();
+    rotate_ring(&mut contour.points, cos_a, sin_a);
+    let holes = expoly
+        .holes
+        .iter()
+        .map(|hole| {
+            let mut h = hole.clone();
+            rotate_ring(&mut h.points, cos_a, sin_a);
+            h
+        })
+        .collect();
+    ExPolygon { contour, holes }
+}
+
+fn ring_signed_area(points: &[Point2]) -> f64 {
+    slicer_ir::polygon_measure::signed_area_units2_i128(points) as f64 * 0.5
+}
+
+fn remove_duplicate_consecutive(points: &mut Vec<Point2>) {
+    if points.len() < 2 {
+        return;
+    }
+    let mut j = 0usize;
+    for i in 1..points.len() {
+        if points[j] != points[i] {
+            j += 1;
+            if j < i {
+                points[j] = points[i];
+            }
+        }
+    }
+    let len = j + 1;
+    if len < points.len() {
+        points.truncate(len);
+    }
+}
+
+/// Canonical `remove_sticks`: drop duplicate and collinear middle vertices.
+fn remove_sticks_ring(ring: &mut PipelineRing) {
+    remove_duplicate_consecutive(&mut ring.points);
+    if ring.points.len() < 3 {
+        ring.points.clear();
+        return;
+    }
+    loop {
+        let n = ring.points.len();
+        if n < 3 {
+            ring.points.clear();
+            return;
+        }
+        let mut removed = false;
+        let mut i = 0usize;
+        while i < ring.points.len() && ring.points.len() >= 3 {
+            let n = ring.points.len();
+            let prev = ring.points[(i + n - 1) % n];
+            let cur = ring.points[i];
+            let next = ring.points[(i + 1) % n];
+            let ax = cur.x - prev.x;
+            let ay = cur.y - prev.y;
+            let bx = next.x - cur.x;
+            let by = next.y - cur.y;
+            let cross = (ax as i128) * (by as i128) - (ay as i128) * (bx as i128);
+            let dot = (ax as i128) * (bx as i128) + (ay as i128) * (by as i128);
+            let same_direction = dot >= 0;
+            if cross == 0 && same_direction {
+                ring.points.remove(i);
+                removed = true;
+                if i == ring.points.len() {
+                    break;
+                }
+            } else {
+                i += 1;
+            }
+        }
+        if !removed {
+            break;
+        }
+    }
+}
+
+// A local alias used by remove_sticks_ring so the helper can operate on either
+// a Polygon ring or a bare point list.
+type PipelineRing = Polygon;
+
+fn flatten_expolygons(polys: &[ExPolygon]) -> Vec<Polygon> {
+    let mut out = Vec::new();
+    for exp in polys {
+        out.push(exp.contour.clone());
+        out.extend(exp.holes.iter().cloned());
+    }
+    out
+}
+
+fn point_in_ring(point: Point2, ring: &[Point2]) -> bool {
+    let mut inside = false;
+    let n = ring.len();
+    if n < 3 {
+        return false;
+    }
+    for i in 0..n {
+        let a = ring[i];
+        let b = ring[(i + 1) % n];
+        let crosses = (a.y > point.y) != (b.y > point.y);
+        if crosses {
+            let x = a.x as f64 + (point.y - a.y) as f64 * (b.x - a.x) as f64 / (b.y - a.y) as f64;
+            if (point.x as f64) < x {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
+fn nest_polygons(rings: Vec<Polygon>) -> Vec<ExPolygon> {
+    let mut outers: Vec<(Polygon, Vec<Polygon>)> = Vec::new();
+    let mut holes: Vec<Polygon> = Vec::new();
+    for ring in rings {
+        if ring_signed_area(&ring.points) >= 0.0 {
+            outers.push((ring, Vec::new()));
+        } else {
+            holes.push(ring);
+        }
+    }
+    for hole in holes {
+        if hole.points.len() < 3 {
+            continue;
+        }
+        let probe = hole.points[0];
+        let mut best: Option<usize> = None;
+        let mut best_area = f64::INFINITY;
+        for (i, (outer, _)) in outers.iter().enumerate() {
+            let area = ring_signed_area(&outer.points).abs();
+            if area > 0.0 && area < best_area && point_in_ring(probe, &outer.points) {
+                best = Some(i);
+                best_area = area;
+            }
+        }
+        if let Some(i) = best {
+            outers[i].1.push(hole);
+        }
+    }
+    outers
+        .into_iter()
+        .map(|(contour, holes)| ExPolygon { contour, holes })
+        .collect()
+}
+
+fn offset_rings(expolygons: &[ExPolygon], delta_units: i64) -> Vec<Polygon> {
+    if delta_units == 0 {
+        return flatten_expolygons(expolygons);
+    }
+    let delta_mm = (delta_units as f64 / slicer_ir::UNITS_PER_MM) as f32;
+    let offset = crate::polygon_ops::offset_with_miter_limit(
+        expolygons,
+        delta_mm,
+        crate::polygon_ops::OffsetJoinType::Miter,
+        3.0,
+        0.0,
+    );
+    flatten_expolygons(&offset)
+}
+
+fn remove_small_rings(rings: &mut Vec<Polygon>, min_area_threshold: f64) {
+    rings.retain(|ring| {
+        ring.points.len() >= 3 && ring_signed_area(&ring.points).abs() >= min_area_threshold
+    });
+}
+
+/// Canonical `ExPolygonWithOffset`: the source expolygon plus its two inner
+/// offsets (outer contour connector polygon and inner infill boundary).
+struct ExPolygonWithOffset {
+    polygons_src: ExPolygon,
+    polygons_outer: Vec<Polygon>,
+    polygons_inner: Vec<Polygon>,
+}
+
+impl ExPolygonWithOffset {
+    fn new(expolygon: &ExPolygon, angle: f64, offset1: i64, offset2: i64) -> Self {
+        let polygons_src = if angle != 0.0 {
+            rotate_expolygon(expolygon, angle)
+        } else {
+            expolygon.clone()
+        };
+
+        let mut polygons_outer = offset_rings(std::slice::from_ref(&polygons_src), offset1);
+        let mut polygons_inner = if offset2 < 0 {
+            let outer_expolys = nest_polygons(polygons_outer.clone());
+            offset_rings(&outer_expolys, -(offset1 - offset2))
+        } else {
+            Vec::new()
+        };
+
+        let min_area_threshold = 0.01 * (offset2 as f64) * (offset2 as f64);
+        if min_area_threshold > 0.0 {
+            remove_small_rings(&mut polygons_outer, min_area_threshold);
+            remove_small_rings(&mut polygons_inner, min_area_threshold);
+        }
+        for ring in &mut polygons_outer {
+            remove_sticks_ring(ring);
+        }
+        for ring in &mut polygons_inner {
+            remove_sticks_ring(ring);
+        }
+        polygons_outer.retain(|ring| ring.points.len() >= 3);
+        polygons_inner.retain(|ring| ring.points.len() >= 3);
+
+        Self {
+            polygons_src,
+            polygons_outer,
+            polygons_inner,
+        }
+    }
+
+    fn n_contours(&self) -> usize {
+        self.polygons_outer.len() + self.polygons_inner.len()
+    }
+
+    fn is_contour_outer(&self, idx: usize) -> bool {
+        idx < self.polygons_outer.len()
+    }
+
+    fn contour(&self, idx: usize) -> &Polygon {
+        if idx < self.polygons_outer.len() {
+            &self.polygons_outer[idx]
+        } else {
+            &self.polygons_inner[idx - self.polygons_outer.len()]
+        }
+    }
+
+    fn bounding_box_src(&self) -> Bbox {
+        let mut bb = Bbox::empty();
+        for p in &self.polygons_src.contour.points {
+            bb.merge_point(*p);
+        }
+        for hole in &self.polygons_src.holes {
+            for p in &hole.points {
+                bb.merge_point(*p);
+            }
+        }
+        bb
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Bbox {
+    min: Point2,
+    max: Point2,
+}
+
+impl Bbox {
+    fn empty() -> Self {
+        Self {
+            min: Point2 {
+                x: i64::MAX,
+                y: i64::MAX,
+            },
+            max: Point2 {
+                x: i64::MIN,
+                y: i64::MIN,
+            },
+        }
+    }
+
+    fn merge_point(&mut self, p: Point2) {
+        self.min.x = self.min.x.min(p.x);
+        self.min.y = self.min.y.min(p.y);
+        self.max.x = self.max.x.max(p.x);
+        self.max.y = self.max.y.max(p.y);
+    }
+
+    fn width(&self) -> i64 {
+        self.max.x - self.min.x
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InterType {
+    Unknown,
+    OuterLow,
+    OuterHigh,
+    InnerLow,
+    InnerHigh,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinkType {
+    Horizontal,
+    Up,
+    Down,
+    Phony,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinkQuality {
+    Invalid,
+    Valid,
+    TooLong,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SegmentIntersection {
+    i_contour: usize,
+    i_segment: usize,
+    pos_p: i64,
+    pos_q: u32,
+    prev_on_contour: i32,
+    next_on_contour: i32,
+    ty: InterType,
+    prev_on_contour_type: LinkType,
+    next_on_contour_type: LinkType,
+    prev_on_contour_quality: LinkQuality,
+    next_on_contour_quality: LinkQuality,
+    consumed_vertical_up: bool,
+}
+
+impl SegmentIntersection {
+    fn new() -> Self {
+        Self {
+            i_contour: 0,
+            i_segment: 0,
+            pos_p: 0,
+            pos_q: 1,
+            prev_on_contour: 0,
+            next_on_contour: 0,
+            ty: InterType::Unknown,
+            prev_on_contour_type: LinkType::Horizontal,
+            next_on_contour_type: LinkType::Horizontal,
+            prev_on_contour_quality: LinkQuality::Valid,
+            next_on_contour_quality: LinkQuality::Valid,
+            consumed_vertical_up: false,
+        }
+    }
+
+    fn pos(&self) -> i64 {
+        let q = self.pos_q as i64;
+        let mut p = self.pos_p;
+        if p < 0 {
+            p -= q >> 1;
+        } else {
+            p += q >> 1;
+        }
+        p / q
+    }
+
+    fn is_inner(&self) -> bool {
+        matches!(self.ty, InterType::InnerLow | InterType::InnerHigh)
+    }
+
+    fn is_low(&self) -> bool {
+        matches!(self.ty, InterType::InnerLow | InterType::OuterLow)
+    }
+
+    fn has_left_horizontal(&self) -> bool {
+        self.prev_on_contour_type == LinkType::Horizontal
+    }
+
+    fn has_right_horizontal(&self) -> bool {
+        self.next_on_contour_type == LinkType::Horizontal
+    }
+
+    fn has_left_vertical_up(&self) -> bool {
+        self.prev_on_contour_type == LinkType::Up
+    }
+
+    fn has_left_vertical_down(&self) -> bool {
+        self.prev_on_contour_type == LinkType::Down
+    }
+
+    fn has_left_vertical(&self) -> bool {
+        self.has_left_vertical_up() || self.has_left_vertical_down()
+    }
+
+    fn has_right_vertical_up(&self) -> bool {
+        self.next_on_contour_type == LinkType::Up
+    }
+
+    fn has_right_vertical_down(&self) -> bool {
+        self.next_on_contour_type == LinkType::Down
+    }
+
+    fn has_right_vertical(&self) -> bool {
+        self.has_right_vertical_up() || self.has_right_vertical_down()
+    }
+
+    fn left_horizontal(&self) -> i32 {
+        if self.has_left_horizontal() {
+            self.prev_on_contour
+        } else {
+            -1
+        }
+    }
+
+    fn right_horizontal(&self) -> i32 {
+        if self.has_right_horizontal() {
+            self.next_on_contour
+        } else {
+            -1
+        }
+    }
+
+    fn left_vertical_up(&self) -> i32 {
+        if self.has_left_vertical_up() {
+            self.prev_on_contour
+        } else {
+            -1
+        }
+    }
+
+    fn left_vertical_down(&self) -> i32 {
+        if self.has_left_vertical_down() {
+            self.prev_on_contour
+        } else {
+            -1
+        }
+    }
+
+    fn left_vertical(&self) -> i32 {
+        if self.has_left_vertical() {
+            self.prev_on_contour
+        } else {
+            -1
+        }
+    }
+
+    fn right_vertical_up(&self) -> i32 {
+        if self.has_right_vertical_up() {
+            self.next_on_contour
+        } else {
+            -1
+        }
+    }
+
+    fn right_vertical_down(&self) -> i32 {
+        if self.has_right_vertical_down() {
+            self.next_on_contour
+        } else {
+            -1
+        }
+    }
+
+    fn right_vertical(&self) -> i32 {
+        if self.has_right_vertical() {
+            self.next_on_contour
+        } else {
+            -1
+        }
+    }
+
+    fn vertical_up(&self) -> i32 {
+        if self.has_left_vertical_up() {
+            self.left_vertical_up()
+        } else {
+            self.right_vertical_up()
+        }
+    }
+
+    fn vertical_up_quality(&self) -> LinkQuality {
+        if self.has_left_vertical_up() {
+            self.prev_on_contour_quality
+        } else {
+            self.next_on_contour_quality
+        }
+    }
+
+    fn vertical_down(&self) -> i32 {
+        if self.has_left_vertical_down() {
+            self.left_vertical_down()
+        } else {
+            self.right_vertical_down()
+        }
+    }
+
+    fn vertical_down_quality(&self) -> LinkQuality {
+        if self.has_left_vertical_down() {
+            self.prev_on_contour_quality
+        } else {
+            self.next_on_contour_quality
+        }
+    }
+}
+
+impl PartialEq for SegmentIntersection {
+    fn eq(&self, other: &Self) -> bool {
+        (self.pos_p as i128) * (other.pos_q as i128) == (other.pos_p as i128) * (self.pos_q as i128)
+    }
+}
+
+impl PartialOrd for SegmentIntersection {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Eq for SegmentIntersection {}
+
+impl Ord for SegmentIntersection {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let lhs = (self.pos_p as i128) * (other.pos_q as i128);
+        let rhs = (other.pos_p as i128) * (self.pos_q as i128);
+        lhs.cmp(&rhs)
+    }
+}
+
+fn phony_outer_intersection(ty: InterType, pos: i64) -> SegmentIntersection {
+    let mut out = SegmentIntersection::new();
+    out.i_contour = usize::MAX;
+    out.i_segment = usize::MAX;
+    out.pos_p = pos;
+    out.pos_q = 1;
+    out.ty = ty;
+    out.prev_on_contour = -1;
+    out.next_on_contour = -1;
+    out.prev_on_contour_type = LinkType::Phony;
+    out.next_on_contour_type = LinkType::Phony;
+    out.prev_on_contour_quality = LinkQuality::Invalid;
+    out.next_on_contour_quality = LinkQuality::Invalid;
+    out
+}
+
+#[derive(Debug, Clone)]
+struct SegmentedIntersectionLine {
+    idx: usize,
+    pos: i64,
+    intersections: Vec<SegmentIntersection>,
+}
+
+fn prev_idx_modulo(i: usize, len: usize) -> usize {
+    if i == 0 {
+        len - 1
+    } else {
+        i - 1
+    }
+}
+
+fn next_idx_modulo(i: usize, len: usize) -> usize {
+    if i + 1 == len {
+        0
+    } else {
+        i + 1
+    }
+}
+
+fn slice_region_by_vertical_lines(
+    poly_with_offset: &ExPolygonWithOffset,
+    n_vlines: usize,
+    x0: i64,
+    line_spacing: i64,
+) -> Vec<SegmentedIntersectionLine> {
+    let mut segs: Vec<SegmentedIntersectionLine> = (0..n_vlines)
+        .map(|i| SegmentedIntersectionLine {
+            idx: i,
+            pos: x0 + (i as i64) * line_spacing,
+            intersections: Vec::new(),
+        })
+        .collect();
+
+    for i_contour in 0..poly_with_offset.n_contours() {
+        let contour = &poly_with_offset.contour(i_contour).points;
+        if contour.len() < 2 || segs.is_empty() {
+            continue;
+        }
+        for i_segment in 0..contour.len() {
+            let i_prev = prev_idx_modulo(i_segment, contour.len());
+            let p1 = contour[i_prev];
+            let p2 = contour[i_segment];
+            let (mut l, mut r) = (p1.x, p2.x);
+            if l > r {
+                std::mem::swap(&mut l, &mut r);
+            }
+            let mut il = (l - x0) / line_spacing;
+            while il * line_spacing + x0 < l {
+                il += 1;
+            }
+            il = il.max(0);
+            let mut ir = (r - x0 + line_spacing) / line_spacing;
+            while ir * line_spacing + x0 > r {
+                ir -= 1;
+            }
+            ir = ir.min(segs.len() as i64 - 1);
+            if il > ir {
+                continue;
+            }
+            for i in il..=ir {
+                let this_x = segs[i as usize].pos;
+                let mut is = SegmentIntersection::new();
+                is.i_contour = i_contour;
+                is.i_segment = i_segment;
+                if p1.x == this_x {
+                    if p2.x == this_x {
+                        continue;
+                    }
+                    let p0 = contour[prev_idx_modulo(i_prev, contour.len())];
+                    if (p0.x - p1.x) as i128 * (p2.x - p1.x) as i128 > 0 {
+                        continue;
+                    }
+                    is.pos_p = p1.y;
+                    is.pos_q = 1;
+                } else if p2.x == this_x {
+                    let p3 = contour[next_idx_modulo(i_segment, contour.len())];
+                    if (p3.x - p2.x) as i128 * (p1.x - p2.x) as i128 > 0 {
+                        continue;
+                    }
+                    is.pos_p = p2.y;
+                    is.pos_q = 1;
+                } else {
+                    if p2.x > p1.x {
+                        is.pos_p = this_x - p1.x;
+                        is.pos_q = (p2.x - p1.x) as u32;
+                    } else {
+                        is.pos_p = p1.x - this_x;
+                        is.pos_q = (p1.x - p2.x) as u32;
+                    }
+                    is.pos_p *= p2.y - p1.y;
+                    is.pos_p += p1.y * (is.pos_q as i64);
+                }
+                segs[i as usize].intersections.push(is);
+            }
+        }
+    }
+
+    for i_seg in 0..segs.len() {
+        let sil = &mut segs[i_seg];
+        sil.intersections.sort();
+        let mut j = 0usize;
+        let len = sil.intersections.len();
+        for i in 0..len {
+            let mut is = sil.intersections[i];
+            let i_contour = is.i_contour;
+            let is_outer = poly_with_offset.is_contour_outer(i_contour);
+            let dir = if i_contour == usize::MAX {
+                0
+            } else {
+                let contour = &poly_with_offset.contour(i_contour).points;
+                let i_segment = is.i_segment;
+                let i_prev = prev_idx_modulo(i_segment, contour.len());
+                contour[i_segment].x - contour[i_prev].x
+            };
+            let low = dir > 0;
+            is.ty = if is_outer {
+                if low {
+                    InterType::OuterLow
+                } else {
+                    InterType::OuterHigh
+                }
+            } else if low {
+                InterType::InnerLow
+            } else {
+                InterType::InnerHigh
+            };
+            let mut take_next = true;
+            if j > 0 {
+                let is2 = sil.intersections[j - 1];
+                if i_contour == is2.i_contour && is.pos_q == 1 && is2.pos_q == 1 {
+                    if is.pos_p == is2.pos_p {
+                        take_next = false;
+                    } else if is.ty == is2.ty {
+                        if !low {
+                            sil.intersections[j - 1] = is;
+                        }
+                        take_next = false;
+                    }
+                }
+            }
+            if take_next {
+                sil.intersections[j] = is;
+                j += 1;
+            }
+        }
+        if j < sil.intersections.len() {
+            sil.intersections.truncate(j);
+        }
+    }
+
+    // Validate even intersection counts; invalid vertical lines are dropped.
+    segs.retain(|sil| {
+        if sil.intersections.len() % 2 != 0 {
+            return false;
+        }
+        let mut i = 0usize;
+        while i < sil.intersections.len() {
+            if sil.intersections[i].ty != InterType::OuterLow {
+                return false;
+            }
+            let mut j = i + 1;
+            if j >= sil.intersections.len()
+                || !(sil.intersections[j].ty == InterType::InnerLow
+                    || sil.intersections[j].ty == InterType::OuterHigh)
+            {
+                return false;
+            }
+            while j < sil.intersections.len() && sil.intersections[j].is_inner() {
+                j += 1;
+            }
+            if j >= sil.intersections.len() || j % 2 != 1 {
+                return false;
+            }
+            if sil.intersections[j].ty != InterType::OuterHigh {
+                return false;
+            }
+            if !(i + 1 == j || sil.intersections[j - 1].ty == InterType::InnerHigh) {
+                return false;
+            }
+            i = j + 1;
+        }
+        true
+    });
+    // Re-index lines after validation drops so `idx` matches position.
+    for (idx, sil) in segs.iter_mut().enumerate() {
+        sil.idx = idx;
+    }
+
+    segs
+}
+
+fn distance_of_segments(poly: &Polygon, seg1: usize, seg2: usize, forward: bool) -> i32 {
+    let mut d = seg2 as i64 - seg1 as i64;
+    if !forward {
+        d = -d;
+    }
+    if d < 0 {
+        d += poly.points.len() as i64;
+    }
+    d as i32
+}
+
+fn segment_length(poly: &Polygon, seg1: usize, p1: Point2, seg2: usize, p2: Point2) -> f64 {
+    let mut p_prev = p1;
+    let mut len = 0.0f64;
+    let n = poly.points.len();
+    if seg1 <= seg2 {
+        for i in seg1..seg2 {
+            let p_this = poly.points[i];
+            let dx = (p_prev.x - p_this.x) as f64;
+            let dy = (p_prev.y - p_this.y) as f64;
+            len += (dx * dx + dy * dy).sqrt();
+            p_prev = p_this;
+        }
+    } else {
+        for i in seg1..n {
+            let p_this = poly.points[i];
+            let dx = (p_prev.x - p_this.x) as f64;
+            let dy = (p_prev.y - p_this.y) as f64;
+            len += (dx * dx + dy * dy).sqrt();
+            p_prev = p_this;
+        }
+        for i in 0..seg2 {
+            let p_this = poly.points[i];
+            let dx = (p_prev.x - p_this.x) as f64;
+            let dy = (p_prev.y - p_this.y) as f64;
+            len += (dx * dx + dy * dy).sqrt();
+            p_prev = p_this;
+        }
+    }
+    let dx = (p_prev.x - p2.x) as f64;
+    let dy = (p_prev.y - p2.y) as f64;
+    len + (dx * dx + dy * dy).sqrt()
+}
+
+fn polygon_segment_append(out: &mut Vec<Point2>, polygon: &Polygon, seg1: usize, seg2: usize) {
+    if seg1 == seg2 {
+        // nothing
+    } else if seg1 < seg2 {
+        out.extend_from_slice(&polygon.points[seg1..seg2]);
+    } else {
+        out.extend_from_slice(&polygon.points[seg1..]);
+        out.extend_from_slice(&polygon.points[..seg2]);
+    }
+}
+
+fn polygon_segment_append_reversed(
+    out: &mut Vec<Point2>,
+    polygon: &Polygon,
+    seg1: usize,
+    seg2: usize,
+) {
+    if seg1 >= seg2 {
+        let mut i = seg1;
+        while i > seg2 {
+            out.push(polygon.points[i - 1]);
+            i -= 1;
+        }
+    } else {
+        let mut i = seg1;
+        while i > 0 {
+            out.push(polygon.points[i - 1]);
+            i -= 1;
+        }
+        let mut i = polygon.points.len();
+        while i > seg2 {
+            out.push(polygon.points[i - 1]);
+            i -= 1;
+        }
+    }
+}
+
+fn measure_perimeter_horizontal_segment_length(
+    poly_with_offset: &ExPolygonWithOffset,
+    segs: &[SegmentedIntersectionLine],
+    i_vline: usize,
+    i_intersection: usize,
+    i_intersection2: usize,
+) -> f64 {
+    let vline = &segs[i_vline];
+    let it = vline.intersections[i_intersection];
+    let vline2 = &segs[i_vline + 1];
+    let it2 = vline2.intersections[i_intersection2];
+    let poly = poly_with_offset.contour(it.i_contour);
+    let p1 = Point2 {
+        x: vline.pos,
+        y: it.pos(),
+    };
+    let p2 = Point2 {
+        x: vline2.pos,
+        y: it2.pos(),
+    };
+    if it.is_low() {
+        segment_length(poly, it.i_segment, p1, it2.i_segment, p2)
+    } else {
+        segment_length(poly, it2.i_segment, p2, it.i_segment, p1)
+    }
+}
+
+fn measure_perimeter_segment_on_vertical_line_length(
+    poly_with_offset: &ExPolygonWithOffset,
+    segs: &[SegmentedIntersectionLine],
+    i_vline: usize,
+    i_intersection: usize,
+    i_intersection2: usize,
+    forward: bool,
+) -> f64 {
+    let il = &segs[i_vline];
+    let itsct = il.intersections[i_intersection];
+    let itsct2 = il.intersections[i_intersection2];
+    let poly = poly_with_offset.contour(itsct.i_contour);
+    let p1 = Point2 {
+        x: il.pos,
+        y: itsct.pos(),
+    };
+    let p2 = Point2 {
+        x: il.pos,
+        y: itsct2.pos(),
+    };
+    if forward {
+        segment_length(poly, itsct.i_segment, p1, itsct2.i_segment, p2)
+    } else {
+        segment_length(poly, itsct2.i_segment, p2, itsct.i_segment, p1)
+    }
+}
+
+fn emit_perimeter_prev_next_segment(
+    poly_with_offset: &ExPolygonWithOffset,
+    segs: &[SegmentedIntersectionLine],
+    i_vline: usize,
+    i_inner_contour: usize,
+    i_intersection: usize,
+    i_intersection2: usize,
+    out: &mut Vec<Point2>,
+    dir_is_next: bool,
+) {
+    let i_vline_other = if dir_is_next {
+        i_vline + 1
+    } else {
+        i_vline - 1
+    };
+    let il = &segs[i_vline];
+    let itsct = il.intersections[i_intersection];
+    let il2 = &segs[i_vline_other];
+    let itsct2 = il2.intersections[i_intersection2];
+    let poly = poly_with_offset.contour(i_inner_contour);
+    let forward = itsct.is_low() == dir_is_next;
+    if forward {
+        polygon_segment_append(out, poly, itsct.i_segment, itsct2.i_segment);
+    } else {
+        polygon_segment_append_reversed(out, poly, itsct.i_segment, itsct2.i_segment);
+    }
+    out.push(Point2 {
+        x: il2.pos,
+        y: itsct2.pos(),
+    });
+}
+
+fn emit_perimeter_segment_on_vertical_line(
+    poly_with_offset: &ExPolygonWithOffset,
+    segs: &[SegmentedIntersectionLine],
+    i_vline: usize,
+    i_inner_contour: usize,
+    i_intersection: usize,
+    i_intersection2: usize,
+    out: &mut Vec<Point2>,
+    forward: bool,
+) {
+    let il = &segs[i_vline];
+    let itsct = il.intersections[i_intersection];
+    let itsct2 = il.intersections[i_intersection2];
+    let poly = poly_with_offset.contour(i_inner_contour);
+    if forward {
+        polygon_segment_append(out, poly, itsct.i_segment, itsct2.i_segment);
+    } else {
+        polygon_segment_append_reversed(out, poly, itsct.i_segment, itsct2.i_segment);
+    }
+    out.push(Point2 {
+        x: il.pos,
+        y: itsct2.pos(),
+    });
+}
+
+fn connect_segment_intersections_by_contours(
+    poly_with_offset: &ExPolygonWithOffset,
+    segs: &mut [SegmentedIntersectionLine],
+    dont_connect: bool,
+    link_max_length: i64,
+) {
+    for i_vline in 0..segs.len() {
+        let prev_len = if i_vline > 0 {
+            Some(segs[i_vline - 1].intersections.len())
+        } else {
+            None
+        };
+        let next_len = if i_vline + 1 < segs.len() {
+            Some(segs[i_vline + 1].intersections.len())
+        } else {
+            None
+        };
+        let il_len = segs[i_vline].intersections.len();
+        for i_intersection in 0..il_len {
+            let itsct = segs[i_vline].intersections[i_intersection];
+            let poly = poly_with_offset.contour(itsct.i_contour);
+            let forward = itsct.is_low();
+
+            let mut iprev: i32 = -1;
+            let mut d_prev: i32 = i32::MAX;
+            if let Some(plen) = prev_len {
+                for i in 0..plen {
+                    let itsct2 = segs[i_vline - 1].intersections[i];
+                    if itsct.i_contour == itsct2.i_contour && itsct.ty == itsct2.ty {
+                        let d =
+                            distance_of_segments(poly, itsct2.i_segment, itsct.i_segment, forward);
+                        if d < d_prev {
+                            iprev = i as i32;
+                            d_prev = d;
+                        }
+                    }
+                }
+            }
+            let mut inext: i32 = -1;
+            let mut d_next: i32 = i32::MAX;
+            if let Some(nlen) = next_len {
+                for i in 0..nlen {
+                    let itsct2 = segs[i_vline + 1].intersections[i];
+                    if itsct.i_contour == itsct2.i_contour && itsct.ty == itsct2.ty {
+                        let d =
+                            distance_of_segments(poly, itsct.i_segment, itsct2.i_segment, forward);
+                        if d < d_next {
+                            inext = i as i32;
+                            d_next = d;
+                        }
+                    }
+                }
+            }
+
+            let mut same_prev = false;
+            let mut same_next = false;
+            for i in 0..il_len {
+                if i != i_intersection {
+                    let it2 = segs[i_vline].intersections[i];
+                    if it2.i_contour == itsct.i_contour && it2.ty != itsct.ty {
+                        let d = distance_of_segments(poly, it2.i_segment, itsct.i_segment, forward);
+                        if d < d_prev {
+                            iprev = i as i32;
+                            d_prev = d;
+                            same_prev = true;
+                        }
+                        let d = distance_of_segments(poly, itsct.i_segment, it2.i_segment, forward);
+                        if d < d_next {
+                            inext = i as i32;
+                            d_next = d;
+                            same_next = true;
+                        }
+                    }
+                }
+            }
+
+            let prev_type = if same_prev {
+                if iprev < i_intersection as i32 {
+                    LinkType::Down
+                } else {
+                    LinkType::Up
+                }
+            } else {
+                LinkType::Horizontal
+            };
+            let next_type = if same_next {
+                if inext < i_intersection as i32 {
+                    LinkType::Down
+                } else {
+                    LinkType::Up
+                }
+            } else {
+                LinkType::Horizontal
+            };
+
+            let mut prev_quality = LinkQuality::Valid;
+            let mut next_quality = LinkQuality::Valid;
+            if same_prev {
+                let (mut it, end) = (i_intersection as i32, iprev);
+                let lo = it.min(end) + 1;
+                let hi = it.max(end);
+                it = lo;
+                while it < hi {
+                    if segs[i_vline].intersections[it as usize].is_inner() {
+                        prev_quality = LinkQuality::Invalid;
+                        break;
+                    }
+                    it += 1;
+                }
+            }
+            if same_next {
+                let (mut it, end) = (i_intersection as i32, inext);
+                let lo = it.min(end) + 1;
+                let hi = it.max(end);
+                it = lo;
+                while it < hi {
+                    if segs[i_vline].intersections[it as usize].is_inner() {
+                        next_quality = LinkQuality::Invalid;
+                        break;
+                    }
+                    it += 1;
+                }
+            }
+            if same_prev && same_next {
+                {
+                    if (iprev > i_intersection as i32) == (inext > i_intersection as i32) {
+                        prev_quality = LinkQuality::Invalid;
+                        next_quality = LinkQuality::Invalid;
+                    }
+                }
+            }
+
+            if dont_connect {
+                if prev_quality == LinkQuality::Valid {
+                    prev_quality = LinkQuality::TooLong;
+                }
+                if next_quality == LinkQuality::Valid {
+                    next_quality = LinkQuality::TooLong;
+                }
+            } else if link_max_length > 0 {
+                if prev_quality == LinkQuality::Valid {
+                    let len = if same_prev {
+                        measure_perimeter_segment_on_vertical_line_length(
+                            poly_with_offset,
+                            segs,
+                            i_vline,
+                            iprev as usize,
+                            i_intersection,
+                            forward,
+                        )
+                    } else {
+                        measure_perimeter_horizontal_segment_length(
+                            poly_with_offset,
+                            segs,
+                            i_vline - 1,
+                            iprev as usize,
+                            i_intersection,
+                        )
+                    };
+                    if len > link_max_length as f64 {
+                        prev_quality = LinkQuality::TooLong;
+                    }
+                }
+                if next_quality == LinkQuality::Valid {
+                    let len = if same_next {
+                        measure_perimeter_segment_on_vertical_line_length(
+                            poly_with_offset,
+                            segs,
+                            i_vline,
+                            i_intersection,
+                            inext as usize,
+                            forward,
+                        )
+                    } else {
+                        measure_perimeter_horizontal_segment_length(
+                            poly_with_offset,
+                            segs,
+                            i_vline,
+                            i_intersection,
+                            inext as usize,
+                        )
+                    };
+                    if len > link_max_length as f64 {
+                        next_quality = LinkQuality::TooLong;
+                    }
+                }
+            }
+
+            let target = &mut segs[i_vline].intersections[i_intersection];
+            target.prev_on_contour = iprev;
+            target.next_on_contour = inext;
+            target.prev_on_contour_type = prev_type;
+            target.next_on_contour_type = next_type;
+            target.prev_on_contour_quality = prev_quality;
+            target.next_on_contour_quality = next_quality;
+        }
+
+        // Make LinkQuality::Invalid symmetric on vertical connections.
+        let mut updates: Vec<(usize, bool)> = Vec::new();
+        for i_intersection in 0..il_len {
+            let it = segs[i_vline].intersections[i_intersection];
+            if it.has_left_vertical() && it.prev_on_contour_quality == LinkQuality::Invalid {
+                updates.push((it.left_vertical() as usize, true));
+            }
+            if it.has_right_vertical() && it.next_on_contour_quality == LinkQuality::Invalid {
+                updates.push((it.right_vertical() as usize, false));
+            }
+        }
+        for (idx, invalidate_prev) in updates {
+            let it2 = &mut segs[i_vline].intersections[idx];
+            if invalidate_prev {
+                it2.prev_on_contour_quality = LinkQuality::Invalid;
+            } else {
+                it2.next_on_contour_quality = LinkQuality::Invalid;
+            }
+        }
+    }
+}
+
+fn pinch_contours_insert_phony_outer_intersections(segs: &mut [SegmentedIntersectionLine]) {
+    for i_vline in 1..segs.len() {
+        if segs[i_vline].intersections.is_empty() {
+            continue;
+        }
+        let mut insert_after: Vec<usize> = Vec::new();
+        {
+            let il = &segs[i_vline];
+            if il.intersections.len() < 2 {
+                continue;
+            }
+            let end = il.intersections.len() - 1;
+            let mut it = 1usize;
+            while it < end {
+                if il.intersections[it].ty == InterType::OuterHigh {
+                    it += 1;
+                    it += 1;
+                } else {
+                    let hi = it;
+                    it += 1;
+                    let lo2 = it;
+                    if lo2 < il.intersections.len()
+                        && il.intersections[lo2].ty == InterType::InnerLow
+                    {
+                        let up = il.intersections[hi].vertical_up();
+                        let dn = il.intersections[lo2].vertical_down();
+                        let pinched = dn + 1 != up;
+                        if pinched {
+                            insert_after.push(hi);
+                        }
+                    }
+                    it += 1;
+                }
+            }
+        }
+        if insert_after.is_empty() {
+            continue;
+        }
+        let old = segs[i_vline].intersections.clone();
+        let mut map = vec![0usize; old.len()];
+        let mut temp: Vec<SegmentIntersection> = Vec::new();
+        let mut i = 0usize;
+        for idx_after in insert_after {
+            while i <= idx_after && i < old.len() {
+                map[i] = temp.len();
+                temp.push(old[i]);
+                i += 1;
+            }
+            let pos = (temp.last().map_or(0, SegmentIntersection::pos) + old[i].pos()) / 2;
+            temp.push(phony_outer_intersection(InterType::OuterHigh, pos));
+            temp.push(phony_outer_intersection(InterType::OuterLow, pos));
+        }
+        while i < old.len() {
+            map[i] = temp.len();
+            temp.push(old[i]);
+            i += 1;
+        }
+        segs[i_vline].intersections = temp;
+        for ip in &mut segs[i_vline].intersections {
+            if ip.has_left_vertical() {
+                ip.prev_on_contour = map[ip.prev_on_contour as usize] as i32;
+            }
+            if ip.has_right_vertical() {
+                ip.next_on_contour = map[ip.next_on_contour as usize] as i32;
+            }
+        }
+        for ip in &mut segs[i_vline - 1].intersections {
+            if ip.has_right_horizontal() {
+                ip.next_on_contour = map[ip.next_on_contour as usize] as i32;
+            }
+        }
+        if i_vline + 1 < segs.len() {
+            for ip in &mut segs[i_vline + 1].intersections {
+                if ip.has_left_horizontal() {
+                    ip.prev_on_contour = map[ip.prev_on_contour as usize] as i32;
+                }
+            }
+        }
+    }
+}
+
+fn end_of_vertical_run_raw(il: &SegmentedIntersectionLine, start_idx: usize) -> usize {
+    let mut idx = start_idx;
+    loop {
+        idx += 1;
+        if idx >= il.intersections.len() {
+            return il.intersections.len() - 1;
+        }
+        if il.intersections[idx].ty == InterType::OuterHigh {
+            break;
+        }
+    }
+    if idx > start_idx && il.intersections[idx - 1].is_inner() {
+        idx -= 1;
+    }
+    idx
+}
+
+fn end_of_vertical_run(il: &SegmentedIntersectionLine, start_idx: usize) -> usize {
+    let mut end_idx = end_of_vertical_run_raw(il, start_idx);
+    loop {
+        let end = il.intersections[end_idx];
+        let up = end.vertical_up();
+        if up == -1 {
+            break;
+        }
+        let quality = if end.has_left_vertical_up() {
+            end.prev_on_contour_quality
+        } else {
+            end.next_on_contour_quality
+        };
+        if quality != LinkQuality::Valid {
+            break;
+        }
+        end_idx = end_of_vertical_run_raw(il, up as usize);
+    }
+    end_idx
+}
+
+fn vertical_run_bottom(il: &SegmentedIntersectionLine, start_idx: usize) -> usize {
+    let mut idx = start_idx;
+    loop {
+        while il.intersections[idx].ty != InterType::InnerLow {
+            idx -= 1;
+        }
+        if idx > 0 && il.intersections[idx - 1].ty == InterType::InnerHigh {
+            idx -= 1;
+        } else {
+            let it = il.intersections[idx];
+            let down = it.vertical_down();
+            if down == -1 || it.vertical_down_quality() != LinkQuality::Valid {
+                break;
+            }
+            idx = down as usize;
+        }
+    }
+    idx
+}
+
+fn vertical_run_top(il: &SegmentedIntersectionLine, start_idx: usize) -> usize {
+    let mut idx = start_idx;
+    loop {
+        while idx < il.intersections.len() && il.intersections[idx].ty != InterType::InnerHigh {
+            idx += 1;
+        }
+        if idx + 1 < il.intersections.len() && il.intersections[idx + 1].ty == InterType::InnerLow {
+            idx += 1;
+        } else {
+            let it = il.intersections[idx];
+            let up = it.vertical_up();
+            if up == -1 || it.vertical_up_quality() != LinkQuality::Valid {
+                break;
+            }
+            idx = up as usize;
+        }
+    }
+    idx
+}
+
+#[derive(Clone, Copy)]
+struct MonotonicBoundary {
+    vline: i32,
+    low: i32,
+    high: i32,
+}
+
+#[derive(Clone)]
+struct MonotonicRegion {
+    left: MonotonicBoundary,
+    right: MonotonicBoundary,
+    len1: f32,
+    len2: f32,
+    flips: bool,
+    left_neighbors: Vec<usize>,
+    right_neighbors: Vec<usize>,
+}
+
+impl MonotonicRegion {
+    fn length(&self, region_flipped: bool) -> f32 {
+        if region_flipped {
+            self.len2
+        } else {
+            self.len1
+        }
+    }
+
+    fn left_intersection_point(&self, region_flipped: bool) -> usize {
+        if region_flipped {
+            self.left.high as usize
+        } else {
+            self.left.low as usize
+        }
+    }
+
+    fn right_intersection_point(&self, region_flipped: bool) -> usize {
+        if region_flipped == self.flips {
+            self.right.low as usize
+        } else {
+            self.right.high as usize
+        }
+    }
+}
+
+fn overlap_bottom(
+    start: usize,
+    end: usize,
+    vline_this: &SegmentedIntersectionLine,
+    vline_other: &SegmentedIntersectionLine,
+    side_left: bool,
+) -> Option<usize> {
+    let mut it = start;
+    loop {
+        let cur = vline_this.intersections[it];
+        if cur.is_inner() {
+            let i = if side_left {
+                cur.left_horizontal()
+            } else {
+                cur.right_horizontal()
+            };
+            if i != -1 {
+                return Some(vertical_run_bottom(vline_other, i as usize));
+            }
+            if it == end {
+                return None;
+            }
+        }
+        if cur.ty != InterType::InnerHigh {
+            if it >= vline_this.intersections.len() - 1 {
+                return None;
+            }
+            it += 1;
+        } else if it + 1 < vline_this.intersections.len()
+            && vline_this.intersections[it + 1].ty == InterType::InnerLow
+        {
+            it += 1;
+        } else {
+            let up = cur.vertical_up();
+            if up == -1 || cur.vertical_up_quality() != LinkQuality::Valid {
+                return None;
+            }
+            it = up as usize;
+        }
+    }
+}
+
+fn overlap_top(
+    start: usize,
+    end: usize,
+    vline_this: &SegmentedIntersectionLine,
+    vline_other: &SegmentedIntersectionLine,
+    side_left: bool,
+) -> Option<usize> {
+    let mut it = end;
+    loop {
+        let cur = vline_this.intersections[it];
+        if cur.is_inner() {
+            let i = if side_left {
+                cur.left_horizontal()
+            } else {
+                cur.right_horizontal()
+            };
+            if i != -1 {
+                return Some(vertical_run_top(vline_other, i as usize));
+            }
+            if it == start {
+                return None;
+            }
+        }
+        if cur.ty != InterType::InnerLow {
+            if it == 0 {
+                return None;
+            }
+            it -= 1;
+        } else if it > 0 && vline_this.intersections[it - 1].ty == InterType::InnerHigh {
+            it -= 1;
+        } else {
+            let down = cur.vertical_down();
+            if down == -1 || cur.vertical_down_quality() != LinkQuality::Valid {
+                return None;
+            }
+            it = down as usize;
+        }
+    }
+}
+
+fn left_overlap(
+    start: usize,
+    end: usize,
+    vline_this: &SegmentedIntersectionLine,
+    vline_left: &SegmentedIntersectionLine,
+) -> Option<(usize, usize)> {
+    let first = overlap_bottom(start, end, vline_this, vline_left, true)?;
+    let second = overlap_top(start, end, vline_this, vline_left, true)?;
+    Some((first, second))
+}
+
+fn right_overlap(
+    start: usize,
+    end: usize,
+    vline_this: &SegmentedIntersectionLine,
+    vline_right: &SegmentedIntersectionLine,
+) -> Option<(usize, usize)> {
+    let first = overlap_bottom(start, end, vline_this, vline_right, false)?;
+    let second = overlap_top(start, end, vline_this, vline_right, false)?;
+    Some((first, second))
+}
+
+fn generate_montonous_regions(segs: &mut [SegmentedIntersectionLine]) -> Vec<MonotonicRegion> {
+    let mut monotonic_regions = Vec::new();
+    for i_vline_seed in 0..segs.len() {
+        let mut i_intersection_seed = 1usize;
+        loop {
+            {
+                let il = &segs[i_vline_seed];
+                if i_intersection_seed + 1 >= il.intersections.len() {
+                    break;
+                }
+                while i_intersection_seed < il.intersections.len()
+                    && il.intersections[i_intersection_seed].ty != InterType::InnerLow
+                {
+                    i_intersection_seed += 1;
+                }
+                if i_intersection_seed >= il.intersections.len() {
+                    break;
+                }
+            }
+            let start_idx = i_intersection_seed;
+            let end_idx = end_of_vertical_run(&segs[i_vline_seed], start_idx);
+            if !segs[i_vline_seed].intersections[start_idx].consumed_vertical_up {
+                let mut region = MonotonicRegion {
+                    left: MonotonicBoundary {
+                        vline: i_vline_seed as i32,
+                        low: start_idx as i32,
+                        high: end_idx as i32,
+                    },
+                    right: MonotonicBoundary {
+                        vline: i_vline_seed as i32,
+                        low: start_idx as i32,
+                        high: end_idx as i32,
+                    },
+                    len1: 0.0,
+                    len2: 0.0,
+                    flips: false,
+                    left_neighbors: Vec::new(),
+                    right_neighbors: Vec::new(),
+                };
+                segs[i_vline_seed].intersections[start_idx].consumed_vertical_up = true;
+                let mut num_lines = 1usize;
+                let mut left = (start_idx, end_idx);
+                let mut i_vline = i_vline_seed;
+                while i_vline + 1 < segs.len() {
+                    i_vline += 1;
+                    let right = right_overlap(left.0, left.1, &segs[i_vline - 1], &segs[i_vline]);
+                    let Some(mut right) = right else {
+                        break;
+                    };
+                    let right_top_first = vertical_run_top(&segs[i_vline], right.0);
+                    if right_top_first != right.1 {
+                        break;
+                    }
+                    let right_left =
+                        left_overlap(right.0, right.1, &segs[i_vline], &segs[i_vline - 1]);
+                    if right_left != Some(left) {
+                        break;
+                    }
+                    region.right.vline = i_vline as i32;
+                    region.right.low = right.0 as i32;
+                    region.right.high = right.1 as i32;
+                    segs[i_vline].intersections[right.0].consumed_vertical_up = true;
+                    num_lines += 1;
+                    left = right;
+                    let _ = &mut right;
+                }
+                region.flips = (num_lines & 1) != 0;
+                monotonic_regions.push(region);
+            }
+            i_intersection_seed = end_idx + 1;
+        }
+    }
+    monotonic_regions
+}
+
+fn monotonous_region_path_length(
+    region: &MonotonicRegion,
+    dir: bool,
+    poly_with_offset: &ExPolygonWithOffset,
+    segs: &[SegmentedIntersectionLine],
+) -> f32 {
+    let mut i_intersection = region.left_intersection_point(dir);
+    let mut i_vline = region.left.vline as usize;
+    let mut total_length = 0.0f64;
+    let mut no_perimeter = false;
+    let mut last_point = (0.0f64, 0.0f64);
+    loop {
+        let vline = &segs[i_vline];
+        let mut it = i_intersection;
+        let going_up = vline.intersections[it].is_low();
+        if no_perimeter {
+            let other = if going_up { it - 1 } else { it + 1 };
+            let dx = last_point.0 - vline.pos as f64;
+            let dy = last_point.1 - vline.intersections[other].pos() as f64;
+            total_length += (dx * dx + dy * dy).sqrt();
+        }
+        let mut iright = vline.intersections[it].right_horizontal();
+        if going_up {
+            loop {
+                loop {
+                    it += 1;
+                    let rh = vline.intersections[it].right_horizontal();
+                    if rh > iright {
+                        iright = rh;
+                    }
+                    if !(vline.intersections[it].ty != InterType::InnerHigh
+                        || (it + 1 < vline.intersections.len()
+                            && vline.intersections[it + 1].ty != InterType::OuterHigh))
+                    {
+                        break;
+                    }
+                }
+                let inext = vline.intersections[it].vertical_up();
+                if inext == -1
+                    || vline.intersections[it].vertical_up_quality() != LinkQuality::Valid
+                {
+                    break;
+                }
+                it = inext as usize;
+            }
+        } else {
+            loop {
+                loop {
+                    it -= 1;
+                    let rh = vline.intersections[it].right_horizontal();
+                    if rh != -1 {
+                        iright = rh;
+                    }
+                    if !(vline.intersections[it].ty != InterType::InnerLow
+                        || (it > 0 && vline.intersections[it - 1].ty != InterType::OuterLow))
+                    {
+                        break;
+                    }
+                }
+                let inext = vline.intersections[it].vertical_down();
+                if inext == -1
+                    || vline.intersections[it].vertical_down_quality() != LinkQuality::Valid
+                {
+                    break;
+                }
+                it = inext as usize;
+            }
+        }
+
+        if i_vline == region.right.vline as usize {
+            break;
+        }
+        let inext = vline.intersections[it].right_horizontal();
+        let vline_right = &segs[i_vline + 1];
+        let right_idx = if going_up {
+            vertical_run_top(vline_right, iright as usize)
+        } else {
+            vertical_run_bottom(vline_right, iright as usize)
+        };
+        i_intersection = right_idx;
+        if inext == i_intersection as i32
+            && vline.intersections[it].next_on_contour_quality == LinkQuality::Valid
+        {
+            total_length += 0.5
+                * measure_perimeter_horizontal_segment_length(
+                    poly_with_offset,
+                    segs,
+                    i_vline,
+                    it,
+                    inext as usize,
+                );
+            no_perimeter = false;
+        } else {
+            let outer_idx = if going_up { it + 1 } else { it - 1 };
+            last_point = (
+                vline.pos as f64,
+                vline.intersections[outer_idx].pos() as f64,
+            );
+            no_perimeter = true;
+        }
+        i_vline += 1;
+    }
+    (total_length / slicer_ir::UNITS_PER_MM) as f32
+}
+
+fn connect_monotonic_regions(
+    regions: &mut [MonotonicRegion],
+    poly_with_offset: &ExPolygonWithOffset,
+    segs: &[SegmentedIntersectionLine],
+) {
+    // Map from low intersection (vline, intersection index) to region.
+    let mut start_map: Vec<((i32, i32), usize)> = regions
+        .iter()
+        .enumerate()
+        .map(|(i, r)| ((r.left.vline, r.left.low), i))
+        .collect();
+    let mut end_map: Vec<((i32, i32), usize)> = regions
+        .iter()
+        .enumerate()
+        .map(|(i, r)| ((r.right.vline, r.right.low), i))
+        .collect();
+    start_map.sort_by_key(|entry| entry.0);
+    end_map.sort_by_key(|entry| entry.0);
+
+    let find_end = |map: &[((i32, i32), usize)], key: (i32, i32)| -> Option<usize> {
+        map.binary_search_by_key(&key, |entry| entry.0)
+            .ok()
+            .map(|idx| map[idx].1)
+    };
+    let find_start = |map: &[((i32, i32), usize)], key: (i32, i32)| -> Option<usize> {
+        map.binary_search_by_key(&key, |entry| entry.0)
+            .ok()
+            .map(|idx| map[idx].1)
+    };
+
+    let mut left_additions: Vec<(usize, usize)> = Vec::new();
+    let mut right_additions: Vec<(usize, usize)> = Vec::new();
+    for (region_idx, region) in regions.iter().enumerate() {
+        if region.left.vline > 0 {
+            let vline = &segs[region.left.vline as usize];
+            let vline_left = &segs[region.left.vline as usize - 1];
+            if let Some((mut lbegin, lend)) = left_overlap(
+                region.left.low as usize,
+                region.left.high as usize,
+                vline,
+                vline_left,
+            ) {
+                loop {
+                    let key = (region.left.vline - 1, lbegin as i32);
+                    if let Some(target) = find_end(&end_map, key) {
+                        right_additions.push((target, region_idx));
+                    }
+                    let mut lnext = vertical_run_top(vline_left, lbegin);
+                    if lnext == lend {
+                        break;
+                    }
+                    while vline_left.intersections[lnext].ty != InterType::InnerLow {
+                        lnext += 1;
+                    }
+                    lbegin = lnext;
+                }
+            }
+        }
+        if region.right.vline + 1 < segs.len() as i32 {
+            let vline = &segs[region.right.vline as usize];
+            let vline_right = &segs[region.right.vline as usize + 1];
+            if let Some((mut rbegin, rend)) = right_overlap(
+                region.right.low as usize,
+                region.right.high as usize,
+                vline,
+                vline_right,
+            ) {
+                loop {
+                    let key = (region.right.vline + 1, rbegin as i32);
+                    if let Some(target) = find_start(&start_map, key) {
+                        left_additions.push((target, region_idx));
+                    }
+                    let mut rnext = vertical_run_top(vline_right, rbegin);
+                    if rnext == rend {
+                        break;
+                    }
+                    while vline_right.intersections[rnext].ty != InterType::InnerLow {
+                        rnext += 1;
+                    }
+                    rbegin = rnext;
+                }
+            }
+        }
+    }
+    for (target, source) in right_additions {
+        if !regions[target].right_neighbors.contains(&source) {
+            regions[target].right_neighbors.push(source);
+        }
+    }
+    for (target, source) in left_additions {
+        if !regions[target].left_neighbors.contains(&source) {
+            regions[target].left_neighbors.push(source);
+        }
+    }
+    for region in regions.iter_mut() {
+        region.left_neighbors.sort_unstable();
+        region.right_neighbors.sort_unstable();
+    }
+    // Enforce symmetry.
+    let mut extra_right: Vec<(usize, usize)> = Vec::new();
+    let mut extra_left: Vec<(usize, usize)> = Vec::new();
+    for (idx, region) in regions.iter().enumerate() {
+        for &neighbor in &region.left_neighbors {
+            if !regions[neighbor].right_neighbors.contains(&idx) {
+                extra_right.push((neighbor, idx));
+            }
+        }
+        for &neighbor in &region.right_neighbors {
+            if !regions[neighbor].left_neighbors.contains(&idx) {
+                extra_left.push((neighbor, idx));
+            }
+        }
+    }
+    for (target, source) in extra_right {
+        if !regions[target].right_neighbors.contains(&source) {
+            regions[target].right_neighbors.push(source);
+            regions[target].right_neighbors.sort_unstable();
+        }
+    }
+    for (target, source) in extra_left {
+        if !regions[target].left_neighbors.contains(&source) {
+            regions[target].left_neighbors.push(source);
+            regions[target].left_neighbors.sort_unstable();
+        }
+    }
+
+    for idx in 0..regions.len() {
+        let len1 = monotonous_region_path_length(&regions[idx], false, poly_with_offset, segs);
+        let len2 = monotonous_region_path_length(&regions[idx], true, poly_with_offset, segs);
+        if len1 > len2 {
+            regions[idx].len1 = len1 - len2;
+            regions[idx].len2 = 0.0;
+        } else {
+            regions[idx].len2 = len2 - len1;
+            regions[idx].len1 = 0.0;
+        }
+    }
+}
+
+fn monotonic_3_opt(_path: &mut [MonotonicRegionLink], _segs: &[SegmentedIntersectionLine]) {
+    // Canonical `monotonic_3_opt` is a documented no-op in this revision
+    // (lexicographic 3-opt was left as a comment); kept for parity of the call
+    // site.
+}
+
+#[derive(Clone, Copy)]
+struct AntPath {
+    length: f32,
+    visibility: f32,
+    pheromone: f32,
+}
+
+struct AntPathMatrix {
+    regions_len: usize,
+    matrix: Vec<AntPath>,
+}
+
+impl AntPathMatrix {
+    fn new(regions_len: usize, initial_pheromone: f32) -> Self {
+        Self {
+            regions_len,
+            matrix: vec![
+                AntPath {
+                    length: -1.0,
+                    visibility: -1.0,
+                    pheromone: initial_pheromone,
+                };
+                regions_len * regions_len * 4
+            ],
+        }
+    }
+
+    fn update_initial_pheromone(&mut self, initial_pheromone: f32) {
+        for ap in &mut self.matrix {
+            ap.pheromone = initial_pheromone;
+        }
+    }
+
+    fn index(&self, from: usize, flipped_from: bool, to: usize, flipped_to: bool) -> usize {
+        let row = 2 * from + usize::from(flipped_from);
+        let col = 2 * to + usize::from(flipped_to);
+        row * self.regions_len * 2 + col
+    }
+
+    fn path(
+        &mut self,
+        regions: &[MonotonicRegion],
+        poly_with_offset: &ExPolygonWithOffset,
+        segs: &[SegmentedIntersectionLine],
+        from: usize,
+        flipped_from: bool,
+        to: usize,
+        flipped_to: bool,
+    ) -> usize {
+        let idx = self.index(from, flipped_from, to, flipped_to);
+        if self.matrix[idx].length == -1.0 {
+            let region_from = &regions[from];
+            let region_to = &regions[to];
+            let i_from = region_from.right_intersection_point(flipped_from);
+            let i_to = region_to.left_intersection_point(flipped_to);
+            let vline_from = &segs[region_from.right.vline as usize];
+            let vline_to = &segs[region_to.left.vline as usize];
+            let mut length = -1.0f64;
+            if region_from.right.vline + 1 == region_from.left.vline {
+                let i_right = vline_from.intersections[i_from].right_horizontal();
+                if i_right == i_to as i32
+                    && vline_from.intersections[i_from].next_on_contour_quality
+                        == LinkQuality::Valid
+                {
+                    length = measure_perimeter_horizontal_segment_length(
+                        poly_with_offset,
+                        segs,
+                        region_from.right.vline as usize,
+                        i_from,
+                        i_to,
+                    ) / slicer_ir::UNITS_PER_MM;
+                }
+            }
+            if length < 0.0 {
+                let dx = (vline_to.pos - vline_from.pos) as f64;
+                let dy = (vline_to.intersections[i_to].pos()
+                    - vline_from.intersections[i_from].pos()) as f64;
+                length = (dx * dx + dy * dy).sqrt() / slicer_ir::UNITS_PER_MM;
+            }
+            let length_f32 = length as f32;
+            let path = &mut self.matrix[idx];
+            path.length = length_f32;
+            path.visibility = 1.0 / (length_f32 + 1e-4f32);
+        }
+        idx
+    }
+}
+
+#[derive(Clone, Copy)]
+struct MonotonicRegionLink {
+    region: usize,
+    flipped: bool,
+    next: Option<usize>,
+    next_flipped: Option<usize>,
+}
+
+fn monotonic_region_link_new(region: usize, flipped: bool) -> MonotonicRegionLink {
+    MonotonicRegionLink {
+        region,
+        flipped,
+        next: None,
+        next_flipped: None,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct NextCandidate {
+    region: usize,
+    link: usize,
+    link_flipped: usize,
+    probability: f32,
+    dir: bool,
+}
+
+fn path_probability(path: &AntPath) -> f32 {
+    path.pheromone.powf(1.0) * path.visibility.powf(2.0)
+}
+
+fn chain_monotonic_regions(
+    regions: &[MonotonicRegion],
+    poly_with_offset: &ExPolygonWithOffset,
+    segs: &[SegmentedIntersectionLine],
+    rng: &mut Mt19937_64,
+) -> Vec<MonotonicRegionLink> {
+    let n = regions.len();
+    let mut left_neighbors_unprocessed: Vec<i32> = vec![1; n];
+    let mut queue: Vec<usize> = Vec::new();
+    for (idx, region) in regions.iter().enumerate() {
+        if region.left_neighbors.is_empty() {
+            queue.push(idx);
+        } else {
+            left_neighbors_unprocessed[idx] += region.left_neighbors.len() as i32;
+        }
+    }
+    let left_neighbors_unprocessed_initial = left_neighbors_unprocessed.clone();
+    let queue_initial = queue.clone();
+
+    let mut path: Vec<MonotonicRegionLink> = Vec::new();
+    let mut best_path: Vec<MonotonicRegionLink> = Vec::new();
+    let mut best_path_length = f32::MAX;
+
+    const NUM_ROUNDS: usize = 25;
+    const NUM_ROUNDS_NO_CHANGE_EXIT: usize = 8;
+    let num_ants = n.min(10);
+    let mut pheromone_initial_deposit = 0.5f32;
+    const PHEROMONE_EVAPORATION: f32 = 0.1;
+    const PHEROMONE_DIVERSIFICATION: f32 = 0.1;
+    const PROBABILITY_TAKE_BEST: f32 = 0.9;
+
+    let mut path_matrix = AntPathMatrix::new(n, pheromone_initial_deposit);
+
+    // Initial greedy path.
+    {
+        queue = queue_initial.clone();
+        left_neighbors_unprocessed = left_neighbors_unprocessed_initial.clone();
+        let first = *queue.last().expect("queue non-empty");
+        let mut path_end = monotonic_region_link_new(first, false);
+        queue.pop();
+        left_neighbors_unprocessed[first] -= 1;
+
+        let mut total_length = regions[first].length(false);
+        while !queue.is_empty() || !regions[path_end.region].right_neighbors.is_empty() {
+            let region_idx = path_end.region;
+            let dir = path_end.flipped;
+            let mut next_candidate = NextCandidate {
+                region: usize::MAX,
+                link: 0,
+                link_flipped: 0,
+                probability: 0.0,
+                dir: false,
+            };
+            let right_neighbors = regions[region_idx].right_neighbors.clone();
+            for next in right_neighbors {
+                if left_neighbors_unprocessed[next] == 2 {
+                    let idx1 = path_matrix.path(
+                        regions,
+                        poly_with_offset,
+                        segs,
+                        region_idx,
+                        dir,
+                        next,
+                        false,
+                    );
+                    let v1 = path_matrix.matrix[idx1].visibility;
+                    if v1 > next_candidate.probability {
+                        next_candidate = NextCandidate {
+                            region: next,
+                            link: idx1,
+                            link_flipped: idx1,
+                            probability: v1,
+                            dir: false,
+                        };
+                    }
+                    let idx2 = path_matrix.path(
+                        regions,
+                        poly_with_offset,
+                        segs,
+                        region_idx,
+                        dir,
+                        next,
+                        true,
+                    );
+                    let v2 = path_matrix.matrix[idx2].visibility;
+                    if v2 > next_candidate.probability {
+                        next_candidate = NextCandidate {
+                            region: next,
+                            link: idx2,
+                            link_flipped: idx2,
+                            probability: v2,
+                            dir: true,
+                        };
+                    }
+                }
+            }
+            let from_queue = next_candidate.probability == 0.0;
+            if from_queue {
+                for &next in &queue {
+                    let idx1 = path_matrix.path(
+                        regions,
+                        poly_with_offset,
+                        segs,
+                        region_idx,
+                        dir,
+                        next,
+                        false,
+                    );
+                    let v1 = path_matrix.matrix[idx1].visibility;
+                    if v1 > next_candidate.probability {
+                        next_candidate = NextCandidate {
+                            region: next,
+                            link: idx1,
+                            link_flipped: idx1,
+                            probability: v1,
+                            dir: false,
+                        };
+                    }
+                    let idx2 = path_matrix.path(
+                        regions,
+                        poly_with_offset,
+                        segs,
+                        region_idx,
+                        dir,
+                        next,
+                        true,
+                    );
+                    let v2 = path_matrix.matrix[idx2].visibility;
+                    if v2 > next_candidate.probability {
+                        next_candidate = NextCandidate {
+                            region: next,
+                            link: idx2,
+                            link_flipped: idx2,
+                            probability: v2,
+                            dir: true,
+                        };
+                    }
+                }
+            }
+            let right_neighbors = regions[region_idx].right_neighbors.clone();
+            for next in right_neighbors {
+                left_neighbors_unprocessed[next] -= 1;
+                if left_neighbors_unprocessed[next] == 1 && next_candidate.region != next {
+                    queue.push(next);
+                }
+            }
+            if from_queue {
+                if let Some(pos) = queue.iter().position(|&x| x == next_candidate.region) {
+                    let last = queue.pop().expect("queue non-empty");
+                    if pos < queue.len() {
+                        queue[pos] = last;
+                    }
+                }
+            }
+            assert!(next_candidate.region != usize::MAX);
+            let next_region = next_candidate.region;
+            let next_dir = next_candidate.dir;
+            let link_idx = path_matrix.path(
+                regions,
+                poly_with_offset,
+                segs,
+                path_end.region,
+                path_end.flipped,
+                next_region,
+                next_dir,
+            );
+            total_length +=
+                regions[next_region].length(next_dir) + path_matrix.matrix[link_idx].length;
+            path_end = monotonic_region_link_new(next_region, next_dir);
+            left_neighbors_unprocessed[next_region] = 0;
+        }
+        pheromone_initial_deposit = 0.1f32 / total_length;
+        path_matrix.update_initial_pheromone(pheromone_initial_deposit);
+    }
+
+    let mut num_rounds_no_change = 0usize;
+    let mut round = 0usize;
+    while round < NUM_ROUNDS && num_rounds_no_change < NUM_ROUNDS_NO_CHANGE_EXIT {
+        let mut improved = false;
+        for _ant in 0..num_ants {
+            path.clear();
+            queue = queue_initial.clone();
+            left_neighbors_unprocessed = left_neighbors_unprocessed_initial.clone();
+            let first_idx = uniform_index(rng, queue.len());
+            let first_region = queue[first_idx];
+            path.push(monotonic_region_link_new(
+                first_region,
+                rng.next_u64() > Mt19937_64::max() / 2,
+            ));
+            queue[first_idx] = *queue.last().expect("queue non-empty");
+            queue.pop();
+            left_neighbors_unprocessed[first_region] -= 1;
+
+            while !queue.is_empty()
+                || !regions[path.last().unwrap().region]
+                    .right_neighbors
+                    .is_empty()
+            {
+                // Note: `path` is mutated inside the loop; the canonical loop
+                // condition re-reads the current tail's right neighbors.
+                let region_idx = path.last().unwrap().region;
+                let dir = path.last().unwrap().flipped;
+                let mut next_candidates: Vec<NextCandidate> = Vec::new();
+                let right_neighbors = regions[region_idx].right_neighbors.clone();
+                for next in right_neighbors {
+                    let unprocessed = &mut left_neighbors_unprocessed[next];
+                    assert!(*unprocessed > 1);
+                    *unprocessed -= 1;
+                    if *unprocessed == 1 {
+                        let idx1 = path_matrix.index(region_idx, dir, next, false);
+                        let idx1_flipped = path_matrix.index(region_idx, !dir, next, true);
+                        let idx2 = path_matrix.index(region_idx, dir, next, true);
+                        let idx2_flipped = path_matrix.index(region_idx, !dir, next, false);
+                        // Ensure paths are computed lazily as canonical does.
+                        path_matrix.path(
+                            regions,
+                            poly_with_offset,
+                            segs,
+                            region_idx,
+                            dir,
+                            next,
+                            false,
+                        );
+                        path_matrix.path(
+                            regions,
+                            poly_with_offset,
+                            segs,
+                            region_idx,
+                            !dir,
+                            next,
+                            true,
+                        );
+                        path_matrix.path(
+                            regions,
+                            poly_with_offset,
+                            segs,
+                            region_idx,
+                            dir,
+                            next,
+                            true,
+                        );
+                        path_matrix.path(
+                            regions,
+                            poly_with_offset,
+                            segs,
+                            region_idx,
+                            !dir,
+                            next,
+                            false,
+                        );
+                        let p1 = path_probability(&path_matrix.matrix[idx1]);
+                        let p2 = path_probability(&path_matrix.matrix[idx2]);
+                        next_candidates.push(NextCandidate {
+                            region: next,
+                            link: idx1,
+                            link_flipped: idx1_flipped,
+                            probability: p1,
+                            dir: false,
+                        });
+                        next_candidates.push(NextCandidate {
+                            region: next,
+                            link: idx2,
+                            link_flipped: idx2_flipped,
+                            probability: p2,
+                            dir: true,
+                        });
+                    }
+                }
+                let num_direct_neighbors = next_candidates.len();
+                if num_direct_neighbors == 0 {
+                    for &next in &queue {
+                        assert_eq!(left_neighbors_unprocessed[next], 1);
+                        let idx1 = path_matrix.index(region_idx, dir, next, false);
+                        let idx1_flipped = path_matrix.index(region_idx, !dir, next, true);
+                        let idx2 = path_matrix.index(region_idx, dir, next, true);
+                        let idx2_flipped = path_matrix.index(region_idx, !dir, next, false);
+                        path_matrix.path(
+                            regions,
+                            poly_with_offset,
+                            segs,
+                            region_idx,
+                            dir,
+                            next,
+                            false,
+                        );
+                        path_matrix.path(
+                            regions,
+                            poly_with_offset,
+                            segs,
+                            region_idx,
+                            !dir,
+                            next,
+                            true,
+                        );
+                        path_matrix.path(
+                            regions,
+                            poly_with_offset,
+                            segs,
+                            region_idx,
+                            dir,
+                            next,
+                            true,
+                        );
+                        path_matrix.path(
+                            regions,
+                            poly_with_offset,
+                            segs,
+                            region_idx,
+                            !dir,
+                            next,
+                            false,
+                        );
+                        let p1 = path_probability(&path_matrix.matrix[idx1]);
+                        let p2 = path_probability(&path_matrix.matrix[idx2]);
+                        next_candidates.push(NextCandidate {
+                            region: next,
+                            link: idx1,
+                            link_flipped: idx1_flipped,
+                            probability: p1,
+                            dir: false,
+                        });
+                        next_candidates.push(NextCandidate {
+                            region: next,
+                            link: idx2,
+                            link_flipped: idx2_flipped,
+                            probability: p2,
+                            dir: true,
+                        });
+                    }
+                }
+                let dice = rng.next_u64() as f32 / Mt19937_64::max() as f32;
+                let take_index = if dice < PROBABILITY_TAKE_BEST {
+                    let mut best = 0usize;
+                    for (i, cand) in next_candidates.iter().enumerate() {
+                        if cand.probability > next_candidates[best].probability {
+                            best = i;
+                        }
+                    }
+                    best
+                } else {
+                    let total_probability: f32 =
+                        next_candidates.iter().map(|c| c.probability).sum();
+                    let mut probability_threshold =
+                        rng.next_u64() as f32 * total_probability / Mt19937_64::max() as f32;
+                    let mut chosen = next_candidates.len() - 1;
+                    for (i, cand) in next_candidates.iter().enumerate() {
+                        probability_threshold -= cand.probability;
+                        if probability_threshold <= 0.0 {
+                            chosen = i;
+                            break;
+                        }
+                    }
+                    chosen
+                };
+                let take = next_candidates[take_index];
+                for cand in &next_candidates[..num_direct_neighbors] {
+                    if (queue.is_empty() || cand.region != *queue.last().unwrap())
+                        && cand.region != take.region
+                    {
+                        queue.push(cand.region);
+                    }
+                }
+                if take_index >= num_direct_neighbors {
+                    if let Some(pos) = queue.iter().position(|&x| x == take.region) {
+                        let last = queue.pop().expect("queue non-empty");
+                        if pos < queue.len() {
+                            queue[pos] = last;
+                        }
+                    }
+                }
+                let last = path.last_mut().unwrap();
+                last.next = Some(take.link);
+                last.next_flipped = Some(take.link_flipped);
+                path.push(monotonic_region_link_new(take.region, take.dir));
+                path_matrix.matrix[take.link].pheromone = (1.0 - PHEROMONE_DIVERSIFICATION)
+                    * path_matrix.matrix[take.link].pheromone
+                    + PHEROMONE_DIVERSIFICATION * pheromone_initial_deposit;
+                left_neighbors_unprocessed[take.region] = 0;
+            }
+
+            monotonic_3_opt(&mut path, segs);
+
+            let mut path_length = path.last().unwrap().region;
+            let last_link = *path.last().unwrap();
+            let mut length = regions[path_length].length(last_link.flipped);
+            path_length = 0;
+            let _ = path_length;
+            for i in 0..path.len().saturating_sub(1) {
+                let link = path[i];
+                let next = path[i + 1];
+                let matrix_idx = path_matrix.path(
+                    regions,
+                    poly_with_offset,
+                    segs,
+                    link.region,
+                    link.flipped,
+                    next.region,
+                    next.flipped,
+                );
+                length += regions[link.region].length(link.flipped)
+                    + path_matrix.matrix[matrix_idx].length;
+            }
+            if length < best_path_length {
+                best_path_length = length;
+                std::mem::swap(&mut best_path, &mut path);
+                if length == 0.0 {
+                    return best_path;
+                }
+                improved = true;
+            }
+        }
+
+        let total_cost = best_path_length + 1e-4;
+        for link in path.iter_mut() {
+            if let Some(next_idx) = link.next {
+                path_matrix.matrix[next_idx].pheromone = (1.0 - PHEROMONE_EVAPORATION)
+                    * path_matrix.matrix[next_idx].pheromone
+                    + PHEROMONE_EVAPORATION / total_cost;
+            }
+        }
+        if improved {
+            num_rounds_no_change = 0;
+        } else {
+            num_rounds_no_change += 1;
+        }
+        round += 1;
+    }
+    best_path
+}
+
+fn finish_polyline(polyline: &mut Option<Vec<Point2>>, polylines_out: &mut Vec<Vec<Point2>>) {
+    if let Some(points) = polyline.take() {
+        let mut pts = points;
+        remove_duplicate_consecutive(&mut pts);
+        let remove_last = pts.len() <= 1
+            || (pts.len() == 2
+                && (pts[0].x - pts[1].x).abs() < SCALED_EPSILON_UNITS
+                && (pts[0].y - pts[1].y).abs() < SCALED_EPSILON_UNITS);
+        polylines_out.push(pts);
+        if remove_last {
+            polylines_out.pop();
+        } else if polylines_out.len() >= 2 {
+            let last_front = polylines_out[polylines_out.len() - 1][0];
+            let prev_back = *polylines_out[polylines_out.len() - 2].last().unwrap();
+            if (last_front.x - prev_back.x).abs() < SCALED_EPSILON_UNITS
+                && (last_front.y - prev_back.y).abs() < SCALED_EPSILON_UNITS
+            {
+                let merged_back = Point2 {
+                    x: (prev_back.x + last_front.x) / 2,
+                    y: (prev_back.y + last_front.y) / 2,
+                };
+                let last = polylines_out.pop().unwrap();
+                let prev = polylines_out.last_mut().unwrap();
+                *prev.last_mut().unwrap() = merged_back;
+                prev.extend_from_slice(&last[1..]);
+            }
+        }
+    }
+}
+
+fn polylines_from_paths(
+    path: &[MonotonicRegionLink],
+    regions: &[MonotonicRegion],
+    poly_with_offset: &ExPolygonWithOffset,
+    segs: &[SegmentedIntersectionLine],
+    polylines_out: &mut Vec<Vec<Point2>>,
+) {
+    let mut polyline: Option<Vec<Point2>> = None;
+
+    for (seg_idx, path_segment) in path.iter().enumerate() {
+        let region = &regions[path_segment.region];
+        let dir = path_segment.flipped;
+        let mut i_intersection = region.left_intersection_point(dir) as i32;
+        let mut i_vline = region.left.vline;
+
+        if polyline.is_some() && seg_idx > 0 {
+            let prev_segment = &path[seg_idx - 1];
+            let region_prev = &regions[prev_segment.region];
+            let dir_prev = prev_segment.flipped;
+            let i_vline_prev = region_prev.right.vline;
+            let vline_prev = &segs[i_vline_prev as usize];
+            let i_intersection_prev = region_prev.right_intersection_point(dir_prev) as i32;
+            let ip_prev = vline_prev.intersections[i_intersection_prev as usize];
+            let mut extended = false;
+            if i_vline_prev + 1 == i_vline
+                && ip_prev.right_horizontal() == i_intersection
+                && ip_prev.next_on_contour_quality == LinkQuality::Valid
+            {
+                let mut points = polyline.take().unwrap();
+                emit_perimeter_prev_next_segment(
+                    poly_with_offset,
+                    segs,
+                    i_vline_prev as usize,
+                    ip_prev.i_contour,
+                    i_intersection_prev as usize,
+                    i_intersection as usize,
+                    &mut points,
+                    true,
+                );
+                polyline = Some(points);
+                extended = true;
+            }
+            if !extended {
+                let mut points = polyline.take().unwrap();
+                let mut ip_prev_idx = i_intersection_prev;
+                if vline_prev.intersections[ip_prev_idx as usize].is_low() {
+                    ip_prev_idx -= 1;
+                } else {
+                    ip_prev_idx += 1;
+                }
+                let n = points.len();
+                points[n - 1] = Point2 {
+                    x: vline_prev.pos,
+                    y: vline_prev.intersections[ip_prev_idx as usize].pos(),
+                };
+                polyline = Some(points);
+                finish_polyline(&mut polyline, polylines_out);
+            }
+        }
+
+        loop {
+            let vline = &segs[i_vline as usize];
+            let mut it_idx = i_intersection as usize;
+            let going_up = vline.intersections[it_idx].is_low();
+            match polyline.as_mut() {
+                None => {
+                    let outer_idx = if going_up { it_idx - 1 } else { it_idx + 1 };
+                    polyline = Some(vec![Point2 {
+                        x: vline.pos,
+                        y: vline.intersections[outer_idx].pos(),
+                    }]);
+                }
+                Some(points) => points.push(Point2 {
+                    x: vline.pos,
+                    y: vline.intersections[it_idx].pos(),
+                }),
+            }
+
+            let mut iright = vline.intersections[it_idx].right_horizontal();
+            if going_up {
+                loop {
+                    loop {
+                        it_idx += 1;
+                        let rh = vline.intersections[it_idx].right_horizontal();
+                        if rh > iright {
+                            iright = rh;
+                        }
+                        let cur = vline.intersections[it_idx];
+                        if cur.ty == InterType::InnerHigh
+                            && it_idx + 1 < vline.intersections.len()
+                            && vline.intersections[it_idx + 1].ty == InterType::OuterHigh
+                        {
+                            break;
+                        }
+                    }
+                    let cur = vline.intersections[it_idx];
+                    polyline.as_mut().unwrap().push(Point2 {
+                        x: vline.pos,
+                        y: cur.pos(),
+                    });
+                    let inext = cur.vertical_up();
+                    if inext == -1 || cur.vertical_up_quality() != LinkQuality::Valid {
+                        break;
+                    }
+                    let mut points = polyline.take().unwrap();
+                    emit_perimeter_segment_on_vertical_line(
+                        poly_with_offset,
+                        segs,
+                        i_vline as usize,
+                        cur.i_contour,
+                        it_idx,
+                        inext as usize,
+                        &mut points,
+                        cur.has_left_vertical_up(),
+                    );
+                    polyline = Some(points);
+                    it_idx = inext as usize;
+                }
+            } else {
+                loop {
+                    loop {
+                        it_idx -= 1;
+                        let rh = vline.intersections[it_idx].right_horizontal();
+                        if rh != -1 {
+                            iright = rh;
+                        }
+                        let cur = vline.intersections[it_idx];
+                        if cur.ty == InterType::InnerLow
+                            && it_idx > 0
+                            && vline.intersections[it_idx - 1].ty == InterType::OuterLow
+                        {
+                            break;
+                        }
+                    }
+                    let cur = vline.intersections[it_idx];
+                    polyline.as_mut().unwrap().push(Point2 {
+                        x: vline.pos,
+                        y: cur.pos(),
+                    });
+                    let inext = cur.vertical_down();
+                    if inext == -1 || cur.vertical_down_quality() != LinkQuality::Valid {
+                        break;
+                    }
+                    let mut points = polyline.take().unwrap();
+                    emit_perimeter_segment_on_vertical_line(
+                        poly_with_offset,
+                        segs,
+                        i_vline as usize,
+                        cur.i_contour,
+                        it_idx,
+                        inext as usize,
+                        &mut points,
+                        cur.has_right_vertical_down(),
+                    );
+                    polyline = Some(points);
+                    it_idx = inext as usize;
+                }
+            }
+
+            if i_vline == region.right.vline {
+                break;
+            }
+            let cur = vline.intersections[it_idx];
+            let inext = cur.right_horizontal();
+            let vline_right = &segs[(i_vline + 1) as usize];
+            let right_idx = if going_up {
+                vertical_run_top(vline_right, iright as usize)
+            } else {
+                vertical_run_bottom(vline_right, iright as usize)
+            };
+            i_intersection = right_idx as i32;
+
+            if inext == i_intersection && cur.next_on_contour_quality == LinkQuality::Valid {
+                let mut points = polyline.take().unwrap();
+                emit_perimeter_prev_next_segment(
+                    poly_with_offset,
+                    segs,
+                    i_vline as usize,
+                    cur.i_contour,
+                    it_idx,
+                    inext as usize,
+                    &mut points,
+                    true,
+                );
+                polyline = Some(points);
+            } else {
+                let outer_idx = if going_up { it_idx + 1 } else { it_idx - 1 };
+                let mut points = polyline.take().unwrap();
+                let n = points.len();
+                points[n - 1] = Point2 {
+                    x: vline.pos,
+                    y: vline.intersections[outer_idx].pos(),
+                };
+                polyline = Some(points);
+                finish_polyline(&mut polyline, polylines_out);
+            }
+            i_vline += 1;
+        }
+    }
+
+    if let Some(mut points) = polyline.take() {
+        let last = path.last().expect("path non-empty when polyline active");
+        let region = &regions[last.region];
+        let vline = &segs[region.right.vline as usize];
+        let mut ip = region.right_intersection_point(last.flipped);
+        if vline.intersections[ip].is_low() {
+            ip -= 1;
+        } else {
+            ip += 1;
+        }
+        let n = points.len();
+        points[n - 1] = Point2 {
+            x: vline.pos,
+            y: vline.intersections[ip].pos(),
+        };
+        polyline = Some(points);
+        finish_polyline(&mut polyline, polylines_out);
+    }
+}
+
+fn align_to_grid_floor(coord: i64, spacing: i64) -> i64 {
+    if coord < 0 {
+        ((coord - spacing + 1) / spacing) * spacing
+    } else {
+        (coord / spacing) * spacing
+    }
+}
+
+/// Port of canonical `fill_surface_by_lines`' line placement and monotonic
+/// branch (`FillRectilinear.cpp`).
+#[must_use]
+pub fn fill_surface_by_lines(expoly: &ExPolygon, params: &LinesParams) -> LinesOutput {
+    let spacing_units = params.spacing_units;
+    let rotate_angle = params.angle_rad + FRAC_PI_2;
+    let offset1 = (-(0.5 - INFILL_OVERLAP_OVER_SPACING) * spacing_units as f64) as i64;
+    let offset2 = (-0.5 * spacing_units as f64) as i64;
+
+    let poly_with_offset = ExPolygonWithOffset::new(expoly, -rotate_angle, offset1, offset2);
+    if poly_with_offset.polygons_inner.is_empty() {
+        return LinesOutput {
+            polylines: Vec::new(),
+            spacing_units,
+        };
+    }
+
+    let bbox_src = poly_with_offset.bounding_box_src();
+    let mut line_spacing = (spacing_units as f64 / params.density) as i64;
+    if line_spacing <= 0 {
+        return LinesOutput {
+            polylines: Vec::new(),
+            spacing_units,
+        };
+    }
+    let mut out_spacing = spacing_units;
+    let full_infill = params.density > 0.9999;
+    let mut bb_min = bbox_src.min;
+    let bb_max = bbox_src.max;
+    if full_infill && !params.dont_adjust {
+        line_spacing = adjust_solid_spacing(bbox_src.width(), line_spacing);
+        out_spacing = line_spacing;
+    } else {
+        let refpt = rotate_point(params.reference, -rotate_angle);
+        bb_min.x = bb_min
+            .x
+            .min(refpt.x + align_to_grid_floor(bb_min.x - refpt.x, line_spacing));
+        bb_min.y = bb_min
+            .y
+            .min(refpt.y + align_to_grid_floor(bb_min.y - refpt.y, line_spacing));
+    }
+    let width = bb_max.x - bb_min.x;
+    let n_vlines = ((width + line_spacing - 1) / line_spacing).max(0) as usize;
+    if n_vlines == 0 {
+        return LinesOutput {
+            polylines: Vec::new(),
+            spacing_units: out_spacing,
+        };
+    }
+    let mut x0 = bb_min.x;
+    if full_infill {
+        x0 += (line_spacing + SCALED_EPSILON_UNITS) / 2;
+    }
+
+    let mut segs = slice_region_by_vertical_lines(&poly_with_offset, n_vlines, x0, line_spacing);
+    connect_segment_intersections_by_contours(&poly_with_offset, &mut segs, params.dont_connect, 0);
+
+    let mut polylines: Vec<Vec<Point2>> = Vec::new();
+    if params.monotonic {
+        pinch_contours_insert_phony_outer_intersections(&mut segs);
+        let mut regions = generate_montonous_regions(&mut segs);
+        connect_monotonic_regions(&mut regions, &poly_with_offset, &segs);
+        if !regions.is_empty() {
+            let mut rng = Mt19937_64::new(5489);
+            let path = chain_monotonic_regions(&regions, &poly_with_offset, &segs, &mut rng);
+            polylines_from_paths(&path, &regions, &poly_with_offset, &segs, &mut polylines);
+        }
+    } else {
+        for vline in &segs {
+            let mut i = 0usize;
+            while i < vline.intersections.len() {
+                if vline.intersections[i].ty == InterType::OuterLow {
+                    let mut j = i + 1;
+                    while j < vline.intersections.len()
+                        && vline.intersections[j].ty != InterType::OuterHigh
+                    {
+                        j += 1;
+                    }
+                    if j < vline.intersections.len() {
+                        polylines.push(vec![
+                            Point2 {
+                                x: vline.pos,
+                                y: vline.intersections[i].pos(),
+                            },
+                            Point2 {
+                                x: vline.pos,
+                                y: vline.intersections[j].pos(),
+                            },
+                        ]);
+                    }
+                    i = j + 1;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+
+    let cos_a = rotate_angle.cos();
+    let sin_a = rotate_angle.sin();
+    for polyline in &mut polylines {
+        rotate_ring(polyline, cos_a, sin_a);
+        remove_duplicate_consecutive(polyline);
+    }
+
+    LinesOutput {
+        polylines,
+        spacing_units: out_spacing,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flow::line_width_to_spacing;
+
+    fn square(center_x_mm: f32, center_y_mm: f32, side_mm: f32) -> ExPolygon {
+        let (cx, cy) = (center_x_mm as f64, center_y_mm as f64);
+        let half = side_mm as f64 / 2.0;
+        let corners = [
+            (cx - half, cy - half),
+            (cx + half, cy - half),
+            (cx + half, cy + half),
+            (cx - half, cy + half),
+        ];
+        let points = corners
+            .iter()
+            .map(|&(x, y)| Point2 {
+                x: slicer_ir::mm_to_units(x as f32),
+                y: slicer_ir::mm_to_units(y as f32),
+            })
+            .collect();
+        ExPolygon {
+            contour: Polygon { points },
+            holes: Vec::new(),
+        }
+    }
+
+    fn spacing_units_045_02() -> i64 {
+        let spacing_mm = line_width_to_spacing(0.45, 0.2).unwrap();
+        slicer_ir::mm_to_units(spacing_mm)
+    }
+
+    fn adjusted_spacing(width: i64, distance: i64) -> i64 {
+        let adjusted_width = width - SOLID_SPACING_EPSILON_UNITS;
+        let intervals = adjusted_width / distance;
+        if intervals < 1 {
+            return distance;
+        }
+        let distance_new = adjusted_width / intervals;
+        let factor = distance_new as f64 / distance as f64;
+        if factor > SOLID_SPACING_FACTOR_MAX {
+            (distance as f64 * SOLID_SPACING_FACTOR_MAX + 0.5).floor() as i64
+        } else {
+            distance_new
+        }
+    }
+
+    fn point_in_polygon_inclusive(p: Point2, expoly: &ExPolygon) -> bool {
+        let ring = &expoly.contour.points;
+        let mut inside = false;
+        for i in 0..ring.len() {
+            let a = ring[i];
+            let b = ring[(i + 1) % ring.len()];
+            if (a.y > p.y) != (b.y > p.y) {
+                let x = a.x as f64 + (p.y - a.y) as f64 * (b.x - a.x) as f64 / (b.y - a.y) as f64;
+                if (p.x as f64) < x {
+                    inside = !inside;
+                }
+            }
+        }
+        inside
+    }
+
+    fn near_edge(p: Point2, expoly: &ExPolygon, tol: i64) -> bool {
+        let ring = &expoly.contour.points;
+        for i in 0..ring.len() {
+            let a = ring[i];
+            let b = ring[(i + 1) % ring.len()];
+            let dx = (b.x - a.x) as f64;
+            let dy = (b.y - a.y) as f64;
+            let len2 = dx * dx + dy * dy;
+            if len2 == 0.0 {
+                if (p.x - a.x).abs() <= tol && (p.y - a.y).abs() <= tol {
+                    return true;
+                }
+                continue;
+            }
+            let t = (((p.x - a.x) as f64 * dx + (p.y - a.y) as f64 * dy) / len2).clamp(0.0, 1.0);
+            let qx = a.x as f64 + t * dx;
+            let qy = a.y as f64 + t * dy;
+            let dist = ((p.x as f64 - qx).powi(2) + (p.y as f64 - qy).powi(2)).sqrt();
+            if dist <= tol as f64 {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn mt19937_64_matches_the_standard_seed_zero_vector() {
+        let mut rng = Mt19937_64::new(0);
+        // libstdc++ `std::mt19937_64(0)` output order.
+        assert_eq!(rng.next_u64(), 2_947_667_278_772_165_694);
+        assert_eq!(rng.next_u64(), 18_301_848_765_998_365_067);
+    }
+
+    #[test]
+    fn fill_lines_square_monotonic_matches_hand_derived_geometry() {
+        let expoly = square(10.0, 10.0, 20.0);
+        let spacing = spacing_units_045_02();
+        let params = LinesParams {
+            spacing_units: spacing,
+            density: 1.0,
+            angle_rad: 0.0,
+            reference: Point2::from_mm(10.0, 10.0),
+            monotonic: true,
+            // dont_connect / dont_adjust default false via FRU.
+            ..LinesParams::default()
+        };
+        let out = fill_surface_by_lines(&expoly, &params);
+
+        // `_adjust_solid_spacing(bbox_src.size().x(), line_spacing)` at full
+        // infill: width 20 mm = 200000 units, spacing from line_width 0.45 and
+        // layer_height 0.2 (`line_width_to_spacing`).
+        let width = slicer_ir::mm_to_units(20.0);
+        let expected_ls = adjusted_spacing(width, spacing);
+        assert_eq!(out.spacing_units, expected_ls);
+
+        // `x0 = bbox.min.x + (line_spacing + SCALED_EPSILON)/2`,
+        // `n_vlines = (bbox_width + line_spacing - 1) / line_spacing`.
+        // The kernel grid is vertical in the frame rotated by -(angle + pi/2);
+        // rotating the emitted horizontal world lines back maps the line
+        // coordinate to world y. The first line is at
+        // `x0 = bbox.min + (ls + SCALED_EPSILON)/2` in that frame.
+        let bbox_min_x = slicer_ir::mm_to_units(0.0);
+        let x0 = bbox_min_x + (expected_ls + SCALED_EPSILON_UNITS) / 2;
+        // The outer offset is `-(0.5 - 0.45) * spacing` (truncated to units):
+        // lines whose x lies inside the shrunk outer square [203, 199797] are
+        // intersected. `k = 0..=48` gives 49 lines.
+        let offset1 = (-(0.5 - 0.45) * spacing as f64) as i64;
+        let outer_max = width + offset1;
+        let expected_vlines = (outer_max - x0) / expected_ls + 1;
+        let mut distinct_y: Vec<i64> = out
+            .polylines
+            .iter()
+            .flat_map(|pl| pl.iter().map(|p| p.y))
+            .collect();
+        distinct_y.sort_unstable();
+        distinct_y.dedup();
+        assert_eq!(
+            distinct_y.len() as i64,
+            expected_vlines,
+            "vertical line count must match the hand-derived `_adjust_solid_spacing` count"
+        );
+        assert_eq!(
+            *distinct_y.first().unwrap(),
+            x0,
+            "first line coordinate must match x0 = bbox.min + (ls + SCALED_EPSILON)/2"
+        );
+
+        // Monotonic output is one connected polyline at full density on a
+        // convex square.
+        assert_eq!(
+            out.polylines.len(),
+            1,
+            "monotonic square is one connected polyline"
+        );
+
+        for polyline in &out.polylines {
+            for &p in polyline {
+                assert!(
+                    point_in_polygon_inclusive(p, &expoly) || near_edge(p, &expoly, 1),
+                    "vertex {p:?} must lie inside the input polygon (+1 unit)"
+                );
+            }
+        }
+    }
+
+    fn u_shape() -> ExPolygon {
+        // 20 x 20 mm outer square with a 6 mm wide notch cut from the top
+        // edge down 8 mm, splitting the sweep into multiple regions.
+        let pts_mm: [(f32, f32); 8] = [
+            (0.0, 0.0),
+            (20.0, 0.0),
+            (20.0, 20.0),
+            (13.0, 20.0),
+            (13.0, 12.0),
+            (7.0, 12.0),
+            (7.0, 20.0),
+            (0.0, 20.0),
+        ];
+        let points = pts_mm.iter().map(|&(x, y)| Point2::from_mm(x, y)).collect();
+        ExPolygon {
+            contour: Polygon { points },
+            holes: Vec::new(),
+        }
+    }
+
+    fn check_monotonic_precedence(polylines: &[Vec<Point2>]) -> bool {
+        // Every segment is emitted after every y-overlapping segment on the
+        // vertical line to its left (canonical monotonic precedence).
+        let mut segments: Vec<(i64, i64, i64, usize)> = Vec::new();
+        for (seq, polyline) in polylines.iter().enumerate() {
+            let mut prev = polyline[0];
+            for &p in &polyline[1..] {
+                if p.x == prev.x && p.y != prev.y {
+                    let (lo, hi) = if prev.y < p.y {
+                        (prev.y, p.y)
+                    } else {
+                        (p.y, prev.y)
+                    };
+                    segments.push((p.x, lo, hi, seq));
+                }
+                prev = p;
+            }
+        }
+        assert!(
+            !segments.is_empty(),
+            "population guard: precedence check needs a non-empty segment set"
+        );
+        for &(x, lo, hi, seq) in &segments {
+            for &(x_left, lo_left, hi_left, seq_left) in &segments {
+                if x_left < x && lo_left <= hi && lo <= hi_left && seq_left > seq {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    #[test]
+    fn fill_lines_u_shape_monotonic_precedence_and_reversed_chain_negative_control() {
+        let expoly = u_shape();
+        let params = LinesParams {
+            spacing_units: spacing_units_045_02(),
+            density: 1.0,
+            angle_rad: 0.0,
+            reference: Point2::from_mm(10.0, 10.0),
+            monotonic: true,
+            // dont_connect / dont_adjust default false via FRU.
+            ..LinesParams::default()
+        };
+        let out = fill_surface_by_lines(&expoly, &params);
+        assert!(
+            !out.polylines.is_empty(),
+            "population guard: the U-shape must emit polylines"
+        );
+        let segment_count: usize = out
+            .polylines
+            .iter()
+            .map(|p| p.len().saturating_sub(1))
+            .sum();
+        assert!(
+            segment_count >= 4,
+            "population guard: the U-shape must emit a non-empty segment population"
+        );
+        assert!(
+            check_monotonic_precedence(&out.polylines),
+            "kernel output must satisfy monotonic precedence"
+        );
+
+        for polyline in &out.polylines {
+            for &p in polyline {
+                assert!(
+                    point_in_polygon_inclusive(p, &expoly) || near_edge(p, &expoly, 1),
+                    "vertex {p:?} must lie inside the U-shape (+1 unit)"
+                );
+            }
+        }
+
+        let mut reversed = out.polylines.clone();
+        reversed.reverse();
+        assert!(
+            !check_monotonic_precedence(&reversed),
+            "reversing the region chain order must fail the monotonic precedence check"
+        );
+    }
+
+    #[test]
+    fn non_monotonic_returns_raw_outer_spans() {
+        let expoly = square(10.0, 10.0, 20.0);
+        let params = LinesParams {
+            spacing_units: spacing_units_045_02(),
+            density: 1.0,
+            angle_rad: 0.0,
+            reference: Point2::from_mm(10.0, 10.0),
+            monotonic: false,
+            // dont_connect / dont_adjust default false via FRU.
+            ..LinesParams::default()
+        };
+        let out = fill_surface_by_lines(&expoly, &params);
+        assert!(!out.polylines.is_empty());
+        for pl in &out.polylines {
+            assert_eq!(pl.len(), 2);
+            assert_eq!(pl[0].y, pl[1].y);
+            assert_ne!(pl[0].x, pl[1].x);
+        }
+    }
+}

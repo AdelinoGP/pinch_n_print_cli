@@ -3552,6 +3552,11 @@ impl WasmRuntimeDispatcher {
                 layer.is_raft,
             );
             let topology = native_layer_topology(selection, module);
+            let mesh_guard = slicer_sdk::host::install_mesh_source_guard(Box::new(
+                crate::host::NativeMeshSource {
+                    mesh: std::sync::Arc::clone(&input.mesh),
+                },
+            ));
             let response = if let Some((binding, owner)) = prepared {
                 match binding.with_native_plan(owner, |frozen_entry| {
                     let NativeStageEntry::Layer(frozen_entry) = frozen_entry else {
@@ -3616,6 +3621,7 @@ impl WasmRuntimeDispatcher {
                     }
                 }
             };
+            drop(mesh_guard);
             return crate::marshal::native::commit_native_layer_response_with_authored(
                 &response,
                 stage_export,

@@ -144,6 +144,12 @@ is the authoritative catalog of their defaults and ranges.
 | `top_bottom_infill_wall_overlap` | percent | `"25%"` | — | — | `classic-perimeters` |
 | `wall_loops` | int | `2` | [1.0, 10.0] | — | `classic-perimeters` |
 | `wall_sequence` | string | `"InnerOuter"` | — | — | `classic-perimeters` |
+| `infill_direction` | float | `—` | [0.0, 360.0] | — | `crosshatch-infill` |
+| `initial_layer_line_width` | float_or_percent | `—` | [0.0, 2.0] | base `nozzle_diameter` | `crosshatch-infill` |
+| `line_width` | float | `—` | [0.0, 2.0] | — | `crosshatch-infill` |
+| `nozzle_diameter` | float | `—` | [0.1, 2.0] | — | `crosshatch-infill` |
+| `sparse_infill_density` | float | `—` | [0.0, 100.0] | — | `crosshatch-infill` |
+| `sparse_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `crosshatch-infill` |
 | `apply_to_all` | bool | `false` | — | — | `fuzzy-skin` |
 | `fuzzy_skin_point_distance` | float | `0.3` | [0.01, 5.0] | — | `fuzzy-skin` |
 | `fuzzy_skin_thickness` | float | `0.2` | [0.0, 2.0] | — | `fuzzy-skin` |
@@ -206,6 +212,15 @@ is the authoritative catalog of their defaults and ranges.
 | `printing_by_object_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `process_change_extrusion_role_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `time_lapse_gcode` | string | `""` | — | — | `machine-gcode-emit` |
+| `infill_direction` | float | `—` | [0.0, 360.0] | — | `monotonic-infill` |
+| `initial_layer_line_width` | float_or_percent | `—` | [0.0, 2.0] | base `nozzle_diameter` | `monotonic-infill` |
+| `internal_solid_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `monotonic-infill` |
+| `line_width` | float | `—` | [0.0, 2.0] | — | `monotonic-infill` |
+| `nozzle_diameter` | float | `—` | [0.1, 2.0] | — | `monotonic-infill` |
+| `solid_infill_direction` | float | `45.0` | [0.0, 360.0] | — | `monotonic-infill` |
+| `sparse_infill_density` | float | `—` | [0.0, 100.0] | — | `monotonic-infill` |
+| `sparse_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `monotonic-infill` |
+| `top_surface_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `monotonic-infill` |
 | `bridge_speed` | float | `25.0` | — | — | `overhang-classifier-default` |
 | `enable_overhang_speed` | bool | `true` | — | — | `overhang-classifier-default` |
 | `inner_wall_speed` | float | `60.0` | — | — | `overhang-classifier-default` |
@@ -538,6 +553,7 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `gcode_resolution` | float | `0.0125` | >= 0 (D-P tolerance for walls / brim) | — | `resolved_config.rs::ResolvedConfig` |
 | `gcode_xy_decimals` | int | `3` | [1, 6] (X / Y / Z token formatting) | — | `resolved_config.rs::ResolvedConfig` |
 | `infill_resolution` | float | `0.04` | >= 0 (D-P tolerance for infill / bridge / top / bottom) | — | `resolved_config.rs::ResolvedConfig` |
+| `internal_solid_fill_holder` | string | `"rectilinear-infill"` | — (holder of claim:internal-solid-fill (ADR-0076); canonical group_fills selects stInternalSolid from internal_solid_infill_pattern) | — | `resolved_config.rs::ResolvedConfig` |
 | `min_segment_length` | float | `0.05` | >= 0 (short-segment dropper) | — | `resolved_config.rs::ResolvedConfig` |
 | `mmu_segmented_region_interlocking_depth` | float | `0.0` | >= 0 (mm; on EVEN layer indices this depth replaces (never adds to) `mmu_segmented_region_max_width`, giving the interlocking alternation. 0 disables. Canonical default 0. Canonical's tooltip claims the key is ignored when max_width is 0 or when depth > max_width; `cut_segmented_layers` implements neither clause and this port matches the code, not the tooltip.) | — | `resolved_config.rs::ResolvedConfig` |
 | `mmu_segmented_region_max_width` | float | `0.0` | >= 0 (mm; clips every painted MMU region to a band this wide measured in from the layer outline. 0 disables. Consumed by the host paint-segmentation prepass (`run_phase5_width_limit` -> `cut_segmented_layers`). Canonical default 0.) | — | `resolved_config.rs::ResolvedConfig` |
