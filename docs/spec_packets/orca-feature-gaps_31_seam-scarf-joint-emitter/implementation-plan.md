@@ -1,235 +1,81 @@
 # Implementation Plan: orca-feature-gaps_31_seam-scarf-joint-emitter
 
-## Execution Rules
+Execute steps in order. Keep zero new typed fields on `ResolvedConfig` (`RegionMapIR` layout untouched) and zero `GCodeIR` schema changes. Do **not** edit `machine-gcode-emit.toml`. Re-derive `DEV-###` and `HOST_RUNTIME_KEYS` counts from disk at point of use.
 
-- Work one atomic step at a time; map every step to grouped task IDs.
-- Use TDD, then implementation, then the narrowest falsifying validation.
-- Every field below is a context-budget contract and must be filled independently; never write "see Step 1".
+## Step 1 — Declare the 17 `HOST_RUNTIME_KEYS` rows, coordinate `seam_gap`, and delete padding twins
 
-## Steps
+1. Re-check on disk whether `orca-feature-gaps_14_top-bottom-surface-keys` or `orca-feature-gaps_64_narrow-internal-solid-concentric` has already landed `seam_gap`.
+   - If neither has landed: add `seam_gap` (`float_or_percent`, `base_key = "nozzle_diameter"`, `default = "10%"`, `min: Some(0.0)`, no `max`, `denied_scopes: &["tool"]`, `VectorScope::None`) to `HOST_RUNTIME_KEYS` in `crates/slicer-ir/src/resolved_config.rs` and delete `("seam_gap", "10%")` from `ORCA_CONFIG_PADDING` in `crates/slicer-gcode/src/serialize.rs`.
+   - If either has landed: verify the registry entry matches identically, promote/strip module-level `default = "10%"` if moving to `HOST_RUNTIME_KEYS` (avoiding `ModuleDefaultForHostKey`), and confirm `("seam_gap", "10%")` is already absent from `ORCA_CONFIG_PADDING`.
+2. Append the remaining 16 `HostRuntimeKey` entries from `packet.spec.md` § Key schema table to `HOST_RUNTIME_KEYS` in `crates/slicer-ir/src/resolved_config.rs` (`VectorScope::None`, zero `declare_resolved_config!` edits). Do **not** declare `has_scarf_joint_seam`.
+3. Delete the 11 remaining active padding rows from `ORCA_CONFIG_PADDING` (`crates/slicer-gcode/src/serialize.rs`): `seam_slope_type`, `seam_slope_conditional`, `scarf_angle_threshold`, `scarf_overhang_threshold`, `scarf_joint_flow_ratio`, `seam_slope_entire_loop`, `seam_slope_min_length`, `seam_slope_steps`, `seam_slope_inner_walls`, `wipe_on_loops`, `wipe_before_external_loop`. Keep residual `("has_scarf_joint_seam", "0")`.
+4. Add matching rows to `docs/config/host-keys.toml`, update `crates/slicer-config/tests/registry_census_tdd.rs` (re-derive `HOST_RUNTIME_KEYS.len()`), and update `crates/slicer-runtime/tests/unit/host_keys_doc_lock_tdd.rs`.
+5. Run `cargo xtask gen-config-docs` and verify:
+   - `cargo test -p slicer-config --test registry_census_tdd --test typed_scope_ingestion_tdd 2>&1 | tee target/test-output.log && rg 'test result: ok\. [1-9]' target/test-output.log`
+   - `cargo test -p slicer-runtime --test unit -- host_keys_doc_lock_tdd 2>&1 | tee target/test-output.log && rg 'test result: ok\. [1-9]' target/test-output.log`
+   - `cargo test -p slicer-runtime --test e2e -- slice_end_to_end_tdd 2>&1 | tee target/test-output.log && rg 'test result: ok\. [1-9]' target/test-output.log`
 
-### Step 1a: Declare the eight fields (no behaviour)
+## Step 2 — Read remaining oracle constants & build `seam_gap` clip, gates, and `ExtrusionLoopSloped` ramp (TDD)
 
-- Task IDs: `TASK-000`
-- Objective: all eight keys exist with canonical defaults; compiles; no behaviour change yet (no reader wired).
-- Precondition: none of the eight keys is declared (verified 2026-09-07 — seven zero-occurrence, `seam_gap` padding-only).
-- Postcondition: `ResolvedConfig` carries eight scalar-global fields (macro defaults = canonical defaults; seven deliberately omitted from `to_config_map` — host-only emission control, ticket-42 P35 precedent — `seam_gap` carried by an arm in the same file so its live value shadows the padding twin via the serializer's emitted-set dedup, 284 precedent); `machine-gcode-emit.toml` holds eight tables with dead-default comments; `host-keys.toml` holds eight rows.
-- Files allowed to read, with ranges when over 300 lines:
-  - `crates/slicer-ir/src/resolved_config.rs` - the `declare_resolved_config!` invocation block only (field-syntax neighbourhood) - purpose: exact insertion syntax.
-  - `modules/core-modules/machine-gcode-emit/machine-gcode-emit.toml` - P35 rows neighbourhood only - purpose: table comment + row format precedent.
-- Files allowed to edit (at most 3):
-  - `crates/slicer-ir/src/resolved_config.rs`
-  - `modules/core-modules/machine-gcode-emit/machine-gcode-emit.toml`
-  - `docs/config/host-keys.toml`
-- Files explicitly out of bounds:
-  - `crates/slicer-gcode/src/emit.rs` (no readers until Step 2)
-  - `crates/slicer-gcode/src/serialize.rs` (padding table untouched — rule 2)
-  - `docs/spec_packets/277-*/**` and every other packet dir
-- Blast-radius discipline (mandatory when adding a new struct field or schema constant):
-  - `ResolvedConfig` fields are macro-declared: the ticket-126 generated `__drc_overlay_arms!` + whole-struct `PartialEq` arms expand automatically — no hand-written overlay site exists to update. Test-side struct literals over `ResolvedConfig` must use `..` rest or waiver — enforced by `cargo xtask check-literals` in Step 1b's verification, not by pre-listing every literal.
-  - Dispatch a `LOCATIONS` worker for `ResolvedConfig {` literal sites under `crates/*/tests/` before editing; cite the count inline in the commit message.
-- Expected sub-agent dispatches:
-  - Question: list `ResolvedConfig {` literal construction sites under crates/*/tests; scope: `crates/`; return: `LOCATIONS ≤20`
-- Context cost: `S`
-- Authoritative docs:
-  - `docs/00_project_overview.md` - delegated SUMMARY (config-surface conventions)
-- OrcaSlicer refs:
-  - `OrcaSlicerDocumented/src/libslic3r/PrintConfig.cpp` - delegate; never load (confirm the eight defaults/bounds in the table — re-derive, the authoring-time values are in `design.md`)
-- Verification:
-  - `cargo check -p slicer-ir --all-targets 2>&1 | tail -3` - FACT pass/fail (declaration compiles, all targets)
-- Exit condition: check green; no behaviour wired (test file does not exist yet — Step 1b creates it).
+1. Verify `slope_inner_outer_wall_gap` in `OrcaSlicerDocumented/src/libslic3r/ExtrusionEntity.cpp` and `wipe_on_loops_destination` / `offset_wipe_path_toward_support` in `src/libslic3r/GCode/WipePathHelpers.cpp` (cite by file + function name, never line numbers).
+2. Create `crates/slicer-gcode/tests/seam_scarf_joint_emission_tdd.rs` with failing tests first:
+   - `default_path_clips_gap_no_scarf` (AC-2)
+   - `slope_type_and_inner_walls_gate` (AC-3)
+   - `conditional_gates_smoothness_and_overhang` (AC-4)
+   - `slope_ramp_geometry_and_z_mapping` (AC-5)
+   - `out_of_range_and_unknown_enum_reject` (AC-N1)
+   - `locked_paths_bypass_all_seam_transforms` (AC-N2)
+3. Create a focused internal helper module `crates/slicer-gcode/src/scarf.rs` (wired via `mod scarf;` in `crates/slicer-gcode/src/lib.rs`) implementing:
+   - `SeamScarfConfig` parsing and validation (strict `seam_slope_type` enum, bounds checks for all ranged keys naming the key).
+   - `loop_is_smooth(points, angle_threshold_rad, min_arm_length_mm)` porting `ExtrusionLoop::is_smooth` (`ExtrusionEntity.cpp`).
+   - `overhang_exceeds_threshold(points, threshold_pct)` using the documented `Point3WithWidth::overhang_quartile` conservative mapping.
+   - `clip_loop_end_mm(points, clip_mm)` for non-sloped `seam_gap` loop clipping.
+   - `build_sloped_loop(points, role, seam_gap_mm, cfg, height_delta_mm)` porting `ExtrusionLoopSloped` (recursive midpoint subdivision to `slope_max_segment_length`, `start_slope_ratio` clamped `<= 0.99`, `clip_end(seam_gap)`, `clip_front(2 * seam_gap)` / inner-wall ratio).
+4. Wire `scarf.rs` into `DefaultGCodeEmitter::emit_instance` (`crates/slicer-gcode/src/emit.rs`):
+   - Validate upfront in `emit_gcode_for`.
+   - Bypass completely when `entity.path.order_lock.is_some()`.
+   - Emit sloped vertices directly into `GCodeCommand::Move { x, y, z: Some(lerp(layer_z - height_delta, layer_z, z_ratio)), e, f, role }`.
+5. Verify:
+   - `cargo test -p slicer-gcode --test seam_scarf_joint_emission_tdd 2>&1 | tee target/test-output.log && rg 'test result: ok\. [1-9]' target/test-output.log`
 
-### Step 1b: DEV-177 row + schema guard test + doc regen
+## Step 3 — Sloped E arithmetic, shared flow factor (ticket 215), and `scarf_joint_speed` cap (TDD)
 
-- Task IDs: `TASK-000`
-- Objective: DEV-177 row logged (ID re-derived at implementation — never trust `177` if the log moved); new guard test file proves AC-1 (all eight declarations); `docs/15` regenerated. Bounds rejection (AC-N1) is NOT green here — its validator is built in Step 2.
-- Precondition: Step 1a fields exist.
-- Postcondition: DEV-177 greppable; `seam_scarf_joint_emission_tdd` binary exists with the schema filter green; generated tables fresh.
-- Files allowed to read, with ranges when over 300 lines:
-  - `docs/DEVIATION_LOG.md` - last 5 rows only - purpose: ID format + next-free re-derivation at implementation time.
-- Files allowed to edit (at most 3):
-  - `docs/DEVIATION_LOG.md`
-  - `crates/slicer-gcode/tests/seam_scarf_joint_emission_tdd.rs`
-  - `docs/15_config_keys_reference.md`
-- Files explicitly out of bounds:
-  - `crates/slicer-gcode/src/emit.rs` (still no readers)
-  - `crates/slicer-gcode/src/serialize.rs` (padding table untouched — rule 2)
-  - every other packet dir
-- Blast-radius discipline (mandatory when adding a new struct field or schema constant):
-  - Not applicable — no struct field or constant added in this step (test file + log row + generated doc only).
-- Expected sub-agent dispatches: none.
-- Context cost: `S`
-- Authoritative docs: none packet-specific.
-- OrcaSlicer refs: none (declaration confirmation rides Step 1a).
-- Verification:
-  - `cargo test -p slicer-gcode --test seam_scarf_joint_emission_tdd schema_declares_all_eight_keys 2>&1 | tee target/test-output.log | tail -5` - FACT pass/fail
-  - `cargo xtask check-literals 2>&1 | tail -3` - FACT pass/fail
-  - `cargo xtask gen-config-docs 2>&1 | tail -3` - FACT pass/fail (regen after the schema/host-keys edits; `docs/15_config_keys_reference.md` is generator output — running the generator IS the edit)
-- Exit condition: schema filter passes; `rg -q 'DEV-177' docs/DEVIATION_LOG.md` passes with the ID re-derived free at implementation time; `cargo xtask gen-config-docs --check` green.
+1. Add failing tests to `crates/slicer-gcode/tests/seam_scarf_joint_emission_tdd.rs`:
+   - `sloped_e_and_flow_ratio` (AC-6: exact 2D XY length × `e_ratio` × `scarf_joint_flow_ratio`)
+   - `scarf_speed_caps_without_raising` (AC-7: `50%`, absolute `20`, `200%` never exceeds role speed)
+2. In `crates/slicer-gcode/src/emit.rs` + `crates/slicer-gcode/src/scarf.rs`:
+   - Add `sloped_flow_factor_multiplier(role, is_sloped, scarf_joint_flow_ratio)` structured as canonical `GCode::_extrude`'s mutually-exclusive flow-ratio branch so ticket `215` extends it directly without duplication.
+   - Compute `e_delta` using **2D XY** segment length `d_xy` multiplied by `e_ratio * flow_factor` on sloped moves (no `dz` double-counting).
+   - Cap sloped `OuterWall`/`InnerWall` speed via `min(role_speed, scarf_joint_speed_abs)` before `feedrate_from_base_mm_per_s` (ADR-0072). Do **not** add `scarf_joint_speed` to `SPEED_KEYS`.
+3. Verify:
+   - `cargo test -p slicer-gcode --test seam_scarf_joint_emission_tdd 2>&1 | tee target/test-output.log && rg 'test result: ok\. [1-9]' target/test-output.log`
 
-### Step 2: `seam_gap` clipping + bounds validation + `order_lock` bypass
+## Step 4 — `wipe_before_external_loop`, `wipe_on_loops`, `wipe_inward`, and `role_based_wipe_speed` (TDD)
 
-- Task IDs: `TASK-000`
-- Objective: closed loops clip start/end by the resolved gap at emission; the five ranged keys reject out-of-range values at the emitter gate with stable errors (284's DEV-176(c) precedent — canonical bounds are GUI hints, the port rejects); locked paths bypass untouched (AC-2 + AC-N1 + AC-N2).
-- Precondition: Step 1 fields readable from the emitter's resolved config.
-- Postcondition: default config clips every unlocked loop by exactly 10% of nozzle diameter (absolute spelling exact mm); `scarf_angle_threshold = 200`, `scarf_joint_flow_ratio = 3.0`, `scarf_joint_speed = 0`, `scarf_overhang_threshold = -1`, `seam_gap = -1` each reject naming the key; `order_lock` paths byte-identical; scarf still unwired (zero scarf paths).
-- Files allowed to read, with ranges when over 300 lines:
-  - `crates/slicer-gcode/src/emit.rs` - per-entity loop neighbourhood only - purpose: clip insertion site + locked-path signal.
-  - `crates/slicer-gcode/src/serialize.rs` - `emit_config_kv` dedup neighbourhood only - purpose: shadow-without-touching proof for the padding twin.
-- Files allowed to edit (at most 3):
-  - `crates/slicer-gcode/src/emit.rs`
-  - `crates/slicer-gcode/tests/seam_scarf_joint_emission_tdd.rs`
-- Files explicitly out of bounds:
-  - `crates/slicer-runtime/src/layer_executor.rs` (lock machinery consumed, never moved)
-  - `crates/slicer-gcode/src/serialize.rs` (read-only this step)
-  - infill modules (Fill-side concentric arm stays unimplemented — DEV-177(b))
-- Blast-radius discipline (mandatory when adding a new struct field or schema constant):
-  - Not applicable — no struct field or constant added in this step.
-- Expected sub-agent dispatches:
-  - Question: run the three filters and report pass/fail + failing assertion ≤20 lines; scope: `crates/slicer-gcode`; return: `FACT`
-- Context cost: `S`
-- Authoritative docs:
-  - `docs/08_coordinate_system.md` - gap mm↔unit conversion range only
-- OrcaSlicer refs:
-  - `OrcaSlicerDocumented/src/libslic3r/GCode.cpp` (`GCode::extrude_loop`) - delegate; never load (clip + slope-termination shape)
-- Verification:
-  - `cargo test -p slicer-gcode --test seam_scarf_joint_emission_tdd default_path_clips_gap_no_scarf 2>&1 | tee target/test-output.log | tail -5` - FACT pass/fail
-  - `cargo test -p slicer-gcode --test seam_scarf_joint_emission_tdd out_of_range_values_reject 2>&1 | tee target/test-output.log | tail -5` - FACT pass/fail (bounds gate lives at emission — 284 DEV-176(c) precedent — so its filter goes green here, not in Step 1b)
-  - `cargo test -p slicer-gcode --test seam_scarf_joint_emission_tdd locked_paths_bypass_gap_and_scarf 2>&1 | tee target/test-output.log | tail -5` - FACT pass/fail
-- Exit condition: all three filters pass; unlocked loops shorten by exactly the resolved gap with unchanged move count; all five ranged keys reject (incl. negative overhang); locked paths byte-identical.
+1. Add failing tests to `crates/slicer-gcode/tests/seam_scarf_joint_emission_tdd.rs`:
+   - `loop_wipes_at_boundaries` (AC-8)
+   - `wipe_inward_offsets_toward_inner_wall` (AC-9, verifying actual `paths.front().width` distinct from config default)
+   - `wipe_speed_and_coincidence` (AC-10)
+2. In `crates/slicer-gcode/src/scarf.rs` and `crates/slicer-gcode/src/emit.rs`:
+   - Implement `wipe_before_external_loop_point` (touching-line test over layer perimeter entities).
+   - Implement `wipe_on_loops_destination` (mirroring `WipePathHelpers.cpp`).
+   - Implement emission-order `WipeInwardSupport` accumulator (inner walls + earlier printed walls per region) and `offset_wipe_path_toward_support` (clamping `min(requested, actual_outer_width)`).
+   - Expose `effective_wipe_speed_mm_s(role_speed, wipe_speed, role_based_wipe_speed)` and wire it into packet `23`'s `calculate_wipe_retraction_lengths` (if packet `23` is landed; otherwise guard coincidence precedence via a layer-local flag that packet `23` consumes).
+3. Verify:
+   - `cargo test -p slicer-gcode --test seam_scarf_joint_emission_tdd --test gcode_emit_tdd 2>&1 | tee target/test-output.log && rg 'test result: ok\. [1-9]' target/test-output.log`
 
-### Step 3: Scarf stage — master gate + conditional gates + overlap emission
+## Step 5 — Deviation row, fixture re-baseline (for live `seam_gap` 10% default), Rule 8 differential, and closure gates
 
-- Task IDs: `TASK-000`
-- Objective: `has_scarf_joint_seam = true` emits tapered scarf overlaps of exactly the resolved-gap length; `seam_slope_conditional` restricts to smooth, supported loops (AC-3 + AC-4).
-- Precondition: Step 2 clip live (overlap bridges the clipped gap).
-- Postcondition: default config still emits zero scarf paths; enabled config scars smooth loops always, sharp/unsupported loops only when unconditional; smoothness uses radians-converted `scarf_angle_threshold`, overhang uses `scarf_overhang_threshold` × line width.
-- Files allowed to read, with ranges when over 300 lines:
-  - `crates/slicer-gcode/src/emit.rs` - Step-2 clip site neighbourhood only - purpose: stage insertion order (bypass → clip → gate → overlap).
-- Files allowed to edit (at most 3):
-  - `crates/slicer-gcode/src/emit.rs`
-  - `crates/slicer-gcode/tests/seam_scarf_joint_emission_tdd.rs`
-- Files explicitly out of bounds:
-  - `modules/core-modules/seam-placer/*` (placed seam consumed, never moved)
-  - P53 key names (`seam_slope_type`, `seam_slope_*`, `wipe_*`) — never declared or read here
-- Blast-radius discipline (mandatory when adding a new struct field or schema constant):
-  - Not applicable — no struct field or constant added in this step.
-- Expected sub-agent dispatches:
-  - Question: resolve the [FWD] overlap vertex placement against canonical `extrude_loop`; scope: `OrcaSlicerDocumented/src/libslic3r/`; return: `SUMMARY ≤200 words`
-- Context cost: `M`
-- Authoritative docs:
-  - `docs/08_coordinate_system.md` - overlap-length conversion range only
-- OrcaSlicer refs:
-  - `OrcaSlicerDocumented/src/libslic3r/GCode.cpp` (`GCode::extrude_loop`) - delegate; never load (gate order + smoothness/overhang test shapes)
-- Verification:
-  - `cargo test -p slicer-gcode --test seam_scarf_joint_emission_tdd scarf_enable_emits_sloped_paths 2>&1 | tee target/test-output.log | tail -5` - FACT pass/fail
-  - `cargo test -p slicer-gcode --test seam_scarf_joint_emission_tdd conditional_gates_on_smoothness 2>&1 | tee target/test-output.log | tail -5` - FACT pass/fail
-- Exit condition: both filters pass; scarf overlap length equals resolved gap at defaults; [FWD] closed with the delegated shape cited in a code comment naming file + function.
-
-### Step 4: Scarf flow + speed modulation
-
-- Task IDs: `TASK-000`
-- Objective: scarf segments carry `flow_factor = scarf_joint_flow_ratio` and `min(role, cap)` feedrate from `scarf_joint_speed` (AC-5); `SPEED_KEYS` untouched.
-- Precondition: Step 3 overlap emission live.
-- Postcondition: ratio `0.5` → factor exactly `0.5`; speed `50%` → half role speed; absolute `30` → `1800` mm/min; defaults (`1.0`, `100%`) change nothing versus Step 3.
-- Files allowed to read, with ranges when over 300 lines:
-  - `crates/slicer-gcode/src/emit.rs` - Step-3 overlap site neighbourhood only - purpose: factor/cap application point.
-- Files allowed to edit (at most 3):
-  - `crates/slicer-gcode/src/emit.rs`
-  - `crates/slicer-gcode/tests/seam_scarf_joint_emission_tdd.rs`
-- Files explicitly out of bounds:
-  - `crates/slicer-ir/src/feedrate.rs` (`SPEED_KEYS` explicitly not extended — ticket-109 precedent)
-  - `crates/slicer-gcode/src/serialize.rs`
-- Blast-radius discipline (mandatory when adding a new struct field or schema constant):
-  - Not applicable — no struct field or constant added in this step.
-- Expected sub-agent dispatches: none.
-- Context cost: `S`
-- Authoritative docs:
-  - `docs/08_coordinate_system.md` - feedrate mm/s→mm/min range only if touched
-- OrcaSlicer refs:
-  - `OrcaSlicerDocumented/src/libslic3r/GCode.cpp` (`GCode::_extrude`) - delegate; never load (factor/cap application point)
-- Verification:
-  - `cargo test -p slicer-gcode --test seam_scarf_joint_emission_tdd scarf_flow_and_speed_modulate 2>&1 | tee target/test-output.log | tail -5` - FACT pass/fail
-- Exit condition: filter passes with exact factor/cap assertions for percent AND absolute spellings; no emitter role multiplier introduced (factor rides the scarf segments' own `flow_factor`).
-
-### Step 5: `role_based_wipe_speed` arm (FORWARD-DEP on draft 277)
-
-- Task IDs: `TASK-000`
-- Objective: 277's wipe `Move` takes the role speed when `true`, `FeedrateConfig::wipe_speed` when `false` (AC-6).
-- Precondition: draft packet 277's wipe `Move` EXISTS in `emit.rs` — check first; if absent, SKIP this step entirely at implementation (re-enter after 277 lands) and say so in the commit message. Do not build a second wipe path under any circumstance.
-- Postcondition: wipe feedrate source selects per the flag; default `true` preserves 277's role-speed behaviour (joint default unchanged).
-- Files allowed to read, with ranges when over 300 lines:
-  - `crates/slicer-gcode/src/emit.rs` - 277's wipe-`Move` site only - purpose: feedrate-source hook (reconcile names with 277's plan before touching).
-  - `docs/spec_packets/orca-feature-gaps_23_retraction-wipe-travel-firmware-emitter/design.md` - wipe-site section only - purpose: name/shape reconciliation (ledger — 277 may have moved).
-- Files allowed to edit (at most 3):
-  - `crates/slicer-gcode/src/emit.rs`
-  - `crates/slicer-gcode/tests/seam_scarf_joint_emission_tdd.rs`
-- Files explicitly out of bounds:
-  - `docs/spec_packets/277-*/**` (read-only reconciliation; never edit another packet)
-  - every other emitter decision (no drive-by changes at the wipe site)
-- Blast-radius discipline (mandatory when adding a new struct field or schema constant):
-  - Not applicable — no struct field or constant added in this step.
-- Expected sub-agent dispatches: none.
-- Context cost: `S`
-- Authoritative docs: none packet-specific.
-- OrcaSlicer refs:
-  - `OrcaSlicerDocumented/src/libslic3r/GCode.cpp` (`Wipe::wipe`, `Wipe::calculateWipeRetractionLengths`) - delegate; never load (selection semantic only)
-- Verification:
-  - `cargo test -p slicer-gcode --test seam_scarf_joint_emission_tdd wipe_speed_selects_role_or_configured 2>&1 | tee target/test-output.log | tail -5` - FACT pass/fail (or SKIP-recording if 277 absent)
-- Exit condition: filter passes, OR step skipped with the skip recorded; never a second wipe path.
-
-### Step 6: Fixture re-baseline + full gates
-
-- Task IDs: `TASK-000`
-- Objective: every golden/integration fixture that moves under live `seam_gap` shows EXACTLY the clip delta with measured justification; full gates green.
-- Precondition: Steps 1–4 complete (Step 5 as applicable).
-- Postcondition: no unexplained fixture delta remains; packet-level gate commands green.
-- Files allowed to read, with ranges when over 300 lines:
-  - Failing-fixture diffs only, ≤20 lines each - purpose: prove each delta is exactly the gap clip.
-- Files allowed to edit (at most 3):
-  - Fixture files whose delta is proven to be exactly the `seam_gap` clip (enumerate in the commit; any other delta is a defect — fix the code, not the fixture).
-- Files explicitly out of bounds:
-  - All production code (frozen this step — a red fixture re-opens the owning step instead).
-- Blast-radius discipline (mandatory when adding a new struct field or schema constant):
-  - Not applicable — no struct field or constant added in this step.
-- Expected sub-agent dispatches:
-  - Question: which fixtures shift and by what measured per-fixture delta; scope: `crates/slicer-gcode/tests/`; return: `LOCATIONS ≤20` (fixture + delta each).
-- Context cost: `S`
-- Authoritative docs: none packet-specific.
-- OrcaSlicer refs: none.
-- Verification:
-  - `cargo test -p slicer-gcode --test gcode_emit_tdd 2>&1 | tee target/test-output.log | tail -3` - FACT pass/fail (only intended clip deltas)
-  - `cargo check --workspace --all-targets 2>&1 | tail -3` - FACT pass/fail
-  - `cargo clippy --workspace --all-targets -- -D warnings 2>&1 | tail -3` - FACT pass/fail
-  - `cargo xtask gen-config-docs --check 2>&1 | tail -3` - FACT pass/fail (generated tables fresh at closure)
-- Exit condition: every pipe-suffixed AC in `packet.spec.md` re-dispatched green; remaining packet-local risk recorded; `packet.spec.md` ready for `status: implemented`.
-
-## Per-Step Budget Roll-Up
-
-| Step | Context Cost | Notes |
-| --- | --- | --- |
-| Step 1a | S | declaration only, no behaviour |
-| Step 1b | S | DEV row + guard tests + doc regen |
-| Step 2 | S | clip + bypass |
-| Step 3 | M | scarf build (largest step — single file, single stage; splitting would strand gates from overlap) |
-| Step 4 | S | factor/cap |
-| Step 5 | S | conditional 277 arm (may skip) |
-| Step 6 | S | re-baseline + gates |
-
-Split before activation if aggregate cost exceeds M or any step is L.
-
-## Packet Completion Gate
-
-- All steps and exits complete.
-- Every pipe-suffixed AC command returns PASS.
-- Update `docs/07_implementation_status.md` through a worker dispatch, never a full backlog read.
-- Reconcile reopened/superseded status transitions.
-- `packet.spec.md` is ready for `status: implemented`.
-
-## Acceptance Ceremony
-
-- Re-dispatch every pipe-suffixed AC and packet-level gate command.
-- Record remaining packet-local risk.
-- Confirm context stayed at or below 150k standard, or at/below 300k only with a logged swarm ESCALATION; otherwise record a packet-authoring lesson.
-
-`cargo check` and `cargo clippy` gate commands must use `--all-targets` so the test, bench, and example targets compile (repo policy); narrow `cargo test -p <crate> --test <file>` commands stay binary-targeted and tee combined output to `target/test-output.log` per the test-output rule.
+1. Inspect any existing `crates/slicer-gcode` fixture diffs caused by default `seam_gap = 10%` clipping; update only fixtures whose exact measured delta equals the gap clip (document every fixture delta in closure notes).
+2. Re-derive next free `DEV-###` in `docs/DEVIATION_LOG.md` and append one row documenting the `overhang_quartile` approximation for `scarf_overhang_threshold` (pending continuous `seam_overhang` follow-up ticket) and any `Layer::is_perimeter_compatible` finding.
+3. Run the Rule 8 live differential against `orca-slicer.exe` (`C:\Program Files\OrcaSlicer`, presets from `target/orca-vendor`) on smooth cylinder + sharp cube models across all non-default cases and record binary version + table in closure notes (no committed goldens).
+4. Run gates:
+   - `cargo check --workspace --all-targets`
+   - `cargo clippy --workspace --all-targets -- -D warnings`
+   - `cargo xtask check-fmt`
+   - `cargo xtask check-literals`
+   - `cargo xtask check-test-quality`
+   - `cargo xtask gen-config-docs --check`
+   - `cargo test -p slicer-runtime --test e2e -- slice_end_to_end_tdd 2>&1 | tee target/test-output.log && rg 'test result: ok\. [1-9]' target/test-output.log`
+   - Closure gate: `cargo xtask test --summary --workspace`
+5. Update `packet.spec.md` front matter to `status: implemented` and append any `## Deviations`.

@@ -39,4 +39,5 @@ three keys, and prove it equal to canonical under Rule 8.**
 **Absorbed 2026-12-02 by [219 — Re-author first-layer and slow-down speeds](./219-reauthor-first-layer-and-slow-down-speeds.md)**
 (ruling in [160](./160-graduate-phase2-sota-packet-reauthoring-batches.md)).
 The first-layer speeds are wired as part of packet 37's re-authoring, not
-directly.
+directly. Re-authored packet:
+[`docs/spec_packets/orca-feature-gaps_37_slow-down-layers-initial-layer-speed/packet.spec.md`](../../../spec_packets/orca-feature-gaps_37_slow-down-layers-initial-layer-speed/packet.spec.md).

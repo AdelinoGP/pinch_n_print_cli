@@ -1,82 +1,149 @@
 ---
-status: draft
 packet: orca-feature-gaps_30_quality-precision-emitter
+status: draft
 legacy_id: 284-quality-precision-emitter (P51)
-task_ids: []
-backlog_source: docs/07_implementation_status.md
-context_cost_estimate: M
-copy_note: Queue packet from the wayfinder map "Close the OrcaSlicer FFF feature gap"; authored under ticket 58 (P51).
+backlog_source: docs/specs/orca-feature-gap/issues/58-author-packet-p51-quality-precision-emitter.md
+reauthored_by: docs/specs/orca-feature-gap/issues/216-reauthor-gcode-output-and-postprocessing.md
 ---
 
-# Packet Contract: orca-feature-gaps_30_quality-precision-emitter
+# Arc fitting (`enable_arc_fitting`): `G2`/`G3` ArcFitter conversion and `0.2 × resolution` perimeter tightening
 
 ## Goal
 
-Make `enable_arc_fitting` and `resolution` drive host-side emission at parity with canonical `GCodeWriter` arc handling and the generation-time `resolution` simplify — ported as an emitter-side PnP simplification inside `crates/slicer-gcode`, with no new module, IR field, or WIT change.
+Implement `enable_arc_fitting` (`coBool`, canonical default `false`): add the `0.2 × resolution` simplification tightening in **both** perimeter modules (`classic-perimeters` and `arachne-perimeters`), and add an XY-plane `ArcFitter` pass producing E-conserving `G2`/`G3` commands in `crates/slicer-gcode` (suppressed when `spiral_mode = true`, on travel moves, and on `order_lock` paths). **`resolution` is dissolved from this packet** — it is already live at the canonical slicing-time site.
 
-## Scope Boundaries
+## Why
 
-P51 is two Tier B keys owned by the host emitter (`crates/slicer-gcode`). Both are zero-occurrence as behaviour on HEAD: `enable_arc_fitting` is undeclared (`classify_declared_key` returns `Undeclared`, proven by `crates/slicer-model-io/src/loader.rs` test pin) and bare `resolution` occurs only as the `ORCA_CONFIG_PADDING` row `("resolution", "0.012")` (`crates/slicer-gcode/src/serialize.rs`); no manifest, `ResolvedConfig` field, `config.get`, or `docs/config` row exists. The packet builds both missing decision points where the port already simplifies and serializes — the per-role D-P tolerance seam (`tolerance_for_role` in `crates/slicer-gcode/src/serialize.rs`, consumed by `DefaultGCodeEmitter::emit_gcode` in `crates/slicer-gcode/src/emit.rs`) and the `Move` → `G0`/`G1` rendering loop (`DefaultGCodeSerializer` in `crates/slicer-gcode/src/serialize.rs`) — as scalar-global `ResolvedConfig` fields at canonical defaults (`false`, `0.01`). Canonical declares both scalar (`coBool` default `0`, `coFloat` default `0.01` min `0` — grounded at authoring against the map oracle), so no per-tool vector model rides ticket 125. One intended default CONFIG_BLOCK value change: the padding `0.012` is shadowed by the live `0.01` via `to_config_map` dedup (count unchanged); emitted-move geometry is byte-identical at defaults.
+Re-authored from the legacy 5-file draft under [216](../../specs/orca-feature-gap/issues/216-reauthor-gcode-output-and-postprocessing.md) and [158](../../specs/orca-feature-gap/issues/158-asset-packet-drift-triage.md) row 30, applying Authoring Rules 1–6, 8, and 9 plus systemic drift fixes:
 
-## Prerequisites and Blockers
+- **`resolution` is dissolved (already live at the canonical site).** Contrary to the legacy draft, `resolution` already exists in `HOST_RUNTIME_KEYS` / `ResolvedConfig::resolution()` (`crates/slicer-ir/src/resolved_config.rs`), with `RESOLUTION_FLOOR_MM = 0.001` clamped in `crates/slicer-config/src/resolution.rs`, converted by `slicer_sdk::contour_resolution::tolerance_units` (`crates/slicer-sdk/src/contour_resolution.rs`), consumed in both `modules/core-modules/classic-perimeters/src/lib.rs` and `modules/core-modules/arachne-perimeters/src/lib.rs`, and mirrored in `ORCA_CONFIG_ALIAS_KEYS` (`crates/slicer-gcode/src/serialize.rs`) as `("resolution", "resolution")`. The legacy emitter-side `tolerance_for_role` override conflicts with that live canonical seam and is removed.
+- **No new typed `ResolvedConfig` field (S8).** Add `enable_arc_fitting` to `HOST_RUNTIME_KEYS` (`crates/slicer-ir/src/resolved_config.rs`) with an extension accessor `ResolvedConfig::enable_arc_fitting()`.
+- **Padding/registry disjointness (S4).** `ORCA_CONFIG_PADDING` (`crates/slicer-gcode/src/serialize.rs`) currently contains `("enable_arc_fitting", "0")`. The legacy AC-N3 forbidding touching `serialize.rs` now **fails** the e2e canary in `crates/slicer-runtime/tests/e2e/slice_end_to_end_tdd.rs`. Delete `("enable_arc_fitting", "0")` in the same step that declares `enable_arc_fitting`.
+- **Canonical `0.2 × resolution` tightening sits in the perimeter modules, not `tolerance_for_role`.** Direct inspection of `PerimeterGenerator.cpp` confirms both `process_classic` and `process_arachne` compute:
+  `double surface_simplify_resolution = (print_config->enable_arc_fitting && !this->has_fuzzy_skin) ? 0.2 * m_scaled_resolution : m_scaled_resolution;`
+- **Canonical `spiral_mode` disables `G2`/`G3`.** Direct inspection of `GCode::_extrude` (`GCode.cpp`) and `Layer::simplify_support_*` (`Layer.cpp`) confirms arc fitting is skipped whenever `spiral_mode = true`.
+- **No reserved DEV ID (S5).** The legacy draft's hardcoded `DEV-176` collides in `docs/DEVIATION_LOG.md`; re-derive the next free ID at implementation time only if a deviation row is actually filed.
 
-- Depends on: none. No adjacent draft packet shares this code surface. Ticket 132 (CONFIG_BLOCK reader contract, open) touches the same file's parse-side contract but a different region; this packet neither blocks on it nor implements it (re-derive adjacency at implementation).
-- Unblocks: wayfinder ticket 58 (P51 closes alone).
-- Activation blockers: none. All symbols below are live on HEAD (verified 2026-09-07); DEV-176 is the next collision-free ID (LOG max DEV-171; drafts propose DEV-172/173/174/175 — re-derive `max(DEV-*)` over `docs/DEVIATION_LOG.md` + `docs/spec_packets/*/` before writing the row).
+## Scope
 
-## Acceptance Criteria
+- **In:**
+  - `enable_arc_fitting` in `HOST_RUNTIME_KEYS` (`crates/slicer-ir/src/resolved_config.rs`, `bool`, default `false`, `SCOPE_PRINT`, `vector_scope: VectorScope::None`) + `ResolvedConfig::enable_arc_fitting(&self) -> bool`.
+  - **Delete** `("enable_arc_fitting", "0")` from `ORCA_CONFIG_PADDING` (`crates/slicer-gcode/src/serialize.rs`).
+  - Declare `enable_arc_fitting` (no `default` — S9, avoids `RegistryWarning::ModuleDefaultForHostKey`) in `modules/core-modules/classic-perimeters/classic-perimeters.toml` and `modules/core-modules/arachne-perimeters/arachne-perimeters.toml`, and apply the `0.2 × resolution` tightening when `enable_arc_fitting && !has_fuzzy_skin` in both `src/lib.rs` files.
+  - New `crates/slicer-gcode/src/arc_fitter.rs` (with OrcaSlicer attribution header per `docs/ORCASLICER_ATTRIBUTION.md`): XY-plane constant-Z circular-arc fitter coalescing contiguous extrusion runs within `resolution` tolerance into `G2`/`G3` `Raw` commands (`X`, `Y`, `I`, `J`, `E`, `F`), preserving exact total `E` (respecting relative vs absolute E accumulator in `DefaultGCodeSerializer`), and carrying sticky `F`.
+  - Wire `arc_fitter` into `DefaultGCodeEmitter::emit_instance` (`crates/slicer-gcode/src/emit.rs`), guarded by `enable_arc_fitting && !spiral_mode`, skipping travel moves (`ExtrusionRole::Custom("Travel")` stays `G0`), `order_lock` entities (ADR-0063 self-clipping), and non-constant-Z moves.
+- **Out (with Rule 9 carriers):**
+  - `resolution`: **dissolved (already live)** — `gcode_resolution` / `infill_resolution` / `support_resolution` remain PnP-specific emit-time per-role tolerances (ticket 105).
+  - Canonical `Layer::simplify_support_path` / `simplify_support_multi_path` / `simplify_support_loop` (`Layer.cpp`), `LayerRegion.cpp` arc-fitting fan-out, `WipeTower` / `WipeTower2` arc fitting, and `GCodeWriter::_spiral_travel_to_z` arc density (`GCodeWriter.cpp`): follow-up ticket drafted in ticket 216.
+  - Canonical `GCode::process_layer` `sloped` / `z_contoured` guards (seam-slope packet 31/32 and ZAA ticket 228 do not exist yet; when they land, they must pass the same bypass flag).
+  - Note on `max_volumetric_extrusion_rate_slope` tooltip ("this parameter disables arc fitting"): verified no code coupling in `GCode::_extrude` (`GCode.cpp`) — tooltip-only upstream.
 
-- **AC-1. Given** a default config, **when** the emitter schema is inspected, **then** `enable_arc_fitting` is declared as scalar-global `bool = false` and `resolution` as scalar-global `f32 = 0.01` (`min 0`, no `max`), with matching `docs/config/host-keys.toml` `[resolved_config]` rows. | `cargo test -p slicer-gcode --test quality_precision_arc_resolution_tdd schema_declares_both_keys 2>&1 | tail -5`
-- **AC-2. Given** default config (`enable_arc_fitting = false`, `resolution = 0.01`), **when** a curve-rich fixture is emitted, **then** the output contains zero `G2`/`G3` lines, the extrusion-move count equals the HEAD arc-disabled path, and the CONFIG_BLOCK differs from HEAD by exactly one value (`; resolution = 0.012` → `; resolution = 0.01`) with no line-count change (padding shadowed via `emit_config_kv` dedup, not edited). | `cargo test -p slicer-gcode --test quality_precision_arc_resolution_tdd default_path_is_identity 2>&1 | tail -5`
-- **AC-3. Given** `resolution = 0.5`, **when** the same curve-rich fixture is emitted, **then** the extrusion-move count is strictly smaller than the AC-2 default count (global floor dominates per-role tolerances at large values). | `cargo test -p slicer-gcode --test quality_precision_arc_resolution_tdd large_resolution_simplifies_more 2>&1 | tail -5`
-- **AC-4. Given** `enable_arc_fitting = true` at default `resolution`, **when** a circle-rich fixture is emitted, **then** the output contains at least one `G2`/`G3` extrusion line, total extruded length is conserved against the AC-2 G1-only run within `1e-3` mm, and every travel move still renders as `G0` (never `G2`/`G3`). | `cargo test -p slicer-gcode --test quality_precision_arc_resolution_tdd arc_enabled_emits_g2_g3 2>&1 | tail -5`
-- **AC-5. Given** `enable_arc_fitting = true` at default `resolution`, **when** a small-arc fixture is emitted, **then** the kept-vertex count strictly exceeds the AC-2 arc-disabled count at the same `resolution` (canonical `0.2 * resolution` tightening ported as `min(per_role, 0.2 * resolution)` when arcs are on). | `cargo test -p slicer-gcode --test quality_precision_arc_resolution_tdd arc_enabled_tightens_tolerance 2>&1 | tail -5`
-- **AC-6. Given** the generated config reference, **when** inspected after `cargo xtask gen-config-docs`, **then** both keys appear at canonical effective defaults (`false`, `0.01`) with no new default-deviation row (DEV-176 is behaviour-only). | `cargo test -p slicer-runtime --test unit host_keys_doc_lock 2>&1 | tail -3`
+## Depends on
 
-## Negative Test Cases
+None blocking. Shares the `spiral_mode` suppression flag with packet `orca-feature-gaps_25_spiral-vase-modes` (until packet 25 lands, read `spiral_mode` via `HOST_RUNTIME_KEYS` / `CONFIG_KEY_ALIASES` or `spiral_vase` if absent).
 
-- **AC-N1. Given** `resolution = -1.0`, **when** the emitter resolves, **then** the slice is rejected with a stable validation error (min-0 enforcement; canonical declares min `0` as a GUI hint and never enforces — ticket-113 class, DEV-176(c)). | `cargo test -p slicer-gcode --test quality_precision_arc_resolution_tdd negative_resolution_rejected 2>&1 | tail -5`
-- **AC-N2. Given** `enable_arc_fitting = true` with travel moves and `order_lock` entities present, **when** emission runs, **then** no travel move renders as `G2`/`G3` and every locked entity keeps its full vertex count even at `resolution = 0.5` (locked paths are self-clipping per ADR-0063: the linker neither clips nor links them). | `cargo test -p slicer-gcode --test quality_precision_arc_resolution_tdd travel_and_locked_never_arc 2>&1 | tail -5`
-- **AC-N3. Given** the packet lands, **when** `ORCA_CONFIG_PADDING` in `crates/slicer-gcode/src/serialize.rs` is inspected, **then** no `enable_arc_fitting` row was added and the `("resolution", "0.012")` row is byte-untouched (rule 2: padding is never evidence; the live `0.01` shadows it at runtime via dedup — the table itself is not a deliverable). | `rg -q 'enable_arc_fitting' crates/slicer-gcode/src/serialize.rs && exit 1 || rg -q '\("resolution", "0.012"\)' crates/slicer-gcode/src/serialize.rs`
+## Design notes
+
+<!-- snippet: parity-evidence -->
+Parity evidence, per key: cite the canonical consumer (file + function) and describe its behaviour. Pin behaviour with invariant or property tests, or with ported `OrcaSlicerDocumented/tests/fff_print/` assertions (porting header per `docs/ORCASLICER_ATTRIBUTION.md`), never golden G-code. A plumbing key needs the canonical default plus a test that the value reaches its consumer. Behaviour that cannot be verified goes to the human first; only with their sign-off file a `docs/DEVIATION_LOG.md` row.
+
+<!-- snippet: wasm-staleness -->
+- Feeds guest WASM (`classic-perimeters`, `arachne-perimeters`): run `cargo xtask build-guests --check` after manifest/guest edits and judge by exit code (0 fresh, 1 stale, 3 infrastructure error) before interpreting any guest test failure (AGENTS.md §Guest WASM Staleness).
+
+### Key disposition table (Authoring Rules 1–6)
+
+Zero declaration-only keys.
+
+| Key | Owner / carrier | Canonical type / default | Canonical consumer (`OrcaSlicerDocumented`) | Padding twin to delete |
+| --- | --- | --- | --- | --- |
+| `enable_arc_fitting` | `HOST_RUNTIME_KEYS` → `crates/slicer-gcode/src/arc_fitter.rs` + `classic-perimeters` + `arachne-perimeters` | `coBool`, `false` | `PrintConfigDef::init_fff_params` (`PrintConfig.cpp`); `PerimeterGenerator::process_classic` / `process_arachne` (`PerimeterGenerator.cpp`); `GCode::_extrude` (`GCode.cpp`); `Polyline::simplify_by_fitting_arc` (`Polyline.cpp`) | **delete** `("enable_arc_fitting", "0")` in `crates/slicer-gcode/src/serialize.rs` |
+| `resolution` | *dissolved (already live)* | `coFloat`, `0.01`, `min = 0` (clamped to `0.001`) | `DynamicPrintConfig::normalize_fdm` (`PrintConfig.cpp`); `slicer_sdk::contour_resolution::tolerance_units` | already live (`ORCA_CONFIG_ALIAS_KEYS`) |
+
+### Perimeter tightening (`0.2 × resolution`)
+
+- In both `modules/core-modules/classic-perimeters/src/lib.rs` and `modules/core-modules/arachne-perimeters/src/lib.rs`, compute the simplification tolerance passed to `slicer_sdk::contour_resolution::simplify_p` as:
+  ```rust
+  let effective_resolution_mm = if enable_arc_fitting && !has_fuzzy_skin {
+      0.2 * resolution_mm
+  } else {
+      resolution_mm
+  };
+  let resolution_units = slicer_sdk::contour_resolution::tolerance_units(effective_resolution_mm);
+  ```
+  (Note: `tolerance_units` already applies canonical's `RESOLUTION_FLOOR_MM = 0.001` clamp, so `0.2 * 0.01 = 0.002` mm → `20.0` units, while `0.2 * 0.002 = 0.0004` clamps to `0.001` mm → `10.0` units. Check whether `has_fuzzy_skin` is already exposed in each module; if fuzzy skin runs in a separate module today, record `!has_fuzzy_skin` explicitly as always true inside the perimeter module until packet 09/10 exposes a flag.)
+
+### `ArcFitter` command emission (`crates/slicer-gcode/src/arc_fitter.rs`)
+
+- **Command representation:** emit `GCodeCommand::Raw { text }` formatted as `G2 X<x> Y<y> I<i> J<j> E<e>[ F<f>]` (CW) or `G3 ...` (CCW), matching canonical `GCodeWriter::arc` / `GCode::_extrude` (`GCode.cpp`) — avoids bumping `GCodeCommand` or `postpass-gcode-postprocess.wit`!
+- **Absolute vs relative E:** because `Raw` commands bypass `DefaultGCodeSerializer`'s `Move` E-accumulator adjustment, the fitter must format `E` using the emitter's `self.relative` mode (relative delta `ΔE` in `M83`, cumulative `E` in `M82`) and advance `state.e_position` accurately so the subsequent `G1` move stays E-synced!
+- **Fitting algorithm:** port canonical `Polyline::simplify_by_fitting_arc` (`Polyline.cpp`) / `ArcWelder`-style three-point circle fit with max chord-to-arc deviation `<= resolution_mm`, minimum arc segment count `>= 3`, matching extrusion width / `flow_factor` / `tool_index` across coalesced segments, constant `Z`, and non-travel extrusion role only.
+- **Safety / non-fitting guards:**
+  - `enable_arc_fitting == false` → short-circuit, byte-identical output.
+  - `spiral_mode == true` → short-circuit, zero `G2`/`G3` emitted.
+  - `ExtrusionRole::Custom("Travel")` → never fitted (always `G0`).
+  - `entity.path.order_lock.is_some()` → bypassed (ADR-0063).
+  - Segments where `Z` changes or `tool_index` changes or `E <= 0` → break the candidate run and emit linear `G1`.
+- **Estimator interaction:** `crates/slicer-gcode/src/estimator.rs` — verify in Step 2 how `estimate_print` treats `GCodeCommand::Raw("G2 ...")` / `"G3 ..."` (if `Raw` arcs are ignored by the estimator, either add `G2`/`G3` arc-length parsing in `estimator.rs` or record the time-estimate limitation as a follow-up ticket draft).
+
+## OrcaSlicer references
+
+Read from `D:\slicerProject\pinch_n_print_cli\OrcaSlicerDocumented` (cite by file + function only):
+
+- `src/libslic3r/PrintConfig.cpp` `PrintConfigDef::init_fff_params`: `enable_arc_fitting` (`coBool`, `0`), `resolution` (`coFloat`, `0.01`, `min = 0`).
+- `src/libslic3r/PerimeterGenerator.cpp` `PerimeterGenerator::process_classic`, `PerimeterGenerator::process_arachne`: `(print_config->enable_arc_fitting && !this->has_fuzzy_skin) ? 0.2 * m_scaled_resolution : m_scaled_resolution`.
+- `src/libslic3r/Polyline.cpp` `Polyline::simplify_by_fitting_arc`, `Polyline3::simplify_by_fitting_arc`: arc-fitting deviation tolerance and `fitting_result` generation.
+- `src/libslic3r/GCode.cpp` `GCode::_extrude`: `if (!m_config.enable_arc_fitting || path.polyline.fitting_result.empty() || m_config.spiral_mode || sloped != nullptr || path.z_contoured)`.
+- `src/libslic3r/Layer.cpp` `Layer::simplify_support_path`, `Layer::simplify_support_multi_path`, `Layer::simplify_support_loop`: unborrowed support fan-out (also gated on `!spiral_mode`).
+
+## Acceptance criteria
+
+Every test follows `docs/22_test_quality.md`: independent oracle, nonempty population asserts, negative controls, no silent skips.
+
+- **AC-1** Default identity: with `enable_arc_fitting = false` (default), a circle-rich fixture produces zero `G2`/`G3` lines and output byte-identical to pre-packet emission (aside from `ORCA_CONFIG_PADDING` cleanup verified in AC-6). `cargo test -p slicer-gcode --test arc_fitting_tdd -- default_path_emits_no_arcs`
+- **AC-2** Circle coalescing and E conservation: with `enable_arc_fitting = true` and `resolution = 0.01`, a 64-segment circle fixture emits at least one `G2` or `G3` line, strictly fewer total motion lines than the linear run, and total extruded `E` equals the linear run within `1e-3` mm in **both** relative (`M83`) and absolute (`M82`) modes, with subsequent `G1` moves staying E-synced. `cargo test -p slicer-gcode --test arc_fitting_tdd -- arc_enabled_emits_g2_g3_and_conserves_e`
+- **AC-3** Deviation bound: for every emitted `G2`/`G3` arc in AC-2, every original polyline vertex lies within `resolution_mm` of the fitted circle `(cx, cy, r)` derived from `(start, I, J)`. `cargo test -p slicer-gcode --test arc_fitting_tdd -- arc_deviation_within_resolution`
+- **AC-4** Perimeter tightening (`0.2 × resolution`): on a small-arc contour fixture with `resolution = 0.05`, both `classic-perimeters` and `arachne-perimeters` keep strictly more vertices (or tighter chord error matching `0.01` mm instead of `0.05` mm) when `enable_arc_fitting = true` vs `false`. At `resolution = 0.002`, `0.2 * 0.002 = 0.0004` clamps to `RESOLUTION_FLOOR_MM = 0.001` (`10.0` units), matching `tolerance_units`. `cargo test -p classic-perimeters --test arc_fitting_tightening_tdd` and `cargo test -p arachne-perimeters --test arc_fitting_tightening_tdd`
+- **AC-5** Bypass guards: with `enable_arc_fitting = true`, (a) `spiral_mode = true` produces zero `G2`/`G3` lines; (b) travel moves stay `G0`; (c) `order_lock = Some(...)` entities produce zero `G2`/`G3` lines; (d) non-constant-Z segments produce zero `G2`/`G3` lines. `cargo test -p slicer-gcode --test arc_fitting_tdd -- bypass_guards_never_emit_arcs`
+- **AC-6** Padding/registry disjointness: `("enable_arc_fitting", "0")` is deleted from `ORCA_CONFIG_PADDING`, and the e2e canary passes. `cargo test -p slicer-runtime --test e2e -- slice_end_to_end_tdd`
+- **AC-N1** Strict bool validation: `enable_arc_fitting = "yes"` is rejected by `assemble_registry` → `resolve_scope_stack` → `validate_extension`. `cargo test -p slicer-config --test resolved_config_view_tdd -- enable_arc_fitting_rejects_non_bool`
+- **AC-N2** `resolution` untouched on emitter: `tolerance_for_role` (`crates/slicer-gcode/src/serialize.rs`) retains its existing PnP per-role tolerances (`gcode_resolution`, `infill_resolution`, `support_resolution`); changing `resolution` still drives `slicer_sdk::contour_resolution::tolerance_units` and AC-4's tightening. Verified by existing `gcode_emit_per_role_tolerance_tdd` staying green unchanged.
 
 ## Verification
 
+Run each `cargo test` with `mkdir -p target && <cmd> 2>&1 | tee target/test-output.log` and confirm non-zero pass count via `rg 'test result: ok\. [1-9]' target/test-output.log` (never `| grep -E '^test result'` or `| tail -5`).
+
 - `cargo check --workspace --all-targets`
 - `cargo clippy --workspace --all-targets -- -D warnings`
-- `cargo test -p slicer-gcode --test quality_precision_arc_resolution_tdd 2>&1 | tail -5`
+- `cargo xtask check-literals`
+- `cargo xtask check-fmt`
+- `cargo xtask check-test-quality`
+- `cargo xtask gen-config-docs --check`
+- `cargo xtask build-guests --check` (exit `0`; rebuild with `cargo xtask build-guests` after perimeter manifest/guest edits)
+- `cargo test -p slicer-gcode --test arc_fitting_tdd --test gcode_emit_per_role_tolerance_tdd --test gcode_emit_tdd 2>&1 | tee target/test-output.log`
+- `cargo test -p classic-perimeters --test arc_fitting_tightening_tdd 2>&1 | tee target/test-output.log`
+- `cargo test -p arachne-perimeters --test arc_fitting_tightening_tdd 2>&1 | tee target/test-output.log`
+- `cargo test -p slicer-config --test resolved_config_view_tdd 2>&1 | tee target/test-output.log`
+- `cargo test -p slicer-runtime --test e2e -- slice_end_to_end_tdd 2>&1 | tee target/test-output.log`
 
-## Authoritative Docs
+### Rule 8 live differential closure plan (at `/swarm` closure)
 
-- `docs/00_project_overview.md` - delegated SUMMARY (modular pipeline + community extensibility constraints on emitter changes)
-- `docs/specs/orca-feature-gap/issues/04-asset-tier-assignment.md` - direct range read of P51 rows only (tier B × 2, owner `crates/slicer-gcode`)
-- `docs/specs/orca-feature-gap/issues/05-asset-packet-list.md` - direct range read of P51 section only (2-key membership)
+Compare `pnp_cli slice` against installed `C:\Program Files\OrcaSlicer\orca-slicer.exe` using `target/orca-vendor` presets (`prepare_orca_vendor.ps1 -RepoRoot <abs path>`). Synthetic model: 20 mm-diameter smooth cylinder (high tessellation).
 
-## Doc Impact Statement (Required)
+| Case | CLI overrides | Expected comparison |
+| --- | --- | --- |
+| Default off | `--enable_arc_fitting=0` | Zero `G2`/`G3` lines |
+| Arcs on (`M83` and `M82`) | `--enable_arc_fitting=1 --resolution=0.012` (`--use_relative_e_distances=1` and `=0`) | `G2`/`G3` lines emitted; total E matches linear run within `1e-2` mm; line count reduced |
+| Tightened `resolution` | `--enable_arc_fitting=1 --resolution=0.05` vs `=0.002` | Tighter chord error at `0.002` (floor `0.001`); fewer moves / looser arcs at `0.05` |
+| Spiral suppression | `--enable_arc_fitting=1 --spiral_mode=1` | Zero `G2`/`G3` lines |
 
-- `docs/15_config_keys_reference.md` section "Host keys" - `rg -q 'enable_arc_fitting' docs/15_config_keys_reference.md`
-- `docs/config/host-keys.toml` section "[resolved_config]" - `rg -q 'enable_arc_fitting' docs/config/host-keys.toml`
-- `docs/DEVIATION_LOG.md` section "DEV-176" - `rg -q 'DEV-176' docs/DEVIATION_LOG.md`
+Paste command, binary version, and per-case table into the closure record. If installed binary and `OrcaSlicerDocumented` disagree, record both and file a ticket (Rule 8).
 
-<!-- snippet: orca-delegation -->
-## OrcaSlicer Reference Obligations
+## Docs impact
 
-All OrcaSlicer reads MUST be delegated to a sub-agent. Never load `OrcaSlicerDocumented/` into the implementer's own context. Dispatch contract: return `LOCATIONS` (file:line + 1-line context, ≤ 20 entries) or `SUMMARY` (≤ 200 words, no code unless asked). Code snippets in returns are capped at 30 lines.
+- `docs/config/host-keys.toml` `[host_runtime]`: add `enable_arc_fitting` pointing to `HOST_RUNTIME_KEYS`.
+- `docs/15_config_keys_reference.md`: regenerate with `cargo xtask gen-config-docs`.
+- `docs/specs/orca-feature-gap/issues/04-asset-tier-assignment.md` and `05-asset-packet-list.md`: annotate `resolution` dissolved (already live) and `enable_arc_fitting` owner spanning `crates/slicer-gcode` + both perimeter modules.
 
-Files to inspect for this packet:
+## Open questions
 
-- `OrcaSlicerDocumented/src/libslic3r/PrintConfig.cpp` — `PrintConfigDef::init_fff_params`: both declarations (`enable_arc_fitting` `coBool` default `0`; `resolution` `coFloat` default `0.01` min `0`; already grounded at authoring)
-- `OrcaSlicerDocumented/src/libslic3r/GCodeWriter.cpp` — `GCodeWriter::apply_print_config` + `_spiral_travel_to_z`: `m_resolution` storage and the resolution-derived segment density when fitting is off
-- `OrcaSlicerDocumented/src/libslic3r/GCode.cpp` — extrusion-path emission + `GCode::apply_print_config`: `G1`-vs-arc selection and the scaled `resolution` store
-- `OrcaSlicerDocumented/src/libslic3r/PerimeterGenerator.cpp` — `process_classic` / `process_arachne`: simplification tolerance reduced to `0.2 * resolution` when arc fitting is enabled (the AC-5 interaction)
-
-<!-- snippet: context-discipline -->
-## Context Discipline Note
-
-This packet was generated against the context_discipline preamble shared by `spec-packet-generator`, `swarm`, and `spec-review`. Downstream agents implementing or reviewing this packet must:
-
-- treat `design.md`'s code change surface as the authoritative files-in-scope list
-- honor `design.md`'s out-of-bounds list — those files must not be loaded directly
-- delegate every cargo run and authoritative-doc fact-check
-- obey the shared absolute context bands: 120k reading budget with hand-off at 150k (standard); the extended band (240k reading / 300k hard stop) only via swarm's escalation protocol
-
-Aggregate context cost above is the sum of per-step costs in `implementation-plan.md`. If any single step is rated L, the packet must be split before activation (an extended-band run may carry a single L step only when `design.md` justifies why it cannot be split).
+None blocking. Follow-up ticket drafts (support/wipe-tower/spiral-travel arc fan-out; estimator `G2`/`G3` `Raw` parsing if absent) are carried in the ticket 216 Answer.

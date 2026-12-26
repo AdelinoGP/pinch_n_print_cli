@@ -1,86 +1,169 @@
 ---
-status: draft
 packet: orca-feature-gaps_25_spiral-vase-modes
+status: draft
 legacy_id: 279-spiral-vase-modes (P44)
-task_ids: []
-backlog_source: docs/specs/orca-feature-gap/issues/52-author-packet-p44-others-g-code-output-emitter.md (wayfinder map: Close the OrcaSlicer FFF feature gap)
-context_cost_estimate: M
+backlog_source: docs/specs/orca-feature-gap/issues/52-author-packet-p44-others-g-code-output-emitter.md
+reauthored_by: docs/specs/orca-feature-gap/issues/216-reauthor-gcode-output-and-postprocessing.md
 ---
 
-# Packet Contract: orca-feature-gaps_25_spiral-vase-modes
+# Spiral vase mode (`spiral_mode`), legacy alias, SpiralVase post-stage, and time-lapse gate
 
 ## Goal
 
-Make `spiral_mode` and its four SpiralVase keys (`spiral_starting_flow_ratio`, `spiral_finishing_flow_ratio`, `spiral_mode_smooth`, `spiral_mode_max_xy_smoothing`) drive live spiral-vase decisions through the host emitter and orchestration validation, unifying the existing live `spiral_vase` perimeter dispatch under Orca's spelling; nothing returns to the queue.
+Adopt canonical `spiral_mode` as the sole spiral-vase setting (routing legacy `spiral_vase` through `CONFIG_KEY_ALIASES`), implement the `SpiralVase` continuous-Z / XY-smoothing / flow-ramp post-stage in `crates/slicer-gcode`, enforce canonical `Print::validate` preconditions and arc-fitting suppression, and close the missing `!spiral` clause in `machine-gcode-emit`'s time-lapse gate.
 
-## Scope Boundaries
+## Why
 
-This packet adds a SpiralVase post-processing stage to `DefaultGCodeEmitter` (continuous-Z ramp, optional XY smoothing under its cap, first/last-layer flow ramps, tiny-move removal), adopts canonical `spiral_mode` as the mode spelling with legacy `spiral_vase` as a fallback alias (no second mechanism), adds orchestration validation (single-copy unless ByObject, material compatibility, relative-extrusion requirement), and extends the machine-gcode-emit time-lapse gate with the missing `!spiral` clause. It adds no WIT/IR field beyond config, no claim, and no module; CONFIG_BLOCK padding, post-processing scripts, and the prime-tower body are excluded.
+Re-authored from the legacy 5-file draft under [216](../../specs/orca-feature-gap/issues/216-reauthor-gcode-output-and-postprocessing.md) and [158](../../specs/orca-feature-gap/issues/158-asset-packet-drift-triage.md) row 25, applying Authoring Rules 1–6, 8, and 9 plus systemic drift fixes:
 
-## Prerequisites and Blockers
+- **Alias through `CONFIG_KEY_ALIASES` (not dual-read fallback).** `CONFIG_KEY_ALIASES` (`crates/slicer-ir/src/config_schema.rs`) is the repo's canonical alias table, paired with `reject_alias_conflicts` (`crates/slicer-scheduler/src/config_resolution.rs`), which rejects supplying both spellings in one source so resolution never depends on hash order. Adding `("spiral_vase", "spiral_mode")` unifies the spelling cleanly with zero duplicate-mechanism drift.
+- **Claim forcing through selector values.** `crates/slicer-wasm-host/src/execution_plan_live.rs` already reads the spiral flag from `ingestion.scoped.global()` and passes it to `dedup_same_claim_modules_with_typed_wall_generator` (`crates/slicer-scheduler/src/execution_plan.rs`) to force `com.core.classic-perimeters` over `com.core.arachne-perimeters`. Marking `spiral_mode` as `selector: true` in `HOST_RUNTIME_KEYS` (`crates/slicer-ir/src/resolved_config.rs`) follows the `wall_generator` precedent with zero new typed `ResolvedConfig` fields (S8).
+- **Padding/registry disjointness (S4).** `ORCA_CONFIG_PADDING` (`crates/slicer-gcode/src/serialize.rs`) currently contains `("spiral_mode", "0")`, and `ORCA_CONFIG_ALIAS_KEYS` contains `("spiral_mode", "spiral_vase")`. Both must be updated/deleted in the same step that registers `spiral_mode` so the canary in `crates/slicer-runtime/tests/e2e/slice_end_to_end_tdd.rs` stays green.
+- **Canonical slicing-side checks verified directly in `OrcaSlicerDocumented`.** The legacy draft left slicing-side changes as an unverified `[FWD]` question. Direct inspection of `OrcaSlicerDocumented` confirms five concrete slicing-side behaviours: (1) classic-forcing (`PerimeterGenerator.hpp`, already live), (2) `alternate_extra_wall` suppression (`classic-perimeters/src/lib.rs`, already live), (3) `G2`/`G3` arc-fitting suppression in `GCode::_extrude` (`GCode.cpp`) and `Layer::simplify_support_*` (`Layer.cpp`), (4) `Print::validate` (`Print.cpp`) copy-count, mixed-filament, and region-compatibility rejections, and (5) `PrintObject.cpp` (`interface_shells` suppression and `bottom_shell_layers` capping) plus `Fill/Fill.cpp` (`top_shell_layers` / ironing rules).
 
-- Depends on: wayfinder decisions 06, 101, and 107 named by ticket 52 (all resolved at authoring time; re-derive before activation).
-- Unblocks: ticket 52's packet-authoring closure; provides the spiral seam the map's time-lapse fog patch waits on.
-- Activation blockers: none; status remains `draft` until explicitly activated.
+## Scope
 
-## Acceptance Criteria
+- **In:**
+  - `CONFIG_KEY_ALIASES` entry `("spiral_vase", "spiral_mode")` (`crates/slicer-ir/src/config_schema.rs`), updating `ORCA_CONFIG_ALIAS_KEYS` and **deleting** `("spiral_mode", "0")` from `ORCA_CONFIG_PADDING` (`crates/slicer-gcode/src/serialize.rs`).
+  - `HOST_RUNTIME_KEYS` entries (`crates/slicer-ir/src/resolved_config.rs`, no new typed fields):
+    - `spiral_mode` (`bool`, default `false`, `selector: true`, `denied_scopes: WHOLE_PRINT_ONLY_SCOPES`)
+    - `spiral_mode_smooth` (`bool`, default `false`)
+    - `spiral_mode_max_xy_smoothing` (`float_or_percent`, default `200%`, `min = 0`, `max = 1000`, `max_literal = 10`, `ratio_over = "nozzle_diameter"`)
+    - `spiral_starting_flow_ratio` (`float`, default `0.0`, `min = 0.0`, `max = 1.0`)
+    - `spiral_finishing_flow_ratio` (`float`, default `0.0`, `min = 0.0`, `max = 1.0`)
+  - Unified classic-perimeter forcing (`crates/slicer-wasm-host/src/execution_plan_live.rs`, `crates/slicer-scheduler/src/execution_plan.rs`) reading canonical `spiral_mode` (via `CONFIG_KEY_ALIASES` / `selector_values`).
+  - Orchestration validation matching `Print::validate` (`Print.cpp`): reject `total_copies_count > 1 && print_sequence != ByObject`, reject incompatible multi-material regions when `spiral_mode = true`, and reject absolute extrusion (`use_relative_e_distances = false`) before SpiralVase transition ramps run.
+  - Pure `SpiralVase` post-stage (`crates/slicer-gcode/src/spiral_vase.rs`, hooked into `DefaultGCodeEmitter::emit_gcode` in `crates/slicer-gcode/src/emit.rs` after layer lowering and before `PostPass::GCodePostProcess`, matching canonical `GCode::process_layers` order `generator & spiral_mode & pressure_equalizer & cooling & fan_mover & output`): continuous Z-ramp, XY smoothing under cap with E rescaling, first/last-layer flow ramps, tiny-move removal (`max(EPSILON, 2 * resolution)`).
+  - Arc-fitting suppression when `spiral_mode = true` (coordinate with packet 30; canonical `GCode::_extrude` disables `G2`/`G3` in spiral mode).
+  - Time-lapse gate in `modules/core-modules/machine-gcode-emit/src/lib.rs`: add the missing `!spiral_mode` clause matching canonical `need_insert_timelapse_gcode_for_traditional` (`(is_i3_printer && !m_spiral_vase) || is_multi_extruder`). Declare `spiral_mode` in `machine-gcode-emit.toml` with **no `default`** (S9).
+  - Update perimeter manifests (`modules/core-modules/classic-perimeters/classic-perimeters.toml`, `modules/core-modules/arachne-perimeters/arachne-perimeters.toml`) and their `spiral_vase` reads to consume canonical `spiral_mode` (resolved through `CONFIG_KEY_ALIASES`).
+- **Out (with Rule 9 carriers):**
+  - `filament_is_mixed` rejection in `Print::validate` (`Print.cpp`): PnP has no `filament_is_mixed` virtual-filament model; follow-up ticket drafted in ticket 216.
+  - `PrintObject.cpp` `interface_shells` suppression, `bottom_shell_layers` capping (`std::min(bottom_shell_layers, m_layers.size())`), and `Fill/Fill.cpp` `spiral_mode` top-ironing/surface-type rules: `interface_shells` itself is still an unlanded draft (packet 47 / [158](../../specs/orca-feature-gap/issues/158-asset-packet-drift-triage.md)), and `PrintObject` solid-shell capping belongs with the shell-classification prepass (ticket 217) / follow-up drafted in ticket 216.
 
-- **AC-1. Given** the scheduler's perimeter-claim dispatch, **when** `spiral_mode = true`, **then** the classic perimeter generator is forced for the `perimeter-generator` claim regardless of `wall_generator` (Arachne incompatible); **when** `spiral_mode` is absent but legacy `spiral_vase = true`, the same forcing applies; **when** both are absent, dispatch follows `wall_generator`. | `cargo test -p slicer-scheduler --test scheduler_integration spiral_vase_modes_tdd 2>&1 | tee target/test-output.log | grep -E '^test result'`
-- **AC-2. Given** spiral mode enabled, **when** the print has more than one copy and print sequence is not ByObject, **then** orchestration validation rejects the slice with a fatal spiral-copies error naming the copy count. | `cargo test -p slicer-scheduler --test scheduler_integration spiral_vase_modes_tdd 2>&1 | tee target/test-output.log | grep -E '^test result'`
-- **AC-3. Given** spiral mode enabled, **when** the regions carry incompatible multiple materials, **then** orchestration validation rejects the slice with a fatal spiral-material error. | `cargo test -p slicer-scheduler --test scheduler_integration spiral_vase_modes_tdd 2>&1 | tee target/test-output.log | grep -E '^test result'`
-- **AC-4. Given** two consecutive spiral-enabled layers, **when** the emitter runs its SpiralVase stage, **then** the later layer's initial Z equals the earlier layer's Z and Z ramps continuously across the loop by cumulative extruding length (no layer-change Z step inside the spiral). | `cargo test -p slicer-gcode --test spiral_vase_modes_tdd z_ramp_continuous 2>&1 | tee target/test-output.log | grep -E '^test result'`
-- **AC-5. Given** spiral smoothing enabled vs disabled, **when** `spiral_mode_smooth = true` with `spiral_mode_max_xy_smoothing = <cap>`, **then** XY positions interpolate toward the nearest point on the previous layer only while within the cap and extrusion rescales for the changed segment length; **when** `spiral_mode_smooth = false`, XY is byte-identical to the unsmoothed path. | `cargo test -p slicer-gcode --test spiral_vase_modes_tdd xy_smoothing_gated_by_flag_and_cap 2>&1 | tee target/test-output.log | grep -E '^test result'`
-- **AC-6. Given** relative extrusion and non-zero ratios, **when** `spiral_starting_flow_ratio = <r1>` and `spiral_finishing_flow_ratio = <r2>`, **then** the first enabled layer ramps flow from `r1` to 100% and the final layer ramps from 100% to `r2` in appended transition moves; **when** a ratio is `0` (canonical default), that end emits no transition moves. | `cargo test -p slicer-gcode --test spiral_vase_modes_tdd flow_ramps_first_last_layers 2>&1 | tee target/test-output.log | grep -E '^test result'`
-- **AC-7. Given** a print with time-lapse injection configured, **when** spiral mode is enabled, **then** `machine-gcode-emit` emits no TimeLapse injection (the `!spiral` clause); **when** spiral mode is off on a non-suppressing structure, the TimeLapse injection remains. | `cargo test -p machine-gcode-emit --test spiral_timelapse_gate_tdd 2>&1 | tee target/test-output.log | grep -E '^test result'`
+## Depends on
 
-## Negative Test Cases
+None blocking. Coordinates with packet `orca-feature-gaps_30_quality-precision-emitter` (both honor `spiral_mode` suppressing `G2`/`G3`) and `orca-feature-gaps_58_by-object-emission` (`print_sequence == ByObject` exemption for multiple copies).
 
-- **AC-N1. Given** the owner schemas loaded, **when** `spiral_mode = "yes"` (word-form) or `spiral_mode_max_xy_smoothing` carries a non-numeric string, **then** resolution rejects each with a type error; canonical bool spelling is the only accepted bool form. | `cargo test -p slicer-scheduler --test scheduler_integration spiral_vase_modes_tdd 2>&1 | tee target/test-output.log | grep -E '^test result'`
-- **AC-N2. Given** spiral mode enabled with absolute extrusion, **when** the slice reaches validation, **then** it fails with a fatal spiral-requires-relative-extrusion error before any SpiralVase processing. | `cargo test -p slicer-runtime --test integration spiral_vase_modes_tdd 2>&1 | tee target/test-output.log | grep -E '^test result'`
-- **AC-N3. Given** map Authoring rule 2, **then** this packet's diff does not change `ORCA_CONFIG_PADDING` or `crates/slicer-gcode/src/serialize.rs`. | `git diff --stat -- crates/slicer-gcode/src/serialize.rs | grep -q . && echo FAIL || echo PASS`
+## Design notes
+
+<!-- snippet: parity-evidence -->
+Parity evidence, per key: cite the canonical consumer (file + function) and describe its behaviour. Pin behaviour with invariant or property tests, or with ported `OrcaSlicerDocumented/tests/fff_print/` assertions (porting header per `docs/ORCASLICER_ATTRIBUTION.md`), never golden G-code. A plumbing key needs the canonical default plus a test that the value reaches its consumer. Behaviour that cannot be verified goes to the human first; only with their sign-off file a `docs/DEVIATION_LOG.md` row.
+
+<!-- snippet: wasm-staleness -->
+- Feeds guest WASM (`machine-gcode-emit`, `classic-perimeters`, `arachne-perimeters`): run `cargo xtask build-guests --check` after manifest/guest edits and judge by exit code (0 fresh, 1 stale, 3 infrastructure error) before interpreting any guest test failure (AGENTS.md §Guest WASM Staleness).
+
+### Key disposition table (Authoring Rules 1–6)
+
+Zero declaration-only keys. Every key drives a behaviour-changing decision point at a non-default value.
+
+| Key | Owner / carrier | Canonical type / default / bounds | Canonical consumer (`OrcaSlicerDocumented`) | Padding twin to delete |
+| --- | --- | --- | --- | --- |
+| `spiral_mode` | `HOST_RUNTIME_KEYS` (`selector: true`); alias `spiral_vase` in `CONFIG_KEY_ALIASES` | `coBool`, `false` | `PrintConfigDef::init_fff_params` (`PrintConfig.cpp`); `Print::validate` (`Print.cpp`); `GCode::process_layers` / `GCode::_extrude` (`GCode.cpp`) | **delete** `("spiral_mode", "0")` in `crates/slicer-gcode/src/serialize.rs`; remove `("spiral_mode", "spiral_vase")` from `ORCA_CONFIG_ALIAS_KEYS` |
+| `spiral_mode_smooth` | `HOST_RUNTIME_KEYS` → `crates/slicer-gcode/src/spiral_vase.rs` | `coBool`, `false` | `PrintConfigDef::init_fff_params` (`PrintConfig.cpp`); `SpiralVase::SpiralVase` (`SpiralVase.hpp`); `SpiralVase::process_layer` (`SpiralVase.cpp`) | none |
+| `spiral_mode_max_xy_smoothing` | `HOST_RUNTIME_KEYS` → `crates/slicer-gcode/src/spiral_vase.rs` | `coFloatOrPercent`, `200%`, `min = 0`, `max = 1000`, `max_literal = 10`, `ratio_over = "nozzle_diameter"` | `PrintConfigDef::init_fff_params` (`PrintConfig.cpp`); `GCode::process_layers` (`GCode.cpp`); `SpiralVase::process_layer` (`SpiralVase.cpp`) | none |
+| `spiral_starting_flow_ratio` | `HOST_RUNTIME_KEYS` → `crates/slicer-gcode/src/spiral_vase.rs` | `coFloat`, `0.0`, `min = 0.0`, `max = 1.0` | `PrintConfigDef::init_fff_params` (`PrintConfig.cpp`); `SpiralVase::process_layer` (`SpiralVase.cpp`) | none |
+| `spiral_finishing_flow_ratio` | `HOST_RUNTIME_KEYS` → `crates/slicer-gcode/src/spiral_vase.rs` | `coFloat`, `0.0`, `min = 0.0`, `max = 1.0` | `PrintConfigDef::init_fff_params` (`PrintConfig.cpp`); `SpiralVase::process_layer` (`SpiralVase.cpp`) | none |
+
+### Canonical `SpiralVase::process_layer` math (`SpiralVase.cpp`)
+
+Verify arithmetic directly against `SpiralVase::process_layer` (`SpiralVase.cpp`), carrying the OrcaSlicer attribution header (`docs/ORCASLICER_ATTRIBUTION.md`) on the new `crates/slicer-gcode/src/spiral_vase.rs`:
+
+1. **Disabled pass-through:** when `!enabled`, update previous-layer position tracking only and return the layer unchanged (byte-identical default output).
+2. **Layer metrics:** sum `total_layer_length` over XY extruding moves; accumulate `layer_height` from Z-only moves; record initial `z`, then subtract `layer_height` (`z -= layer_height`) so the layer starts at the previous layer's Z.
+3. **Tiny-move filter:** `min_segment_length = max(EPSILON, 2.0 * resolution)`. Drop retractions at layer change and extruding moves shorter than `min_segment_length`.
+4. **Cumulative progress factor:** for each extruding XY move with `dist_XY > 0`, `len += dist_XY` and `factor = len / total_layer_length`.
+5. **Flow ramps (relative E only):**
+   - Transition-in (first enabled spiral layer): `starting_e_factor = starting_flowrate + factor * (1.0 - starting_flowrate)`; scale move E by `starting_e_factor`.
+   - Transition-out (last spiral layer): clone the pre-Z-ramp move into an appended flat-Z transition layer with `finishing_e_factor = finishing_flowrate + (1.0 - factor) * (1.0 - finishing_flowrate)`; scale cloned move E by `finishing_e_factor`.
+   - Note canonical edge semantics: at default `0.0`, `starting_e_factor` ramps from `0% → 100%` and `finishing_e_factor` ramps from `100% → 0%` (do **not** invent "`0` disables the ramp" — match canonical `SpiralVase.cpp` directly!). Verify against installed `orca-slicer.exe` in the Rule 8 differential.
+6. **Z-ramp:** set `move.z = z + factor * layer_height`.
+7. **XY smoothing (`spiral_mode_smooth == true`):** find `nearestp` and `dist` to the previous layer's polyline via `nearest_point_on_lines`. If `found && dist < max_xy_dist_for_smoothing`:
+   - `target = nearestp * (1.0 - factor) + p * factor`
+   - `modified_dist_XY = distance(last_point, target)`
+   - Drop if `modified_dist_XY < min_segment_length`; otherwise replace `(x, y)` with `target` and rescale `E = e * modified_dist_XY / dist_XY`.
+   - Otherwise keep `p` and update `last_point = p`.
+
+### Validation and dispatch order
+
+- **`CONFIG_KEY_ALIASES`:** `("spiral_vase", "spiral_mode")`. Supplying **both** in one config source is rejected deterministically by `reject_alias_conflicts` (`crates/slicer-scheduler/src/config_resolution.rs`).
+- **Perimeter forcing:** `execution_plan_live.rs` reads resolved `spiral_mode` (via `selector_values` / `ingestion.scoped.global()`) and calls `dedup_same_claim_modules_with_typed_wall_generator` (`crates/slicer-scheduler/src/execution_plan.rs`).
+- **`Print::validate` checks:**
+  - `total_copies_count > 1 && print_sequence != ByObject` → fatal error naming `spiral_mode`.
+  - Incompatible multi-material regions → fatal error naming `spiral_mode`.
+  - `use_relative_e_distances == false` → fatal error before SpiralVase transition ramps run (note: canonical `SpiralVase::process_layer` disables tapering on absolute E; rejecting upfront is a deliberate recorded divergence — verify UX preference vs canonical silent disable during implementation).
+- **Pipeline position:** `DefaultGCodeEmitter::emit_gcode` (`crates/slicer-gcode/src/emit.rs`) runs `spiral_vase` right after layer lowering, **before** `PostPass::GCodePostProcess` (so `pressure-equalizer` and `machine-gcode-emit` see the spiraled stream — matching canonical `generator & spiral_mode & pressure_equalizer & cooling & fan_mover & output`).
+
+### Recorded divergences
+
+- **Absolute E rejected upfront** rather than silently disabling flow tapering (recorded for safety; canonical `SpiralVase.cpp` checks `use_relative_e_distances`).
+- **No `filament_is_mixed` check** and **deferred `PrintObject` shell-layer capping / `Fill.cpp` top-ironing rule** (follow-up ticket drafts in ticket 216).
+
+## OrcaSlicer references
+
+Read from `D:\slicerProject\pinch_n_print_cli\OrcaSlicerDocumented` (cite by file + function only):
+
+- `src/libslic3r/PrintConfig.cpp` `PrintConfigDef::init_fff_params`: declarations, defaults, and bounds for `spiral_mode`, `spiral_mode_smooth`, `spiral_mode_max_xy_smoothing`, `spiral_starting_flow_ratio`, `spiral_finishing_flow_ratio`.
+- `src/libslic3r/GCode/SpiralVase.cpp` `SpiralVase::process_layer`, `SpiralVaseHelpers::nearest_point_on_line`, `SpiralVaseHelpers::nearest_point_on_lines`: exact Z-ramp, tiny-move filter, flow-ramp, and XY-smoothing formulas.
+- `src/libslic3r/GCode/SpiralVase.hpp` `SpiralVase::SpiralVase`: constructor initialization of `m_smooth_spiral`.
+- `src/libslic3r/GCode.cpp` `GCode::process_layers` (pipeline filter order and `get_abs_value("spiral_mode_max_xy_smoothing", nozzle_diameter)`), `GCode::_extrude` (`m_config.spiral_mode` disables `G2`/`G3` arc fitting).
+- `src/libslic3r/Print.cpp` `Print::validate`: copy-count, `filament_is_mixed`, and `Layer::is_perimeter_compatible` checks.
+- `src/libslic3r/PrintObject.cpp` / `src/libslic3r/Fill/Fill.cpp` / `src/libslic3r/Layer.cpp`: slicing-side `spiral_mode` consumers (`interface_shells` suppression, `bottom_shell_layers` cap, support arc suppression).
+
+## Acceptance criteria
+
+Every test follows `docs/22_test_quality.md`: hand-derived expected values from `SpiralVase.cpp` (oracle function cited in test comments), nonempty populations, negative controls, no silent skips.
+
+- **AC-1** Alias and selector dispatch: `spiral_mode = true` forces `com.core.classic-perimeters` regardless of `wall_generator = "arachne"`. Legacy `spiral_vase = true` alone resolves through `CONFIG_KEY_ALIASES` to the same result. Default (both absent) preserves `wall_generator`. Supplying **both** `spiral_mode` and `spiral_vase` in one source is rejected by `reject_alias_conflicts`. `cargo test -p slicer-scheduler --test scheduler_contract -- spiral_vase_arachne_dispatch` and `cargo test -p slicer-config --test resolved_config_view_tdd -- spiral_mode_alias`
+- **AC-2** Orchestration validation: with `spiral_mode = true`, (a) >1 object copy with `print_sequence = "by layer"` fails with a fatal error naming `spiral_mode` (while `print_sequence = "by object"` passes); (b) incompatible multi-material regions fail with a fatal error naming `spiral_mode`. `cargo test -p slicer-scheduler --test scheduler_integration -- spiral_vase_modes`
+- **AC-3** Continuous Z-ramp: on a 3-layer loop fixture with `spiral_mode = true` and `layer_height = 0.2`, layer 1's initial Z equals layer 0's end Z, and each segment's Z equals `z_prev + (cumulative_len / total_layer_length) * 0.2` within `1e-4` mm (hand-derived from `SpiralVase::process_layer`). `cargo test -p slicer-gcode --test spiral_vase_modes_tdd -- z_ramp_continuous`
+- **AC-4** XY smoothing flag and cap: with `spiral_mode_smooth = true` and `spiral_mode_max_xy_smoothing = "200%"` (0.8 mm at 0.4 mm nozzle), shifted upper-layer vertices within 0.8 mm interpolate to `nearestp * (1 - factor) + p * factor` with `E` rescaled by `modified_dist_XY / dist_XY`; vertices farther than the cap remain unshifted. With `spiral_mode_smooth = false`, XY is byte-identical to unsmoothed output. `cargo test -p slicer-gcode --test spiral_vase_modes_tdd -- xy_smoothing_gated_by_flag_and_cap`
+- **AC-5** First/last-layer flow ramps: with `use_relative_e_distances = true`, `spiral_starting_flow_ratio = 0.5`, and `spiral_finishing_flow_ratio = 0.25`, the first spiral layer scales E monotonically from `0.5` to `1.0`, and the appended flat-Z transition layer scales E from `1.0` to `0.25`. At default `0.0`, canonical ramps `0.0 → 1.0` and `1.0 → 0.0` (matching `SpiralVase::process_layer`, verified in Rule 8 differential). `cargo test -p slicer-gcode --test spiral_vase_modes_tdd -- flow_ramps_first_last_layers`
+- **AC-6** Tiny-move filter: segments shorter than `max(EPSILON, 2.0 * resolution)` are removed in spiral mode while longer segments survive. `cargo test -p slicer-gcode --test spiral_vase_modes_tdd -- tiny_move_filter`
+- **AC-7** Time-lapse gate: with `printer_structure = "i3"`, `time_lapse_gcode = "M240"`, and single extruder, `spiral_mode = true` suppresses `M240` injection; `spiral_mode = false` emits `M240`. Multi-extruder still emits `M240` even when `spiral_mode = true` (matching `(is_i3_printer && !m_spiral_vase) || is_multi_extruder`). `cargo test -p machine-gcode-emit --test spiral_timelapse_gate_tdd`
+- **AC-8** Padding/registry disjointness: `("spiral_mode", "0")` is deleted from `ORCA_CONFIG_PADDING` and `("spiral_mode", "spiral_vase")` is removed from `ORCA_CONFIG_ALIAS_KEYS`; the e2e canary passes. `cargo test -p slicer-runtime --test e2e -- slice_end_to_end_tdd`
+- **AC-N1** Strict type and range validation: `spiral_mode = "yes"`, `spiral_starting_flow_ratio = 1.5`, `spiral_finishing_flow_ratio = -0.1`, and `spiral_mode_max_xy_smoothing = "abc"` are each rejected via `assemble_registry` → `resolve_scope_stack` → `validate_extension`. `cargo test -p slicer-config --test resolved_config_view_tdd -- spiral_mode_rejects_invalid_values`
+- **AC-N2** Absolute extrusion guard: `spiral_mode = true` with `use_relative_e_distances = false` fails validation before SpiralVase transition ramps execute. `cargo test -p slicer-runtime --test integration -- spiral_vase_modes`
 
 ## Verification
 
+Run each `cargo test` with `mkdir -p target && <cmd> 2>&1 | tee target/test-output.log` and confirm non-zero pass count via `rg 'test result: ok\. [1-9]' target/test-output.log` (never `| grep -E '^test result'` or `| tail -5`).
+
 - `cargo check --workspace --all-targets`
 - `cargo clippy --workspace --all-targets -- -D warnings`
-- `cargo test -p slicer-gcode --test spiral_vase_modes_tdd 2>&1 | tee target/test-output.log | grep -E '^test result'`
+- `cargo xtask check-literals`
+- `cargo xtask check-fmt`
+- `cargo xtask check-test-quality`
+- `cargo xtask gen-config-docs --check`
+- `cargo xtask build-guests --check` (exit `0`; rebuild with `cargo xtask build-guests` after manifest/guest edits)
+- `cargo test -p slicer-gcode --test spiral_vase_modes_tdd 2>&1 | tee target/test-output.log`
+- `cargo test -p slicer-scheduler --test scheduler_contract -- spiral_vase_arachne_dispatch 2>&1 | tee target/test-output.log`
+- `cargo test -p slicer-config --test resolved_config_view_tdd 2>&1 | tee target/test-output.log`
+- `cargo test -p machine-gcode-emit --test spiral_timelapse_gate_tdd 2>&1 | tee target/test-output.log`
+- `cargo test -p slicer-runtime --test integration -- spiral_vase_modes 2>&1 | tee target/test-output.log`
+- `cargo test -p slicer-runtime --test e2e -- slice_end_to_end_tdd 2>&1 | tee target/test-output.log`
 
-## Authoritative Docs
+### Rule 8 live differential closure plan (at `/swarm` closure)
 
-- `docs/01_system_architecture.md` - targeted `PostPass::GCodeEmit` and print-orchestration validation sections.
-- `docs/03_wit_and_manifest.md` - delegated targeted summary for `[config.schema]` host-key behavior.
-- `docs/08_coordinate_system.md` - targeted mm/internal-unit checklist for XY smoothing and Z-ramp math.
-- `docs/21_data_defaults_and_fixtures.md` - targeted struct-literal rule (ResolvedConfig gains fields).
-- `docs/specs/orca-feature-gap/map.md` Notes, Authoring rules 1–6, time-lapse fog patch, and canonical value-spelling note - targeted reads.
+Compare `pnp_cli slice` against installed `C:\Program Files\OrcaSlicer\orca-slicer.exe` using `target/orca-vendor` presets (`prepare_orca_vendor.ps1 -RepoRoot <abs path>`). Synthetic model: 20 mm tapered cylinder (to trigger XY smoothing across layers) + two-object plate for validation rejection.
 
-## Doc Impact Statement (Required)
+| Case | CLI overrides | Expected comparison |
+| --- | --- | --- |
+| Default Z-ramp | `--spiral_mode=1` | Continuous Z ramp across loop; no layer-change Z jump; zero `G2`/`G3` |
+| Starting/finishing flow ramps | `--spiral_mode=1 --spiral_starting_flow_ratio=0.5 --spiral_finishing_flow_ratio=0.25` | First loop E ramps `0.5→1.0`; appended flat-Z loop E ramps `1.0→0.25` |
+| Default `0` flow ratio semantics | `--spiral_mode=1 --spiral_starting_flow_ratio=0 --spiral_finishing_flow_ratio=0` | Confirm `0→1` and `1→0` vs disabled end in installed binary |
+| XY smoothing on/off & cap | `--spiral_mode=1 --spiral_mode_smooth=1 --spiral_mode_max_xy_smoothing=200%` vs `=50%` vs `smooth=0` | Interpolated XY shifts bounded by cap; E rescaled for segment length |
+| Multi-object by-layer vs by-object | Two cylinders, `--spiral_mode=1 --print_sequence="by layer"` vs `"by object"` | By-layer rejected; by-object succeeds |
+| Time-lapse suppression | `--spiral_mode=1 --printer_structure=i3 --time_lapse_gcode=M240` | `M240` suppressed under spiral, emitted when spiral off |
 
-- `docs/config/host-keys.toml` `[resolved_config]` - add `spiral_mode`, `spiral_starting_flow_ratio`, `spiral_finishing_flow_ratio`, `spiral_mode_smooth`, `spiral_mode_max_xy_smoothing`; verify with `rg -q 'spiral_mode' docs/config/host-keys.toml && rg -q 'spiral_starting_flow_ratio' docs/config/host-keys.toml && rg -q 'spiral_finishing_flow_ratio' docs/config/host-keys.toml && rg -q 'spiral_mode_smooth' docs/config/host-keys.toml && rg -q 'spiral_mode_max_xy_smoothing' docs/config/host-keys.toml`.
-- `docs/15_config_keys_reference.md` - regenerate, never hand-edit, after declarations land; verify with `cargo xtask gen-config-docs --check`.
-- `docs/specs/orca-feature-gap/issues/04-asset-tier-assignment.md` and `docs/specs/orca-feature-gap/issues/05-asset-packet-list.md` - annotate `spiral_mode` adopted as canonical spelling over live PnP `spiral_vase` (dispatch unified, no count change; P45 membership stays 5 keys); verify with `rg -q 'spiral_mode.*spiral_vase' docs/specs/orca-feature-gap/issues/04-asset-tier-assignment.md && rg -q 'spiral_mode' docs/specs/orca-feature-gap/issues/05-asset-packet-list.md`.
-- Perimeter owner manifests (`arachne-perimeters`, `classic-perimeters`) - declare `spiral_mode` alongside the existing `spiral_vase` row during the alias transition; verify with `rg -q 'spiral_mode' modules/core-modules/arachne-perimeters/*.toml && rg -q 'spiral_mode' modules/core-modules/classic-perimeters/*.toml`.
+Paste command, binary version, and per-case table into the closure record. If installed binary and `OrcaSlicerDocumented` disagree, record both and file a ticket (Rule 8).
 
-<!-- snippet: orca-delegation -->
-## OrcaSlicer Reference Obligations
+## Docs impact
 
-All OrcaSlicer reads MUST be delegated to a sub-agent. Never load `OrcaSlicerDocumented/` into the implementer's own context. Dispatch contract: return `LOCATIONS` (file:line + 1-line context, ≤ 20 entries) or `SUMMARY` (≤ 200 words, no code unless asked). Code snippets in returns are capped at 30 lines.
+- `docs/config/host-keys.toml` `[host_runtime]`: add the five `spiral_*` keys pointing to `HOST_RUNTIME_KEYS`.
+- `docs/15_config_keys_reference.md`: regenerate with `cargo xtask gen-config-docs`.
+- `docs/specs/orca-feature-gap/issues/04-asset-tier-assignment.md` and `05-asset-packet-list.md`: annotate `spiral_mode` adopting canonical spelling with `spiral_vase` routed through `CONFIG_KEY_ALIASES`.
 
-Files to inspect for this packet:
+## Open questions
 
-- `OrcaSlicerDocumented/src/libslic3r/PrintConfig.cpp` — `PrintConfigDef` declarations: bool defaults (`spiral_mode=false`, `spiral_mode_smooth=false`), float defaults (`spiral_starting_flow_ratio=0`, `spiral_finishing_flow_ratio=0`), and `FloatOrPercent` default (`spiral_mode_max_xy_smoothing=200%`).
-- `OrcaSlicerDocumented/src/libslic3r/GCode/SpiralVase.cpp` — `SpiralVase::process_layer` Z-ramp, XY interpolation, flow-transition, and tiny-move-removal behavior deliberately borrowed.
-- `OrcaSlicerDocumented/src/libslic3r/GCode/SpiralVase.hpp` — `SpiralVase::SpiralVase` constructor role of `spiral_mode_smooth` deliberately borrowed.
-- `OrcaSlicerDocumented/src/libslic3r/GCode.cpp` — spiral branch of both `GCode::process_layers` overloads (post-processing-filter placement) deliberately borrowed.
-- `OrcaSlicerDocumented/src/libslic3r/Print.cpp` — `Print::validate` spiral copy-count and material-compatibility rejections deliberately borrowed.
-
-<!-- snippet: context-discipline -->
-## Context Discipline Note
-
-This packet was generated against the context_discipline preamble shared by `spec-packet-generator`, `swarm`, and `spec-review`. Downstream agents implementing or reviewing this packet must:
-
-- treat `design.md`'s code change surface as the authoritative files-in-scope list
-- honor `design.md`'s out-of-bounds list — those files must not be loaded directly
-- delegate every cargo run and authoritative-doc fact-check
-- obey the shared absolute context bands: 120k reading budget with hand-off at 150k (standard); the extended band (240k reading / 300k hard stop) only via swarm's escalation protocol
-
-Aggregate context cost above is the sum of per-step costs in `implementation-plan.md`. If any single step is rated L, the packet must be split before activation (an extended-band run may carry a single L step only when `design.md` justifies why it cannot be split).
+None blocking. Follow-up ticket drafts (`filament_is_mixed` validation, `PrintObject` `bottom_shell_layers` cap / `Fill.cpp` top-ironing spiral rules, retiring legacy `spiral_vase` alias after transition) are carried in the ticket 216 Answer.

@@ -1,183 +1,85 @@
-# Implementation Plan: orca-feature-gaps_36_speed-advanced-emitter
+# Implementation Plan: speed-advanced-emitter / PressureEqualizer (`orca-feature-gaps_36`)
 
-## Execution Rules
+## Before Step 1
 
-- Work one atomic step at a time; map every step to grouped task IDs.
-- Use TDD, then implementation, then the narrowest falsifying validation.
-- Every field below is a context-budget contract and must be filled independently; never write "see Step 1".
+Re-derive against the tree at implementation time:
+- Confirm `world gcode-postprocess-plugin` in `crates/slicer-schema/wit/root.wit` and `package slicer:plugin-pages@1.0.0` in `crates/slicer-schema/wit/deps/plugin-pages/plugin-pages.wit`.
+- Confirm `crates/slicer-runtime/tests/fixtures/plugin/gcode_stamp/src/lib.rs` compiles and passes its plugin-pages contract.
+- Check whether `build_intra_stage_dag` (`crates/slicer-scheduler/src/dag.rs`) honors `compatibility.before = ["com.core.machine-gcode-emit"]` on `PostPass::GCodePostProcess` cleanly alongside the existing postpass filter chain (do not guess — inspect and pin with a scheduler test in Step 2).
+- Confirm `modules/core-modules/pressure-equalizer` does not exist yet and none of the three keys are in `ORCA_CONFIG_PADDING`.
 
-## Steps
+Every step leaves the tree compiling. Write new tests red-first (TDD) with hand-derived expected values citing `PressureEqualizer.cpp` (`docs/22_test_quality.md`). Run every `cargo test` as `mkdir -p target && <cmd> 2>&1 | tee target/test-output.log` and confirm `rg 'test result: ok\. [1-9]' target/test-output.log`.
 
-### Step 1: Declare the three scalar-global fields + schema guard
+## Step 1: Scaffold `modules/core-modules/pressure-equalizer` on `gcode-postprocess-plugin`
 
-- Task IDs: `TASK-000`
-- Objective: Declare all three keys in `ResolvedConfig` with canonical defaults/bounds and pin them with a schema guard; prove the struct-literal blast radius is fully owned.
-- Precondition: No `ResolvedConfig` field exists for any of the three (verified at authoring: zero-occurrence across `crates/` `modules/` `xtask/` outside the ticket/asset/map mentions — re-verify with the Step-1 dispatch before editing).
-- Postcondition: `ResolvedConfig` carries 1× `bool = false` + 2× `f32` bounded scalars with CLI ingestion and bounds arms; `speed_p57_ers_emission_tdd::schema_declares_all_three_keys` (AC-1) passes; `cargo check` is green.
-- Files allowed to read, with ranges when over 300 lines:
-  - `crates/slicer-ir/src/resolved_config.rs` - lines covering the `declare_resolved_config!` float/bool row syntax + one scalar precedent only
-  - `docs/config/host-keys.toml` - `[resolved_config]` section only
-- Files allowed to edit (at most 3):
-  - `crates/slicer-ir/src/resolved_config.rs`
-  - `docs/config/host-keys.toml`
-  - `crates/slicer-gcode/tests/speed_p57_ers_emission_tdd.rs` (new guard binary: AC-1 schema case only in this step)
-- Files explicitly out of bounds:
-  - `crates/slicer-gcode/src/serialize.rs` (padding table untouched — zero twins for the three, rule 2)
-  - `crates/slicer-gcode/src/estimator.rs` (no change — it times whatever the stage leaves)
-  - `modules/core-modules/machine-gcode-emit/` (wrong seam)
-  - `OrcaSlicerDocumented/` (delegate; never load)
-- Blast-radius discipline (mandatory when adding a new struct field or schema constant):
-  - When the step adds a field to a struct or a new entry to a schema/version constant, list the **struct-literal blast radius** in "Files allowed to edit" — every test/non-test struct-literal site that compiles against the struct today, plus the test files that hard-assert on the constant's old value. Budget this in the step's context cost; do not let a follow-up "cargo check" discover it.
-  - Dispatch a `LOCATIONS` worker for the struct-literal sites before authoring this step; cite the result inline below.
-  - Blast-radius dispatch (run first): Question: every `ResolvedConfig { .. }` literal + every test asserting `ResolvedConfig::default()` float/bool values; scope: `crates/ modules/ xtask/`; return: `LOCATIONS` (≤20 entries). Result: [implementer pastes the ≤20-entry return here and adds any listed file to "Files allowed to edit" above before editing].
-- Expected sub-agent dispatches:
-  - Question: `declare_resolved_config!` float/bool row + CLI arm syntax for one scalar precedent; scope: `crates/slicer-ir/src/resolved_config.rs`; return: `SNIPPETS` (≤2 snippets, ≤30 lines each)
-  - Question: struct-literal blast radius (above); scope: `crates/ modules/ xtask/`; return: `LOCATIONS` (≤20 entries)
-- Context cost: `S` (split an L step)
-- Authoritative docs:
-  - `docs/config/host-keys.toml` - `[resolved_config]` section (direct)
-- OrcaSlicer refs:
-  - `OrcaSlicerDocumented/src/libslic3r/PrintConfig.cpp` - delegate; never load
-- Verification:
-  - `cargo test -p slicer-gcode --test speed_p57_ers_emission_tdd schema_declares_all_three_keys 2>&1 | tee target/test-output.log | tail -5` - FACT pass/fail or bounded failure SNIPPETS
-  - `cargo check --workspace --all-targets 2>&1 | tee target/test-output.log | tail -3` - FACT pass/fail (blast-radius proof)
-- Exit condition: AC-1 passes; `cargo check --workspace --all-targets` is green; no other test file changed behaviour (no smoothing assertion runs yet — AC-2 still unwritten).
+- Objective: create the core module crate targeting `slicer:root/gcode-postprocess-plugin` (including `PostPass::GCodePostProcess` and `slicer:plugin-pages/pages@1.0.0`), declare all three keys in `pressure-equalizer.toml`, and register it in the workspace and integrated registry.
+- Surface:
+  - New `modules/core-modules/pressure-equalizer/`:
+    - `Cargo.toml` (mirror `modules/core-modules/machine-gcode-emit/Cargo.toml`; no `slicer-core`).
+    - `pressure-equalizer.toml`: id `com.core.pressure-equalizer`, `[stage] id = "PostPass::GCodePostProcess"`, `reads = ["GCodeIR"]`, `writes = ["GCodeIR"]`, `compatibility.before = ["com.core.machine-gcode-emit"]`, and `[config.schema]` for `max_volumetric_extrusion_rate_slope` (`float`, `0.0`, `min = 0.0`), `max_volumetric_extrusion_rate_slope_segment_length` (`float`, `3.0`, `min = 0.5`, `max = 5.0`), and `extrusion_rate_smoothing_external_perimeter_only` (`bool`, `false`).
+    - `src/lib.rs`: implement `PostpassModule::run_gcode_postprocess` (pass-through stub in Step 1) and `wit-guest` component targeting `world: "slicer:root/gcode-postprocess-plugin"` (modeled on `crates/slicer-runtime/tests/fixtures/plugin/gcode_stamp/src/lib.rs`), exporting `slicer:plugin-pages/pages.page-data("status", ...)`.
+    - `wit-guest/Cargo.toml` and `wit-guest/src/lib.rs`.
+    - `tests/pressure_equalizer_config_schema_tdd.rs` (AC-1).
+  - Workspace registration: root `Cargo.toml` members, `crates/slicer-integrated-modules/{Cargo.toml,src/lib.rs}` (matching `fan-mover` / `machine-gcode-emit`), `crates/pnp-cli/Cargo.toml`.
+  - Core-module census updates: grep `rg -l 'com.core.machine-gcode-emit' crates/*/tests` and include `com.core.pressure-equalizer` exhaustively.
+- Fallout:
+  - Verify `cargo xtask build-guests` builds `pressure-equalizer.wasm` cleanly and `cargo xtask build-guests --check` exits `0`.
+- Tests:
+  - `modules/core-modules/pressure-equalizer/tests/pressure_equalizer_config_schema_tdd.rs` (AC-1).
+  - `crates/slicer-scheduler/tests/contract/core_module_ir_access_contract_tdd.rs` (AC-N2).
+- Verify:
+  - `cargo xtask build-guests; cargo xtask build-guests --check; echo "exit=$?"`
+  - `cargo test -p pressure-equalizer --test pressure_equalizer_config_schema_tdd 2>&1 | tee target/test-output.log`
+  - `cargo test -p slicer-scheduler --test scheduler_contract -- core_module_ir_access_contract_tdd 2>&1 | tee target/test-output.log`
+- Done when: AC-1 and AC-N2 pass, `pressure-equalizer.wasm` embeds both `gcode-postprocess` and `plugin-pages`, and `build-guests --check` exits `0`.
 
-### Step 1b: Regen generated host-keys docs
+## Step 2: Port `PressureEqualizer` algorithm and bounds
 
-- Task IDs: `TASK-000`
-- Objective: Regenerate the derived host-keys reference from the Step-1 schema so the doc-impact greps hold.
-- Precondition: Step 1 green (three fields + host-keys.toml rows landed).
-- Postcondition: `docs/15_config_keys_reference.md` contains all three keys; `cargo xtask gen-config-docs --check` is green.
-- Files allowed to read, with ranges when over 300 lines:
-  - `xtask/src/gen_config_docs.rs` - invocation + `--check` gate spelling only (delegate FACT first)
-- Files allowed to edit (at most 3):
-  - `docs/15_config_keys_reference.md` (generated only, via the xtask — never hand-edited)
-- Files explicitly out of bounds:
-  - `docs/DEVIATION_LOG.md` (Step 4)
-  - Hand edits to the generated reference (forbidden — regen only)
-- Expected sub-agent dispatches:
-  - Question: `gen-config-docs` invocation + `--check` spelling; scope: `xtask/src/gen_config_docs.rs`; return: `FACT` (≤5 lines)
-- Context cost: `S` (split an L step)
-- Authoritative docs:
-  - `docs/15_config_keys_reference.md` - generated output (direct, grep-only)
-- OrcaSlicer refs:
-  - None (no canonical read in this step)
-- Verification:
-  - `cargo xtask gen-config-docs --check 2>&1 | tee target/test-output.log | tail -3` - FACT pass/fail
-  - `rg -q 'max_volumetric_extrusion_rate_slope' docs/15_config_keys_reference.md && rg -q 'max_volumetric_extrusion_rate_slope' docs/config/host-keys.toml` - FACT pass/fail
-- Exit condition: Both greps pass and `--check` is green; no hand edit to the generated file.
+- Objective: implement the canonical `PressureEqualizer` forward/backward rate limiter, skip list, external-only gate (`OuterWall` today; ticket 189 adds `OverhangPerimeter`), segment splitting, and trivial-delta floor inside `modules/core-modules/pressure-equalizer/src/lib.rs`.
+- Surface:
+  - `modules/core-modules/pressure-equalizer/src/lib.rs` (with `docs/ORCASLICER_ATTRIBUTION.md` header citing `src/libslic3r/GCode/PressureEqualizer.cpp`):
+    - Strict bounds/type validation in `from_config` (`slope >= 0.0`, `0.5 <= segment_length <= 5.0`, strict bool).
+    - Master gate: when `slope <= 0.0`, re-emit every command verbatim (keeping `postpass_preserves_kinematics == true`).
+    - Track `M82`/`M83` from `GcodeCommand::Raw` (bridged from `GCodeCommand::ExtrusionMode` by `crates/slicer-wasm-host/src/dispatch.rs`).
+    - Convert `slope * 60.0 * 60.0` (mm³/s² → mm³/min²).
+    - Skip travels (`Custom("Travel")`), retracts, unretracts, non-move commands, `BridgeInfill`, `Ironing`, and (when `external_only == true`) all roles except `OuterWall`.
+    - Break look-back window across travel gaps `> 3.0` mm (`max_ignored_gap_between_extruding_segments`); cap look-back at `128` moves (`max_look_back_limit`).
+    - Split moves per `PressureEqualizer::output_gcode_line`: `NON_TRIVIAL_RATE_DELTA = 10` (mm³/min), accel-then-decel peak check vs single-slope fallback, monotonic `(x, y, z, e)` interpolation conserving total `E` exactly.
+    - Never modify `E` totals or non-move commands.
+    - Return JSON status from `slicer:plugin-pages/pages.page-data("status", _)`.
+  - Rebuild guest WASM (`cargo xtask build-guests`).
+- Tests:
+  - New `modules/core-modules/pressure-equalizer/tests/pressure_equalizer_tdd.rs`: `default_and_zero_slope_are_identity` (AC-2), `slope_limit_retimes_transition` (AC-3, both `M83` and `M82`), `skip_list_and_external_only_gate` (AC-4), `segment_length_and_trivial_floor` (AC-5), `rejects_out_of_range_and_bad_types` (AC-N1).
+- Verify:
+  - `cargo xtask build-guests; cargo xtask build-guests --check; echo "exit=$?"`
+  - `cargo test -p pressure-equalizer 2>&1 | tee target/test-output.log`
+- Done when: AC-2 through AC-5 and AC-N1 pass with hand-derived assertions, and `build-guests --check` exits `0`.
 
-### Step 2: Build the smoothing stage + bounds
+## Step 3: Native/WASM parity, `plugin-pages` contract, and estimator invalidation
 
-- Task IDs: `TASK-000`
-- Objective: Limit volumetric-rate slope across print moves (F-only retime, E conserved), honour the skip list and the external-only gate, split long moves at the configured segment length under the trivial floor, and enforce bounds including the master gate; the call sits after the entity loop, before the estimator/M73 tail.
-- Precondition: Step 1b green (schema + docs landed); post-loop tail anchor + sticky-feedrate spelling located via the Step-2 dispatch before editing; no draft packet owns the position (verified at authoring — no FORWARD-DEP to read).
-- Postcondition: `emit_gcode` smooths through `smooth_extrusion_rates` (F-only, E-conserved, travels/retracts untouched); AC-2 (identity), AC-3 (retime), AC-4 (gate), AC-5 (split), AC-N1 (bounds), AC-N2 (master gate) all have runnable pins (assertions may still be red until Step 3 fills fixtures — the stage exists and compiles).
-- Files allowed to read, with ranges when over 300 lines:
-  - `crates/slicer-gcode/src/emit.rs` - lines covering the post-entity-loop tail + the per-point `F` emission site only
-  - `crates/slicer-ir/src/slice_ir.rs` - lines `2340-2420` (`Point3WithWidth.overhang_quartile` + `ExtrusionRole`) only
-- Files allowed to edit (at most 3):
-  - `crates/slicer-gcode/src/emit.rs`
-- Files explicitly out of bounds:
-  - `crates/slicer-gcode/src/serialize.rs` (no CONFIG_BLOCK change — host-only omitted)
-  - `crates/slicer-gcode/src/estimator.rs` (times the smoothed stream automatically — do not touch)
-  - `modules/core-modules/path-optimization-default/src/lib.rs` (travel-shape context — do not touch)
-  - `modules/core-modules/machine-gcode-emit/` (wrong seam — do not touch)
-- Expected sub-agent dispatches:
-  - Question: post-entity-loop tail anchor lines (where `commands` is complete, where the estimator/M73 block begins) + sticky-feedrate spelling at the call site; scope: `crates/slicer-gcode/src/emit.rs`; return: `LOCATIONS` (≤10 entries, one context line each)
-  - Question: `overhang_quartile: Some` producers (do wall producers stamp it on OuterWall/InnerWall points today?); scope: `crates/ modules/`; return: `LOCATIONS` (≤10 entries) — missing stamp is a follow-up packet, not a blocker
-- Context cost: `M` (split an L step)
-- Authoritative docs:
-  - `docs/01_system_architecture.md` - Claim System section, delegated SUMMARY (stage is in-module parameter, not selection)
-- OrcaSlicer refs:
-  - `OrcaSlicerDocumented/src/libslic3r/GCode/PressureEqualizer.cpp` - ctor + `adjust_volumetric_rate` skip list + limiter shape + `output_gcode_line` split rule - delegate; never load
-  - `OrcaSlicerDocumented/src/libslic3r/GCode.cpp` - `GCode::_do_export` gate + marker emission + `GCode::process_layers` position - delegate; never load
-- Verification:
-  - `cargo check -p slicer-gcode --all-targets 2>&1 | tee target/test-output.log | tail -3` - FACT pass/fail
-  - `cargo clippy -p slicer-gcode --all-targets -- -D warnings 2>&1 | tee target/test-output.log | tail -3` - FACT pass/fail
-- Exit condition: Stage compiles clippy-clean; smoothing is a pure function of (move geometry, sticky feedrate, role, `overhang_quartile`, cfg) with the master gate as a stage precondition; no `e` touched (F-only diff review passes); no CONFIG_BLOCK edit; no estimator/ordering/travel-path logic touched.
+- Objective: prove the real `pressure-equalizer.wasm` component matches native execution, invalidates the cached `GCodeEmit` estimate when active (without touching `postpass.rs` or `estimator.rs`), and serves `slicer:plugin-pages/pages.page-data`.
+- Surface:
+  - New `crates/slicer-runtime/tests/contract/integrated_parity_pressure_equalizer_tdd.rs` (registered in `crates/slicer-runtime/tests/contract/main.rs`): runs AC-3 stream through both native and WASM legs and verifies identical `GCodeIR` output plus `postpass_preserves_kinematics == false` when `slope > 0` and `true` when `slope == 0`.
+  - New `crates/slicer-runtime/tests/contract/plugin_pages_pressure_equalizer_tdd.rs` (registered in `crates/slicer-runtime/tests/contract/main.rs`): invokes `crates/slicer-wasm-host/src/plugin_pages.rs` on `pressure-equalizer.wasm` for `"status"` (valid JSON) and an unknown page ID (`Err`) (AC-6).
+- Verify:
+  - `cargo test -p slicer-runtime --test contract -- integrated_parity_pressure_equalizer plugin_pages_pressure_equalizer 2>&1 | tee target/test-output.log`
+  - `cargo test -p slicer-integrated-modules 2>&1 | tee target/test-output.log`
+  - `cargo xtask dist --edition integrated --debug`
+- Done when: AC-6 passes and a default `pnp_cli slice` is byte-identical to pre-module output.
 
-### Step 3: Pin behaviour at non-default values (AC-2–AC-N2)
+## Step 4: Docs, gates, and Rule 8 live differential
 
-- Task IDs: `TASK-000`
-- Objective: Fill the TDD guard with the identity, retime, gate, split, bounds, and master-gate cases; prove each key changes behaviour at a non-default value (map Authoring-rule gate (b)); the identity cases need no re-baseline (defaults are byte-identical by construction — unlike packet 289's emitting default).
-- Precondition: Step 2 green (stage compiles; helper callable from tests).
-- Postcondition: `cargo test -p slicer-gcode --test speed_p57_ers_emission_tdd` is fully green (AC-1–AC-5, AC-N1–AC-N2); each of the three keys has at least one non-default behaviour assertion.
-- Files allowed to read, with ranges when over 300 lines:
-  - `crates/slicer-gcode/src/emit.rs` - helper signatures + call sites only (no re-read of the whole file)
-- Files allowed to edit (at most 3):
-  - `crates/slicer-gcode/tests/speed_p57_ers_emission_tdd.rs`
-- Files explicitly out of bounds:
-  - `crates/slicer-ir/src/resolved_config.rs` (schema frozen after Step 1)
-  - Production emission logic (frozen after Step 2 — test-only step; a red that needs production change sends the packet back to Step 2)
-  - `docs/` (Step 4 owns docs)
-- Expected sub-agent dispatches:
-  - None (test-only step; no new authority needed — all semantics pinned in Steps 1–2).
-- Context cost: `M` (split an L step)
-- Authoritative docs:
-  - None new (all authority consumed in Steps 1–2)
-- OrcaSlicer refs:
-  - None (no new canonical read in this step)
-- Verification:
-  - `cargo test -p slicer-gcode --test speed_p57_ers_emission_tdd 2>&1 | tee target/test-output.log | tail -5` - FACT pass/fail or bounded failure SNIPPETS
-  - `cargo test -p slicer-gcode --test gcode_emit_tdd 2>&1 | tee target/test-output.log | tail -3` - FACT pass/fail (neighbour-identity proof — defaults unsmoothed, so no churn expected)
-- Exit condition: Guard fully green; every key has a non-default assertion; no production file changed in this step.
-
-### Step 4: Record deviations + annotate the queue ledger
-
-- Task IDs: `TASK-000`
-- Objective: File the DEV-182 row (bounds-as-divergence, always-on markers, IR-native port) and annotate the 04 tier table + 05 packet list so P57 reads 3-in at packet 290; prove doc freshness.
-- Precondition: Steps 1b–3 green (schema, stage, and pins landed).
-- Postcondition: `docs/DEVIATION_LOG.md` carries DEV-182 with (a)+(b)+(c) clauses; 04's three Speed/Advanced rows point at packet 290; 05's P57 section reads 3 keys in; `cargo xtask gen-config-docs --check` and `cargo xtask check-deviations --check` (if the repo gates it) are green.
-- Files allowed to read, with ranges when over 300 lines:
-  - `docs/DEVIATION_LOG.md` - DEV-row format + max-ID region only
-  - `docs/specs/orca-feature-gap/issues/04-asset-tier-assignment.md` - Speed/Advanced section only
-  - `docs/specs/orca-feature-gap/issues/05-asset-packet-list.md` - P57 section only
-- Files allowed to edit (at most 3):
-  - `docs/DEVIATION_LOG.md`
-  - `docs/specs/orca-feature-gap/issues/04-asset-tier-assignment.md`
-  - `docs/specs/orca-feature-gap/issues/05-asset-packet-list.md`
-- Files explicitly out of bounds:
-  - `crates/` (production frozen — test/docs-only step)
-  - `docs/15_config_keys_reference.md` (regen-only; Step 1b owns it)
-- Expected sub-agent dispatches:
-  - Question: DEV-row exact format + current max DEV id at implementation time; scope: `docs/DEVIATION_LOG.md`; return: `FACT` (≤5 lines)
-- Context cost: `S` (split an L step)
-- Authoritative docs:
-  - `docs/DEVIATION_LOG.md` - row format (direct, grep-only)
-- OrcaSlicer refs:
-  - None (deviation text was grounded in Steps 1–2)
-- Verification:
-  - `rg -q 'DEV-182' docs/DEVIATION_LOG.md` - FACT pass/fail
-  - `cargo xtask gen-config-docs --check 2>&1 | tee target/test-output.log | tail -3` - FACT pass/fail
-  - `cargo test -p slicer-gcode --test speed_p57_ers_emission_tdd 2>&1 | tee target/test-output.log | tail -5` - FACT pass/fail (final re-dispatch)
-- Exit condition: DEV-182 greps; ledger rows read 3-in at 290; all three verification commands pass; no queue-count change; no new fog graduated, nothing ruled out of scope.
-
-## Per-Step Budget Roll-Up
-
-| Step | Context Cost | Notes |
-| --- | --- | --- |
-| Step 1 | S | Schema + guard; blast-radius dispatch owned here |
-| Step 1b | S | Regen only |
-| Step 2 | M | Smoothing stage + skip/split arms |
-| Step 3 | M | Behaviour pins, no re-baseline (defaults identical) |
-| Step 4 | S | DEV row + ledger annotation |
-
-Split before activation if aggregate cost exceeds M or any step is L.
-
-## Packet Completion Gate
-
-- All steps and exits complete.
-- Every pipe-suffixed AC command returns PASS.
-- Update `docs/07_implementation_status.md` through a worker dispatch, never a full backlog read.
-- Reconcile reopened/superseded status transitions.
-- `packet.spec.md` is ready for `status: implemented`.
-
-## Acceptance Ceremony
-
-- Re-dispatch every pipe-suffixed AC and packet-level gate command.
-- Record remaining packet-local risk.
-- Confirm context stayed at or below 150k standard, or at/below 300k only with a logged swarm ESCALATION; otherwise record a packet-authoring lesson.
-
-All `cargo check`, `cargo clippy`, and `cargo test` invocations in gate and verification commands must use `--all-targets` so the test, bench, and example targets compile.
+- Objective: regenerate docs, run workspace gates, and record the Rule 8 live differential table against installed `C:\Program Files\OrcaSlicer\orca-slicer.exe`.
+- Surface:
+  - `cargo xtask gen-config-docs` (updates `docs/15_config_keys_reference.md`).
+  - Annotate `docs/specs/orca-feature-gap/issues/04-asset-tier-assignment.md` and `05-asset-packet-list.md` to record owner `com.core.pressure-equalizer` (`PostPass::GCodePostProcess` / `gcode-postprocess-plugin`).
+- Verify:
+  - `cargo check --workspace --all-targets`
+  - `cargo clippy --workspace --all-targets -- -D warnings`
+  - `cargo xtask check-literals`
+  - `cargo xtask check-fmt`
+  - `cargo xtask check-test-quality`
+  - `cargo xtask gen-config-docs --check`
+  - `cargo xtask build-guests --check` (exit `0`)
+  - Execute the Rule 8 differential table in `packet.spec.md` and paste command, binary version, and per-case results into the closure record.
+- Done when: all gates exit `0`, every AC passes with non-zero test count, and the Rule 8 differential table is recorded.

@@ -35,14 +35,12 @@ implementation (`/swarm`) runs off-map, after; direct implementation does not.
 ## Notes
 
 - **Frontier priority (user ruling, 2026-12-07): re-author before new authoring.** When choosing the next frontier ticket, take any *unblocked* Phase 2 re-authoring ticket ([209](issues/209-reauthor-prime-tower-stack.md)–[219](issues/219-reauthor-first-layer-and-slow-down-speeds.md)) ahead of every new packet-authoring ticket. Blocking is unchanged: a blocked re-authoring ticket stays blocked.
-  - Unblocked now, in this order:
-    1. [216](issues/216-reauthor-gcode-output-and-postprocessing.md)
-    2. [219](issues/219-reauthor-first-layer-and-slow-down-speeds.md)
-    3. [217](issues/217-reauthor-shell-prepass-and-slice-compensation.md) (unblocked by packet `orca-feature-gaps_60_prepass-slice-postprocess-seams`)
-    4. [218](issues/218-reauthor-interlocking-beams.md) (unblocked by packet `orca-feature-gaps_60_prepass-slice-postprocess-seams`)
+  - Unblocked now (updated 2026-12-25; `214`, `216`, `217`, `218`, `219` resolved):
+    1. [215](issues/215-reauthor-motion-envelope-and-flow-ratios.md) (unblocked by implemented `orca-feature-gaps_54_two-tier-extruder-and-tool-config-model`)
   - Still blocked:
-    - [209](issues/209-reauthor-prime-tower-stack.md), [210](issues/210-reauthor-skirt-brim-and-placement-validation.md) and [211](issues/211-reauthor-fuzzy-skin.md) wait on open tickets;
-    - [214](issues/214-reauthor-retraction-and-scarf-seam.md) and [215](issues/215-reauthor-motion-envelope-and-flow-ratios.md) wait for packet `orca-feature-gaps_54_…` to be implemented.
+    - [209](issues/209-reauthor-prime-tower-stack.md) waits on [173](issues/173-author-packet-per-filament-nozzle-chamber-temperature.md);
+    - [210](issues/210-reauthor-skirt-brim-and-placement-validation.md) waits on [197](issues/197-compute-object-skirt-offset-in-sequential-validator.md), [198](issues/198-implement-per-object-extruder-assignment.md);
+    - [211](issues/211-reauthor-fuzzy-skin.md) waits on [187](issues/187-implement-canonical-fuzzy-skin-overhang-reversal.md).
 
     As each one unblocks, it goes ahead of new authoring.
   - Other tickets that consume packet 54 (`119`, `136`–`147`, `173`–`178`, `226`) also wait for its implementation.
@@ -2794,6 +2792,13 @@ per-key tier table in
   `c6cbab2d`) builds the per-object contour brim. Fog until 257a and packet 303
   land; the re-file should fold into or sequence after them.
 
+
+- **[214 — Re-author retraction emitter and scarf/slope seam](issues/214-reauthor-retraction-and-scarf-seam.md)** (2026-12-25) — Re-authored packets `_22`, `_23`, `_31`, `_32` into two-file SOTA format on ADR-0075 `HOST_RUNTIME_KEYS` + `VectorScope::{Extruder,Tool}`, zero new typed `ResolvedConfig` fields; Rule 9 deferrals filed as [286](issues/286-imex-gantry-switch-retraction-synthesis.md)–[288](issues/288-spiral-zhop-helical-moves-and-continuous-seam-overhang.md).
+- **[216 — Re-author G-code output modes, arc fitting and PressureEqualizer](issues/216-reauthor-gcode-output-and-postprocessing.md)** (2026-12-25) — Re-authored packets `_24` (dropped live `gcode_flavor`, folded `gcode_skip_config_block`, keyed labels on packet 58 `;OBJECT:<id>`), `_25` (`spiral_vase` alias + `selector: true`), `_30` (`resolution` dissolved, `enable_arc_fitting` ArcFitter), and `_36` (`com.core.pressure-equalizer` on `PostPass::GCodePostProcess`); Rule 9 deferrals filed as [281](issues/281-strict-unknown-gcode-flavor-rejection.md)–[285](issues/285-arc-fitting-fanout-and-estimator-raw-g2-g3.md).
+- **[217 — Re-author shell-classification prepass and slice compensation](issues/217-reauthor-shell-prepass-and-slice-compensation.md)** (2026-12-25) — Re-authored packets `_43`, `_45`, `_48` (`_48(b)` counterbore), `_49` (merged `_51` coupled XY + EFC), `_50`, and retired `_51` (`superseded_by: _49`) on ADR-0077 `PrePass::SliceTransform`; Rule 9 deferrals filed as [270](issues/270-prepass-slice-postprocess-per-region-config-view.md), [277](issues/277-counterbore-chbfilled-upper-layer-solid-support.md)–[280](issues/280-infill-combination-pattern-clearance-multiplier.md).
+- **[218 — Re-author interlocking beams](issues/218-reauthor-interlocking-beams.md)** (2026-12-25) — Re-authored packet `_52` onto ADR-0077 `PrePass::SlicePostProcess` (`com.core.interlocking-beams`), fixing `DilationKernel` / `VoxelUtils::toGridCoord` oracle bugs and re-deriving the `interlocking_beam` rename blast radius; Rule 9 deferrals filed as [270](issues/270-prepass-slice-postprocess-per-region-config-view.md), [275](issues/275-interlocking-beams-physical-extruder-pair-check.md)–[276](issues/276-evaluate-post-interlock-seam-planning.md).
+- **[219 — Re-author first-layer and slow-down speeds](issues/219-reauthor-first-layer-and-slow-down-speeds.md)** (2026-12-25) — Re-authored packet `_37` (absorbing [208](issues/208-wire-first-layer-speeds-into-emitter.md)) with `HOST_RUNTIME_KEYS` `slow_down_layers`, live `support_raft_layers` offset, and per-layer postpass travel feedrate; Rule 9 deferrals filed as [271](issues/271-per-extruder-initial-layer-speeds-vector-scope.md)–[274](issues/274-post-blend-filament-max-volumetric-speed-cap.md).
+- **Infill architecture HITL rulings (2026-12-25):** [246](issues/246-rule-canonical-default-fill-holders.md) (adopt canonical defaults in dedicated post-`_14` cutover commit), [259](issues/259-connected-body-prepass-for-separated-infills.md) (union-find connected-body bboxes in host `PrePass::ShellClassification` + short ADR), [260](issues/260-sparse-role-holders-for-surface-fillers-and-smoothing.md) (extend the 5 packet-14 modules with `claim:sparse-fill`, `slicer_core::corner_smoothing` on sparse only, 50% density linker split), [261](issues/261-reversible-infill-linker-bypass.md) (keep order-lock bypass unless Rule 8 differential shows >5% travel regression), [264](issues/264-narrow-internal-solid-split-across-sibling-regions.md) (shared host fill-equivalence grouping pass for `264`/`249`/`251`).
 
 ## Out of scope
 

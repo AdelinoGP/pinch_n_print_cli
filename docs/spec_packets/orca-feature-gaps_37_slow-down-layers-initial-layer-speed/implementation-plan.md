@@ -1,182 +1,92 @@
-# Implementation Plan: orca-feature-gaps_37_slow-down-layers-initial-layer-speed
+# Implementation Plan: `orca-feature-gaps_37_slow-down-layers-initial-layer-speed`
 
-## Execution Rules
+Re-authored under ticket 219 (absorbs ticket 208). Follow steps strictly in order; capture every `cargo test` output to `target/test-output.log` and confirm `rg 'test result: ok\. [1-9]' target/test-output.log` (AGENTS.md §Test Discipline; never accept `0 tests` or truncated `tail` output).
 
-- Work one atomic step at a time; map every step to grouped task IDs.
-- Use TDD, then implementation, then the narrowest falsifying validation.
-- Every field below is a context-budget contract and must be filled independently; never write "see Step 1".
+## Step 1 — Declare `slow_down_layers` in `HOST_RUNTIME_KEYS` and doc lock
 
-## Steps
+- **Objective:** Register `slow_down_layers` on the `extensions` carrier (no typed `ResolvedConfig` field, preserving frozen `RegionMapIR` Postcard layout), expose `ResolvedConfig::slow_down_layers(&self) -> u32`, mirror it in `docs/config/host-keys.toml`, lock it in `host_keys_doc_lock_tdd.rs`, and regenerate `docs/15_config_keys_reference.md`.
+- **Preconditions:** Zero `slow_down_layers` declaration in `crates/` / `docs/config/host-keys.toml`; zero `ORCA_CONFIG_PADDING` twin in `crates/slicer-gcode/src/serialize.rs`.
+- **Files allowed to edit:**
+  - `crates/slicer-ir/src/resolved_config.rs` — add `HostRuntimeKey { key: "slow_down_layers", field_type: "int", scope: SCOPE_PRINT, default: Some("0"), meta: HostKeyMeta { min: Some(0.0), ..HostKeyMeta::NONE }, selector: false, denied_scopes: WHOLE_PRINT_ONLY_SCOPES, vector_scope: VectorScope::None }` to `HOST_RUNTIME_KEYS`; add `#[must_use] pub fn slow_down_layers(&self) -> u32` alongside `ResolvedConfig::resolution` reading `self.extensions.get("slow_down_layers")` (`ConfigValue::Int(v)` clamped `>= 0` as `u32`, else `0`). Do **not** set `omit_from_config_block: true`, and do **not** modify `omit_from_config_block_is_marked_on_exactly_the_five_keys`.
+  - `docs/config/host-keys.toml` — add `slow_down_layers = { default = 0, type = "int", range = ">= 0", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInt, default 0, min 0; linear ramp from initial_layer_* to role speed over the first N model layers (GCode.cpp::_extrude)" }` under `[host_runtime]`.
+  - `crates/slicer-runtime/tests/unit/host_keys_doc_lock_tdd.rs` — assert `slow_down_layers` in `host_runtime_keys_match_constants` matching the `nozzle_diameter` / `filament_map` `HOST_RUNTIME_KEYS` pattern.
+  - `docs/15_config_keys_reference.md` — **generated only** via `cargo xtask gen-config-docs` (never hand-edited).
+- **Out of bounds:** `crates/slicer-gcode/src/serialize.rs` (`ORCA_CONFIG_PADDING`), `ResolvedConfig` struct fields (`declare_resolved_config!`).
+- **Verification:**
+  - `cargo xtask gen-config-docs && cargo xtask gen-config-docs --check`
+  - `cargo test -p slicer-runtime --test unit host_runtime_keys_match_constants 2>&1 | Tee-Object -FilePath target/test-output.log; rg 'test result: ok\. [1-9]' target/test-output.log`
+  - `cargo test -p slicer-ir --lib omit_from_config_block_is_marked_on_exactly_the_five_keys 2>&1 | Tee-Object -FilePath target/test-output.log; rg 'test result: ok\. [1-9]' target/test-output.log`
+  - `cargo check -p slicer-ir -p slicer-config -p slicer-runtime --all-targets`
+- **Exit condition:** Key declared in `HOST_RUNTIME_KEYS`, accessor compiles, doc lock and `gen-config-docs --check` pass, `omit_from_config_block` test untouched and green.
 
-### Step 1: Declare the scalar-global field + schema guard
+## Step 2 — Port canonical first-layer & `slow_down_layers` extrusion speed logic
 
-- Task IDs: `TASK-000`
-- Objective: Declare `slow_down_layers` in `ResolvedConfig` with canonical default/bounds and pin it with a schema guard; prove the struct-literal blast radius is fully owned.
-- Precondition: No `ResolvedConfig` field exists for the key (verified at authoring: zero-occurrence across `crates/` `modules/` `xtask/` outside the ticket/asset/map mentions — re-verify with the Step-1 dispatch before editing).
-- Postcondition: `ResolvedConfig` carries 1× `u32 = 0` with CLI ingestion (no `@`-block bounds — none representable post-extraction); `speed_p58_slow_down_layers_emission_tdd::schema_declares_slow_down_layers` (AC-1) passes; `cargo check` is green.
-- Files allowed to read, with ranges when over 300 lines:
-  - `crates/slicer-ir/src/resolved_config.rs` - lines covering the `declare_resolved_config!` int row syntax (`wall_loops` precedent) only
-  - `docs/config/host-keys.toml` - `[resolved_config]` section only
-- Files allowed to edit (at most 3):
-  - `crates/slicer-ir/src/resolved_config.rs`
-  - `docs/config/host-keys.toml`
-  - `crates/slicer-gcode/tests/speed_p58_slow_down_layers_emission_tdd.rs` (new guard binary: AC-1 schema case only in this step)
-- Files explicitly out of bounds:
-  - `crates/slicer-gcode/src/serialize.rs` (padding table untouched — zero twins for the key, rule 2)
-  - `crates/slicer-gcode/src/estimator.rs` (no change — it times whatever the arm leaves)
-  - `modules/core-modules/machine-gcode-emit/` (wrong seam)
-  - `OrcaSlicerDocumented/` (delegate; never load)
-- Blast-radius discipline (mandatory when adding a new struct field or schema constant):
-  - When the step adds a field to a struct or a new entry to a schema/version constant, list the **struct-literal blast radius** in "Files allowed to edit" — every test/non-test struct-literal site that compiles against the struct today, plus the test files that hard-assert on the constant's old value. Budget this in the step's context cost; do not let a follow-up "cargo check" discover it.
-  - Dispatch a `LOCATIONS` worker for the struct-literal sites before authoring this step; cite the result inline below.
-  - Blast-radius dispatch (run first): Question: every `ResolvedConfig { .. }` literal + every test asserting `ResolvedConfig::default()` int values; scope: `crates/ modules/ xtask/`; return: `LOCATIONS` (≤20 entries). Result: [implementer pastes the ≤20-entry return here and adds any listed file to "Files allowed to edit" above before editing].
-- Expected sub-agent dispatches:
-  - Question: `declare_resolved_config!` int row + CLI arm syntax for the `wall_loops` precedent; scope: `crates/slicer-ir/src/resolved_config.rs`; return: `SNIPPETS` (≤2 snippets, ≤30 lines each)
-  - Question: struct-literal blast radius (above); scope: `crates/ modules/ xtask/`; return: `LOCATIONS` (≤20 entries)
-- Context cost: `S` (split an L step)
-- Authoritative docs:
-  - `docs/config/host-keys.toml` - `[resolved_config]` section (direct)
-- OrcaSlicer refs:
-  - `OrcaSlicerDocumented/src/libslic3r/PrintConfig.cpp` - delegate; never load
-- Verification:
-  - `cargo test -p slicer-gcode --test speed_p58_slow_down_layers_emission_tdd schema_declares_slow_down_layers 2>&1 | tee target/test-output.log | tail -5` - FACT pass/fail or bounded failure SNIPPETS
-  - `cargo check --workspace --all-targets 2>&1 | tee target/test-output.log | tail -3` - FACT pass/fail (blast-radius proof)
-- Exit condition: AC-1 passes; `cargo check --workspace --all-targets` is green; no other test file changed behaviour (no blend assertion runs yet — AC-2 still unwritten).
+- **Objective:** Implement canonical `GCode::_extrude` (`GCode.cpp`) first-layer selection, raft-prefix offset (`support_raft_layers`), `slow_down_layers` linear ramp, `BottomSolidInfill` / `Brim` rules, and post-branch `Skirt` override inside `DefaultGCodeEmitter` (`crates/slicer-gcode/src/emit.rs`), seated cleanly on the ADR-0072 seam (`resolve_extrusion_feedrate`).
+- **Preconditions:** Step 1 green. Inspect `DefaultGCodeEmitter::resolve_extrusion_feedrate`, `role_base_speed_mm_per_s`, `feedrate_from_base_mm_per_s`, and `emit_instance` in `crates/slicer-gcode/src/emit.rs`.
+- **Files allowed to edit:**
+  - `crates/slicer-gcode/src/emit.rs` — add:
+    1. `fn is_perimeter_role(role: &ExtrusionRole) -> bool` matching `ExtrusionEntity.hpp::is_perimeter` (`OuterWall | InnerWall | ThinWall`).
+    2. `fn raft_layers_from_config(config: &ResolvedConfig) -> u32` reading `config.extensions.get("support_raft_layers")` (`ConfigValue::Int(v)` → `(*v).max(0) as u32`, default `0`, matching `extension_u32` in `crates/slicer-runtime/src/builtins/support_analysis_producer.rs`).
+    3. `fn adjust_layer_speed_mm_per_s(...) -> f32` implementing the exact canonical arithmetic in `packet.spec.md` § Design notes (`f64` `lerp`, `first_layer_speed < speed` guard, `on_first_layer || object_layer_over_raft`, `BottomSolidInfill` / `Brim` rules, post-branch `Skirt` override when `skirt_speed > 0.0`).
+    4. Thread `layer_index: u32` (from `layer.global_layer_index`) into `DefaultGCodeEmitter::resolve_extrusion_feedrate`, calling `adjust_layer_speed_mm_per_s` **after** `base_speed == 0.0` volumetric AUTO resolution and **before** `feedrate_from_base_mm_per_s`.
+    5. Do **not** touch `E` computation, `serialize.rs`, or `estimator.rs` (the estimator automatically times the emitted `F` stream).
+- **Out of bounds:** `crates/slicer-gcode/src/serialize.rs`, `crates/slicer-gcode/src/estimator.rs`, `modules/core-modules/part-cooling/` (packet 56 coordination is a separate follow-up ticket).
+- **Verification:**
+  - `cargo check -p slicer-gcode --all-targets`
+  - `cargo clippy -p slicer-gcode --all-targets -- -D warnings`
+- **Exit condition:** `slicer-gcode` builds and passes clippy cleanly with all targets compiled; `E` calculation untouched; ADR-0052 factor clamp applies only to `speed_factor`, never the blend ratio.
 
-### Step 1b: Regen generated host-keys docs
+## Step 3 — Wire `initial_layer_travel_speed` across all layer-0 travel sites
 
-- Task IDs: `TASK-000`
-- Objective: Regenerate the derived host-keys reference from the Step-1 schema so the doc-impact greps hold.
-- Precondition: Step 1 green (field + host-keys.toml row landed).
-- Postcondition: `docs/15_config_keys_reference.md` contains the key; `cargo xtask gen-config-docs --check` is green.
-- Files allowed to read, with ranges when over 300 lines:
-  - `xtask/src/gen_config_docs.rs` - invocation + `--check` gate spelling only (delegate FACT first)
-- Files allowed to edit (at most 3):
-  - `docs/15_config_keys_reference.md` (generated only, via the xtask — never hand-edited)
-- Files explicitly out of bounds:
-  - `docs/DEVIATION_LOG.md` (Step 4)
-  - Hand edits to the generated reference (forbidden — regen only)
-- Expected sub-agent dispatches:
-  - Question: `gen-config-docs` invocation + `--check` spelling; scope: `xtask/src/gen_config_docs.rs`; return: `FACT` (≤5 lines)
-- Context cost: `S` (split an L step)
-- Authoritative docs:
-  - `docs/15_config_keys_reference.md` - generated output (direct, grep-only)
-- OrcaSlicer refs:
-  - None (no canonical read in this step)
-- Verification:
-  - `cargo xtask gen-config-docs --check 2>&1 | tee target/test-output.log | tail -3` - FACT pass/fail
-  - `rg -q 'slow_down_layers' docs/15_config_keys_reference.md && rg -q 'slow_down_layers' docs/config/host-keys.toml` - FACT pass/fail
-- Exit condition: Both greps pass and `--check` is green; no hand edit to the generated file.
+- **Objective:** Implement canonical `GCodeWriter::{travel_to_xy, travel_to_xyz, _travel_to_z, _spiral_travel_to_z}` first-layer travel speed selection on layer 0, including reconciled skirt/brim/wipe-tower travels created in `postpass.rs`.
+- **Preconditions:** Step 2 green. Inspect `GCodeEmitter::travel_feedrate_mm_per_min` (`crates/slicer-gcode/src/emit.rs`) and `execute_postpass_with_owned_capture` (`crates/slicer-runtime/src/postpass.rs`).
+- **Files allowed to edit:**
+  - `crates/slicer-gcode/src/emit.rs` — add default trait method `fn travel_feedrate_for_layer_mm_per_min(&self, _layer_index: u32) -> Option<f32> { self.travel_feedrate_mm_per_min() }` on `GCodeEmitter`; override it on `DefaultGCodeEmitter` to return `Some(self.feedrate_config.initial_layer_travel_speed * 60.0)` when `layer_index == 0` and `Some(self.feedrate_config.travel_speed * 60.0)` otherwise; call `self.travel_feedrate_for_layer_mm_per_min(layer.global_layer_index)` for z-hop up, z-hop down, and `tm.f.or_else(...)` in `emit_instance`. Leave `emit_by_object_transition` on `travel_speed` (never layer 0).
+  - `crates/slicer-runtime/src/postpass.rs` — inside `execute_postpass_with_owned_capture`, compute `let travel_f = emitter.travel_feedrate_for_layer_mm_per_min(layer.global_layer_index);` per layer inside the `for layer in &mut reconciled_layers` loop instead of hoisting one print-wide `travel_f`.
+- **Out of bounds:** `travel_speed_z` Z-hop precedence (separate Rule 9 follow-up ticket).
+- **Verification:**
+  - `cargo check -p slicer-gcode -p slicer-runtime --all-targets`
+  - `cargo clippy -p slicer-gcode -p slicer-runtime --all-targets -- -D warnings`
+- **Exit condition:** Layer-0 z-hops, `travel_moves` with `f: None`, and `reconcile_finalization_travel` inserts all emit `initial_layer_travel_speed * 60.0`; layer-1+ and `emit_by_object_transition` emit `travel_speed * 60.0`.
 
-### Step 2: Build the blend arm
+## Step 4 — Write new TDD suite and reconcile affected layer-0 fixtures
 
-- Task IDs: `TASK-000`
-- Objective: Blend layer-0-adjacent print speeds from the first-layer speeds toward the role speeds (F-only scaling, E untouched), honour the master gate, the never-slow guard, the `BottomSolidInfill` skip and the flat skirt/brim hold; the arm sits at the print-path `F` emission site only (no runtime bound exists — `u32` post-extraction — so no validation arm is built).
-- Precondition: Step 1b green (schema + docs landed); per-point F-emission anchor + layer binding + clamp position located via the Step-2 dispatch before editing; no draft packet owns the position (verified at authoring — no FORWARD-DEP to read).
-- Postcondition: `emit_gcode` blends through the new helper (F-only, E-conserved, travels/retracts untouched); AC-2 (identity), AC-3 (blend), AC-4 (exemptions), AC-N1 (type rejection) all have runnable pins (assertions may still be red until Step 3 fills fixtures — the arm exists and compiles).
-- Files allowed to read, with ranges when over 300 lines:
-  - `crates/slicer-gcode/src/emit.rs` - lines covering the per-point `F` emission site + the per-entity loop's layer binding only
-  - `crates/slicer-ir/src/slice_ir.rs` - lines `2373-2419` (`ExtrusionRole` variants) only
-- Files allowed to edit (at most 3):
-  - `crates/slicer-gcode/src/emit.rs`
-- Files explicitly out of bounds:
-  - `crates/slicer-gcode/src/serialize.rs` (no CONFIG_BLOCK change — host-only omitted)
-  - `crates/slicer-gcode/src/estimator.rs` (times the blended stream automatically — do not touch)
-  - `modules/core-modules/path-optimization-default/src/lib.rs` (travel-shape context — do not touch)
-  - `modules/core-modules/machine-gcode-emit/` (wrong seam — do not touch)
-- Expected sub-agent dispatches:
-  - Question: per-point `F` emission anchor lines (the `resolve_feedrate` call with profile/entity-factor fallback) + the layer binding in scope there + clamp position relative to the call; scope: `crates/slicer-gcode/src/emit.rs`; return: `LOCATIONS` (≤10 entries, one context line each)
-  - Question: `is_perimeter`-equivalent predicate derivation (which `ExtrusionRole` variants count as perimeter for the first-layer-speed selection); scope: `crates/ modules/`; return: `LOCATIONS` (≤10 entries) — `ThinWall`/`GapFill` membership decided here, pinned in a code comment
-- Context cost: `M` (split an L step)
-- Authoritative docs:
-  - `docs/01_system_architecture.md` - Claim System section, delegated SUMMARY (arm is in-module parameter, not selection)
-- OrcaSlicer refs:
-  - `OrcaSlicerDocumented/src/libslic3r/GCode.cpp` - `GCode::_extrude` blend arms + `BottomSurface` exemption + post-blend `erSkirt` override order - delegate; never load
-- Verification:
-  - `cargo check -p slicer-gcode --all-targets 2>&1 | tee target/test-output.log | tail -3` - FACT pass/fail
-  - `cargo clippy -p slicer-gcode --all-targets -- -D warnings 2>&1 | tee target/test-output.log | tail -3` - FACT pass/fail
-- Exit condition: Arm compiles clippy-clean; blending is a pure function of (role, `global_layer_index`, key, first-layer speeds, entity/profile factor) with the master gate as a stage precondition; no `e` touched (F-only diff review passes); no CONFIG_BLOCK edit; no estimator/ordering/travel-path logic touched.
+- **Objective:** Add permanent tests covering AC-1 through AC-12 and AC-N1 (all complying with `docs/22_test_quality.md`: hand-derived canonical expectations, non-empty population checks, negative controls, zero source-greps, zero silent skips), and reconcile existing `global_layer_index: 0` test fixtures whose assertions assumed layer 1+ speeds.
+- **Preconditions:** Steps 1–3 green.
+- **Files allowed to edit:**
+  - `crates/slicer-gcode/tests/first_layer_and_slow_down_speeds_tdd.rs` (new; standalone integration binary — auto-discovered by Cargo). Cover AC-2 through AC-12, plus AC-N1 via `slicer_config` (or add AC-N1 in `crates/slicer-config/tests/` if `slicer-gcode` should not pull `slicer-config` into its dev-deps — check `crates/slicer-gcode/Cargo.toml` first!).
+  - Affected existing `global_layer_index: 0` tests in `crates/slicer-gcode/tests/` (known: `gcode_feedrate_emission_tdd.rs`, `volumetric_auto_speed_tdd.rs`; inspect and update only those failing due to canonical layer-0 behaviour: `by_object_emission_tdd.rs`, `emit_tool_guard_tdd.rs`, `estimator.rs`, `gcode_emit_tdd.rs`, `gcode_emit_owned_parity_tdd.rs`, `gcode_emit_per_role_tolerance_tdd.rs`, `gcode_emit_travel_anchor_tdd.rs`, `gcode_toolchange_wrapping.rs`, `pressure_advance_emission_tdd.rs`, `property_gcode.rs`). Move non-first-layer tests to `global_layer_index: 1` or update layer-0 expectations to canonical values; **never weaken production code**.
+  - Any `slicer-runtime` / `slicer-config` test asserting old layer-0 F values (e.g. `golden` / e2e tests) surfaced during Step 5's workspace run — verify each against canonical before updating.
+- **Verification:**
+  - `cargo test -p slicer-gcode --test first_layer_and_slow_down_speeds_tdd 2>&1 | Tee-Object -FilePath target/test-output.log; rg 'test result: ok\. [1-9]' target/test-output.log`
+  - `cargo test -p slicer-gcode --test gcode_feedrate_emission_tdd 2>&1 | Tee-Object -FilePath target/test-output.log; rg 'test result: ok\. [1-9]' target/test-output.log`
+  - `cargo test -p slicer-gcode --test volumetric_auto_speed_tdd 2>&1 | Tee-Object -FilePath target/test-output.log; rg 'test result: ok\. [1-9]' target/test-output.log`
+  - `cargo test -p slicer-gcode --all-targets 2>&1 | Tee-Object -FilePath target/test-output.log; rg 'test result: ok\. [1-9]' target/test-output.log`
+  - `cargo test -p slicer-runtime --test e2e wedge_per_region_config_delivery_structural_canary 2>&1 | Tee-Object -FilePath target/test-output.log; rg 'test result: ok\. [1-9]' target/test-output.log`
+- **Exit condition:** Every AC-1–AC-12 and AC-N1–AC-N2 passes with non-zero test counts; `cargo test -p slicer-gcode --all-targets` is green.
 
-### Step 3: Pin behaviour at non-default values (AC-2–AC-N1)
+## Step 5 — Deviation log, ledger annotations, and workspace gates
 
-- Task IDs: `TASK-000`
-- Objective: Fill the TDD guard with the identity, blend, exemption, and type-rejection cases; prove the key changes behaviour at a non-default value (map Authoring-rule gate (b)); the identity cases need no re-baseline (defaults are byte-identical by construction — like packet 290's inert default, unlike packet 289's emitting default).
-- Precondition: Step 2 green (arm compiles; helper callable from tests).
-- Postcondition: `cargo test -p slicer-gcode --test speed_p58_slow_down_layers_emission_tdd` is fully green (AC-1–AC-4, AC-N1); the key has non-default behaviour assertions (AC-3/AC-4).
-- Files allowed to read, with ranges when over 300 lines:
-  - `crates/slicer-gcode/src/emit.rs` - helper signatures + call sites only (no re-read of the whole file)
-- Files allowed to edit (at most 3):
-  - `crates/slicer-gcode/tests/speed_p58_slow_down_layers_emission_tdd.rs`
-- Files explicitly out of bounds:
-  - `crates/slicer-ir/src/resolved_config.rs` (schema frozen after Step 1)
-  - Production emission logic (frozen after Step 2 — test-only step; a red that needs production change sends the packet back to Step 2)
-  - `docs/` (Step 4 owns docs)
-- Expected sub-agent dispatches:
-  - None (test-only step; no new authority needed — all semantics pinned in Steps 1–2).
-- Context cost: `M` (split an L step)
-- Authoritative docs:
-  - None new (all authority consumed in Steps 1–2)
-- OrcaSlicer refs:
-  - None (no new canonical read in this step)
-- Verification:
-  - `cargo test -p slicer-gcode --test speed_p58_slow_down_layers_emission_tdd 2>&1 | tee target/test-output.log | tail -5` - FACT pass/fail or bounded failure SNIPPETS
-  - `cargo test -p slicer-gcode --test gcode_emit_tdd 2>&1 | tee target/test-output.log | tail -3` - FACT pass/fail (neighbour-identity proof — defaults unblended, so no churn expected)
-- Exit condition: Guard fully green; the key has non-default assertions; no production file changed in this step.
-
-### Step 4: Record deviations + annotate the queue ledger
-
-- Task IDs: `TASK-000`
-- Objective: File the DEV-183 row (extractor-contract note, bottom/skirt/brim port divergences, dead-arm + raft-comment record) and annotate the 04 tier table + 05 packet list so P58 reads 1-in at packet 291; prove doc freshness.
-- Precondition: Steps 1b–3 green (schema, arm, and pins landed).
-- Postcondition: `docs/DEVIATION_LOG.md` carries DEV-183 with (a)+(b)+(c) clauses; 04's Speed/Initial-layer-speed row points at packet 291; 05's P58 section reads 1 key in; `cargo xtask gen-config-docs --check` and `cargo xtask check-deviations --check` (if the repo gates it) are green.
-- Files allowed to read, with ranges when over 300 lines:
-  - `docs/DEVIATION_LOG.md` - DEV-row format + max-ID region only
-  - `docs/specs/orca-feature-gap/issues/04-asset-tier-assignment.md` - Speed/Initial layer speed section only
-  - `docs/specs/orca-feature-gap/issues/05-asset-packet-list.md` - P58 section only
-- Files allowed to edit (at most 3):
+- **Objective:** Record the six divergences in `docs/DEVIATION_LOG.md`, update the queue ledger rows (`04-asset-tier-assignment.md`, `05-asset-packet-list.md`), and run every required workspace gate.
+- **Preconditions:** Step 4 green. Re-derive the next free `DEV-###` ID via `rg -o '^\| DEV-[0-9]{3}' docs/DEVIATION_LOG.md | sort -u | tail -1` (never reuse legacy draft `DEV-183`).
+- **Files allowed to edit:**
   - `docs/DEVIATION_LOG.md`
-  - `docs/specs/orca-feature-gap/issues/04-asset-tier-assignment.md`
-  - `docs/specs/orca-feature-gap/issues/05-asset-packet-list.md`
-- Files explicitly out of bounds:
-  - `crates/` (production frozen — test/docs-only step)
-  - `docs/15_config_keys_reference.md` (regen-only; Step 1b owns it)
-- Expected sub-agent dispatches:
-  - Question: DEV-row exact format + current max DEV id at implementation time; scope: `docs/DEVIATION_LOG.md`; return: `FACT` (≤5 lines)
-- Context cost: `S` (split an L step)
-- Authoritative docs:
-  - `docs/DEVIATION_LOG.md` - row format (direct, grep-only)
-- OrcaSlicer refs:
-  - None (deviation text was grounded in Steps 1–2)
-- Verification:
-  - `rg -q 'DEV-183' docs/DEVIATION_LOG.md` - FACT pass/fail
-  - `cargo xtask gen-config-docs --check 2>&1 | tee target/test-output.log | tail -3` - FACT pass/fail
-  - `cargo test -p slicer-gcode --test speed_p58_slow_down_layers_emission_tdd 2>&1 | tee target/test-output.log | tail -5` - FACT pass/fail (final re-dispatch)
-- Exit condition: DEV-183 greps; ledger rows read 1-in at 291; all three verification commands pass; no queue-count change; no new fog graduated, nothing ruled out of scope.
+  - `docs/specs/orca-feature-gap/issues/04-asset-tier-assignment.md` (`slow_down_layers` row)
+  - `docs/specs/orca-feature-gap/issues/05-asset-packet-list.md` (P58 section)
+- **Verification:**
+  - `cargo check --workspace --all-targets`
+  - `cargo clippy --workspace --all-targets -- -D warnings`
+  - `cargo xtask check-literals`
+  - `cargo xtask check-test-quality`
+  - `cargo xtask check-fmt`
+  - `cargo xtask gen-config-docs --check`
+  - `cargo xtask build-guests --check` (exit 0 required)
+  - `cargo xtask test --summary --workspace` (closure gate; runs only after all narrow checks pass; delegate to a sub-agent returning `FACT pass/fail` per AGENTS.md §Test Discipline)
+- **Exit condition:** Every gate exits 0; deviation row cites the re-derived ID; ledger rows point at the implemented packet.
 
-## Per-Step Budget Roll-Up
+## Step 6 — Rule 8 live differential against installed `orca-slicer.exe`
 
-| Step | Context Cost | Notes |
-| --- | --- | --- |
-| Step 1 | S | Schema + guard; blast-radius dispatch owned here |
-| Step 1b | S | Regen only |
-| Step 2 | M | Blend arm + selection/guard/exemption branches |
-| Step 3 | M | Behaviour pins, no re-baseline (defaults identical) |
-| Step 4 | S | DEV row + ledger annotation |
-
-Split before activation if aggregate cost exceeds M or any step is L.
-
-## Packet Completion Gate
-
-- All steps and exits complete.
-- Every pipe-suffixed AC command returns PASS.
-- Update `docs/07_implementation_status.md` through a worker dispatch, never a full backlog read.
-- Reconcile reopened/superseded status transitions.
-- `packet.spec.md` is ready for `status: implemented`.
-
-## Acceptance Ceremony
-
-- Re-dispatch every pipe-suffixed AC and packet-level gate command.
-- Record remaining packet-local risk.
-- Confirm context stayed at or below 150k standard, or at/below 300k only with a logged swarm ESCALATION; otherwise record a packet-authoring lesson.
-
-All `cargo check`, `cargo clippy`, and `cargo test` invocations in gate and verification commands must use `--all-targets` so the test, bench, and example targets compile.
+- **Objective:** Prove all seven synthetic cases in `packet.spec.md` § Rule 8 live differential plan match `C:\Program Files\OrcaSlicer\orca-slicer.exe` (using `target/orca-vendor` presets).
+- **Preconditions:** Step 5 green.
+- **Actions:** Run both `pnp_cli` and `orca-slicer.exe` on synthetic models (A), (B), and (C) with the seven CLI-override sets. Record exact command lines, OrcaSlicer version, and per-case port-vs-Orca `F` values in the closure record (`packet.spec.md` or ticket closure comment). Do **not** commit Orca outputs or goldens. If any mismatch surfaces, fix the canonical parity defect before closing; if binary and `OrcaSlicerDocumented` disagree, record both versions and file a ticket.
+- **Exit condition:** Differential table complete with zero unexplained mismatches; `packet.spec.md` marked `status: implemented`.
