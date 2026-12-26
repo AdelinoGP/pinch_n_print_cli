@@ -179,6 +179,10 @@ name = "support_interface_regularize_tdd"
 required-features = ["host-algos"]
 
 [[test]]
+name = "support_contact_loops_tdd"
+required-features = ["host-algos"]
+
+[[test]]
 name = "wall_sequence_reorder_tdd"
 
 [[test]]

@@ -40,6 +40,7 @@ fn make_config(
         ("support_interface_spacing", ConfigValue::Float(0.4)),
         ("support_bottom_interface_spacing", ConfigValue::Float(0.4)),
         ("support_style", ConfigValue::String("default".to_string())),
+        ("support_interface_loop_pattern", ConfigValue::Bool(false)),
     ])
 }
 
@@ -223,6 +224,7 @@ fn interface_paths(flow: f64) -> Vec<(slicer_ir::ExtrusionPath3D, bool)> {
         ("support_interface_spacing", ConfigValue::Float(0.4)),
         ("support_bottom_interface_spacing", ConfigValue::Float(0.4)),
         ("support_style", ConfigValue::String("default".to_string())),
+        ("support_interface_loop_pattern", ConfigValue::Bool(false)),
     ]);
     let module = TraditionalSupport::from_config(&config).unwrap();
     let region = make_square_region(10.0, 0.3);
@@ -622,6 +624,10 @@ fn support_line_width_non_default_drives_extruded_width() {
                 "support_style".to_string(),
                 ConfigValue::String("default".to_string()),
             ),
+            (
+                "support_interface_loop_pattern".to_string(),
+                ConfigValue::Bool(false),
+            ),
         ]));
         let module = TraditionalSupport::from_config(&config).unwrap();
         let region = make_square_region(10.0, 0.3);
@@ -690,6 +696,7 @@ fn zero_base_and_interface_spacing_clamp_to_solid_pitch() {
         // `percent`-declared: the magnitude is consumed directly.
         ("support_interface_flow", ConfigValue::Percent(100.0)),
         ("support_style", ConfigValue::String("default".to_string())),
+        ("support_interface_loop_pattern", ConfigValue::Bool(false)),
     ]);
     let module = TraditionalSupport::from_config(&config).unwrap();
     let region = make_square_region(10.0, 0.3);

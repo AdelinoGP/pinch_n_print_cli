@@ -317,6 +317,7 @@ is the authoritative catalog of their defaults and ranges.
 | `support_base_pattern_spacing` | float | `2.5` | [0.0, 100.0] | — | `traditional-support` |
 | `support_bottom_interface_spacing` | float | `0.5` | >= -1.0 | — | `traditional-support` |
 | `support_interface_flow` | percent | `"100%"` | >= 0.0 | — | `traditional-support` |
+| `support_interface_loop_pattern` | bool | `false` | — | — | `traditional-support` |
 | `support_interface_spacing` | float | `0.4` | [0.0, 2.0] | — | `traditional-support` |
 | `support_line_width` | float_or_percent | `0.0` | [0.0, 1000.0] | base `nozzle_diameter` | `traditional-support` |
 | `support_speed` | float | `50.0` | >= 1.0 | — | `traditional-support` |

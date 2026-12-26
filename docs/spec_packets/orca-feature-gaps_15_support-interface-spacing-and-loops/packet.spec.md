@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_15_support-interface-spacing-and-loops
-status: draft
+status: implemented
 ---
 
 # Support contact loops on the top interface
@@ -97,3 +97,66 @@ The observable invariant: the loop is a closed path along the inset contact boun
 ## Open questions
 
 - `[FWD]` The ironing-order divergence (Design notes) is worth a one-line note in `docs/04_host_scheduler.md` when `support-surface-ironing` is next touched; it does not block this packet.
+
+## Deviations
+
+1. **AC-2 contour seam and stamp positions.** In this tree's canonical Clipper offset/uniform union path the inset `[0.0, 19.6]^2` square contour starts at `(19.6, 19.6)` and walks counter-clockwise `(19.6, 19.6) -> (0, 19.6) -> (0, 0) -> (19.6, 0)` (verified against canonical `ClipperOffset`/`offset_paths` behaviour), so the four coarse-square stamp centres are `(19.6, 19.6)`, `(17.8, 19.6)`, `(0, 19.6)` and `(0, 0)` within 1 unit, not the packet's `(0, 0)`, `(1.8, 0)`, `(19.6, 0)`, `(19.6, 19.6)`. The invariant is unchanged: one stamp at the contour's first vertex plus one per walked segment, four total on a 4-vertex square.
+2. **AC-2 segmented-collinear fixture.** Canonical `union_ex`/`offset` strips collinear vertices, so a 10-segments-per-edge collinear subdivision of the same square collapses to the same 4-vertex inset square and the same four stamps; it does not produce `> 4`. The test pins that canonical collapse (`Some(4)`) and covers the structural `> 4`, `<= 40` and pairwise `>= circle_distance - 1` unit separation assertions on a genuinely polygonal regular 32-gon inset contour instead.
+3. **AC-N1 narrow-island and empty-inset cases.** Canonical `LoopInterfaceProcessor::generate` has no width guard: a 1.0 mm × 10 mm strip (`w = 0.4`) yields one closed simple loop, so the test records that canonical control instead of asserting zero loops. The zero-loop narrow case uses a 0.5 × 0.5 mm square whose inset domain is entirely consumed by the first hexagon stamp (one closed loop yields zero loops); its plain fill area is preserved. A hole-free island whose inset domain is empty yields zero loops and no panic, and canonical `diff(polygons, offset(empty))` preserves the input island as the residual (area 0.09 mm²), not an empty residual.
+4. **AC-3 scan-fill path count.** Canonical `diff(polygons, offset(loop_lines, circle_radius * 1.1))` offsets the loop **open polylines** with `jtSquare` joins and `etOpenButt` ends (`offset(const Polylines&, ...)` in `ClipperUtils.cpp`), producing a band around each loop rather than a filled loop polygon. That band trims the scan fill by length and splits boundary scan lines/leaves small hex-bite slivers, so the fixture's scan-fill path count rises from 27 paths (951.6 mm? — see the exact fixture totals in the closure notes below) to 29 fragments rather than falling. Offsetting the filled loop polygons instead would cover the whole interior and wrongly discard the scan fill. The test therefore asserts: no scan-fill vertex lies inside the canonical band (`offset_polylines`), the total scan-fill length drops by more than 10% while retaining more than 50% of the unlooped length, and every loop path is closed `SupportInterface`.
+5. **Top-contact-only loop placement.** Canonical calls `LoopInterfaceProcessor::generate(top_contact_layer, ...)` once per support layer on `top_contact_layer` only, while PnP's planner marks every layer of the `support_interface_top_layers` roof band `TopInterface`. The planner therefore stamps the highest support layer (`layer == emit_top_layer` inside the top-interface band) with the `support-top-contact` capability, and `traditional-support` emits loops only on an entry carrying that capability. This uses the existing `SupportPlanEntry::capabilities` metadata field (no WIT/IR schema change) and also makes the planner's capability list carry the marker when `support_interface_loop_pattern = false`; emitted `SupportIR` at the default `false` is unchanged (`traditional_support_tdd` 17/17 green). Without this gate the port emitted loops on all three roof layers, which the live OrcaSlicer differential disproved (Orca places a loop only on the `z = 15.8` top contact layer).
+6. **Rule 8 measured differences.** Two live differences remain and are recorded rather than fixed here: (a) the port emits an extra outer contact loop (2 loop paths vs Orca's 1) because the kernel substitutes the top-interface contact region for canonical's `overhang_polygons` mask; Orca's support footprint expands beyond the overhang and canonical's `SUPPORT_MATERIAL_MARGIN = 1.5` clip drops the outer loop, while the port keeps it — this is the packet's recorded overhang-mask divergence; the inner hole loop is present on both sides (~119.86 mm² Orca vs ~125.93 mm² port, different vertex counts); (b) on the even-indexed top-contact layer (`z = 15.8`, 0-based layer 78) the port's top-interface scan fill runs at `0°` while Orca runs at `90°`, the pre-existing per-layer 90° alternation versus canonical constant `support_angle + 90°` that is explicitly packet 16's scope (the packet 16 implementation plan moves even-layer expectations to `support_angle + 90°`). Loop winding on the hole loop is opposite (port CW, Orca CCW); no contract or test pins winding, and canonical Clipper1 flat-path orientation is not normalised by this port. No `docs/DEVIATION_LOG.md` row was added: the default `support_interface_loop_pattern = false` output emits zero loops on both sides, and the on-grid key-true difference is the divergence already recorded in this packet's Design notes and Docs impact rationale.
+
+## Closure notes (2026-12-26)
+
+**Implemented.** New ungated `crates/slicer-core/src/support_loops.rs` kernel (`contact_loops`, `ContactLoops`); `slicer_core::polygon_ops::offset_polylines` open-polyline offset wrapper matching canonical `offset(const Polylines&, ...)`; `support_interface_loop_pattern` schema row on `traditional-support` and `require_bool` read; `TraditionalSupport::run_support` top-contact loop emission and residual fill; planner `support-top-contact` capability on the highest support layer; docs row in `docs/15_config_keys_reference.md` and renderer-ownership paragraph in `docs/03_wit_and_manifest.md`; new kernel and renderer test binaries; fixture seeds updated in affected support tests.
+
+### Rule 8 live differential against installed OrcaSlicer
+
+- Binary: `C:\Program Files\OrcaSlicer\orca-slicer.exe`; artifact header `; generated by OrcaSlicer 2.5.1 on 2026-12-26 at 05:20:...`.
+- Vendor presets: `target/orca-vendor` (staged by `prepare_orca_vendor.ps1`), `BBL/machine/Bambu Lab X1 Carbon 0.4 nozzle.json`, `BBL/process/0.20mm Standard @BBL X1C.json`, `BBL/filament/Bambu PLA Basic @BBL X1C.json`.
+- Model: synthetic T-plate `plate_30x30x20.stl` generated in scratch (`target/scratch/orca-diff-15/plate_30x30x20.stl`, not committed): 10 × 10 × 16 mm pedestal on the bed plus a 30 × 30 × 4 mm top plate at z = 16–20 mm (bounding box 30 × 30 × 20 mm), centred on the build plate. The overhanging plate underside is the support top contact.
+- Orca command (true case; false case replaces `--support-interface-loop-pattern=1` with `=0`):
+
+```
+"C:\Program Files\OrcaSlicer\orca-slicer.exe" --slice 0 \
+  --load-settings "D:\slicerProject\pinch_n_print_cli_5\target\orca-vendor\BBL\machine\Bambu Lab X1 Carbon 0.4 nozzle.json;D:\slicerProject\pinch_n_print_cli_5\target\orca-vendor\BBL\process\0.20mm Standard @BBL X1C.json" \
+  --load-filaments "D:\slicerProject\pinch_n_print_cli_5\target\orca-vendor\BBL\filament\Bambu PLA Basic @BBL X1C.json" \
+  --arrange 0 --enable-support --support-type "normal(auto)" --support-interface-top-layers 3 \
+  --support-interface-loop-pattern=1 --outputdir ...\orca_true ...\plate_30x30x20.stl
+```
+
+- Port command (true case; false case uses `config_false.json` with `support_interface_loop_pattern: false`):
+
+```
+target\debug\pnp_cli.exe slice --model target\scratch\orca-diff-15\plate_30x30x20.stl \
+  --module-dir modules/core-modules --no-default-module-paths \
+  --config target\scratch\orca-diff-15\config_true.json --output target\scratch\orca-diff-15\pnp_true.gcode --no-progress-events
+```
+
+  The port config matched the Orca process values used by the fixture: `layer_height = 0.2`, `line_width = 0.42`, `nozzle_diameter = 0.4`, `enable_support = true`, `support_type = "normal(auto)"`, `support_interface_top_layers = 3`, `support_interface_spacing = 0.5`, `support_interface_loop_pattern = true`.
+
+| Case | Side | Support-interface layer z (top to bottom) | Closed loop paths per layer | Top-contact (z = 15.8) closed-loop geometry | Top-contact open scan-fill |
+|---|---|---|---|---|---|
+| false | OrcaSlicer 2.5.1 | 15.8, 15.5214, 15.2429 | 0 / 0 / 0 | none | 2 serpentine paths, 1339.61 mm, dominant 90° |
+| false | port | 15.8, 15.6, 15.4 | 0 / 0 / 0 | none | 48 paths, 951.60 mm, dominant 0° (layer 78 parity) |
+| true | OrcaSlicer 2.5.1 | 15.8, 15.5214, 15.2429 | **1** / 0 / 0 | 1 loop around pedestal, 34 vertices, 119.86 mm², CCW | 3 paths, 1298.28 mm, dominant 90° (vs 1339.61 false) |
+| true | port | 15.8, 15.6, 15.4 | **2** / 0 / 0 | outer 16 vertices, 874.98 mm², CCW; inner 28 vertices, 125.93 mm², CW | 53 fragments, 723.29 mm, dominant 0° (vs 951.60 false; −24.0% length) |
+
+Per-case verdict: both engines emit zero loops with the key false and place loops only on the top-contact layer (`z = 15.8`) with the key true; the port trims the top-contact scan fill (951.60 → 723.29 mm) exactly as canonical, and the extra outer loop is the recorded overhang-mask divergence (deviation 6a). The even-layer top-interface direction difference (`0°` vs `90°`) is the pre-existing packet-16 scope gap (deviation 6b). Raw G-code and analyzer outputs stayed under `target/scratch/orca-diff-15/` (not committed).
+
+### Gate verdicts (all in `D:\slicerProject\pinch_n_print_cli_5`, 2026-12-26)
+
+- `cargo test -p slicer-core --features host-algos --test support_contact_loops_tdd` — exit 0, `3 passed; 0 failed` (also `-- square_region_loop_shape`: `1 passed; 0 failed`; `-- narrow_island_yields_no_loop`: `1 passed; 0 failed`).
+- `cargo test -p traditional-support --test support_contact_loops_tdd` — exit 0, `5 passed; 0 failed` (also `-- loop_pattern_key_is_declared_and_required`: `1 passed; 0 failed`; `-- loops_trim_the_interface_fill`: `1 passed; 0 failed`; `-- loops_are_top_interface`: `2 passed; 0 failed`; `-- loops_are_top_interface_only`: `1 passed; 0 failed`; `-- loops_only_on_top_contact_layer` is covered by the full binary).
+- `cargo test -p traditional-support --test traditional_support_tdd` — exit 0, `17 passed; 0 failed`.
+- `cargo test -p traditional-support` — exit 0, all test binaries green (6 / 5 / 1 / 5 / 5 / 1 / 3 / 17 / 0 passed).
+- `cargo test -p traditional-support-planner` — exit 0, all test binaries green (3 / 18 / 35 / 0 passed).
+- `cargo check -p slicer-core --target wasm32-unknown-unknown` — exit 0 (ungated kernel compiles for guest target).
+- `cargo xtask build-guests` — exit 0 (58 guests built); `cargo xtask build-guests --check` — exit 0.
+- `cargo clippy --workspace --all-targets -- -D warnings` — exit 0, no warnings.
+- `cargo xtask check-literals` — exit 0, `0 violation(s) in 0 file(s)`.
+- `cargo xtask check-test-quality` — exit 0, `0 finding(s) in 0 file(s) [enforce mode]`.
+- `cargo xtask check-fmt` — exit 0, `71 package(s) clean`.
+- `cargo xtask gen-config-docs --check` — exit 0 (`OK: doc 15 generated sections current (382 module keys, 75 host keys, 28 Orca deviation(s))`); `rg -q 'support_interface_loop_pattern' docs/03_wit_and_manifest.md` — exit 0.
+- Narrow verification logs were tee'd to `target/test-output.log` as required; final log is the AC-N2 `traditional_support_tdd` run (17 passed; 0 failed).

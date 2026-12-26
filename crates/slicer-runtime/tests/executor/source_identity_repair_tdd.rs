@@ -1760,6 +1760,10 @@ fn guest_bundle_traditional_support() -> TestModuleBundle {
             "support_style".to_string(),
             ConfigValue::String("default".into()),
         ),
+        (
+            "support_interface_loop_pattern".to_string(),
+            ConfigValue::Bool(false),
+        ),
         ("nozzle_diameter".to_string(), ConfigValue::Float(0.4)),
         ("layer_height".to_string(), ConfigValue::Float(0.2)),
         (

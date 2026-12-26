@@ -100,6 +100,10 @@ fn integrated_parity_traditional_support() {
             "support_style".to_string(),
             slicer_ir::ConfigValue::String("default".into()),
         ),
+        (
+            "support_interface_loop_pattern".to_string(),
+            slicer_ir::ConfigValue::Bool(false),
+        ),
     ])));
     // Packet 222 removed traditional-support's missing-plan scan-line filler:
     // it `continue`s when `support_plan_entries_for` is empty, so a bare

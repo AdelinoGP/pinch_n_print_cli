@@ -44,6 +44,10 @@ use slicer_sdk::traits::{LayerModule, PaintRegionLayerView};
 use slicer_sdk::views::SliceRegionView;
 use slicer_sdk::LayerCollectionBuilder;
 
+/// Canonical `#define SUPPORT_MATERIAL_MARGIN 1.5` (`Support/SupportCommon.cpp`):
+/// the radial margin by which contact loops are clipped to the contact region.
+const SUPPORT_MATERIAL_MARGIN_MM: f32 = 1.5;
+
 /// Traditional support fill generator.
 ///
 /// Produces parallel fill lines via scan-line polygon intersection
@@ -79,6 +83,11 @@ pub struct TraditionalSupport {
     /// here and falls back to `smsDefault`, and `smsDefault` for non-tree is
     /// `smsGrid`. So only an explicit `snug` smooths.
     smooth_supports: bool,
+    /// Canonical `support_interface_loop_pattern`: when true, the top-interface
+    /// contact layer is covered by scalloped contact loops and the scan fill is
+    /// trimmed away from them (`LoopInterfaceProcessor::generate`,
+    /// `Support/SupportCommon.cpp`).
+    interface_loop_pattern: bool,
 }
 
 #[slicer_module]
@@ -142,6 +151,8 @@ impl LayerModule for TraditionalSupport {
             .require_string("support_style")?
             .eq_ignore_ascii_case("snug");
 
+        let interface_loop_pattern = config.require_bool("support_interface_loop_pattern")?;
+
         Ok(Self {
             enabled,
             base_pattern_spacing_mm,
@@ -151,6 +162,7 @@ impl LayerModule for TraditionalSupport {
             top_interface_spacing_mm,
             bottom_interface_spacing_mm,
             smooth_supports,
+            interface_loop_pattern,
         })
     }
 
@@ -291,6 +303,17 @@ impl LayerModule for TraditionalSupport {
                             .map(|r| (r.role, r.regions.clone()))
                             .collect()
                     });
+                // Canonical `LoopInterfaceProcessor::generate` runs once per
+                // support layer on `top_contact_layer` only, i.e. the topmost
+                // support layer of a column. The planner marks every layer of
+                // the `support_interface_top_layers` roof band `TopInterface`,
+                // and stamps the highest support layer with the
+                // `support-top-contact` capability that names the contact
+                // layer for this renderer.
+                let is_top_contact_layer = entry
+                    .capabilities
+                    .iter()
+                    .any(|capability| capability == "support-top-contact");
                 for (role, regions) in rendered.iter() {
                     let role = *role;
                     let spacing = match role {
@@ -302,7 +325,50 @@ impl LayerModule for TraditionalSupport {
                         }
                         slicer_ir::SupportPlanRole::RaftRelated => line_spacing,
                     };
-                    for expoly in regions.iter() {
+                    // Canonical `LoopInterfaceProcessor::generate` at
+                    // `n_contact_loops = 1`: only the top contact layer gets
+                    // loops, and the interface scan fill is trimmed by the loop
+                    // band. Off-grid anchored entries keep the plain fill (see
+                    // packet `orca-feature-gaps_15` Deviations).
+                    let loop_residual: Option<Vec<ExPolygon>> = if role
+                        == slicer_ir::SupportPlanRole::TopInterface
+                        && self.interface_loop_pattern
+                        && !off_grid
+                        && is_top_contact_layer
+                    {
+                        let contact = slicer_core::support_loops::contact_loops(
+                            regions,
+                            interface_width_mm,
+                            SUPPORT_MATERIAL_MARGIN_MM,
+                        );
+                        for loop_points in &contact.loops {
+                            let path = ExtrusionPath3D {
+                                points: loop_points
+                                    .iter()
+                                    .map(|point| Point3WithWidth {
+                                        x: slicer_ir::units_to_mm(point.x),
+                                        y: slicer_ir::units_to_mm(point.y),
+                                        z: print_z_mm,
+                                        width: interface_width_mm,
+                                        flow_factor: 1.0,
+                                        overhang_quartile: None,
+                                        dist_to_top_mm: 0.0,
+                                        overhang_distance_mm: None,
+                                    })
+                                    .collect(),
+                                role: ExtrusionRole::SupportInterface,
+                                speed_factor: 1.0,
+                                tool_index: None,
+                                order_lock: None,
+                            };
+                            let _ = output.push_interface_path(path, true);
+                        }
+                        Some(contact.residual)
+                    } else {
+                        None
+                    };
+                    let fill_regions = loop_residual.as_deref().unwrap_or(regions);
+                    for expoly in fill_regions.iter() {
                         let _ = expoly;
                         let interface = matches!(
                             role,
@@ -752,6 +818,10 @@ mod tests {
         map.insert(
             "support_style".to_string(),
             ConfigValue::String("default".to_string()),
+        );
+        map.insert(
+            "support_interface_loop_pattern".to_string(),
+            ConfigValue::Bool(false),
         );
         map
     }

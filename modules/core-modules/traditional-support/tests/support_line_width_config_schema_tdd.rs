@@ -53,6 +53,7 @@ fn support_line_width_is_declared_with_canonical_shape_and_siblings_unchanged() 
             "support_base_pattern_spacing",
             "support_bottom_interface_spacing",
             "support_interface_flow",
+            "support_interface_loop_pattern",
             "support_interface_spacing",
             "support_line_width",
             "support_speed",
