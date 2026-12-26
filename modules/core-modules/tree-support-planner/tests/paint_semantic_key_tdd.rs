@@ -46,6 +46,15 @@ fn planner_config() -> ConfigView {
         ConfigKey::from("independent_support_layer_height"),
         ConfigValue::Bool(true),
     );
+    // Contract-required (packet 65): canonical brim keys at manifest defaults.
+    values.insert(
+        ConfigKey::from("tree_support_auto_brim"),
+        ConfigValue::Bool(true),
+    );
+    values.insert(
+        ConfigKey::from("tree_support_brim_width"),
+        ConfigValue::Float(3.0),
+    );
     values.insert(ConfigKey::from("enable_support"), ConfigValue::Bool(true));
     values.insert(
         ConfigKey::from("support_type"),

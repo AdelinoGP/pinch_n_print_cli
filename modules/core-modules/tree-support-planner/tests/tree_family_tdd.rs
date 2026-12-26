@@ -171,6 +171,10 @@ fn planner_config_full_with(
         "independent_support_layer_height".into(),
         ConfigValue::Bool(true),
     );
+    // Contract-required (packet 65): canonical brim keys, manifest defaults
+    // (`tree_support_auto_brim` = true, `tree_support_brim_width` = 3.0).
+    values.insert("tree_support_auto_brim".into(), ConfigValue::Bool(true));
+    values.insert("tree_support_brim_width".into(), ConfigValue::Float(3.0));
     values.insert(
         "tree_support_branch_angle".into(),
         ConfigValue::Float(branch_angle_deg),
@@ -2617,6 +2621,9 @@ fn non_tree_family_candidates_are_skipped() {
         "independent_support_layer_height".into(),
         ConfigValue::Bool(true),
     );
+    // Contract-required (packet 65): canonical brim keys at manifest defaults.
+    values.insert("tree_support_auto_brim".into(), ConfigValue::Bool(true));
+    values.insert("tree_support_brim_width".into(), ConfigValue::Float(3.0));
     let config = ConfigView::from_map(values);
 
     let planner = tree_support_planner::SupportPlanner::from_config(&config).expect("from_config");

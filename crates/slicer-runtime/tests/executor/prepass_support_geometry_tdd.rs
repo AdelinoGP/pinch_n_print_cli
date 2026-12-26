@@ -292,6 +292,16 @@ fn default_planner_config_map() -> HashMap<String, ConfigValue> {
         "independent_support_layer_height".to_string(),
         ConfigValue::Bool(true),
     );
+    // Contract-required reads (packet 65): `tree_support_auto_brim` /
+    // `tree_support_brim_width` at their manifest defaults.
+    map.insert(
+        "tree_support_auto_brim".to_string(),
+        ConfigValue::Bool(true),
+    );
+    map.insert(
+        "tree_support_brim_width".to_string(),
+        ConfigValue::Float(3.0),
+    );
     map
 }
 

@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_65_tree-support-brim
-status: draft
+status: implemented
 ---
 
 # Tree-support first-layer bed brim
@@ -110,3 +110,99 @@ if (obj_layer_nr == 0 && m_raft_layers == 0) {
 ## Open questions
 
 None.
+
+## Deviations
+
+1. **ePolygon gate made explicit (packet claim corrected).** The Scope and
+   Design notes asserted that area-from-overhang (`node.type == ePolygon`)
+   nodes structurally never reach the circle branch ("no circle exists to
+   offset"), so no explicit gate was planned beyond `obj_layer_nr == 0 &&
+   support_raft_layers == 0`. In this port canonical's ePolygon draw branch was
+   never ported: `PlannedSupportNode::overhang` is write-only and the
+   `draw_circles` emit pass draws `TreeNodeType::Polygon` nodes through the
+   same `node_ellipse` circle path as circle nodes. Without an explicit
+   `node.type_ != TreeNodeType::Polygon` condition, a Hybrid polygon contact on
+   object layer 0 would be brimmed where canonical draws no circle at all.
+   Implemented canonical parity with the explicit type gate (the brim block
+   lives in the `else` of canonical's `if (node.type == ePolygon || ...)`);
+   AC-N1's ePolygon case pins it with a circle-typed positive control.
+2. **Un-re-clipped first-layer brim (recorded in Design notes; now filed).**
+   The brimmed cross-section is not re-clipped against model occupancy, so it
+   can overlap the object footprint by up to `brim_width` where canonical's
+   `avoid_object_remove_extra_small_parts(..., get_collision(...))` would trim
+   it. Filed as DEV-213 in `docs/DEVIATION_LOG.md` per Docs impact.
+3. **AC-3 fixture realization (no assertion changed).** The AC-3 fixture
+   (layer-0 node with `radius = 0.4` mm, `dist_mm_to_top = 4.0` mm) is realized
+   exactly by pinning `tree_support_branch_diameter_angle = 0` (stored-radius
+   inheritance adds `height * tan(0) = 0` per layer), a 0.5 mm overhang square
+   (bbox half-diagonal clamps up to `MIN_BRANCH_RADIUS = 0.4`; area below
+   `minimum_roof_area()` so every node is `InterfaceRole::Body`), a candidate
+   at layer 21 of a 22-layer 0.2 mm plan, and the default
+   `support_top_z_distance = 0.2` (contact `height` 0.2 mm, so `dist_mm_to_top`
+   accumulates to `0.2 + 19 * 0.2 = 4.0` mm at layer 0). The measured layer-0
+   bbox delta is 10.0 mm per axis within the AC's ±0.02 mm tolerance.
+
+## Closure evidence (2026-12-26, branch `pkt/65-tree-support-brim`)
+
+- `cargo test -p tree-support-planner --test tree_brim_tdd`: 7/7 pass
+  (`brim_keys_are_declared_and_required`, `first_layer_brim_formula`,
+  `auto_brim_widens_layer_zero_only`, `literal_brim_width`,
+  `coarse_quad_cross_section_is_brimmed`, `brim_is_gated`,
+  `zero_brim_is_a_noop`).
+- Full module suite `cargo test -p tree-support-planner`: all binaries green
+  (lib 91 passed; `tree_family_tdd`, `tree_style_styles_tdd`,
+  `organic_tree_engine_tdd` for AC-N3, `orca_parity_tdd`, `to_buildplate_tdd`,
+  `wall_clearance_tdd`, `diagnostics_tdd`, `paint_semantic_key_tdd`,
+  `tree_brim_tdd` 7/7, and the rest).
+- Gates (all exit 0 on the final tree): `cargo build --workspace`,
+  `cargo check --workspace --all-targets`,
+  `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo xtask check-literals`, `cargo xtask check-test-quality`,
+  `cargo xtask check-fmt`, `cargo xtask gen-config-docs --check`,
+  `cargo xtask build-guests --check` (guests rebuilt after the manifest and
+  lib.rs changes; the fingerprint covers module `src/` bytes, so the
+  post-fmt reformat triggered one rebuild).
+- Contract-required-read fallout: every seeded `ConfigView` feeding
+  `SupportPlanner::from_config` now seeds `tree_support_auto_brim = true` /
+  `tree_support_brim_width = 3.0` at manifest defaults — the module's test
+  helpers, the lib test module's `default_planner` / fail-closed seed
+  closures, `crates/slicer-runtime/tests/contract/integrated_parity_support_planner_tdd.rs`,
+  and five runtime test files that dispatch the planner with hand-built maps
+  (`executor/prepass_support_geometry_tdd.rs`,
+  `executor/prepass_support_geometry_layer_plan_tdd.rs`,
+  `executor/support_config_surface_tdd.rs` — which also hardcodes a
+  `config_schema` key list that pre-filters the view and needed the two keys
+  added, `executor/tree_support_top_gap_variable_height_tdd.rs`,
+  `integration/support_geometry_config_normalization_tdd.rs`).
+  Verified green: executor `support` filter 48/48, integration
+  `support_geometry_config_normalization` 3/3, integration `support_family`
+  12/12, contract `integrated_parity_support_planner` 1/1 (native vs WASM
+  parity with the rebuilt guest), contract `resolved_config_view` 8/8,
+  executor `source_identity_repair` 4/4, wasm-host contract
+  `support_decline` 2/2, scheduler integration `support_family_selection` 3/3.
+- Rule 8 live differential against the installed OrcaSlicer 2.5.1
+  (`C:\Program Files\OrcaSlicer\orca-slicer.exe`, version per G-code header
+  `; generated by OrcaSlicer 2.5.1`). Model: 8×8×0.4 mm plate floating 12 mm
+  over the bed (3MF build-item transform `z+12`, `auto_drop="0"` so the CLI
+  preserves the height; centered at (106, 96) on the 220×200 bed of the
+  inherited "Anet AM8 0.5 nozzle" machine preset). Command per case:
+  `orca-slicer.exe --datadir <data> --arrange 0 --load-settings "machine_flat.json;case_<tag>.json" --load-filaments filament_flat.json --outputdir out_<tag> --slice 0 plate_8x8_z12.3mf`
+  with `support_type = tree(auto)`, `support_style = tree_strong`,
+  `enable_support = 1`. Measured metric: centerline bbox of `;TYPE:Support`
+  extrusion moves at the lowest support layer (z = 0.25):
+
+  | `tree_support_auto_brim` | `tree_support_brim_width` | footprint W × H (mm) |
+  |---|---|---|
+  | 0 | 1.0 | 6.376 × 6.376 |
+  | 0 | 3.0 | 10.378 × 10.378 |
+  | 1 | 1.0 | 9.085 × 9.085 |
+  | 1 | 3.0 | 9.085 × 9.085 |
+
+  Findings: (a) auto = 1 ignores the literal width entirely (identical
+  footprints at 1.0 and 3.0); (b) auto = 0 scales linearly — Δw = 2.0 mm
+  gives Δfootprint = 4.002 mm ≈ 2×Δw; (c) the auto-formula footprint sits
+  between the two literal cases (formula-driven, clamp-bounded width);
+  (d) only the bottom support layer differs across the four cases — every
+  higher support layer is byte-identical, confirming the
+  `obj_layer_nr == 0` gate semantics. Artifacts (model, configs, G-code,
+  analyzer) kept at `D:\slicerProject\rule8\` (outside all repos).

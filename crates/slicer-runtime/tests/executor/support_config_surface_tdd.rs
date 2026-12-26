@@ -139,6 +139,9 @@ fn config(extra: &[(&str, ConfigValue)]) -> HashMap<String, ConfigValue> {
             "independent_support_layer_height".into(),
             ConfigValue::Bool(true),
         ),
+        // Contract-required reads (packet 65): brim keys at manifest defaults.
+        ("tree_support_auto_brim".into(), ConfigValue::Bool(true)),
+        ("tree_support_brim_width".into(), ConfigValue::Float(3.0)),
     ]);
     values.extend(
         extra
@@ -205,6 +208,10 @@ fn bundle(engine: &Arc<WasmEngine>, values: HashMap<String, ConfigValue>) -> Tes
             "max_bridge_length",
             "support_branch_merge_distance_mm",
             "support_max_branches_per_layer",
+            // Packet 65 contract-required reads; without these the
+            // pre-filtered view fails `from_config`.
+            "tree_support_auto_brim",
+            "tree_support_brim_width",
         ]
         .into_iter()
         .map(|key| {

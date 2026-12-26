@@ -1244,6 +1244,11 @@ fn organic_planner_config(overrides: &[(&str, ConfigValue)]) -> ConfigView {
         "independent_support_layer_height".into(),
         ConfigValue::Bool(true),
     );
+    // Contract-required (packet 65): canonical brim keys at manifest defaults.
+    // The organic engine never reads them; they are seeded only so
+    // `SupportPlanner::from_config`'s contract-required reads succeed.
+    map.insert("tree_support_auto_brim".into(), ConfigValue::Bool(true));
+    map.insert("tree_support_brim_width".into(), ConfigValue::Float(3.0));
     map.insert("support_interface_top_layers".into(), ConfigValue::Int(0));
     map.insert(
         "support_interface_bottom_layers".into(),
