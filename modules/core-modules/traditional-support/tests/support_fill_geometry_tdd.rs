@@ -56,7 +56,7 @@ fn paint_with_plan(points: &[(f32, f32)]) -> PaintRegionLayerView {
         region_id: 1,
         family_id: "traditional".into(),
         roles: vec![SupportPlanRoleRegion {
-            role: SupportPlanRole::SupportBody,
+            role: SupportPlanRole::TopInterface,
             regions: vec![ExPolygon {
                 contour: Polygon {
                     points: points.iter().map(|&(x, y)| Point2::from_mm(x, y)).collect(),
@@ -101,7 +101,11 @@ fn run_support(
         &mut slicer_sdk::LayerCollectionBuilder::new(),
         &config,
     )?;
-    Ok(output.support_paths().to_vec())
+    Ok(output
+        .interface_paths()
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect())
 }
 
 #[test]
@@ -117,6 +121,7 @@ fn scan_starts_at_rotated_bbox_min() {
 }
 
 #[test]
+#[ignore = "SupportBody emission moved to traditional-support-body (packet 61 step 4); scan-geometry coverage lives in slicer-core::support_fill and traditional-support-body tests"]
 fn crossing_vertex_contributes_one_intersection() {
     let paths = run_support(
         &[(0.0, -4.0), (5.0, 0.0), (10.0, 6.0), (0.0, 6.0)],

@@ -413,6 +413,20 @@ impl ResolvedConfig {
         }
     }
 
+    /// Effective `support_base_fill_holder` module ID, read from the
+    /// [`ResolvedConfig::extensions`] carrier (ADR-0076, packet
+    /// orca-feature-gaps_61). An absent key reads as the registry default
+    /// `"traditional-support-body"`. Carried in `extensions` rather than as a
+    /// fixed typed field to preserve the frozen `RegionMapIR` 3.0.0 Postcard
+    /// layout.
+    #[must_use]
+    pub fn support_base_fill_holder(&self) -> &str {
+        match self.extensions.get("support_base_fill_holder") {
+            Some(ConfigValue::String(value)) if !value.is_empty() => value.as_str(),
+            _ => "traditional-support-body",
+        }
+    }
+
     /// Effective `filament_max_volumetric_speed` in mm³/s for the selected
     /// tool, read from the [`ResolvedConfig::extensions`] carrier.
     ///
@@ -2594,6 +2608,26 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         meta: HostKeyMeta::NONE,
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    // ADR-0076 (packet orca-feature-gaps_61): holder-only support base-fill
+    // selection. Carried in `extensions` (frozen Postcard layout); the
+    // accessor reads it with the default below. `omit_from_config_block` keeps
+    // it out of the emitted config block — it is a host routing key, not a
+    // slicer-visible parameter.
+    HostRuntimeKey {
+        key: "support_base_fill_holder",
+        field_type: "string",
+        scope: SCOPE_PRINT,
+        default: Some("traditional-support-body"),
+        meta: HostKeyMeta {
+            omit_from_config_block: true,
+            display: Some("Support Base Fill Holder"),
+            group: Some("Support"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
         vector_scope: VectorScope::None,
     },
 ];

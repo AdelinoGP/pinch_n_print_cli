@@ -875,6 +875,7 @@ fn build_native_layer_request_impl(
                     .filter(|region| {
                         layer.is_none_or(|layer| {
                             crate::dispatch::module_receives_slice_region(
+                                module.module_id,
                                 module.claims,
                                 layer,
                                 region,
@@ -941,6 +942,7 @@ fn build_native_layer_request_impl(
                     layer.is_none_or(|layer| {
                         region.region_id != slicer_ir::MODIFIER_FOOTPRINT_REGION_ID
                             && crate::dispatch::module_receives_slice_region(
+                                module.module_id,
                                 module.claims,
                                 layer,
                                 region,

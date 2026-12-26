@@ -19,7 +19,7 @@ use slicer_ir::{
     is_modifier_namespace_id as ir_is_modifier_namespace_id, GCodeCommand, GlobalLayer,
     LayerCollectionIR, RetractMode, StageId,
 };
-use slicer_scheduler::execution_plan::module_claims_match_active_region;
+use slicer_scheduler::execution_plan::module_matches_active_region;
 use slicer_sdk::native::{NativePostpassInput, NativeStageEntry};
 use slicer_sdk::traits::{EntityMutation, LayerPlanningObject, SortKey};
 
@@ -2517,20 +2517,21 @@ pub fn support_carrier_regions(
 }
 
 pub(crate) fn module_receives_slice_region(
+    module_id: &str,
     module_claims: &[String],
     layer: &GlobalLayer,
     region: &slicer_ir::SlicedRegion,
 ) -> bool {
     if !module_claims
         .iter()
-        .any(|claim| claim.starts_with("support-family:"))
+        .any(|claim| claim.starts_with("support-family:") || claim == "claim:support-base-fill")
     {
         return true;
     }
     layer.active_regions.iter().any(|active| {
         active.object_id == region.object_id
             && active.region_id == region.region_id
-            && module_claims_match_active_region(module_claims, active)
+            && module_matches_active_region(module_id, module_claims, active)
     })
 }
 

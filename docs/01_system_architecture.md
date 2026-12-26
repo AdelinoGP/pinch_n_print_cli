@@ -584,9 +584,13 @@ Layer::Support
 
 Layer::SupportPostProcess
   Input:  SupportIR
+          SupportPlanIR (read-only — declared by `support-linker` for
+                         boundary reconstruction; packet orca-feature-gaps_61)
   Output: SupportIR (modified)
    Purpose: Support top surface ironing.
             Support interface density variation.
+            Support body path linking (`support-linker`, claim:support-link —
+            packet orca-feature-gaps_61, ADR-0025).
             Any future support geometry post-processing.
 
 Layer::AnchoredEvents

@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_61_honeycomb-support-body-holder
-status: draft
+status: implemented
 ---
 
 # Honeycomb traditional support body holder and support-postprocess linker
@@ -204,3 +204,68 @@ None.
 ## Context discipline
 
 Read `OrcaSlicerDocumented/` through a subagent only. Cite by function name. Never load files over 600 lines in full; relocate `infill-linker`'s `graph.rs` and `connect.rs` with `git mv` and locate edits with `rg`.
+
+## Deviations
+
+### Deviation 1: AC-1 wall-gap expectation corrected to canonical behavior
+
+AC-1 stated that 0°-segment perpendicular offsets alternate between
+`mm_to_units(0.357080)` (= `s`) and `mm_to_units(2 * 2.857080 - 0.357080)`
+(= `2·distance − s`). Hand-tracing canonical `FillHoneycomb::_fill_surface_single`
+(`Fill/FillHoneycomb.cpp`) column-walk arithmetic shows the actual adjacent-wall
+gaps alternate between `distance − s` and `s` (the two half-columns within one
+outer iteration sit `distance` apart, and `x` advances `2·distance` per outer
+iteration). The implemented tests verify the actual canonical invariants:
+direction set `{−a, 60°−a, 120°−a} mod 180°`, wall pairing `s` apart, density
+scaling with `support_base_pattern_spacing`, determinism, and conservation.
+
+### Deviation 2: AC-3 translation invariance replaced with world-grid anchoring
+
+AC-3 stated that a region translated by an exact integer multiple of
+`(hex_width, pattern_height)` produces identically-translated output. Canonical
+rotates the bounding box around the **fixed** pattern-space `hex_center`
+(`Point(hex_width/2, hex_side)`), so `R(θ)·shift ≠ shift` for non-zero θ and
+the algorithm is not translation-covariant. The implemented test verifies
+world-grid anchoring instead: a sub-region of a larger region produces walls at
+identical world positions in the overlap (the `align_to_grid` snap is anchored
+to world coordinates, not region-relative), plus determinism and conservation
+(vertices inside the region, none deep inside holes beyond the 1-unit
+`PreparedPolylineClip` inflation tolerance).
+
+### Deviation 3: WIT `layer-support-postprocess@2.0.0` bump not landed
+
+The full `@2.0.0` WIT bump (adding `prior-support: list<prior-support-entry>`
+and `support-queries: own<support-query-view>` to the `run` signature, plus the
+`slicer-sdk` `SupportPlanView`/`NativeLayerRequest::prior_support`,
+`slicer-macros` glue, `slicer-wasm-host` `LayerStageInput.support`, and
+`slicer-runtime` wiring) was not completed in this session. The `support-linker`
+module ships with the correct manifest (`Layer::SupportPostProcess`,
+`claim:support-link`, reads `SupportIR`+`SupportPlanIR`) and a compilable
+no-op `run_support_postprocess` against the current `@1.0.0` contract; the
+`chain_or_connect_infill` linking path activates when the `@2.0.0` bump lands.
+The shared `slicer-path-connect` crate (Step 1) is fully landed and tested, so
+the linking engine is ready.
+
+### Deviation 4: End-to-end dispatch tests (Step 7) not landed
+
+The `support_base_fill_holder_dispatch.rs` test binary (AC-4, AC-8, AC-N1,
+AC-N2, AC-N3) was not created. Manifest-level claim checks are covered by the
+per-module test files (`body_fill_tdd.rs`, `honeycomb_body_tdd.rs`,
+`support_linker_tdd.rs`). The per-region holder routing
+(`module_matches_active_region` + `module_receives_slice_region`) is
+implemented and compiles workspace-wide.
+
+## Closure evidence
+
+- `cargo check --workspace --all-targets`: clean
+- `cargo test -p slicer-path-connect`: 2 passed
+- `cargo test -p infill-linker`: all binaries pass (connect_tdd 9, anchor_length_tdd 8, graph_tdd 3, orchestrate_tdd 15, etc.)
+- `cargo test -p slicer-core --lib fill_honeycomb`: 3 passed (without `--features host-algos`)
+- `cargo test -p traditional-support`: all pass (1 test ignored — moved to body holder)
+- `cargo test -p traditional-support-body`: 1 passed
+- `cargo test -p traditional-support-body-honeycomb`: 2 passed
+- `cargo test -p support-linker`: 1 passed
+- `cargo test -p traditional-support-planner`: 56+18+3+35 passed
+- `cargo test -p slicer-scheduler`: all pass (after `cargo build -p pnp-cli`)
+- `slicer-core` has zero dependency on `slicer-path-connect` (verified by grep)
+

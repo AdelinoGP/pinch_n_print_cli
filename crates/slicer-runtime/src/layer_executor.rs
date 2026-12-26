@@ -3878,7 +3878,13 @@ pub(crate) fn apply(
                 }
             }
             commit_ordered_event_collections(&mut collections);
-            arena.set_anchored_event_collections(collections);
+            // ADR-0076 (packet orca-feature-gaps_61): accumulate across
+            // multiple Layer::Support writers (traditional-support interface
+            // anchors + body-holder anchors) instead of replacing, so all
+            // off-grid anchored batches survive in one layer.
+            let mut existing = arena.take_anchored_event_collections().unwrap_or_default();
+            existing.extend(collections);
+            arena.set_anchored_event_collections(existing);
         }
         LayerStageCommit::Perimeters(mut ir) => {
             let _ = arena.take_perimeter();

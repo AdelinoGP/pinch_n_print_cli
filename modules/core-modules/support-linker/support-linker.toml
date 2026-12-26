@@ -1,0 +1,58 @@
+[module]
+id           = "com.core.support-linker"
+version      = "0.1.0"
+display-name = "Support Linker"
+description  = "Connects traditional support body paths along their inset boundary (ADR-0025)"
+author       = "modular-slicer"
+license      = "MIT"
+
+[stage]
+id = "Layer::SupportPostProcess"
+
+[ir-access]
+reads  = ["SupportIR", "SupportPlanIR"]
+writes = ["SupportIR"]
+
+[claims]
+holds    = ["claim:support-link"]
+requires = []
+
+[compatibility]
+incompatible-with = []
+requires          = []
+min-host-version  = "0.1.0"
+min-ir-schema     = "1.0.0"
+max-ir-schema     = "5.0.0"
+
+[config.schema]
+[config.schema.line_width]
+type    = "float"
+default = 0.4
+min     = 0.0
+display = "Line Width"
+group   = "Support"
+
+[config.schema.support_line_width]
+type    = "float"
+default = 0.0
+min     = 0.0
+display = "Support Line Width"
+group   = "Support"
+
+[config.schema.nozzle_diameter]
+type    = "float"
+default = 0.4
+min     = 0.0
+display = "Nozzle Diameter"
+group   = "Support"
+
+[config.schema.layer_height]
+type    = "float"
+default = 0.2
+min     = 0.0
+display = "Layer Height"
+group   = "Support"
+
+[hints]
+estimated-ms-per-layer = 10
+layer-parallel-safe    = true

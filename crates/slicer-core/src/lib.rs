@@ -21,6 +21,7 @@ pub mod algos;
 pub mod arachne;
 /// Arachne bead-width distribution strategies (M2 Arachne port, packet 111 step 1).
 pub mod beading;
+pub mod fill_honeycomb;
 pub mod flow;
 pub mod geometry;
 #[cfg(feature = "host-algos")]
@@ -44,6 +45,7 @@ pub mod skeletal_trapezoidation;
 /// call it from the interface-regularization pass.
 pub mod smooth_outward;
 pub mod stage_io;
+pub mod support_fill;
 pub mod support_regularize;
 pub mod top_surface_split;
 pub mod triangle_mesh_slicer;

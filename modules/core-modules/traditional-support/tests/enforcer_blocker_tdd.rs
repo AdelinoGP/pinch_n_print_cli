@@ -105,7 +105,7 @@ fn paint_view_with_annotations(z: f32, semantics: &[PaintSemantic]) -> PaintRegi
             region_id: 1,
             family_id: "traditional".into(),
             roles: vec![SupportPlanRoleRegion {
-                role: SupportPlanRole::SupportBody,
+                role: SupportPlanRole::TopInterface,
                 regions: vec![square_expoly()],
             }],
             demand_ids: vec!["test-demand".into()],
@@ -152,7 +152,7 @@ fn fully_enforced_region_generates_support_at_zero_overhang() {
         .unwrap();
 
     assert!(
-        !output.support_paths().is_empty(),
+        (!output.support_paths().is_empty() || !output.interface_paths().is_empty()),
         "SupportEnforcer annotation must force support generation (D14)"
     );
 }
@@ -181,7 +181,7 @@ fn unpainted_region_keeps_existing_behaviour() {
         .unwrap();
 
     assert!(
-        !output.support_paths().is_empty(),
+        (!output.support_paths().is_empty() || !output.interface_paths().is_empty()),
         "unpainted region should still generate support (existing behaviour)"
     );
 }
@@ -212,7 +212,7 @@ fn default_eligible_region_generates_support() {
         .unwrap();
 
     assert!(
-        !output.support_paths().is_empty(),
+        (!output.support_paths().is_empty() || !output.interface_paths().is_empty()),
         "needs_support=true with no paint must yield support paths",
     );
 }
@@ -240,7 +240,7 @@ fn enforcer_overrides_needs_support_false() {
         .unwrap();
 
     assert!(
-        !output.support_paths().is_empty(),
+        (!output.support_paths().is_empty() || !output.interface_paths().is_empty()),
         "SupportEnforcer must override needs_support=false (D14 precedence)"
     );
 }
@@ -304,7 +304,7 @@ fn l_shape_paint_view(z: f32, semantics: &[PaintSemantic]) -> PaintRegionLayerVi
                 region_id: 1,
                 family_id: "traditional".into(),
                 roles: vec![SupportPlanRoleRegion {
-                    role: SupportPlanRole::SupportBody,
+                    role: SupportPlanRole::TopInterface,
                     regions: vec![l_shape_expoly()],
                 }],
                 demand_ids: vec!["test-demand".into()],

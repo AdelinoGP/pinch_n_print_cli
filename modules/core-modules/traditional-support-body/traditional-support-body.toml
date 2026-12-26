@@ -1,0 +1,80 @@
+[module]
+id           = "com.core.traditional-support-body"
+version      = "0.1.0"
+display-name = "Traditional Support Body"
+description  = "Default constant-angle traditional support body holder (ADR-0076)"
+author       = "modular-slicer"
+license      = "MIT"
+
+[stage]
+id = "Layer::Support"
+
+[ir-access]
+reads  = ["SliceIR", "SurfaceClassificationIR", "PaintRegionIR", "SupportPlanIR"]
+writes = ["SupportIR"]
+
+[claims]
+holds    = ["support-family:traditional", "claim:support-base-fill"]
+requires = []
+
+[compatibility]
+incompatible-with = []
+requires          = []
+min-host-version  = "0.1.0"
+min-ir-schema     = "1.0.0"
+max-ir-schema     = "5.0.0"
+
+[config.schema]
+[config.schema.enable_support]
+type    = "bool"
+default = false
+display = "Support Enabled"
+group   = "Support"
+
+[config.schema.support_base_pattern_spacing]
+type    = "float"
+default = 2.5
+min     = 0.0
+max     = 100.0
+display = "Support Base Pattern Spacing"
+group   = "Support"
+
+[config.schema.support_angle]
+type    = "float"
+default = 60.0
+min     = 0.0
+max     = 90.0
+display = "Support Angle"
+group   = "Support"
+
+[config.schema.line_width]
+type    = "float"
+default = 0.4
+min     = 0.0
+display = "Line Width"
+group   = "Support"
+
+[config.schema.support_line_width]
+type    = "float"
+default = 0.0
+min     = 0.0
+display = "Support Line Width"
+group   = "Support"
+
+[config.schema.nozzle_diameter]
+type    = "float"
+default = 0.4
+min     = 0.0
+display = "Nozzle Diameter"
+group   = "Support"
+
+[config.schema.layer_height]
+type    = "float"
+default = 0.2
+min     = 0.0
+display = "Layer Height"
+group   = "Support"
+
+[hints]
+estimated-ms-per-layer = 10
+layer-parallel-safe    = true

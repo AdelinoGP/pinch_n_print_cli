@@ -64,4 +64,5 @@ pub use validation::{
     validate_startup_dag_with_configured_holders, AccessKind, ClaimHolder, ConflictScope,
     DagValidationDiagnostic, DagValidationPass, DagValidationReport, DagValidationRequest,
     FillHolders, ModuleAccessAudit, SchedulerError, StageDag, FILL_CLAIM_IDS,
+    SUPPORT_FILL_CLAIM_IDS,
 };

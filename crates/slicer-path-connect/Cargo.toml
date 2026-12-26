@@ -1,0 +1,12 @@
+[package]
+name = "slicer-path-connect"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Pure boundary-connect engine (BoundaryInfillGraph, chain_or_connect_infill) shared by infill-linker and support-linker (ADR-0025)"
+
+[dependencies]
+slicer-ir = { path = "../slicer-ir" }
+
+[lints]
+workspace = true

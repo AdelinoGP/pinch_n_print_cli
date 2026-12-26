@@ -108,13 +108,10 @@ group   = "Support"
 
 # Canonical OrcaSlicer `s_keys_map_SupportMaterialPattern` values are
 # `default|rectilinear|rectilinear-grid|honeycomb|lightning|hollow`.
-# The reference profile uses `rectilinear` at spacing 2.
-[config.schema.support_base_pattern]
-type    = "string"
-default = "rectilinear"
-values  = ["default", "rectilinear", "rectilinear-grid", "honeycomb", "lightning", "hollow"]
-display = "Support Base Pattern"
-group   = "Support"
+# ADR-0076 (packet orca-feature-gaps_61): `support_base_pattern` is UNDECLAREED
+# — pattern selection is holder-only via the `support_base_fill_holder`
+# host runtime key (default `traditional-support-body`). Imported configs
+# carrying `support_base_pattern` drop it cleanly at ingestion.
 
 [config.schema.support_base_pattern_spacing]
 type    = "float"

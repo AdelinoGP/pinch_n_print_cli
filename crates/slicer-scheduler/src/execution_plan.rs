@@ -344,6 +344,32 @@ pub fn module_claims_match_active_region(claims: &[String], region: &ActiveRegio
     !has_support_family_claim
 }
 
+/// Full per-region module gate: `module_claims_match_active_region` plus the
+/// ADR-0076 `claim:support-base-fill` holder check (packet
+/// orca-feature-gaps_61). When a module declares `claim:support-base-fill`,
+/// it receives the region only when its `module_id` matches the region's
+/// effective `support_base_fill_holder` — so an unselected body holder never
+/// receives sliced or free-air carrier regions.
+pub fn module_matches_active_region(
+    module_id: &str,
+    claims: &[String],
+    region: &ActiveRegion,
+) -> bool {
+    if !module_claims_match_active_region(claims, region) {
+        return false;
+    }
+    if claims
+        .iter()
+        .any(|claim| claim == "claim:support-base-fill")
+    {
+        return crate::validation::module_id_matches_holder(
+            module_id,
+            region.resolved_config.support_base_fill_holder(),
+        );
+    }
+    true
+}
+
 /// Structured diagnostic for an incomplete support planner/renderer pair.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SupportFamilyPairingError {
@@ -571,6 +597,7 @@ fn dedup_same_claim_modules_typed(
     for module in &sorted {
         for claim in &module.claims {
             if crate::validation::FILL_CLAIM_IDS.contains(&claim.as_str())
+                || crate::validation::SUPPORT_FILL_CLAIM_IDS.contains(&claim.as_str())
                 || claim.starts_with("support-family:")
             {
                 continue;
@@ -661,6 +688,7 @@ fn dedup_same_claim_modules_typed(
             // whole, defeating any user config that names rectilinear for
             // top/bottom/bridge — see docs/04 §"Validation Passes".
             if crate::validation::FILL_CLAIM_IDS.contains(&claim.as_str())
+                || crate::validation::SUPPORT_FILL_CLAIM_IDS.contains(&claim.as_str())
                 || claim == SUPPORT_GENERATOR_CLAIM
                 || (claim == SUPPORT_PLANNER_CLAIM && family_scoped.contains(&module.id))
             {

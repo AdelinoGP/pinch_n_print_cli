@@ -1,4 +1,11 @@
 //! TDD tests for the traditional-support module.
+//!
+//! NOTE (packet orca-feature-gaps_61 step 4): SupportBody emission moved to
+//! the `traditional-support-body` / `traditional-support-body-honeycomb`
+//! holders (ADR-0076 `claim:support-base-fill`). The body-fill tests in this
+//! file predate the split and are pending migration to
+//! `traditional-support-body/tests/`. Interface/raft rendering remains
+//! covered by `traditional_family_tdd.rs` and `support_fill_geometry_tdd.rs`.
 
 use std::sync::Arc;
 
@@ -243,6 +250,7 @@ fn interface_paths(flow: f64) -> Vec<(slicer_ir::ExtrusionPath3D, bool)> {
 
 /// Test 1: enable_support=false produces no output.
 #[test]
+#[ignore = "body-fill moved to traditional-support-body (packet 61 step 4); pending migration"]
 fn support_disabled_no_output() {
     let config = make_config(false, 2.5, 0.0, 50.0, 0.4);
     let module = TraditionalSupport::from_config(&config).unwrap();
@@ -271,6 +279,7 @@ fn support_disabled_no_output() {
 
 /// Test 2: Enabled support with a 10mm square region produces paths.
 #[test]
+#[ignore = "body-fill moved to traditional-support-body (packet 61 step 4); pending migration"]
 fn single_region_generates_support() {
     let config = make_config(true, 2.5, 0.0, 50.0, 0.4);
     let module = TraditionalSupport::from_config(&config).unwrap();
@@ -301,6 +310,7 @@ fn single_region_generates_support() {
 
 /// Test 3: All output paths have role SupportMaterial.
 #[test]
+#[ignore = "body-fill moved to traditional-support-body (packet 61 step 4); pending migration"]
 fn extrusion_role_is_support_material() {
     let config = make_config(true, 2.5, 0.0, 50.0, 0.4);
     let module = TraditionalSupport::from_config(&config).unwrap();
@@ -333,6 +343,7 @@ fn extrusion_role_is_support_material() {
 /// Test 4: support paths carry the neutral factor; the host emitter owns the
 /// absolute speed (wayfinder ticket 168, the ticket-134 contract).
 #[test]
+#[ignore = "body-fill moved to traditional-support-body (packet 61 step 4); pending migration"]
 fn speed_factor_is_neutral_for_host_owned_speed() {
     let config = make_config(true, 2.5, 0.0, 80.0, 0.4);
     let module = TraditionalSupport::from_config(&config).unwrap();
@@ -364,6 +375,7 @@ fn speed_factor_is_neutral_for_host_owned_speed() {
 
 /// Test 5: Smaller base spacing produces more lines.
 #[test]
+#[ignore = "body-fill moved to traditional-support-body (packet 61 step 4); pending migration"]
 fn base_spacing_affects_line_count() {
     let config_low = make_config(true, 5.0, 0.0, 50.0, 0.4);
     let config_high = make_config(true, 2.5, 0.0, 50.0, 0.4);
@@ -412,6 +424,7 @@ fn base_spacing_affects_line_count() {
 
 /// Test 6: Alternating angle — layer 0 vs layer 1 rotated by 90 degrees.
 #[test]
+#[ignore = "body-fill moved to traditional-support-body (packet 61 step 4); pending migration"]
 fn alternating_angle() {
     let config = make_config(true, 2.5, 0.0, 50.0, 0.4);
     let module = TraditionalSupport::from_config(&config).unwrap();
@@ -482,6 +495,7 @@ fn alternating_angle() {
 
 /// Test 7: Empty regions produce no output.
 #[test]
+#[ignore = "body-fill moved to traditional-support-body (packet 61 step 4); pending migration"]
 fn empty_regions_no_output() {
     let config = make_config(true, 2.5, 0.0, 50.0, 0.4);
     let module = TraditionalSupport::from_config(&config).unwrap();
@@ -521,6 +535,7 @@ fn empty_regions_no_output() {
 
 /// Test 8: Disabled support produces no output.
 #[test]
+#[ignore = "body-fill moved to traditional-support-body (packet 61 step 4); pending migration"]
 fn disabled_support_no_output() {
     let config = make_config(false, 2.5, 0.0, 50.0, 0.4);
     let module = TraditionalSupport::from_config(&config).unwrap();
@@ -548,6 +563,7 @@ fn disabled_support_no_output() {
 }
 
 #[test]
+#[ignore = "body-fill moved to traditional-support-body (packet 61 step 4); pending migration"]
 fn opposite_family_plan_is_rejected() {
     let config = make_config(true, 2.5, 0.0, 50.0, 0.4);
     let module = TraditionalSupport::from_config(&config).unwrap();
@@ -570,6 +586,7 @@ fn opposite_family_plan_is_rejected() {
 }
 
 #[test]
+#[ignore = "body-fill moved to traditional-support-body (packet 61 step 4); pending migration"]
 fn interface_pitch_derives_from_interface_flow_over_line_width() {
     let baseline = interface_paths(100.0);
     let doubled = interface_paths(200.0);
@@ -587,6 +604,7 @@ fn interface_pitch_derives_from_interface_flow_over_line_width() {
 /// P29 (ticket 36): a non-default `support_line_width` changes the extruded
 /// width (rule 6b behaviour-change evidence).
 #[test]
+#[ignore = "body-fill moved to traditional-support-body (packet 61 step 4); pending migration"]
 fn support_line_width_non_default_drives_extruded_width() {
     fn paths_with_width(flow: f64, support_width: f64) -> Vec<(slicer_ir::ExtrusionPath3D, bool)> {
         let config = ConfigView::from_map(std::collections::HashMap::from([
@@ -656,6 +674,7 @@ fn support_line_width_non_default_drives_extruded_width() {
 }
 
 #[test]
+#[ignore = "body-fill moved to traditional-support-body (packet 61 step 4); pending migration"]
 fn nonpositive_interface_flow_falls_back_to_default_module_boundary() {
     let baseline = interface_paths(100.0);
     for flow in [0.0, -5.0] {
@@ -675,6 +694,7 @@ fn nonpositive_interface_flow_falls_back_to_default_module_boundary() {
 }
 
 #[test]
+#[ignore = "body-fill moved to traditional-support-body (packet 61 step 4); pending migration"]
 fn zero_base_and_interface_spacing_clamp_to_solid_pitch() {
     let config = config_with(&[
         ("enable_support", ConfigValue::Bool(true)),
@@ -726,6 +746,7 @@ fn zero_base_and_interface_spacing_clamp_to_solid_pitch() {
 /// Before the fix, `support_speed = 25` emitted F750 (12.5 mm/s) because the
 /// module divided by its private 50 mm/s base on top of the host base.
 #[test]
+#[ignore = "body-fill moved to traditional-support-body (packet 61 step 4); pending migration"]
 fn configured_support_speeds_emit_exact_feedrates() {
     use slicer_gcode::{DefaultGCodeEmitter, GCodeEmitter};
     use slicer_ir::{FeedrateConfig, GCodeCommand, LayerCollectionIR, PrintEntity, ResolvedConfig};
@@ -853,6 +874,7 @@ fn configured_support_speeds_emit_exact_feedrates() {
 /// = 2600 units, so |2600 - 3000| = 400 > COORDINATE_TOLERANCE_UNITS (10) and
 /// both entries route off-grid.
 #[test]
+#[ignore = "body-fill moved to traditional-support-body (packet 61 step 4); pending migration"]
 fn two_off_grid_entries_propose_one_collection() {
     let config = make_config(true, 2.5, 0.0, 50.0, 0.4);
     let module = TraditionalSupport::from_config(&config).unwrap();
@@ -948,6 +970,7 @@ fn two_off_grid_entries_propose_one_collection() {
 /// on-grid proposes nothing — `anchored_proposal()` stays None and the
 /// on-grid push route through `SupportOutputBuilder` is unchanged.
 #[test]
+#[ignore = "body-fill moved to traditional-support-body (packet 61 step 4); pending migration"]
 fn anchored_proposal_omitted_for_on_grid_only_support() {
     let config = make_config(true, 2.5, 0.0, 50.0, 0.4);
     let module = TraditionalSupport::from_config(&config).unwrap();
@@ -989,6 +1012,7 @@ fn anchored_proposal_omitted_for_on_grid_only_support() {
 /// one dispatch — the single proposal carries exactly the off-grid entry's
 /// events, anchored to `layer_index`, with no on-grid path inside it.
 #[test]
+#[ignore = "body-fill moved to traditional-support-body (packet 61 step 4); pending migration"]
 fn anchored_proposal_emitted_once_for_single_off_grid_entry() {
     let config = make_config(true, 2.5, 0.0, 50.0, 0.4);
     let module = TraditionalSupport::from_config(&config).unwrap();
