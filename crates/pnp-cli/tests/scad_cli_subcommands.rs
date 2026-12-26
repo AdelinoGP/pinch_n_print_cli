@@ -43,7 +43,7 @@ fn scad_config_schema_advertises_capability() {
         .expect("run module config-schema");
     assert_eq!(output.status.code(), Some(0));
     let doc = parse_stdout_json(&output, "module config-schema");
-    assert_eq!(doc["schema_version"].as_str(), Some("1.4.0"));
+    assert_eq!(doc["schema_version"].as_str(), Some("1.5.0"));
     #[cfg(feature = "scad")]
     assert_eq!(doc["capabilities"]["scad"].as_bool(), Some(true));
     #[cfg(not(feature = "scad"))]

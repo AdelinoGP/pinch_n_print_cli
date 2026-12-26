@@ -1,0 +1,23 @@
+[package]
+name = "slicer-frontend"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "Transport-agnostic frontend facade and versioned wire contract for Pinch'n'Print slicers."
+
+[features]
+default = []
+# Filesystem and plugin-directory convenience wrappers for `pnp_cli`.
+# The core crate never touches `std::fs` or `std::process`.
+native = []
+
+[dependencies]
+base64 = "0.22"
+serde = { workspace = true, features = ["derive"] }
+serde_json = "1.0"
+slicer-config = { path = "../slicer-config" }
+slicer-ir = { path = "../slicer-ir" }
+
+[lints]
+workspace = true

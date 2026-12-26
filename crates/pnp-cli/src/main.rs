@@ -26,9 +26,7 @@ static ALLOC: slicer_runtime::report::AccountingAllocator<mimalloc::MiMalloc> =
     slicer_runtime::report::AccountingAllocator::new(mimalloc::MiMalloc);
 
 mod helpers_cmd;
-mod plugin_cmd;
 mod scad_cmd;
-mod support_preview;
 mod visual_debug;
 
 use std::path::PathBuf;
@@ -37,8 +35,7 @@ use clap::{ArgGroup, Parser, Subcommand};
 use slicer_runtime::{runtime_builtins, SliceRunOptions};
 use slicer_scheduler::dag_cli::{run_dag_claims, run_dag_depends, run_dag_stage, run_dag_stages};
 use slicer_scheduler::{
-    assemble_search_roots, build_config_schema_json_with_capabilities,
-    load_modules_from_roots_with_integrated, ConfigSchemaCapabilities, LoadedModule, Producer,
+    assemble_search_roots, load_modules_from_roots_with_integrated, LoadedModule, Producer,
 };
 
 /// Exit status used when a slice is cancelled by a signal or stdin EOF.
@@ -180,6 +177,28 @@ enum Cmd {
     Plugin {
         #[command(subcommand)]
         action: PluginCmd,
+    },
+    /// Versioned transport-agnostic JSON RPC facade (`slicer-frontend` 1.0.0).
+    ///
+    /// Reads one `FrontendRequest` JSON document (inline `--request`, a
+    /// `--request-file`, or stdin) and writes one `FrontendResponse` JSON
+    /// document to stdout. Progress events stream to stderr as JSON lines.
+    FrontendRpc {
+        /// Inline JSON request, or `-` to read stdin (default: stdin).
+        #[arg(long)]
+        request: Option<String>,
+        /// Path to a JSON request file (`-` = stdin).
+        #[arg(long = "request-file", value_name = "PATH")]
+        request_file: Option<PathBuf>,
+        /// Directory to search for additional modules. May be repeated.
+        #[arg(long = "module-dir", value_name = "PATH")]
+        module_dir: Vec<PathBuf>,
+        /// Disable the platform default module search paths.
+        #[arg(long = "no-default-module-paths")]
+        no_default_module_paths: bool,
+        /// Disable the integrated-module tier (tier 5) entirely.
+        #[arg(long = "no-integrated-modules")]
+        no_integrated_modules: bool,
     },
     /// OpenSCAD inspection and structured evaluation commands
     Scad {
@@ -481,11 +500,7 @@ enum DagCmd {
 fn cli_integrated_registrations(
     no_integrated_modules: bool,
 ) -> Vec<slicer_scheduler::IntegratedModuleRegistration> {
-    if no_integrated_modules {
-        Vec::new()
-    } else {
-        slicer_integrated_modules::integrated_registrations()
-    }
+    pnp_cli::frontend_rpc::integrated_registrations(no_integrated_modules)
 }
 
 fn load_dag_modules(
@@ -905,7 +920,7 @@ fn main() {
             module_dir,
             no_default_module_paths,
         } => {
-            if support_preview::run_support_preview(
+            if pnp_cli::support_preview::run_support_preview(
                 &input,
                 &output,
                 config.as_deref(),
@@ -958,24 +973,18 @@ fn main() {
                 no_default_module_paths,
                 no_integrated_modules,
             } => {
-                let search_roots = assemble_search_roots(&module_dir, no_default_module_paths);
-                let report = match load_modules_from_roots_with_integrated(
-                    &search_roots,
-                    &cli_integrated_registrations(no_integrated_modules),
-                ) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        eprintln!("error loading modules: {e:?}");
+                let options = pnp_cli::frontend_rpc::CliModuleOptions::new(
+                    module_dir,
+                    no_default_module_paths,
+                    no_integrated_modules,
+                );
+                match pnp_cli::frontend_rpc::config_schema_json(&options) {
+                    Ok(json) => println!("{json}"),
+                    Err(error) => {
+                        eprintln!("error loading modules: {error}");
                         std::process::exit(1);
                     }
-                };
-                let json = build_config_schema_json_with_capabilities(
-                    &report.modules,
-                    ConfigSchemaCapabilities {
-                        scad: cfg!(feature = "scad"),
-                    },
-                );
-                println!("{}", json);
+                }
             }
         },
 
@@ -1144,7 +1153,7 @@ fn main() {
                 page,
                 request,
             } => {
-                if let Err(err) = plugin_cmd::run_plugin_page_data(
+                if let Err(err) = pnp_cli::plugin_cmd::run_plugin_page_data(
                     &module_dir,
                     no_default_module_paths,
                     &module,
@@ -1156,6 +1165,45 @@ fn main() {
                 }
             }
         },
+        // ── frontend-rpc ───────────────────────────────────────────────────
+        Cmd::FrontendRpc {
+            request,
+            request_file,
+            module_dir,
+            no_default_module_paths,
+            no_integrated_modules,
+        } => {
+            let bytes = match (request_file.as_deref(), request.as_deref()) {
+                (Some(path), _) => slicer_frontend::native::read_request_bytes(Some(path)),
+                (None, Some("-")) | (None, None) => {
+                    slicer_frontend::native::read_request_bytes(None)
+                }
+                (None, Some(text)) => Ok(text.as_bytes().to_vec()),
+            };
+            let bytes = match bytes {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    std::process::exit(1);
+                }
+            };
+            let options = pnp_cli::frontend_rpc::CliModuleOptions::new(
+                module_dir,
+                no_default_module_paths,
+                no_integrated_modules,
+            );
+            let response = pnp_cli::frontend_rpc::handle_frontend_request(&options, &bytes);
+            match serde_json::to_string(&response) {
+                Ok(json) => println!("{json}"),
+                Err(error) => {
+                    eprintln!("error: failed to serialize response: {error}");
+                    std::process::exit(1);
+                }
+            }
+            if !response.ok {
+                std::process::exit(1);
+            }
+        }
         // ── scad ───────────────────────────────────────────────────────────
         Cmd::Scad { action } => match action {
             ScadCmd::Inspect { input, label } => {

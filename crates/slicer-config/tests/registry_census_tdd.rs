@@ -245,12 +245,10 @@ fn assembled_real_registry() -> slicer_config::ConfigSchemaRegistry {
 
 #[test]
 fn host_runtime_rows_are_exact() {
-    // 51 pre-existing rows + the five packet-57 sequential-print keys + the two
-    // ADR-0075 rows (`nozzle_diameter`, `filament_map`) appended at the end +
-    // the ADR-0076 `internal_solid_fill_holder` row.
-    // ADR-0075 rows (`nozzle_diameter`, `filament_map`) + the ADR-0076
-    // `support_base_fill_holder` row appended at the end.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 60);
+    // Base 50 (after deduplicating `support_type` into typed ResolvedConfig) +
+    // five packet-57 sequential-print keys + two ADR-0075 rows + two ADR-0076
+    // holder rows = 59.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 59);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -325,7 +323,7 @@ fn host_runtime_rows_are_exact() {
 
     // Packet 57 appended the sequential-print clearance keys. `print_sequence`
     // is canonical `coEnum`; the four hardware keys are `coFloat` with min 0.
-    let print_sequence = &HOST_RUNTIME_KEYS[51];
+    let print_sequence = &HOST_RUNTIME_KEYS[50];
     assert_eq!(print_sequence.key, "print_sequence");
     assert_eq!(print_sequence.field_type, "string");
     assert_eq!(print_sequence.scope, "print");
@@ -360,7 +358,7 @@ fn host_runtime_rows_are_exact() {
     .iter()
     .enumerate()
     {
-        let row = &HOST_RUNTIME_KEYS[52 + offset];
+        let row = &HOST_RUNTIME_KEYS[51 + offset];
         assert_eq!(row.key, *key);
         assert_eq!(row.field_type, "float", "clearance {key} type");
         assert_eq!(row.scope, "printer", "clearance {key} scope");
@@ -445,7 +443,6 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "extruder_colour",
             "filament_cost",
             "printable_area",
-            "support_type",
             "support_family",
             "thumbnails",
             "machine_max_acceleration_retracting",
@@ -514,7 +511,6 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
         ("extruder_colour", "string-list", "printer"),
         ("filament_cost", "float-list", "filament"),
         ("printable_area", "float-list", "printer"),
-        ("support_type", "string", "print"),
         ("support_family", "string", "print"),
         ("thumbnails", "string", "print"),
         (
@@ -551,7 +547,7 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
     .iter()
     .enumerate()
     {
-        let row = &HOST_RUNTIME_KEYS[17 + offset];
+        let row = &HOST_RUNTIME_KEYS[16 + offset];
         assert_eq!(row.key, *key);
         assert_eq!(row.field_type, "int", "runtime {key} type");
         assert_eq!(row.scope, "print", "runtime {key} scope");
@@ -563,7 +559,7 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
 
     // The canonical flush-temperature fallback row carries its declared
     // default and canonical bounds.
-    let nozzle_high = &HOST_RUNTIME_KEYS[23];
+    let nozzle_high = &HOST_RUNTIME_KEYS[22];
     assert_eq!(nozzle_high.key, "nozzle_temperature_range_high");
     assert_eq!(nozzle_high.field_type, "int");
     assert_eq!(nozzle_high.scope, "print");
@@ -573,7 +569,7 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
     assert!(!nozzle_high.selector);
     assert!(nozzle_high.denied_scopes.is_empty());
 
-    let nozzle = &HOST_RUNTIME_KEYS[56];
+    let nozzle = &HOST_RUNTIME_KEYS[55];
     assert_eq!(nozzle.key, "nozzle_diameter");
     assert_eq!(nozzle.field_type, "float");
     assert_eq!(nozzle.scope, "printer");
@@ -585,7 +581,7 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
         ["object", "layer_range", "modifier", "paint_semantic"].as_slice()
     );
 
-    let map = &HOST_RUNTIME_KEYS[57];
+    let map = &HOST_RUNTIME_KEYS[56];
     assert_eq!(map.key, "filament_map");
     assert_eq!(map.field_type, "int-list");
     assert_eq!(map.scope, "printer");
@@ -630,7 +626,7 @@ fn host_runtime_belt_rows_carry_p21_types_scopes_and_defaults() {
         ("belt_z_shift", "float", Some("0")),
     ];
     for (offset, (key, field_type, default)) in expected.iter().enumerate() {
-        let row = &HOST_RUNTIME_KEYS[26 + offset];
+        let row = &HOST_RUNTIME_KEYS[25 + offset];
         assert_eq!(row.key, *key);
         assert_eq!(row.field_type, *field_type, "belt {key} type");
         assert_eq!(row.scope, "printer", "belt {key} scope");

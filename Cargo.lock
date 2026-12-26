@@ -3103,6 +3103,7 @@ dependencies = [
  "serde",
  "serde_json",
  "slicer-config",
+ "slicer-frontend",
  "slicer-helpers",
  "slicer-integrated-modules",
  "slicer-ir",
@@ -4101,6 +4102,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "slicer-frontend"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "slicer-config",
+ "slicer-ir",
+]
+
+[[package]]
 name = "slicer-gcode"
 version = "0.1.0"
 dependencies = [
@@ -4330,6 +4342,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "slicer-config",
+ "slicer-frontend",
  "slicer-ir",
  "slicer-schema",
  "slicer-sdk",
