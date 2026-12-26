@@ -1,4 +1,4 @@
-package slicer:finalization-layer-finalization@1.2.0;
+package slicer:finalization-layer-finalization@1.3.0;
 
 interface layer-finalization-types {
     use slicer:types/geometry.{extrusion-path3d, extrusion-role, point3-with-width};
@@ -55,6 +55,53 @@ interface layer-finalization-types {
         hop-height: f32,
     }
 
+    // 1.3.0: read-only cooling layer-time / slowdown seam (packet 56).
+    // Records are kept local to this package for the same reason as
+    // `region-key` (cross-package `with:` aliases demand byte-identical
+    // definitions).
+    record travel-move-view {
+        entity-id: u64,
+        x: option<f32>,
+        y: option<f32>,
+        z: option<f32>,
+        f: option<f32>,
+    }
+
+    enum retract-mode-view {
+        gcode,
+        firmware,
+    }
+
+    record travel-retract-view {
+        after-entity-index: u32,
+        length: f32,
+        speed: f32,
+        is-unretract: bool,
+        mode: retract-mode-view,
+    }
+
+    record entity-speed-profile-view {
+        entity-id: u64,
+        factors: list<f32>,
+    }
+
+    // Ticket 47: the annotation relay. A guest-emitted comment or raw GCode
+    // line anchored to a layer's entity stream, mirrored 1:1 from the
+    // `LayerAnnotation` IR record (docs/02 IR §LayerCollectionIR.annotations;
+    // docs/03 §Accepted gcode-output-builder methods). `kind` carries the
+    // payload; the host appends it to `LayerCollectionIR.annotations` in
+    // guest-emission order.
+    record annotation-view {
+        layer-index: layer-idx,
+        after-entity-index: u32,
+        kind: annotation-kind,
+    }
+
+    variant annotation-kind {
+        comment(string),
+        raw(string),
+    }
+
     resource layer-collection-view {
         layer-index:  func() -> layer-idx;
         z:            func() -> f32;
@@ -62,6 +109,12 @@ interface layer-finalization-types {
         ordered-entities: func() -> list<print-entity-view>;
         tool-changes: func() -> list<tool-change-view>;
         z-hops: func() -> list<z-hop-view>;
+        // 1.3.0 additive accessors (packet 56). Each mirrors the
+        // `LayerCollectionIR` field of the same name.
+        travel-moves:   func() -> list<travel-move-view>;
+        retracts:       func() -> list<travel-retract-view>;
+        speed-profiles: func() -> list<entity-speed-profile-view>;
+        annotations:    func() -> list<annotation-view>;
     }
 
     variant entity-mutation {
@@ -85,23 +138,6 @@ interface layer-finalization-types {
     record synthetic-layer-data {
         z: f32,
         paths: list<extrusion-path3d>,
-    }
-
-    // Ticket 47: the annotation relay. A guest-emitted comment or raw GCode
-    // line anchored to a layer's entity stream, mirrored 1:1 from the
-    // `LayerAnnotation` IR record (docs/02 IR §LayerCollectionIR.annotations;
-    // docs/03 §Accepted gcode-output-builder methods). `kind` carries the
-    // payload; the host appends it to `LayerCollectionIR.annotations` in
-    // guest-emission order.
-    record annotation-view {
-        layer-index: layer-idx,
-        after-entity-index: u32,
-        kind: annotation-kind,
-    }
-
-    variant annotation-kind {
-        comment(string),
-        raw(string),
     }
 
     resource finalization-output-builder {

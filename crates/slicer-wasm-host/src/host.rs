@@ -945,6 +945,14 @@ pub struct LayerCollectionViewData {
     pub ordered_entities: Arc<Vec<slicer_ir::PrintEntity>>,
     /// Z hops exposed by `z-hops()`.
     pub z_hops: Vec<slicer_ir::ZHop>,
+    /// Travel moves exposed by `travel-moves()`.
+    pub travel_moves: Vec<slicer_ir::TravelMove>,
+    /// Retract/unretract decisions exposed by `retracts()`.
+    pub retracts: Vec<slicer_ir::TravelRetract>,
+    /// Per-point speed profiles exposed by `speed-profiles()`.
+    pub speed_profiles: Vec<slicer_ir::EntitySpeedProfile>,
+    /// Layer annotations exposed by `annotations()`.
+    pub annotations: Vec<slicer_ir::LayerAnnotation>,
 }
 
 impl LayerCollectionViewData {
@@ -971,6 +979,10 @@ impl LayerCollectionViewData {
                 .collect(),
             ordered_entities,
             z_hops: ir.z_hops.clone(),
+            travel_moves: ir.travel_moves.clone(),
+            retracts: ir.retracts.clone(),
+            speed_profiles: ir.speed_profiles.clone(),
+            annotations: ir.annotations.clone(),
         }
     }
 }
@@ -1163,10 +1175,10 @@ pub use finalization_layer::LayerFinalizationModule;
 /// keeps the two `RegionKey`s in disjoint namespaces.
 pub mod finalization_types {
     pub use super::finalization_layer::slicer::finalization_layer_finalization::layer_finalization_types::{
-        AnnotationKind, AnnotationView, EntityMutation, FinalizationOutputBuilder,
-        HostFinalizationOutputBuilder, HostLayerCollectionView, LayerCollectionView,
-        PaintValue, PrintEntityView, RegionKey, SortKey, SyntheticLayerData, ToolChangeView,
-        ZHopView,
+        AnnotationKind, AnnotationView, EntityMutation, EntitySpeedProfileView,
+        FinalizationOutputBuilder, HostFinalizationOutputBuilder, HostLayerCollectionView,
+        LayerCollectionView, PaintValue, PrintEntityView, RegionKey, RetractModeView, SortKey,
+        SyntheticLayerData, ToolChangeView, TravelMoveView, TravelRetractView, ZHopView,
     };
     // The world-imports `Host` trait is generated inside the imported
     // `layer-finalization-types` interface (per packet 163, the world
@@ -5585,6 +5597,87 @@ mod finalization_impls {
                 .map(|z_hop| fm::ZHopView {
                     after_entity_index: z_hop.after_entity_index,
                     hop_height: z_hop.hop_height,
+                })
+                .collect())
+        }
+        fn travel_moves(
+            &mut self,
+            self_: Resource<fm::LayerCollectionView>,
+        ) -> wasmtime::Result<Vec<fm::TravelMoveView>> {
+            self.runtime_reads.push(String::from("LayerCollectionIR"));
+            let typed: Resource<LayerCollectionViewData> = Resource::new_borrow(self_.rep());
+            let data = self.table.get(&typed)?;
+            Ok(data
+                .travel_moves
+                .iter()
+                .map(|travel| fm::TravelMoveView {
+                    entity_id: travel.entity_id,
+                    x: travel.x,
+                    y: travel.y,
+                    z: travel.z,
+                    f: travel.f,
+                })
+                .collect())
+        }
+        fn retracts(
+            &mut self,
+            self_: Resource<fm::LayerCollectionView>,
+        ) -> wasmtime::Result<Vec<fm::TravelRetractView>> {
+            self.runtime_reads.push(String::from("LayerCollectionIR"));
+            let typed: Resource<LayerCollectionViewData> = Resource::new_borrow(self_.rep());
+            let data = self.table.get(&typed)?;
+            Ok(data
+                .retracts
+                .iter()
+                .map(|retract| fm::TravelRetractView {
+                    after_entity_index: retract.after_entity_index,
+                    length: retract.length,
+                    speed: retract.speed,
+                    is_unretract: retract.is_unretract,
+                    mode: match retract.mode {
+                        slicer_ir::RetractMode::Gcode => fm::RetractModeView::Gcode,
+                        slicer_ir::RetractMode::Firmware => fm::RetractModeView::Firmware,
+                    },
+                })
+                .collect())
+        }
+        fn speed_profiles(
+            &mut self,
+            self_: Resource<fm::LayerCollectionView>,
+        ) -> wasmtime::Result<Vec<fm::EntitySpeedProfileView>> {
+            self.runtime_reads.push(String::from("LayerCollectionIR"));
+            let typed: Resource<LayerCollectionViewData> = Resource::new_borrow(self_.rep());
+            let data = self.table.get(&typed)?;
+            Ok(data
+                .speed_profiles
+                .iter()
+                .map(|profile| fm::EntitySpeedProfileView {
+                    entity_id: profile.entity_id,
+                    factors: profile.factors.clone(),
+                })
+                .collect())
+        }
+        fn annotations(
+            &mut self,
+            self_: Resource<fm::LayerCollectionView>,
+        ) -> wasmtime::Result<Vec<fm::AnnotationView>> {
+            self.runtime_reads.push(String::from("LayerCollectionIR"));
+            let typed: Resource<LayerCollectionViewData> = Resource::new_borrow(self_.rep());
+            let data = self.table.get(&typed)?;
+            Ok(data
+                .annotations
+                .iter()
+                .map(|annotation| fm::AnnotationView {
+                    layer_index: data.layer_index,
+                    after_entity_index: annotation.after_entity_index,
+                    kind: match &annotation.kind {
+                        slicer_ir::LayerAnnotationKind::Comment(text) => {
+                            fm::AnnotationKind::Comment(text.clone())
+                        }
+                        slicer_ir::LayerAnnotationKind::Raw(text) => {
+                            fm::AnnotationKind::Raw(text.clone())
+                        }
+                    },
                 })
                 .collect())
         }

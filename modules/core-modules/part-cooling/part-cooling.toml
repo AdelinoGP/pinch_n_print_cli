@@ -11,7 +11,7 @@ id = "PostPass::LayerFinalization"
 
 [ir-access]
 reads  = ["LayerCollectionIR"]
-writes = ["LayerCollectionIR.annotations"]
+writes = ["LayerCollectionIR.annotations", "LayerCollectionIR.speed_profiles"]
 
 [claims]
 holds    = []
@@ -115,10 +115,19 @@ display = "Slow Down Min Speed"
 group   = "Cooling"
 
 [config.schema.slow_down_layer_time]
+# Canonical `coFloats`, default 5s, [0, 1000].
 type    = "float"
 default = 5.0
 min     = 0.0
+max     = 1000.0
 display = "Slow Down Layer Time"
+group   = "Cooling"
+
+[config.schema.dont_slow_down_outer_wall]
+# Canonical `coBools`, default false.
+type    = "bool"
+default = false
+display = "Don't Slow Down Outer Walls"
 group   = "Cooling"
 
 # Guest-side role base speeds for the layer-time estimate. Defaults copy

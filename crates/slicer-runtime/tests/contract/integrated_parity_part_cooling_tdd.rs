@@ -65,9 +65,8 @@ fn layer(index: u32, role: ExtrusionRole) -> LayerCollectionIR {
     }
 }
 
-#[test]
-fn integrated_parity_part_cooling() {
-    let config = Arc::new(ConfigView::from_map(
+fn parity_config(slow_down_for_layer_cooling: bool) -> Arc<ConfigView> {
+    Arc::new(ConfigView::from_map(
         [
             ("fan_max_speed".into(), ConfigValue::Percent(80.0)),
             ("fan_min_speed".into(), ConfigValue::Percent(20.0)),
@@ -79,6 +78,12 @@ fn integrated_parity_part_cooling() {
                 ConfigValue::Bool(false),
             ),
             ("slow_down_layer_time".into(), ConfigValue::Float(5.0)),
+            (
+                "slow_down_for_layer_cooling".into(),
+                ConfigValue::Bool(slow_down_for_layer_cooling),
+            ),
+            ("slow_down_min_speed".into(), ConfigValue::Float(10.0)),
+            ("dont_slow_down_outer_wall".into(), ConfigValue::Bool(false)),
             ("fan_cooling_layer_time".into(), ConfigValue::Float(60.0)),
             ("full_fan_speed_layer".into(), ConfigValue::Int(0)),
             ("part_cooling_fan_min_pwm".into(), ConfigValue::Int(0)),
@@ -116,19 +121,25 @@ fn integrated_parity_part_cooling() {
         ]
         .into_iter()
         .collect(),
-    ));
+    ))
+}
+
+fn wasm_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/core-modules/part-cooling/part-cooling.wasm")
+}
+
+fn run_both_legs(
+    config: &Arc<ConfigView>,
+    native_layers: &mut Vec<LayerCollectionIR>,
+    wasm_layers: &mut Vec<LayerCollectionIR>,
+) {
     let stage: StageId = "PostPass::LayerFinalization".into();
-    let mut native_layers = vec![
-        layer(0, ExtrusionRole::OuterWall),
-        layer(1, ExtrusionRole::BridgeInfill),
-    ];
-    let mut wasm_layers = native_layers.clone();
     let blackboard = Blackboard::new(Arc::new(slicer_ir::MeshIR::default()), 0);
     run_integrated_parity(
         IntegratedParitySpec {
             module_id: "com.core.part-cooling".into(),
-            wasm_path: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../modules/core-modules/part-cooling/part-cooling.wasm"),
+            wasm_path: wasm_path(),
             stage: stage.clone(),
             version: semver(),
             min_ir_schema: semver(),
@@ -139,7 +150,7 @@ fn integrated_parity_part_cooling() {
             },
             tier: slicer_schema::TIER_FINALIZATION.into(),
             claims: Vec::new(),
-            config: Arc::clone(&config),
+            config: Arc::clone(config),
             native_entry: PartCooling::__slicer_native_entry(),
         },
         |dispatcher, native_live, wasm_live, _native_module, _wasm_module| {
@@ -148,7 +159,7 @@ fn integrated_parity_part_cooling() {
                 &stage,
                 native_live,
                 finalization_input(&blackboard),
-                &mut native_layers,
+                native_layers,
             )
             .expect("native finalization dispatch");
             FinalizationStageRunner::run_stage(
@@ -156,11 +167,22 @@ fn integrated_parity_part_cooling() {
                 &stage,
                 wasm_live,
                 finalization_input(&blackboard),
-                &mut wasm_layers,
+                wasm_layers,
             )
             .expect("wasm finalization dispatch");
         },
     );
+}
+
+#[test]
+fn integrated_parity_part_cooling() {
+    let config = parity_config(false);
+    let mut native_layers = vec![
+        layer(0, ExtrusionRole::OuterWall),
+        layer(1, ExtrusionRole::BridgeInfill),
+    ];
+    let mut wasm_layers = native_layers.clone();
+    run_both_legs(&config, &mut native_layers, &mut wasm_layers);
     assert!(!native_layers.is_empty());
     assert!(!wasm_layers.is_empty());
     assert!(native_layers
@@ -171,4 +193,62 @@ fn integrated_parity_part_cooling() {
         .any(|layer| !layer.annotations.is_empty()));
     assert_finalization_parity_structural(&native_layers, &wasm_layers, ParityTolerance::default())
         .expect("part cooling native/wasm parity");
+}
+
+/// AC-16: the real `part-cooling.wasm` writes a per-point speed profile on a
+/// short layer when slowdown is on and none when it is off; native and wasm
+/// agree (including the new `speed_profiles` parity comparison).
+#[test]
+fn integrated_parity_part_cooling_layer_slowdown() {
+    for slowdown_on in [true, false] {
+        let config = parity_config(slowdown_on);
+        let mut native_layers = vec![
+            layer(0, ExtrusionRole::InnerWall),
+            layer(1, ExtrusionRole::InnerWall),
+        ];
+        let mut wasm_layers = native_layers.clone();
+        run_both_legs(&config, &mut native_layers, &mut wasm_layers);
+        assert_finalization_parity_structural(
+            &native_layers,
+            &wasm_layers,
+            ParityTolerance::default(),
+        )
+        .expect("part cooling slowdown native/wasm parity");
+
+        for (leg, layers) in [("native", &native_layers), ("wasm", &wasm_layers)] {
+            assert_eq!(layers.len(), 2, "{leg}: layer count");
+            for (slot, layer_ir) in layers.iter().enumerate() {
+                let entity_id = layer_ir.ordered_entities[0].entity_id;
+                if slowdown_on {
+                    let profile = layer_ir
+                        .speed_profiles
+                        .iter()
+                        .find(|profile| profile.entity_id == entity_id)
+                        .unwrap_or_else(|| {
+                            panic!("{leg}: slowdown on must write a profile for layer slot {slot}")
+                        });
+                    assert!(
+                        profile.factors.iter().any(|factor| *factor < 1.0),
+                        "{leg}: layer slot {slot} profile must contain a factor < 1: {:?}",
+                        profile.factors
+                    );
+                    // 10 mm at InnerWall 60 mm/s = 1/6 s, min speed 10 mm/s:
+                    // time_max = max(1/6, 10/10 = 1) = 1 <= target 5.005 ->
+                    // slow to minimum: feedrate 10 mm/s -> factor 10 / 60.
+                    assert_eq!(profile.factors.len(), 2, "{leg}: full-length vector");
+                    let expected = 10.0 / 60.0;
+                    assert!(
+                        (profile.factors[1] - expected).abs() <= 1e-5,
+                        "{leg}: layer slot {slot} factor[1] expected {expected}, got {}",
+                        profile.factors[1]
+                    );
+                } else {
+                    assert!(
+                        layer_ir.speed_profiles.is_empty(),
+                        "{leg}: slowdown off must write no profile (layer slot {slot})"
+                    );
+                }
+            }
+        }
+    }
 }

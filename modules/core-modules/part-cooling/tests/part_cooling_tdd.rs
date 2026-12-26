@@ -151,6 +151,15 @@ fn seeded_config(config_pairs: &[(&str, ConfigValue)]) -> ConfigView {
         ),
         ("slow_down_layer_time".to_string(), ConfigValue::Float(5.0)),
         (
+            "slow_down_for_layer_cooling".to_string(),
+            ConfigValue::Bool(true),
+        ),
+        ("slow_down_min_speed".to_string(), ConfigValue::Float(10.0)),
+        (
+            "dont_slow_down_outer_wall".to_string(),
+            ConfigValue::Bool(false),
+        ),
+        (
             "fan_cooling_layer_time".to_string(),
             ConfigValue::Float(60.0),
         ),

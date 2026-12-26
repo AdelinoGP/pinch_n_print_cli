@@ -2106,7 +2106,7 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
             use slicer::finalization_layer_finalization::layer_finalization_types::{
                 AnnotationKind, AnnotationView, EntityMutation, FinalizationOutputBuilder,
                 LayerCollectionView, PaintValue as __SlicerFinPaintValue, PrintEntityView,
-                RegionKey, SortKey, SyntheticLayerData, ToolChangeView, ZHopView,
+                RegionKey, RetractModeView, SortKey, SyntheticLayerData, ToolChangeView, ZHopView,
             };
 
             /// IR→WIT finalization region key. The chain goes through
@@ -2273,6 +2273,55 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
                                 hop_height: hop.hop_height,
                             })
                             .collect();
+                        let travel_moves: ::std::vec::Vec<::slicer_ir::TravelMove> = wit_layer
+                            .travel_moves()
+                            .into_iter()
+                            .map(|travel| ::slicer_ir::TravelMove {
+                                entity_id: travel.entity_id,
+                                x: travel.x,
+                                y: travel.y,
+                                z: travel.z,
+                                f: travel.f,
+                            })
+                            .collect();
+                        let retracts: ::std::vec::Vec<::slicer_ir::TravelRetract> = wit_layer
+                            .retracts()
+                            .into_iter()
+                            .map(|retract| ::slicer_ir::TravelRetract {
+                                after_entity_index: retract.after_entity_index,
+                                length: retract.length,
+                                speed: retract.speed,
+                                is_unretract: retract.is_unretract,
+                                mode: match retract.mode {
+                                    RetractModeView::Gcode => ::slicer_ir::RetractMode::Gcode,
+                                    RetractModeView::Firmware => ::slicer_ir::RetractMode::Firmware,
+                                },
+                            })
+                            .collect();
+                        let speed_profiles: ::std::vec::Vec<::slicer_ir::EntitySpeedProfile> =
+                            wit_layer
+                                .speed_profiles()
+                                .into_iter()
+                                .map(|profile| ::slicer_ir::EntitySpeedProfile {
+                                    entity_id: profile.entity_id,
+                                    factors: profile.factors,
+                                })
+                                .collect();
+                        let annotations: ::std::vec::Vec<::slicer_ir::LayerAnnotation> = wit_layer
+                            .annotations()
+                            .into_iter()
+                            .map(|annotation| ::slicer_ir::LayerAnnotation {
+                                after_entity_index: annotation.after_entity_index,
+                                kind: match annotation.kind {
+                                    AnnotationKind::Comment(text) => {
+                                        ::slicer_ir::LayerAnnotationKind::Comment(text)
+                                    }
+                                    AnnotationKind::Raw(text) => {
+                                        ::slicer_ir::LayerAnnotationKind::Raw(text)
+                                    }
+                                },
+                            })
+                            .collect();
                         let err_slot = ::std::rc::Rc::clone(&lazy_parse_error);
                         sdk_layers.push(::slicer_sdk::traits::LayerCollectionView::new_lazy(
                             layer_index,
@@ -2321,7 +2370,8 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
                                 }
                                 ordered_entities
                             },
-                        ));
+                        )
+                        .with_motion_data(travel_moves, retracts, speed_profiles, annotations));
                     }
 
                     let mut sdk_output = ::slicer_sdk::traits::FinalizationOutputBuilder::new();

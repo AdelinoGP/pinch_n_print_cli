@@ -16,6 +16,7 @@ mod finalization_annotation_relay_tdd;
 mod finalization_legacy_drain_parity_tdd;
 mod finalization_region_chain_tdd;
 mod finalization_role_round_trip_tdd;
+mod finalization_view_motion_data_tdd;
 mod host_services_tdd;
 mod infill_holder_resolution_painted_region_tdd;
 mod infill_postprocess_empty_commit_tdd;

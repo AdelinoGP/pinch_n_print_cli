@@ -30,8 +30,9 @@
 //! mod property_tests;
 //! ```
 //!
-//! `base_fan_percent`, `estimate_layer_time` and `percent_to_fan_s` are
-//! private, `cooling_decision_for_event` is public. This module is a
+//! `base_fan_percent`, `stretched_layer_time` and `percent_to_fan_s` are
+//! private, `cooling_decision_for_event` is public (and the doc-hidden
+//! `layer_time_breakdown` exposes the timed units to tests). This module is a
 //! crate-internal unit-test child, so the private methods are reachable through
 //! `super::PartCooling` without widening production visibility.
 //!
@@ -93,16 +94,16 @@
 //!
 //! # What the model deliberately does not claim
 //!
-//! The **layer-time estimate** has no canonical counterpart: canonical obtains
-//! `layer_time` from the cooling buffer's own accumulation of extrusion
-//! durations, while `PartCooling::estimate_layer_time` is a PnP-side
-//! length-div-speed model. The property therefore uses the estimate only to fix
-//! a case's *input* — the case declares `t` seconds and supplies a path of
-//! `60 * t` units with `outer_wall_speed` pinned at its manifest default of
-//! 60 mm/s — and asserts `estimate_layer_time` returns exactly `t` before
-//! checking any fan value. No fan-speed monotonicity is claimed: the canonical
-//! curve is a three-band table plus a ramp, and a higher `overhang_fan_speed`
-//! can leave the integer `S` value unchanged.
+//! The **layer-time model** is the canonical `CoolingBuffer.cpp::parse_layer_gcode`
+//! accumulation exposed through `layer_time_breakdown`. The property uses it
+//! only to fix a case's *input* — the case declares `t` seconds and supplies a
+//! path of `60 * t` units with `outer_wall_speed` pinned at its manifest default
+//! of 60 mm/s; the entry move is zeroed by the pre-first-extrusion rule, and
+//! `slow_down_for_layer_cooling` is seeded `false` so the slowdown solver is
+//! skipped — and asserts the timed units sum to exactly `t` before checking any
+//! fan value. No fan-speed monotonicity is claimed: the canonical curve is a
+//! three-band table plus a ramp, and a higher `overhang_fan_speed` can leave the
+//! integer `S` value unchanged.
 //!
 //! # Literal review (manual; the scanners do not cover this file)
 //!
@@ -505,6 +506,15 @@ fn seeded_fields() -> HashMap<String, ConfigValue> {
         ),
         ("slow_down_layer_time".to_string(), ConfigValue::Float(5.0)),
         (
+            "slow_down_for_layer_cooling".to_string(),
+            ConfigValue::Bool(false),
+        ),
+        ("slow_down_min_speed".to_string(), ConfigValue::Float(10.0)),
+        (
+            "dont_slow_down_outer_wall".to_string(),
+            ConfigValue::Bool(false),
+        ),
+        (
             "fan_cooling_layer_time".to_string(),
             ConfigValue::Float(60.0),
         ),
@@ -636,13 +646,32 @@ fn view_for(case: &CoolingCase) -> LayerCollectionView {
     if case.timed_entity {
         entities.push(timed_entity(case.layer_time_seconds));
     }
+    let timed_endpoint = if case.timed_entity {
+        Some((
+            PINNED_OUTER_WALL_SPEED * case.layer_time_seconds as f32,
+            0.2_f32,
+        ))
+    } else {
+        None
+    };
     for (index, role) in case.roles.iter().enumerate() {
-        // `print_entity_base` carries a single default point, so these entities
-        // have zero path length and contribute nothing to the layer time.
-        entities.push(PrintEntity {
+        // These single-point role entities carry no extrusion segment; placing
+        // their sole point at the timed entity's endpoint makes their entry
+        // move zero-length so they cannot perturb the declared layer time.
+        let mut entity = PrintEntity {
             entity_id: index as u64 + 2,
             ..print_entity_base(role.clone())
-        });
+        };
+        if let Some((x, z)) = timed_endpoint {
+            entity.path.points = vec![Point3WithWidth {
+                x,
+                y: 0.0,
+                z,
+                width: 0.4,
+                ..Default::default()
+            }];
+        }
+        entities.push(entity);
     }
     LayerCollectionView::new(LayerCollectionIR {
         global_layer_index: case.layer_index,
@@ -812,12 +841,16 @@ fn check_cooling_case(case: &CoolingCase, model: &CoolingModel) -> Result<(), St
     let view = view_for(case);
 
     // The case's declared layer time is an input, not a production result: the
-    // geometry is chosen so the documented estimate yields it exactly.
+    // geometry is chosen so the canonical time model sums to it exactly.
     let expected_time = case.layer_time_seconds as f32;
-    let measured_time = module.estimate_layer_time(&view);
+    let measured_time: f32 = module
+        .layer_time_breakdown(&view)
+        .iter()
+        .map(|unit| unit.time)
+        .sum();
     if measured_time != expected_time {
         return Err(format!(
-            "estimate_layer_time on {case:?} returned {measured_time}, expected the case's \
+            "layer_time_breakdown on {case:?} summed to {measured_time}, expected the case's \
              declared {expected_time}"
         ));
     }
