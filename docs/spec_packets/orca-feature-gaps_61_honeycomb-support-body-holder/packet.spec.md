@@ -232,40 +232,71 @@ to world coordinates, not region-relative), plus determinism and conservation
 (vertices inside the region, none deep inside holes beyond the 1-unit
 `PreparedPolylineClip` inflation tolerance).
 
-### Deviation 3: WIT `layer-support-postprocess@2.0.0` bump not landed
-
-The full `@2.0.0` WIT bump (adding `prior-support: list<prior-support-entry>`
-and `support-queries: own<support-query-view>` to the `run` signature, plus the
-`slicer-sdk` `SupportPlanView`/`NativeLayerRequest::prior_support`,
-`slicer-macros` glue, `slicer-wasm-host` `LayerStageInput.support`, and
-`slicer-runtime` wiring) was not completed in this session. The `support-linker`
-module ships with the correct manifest (`Layer::SupportPostProcess`,
-`claim:support-link`, reads `SupportIR`+`SupportPlanIR`) and a compilable
-no-op `run_support_postprocess` against the current `@1.0.0` contract; the
-`chain_or_connect_infill` linking path activates when the `@2.0.0` bump lands.
-The shared `slicer-path-connect` crate (Step 1) is fully landed and tested, so
-the linking engine is ready.
-
-### Deviation 4: End-to-end dispatch tests (Step 7) not landed
-
-The `support_base_fill_holder_dispatch.rs` test binary (AC-4, AC-8, AC-N1,
-AC-N2, AC-N3) was not created. Manifest-level claim checks are covered by the
-per-module test files (`body_fill_tdd.rs`, `honeycomb_body_tdd.rs`,
-`support_linker_tdd.rs`). The per-region holder routing
-(`module_matches_active_region` + `module_receives_slice_region`) is
-implemented and compiles workspace-wide.
-
 ## Closure evidence
 
+### Gate verdicts (closure pass)
+
 - `cargo check --workspace --all-targets`: clean
+- `cargo xtask build-guests`: rebuilt stale `support-linker-guest`, `traditional-support-body-guest`, `traditional-support-body-honeycomb-guest`; exit 0
+- `cargo xtask build-guests --check`: exit 0 (all guests fresh)
+- `cargo clippy --workspace --all-targets -- -D warnings`: exit 0
+- `cargo xtask check-literals`: exit 0 (0 violations, watchlist 212 types)
+- `cargo xtask check-test-quality`: exit 0 (0 findings, enforce mode)
+- `cargo xtask check-fmt`: exit 0 (75 packages formatted)
+- `cargo test -p slicer-core --lib fill_honeycomb` (without `--features host-algos`): 3 passed
+- `cargo test -p support-linker --test support_linker_tdd`: 4 passed
+- `cargo test -p traditional-support --test traditional_support_tdd`: 5 passed (legacy body-fill tests migrated to `traditional-support-body` / `traditional-support-body-honeycomb`, none ignored)
+- `cargo test -p traditional-support-body --test body_fill_tdd`: 16 passed
+- `cargo test -p traditional-support-body-honeycomb --test honeycomb_body_tdd`: 6 passed
+- `cargo test -p support-surface-ironing --test ironing_tdd --test slicer_module_binding_tdd`: 15 + 1 passed
 - `cargo test -p slicer-path-connect`: 2 passed
-- `cargo test -p infill-linker`: all binaries pass (connect_tdd 9, anchor_length_tdd 8, graph_tdd 3, orchestrate_tdd 15, etc.)
-- `cargo test -p slicer-core --lib fill_honeycomb`: 3 passed (without `--features host-algos`)
-- `cargo test -p traditional-support`: all pass (1 test ignored — moved to body holder)
-- `cargo test -p traditional-support-body`: 1 passed
-- `cargo test -p traditional-support-body-honeycomb`: 2 passed
-- `cargo test -p support-linker`: 1 passed
-- `cargo test -p traditional-support-planner`: 56+18+3+35 passed
-- `cargo test -p slicer-scheduler`: all pass (after `cargo build -p pnp-cli`)
-- `slicer-core` has zero dependency on `slicer-path-connect` (verified by grep)
+- `cargo test -p infill-linker --test connect_tdd --test anchor_length_tdd --test graph_tdd`: all pass
+- `cargo test -p slicer-runtime --test contract -- wit_drift_detection`: 24 passed (`slicer:layer-support-postprocess@2.0.0`)
+- `cargo test -p slicer-runtime --test contract -- wit_single_source`: 7 passed
+- `cargo test -p slicer-runtime --test support_base_fill_holder_dispatch`: 5 passed (`holder_manifests`, `honeycomb_end_to_end`, `invalid_holder_validation`, `per_region_holder_isolation`, `undeclared_enum_key_is_ignored` — AC-4, AC-8, AC-N1, AC-N2, AC-N3)
+- `cargo test -p slicer-runtime --test executor -- anchored_collections_accumulate_across_support_modules`: 1 passed
+- `slicer-core` has zero dependency on `slicer-path-connect`; AC-N3 grep (`! rg -q 'config\.schema\.support_base_pattern\]' modules/core-modules/`) passes
+- Docs impact checks: `rg` checks for `slicer-path-connect` (ADR-0025, `docs/00_project_overview.md`), `claim:support-base-fill` (ADR-0059, `docs/03_wit_and_manifest.md`), `slicer:layer-support-postprocess@2.0.0` (`docs/03_wit_and_manifest.md`), `Layer::SupportPostProcess.*SupportPlanIR` (`docs/01_system_architecture.md`), `support_base_fill_holder` (`docs/04_host_scheduler.md`, `docs/config/host-keys.toml`) all pass
+
+### Rule 8 live differential (OrcaSlicer 2.5.1 vs PnP)
+
+Fixture: 20 × 20 × 10 mm block at z = 3–13 mm resting on four 2 × 2 × 3 mm corner legs
+(3 mm tall), sliced on a 0.4 mm nozzle at `layer_height = 0.2`, `line_width = 0.4`,
+`support_line_width = 0.4`, `support_type = normal(auto)`, `support_style = grid`,
+`support_object_xy_distance = 0.35`, `initial_layer_print_height = 0.2`,
+`support_interface_bottom_layers = 0`. OrcaSlicer process adds
+`support_base_pattern = honeycomb`, `filament_shrink = 100%`,
+`independent_support_layer_height = 0`, `precise_z_height = 0`; PnP config uses
+`support_base_fill_holder = "traditional-support-body-honeycomb"` and
+`support_area_rasterizer = "agg"` (canonical `SupportGridPattern` rasterization; the
+default `legacy_semantic` area is narrower still). Compared on non-flange body support
+layers 1–11 (`;TYPE:Support`, excluding layer 0 per ticket 242). All body layers are
+identical; layer 1 and layer 5 offsets matched to 0.000 mm in every case.
+
+| spacing (mm) | angle | wall dirs Orca / PnP (max dev) | paired gap `s` Orca / PnP (mm) | cell pitch `2·(spacing+s)` Orca / PnP (mm) | layer 1↔5 align max Δ (mm) | body runs/layer Orca / PnP linked / PnP raw | body length/layer Orca / PnP (mm, Δ) |
+|---|---|---|---|---|---|---|---|
+| 2.5 | 0° | {0°,60°,120°} / same (0.016° / 0.023°) | 0.357 / 0.357 | 5.714 / 5.714 | 0.000 | 3 / 4 / 15 | 256.22 / 235.36 (−8.1%) |
+| 2.5 | 30° | {150°,30°,90°} / same (0.028° / 0.58°) | 0.357 / 0.3569 | 5.714 / 5.714 | 0.000 | 4 / 6 / 18 | 318.45 / 236.57 (−25.7%) |
+| 1.0 | 0° | {0°,60°,120°} / same (0.031° / 0.122°) | 0.357 / 0.357 | 2.714 / 2.714 | 0.000 | 3 / 3 / 27 | 427.89 / 415.13 (−3.0%) |
+| 1.0 | 30° | {150°,30°,90°} / same (0.035° / 0.110°) | 0.3572 / 0.357 | 2.714 / 2.714 | 0.000 | 9 / 9 / 23 | 460.48 / 408.74 (−11.2%) |
+| 0.0 | 0° | Orca {0°} only (density 1.0 collapse) | Orca 0.357 | Orca 0.714 | Orca 0.000 | Orca 3 / PnP N/A | Orca 1102.07 / PnP N/A |
+| 0.0 | 30° | Orca {150°} only (density 1.0 collapse) | Orca 0.3571 | Orca 0.7142 | Orca 0.000 | Orca 27 / PnP N/A | Orca 1144.83 / PnP N/A |
+
+Notes:
+- Boundary connectors add axis-aligned directions outside the wall set: `90°` at
+  `angle = 0` for both slicers; at `angle = 30` OrcaSlicer adds rotated-grid boundary
+  connectors (`120°`, `0°`) while PnP adds `0°`/`180°`. At `spacing = 0.0` (density 1.0)
+  canonical `FillHoneycomb::_fill_surface_single` collapses to parallel `{−a}` walls only
+  (zero-length 60°/120° segments), measured identically on the Orca side and covered by
+  AC-2's kernel density-1.0 control on the PnP side.
+- PnP `support_base_pattern_spacing = 0.0` is rejected at config resolution by the
+  intentional `traditional-support-planner` bounds `[0.1, 10]`, so the two 0.0 rows are
+  Orca-only; filed as [ticket 271](../../specs/orca-feature-gap/issues/271-admit-zero-support-base-pattern-spacing.md).
+- Boundary linking reduced path runs strictly below raw unlinked walls in all four
+  PnP cases (15→4, 18→6, 27→3, 23→9 runs/layer), and wall directions, paired gap `s`,
+  cell pitch, and world alignment all match OrcaSlicer. The residual per-layer body
+  extrusion-length deficit (−3.0% to −25.7%) is outside ±2% and outside the layer-0
+  flange; it tracks `support_area_rasterizer = "agg"` support-polygon parity
+  (leg-gap trimming and `support_angle` grid rotation), not the honeycomb kernel, and is
+  filed as [ticket 270](../../specs/orca-feature-gap/issues/270-support-area-rasterizer-agg-parity-vs-orca-grid-pattern.md).
 

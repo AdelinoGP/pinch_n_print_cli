@@ -229,6 +229,35 @@ interface ir-handles {
         ironing: list<extrusion-path3d>,
     }
 
+    /// Printable role of a support entry, mirroring
+    /// `slicer_ir::SupportRole` (ADR-0025 support post-process contract).
+    enum support-role {
+        support-body,
+        top-interface,
+        bottom-interface,
+        raft,
+        ironing,
+    }
+
+    /// Read-only snapshot of one `SupportIR` entry, mirroring
+    /// `slicer_ir::SupportEntry` (ADR-0025 / layer-support-postprocess@2.0.0).
+    /// Passed to `run-support-postprocess` as the `prior-support` parameter so
+    /// the post-process module can read what `Layer::Support` emitted; the
+    /// `support-output-builder` stays write-only.
+    record prior-support-entry {
+        family-id: string,
+        body-id: string,
+        demand-ids: list<string>,
+        object-id: object-id,
+        region-id: region-id,
+        role: support-role,
+        paths: list<extrusion-path3d>,
+        // Full ordered (paint-semantic-name, value) variant chain for this
+        // entry, so a SupportPostProcess consumer can construct the exact
+        // region identity for its own `set-current-origin` tag.
+        variant-chain: list<tuple<string, paint-value>>,
+    }
+
     resource infill-output-builder {
         push-sparse-path:  func(path: extrusion-path3d) -> result<_, string>;
         push-solid-path:   func(path: extrusion-path3d) -> result<_, string>;

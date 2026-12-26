@@ -299,6 +299,10 @@ is the authoritative catalog of their defaults and ranges.
 | `skirt_distance` | float | `3.0` | [0.0, 20.0] | — | `skirt-brim` |
 | `skirt_height` | int | `1` | [1.0, 10.0] | — | `skirt-brim` |
 | `skirt_loops` | int | `6` | [0.0, 20.0] | — | `skirt-brim` |
+| `layer_height` | float | `0.2` | [0.01, 2.0] | — | `support-linker` |
+| `line_width` | float | `0.4` | [0.0, 2.0] | — | `support-linker` |
+| `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `support-linker` |
+| `support_line_width` | float_or_percent | `0.0` | [0.0, 1000.0] | base `nozzle_diameter` | `support-linker` |
 | `line_width` | float | `0.4` | [0.0, 2.0] | — | `support-surface-ironing` |
 | `support_ironing` | bool | `false` | — | — | `support-surface-ironing` |
 | `support_ironing_flow` | percent | `"10%"` | [0.0, 100.0] | — | `support-surface-ironing` |
@@ -321,6 +325,28 @@ is the authoritative catalog of their defaults and ranges.
 | `support_line_width` | float_or_percent | `0.0` | [0.0, 1000.0] | base `nozzle_diameter` | `traditional-support` |
 | `support_speed` | float | `50.0` | >= 1.0 | — | `traditional-support` |
 | `support_style` | enum | `"default"` | — (values: default|grid|snug|organic|tree_slim|tree_strong|tree_hybrid) | — | `traditional-support` |
+| `enable_support` | bool | `false` | — | — | `traditional-support-body` |
+| `layer_height` | float | `0.2` | [0.01, 2.0] | — | `traditional-support-body` |
+| `line_width` | float | `0.4` | [0.0, 2.0] | — | `traditional-support-body` |
+| `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `traditional-support-body` |
+| `support_angle` | float | `60.0` | [0.0, 90.0] | — | `traditional-support-body` |
+| `support_base_pattern_spacing` | float | `2.5` | [0.0, 100.0] | — | `traditional-support-body` |
+| `support_bottom_interface_spacing` | float | `0.5` | >= -1.0 | — | `traditional-support-body` |
+| `support_interface_flow` | percent | `"100%"` | >= 0.0 | — | `traditional-support-body` |
+| `support_interface_spacing` | float | `0.4` | [0.0, 2.0] | — | `traditional-support-body` |
+| `support_line_width` | float_or_percent | `0.0` | [0.0, 1000.0] | base `nozzle_diameter` | `traditional-support-body` |
+| `support_style` | enum | `"default"` | — (values: default|grid|snug|organic|tree_slim|tree_strong|tree_hybrid) | — | `traditional-support-body` |
+| `enable_support` | bool | `false` | — | — | `traditional-support-body-honeycomb` |
+| `layer_height` | float | `0.2` | [0.01, 2.0] | — | `traditional-support-body-honeycomb` |
+| `line_width` | float | `0.4` | [0.0, 2.0] | — | `traditional-support-body-honeycomb` |
+| `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `traditional-support-body-honeycomb` |
+| `support_angle` | float | `60.0` | [0.0, 90.0] | — | `traditional-support-body-honeycomb` |
+| `support_base_pattern_spacing` | float | `2.5` | [0.0, 100.0] | — | `traditional-support-body-honeycomb` |
+| `support_bottom_interface_spacing` | float | `0.5` | >= -1.0 | — | `traditional-support-body-honeycomb` |
+| `support_interface_flow` | percent | `"100%"` | >= 0.0 | — | `traditional-support-body-honeycomb` |
+| `support_interface_spacing` | float | `0.4` | [0.0, 2.0] | — | `traditional-support-body-honeycomb` |
+| `support_line_width` | float_or_percent | `0.0` | [0.0, 1000.0] | base `nozzle_diameter` | `traditional-support-body-honeycomb` |
+| `support_style` | enum | `"default"` | — (values: default|grid|snug|organic|tree_slim|tree_strong|tree_hybrid) | — | `traditional-support-body-honeycomb` |
 | `belt_printer` | bool | `—` | — | — | `traditional-support-planner` |
 | `belt_slice_rotation` | string | `—` | — (values: none|x|y|z) | — | `traditional-support-planner` |
 | `belt_slice_rotation_angle` | float | `—` | — | — | `traditional-support-planner` |
@@ -332,7 +358,6 @@ is the authoritative catalog of their defaults and ranges.
 | `line_width` | float | `0.4` | [0.0, 2.0] | — | `traditional-support-planner` |
 | `nozzle_diameter` | float | `0.4` | >= 0.0 | — | `traditional-support-planner` |
 | `support_area_rasterizer` | enum | `"legacy_semantic"` | — (values: agg|legacy_semantic) | — | `traditional-support-planner` |
-| `support_base_pattern` | string | `"rectilinear"` | — (values: default|rectilinear|rectilinear-grid|honeycomb|lightning|hollow) | — | `traditional-support-planner` |
 | `support_base_pattern_spacing` | float | `2.5` | [0.1, 10.0] | — | `traditional-support-planner` |
 | `support_interface_bottom_layers` | int | `-1` | [-1.0, 10.0] | — | `traditional-support-planner` |
 | `support_interface_top_layers` | int | `2` | [0.0, 10.0] | — | `traditional-support-planner` |
@@ -570,6 +595,7 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `post_process` | list | `[]` | — (commands run against the exported G-code in order (canonical PostProcessor.cpp::run_post_process_scripts); each gets the <output>.pp working-copy path as its final argument; empty = byte-identical output. Slice config only — a value carried by model metadata is refused (DEV-206) (wayfinder ticket 92 / P85)) | — | `run.rs::DEFAULT_POST_PROCESS` |
 | `print_sequence` | enum | `"by layer"` | — (canonical coEnum `print_sequence`, default by layer; by object selects sequential-print clearance validation) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `sparse_infill_filament_id` | int | `0` | — (canonical coInt, 1-based tool for sparse-infill roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `support_base_fill_holder` | string | `"traditional-support-body"` | — (claim:support-base-fill holder per region (ADR-0076); default traditional-support-body, honeycomb selects traditional-support-body-honeycomb) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `thumbnail_path` | string | `""` | — (absent/empty = no THUMBNAIL_BLOCK; CLI --thumbnail overrides (packet 55)) | — | `pipeline.rs::DEFAULT_THUMBNAIL_PATH` |
 | `top_surface_filament_id` | int | `0` | — (canonical coInt, 1-based tool for top-surface roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `use_relative_e_distances` | bool | `true` | — (false selects M82; serializer issues G92 E0 on mode change (packet 54)) | — | `run.rs::DEFAULT_USE_RELATIVE_E_DISTANCES` |
@@ -654,7 +680,11 @@ If `docs/ORCA_CONFIG_REFERENCE.md` is missing or parses to zero key rows, `cargo
 | `skirt_loops` | `skirt-brim` | `6` | `1.0` |
 | `slowdown_for_curled_perimeters` | `overhang-classifier-default` | `false` | `1.0` |
 | `support_angle` | `traditional-support` | `60.0` | `0.0` |
+| `support_angle` | `traditional-support-body` | `60.0` | `0.0` |
+| `support_angle` | `traditional-support-body-honeycomb` | `60.0` | `0.0` |
 | `support_interface_spacing` | `traditional-support` | `0.4` | `0.5` |
+| `support_interface_spacing` | `traditional-support-body` | `0.4` | `0.5` |
+| `support_interface_spacing` | `traditional-support-body-honeycomb` | `0.4` | `0.5` |
 | `support_interface_spacing` | `tree-support` | `0.4` | `0.5` |
 | `support_interface_spacing` | `tree-support-planner` | `0.4` | `0.5` |
 | `support_interface_top_layers` | `traditional-support-planner` | `2` | `3.0` |
@@ -706,9 +736,14 @@ pair serves each region (see `docs/04_host_scheduler.md` § "Planner-Renderer
 Pairing").
 
 **Traditional support base-pattern selection.** `support_base_pattern` is not a
-recognized input. Algorithm-selecting alternatives are holder-only, and this
-tree does not yet ship a support-base-pattern holder; the implementation is
-queued separately in [ticket 135](specs/orca-feature-gap/issues/135-author-packet-support-base-pattern-holder.md).
+recognized input. Algorithm-selecting alternatives are holder-only (ADR-0076):
+`support_base_fill_holder` selects the `claim:support-base-fill` body holder,
+defaulting to `traditional-support-body` (constant-angle rectilinear scan fill)
+and accepting `traditional-support-body-honeycomb` (pure clipped honeycomb
+walls, connected after the `Layer::Support` stage by `support-linker`). Imported
+configs carrying `support_base_pattern` warn-drop it without altering holder
+selection. The `traditional-support-body-grid` holder and remaining patterns are
+tracked by ticket 213.
 
 ---
 

@@ -27,12 +27,18 @@ use seam_placer::SeamPlacer;
 use seam_planner_default::SeamPlannerDefault;
 #[cfg(feature = "skirt-brim")]
 use skirt_brim::SkirtBrim;
+#[cfg(feature = "support-linker")]
+use support_linker::SupportLinker;
 #[cfg(feature = "support-surface-ironing")]
 use support_surface_ironing::SupportSurfaceIroning;
 #[cfg(feature = "top-surface-ironing")]
 use top_surface_ironing::TopSurfaceIroning;
 #[cfg(feature = "traditional-support")]
 use traditional_support::TraditionalSupport;
+#[cfg(feature = "traditional-support-body")]
+use traditional_support_body::TraditionalSupportBody;
+#[cfg(feature = "traditional-support-body-honeycomb")]
+use traditional_support_body_honeycomb::TraditionalSupportBodyHoneycomb;
 #[cfg(feature = "tree-support")]
 use tree_support::TreeSupport;
 #[cfg(feature = "wave-overhangs")]
@@ -127,6 +133,11 @@ manifest_const!(
     "../../../modules/core-modules/skirt-brim/skirt-brim.toml"
 );
 manifest_const!(
+    SUPPORT_LINKER_MANIFEST,
+    "support-linker",
+    "../../../modules/core-modules/support-linker/support-linker.toml"
+);
+manifest_const!(
     SUPPORT_SURFACE_IRONING_MANIFEST,
     "support-surface-ironing",
     "../../../modules/core-modules/support-surface-ironing/support-surface-ironing.toml"
@@ -140,6 +151,16 @@ manifest_const!(
     TRADITIONAL_SUPPORT_MANIFEST,
     "traditional-support",
     "../../../modules/core-modules/traditional-support/traditional-support.toml"
+);
+manifest_const!(
+    TRADITIONAL_SUPPORT_BODY_MANIFEST,
+    "traditional-support-body",
+    "../../../modules/core-modules/traditional-support-body/traditional-support-body.toml"
+);
+manifest_const!(
+    TRADITIONAL_SUPPORT_BODY_HONEYCOMB_MANIFEST,
+    "traditional-support-body-honeycomb",
+    "../../../modules/core-modules/traditional-support-body-honeycomb/traditional-support-body-honeycomb.toml"
 );
 manifest_const!(
     TREE_SUPPORT_MANIFEST,
@@ -386,6 +407,27 @@ integrated_registry!(
         "com.core.raft-default",
         "integrated://raft-default"
     ),
+    (
+        "support-linker",
+        SUPPORT_LINKER_MANIFEST,
+        SupportLinker,
+        "com.core.support-linker",
+        "integrated://support-linker"
+    ),
+    (
+        "traditional-support-body",
+        TRADITIONAL_SUPPORT_BODY_MANIFEST,
+        TraditionalSupportBody,
+        "com.core.traditional-support-body",
+        "integrated://traditional-support-body"
+    ),
+    (
+        "traditional-support-body-honeycomb",
+        TRADITIONAL_SUPPORT_BODY_HONEYCOMB_MANIFEST,
+        TraditionalSupportBodyHoneycomb,
+        "com.core.traditional-support-body-honeycomb",
+        "integrated://traditional-support-body-honeycomb"
+    ),
 );
 
 /// Return the generated prepared pair for every integrated module that declares
@@ -482,9 +524,12 @@ mod classic_perimeters_tests {
     not(feature = "seam-placer"),
     not(feature = "seam-planner-default"),
     not(feature = "skirt-brim"),
+    not(feature = "support-linker"),
     not(feature = "support-surface-ironing"),
     not(feature = "top-surface-ironing"),
     not(feature = "traditional-support"),
+    not(feature = "traditional-support-body"),
+    not(feature = "traditional-support-body-honeycomb"),
     not(feature = "tree-support"),
     not(feature = "wipe-tower"),
     not(feature = "path-optimization-default"),
@@ -514,9 +559,12 @@ fn integrated_registrations_are_empty_by_default() {
     not(feature = "seam-placer"),
     not(feature = "seam-planner-default"),
     not(feature = "skirt-brim"),
+    not(feature = "support-linker"),
     not(feature = "support-surface-ironing"),
     not(feature = "top-surface-ironing"),
     not(feature = "traditional-support"),
+    not(feature = "traditional-support-body"),
+    not(feature = "traditional-support-body-honeycomb"),
     not(feature = "tree-support"),
     not(feature = "wipe-tower"),
     not(feature = "path-optimization-default"),
@@ -597,9 +645,12 @@ mod hybrid_pilot_tests {
     feature = "seam-placer",
     feature = "seam-planner-default",
     feature = "skirt-brim",
+    feature = "support-linker",
     feature = "support-surface-ironing",
     feature = "top-surface-ironing",
     feature = "traditional-support",
+    feature = "traditional-support-body",
+    feature = "traditional-support-body-honeycomb",
     feature = "tree-support",
     feature = "wipe-tower",
     feature = "path-optimization-default",
@@ -767,8 +818,9 @@ mod full_coverage_tests {
 
         let unique: BTreeSet<_> = dependency_features.iter().collect();
         assert_eq!(unique.len(), dependency_features.len());
-        // Packet 62 adds fan-mover: bump this pin from 24 to 25 with its registry row.
-        assert_eq!(dependency_features.len(), 24);
+        // Packet 61 adds support-linker + traditional-support-body +
+        // traditional-support-body-honeycomb: bump this pin from 24 to 27.
+        assert_eq!(dependency_features.len(), 27);
         assert_eq!(native_entries().len(), dependency_features.len());
         assert_eq!(integrated_registrations().len(), dependency_features.len());
     }

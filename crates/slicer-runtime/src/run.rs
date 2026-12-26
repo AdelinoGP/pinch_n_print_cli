@@ -195,8 +195,23 @@ fn configured_fill_holders<'a>(
         if !config.support_enabled {
             continue;
         }
+        let support_family = config
+            .extensions
+            .get(slicer_scheduler::execution_plan::SUPPORT_FAMILY_CONFIG_KEY)
+            .and_then(|value| match value {
+                ConfigValue::String(value) => Some(value.as_str()),
+                _ => None,
+            });
+        let support_type = config
+            .extensions
+            .get(slicer_scheduler::execution_plan::SUPPORT_GENERATOR_CONFIG_KEY)
+            .and_then(|value| match value {
+                ConfigValue::String(value) => Some(value.as_str()),
+                _ => None,
+            })
+            .or(config.support_type.family_claim());
         let family =
-            slicer_ir::canonical_support_family(Some(config.support_type.as_canonical_str()));
+            slicer_scheduler::execution_plan::select_support_family(support_family, support_type);
         if family != slicer_ir::SUPPORT_FAMILY_TRADITIONAL {
             continue;
         }

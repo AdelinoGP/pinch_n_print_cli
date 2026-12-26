@@ -719,6 +719,7 @@ pub(crate) fn build_native_layer_request_from_selection(
         prepared_regions: None,
         prepared_perimeter_source_regions: None,
         infill: input.infill,
+        support: input.support,
     };
     finish_native_layer_request(
         stage_export,
@@ -907,10 +908,12 @@ fn build_native_layer_request_impl(
     // on this layer (see `dispatch::support_carrier_regions`).
     let carriers: Vec<slicer_ir::SlicedRegion> = if stage_export == "Layer::Support" {
         crate::dispatch::support_carrier_regions(
+            module.module_id,
             module.claims,
             layer_index,
             input.support_plan.as_deref(),
             input.slice,
+            input.region_map.as_deref(),
         )
     } else {
         Vec::new()
@@ -1165,7 +1168,10 @@ fn finish_native_layer_request(
     // off `support_plan_entries_for` (traditional-support and
     // tree-support-family, since packet 222 removed their plan-less fallback)
     // emitted nothing and `commit_native_layer_response` returned `Ok(None)`.
-    if matches!(stage_export, "Layer::Infill" | "Layer::Support") {
+    if matches!(
+        stage_export,
+        "Layer::Infill" | "Layer::Support" | "Layer::SupportPostProcess"
+    ) {
         let plan = input
             .support_plan
             .as_ref()
@@ -1226,6 +1232,17 @@ fn finish_native_layer_request(
                 .map(|region| {
                     let mut normalized = region.clone();
                     normalized.variant_chain = normalize_host_variant_chain(&region.variant_chain);
+                    normalized
+                })
+                .collect()
+        }),
+        prior_support: input.support.map(|support| {
+            support
+                .entries
+                .iter()
+                .map(|entry| {
+                    let mut normalized = entry.clone();
+                    normalized.variant_chain = normalize_host_variant_chain(&entry.variant_chain);
                     normalized
                 })
                 .collect()
@@ -2720,6 +2737,7 @@ mod untagged_origin_tests {
             perimeter_regions: Some(vec![perimeter_view("obj", 7), perimeter_view("obj", 8)]),
             paint: None,
             prior_infill: None,
+            prior_support: None,
             config: slicer_ir::ConfigView::default(),
             stage_export,
             ordered_entities: Vec::new(),

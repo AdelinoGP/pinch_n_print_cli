@@ -5,6 +5,7 @@
 //! constructed by modules.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use slicer_ir::slice_ir::QuartileBand;
 use slicer_ir::{
@@ -12,6 +13,83 @@ use slicer_ir::{
     RegionId, RegionKey, SeamCandidate, SeamPosition, SurfaceClassificationIR, SurfaceGroup,
     WallLoop,
 };
+
+/// Structural support-plan view for `Layer::SupportPostProcess` modules.
+///
+/// Mirrors the support-plan query surface of
+/// [`crate::traits::PaintRegionLayerView`] without requiring paint data
+/// (ADR-0025 / `slicer:layer-support-postprocess@2.0.0`). Exposes the exact
+/// `(object_id, region_id, ordered variant_chain)` lookup and the print-wide
+/// [`Self::raft_plan`] accessor.
+#[derive(Debug, Clone, Default)]
+pub struct SupportPlanView {
+    layer_index: u32,
+    support_plan: Option<Arc<slicer_ir::SupportPlanIR>>,
+}
+
+impl SupportPlanView {
+    /// Create an empty support-plan view for `layer_index`.
+    pub fn new(layer_index: u32) -> Self {
+        Self {
+            layer_index,
+            support_plan: None,
+        }
+    }
+
+    /// Attach a committed `SupportPlanIR` to this view (host-only).
+    #[doc(hidden)]
+    pub fn with_support_plan(mut self, support_plan: Arc<slicer_ir::SupportPlanIR>) -> Self {
+        self.support_plan = Some(support_plan);
+        self
+    }
+
+    /// Layer index this view resolves structural support entries for.
+    pub fn layer_index(&self) -> u32 {
+        self.layer_index
+    }
+
+    /// Returns the full committed support plan, if any.
+    pub fn support_plan(&self) -> Option<&Arc<slicer_ir::SupportPlanIR>> {
+        self.support_plan.as_ref()
+    }
+
+    /// Returns the print-wide raft plan carried on the committed
+    /// `SupportPlanIR`, if any. Layer-independent.
+    pub fn raft_plan(&self) -> Option<&slicer_ir::RaftPlan> {
+        self.support_plan
+            .as_ref()
+            .and_then(|plan| plan.raft_plan.as_ref())
+    }
+
+    /// Returns structural support entries for the exact
+    /// `(layer, object_id, region_id, ordered variant_chain)` source matching
+    /// this view's `layer_index`.
+    ///
+    /// The match is exact over the full source identity; a pair-only lookup is
+    /// never a fallback.
+    pub fn support_plan_entries_for(
+        &self,
+        object_id: &str,
+        region_id: u64,
+        variant_chain: &[(String, PaintValue)],
+    ) -> Vec<&slicer_ir::SupportPlanEntry> {
+        let Some(plan) = self.support_plan.as_ref() else {
+            return Vec::new();
+        };
+        let mut entries: Vec<_> = plan
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.anchor_layer_index == self.layer_index
+                    && entry.object_id == object_id
+                    && entry.region_id == region_id
+                    && entry.variant_chain.as_slice() == variant_chain
+            })
+            .collect();
+        entries.sort_by_key(|entry| (entry.anchor_z, entry.global_layer_index));
+        entries
+    }
+}
 
 /// Read-only view of a slice region.
 ///

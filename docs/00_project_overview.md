@@ -172,6 +172,7 @@ identity elsewhere. Renames change this table once, not every citing doc.
 | `pnp_cli` (binary) | `crates/pnp-cli/` | The single CLI binary: `slice`, `profile`, `support-preview`, `visual-debug`, `module`, `mesh`, and `dag` verbs. Entry point `main` in `crates/pnp-cli/src/main.rs`. |
 | `pnp-cli-locator` | `crates/pnp-cli-locator/` | Host-side dev/test helper exposing `pnp_cli_bin` and workspace freshness helpers. |
 | `slicer-core` | `crates/slicer-core/` | Core algorithms (slicing, Clipper ops, geometry). |
+| `slicer-path-connect` | `crates/slicer-path-connect/` | Pure boundary-connect engine (`BoundaryInfillGraph`, `chain_or_connect_infill`) shared by `infill-linker` and `support-linker` (ADR-0025). Depends only on `slicer-ir`. |
 | `slicer-gcode` | `crates/slicer-gcode/` | Pure-IR G-code emission: `LayerCollectionIR` → `GCodeIR` → G-code text. No wasmtime, scheduler, or blackboard dependency. |
 | `slicer-model-io` | `crates/slicer-model-io/` | Host-side model ingestion (STL, OBJ, 3MF → `MeshIR`) and geometry-only 3MF/OBJ writers. |
 | `slicer-ir` | `crates/slicer-ir/` | IR type definitions shared between host and SDK. |

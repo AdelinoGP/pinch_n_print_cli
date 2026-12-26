@@ -7,7 +7,10 @@ wit_bindgen::generate!({
 use exports::slicer::layer_support_postprocess::support_postprocess::Guest;
 use slicer::common::module_errors::ModuleError;
 use slicer::config::config_types::ConfigView;
-use slicer::ir_handles::ir_handles::{LayerIdx, SliceRegionView, SupportOutputBuilder};
+use slicer::ir_handles::ir_handles::{
+    LayerIdx, PriorSupportEntry, SliceRegionView, SupportOutputBuilder,
+};
+use slicer::support_queries::support_queries::SupportQueryView;
 
 struct Component;
 
@@ -15,6 +18,8 @@ impl Guest for Component {
     fn run(
         _layer_index: LayerIdx,
         regions: Vec<SliceRegionView>,
+        _prior_support: Vec<PriorSupportEntry>,
+        _support_queries: SupportQueryView,
         output: SupportOutputBuilder,
         _config: ConfigView,
     ) -> Result<(), ModuleError> {

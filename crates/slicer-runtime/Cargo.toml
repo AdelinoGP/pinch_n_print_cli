@@ -35,9 +35,12 @@ slicer-integrated-modules = { path = "../slicer-integrated-modules", features = 
     "seam-placer",
     "seam-planner-default",
     "skirt-brim",
+    "support-linker",
     "support-surface-ironing",
     "top-surface-ironing",
     "traditional-support",
+    "traditional-support-body",
+    "traditional-support-body-honeycomb",
     "tree-support",
     "wipe-tower",
     "path-optimization-default",
@@ -190,6 +193,10 @@ path = "tests/e2e/main.rs"
 [[test]]
 name = "integration"
 path = "tests/integration/main.rs"
+
+[[test]]
+name = "support_base_fill_holder_dispatch"
+path = "tests/integration/support_base_fill_holder_dispatch.rs"
 
 # H-RUNTIME registry targets. Both are gated so a default `cargo test` never
 # compiles the Proptest harness; the registry passes

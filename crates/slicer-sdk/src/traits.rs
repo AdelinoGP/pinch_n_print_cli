@@ -21,11 +21,11 @@ use crate::prepass_types::{
     LayerPlanView, MeshObjectView, ObjectId, PaintSegmentationObjectView, RegionSegmentationView,
     SeamPlanningView, SlicePostProcessView, SupportAnalysisView, SupportGeometryView,
 };
-use crate::views::{PerimeterRegionView, SliceRegionView};
+use crate::views::{PerimeterRegionView, SliceRegionView, SupportPlanView};
 use slicer_ir::{
     ConfigView, EntitySpeedProfile, ExPolygon, ExtrusionPath3D, InfillRegion, LayerAnnotation,
     LayerAnnotationKind, LayerCollectionIR, PaintSemantic, PaintValue, Point3WithWidth,
-    PrintEntity, RegionKey, SliceIR, SupportPlanIR,
+    PrintEntity, RegionKey, SliceIR, SupportEntry, SupportPlanIR,
 };
 
 /// Support-paint policy for a per-region eligibility decision.
@@ -455,19 +455,29 @@ pub trait LayerModule: Sized {
 
     /// Run support post-processing for a layer.
     ///
-    /// Per docs/03_wit_and_manifest.md (world-layer.wit):
+    /// Per docs/03_wit_and_manifest.md (layer-support-postprocess@2.0.0):
     /// ```wit
     /// export run-support-postprocess: func(
     ///     layer-index: layer-idx,
     ///     regions: list<slice-region-view>,
+    ///     prior-support: list<prior-support-entry>,
+    ///     support-queries: own<support-query-view>,
     ///     output: support-output-builder,
     ///     config: config-view,
     /// ) -> result<_, module-error>;
     /// ```
+    ///
+    /// `prior_support` is a read-only snapshot of the `SupportIR` entries
+    /// committed by `Layer::Support` (ADR-0025). The output builder stays
+    /// write-only; a module that transforms entries emits the COMPLETE
+    /// replacement `SupportIR`, re-emitting entries it did not transform.
+    /// Emitting nothing leaves the prior `SupportIR` in place.
     fn run_support_postprocess(
         &self,
         _layer_index: u32,
         _regions: &[SliceRegionView],
+        _prior_support: &[SupportEntry],
+        _support_queries: &SupportPlanView,
         _output: &mut SupportOutputBuilder,
         _config: &ConfigView,
     ) -> Result<(), ModuleError> {

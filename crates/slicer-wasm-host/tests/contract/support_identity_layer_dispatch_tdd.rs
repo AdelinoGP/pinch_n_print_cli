@@ -161,6 +161,8 @@ fn support_layer_dispatch_joins_plan_identity() {
                 .selection_for(layer.index, &module_id)
                 .expect("bound support module"),
         ),
+
+        support: None,
     };
 
     let commit = LayerStageRunner::run_stage(

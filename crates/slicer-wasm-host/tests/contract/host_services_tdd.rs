@@ -838,6 +838,8 @@ fn native_layer_entry_reads_the_selection_topology() {
         prepared_regions: None,
         prepared_perimeter_source_regions: None,
         infill: None,
+
+        support: None,
     };
     let stage: slicer_ir::StageId = "Layer::Infill".to_string();
     let commit = LayerStageRunner::run_stage(&dispatcher, &stage, &layer, &module, input)

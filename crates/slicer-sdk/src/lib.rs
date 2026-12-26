@@ -58,7 +58,7 @@ pub mod views;
 pub use layer_collection_builder::LayerCollectionBuilder;
 pub use order_lock::OrderLockAllocator;
 pub use traits::{EntityMutation, PaintRegionLayerView, SortKey, SyntheticLayerData};
-pub use views::OrderedEntityView;
+pub use views::{OrderedEntityView, SupportPlanView};
 
 /// Re-export of the shared IR crate used by host and modules.
 pub use slicer_ir as ir;

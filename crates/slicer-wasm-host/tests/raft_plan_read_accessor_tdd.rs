@@ -148,6 +148,8 @@ fn run_wasm_guest(is_raft: bool, support_plan: Option<SupportPlanIR>) -> Vec<Ext
                 .selection_for(layer.index, &module_id)
                 .expect("bound raft module"),
         ),
+
+        support: None,
     };
     let commit = LayerStageRunner::run_stage(
         &dispatcher,
@@ -342,6 +344,8 @@ fn run_native_entry(
                 .selection_for(layer.index, &module_id)
                 .expect("bound native raft module"),
         ),
+
+        support: None,
     };
     LayerStageRunner::run_stage(
         &dispatcher,

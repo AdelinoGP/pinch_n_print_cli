@@ -263,6 +263,8 @@ pub fn drive(case: &Case, producer: Producer, layer: u32) -> DecodedArm {
                         ConfigValue::Int(i64::from(layer)),
                     ),
                 ])),
+
+                prior_support: None,
             };
             let NativeStageEntry::Layer(entry) =
                 lightning_portability_guest::LightningPortabilityModule::__slicer_native_entry()

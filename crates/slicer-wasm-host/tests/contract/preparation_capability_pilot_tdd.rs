@@ -117,7 +117,7 @@ fn shape_parameters(method: &str) -> &'static str {
         "run_infill" => "_layer: u32, _regions: &[SliceRegionView], _paint: &PaintRegionLayerView, _output: &mut InfillOutputBuilder, _config: &slicer_ir::ConfigView",
         "run_infill_postprocess" => "_layer: u32, _regions: &[PerimeterRegionView], _infill: &[slicer_ir::InfillRegion], _output: &mut InfillOutputBuilder, _config: &slicer_ir::ConfigView",
         "run_support" => "_layer: u32, _regions: &[SliceRegionView], _paint: &PaintRegionLayerView, _output: &mut SupportOutputBuilder, _collection: &mut LayerCollectionBuilder, _config: &slicer_ir::ConfigView",
-        "run_support_postprocess" => "_layer: u32, _regions: &[SliceRegionView], _output: &mut SupportOutputBuilder, _config: &slicer_ir::ConfigView",
+        "run_support_postprocess" => "_layer: u32, _regions: &[SliceRegionView], _prior_support: &[slicer_ir::SupportEntry], _support_queries: &slicer_sdk::views::SupportPlanView, _output: &mut SupportOutputBuilder, _config: &slicer_ir::ConfigView",
         "run_anchored_events" => "_layer: u32, _regions: &[SliceRegionView], _output: &mut LayerCollectionBuilder, _config: &slicer_ir::ConfigView",
         "run_path_optimization" => "_layer: u32, _regions: &[PerimeterRegionView], _output: &mut GcodeOutputBuilder, _collection: &mut LayerCollectionBuilder, _config: &slicer_ir::ConfigView",
         other => panic!("new authority-derived Layer method has no compile shape: {other}"),
@@ -1094,6 +1094,8 @@ fn native_consume_observed(
                 config,
                 stage_export: "Layer::Infill",
                 ordered_entities: Vec::new(),
+
+                prior_support: None,
             })
         },
     );

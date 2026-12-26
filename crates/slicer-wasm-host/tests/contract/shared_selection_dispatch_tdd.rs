@@ -213,6 +213,8 @@ fn run(
         prepared_regions: None,
         prepared_perimeter_source_regions: None,
         infill: None,
+
+        support: None,
     };
     let commit = LayerStageRunner::run_stage(&dispatcher, &stage.into(), layer, module, input)
         .expect("ordinary selection-backed production dispatch");

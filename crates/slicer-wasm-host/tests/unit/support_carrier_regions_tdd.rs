@@ -78,7 +78,14 @@ fn carrier_minted_for_planned_region_absent_from_slice() {
         }],
         ..SliceIR::default()
     };
-    let carriers = support_carrier_regions(&claims("traditional"), 3, Some(&plan), Some(&slice));
+    let carriers = support_carrier_regions(
+        "com.core.traditional-support-body",
+        &claims("traditional"),
+        3,
+        Some(&plan),
+        Some(&slice),
+        None,
+    );
     assert_eq!(carriers.len(), 1, "{carriers:?}");
     assert_eq!(carriers[0].object_id, "obj");
     assert_eq!(carriers[0].region_id, 7);
@@ -89,10 +96,26 @@ fn carrier_minted_for_planned_region_absent_from_slice() {
     );
 
     // The tree module gets nothing: its region is already in the slice.
-    assert!(support_carrier_regions(&claims("tree"), 3, Some(&plan), Some(&slice)).is_empty());
+    assert!(support_carrier_regions(
+        "com.core.traditional-support-body",
+        &claims("tree"),
+        3,
+        Some(&plan),
+        Some(&slice),
+        None
+    )
+    .is_empty());
     // Orca-style alias on the claim resolves to the same family.
     assert_eq!(
-        support_carrier_regions(&claims("normal"), 3, Some(&plan), Some(&slice)).len(),
+        support_carrier_regions(
+            "com.core.traditional-support-body",
+            &claims("normal"),
+            3,
+            Some(&plan),
+            Some(&slice),
+            None
+        )
+        .len(),
         1
     );
 }
@@ -103,9 +126,33 @@ fn no_carrier_without_family_claim_or_plan() {
         entries: vec![entry("traditional", 7, 3, Some(square()))],
         ..SupportPlanIR::default()
     };
-    assert!(support_carrier_regions(&["infill".to_string()], 3, Some(&plan), None).is_empty());
-    assert!(support_carrier_regions(&claims("traditional"), 3, None, None).is_empty());
+    assert!(support_carrier_regions(
+        "com.core.traditional-support-body",
+        &["infill".to_string()],
+        3,
+        Some(&plan),
+        None,
+        None
+    )
+    .is_empty());
+    assert!(support_carrier_regions(
+        "com.core.traditional-support-body",
+        &claims("traditional"),
+        3,
+        None,
+        None,
+        None
+    )
+    .is_empty());
     let mut declined = plan.clone();
     declined.entries[0].decline_reason = Some(slicer_ir::SupportPlanDeclineReason::NoRoute);
-    assert!(support_carrier_regions(&claims("traditional"), 3, Some(&declined), None).is_empty());
+    assert!(support_carrier_regions(
+        "com.core.traditional-support-body",
+        &claims("traditional"),
+        3,
+        Some(&declined),
+        None,
+        None
+    )
+    .is_empty());
 }

@@ -82,6 +82,8 @@ mod compile_shapes {
         _out: &mut InfillOutputBuilder, _config: &ConfigView);
     pair!(SupportPrepared, SupportPlain, run_support_postprocess,
         _index: u32, _regions: &[SliceRegionView],
+        _prior_support: &[slicer_ir::SupportEntry],
+        _support_queries: &slicer_sdk::views::SupportPlanView,
         _out: &mut SupportOutputBuilder, _config: &ConfigView);
 
     pub fn stages() -> std::collections::BTreeSet<&'static str> {

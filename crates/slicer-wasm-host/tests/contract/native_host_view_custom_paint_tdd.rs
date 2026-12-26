@@ -106,6 +106,8 @@ fn native_slice_region_view_degrades_custom_chain_and_annotations() {
         prepared_perimeter_source_regions: None,
         infill: None,
         selection: None,
+
+        support: None,
     };
     let native = build_native_layer_request("Layer::Infill", 0, &input, &module, &HashMap::new());
 

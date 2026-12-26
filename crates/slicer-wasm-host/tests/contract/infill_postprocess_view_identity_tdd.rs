@@ -80,6 +80,8 @@ fn native_views(fx: &Fixture, stage: &'static str) -> Vec<PerimeterRegionView> {
         prepared_perimeter_source_regions: None,
         infill: None,
         selection: None,
+
+        support: None,
     };
     let native = build_native_layer_request(stage, 0, &input, &module, &HashMap::new());
     native
@@ -354,6 +356,8 @@ fn native_postprocess_without_slice_falls_back_to_perimeter_views() {
         prepared_perimeter_source_regions: None,
         infill: None,
         selection: None,
+
+        support: None,
     };
     let native = build_native_layer_request(
         "Layer::InfillPostProcess",
@@ -456,6 +460,8 @@ fn native_ordered_entities_snapshot_matches_the_wasm_seam() {
         prepared_perimeter_source_regions: None,
         infill: None,
         selection: None,
+
+        support: None,
     };
 
     for (stage, expect_snapshot) in [
@@ -521,6 +527,8 @@ fn native_postprocess_without_perimeter_yields_empty_list() {
         prepared_perimeter_source_regions: None,
         infill: None,
         selection: None,
+
+        support: None,
     };
     let native = build_native_layer_request(
         "Layer::InfillPostProcess",

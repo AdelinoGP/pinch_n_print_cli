@@ -27,6 +27,8 @@ pub struct NativeLayerRequest {
     pub paint: Option<PaintRegionLayerView>,
     /// Infill regions carried over from a prior layer stage.
     pub prior_infill: Option<Vec<slicer_ir::InfillRegion>>,
+    /// Support entries carried over from a prior layer stage.
+    pub prior_support: Option<Vec<slicer_ir::SupportEntry>>,
     /// Shared configuration view across the native seam.
     pub config: ConfigView,
     /// Identifier of the stage this entry is bound to.

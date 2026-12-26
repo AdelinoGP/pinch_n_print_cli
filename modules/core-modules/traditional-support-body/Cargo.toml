@@ -13,6 +13,7 @@ slicer-core = { path = "../../../crates/slicer-core" }
 
 [dev-dependencies]
 slicer-sdk = { path = "../../../crates/slicer-sdk", features = ["test"] }
+slicer-gcode = { path = "../../../crates/slicer-gcode" }
 
 [[test]]
 name = "body_fill_tdd"

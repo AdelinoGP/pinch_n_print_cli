@@ -863,7 +863,7 @@ declares reads/writes that contradict this table, the manifest is incorrect.
 | `Layer::Infill`                          | `SliceIR` (infill areas and context)                               | `InfillIR`                                                          |
 | `Layer::InfillPostProcess`               | `InfillIR`, `PerimeterIR` (partitioned per-role fill polygons), `RegionMapIR` | `InfillIR` (linked sparse polylines from `com.core.infill-linker`)   |
 | `Layer::Support`                         | `SliceIR`, `SurfaceClassificationIR`, `PaintRegionLayerView`, `SupportPlanIR` (optional, declared per module) | `SupportIR`                                                         |
-| `Layer::SupportPostProcess`              | `SupportIR`                                                        | `SupportIR`                                                         |
+| `Layer::SupportPostProcess`              | `SupportIR`, `SupportPlanIR` (read-only structural view; declared by `support-linker`) | `SupportIR`                                                         |
 | `Layer::AnchoredEvents`                  | `LayerCollectionIR` anchored-event context                          | `LayerCollectionIR`                                                 |
 | `Layer::PathOptimization`                | `PerimeterIR`, `InfillIR`, `SupportIR`                             | `LayerCollectionIR`                                                 |
 | `PostPass::LayerFinalization`            | `Vec<LayerCollectionIR>`, Blackboard IRs                           | `Vec<LayerCollectionIR>` (may insert synthetic layers)              |

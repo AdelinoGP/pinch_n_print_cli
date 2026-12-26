@@ -23,11 +23,15 @@
 
 use slicer_ir::{ConfigView, ExtrusionPath3D, ExtrusionRole, Point3WithWidth};
 use slicer_sdk::builders::SupportOutputBuilder;
+use slicer_sdk::config_predicates::required_percent_magnitude;
 use slicer_sdk::error::ModuleError;
 use slicer_sdk::slicer_module;
 use slicer_sdk::traits::{LayerModule, PaintRegionLayerView};
 use slicer_sdk::views::SliceRegionView;
 use slicer_sdk::LayerCollectionBuilder;
+
+/// Canonical `SCALED_EPSILON` equivalent at PnP's 100 nm/unit scale.
+const CLOSING_EPSILON_MM: f64 = 0.0001;
 
 /// Pure honeycomb traditional support body holder.
 pub struct TraditionalSupportBodyHoneycomb {
@@ -39,6 +43,14 @@ pub struct TraditionalSupportBodyHoneycomb {
     base_angle: f32,
     /// Extrusion line width in millimeters.
     line_width: f32,
+    /// Resolved interface flow ratio as a percentage.
+    interface_flow_percent: f32,
+    /// Configured top-interface line gap in millimeters.
+    top_interface_spacing_mm: f32,
+    /// Configured bottom-interface line gap in millimeters.
+    bottom_interface_spacing_mm: f32,
+    /// Whether interface regularization uses the `snug` smoothing branch.
+    smooth_supports: bool,
 }
 
 #[slicer_module]
@@ -66,11 +78,22 @@ impl LayerModule for TraditionalSupportBodyHoneycomb {
             .filter(|width| *width > 0.0)
             .unwrap_or(line_width);
         let base_pattern_spacing_mm = config.require_float("support_base_pattern_spacing")? as f32;
+        let interface_flow_percent = required_percent_magnitude(config, "support_interface_flow")?;
+        let top_interface_spacing_mm = config.require_float("support_interface_spacing")? as f32;
+        let bottom_interface_spacing_mm =
+            config.require_float("support_bottom_interface_spacing")? as f32;
+        let smooth_supports = config
+            .require_string("support_style")?
+            .eq_ignore_ascii_case("snug");
         Ok(Self {
             enabled,
             base_pattern_spacing_mm,
             base_angle,
             line_width,
+            interface_flow_percent,
+            top_interface_spacing_mm,
+            bottom_interface_spacing_mm,
+            smooth_supports,
         })
     }
 
@@ -80,7 +103,7 @@ impl LayerModule for TraditionalSupportBodyHoneycomb {
         regions: &[SliceRegionView],
         paint: &PaintRegionLayerView,
         output: &mut SupportOutputBuilder,
-        _anchored_collection: &mut LayerCollectionBuilder,
+        anchored_collection: &mut LayerCollectionBuilder,
         config: &ConfigView,
     ) -> Result<(), ModuleError> {
         if !self.enabled {
@@ -88,6 +111,7 @@ impl LayerModule for TraditionalSupportBodyHoneycomb {
         }
 
         let base_angle_rad = (self.base_angle as f64).to_radians();
+        let mut off_grid_entities: Vec<slicer_ir::AnchoredEntity> = Vec::new();
 
         for region in regions {
             let z = region.z();
@@ -96,6 +120,16 @@ impl LayerModule for TraditionalSupportBodyHoneycomb {
             } else {
                 config.require_float("layer_height")? as f32
             };
+
+            let pitches = slicer_core::support_fill::support_pitches(
+                self.line_width,
+                self.interface_flow_percent,
+                self.base_pattern_spacing_mm,
+                self.top_interface_spacing_mm,
+                self.bottom_interface_spacing_mm,
+                layer_height,
+            )
+            .map_err(|e| ModuleError::non_fatal(333, e.to_string()))?;
 
             // Canonical `SupportParameters`: flow spacing s and density
             // min(1, s / (support_base_pattern_spacing + s)).
@@ -117,25 +151,57 @@ impl LayerModule for TraditionalSupportBodyHoneycomb {
                 entry.anchor_layer_index == layer_index && entry.decline_reason.is_none()
             }) {
                 if entry.family_id != "traditional" {
-                    continue;
+                    return Err(ModuleError::non_fatal(
+                        333,
+                        format!(
+                            "traditional support family-attribution mismatch: {}",
+                            entry.family_id
+                        ),
+                    ));
                 }
+                if !entry.roles.iter().any(|role| !role.regions.is_empty()) {
+                    return Err(ModuleError::non_fatal(
+                        334,
+                        "traditional support plan-required: no planned polygon",
+                    ));
+                }
+                let off_grid = entry.anchor_z.abs_diff(slicer_ir::mm_to_units(z))
+                    > slicer_ir::AnchoredGeometryContract::COORDINATE_TOLERANCE_UNITS as u64;
+                let print_z_mm = if off_grid {
+                    slicer_ir::units_to_mm(entry.anchor_z)
+                } else {
+                    z
+                };
                 output.begin_region(
                     region.object_id(),
                     *region.region_id(),
                     region.variant_chain(),
                 );
-                for role_region in &entry.roles {
-                    if role_region.role != slicer_ir::SupportPlanRole::SupportBody {
+                let rendered = slicer_core::support_regularize::regularize_entry_roles(
+                    &entry.roles,
+                    pitches.interface_flow_spacing_mm,
+                    pitches.top_pitch_mm,
+                    pitches.bottom_pitch_mm,
+                    self.smooth_supports,
+                )
+                .unwrap_or_else(|| {
+                    entry
+                        .roles
+                        .iter()
+                        .map(|role| (role.role, role.regions.clone()))
+                        .collect()
+                });
+                for (role, role_regions) in rendered.iter() {
+                    if *role != slicer_ir::SupportPlanRole::SupportBody {
                         continue;
                     }
-                    for expoly in &role_region.regions {
+                    for expoly in role_regions {
                         // Canonical `Fill::fill_surface` pre-processing:
                         // closing_ex(SCALED_EPSILON) then inset by
                         // overlap - 0.5*s (overlap = 0 -> -0.5*s).
-                        // SCALED_EPSILON ≈ 1 unit = 0.0001 mm at PnP scale.
                         let closed = slicer_core::polygon_ops::closing_ex(
                             std::slice::from_ref(expoly),
-                            0.0001_f64,
+                            CLOSING_EPSILON_MM,
                             slicer_core::polygon_ops::OffsetJoinType::Square,
                         );
                         let inset = slicer_core::polygon_ops::offset(
@@ -157,7 +223,7 @@ impl LayerModule for TraditionalSupportBodyHoneycomb {
                                     .map(|p| Point3WithWidth {
                                         x: slicer_ir::units_to_mm(p.x),
                                         y: slicer_ir::units_to_mm(p.y),
-                                        z,
+                                        z: print_z_mm,
                                         width: self.line_width,
                                         flow_factor: 1.0,
                                         overhang_quartile: None,
@@ -165,20 +231,63 @@ impl LayerModule for TraditionalSupportBodyHoneycomb {
                                         overhang_distance_mm: None,
                                     })
                                     .collect();
-                                if points.len() >= 2 {
-                                    let _ = output.push_support_path(ExtrusionPath3D {
-                                        points,
-                                        role: ExtrusionRole::SupportMaterial,
-                                        speed_factor: 1.0,
-                                        tool_index: None,
-                                        order_lock: None,
-                                    });
+                                if points.len() < 2 {
+                                    continue;
                                 }
+                                let path = ExtrusionPath3D {
+                                    points,
+                                    role: ExtrusionRole::SupportMaterial,
+                                    speed_factor: 1.0,
+                                    tool_index: None,
+                                    order_lock: None,
+                                };
+                                if off_grid {
+                                    off_grid_entities.push(slicer_ir::AnchoredEntity {
+                                        local_id: off_grid_entities.len() as u64,
+                                        anchor_global_layer_index: entry.anchor_layer_index,
+                                        geometry: slicer_ir::AnchoredGeometryContract::Planar {
+                                            z: entry.anchor_z,
+                                        },
+                                        input_capabilities: vec!["support.plan".to_string()],
+                                        output_capabilities: vec!["extrusion.paths".to_string()],
+                                        provenance: slicer_ir::AnchoredEntityProvenance {
+                                            requesting_feature: "support-stage".to_string(),
+                                            source_plan_entry: format!(
+                                                "{}:{}:{}",
+                                                entry.object_id,
+                                                entry.region_id,
+                                                entry.body_ids.first().cloned().unwrap_or_default()
+                                            ),
+                                        },
+                                        path_points: path
+                                            .points
+                                            .iter()
+                                            .map(|point| slicer_ir::Point3WithWidth {
+                                                z: print_z_mm,
+                                                ..*point
+                                            })
+                                            .collect(),
+                                        role: path.role.clone(),
+                                    });
+                                    continue;
+                                }
+                                output
+                                    .push_support_path(path)
+                                    .map_err(|message| ModuleError::fatal(2, message))?;
                             }
                         }
                     }
                 }
             }
+        }
+        if !off_grid_entities.is_empty() {
+            anchored_collection
+                .set_anchored_event_collection(slicer_ir::OrderedEventCollection {
+                    anchor_global_layer_index: layer_index,
+                    events: off_grid_entities,
+                    runtime_hooks: slicer_ir::AnchoredEventRuntimeHooks::default(),
+                })
+                .map_err(|e| ModuleError::non_fatal(336, e))?;
         }
         Ok(())
     }

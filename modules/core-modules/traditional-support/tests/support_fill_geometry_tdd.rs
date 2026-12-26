@@ -121,7 +121,6 @@ fn scan_starts_at_rotated_bbox_min() {
 }
 
 #[test]
-#[ignore = "SupportBody emission moved to traditional-support-body (packet 61 step 4); scan-geometry coverage lives in slicer-core::support_fill and traditional-support-body tests"]
 fn crossing_vertex_contributes_one_intersection() {
     let paths = run_support(
         &[(0.0, -4.0), (5.0, 0.0), (10.0, 6.0), (0.0, 6.0)],

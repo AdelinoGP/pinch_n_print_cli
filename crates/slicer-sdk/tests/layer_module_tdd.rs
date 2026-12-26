@@ -665,6 +665,8 @@ impl LayerModule for AllStagesLayerModule {
         &self,
         _layer_index: u32,
         _regions: &[SliceRegionView],
+        _prior_support: &[slicer_ir::SupportEntry],
+        _support_queries: &slicer_sdk::views::SupportPlanView,
         _output: &mut SupportOutputBuilder,
         _config: &ConfigView,
     ) -> Result<(), ModuleError> {
@@ -747,8 +749,16 @@ fn layer_module_stage_signatures_match_wit() {
             &config
         )
         .is_ok());
+    let support_plan_view = slicer_sdk::views::SupportPlanView::new(0);
     assert!(module
-        .run_support_postprocess(0, &slice_regions, &mut SupportOutputBuilder::new(), &config)
+        .run_support_postprocess(
+            0,
+            &slice_regions,
+            &[],
+            &support_plan_view,
+            &mut SupportOutputBuilder::new(),
+            &config
+        )
         .is_ok());
     assert!(module
         .run_path_optimization(
@@ -1535,8 +1545,16 @@ fn test_35_layer_module_defaults_do_not_panic() {
     assert!(support_collection.get_anchored_event_collection().is_none());
 
     let mut support_postprocess_output = SupportOutputBuilder::new();
+    let support_plan_view = slicer_sdk::views::SupportPlanView::new(0);
     assert!(module
-        .run_support_postprocess(0, &slice_regions, &mut support_postprocess_output, &config)
+        .run_support_postprocess(
+            0,
+            &slice_regions,
+            &[],
+            &support_plan_view,
+            &mut support_postprocess_output,
+            &config
+        )
         .is_ok());
     assert!(support_postprocess_output.support_paths().is_empty());
     assert!(support_postprocess_output.interface_paths().is_empty());

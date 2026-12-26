@@ -218,11 +218,11 @@ pub enum SharedPathPolicy {
     /// Ordinary stages emit the per-direction `IrWriteRead` edge, so a mutual
     /// pair produces a 2-cycle that `validate_cycles` reports.
     Strict,
-    /// `PrePass::SliceTransform` / `PrePass::SlicePostProcess`: emit no
-    /// synthetic edge for a mutual pair. The serial order comes from
-    /// `requires` / `after` / `before` edges plus the `(priority, module id)`
-    /// tie-break, so a transitive soft-order chain with inverted priorities
-    /// does not gain a spurious back-edge.
+    /// `PrePass::SliceTransform` / `PrePass::SlicePostProcess` /
+    /// `Layer::SupportPostProcess`: emit no synthetic edge for a mutual pair.
+    /// The serial order comes from `requires` / `after` / `before` edges plus
+    /// the `(priority, module id)` tie-break, so a transitive soft-order chain
+    /// with inverted priorities does not gain a spurious back-edge.
     SoftOrdered,
     /// `PostPass::GCodePostProcess` / `PostPass::TextPostProcess`: emit one
     /// directed chain edge instead of a mutual pair, core modules first, then
@@ -233,12 +233,14 @@ pub enum SharedPathPolicy {
 /// The one stage table for shared-path handling.
 ///
 /// Returns the [`SharedPathPolicy`] for `stage`. This is the single place the
-/// four shared-path stages are named: `build_intra_stage_dag`,
+/// shared-path stages are named: `build_intra_stage_dag`,
 /// `build_global_dag`, `compute_serial_edges_for_stage` and the runtime
 /// serial-edge mirror all consult it instead of keeping their own stage lists.
 pub fn shared_path_policy(stage: &str) -> SharedPathPolicy {
     match stage {
-        "PrePass::SliceTransform" | "PrePass::SlicePostProcess" => SharedPathPolicy::SoftOrdered,
+        "PrePass::SliceTransform" | "PrePass::SlicePostProcess" | "Layer::SupportPostProcess" => {
+            SharedPathPolicy::SoftOrdered
+        }
         "PostPass::GCodePostProcess" | "PostPass::TextPostProcess" => SharedPathPolicy::CoreFirst,
         _ => SharedPathPolicy::Strict,
     }

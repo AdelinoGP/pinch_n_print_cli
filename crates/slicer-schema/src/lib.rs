@@ -152,7 +152,7 @@ pub const STAGES: &[StageSpec] = &[
         tier_id: TIER_LAYER,
         trait_name: "LayerModule",
         wit_dir: "layer-support-postprocess",
-        wit_package: "slicer:layer-support-postprocess@1.0.0",
+        wit_package: "slicer:layer-support-postprocess@2.0.0",
         wit_interface: "support-postprocess",
         wit_world: "support-postprocess-module",
     },

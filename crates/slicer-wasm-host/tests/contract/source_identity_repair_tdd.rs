@@ -324,6 +324,8 @@ fn run_result(
         prepared_regions: None,
         prepared_perimeter_source_regions: prepared,
         infill: None,
+
+        support: None,
     };
     let result = LayerStageRunner::run_stage(
         &dispatcher,
@@ -1360,6 +1362,8 @@ fn versioned_query_resources_load_and_old_components_reject() {
         prepared_regions: None,
         prepared_perimeter_source_regions: None,
         infill: None,
+
+        support: None,
     };
     let error = LayerStageRunner::run_stage(
         &dispatcher,
@@ -1473,6 +1477,8 @@ fn versioned_query_resources_new_guest_runs_support_queries() {
         prepared_regions: None,
         prepared_perimeter_source_regions: None,
         infill: None,
+
+        support: None,
     };
     let commit = LayerStageRunner::run_stage(
         &dispatcher,

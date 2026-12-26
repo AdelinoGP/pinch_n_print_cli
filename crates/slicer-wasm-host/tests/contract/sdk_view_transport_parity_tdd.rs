@@ -409,6 +409,8 @@ fn observation_with_alias_owner(
                 .selection_for(layer.index, &module_id)
                 .expect("bound SDK module"),
         ),
+
+        support: None,
     };
     let error = dispatcher
         .run_stage(&stage_id.to_owned(), &layer, &module, input)

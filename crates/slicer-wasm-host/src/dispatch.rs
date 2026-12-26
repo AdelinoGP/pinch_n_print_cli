@@ -617,6 +617,7 @@ impl WasmRuntimeDispatcher {
         layer_collection: Option<&slicer_ir::LayerCollectionIR>,
         surface_classification: Option<&slicer_ir::SurfaceClassificationIR>,
         infill_ir: Option<&slicer_ir::InfillIR>,
+        support_ir: Option<&slicer_ir::SupportIR>,
         transport: &crate::marshal::transport::LayerTransport<'_>,
         preparation_failure: &mut Option<Arc<crate::preparation::PreparationFailure>>,
     ) -> Result<HostExecutionContext, DispatchError> {
@@ -1164,6 +1165,15 @@ impl WasmRuntimeDispatcher {
                     false,
                 )
                 .map_err(mk_ctx_err)?;
+                let (_, support_data) =
+                    build_paint_layer_data_with_plan(None, layer_index, support_plan_ir, false);
+                let support_query = store
+                    .data_mut()
+                    .push_support_query_view(support_data)
+                    .map_err(mk_ctx_err)?;
+                let prior_support = support_ir
+                    .map(crate::marshal::support_ir_to_prior_entries)
+                    .unwrap_or_default();
                 let output = store
                     .data_mut()
                     .push_support_output_builder()
@@ -1174,6 +1184,8 @@ impl WasmRuntimeDispatcher {
                         &mut store,
                         layer_index as i32,
                         &region_handles,
+                        &prior_support,
+                        own(support_query),
                         own(output),
                         own(config_handle),
                     )
@@ -2508,12 +2520,21 @@ fn push_slice_regions<T: LayerCallState>(
 /// identity (and `effective_layer_height`, borrowed from a sibling region of
 /// the same object when one exists) to look up its plan entries.
 pub fn support_carrier_regions(
+    module_id: &str,
     module_claims: &[String],
     layer_index: u32,
     support_plan: Option<&slicer_ir::SupportPlanIR>,
     slice: Option<&slicer_ir::SliceIR>,
+    region_map: Option<&slicer_ir::RegionMapIR>,
 ) -> Vec<slicer_ir::SlicedRegion> {
-    crate::selection::support_carrier_regions(module_claims, layer_index, support_plan, slice)
+    crate::selection::support_carrier_regions(
+        module_id,
+        module_claims,
+        layer_index,
+        support_plan,
+        slice,
+        region_map,
+    )
 }
 
 pub(crate) fn module_receives_slice_region(
@@ -3661,6 +3682,7 @@ impl WasmRuntimeDispatcher {
                     input.layer_collection,
                     input.surface_classification,
                     input.infill,
+                    input.support,
                     &transport,
                     preparation_failure,
                 )
