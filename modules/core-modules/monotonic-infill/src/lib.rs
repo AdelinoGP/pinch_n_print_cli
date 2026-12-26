@@ -52,6 +52,10 @@ const ERR_NEGATIVE_SPACING: u32 = 3;
 pub struct MonotonicInfill {
     /// Base solid infill angle in degrees (`solid_infill_direction`).
     solid_infill_direction: f32,
+    /// Canonical `align_infill_direction_to_model` (host key, default false).
+    align_infill_direction_to_model: bool,
+    /// Host-published per-object model rotation in degrees.
+    model_rotation_deg: f32,
     /// Resolved per-role width inputs.
     width_context: RoleWidthContext,
 }
@@ -92,6 +96,13 @@ impl LayerModule for MonotonicInfill {
         };
         Ok(Self {
             solid_infill_direction,
+            align_infill_direction_to_model: config
+                .get_bool("align_infill_direction_to_model")
+                .unwrap_or(false),
+            model_rotation_deg: config
+                .get_float("model_rotation_deg")
+                .map(|value| value as f32)
+                .unwrap_or(0.0),
             width_context,
         })
     }
@@ -147,6 +158,20 @@ impl LayerModule for MonotonicInfill {
                 "solid_infill_direction",
                 self.solid_infill_direction,
             );
+            let solid_infill_direction = solid_infill_direction
+                + if slicer_sdk::config_resolution::resolve_bool(
+                    region,
+                    "align_infill_direction_to_model",
+                    self.align_infill_direction_to_model,
+                ) {
+                    slicer_sdk::config_resolution::resolve_float(
+                        region,
+                        "model_rotation_deg",
+                        self.model_rotation_deg,
+                    )
+                } else {
+                    0.0
+                };
             let angle_rad = f64::from(solid_infill_direction).to_radians() + layer_angle;
 
             let mut region_width_context = self.width_context;

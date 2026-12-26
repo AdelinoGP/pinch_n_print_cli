@@ -481,3 +481,117 @@ fn coverage_conservation_all_three_claims_held() {
     }
     assert_eq!(checked_polygons, 3);
 }
+
+// ---------------------------------------------------------------------------
+// Packet 11 AC-12: monotonic alignment
+// ---------------------------------------------------------------------------
+
+fn pkt11_run_with(
+    direction: f64,
+    align: bool,
+    rotation: f64,
+    layer_index: u32,
+) -> Vec<ExtrusionPath3D> {
+    install_bounds();
+    let (mut region, _top, _internal, _bottom) = fixture(&[
+        "claim:top-fill",
+        "claim:bottom-fill",
+        "claim:internal-solid-fill",
+    ]);
+    let mut fields = std::collections::HashMap::new();
+    fields.insert(
+        "solid_infill_direction".to_string(),
+        slicer_ir::ConfigValue::Float(direction),
+    );
+    fields.insert(
+        "align_infill_direction_to_model".to_string(),
+        slicer_ir::ConfigValue::Bool(align),
+    );
+    fields.insert(
+        "model_rotation_deg".to_string(),
+        slicer_ir::ConfigValue::Float(rotation),
+    );
+    region.set_config(slicer_ir::ConfigView::from_map(fields));
+    let config = config();
+    let module = MonotonicInfill::from_config(&config).unwrap();
+    let mut output = InfillOutputBuilder::new();
+    let paint = PaintRegionLayerView::new(0);
+    module
+        .run_infill(
+            layer_index,
+            std::slice::from_ref(&region),
+            &paint,
+            &mut output,
+            &config,
+        )
+        .unwrap();
+    MockHost::uninstall();
+    output.solid_paths().to_vec()
+}
+
+fn pkt11_monotonic_points(paths: &[ExtrusionPath3D]) -> Vec<(i64, i64)> {
+    let mut points: Vec<(i64, i64)> = paths
+        .iter()
+        .flat_map(|path| {
+            path.points
+                .iter()
+                .map(|p| (slicer_ir::mm_to_units(p.x), slicer_ir::mm_to_units(p.y)))
+        })
+        .collect();
+    points.sort_unstable();
+    points
+}
+
+#[test]
+fn ac12_monotonic_alignment_composes_gates_and_negates() {
+    for layer_index in [0, 1] {
+        let run = |direction: f64, align: bool, rotation: f64| {
+            pkt11_run_with(direction, align, rotation, layer_index)
+        };
+        let case_a = run(45.0, true, 30.0);
+        let case_b = run(75.0, false, 0.0);
+        let case_neg = run(45.0, true, -30.0);
+        let case_15 = run(15.0, false, 0.0);
+        let case_off = run(45.0, false, 30.0);
+        let case_zero = run(45.0, false, 0.0);
+        assert!(
+            !case_a.is_empty(),
+            "alignment fixture must emit solid paths for layer {layer_index}"
+        );
+        for (label, left, right) in [
+            ("composition", &case_a, &case_b),
+            ("negative rotation", &case_neg, &case_15),
+            ("gate off", &case_off, &case_zero),
+        ] {
+            let lp = pkt11_monotonic_points(left);
+            let rp = pkt11_monotonic_points(right);
+            assert_eq!(
+                lp.len(),
+                rp.len(),
+                "{label} layer {layer_index}: point counts"
+            );
+            for (l, r) in lp.iter().zip(&rp) {
+                assert!(
+                    (l.0 - r.0).abs() <= 1 && (l.1 - r.1).abs() <= 1,
+                    "{label} layer {layer_index}: vertex {l:?} != {r:?}"
+                );
+            }
+            // Order-lock grouping is identical: same multiset of
+            // (role, order_lock) per path.
+            let mut left_groups: Vec<_> = left
+                .iter()
+                .map(|path| (format!("{:?}", path.role), path.order_lock))
+                .collect();
+            let mut right_groups: Vec<_> = right
+                .iter()
+                .map(|path| (format!("{:?}", path.role), path.order_lock))
+                .collect();
+            left_groups.sort();
+            right_groups.sort();
+            assert_eq!(
+                left_groups, right_groups,
+                "{label} layer {layer_index}: order-lock grouping must match"
+            );
+        }
+    }
+}

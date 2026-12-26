@@ -6,7 +6,9 @@
 // slice_region_by_vertical_lines, connect_segment_intersections_by_contours,
 // pinch_contours_insert_phony_outer_intersections, generate_montonous_regions,
 // connect_monotonic_regions, chain_monotonic_regions, monotonic_3_opt,
-// polylines_from_paths) and FillBase.cpp (_adjust_solid_spacing).
+// polylines_from_paths), FillBase.cpp (_adjust_solid_spacing and
+// multiline_fill), and FillRectilinear.cpp (fill_surface_by_multilines and
+// remove_overlapped).
 //
 // Portions of this file are derived from OrcaSlicer, Bambu Studio, PrusaSlicer,
 // and Slic3r, which are licensed under the GNU Affero General Public License,
@@ -2881,6 +2883,229 @@ pub fn fill_surface_by_lines(expoly: &ExPolygon, params: &LinesParams) -> LinesO
     }
 }
 
+/// Canonical `FillBase.cpp::multiline_fill`.
+///
+/// Turns every pattern line into `multiline` outlines at constant material
+/// density: a round-ended Clipper2 offset of the whole line set (`t == 0`
+/// keeps the original centre lines for odd N; even N starts at `0.5 * spacing`).
+/// `spacing_mm` is canonical `Fill::spacing`, the flow spacing
+/// (`line_width_to_spacing`), never the line pitch or raw width.
+pub fn multiline_fill(polylines: &mut Vec<Vec<Point2>>, multiline: u32, spacing_mm: f64) {
+    use clipper2_rust::{ClipperOffset, EndType, JoinType, Point64};
+
+    if multiline <= 1 {
+        return;
+    }
+    polylines.retain(|points| points.len() >= 2);
+    if polylines.is_empty() {
+        return;
+    }
+
+    let subject_paths: Vec<Vec<Point64>> = polylines
+        .iter()
+        .map(|points| points.iter().map(|p| Point64 { x: p.x, y: p.y }).collect())
+        .collect();
+
+    let rings = multiline / 2;
+    let mut offsets: Vec<f64> = Vec::new();
+    if !multiline.is_multiple_of(2) {
+        offsets.push(0.0);
+        for i in 1..=rings {
+            offsets.push(f64::from(i) * spacing_mm);
+        }
+    } else {
+        let start = 0.5 * spacing_mm;
+        for i in 0..rings {
+            offsets.push(start + f64::from(i) * spacing_mm);
+        }
+    }
+
+    // Canonical constructs `ClipperOffset offsetter(miter_limit)` (default
+    // arc tolerance) and adds all subject paths once with Round/Round, so each
+    // Execute returns the union of every path's band.
+    let mut offsetter = ClipperOffset::new(2.0, 0.0, false, false);
+    offsetter.add_paths(&subject_paths, JoinType::Round, EndType::Round);
+
+    let mut all_polylines: Vec<Vec<Point2>> = Vec::new();
+    for t in offsets {
+        if t == 0.0 {
+            all_polylines.extend(polylines.iter().cloned());
+            continue;
+        }
+        let mut offset_paths = Vec::new();
+        offsetter.execute(t * slicer_ir::UNITS_PER_MM, &mut offset_paths);
+        for path in offset_paths {
+            if path.len() < 3 {
+                continue;
+            }
+            let mut points: Vec<Point2> = path.iter().map(|p| Point2 { x: p.x, y: p.y }).collect();
+            if points.first() != points.last() {
+                let first = points[0];
+                points.push(first);
+            }
+            all_polylines.push(points);
+        }
+    }
+    *polylines = all_polylines;
+}
+
+/// Canonical `FillRectilinear.cpp` static `remove_overlapped`.
+///
+/// Drops a polyline when the midpoint of its first and last points lies
+/// within `< tolerance` of an already-kept polyline's midpoint, where
+/// `tolerance = trunc(0.75 * line_width_units)`. A closed loop has
+/// `first == last`, so its "midpoint" is its start point (ported verbatim).
+pub fn remove_overlapped(polylines: &mut Vec<Vec<Point2>>, line_width_units: i64) {
+    let tolerance = (0.75 * line_width_units as f64) as i64;
+    let midpoint = |line: &[Point2]| -> Point2 {
+        let first = line[0];
+        let last = line[line.len() - 1];
+        Point2 {
+            x: (first.x + last.x) / 2,
+            y: (first.y + last.y) / 2,
+        }
+    };
+    let mut cleaned: Vec<Vec<Point2>> = Vec::with_capacity(polylines.len());
+    for line in polylines.iter() {
+        if line.is_empty() {
+            continue;
+        }
+        let mp1 = midpoint(line);
+        let mut overlapped = false;
+        for existing in &cleaned {
+            let mp2 = midpoint(existing);
+            if (mp1.y - mp2.y).abs() > tolerance && (mp1.x - mp2.x).abs() > tolerance {
+                continue;
+            }
+            let dx = (mp1.x - mp2.x) as f64;
+            let dy = (mp1.y - mp2.y) as f64;
+            if (dx * dx + dy * dy).sqrt() < tolerance as f64 {
+                overlapped = true;
+                break;
+            }
+        }
+        if !overlapped {
+            cleaned.push(line.clone());
+        }
+    }
+    *polylines = cleaned;
+}
+
+/// Canonical `FillRectilinear::fill_surface_by_multilines` line generator,
+/// without connection (the linker owns connection, ADR-0025).
+///
+/// `base_angle_rad` excludes the `_infill_direction` `+pi/2`, which this
+/// function applies. The base polygon is offset by `+0.5 * multiline *
+/// spacing`; `multiline_fill` runs on the sweep lines before the contraction
+/// clip to `-0.5 * spacing`.
+#[must_use]
+pub fn fill_surface_by_multilines(
+    expoly: &ExPolygon,
+    spacing_units: i64,
+    density: f64,
+    multiline: u32,
+    base_angle_rad: f64,
+    reference: Point2,
+    sweeps: &[(f64, i64)],
+) -> Vec<Vec<Point2>> {
+    if sweeps.is_empty() || density <= 0.0 || spacing_units <= 0 {
+        return Vec::new();
+    }
+    let spacing_mm = spacing_units as f64 / slicer_ir::UNITS_PER_MM;
+    let density_per_sweep = density / sweeps.len() as f64;
+    let line_spacing = (spacing_units as f64 * f64::from(multiline) / density_per_sweep) as i64;
+    if line_spacing <= 0 {
+        return Vec::new();
+    }
+    let base_offset = (0.5 * f64::from(multiline) * spacing_units as f64) as i64;
+    let rotate_vector_first = base_angle_rad + FRAC_PI_2;
+
+    let mut fill_lines: Vec<Vec<Point2>> = Vec::new();
+    for &(angle_base, pattern_shift) in sweeps {
+        let angle = rotate_vector_first + angle_base;
+        let poly = ExPolygonWithOffset::new(expoly, -angle, base_offset, 0);
+        if poly.n_contours() == 0 {
+            continue;
+        }
+        let refpt = rotate_point(reference, -angle);
+        let pattern_shift_scaled = pattern_shift % line_spacing;
+        let refpt_x = refpt.x
+            - if pattern_shift_scaled >= 0 {
+                pattern_shift_scaled
+            } else {
+                line_spacing + pattern_shift_scaled
+            };
+        let bbox = poly.bounding_box_src();
+        let bb_min_x = bbox
+            .min
+            .x
+            .min(refpt_x + align_to_grid_floor(bbox.min.x - refpt_x, line_spacing));
+        let bb_max_x = bbox.max.x;
+        let n_vlines = ((bb_max_x - bb_min_x + line_spacing - 1) / line_spacing).max(0) as usize;
+        if n_vlines == 0 {
+            continue;
+        }
+        let x_margin = spacing_units + SCALED_EPSILON_UNITS;
+        let x_min = bbox.min.x + x_margin;
+        let x_max = bbox.max.x - x_margin;
+        let mut line_points: Vec<Vec<Point2>> = Vec::new();
+        for vline in slice_region_by_vertical_lines(&poly, n_vlines, bb_min_x, line_spacing) {
+            if vline.pos < x_min {
+                continue;
+            }
+            if vline.pos > x_max {
+                break;
+            }
+            let mut i = 0usize;
+            while i < vline.intersections.len() {
+                if vline.intersections[i].ty == InterType::OuterLow {
+                    let mut j = i + 1;
+                    while j < vline.intersections.len()
+                        && vline.intersections[j].ty != InterType::OuterHigh
+                    {
+                        j += 1;
+                    }
+                    if j < vline.intersections.len() {
+                        let low = Point2 {
+                            x: vline.pos,
+                            y: vline.intersections[i].pos(),
+                        };
+                        let high = Point2 {
+                            x: vline.pos,
+                            y: vline.intersections[j].pos(),
+                        };
+                        if angle == 0.0 {
+                            line_points.push(vec![low, high]);
+                        } else {
+                            line_points
+                                .push(vec![rotate_point(low, angle), rotate_point(high, angle)]);
+                        }
+                    }
+                    i = j + 1;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        fill_lines.extend(line_points);
+    }
+
+    multiline_fill(&mut fill_lines, multiline, spacing_mm);
+
+    let contracted = crate::polygon_ops::offset(
+        std::slice::from_ref(expoly),
+        -(0.5 * spacing_mm) as f32,
+        crate::polygon_ops::OffsetJoinType::Miter,
+        0.0,
+    );
+    let clip_surface = if contracted.is_empty() {
+        vec![expoly.clone()]
+    } else {
+        contracted
+    };
+    crate::polygon_ops::clip_polylines(&fill_lines, &clip_surface)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3168,5 +3393,331 @@ mod tests {
             assert_eq!(pl[0].y, pl[1].y);
             assert_ne!(pl[0].x, pl[1].x);
         }
+    }
+
+    fn point_to_segment_distance_mm(p: Point2, a: Point2, b: Point2) -> f64 {
+        let scale = slicer_ir::UNITS_PER_MM;
+        let (px, py) = (p.x as f64 / scale, p.y as f64 / scale);
+        let (ax, ay) = (a.x as f64 / scale, a.y as f64 / scale);
+        let (bx, by) = (b.x as f64 / scale, b.y as f64 / scale);
+        let dx = bx - ax;
+        let dy = by - ay;
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 == 0.0 {
+            0.0
+        } else {
+            (((px - ax) * dx + (py - ay) * dy) / len2).clamp(0.0, 1.0)
+        };
+        let cx = ax + t * dx;
+        let cy = ay + t * dy;
+        ((px - cx).powi(2) + (py - cy).powi(2)).sqrt()
+    }
+
+    fn shoelace_area_mm2(points: &[Point2]) -> f64 {
+        let scale = slicer_ir::UNITS_PER_MM;
+        let mut twice = 0.0;
+        for i in 0..points.len() {
+            let a = points[i];
+            let b = points[(i + 1) % points.len()];
+            twice += (a.x as f64 / scale) * (b.y as f64 / scale)
+                - (b.x as f64 / scale) * (a.y as f64 / scale);
+        }
+        (twice / 2.0).abs()
+    }
+
+    fn point_distance_mm(a: Point2, b: Point2) -> f64 {
+        let scale = slicer_ir::UNITS_PER_MM;
+        let dx = (a.x - b.x) as f64 / scale;
+        let dy = (a.y - b.y) as f64 / scale;
+        (dx * dx + dy * dy).sqrt()
+    }
+
+    /// Canonical `FillBase.cpp::multiline_fill` AC-1 hand-derived cases.
+    #[test]
+    fn multiline_fill_identity_and_single_segment() {
+        let a = Point2::from_mm(0.0, 0.0);
+        let b = Point2::from_mm(10.0, 0.0);
+        let single_point = vec![Point2::from_mm(0.0, 0.0)];
+
+        let mut one = vec![single_point.clone(), vec![a, b]];
+        multiline_fill(&mut one, 1, 0.5);
+        assert_eq!(
+            one,
+            vec![single_point.clone(), vec![a, b]],
+            "N = 1 returns the input unchanged, including a one-point polyline"
+        );
+
+        let mut dropped = vec![single_point];
+        multiline_fill(&mut dropped, 2, 0.5);
+        assert!(dropped.is_empty(), "N = 2 drops a one-point polyline");
+
+        let mut n2 = vec![vec![a, b]];
+        multiline_fill(&mut n2, 2, 0.5);
+        assert_eq!(n2.len(), 1, "N = 2 single segment gives one closed outline");
+        let outline = &n2[0];
+        assert_eq!(outline.first(), outline.last(), "outline is closed");
+        for &vertex in outline {
+            let dist = point_to_segment_distance_mm(vertex, a, b);
+            assert!(
+                (dist - 0.25).abs() <= 0.0002,
+                "even N = 2 offsets by 0.5*s/2 = 0.25 mm, got {dist}"
+            );
+        }
+        let area = shoelace_area_mm2(outline);
+        assert!(
+            (5.186..=5.196_35).contains(&area),
+            "area must be 10*0.5 + pi*0.25^2 = 5.19635 upper bound, got {area}"
+        );
+
+        let mut n3 = vec![vec![a, b]];
+        multiline_fill(&mut n3, 3, 0.5);
+        assert_eq!(n3.len(), 2, "N = 3 emits centre line plus one ring");
+        let original = [a, b];
+        assert!(
+            n3.iter().any(|pl| pl.as_slice() == original.as_slice()),
+            "odd N keeps the original centre line"
+        );
+        let ring = n3
+            .iter()
+            .find(|pl| pl.as_slice() != original.as_slice())
+            .expect("N = 3 ring line");
+        assert_eq!(ring.first(), ring.last(), "offset ring is closed");
+        for &vertex in ring {
+            let dist = point_to_segment_distance_mm(vertex, a, b);
+            assert!(
+                (dist - 0.5).abs() <= 0.0002,
+                "N = 3 ring sits at s = 0.5 mm, got {dist}"
+            );
+        }
+
+        let mut n4 = vec![vec![a, b]];
+        multiline_fill(&mut n4, 4, 0.5);
+        assert_eq!(n4.len(), 2, "N = 4 emits two closed outlines");
+        let mut ring_distances = Vec::new();
+        for ring in &n4 {
+            assert_eq!(ring.first(), ring.last(), "N = 4 outlines are closed");
+            let mean = ring
+                .iter()
+                .map(|&v| point_to_segment_distance_mm(v, a, b))
+                .sum::<f64>()
+                / ring.len() as f64;
+            ring_distances.push(mean);
+        }
+        ring_distances.sort_by(f64::total_cmp);
+        assert!((ring_distances[0] - 0.25).abs() <= 0.0005);
+        assert!((ring_distances[1] - 0.75).abs() <= 0.0005);
+    }
+
+    /// Canonical `FillBase.cpp::multiline_fill` union case: one ClipperOffset
+    /// holds every path, so four crossing segments give one outer loop and one
+    /// hole (a per-segment implementation yields four loops).
+    #[test]
+    fn multiline_fill_union_produces_hole() {
+        let seg = |x1: f32, y1: f32, x2: f32, y2: f32| {
+            vec![Point2::from_mm(x1, y1), Point2::from_mm(x2, y2)]
+        };
+        let mut polylines = vec![
+            seg(-2.0, 0.0, 7.0, 0.0),
+            seg(-2.0, 5.0, 7.0, 5.0),
+            seg(0.0, -2.0, 0.0, 7.0),
+            seg(5.0, -2.0, 5.0, 7.0),
+        ];
+        multiline_fill(&mut polylines, 2, 0.5);
+        assert_eq!(polylines.len(), 2, "union of four bands gives outer + hole");
+        assert!(polylines.iter().all(|pl| pl.first() == pl.last()));
+        let hole = polylines
+            .iter()
+            .min_by(|a, b| {
+                shoelace_area_mm2(a)
+                    .partial_cmp(&shoelace_area_mm2(b))
+                    .unwrap()
+            })
+            .expect("hole loop");
+        let hole_area = shoelace_area_mm2(hole);
+        assert!(
+            (hole_area - 20.25).abs() <= 0.0005,
+            "hole area must be 4.5^2 = 20.25 mm^2, got {hole_area}"
+        );
+        let tol = 2.0 / slicer_ir::UNITS_PER_MM;
+        for &vertex in hole {
+            for axis in [vertex.x, vertex.y] {
+                let mm = axis as f64 / slicer_ir::UNITS_PER_MM;
+                assert!(
+                    (0.25 - tol..=4.75 + tol).contains(&mm),
+                    "hole vertex {mm} must lie in [0.25, 4.75] mm"
+                );
+            }
+        }
+    }
+
+    /// Canonical `FillRectilinear::fill_surface_by_multilines` AC-2:
+    /// N = 2 pair structure, N = 3 triples, and density conservation.
+    ///
+    /// `base_angle_rad = 0` is `infill_direction = 0`; canonical
+    /// `Fill::_infill_direction` adds `pi/2` and `make_fill_lines` rotates the
+    /// vertical lines back by it, so the emitted legs run parallel to the X
+    /// axis (direction = infill_direction + 0, the same orientation
+    /// `fill_surface_by_lines` emits for angle 0 and `scan_expolygon` emits
+    /// for infill_direction 0).
+    #[test]
+    fn fill_surface_by_multilines_pair_and_triple_structure() {
+        let expoly = square(10.0, 10.0, 20.0);
+        let reference = Point2::from_mm(10.0, 10.0);
+        let spacing = 4071_i64;
+        let density = 0.2;
+        let sweeps = [(0.0, 0_i64)];
+        let contracted_min = 2035_i64;
+        let contracted_max = 197_965_i64;
+        let leg_length = |polylines: &[Vec<Point2>]| -> f64 {
+            polylines
+                .iter()
+                .map(|pl| {
+                    pl.windows(2)
+                        .map(|w| point_distance_mm(w[0], w[1]))
+                        .sum::<f64>()
+                })
+                .sum()
+        };
+
+        let n1 = fill_surface_by_multilines(&expoly, spacing, density, 1, 0.0, reference, &sweeps);
+        let n2 = fill_surface_by_multilines(&expoly, spacing, density, 2, 0.0, reference, &sweeps);
+        assert!(!n2.is_empty(), "N = 2 must emit legs");
+        let mut ys = Vec::new();
+        for leg in &n2 {
+            let first = leg[0];
+            let last = leg[leg.len() - 1];
+            assert!(
+                (first.y - last.y).abs() <= 2 && (first.x - last.x).abs() > 100_000,
+                "each leg is a straight horizontal segment, got {first:?} -> {last:?}"
+            );
+            let dx = (last.x - first.x) as f64;
+            let dy = (last.y - first.y) as f64;
+            let angle = dy.atan2(dx).to_degrees().rem_euclid(180.0);
+            let deviation = angle.min(180.0 - angle);
+            assert!(
+                deviation <= 0.01,
+                "leg direction must match infill_direction = 0 (parallel X), got {angle} deg"
+            );
+            let (lo, hi) = (first.x.min(last.x), first.x.max(last.x));
+            assert!(
+                (lo - contracted_min).abs() <= 2 && (hi - contracted_max).abs() <= 2,
+                "leg spans x = 0.5*s to 20 - 0.5*s, got [{lo}, {hi}]"
+            );
+            ys.push(first.y);
+        }
+        ys.sort_unstable();
+        assert_eq!(ys.len() % 2, 0, "full pairs expected in this fixture");
+
+        // Expected pair-centre grid: refpt.y = 100000, ls = trunc(4071*2/0.2)
+        // = 40710; centres whose both legs lie inside the contracted square.
+        let ls = 40_710_i64;
+        let refpt_y = 100_000_i64;
+        let aligned_min = refpt_y + align_to_grid_floor(0 - refpt_y, ls);
+        let half = 2035_i64;
+        let mut expected_centres = Vec::new();
+        let mut centre = aligned_min;
+        while centre < 200_000 + ls {
+            if centre - half >= contracted_min && centre + half <= contracted_max {
+                expected_centres.push(centre);
+            }
+            centre += ls;
+        }
+        assert!(
+            expected_centres.len() >= 4,
+            "contracted width 19.593 mm must hold at least 4 pairs"
+        );
+        let observed_centres: Vec<i64> = ys
+            .chunks_exact(2)
+            .map(|pair| {
+                let gap = pair[1] - pair[0];
+                assert!(
+                    (gap - 4071).abs() <= 2,
+                    "pair gap must be s = 4071, got {gap}"
+                );
+                (pair[0] + pair[1]) / 2
+            })
+            .collect();
+        assert_eq!(observed_centres.len(), expected_centres.len());
+        for (observed, expected) in observed_centres.iter().zip(&expected_centres) {
+            assert!(
+                (observed - expected).abs() <= 1,
+                "pair centres must follow the object-centre grid: observed {observed}, expected {expected}"
+            );
+        }
+        for pair in observed_centres.windows(2) {
+            assert!((pair[1] - pair[0] - ls).abs() <= 1);
+        }
+        let s_mm = spacing as f64 / slicer_ir::UNITS_PER_MM;
+        let total_n2 = leg_length(&n2);
+        let total_n1 = leg_length(&n1);
+        assert!(
+            (total_n2 - total_n1).abs() <= 2.0 * (20.0 - s_mm) + 1e-6,
+            "N = 2 preserves density: N=1 {total_n1} vs N=2 {total_n2}"
+        );
+
+        let n3 = fill_surface_by_multilines(&expoly, spacing, density, 3, 0.0, reference, &sweeps);
+        let mut ys3: Vec<i64> = n3
+            .iter()
+            .map(|leg| {
+                let first = leg[0];
+                let last = leg[leg.len() - 1];
+                assert!((first.y - last.y).abs() <= 2);
+                let lo = first.x.min(last.x);
+                let hi = first.x.max(last.x);
+                assert!((lo - contracted_min).abs() <= 2 && (hi - contracted_max).abs() <= 2);
+                first.y
+            })
+            .collect();
+        ys3.sort_unstable();
+        assert!(
+            ys3.len() >= 6 && ys3.len().is_multiple_of(3),
+            "complete triples expected"
+        );
+        let triple_ls = 61_065_i64;
+        let mut triple_centres = Vec::new();
+        for triple in ys3.chunks_exact(3) {
+            assert!((triple[1] - triple[0] - 4071).abs() <= 2);
+            assert!((triple[2] - triple[1] - 4071).abs() <= 2);
+            triple_centres.push(triple[1]);
+        }
+        for pair in triple_centres.windows(2) {
+            assert!(
+                (pair[1] - pair[0] - triple_ls).abs() <= 1,
+                "N = 3 centre-to-centre must be trunc(4071*3/0.2) = 61065"
+            );
+        }
+    }
+
+    /// Canonical `FillRectilinear.cpp` static `remove_overlapped` AC-3.
+    #[test]
+    fn remove_overlapped_drops_close_midpoints_in_order() {
+        let a = vec![Point2 { x: 0, y: 0 }, Point2 { x: 100_000, y: 0 }];
+        let b = vec![
+            Point2 { x: 0, y: 2000 },
+            Point2 {
+                x: 100_000,
+                y: 2000,
+            },
+        ];
+        let c = vec![
+            Point2 { x: 0, y: 10_000 },
+            Point2 {
+                x: 100_000,
+                y: 10_000,
+            },
+        ];
+        let d = vec![
+            Point2 { x: 50_000, y: 1000 },
+            Point2 { x: 60_000, y: 1000 },
+            Point2 { x: 60_000, y: 2000 },
+            Point2 { x: 50_000, y: 1000 },
+        ];
+        let mut lines = vec![a.clone(), b, c.clone(), d];
+        remove_overlapped(&mut lines, 4000);
+        assert_eq!(
+            lines,
+            vec![a, c],
+            "B's midpoint is 2000 from A's; D's degenerate midpoint is 1000 from A's; tolerance is trunc(0.75*4000)=3000"
+        );
     }
 }

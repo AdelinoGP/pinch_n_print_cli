@@ -301,6 +301,7 @@ mod tests {
         );
         values.insert("layer_height".to_string(), ConfigValue::Float(0.2));
         values.insert("infill_direction".to_string(), ConfigValue::Float(45.0));
+        values.insert("fill_multiline".to_string(), ConfigValue::Int(1));
         if let Some(value) = diagnostic {
             values.insert(
                 DIAGNOSTIC_KEY.to_string(),

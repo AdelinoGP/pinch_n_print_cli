@@ -247,8 +247,8 @@ fn assembled_real_registry() -> slicer_config::ConfigSchemaRegistry {
 fn host_runtime_rows_are_exact() {
     // Base 50 (after deduplicating `support_type` into typed ResolvedConfig) +
     // five packet-57 sequential-print keys + two ADR-0075 rows + two ADR-0076
-    // holder rows = 59.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 59);
+    // holder rows + two packet-11 alignment rows = 61.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 61);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -501,6 +501,9 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "internal_solid_fill_holder",
             // ADR-0076: holder-only traditional support base-fill selection.
             "support_base_fill_holder",
+            // Packet 11: infill alignment keys.
+            "align_infill_direction_to_model",
+            "model_rotation_deg",
         ]
     );
 

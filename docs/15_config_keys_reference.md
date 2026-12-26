@@ -148,9 +148,12 @@ is the authoritative catalog of their defaults and ranges.
 | `top_bottom_infill_wall_overlap` | percent | `"25%"` | — | — | `classic-perimeters` |
 | `wall_loops` | int | `2` | [1.0, 10.0] | — | `classic-perimeters` |
 | `wall_sequence` | string | `"InnerOuter"` | — | — | `classic-perimeters` |
+| `align_infill_direction_to_model` | bool | `—` | — | — | `crosshatch-infill` |
+| `fill_multiline` | int | `1` | [1.0, 10.0] | — | `crosshatch-infill` |
 | `infill_direction` | float | `—` | [0.0, 360.0] | — | `crosshatch-infill` |
 | `initial_layer_line_width` | float_or_percent | `—` | [0.0, 2.0] | base `nozzle_diameter` | `crosshatch-infill` |
 | `line_width` | float | `—` | [0.0, 2.0] | — | `crosshatch-infill` |
+| `model_rotation_deg` | float | `—` | — | — | `crosshatch-infill` |
 | `nozzle_diameter` | float | `—` | [0.1, 2.0] | — | `crosshatch-infill` |
 | `sparse_infill_density` | float | `—` | [0.0, 100.0] | — | `crosshatch-infill` |
 | `sparse_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `crosshatch-infill` |
@@ -161,15 +164,18 @@ is the authoritative catalog of their defaults and ranges.
 | `apply_to_all` | bool | `false` | — | — | `fuzzy-skin` |
 | `fuzzy_skin_point_distance` | float | `0.3` | [0.01, 5.0] | — | `fuzzy-skin` |
 | `fuzzy_skin_thickness` | float | `0.2` | [0.0, 2.0] | — | `fuzzy-skin` |
+| `align_infill_direction_to_model` | bool | `—` | — | — | `gyroid-infill` |
 | `bridge_density` | percent | `"100%"` | [10.0, 125.0] | — | `gyroid-infill` |
 | `bridge_flow` | float | `1.0` | >= 0.0 | — | `gyroid-infill` |
 | `bridge_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `gyroid-infill` |
+| `fill_multiline` | int | `1` | [1.0, 10.0] | — | `gyroid-infill` |
 | `infill_direction` | float | `45.0` | [0.0, 360.0] | — | `gyroid-infill` |
 | `initial_layer_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `gyroid-infill` |
 | `internal_bridge_density` | percent | `"100%"` | [10.0, 125.0] | — | `gyroid-infill` |
 | `internal_bridge_flow` | float | `1.0` | >= 0.0 | — | `gyroid-infill` |
 | `internal_solid_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `gyroid-infill` |
 | `line_width` | float | `0` | [0.0, 2.0] | — | `gyroid-infill` |
+| `model_rotation_deg` | float | `—` | — | — | `gyroid-infill` |
 | `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `gyroid-infill` |
 | `sparse_infill_density` | float | `20.0` | [0.0, 100.0] | — | `gyroid-infill` |
 | `sparse_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `gyroid-infill` |
@@ -177,6 +183,7 @@ is the authoritative catalog of their defaults and ranges.
 | `thick_bridges` | bool | `false` | — | — | `gyroid-infill` |
 | `thick_internal_bridges` | bool | `true` | — | — | `gyroid-infill` |
 | `top_surface_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `gyroid-infill` |
+| `fill_multiline` | int | `1` | [1.0, 10.0] | — | `infill-linker` |
 | `infill_anchor` | float_or_percent | `"400%"` | [0.0, 1000.0] | — | `infill-linker` |
 | `infill_anchor_max` | float_or_percent | `20.0` | [0.0, 1000.0] | — | `infill-linker` |
 | `infill_overlap` | float | `0.45` | [0.0, 1.0] | — | `infill-linker` |
@@ -187,6 +194,7 @@ is the authoritative catalog of their defaults and ranges.
 | `layer_height` | float | `0.2` | [0.01, 1.0] | — | `layer-planner-default` |
 | `support_raft_layers` | int | `0` | [0.0, 100.0] | — | `layer-planner-default` |
 | `bridge_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `lightning-infill` |
+| `fill_multiline` | int | `1` | [1.0, 10.0] | — | `lightning-infill` |
 | `infill_direction` | float | `45.0` | [0.0, 360.0] | — | `lightning-infill` |
 | `initial_layer_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `lightning-infill` |
 | `layer_height` | float | `0.2` | [0.01, 2.0] | — | `lightning-infill` |
@@ -220,10 +228,12 @@ is the authoritative catalog of their defaults and ranges.
 | `printing_by_object_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `process_change_extrusion_role_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `time_lapse_gcode` | string | `""` | — | — | `machine-gcode-emit` |
+| `align_infill_direction_to_model` | bool | `—` | — | — | `monotonic-infill` |
 | `infill_direction` | float | `—` | [0.0, 360.0] | — | `monotonic-infill` |
 | `initial_layer_line_width` | float_or_percent | `—` | [0.0, 2.0] | base `nozzle_diameter` | `monotonic-infill` |
 | `internal_solid_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `monotonic-infill` |
 | `line_width` | float | `—` | [0.0, 2.0] | — | `monotonic-infill` |
+| `model_rotation_deg` | float | `—` | — | — | `monotonic-infill` |
 | `nozzle_diameter` | float | `—` | [0.1, 2.0] | — | `monotonic-infill` |
 | `solid_infill_direction` | float | `45.0` | [0.0, 360.0] | — | `monotonic-infill` |
 | `sparse_infill_density` | float | `—` | [0.0, 100.0] | — | `monotonic-infill` |
@@ -289,12 +299,14 @@ is the authoritative catalog of their defaults and ranges.
 | `raft_expansion` | float | `1.5` | >= 0.0 | — | `raft-default` |
 | `raft_first_layer_expansion` | float | `2.0` | >= 0.0 | — | `raft-default` |
 | `raft_line_spacing` | float | `0.5` | >= 0.000001 | — | `raft-default` |
+| `align_infill_direction_to_model` | bool | `—` | — | — | `rectilinear-infill` |
 | `bridge_density` | percent | `"100%"` | [10.0, 125.0] | — | `rectilinear-infill` |
 | `bridge_flow` | float | `1.0` | >= 0.0 | — | `rectilinear-infill` |
 | `bridge_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `rectilinear-infill` |
 | `bridge_speed` | float | `25.0` | >= 1.0 | — | `rectilinear-infill` |
 | `dont_filter_internal_bridges` | bool | `false` | — | — | `rectilinear-infill` |
 | `enable_extra_bridge_layer` | bool | `false` | — | — | `rectilinear-infill` |
+| `fill_multiline` | int | `1` | [1.0, 10.0] | — | `rectilinear-infill` |
 | `infill_direction` | float | `45.0` | [0.0, 360.0] | — | `rectilinear-infill` |
 | `infill_shift_step` | float | `0.0` | — | — | `rectilinear-infill` |
 | `initial_layer_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `rectilinear-infill` |
@@ -305,6 +317,7 @@ is the authoritative catalog of their defaults and ranges.
 | `internal_solid_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `rectilinear-infill` |
 | `internal_solid_infill_speed` | float | `100.0` | >= 1.0 | — | `rectilinear-infill` |
 | `line_width` | float | `0` | [0.0, 2.0] | — | `rectilinear-infill` |
+| `model_rotation_deg` | float | `—` | — | — | `rectilinear-infill` |
 | `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `rectilinear-infill` |
 | `sparse_infill_density` | float | `20.0` | [0.0, 100.0] | — | `rectilinear-infill` |
 | `sparse_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `rectilinear-infill` |
@@ -615,6 +628,7 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `support_top_z_distance` | float | `0.2` | >= 0 | — | `resolved_config.rs::ResolvedConfig` |
 | `top_fill_holder` | string | `"rectilinear-infill"` | — (holder of claim:top-fill (packet 37)) | — | `resolved_config.rs::ResolvedConfig` |
 | `top_shell_layers` | int | `3` | [1, 10] (deviates from OrcaSlicer's 4) | — | `resolved_config.rs::ResolvedConfig` |
+| `align_infill_direction_to_model` | bool | `false` | — (canonical coBool, default false; each angle-computing fill module adds the model rotation to its fill angle (canonical Layer::make_fills)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `bottom_surface_filament_id` | int | `0` | — (canonical coInt, 1-based tool for bottom-surface roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `extruder_clearance_height_to_lid` | float | `120.0` | — (canonical coFloat `extruder_clearance_height_to_lid`, default 120 mm, min 0; vertical limit when no later instance overlaps in Y) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `extruder_clearance_height_to_rod` | float | `40.0` | — (canonical coFloat `extruder_clearance_height_to_rod`, default 40 mm, min 0; vertical limit when a later instance overlaps in Y) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
@@ -623,6 +637,7 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `gcode_add_line_number` | bool | `false` | — (prefix every exported G-code line with N<line> (canonical PostProcessor.cpp::gcode_add_line_number); false = byte-identical output (wayfinder ticket 91 / P84)) | — | `run.rs::DEFAULT_GCODE_ADD_LINE_NUMBER` |
 | `inner_wall_filament_id` | int | `0` | — (canonical coInt, 1-based tool for inner-wall roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `internal_solid_filament_id` | int | `0` | — (canonical coInt, 1-based tool for internal-solid roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `model_rotation_deg` | float | `0.0` | — (effective fallback 0.0; the registry row is unseeded (host-published per-object build-item Z rotation in degrees, overwriting any authored value)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `nozzle_diameter` | float | `0.4` | 0.01 to 2.0 (canonical coFloats (one per extruder), default 0.4 mm; `vector_scope = "extruder"`, carried in `ResolvedConfig::extensions`) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `nozzle_height` | float | `2.5` | — (canonical coFloat `nozzle_height`, default 2.5 mm, min 0; an object shorter than this uses the short-object clearance margin) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `nozzle_temperature_range_high` | int | `240` | — (canonical coInts, first entry scalar-subset; fallback for a zero filament_flush_temp) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |

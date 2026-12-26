@@ -1372,3 +1372,277 @@ fn distance(first: Point2, second: Point2) -> f64 {
     let dy = (first.y - second.y) as f64;
     dx.hypot(dy)
 }
+
+// ---------------------------------------------------------------------------
+// Packet 11 AC-6 / AC-N2: lightning multiline
+// ---------------------------------------------------------------------------
+
+fn pkt11_region_fixture(
+    layer_index: u32,
+    fill_multiline: i64,
+) -> (
+    slicer_sdk::preparation::PreparationRegion,
+    slicer_sdk::preparation::PreparationRegionConfig,
+) {
+    use slicer_sdk::preparation::{
+        PreparationInputPhase, PreparationRegion, PreparationRegionConfig, PreparationRegionKey,
+    };
+    use std::collections::HashMap;
+    let side = 20.0_f32;
+    let sq = ExPolygon {
+        contour: Polygon {
+            points: vec![
+                Point2::from_mm(0.0, 0.0),
+                Point2::from_mm(side, 0.0),
+                Point2::from_mm(side, side),
+                Point2::from_mm(0.0, side),
+            ],
+        },
+        holes: Vec::new(),
+    };
+    let region = PreparationRegion {
+        global_layer_index: layer_index,
+        z: 0.2 * (layer_index + 1) as f32,
+        object_id: "obj1".to_string(),
+        region_id: 0,
+        variant_chain: Vec::new(),
+        polygons: vec![sq.clone()],
+        infill_areas: vec![sq.clone()],
+        nonplanar_surface: None,
+        effective_layer_height: 0.2,
+        segment_annotations: HashMap::new(),
+        top_shell_index: None,
+        bottom_shell_index: None,
+        top_solid_fill: Vec::new(),
+        bottom_solid_fill: Vec::new(),
+        is_bridge: false,
+        bridge_areas: Vec::new(),
+        bridge_orientation_deg: 0.0,
+        sparse_infill_area: vec![sq],
+        internal_solid_fill: Vec::new(),
+        internal_bridge_areas: Vec::new(),
+        internal_bridge_angles_deg: Vec::new(),
+        raft_fill: Vec::new(),
+        phase: PreparationInputPhase::CommittedPrepass,
+    };
+    let mut values = std::collections::HashMap::new();
+    values.insert("line_width".to_string(), ConfigValue::Float(0.45));
+    values.insert(
+        crate::planning_input::canonical_width_transport_key("obj1"),
+        ConfigValue::Float(0.45),
+    );
+    values.insert(
+        "sparse_infill_density".to_string(),
+        ConfigValue::Float(20.0),
+    );
+    values.insert("layer_height".to_string(), ConfigValue::Float(0.2));
+    values.insert("infill_direction".to_string(), ConfigValue::Float(45.0));
+    values.insert(
+        "fill_multiline".to_string(),
+        ConfigValue::Int(fill_multiline),
+    );
+    let config = PreparationRegionConfig {
+        key: PreparationRegionKey {
+            global_layer_index: layer_index,
+            object_id: "obj1".to_string(),
+            region_id: 0,
+            variant_chain: Vec::new(),
+        },
+        config: slicer_ir::ConfigView::from_map(values),
+    };
+    (region, config)
+}
+
+fn pkt11_plan_for(
+    fill_multiline: Option<i64>,
+) -> (
+    ResolvedConfig,
+    std::collections::BTreeMap<i32, Vec<[Point2; 2]>>,
+) {
+    use crate::planning_input::build_planner_inputs;
+    let mut regions = Vec::new();
+    let mut configs = Vec::new();
+    for layer in 0..3 {
+        let (region, config) = pkt11_region_fixture(layer, fill_multiline.unwrap_or(1));
+        regions.push(region);
+        configs.push(config);
+    }
+    let (layers, mut config) = build_planner_inputs(&regions, &configs).unwrap();
+    if fill_multiline.is_none() {
+        config.extensions.remove("fill_multiline");
+    }
+    let plan = super::generate_lightning_trees(&layers, &config).unwrap();
+    let mut by_layer: std::collections::BTreeMap<i32, Vec<[Point2; 2]>> =
+        std::collections::BTreeMap::new();
+    for entry in &plan.entries {
+        by_layer
+            .entry(entry.global_layer_index)
+            .or_default()
+            .extend(entry.tree_edge_segments.iter().copied());
+    }
+    (config, by_layer)
+}
+
+fn pkt11_segments_distance(p: Point2, segments: &[[Point2; 2]]) -> f64 {
+    segments
+        .iter()
+        .map(|&[a, b]| {
+            let dx = (b.x - a.x) as f64;
+            let dy = (b.y - a.y) as f64;
+            let len2 = dx * dx + dy * dy;
+            let t = if len2 == 0.0 {
+                0.0
+            } else {
+                (((p.x - a.x) as f64 * dx + (p.y - a.y) as f64 * dy) / len2).clamp(0.0, 1.0)
+            };
+            let cx = a.x as f64 + t * dx;
+            let cy = a.y as f64 + t * dy;
+            ((p.x as f64 - cx).powi(2) + (p.y as f64 - cy).powi(2)).sqrt()
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn ac6_generator_supporting_radius_scales_with_multiline() {
+    let outlines = vec![ring_set(square(20.0)); 3];
+    let generator = |n_multiline| {
+        Generator::new(
+            outlines.clone(),
+            0.2,
+            4500,
+            n_multiline,
+            mm_to_units(0.2),
+            45.0,
+            5.0,
+            0.0,
+            2250,
+        )
+    };
+    assert_eq!(generator(2).supporting_radius, 45_000);
+    assert_eq!(generator(1).supporting_radius, 22_500);
+}
+
+#[test]
+fn ac6_lightning_multiline_wiring_and_disagreement() {
+    use crate::planning_input::CONFIG_DISAGREEMENT_CODE;
+
+    let (config_two, segments_two) = pkt11_plan_for(Some(2));
+    assert_eq!(
+        config_two.extensions.get("fill_multiline"),
+        Some(&ConfigValue::Int(2))
+    );
+    assert!(!segments_two.is_empty(), "plan must emit tree segments");
+
+    // Direct Generator with n_multiline = 2 over the same outlines.
+    let outlines = vec![ring_set(square(20.0)); 3];
+    let mut direct = Generator::new(
+        outlines,
+        0.2,
+        4500,
+        2,
+        mm_to_units(0.2),
+        45.0,
+        5.0,
+        5.0,
+        mm_to_units(slicer_core::flow::line_width_to_spacing(0.45, 0.2).unwrap() * 0.5),
+    );
+    direct.generate_trees(&|| {});
+    let direct_by_layer: Vec<Vec<[Point2; 2]>> = (0..3)
+        .map(|layer| direct.committed_segments_for_layer(layer).to_vec())
+        .collect();
+    assert!(
+        !direct_by_layer.iter().all(Vec::is_empty),
+        "direct generator must emit segments"
+    );
+
+    let s_units =
+        slicer_ir::mm_to_units(slicer_core::flow::line_width_to_spacing(0.45, 0.2).unwrap()) as f64;
+    let expected_offset = 0.5 * s_units;
+    let mut interior_vertices = 0usize;
+    for (layer, segments) in &segments_two {
+        let direct_segments = &direct_by_layer[*layer as usize];
+        for [a, b] in segments {
+            for p in [*a, *b] {
+                let x = slicer_ir::units_to_mm(p.x);
+                let y = slicer_ir::units_to_mm(p.y);
+                if !(2.0..=18.0).contains(&x) || !(2.0..=18.0).contains(&y) {
+                    continue;
+                }
+                let distance = pkt11_segments_distance(p, direct_segments);
+                // The library-default Clipper2 arc tolerance is 0.002 * delta
+                // (~4.07 units here), so an arc vertex may sit up to that
+                // chord sagitta inside the ideal 0.5*s radius.
+                assert!(
+                    (distance - expected_offset).abs() <= 8.0,
+                    "layer {layer} interior vertex {p:?} must lie at 0.5*s = {expected_offset} units from the n=2 committed segments, got {distance}"
+                );
+                interior_vertices += 1;
+            }
+        }
+    }
+    assert!(
+        interior_vertices > 0,
+        "plan must have interior multiline vertices"
+    );
+
+    // A config with no fill_multiline extension uses n_multiline = 1.
+    let (_cfg_none, segments_none) = pkt11_plan_for(None);
+    let (_cfg_one, segments_one) = pkt11_plan_for(Some(1));
+    assert_eq!(
+        segments_none, segments_one,
+        "absent extension defaults to N = 1"
+    );
+    assert_ne!(
+        segments_none, segments_two,
+        "N = 2 must change the emitted geometry"
+    );
+    let mut one_offsets = 0usize;
+    let mut direct_one = Generator::new(
+        vec![ring_set(square(20.0)); 3],
+        0.2,
+        4500,
+        1,
+        mm_to_units(0.2),
+        45.0,
+        5.0,
+        5.0,
+        mm_to_units(slicer_core::flow::line_width_to_spacing(0.45, 0.2).unwrap() * 0.5),
+    );
+    direct_one.generate_trees(&|| {});
+    let direct_one_by_layer: Vec<Vec<[Point2; 2]>> = (0..3)
+        .map(|layer| direct_one.committed_segments_for_layer(layer).to_vec())
+        .collect();
+    for (layer, segments) in &segments_none {
+        for [a, b] in segments {
+            for p in [*a, *b] {
+                let distance = pkt11_segments_distance(p, &direct_one_by_layer[*layer as usize]);
+                if distance <= 1.0 {
+                    one_offsets += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        one_offsets > 0,
+        "no-extension plan must lie on the n=1 committed segments"
+    );
+
+    // Disagreement on fill_multiline across two regions is a fatal
+    // CONFIG_DISAGREEMENT_CODE naming fill_multiline.
+    let mut regions = Vec::new();
+    let mut configs = Vec::new();
+    let (region0, config0) = pkt11_region_fixture(0, 1);
+    let (region1, config1) = pkt11_region_fixture(1, 2);
+    regions.push(region0);
+    regions.push(region1);
+    configs.push(config0);
+    configs.push(config1);
+    let error = crate::planning_input::build_planner_inputs(&regions, &configs)
+        .expect_err("disagreeing fill_multiline must fail");
+    assert_eq!(error.code, CONFIG_DISAGREEMENT_CODE);
+    assert!(
+        error.message.contains("fill_multiline"),
+        "disagreement must name fill_multiline, got {:?}",
+        error.message
+    );
+}

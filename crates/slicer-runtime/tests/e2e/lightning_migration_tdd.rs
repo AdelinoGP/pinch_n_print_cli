@@ -1758,6 +1758,7 @@ impl CaseGeometry {
                     modifier_volumes: Vec::new(),
                     paint_data,
                     world_z_extent: Some((0.0, top)),
+                    ..Default::default()
                 }
             })
             .collect();

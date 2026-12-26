@@ -443,6 +443,36 @@ impl ResolvedConfig {
         }
     }
 
+    /// Whether infill directions are rotated by the model rotation
+    /// (`align_infill_direction_to_model`, canonical `PrintRegionConfig`).
+    ///
+    /// Carried in [`ResolvedConfig::extensions`] rather than as a typed field
+    /// so the frozen `RegionMapIR` Postcard layout is untouched. Absent or
+    /// non-bool values read as `false`.
+    #[must_use]
+    pub fn align_infill_direction_to_model(&self) -> bool {
+        match self.extensions.get("align_infill_direction_to_model") {
+            Some(ConfigValue::Bool(value)) => *value,
+            Some(ConfigValue::Int(value)) => *value != 0,
+            _ => false,
+        }
+    }
+
+    /// Host-published per-object model rotation in degrees
+    /// (`model_rotation_deg`), added to a fill angle under
+    /// [`ResolvedConfig::align_infill_direction_to_model`].
+    ///
+    /// Carried in [`ResolvedConfig::extensions`]; absent or non-numeric values
+    /// read as [`DEFAULT_MODEL_ROTATION_DEG`] (`0.0`).
+    #[must_use]
+    pub fn model_rotation_deg(&self) -> f64 {
+        match self.extensions.get("model_rotation_deg") {
+            Some(ConfigValue::Float(value)) => *value,
+            Some(ConfigValue::Int(value)) => *value as f64,
+            _ => DEFAULT_MODEL_ROTATION_DEG,
+        }
+    }
+
     /// Effective `filament_max_volumetric_speed` in mm³/s for the selected
     /// tool, read from the [`ResolvedConfig::extensions`] carrier.
     ///
@@ -1829,6 +1859,10 @@ pub const DEFAULT_WALL_GENERATOR: &str = "classic";
 /// `rectilinear-infill`, so the default print is unchanged (ADR-0076).
 pub const DEFAULT_INTERNAL_SOLID_FILL_HOLDER: &str = "rectilinear-infill";
 
+/// Effective fallback for `model_rotation_deg` when the host-published key is
+/// absent. The registry row is unseeded; readers fall back to `0.0`.
+pub const DEFAULT_MODEL_ROTATION_DEG: f64 = 0.0;
+
 /// Denied scopes for a key that can only be stated once per whole print.
 ///
 /// Every sub-print scope is denied. Canonical order, low scope first; the
@@ -1856,6 +1890,15 @@ pub const TOOL_CAPABLE_SCOPES: &[&str] = &["object", "layer_range", "modifier", 
 /// existing per-tool statements of such a key keep resolving.
 pub const EXTRUDER_CAPABLE_SCOPES: &[&str] =
     &["object", "layer_range", "modifier", "paint_semantic"];
+
+/// Denied scopes for `model_rotation_deg`, the host-published per-object
+/// build-item rotation (packet 11, ADR-0069).
+///
+/// The object scope must stay statable because the host publishes the value
+/// into every object's `ConfigScope::Object` delta. Every narrower scope and
+/// `tool` is denied; canonical order, low scope first.
+pub const MODEL_ROTATION_DENIED_SCOPES: &[&str] =
+    &["layer_range", "modifier", "paint_semantic", "tool"];
 
 /// Accepted `gcode_remap_*` values (Orca's `RemapAxis` enum spelling).
 pub const BELT_REMAP_VALUES: &[&str] = &[
@@ -2669,6 +2712,51 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    // Packet 11: canonical `PrintRegionConfig::align_infill_direction_to_model`
+    // (PrintConfig.cpp `PrintConfigDef::init_fff_params`, coBool false). Each
+    // angle-computing module reads it per region and adds the model rotation to
+    // its fill angle (canonical `Layer::make_fills` `params.angle += align_offset`).
+    HostRuntimeKey {
+        key: "align_infill_direction_to_model",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("false"),
+        meta: HostKeyMeta {
+            display: Some("Align directions to model"),
+            group: Some("Infill"),
+            description: Some(
+                "Rotate infill directions, and an absolute internal bridge angle, by the object's model rotation (canonical Layer::make_fills).",
+            ),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    // Packet 11: host-published per-object build-item Z rotation in degrees.
+    // Canonical `Layer::make_fills` reads `PrintObject::trafo()` as
+    // `atan2(m(1,0), m(0,0))`. PnP-invented carrier, unseeded so an authored
+    // value is never offered as a prefilled setting; the host overwrites it in
+    // every object's `ConfigScope::Object` delta.
+    HostRuntimeKey {
+        key: "model_rotation_deg",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: None,
+        meta: HostKeyMeta {
+            display: Some("Model rotation (deg)"),
+            group: Some("Infill"),
+            description: Some(
+                "Host-published per-object build-item Z rotation in degrees; an authored value is overwritten by the host.",
+            ),
+            advanced: true,
+            omit_from_config_block: true,
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: MODEL_ROTATION_DENIED_SCOPES,
         vector_scope: VectorScope::None,
     },
 ];
@@ -5472,6 +5560,7 @@ mod config_map_parity_tests {
                 "mmu_segmented_region_interlocking_beam",
                 "mmu_segmented_region_interlocking_depth",
                 "mmu_segmented_region_max_width",
+                "model_rotation_deg",
                 "silent_mode",
                 "thumbnail_path",
             ],
@@ -5564,6 +5653,10 @@ mod scope_eligibility_tests {
         "retract_length",
     ];
 
+    /// Packet 11: host-published per-object key with its own denied set
+    /// (`object` stays statable so the host can publish there).
+    const MODEL_ROTATION_HOST_KEYS: &[&str] = &["model_rotation_deg"];
+
     #[test]
     fn host_declaration_channels_carry_exactly_the_ac1_policies() {
         let mut seen: Vec<(&'static str, &'static [&'static str])> = Vec::new();
@@ -5601,6 +5694,18 @@ mod scope_eligibility_tests {
             );
         }
 
+        for key in MODEL_ROTATION_HOST_KEYS {
+            let policy = seen
+                .iter()
+                .find(|(declared, _)| declared == key)
+                .unwrap_or_else(|| panic!("{key} is not declared on any host channel"))
+                .1;
+            assert_eq!(
+                policy, MODEL_ROTATION_DENIED_SCOPES,
+                "{key} must deny layer_range/modifier/paint_semantic/tool and keep object statable"
+            );
+        }
+
         // Every authored denial names an AC-1 key; otherwise a policy rides on
         // a key the roster does not account for.
         for (key, policy) in &seen {
@@ -5608,7 +5713,9 @@ mod scope_eligibility_tests {
                 continue;
             }
             assert!(
-                WHOLE_PRINT_ONLY_HOST_KEYS.contains(key) || TOOL_CAPABLE_HOST_KEYS.contains(key),
+                WHOLE_PRINT_ONLY_HOST_KEYS.contains(key)
+                    || TOOL_CAPABLE_HOST_KEYS.contains(key)
+                    || MODEL_ROTATION_HOST_KEYS.contains(key),
                 "{key} carries authored denials but is absent from AC-1's host roster"
             );
         }

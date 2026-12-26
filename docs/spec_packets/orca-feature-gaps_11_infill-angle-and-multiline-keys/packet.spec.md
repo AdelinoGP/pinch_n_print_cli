@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_11_infill-angle-and-multiline-keys
-status: draft
+status: implemented
 ---
 
 # Multiline sparse infill and model-aligned fill directions (`_11(b)`)
@@ -500,3 +500,138 @@ Each test comment cites the oracle function it derives from.
   - `multiline_fill` has exactly one call site in the tree: inside `fill_surface_by_multilines`, after the sweep loop and before the `−0.5·spacing` contraction clip. If packet 13 already ships that call (its `[FWD]` says `fill_surface_by_multilines` applies `multiline_fill`), Step 1 does not add a second one: it checks that the function body contains exactly one `multiline_fill(` call and leaves it in place. Modules never call `multiline_fill` on lines that came out of `fill_surface_by_multilines`; the lateral modules' own call is `remove_overlapped` only. That is the invariant that makes a double application impossible.
   - If packet 12 renames `MonotonicInfill`'s angle source, Step 7 follows it.
   - Re-verify every packet-12/13 symbol named here against their implemented code before Step 1.
+
+
+## Deviations
+
+1. **Packet 13 modules absent in this tree.** `orca-feature-gaps_13_infill-pattern-specific-keys` is still `status: draft` on this branch, so `lateral-lattice-infill`, `lateral-honeycomb-infill` and `locked-zag-infill` do not exist. Their `fill_multiline` / alignment declarations and reads, AC-7/AC-12 tests for them, and AC-15 parity tests for them are therefore not present here and remain packet 13's (plus packet 14's forward obligation) to land. AC-N1 reconciles the five present `fill_multiline` declarers (`rectilinear-infill`, `gyroid-infill`, `lightning-infill`, `crosshatch-infill`, `infill-linker`), not seven. Rule 8 case 1 measured Orca for all six patterns and the port for the four present holders; lateral-lattice/honeycomb show `N/A` on the port side.
+2. **AC-2 / AC-11 direction prose vs canonical.** The AC-2 prose says `base_angle_rad = 0` emits legs parallel to Y with x-positions paired; canonical `Fill::_infill_direction` adds `pi/2` and `make_fill_lines` rotates the vertical intersection lines back by the sweep angle, so at `infill_direction = 0` canonical, the installed OrcaSlicer 2.5.1 binary and the port's existing rectilinear scan all emit lines along X (horizontal), paired in y. The kernel test `fill_surface_by_multilines_pair_and_triple_structure` and the AC-4/AC-5/AC-11 module tests pin the canonical/Oracle frame (horizontal legs, y-positions pairs); AC-11 measures the module's existing line offset from the `infill_direction = 0` run in the same frame. Rule 8 case 4's expected `135 deg` is Orca's odd-layer direction (`45 + 90`); the port emits the even-layer `45 + rotation` direction constantly because of ticket 250's missing per-layer alternation.
+3. **AC-15 parity test scope and fixtures.** Cases were added to the six in-tree parity tests: `integrated_parity_rectilinear_infill` (N=2, align=true, rotation=30), `integrated_parity_gyroid_infill` (same), `integrated_parity_crosshatch_infill` (same), `integrated_parity_monotonic_infill` (alignment only), `integrated_parity_lightning_infill` (multiline only) and `integrated_parity_infill_linker` (multiline only). The rectilinear parity fixture polygon was enlarged from 2 mm to 20 mm and a `parity-object` mesh added because N=2's `ls = 4.071 mm` fits no line in a 2 mm square and the multiline branch requires host `object_bounds`. The `fill_multiline = 1` baseline config was added to each affected parity fixture because `from_config`/`PlannerScalars` now require the declared key.
+4. **Region config propagation fix.** `ConfigView::declared_keys()` was added (`crates/slicer-ir/src/slice_ir.rs`) and `crates/slicer-wasm-host/src/selection.rs` + `crates/slicer-wasm-host/src/marshal/native.rs` now project per-region views through the module's declared-read whitelist rather than only the keys present in the global invocation view. Without this, `model_rotation_deg` (unseeded, present only in the object delta) was dropped before reaching the module and the e2e alignment test measured 0 deg offset. This is host plumbing outside the plan's explicit surface, required for the Publication section to reach readers.
+5. **AC-9 model-rotation test.** The `Application`/`BambuStudio`/`OrcaSlicer`/`orca_published`/untagged/component/STL cases and baked-vertex + identity-transform checks live in `crates/slicer-model-io/tests/model_rotation_tdd.rs` (9 tests). The component case uses an identity build item wrapping a 45 deg component (expects `0.0`).
+6. **Rule 8 measured differences and tickets.**
+   - Untagged 30 deg 3MF: port records 0 and emits 45 deg; installed OrcaSlicer 2.5.1 kept the rotation and emitted 165/75 deg — filed [ticket 326](../../specs/orca-feature-gap/issues/326-rule8-untagged-3mf-rotation-installed-orca-retains-transform.md).
+   - Rectilinear N=1 spacing: Orca 2.04 mm vs port 2.25 mm (raw width/density vs flow spacing) — filed [ticket 327](../../specs/orca-feature-gap/issues/327-rectilinear-scan-expolygon-n1-uses-raw-line-width-over-density.md).
+   - Lightning sparse length differs strongly (Orca 131–2227 mm vs port 1605–4512 mm on the cube) — filed [ticket 328](../../specs/orca-feature-gap/issues/328-lightning-infill-sparse-length-diverges-from-orca.md).
+   - Rectilinear per-layer 90 deg alternation: Orca alternates `135/45` per layer at `infill_direction = 45`; the port is constant at `45 + rotation`, matching Orca's even layers — ticket 250.
+   - Gyroid wave base uses line width rather than flow spacing (port N=2 ratio to Orca within ~9 % at 20 %; N=10 drops) — ticket 257; boundary/short-piece clipping differences — ticket 254.
+   - Orca aligns external bridge angles when alignment is on (`45 -> 75` at 30 deg) — ticket 221's `bridge_angle` / `relative_bridge_angle` obligation.
+   - Orca auto internal-bridge angle changes under alignment because it follows the lower sparse direction (`135 -> 165`), while the port's `determine_bridging_angle` stays fixed — ticket 255; the absolute `internal_bridge_angle = 10` override aligns to 40 deg on both sides with rotation 30 on and stays 10 deg off, as AC-13 requires.
+   - At `sparse_infill_density = 100 %` Orca reclassifies the layer under `Internal solid infill` (no `Sparse infill` block) while the port emits rectilinear sparse at 0.45 mm raw spacing with N ignored; at 99.99 % both emit `Sparse infill` paired at 0.41 mm. The 100 % classification difference is the pre-existing host shell-classification observation already recorded in packet 12's closure.
+
+## Closure record
+
+Branch: `pkt/11-infill-angle-and-multiline-keys`, worktree `D:\slicerProject\pinch_n_print_cli_2` only.
+
+### Rule 8 live differential
+
+Oracle binary: `C:\Program Files\OrcaSlicer\orca-slicer.exe`, gcode header `; generated by OrcaSlicer 2.5.1 on 2026-12-26`. Presets: `target/orca-vendor` (prepared earlier in this checkout), `BBL/machine/Bambu Lab X1 Carbon 0.4 nozzle.json`, `BBL/process/0.20mm Standard @BBL X1C.json`, `BBL/filament/Bambu PLA Basic @BBL X1C.json`. Port commands used `target\debug\pnp_cli.exe slice --module-dir modules/core-modules --no-default-module-paths --config ... --output ... --no-progress-events`. Synthetic models and raw gcode/analyzer scripts stayed under `target/scratch/orca-diff-11/` (not committed): `cube_20x20x10.stl`, `plate_20x20_hole6.stl`, and in-test-style 3MFs (`rot0/30/-30/90/mirror`, untagged, `orca_published=1`, `OrcaSlicer=2.3.2`, 10 mm tall 30 deg). Common config: `layer_height = 0.2`, `nozzle_diameter = 0.4`, `line_width = sparse_infill_line_width = 0.45`, `top_shell_layers = 5`, `bottom_shell_layers = 3`, `wall_loops = 2`, `top_surface_pattern = monotonicline`, `bottom_surface_pattern = monotonic`, Orca process/machine presets otherwise unchanged; Orca CLI overrides used hyphenated names (`--fill-multiline`, `--sparse-infill-pattern`, `--sparse-infill-density`, `--align-infill-direction-to-model=1`, `--internal-bridge-angle`). Metrics are parsed from `;TYPE:` (port) / `; FEATURE:` (Orca) blocks: extrusion moves with positive relative E; direction is length-weighted 1-degree bins mod 180; gaps are projected perpendicular line-position gaps rounded to 0.01 mm (top two by count); E is summed positive relative-E filament mm.
+
+**Case 1 — cube 20 x 20 x 10 mm, density 20 %, infill_direction 0, N in {1, 2, 3, 10}.**
+
+| Pattern | N | Orca sparse len / E (mm) / gaps | Port sparse len / E (mm) / gaps | Verdict |
+|---|---:|---|---|---|
+| rectilinear | 1 | 7501.8 / 1030.6 / 2.04, 2.03; dirs 90:21, 0:21 | 5751.2 / 858.4 / 2.25; dir 0:44 | port spacing ticket 327; alternation ticket 250; length ticket 254/327 |
+| rectilinear | 2 | 8326.9 / 1057.9 / 0.41, 3.66 | 7413.0 / 920.5 / 0.41, 3.66 | pair gap 0.41 (s = 0.407) and period 4.07 both match |
+| rectilinear | 3 | 7400.9 / 1027.2 / 0.41, 0.38, 5.29 | 6671.7 / 892.8 / 0.41, 5.29 | triples gap 0.407/0.407, centre period 6.11 both |
+| rectilinear | 10 | 7780.6 / 1039.8 / 0.41 x9 | 7413.0 / 920.5 / 0.41 x9 | N=10 bundle gap matches |
+| gyroid | 1 | 6454.6 / 869.4 | 6351.8 / 880.8 | total length -1.6 % |
+| gyroid | 2 | 5316.9 / 825.0 | 5792.3 / 859.9 | total ratio to N=1: Orca 0.82, port 0.91 (clipping/outlines; tickets 254/257) |
+| gyroid | 3 | 5555.8 / 817.8 | 5805.4 / 860.4 | total ratio 0.86/0.91 |
+| gyroid | 10 | 3655.7 / 789.7 | 5556.9 / 851.1 | wave-spacing/outline divergence ticket 257 |
+| lightning | 1 | 2076.4 / 848.7 | 4511.8 / 812.0 | length ticket 328 |
+| lightning | 2 | 2227.4 / 841.5 | 3451.5 / 772.3 | length ticket 328; radius wiring AC-6 |
+| lightning | 3 | 426.9 / 776.2 | 2383.5 / 732.3 | length ticket 328 |
+| lightning | 10 | 131.5 / 755.9 | 1604.8 / 703.2 | length ticket 328 |
+| crosshatch | 1 | 7862.7 / 1042.5 / 0.07, 0.08 | 7381.3 / 919.3 / 0.07, 0.08 | grid cell gaps match |
+| crosshatch | 2 | 8310.2 / 1058.3 / 0.05, 0.10 | 6389.4 / 882.2 / 0.05, 0.10 | pair/1.08 spacing structure matches; length ticket 254 |
+| crosshatch | 3 | 7769.8 / 1039.4 / 0.08, 0.01 | 7087.2 / 908.3 / 0.08, 0.02 | structure matches |
+| crosshatch | 10 | 8747.2 / 1071.9 / 0.03, 0.06 | 8372.3 / 956.4 / 0.03, 0.06 | structure matches |
+| lateral-lattice | 1/2/3/10 | 7265.1 / 6618.6 / 7471.0 / 14058.8; E 1022.7 / 1001.3 / 1029.5 / 1248.1 | N/A (module absent, deviation 1) | Orca only |
+| lateral-honeycomb | 1/2/3/10 | 7240.1 / 7257.6 / 7430.9 / 7780.6; E 1021.9 / 1022.5 / 1028.2 / 1039.8 | N/A (module absent, deviation 1) | Orca only |
+
+**Case 2 — holed plate 20 x 20 with 6 mm hole, gyroid and lightning, N = 1 and N = 2, density 20 %.**
+
+| Pattern/N | Orca len / E / short (<0.814 mm) moves | Port len / E / short moves | Verdict |
+|---|---|---|---|
+| gyroid N=1 | 5705.8 / 885.2 / 619 | 5686.9 / 902.0 / 5058 | total within 0.3 %; port gyroid tessellation is much finer |
+| gyroid N=2 | 4509.0 / 845.3 / 189 | 4790.9 / 868.4 / 2942 | total +6.3 %; N=2 short-arc fraction falls on both; closed outlines intact (port AC-5) |
+| lightning N=1 | 1785.4 / 869.9 / 140 | 3111.3 / 805.6 / 398 | length ticket 328 |
+| lightning N=2 | 560.3 / 790.9 / 140 | 3425.3 / 817.3 / 1656 | length ticket 328; short clipped pieces ticket 254 |
+
+**Case 3 — rectilinear N = 2, density 100 % and 99.99 %.**
+
+| Density | Orca | Port | Verdict |
+|---|---|---|---|
+| 100 % | no `Sparse infill` block; sparse equivalent inside `Internal solid infill` (43,107.9 mm); E 1930.2 | `Sparse infill` 30,390.2 mm, gaps 0.45 (single lines), E 1770.7 | full infill ignores N on both; host classification difference (packet 12 observation) |
+| 99.99 % | `Sparse infill` 32,513.7 mm, paired gap 0.41, E 1860.2 | `Sparse infill` 31,201.8 mm, paired gap 0.41, E 1801.1 | multiline branch taken at the exact boundary on both |
+
+**Case 4 — Orca-tagged 3MF, 20 x 20 x 3 mm box, rotations 0 / 30 / -30 / 90 / mirror diag(-1,1,1), `infill_direction = 45`, rectilinear sparse + top/bottom, alignment off/on.**
+
+| Rotation | Align | Orca sparse dirs | Orca solid dirs | Orca bridge | Port sparse/solid dirs | Port bridge | Verdict |
+|---|---|---:|---:|---:|---:|---:|---|
+| 0 deg | off | 135:4, 45:3 | 45:4, 135:3, 0:1 | 45 | 45 / 45 | 0 | port = Orca even layer; odd layer ticket 250 |
+| 0 deg | on | 135:4, 45:3 | 45:4, 135:3, 0:1 | 45 | 45 / 45 | 0 | zero-rotation control identical on/off |
+| 30 deg | off | 135:4, 45:3 | 45:4, 135:3, 120:1 | 45 | 45 / 45 | 30 | rotation not applied when off |
+| 30 deg | on | 165:4, 75:3 | 75:4, 165:3, 120:1 | 75 | 75 / 75 | 30 | +30 on both; bridge alignment ticket 221 |
+| -30 deg | off | 135:4, 45:3 | 45:4, 135:3, 150:1 | 45 | 45 / 45 | 60 | off unchanged |
+| -30 deg | on | 105:4, 15:3 | 15:4, 105:3, 150:1 | 15 | 15 / 15 | 60 | -30 on both; bridge ticket 221 |
+| 90 deg | off | 135:4, 45:3 | 45:4, 135:3, 0:1 | 45 | 45 / 45 | 0 | off unchanged |
+| 90 deg | on | 45:4, 135:3 | 135:4, 45:3, 0:1 | 135 | 135 / 135 | 0 | +90 on both (mod 180); bridge ticket 221 |
+| mirror | off | 135:4, 45:3 | 45:4, 135:3, 0:1 | 45 | 45 / 45 | 0 | off unchanged |
+| mirror | on | 135:4, 45:3 | 45:4, 135:3, 0:1 | 45 | 45 / 45 | 0 | mirrored `atan2(0,-1) = 180 deg` = no change mod 180 |
+
+**Case 5 — 30 deg 3MF producer metadata variants, alignment on.**
+
+| Metadata | Orca sparse dirs | Port sparse/solid dirs | Verdict |
+|---|---|---|---|
+| none (untagged) | 165:4, 75:3 | 45 / 45 | Orca 2.5.1 retained rotation; port follows oracle producer rule (bakes, 0 deg) — ticket 326 |
+| `orca_published = 1` only | 165:4, 75:3 | 75 / 75 | +30 on both |
+| `OrcaSlicer = 2.3.2` only | 165:4, 75:3 | 75 / 75 | +30 on both |
+
+**Case 6 — 30 deg Orca-tagged 10 mm tall box, `internal_bridge_angle` 10 / 0, alignment on/off, sparse 15 %.**
+
+| Case | Orca Internal Bridge dir / len | Port Internal Bridge dir / len | Verdict |
+|---|---|---|---|
+| angle 10, align on, rot 30 | 40.0 / 753.1 | 40.0 / 614.3 | 10 + 30 = 40 both |
+| angle 10, align off | 10.0 / 754.0 | 10.0 / 615.1 | override stays 10 both |
+| angle 0 (auto), align on | 165.0 / 753.2 | 30.0 / 601.4 | Orca follows lower sparse dir (ticket 255); port auto angle unchanged |
+| angle 0 (auto), align off | 135.0 / 752.1 | 30.0 / 601.4 | auto unchanged by align on port (AC-13) |
+
+**Case 7 — 30 deg Orca-tagged 3MF, `fill_multiline = 2`, alignment on vs off, gyroid, density 20 %.**
+
+| Side | Align off | Align on | Verdict |
+|---|---|---|---|
+| Orca | len 987.8, E 573.9, top dir bins 130/30/50/140/120 | len 1020.1, E 564.8, top dir bins 165/70/100/130/85 | top wave direction shifts +30 deg (130->165); length +3.3 % |
+| Port | len 1010.2, E 458.1, top dir bins 80/95/75/90/5 | len 1034.7, E 452.7, top dir bins 30/25/35/120/125 | direction-histogram cross-correlation peak shift = **+30 deg**; length +2.4 % |
+
+Per-case verdict: both keys compose on both engines; the port's gyroid histogram rotates exactly +30 deg and N=2 total sparse length is within 3.3 % of Orca's; outline spacing is at `s/2` per AC-5 and the wave-period width-vs-flow-spacing residual is ticket 257.
+
+### Gate verdicts (all in `D:\slicerProject\pinch_n_print_cli_2`)
+
+- `cargo test -p slicer-core --lib fill_lines` — `8 passed; 0 failed` (AC-1…AC-3).
+- `cargo test -p slicer-core --features host-algos --no-fail-fast` — all binaries green, 0 failed.
+- `cargo test -p rectilinear-infill` — all binaries green (including `rectilinear_raw_emit_tdd`: 14 passed).
+- `cargo test -p gyroid-infill` — all binaries green (`gyroid_infill_tdd`: 38 passed).
+- `cargo test -p lightning-infill --lib` — `76 passed; 0 failed` (AC-6/AC-N2 in `ac6_lightning_multiline_wiring_and_disagreement` + radius case).
+- `cargo test -p infill-linker` — all binaries green (AC-8 direct + orchestrated cases).
+- `cargo test -p crosshatch-infill` — all binaries green (`crosshatch_infill_tdd`: 8 passed).
+- `cargo test -p monotonic-infill` — all binaries green (`monotonic_infill_tdd`: 6 passed).
+- `cargo test -p slicer-config --test model_alignment_keys_registry_tdd` — `6 passed; 0 failed` (AC-10, AC-N1).
+- `cargo test -p slicer-config --test registry_census_tdd` — `7 passed; 0 failed`.
+- `cargo test -p slicer-ir --lib resolved_config` — `39 passed; 0 failed`.
+- `cargo test -p slicer-ir --test ir_tests typed_modifier_kind_mesh_ir_minor_contract` — `1 passed; 0 failed`.
+- `cargo test -p slicer-model-io --test model_rotation_tdd` — `9 passed; 0 failed` (AC-9); `cargo test -p slicer-model-io` — all binaries green.
+- `cargo test -p slicer-runtime --lib publish_model_rotation` — `1 passed; 0 failed` (AC-10).
+- `cargo test -p slicer-runtime --test unit host_keys_doc_lock` — `4 passed; 0 failed`.
+- `cargo test -p slicer-runtime --test integration internal_bridge_angle_alignment` — `3 passed; 0 failed` (AC-13); `extra_bridge_layer` — 3 passed; `gcode_header_thumbnail_config_blocks` — 26 passed.
+- `cargo test -p slicer-runtime --test e2e model_rotation_alignment` — `1 passed; 0 failed` (AC-14); `modifier_part_excluded_from_solid_mesh` — 1 passed.
+- `cargo test -p slicer-runtime --test contract integrated_parity` — `27 passed; 0 failed` (AC-15 in-tree cases).
+- `cargo xtask build-guests` / `cargo xtask build-guests --check` — exit `0` (fresh; lockfiles restored to committed state after a `--sync-locks` trial was found unnecessary and reverted).
+- `cargo clippy --workspace --all-targets -- -D warnings` — exit `0`.
+- `cargo xtask check-literals` — exit `0`, `0 violation(s)`.
+- `cargo xtask check-test-quality` — exit `0`, `0 finding(s) [enforce mode]`.
+- `cargo xtask check-fmt` — exit `0`, 73 packages clean.
+- `cargo xtask gen-config-docs --check` — exit `0` (`413 module keys, 78 host keys, 28 Orca deviation(s)`); doc-15 rows updated via `gen-config-docs`.
+- Docs checks: `model_rotation_z_deg` in `docs/02_ir_schemas.md`; `publish_model_rotation` in `docs/04_host_scheduler.md`; `multiline` in `docs/adr/0025-infill-linker-as-raw-emit-post-pass.md`; `model_rotation_deg` in `docs/DEVIATION_LOG.md` (DEV-193 narrowed).
+- `cargo check --workspace --all-targets` / `cargo build --workspace` — exit `0` (clippy covers all targets; pnp-cli built).

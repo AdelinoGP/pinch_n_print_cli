@@ -108,15 +108,30 @@ runtime collision rejection remains the caller's obligation.
 
 **Produced by:** Host mesh loader  
 **Consumed by:** PrePass stages (read-only via host-services API; never passed directly to modules)
-**Current schema_version: 1.2.0** (authoritative source:
+**Current schema_version: 1.3.0** (authoritative source:
 `CURRENT_MESH_IR_SCHEMA_VERSION` in `crates/slicer-ir/src/slice_ir.rs`; bumped
 to 1.1.0 by packet 56b — populated `modifier_volumes` from
-`Metadata/model_settings.config`). The 1.1.0 → 1.2.0 bump is the
-activation-derived minor bump for the typed `ModifierVolume.kind` field
-(`ModifierKind`): it preserves the recorded major, increments the recorded
-minor, and resets the patch to zero. Legacy pre-1.2.0 payloads deserialize
-one-way — their subtype-string classification maps onto the typed kind — while
-serialization always emits the typed field.
+`Metadata/model_settings.config`). 1.1.0 → 1.2.0 was the activation-derived
+minor bump for the typed `ModifierVolume.kind` field (`ModifierKind`): it
+preserves the recorded major, increments the recorded minor, and resets the
+patch to zero; legacy pre-1.2.0 payloads deserialize one-way — their
+subtype-string classification maps onto the typed kind — while serialization
+always emits the typed field.
+
+The 1.2.0 → 1.3.0 bump (packet 11) adds the additive, `#[serde(default)]`
+`ObjectMesh::model_rotation_z_deg: f64` field: the model-instance build-item
+Z rotation in degrees, recorded at load time from the 3MF `<build><item>`
+transform under canonical's producer rule (a Bambu Studio / OrcaSlicer-tagged
+or `orca_published` 3MF keeps the rotation; third-party 3MFs and non-3MF
+formats record `0.0`). The value is a record of a transform already baked into
+the mesh vertices and is never re-applied to geometry. Because the field is
+written on serialize and defaulted on deserialize, it changes the MeshIR wire
+format and takes the additive semver-minor bump — the same kind of additive
+field bump 1.1.0 → 1.2.0 carried. `world_z_extent` did not force the same bump
+only because it landed before MeshIR v1.0.0 was released: it carries
+`#[serde(skip_deserializing, default)]`, which skips only the deserialize
+direction (it is still written on serialize), not because it is "never
+serialized".
 
 The `MeshIR`, `ObjectMesh`, `FacetPaintData`, and `PaintLayer` definitions are
 in `crates/slicer-ir/src/slice_ir.rs`. `MeshIR` carries the object list and

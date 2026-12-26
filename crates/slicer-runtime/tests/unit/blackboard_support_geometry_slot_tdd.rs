@@ -60,6 +60,7 @@ fn minimal_mesh() -> Arc<MeshIR> {
                 modifier_volumes: vec![],
                 paint_data: None,
                 world_z_extent: None,
+                ..Default::default()
             },
         ],
         build_volume: BoundingBox3 {

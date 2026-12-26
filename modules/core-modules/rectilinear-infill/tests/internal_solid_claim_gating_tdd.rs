@@ -13,6 +13,7 @@ use rectilinear_infill::RectilinearInfill;
 fn baseline_config() -> ConfigViewBuilder {
     ConfigViewBuilder::new()
         .float("sparse_infill_density", 20.0)
+        .int("fill_multiline", 1)
         .float("infill_direction", 45.0)
         .float("line_width", 0.45)
         .float("nozzle_diameter", 0.4)

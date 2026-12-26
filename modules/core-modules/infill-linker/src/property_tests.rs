@@ -1836,6 +1836,7 @@ impl ConnectFixture {
         AnchorParams {
             anchor_length_mm: units_to_mm(self.anchor_len_units),
             anchor_length_max_mm: units_to_mm(self.anchor_max_units),
+            multiline_min_arc_mm: 0.0,
         }
     }
 
@@ -3286,6 +3287,7 @@ fn region_config() -> ConfigView {
         .float("layer_height", 0.2)
         .float("infill_overlap", f64::from(INFILL_OVERLAP))
         .float_or_percent("infill_anchor_max", 20.0, false)
+        .int("fill_multiline", 1)
         .build()
 }
 
@@ -4646,6 +4648,7 @@ fn linker_connect_controls() {
         AnchorParams {
             anchor_length_mm: 0.0,
             anchor_length_max_mm: 10.0,
+            multiline_min_arc_mm: 0.0,
         },
     );
     assert_eq!(

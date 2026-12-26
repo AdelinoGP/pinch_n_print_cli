@@ -63,6 +63,7 @@ fn box_object(id: &str, min: [f32; 3], size: [f32; 3]) -> ObjectMesh {
         modifier_volumes: Vec::new(),
         paint_data: None,
         world_z_extent: None,
+        ..Default::default()
     }
 }
 

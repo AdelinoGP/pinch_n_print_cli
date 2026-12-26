@@ -88,6 +88,7 @@ fn config(density: f64, angle: f64) -> ConfigView {
     ConfigViewBuilder::new()
         .float("sparse_infill_density", density * 100.0)
         .float("infill_direction", angle)
+        .int("fill_multiline", 1)
         .float("line_width", f64::from(LINE_WIDTH))
         .float("nozzle_diameter", 0.4)
         .float("initial_layer_line_width", 0.0)
@@ -758,6 +759,174 @@ fn canonical_short_drop_both_directions() {
             assert!(
                 point_in_expolygon(p, &inset[0]) || near_expolygon_boundary(p, &inset[0], 1),
                 "vertex {p:?} lies outside the inset region"
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Packet 11 AC-7 / AC-12: crosshatch multiline and model alignment
+// ---------------------------------------------------------------------------
+
+fn pkt11_config(
+    density: f64,
+    angle: f64,
+    fill_multiline: i64,
+    align: bool,
+    rotation: f64,
+) -> ConfigView {
+    ConfigViewBuilder::new()
+        .float("sparse_infill_density", density * 100.0)
+        .float("infill_direction", angle)
+        .float("line_width", f64::from(LINE_WIDTH))
+        .float("nozzle_diameter", 0.4)
+        .float("initial_layer_line_width", 0.0)
+        .float("sparse_infill_line_width", 0.0)
+        .int("fill_multiline", fill_multiline)
+        .bool("align_infill_direction_to_model", align)
+        .float("model_rotation_deg", rotation)
+        .build()
+}
+
+fn pkt11_run(
+    expoly: &ExPolygon,
+    print_z: f32,
+    config: &ConfigView,
+    layer_index: u32,
+) -> Vec<ExtrusionPath3D> {
+    install_bounds(expoly);
+    let module = CrossHatchInfill::from_config(config).unwrap();
+    let mut region = SliceRegionViewBuilder::new()
+        .object_id("object")
+        .region_id(0)
+        .effective_layer_height(LAYER_HEIGHT)
+        .z(print_z)
+        .sparse_infill_area(vec![expoly.clone()])
+        .build();
+    region.set_held_claims(vec!["claim:sparse-fill".to_string()]);
+    region.set_config(config.clone());
+    let mut output = InfillOutputBuilder::new();
+    let paint = PaintRegionLayerView::new(0);
+    module
+        .run_infill(
+            layer_index,
+            std::slice::from_ref(&region),
+            &paint,
+            &mut output,
+            config,
+        )
+        .unwrap();
+    MockHost::uninstall();
+    output.sparse_paths().to_vec()
+}
+
+#[test]
+fn ac7_crosshatch_multiline_pairs_and_grid_pitch() {
+    let expoly = square_polygon(10.0, 10.0, 20.0);
+    let density = 0.2;
+    let repeat_ratio = hand_repeat_ratio(density);
+    // Multiline divides the density by N before the 1 nm spacing truncation
+    // (canonical FillCrossHatch::_fill_surface_single).
+    let spacing_nm = f64::from(s_flow_mm()) * 1_000_000.0;
+    let ls = ((spacing_nm / (density / 2.0)) as i64 as f64 * 1.08) as i64;
+    let repeat = ls as f64 * repeat_ratio;
+    // hand_z_for_effective(period + repeat/2) = repeat / 1e6 mm.
+    let z = (repeat / 1_000_000.0) as f32;
+    let config = pkt11_config(density, 0.0, 2, false, 0.0);
+    let paths = pkt11_run(&expoly, z, &config, 0);
+    assert!(!paths.is_empty(), "repeat layer must emit multiline paths");
+
+    // Every emitted leg is horizontal, and the sorted row positions form
+    // consecutive pairs separated by s = 4071 units.
+    let mut rows: Vec<i64> = Vec::new();
+    for path in &paths {
+        for pair in path.points.windows(2) {
+            let y0 = slicer_ir::mm_to_units(pair[0].y);
+            let y1 = slicer_ir::mm_to_units(pair[1].y);
+            let x0 = slicer_ir::mm_to_units(pair[0].x);
+            let x1 = slicer_ir::mm_to_units(pair[1].x);
+            if (y0 - y1).abs() <= 2 && (x0 - x1).abs() > 10_000 {
+                rows.push(y0);
+            }
+        }
+    }
+    rows.sort_unstable();
+    rows.dedup();
+    assert!(
+        rows.len() >= 4 && rows.len().is_multiple_of(2),
+        "complete pairs expected"
+    );
+    let mut centres = Vec::new();
+    for pair in rows.chunks_exact(2) {
+        let gap = pair[1] - pair[0];
+        assert!(
+            (gap - 4071).abs() <= 2,
+            "multiline pair gap must be s = 4071, got {gap}"
+        );
+        centres.push((pair[0] + pair[1]) / 2);
+    }
+    let expected_pitch_port = ls as f64 / 100.0;
+    assert!(
+        (expected_pitch_port - 43_966.0).abs() <= 1.5,
+        "canonical 1 nm pitch must be within 1.5 port units of trunc(4071/(0.2/2))*1.08 = 43966, got {expected_pitch_port}"
+    );
+    for pair in centres.windows(2) {
+        let gap = pair[1] - pair[0];
+        assert!(
+            (gap as f64 - expected_pitch_port).abs() <= 1.0,
+            "repeat pitch must equal trunc_nm(spacing_nm/(d/2))*1.08 = {ls} nm ({expected_pitch_port} port units), got {gap}"
+        );
+    }
+    // repeat_ratio keeps reading the unadjusted d = 0.2.
+    let expected_ratio = (1.0 - (-5.0_f64 * 0.2).exp()).clamp(0.2, 1.0);
+    assert!((repeat_ratio - expected_ratio).abs() < 1e-12);
+    assert!((expected_ratio - 0.632_120_558_8).abs() < 1e-9);
+}
+
+fn pkt11_points(paths: &[ExtrusionPath3D]) -> Vec<(i64, i64)> {
+    let mut points: Vec<(i64, i64)> = paths
+        .iter()
+        .flat_map(|path| {
+            path.points
+                .iter()
+                .map(|p| (slicer_ir::mm_to_units(p.x), slicer_ir::mm_to_units(p.y)))
+        })
+        .collect();
+    points.sort_unstable();
+    points
+}
+
+#[test]
+fn ac12_crosshatch_alignment_composes_gates_and_negates() {
+    let expoly = square_polygon(10.0, 10.0, 20.0);
+    let density = 0.2;
+    let ls = hand_ls_nm(density);
+    let repeat_ratio = hand_repeat_ratio(density);
+    let z = hand_z_for_effective(
+        (ls as f64 * 0.4 + ls as f64 * repeat_ratio) + (ls as f64 * repeat_ratio) / 2.0,
+        density,
+    );
+
+    let case_a = pkt11_run(&expoly, z, &pkt11_config(density, 45.0, 1, true, 30.0), 0);
+    let case_b = pkt11_run(&expoly, z, &pkt11_config(density, 75.0, 1, false, 0.0), 0);
+    let case_neg = pkt11_run(&expoly, z, &pkt11_config(density, 45.0, 1, true, -30.0), 0);
+    let case_15 = pkt11_run(&expoly, z, &pkt11_config(density, 15.0, 1, false, 0.0), 0);
+    let case_off = pkt11_run(&expoly, z, &pkt11_config(density, 45.0, 1, false, 30.0), 0);
+    let case_zero = pkt11_run(&expoly, z, &pkt11_config(density, 45.0, 1, false, 0.0), 0);
+
+    assert!(!case_a.is_empty(), "alignment fixture must emit paths");
+    for (label, left, right) in [
+        ("composition", &case_a, &case_b),
+        ("negative rotation", &case_neg, &case_15),
+        ("gate off", &case_off, &case_zero),
+    ] {
+        let lp = pkt11_points(left);
+        let rp = pkt11_points(right);
+        assert_eq!(lp.len(), rp.len(), "{label}: point counts");
+        for (l, r) in lp.iter().zip(&rp) {
+            assert!(
+                (l.0 - r.0).abs() <= 1 && (l.1 - r.1).abs() <= 1,
+                "{label}: vertex {l:?} != {r:?}"
             );
         }
     }

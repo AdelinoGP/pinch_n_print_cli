@@ -123,6 +123,7 @@ fn baseline_config() -> ConfigViewBuilder {
     ConfigViewBuilder::new()
         // Canonical-percent density; canonical angle/speed names.
         .float("sparse_infill_density", 20.0)
+        .int("fill_multiline", 1)
         .float("infill_direction", 45.0)
         .float("line_width", 0.45)
         .float("nozzle_diameter", 0.4)
@@ -151,6 +152,7 @@ fn baseline_config() -> ConfigViewBuilder {
 fn make_config(density: f64, angle: f64, speed: f64, line_width: f64) -> ConfigView {
     baseline_config()
         .float("sparse_infill_density", density * 100.0)
+        .int("fill_multiline", 1)
         .float("infill_direction", angle)
         .float("sparse_infill_speed", speed)
         .float("line_width", line_width)
@@ -167,6 +169,7 @@ fn make_config_with_shift(
     baseline_config()
         // Canonical-percent key (wayfinder ticket 107).
         .float("sparse_infill_density", density * 100.0)
+        .int("fill_multiline", 1)
         .float("infill_direction", angle)
         .float("sparse_infill_speed", speed)
         .float("line_width", line_width)
@@ -569,6 +572,7 @@ fn solid_spacing_adjusted_for_solid_role() {
     // rows (0..=99981) are emitted.
     let config = baseline_config()
         .float("sparse_infill_density", 18.0)
+        .int("fill_multiline", 1)
         .float("infill_direction", 0.0)
         .float("sparse_infill_speed", 50.0)
         .float("line_width", 0.4)
@@ -728,6 +732,7 @@ fn solid_spacing_over_cap_uses_canonical_1_2_factor() {
 fn solid_surfaces_use_full_density_and_role_width() {
     let config = baseline_config()
         .float("sparse_infill_density", 20.0)
+        .int("fill_multiline", 1)
         .float("infill_direction", 0.0)
         .float("sparse_infill_speed", 50.0)
         .float("line_width", 0.4)
@@ -1115,4 +1120,351 @@ fn vertex_event_test_no_double_count() {
             "AC-N1: each segment must have 2 points"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Packet 11 AC-4 / AC-11: multiline sparse and model alignment
+// ---------------------------------------------------------------------------
+
+fn pkt11_square() -> ExPolygon {
+    ExPolygon {
+        contour: Polygon {
+            points: vec![
+                Point2::from_mm(0.0, 0.0),
+                Point2::from_mm(20.0, 0.0),
+                Point2::from_mm(20.0, 20.0),
+                Point2::from_mm(0.0, 20.0),
+            ],
+        },
+        holes: vec![],
+    }
+}
+
+fn pkt11_install_bounds() {
+    MockHost::new()
+        .with_object_bounds(slicer_ir::BoundingBox3 {
+            min: slicer_ir::Point3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            max: slicer_ir::Point3 {
+                x: 20.0,
+                y: 20.0,
+                z: 1.0,
+            },
+        })
+        .install();
+}
+
+fn pkt11_config(density_percent: f64, fill_multiline: i64, angle_deg: f64) -> ConfigView {
+    baseline_config()
+        .float("sparse_infill_density", density_percent)
+        .float("infill_direction", angle_deg)
+        .float("line_width", 0.45)
+        .float("sparse_infill_line_width", 0.0)
+        .int("fill_multiline", fill_multiline)
+        .build()
+}
+
+fn pkt11_region(sq: &ExPolygon, config: &ConfigView) -> SliceRegionView {
+    let mut region = SliceRegionViewBuilder::new()
+        .object_id("obj1")
+        .region_id(1)
+        .add_polygon(sq.clone())
+        .add_infill_area(sq.clone())
+        .sparse_infill_area(vec![sq.clone()])
+        .top_solid_fill(vec![sq.clone()])
+        .bridge_areas(vec![sq.clone()])
+        .bridge_orientation_deg(0.0)
+        .effective_layer_height(0.2)
+        .z(0.3)
+        .has_nonplanar(false)
+        .build();
+    region.set_held_claims(vec![
+        "claim:top-fill".into(),
+        "claim:bottom-fill".into(),
+        "claim:bridge-fill".into(),
+        "claim:sparse-fill".into(),
+    ]);
+    region.set_config(config.clone());
+    region
+}
+
+fn pkt11_run(config: &ConfigView, region: &SliceRegionView) -> InfillOutputBuilder {
+    let module = RectilinearInfill::from_config(config).unwrap();
+    let mut output = InfillOutputBuilder::new();
+    module
+        .run_infill(
+            0,
+            std::slice::from_ref(region),
+            &empty_paint_view(),
+            &mut output,
+            config,
+        )
+        .unwrap();
+    output
+}
+
+fn pkt11_leg_rows(paths: &[slicer_ir::ExtrusionPath3D]) -> Vec<i64> {
+    let mut rows = Vec::new();
+    for path in paths {
+        let first = path.points[0];
+        let last = path.points[path.points.len() - 1];
+        let y0 = slicer_ir::mm_to_units(first.y);
+        let y1 = slicer_ir::mm_to_units(last.y);
+        assert!(
+            (y0 - y1).abs() <= 2,
+            "leg must be horizontal for infill_direction 0"
+        );
+        let x0 = slicer_ir::mm_to_units(first.x);
+        let x1 = slicer_ir::mm_to_units(last.x);
+        let (lo, hi) = (x0.min(x1), x0.max(x1));
+        assert!(
+            (lo - 2035).abs() <= 2 && (hi - 197_965).abs() <= 2,
+            "leg must span the contracted square, got [{lo}, {hi}]"
+        );
+        rows.push(y0);
+    }
+    rows.sort_unstable();
+    rows
+}
+
+#[test]
+fn ac4_rectilinear_multiline_sparse_pairs() {
+    pkt11_install_bounds();
+    let sq = pkt11_square();
+    let config = pkt11_config(20.0, 2, 0.0);
+    let region = pkt11_region(&sq, &config);
+    let output = pkt11_run(&config, &region);
+    MockHost::uninstall();
+
+    let rows = pkt11_leg_rows(output.sparse_paths());
+    assert_eq!(rows.len() % 2, 0, "N = 2 must emit complete pairs");
+    let centres: Vec<i64> = rows
+        .chunks_exact(2)
+        .map(|pair| {
+            let gap = pair[1] - pair[0];
+            assert!(
+                (gap - 4071).abs() <= 2,
+                "pair gap must be s = 4071, got {gap}"
+            );
+            (pair[0] + pair[1]) / 2
+        })
+        .collect();
+    assert!(
+        centres.len() >= 4,
+        "at least four pairs expected, got {centres:?}"
+    );
+    for centre in &centres {
+        let residue = (centre - 100_000).rem_euclid(40_710);
+        assert!(
+            residue <= 2 || residue >= 40_708,
+            "pair centre {centre} must be congruent mod 40710 to the object-centre anchor (+-2 units), residue {residue}"
+        );
+    }
+    for pair in centres.windows(2) {
+        assert!((pair[1] - pair[0] - 40_710).abs() <= 1);
+    }
+}
+
+#[test]
+fn ac4_rectilinear_solid_unchanged_by_multiline() {
+    pkt11_install_bounds();
+    let sq = pkt11_square();
+    let config_n1 = pkt11_config(20.0, 1, 0.0);
+    let config_n2 = pkt11_config(20.0, 2, 0.0);
+    let region_n1 = pkt11_region(&sq, &config_n1);
+    let region_n2 = pkt11_region(&sq, &config_n2);
+    let out_n1 = pkt11_run(&config_n1, &region_n1);
+    let out_n2 = pkt11_run(&config_n2, &region_n2);
+    MockHost::uninstall();
+
+    let solid = |out: &InfillOutputBuilder| {
+        out.solid_paths()
+            .iter()
+            .filter(|path| path.role == slicer_ir::ExtrusionRole::TopSolidInfill)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let a = solid(&out_n1);
+    let b = solid(&out_n2);
+    assert!(!a.is_empty(), "top solid fixture must emit paths");
+    assert_eq!(format!("{a:?}"), format!("{b:?}"));
+}
+
+#[test]
+fn ac4_rectilinear_full_infill_ignores_multiline() {
+    pkt11_install_bounds();
+    let sq = pkt11_square();
+    let config_n1 = pkt11_config(100.0, 1, 0.0);
+    let config_n2 = pkt11_config(100.0, 2, 0.0);
+    let region_n1 = pkt11_region(&sq, &config_n1);
+    let region_n2 = pkt11_region(&sq, &config_n2);
+    let out_n1 = pkt11_run(&config_n1, &region_n1);
+    let out_n2 = pkt11_run(&config_n2, &region_n2);
+    MockHost::uninstall();
+
+    assert!(
+        !out_n1.sparse_paths().is_empty(),
+        "full infill must emit sparse paths"
+    );
+    assert_eq!(
+        format!("{:?}", out_n1.sparse_paths()),
+        format!("{:?}", out_n2.sparse_paths()),
+        "density 100 > 0.9999 is full infill, so N is ignored"
+    );
+}
+
+#[test]
+fn ac4_rectilinear_boundary_density_9999_takes_multiline_branch() {
+    pkt11_install_bounds();
+    let sq = pkt11_square();
+    let config_n1 = pkt11_config(99.99, 1, 0.0);
+    let config_n2 = pkt11_config(99.99, 2, 0.0);
+    let region_n1 = pkt11_region(&sq, &config_n1);
+    let region_n2 = pkt11_region(&sq, &config_n2);
+    let out_n1 = pkt11_run(&config_n1, &region_n1);
+    let out_n2 = pkt11_run(&config_n2, &region_n2);
+    MockHost::uninstall();
+
+    assert_ne!(
+        format!("{:?}", out_n1.sparse_paths()),
+        format!("{:?}", out_n2.sparse_paths()),
+        "density 99.99 is not > 0.9999, so the multiline branch runs"
+    );
+    let rows = pkt11_leg_rows(out_n2.sparse_paths());
+    assert!(rows.len() >= 4, "multiline boundary fixture must emit legs");
+    for pair in rows.chunks_exact(2) {
+        let gap = pair[1] - pair[0];
+        assert!(
+            (gap - 4071).abs() <= 2,
+            "density 99.99 multiline legs must still pair at gap 4071, got {gap}"
+        );
+    }
+}
+
+fn pkt11_angle_config(direction: f64, align: bool, rotation: f64) -> ConfigView {
+    baseline_config()
+        .float("sparse_infill_density", 20.0)
+        .float("infill_direction", direction)
+        .float("line_width", 0.45)
+        .float("sparse_infill_line_width", 0.0)
+        .int("fill_multiline", 1)
+        .bool("align_infill_direction_to_model", align)
+        .float("model_rotation_deg", rotation)
+        .build()
+}
+
+fn pkt11_path_debug(out: &InfillOutputBuilder, sparse: bool) -> String {
+    let paths: Vec<_> = if sparse {
+        out.sparse_paths().to_vec()
+    } else {
+        out.solid_paths().to_vec()
+    };
+    format!("{paths:?}")
+}
+
+fn pkt11_bridge_debug(out: &InfillOutputBuilder) -> String {
+    let paths: Vec<_> = out
+        .solid_paths()
+        .iter()
+        .filter(|path| {
+            matches!(
+                path.role,
+                slicer_ir::ExtrusionRole::BridgeInfill
+                    | slicer_ir::ExtrusionRole::InternalBridgeInfill
+            )
+        })
+        .cloned()
+        .collect();
+    format!("{paths:?}")
+}
+
+#[test]
+fn ac11_rectilinear_alignment_composes_and_gates() {
+    pkt11_install_bounds();
+    let sq = pkt11_square();
+    let run = |direction: f64, align: bool, rotation: f64| {
+        let config = pkt11_angle_config(direction, align, rotation);
+        let region = pkt11_region(&sq, &config);
+        (config, region)
+    };
+
+    // Composition: 45 + 30 == 75 (alignment off).
+    let (c_a, r_a) = run(45.0, true, 30.0);
+    let (c_b, r_b) = run(75.0, false, 0.0);
+    let out_a = pkt11_run(&c_a, &r_a);
+    let out_b = pkt11_run(&c_b, &r_b);
+    // Negative rotation: 45 - 30 == 15.
+    let (c_n, r_n) = run(45.0, true, -30.0);
+    let (c_15, r_15) = run(15.0, false, 0.0);
+    let out_n = pkt11_run(&c_n, &r_n);
+    let out_15 = pkt11_run(&c_15, &r_15);
+    // Gate off: rotation 30 with alignment off equals rotation 0.
+    let (c_off, r_off) = run(45.0, false, 30.0);
+    let (c_zero, r_zero) = run(45.0, false, 0.0);
+    let out_off = pkt11_run(&c_off, &r_off);
+    let out_zero = pkt11_run(&c_zero, &r_zero);
+    // Bridge group: same bridge paths as alignment off, direction 45.
+    let (c_bridge_ref, r_bridge_ref) = run(45.0, false, 0.0);
+    let out_bridge_ref = pkt11_run(&c_bridge_ref, &r_bridge_ref);
+
+    let assert_same = |left: &InfillOutputBuilder, right: &InfillOutputBuilder| {
+        assert_eq!(
+            pkt11_path_debug(left, true),
+            pkt11_path_debug(right, true),
+            "sparse"
+        );
+        assert_eq!(
+            pkt11_path_debug(left, false),
+            pkt11_path_debug(right, false),
+            "solid"
+        );
+    };
+    assert_same(&out_a, &out_b);
+    assert_same(&out_n, &out_15);
+    assert_same(&out_off, &out_zero);
+    assert!(
+        !pkt11_bridge_debug(&out_a).eq("[]"),
+        "bridge fixture must emit bridge paths"
+    );
+    assert_eq!(
+        pkt11_bridge_debug(&out_a),
+        pkt11_bridge_debug(&out_bridge_ref),
+        "bridge paths must stay at the host angle"
+    );
+    MockHost::uninstall();
+
+    // Absolute anchor: case A sparse segments run at 75 deg + the module's
+    // existing line offset relative to infill_direction. Measure the offset
+    // from an infill_direction = 0 run in the world frame.
+    pkt11_install_bounds();
+    let (c_zero_dir, r_zero_dir) = run(0.0, false, 0.0);
+    let out_zero_dir = pkt11_run(&c_zero_dir, &r_zero_dir);
+    let mut offsets = Vec::new();
+    for path in out_zero_dir.sparse_paths() {
+        let p0 = path.points[0];
+        let p1 = path.points[path.points.len() - 1];
+        offsets.push((p1.y - p0.y).atan2(p1.x - p0.x).to_degrees());
+    }
+    let mut check_count = 0;
+    for path in out_a.sparse_paths() {
+        let p0 = path.points[0];
+        let p1 = path.points[path.points.len() - 1];
+        let direction = (p1.y - p0.y).atan2(p1.x - p0.x).to_degrees();
+        let target = 75.0 + offsets[0];
+        let delta = (direction - target).rem_euclid(180.0);
+        let delta = delta.min(180.0 - delta);
+        assert!(
+            delta <= 0.01,
+            "expected {target} deg +-0.01, got {direction}"
+        );
+        check_count += 1;
+    }
+    assert!(
+        check_count > 0,
+        "alignment fixture must emit sparse segments"
+    );
+    MockHost::uninstall();
 }

@@ -163,5 +163,6 @@ fn object_with_paint(id: &str, tool_indices: &[u32]) -> ObjectMesh {
             }],
         }),
         world_z_extent: None,
+        ..Default::default()
     }
 }

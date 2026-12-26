@@ -23,6 +23,7 @@ mod internal_solid_holder_axis_e2e_tdd;
 mod lightning_migration_tdd;
 mod mixed_density_internal_bridge_rejection_e2e_tdd;
 mod mm_real_fixture_gcode_tdd;
+mod model_rotation_alignment_e2e_tdd;
 mod modifier_infill_tdd;
 mod modifier_support_territory_e2e_tdd;
 mod modifier_support_type_family_e2e_tdd;

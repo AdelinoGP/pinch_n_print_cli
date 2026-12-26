@@ -869,7 +869,7 @@ fn build_native_layer_request_impl(
     let config_by_region: HashMap<(String, u64), slicer_ir::ConfigView> =
         match (input.slice, input.region_map.as_deref()) {
             (Some(slice), Some(map)) => {
-                let declared_keys = module.config_view.keys();
+                let declared_keys = module.config_view.declared_keys().to_vec();
                 slice
                     .regions
                     .iter()

@@ -50,6 +50,12 @@ pub struct CrossHatchInfill {
     base_angle: f32,
     /// Resolved role-width inputs.
     width_context: RoleWidthContext,
+    /// Sparse multiline count (`fill_multiline`, canonical `FillParams.multiline`).
+    fill_multiline: i64,
+    /// Canonical `align_infill_direction_to_model` (host key, default false).
+    align_infill_direction_to_model: bool,
+    /// Host-published per-object model rotation in degrees.
+    model_rotation_deg: f32,
 }
 
 fn width_value(config: &ConfigView, key: &str) -> f32 {
@@ -249,6 +255,14 @@ impl LayerModule for CrossHatchInfill {
             density,
             base_angle,
             width_context,
+            fill_multiline: config.require_int("fill_multiline")?,
+            align_infill_direction_to_model: config
+                .get_bool("align_infill_direction_to_model")
+                .unwrap_or(false),
+            model_rotation_deg: config
+                .get_float("model_rotation_deg")
+                .map(|value| value as f32)
+                .unwrap_or(0.0),
         })
     }
 
@@ -305,11 +319,30 @@ impl LayerModule for CrossHatchInfill {
             let s_flow_mm = line_width_to_spacing(sparse_width, layer_height).map_err(|err| {
                 ModuleError::fatal(ERR_NEGATIVE_SPACING, format!("crosshatch-infill: {err}"))
             })?;
+            let fill_multiline = slicer_sdk::config_resolution::resolve_int(
+                region,
+                "fill_multiline",
+                self.fill_multiline,
+            )
+            .max(1) as u32;
             let base_angle = slicer_sdk::config_resolution::resolve_float(
                 region,
                 "infill_direction",
                 self.base_angle,
-            ) as f64;
+            ) as f64
+                + if slicer_sdk::config_resolution::resolve_bool(
+                    region,
+                    "align_infill_direction_to_model",
+                    self.align_infill_direction_to_model,
+                ) {
+                    slicer_sdk::config_resolution::resolve_float(
+                        region,
+                        "model_rotation_deg",
+                        self.model_rotation_deg,
+                    ) as f64
+                } else {
+                    0.0
+                };
 
             let bounds = slicer_sdk::host::object_bounds(region.object_id()).map_err(|err| {
                 ModuleError::fatal(
@@ -339,9 +372,13 @@ impl LayerModule for CrossHatchInfill {
             let sin_a = angle_rad.sin();
             let z_nm = f64::from(region.z()) * NM_PER_MM;
 
-            // Density-adjusted 1 nm line spacing.
+            // Density-adjusted 1 nm line spacing. Canonical
+            // `FillCrossHatch::_fill_surface_single` divides the density by
+            // `multiline` first; the 1.08 gate and `repeat_ratio` keep reading
+            // the unadjusted density.
             let spacing_nm = f64::from(s_flow_mm) * NM_PER_MM;
-            let mut ls = (spacing_nm / region_density as f64) as i64;
+            let density_adjusted = region_density as f64 / f64::from(fill_multiline);
+            let mut ls = (spacing_nm / density_adjusted) as i64;
             if region_density < 0.999 {
                 ls = (ls as f64 * 1.08) as i64;
             }
@@ -397,6 +434,13 @@ impl LayerModule for CrossHatchInfill {
                         });
                     }
                     world_polylines.push(pts);
+                }
+                if fill_multiline > 1 {
+                    slicer_core::fill_lines::multiline_fill(
+                        &mut world_polylines,
+                        fill_multiline,
+                        f64::from(s_flow_mm),
+                    );
                 }
                 let clipped = clip_polylines(&world_polylines, std::slice::from_ref(expoly));
                 for polyline in clipped {

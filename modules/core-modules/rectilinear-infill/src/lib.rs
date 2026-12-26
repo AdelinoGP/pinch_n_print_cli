@@ -40,6 +40,9 @@ use slicer_sdk::views::SliceRegionView;
 /// infill density.
 const SOLID_DENSITY: f32 = 1.0;
 
+/// Module-local fatal error code: `object_bounds` returned `HostUnavailable`.
+const ERR_OBJECT_BOUNDS_UNAVAILABLE: u32 = 1;
+
 /// Rectilinear infill generator.
 ///
 /// Produces parallel fill lines via scan-line polygon intersection,
@@ -81,6 +84,12 @@ pub struct RectilinearInfill {
     /// Per-layer scan-line shift step (mm). Alternates sign each layer
     /// to interleave, not stack. Default 0.0 (no shift).
     infill_shift_step: f32,
+    /// Sparse multiline count (`fill_multiline`, canonical `FillParams.multiline`).
+    fill_multiline: i64,
+    /// Canonical `align_infill_direction_to_model` (host key, default false).
+    align_infill_direction_to_model: bool,
+    /// Host-published per-object model rotation in degrees.
+    model_rotation_deg: f32,
 }
 
 #[slicer_module]
@@ -193,6 +202,14 @@ impl LayerModule for RectilinearInfill {
             enable_extra_bridge_layer,
             internal_bridge_angle,
             infill_shift_step,
+            fill_multiline: config.require_int("fill_multiline")?,
+            align_infill_direction_to_model: config
+                .get_bool("align_infill_direction_to_model")
+                .unwrap_or(false),
+            model_rotation_deg: config
+                .get_float("model_rotation_deg")
+                .map(|value| value as f32)
+                .unwrap_or(0.0),
         })
     }
 
@@ -205,12 +222,8 @@ impl LayerModule for RectilinearInfill {
         _config: &ConfigView,
     ) -> Result<(), ModuleError> {
         // Rectilinear direction is constant across layers; only the optional
-        // scan-line shift alternates.
-        let angle_deg = self.base_angle as f64;
-        let angle_rad = angle_deg.to_radians();
-
-        let cos_a = angle_rad.cos();
-        let sin_a = angle_rad.sin();
+        // scan-line shift alternates. The per-region angle is composed inside
+        // the region loop (alignment adds the model rotation).
 
         // Feedrate is resolved by the host from each emitted role, so these
         // speed fields are not read here: `crates/slicer-ir/src/feedrate.rs`'s
@@ -264,8 +277,29 @@ impl LayerModule for RectilinearInfill {
                 region.variant_chain(),
             );
             let z = region.z();
-            let std_cos_a = cos_a;
-            let std_sin_a = sin_a;
+            let region_fill_multiline = slicer_sdk::config_resolution::resolve_int(
+                region,
+                "fill_multiline",
+                self.fill_multiline,
+            )
+            .max(1) as u32;
+            let region_angle_deg = self.base_angle as f64
+                + if slicer_sdk::config_resolution::resolve_bool(
+                    region,
+                    "align_infill_direction_to_model",
+                    self.align_infill_direction_to_model,
+                ) {
+                    slicer_sdk::config_resolution::resolve_float(
+                        region,
+                        "model_rotation_deg",
+                        self.model_rotation_deg,
+                    ) as f64
+                } else {
+                    0.0
+                };
+            let angle_rad = region_angle_deg.to_radians();
+            let std_cos_a = angle_rad.cos();
+            let std_sin_a = angle_rad.sin();
 
             // Per-region config resolution (packet 131 / TASK-256):
             // fall back to module-global defaults when the per-region view
@@ -309,26 +343,98 @@ impl LayerModule for RectilinearInfill {
 
             // SparseInfill over the host-partitioned sparse-only polygon.
             let sparse = region.sparse_infill_area();
-            if sparse_spacing > 0
-                && !sparse.is_empty()
-                && region.should_emit(ExtrusionRole::SparseInfill)
-            {
-                for expoly in sparse {
-                    let paths = scan_expolygon(
-                        expoly,
-                        sparse_spacing,
-                        std_cos_a,
-                        std_sin_a,
-                        z,
-                        speed_factor,
-                        1.0,
-                        &ExtrusionRole::SparseInfill,
-                        region_line_width,
+            if !sparse.is_empty() && region.should_emit(ExtrusionRole::SparseInfill) {
+                let multiline_branch = region_fill_multiline > 1 && !(region_density > 0.9999);
+                if multiline_branch {
+                    // Canonical `FillRectilinear::fill_surface` multiline branch:
+                    // `params.full_infill()` is `density > 0.9999f`, so 0.9999
+                    // itself still takes this branch.
+                    let sparse_width = resolve_role_width(
+                        ExtrusionRole::SparseInfill,
+                        layer_index == 0,
                         false,
-                        x_shift_units,
+                        &region_width_context,
                     );
-                    for path in paths {
-                        let _ = output.push_sparse_path(path);
+                    let layer_height = region.effective_layer_height();
+                    if sparse_width > 0.0 {
+                        let spacing_mm = line_width_to_spacing(sparse_width, layer_height)
+                            .unwrap_or(sparse_width);
+                        let spacing_units = slicer_ir::mm_to_units(spacing_mm);
+                        if spacing_units > 0 {
+                            let bounds = slicer_sdk::host::object_bounds(region.object_id())
+                                .map_err(|err| {
+                                    ModuleError::fatal(
+                                        ERR_OBJECT_BOUNDS_UNAVAILABLE,
+                                        format!(
+                                            "rectilinear-infill: object_bounds unavailable for {}: {err}",
+                                            region.object_id()
+                                        ),
+                                    )
+                                })?;
+                            let reference = slicer_ir::Point2 {
+                                x: slicer_ir::mm_to_units((bounds.min.x + bounds.max.x) / 2.0),
+                                y: slicer_ir::mm_to_units((bounds.min.y + bounds.max.y) / 2.0),
+                            };
+                            let sweep = [(0.0_f64, 0_i64)];
+                            for expoly in sparse {
+                                let lines = slicer_core::fill_lines::fill_surface_by_multilines(
+                                    expoly,
+                                    spacing_units,
+                                    f64::from(region_density),
+                                    region_fill_multiline,
+                                    angle_rad,
+                                    reference,
+                                    &sweep,
+                                );
+                                for polyline in lines {
+                                    if polyline.len() < 2 {
+                                        continue;
+                                    }
+                                    let points: Vec<Point3WithWidth> = polyline
+                                        .into_iter()
+                                        .map(|p| {
+                                            let (x, y) = p.to_mm();
+                                            Point3WithWidth {
+                                                x,
+                                                y,
+                                                z,
+                                                width: sparse_width,
+                                                flow_factor: 1.0,
+                                                overhang_quartile: None,
+                                                dist_to_top_mm: 0.0,
+                                                overhang_distance_mm: None,
+                                            }
+                                        })
+                                        .collect();
+                                    let _ = output.push_sparse_path(ExtrusionPath3D {
+                                        points,
+                                        role: ExtrusionRole::SparseInfill,
+                                        speed_factor: 1.0,
+                                        tool_index: None,
+                                        order_lock: None,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                } else if sparse_spacing > 0 {
+                    for expoly in sparse {
+                        let paths = scan_expolygon(
+                            expoly,
+                            sparse_spacing,
+                            std_cos_a,
+                            std_sin_a,
+                            z,
+                            speed_factor,
+                            1.0,
+                            &ExtrusionRole::SparseInfill,
+                            region_line_width,
+                            false,
+                            x_shift_units,
+                        );
+                        for path in paths {
+                            let _ = output.push_sparse_path(path);
+                        }
                     }
                 }
             }
@@ -955,6 +1061,7 @@ mod tests {
         );
         fields.insert("internal_bridge_angle".to_string(), ConfigValue::Float(0.0));
         fields.insert("infill_shift_step".to_string(), ConfigValue::Float(0.0));
+        fields.insert("fill_multiline".to_string(), ConfigValue::Int(1));
         let config = ConfigView::from_map(fields);
         let module = RectilinearInfill::from_config(&config).unwrap();
         assert!((module.density - 0.2).abs() < 0.001);

@@ -426,17 +426,24 @@ pub fn load_model_with_options(
             items
                 .into_iter()
                 .enumerate()
-                .map(|(idx, (its, paint_data, modifiers, object_config_data))| {
-                    assemble_object(
-                        path_object_id(path, idx),
-                        its,
-                        ObjectConfig {
-                            data: object_config_data,
-                        },
-                        modifiers,
-                        paint_data,
-                    )
-                })
+                .map(
+                    |(
+                        idx,
+                        (its, paint_data, modifiers, object_config_data, model_rotation_z_deg),
+                    )| {
+                        let mut object = assemble_object(
+                            path_object_id(path, idx),
+                            its,
+                            ObjectConfig {
+                                data: object_config_data,
+                            },
+                            modifiers,
+                            paint_data,
+                        );
+                        object.model_rotation_z_deg = model_rotation_z_deg;
+                        object
+                    },
+                )
                 .collect()
         }
         ModelFormat::Scad => return Err(scad_refusal()),
@@ -620,6 +627,7 @@ pub fn assemble_object(
         modifier_volumes,
         paint_data,
         world_z_extent,
+        model_rotation_z_deg: 0.0,
     }
 }
 
@@ -1352,6 +1360,7 @@ type ThreeMfPart = (
     Option<FacetPaintData>,
     Vec<ModifierVolume>,
     HashMap<String, ConfigValue>,
+    f64,
 );
 
 /// Map a capped member read failure onto the load error channel: a cap
@@ -1412,7 +1421,7 @@ fn load_3mf(
     // alias, so it is destructured and rebuilt in the same order.
     let parts = parse_3mf_model_xml(&xml_bytes, &sidecar, &sub_models)?;
     let mut checked_parts: Vec<ThreeMfPart> = Vec::with_capacity(parts.len());
-    for (mesh, paint, modifiers, metadata) in parts {
+    for (mesh, paint, modifiers, metadata, model_rotation_z_deg) in parts {
         let mesh = checked_mesh(mesh)?;
         let mut checked_modifiers: Vec<ModifierVolume> = Vec::with_capacity(modifiers.len());
         for modifier in modifiers {
@@ -1431,7 +1440,13 @@ fn load_3mf(
                 kind,
             });
         }
-        checked_parts.push((mesh, paint, checked_modifiers, metadata));
+        checked_parts.push((
+            mesh,
+            paint,
+            checked_modifiers,
+            metadata,
+            model_rotation_z_deg,
+        ));
     }
     Ok(checked_parts)
 }
@@ -1962,6 +1977,12 @@ fn parse_3mf_model_xml(
     let mut current_object_transform: Option<[f64; 16]> = None;
     let mut in_components = false;
     let mut in_build = false;
+    // Root-model producer metadata (canonical `_BBS_3MF_Importer::_handle_end_metadata`).
+    let mut metadata_name: Option<Vec<u8>> = None;
+    let mut metadata_text = String::new();
+    let mut meta_application: Option<String> = None;
+    let mut meta_orcaslicer: Option<String> = None;
+    let mut meta_orca_published: Option<String> = None;
     let mut buf = Vec::new();
 
     loop {
@@ -2224,6 +2245,14 @@ fn parse_3mf_model_xml(
                             path,
                         });
                     }
+                    b"metadata" if current_object_id.is_none() && !in_build => {
+                        metadata_name = e
+                            .attributes()
+                            .flatten()
+                            .find(|attr| attr.key.as_ref() == b"name")
+                            .map(|attr| attr.value.into_owned());
+                        metadata_text.clear();
+                    }
                     b"build" => {
                         in_build = true;
                     }
@@ -2252,9 +2281,26 @@ fn parse_3mf_model_xml(
                     _ => {}
                 }
             }
+            Ok(Event::Text(ref t)) if metadata_name.is_some() => {
+                if let Ok(value) = t.decode() {
+                    metadata_text.push_str(&value);
+                }
+            }
             Ok(Event::End(ref e)) => {
                 let name_bytes = e.name().as_ref().to_vec();
                 let local = local_name(&name_bytes);
+                if local == b"metadata" {
+                    if let Some(name) = metadata_name.take() {
+                        let value = metadata_text.trim().to_owned();
+                        match name.as_slice() {
+                            b"Application" => meta_application = Some(value),
+                            b"OrcaSlicer" => meta_orcaslicer = Some(value),
+                            b"orca_published" => meta_orca_published = Some(value),
+                            _ => {}
+                        }
+                        metadata_text.clear();
+                    }
+                }
                 match local {
                     b"object" => {
                         if let Some(object_id) = current_object_id.take() {
@@ -2325,6 +2371,16 @@ fn parse_3mf_model_xml(
         parse_sub_model_objects(sub_xml, &mut objects)?;
     }
 
+    // Canonical producer rule: only a Bambu/Orca project (or an explicitly
+    // published 3MF) keeps its build-item instance rotation; third-party 3MFs
+    // bake the instance transform into the mesh and reset it.
+    let is_bbl_3mf = meta_application
+        .as_deref()
+        .is_some_and(|value| value.starts_with("BambuStudio-") || value.starts_with("OrcaSlicer-"))
+        || meta_orcaslicer.as_deref().is_some_and(is_semver_like);
+    let is_published = meta_orca_published.as_deref() == Some("1");
+    let producer_keeps_rotation = is_bbl_3mf || is_published;
+
     if build_items.is_empty() {
         let first_obj = objects
             .values()
@@ -2334,12 +2390,19 @@ fn parse_3mf_model_xml(
             .mesh
             .clone()
             .ok_or_else(|| ModelLoadError::ThreeMfParse("no geometry found in 3MF".into()))?;
-        return Ok(vec![(its, paint, Vec::new(), HashMap::new())]);
+        return Ok(vec![(its, paint, Vec::new(), HashMap::new(), 0.0)]);
     }
 
     let mut results = Vec::new();
     for item in &build_items {
         let item_transform = item.transform.unwrap_or_else(identity_3mf_transform);
+        // Canonical `PrintObject::trafo` is the build-item transform alone;
+        // component transforms are volume transforms, not part of the trafo.
+        let model_rotation_z_deg = if producer_keeps_rotation {
+            item_transform[1].atan2(item_transform[0]).to_degrees()
+        } else {
+            0.0
+        };
         let (its, paint, modifiers) = resolve_object(
             item.objectid,
             &item_transform,
@@ -2352,7 +2415,13 @@ fn parse_3mf_model_xml(
             .get(&item.objectid)
             .map(|info| object_metadata_to_config_data(&info.object_metadata))
             .unwrap_or_default();
-        results.push((its, paint, modifiers, object_config_data));
+        results.push((
+            its,
+            paint,
+            modifiers,
+            object_config_data,
+            model_rotation_z_deg,
+        ));
     }
 
     if results.is_empty() {
@@ -4225,7 +4294,7 @@ mod tests {
         };
         let parts = parse_3mf_model_xml(xml.as_bytes(), &sidecar, &HashMap::new())
             .expect("parsing an out-of-range painted triangle must not panic");
-        let (_, paint, _, _) = &parts[0];
+        let (_, paint, _, _, _) = &parts[0];
         let paint = paint.as_ref().expect("paint data must be present");
         let layer = paint
             .layers
