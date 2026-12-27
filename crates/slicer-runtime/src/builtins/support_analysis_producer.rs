@@ -903,6 +903,18 @@ fn resolve_contact_params(
         )
     })
     .unwrap_or(DEFAULT_THRESHOLD_OVERLAP_FRACTION * external_perimeter_width_mm);
+    // Canonical family/mode gating for the two contact filters. The kernel is
+    // shared by both families, so the canonical conditions are resolved here at
+    // the one place the region's family and auto/manual mode are both known:
+    // * `support_critical_regions_only` — classic tree `detect_overhangs`
+    //   reads it only when `is_auto(stype)` and the family is tree.
+    // * `support_remove_small_overhang` — traditional `top_contact_layers`
+    //   reads it unconditionally; classic tree `detect_overhangs` gates it on
+    //   `is_auto(stype)`. Organic never reads it.
+    let family = support_family(config);
+    let family_is_tree = family == "tree";
+    let family_is_traditional = family == "traditional";
+    let is_auto = effective_support_type(config).is_auto();
     SupportContactParams {
         threshold_angle_deg,
         lower_layer_height_mm: 0.0,
@@ -931,6 +943,10 @@ fn resolve_contact_params(
         // commit loop supplies per-region `bridge_polygons` from
         // `SlicedRegion::bridge_areas` (P30, `e7404ff1`).
         enforce_support_layers: 0,
+        critical_regions_only: config.support_critical_regions_only && family_is_tree && is_auto,
+        remove_small_overhang: config.support_remove_small_overhang
+            && (family_is_traditional || is_auto),
+        line_width_mm: typed_line_width,
         layer_id: 0,
         // Object-bottom boundary. Without this read the raft-aware predicates
         // in `detect_support_contacts` would ride at their default and the
@@ -1101,6 +1117,60 @@ mod tests {
     /// `SupportContactParams`. Without this read the object-bottom predicates
     /// in `detect_support_contacts` ride at their `0` default and the audit
     /// conversion is inert.
+    #[test]
+    fn resolve_contact_params_sources_support_filters() {
+        let config_with_support_type = |support_type: &str| ResolvedConfig {
+            support_critical_regions_only: true,
+            support_remove_small_overhang: true,
+            line_width: 0.45,
+            extensions: [(
+                SUPPORT_GENERATOR_CONFIG_KEY.to_string(),
+                ConfigValue::String(support_type.to_string()),
+            )]
+            .into_iter()
+            .collect(),
+            ..ResolvedConfig::default()
+        };
+
+        // Traditional family: `support_critical_regions_only` is tree-auto
+        // only, so it must stay false here even when configured true.
+        let traditional = resolve_contact_params(&config_with_support_type("normal(auto)"), 30.0);
+        assert!(!traditional.critical_regions_only);
+        assert!(traditional.remove_small_overhang);
+        assert_eq!(traditional.line_width_mm, 0.45);
+
+        // Tree auto: both canonical gates are open.
+        let tree_auto = resolve_contact_params(&config_with_support_type("tree(auto)"), 30.0);
+        assert!(tree_auto.critical_regions_only);
+        assert!(tree_auto.remove_small_overhang);
+
+        // Tree manual: neither the critical filter nor the traditional
+        // small-overhang filter runs.
+        let tree_manual = resolve_contact_params(&config_with_support_type("tree(manual)"), 30.0);
+        assert!(!tree_manual.critical_regions_only);
+        assert!(!tree_manual.remove_small_overhang);
+
+        // Traditional with the key disabled stays disabled.
+        let traditional_off = ResolvedConfig {
+            support_remove_small_overhang: false,
+            ..ResolvedConfig::default()
+        };
+        let params = resolve_contact_params(&traditional_off, 30.0);
+        assert!(!params.critical_regions_only);
+        assert!(!params.remove_small_overhang);
+
+        // AC-N1: `enforce_support_layers` remains severed at 0 regardless of
+        // the configured typed field (ticket 221's X9 item).
+        let severed = ResolvedConfig {
+            enforce_support_layers: 4,
+            ..ResolvedConfig::default()
+        };
+        assert_eq!(
+            resolve_contact_params(&severed, 30.0).enforce_support_layers,
+            0
+        );
+    }
+
     #[test]
     fn resolve_contact_params_carries_raft_boundary_from_config() {
         let mut with_raft = ResolvedConfig::default();

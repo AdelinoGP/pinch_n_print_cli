@@ -224,6 +224,14 @@ max     = 5.0
 display = "Support Top Z Distance"
 group   = "Support"
 
+# Host-declared support keys: canonical defaults (0.2 mm) live in the host
+# ResolvedConfig, so the module table carries no `default`.
+[config.schema.support_object_first_layer_gap]
+type    = "float"
+min     = 0.0
+display = "Support/Object First Layer Gap"
+group   = "Support"
+
 # Packet 123: when true, contacts whose XY lies inside the object's
 # projected footprint at the contact's layer (to_buildplate = false)
 # are rejected at creation time. Default false keeps the planner's
@@ -318,7 +326,6 @@ group   = "Support"
 
 [config.schema.support_bottom_z_distance]
 type    = "float"
-default = 0.2
 min     = 0.0
 display = "Bottom Z Distance"
 group   = "Support"

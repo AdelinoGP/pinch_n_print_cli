@@ -111,6 +111,10 @@ name = "support_overhang_detection_tdd"
 required-features = ["host-algos"]
 
 [[test]]
+name = "support_contact_filters_tdd"
+required-features = ["host-algos"]
+
+[[test]]
 name = "medial_axis_golden_tdd"
 required-features = ["host-algos"]
 

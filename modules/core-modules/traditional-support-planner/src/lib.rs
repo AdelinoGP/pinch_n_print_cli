@@ -91,6 +91,17 @@ pub struct SupportPlanner {
     /// XY clearance in mm held between support and the object during base-layer
     /// trimming, mirroring canonical `SupportParameters::gap_xy`.
     support_object_xy_distance: f32,
+    /// `support_object_first_layer_gap` (`gap_xy_first_layer` in canonical):
+    /// the object-layer-0 occupancy clearance, substituted for
+    /// `support_object_xy_distance` on the object's first layer only.
+    support_object_first_layer_gap: f32,
+    /// `support_bottom_z_distance` (`gap_object_support` in canonical): the Z
+    /// gap held between a model-termination surface and the lowest support
+    /// layer above it.
+    support_bottom_z_distance: f32,
+    /// Object layer height in mm, used to snap `support_bottom_z_distance` to
+    /// whole object layers when `independent_support_layer_height` is false.
+    layer_height_mm: f32,
     /// Extrusion line width in mm. Canonical expands the bottom contact area by
     /// one support-flow width (`bottom_contact_layers_and_layer_support_areas`).
     line_width_mm: f32,
@@ -145,6 +156,11 @@ impl PrepassModule for SupportPlanner {
         // moved to `PrePass::SupportAnalysis`, which consumes that key from the
         // resolved config and hands this planner finished contacts.
         let support_object_xy_distance = config.require_float("support_object_xy_distance")? as f32;
+        // Host-declared support keys (no module default in the manifest; the
+        // host registry seeds canonical's 0.2 mm defaults).
+        let support_object_first_layer_gap =
+            config.require_float("support_object_first_layer_gap")? as f32;
+        let support_bottom_z_distance = config.require_float("support_bottom_z_distance")? as f32;
         let line_width_mm = config.require_float("line_width")? as f32;
         // Packet 05 (MX-003): the support extrusion flow's own width inputs.
         // `nozzle_diameter` and `layer_height` are required reads (declared in
@@ -216,6 +232,9 @@ impl PrepassModule for SupportPlanner {
             support_layer_height_mm,
             independent_support_layer_height,
             support_object_xy_distance,
+            support_object_first_layer_gap,
+            support_bottom_z_distance,
+            layer_height_mm,
             line_width_mm,
             support_flow_spacing_mm,
             support_base_pattern_spacing_mm,
@@ -504,10 +523,38 @@ impl SupportPlanner {
             .map(|surface| surface.global_support_layer_index)
             .max();
         // `None` means the column runs to the build plate. The plate is not a
-        // model surface, so it carries no bottom interface: there is nothing
-        // beneath to interface with. Collapsing both cases into a bare `u32`
-        // put dense interface on the first layers off the plate.
-        let termination_layer = model_termination_layer.unwrap_or(0);
+        // model surface, so it carries no bottom interface and no bottom Z gap:
+        // there is nothing beneath to interface with.
+        //
+        // `Some(surface_layer)` terminates on the model: canonical
+        // `SlicingParameters::create_from_config` snaps `gap_object_support`
+        // (`support_bottom_z_distance`) to a whole number of object layers
+        // when `independent_support_layer_height` is false, and
+        // `trim_support_layers_by_object` holds that gap above the model
+        // surface. Advance the lowest emitted support layer to the first
+        // support layer whose z is at least `surface_z + snapped_gap`.
+        let snapped_bottom_gap = if self.independent_support_layer_height {
+            self.support_bottom_z_distance
+        } else if self.layer_height_mm > 0.0 {
+            (self.support_bottom_z_distance / self.layer_height_mm).round() * self.layer_height_mm
+        } else {
+            self.support_bottom_z_distance
+        };
+        let termination_layer = match model_termination_layer {
+            None => 0,
+            Some(surface_layer) => {
+                let surface_z = layer_plan
+                    .layers
+                    .get(surface_layer as usize)
+                    .map_or(0.0, |layer| layer.z);
+                let target_z_units = mm_to_units(surface_z + snapped_bottom_gap);
+                layer_plan
+                    .layers
+                    .iter()
+                    .position(|layer| mm_to_units(layer.z) >= target_z_units)
+                    .map_or(emit_top_layer.saturating_add(1), |position| position as u32)
+            }
+        };
 
         // Occupancy rejection is handled by the propagation carry below, which
         // subtracts the object (plus `support_object_xy_distance` clearance)
@@ -581,15 +628,19 @@ impl SupportPlanner {
                 &candidate.variant_chain,
                 layer,
             );
+            // On the object's own first layer canonical substitutes
+            // `support_object_first_layer_gap` for `support_object_xy_distance`;
+            // all other layers keep the plain object XY clearance.
+            let clearance_mm = if layer == 0 {
+                self.support_object_first_layer_gap
+            } else {
+                self.support_object_xy_distance
+            };
             let trimming: Vec<ExPolygon> = if occupancy.is_empty() {
                 Vec::new()
-            } else if self.support_object_xy_distance > 0.0 {
-                let clearance = host::offset_polygons(
-                    &occupancy,
-                    self.support_object_xy_distance,
-                    OffsetJoinType::Miter,
-                    0.0,
-                );
+            } else if clearance_mm > 0.0 {
+                let clearance =
+                    host::offset_polygons(&occupancy, clearance_mm, OffsetJoinType::Miter, 0.0);
                 if clearance.is_empty() {
                     occupancy
                 } else {
@@ -780,8 +831,10 @@ impl SupportPlanner {
                     })
                     .flat_map(|surface| surface.polygons.iter().cloned())
                     .collect();
+                // The floor is derived from the termination surfaces but the
+                // landed footprint lives on the advanced lowest emitted layer.
                 let landed = propagated_by_layer
-                    .get(&term_layer)
+                    .get(&termination_layer)
                     .cloned()
                     .unwrap_or_default();
                 let contact = host::clip_polygons(&landed, &surfaces, ClipOperation::Intersection);
@@ -1889,6 +1942,8 @@ mod tests {
             .float("support_layer_height_mm", 0.0)
             .bool("independent_support_layer_height", true)
             .float("support_object_xy_distance", 0.35)
+            .float("support_object_first_layer_gap", 0.2)
+            .float("support_bottom_z_distance", 0.2)
             .float("line_width", line_width)
             .float("support_base_pattern_spacing", 2.5)
             .float("nozzle_diameter", nozzle_diameter)
@@ -1997,6 +2052,8 @@ mod numeric_guard_tests {
             .float("support_layer_height_mm", 0.0)
             .bool("independent_support_layer_height", true)
             .float("support_object_xy_distance", 0.35)
+            .float("support_object_first_layer_gap", 0.2)
+            .float("support_bottom_z_distance", 0.2)
             .float("line_width", 0.4)
             .float("support_base_pattern_spacing", 2.5)
             .float("nozzle_diameter", 0.4)

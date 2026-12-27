@@ -79,6 +79,11 @@ fn params(threshold_angle_deg: f32, lower_layer_height_mm: f32) -> SupportContac
     SupportContactParams {
         threshold_angle_deg,
         lower_layer_height_mm,
+        // These fixtures pin the angle/threshold/tiny-spot stages on narrow
+        // ledges (0.02-1.5 mm); the separate small-overhang cluster filter
+        // (packet `orca-feature-gaps_17`, canonical default ON) would drop
+        // them first, so it is explicitly disabled here.
+        remove_small_overhang: false,
         ..SupportContactParams::default()
     }
 }
@@ -92,6 +97,7 @@ fn plain_difference_params() -> SupportContactParams {
     SupportContactParams {
         threshold_angle_deg: 0.0,
         threshold_overlap_mm: default.external_perimeter_width_mm,
+        remove_small_overhang: false,
         ..default
     }
 }

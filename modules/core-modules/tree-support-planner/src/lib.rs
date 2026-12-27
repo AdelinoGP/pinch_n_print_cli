@@ -198,6 +198,11 @@ pub struct SupportPlanner {
     /// inflate avoidance by `tree_support_branch_distance / 2`, which is
     /// canonical's contact-point `point_spread`, not a clearance at all.
     support_object_xy_distance: f32,
+    /// `support_object_first_layer_gap`: the classic `draw_circles` collision
+    /// inflation distance at object layer 0 only (canonical
+    /// `obj_layer_nr == 0 ? config.support_object_first_layer_gap :
+    /// m_ts_data->m_xy_distance`). The organic engine never reads it.
+    support_object_first_layer_gap: f32,
     max_bridge_length_mm: f32,
     /// Canonical `tree_support_auto_brim` (`PrintConfig.cpp`: coBool, default
     /// true). When true, the classic engine's first-layer bed-contact brim
@@ -1078,15 +1083,28 @@ fn prefetch_occupancy_memo_all(
         Vec<&slicer_sdk::prepass_types::SupportAnalysisPlaneEntry>,
     >,
     xy_distance_mm: f32,
+    first_layer_gap_mm: f32,
 ) {
-    if xy_distance_mm <= 0.0 {
+    if xy_distance_mm <= 0.0 && first_layer_gap_mm <= 0.0 {
         return;
     }
     let mut payloads: Vec<Vec<ExPolygon>> = Vec::with_capacity(records.len() * 2);
+    let mut clearances: Vec<f32> = Vec::with_capacity(records.len() * 2);
     let mut keys: Vec<u64> = Vec::with_capacity(records.len() * 2);
     let mut seen_keys: std::collections::HashSet<u64> = std::collections::HashSet::new();
     for record in records {
         if record.active.is_empty() {
+            continue;
+        }
+        // Canonical `draw_circles` inflates the object's layer-0 outline by
+        // `support_object_first_layer_gap`; every other layer uses
+        // `m_xy_distance`.
+        let clearance_mm = if record.layer_rev == 0 {
+            first_layer_gap_mm
+        } else {
+            xy_distance_mm
+        };
+        if clearance_mm <= 0.0 {
             continue;
         }
         let global_layer_index = layer_plan.layers[record.layer_rev].global_layer_index;
@@ -1112,10 +1130,11 @@ fn prefetch_occupancy_memo_all(
             if payload.is_empty() {
                 continue;
             }
-            let key = occupancy_offset_key(&payload, xy_distance_mm);
+            let key = occupancy_offset_key(&payload, clearance_mm);
             if seen_keys.insert(key) {
                 keys.push(key);
                 payloads.push(payload);
+                clearances.push(clearance_mm);
             }
         }
     }
@@ -1124,9 +1143,10 @@ fn prefetch_occupancy_memo_all(
     }
     let requests: Vec<OffsetRequest> = payloads
         .iter()
-        .map(|payload| OffsetRequest {
+        .zip(clearances.iter())
+        .map(|(payload, clearance_mm)| OffsetRequest {
             polygons: payload.clone(),
-            delta_mm: xy_distance_mm,
+            delta_mm: *clearance_mm,
             join: OffsetJoinType::Miter,
             arc_tolerance_mm: 0.0,
             miter_limit: None,
@@ -2108,6 +2128,9 @@ pub fn studio_4252_move_out_args(max_move_distance: f32) -> (f32, f32) {
 /// Canonical `m_xy_distance` default — the `support_object_xy_distance` print
 /// setting. Used when the config key is absent.
 const DEFAULT_SUPPORT_OBJECT_XY_DISTANCE_MM: f32 = 0.35;
+/// Canonical `support_object_first_layer_gap` default (`PrintConfig.cpp`
+/// `coFloat`, default `0.2`). Used when the host key is absent from the view.
+const DEFAULT_SUPPORT_OBJECT_FIRST_LAYER_GAP_MM: f32 = 0.2;
 
 /// Canonical `TreeSupportData::ceil_radius`: snap a radius up onto the
 /// `m_radius_sample_resolution` grid so nearby radii share a cache slot.
@@ -3244,6 +3267,15 @@ impl PrepassModule for SupportPlanner {
             _ => DEFAULT_SUPPORT_OBJECT_XY_DISTANCE_MM,
         }
         .max(0.0);
+        // Host-declared `support_object_first_layer_gap`: manifest carries no
+        // module default (host default 0.2), so read it with the canonical
+        // fallback for fixtures that omit the key.
+        let support_object_first_layer_gap = match config.get("support_object_first_layer_gap") {
+            Some(ConfigValue::Float(d)) => *d as f32,
+            Some(ConfigValue::Int(d)) => *d as f32,
+            _ => DEFAULT_SUPPORT_OBJECT_FIRST_LAYER_GAP_MM,
+        }
+        .max(0.0);
         // Existing key: 0.0 is the documented "same as the model layer height"
         // sentinel.
         let support_layer_height_mm = match config.get("support_layer_height_mm") {
@@ -3297,6 +3329,7 @@ impl PrepassModule for SupportPlanner {
             support_layer_height_mm,
             independent_support_layer_height,
             support_object_xy_distance,
+            support_object_first_layer_gap,
             max_bridge_length_mm,
             tree_support_auto_brim,
             tree_support_brim_width_mm,
@@ -4830,9 +4863,17 @@ impl SupportPlanner {
             &model_occ_by_layer,
             &print_occ_by_layer,
             self.support_object_xy_distance,
+            self.support_object_first_layer_gap,
         );
         for record in &layer_records {
             let layer_rev = record.layer_rev;
+            // Canonical `draw_circles` substitutes the first-layer gap for
+            // `m_xy_distance` when inflating the object's layer-0 outline.
+            let layer_clearance_mm = if layer_rev == 0 {
+                self.support_object_first_layer_gap
+            } else {
+                self.support_object_xy_distance
+            };
             let active_nodes: &[NodeId] = record.active.as_slice();
             if active_nodes.is_empty() {
                 continue;
@@ -4878,7 +4919,7 @@ impl SupportPlanner {
             let mut model_collision: Vec<ExPolygon> = inflate_model_occupancy_memoized(
                 &mut occupancy_memo,
                 layer_model_occ_payload,
-                self.support_object_xy_distance,
+                layer_clearance_mm,
             );
             // Ticket 148: the host gate validates exact-Z occupancy at
             // `anchor_z` (the print plane), so the emit-time collision volume
@@ -4897,7 +4938,7 @@ impl SupportPlanner {
             let print_plane_collision: Vec<ExPolygon> = inflate_model_occupancy_memoized(
                 &mut occupancy_memo,
                 layer_print_occ_payload,
-                self.support_object_xy_distance,
+                layer_clearance_mm,
             );
             model_collision.extend(print_plane_collision.iter().cloned());
             // Ticket 19: foreign support territory (grown by the clearance)
@@ -5315,7 +5356,7 @@ impl SupportPlanner {
                         let model_occupancy: Vec<ExPolygon> = inflate_model_occupancy_memoized(
                             &mut occupancy_memo,
                             origin_occ_payload,
-                            self.support_object_xy_distance,
+                            layer_clearance_mm,
                         );
                         let role_collision: Vec<ExPolygon> = if model_occupancy.is_empty() {
                             collision_polys.to_vec()
@@ -9121,6 +9162,7 @@ mod tests {
             support_layer_height_mm: 0.0,
             independent_support_layer_height: true,
             support_object_xy_distance: DEFAULT_SUPPORT_OBJECT_XY_DISTANCE_MM,
+            support_object_first_layer_gap: DEFAULT_SUPPORT_OBJECT_FIRST_LAYER_GAP_MM,
             max_bridge_length_mm: DEFAULT_MAX_BRIDGE_LENGTH_MM,
             tree_support_auto_brim: true,
             tree_support_brim_width_mm: 3.0,
