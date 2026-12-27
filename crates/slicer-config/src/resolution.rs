@@ -302,11 +302,54 @@ fn apply_delta(
         // Typed fields and extensions share the registry's numerical contract.
         // Validate before extraction, including before any unsigned conversion.
         validate_extension(registry, key, value)?;
-        if !config.apply_cli_key(key, value)? {
+        if key == slicer_ir::resolved_config::CLAIM_HOLDERS_CONFIG_KEY {
+            let merged = merge_claim_holder_values(config.extensions.get(key), value);
+            config.extensions.insert(key.to_owned(), merged);
+        } else if !config.apply_cli_key(key, value)? {
             config.extensions.insert(key.to_owned(), value.clone());
         }
     }
     Ok(())
+}
+
+/// Merge generic claim holders by claim ID rather than replacing the whole
+/// list at each scope. A regional `claim:b=module-b` override therefore
+/// inherits the global holder for `claim:a` and replaces only `claim:b`.
+fn merge_claim_holder_values(
+    inherited: Option<&ConfigValue>,
+    authored: &ConfigValue,
+) -> ConfigValue {
+    use std::collections::BTreeMap;
+
+    fn entries(value: Option<&ConfigValue>) -> Vec<&str> {
+        match value {
+            Some(ConfigValue::List(items)) => items
+                .iter()
+                .filter_map(|item| match item {
+                    ConfigValue::String(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect(),
+            Some(ConfigValue::String(text)) => text.split(',').collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    let mut merged: BTreeMap<&str, &str> = BTreeMap::new();
+    for entry in entries(inherited)
+        .into_iter()
+        .chain(entries(Some(authored)))
+    {
+        if let Some((claim, holder)) = entry.split_once('=') {
+            merged.insert(claim.trim(), holder.trim());
+        }
+    }
+    ConfigValue::List(
+        merged
+            .into_iter()
+            .map(|(claim, holder)| ConfigValue::String(format!("{claim}={holder}")))
+            .collect(),
+    )
 }
 
 /// Seed every seed-set registry default into the lowest-precedence layer.

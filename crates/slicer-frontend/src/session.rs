@@ -217,6 +217,9 @@ impl FrontendSession {
             FrontendOperation::ValidateConfig(request) => to_value(self.validate_config(&request)?),
             FrontendOperation::ResolveConfig(request) => to_value(self.resolve_config(&request)?),
             FrontendOperation::Slice(request) => {
+                let disabled = requested_disabled_modules(&request);
+                self.doc
+                    .apply_disabled_modules(disabled.iter().map(String::as_str));
                 self.run_long("slice", events, cancel, |backend, sink, token| {
                     backend.slice(request, sink, token)
                 })
@@ -394,6 +397,31 @@ fn rpc_version_compatible(version: &str) -> bool {
 fn to_value<T: serde::Serialize>(value: T) -> Result<Value, FrontendError> {
     serde_json::to_value(value)
         .map_err(|error| FrontendError::new("serialization", error.to_string()))
+}
+
+fn requested_disabled_modules(request: &SliceRequest) -> Vec<String> {
+    let mut disabled: std::collections::BTreeSet<String> =
+        request.disabled_modules.iter().cloned().collect();
+    if let Some(value) = request
+        .config
+        .get(slicer_ir::resolved_config::DISABLED_MODULES_CONFIG_KEY)
+    {
+        match value {
+            Value::Array(entries) => {
+                disabled.extend(entries.iter().filter_map(Value::as_str).map(str::to_owned));
+            }
+            Value::String(text) => {
+                disabled.extend(
+                    text.split(',')
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_owned),
+                );
+            }
+            _ => {}
+        }
+    }
+    disabled.into_iter().collect()
 }
 
 fn completion_facts(operation: &str, value: &Value) -> (Option<u32>, Option<u64>) {

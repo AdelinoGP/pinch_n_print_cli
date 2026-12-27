@@ -95,6 +95,9 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     "extruder_clearance_height_to_lid",
     // ADR-0075 slot -> extruder map, also `HOST_RUNTIME_KEYS`.
     "filament_map",
+    // Ticket 05: disabled-module lifecycle is print-wide. Generic claim
+    // holders intentionally allow every scope and have no denial roster.
+    "pnp_disabled_modules",
 ];
 
 /// AC-1 tool-capable roster: a per-tool statement is meaningful, so the tool

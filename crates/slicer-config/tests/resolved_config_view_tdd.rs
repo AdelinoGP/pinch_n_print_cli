@@ -521,12 +521,15 @@ fn config_block_map_is_registry_driven() {
             "mmu_segmented_region_interlocking_depth",
             "mmu_segmented_region_max_width",
             "model_rotation_deg",
+            "pnp_claim_holders",
+            "pnp_disabled_modules",
             "silent_mode",
+            "support_base_fill_holder",
             "thumbnail_path",
         ]
         .into_iter()
         .collect::<BTreeSet<_>>(),
-        "exactly the seven declared keys carry config_block = false"
+        "exactly the ten declared keys carry config_block = false"
     );
 
     assert!(

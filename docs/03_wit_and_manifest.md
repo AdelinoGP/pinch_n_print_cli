@@ -1270,6 +1270,16 @@ on every layer (the core `classic-perimeters`, `arachne-perimeters`, and
 `fuzzy-skin` modules do exactly that — fuzzy-skin's `apply_to_all` mode
 requires invocation on unpainted layers). See ADR-0071.
 
+`[module].toggleable` and `[module].enabled-by-default` are optional lifecycle
+metadata consumed by `LoadedModule` in
+`crates/slicer-scheduler/src/manifest.rs`. External modules and post-process
+stages default to toggleable; other integrated modules default to fixed.
+`enabled-by-default` defaults to `true`. The frontend catalog reports both
+values together with the effective `enabled` state. Request/config disabling
+uses `pnp_disabled_modules`; explicit role winners use `pnp_claim_holders`
+string-list entries of the form `claim_id=module_id`. Both reserved keys are
+omitted from the G-code config block.
+
 The sibling module manifest is a build-relevant declaration input: `[stage].id`
 drives stage expectation, and `[config.schema]` controls the keys forwarded
 through `ConfigView`, so freshness tooling must charge edits to it.
@@ -1279,19 +1289,20 @@ Full annotated example for a TPMS infill module:
 ```toml
 # ── Identity ────────────────────────────────────────────────────────────────
 # The host parser (`crates/slicer-scheduler/src/manifest.rs`) reads `id` and `version`.
-# Stage selection is read from `[stage].id`. `display-name`,
-# `description`, `author`, `license`, and `homepage` are accepted in TOML but
-# not stored on the LoadedModule — they are informational metadata for
-# humans / future tooling.
+# Stage selection is read from `[stage].id`. `display-name`, `description`,
+# `author`, and `license` are stored on LoadedModule for the frontend catalog;
+# `homepage` remains informational metadata for humans / future tooling.
 [module]
 id           = "com.community.tpms-infill"  # reverse-domain, globally unique (parsed)
 version      = "1.2.0"                       # semver (parsed)
 priority     = 1500                          # optional tie-break (parsed); core < 1000, community >= 1000
-display-name = "TPMS Infill"                 # informational
-description  = "Schwartz-D and Fischer-Koch-S triply periodic minimal surface infill"  # informational
-author       = "community"                   # informational
-license      = "MIT"                         # informational
+display-name = "TPMS Infill"                 # catalog display metadata
+description  = "Schwartz-D and Fischer-Koch-S triply periodic minimal surface infill"  # catalog metadata
+author       = "community"                   # catalog metadata
+license      = "MIT"                         # catalog metadata
 homepage     = "https://github.com/example/tpms-infill"  # informational
+toggleable   = true                          # optional frontend lifecycle toggle
+enabled-by-default = true                    # optional initial enabled state
 # ── Stage declaration ────────────────────────────────────────────────────────
 # Exactly one stage per module. Two stages = two .wasm files.
 [stage]

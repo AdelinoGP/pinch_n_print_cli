@@ -523,7 +523,9 @@ active per region at a time.
 13. **Transitive dependency legality** — transitive `requires` closure may not include later-stage modules
 14. **Host version compatibility** — module's declared `min-host-version` must be `<=` the running host version (`env!("CARGO_PKG_VERSION")` of `slicer-runtime`). Fatal, same blocking tier as pass 6 (IR version compatibility); see `SchedulerError::HostVersionIncompatible` and `docs/11_operational_governance_and_acceptance_gate.md` §2 "Compatibility Policy" dimension 1. Closes DEV-026 gap (1).
 
-**Production scope today.** `DagValidationRequest` has no module-disable field and production
+**Production scope today.** `DagValidationRequest` has no module-disable field;
+`validate_disabled_modules` in `crates/slicer-scheduler/src/lifecycle.rs`
+validates and filters that universe before this request is built. Production
 constructs only `ConflictScope::Global` claim holders
 (`crates/slicer-runtime/src/run.rs`), so pass 3 always runs on an empty set in the live path.
 Region-scoped uniqueness for support is enforced at the support-plan commit seam (host aggregation
@@ -587,6 +589,29 @@ Rules:
 - A configured holder must match a loaded module that declares the selected claim. An unmatched name fails with `SchedulerError::UnmatchedClaimHolder`; a matching module without the claim fails with `SchedulerError::ClaimHolderDoesNotDeclareClaim`. There is no silent empty-set fallback for either case.
 - Stable claims are the four non-transitionable rows of the Allowed Claim Transition Matrix. Their holder must not change across layers **or regions** of one `(object_id, claim)`; the validator keys those by object alone and reports a conflict with the original object, the first holder's original region, and `global_layer_index = None`.
 - Transition-capable claims (for example `claim:sparse-fill`, `infill-generator`, `support-generator`) may vary per layer, and ordinary claims are compared only inside the same typed `(object, region, layer)` scope. `support-planner` is retained per support family at dispatch time, so family-scoped planners coexist rather than being deduplicated; no blanket cross-layer temporal policy is imposed on other claim ids.
+
+**Generic lifecycle and holder precedence (PnpModularFrontendMap ticket 05).**
+`parse_disabled_modules` / `parse_claim_holders` and
+`validate_disabled_modules` in `crates/slicer-scheduler/src/lifecycle.rs` run
+against the complete discovered catalog before live filtering. Disabling an
+active holder, a required peer, or the only producer of a dependent module's
+IR input returns structured `ModuleLifecycleError` values naming both sides;
+an unused optional module is filtered without fallback output changes.
+Disabled entries remain in `build_config_schema_doc_with_disabled_modules`
+(`crates/slicer-scheduler/src/manifest.rs`) with `enabled = false`.
+
+Explicit `pnp_claim_holders` entries override the legacy fill, wall, and
+support selectors. `legacy_conflict_warnings` reports authored conflicts
+without blocking the slice. Scoped values merge by claim ID in
+`merge_claim_holder_values` (`crates/slicer-config/src/resolution.rs`), so a
+regional override inherits unrelated global winners.
+`seed_default_claim_holders` keeps a deterministic default route for ordinary
+claims whose candidates are retained for regional selection, and
+`module_matches_active_region` (`crates/slicer-scheduler/src/execution_plan.rs`)
+applies the winning holder during dispatch. Fill roles remain per-claim, so
+losing one fill role does not suppress a module's other roles.
+`claim:authored-coloring` is derived from those winning fill roles rather
+than being an independently selectable holder.
 
 Cross-stage transitive rule:
 

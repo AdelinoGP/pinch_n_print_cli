@@ -171,34 +171,47 @@ fn resolved_host_options(
     (relative, parse_support_tool_selection(&map, tool_count))
 }
 
-/// Build the `(claim, holder)` list validated at startup: the global defaults
-/// plus every distinct non-empty override carried by a resolved target stack,
-/// so an object/paint/tool-scoped typo fails the same gate as a global one
-/// (ticket 152, A-ac035ed8).
+/// Build the `(claim, holder)` list validated at startup. Explicit generic
+/// holders replace the legacy selector for the same config scope; other
+/// scopes retain their own legacy values so scoped typos still fail closed.
 fn configured_fill_holders<'a>(
     default: &'a ResolvedConfig,
     targets: &'a BTreeMap<String, ResolvedConfig>,
-) -> Vec<(&'static str, &'a str)> {
-    let mut holders: Vec<(&'static str, &'a str)> = vec![
-        ("claim:top-fill", default.top_fill_holder.as_str()),
-        ("claim:bottom-fill", default.bottom_fill_holder.as_str()),
-        ("claim:bridge-fill", default.bridge_fill_holder.as_str()),
-        ("claim:sparse-fill", default.sparse_fill_holder.as_str()),
+) -> Vec<(&'a str, &'a str)> {
+    let mut holders = Vec::new();
+    push_configured_claim_holders(&mut holders, default, true);
+    for config in targets.values() {
+        push_configured_claim_holders(&mut holders, config, false);
+    }
+    holders
+}
+
+fn push_configured_claim_holders<'a>(
+    holders: &mut Vec<(&'a str, &'a str)>,
+    config: &'a ResolvedConfig,
+    include_perimeter: bool,
+) {
+    let explicit: BTreeMap<&str, &str> = config.claim_holder_overrides().into_iter().collect();
+    let mut legacy = vec![
+        ("claim:top-fill", config.top_fill_holder.as_str()),
+        ("claim:bottom-fill", config.bottom_fill_holder.as_str()),
+        ("claim:bridge-fill", config.bridge_fill_holder.as_str()),
+        ("claim:sparse-fill", config.sparse_fill_holder.as_str()),
         (
             "claim:internal-solid-fill",
-            default.internal_solid_fill_holder(),
+            config.internal_solid_fill_holder(),
         ),
     ];
-    // ADR-0076 (packet orca-feature-gaps_61): register the selected
-    // `claim:support-base-fill` holder for every effective config where
-    // support is enabled and the family resolves to traditional. Disabled-
-    // support and tree-family configs are skipped.
-    let mut support_fill_configs: Vec<&ResolvedConfig> = vec![default];
-    support_fill_configs.extend(targets.values());
-    for config in support_fill_configs {
-        if !config.support_enabled {
-            continue;
-        }
+    if include_perimeter {
+        legacy.push((
+            "perimeter-generator",
+            match config.wall_generator {
+                slicer_ir::WallGenerator::Classic => "com.core.classic-perimeters",
+                slicer_ir::WallGenerator::Arachne => "com.core.arachne-perimeters",
+            },
+        ));
+    }
+    if config.support_enabled {
         let support_family = config
             .extensions
             .get(slicer_scheduler::execution_plan::SUPPORT_FAMILY_CONFIG_KEY)
@@ -216,37 +229,65 @@ fn configured_fill_holders<'a>(
             .or(config.support_type.family_claim());
         let family =
             slicer_scheduler::execution_plan::select_support_family(support_family, support_type);
-        if family != slicer_ir::SUPPORT_FAMILY_TRADITIONAL {
-            continue;
-        }
-        let holder = config.support_base_fill_holder();
-        if !holders.iter().any(|(known_claim, known_holder)| {
-            *known_claim == "claim:support-base-fill" && *known_holder == holder
-        }) {
-            holders.push(("claim:support-base-fill", holder));
+        if family == slicer_ir::SUPPORT_FAMILY_TRADITIONAL {
+            legacy.push(("claim:support-base-fill", config.support_base_fill_holder()));
         }
     }
+    for (claim, holder) in legacy {
+        if !explicit.contains_key(claim) && !holder.is_empty() {
+            push_claim_holder(holders, claim, holder);
+        }
+    }
+    for (claim, holder) in explicit {
+        push_claim_holder(holders, claim, holder);
+    }
+}
+
+fn push_claim_holder<'a>(holders: &mut Vec<(&'a str, &'a str)>, claim: &'a str, holder: &'a str) {
+    if !holders
+        .iter()
+        .any(|(known_claim, known_holder)| *known_claim == claim && *known_holder == holder)
+    {
+        holders.push((claim, holder));
+    }
+}
+
+fn map_live_load_error(
+    error: Box<slicer_wasm_host::LiveModuleLoadError>,
+    search_roots: &[PathBuf],
+) -> SliceRunError {
+    if let slicer_wasm_host::LiveModuleLoadError::ModuleLifecycle(errors) = error.as_ref() {
+        return SliceRunError::module_lifecycle(errors.clone());
+    }
+    SliceRunError::module_loading(format!(
+        "failed to load modules from {} root(s) {:?}: {error}",
+        search_roots.len(),
+        search_roots
+    ))
+}
+
+fn validate_regional_lifecycle(
+    modules: &[crate::manifest::LoadedModule],
+    disabled_modules: &std::collections::BTreeSet<String>,
+    default: &ResolvedConfig,
+    targets: &BTreeMap<String, ResolvedConfig>,
+) -> Result<(), SliceRunError> {
+    let mut errors =
+        slicer_scheduler::validate_regional_claim_holders(modules, disabled_modules, default);
     for config in targets.values() {
-        for (claim, holder) in [
-            ("claim:top-fill", config.top_fill_holder.as_str()),
-            ("claim:bottom-fill", config.bottom_fill_holder.as_str()),
-            ("claim:bridge-fill", config.bridge_fill_holder.as_str()),
-            ("claim:sparse-fill", config.sparse_fill_holder.as_str()),
-            (
-                "claim:internal-solid-fill",
-                config.internal_solid_fill_holder(),
-            ),
-        ] {
-            if !holder.is_empty()
-                && !holders.iter().any(|(known_claim, known_holder)| {
-                    *known_claim == claim && *known_holder == holder
-                })
-            {
-                holders.push((claim, holder));
-            }
-        }
+        errors.extend(slicer_scheduler::validate_regional_claim_holders(
+            modules,
+            disabled_modules,
+            config,
+        ));
     }
-    holders
+    errors.sort_by_key(|error| error.to_string());
+    errors.dedup_by(|left, right| left == right);
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(SliceRunError::module_lifecycle(errors))
+    }
 }
 
 use crate::config_resolution::{validate_support_layer_heights, ConfigBoundsIndex};
@@ -1327,6 +1368,9 @@ pub struct SliceOutcome {
     /// warn-to-drop flip (packet config-scope-resolution_06, Step 6b) consumes
     /// this list instead of dropping silently (docs/22 §4, AC-5).
     pub ingestion_warnings: Vec<IngestionWarning>,
+    /// Non-fatal module lifecycle and claim-selection diagnostics, including
+    /// explicit-versus-legacy holder conflict warnings.
+    pub module_diagnostics: Vec<crate::manifest::LoadDiagnostic>,
     /// The `RegionMapIR` the prepass committed, when one was committed.
     ///
     /// The authoritative per-region resolved config for the slice that ran,
@@ -1348,6 +1392,8 @@ pub enum SliceRunErrorKind {
     ConfigResolution,
     /// Module discovery, manifest ingestion, or live loading failed.
     ModuleLoading,
+    /// Generic module lifecycle or claim-holder validation failed closed.
+    ModuleLifecycle,
     /// The execution plan or its DAG validation could not be assembled.
     PlanAssembly,
     /// A pipeline stage, prepass, or post-process step failed mid-run.
@@ -1368,6 +1414,8 @@ pub enum SliceRunErrorKind {
 pub struct SliceRunError {
     kind: SliceRunErrorKind,
     message: String,
+    /// Optional structured cause preserved for frontend transports.
+    details: Option<serde_json::Value>,
 }
 
 impl SliceRunError {
@@ -1376,7 +1424,21 @@ impl SliceRunError {
         Self {
             kind,
             message: message.into(),
+            details: None,
         }
+    }
+
+    /// Attach structured error details without losing the display message.
+    #[must_use]
+    pub fn with_details(mut self, details: serde_json::Value) -> Self {
+        self.details = Some(details);
+        self
+    }
+
+    /// Structured cause supplied by the failing boundary, when available.
+    #[must_use]
+    pub fn details(&self) -> Option<&serde_json::Value> {
+        self.details.as_ref()
     }
 
     /// The machine-readable class of this failure.
@@ -1407,6 +1469,17 @@ impl SliceRunError {
     /// [`SliceRunErrorKind::ModuleLoading`].
     pub fn module_loading(message: impl Into<String>) -> Self {
         Self::new(SliceRunErrorKind::ModuleLoading, message)
+    }
+
+    /// [`SliceRunErrorKind::ModuleLifecycle`].
+    pub fn module_lifecycle(errors: Vec<slicer_scheduler::ModuleLifecycleError>) -> Self {
+        let message = errors
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; ");
+        Self::new(SliceRunErrorKind::ModuleLifecycle, message)
+            .with_details(serde_json::json!({ "errors": errors }))
     }
 
     /// [`SliceRunErrorKind::PlanAssembly`].
@@ -2534,13 +2607,9 @@ fn run_slice_shared(
         &integrated_regs,
         &native_entries,
     )
-    .map_err(|e| {
-        SliceRunError::module_loading(format!(
-            "failed to load modules from {} root(s) {:?}: {e}",
-            search_roots.len(),
-            search_roots
-        ))
-    })?;
+    .map_err(|error| map_live_load_error(error, &search_roots))?;
+    let discovered_modules = manifest_first.discovered_modules.clone();
+    let disabled_modules = manifest_first.disabled_modules.clone();
     let registry_warnings = manifest_first.registry_warnings;
     let mut ingestion_warnings = manifest_first.ingestion.warnings;
     let mut scoped_config = manifest_first.ingestion.scoped;
@@ -2596,6 +2665,12 @@ fn run_slice_shared(
         #[cfg(test)]
             resolved_target_count: _,
     } = resolve_runtime_scopes(&registry, &mut scoped_config, mesh_ir.as_ref())?;
+    validate_regional_lifecycle(
+        &discovered_modules,
+        &disabled_modules,
+        &default_resolved_config,
+        &resolved_configs_map,
+    )?;
     validate_support_layer_heights(&resolved_configs_map)
         .map_err(|e| SliceRunError::config_resolution(format!("{e}")))?;
 
@@ -2735,24 +2810,53 @@ fn run_slice_shared(
         }
 
         // Build global-scope ClaimHolder entries from each loaded module's
-        // declared `claims` so the validator can resolve fill-role-claim
-        // owners (claim:sparse-fill, claim:top-fill, claim:bottom-fill,
-        // claim:bridge-fill, claim:ironing, etc.). Pre-fix this was an
-        // empty Vec which produced startup `MissingDependency` warnings
-        // for every fill-role claim — see `docs/specs/infill-fill-partition-plan.md`
-        // Phase A2 (the user-reproducible cube slice that exposed it).
-        let claim_holders: Vec<crate::validation::ClaimHolder> = dag_modules
-            .iter()
-            .flat_map(|m| {
-                m.claims()
-                    .iter()
-                    .map(|claim| crate::validation::ClaimHolder {
-                        claim: claim.clone(),
-                        module_id: m.id().to_string(),
-                        scope: crate::validation::ConflictScope::Global,
+        // declared claims. Generic claims with regional candidates retained
+        // are represented by their default winner only; configured-holder
+        // validation separately checks every regional override.
+        let mut generic_claims = std::collections::BTreeSet::new();
+        for config in std::iter::once(&default_resolved_config).chain(resolved_configs_map.values())
+        {
+            generic_claims.extend(
+                config
+                    .claim_holder_overrides()
+                    .into_iter()
+                    .map(|(claim, _)| claim.to_owned()),
+            );
+        }
+        let legacy_defaults = slicer_scheduler::legacy_claim_holders(&default_resolved_config);
+        let mut default_winners: BTreeMap<String, String> = BTreeMap::new();
+        for claim in &generic_claims {
+            let mut candidates: Vec<_> = dag_modules
+                .iter()
+                .filter(|module| module.claims().iter().any(|held| held == claim))
+                .collect();
+            candidates.sort_by(|left, right| left.id().cmp(right.id()));
+            let winner = default_resolved_config
+                .claim_holder_override(claim)
+                .map(str::to_owned)
+                .or_else(|| legacy_defaults.get(claim).cloned())
+                .or_else(|| candidates.first().map(|module| module.id().to_owned()));
+            if let Some(winner) = winner {
+                default_winners.insert(claim.clone(), winner);
+            }
+        }
+        let mut claim_holders = Vec::new();
+        for module in &dag_modules {
+            for claim in module.claims() {
+                if generic_claims.contains(claim)
+                    && default_winners.get(claim).is_some_and(|winner| {
+                        !crate::validation::module_id_matches_holder(module.id(), winner)
                     })
-            })
-            .collect();
+                {
+                    continue;
+                }
+                claim_holders.push(crate::validation::ClaimHolder {
+                    claim: claim.clone(),
+                    module_id: module.id().to_string(),
+                    scope: crate::validation::ConflictScope::Global,
+                });
+            }
+        }
         let host_version = crate::manifest::parse_semver(env!("CARGO_PKG_VERSION"))
             .expect("slicer-runtime CARGO_PKG_VERSION must be valid semver");
         let request = crate::validation::DagValidationRequest {
@@ -3289,6 +3393,7 @@ fn run_slice_shared(
         wallclock_ms,
         profile: profile_summary,
         ingestion_warnings,
+        module_diagnostics: loaded.diagnostics.clone(),
         region_map: pipeline_output.region_map,
     })))
 }
@@ -3585,13 +3690,9 @@ pub fn prepare_prepass_context(
         &integrated_registrations,
         &native_entries,
     )
-    .map_err(|e| {
-        SliceRunError::module_loading(format!(
-            "failed to load modules from {} root(s) {:?}: {e}",
-            search_roots.len(),
-            search_roots
-        ))
-    })?;
+    .map_err(|error| map_live_load_error(error, &search_roots))?;
+    let discovered_modules = manifest_first.discovered_modules.clone();
+    let disabled_modules = manifest_first.disabled_modules.clone();
     let registry_warnings = manifest_first.registry_warnings;
     let mut ingestion_warnings = manifest_first.ingestion.warnings;
     let mut scoped_config = manifest_first.ingestion.scoped;
@@ -3646,6 +3747,12 @@ pub fn prepare_prepass_context(
         #[cfg(test)]
             resolved_target_count: _,
     } = resolve_runtime_scopes(&registry, &mut scoped_config, mesh_ir.as_ref())?;
+    validate_regional_lifecycle(
+        &discovered_modules,
+        &disabled_modules,
+        &default_resolved_config,
+        &resolved_configs_map,
+    )?;
     let module_config_source = typed_module_config_source(&config_source, &typed_global_config);
     let expanded_global_source =
         overlay_expanded_global(&module_config_source, &default_resolved_config);

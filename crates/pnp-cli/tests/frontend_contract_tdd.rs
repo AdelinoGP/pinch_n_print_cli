@@ -1,5 +1,5 @@
 //! Transport-adapter contract tests for `pnp_cli module config-schema`
-//! (`1.5.0`) and `pnp_cli frontend-rpc` (`slicer-frontend` RPC `1.0.0`).
+//! (`1.6.0`) and `pnp_cli frontend-rpc` (`slicer-frontend` RPC `1.0.0`).
 
 use assert_cmd::Command;
 use serde_json::Value;
@@ -42,9 +42,9 @@ fn rpc(request: &Value) -> (bool, Value) {
 }
 
 #[test]
-fn config_schema_reports_1_5_0_with_backward_compatible_halves_and_full_catalog() {
+fn config_schema_reports_1_6_0_with_backward_compatible_halves_and_full_catalog() {
     let doc = config_schema();
-    assert_eq!(doc["schema_version"].as_str(), Some("1.5.0"));
+    assert_eq!(doc["schema_version"].as_str(), Some("1.6.0"));
     assert!(doc["capabilities"]["scad"].is_boolean());
 
     // Backward-compatible 1.x halves stay present with their documented shape.
@@ -92,6 +92,12 @@ fn config_schema_reports_1_5_0_with_backward_compatible_halves_and_full_catalog(
         host.iter().any(|entry| entry["key"] == "support_type"),
         "host[] must declare support_type"
     );
+    for key in ["pnp_disabled_modules", "pnp_claim_holders"] {
+        assert!(
+            host.iter().any(|entry| entry["key"] == key),
+            "host[] must declare reserved lifecycle key {key}"
+        );
+    }
     assert_eq!(
         host.iter()
             .filter(|entry| entry["key"] == "support_type")
@@ -134,6 +140,27 @@ fn config_schema_reports_1_5_0_with_backward_compatible_halves_and_full_catalog(
     assert!(classic_catalog["pages"].as_array().is_some());
     assert!(classic_catalog["region_splits"].as_array().is_some());
     assert!(classic_catalog["paint_only"].is_boolean());
+    assert_eq!(classic_catalog["enabled"], true);
+    assert_eq!(classic_catalog["enabled_by_default"], true);
+    assert!(classic_catalog["toggleable"].is_boolean());
+    let claims = doc["claims"].as_array().expect("claims[] array");
+    assert!(
+        !claims.is_empty(),
+        "integrated modules must advertise claims"
+    );
+    let sparse = claims
+        .iter()
+        .find(|entry| entry["claim_id"] == "claim:sparse-fill")
+        .expect("sparse-fill claim catalog entry");
+    for key in [
+        "display_name",
+        "candidates",
+        "default_holder",
+        "region_overridable",
+        "selectable",
+    ] {
+        assert!(sparse.get(key).is_some(), "claim entry must carry {key}");
+    }
     let catalog_ids: std::collections::BTreeSet<&str> = modules
         .iter()
         .map(|entry| entry["id"].as_str().expect("module id"))
@@ -166,7 +193,7 @@ fn frontend_rpc_envelope_1_0_0_matches_config_schema_and_handles_operations() {
     assert_eq!(capabilities["rpc_version"], "1.0.0");
     assert_eq!(capabilities["id"], "cap-1");
     assert_eq!(capabilities["ok"], true);
-    assert_eq!(capabilities["result"]["config_schema_version"], "1.5.0");
+    assert_eq!(capabilities["result"]["config_schema_version"], "1.6.0");
     assert_eq!(capabilities["result"]["capabilities"], doc["capabilities"]);
 
     let (ok, catalog) = rpc(&serde_json::json!({
@@ -269,4 +296,30 @@ fn frontend_rpc_validates_and_resolves_config_through_core_registry() {
         unknown_strict["result"]["errors"][0]["code"],
         "unrecognized_key"
     );
+}
+
+#[test]
+fn frontend_rpc_disabled_module_field_returns_structured_lifecycle_error() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .canonicalize()
+        .expect("workspace root");
+    let model = root.join("resources/regression_wedge.stl");
+    let (ok, response) = rpc(&serde_json::json!({
+        "rpc_version": "1.0.0",
+        "id": "slice-disabled-1",
+        "op": "slice",
+        "model_path": model.to_string_lossy(),
+        "disabled_modules": ["com.core.rectilinear-infill"],
+        "progress": false
+    }));
+
+    assert!(!ok, "disabling an active holder must fail: {response}");
+    assert_eq!(response["ok"], false);
+    assert_eq!(response["error"]["code"], "module_lifecycle_validation");
+    let details = response["error"]["details"].to_string();
+    assert!(details.contains("DisabledClaimHolder"), "{details}");
+    assert!(details.contains("com.core.rectilinear-infill"), "{details}");
+    assert!(details.contains("claim:sparse-fill"), "{details}");
 }

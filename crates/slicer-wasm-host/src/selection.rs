@@ -419,11 +419,21 @@ fn build_layer(
             module.module_id,
             module.claims,
             &FillHolders {
-                top: &resolved.top_fill_holder,
-                bottom: &resolved.bottom_fill_holder,
-                bridge: &resolved.bridge_fill_holder,
-                sparse: &resolved.sparse_fill_holder,
-                internal_solid: resolved.internal_solid_fill_holder(),
+                top: resolved
+                    .claim_holder_override("claim:top-fill")
+                    .unwrap_or(&resolved.top_fill_holder),
+                bottom: resolved
+                    .claim_holder_override("claim:bottom-fill")
+                    .unwrap_or(&resolved.bottom_fill_holder),
+                bridge: resolved
+                    .claim_holder_override("claim:bridge-fill")
+                    .unwrap_or(&resolved.bridge_fill_holder),
+                sparse: resolved
+                    .claim_holder_override("claim:sparse-fill")
+                    .unwrap_or(&resolved.sparse_fill_holder),
+                internal_solid: resolved
+                    .claim_holder_override("claim:internal-solid-fill")
+                    .unwrap_or_else(|| resolved.internal_solid_fill_holder()),
             },
         );
         let authored_coloring = crate::marshal::authored_coloring_granted(
@@ -586,7 +596,12 @@ fn carrier_holder_matches(
             );
             map.entries.get(&key).map(|_| map.config_for(&key))
         })
-        .map(|config| config.support_base_fill_holder().to_string())
+        .map(|config| {
+            config
+                .claim_holder_override("claim:support-base-fill")
+                .unwrap_or_else(|| config.support_base_fill_holder())
+                .to_string()
+        })
         .unwrap_or_else(|| {
             slicer_ir::ResolvedConfig::default()
                 .support_base_fill_holder()
