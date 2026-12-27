@@ -13,6 +13,7 @@ use slicer_ir::resolved_config::{
 use slicer_ir::{ConfigKey, ConfigValue};
 
 pub mod ingestion;
+pub mod profile;
 pub mod resolution;
 
 pub use ingestion::{
@@ -20,6 +21,17 @@ pub use ingestion::{
     IngestionWarning, LayerConfigRange, LayerRangeInput, LayerRangeLoadError, ScopeDelta,
     ScopedConfig, CONFIG_KEY_ALIASES,
 };
+pub use profile::{
+    diff_profiles, import_orca_profile, import_orca_profile_chain, import_orca_profile_value,
+    import_orca_profile_with_parents, layer_profiles, resolve_profile, resolve_profile_chain,
+    resolve_profile_stack, validate_profile, CompatibilityPredicate, LayerRangeOverride,
+    PnpProfile, PnpProfileRegistry, ProfileDiagnostic, ProfileDiagnosticSeverity, ProfileDiff,
+    ProfileError, ProfileKind, ProfileLayer, ProfileOverrides, ProfileSettings, ProfileValidation,
+    ProfileValueChange, ResolvedProfile, ToolProfileResolution, MAX_PROFILE_INHERITANCE_DEPTH,
+    PNP_PROFILE_SCHEMA_VERSION,
+};
+#[cfg(feature = "starter-profiles")]
+pub use profile::{starter_profiles, starter_profiles_json, STARTER_PROFILES_JSON};
 pub use resolution::{
     query_z_grid, resolve_scope_stack, resolve_tool_topology, ResolutionError, ResolutionTarget,
     ResolvedObjectLayerConfig, ToolTopology,

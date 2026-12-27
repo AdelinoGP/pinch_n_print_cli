@@ -323,3 +323,89 @@ fn frontend_rpc_disabled_module_field_returns_structured_lifecycle_error() {
     assert!(details.contains("com.core.rectilinear-infill"), "{details}");
     assert!(details.contains("claim:sparse-fill"), "{details}");
 }
+
+#[test]
+fn frontend_rpc_profile_endpoints_list_resolve_diff_and_import() {
+    let (ok, listed) = rpc(&serde_json::json!({
+        "rpc_version": "1.0.0",
+        "id": "profiles-1",
+        "op": "list-profiles"
+    }));
+    assert!(ok, "list-profiles must exit 0: {listed}");
+    assert_eq!(listed["ok"], true);
+    assert_eq!(listed["result"].as_array().map(Vec::len), Some(16));
+
+    let (ok, resolved) = rpc(&serde_json::json!({
+        "rpc_version": "1.0.0",
+        "id": "profiles-2",
+        "op": "resolve-profile",
+        "profile_id": "generic-process-020",
+        "overrides": {"request": {"line_width": 0.55}}
+    }));
+    assert!(ok, "resolve-profile must exit 0: {resolved}");
+    assert_eq!(resolved["ok"], true, "{resolved}");
+    assert_eq!(resolved["result"]["profile"]["id"], "generic-process-020");
+    assert_eq!(
+        resolved["result"]["profile"]["settings"]["layer_height"],
+        0.2
+    );
+    assert_eq!(resolved["result"]["resolved"]["line_width"], 0.55);
+
+    let (ok, diff) = rpc(&serde_json::json!({
+        "rpc_version": "1.0.0",
+        "id": "profiles-3",
+        "op": "diff-profiles",
+        "profile": {
+            "schema_version": "1.0.0",
+            "id": "current",
+            "name": "Current",
+            "kind": "process",
+            "settings": {"line_width": 0.6}
+        },
+        "base": {
+            "schema_version": "1.0.0",
+            "id": "base",
+            "name": "Base",
+            "kind": "process",
+            "settings": {"line_width": 0.4}
+        }
+    }));
+    assert!(ok, "diff-profiles must exit 0: {diff}");
+    assert_eq!(diff["result"]["changed"]["line_width"]["base"], 0.4);
+    assert_eq!(diff["result"]["changed"]["line_width"]["current"], 0.6);
+
+    let (ok, imported) = rpc(&serde_json::json!({
+        "rpc_version": "1.0.0",
+        "id": "profiles-4",
+        "op": "import-orca-profile",
+        "chain": [{
+            "type": "filament",
+            "name": "Base",
+            "setting_id": "BASE",
+            "filament_density": ["1.2"]
+        }],
+        "profile": {
+            "type": "filament",
+            "name": "Child",
+            "setting_id": "CHILD",
+            "inherits": "Base",
+            "filament_density": ["1.24"],
+            "future_orca_setting": {"preserved": true}
+        }
+    }));
+    assert!(ok, "import-orca-profile must exit 0: {imported}");
+    assert_eq!(imported["ok"], true, "{imported}");
+    assert_eq!(
+        imported["result"]["profile"]["settings"]["filament_density"],
+        1.24
+    );
+    assert_eq!(
+        imported["result"]["profile"]["unknown_settings"]["future_orca_setting"],
+        serde_json::json!({"preserved": true})
+    );
+    assert!(imported["result"]["warnings"]
+        .as_array()
+        .expect("warnings array")
+        .iter()
+        .any(|warning| warning["code"] == "unknown_setting"));
+}

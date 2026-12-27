@@ -11,6 +11,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use serde_json::Value;
+use slicer_config::profile::{
+    diff_profiles, import_orca_profile_chain, resolve_profile_stack, validate_profile, PnpProfile,
+    PnpProfileRegistry, ProfileDiagnostic, ProfileDiagnosticSeverity, ProfileError, ProfileKind,
+};
 use slicer_config::{
     resolve_scope_stack, ConfigIngestor, ConfigSchemaRegistry, ExpansionContext, IngestionOutcome,
     IngestionWarning, ResolutionTarget,
@@ -20,12 +24,14 @@ use slicer_ir::ConfigValue;
 
 use crate::protocol::{
     CapabilitiesResponse, ConfigResolutionTarget, DiagnosticsRequest, DiagnosticsResponse,
-    FrontendDiagnostic, FrontendError, FrontendEvent, FrontendEventPayload, FrontendOperation,
-    FrontendRequest, FrontendResponse, MeshRequest, MeshResponse, PluginPageDataRequest,
+    DiffProfilesRequest, FrontendDiagnostic, FrontendError, FrontendEvent, FrontendEventPayload,
+    FrontendOperation, FrontendRequest, FrontendResponse, ImportOrcaProfileRequest,
+    ImportOrcaProfileResponse, MeshRequest, MeshResponse, PluginPageDataRequest,
     PluginPageDataResponse, ReportRequest, ReportResponse, ResolveConfigRequest,
-    ResolveConfigResponse, ScadRequest, ScadResponse, SliceRequest, SliceResponse,
-    SupportPreviewRequest, SupportPreviewResponse, ValidateConfigRequest, ValidateConfigResponse,
-    VisualDebugRequest, VisualDebugResponse, FRONTEND_RPC_VERSION,
+    ResolveConfigResponse, ResolveProfileRequest, ResolveProfileResponse, ScadRequest,
+    ScadResponse, SliceRequest, SliceResponse, SupportPreviewRequest, SupportPreviewResponse,
+    ValidateConfigRequest, ValidateConfigResponse, VisualDebugRequest, VisualDebugResponse,
+    FRONTEND_RPC_VERSION,
 };
 use crate::schema::{ConfigSchemaDoc, CONFIG_SCHEMA_WIRE_VERSION};
 
@@ -102,6 +108,7 @@ pub trait FrontendBackend {
 pub struct FrontendSession {
     doc: ConfigSchemaDoc,
     registry: Option<ConfigSchemaRegistry>,
+    profiles: PnpProfileRegistry,
     backend: Option<Box<dyn FrontendBackend>>,
 }
 
@@ -112,6 +119,7 @@ impl FrontendSession {
         Self {
             doc,
             registry: None,
+            profiles: default_profile_registry(),
             backend: None,
         }
     }
@@ -122,6 +130,44 @@ impl FrontendSession {
     pub fn with_registry(mut self, registry: ConfigSchemaRegistry) -> Self {
         self.registry = Some(registry);
         self
+    }
+
+    /// Replace the session profile registry with a validated profile set.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a caller-supplied profile is invalid or has a duplicate ID.
+    /// Use [`FrontendSession::try_with_profiles`] for untrusted input.
+    #[must_use]
+    pub fn with_profiles(self, profiles: Vec<PnpProfile>) -> Self {
+        self.try_with_profiles(profiles)
+            .expect("invalid frontend profile set")
+    }
+
+    /// Replace the session profile registry, returning invalid input as an error.
+    pub fn try_with_profiles(mut self, profiles: Vec<PnpProfile>) -> Result<Self, FrontendError> {
+        self.profiles = PnpProfileRegistry::from_profiles(profiles).map_err(profile_error)?;
+        Ok(self)
+    }
+
+    /// Attach an existing canonical profile registry.
+    #[must_use]
+    pub fn with_profile_registry(mut self, profiles: PnpProfileRegistry) -> Self {
+        self.profiles = profiles;
+        self
+    }
+
+    /// Borrow the session's canonical profile registry.
+    #[must_use]
+    pub fn profile_registry(&self) -> &PnpProfileRegistry {
+        &self.profiles
+    }
+
+    /// Validate and insert or replace one session profile.
+    pub fn register_profile(&mut self, profile: PnpProfile) -> Result<(), FrontendError> {
+        profile.validate().map_err(profile_error)?;
+        self.profiles.insert(profile);
+        Ok(())
     }
 
     /// Attach a backend for engine/plugin operations.
@@ -214,6 +260,16 @@ impl FrontendSession {
             }),
             FrontendOperation::Catalog => to_value(&self.doc.modules),
             FrontendOperation::ConfigSchema => to_value(&self.doc),
+            FrontendOperation::ListProfiles => to_value(self.profiles.values().collect::<Vec<_>>()),
+            FrontendOperation::ResolveProfile(request) => {
+                to_value(self.resolve_profile_operation(&request)?)
+            }
+            FrontendOperation::DiffProfiles(request) => {
+                to_value(self.diff_profiles_operation(&request)?)
+            }
+            FrontendOperation::ImportOrcaProfile(request) => {
+                to_value(self.import_orca_profile_operation(&request)?)
+            }
             FrontendOperation::ValidateConfig(request) => to_value(self.validate_config(&request)?),
             FrontendOperation::ResolveConfig(request) => to_value(self.resolve_config(&request)?),
             FrontendOperation::Slice(request) => {
@@ -302,6 +358,186 @@ impl FrontendSession {
         Ok(value)
     }
 
+    fn resolve_profile_operation(
+        &self,
+        request: &ResolveProfileRequest,
+    ) -> Result<ResolveProfileResponse, FrontendError> {
+        self.require_registry_for_strict(request.strict)?;
+        let mut profiles = self.profiles.clone();
+        for profile in &request.profiles {
+            profiles.insert(profile.clone());
+        }
+        let target_id = if let Some(profile) = &request.profile {
+            let id = profile.id.clone();
+            profiles.insert(profile.clone());
+            id
+        } else {
+            request.profile_id.clone().ok_or_else(|| {
+                FrontendError::new(
+                    "invalid_request",
+                    "resolve-profile requires a profile_id or inline profile",
+                )
+            })?
+        };
+        let target = profiles.resolve(&target_id).map_err(profile_error)?;
+        let (target, target_diagnostics) = if let Some(registry) = &self.registry {
+            let validated =
+                validate_profile(&target, registry, request.strict).map_err(profile_error)?;
+            (validated.profile, validated.diagnostics)
+        } else {
+            (target, Vec::new())
+        };
+        let mut printer = request.printer.clone();
+        let mut filaments = request.filaments.clone();
+        let mut process = request.process.clone();
+        match target.kind {
+            ProfileKind::Printer => {
+                if printer.is_none() {
+                    printer = Some(target.id.clone());
+                }
+            }
+            ProfileKind::Filament => {
+                if filaments.is_empty() {
+                    filaments.push(target.id.clone());
+                }
+            }
+            ProfileKind::Process => {
+                if process.is_none() {
+                    process = Some(target.id.clone());
+                }
+            }
+        }
+        let resolution = resolve_profile_stack(
+            self.registry.as_ref(),
+            &profiles,
+            printer.as_deref(),
+            &filaments,
+            process.as_deref(),
+            &request.overrides,
+            request.strict,
+        )
+        .map_err(profile_error)?;
+        let mut warnings: Vec<FrontendDiagnostic> = resolution
+            .diagnostics
+            .iter()
+            .map(frontend_profile_diagnostic)
+            .collect();
+        for warning in target_diagnostics.iter().map(frontend_profile_diagnostic) {
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+        }
+        Ok(ResolveProfileResponse {
+            profile: target,
+            resolved: resolution.settings,
+            unknown_settings: resolution.unknown_settings,
+            per_tool: resolution.per_tool,
+            applied_layers: resolution.applied_layers,
+            warnings,
+        })
+    }
+
+    fn diff_profiles_operation(
+        &self,
+        request: &DiffProfilesRequest,
+    ) -> Result<slicer_config::profile::ProfileDiff, FrontendError> {
+        let mut profiles = self.profiles.clone();
+        for profile in &request.profiles {
+            profiles.insert(profile.clone());
+        }
+        let current_id = if let Some(profile) = &request.profile {
+            let id = profile.id.clone();
+            profiles.insert(profile.clone());
+            id
+        } else {
+            request.profile_id.clone().ok_or_else(|| {
+                FrontendError::new(
+                    "invalid_request",
+                    "diff-profiles requires a current profile_id or inline profile",
+                )
+            })?
+        };
+        let base_id = if let Some(profile) = &request.base {
+            let id = profile.id.clone();
+            profiles.insert(profile.clone());
+            id
+        } else {
+            request.base_id.clone().ok_or_else(|| {
+                FrontendError::new(
+                    "invalid_request",
+                    "diff-profiles requires a base_id or inline base profile",
+                )
+            })?
+        };
+        let current = profiles.resolve(&current_id).map_err(profile_error)?;
+        let base = profiles.resolve(&base_id).map_err(profile_error)?;
+        Ok(diff_profiles(&current, &base))
+    }
+
+    fn import_orca_profile_operation(
+        &self,
+        request: &ImportOrcaProfileRequest,
+    ) -> Result<ImportOrcaProfileResponse, FrontendError> {
+        self.require_registry_for_strict(request.strict)?;
+        let mut documents = request
+            .chain
+            .iter()
+            .map(serde_json::to_vec)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| FrontendError::new("invalid_request", error.to_string()))?;
+        if request.bytes.is_empty() {
+            if request.profile.is_null() {
+                return Err(FrontendError::new(
+                    "invalid_request",
+                    "import-orca-profile requires profile JSON or bytes",
+                ));
+            }
+            documents.push(
+                serde_json::to_vec(&request.profile)
+                    .map_err(|error| FrontendError::new("invalid_request", error.to_string()))?,
+            );
+        } else {
+            documents.push(request.bytes.clone());
+        }
+        let imported = import_orca_profile_chain(&documents).map_err(profile_error)?;
+        let mut profiles = Vec::with_capacity(imported.len());
+        let mut warnings = Vec::new();
+        for profile in imported {
+            if let Some(registry) = &self.registry {
+                let validated =
+                    validate_profile(&profile, registry, request.strict).map_err(profile_error)?;
+                warnings.extend(
+                    validated
+                        .diagnostics
+                        .iter()
+                        .map(frontend_profile_diagnostic),
+                );
+                profiles.push(validated.profile);
+            } else {
+                profiles.push(profile);
+            }
+        }
+        let profile = profiles
+            .last()
+            .cloned()
+            .ok_or_else(|| FrontendError::new("invalid_request", "no Orca profile was imported"))?;
+        Ok(ImportOrcaProfileResponse {
+            profile,
+            profiles,
+            warnings,
+        })
+    }
+
+    fn require_registry_for_strict(&self, strict: bool) -> Result<(), FrontendError> {
+        if strict && self.registry.is_none() {
+            return Err(FrontendError::new(
+                "registry_unavailable",
+                "strict profile validation requires a config registry",
+            ));
+        }
+        Ok(())
+    }
+
     fn validate_config(
         &self,
         request: &ValidateConfigRequest,
@@ -380,6 +616,37 @@ impl FrontendSession {
             resolved: values,
             warnings,
         })
+    }
+}
+
+#[cfg(feature = "starter-profiles")]
+fn default_profile_registry() -> PnpProfileRegistry {
+    let profiles = slicer_config::profile::starter_profiles()
+        .expect("embedded starter profiles must be valid JSON");
+    PnpProfileRegistry::from_profiles(profiles)
+        .expect("embedded starter profile IDs must be unique")
+}
+
+#[cfg(not(feature = "starter-profiles"))]
+fn default_profile_registry() -> PnpProfileRegistry {
+    PnpProfileRegistry::default()
+}
+
+fn profile_error(error: ProfileError) -> FrontendError {
+    FrontendError::new(error.code(), error.to_string())
+}
+
+fn frontend_profile_diagnostic(diagnostic: &ProfileDiagnostic) -> FrontendDiagnostic {
+    let severity = match diagnostic.severity {
+        ProfileDiagnosticSeverity::Warning => "warning",
+        ProfileDiagnosticSeverity::Error => "error",
+    };
+    FrontendDiagnostic {
+        code: diagnostic.code.clone(),
+        severity: severity.to_owned(),
+        message: diagnostic.message.clone(),
+        key: diagnostic.key.clone(),
+        field: None,
     }
 }
 
