@@ -189,8 +189,9 @@ fn configured_fill_holders<'a>(
             default.internal_solid_fill_holder(),
         ),
     ];
-    // ADR-0076 (packet orca-feature-gaps_61): register the selected
-    // `claim:support-base-fill` holder for every effective config where
+    // ADR-0076 (packets orca-feature-gaps_61 and orca-feature-gaps_16):
+    // register the selected `claim:support-base-fill` and
+    // `claim:support-interface-fill` holders for every effective config where
     // support is enabled and the family resolves to traditional. Disabled-
     // support and tree-family configs are skipped.
     let mut support_fill_configs: Vec<&ResolvedConfig> = vec![default];
@@ -219,11 +220,19 @@ fn configured_fill_holders<'a>(
         if family != slicer_ir::SUPPORT_FAMILY_TRADITIONAL {
             continue;
         }
-        let holder = config.support_base_fill_holder();
-        if !holders.iter().any(|(known_claim, known_holder)| {
-            *known_claim == "claim:support-base-fill" && *known_holder == holder
-        }) {
-            holders.push(("claim:support-base-fill", holder));
+        for (claim, holder) in [
+            ("claim:support-base-fill", config.support_base_fill_holder()),
+            (
+                "claim:support-interface-fill",
+                config.support_interface_fill_holder(),
+            ),
+        ] {
+            if !holders
+                .iter()
+                .any(|(known_claim, known_holder)| *known_claim == claim && *known_holder == holder)
+            {
+                holders.push((claim, holder));
+            }
         }
     }
     for config in targets.values() {

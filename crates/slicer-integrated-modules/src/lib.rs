@@ -43,6 +43,8 @@ use traditional_support::TraditionalSupport;
 use traditional_support_body::TraditionalSupportBody;
 #[cfg(feature = "traditional-support-body-honeycomb")]
 use traditional_support_body_honeycomb::TraditionalSupportBodyHoneycomb;
+#[cfg(feature = "traditional-support-interface-grid")]
+use traditional_support_interface_grid::TraditionalSupportInterfaceGrid;
 #[cfg(feature = "tree-support")]
 use tree_support::TreeSupport;
 #[cfg(feature = "wave-overhangs")]
@@ -175,6 +177,11 @@ manifest_const!(
     TRADITIONAL_SUPPORT_BODY_HONEYCOMB_MANIFEST,
     "traditional-support-body-honeycomb",
     "../../../modules/core-modules/traditional-support-body-honeycomb/traditional-support-body-honeycomb.toml"
+);
+manifest_const!(
+    TRADITIONAL_SUPPORT_INTERFACE_GRID_MANIFEST,
+    "traditional-support-interface-grid",
+    "../../../modules/core-modules/traditional-support-interface-grid/traditional-support-interface-grid.toml"
 );
 manifest_const!(
     TREE_SUPPORT_MANIFEST,
@@ -456,6 +463,13 @@ integrated_registry!(
         "com.core.traditional-support-body-honeycomb",
         "integrated://traditional-support-body-honeycomb"
     ),
+    (
+        "traditional-support-interface-grid",
+        TRADITIONAL_SUPPORT_INTERFACE_GRID_MANIFEST,
+        TraditionalSupportInterfaceGrid,
+        "com.core.traditional-support-interface-grid",
+        "integrated://traditional-support-interface-grid"
+    ),
 );
 
 /// Return the generated prepared pair for every integrated module that declares
@@ -560,6 +574,7 @@ mod classic_perimeters_tests {
     not(feature = "traditional-support"),
     not(feature = "traditional-support-body"),
     not(feature = "traditional-support-body-honeycomb"),
+    not(feature = "traditional-support-interface-grid"),
     not(feature = "tree-support"),
     not(feature = "wipe-tower"),
     not(feature = "path-optimization-default"),
@@ -597,6 +612,7 @@ fn integrated_registrations_are_empty_by_default() {
     not(feature = "traditional-support"),
     not(feature = "traditional-support-body"),
     not(feature = "traditional-support-body-honeycomb"),
+    not(feature = "traditional-support-interface-grid"),
     not(feature = "tree-support"),
     not(feature = "wipe-tower"),
     not(feature = "path-optimization-default"),
@@ -685,6 +701,7 @@ mod hybrid_pilot_tests {
     feature = "traditional-support",
     feature = "traditional-support-body",
     feature = "traditional-support-body-honeycomb",
+    feature = "traditional-support-interface-grid",
     feature = "tree-support",
     feature = "wipe-tower",
     feature = "path-optimization-default",

@@ -80,6 +80,7 @@ bottom_fill_holder      = { default = "rectilinear-infill", note = "holder of cl
 bridge_fill_holder      = { default = "rectilinear-infill", note = "holder of claim:bridge-fill (packet 37)" }
 sparse_fill_holder      = { default = "rectilinear-infill", note = "holder of claim:sparse-fill (packet 37)" }
 internal_solid_fill_holder = { default = "rectilinear-infill", note = "holder of claim:internal-solid-fill (ADR-0076); canonical group_fills selects stInternalSolid from internal_solid_infill_pattern" }
+support_interface_fill_holder = { default = "traditional-support", note = "holder of claim:support-interface-fill (packet 16)" }
 
 # Host config keys read directly from the CLI/JSON config source (not struct
 # fields). Each default is a named constant in code; the lock test ties the value
@@ -120,3 +121,4 @@ filament_map                     = { default = [], type = "int-list", owner = "r
 # orca-feature-gaps_61). Carried in `ResolvedConfig::extensions`; validated at
 # startup against loaded `claim:support-base-fill` holders.
 support_base_fill_holder         = { default = "traditional-support-body", type = "string", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "claim:support-base-fill holder per region (ADR-0076); default traditional-support-body, honeycomb selects traditional-support-body-honeycomb" }
+

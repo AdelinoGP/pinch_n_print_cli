@@ -4152,6 +4152,7 @@ dependencies = [
  "traditional-support",
  "traditional-support-body",
  "traditional-support-body-honeycomb",
+ "traditional-support-interface-grid",
  "traditional-support-planner",
  "tree-support",
  "tree-support-planner",
@@ -4828,6 +4829,18 @@ dependencies = [
  "slicer-ir",
  "slicer-schema",
  "slicer-sdk",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
+name = "traditional-support-interface-grid"
+version = "0.1.0"
+dependencies = [
+ "slicer-core",
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "toml 0.8.23",
  "wit-bindgen 0.60.0",
 ]
 

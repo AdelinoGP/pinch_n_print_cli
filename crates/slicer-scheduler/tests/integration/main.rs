@@ -22,6 +22,7 @@ mod manifest_skip_tdd;
 mod manifest_unknown_stage_tdd;
 mod support_family_pairing_rejected;
 mod support_family_selection;
+mod support_interface_fill_holders_coexist;
 
 #[test]
 fn support_family_selection() {

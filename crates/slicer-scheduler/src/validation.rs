@@ -16,14 +16,17 @@ pub const FILL_CLAIM_IDS: &[&str] = &[
     "claim:internal-solid-fill",
 ];
 
-/// Support base-fill holder claim (ADR-0076, packet orca-feature-gaps_61).
+/// Support body/interface holder claims (ADR-0076, packets
+/// orca-feature-gaps_61 and orca-feature-gaps_16).
 ///
-/// Like `FILL_CLAIM_IDS`, this claim is per-region-configurable via
-/// `ResolvedConfig::support_base_fill_holder` and resolved at dispatch time.
-/// It is exempt from global single-winner dedup and conflict validation:
-/// multiple body-holder modules legitimately declare it and the per-region
-/// resolver picks the active holder.
-pub const SUPPORT_FILL_CLAIM_IDS: &[&str] = &["claim:support-base-fill"];
+/// Like `FILL_CLAIM_IDS`, these claims are per-region-configurable via
+/// `ResolvedConfig::support_base_fill_holder` and
+/// `ResolvedConfig::support_interface_fill_holder` and resolved at dispatch
+/// time. They are exempt from global single-winner dedup and conflict
+/// validation: multiple holder modules legitimately declare each claim and the
+/// per-region resolver picks the active holder.
+pub const SUPPORT_FILL_CLAIM_IDS: &[&str] =
+    &["claim:support-base-fill", "claim:support-interface-fill"];
 
 /// Per-claim configured holders — one module ID per fill-role claim.
 ///

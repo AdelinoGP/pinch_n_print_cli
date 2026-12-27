@@ -1,0 +1,12 @@
+[package]
+name = "traditional-support-interface-grid-guest"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+traditional-support-interface-grid = { path = ".." }
+
+[workspace]

@@ -14,7 +14,7 @@ reads  = ["SliceIR", "SurfaceClassificationIR", "PaintRegionIR", "SupportPlanIR"
 writes = ["SupportIR"]
 
 [claims]
-holds    = ["support-generator", "support-family:traditional"]
+holds    = ["support-generator", "support-family:traditional", "claim:support-interface-fill"]
 requires = []
 
 [compatibility]

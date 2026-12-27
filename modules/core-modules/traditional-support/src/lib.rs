@@ -11,8 +11,9 @@
 //! Per-layer rectilinear scan-line filler for Layer::Support
 //!
 //! Implements `LayerModule::run_support` for the `Layer::Support` stage.
-//! Generates parallel scan-line fill patterns for support material areas
-//! with per-layer 90-degree angle alternation.
+//! Generates parallel scan-line interface fill at canonical
+//! `SupportParameters::support_interface_angle`'s constant
+//! `support_angle + 90°` (`SupportParameters.hpp`).
 //!
 //! # Planned-polygon renderer
 //!
@@ -48,11 +49,11 @@ use slicer_sdk::LayerCollectionBuilder;
 /// the radial margin by which contact loops are clipped to the contact region.
 const SUPPORT_MATERIAL_MARGIN_MM: f32 = 1.5;
 
-/// Traditional support fill generator.
+/// Traditional support interface fill generator (default holder of
+/// `claim:support-interface-fill`, ADR-0076).
 ///
-/// Produces parallel fill lines via scan-line polygon intersection
-/// for support material areas, alternating direction by 90 degrees
-/// on each layer.
+/// Produces parallel fill lines via scan-line polygon intersection for
+/// interface roles at canonical `support_angle + 90°` on every layer.
 pub struct TraditionalSupport {
     /// Whether support generation is enabled.
     enabled: bool,
@@ -190,6 +191,19 @@ impl LayerModule for TraditionalSupport {
 
         let cos_a = angle_rad.cos();
         let sin_a = angle_rad.sin();
+
+        // Packet orca-feature-gaps_16 parity fix: canonical
+        // `SupportParameters::support_interface_angle` (`SupportParameters.hpp`)
+        // returns the constant `interface_angle = deg2rad(support_angle + 90.)`
+        // for the `auto`/`rectilinear`/`concentric`/`spiralinset` arm (the
+        // default path), never a layer-parity flip. Body/raft call sites keep
+        // reading the historical `angle_deg`; interface roles read this
+        // constant `support_angle + 90°`, which moves the even interface layers
+        // and leaves the odd ones (already at +90°) unchanged.
+        let interface_angle_deg = self.base_angle as f64 + 90.0;
+        let interface_angle_rad = interface_angle_deg.to_radians();
+        let interface_cos_a = interface_angle_rad.cos();
+        let interface_sin_a = interface_angle_rad.sin();
 
         // Packet 02 step 5: off-grid paths from EVERY handled plan entry in
         // this dispatch accumulate here, in role-then-path order, so they can
@@ -384,6 +398,11 @@ impl LayerModule for TraditionalSupport {
                                 | slicer_ir::SupportPlanRole::BaseInterface
                                 | slicer_ir::SupportPlanRole::BottomInterface
                         );
+                        let (fill_cos_a, fill_sin_a) = if interface {
+                            (interface_cos_a, interface_sin_a)
+                        } else {
+                            (cos_a, sin_a)
+                        };
                         let path_role = match role {
                             // The extrusion role must be stamped here, not
                             // left as `SupportMaterial`: `;TYPE:Support
@@ -411,8 +430,8 @@ impl LayerModule for TraditionalSupport {
                         let paths = self.fill_expolygon(
                             expoly,
                             spacing,
-                            cos_a,
-                            sin_a,
+                            fill_cos_a,
+                            fill_sin_a,
                             print_z_mm,
                             1.0,
                             interface,

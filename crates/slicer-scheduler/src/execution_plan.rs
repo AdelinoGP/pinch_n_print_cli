@@ -345,11 +345,19 @@ pub fn module_claims_match_active_region(claims: &[String], region: &ActiveRegio
 }
 
 /// Full per-region module gate: `module_claims_match_active_region` plus the
-/// ADR-0076 `claim:support-base-fill` holder check (packet
-/// orca-feature-gaps_61). When a module declares `claim:support-base-fill`,
-/// it receives the region only when its `module_id` matches the region's
-/// effective `support_base_fill_holder` — so an unselected body holder never
-/// receives sliced or free-air carrier regions.
+/// ADR-0076 support fill-holder checks (packets orca-feature-gaps_61 and
+/// orca-feature-gaps_16). Selection is per claim, not per module:
+/// - a module declaring `claim:support-base-fill` receives the region only when
+///   its `module_id` matches the region's effective
+///   `support_base_fill_holder`;
+/// - a module declaring `claim:support-interface-fill` receives the region only
+///   when its `module_id` matches the region's effective
+///   `support_interface_fill_holder`;
+/// - a module declaring both must be named by both keys — it draws both;
+/// - a module declaring neither is unaffected by either key.
+///
+/// An unselected holder therefore never receives sliced or free-air carrier
+/// regions.
 pub fn module_matches_active_region(
     module_id: &str,
     claims: &[String],
@@ -361,11 +369,22 @@ pub fn module_matches_active_region(
     if claims
         .iter()
         .any(|claim| claim == "claim:support-base-fill")
-    {
-        return crate::validation::module_id_matches_holder(
+        && !crate::validation::module_id_matches_holder(
             module_id,
             region.resolved_config.support_base_fill_holder(),
-        );
+        )
+    {
+        return false;
+    }
+    if claims
+        .iter()
+        .any(|claim| claim == "claim:support-interface-fill")
+        && !crate::validation::module_id_matches_holder(
+            module_id,
+            region.resolved_config.support_interface_fill_holder(),
+        )
+    {
+        return false;
     }
     true
 }

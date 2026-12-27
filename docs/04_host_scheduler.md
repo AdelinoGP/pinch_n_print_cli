@@ -509,7 +509,7 @@ active per region at a time.
 
 1. **Stage ID validation** — manifest `stage` must exist in `STAGE_ORDER`
 2. **Global claim conflicts** — two effective modules hold the same claim with `ConflictScope::Global`. The five configured fill-role claims (`top-fill`, `bottom-fill`, `bridge-fill`, `sparse-fill`, `internal-solid-fill`) are exempt from this arm: multiple modules legitimately declare the same fill claim and per-region resolution at dispatch time picks the active holder. `claim:raft-fill` is **ordinary** here — two effective holders conflict. The same exemption covers exactly four family-scoped support claims (`support-generator`, `support-planner`, `support-family:traditional`, `support-family:tree`); it is a finite table, not a `support-family:*` wildcard. Absence of any holder for one of the five fill claims is a `MissingDependency { module: "fill-role-claim:<claim>", requires: "no module holds <claim>" }`. See `FILL_CLAIM_IDS` and `validate_claim_conflicts` in `crates/slicer-scheduler/src/validation.rs`, and property `H-CLAIMS` (`docs/testing/properties.md#h-claims`). The configured holder check in `validate_startup_dag_with_configured_holders` (`crates/slicer-scheduler/src/validation.rs`) is attached to this pass: `UnmatchedClaimHolder` means no loaded module matches the configured ID, while `ClaimHolderDoesNotDeclareClaim` means a matching module does not declare the selected claim. Both are fatal.
-2. **Global claim conflicts** — two effective modules hold the same claim with `ConflictScope::Global`. The four configured fill-role claims (`top-fill`, `bottom-fill`, `bridge-fill`, `sparse-fill`, introduced in packet 37) are exempt from this arm: multiple modules legitimately declare the same fill claim and per-region resolution at dispatch time picks the active holder. `claim:raft-fill` is **ordinary** here — two effective holders conflict. The same exemption covers exactly the family-scoped support claims (`support-generator`, `support-planner`, `support-family:traditional`, `support-family:tree`) and `claim:support-base-fill` (`SUPPORT_FILL_CLAIM_IDS`; multiple traditional body holders coexist and the per-region ADR-0076 `support_base_fill_holder` key picks the active holder across both sliced regions and free-air support carrier regions); it is a finite table, not a `support-family:*` wildcard. Absence of any holder for one of the four fill claims is a `MissingDependency { module: "fill-role-claim:<claim>", requires: "no module holds <claim>" }`. See `FILL_CLAIM_IDS`, `SUPPORT_FILL_CLAIM_IDS`, and `validate_claim_conflicts` in `crates/slicer-scheduler/src/validation.rs`, and property `H-CLAIMS` (`docs/testing/properties.md#h-claims`). The configured holder check in `validate_startup_dag_with_configured_holders` (`crates/slicer-scheduler/src/validation.rs`) is attached to this pass: `UnmatchedClaimHolder` means no loaded module matches the configured ID, while `ClaimHolderDoesNotDeclareClaim` means a matching module does not declare the selected claim. Both are fatal. `configured_fill_holders` (`crates/slicer-runtime/src/run.rs`) validates `("claim:support-base-fill", support_base_fill_holder)` for every effective config with support enabled and the traditional family selected, and skips disabled-support and tree-family configs.
+2. **Global claim conflicts** — two effective modules hold the same claim with `ConflictScope::Global`. The four configured fill-role claims (`top-fill`, `bottom-fill`, `bridge-fill`, `sparse-fill`, introduced in packet 37) are exempt from this arm: multiple modules legitimately declare the same fill claim and per-region resolution at dispatch time picks the active holder. `claim:raft-fill` is **ordinary** here — two effective holders conflict. The same exemption covers exactly the family-scoped support claims (`support-generator`, `support-planner`, `support-family:traditional`, `support-family:tree`) and the support fill-holder claims `claim:support-base-fill` and `claim:support-interface-fill` (`SUPPORT_FILL_CLAIM_IDS`; multiple traditional body/interface holders coexist and the per-region ADR-0076 `support_base_fill_holder` / `support_interface_fill_holder` keys pick the active holder across both sliced regions and free-air support carrier regions); it is a finite table, not a `support-family:*` wildcard. Absence of any holder for one of the four fill claims is a `MissingDependency { module: "fill-role-claim:<claim>", requires: "no module holds <claim>" }`. See `FILL_CLAIM_IDS`, `SUPPORT_FILL_CLAIM_IDS`, and `validate_claim_conflicts` in `crates/slicer-scheduler/src/validation.rs`, and property `H-CLAIMS` (`docs/testing/properties.md#h-claims`). The configured holder check in `validate_startup_dag_with_configured_holders` (`crates/slicer-scheduler/src/validation.rs`) is attached to this pass: `UnmatchedClaimHolder` means no loaded module matches the configured ID, while `ClaimHolderDoesNotDeclareClaim` means a matching module does not declare the selected claim. Both are fatal. `configured_fill_holders` (`crates/slicer-runtime/src/run.rs`) validates `("claim:support-base-fill", support_base_fill_holder)` and `("claim:support-interface-fill", support_interface_fill_holder)` for every effective config with support enabled and the traditional family selected, and skips disabled-support and tree-family configs.
 3. **Per-region claim conflicts** — the same claim with `ConflictScope::Region { object_id, region_id, global_layer_index }`. Holders are grouped by a typed key, never a concatenated string: ordinary and transition-capable claims key on the full `(object, region, layer)` triple, while the four non-transitionable claims (`perimeter-generator`, `seam-placer`, `layer-planner`, `mesh-analyzer`) key on the object alone, because `docs/01_system_architecture.md` §"Allowed Claim Transition Matrix" requires one holder across every layer **and** region of one object. A same-region cross-layer conflict reports the original region with `global_layer_index = None`.
 4. **Incompatibility declarations** — explicit `incompatible-with` pairs
 5. **Missing dependencies** — `requires` modules absent or disabled
@@ -673,6 +673,32 @@ holder selection. Startup validation rejects an unknown holder with
 the claim with `SchedulerError::ClaimHolderDoesNotDeclareClaim`; both fire only
 while support is enabled and the selected family is traditional.
 
+### Support-interface-fill holder selection (ADR-0076)
+
+Within the traditional family, `support_interface_fill_holder` selects the
+`claim:support-interface-fill` interface holder per region (default
+`"traditional-support"`; `"traditional-support-interface-grid"` selects the
+canonical `smipGrid` two-family holder). The key is a host runtime key carried
+in `ResolvedConfig.extensions`, admitted at print, object, modifier, layer-range
+and paint-semantic scopes. The selection filter is **per claim, not per
+module**: a module holding `claim:support-interface-fill` receives a region only
+when `module_id_matches_holder(module_id, support_interface_fill_holder)`; a
+module holding `claim:support-base-fill` is filtered independently by
+`support_base_fill_holder`; a module holding neither is unaffected; a module
+holding both must be named by both keys — it draws both, so both must select
+it. The same filter runs in `module_matches_active_region`
+(`crates/slicer-scheduler/src/execution_plan.rs`) for sliced regions,
+`carrier_holder_matches` (`crates/slicer-wasm-host/src/selection.rs`) for
+free-air support carrier regions, and `module_receives_slice_region`
+(`crates/slicer-wasm-host/src/dispatch.rs`). Startup validation rejects an
+unknown holder with `SchedulerError::UnmatchedClaimHolder` and a loaded module
+that does not declare the claim with `SchedulerError::ClaimHolderDoesNotDeclareClaim`;
+both fire only while support is enabled and the selected family is traditional.
+`traditional-support` holds only the interface claim among the two fill claims
+(`support-generator` is not a fill claim), so a body-holder swap never
+suppresses it, while selecting the grid holder suppresses the renderer's own
+interface draw in favor of the grid holder.
+
 ### Support-generator selection (retained family candidates, per-region pairing)
 
 Both `com.core.traditional-support` and `com.core.tree-support` declare
@@ -829,6 +855,12 @@ To avoid tight coupling while keeping determinism:
 - A valid transform chain is: module A writes `F`, module B declares read `F` and write `F`, producing deterministic `A → B` ordering.
 - If two modules are alternatives rather than transforms, use `incompatible-with` or a shared claim.
 - Modules must not declare synthetic reads solely to force order unless they semantically consume the prior value.
+- When one module holds both support fill claims (`claim:support-base-fill` and
+  `claim:support-interface-fill`), the per-claim holder filter requires both
+  `support_base_fill_holder` and `support_interface_fill_holder` to name it; a
+  match on only one key suppresses it, because selection is evaluated per claim
+  and never per module. A module holding neither claim is unaffected by either
+  key.
 
 ### `DeadWrite` vs `WriteConflict`
 
