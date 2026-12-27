@@ -567,32 +567,52 @@ fn carrier_holder_matches(
     entry: &slicer_ir::SupportPlanEntry,
     region_map: Option<&RegionMapIR>,
 ) -> bool {
-    if !claims
+    let declares_base_fill = claims
         .iter()
-        .any(|claim| claim == "claim:support-base-fill")
-    {
+        .any(|claim| claim == "claim:support-base-fill");
+    let declares_interface_fill = claims
+        .iter()
+        .any(|claim| claim == "claim:support-interface-fill");
+    if !declares_base_fill && !declares_interface_fill {
         return true;
     }
-    let holder = region_map
-        .and_then(|map| {
-            let key = region_map_key_for_sliced_region(
-                entry.global_layer_index.max(0) as u32,
-                &SlicedRegion {
-                    object_id: entry.object_id.clone(),
-                    region_id: entry.region_id,
-                    variant_chain: entry.variant_chain.clone(),
-                    ..SlicedRegion::default()
-                },
-            );
-            map.entries.get(&key).map(|_| map.config_for(&key))
-        })
-        .map(|config| config.support_base_fill_holder().to_string())
-        .unwrap_or_else(|| {
-            slicer_ir::ResolvedConfig::default()
-                .support_base_fill_holder()
-                .to_string()
-        });
-    slicer_scheduler::validation::module_id_matches_holder(module_id, &holder)
+    let holder_config = region_map.and_then(|map| {
+        let key = region_map_key_for_sliced_region(
+            entry.global_layer_index.max(0) as u32,
+            &SlicedRegion {
+                object_id: entry.object_id.clone(),
+                region_id: entry.region_id,
+                variant_chain: entry.variant_chain.clone(),
+                ..SlicedRegion::default()
+            },
+        );
+        map.entries.get(&key).map(|_| map.config_for(&key))
+    });
+    let fallback;
+    let config = match holder_config {
+        Some(config) => config,
+        None => {
+            fallback = slicer_ir::ResolvedConfig::default();
+            &fallback
+        }
+    };
+    if declares_base_fill
+        && !slicer_scheduler::validation::module_id_matches_holder(
+            module_id,
+            config.support_base_fill_holder(),
+        )
+    {
+        return false;
+    }
+    if declares_interface_fill
+        && !slicer_scheduler::validation::module_id_matches_holder(
+            module_id,
+            config.support_interface_fill_holder(),
+        )
+    {
+        return false;
+    }
+    true
 }
 
 fn eligible_carrier_entries<'a>(

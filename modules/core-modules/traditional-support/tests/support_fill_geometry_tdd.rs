@@ -25,8 +25,14 @@ fn config(angle: f64, line_width: f64) -> ConfigView {
         ("line_width", ConfigValue::Float(line_width)),
         // `percent`-declared: the magnitude is consumed directly.
         ("support_interface_flow", ConfigValue::Percent(100.0)),
-        ("support_interface_spacing", ConfigValue::Float(0.4)),
-        ("support_bottom_interface_spacing", ConfigValue::Float(0.4)),
+        // Canonical interface pitch = gap + flow spacing. 0.4 + 0.3571 rounds
+        // to 0.757 mm and never samples the y = 0 line through the crossing
+        // vertex; 0.6429 + 0.3571 yields a 1 mm pitch whose scan lines hit it.
+        ("support_interface_spacing", ConfigValue::Float(0.6429)),
+        (
+            "support_bottom_interface_spacing",
+            ConfigValue::Float(0.6429),
+        ),
         ("support_style", ConfigValue::String("default".to_string())),
         ("support_interface_loop_pattern", ConfigValue::Bool(false)),
     ])
@@ -133,7 +139,14 @@ fn crossing_vertex_contributes_one_intersection() {
         .iter()
         .find(|path| path.points[0].y.abs() < 0.001)
         .expect("visited scan line at crossing vertex");
-    assert!((crossing.points[1].x - crossing.points[0].x).abs() > 4.9);
+    // Interface roles fill at canonical support_angle + 90° (packet 16), so the
+    // scan line through the crossing vertex is vertical; its span runs along Y.
+    let span = (crossing.points[1].x - crossing.points[0].x)
+        .hypot(crossing.points[1].y - crossing.points[0].y);
+    assert!(
+        span > 4.9,
+        "crossing vertex scan span {span} must be full width"
+    );
 }
 
 #[test]

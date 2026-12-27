@@ -10,6 +10,7 @@ use slicer_ir::resolved_config::{HostKeyMeta, ResolvedConfig, HOST_RUNTIME_KEYS}
 
 struct ParsedManifest {
     module_id: String,
+    manifest_path: PathBuf,
     field_types: BTreeMap<String, String>,
 }
 
@@ -107,6 +108,7 @@ fn parse_real_manifests() -> Vec<ParsedManifest> {
                 .collect();
             ParsedManifest {
                 module_id,
+                manifest_path: path.clone(),
                 field_types,
             }
         })
@@ -116,6 +118,33 @@ fn parse_real_manifests() -> Vec<ParsedManifest> {
         "real core-module manifest parse produced no module schemas"
     );
     manifests
+}
+
+/// Packet orca-feature-gaps_16 AC-N2: `support_interface_pattern` is a
+/// holder-only axis (ADR-0076 Authoring Rule 4). No module manifest may
+/// declare it as a config schema table — asserted over the parsed manifests,
+/// not over file text.
+#[test]
+fn no_module_declares_support_interface_pattern() {
+    let offenders: Vec<String> = parse_real_manifests()
+        .into_iter()
+        .filter(|manifest| {
+            manifest
+                .field_types
+                .contains_key("support_interface_pattern")
+        })
+        .map(|manifest| {
+            format!(
+                "{} ({})",
+                manifest.module_id,
+                manifest.manifest_path.display()
+            )
+        })
+        .collect();
+    assert!(
+        offenders.is_empty(),
+        "support_interface_pattern is holder-only (ADR-0076) and must not be declared by any module manifest; offenders: {offenders:?}"
+    );
 }
 
 /// Read the raw schema-table keys separately from the module declarations.
@@ -246,9 +275,9 @@ fn assembled_real_registry() -> slicer_config::ConfigSchemaRegistry {
 #[test]
 fn host_runtime_rows_are_exact() {
     // Base 50 (after deduplicating `support_type` into typed ResolvedConfig) +
-    // five packet-57 sequential-print keys + two ADR-0075 rows + two ADR-0076
-    // holder rows + two packet-11 alignment rows = 61.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 61);
+    // five packet-57 sequential-print keys + two ADR-0075 rows + three ADR-0076
+    // holder rows + two packet-11 alignment rows = 62.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 62);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -504,6 +533,8 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             // Packet 11: infill alignment keys.
             "align_infill_direction_to_model",
             "model_rotation_deg",
+            // ADR-0076: holder-only traditional support interface-fill selection.
+            "support_interface_fill_holder",
         ]
     );
 
@@ -601,6 +632,36 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "tool"
         ]
         .as_slice()
+    );
+
+    // Packet orca-feature-gaps_16: the support interface-fill holder key mirrors
+    // packet 61's `support_base_fill_holder` field for field.
+    let interface_holder = HOST_RUNTIME_KEYS
+        .iter()
+        .find(|row| row.key == "support_interface_fill_holder")
+        .expect("HOST_RUNTIME_KEYS must declare support_interface_fill_holder");
+    assert_eq!(interface_holder.field_type, "string");
+    assert_eq!(interface_holder.scope, "print");
+    assert_eq!(interface_holder.default, Some("traditional-support"));
+    assert!(interface_holder.meta.omit_from_config_block);
+    assert_eq!(
+        interface_holder.meta.display,
+        Some("Support Interface Fill Holder")
+    );
+    assert_eq!(interface_holder.meta.group, Some("Support"));
+    assert!(!interface_holder.selector);
+    assert!(interface_holder.denied_scopes.is_empty());
+
+    let base_holder = HOST_RUNTIME_KEYS
+        .iter()
+        .find(|row| row.key == "support_base_fill_holder")
+        .expect("HOST_RUNTIME_KEYS must declare support_base_fill_holder");
+    assert_eq!(interface_holder.scope, base_holder.scope);
+    assert_eq!(interface_holder.selector, base_holder.selector);
+    assert_eq!(interface_holder.denied_scopes, base_holder.denied_scopes);
+    assert_eq!(
+        interface_holder.meta.omit_from_config_block,
+        base_holder.meta.omit_from_config_block
     );
 }
 

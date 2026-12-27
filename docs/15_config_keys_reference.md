@@ -392,6 +392,18 @@ is the authoritative catalog of their defaults and ranges.
 | `support_interface_spacing` | float | `0.4` | [0.0, 2.0] | — | `traditional-support-body-honeycomb` |
 | `support_line_width` | float_or_percent | `0.0` | [0.0, 1000.0] | base `nozzle_diameter` | `traditional-support-body-honeycomb` |
 | `support_style` | enum | `"default"` | — (values: default|grid|snug|organic|tree_slim|tree_strong|tree_hybrid) | — | `traditional-support-body-honeycomb` |
+| `enable_support` | bool | `false` | — | — | `traditional-support-interface-grid` |
+| `layer_height` | float | `0.2` | [0.01, 2.0] | — | `traditional-support-interface-grid` |
+| `line_width` | float | `0.4` | [0.0, 2.0] | — | `traditional-support-interface-grid` |
+| `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `traditional-support-interface-grid` |
+| `support_angle` | float | `60.0` | [0.0, 90.0] | — | `traditional-support-interface-grid` |
+| `support_base_pattern_spacing` | float | `2.5` | [0.0, 100.0] | — | `traditional-support-interface-grid` |
+| `support_bottom_interface_spacing` | float | `0.5` | >= -1.0 | — | `traditional-support-interface-grid` |
+| `support_interface_flow` | percent | `"100%"` | >= 0.0 | — | `traditional-support-interface-grid` |
+| `support_interface_loop_pattern` | bool | `false` | — | — | `traditional-support-interface-grid` |
+| `support_interface_spacing` | float | `0.4` | [0.0, 2.0] | — | `traditional-support-interface-grid` |
+| `support_line_width` | float_or_percent | `0.0` | [0.0, 1000.0] | base `nozzle_diameter` | `traditional-support-interface-grid` |
+| `support_style` | enum | `"default"` | — (values: default|grid|snug|organic|tree_slim|tree_strong|tree_hybrid) | — | `traditional-support-interface-grid` |
 | `belt_printer` | bool | `—` | — | — | `traditional-support-planner` |
 | `belt_slice_rotation` | string | `—` | — (values: none|x|y|z) | — | `traditional-support-planner` |
 | `belt_slice_rotation_angle` | float | `—` | — | — | `traditional-support-planner` |
@@ -619,6 +631,7 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `support_bottom_z_distance` | float | `0.2` | >= 0 | — | `resolved_config.rs::ResolvedConfig` |
 | `support_critical_regions_only` | bool | `false` | — | — | `resolved_config.rs::ResolvedConfig` |
 | `support_expansion` | float | `0.0` | >= 0 | — | `resolved_config.rs::ResolvedConfig` |
+| `support_interface_fill_holder` | string | `"traditional-support"` | — (holder of claim:support-interface-fill (packet 16)) | — | `resolved_config.rs::ResolvedConfig` |
 | `support_line_width` | float | `0.0` | >= 0 (float_or_percent; 0 = auto line_width, then nozzle) | — | `resolved_config.rs::ResolvedConfig` |
 | `support_object_first_layer_gap` | float | `0.2` | >= 0 | — | `resolved_config.rs::ResolvedConfig` |
 | `support_remove_small_overhang` | bool | `true` | — | — | `resolved_config.rs::ResolvedConfig` |
@@ -732,9 +745,11 @@ If `docs/ORCA_CONFIG_REFERENCE.md` is missing or parses to zero key rows, `cargo
 | `support_angle` | `traditional-support` | `60.0` | `0.0` |
 | `support_angle` | `traditional-support-body` | `60.0` | `0.0` |
 | `support_angle` | `traditional-support-body-honeycomb` | `60.0` | `0.0` |
+| `support_angle` | `traditional-support-interface-grid` | `60.0` | `0.0` |
 | `support_interface_spacing` | `traditional-support` | `0.4` | `0.5` |
 | `support_interface_spacing` | `traditional-support-body` | `0.4` | `0.5` |
 | `support_interface_spacing` | `traditional-support-body-honeycomb` | `0.4` | `0.5` |
+| `support_interface_spacing` | `traditional-support-interface-grid` | `0.4` | `0.5` |
 | `support_interface_spacing` | `tree-support` | `0.4` | `0.5` |
 | `support_interface_spacing` | `tree-support-planner` | `0.4` | `0.5` |
 | `support_interface_top_layers` | `traditional-support-planner` | `2` | `3.0` |

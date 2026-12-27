@@ -54,9 +54,13 @@ fn make_square_region(size_mm: f32, z: f32) -> SliceRegionView {
 }
 
 fn paint_with_interface_plan() -> PaintRegionLayerView {
+    paint_with_interface_plan_on(0)
+}
+
+fn paint_with_interface_plan_on(layer_index: u32) -> PaintRegionLayerView {
     // exhaustive: interface-rendering fixture; SupportPlanEntry has no Default impl
     let entry = slicer_ir::SupportPlanEntry {
-        global_layer_index: 0,
+        global_layer_index: layer_index as i32,
         object_id: "obj1".into(),
         region_id: 1,
         family_id: "traditional".into(),
@@ -66,7 +70,7 @@ fn paint_with_interface_plan() -> PaintRegionLayerView {
         }],
         demand_ids: vec!["test-demand".into()],
         body_ids: vec!["test-body".into()],
-        anchor_layer_index: 0,
+        anchor_layer_index: layer_index,
         anchor_z: 3_000,
         skeleton: None,
         capabilities: vec![],
@@ -74,10 +78,56 @@ fn paint_with_interface_plan() -> PaintRegionLayerView {
         decline_reason: None,
         variant_chain: Vec::new(),
     };
-    PaintRegionLayerView::new(0).with_support_plan(Arc::new(SupportPlanIR {
+    PaintRegionLayerView::new(layer_index).with_support_plan(Arc::new(SupportPlanIR {
         entries: vec![entry],
         ..Default::default()
     }))
+}
+
+/// AC-3: canonical `SupportParameters::support_interface_angle`'s constant
+/// arm is `support_angle + 90°` on **every** interface layer. Pinned per layer
+/// index so an inverted fix (for example leaving even layers at
+/// `support_angle`, canonical's `smipGrid` arm) fails.
+#[test]
+fn interface_direction_is_support_angle_plus_90_on_every_layer() {
+    for base_angle in [0.0_f64, 30.0_f64] {
+        let config = make_config(true, 2.5, base_angle, 50.0, 0.4);
+        let module = TraditionalSupport::from_config(&config).unwrap();
+        let expected = ((base_angle + 90.0) % 180.0 + 180.0) % 180.0;
+        for layer_index in 0..4u32 {
+            let paint = paint_with_interface_plan_on(layer_index);
+            let mut output = SupportOutputBuilder::new();
+            module
+                .run_support(
+                    layer_index,
+                    &[make_square_region(10.0, 0.3)],
+                    &paint,
+                    &mut output,
+                    &mut slicer_sdk::LayerCollectionBuilder::new(),
+                    &config,
+                )
+                .unwrap();
+            let paths = output.interface_paths();
+            assert!(
+                !paths.is_empty(),
+                "layer {layer_index}: interface paths expected"
+            );
+            for (path, _) in paths {
+                assert_eq!(path.points.len(), 2);
+                let dx = f64::from(path.points[1].x - path.points[0].x);
+                let dy = f64::from(path.points[1].y - path.points[0].y);
+                let angle = ((dy.atan2(dx).to_degrees() % 180.0) + 180.0) % 180.0;
+                let delta = (angle - expected)
+                    .abs()
+                    .min(180.0 - (angle - expected).abs());
+                assert!(
+                    delta < 0.5,
+                    "layer {layer_index} base_angle {base_angle}: interface must fill at \
+                     support_angle+90° ({expected}°), got {angle}°"
+                );
+            }
+        }
+    }
 }
 
 fn interface_paths(flow: f64) -> Vec<(slicer_ir::ExtrusionPath3D, bool)> {

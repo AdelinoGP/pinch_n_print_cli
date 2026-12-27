@@ -113,3 +113,13 @@ carrier regions) via `module_matches_active_region`. Body-path linking runs at
 `Layer::SupportPostProcess` under `claim:support-link` (`support-linker`),
 sharing the `slicer-path-connect` engine with `infill-linker` (ADR-0025). The
 shared first-layer bed flange remains tracked by ticket 242.
+
+Interface-scoped writers join the same list (packet orca-feature-gaps_16):
+`traditional-support` (default) and `traditional-support-interface-grid`
+declare `["support-family:traditional", "claim:support-interface-fill"]` (the
+grid holder carries no `support-generator`) and are selected per region by the
+ADR-0076 `support_interface_fill_holder` host runtime key.
+`claim:support-interface-fill` is exempt from global single-winner
+dedup/conflict and resolved per region (including free-air carrier regions) via
+`module_matches_active_region`; a module holding both fill claims must be named
+by both holder keys.

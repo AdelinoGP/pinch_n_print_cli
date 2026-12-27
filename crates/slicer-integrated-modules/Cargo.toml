@@ -35,6 +35,7 @@ top-surface-ironing = { path = "../../modules/core-modules/top-surface-ironing",
 traditional-support = { path = "../../modules/core-modules/traditional-support", optional = true }
 traditional-support-body = { path = "../../modules/core-modules/traditional-support-body", optional = true }
 traditional-support-body-honeycomb = { path = "../../modules/core-modules/traditional-support-body-honeycomb", optional = true }
+traditional-support-interface-grid = { path = "../../modules/core-modules/traditional-support-interface-grid", optional = true }
 tree-support = { path = "../../modules/core-modules/tree-support", optional = true }
 wipe-tower = { path = "../../modules/core-modules/wipe-tower", optional = true }
 path-optimization-default = { path = "../../modules/core-modules/path-optimization-default", optional = true }
@@ -68,6 +69,7 @@ top-surface-ironing = ["dep:top-surface-ironing"]
 traditional-support = ["dep:traditional-support"]
 traditional-support-body = ["dep:traditional-support-body"]
 traditional-support-body-honeycomb = ["dep:traditional-support-body-honeycomb"]
+traditional-support-interface-grid = ["dep:traditional-support-interface-grid"]
 tree-support = ["dep:tree-support"]
 wipe-tower = ["dep:wipe-tower"]
 path-optimization-default = ["dep:path-optimization-default"]

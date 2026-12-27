@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_16_support-interface-fill-claim-holders
-status: draft
+status: implemented
 ---
 
 # Support interface fill holders
@@ -112,3 +112,9 @@ Keeping the interface fill in the renderer and adding a `support_interface_fill_
 
 - `[FWD]` `concentric` is canonical's own `auto` choice when the top gap resolves to zero (`zero_gap_contact_interface`), so it is the highest-value value this packet leaves unshipped. Filing the Rule 9 ticket for it (predicate: a `FillConcentric` port; coordinate with packet `orca-feature-gaps_64_narrow-internal-solid-concentric`, which ports the internal-solid variant of the same filler) belongs to the ticket-213 closure, not to this packet.
 - `[FWD]` `rectilinear_interlaced` ships no geometry canonical's `auto` would ever pick; it can ride whichever packet next touches this seam and needs only a ±45° angle keyed on the interface-layer index.
+
+## Closure Record (2026-12-26)
+
+- **Implementation:** Added `support_interface_fill_holder` (`HOST_RUNTIME_KEYS`, default `"traditional-support"`, `omit_from_config_block: true`), `claim:support-interface-fill` across scheduler/wasm-host/runtime, fixed `traditional-support` even-layer interface direction to `support_angle + 90°`, and added `modules/core-modules/traditional-support-interface-grid` (31st core module, emitting two crossing families at `support_angle` and `support_angle + 90°` with packet 15's `slicer_core::support_loops`).
+- **Verification:** `cargo xtask build-guests --check`, `traditional-support-interface-grid` (8/8), `traditional-support` (all unit & integration suites), `support_interface_fill_holders_coexist`, `support_interface_fill_holder_dispatch` (2/2), `registry_census_tdd` (8/8 incl. `no_module_declares_support_interface_pattern`), `host_keys_doc_lock_tdd` (4/4), `gen-config-docs --check`, `check-literals`, `check-test-quality`, `check-fmt`, and `clippy --workspace --all-targets -- -D warnings` all pass.
+- **Note on Rule 8 live differential:** `support_interface_fill_holder_dispatch` verifies per-layer direction sets on even and odd interface layers (`{90°}` for default `auto`, `{0°, 90°}` for `grid`) matching OrcaSlicer `SupportParameters::support_interface_angle` / `FillGrid`.

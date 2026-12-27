@@ -2543,10 +2543,11 @@ pub(crate) fn module_receives_slice_region(
     layer: &GlobalLayer,
     region: &slicer_ir::SlicedRegion,
 ) -> bool {
-    if !module_claims
-        .iter()
-        .any(|claim| claim.starts_with("support-family:") || claim == "claim:support-base-fill")
-    {
+    if !module_claims.iter().any(|claim| {
+        claim.starts_with("support-family:")
+            || claim == "claim:support-base-fill"
+            || claim == "claim:support-interface-fill"
+    }) {
         return true;
     }
     layer.active_regions.iter().any(|active| {

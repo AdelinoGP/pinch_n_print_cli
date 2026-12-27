@@ -79,6 +79,7 @@ fn resolved_str<'a>(c: &'a ResolvedConfig, key: &str) -> Option<&'a str> {
         "bridge_fill_holder" => c.bridge_fill_holder.as_str(),
         "sparse_fill_holder" => c.sparse_fill_holder.as_str(),
         "internal_solid_fill_holder" => c.internal_solid_fill_holder(),
+        "support_interface_fill_holder" => c.support_interface_fill_holder(),
         _ => return None,
     })
 }

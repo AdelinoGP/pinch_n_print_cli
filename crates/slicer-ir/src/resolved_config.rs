@@ -473,6 +473,19 @@ impl ResolvedConfig {
         }
     }
 
+    /// Effective `support_interface_fill_holder` module ID, read from the
+    /// [`ResolvedConfig::extensions`] carrier (ADR-0076, packet
+    /// orca-feature-gaps_16). An absent key reads as the registry default
+    /// `"traditional-support"`. Carried in `extensions` rather than as a fixed
+    /// typed field to preserve the frozen `RegionMapIR` 3.0.0 Postcard layout.
+    #[must_use]
+    pub fn support_interface_fill_holder(&self) -> &str {
+        match self.extensions.get("support_interface_fill_holder") {
+            Some(ConfigValue::String(value)) if !value.is_empty() => value.as_str(),
+            _ => "traditional-support",
+        }
+    }
+
     /// Effective `filament_max_volumetric_speed` in mm³/s for the selected
     /// tool, read from the [`ResolvedConfig::extensions`] carrier.
     ///
@@ -2757,6 +2770,26 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: MODEL_ROTATION_DENIED_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    // ADR-0076 (packet orca-feature-gaps_16): holder-only support
+    // interface-fill selection. Mirrors `support_base_fill_holder` field for
+    // field; carried in `extensions` (frozen Postcard layout) with the
+    // accessor defaulting to `traditional-support`. `omit_from_config_block`
+    // keeps the host routing module ID out of the emitted config block.
+    HostRuntimeKey {
+        key: "support_interface_fill_holder",
+        field_type: "string",
+        scope: SCOPE_PRINT,
+        default: Some("traditional-support"),
+        meta: HostKeyMeta {
+            omit_from_config_block: true,
+            display: Some("Support Interface Fill Holder"),
+            group: Some("Support"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
         vector_scope: VectorScope::None,
     },
 ];

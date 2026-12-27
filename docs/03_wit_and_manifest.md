@@ -1341,6 +1341,7 @@ requires = []                     # claim slots that MUST be held by another mod
 | `claim:ironing`           | Held by the module producing `Ironing` extrusions (`top-surface-ironing`). |
 | `claim:authored-coloring` | Capability claim a module discloses to request per-path tool authorship (`ExtrusionPath3D.tool_index`; ADR-0058). Disclosure alone grants nothing: the grant is two-sided, and also requires the fill-role claim the module holds for the region to be listed in that region's `fill_authored_coloring` config key. Ungranted — or out of range against `tool-count` — the authored value is silently stripped to `None` at the infill commit boundary and the host resolves the region tool as before. |
 | `claim:support-base-fill` | Held by traditional support body holders (`traditional-support-body`, `traditional-support-body-honeycomb`); selected per region by the ADR-0076 `support_base_fill_holder` host runtime key, exempt from global single-winner dedup/conflict (`SUPPORT_FILL_CLAIM_IDS`; packet orca-feature-gaps_61). |
+| `claim:support-interface-fill` | Held by traditional support interface holders (`traditional-support`, the default renderer-holder, and `traditional-support-interface-grid`); multiple holders, selection by `support_interface_fill_holder` per region, exempt from global single-winner dedup/conflict (`SUPPORT_FILL_CLAIM_IDS`; packet orca-feature-gaps_16). |
 | `claim:support-link`      | Held by the support body linker (`support-linker`) at `Layer::SupportPostProcess` (ADR-0025 support post-process seam; packet orca-feature-gaps_61). |
 
 | Claim ID                 | Kind     | Dedup          | Owner                                                                    |
@@ -1382,16 +1383,29 @@ key), so an organic-style plan is identical at any value of the two keys.
 
 The traditional family pairs `traditional-support-planner` (planner role,
 `support-family:traditional`) with `traditional-support` (generator role,
-`support-family:traditional`, owning interface and raft roles) and a
+`support-family:traditional`, owning interface and raft roles), a
 `claim:support-base-fill` body holder (`traditional-support-body` by default, or
 `traditional-support-body-honeycomb`) selected per region through the ADR-0076
-`support_base_fill_holder` host runtime key.
+`support_base_fill_holder` host runtime key, and a
+`claim:support-interface-fill` interface holder selected per region through the
+ADR-0076 `support_interface_fill_holder` host runtime key.
+
+The renderer `traditional-support` is itself the default holder of
+`claim:support-interface-fill` (canonical's interface fill lives inside
+`generate_support_toolpaths`, the same function that owns the family's other
+geometry). `traditional-support-interface-grid` is the second holder, carrying
+`["support-family:traditional", "claim:support-interface-fill"]` and **no**
+`support-generator` claim. A holder that is not the renderer carries no
+`support-generator`; an unmatched holder name is a startup validation failure
+(`SchedulerError::UnmatchedClaimHolder`), never a degraded pair. Selection is
+per claim: a module holding both fill claims must be named by both holder keys.
 
 Contact loops (`support_interface_loop_pattern`, canonical
-`LoopInterfaceProcessor::generate` in `Support/SupportCommon.cpp`) are renderer
-geometry owned by the `traditional-support` generator, not an interface holder,
-and they apply to the top contact only (`n_contact_loops = 1`, the top-interface
-role); neither tree engine runs them.
+`LoopInterfaceProcessor::generate` in `Support/SupportCommon.cpp`) are
+interface-holder geometry: both `traditional-support` and
+`traditional-support-interface-grid` honour the key on the top contact only
+(`n_contact_loops = 1`, the top-interface role), matching canonical's
+pattern-independent loop pass; neither tree engine runs them.
 
 The five fill-role claims (`claim:top-fill`, `claim:bottom-fill`, `claim:bridge-fill`, `claim:sparse-fill`, `claim:internal-solid-fill`) were added in packet 37 and the internal-solid packet. A single module may hold multiple fill-role claims (e.g. `rectilinear-infill` holds all five by default). Claim-conflict validation runs in DAG validation pass 2; per-region overrides may transfer a fill-role claim to a different module.
 
