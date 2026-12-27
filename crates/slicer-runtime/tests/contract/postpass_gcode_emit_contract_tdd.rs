@@ -233,3 +233,57 @@ fn full_postpass_pipeline_preserves_orca_emission_contract() {
         "output should contain role-boundary labels per the emit contract"
     );
 }
+
+#[test]
+fn postpass_preview_capture_preserves_structured_toolpaths() {
+    use slicer_runtime::execution_plan::ExecutionPlan;
+    use slicer_runtime::postpass::{
+        execute_postpass, take_final_gcode_estimate, take_final_gcode_ir, take_final_preview_layers,
+    };
+    use slicer_runtime::{DefaultGCodeEmitter, DefaultGCodeSerializer};
+    use std::sync::Arc;
+
+    let blackboard = Blackboard::new(Arc::new(empty_mesh_ir()), 0);
+    let emitter = DefaultGCodeEmitter::new("preview-test".to_string()).with_preview_capture(true);
+    let serializer = DefaultGCodeSerializer::new();
+    let entity = print_entity_fixture(
+        vec![
+            point3_with_width(1.0, 2.0, 0.2),
+            point3_with_width(3.0, 4.0, 0.2),
+        ],
+        ExtrusionRole::Custom("draft_wall".to_string()),
+    );
+    let layers = vec![layer_with_entity(4, 0.2, entity)];
+    let mut runner = NoOpRunner;
+
+    execute_postpass(
+        &ExecutionPlan::default(),
+        &layers,
+        &blackboard,
+        &emitter,
+        &serializer,
+        &mut runner,
+        &Default::default(),
+    )
+    .expect("postpass succeeds");
+
+    let captured = take_final_preview_layers().expect("preview capture was requested");
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0].global_layer_index, 4);
+    let path = &captured[0].ordered_entities[0].path;
+    assert_eq!(path.role, ExtrusionRole::Custom("draft_wall".to_string()));
+    let coordinates: Vec<f32> = path
+        .points
+        .iter()
+        .flat_map(|point| [point.x, point.y, point.z])
+        .collect();
+    let widths: Vec<f32> = path.points.iter().map(|point| point.width).collect();
+    assert_eq!(coordinates, vec![1.0, 2.0, 0.2, 3.0, 4.0, 0.2]);
+    assert_eq!(widths, vec![0.4, 0.4]);
+
+    // Drain the other postpass thread-local outputs so this test leaves no
+    // capture state behind for subsequent users of the same worker thread.
+    let _ = take_final_gcode_ir();
+    let _ = take_final_gcode_estimate();
+    assert!(take_final_preview_layers().is_none());
+}

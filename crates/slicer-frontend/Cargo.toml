@@ -11,12 +11,16 @@ default = []
 # Filesystem and plugin-directory convenience wrappers for `pnp_cli`.
 # The core crate never touches `std::fs` or `std::process`.
 native = []
+# Optional Orca adapter implementation. The wire type is always available and
+# defaults to Neutral; pnp-wasm can build without any Orca-specific code.
+orca-compat = ["slicer-gcode/orca-compat"]
 
 [dependencies]
 base64 = "0.22"
 serde = { workspace = true, features = ["derive"] }
 serde_json = "1.0"
 slicer-config = { path = "../slicer-config" }
+slicer-gcode = { path = "../slicer-gcode", default-features = false }
 slicer-ir = { path = "../slicer-ir" }
 
 [lints]

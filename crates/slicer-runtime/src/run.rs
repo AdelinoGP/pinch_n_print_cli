@@ -38,7 +38,9 @@ use slicer_config::{
     ConfigIngestor, ConfigSchemaRegistry, ConfigScope, ExpansionContext, IngestionWarning,
     RegistryWarning, ScopedConfig,
 };
-use slicer_ir::{ConfigKey, ConfigValue, MeshIR, ModifierKind, ResolvedConfig, StageId};
+use slicer_ir::{
+    ConfigKey, ConfigValue, LayerCollectionIR, MeshIR, ModifierKind, ResolvedConfig, StageId,
+};
 use slicer_sdk::traits::LayerPlanningObject;
 
 /// Parse Orca-style 1-indexed support filament selections into the runtime's
@@ -283,7 +285,8 @@ use crate::validation::{
     validate_startup_dag_with_configured_holders, DagValidationPass, SchedulerError, StageDag,
 };
 use slicer_gcode::{
-    estimate_print, DefaultGCodeEmitter, DefaultGCodeSerializer, EstimatorLimits, GcodeFlavor,
+    estimate_print, CompatProfile, DefaultGCodeEmitter, DefaultGCodeSerializer, EstimatorLimits,
+    GcodeFlavor,
 };
 use slicer_ir::resolved_config::resolve_support_line_width_mm;
 use slicer_ir::sequential_print::PrintSequence;
@@ -1221,6 +1224,29 @@ fn emit_host_support_diagnostics(
     }
 }
 
+/// Export behavior selected by the transport adapter.
+///
+/// This is separate from [`SliceRunOptions`] so adding a frontend export
+/// contract does not churn every existing runtime fixture. The default keeps
+/// the legacy `pnp_cli slice` behavior: Orca compatibility and no Preview IR
+/// capture allocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SliceExportOptions {
+    /// Frontend compatibility profile used by emitter and serializer.
+    pub compat_profile: CompatProfile,
+    /// Capture finalized structured layers for the caller's Preview IR builder.
+    pub capture_preview: bool,
+}
+
+impl Default for SliceExportOptions {
+    fn default() -> Self {
+        Self {
+            compat_profile: CompatProfile::Orca,
+            capture_preview: false,
+        }
+    }
+}
+
 /// Validated runtime options derived from CLI arguments.
 ///
 /// Hosted in `run` rather than a CLI module because the runtime library — not
@@ -1336,6 +1362,9 @@ pub struct SliceOutcome {
     /// warn-to-drop flip (packet config-scope-resolution_06, Step 6b) consumes
     /// this list instead of dropping silently (docs/22 §4, AC-5).
     pub ingestion_warnings: Vec<IngestionWarning>,
+    /// Finalized structured layers when `capture_preview` was requested.
+    /// Transport adapters convert these into their versioned Preview IR document.
+    pub preview_layers: Option<Vec<LayerCollectionIR>>,
     /// The `RegionMapIR` the prepass committed, when one was committed.
     ///
     /// The authoritative per-region resolved config for the slice that ran,
@@ -2031,8 +2060,38 @@ pub fn run_slice_with_runtime_extensions(
     opts: SliceRunOptions,
     extensions: crate::preparation_lifecycle::SliceRuntimeExtensions,
 ) -> Result<SliceOutcome, SliceRunError> {
-    match run_slice_shared(opts, None, extensions, SliceCompletion::FullSlice)
-        .map_err(into_slice_run_error)?
+    match run_slice_shared(
+        opts,
+        None,
+        extensions,
+        SliceCompletion::FullSlice,
+        SliceExportOptions::default(),
+    )
+    .map_err(into_slice_run_error)?
+    {
+        SliceRunResult::FullSlice(outcome) => Ok(*outcome),
+        SliceRunResult::PreparationOnly(_) | SliceRunResult::PreparationVisual(_) => {
+            unreachable!("full slice requested")
+        }
+    }
+}
+
+/// Run one slice with explicit frontend export behavior.
+///
+/// RPC callers select `CompatProfile::Neutral` and `capture_preview: true`;
+/// the legacy CLI can select either profile while leaving preview capture off.
+pub fn run_slice_with_export_options(
+    opts: SliceRunOptions,
+    export: SliceExportOptions,
+) -> Result<SliceOutcome, SliceRunError> {
+    match run_slice_shared(
+        opts,
+        None,
+        default_runtime_extensions(),
+        SliceCompletion::FullSlice,
+        export,
+    )
+    .map_err(into_slice_run_error)?
     {
         SliceRunResult::FullSlice(outcome) => Ok(*outcome),
         SliceRunResult::PreparationOnly(_) | SliceRunResult::PreparationVisual(_) => {
@@ -2047,8 +2106,14 @@ pub fn run_slice_preparation_capture(
     opts: SliceRunOptions,
     extensions: crate::preparation_lifecycle::SliceRuntimeExtensions,
 ) -> Result<crate::preparation_lifecycle::PreparationCapture, SliceRunError> {
-    match run_slice_shared(opts, None, extensions, SliceCompletion::PreparationOnly)
-        .map_err(into_slice_run_error)?
+    match run_slice_shared(
+        opts,
+        None,
+        extensions,
+        SliceCompletion::PreparationOnly,
+        SliceExportOptions::default(),
+    )
+    .map_err(into_slice_run_error)?
     {
         SliceRunResult::PreparationOnly(capture) => Ok(capture),
         SliceRunResult::FullSlice(_) | SliceRunResult::PreparationVisual(_) => {
@@ -2087,6 +2152,7 @@ pub fn run_slice_preparation_visual_capture(
         None,
         extensions,
         SliceCompletion::PreparationVisual { layers, stage_taps },
+        SliceExportOptions::default(),
     )? {
         SliceRunResult::PreparationVisual(capture) => Ok(capture),
         SliceRunResult::FullSlice(_) | SliceRunResult::PreparationOnly(_) => {
@@ -2180,6 +2246,7 @@ pub fn run_slice_with_collector(
         collector,
         default_runtime_extensions(),
         SliceCompletion::FullSlice,
+        SliceExportOptions::default(),
     )
     .map_err(into_slice_run_error)?
     {
@@ -2195,6 +2262,7 @@ fn run_slice_shared(
     collector: Option<Arc<Mutex<SliceEventCollector>>>,
     extensions: crate::preparation_lifecycle::SliceRuntimeExtensions,
     completion: SliceCompletion,
+    export: SliceExportOptions,
 ) -> Result<SliceRunResult, PreparationVisualCaptureError> {
     let t0 = Instant::now();
     let channel = build_progress_channel(opts.progress_events, collector);
@@ -3002,11 +3070,14 @@ fn run_slice_shared(
                 .with_tool_configs(per_tool_configs_map.clone())
                 .with_filament_costs(filament_costs)
                 .with_flavor(flavor)
+                .with_compat_profile(export.compat_profile)
+                .with_preview_capture(export.capture_preview)
                 .with_imex_plan(imex_plan.clone()),
             ),
             serializer: Box::new(
                 DefaultGCodeSerializer::with_extrusion_mode(relative)
                     .with_flavor(flavor)
+                    .with_compat_profile(export.compat_profile)
                     .with_support_line_width(support_line_width_mm)
                     .with_manual_filament_change(default_resolved_config.manual_filament_change)
                     .with_imex_mode_gcode(
@@ -3204,6 +3275,7 @@ fn run_slice_shared(
     // (`stash_final_gcode_ir` runs on both postpass exits, so a real slice
     // never hits the 0 case).
     let final_ir = crate::postpass::take_final_gcode_ir();
+    let preview_layers = crate::postpass::take_final_preview_layers();
     let layer_count = final_ir.as_ref().map_or(0, |ir| ir.metadata.layer_count);
     let stats = final_ir.map(|ir| {
         let estimate = match cached_estimate {
@@ -3298,6 +3370,7 @@ fn run_slice_shared(
         wallclock_ms,
         profile: profile_summary,
         ingestion_warnings,
+        preview_layers,
         region_map: pipeline_output.region_map,
     })))
 }

@@ -152,11 +152,18 @@ thread_local! {
     /// proved kinematic invariance (`postpass_preserves_kinematics`), eliminating
     /// the redundant second `estimate_print` pass in `run.rs`.
     static FINAL_GCODE_ESTIMATE: RefCell<Option<CachedEmitEstimate>> = const { RefCell::new(None) };
+    /// Finalized structured layers captured for the optional Preview IR export.
+    static FINAL_PREVIEW_LAYERS: RefCell<Option<Vec<LayerCollectionIR>>> = const { RefCell::new(None) };
 }
 
-fn stash_final_gcode_ir(ir: GCodeIR, cached_estimate: Option<CachedEmitEstimate>) {
+fn stash_final_gcode_ir(
+    ir: GCodeIR,
+    cached_estimate: Option<CachedEmitEstimate>,
+    preview_layers: Option<Vec<LayerCollectionIR>>,
+) {
     FINAL_GCODE_IR.with(|cell| *cell.borrow_mut() = Some(ir));
     FINAL_GCODE_ESTIMATE.with(|cell| *cell.borrow_mut() = cached_estimate);
+    FINAL_PREVIEW_LAYERS.with(|cell| *cell.borrow_mut() = preview_layers);
 }
 
 /// Take (and clear) the final `GCodeIR` stashed by the most recent successful
@@ -172,6 +179,11 @@ pub fn take_final_gcode_ir() -> Option<GCodeIR> {
 /// `GCodePostProcess` preserved kinematics).
 pub fn take_final_gcode_estimate() -> Option<CachedEmitEstimate> {
     FINAL_GCODE_ESTIMATE.with(|cell| cell.borrow_mut().take())
+}
+
+/// Take the structured layers captured for Preview IR, if capture was enabled.
+pub fn take_final_preview_layers() -> Option<Vec<LayerCollectionIR>> {
+    FINAL_PREVIEW_LAYERS.with(|cell| cell.borrow_mut().take())
 }
 
 /// Translate a `slicer_gcode::GCodeEmitError` into the matching
@@ -455,16 +467,22 @@ pub fn execute_postpass_with_owned_capture(
     let emit_module = "host:gcode_emit".to_string();
     instrumentation.on_stage_start(&emit_stage, None);
     instrumentation.on_module_start(&emit_stage, None, &emit_module);
-    let emit_result = if capture.is_some() {
+    let preview_layers = emitter
+        .preview_capture_enabled()
+        .then(|| reconciled_layers.clone());
+    let emit_result = if capture.is_some() || preview_layers.is_some() {
         emitter
             .emit_gcode_for(&reconciled_layers, &blackboard.mesh().objects)
-            .map(|ir| (ir, Some(reconciled_layers)))
+            .map(|ir| {
+                let captured_layers = capture.is_some().then_some(reconciled_layers);
+                (ir, captured_layers, preview_layers)
+            })
     } else {
         emitter
             .emit_gcode_owned_for(reconciled_layers, &blackboard.mesh().objects)
-            .map(|ir| (ir, None))
+            .map(|ir| (ir, None, None))
     };
-    let (mut gcode_ir, captured_layers) = emit_result
+    let (mut gcode_ir, captured_layers, preview_layers) = emit_result
         .map_err(gcode_emit_error_to_postpass)
         .inspect_err(|_| {
             instrumentation.on_stage_end(&emit_stage, None);
@@ -625,7 +643,7 @@ pub fn execute_postpass_with_owned_capture(
             })?;
         instrumentation.on_module_end(&ser_stage, None, &ser_module, 0, 0);
         instrumentation.on_stage_end(&ser_stage, None);
-        stash_final_gcode_ir(gcode_ir, cached_estimate);
+        stash_final_gcode_ir(gcode_ir, cached_estimate, preview_layers);
         return Ok((text, audits));
     }
 
@@ -737,7 +755,7 @@ pub fn execute_postpass_with_owned_capture(
         instrumentation.on_stage_end(&stage.stage_id, None);
     }
 
-    stash_final_gcode_ir(gcode_ir, cached_estimate);
+    stash_final_gcode_ir(gcode_ir, cached_estimate, preview_layers);
     Ok((text, audits))
 }
 

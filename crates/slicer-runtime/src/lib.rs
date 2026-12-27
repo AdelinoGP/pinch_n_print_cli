@@ -197,8 +197,9 @@ pub use profiling_report::{
 pub use progress_instrumentation::ProgressPipelineInstrumentation;
 pub use run::{
     prepare_prepass_context, run_slice, run_slice_preparation_capture,
-    run_slice_preparation_visual_capture, run_slice_with_runtime_extensions, PrepassContext,
-    SliceOutcome, SliceRunError, SliceRunErrorKind, SliceRunOptions,
+    run_slice_preparation_visual_capture, run_slice_with_export_options,
+    run_slice_with_runtime_extensions, PrepassContext, SliceExportOptions, SliceOutcome,
+    SliceRunError, SliceRunErrorKind, SliceRunOptions,
 };
 pub use slice_postprocess_prepass::{
     commit_shell_classification_builtin, ShellClassificationError,

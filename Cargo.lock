@@ -3104,6 +3104,7 @@ dependencies = [
  "serde_json",
  "slicer-config",
  "slicer-frontend",
+ "slicer-gcode",
  "slicer-helpers",
  "slicer-integrated-modules",
  "slicer-ir",
@@ -4109,6 +4110,7 @@ dependencies = [
  "serde",
  "serde_json",
  "slicer-config",
+ "slicer-gcode",
  "slicer-ir",
 ]
 
@@ -4120,6 +4122,8 @@ dependencies = [
  "log",
  "proptest",
  "rayon",
+ "serde",
+ "serde_json",
  "slicer-helpers",
  "slicer-ir",
  "slicer-sdk",

@@ -69,6 +69,7 @@ integrated-raft-default = ["slicer-integrated-modules/raft-default"]
 ctrlc = "3"
 slicer-runtime = { path = "../slicer-runtime", default-features = false }
 slicer-frontend = { path = "../slicer-frontend", features = ["native"] }
+slicer-gcode = { path = "../slicer-gcode" }
 slicer-integrated-modules = { path = "../slicer-integrated-modules" }
 slicer-scheduler = { path = "../slicer-scheduler" }
 slicer-schema = { path = "../slicer-schema" }

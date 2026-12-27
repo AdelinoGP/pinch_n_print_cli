@@ -154,6 +154,19 @@ struct CliFrontendBackend {
     report: LoadModulesReport,
 }
 
+/// Pure Orca 3MF key/enum normalization supplied to the shared importer.
+struct OrcaImportNormalization;
+
+impl slicer_model_io::ImportNormalization for OrcaImportNormalization {
+    fn normalize_key(&self, key: &str) -> String {
+        slicer_gcode::compat::orca::normalize_import_key(key)
+    }
+
+    fn normalize_value(&self, key: &str, value: &str) -> String {
+        slicer_gcode::compat::orca::normalize_import_value(key, value)
+    }
+}
+
 impl CliFrontendBackend {
     fn diagnostics_from_report(&self, request: &DiagnosticsRequest) -> DiagnosticsResponse {
         let stages: BTreeSet<&str> = self.report.modules.iter().map(|m| m.stage()).collect();
@@ -232,26 +245,67 @@ impl FrontendBackend for CliFrontendBackend {
         let config_path =
             write_config_path(&temp, &request.config, request.config_path.as_deref())?;
 
-        let mut mesh = slicer_model_io::load_model(&model_path).map_err(|error| {
+        let format = slicer_model_io::detect_format(&model_path).ok();
+        let loaded_3mf_from_bytes = format == Some(slicer_model_io::ModelFormat::ThreeMf)
+            && !request.model.bytes.is_empty();
+        let project_3mf = if loaded_3mf_from_bytes {
+            slicer_model_io::is_project_3mf_from_bytes(&request.model.bytes)
+        } else {
+            format == Some(slicer_model_io::ModelFormat::ThreeMf)
+                && slicer_model_io::is_project_3mf(&model_path)
+        };
+        let orca_3mf = project_3mf
+            && if loaded_3mf_from_bytes {
+                slicer_model_io::is_orca_3mf_from_bytes(&request.model.bytes)
+            } else {
+                slicer_model_io::is_orca_3mf(&model_path)
+            };
+        let model_label = request
+            .model
+            .label
+            .clone()
+            .or_else(|| request.model_path.clone())
+            .unwrap_or_else(|| {
+                if format == Some(slicer_model_io::ModelFormat::ThreeMf) {
+                    "rpc-model.3mf".to_owned()
+                } else {
+                    "rpc-model".to_owned()
+                }
+            });
+        let mut mesh = if loaded_3mf_from_bytes {
+            let orca = OrcaImportNormalization;
+            let noop = slicer_model_io::NoopImportNormalization;
+            let normalizer: &dyn slicer_model_io::ImportNormalization =
+                if orca_3mf { &orca } else { &noop };
+            slicer_model_io::load_3mf_from_bytes_with_normalizer(
+                &request.model.bytes,
+                &model_label,
+                &slicer_model_io::ModelLoadOptions::default(),
+                normalizer,
+            )
+        } else {
+            slicer_model_io::load_model(&model_path)
+        }
+        .map_err(|error| {
             FrontendError::new(
                 "model_load",
                 format!("failed to load model {}: {error}", model_path.display()),
             )
         })?;
         // Mirror the legacy `pnp_cli slice` placement conventions.
-        match slicer_model_io::detect_format(&model_path) {
-            Ok(slicer_model_io::ModelFormat::ThreeMf) => {
-                if !slicer_model_io::is_project_3mf(&model_path) {
+        match format {
+            Some(slicer_model_io::ModelFormat::ThreeMf) => {
+                if !project_3mf {
                     let _ = slicer_model_io::ensure_objects_on_bed(&mut mesh);
                 }
             }
-            Ok(_) => {
+            Some(_) => {
                 let bed_shape = slicer_ir::ResolvedConfig::default().printable_area;
                 if let Some(center) = slicer_model_io::bed_center_mm(&bed_shape) {
                     let _ = slicer_model_io::place_bare_mesh_on_bed(&mut mesh, center);
                 }
             }
-            Err(_) => {}
+            None => {}
         }
 
         events(FrontendEvent::new(FrontendEventPayload::Progress {
@@ -265,12 +319,7 @@ impl FrontendBackend for CliFrontendBackend {
         let module_dirs = self.effective_module_dirs(&request.module_dirs);
         let opts = slicer_runtime::SliceRunOptions {
             mesh: Arc::new(mesh),
-            model_label: request
-                .model
-                .label
-                .clone()
-                .or_else(|| request.model_path.clone())
-                .unwrap_or_else(|| "rpc-model".to_owned()),
+            model_label,
             config_path,
             output_path: None,
             module_dirs,
@@ -289,7 +338,14 @@ impl FrontendBackend for CliFrontendBackend {
             config_overrides: HashMap::new(),
             layer_ranges: Vec::new(),
         };
-        let outcome = slicer_runtime::run_slice(opts).map_err(|error| {
+        let outcome = slicer_runtime::run_slice_with_export_options(
+            opts,
+            slicer_runtime::SliceExportOptions {
+                compat_profile: request.compat_profile,
+                capture_preview: true,
+            },
+        )
+        .map_err(|error| {
             if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                 FrontendError::cancelled()
             } else {
@@ -307,6 +363,10 @@ impl FrontendBackend for CliFrontendBackend {
             layer_count: outcome.layer_count,
             wallclock_ms: outcome.wallclock_ms,
             warnings,
+            preview_ir: outcome
+                .preview_layers
+                .map(|layers| slicer_frontend::PreviewIrDoc::from_layers(&layers))
+                .unwrap_or_default(),
         })
     }
 

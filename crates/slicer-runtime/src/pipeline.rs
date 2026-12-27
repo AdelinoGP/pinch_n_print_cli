@@ -897,6 +897,7 @@ fn run_postpass_with_thumbnail(
         &mut runners.serializer,
         Box::new(slicer_gcode::DefaultGCodeSerializer::new()),
     );
+    let compat_profile = inner_serializer.compat_profile();
     // Build the rendered thumbnail entries. When thumbnail bytes are present,
     // read the `thumbnails` config key (if any) to determine which
     // resolutions/formats to render. Absent the key, default to a single PNG
@@ -927,11 +928,10 @@ fn run_postpass_with_thumbnail(
     } else {
         None
     };
-    runners.serializer = Box::new(ThumbnailAwareSerializer::new(
-        inner_serializer,
-        thumbnails,
-        effective_config,
-    ));
+    runners.serializer = Box::new(
+        ThumbnailAwareSerializer::new(inner_serializer, thumbnails, effective_config)
+            .with_compat_profile(compat_profile),
+    );
 
     crate::postpass::execute_postpass_with_owned_capture(
         plan,

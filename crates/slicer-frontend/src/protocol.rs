@@ -352,6 +352,9 @@ pub struct SliceRequest {
     /// Emit progress events to the session sink.
     #[serde(default = "default_true")]
     pub progress: bool,
+    /// Frontend compatibility profile. RPC defaults to frontend-neutral output.
+    #[serde(default)]
+    pub compat_profile: crate::CompatProfile,
 }
 
 fn default_true() -> bool {
@@ -369,6 +372,9 @@ pub struct SliceResponse {
     pub wallclock_ms: u64,
     /// Non-fatal ingestion diagnostics.
     pub warnings: Vec<FrontendDiagnostic>,
+    /// Structured Preview/Overlay IR (`preview-ir` `1.0.0`).
+    #[serde(default)]
+    pub preview_ir: crate::PreviewIrDoc,
 }
 
 /// Request for `support-preview`.

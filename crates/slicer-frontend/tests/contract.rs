@@ -305,6 +305,7 @@ impl FrontendBackend for RecordingBackend {
             layer_count: 1,
             wallclock_ms: 12,
             warnings: Vec::new(),
+            ..Default::default()
         })
     }
 }
