@@ -6,7 +6,7 @@
 //!
 //! - operates on in-memory bytes (`&[u8]` model payloads),
 //! - speaks typed JSON request/response/event structs (`protocol`),
-//! - owns the canonical `config-schema` `1.5.0` document (`schema`),
+//! - owns the canonical `config-schema` `1.6.0` document (`schema`),
 //! - reports progress through an `FnMut(FrontendEvent)` callback sink,
 //! - supports cooperative cancellation through an `Arc<AtomicBool>`, and
 //! - never touches `std::fs` or `std::process` outside the optional `native`
@@ -34,8 +34,8 @@ pub use protocol::{
     FRONTEND_RPC_VERSION,
 };
 pub use schema::{
-    CatalogPage, CatalogRegionSplit, ConfigSchemaDoc, FieldMetadata, FieldSchemaEntry,
-    HostSchemaEntry, ModuleCatalogEntry, ModuleSchemaEntry, SchemaCapabilities, UiPlacement,
-    VisibleIf, CONFIG_SCHEMA_WIRE_VERSION,
+    CatalogPage, CatalogRegionSplit, ClaimCatalogEntry, ConfigSchemaDoc, FieldMetadata,
+    FieldSchemaEntry, HostSchemaEntry, ModuleCatalogEntry, ModuleSchemaEntry, SchemaCapabilities,
+    UiPlacement, VisibleIf, CONFIG_SCHEMA_WIRE_VERSION,
 };
 pub use session::{FrontendBackend, FrontendSession};

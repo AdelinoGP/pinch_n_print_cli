@@ -11,6 +11,9 @@
 
 #![allow(missing_docs)]
 
+use slicer_ir::resolved_config::CLAIM_HOLDERS_CONFIG_KEY;
+use slicer_ir::{ConfigValue, ResolvedConfig};
+use slicer_scheduler::{resolve_held_claims, FillHolders};
 use slicer_wasm_host::host::{ExtrusionPath3d, ExtrusionRole, Point3WithWidth};
 use slicer_wasm_host::marshal::accumulators::InfillOutputCollected;
 use slicer_wasm_host::marshal::OriginId;
@@ -612,4 +615,45 @@ fn ac12_internal_solid_holder_grant_follows_the_held_claim() {
         !authored_coloring_granted(&held, &["claim:top-fill".to_string()], &disclosed),
         "listing claim:top-fill must not grant a module that holds only claim:internal-solid-fill"
     );
+}
+
+#[test]
+fn generic_winning_holder_drives_authored_coloring_without_module_allowlist() {
+    let mut config = ResolvedConfig {
+        fill_authored_coloring: vec!["claim:sparse-fill".to_owned()],
+        ..Default::default()
+    };
+    config.extensions.insert(
+        CLAIM_HOLDERS_CONFIG_KEY.to_owned(),
+        ConfigValue::List(vec![ConfigValue::String(
+            "claim:sparse-fill=com.example.dragon-curve".to_owned(),
+        )]),
+    );
+    let declared = vec![
+        "claim:sparse-fill".to_owned(),
+        "claim:authored-coloring".to_owned(),
+    ];
+    // exhaustive: FillHolders has no Default and every legacy role is named.
+    let holders = FillHolders {
+        top: &config.top_fill_holder,
+        bottom: &config.bottom_fill_holder,
+        bridge: &config.bridge_fill_holder,
+        sparse: config
+            .claim_holder_override("claim:sparse-fill")
+            .unwrap_or(&config.sparse_fill_holder),
+        internal_solid: config.internal_solid_fill_holder(),
+    };
+
+    let winner = resolve_held_claims("com.example.dragon-curve", &declared, &holders);
+    assert!(authored_coloring_granted(
+        &winner,
+        &config.fill_authored_coloring,
+        &declared
+    ));
+    let loser = resolve_held_claims("com.example.other", &declared, &holders);
+    assert!(!authored_coloring_granted(
+        &loser,
+        &config.fill_authored_coloring,
+        &declared
+    ));
 }

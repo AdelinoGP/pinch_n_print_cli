@@ -5,7 +5,7 @@
 //! The pure-scheduling types (`CompiledModuleStatic`, `ExecutionPlan`, etc.)
 //! live in `slicer-scheduler`, which has no wasmtime dependency.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -21,18 +21,22 @@ use slicer_sdk::native::NativeStageEntry;
 
 use slicer_scheduler::dag::{build_intra_stage_dag, Producer};
 use slicer_scheduler::execution_plan::{
-    bind_module_config_view, build_execution_plan,
-    dedup_same_claim_modules_with_typed_wall_generator, validate_support_family_pairing,
-    ExecutionModuleBinding, ExecutionPlan, ExecutionPlanError, ExecutionPlanRequest,
-    SortedStageModules, SPIRAL_VASE_CONFIG_KEY, STAGE_ORDER, SUPPORT_FAMILY_CONFIG_KEY,
-    SUPPORT_GENERATOR_CONFIG_KEY, WALL_GENERATOR_CONFIG_KEY,
+    bind_module_config_view, build_execution_plan, dedup_same_claim_modules_with_lifecycle,
+    validate_support_family_pairing, ExecutionModuleBinding, ExecutionPlan, ExecutionPlanError,
+    ExecutionPlanRequest, SortedStageModules, SPIRAL_VASE_CONFIG_KEY, STAGE_ORDER,
+    SUPPORT_FAMILY_CONFIG_KEY, SUPPORT_GENERATOR_CONFIG_KEY, WALL_GENERATOR_CONFIG_KEY,
 };
 use slicer_scheduler::manifest::{
     load_modules_from_roots_with_integrated, LoadDiagnostic, LoadError, LoadedModule,
 };
 use slicer_scheduler::topology::topological_sort;
 use slicer_scheduler::validation::SchedulerError;
-use slicer_scheduler::{IntegratedModuleRegistration, ModuleProvenance};
+use slicer_scheduler::{
+    effective_disabled_modules, global_effective_claim_holders, legacy_conflict_warnings,
+    parse_claim_holders, parse_disabled_modules, region_overridden_claim_ids,
+    seed_default_claim_holders, validate_disabled_modules, IntegratedModuleRegistration,
+    ModuleLifecycleError, ModuleProvenance,
+};
 
 use crate::instance::{WasmComponent, WasmEngine};
 use crate::pool::{
@@ -147,6 +151,11 @@ pub struct ManifestFirstLiveLoadOutput {
     pub registry: ConfigSchemaRegistry,
     /// Opaque non-fatal diagnostics produced while reconciling declarations.
     pub registry_warnings: Vec<RegistryWarning>,
+    /// Complete discovered catalog before disabled filtering and claim dedup.
+    /// Runtime regional validation uses this to name disabled claim winners.
+    pub discovered_modules: Vec<LoadedModule>,
+    /// Explicit request/config disabled IDs (excluding default-disabled rows).
+    pub disabled_modules: BTreeSet<String>,
 }
 
 /// Structured failure for live module loading on the production path.
@@ -174,6 +183,8 @@ pub enum LiveModuleLoadError {
     LayerRangeIngestion(LayerRangeLoadError),
     /// Support planner and renderer family claims do not form pairs.
     SupportFamilyPairing(slicer_scheduler::SupportFamilyPairingError),
+    /// Generic module lifecycle validation failed closed.
+    ModuleLifecycle(Vec<ModuleLifecycleError>),
     /// A stage's intra-stage DAG could not be built.
     Dag(SchedulerError),
     /// A stage's module set could not be topologically sorted (cycle).
@@ -226,6 +237,14 @@ impl std::fmt::Display for LiveModuleLoadError {
             Self::ConfigIngestion(e) => write!(f, "config ingestion failed: {e}"),
             Self::LayerRangeIngestion(e) => write!(f, "layer range ingestion failed: {e}"),
             Self::SupportFamilyPairing(e) => write!(f, "{e}"),
+            Self::ModuleLifecycle(errors) => {
+                let messages = errors
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                write!(f, "module lifecycle validation failed: {messages}")
+            }
             Self::Dag(e) => write!(f, "intra-stage DAG construction failed: {e:?}"),
             Self::Cycle { stage_id, unsorted } => write!(
                 f,
@@ -490,7 +509,39 @@ pub fn load_live_modules_for_plan_manifest_first(
             .ingest_layer_ranges(layer_ranges)
             .map_err(|error| Box::new(LiveModuleLoadError::LayerRangeIngestion(error)))?;
     }
-    let ingestion = ingestor.finish();
+    let mut ingestion = ingestor.finish();
+
+    // Generic lifecycle resolution runs against the complete discovered
+    // catalog, before disabled filtering or legacy claim dedup can hide the
+    // evidence needed for a fail-closed diagnostic.
+    let disabled_modules = parse_disabled_modules(
+        config_source.get(slicer_ir::resolved_config::DISABLED_MODULES_CONFIG_KEY),
+    );
+    let active_claim_holders = global_effective_claim_holders(&ingestion.scoped)
+        .map_err(|error| Box::new(LiveModuleLoadError::ModuleLifecycle(vec![error])))?;
+    let region_overridden_claims = region_overridden_claim_ids(&ingestion.scoped)
+        .map_err(|error| Box::new(LiveModuleLoadError::ModuleLifecycle(vec![error])))?;
+    let lifecycle_errors =
+        validate_disabled_modules(&report.modules, &disabled_modules, &active_claim_holders);
+    if !lifecycle_errors.is_empty() {
+        return Err(Box::new(LiveModuleLoadError::ModuleLifecycle(
+            lifecycle_errors,
+        )));
+    }
+    for conflict in legacy_conflict_warnings(&ingestion.scoped, &report.modules) {
+        report.diagnostics.push(LoadDiagnostic {
+            level: slicer_scheduler::DiagnosticLevel::Warning,
+            path: PathBuf::new(),
+            field: Some(slicer_ir::resolved_config::CLAIM_HOLDERS_CONFIG_KEY.to_owned()),
+            message: conflict.to_string(),
+        });
+    }
+
+    let discovered_modules = report.modules.clone();
+    let effectively_disabled = effective_disabled_modules(&report.modules, &disabled_modules);
+    report
+        .modules
+        .retain(|module| !effectively_disabled.contains(module.id()));
 
     validate_support_family_pairing(&report.modules)
         .map_err(|e| Box::new(LiveModuleLoadError::SupportFamilyPairing(e)))?;
@@ -518,20 +569,31 @@ pub fn load_live_modules_for_plan_manifest_first(
             ConfigValue::String(s) => Some(s.as_str()),
             _ => None,
         });
+    let explicit_claim_holders = parse_claim_holders(global.and_then(|delta| {
+        delta
+            .values
+            .get(slicer_ir::resolved_config::CLAIM_HOLDERS_CONFIG_KEY)
+    }))
+    .map_err(|error| Box::new(LiveModuleLoadError::ModuleLifecycle(vec![error])))?;
 
-    // Claim-uniqueness enforcement, config-aware for `perimeter-generator`
-    // and `support-generator`. `spiral_vase` forces the classic perimeter
-    // generator (Arachne is incompatible with spiral-vase mode);
-    // `support_type` selects the `support-generator` claim holder
-    // (traditional by default).
-    let filtered_modules = dedup_same_claim_modules_with_typed_wall_generator(
+    // Explicit global holders win before legacy wall/support selectors;
+    // claims with scoped overrides retain all candidates for regional dispatch.
+    let filtered_modules = dedup_same_claim_modules_with_lifecycle(
         &mut report.modules,
         &mut report.diagnostics,
         wall_generator,
         spiral_vase,
         support_type.or(support_family),
+        &explicit_claim_holders,
+        &region_overridden_claims,
     );
     report.modules = filtered_modules;
+    seed_default_claim_holders(
+        &mut ingestion.scoped,
+        &report.modules,
+        &region_overridden_claims,
+    )
+    .map_err(|error| Box::new(LiveModuleLoadError::ModuleLifecycle(vec![error])))?;
 
     // Build per-stage topological orderings in canonical STAGE_ORDER.
     let module_producers: Vec<&dyn Producer> =
@@ -619,6 +681,8 @@ pub fn load_live_modules_for_plan_manifest_first(
         ingestion,
         registry: assembly.registry,
         registry_warnings: assembly.warnings,
+        discovered_modules,
+        disabled_modules,
     })
 }
 

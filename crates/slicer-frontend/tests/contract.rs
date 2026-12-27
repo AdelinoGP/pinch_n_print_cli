@@ -1,4 +1,4 @@
-//! Contract tests for the `slicer-frontend` canonical schema (`1.5.0`) and
+//! Contract tests for the `slicer-frontend` canonical schema (`1.6.0`) and
 //! RPC envelope (`1.0.0`).
 
 use std::collections::BTreeMap;
@@ -8,12 +8,12 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use slicer_config::{assemble_registry, ConfigSchemaRegistry, HostChannels, ModuleDeclaration};
 use slicer_frontend::{
-    CatalogPage, CatalogRegionSplit, ConfigResolutionTarget, ConfigSchemaDoc, FieldMetadata,
-    FieldSchemaEntry, FrontendBackend, FrontendError, FrontendEvent, FrontendEventPayload,
-    FrontendOperation, FrontendRequest, FrontendSession, HostSchemaEntry, ModelPayload,
-    ModuleCatalogEntry, ModuleSchemaEntry, ResolveConfigRequest, SchemaCapabilities, SliceRequest,
-    SliceResponse, UiPlacement, ValidateConfigRequest, VisibleIf, CONFIG_SCHEMA_WIRE_VERSION,
-    FRONTEND_RPC_VERSION,
+    CatalogPage, CatalogRegionSplit, ClaimCatalogEntry, ConfigResolutionTarget, ConfigSchemaDoc,
+    FieldMetadata, FieldSchemaEntry, FrontendBackend, FrontendError, FrontendEvent,
+    FrontendEventPayload, FrontendOperation, FrontendRequest, FrontendSession, HostSchemaEntry,
+    ModelPayload, ModuleCatalogEntry, ModuleSchemaEntry, ResolveConfigRequest, SchemaCapabilities,
+    SliceRequest, SliceResponse, UiPlacement, ValidateConfigRequest, VisibleIf,
+    CONFIG_SCHEMA_WIRE_VERSION, FRONTEND_RPC_VERSION,
 };
 use slicer_ir::config_schema::{ConfigFieldEntry, ConfigSchema};
 
@@ -123,12 +123,12 @@ fn demo_registry() -> ConfigSchemaRegistry {
 }
 
 #[test]
-fn schema_doc_serializes_1_5_0_with_full_catalog_and_field_metadata() {
+fn schema_doc_serializes_1_6_0_with_full_catalog_and_field_metadata() {
     let doc = demo_doc();
-    assert_eq!(CONFIG_SCHEMA_WIRE_VERSION, "1.5.0");
-    assert_eq!(doc.schema_version, "1.5.0");
+    assert_eq!(CONFIG_SCHEMA_WIRE_VERSION, "1.6.0");
+    assert_eq!(doc.schema_version, "1.6.0");
     let value = serde_json::to_value(&doc).expect("schema doc serializes");
-    assert_eq!(value["schema_version"], "1.5.0");
+    assert_eq!(value["schema_version"], "1.6.0");
     assert_eq!(value["capabilities"]["scad"], true);
 
     // Backward-compatible 1.x halves keep their documented keys.
@@ -323,7 +323,7 @@ fn rpc_envelope_1_0_0_handles_catalog_and_config_schema_ops() {
     assert_eq!(response.id.as_deref(), Some("req-1"));
     let result = response.result.expect("capabilities result");
     assert_eq!(result["rpc_version"], "1.0.0");
-    assert_eq!(result["config_schema_version"], "1.5.0");
+    assert_eq!(result["config_schema_version"], "1.6.0");
     assert_eq!(result["capabilities"]["scad"], true);
 
     let catalog = session
@@ -342,7 +342,7 @@ fn rpc_envelope_1_0_0_handles_catalog_and_config_schema_ops() {
             &cancel,
         )
         .expect_ok();
-    assert_eq!(schema_doc["schema_version"], "1.5.0");
+    assert_eq!(schema_doc["schema_version"], "1.6.0");
     assert_eq!(schema_doc["modules"][0]["id"], "com.test.demo");
 
     let bad_version = session.handle_json(
@@ -655,4 +655,60 @@ fn field_metadata_override_granularity_honors_denied_scopes_and_module_lists() {
         explicit.override_granularity("k", &[], &[], &[]),
         (false, false, true)
     );
+}
+
+#[test]
+fn ticket_05_lifecycle_fields_and_claim_catalog_round_trip() {
+    let mut doc = demo_doc();
+    doc.modules[0].toggleable = true;
+    doc.modules[0].enabled_by_default = true;
+    doc.modules[0].enabled = true;
+    // exhaustive: claim catalog contract names every wire field.
+    let claim = ClaimCatalogEntry {
+        claim_id: "claim:sparse-fill".to_owned(),
+        display_name: "Sparse fill".to_owned(),
+        candidates: vec!["com.test.demo".to_owned(), "com.test.other".to_owned()],
+        default_holder: "com.test.demo".to_owned(),
+        region_overridable: true,
+        selectable: true,
+    };
+    doc.claims = vec![claim];
+    doc.apply_disabled_modules(["com.test.demo"]);
+
+    let value = serde_json::to_value(&doc).expect("lifecycle catalog serializes");
+    assert_eq!(value["modules"][0]["enabled"], false);
+    assert_eq!(value["modules"][0]["toggleable"], true);
+    assert_eq!(value["modules"][0]["enabled_by_default"], true);
+    assert_eq!(value["claims"][0]["claim_id"], "claim:sparse-fill");
+    assert_eq!(value["claims"][0]["candidates"][1], "com.test.other");
+    assert_eq!(value["claims"][0]["default_holder"], "com.test.demo");
+    assert_eq!(value["claims"][0]["region_overridable"], true);
+    assert_eq!(value["claims"][0]["selectable"], true);
+
+    let request = SliceRequest {
+        disabled_modules: vec!["com.test.demo".to_owned()],
+        claim_holders: BTreeMap::from([(
+            "claim:sparse-fill".to_owned(),
+            "com.test.other".to_owned(),
+        )]),
+        ..Default::default()
+    };
+    let encoded = serde_json::to_string(&request).expect("slice request serializes");
+    let decoded: SliceRequest = serde_json::from_str(&encoded).expect("slice request parses");
+    assert_eq!(decoded, request);
+}
+
+#[test]
+fn slice_config_disabled_modules_update_the_visible_catalog() {
+    let mut session = FrontendSession::new(demo_doc()).with_backend(Box::new(RecordingBackend));
+    let response = session.handle_request(
+        FrontendRequest::new(FrontendOperation::Slice(SliceRequest {
+            config: json!({"pnp_disabled_modules": ["com.test.demo"]}),
+            ..Default::default()
+        })),
+        &mut |_| {},
+        &Arc::new(AtomicBool::new(false)),
+    );
+    assert!(response.ok, "slice should succeed: {response:?}");
+    assert!(!session.schema_doc().modules[0].enabled);
 }

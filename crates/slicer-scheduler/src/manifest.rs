@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 use slicer_frontend::{
-    CatalogPage, CatalogRegionSplit, ConfigSchemaDoc, FieldMetadata, FieldSchemaEntry,
-    HostSchemaEntry, ModuleCatalogEntry, ModuleSchemaEntry, SchemaCapabilities, UiPlacement,
-    VisibleIf,
+    CatalogPage, CatalogRegionSplit, ClaimCatalogEntry, ConfigSchemaDoc, FieldMetadata,
+    FieldSchemaEntry, HostSchemaEntry, ModuleCatalogEntry, ModuleSchemaEntry, SchemaCapabilities,
+    UiPlacement, VisibleIf,
 };
 use slicer_ir::resolved_config::HostConfigKey;
 use slicer_ir::{ConfigValue, ModuleId, SemVer, StageId, VectorScope};
@@ -56,7 +56,8 @@ pub use slicer_ir::slice_ir::RegionSplitValueType;
 /// object (`{"scad": bool}`), additive for wire-1.x consumers.
 /// 1.5.0 (PnpModularFrontendMap ticket 04) adds the full `modules[]` catalog,
 /// plus additive per-field metadata (`internal`, `required`, override
-/// granularity, `value_labels`, `ui_placement`, `visible_if`). Owned by
+/// granularity, `value_labels`, `ui_placement`, `visible_if`). 1.6.0 (ticket
+/// 05) adds module lifecycle state and the top-level `claims[]` table. Owned by
 /// `slicer-frontend`; re-exported here for existing consumers.
 pub const CONFIG_SCHEMA_WIRE_VERSION: &str = slicer_frontend::CONFIG_SCHEMA_WIRE_VERSION;
 
@@ -200,6 +201,10 @@ pub struct LoadedModule {
     pub(crate) author: Option<String>,
     /// Module license (`module.license`).
     pub(crate) license: Option<String>,
+    /// Whether frontends may toggle this module (`module.toggleable`).
+    pub(crate) toggleable: bool,
+    /// Whether this module starts enabled (`module.enabled-by-default`).
+    pub(crate) enabled_by_default: bool,
     /// Keys explicitly declared overridable per region
     /// (`[config.overridable-per-region] keys = [...]`).
     pub(crate) overridable_per_region: Vec<String>,
@@ -366,6 +371,16 @@ impl LoadedModule {
         self.license.as_deref()
     }
 
+    /// Whether a frontend may offer an enable/disable toggle for this module.
+    pub fn toggleable(&self) -> bool {
+        self.toggleable
+    }
+
+    /// Whether this module is enabled without a request-level override.
+    pub fn enabled_by_default(&self) -> bool {
+        self.enabled_by_default
+    }
+
     /// Keys explicitly declared overridable per region.
     pub fn overridable_per_region(&self) -> &[String] {
         &self.overridable_per_region
@@ -419,6 +434,8 @@ pub struct LoadedModuleBuilder {
     description: Option<String>,
     author: Option<String>,
     license: Option<String>,
+    toggleable: bool,
+    enabled_by_default: bool,
     overridable_per_region: Vec<String>,
     overridable_per_layer: Vec<String>,
     field_metadata: BTreeMap<String, FieldMetadata>,
@@ -460,6 +477,8 @@ impl LoadedModuleBuilder {
             description: None,
             author: None,
             license: None,
+            toggleable: false,
+            enabled_by_default: true,
             overridable_per_region: Vec::new(),
             overridable_per_layer: Vec::new(),
             field_metadata: BTreeMap::new(),
@@ -619,6 +638,18 @@ impl LoadedModuleBuilder {
         self
     }
 
+    /// Set whether frontends may toggle this module.
+    pub fn toggleable(mut self, toggleable: bool) -> Self {
+        self.toggleable = toggleable;
+        self
+    }
+
+    /// Set whether this module starts enabled.
+    pub fn enabled_by_default(mut self, enabled_by_default: bool) -> Self {
+        self.enabled_by_default = enabled_by_default;
+        self
+    }
+
     /// Set the keys explicitly declared overridable per region.
     pub fn overridable_per_region(mut self, keys: Vec<String>) -> Self {
         self.overridable_per_region = keys;
@@ -676,6 +707,8 @@ impl LoadedModuleBuilder {
             description: self.description,
             author: self.author,
             license: self.license,
+            toggleable: self.toggleable,
+            enabled_by_default: self.enabled_by_default,
             overridable_per_region: self.overridable_per_region,
             overridable_per_layer: self.overridable_per_layer,
             field_metadata: self.field_metadata,
@@ -1114,6 +1147,12 @@ pub(crate) fn ingest_manifest_text(
     let description = optional_module_string(&root, manifest_path, "description")?;
     let author = optional_module_string(&root, manifest_path, "author")?;
     let license = optional_module_string(&root, manifest_path, "license")?;
+    let toggleable =
+        optional_bool(&root, manifest_path, "module.toggleable")?.unwrap_or_else(|| {
+            provenance == ModuleProvenance::External || stage.contains("PostProcess")
+        });
+    let enabled_by_default =
+        optional_bool(&root, manifest_path, "module.enabled-by-default")?.unwrap_or(true);
     let region_splits = parse_region_splits(&root, manifest_path)?;
     validate_region_splits(&region_splits, manifest_path)?;
     let pages = parse_and_validate_pages(&root, manifest_path, provenance)?;
@@ -1212,6 +1251,8 @@ pub(crate) fn ingest_manifest_text(
         .description(description)
         .author(author)
         .license(license)
+        .toggleable(toggleable)
+        .enabled_by_default(enabled_by_default)
         .overridable_per_region(overridable_per_region)
         .overridable_per_layer(overridable_per_layer)
         .field_metadata(field_metadata)
@@ -2466,15 +2507,14 @@ fn required_bool(
         .ok_or_else(|| type_error(manifest_path, field, "bool"))
 }
 
-/// Read an optional top-level boolean key. Absent key → `Ok(None)`; present
-/// with a non-boolean value → a `Schema` error naming the field. Used for
-/// manifest metadata such as `paint_only` that defaults to `false`.
+/// Read an optional boolean key by dotted path. Absent key → `Ok(None)`;
+/// present with a non-boolean value → a `Schema` error naming the field.
 fn optional_bool(
     root: &Value,
     manifest_path: &Path,
     field: &'static str,
 ) -> Result<Option<bool>, LoadError> {
-    let Some(value) = root.get(field) else {
+    let Some(value) = get_value(root, field) else {
         return Ok(None);
     };
     value
@@ -2820,7 +2860,7 @@ pub fn build_config_schema_json(modules: &[LoadedModule]) -> serde_json::Value {
     build_config_schema_json_with_capabilities(modules, ConfigSchemaCapabilities::default())
 }
 
-/// Build the typed canonical `config-schema` `1.5.0` document from loaded
+/// Build the typed canonical `config-schema` `1.6.0` document from loaded
 /// modules and host-level build capabilities.
 ///
 /// `schema[]` keeps the historical wildcard-filtered per-module field shape
@@ -2829,6 +2869,19 @@ pub fn build_config_schema_json(modules: &[LoadedModule]) -> serde_json::Value {
 pub fn build_config_schema_doc(
     modules: &[LoadedModule],
     capabilities: ConfigSchemaCapabilities,
+) -> ConfigSchemaDoc {
+    build_config_schema_doc_with_disabled_modules(modules, capabilities, &[])
+}
+
+/// Build the canonical catalog with request-level disabled module state.
+///
+/// Disabled modules are deliberately retained in `modules[]`; runtime
+/// validation, not catalog construction, decides whether disabling them is a
+/// fatal active-claim or dependency conflict.
+pub fn build_config_schema_doc_with_disabled_modules(
+    modules: &[LoadedModule],
+    capabilities: ConfigSchemaCapabilities,
+    disabled_modules: &[String],
 ) -> ConfigSchemaDoc {
     let schema_entries: Vec<ModuleSchemaEntry> = modules
         .iter()
@@ -2935,6 +2988,9 @@ pub fn build_config_schema_doc(
                 })
                 .collect(),
             paint_only: m.paint_only,
+            enabled: m.enabled_by_default && !disabled_modules.iter().any(|id| id == &m.id),
+            toggleable: m.toggleable,
+            enabled_by_default: m.enabled_by_default,
             display_name: m.display_name.clone(),
             description: m.description.clone(),
             author: m.author.clone(),
@@ -2948,10 +3004,89 @@ pub fn build_config_schema_doc(
         build_host_key_entries(),
         catalog_entries,
     )
+    .with_claims(build_claim_catalog(modules))
+}
+
+/// Derive the frontend claim picker table from manifest declarations.
+fn build_claim_catalog(modules: &[LoadedModule]) -> Vec<ClaimCatalogEntry> {
+    let mut candidates_by_claim: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for module in modules {
+        for claim in module.claims() {
+            let candidates = candidates_by_claim.entry(claim.clone()).or_default();
+            if !candidates.iter().any(|id| id == module.id()) {
+                candidates.push(module.id().to_owned());
+            }
+        }
+    }
+
+    candidates_by_claim
+        .into_iter()
+        .map(|(claim_id, mut candidates)| {
+            candidates.sort();
+            let default_holder = default_claim_holder(&claim_id, &candidates);
+            let region_overridable = crate::validation::FILL_CLAIM_IDS.contains(&claim_id.as_str())
+                || crate::validation::SUPPORT_FILL_CLAIM_IDS.contains(&claim_id.as_str())
+                || claim_id.starts_with("support-family:")
+                || (claim_id.starts_with("claim:")
+                    && claim_id != "claim:authored-coloring"
+                    && candidates.len() > 1);
+            let selectable = candidates.len() > 1 && claim_id != "claim:authored-coloring";
+            ClaimCatalogEntry {
+                display_name: claim_display_name(&claim_id),
+                claim_id,
+                candidates,
+                default_holder,
+                region_overridable,
+                selectable,
+            }
+        })
+        .collect()
+}
+
+/// Resolve the legacy default for a claim, falling back to the deterministic
+/// lexical candidate used by the scheduler's ordinary dedup path.
+fn default_claim_holder(claim_id: &str, candidates: &[String]) -> String {
+    let defaults = slicer_ir::ResolvedConfig::default();
+    let preferred = match claim_id {
+        "claim:top-fill" => Some(defaults.top_fill_holder.as_str()),
+        "claim:bottom-fill" => Some(defaults.bottom_fill_holder.as_str()),
+        "claim:bridge-fill" => Some(defaults.bridge_fill_holder.as_str()),
+        "claim:sparse-fill" => Some(defaults.sparse_fill_holder.as_str()),
+        "claim:internal-solid-fill" => Some(defaults.internal_solid_fill_holder()),
+        "claim:support-base-fill" => Some(defaults.support_base_fill_holder()),
+        "perimeter-generator" => Some("com.core.classic-perimeters"),
+        "support-generator" => Some("com.core.traditional-support"),
+        "support-planner" => Some("com.core.traditional-support-planner"),
+        _ => None,
+    };
+    preferred
+        .and_then(|holder| {
+            candidates
+                .iter()
+                .find(|id| crate::validation::module_id_matches_holder(id, holder))
+        })
+        .or_else(|| candidates.first())
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Render a stable claim ID as a lightweight human-readable label.
+fn claim_display_name(claim_id: &str) -> String {
+    let role = claim_id.strip_prefix("claim:").unwrap_or(claim_id);
+    let mut words = role
+        .replace(['-', '_'], " ")
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>()
+        .join(" ");
+    if let Some(first) = words.get_mut(0..1) {
+        first.make_ascii_uppercase();
+    }
+    words
 }
 
 /// Build the documented config-schema JSON response from loaded modules and
-/// host-level build capabilities (wire 1.5.0).
+/// host-level build capabilities (wire 1.6.0).
 pub fn build_config_schema_json_with_capabilities(
     modules: &[LoadedModule],
     capabilities: ConfigSchemaCapabilities,
@@ -3276,7 +3411,7 @@ denied_scopes = ["object", "layer_range"]
             Some(CONFIG_SCHEMA_WIRE_VERSION),
             "top-level schema_version must equal CONFIG_SCHEMA_WIRE_VERSION"
         );
-        assert_eq!(CONFIG_SCHEMA_WIRE_VERSION, "1.5.0");
+        assert_eq!(CONFIG_SCHEMA_WIRE_VERSION, "1.6.0");
         assert_eq!(json["capabilities"]["scad"].as_bool(), Some(false));
         assert!(
             json["schema"].is_array(),
@@ -3556,7 +3691,7 @@ visible_if = { all = [ { key = "wall_sequence", eq = "InnerOuter" }, { any = [ {
         assert!(!visible.evaluate(&hidden));
 
         let json = build_config_schema_json(&[module]);
-        assert_eq!(json["schema_version"], "1.5.0");
+        assert_eq!(json["schema_version"], "1.6.0");
         let catalog = &json["modules"][0];
         assert_eq!(catalog["id"], "com.test.metadata");
         assert_eq!(catalog["version"], "1.2.3");
@@ -3706,7 +3841,7 @@ visible_if = { all = [ { key = "wall_sequence", eq = "InnerOuter" }, { any = [ {
             .field_metadata(metadata)
             .build();
         let json = build_config_schema_json(&[module]);
-        assert_eq!(json["schema_version"], "1.5.0");
+        assert_eq!(json["schema_version"], "1.6.0");
         let catalog = &json["modules"][0];
         assert_eq!(catalog["id"], "com.test.catalog");
         assert_eq!(catalog["version"], "1.0.0");

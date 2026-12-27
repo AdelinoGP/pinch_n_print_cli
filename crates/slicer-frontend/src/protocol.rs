@@ -349,6 +349,19 @@ pub struct SliceRequest {
     /// Disable integrated modules.
     #[serde(default)]
     pub no_integrated_modules: bool,
+    /// Module IDs to disable for this slice. Disabled modules remain in the
+    /// catalog with `enabled: false`; selecting one for an active claim or
+    /// leaving a dependent module without its required IR producer fails the
+    /// slice instead of silently falling back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_modules: Vec<String>,
+    /// Explicit role-claim winners, keyed by the manifest's claim ID. These
+    /// values take precedence over every legacy `*_fill_holder`,
+    /// `wall_generator`, and support-family selector. Scoped config uses the
+    /// same map through `pnp_claim_holders`, including per-object and
+    /// per-paint-region overrides.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub claim_holders: BTreeMap<String, String>,
     /// Emit progress events to the session sink.
     #[serde(default = "default_true")]
     pub progress: bool,

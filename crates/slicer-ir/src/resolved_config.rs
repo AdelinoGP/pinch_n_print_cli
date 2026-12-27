@@ -443,6 +443,54 @@ impl ResolvedConfig {
         }
     }
 
+    /// Explicit generic claim-holder entries carried by `pnp_claim_holders`.
+    ///
+    /// The persisted wire form is a string list whose entries are
+    /// `claim_id=module_id`. A scalar string is accepted as a one-entry list
+    /// (or a comma-separated list) for 3MF/profile compatibility. Returned
+    /// string slices borrow this config, so scoped resolution needs no side
+    /// table and the frozen Postcard layout remains unchanged.
+    #[must_use]
+    pub fn claim_holder_overrides(&self) -> Vec<(&str, &str)> {
+        fn parse_entries<'a>(text: &'a str, entries: &mut Vec<(&'a str, &'a str)>) {
+            for item in text.split(',') {
+                let item = item.trim();
+                if item.is_empty() {
+                    continue;
+                }
+                if let Some((claim, holder)) = item.split_once('=') {
+                    let claim = claim.trim();
+                    let holder = holder.trim();
+                    if !claim.is_empty() && !holder.is_empty() {
+                        entries.push((claim, holder));
+                    }
+                }
+            }
+        }
+
+        let mut entries = Vec::new();
+        match self.extensions.get(CLAIM_HOLDERS_CONFIG_KEY) {
+            Some(ConfigValue::List(items)) => {
+                for item in items {
+                    if let ConfigValue::String(text) = item {
+                        parse_entries(text, &mut entries);
+                    }
+                }
+            }
+            Some(ConfigValue::String(text)) => parse_entries(text, &mut entries),
+            _ => {}
+        }
+        entries
+    }
+
+    /// Return the explicit generic holder for `claim`, when one is configured.
+    #[must_use]
+    pub fn claim_holder_override(&self, claim: &str) -> Option<&str> {
+        self.claim_holder_overrides()
+            .into_iter()
+            .find_map(|(candidate, holder)| (candidate == claim).then_some(holder))
+    }
+
     /// Whether infill directions are rotated by the model rotation
     /// (`align_infill_direction_to_model`, canonical `PrintRegionConfig`).
     ///
@@ -1867,6 +1915,11 @@ impl HostKeyMeta {
 /// Default `wall_generator` value used when the config key is absent.
 pub const DEFAULT_WALL_GENERATOR: &str = "classic";
 
+/// Reserved config key carrying the complete disabled-module set.
+pub const DISABLED_MODULES_CONFIG_KEY: &str = "pnp_disabled_modules";
+/// Reserved config key carrying explicit `claim_id=module_id` holder entries.
+pub const CLAIM_HOLDERS_CONFIG_KEY: &str = "pnp_claim_holders";
+
 /// Default `internal_solid_fill_holder` value used when the config key is
 /// absent. Every shipped holder of `claim:internal-solid-fill` defaults to
 /// `rectilinear-infill`, so the default print is unchanged (ADR-0076).
@@ -2786,6 +2839,47 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
             omit_from_config_block: true,
             display: Some("Support Interface Fill Holder"),
             group: Some("Support"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    // PnpModularFrontendMap ticket 05: generic module lifecycle and claim
+    // routing. Both stay out of CONFIG_BLOCK so existing default G-code is
+    // byte-identical. Claim holders deliberately allow every scope: object,
+    // modifier, layer-range and paint-semantic deltas become per-region
+    // overrides through the normal resolver.
+    HostRuntimeKey {
+        key: DISABLED_MODULES_CONFIG_KEY,
+        field_type: "string-list",
+        scope: SCOPE_PRINT,
+        default: None,
+        meta: HostKeyMeta {
+            display: Some("Disabled modules"),
+            group: Some("Modules"),
+            description: Some(
+                "Module IDs disabled for this slice; active claim or IR dependents fail closed.",
+            ),
+            omit_from_config_block: true,
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: CLAIM_HOLDERS_CONFIG_KEY,
+        field_type: "string-list",
+        scope: SCOPE_PRINT,
+        default: None,
+        meta: HostKeyMeta {
+            display: Some("Claim holders"),
+            group: Some("Modules"),
+            description: Some(
+                "Explicit claim_id=module_id winners; overrides legacy selectors globally and per region.",
+            ),
+            omit_from_config_block: true,
             ..HostKeyMeta::NONE
         },
         selector: false,
@@ -5573,7 +5667,7 @@ mod config_map_parity_tests {
     /// The `config_block = false` marking is carried by the declaration
     /// channels, so the registry can filter emission without a second roster.
     #[test]
-    fn omit_from_config_block_is_marked_on_exactly_the_five_keys() {
+    fn omit_from_config_block_is_marked_on_the_declared_host_only_keys() {
         let mut omitted: Vec<&str> = ResolvedConfig::host_config_keys()
             .iter()
             .filter(|row| row.meta.omit_from_config_block)
@@ -5594,10 +5688,13 @@ mod config_map_parity_tests {
                 "mmu_segmented_region_interlocking_depth",
                 "mmu_segmented_region_max_width",
                 "model_rotation_deg",
+                "pnp_claim_holders",
+                "pnp_disabled_modules",
                 "silent_mode",
+                "support_base_fill_holder",
                 "thumbnail_path",
             ],
-            "exactly the five declared keys carry config_block = false"
+            "exactly the declared host-only keys carry config_block = false"
         );
         assert!(
             !HostKeyMeta::NONE.omit_from_config_block,
@@ -5675,6 +5772,9 @@ mod scope_eligibility_tests {
         "extruder_clearance_height_to_lid",
         // ADR-0075.
         "filament_map",
+        // PnpModularFrontendMap ticket 05: lifecycle is print-wide; claim
+        // holders intentionally have no denials and need no roster entry.
+        "pnp_disabled_modules",
     ];
 
     /// AC-1 tool-capable host keys.

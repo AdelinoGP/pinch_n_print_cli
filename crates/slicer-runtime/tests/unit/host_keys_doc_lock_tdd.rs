@@ -310,6 +310,31 @@ fn host_runtime_keys_match_constants() {
         "filament_map must carry no registry default, so absence stays distinguishable \
          from an authored map"
     );
+
+    for key in ["pnp_disabled_modules", "pnp_claim_holders"] {
+        let row = rows
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        assert_eq!(
+            t[key]["type"].as_str(),
+            Some(row.field_type),
+            "host-keys.toml {key} type must match HOST_RUNTIME_KEYS"
+        );
+        assert_eq!(
+            t[key]["omit_from_config_block"].as_bool(),
+            Some(row.meta.omit_from_config_block),
+            "host-keys.toml {key} omission must match HOST_RUNTIME_KEYS"
+        );
+        assert!(
+            t[key]["default"].as_array().is_some_and(Vec::is_empty),
+            "host-keys.toml {key} default must be an empty list"
+        );
+        assert!(
+            row.default.is_none(),
+            "{key} must remain unseeded so absence stays distinguishable from an authored value"
+        );
+    }
 }
 
 #[test]

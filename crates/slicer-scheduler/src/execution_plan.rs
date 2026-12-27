@@ -310,6 +310,16 @@ pub fn select_support_family(
 /// dispatch. Modules without a support-family claim remain region-agnostic.
 pub fn module_claims_match_active_region(claims: &[String], region: &ActiveRegion) -> bool {
     let mut has_support_family_claim = false;
+    // An explicit generic support holder supersedes the legacy family gate;
+    // `module_matches_active_region` subsequently checks the actual module ID.
+    let generic_family_override = claims.iter().any(|claim| {
+        (matches!(claim.as_str(), "support-generator" | "support-planner")
+            || claim.starts_with("support-family:"))
+            && region
+                .resolved_config
+                .claim_holder_override(claim)
+                .is_some()
+    });
     for claim in claims {
         let Some(family) = claim.strip_prefix("support-family:") else {
             continue;
@@ -337,7 +347,7 @@ pub fn module_claims_match_active_region(claims: &[String], region: &ActiveRegio
             })
             .or(region.resolved_config.support_type.family_claim());
         let selected = select_support_family(support_family, support_type);
-        if family == selected {
+        if family == selected || generic_family_override {
             return true;
         }
     }
@@ -366,25 +376,46 @@ pub fn module_matches_active_region(
     if !module_claims_match_active_region(claims, region) {
         return false;
     }
+    // Generic explicit holders are evaluated for every claim, not just the
+    // legacy fill roles. `claim:authored-coloring` is a dynamic grant derived
+    // from the winning fill holder, never an independently selectable role.
+    for claim in claims {
+        if claim == "claim:authored-coloring"
+            || crate::validation::FILL_CLAIM_IDS.contains(&claim.as_str())
+        {
+            // Fill roles are filtered per claim by `resolve_held_claims`, so a
+            // module that loses sparse-fill can still emit its top/bottom roles.
+            continue;
+        }
+        if let Some(holder) = region.resolved_config.claim_holder_override(claim) {
+            if !crate::validation::module_id_matches_holder(module_id, holder) {
+                return false;
+            }
+        }
+    }
     if claims
         .iter()
         .any(|claim| claim == "claim:support-base-fill")
-        && !crate::validation::module_id_matches_holder(
-            module_id,
-            region.resolved_config.support_base_fill_holder(),
-        )
     {
-        return false;
+        let holder = region
+            .resolved_config
+            .claim_holder_override("claim:support-base-fill")
+            .unwrap_or_else(|| region.resolved_config.support_base_fill_holder());
+        if !crate::validation::module_id_matches_holder(module_id, holder) {
+            return false;
+        }
     }
     if claims
         .iter()
         .any(|claim| claim == "claim:support-interface-fill")
-        && !crate::validation::module_id_matches_holder(
-            module_id,
-            region.resolved_config.support_interface_fill_holder(),
-        )
     {
-        return false;
+        let holder = region
+            .resolved_config
+            .claim_holder_override("claim:support-interface-fill")
+            .unwrap_or_else(|| region.resolved_config.support_interface_fill_holder());
+        if !crate::validation::module_id_matches_holder(module_id, holder) {
+            return false;
+        }
     }
     true
 }
@@ -599,9 +630,55 @@ fn dedup_same_claim_modules_typed(
     diagnostics: &mut Vec<LoadDiagnostic>,
     wall_generator: Option<&ConfigValue>,
     spiral_vase: bool,
+    support_type: Option<&str>,
+) -> Vec<LoadedModule> {
+    dedup_same_claim_modules_typed_with_lifecycle(
+        modules,
+        diagnostics,
+        wall_generator,
+        spiral_vase,
+        support_type,
+        &BTreeMap::new(),
+        &std::collections::BTreeSet::new(),
+    )
+}
+
+/// Claim deduplication with generic explicit holders and per-region overrides.
+///
+/// Global explicit holders choose the winner before legacy selectors. Claims
+/// with a non-global override retain every candidate for regional dispatch.
+#[allow(clippy::too_many_arguments)]
+pub fn dedup_same_claim_modules_with_lifecycle(
+    modules: &mut Vec<LoadedModule>,
+    diagnostics: &mut Vec<LoadDiagnostic>,
+    wall_generator: Option<&ConfigValue>,
+    spiral_vase: bool,
+    support_type: Option<&str>,
+    explicit_claim_holders: &BTreeMap<String, String>,
+    region_overridden_claims: &std::collections::BTreeSet<String>,
+) -> Vec<LoadedModule> {
+    dedup_same_claim_modules_typed_with_lifecycle(
+        modules,
+        diagnostics,
+        wall_generator,
+        spiral_vase,
+        support_type,
+        explicit_claim_holders,
+        region_overridden_claims,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dedup_same_claim_modules_typed_with_lifecycle(
+    modules: &mut Vec<LoadedModule>,
+    diagnostics: &mut Vec<LoadDiagnostic>,
+    wall_generator: Option<&ConfigValue>,
+    spiral_vase: bool,
     // Support selection remains ordinary resolved config and does not enter
-    // the selector channel.
+    // the selector channel unless a generic holder explicitly names it.
     _support_type: Option<&str>,
+    explicit_claim_holders: &BTreeMap<String, String>,
+    region_overridden_claims: &std::collections::BTreeSet<String>,
 ) -> Vec<LoadedModule> {
     use std::collections::BTreeMap;
 
@@ -649,6 +726,15 @@ fn dedup_same_claim_modules_typed(
     for ((stage, claim), candidate_ids) in &candidates_for {
         if candidate_ids.len() < 2 {
             continue; // sole holder; nothing to resolve
+        }
+        if let Some(explicit_holder) = explicit_claim_holders.get(claim) {
+            if let Some(winner) = candidate_ids
+                .iter()
+                .find(|id| crate::validation::module_id_matches_holder(id, explicit_holder))
+            {
+                winner_for.insert((stage.clone(), claim.clone()), winner.clone());
+                continue;
+            }
         }
         if claim == PERIMETER_GENERATOR_CLAIM {
             // Spiral-vase mode is incompatible with Arachne's variable-width
@@ -708,6 +794,7 @@ fn dedup_same_claim_modules_typed(
             // top/bottom/bridge — see docs/04 §"Validation Passes".
             if crate::validation::FILL_CLAIM_IDS.contains(&claim.as_str())
                 || crate::validation::SUPPORT_FILL_CLAIM_IDS.contains(&claim.as_str())
+                || region_overridden_claims.contains(claim)
                 || claim == SUPPORT_GENERATOR_CLAIM
                 || (claim == SUPPORT_PLANNER_CLAIM && family_scoped.contains(&module.id))
             {

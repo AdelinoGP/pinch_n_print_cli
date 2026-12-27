@@ -6,7 +6,7 @@
 //! (`--module-dir`, temp files for in-memory model/config payloads) and
 //! process-level concerns; the session core stays pure.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -229,8 +229,7 @@ impl FrontendBackend for CliFrontendBackend {
         let temp = tempfile::tempdir()
             .map_err(|error| FrontendError::new("io", format!("tempdir failed: {error}")))?;
         let model_path = write_model_path(&temp, &request.model, request.model_path.as_deref())?;
-        let config_path =
-            write_config_path(&temp, &request.config, request.config_path.as_deref())?;
+        let config_path = write_slice_config_path(&temp, &request)?;
 
         let mut mesh = slicer_model_io::load_model(&model_path).map_err(|error| {
             FrontendError::new(
@@ -293,15 +292,40 @@ impl FrontendBackend for CliFrontendBackend {
             if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                 FrontendError::cancelled()
             } else {
-                FrontendError::new("slice_failed", error.to_string())
-                    .with_details(serde_json::json!({ "kind": format!("{:?}", error.kind()) }))
+                let lifecycle = error.kind() == slicer_runtime::SliceRunErrorKind::ModuleLifecycle;
+                let details = error.details().cloned().unwrap_or_else(
+                    || serde_json::json!({ "kind": format!("{:?}", error.kind()) }),
+                );
+                FrontendError::new(
+                    if lifecycle {
+                        "module_lifecycle_validation"
+                    } else {
+                        "slice_failed"
+                    },
+                    error.to_string(),
+                )
+                .with_details(details)
             }
         })?;
-        let warnings = outcome
+        let mut warnings: Vec<FrontendDiagnostic> = outcome
             .ingestion_warnings
             .iter()
             .map(|warning| FrontendDiagnostic::warning("ingestion_warning", format!("{warning:?}")))
             .collect();
+        warnings.extend(
+            outcome
+                .module_diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic.level == DiagnosticLevel::Warning)
+                .map(|diagnostic| {
+                    let mut warning = FrontendDiagnostic::warning(
+                        "module_lifecycle_warning",
+                        diagnostic.message.clone(),
+                    );
+                    warning.field = diagnostic.field.clone();
+                    warning
+                }),
+        );
         Ok(SliceResponse {
             gcode: outcome.gcode_text,
             layer_count: outcome.layer_count,
@@ -463,6 +487,126 @@ fn write_model_path(
         FrontendError::new(
             "io",
             format!("failed to stage model payload {}: {error}", path.display()),
+        )
+    })?;
+    Ok(path)
+}
+
+fn write_slice_config_path(
+    temp: &tempfile::TempDir,
+    request: &SliceRequest,
+) -> Result<Option<PathBuf>, FrontendError> {
+    if request.disabled_modules.is_empty() && request.claim_holders.is_empty() {
+        return write_config_path(temp, &request.config, request.config_path.as_deref());
+    }
+
+    let mut config = if !request.config.is_null() {
+        request.config.clone()
+    } else if let Some(path) = request.config_path.as_deref() {
+        let text = std::fs::read_to_string(path).map_err(|error| {
+            FrontendError::new("io", format!("failed to read config path {path}: {error}"))
+        })?;
+        serde_json::from_str(&text).map_err(|error| {
+            FrontendError::new(
+                "invalid_config",
+                format!("failed to parse config path {path}: {error}"),
+            )
+        })?
+    } else {
+        serde_json::json!({})
+    };
+    let object = config.as_object_mut().ok_or_else(|| {
+        FrontendError::new("invalid_config", "config payload must be a JSON object")
+    })?;
+
+    if !request.disabled_modules.is_empty() {
+        object.insert(
+            slicer_ir::resolved_config::DISABLED_MODULES_CONFIG_KEY.to_owned(),
+            serde_json::to_value(&request.disabled_modules)
+                .map_err(|error| FrontendError::new("serialization", error.to_string()))?,
+        );
+    }
+
+    let mut holders = BTreeMap::new();
+    if let Some(existing) = object.get(slicer_ir::resolved_config::CLAIM_HOLDERS_CONFIG_KEY) {
+        match existing {
+            serde_json::Value::Array(entries) => {
+                for entry in entries {
+                    let text = entry.as_str().ok_or_else(|| {
+                        FrontendError::new(
+                            "invalid_config",
+                            "pnp_claim_holders entries must be strings",
+                        )
+                    })?;
+                    let (claim, holder) = text.split_once('=').ok_or_else(|| {
+                        FrontendError::new(
+                            "invalid_config",
+                            format!("invalid pnp_claim_holders entry '{text}'"),
+                        )
+                    })?;
+                    holders.insert(claim.to_owned(), holder.to_owned());
+                }
+            }
+            serde_json::Value::String(text) => {
+                for entry in text.split(',') {
+                    let (claim, holder) = entry.split_once('=').ok_or_else(|| {
+                        FrontendError::new(
+                            "invalid_config",
+                            format!("invalid pnp_claim_holders entry '{entry}'"),
+                        )
+                    })?;
+                    holders.insert(claim.to_owned(), holder.to_owned());
+                }
+            }
+            serde_json::Value::Object(entries) => {
+                for (claim, holder) in entries {
+                    let holder = holder.as_str().ok_or_else(|| {
+                        FrontendError::new(
+                            "invalid_config",
+                            "pnp_claim_holders values must be module-id strings",
+                        )
+                    })?;
+                    holders.insert(claim.clone(), holder.to_owned());
+                }
+            }
+            _ => {
+                return Err(FrontendError::new(
+                    "invalid_config",
+                    "pnp_claim_holders must be an object, string, or string array",
+                ))
+            }
+        }
+    }
+    holders.extend(request.claim_holders.clone());
+    let entries: Vec<String> = holders
+        .into_iter()
+        .map(|(claim, holder)| format!("{claim}={holder}"))
+        .collect();
+    object.insert(
+        slicer_ir::resolved_config::CLAIM_HOLDERS_CONFIG_KEY.to_owned(),
+        serde_json::to_value(entries)
+            .map_err(|error| FrontendError::new("serialization", error.to_string()))?,
+    );
+    write_config_value(temp, &config).map(Some)
+}
+
+fn write_config_value(
+    temp: &tempfile::TempDir,
+    config: &serde_json::Value,
+) -> Result<PathBuf, FrontendError> {
+    let path = temp.path().join("config.json");
+    let text = serde_json::to_string(config)
+        .map_err(|error| FrontendError::new("serialization", error.to_string()))?;
+    let mut file = std::fs::File::create(&path).map_err(|error| {
+        FrontendError::new(
+            "io",
+            format!("failed to stage config payload {}: {error}", path.display()),
+        )
+    })?;
+    file.write_all(text.as_bytes()).map_err(|error| {
+        FrontendError::new(
+            "io",
+            format!("failed to write config payload {}: {error}", path.display()),
         )
     })?;
     Ok(path)

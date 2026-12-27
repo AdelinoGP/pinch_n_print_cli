@@ -419,11 +419,21 @@ fn build_layer(
             module.module_id,
             module.claims,
             &FillHolders {
-                top: &resolved.top_fill_holder,
-                bottom: &resolved.bottom_fill_holder,
-                bridge: &resolved.bridge_fill_holder,
-                sparse: &resolved.sparse_fill_holder,
-                internal_solid: resolved.internal_solid_fill_holder(),
+                top: resolved
+                    .claim_holder_override("claim:top-fill")
+                    .unwrap_or(&resolved.top_fill_holder),
+                bottom: resolved
+                    .claim_holder_override("claim:bottom-fill")
+                    .unwrap_or(&resolved.bottom_fill_holder),
+                bridge: resolved
+                    .claim_holder_override("claim:bridge-fill")
+                    .unwrap_or(&resolved.bridge_fill_holder),
+                sparse: resolved
+                    .claim_holder_override("claim:sparse-fill")
+                    .unwrap_or(&resolved.sparse_fill_holder),
+                internal_solid: resolved
+                    .claim_holder_override("claim:internal-solid-fill")
+                    .unwrap_or_else(|| resolved.internal_solid_fill_holder()),
             },
         );
         let authored_coloring = crate::marshal::authored_coloring_granted(
@@ -596,21 +606,21 @@ fn carrier_holder_matches(
             &fallback
         }
     };
-    if declares_base_fill
-        && !slicer_scheduler::validation::module_id_matches_holder(
-            module_id,
-            config.support_base_fill_holder(),
-        )
-    {
-        return false;
+    if declares_base_fill {
+        let holder = config
+            .claim_holder_override("claim:support-base-fill")
+            .unwrap_or_else(|| config.support_base_fill_holder());
+        if !slicer_scheduler::validation::module_id_matches_holder(module_id, holder) {
+            return false;
+        }
     }
-    if declares_interface_fill
-        && !slicer_scheduler::validation::module_id_matches_holder(
-            module_id,
-            config.support_interface_fill_holder(),
-        )
-    {
-        return false;
+    if declares_interface_fill {
+        let holder = config
+            .claim_holder_override("claim:support-interface-fill")
+            .unwrap_or_else(|| config.support_interface_fill_holder());
+        if !slicer_scheduler::validation::module_id_matches_holder(module_id, holder) {
+            return false;
+        }
     }
     true
 }

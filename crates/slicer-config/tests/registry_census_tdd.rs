@@ -276,8 +276,8 @@ fn assembled_real_registry() -> slicer_config::ConfigSchemaRegistry {
 fn host_runtime_rows_are_exact() {
     // Base 50 (after deduplicating `support_type` into typed ResolvedConfig) +
     // five packet-57 sequential-print keys + two ADR-0075 rows + three ADR-0076
-    // holder rows + two packet-11 alignment rows = 62.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 62);
+    // holder rows + two packet-11 alignment rows + two ticket-05 lifecycle rows = 64.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 64);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -535,6 +535,9 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "model_rotation_deg",
             // ADR-0076: holder-only traditional support interface-fill selection.
             "support_interface_fill_holder",
+            // PnpModularFrontendMap ticket 05: generic lifecycle keys.
+            "pnp_disabled_modules",
+            "pnp_claim_holders",
         ]
     );
 

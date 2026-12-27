@@ -1,11 +1,10 @@
-//! Canonical schema and full module catalog wire types (`config-schema` 1.5.0).
+//! Canonical schema and full module catalog wire types (`config-schema` 1.6.0).
 //!
 //! These types own the JSON shape emitted by `pnp_cli module config-schema`
-//! and consumed by every frontend. The `1.5.0` document is additive over
-//! `1.4.0`: `schema[]`, `host[]`, and `capabilities` keep their previous shape
-//! and gain optional metadata fields, and the new top-level `modules[]` array
-//! carries the complete catalog (including modules with no user-facing schema
-//! fields).
+//! and consumed by every frontend. The `1.6.0` document is additive over
+//! `1.5.0`: `schema[]`, `host[]`, `capabilities`, and `modules[]` keep their
+//! previous shape, module entries gain lifecycle state, and the new top-level
+//! `claims[]` array advertises selectable role-claim holders.
 
 use std::collections::BTreeMap;
 
@@ -17,8 +16,8 @@ use serde_json::Value;
 /// History: `1.4.0` added `capabilities.scad`; `1.5.0` adds the full
 /// `modules[]` catalog and additive per-field metadata (`internal`,
 /// `required`, override granularity, `value_labels`, `ui_placement`,
-/// `visible_if`).
-pub const CONFIG_SCHEMA_WIRE_VERSION: &str = "1.5.0";
+/// `visible_if`); `1.6.0` adds module lifecycle state and `claims[]`.
+pub const CONFIG_SCHEMA_WIRE_VERSION: &str = "1.6.0";
 
 /// Build-time host capabilities advertised by `config-schema` (1.4.0+).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -465,8 +464,28 @@ pub struct CatalogRegionSplit {
     pub value_type: String,
 }
 
-/// Complete catalog entry for one loaded module (`modules[]`).
+/// One selectable role claim in the top-level catalog (`claims[]`).
+///
+/// Frontends can build claim pickers entirely from this table; no frontend-
+/// side holder or pattern roster is required.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimCatalogEntry {
+    /// Manifest claim identifier.
+    pub claim_id: String,
+    /// Human-readable role name.
+    pub display_name: String,
+    /// Module IDs that declare this claim, in deterministic lexical order.
+    pub candidates: Vec<String>,
+    /// Holder used when neither generic nor legacy config selects one.
+    pub default_holder: String,
+    /// Whether scoped config may choose a different holder per region.
+    pub region_overridable: bool,
+    /// Whether frontends should offer this claim as a user-selectable role.
+    pub selectable: bool,
+}
+
+/// Complete catalog entry for one loaded module (`modules[]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModuleCatalogEntry {
     /// Reverse-domain module identifier.
     pub id: String,
@@ -486,6 +505,15 @@ pub struct ModuleCatalogEntry {
     pub region_splits: Vec<CatalogRegionSplit>,
     /// Whether the module is paint-only per-layer dispatch.
     pub paint_only: bool,
+    /// Effective enabled state for the catalog's current lifecycle selection.
+    #[serde(default = "default_module_enabled")]
+    pub enabled: bool,
+    /// Whether a frontend may offer an enable/disable toggle for this module.
+    #[serde(default)]
+    pub toggleable: bool,
+    /// Whether the module is enabled when no request-level override exists.
+    #[serde(default = "default_module_enabled")]
+    pub enabled_by_default: bool,
     /// Human-readable module name.
     pub display_name: Option<String>,
     /// Module description.
@@ -496,7 +524,34 @@ pub struct ModuleCatalogEntry {
     pub license: Option<String>,
 }
 
-/// Top-level canonical `config-schema` document (`1.5.0`).
+const fn default_module_enabled() -> bool {
+    true
+}
+
+impl Default for ModuleCatalogEntry {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            version: String::new(),
+            stage: String::new(),
+            provenance: String::new(),
+            claims: Vec::new(),
+            requires_claims: Vec::new(),
+            pages: Vec::new(),
+            region_splits: Vec::new(),
+            paint_only: false,
+            enabled: true,
+            toggleable: false,
+            enabled_by_default: true,
+            display_name: None,
+            description: None,
+            author: None,
+            license: None,
+        }
+    }
+}
+
+/// Top-level canonical `config-schema` document (`1.6.0`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConfigSchemaDoc {
     /// Wire version ([`CONFIG_SCHEMA_WIRE_VERSION`]).
@@ -509,6 +564,9 @@ pub struct ConfigSchemaDoc {
     pub host: Vec<HostSchemaEntry>,
     /// Full module catalog, including modules with no schema fields.
     pub modules: Vec<ModuleCatalogEntry>,
+    /// Selectable role claims and their candidate holders.
+    #[serde(default)]
+    pub claims: Vec<ClaimCatalogEntry>,
 }
 
 impl ConfigSchemaDoc {
@@ -526,6 +584,25 @@ impl ConfigSchemaDoc {
             schema,
             host,
             modules,
+            claims: Vec::new(),
+        }
+    }
+
+    /// Attach the selectable-claim table to this document.
+    #[must_use]
+    pub fn with_claims(mut self, claims: Vec<ClaimCatalogEntry>) -> Self {
+        self.claims = claims;
+        self
+    }
+
+    /// Apply request-level module disabling to the advertised catalog state.
+    ///
+    /// This changes visibility metadata only; the runtime performs the
+    /// fail-closed dependency and active-claim validation before slicing.
+    pub fn apply_disabled_modules<'a>(&mut self, disabled: impl IntoIterator<Item = &'a str>) {
+        let disabled: std::collections::BTreeSet<&str> = disabled.into_iter().collect();
+        for module in &mut self.modules {
+            module.enabled = module.enabled_by_default && !disabled.contains(module.id.as_str());
         }
     }
 }
