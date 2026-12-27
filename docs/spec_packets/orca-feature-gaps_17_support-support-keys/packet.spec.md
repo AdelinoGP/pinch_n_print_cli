@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_17_support-support-keys
-status: draft
+status: implemented
 ---
 
 # Support contact filters and the traditional bottom gap
@@ -103,3 +103,61 @@ None. Every key is already declared and seeded; the two planners and the contact
 
 - `[FWD]` `support_critical_regions_only`'s second canonical read — the `bottom_is_fully_supported` predicate in `PrintObject.cpp` (`support_interface_top_layers > 0 && max_bridge_length == 0 && support_critical_regions_only == false` selecting `stBottom` over `stBottomBridge` for `stTreeAuto`) — is not ported here: this tree models no bottom/bridge interface selection at all, so there is no decision point to attach it to. File it as a Rule 9 follow-up from ticket 213's closure with the predicate quoted, rather than declaring the key fully canonical.
 - `[FWD]` Canonical's `support_object_first_layer_gap` maximum (`10`, `PrintConfig.cpp`) has no enforcement in this tree's typed config path. This packet does not add one: bounds for typed host keys are a separate mechanism from the manifest `min`/`max` the registry validates, and inventing one here would change every typed key. If a bounds mechanism lands, add `max = 10.0` to the two reader tables.
+
+## Deviations
+
+1. **Cantilever annotation is per connected contact component.** To make the small-overhang exemption usable on a layer that carries both an ordinary contact and a cantilever, `annotate_cantilever_surfaces` in `crates/slicer-core/src/algos/overhang_annotation.rs` now tests each unioned contact polygon against `offset(lower_layer_polygons, 3 mm Square)` and returns only the contact polygons whose difference from that extent is non-empty, instead of returning the whole layer contact union whenever any part exceeds the threshold. Single-component layers and all-cantilever layers behave identically to the old annotation; mixed layers no longer mark the ordinary component as a `cantilever_surfaces` member. This matches canonical's per-cluster `is_cantilever` exemption and is what AC-2 / AC-N3 pin.
+2. **Rule 8 live differential (d) — floating plate bottom gap.** OrcaSlicer 2.5.1 changes total support length under the floating-plate model when `support_bottom_z_distance` goes from 0.2 to 0.6 (+294.85 mm, support layer set shifts); the live port emits identical output at both values (delta 0, 6364.11 mm). Cause: the live host producer `commit_support_analysis_builtin` (`crates/slicer-runtime/src/builtins/support_analysis_producer.rs`) inserts `SupportAnalysisIR::termination_surfaces` only at each object's topmost sliced layer, and the traditional planner's model-termination branch requires a surface strictly below `emit_top_layer`; on a single-object floating-plate STL that surface is never supplied below the overhang contact, so the planner runs its plate path and never reads the new bottom-gap branch live. AC-6 exercises and pins the canonical snap/advance arithmetic at the planner seam; wiring live model-termination surfaces below overhangs is a producer/IR follow-up outside this packet's scope (Rule 9 follow-up draft: supply model-top termination surfaces below overhangs in `SupportAnalysisIR`, including base-shelf tops under floating geometry, then re-run the differential). The same model also shows the pre-existing live parity gap that the port's traditional planner emits the outer ring support only where Orca emits the centre landing too (Orca 9293.28 mm vs port 6364.11 mm at gap 0.2).
+3. **Rule 8 live differentials (a)-(c) — absolute volumes differ, decision behaviour matches.** Both engines flip the same way on every case (tables below); absolute support extrusion lengths differ because the port's tree/traditional support fill geometry and layer grid are not Orca's (pre-existing differences outside this packet's keys).
+
+## Closure notes (2026-12-26)
+
+**Implemented.** `SupportContactParams` gained `critical_regions_only` (default false), `remove_small_overhang` (default true) and `line_width_mm` (default 0.4); `detect_support_contacts` now runs the canonical critical-regions filter (cantilevers ∪ sharp tails) and the dilate-by-line-width / erode-and-measure small-overhang component filter with cantilever/sharp-tail exemptions; `resolve_contact_params` gates the flags by family/auto mode and keeps `enforce_support_layers: 0`; the traditional planner reads `support_object_first_layer_gap` (layer-0 occupancy clearance) and `support_bottom_z_distance` (model-termination Z gap with whole-layer snapping when `independent_support_layer_height` is false); the tree planner reads `support_object_first_layer_gap` for classic `draw_circles` object-layer-0 occupancy inflation only (organic untouched); both manifests declare the host-key reader tables with no module `default`, and the tree planner's existing `support_bottom_z_distance` default was dropped; docs `03_wit_and_manifest.md`, `15_config_keys_reference.md` and one `DEVIATION_LOG.md` row (DEV-214) updated.
+
+### Rule 8 live differential against installed OrcaSlicer
+
+- Binary: `C:\Program Files\OrcaSlicer\orca-slicer.exe`; G-code header `; generated by OrcaSlicer 2.5.1 on 2026-12-26 at 23:01:56`.
+- Vendor presets: `target/orca-vendor` (staged by `prepare_orca_vendor.ps1 -RepoRoot D:\slicerProject\pinch_n_print_cli_6`, version stamp `02.08.00.16`), `BBL/machine/Bambu Lab X1 Carbon 0.4 nozzle.json`, `BBL/process/0.20mm Standard @BBL X1C.json`, `BBL/filament/Bambu PLA Basic @BBL X1C.json`.
+- Synthetic models under `target/scratch/orca-diff-17/` (not committed), generated by `gen_models.py`:
+  - `shallow_and_cantilever.stl`: 10×10×20 column with a 2.5 mm shallow cap ledge (z = 18..20) plus a second 10×10×10 column with an 8 mm cantilever arm (z = 10..12).
+  - `narrow_fin.stl`: 10×10×10 column with a 1.0 mm × 10 mm fin ledge at z = 8..10.
+  - `first_layer_gap.stl`: 10×10×2 pedestal under a 30×30×4 plate at z = 2..6.
+  - `floating_plate.stl`: 12×12×2 base slab on the bed under a 24×24×3 floating plate at z = 5..8.
+- Orca command (per case; overrides replace the trailing argument group):
+
+```
+"C:\Program Files\OrcaSlicer\orca-slicer.exe" --slice 0 \
+  --load-settings "<machine.json>;<process.json>" --load-filaments "<filament.json>" \
+  --arrange 0 --enable-support <case overrides> --outputdir <dir> <model.stl>
+```
+
+  Case overrides: (a) `--support-type "tree(auto)" --support-style tree_strong --support-critical-regions-only=0|1`; (b) `--support-type "normal(auto)" --line-width 0.6 --support-remove-small-overhang=0|1`; (c) `--support-type "normal(auto)" --support-object-first-layer-gap 0.2|1.0 --support-object-xy-distance 0.35`; (d) `--support-type "normal(auto)" --support-bottom-z-distance 0.2|0.6`.
+- Port command (per case; config JSONs `target/scratch/orca-diff-17/port_<case>.json` carry the process values from the Orca config block with the case override; `line_width = support_line_width = 0.42`, overridden to 0.6 for case b):
+
+```
+target\debug\pnp_cli.exe slice --model <model.stl> --module-dir modules/core-modules \
+  --no-default-module-paths --config <port_case.json> --output <out.gcode> --no-progress-events
+```
+
+Metrics parsed from `; FEATURE: Support`/`Support interface` and layer Z markers (Orca `; Z_HEIGHT:` / `; CHANGE_LAYER`; port `;TYPE:` / `;Z:`); positive relative-E extrusion moves, Euclidean XY length in mm. Analyzer script `analyze_gcode.py` under the same scratch dir (not committed).
+
+| Case | Side | Key value | Total support length (mm) | Targeted support metric |
+|---|---|---|---|---|
+| (a) shallow + cantilever, tree(auto), tree_strong | OrcaSlicer 2.5.1 | critical = 0 | 2522.00 | shallow (z > 10) 507.97; cantilever (z ≤ 10) 2014.03 |
+| (a) | OrcaSlicer 2.5.1 | critical = 1 | 834.92 | shallow **0.00**; cantilever 834.92 |
+| (a) | port | critical = 0 | 9139.26 | shallow (z > 10) 968.84; cantilever (z ≤ 10) 8170.42 |
+| (a) | port | critical = 1 | 4062.57 | shallow **0.00**; cantilever 4062.57 |
+| (b) 1.0 mm fin, line_width = 0.6 | OrcaSlicer 2.5.1 | remove_small = 0 | 806.31 | fin support present (507 moves) |
+| (b) | OrcaSlicer 2.5.1 | remove_small = 1 | 0.00 | fin support **absent** (0 moves) |
+| (b) | port | remove_small = 0 | 24.36 | fin support present (88 moves) |
+| (b) | port | remove_small = 1 | 0.00 | fin support **absent** (0 moves) |
+| (c) first-layer gap, xy = 0.35 | OrcaSlicer 2.5.1 | gap = 0.2 | 7263.65 | first layer (z = 0.2) 2729.65; above 4534.00 |
+| (c) | OrcaSlicer 2.5.1 | gap = 1.0 | 7197.75 | first layer **2663.75 (−65.90)**; above 4534.00 (identical) |
+| (c) | port | gap = 0.2 | 4626.55 | first layer (z = 0.2) 323.31; above 4303.24 |
+| (c) | port | gap = 1.0 | 4613.92 | first layer **310.68 (−12.63)**; above 4303.24 (identical) |
+| (d) floating plate | OrcaSlicer 2.5.1 | bottom_z = 0.2 | 9293.28 | mid-air span (2 < z < 5) 5500.56 |
+| (d) | OrcaSlicer 2.5.1 | bottom_z = 0.6 | 9588.13 | mid-air span **5795.41 (+294.85)**; total +294.85 |
+| (d) | port | bottom_z = 0.2 | 6364.11 | mid-air span 4474.83 |
+| (d) | port | bottom_z = 0.6 | 6364.11 | mid-air span 4474.83 (delta 0; see Deviations 2) |
+
+Per-case verdicts: (a) both engines drop all support under the ordinary shallow ledge and keep all support under the cantilever when `support_critical_regions_only = 1`; (b) both engines keep the 1.0 mm fin support with `support_remove_small_overhang = 0` and emit zero support with the key on; (c) both engines shrink only the first support layer when `support_object_first_layer_gap` rises from 0.2 to 1.0 and leave every layer above 0.2 identical; (d) measured difference recorded in Deviation 2 — Orca shifts support under the floating plate with the bottom gap while the live port does not (the AC-6 planner branch is pinned by the unit/integration fixture `bottom_z_distance_raises_only_model_terminated_columns`). Raw G-code and analyzer output stayed under `target/scratch/orca-diff-17/` (not committed).

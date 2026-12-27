@@ -1381,6 +1381,15 @@ bed-contact cross-section widening at object layer 0) and are deliberately not
 read by the organic engine (`TreeSupport3D.cpp` has no occurrence of either
 key), so an organic-style plan is identical at any value of the two keys.
 
+The support contact-filter keys `support_critical_regions_only` and
+`support_remove_small_overhang` are host-owned: they are resolved and applied
+in `PrePass::SupportAnalysis` (`resolve_contact_params` in
+`crates/slicer-runtime/src/builtins/support_analysis_producer.rs`) and
+family-gated exactly as canonical's engines gate them — the critical-regions
+filter only for the tree family in an auto mode, the small-overhang filter for
+the traditional family always and for the classic tree engine in an auto mode —
+so a planner must not re-apply either filter to the finished contact set.
+
 The traditional family pairs `traditional-support-planner` (planner role,
 `support-family:traditional`) with `traditional-support` (generator role,
 `support-family:traditional`, owning interface and raft roles), a

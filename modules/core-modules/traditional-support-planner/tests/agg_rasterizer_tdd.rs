@@ -754,6 +754,11 @@ fn seeded_defaults() -> ConfigView {
         "support_object_xy_distance".into(),
         ConfigValue::Float(0.35),
     );
+    values.insert(
+        "support_object_first_layer_gap".into(),
+        ConfigValue::Float(0.2),
+    );
+    values.insert("support_bottom_z_distance".into(), ConfigValue::Float(0.2));
     values.insert("support_top_z_distance".into(), ConfigValue::Float(0.2));
     values.insert("support_layer_height_mm".into(), ConfigValue::Float(0.0));
     values.insert(
@@ -802,6 +807,11 @@ fn rasterizer_config_map(value: &str) -> HashMap<ConfigKey, ConfigValue> {
         "support_object_xy_distance".into(),
         ConfigValue::Float(0.35),
     );
+    values.insert(
+        "support_object_first_layer_gap".into(),
+        ConfigValue::Float(0.2),
+    );
+    values.insert("support_bottom_z_distance".into(), ConfigValue::Float(0.2));
     values.insert("support_top_z_distance".into(), ConfigValue::Float(0.2));
     values.insert("support_layer_height_mm".into(), ConfigValue::Float(0.0));
     values.insert(
@@ -1127,7 +1137,15 @@ fn default_config_routes_propagation_through_legacy_semantic() {
             }
             // The trimming difference is not lost in the rasterizer: no part of
             // the printed area may land inside the inflated model occupancy.
-            let clearance = host::offset_polygons(&occupancy, 0.35, OffsetJoinType::Miter, 0.0);
+            // Packet 17: layer 0 uses `support_object_first_layer_gap` (0.2 mm
+            // default) while layers > 0 use `support_object_xy_distance` (0.35 mm).
+            let expected_gap = if entry.global_layer_index == 0 {
+                0.2
+            } else {
+                0.35
+            };
+            let clearance =
+                host::offset_polygons(&occupancy, expected_gap, OffsetJoinType::Miter, 0.0);
             let overlap = host::clip_polygons(
                 std::slice::from_ref(region),
                 &clearance,

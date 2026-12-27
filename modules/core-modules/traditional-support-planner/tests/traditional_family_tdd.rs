@@ -162,6 +162,11 @@ fn planner_config_with(
         "support_object_xy_distance".into(),
         ConfigValue::Float(0.35),
     );
+    values.insert(
+        "support_object_first_layer_gap".into(),
+        ConfigValue::Float(0.2),
+    );
+    values.insert("support_bottom_z_distance".into(), ConfigValue::Float(0.2));
     values.insert("line_width".into(), ConfigValue::Float(0.4));
     values.insert(
         "support_base_pattern".into(),
@@ -300,6 +305,16 @@ fn run_planner_with_layer_plan(
         )
         .expect("run_support_geometry_with_analysis");
     output
+}
+
+fn override_config(config: ConfigView, key: &str, value: ConfigValue) -> ConfigView {
+    let mut values = config
+        .keys()
+        .into_iter()
+        .filter_map(|existing| config.get(&existing).map(|v| (existing, v.clone())))
+        .collect::<HashMap<ConfigKey, ConfigValue>>();
+    values.insert(key.into(), value);
+    ConfigView::from_map(values)
 }
 
 #[test]
@@ -538,7 +553,18 @@ fn coarse_pitch_produces_free_floating_anchor_z() {
         family_assignments: vec![traditional_assignment("coarse-traditional")],
         ..Default::default()
     };
-    let output = run_planner_with_config(planner_config_with(true, 0.0, 0.3), object, analysis);
+    // This fixture pins the coarse plane sequence relative to the layer-2
+    // surface; opt out of the canonical 0.2 mm bottom gap so the termination
+    // layer stays at layer 2 (packet `orca-feature-gaps_17` AC-6 covers the gap).
+    let output = run_planner_with_config(
+        override_config(
+            planner_config_with(true, 0.0, 0.3),
+            "support_bottom_z_distance",
+            ConfigValue::Float(0.0),
+        ),
+        object,
+        analysis,
+    );
     let planes: Vec<_> = output
         .entries()
         .iter()
@@ -1188,6 +1214,8 @@ fn run_step_local_fixture() -> SupportGeometryOutput {
             "support_interface_bottom_layers".into(),
             ConfigValue::Int(0),
         );
+        // Keep the fixture's layer-4 termination flush; AC-6 covers the gap.
+        values.insert("support_bottom_z_distance".into(), ConfigValue::Float(0.0));
         ConfigView::from_map(values)
     };
     run_planner_with_layer_plan(config, object, analysis, layers)
@@ -1418,6 +1446,8 @@ fn coarse_source_preference_keeps_mixed_source_memberships() {
             "support_interface_bottom_layers".into(),
             ConfigValue::Int(1),
         );
+        // Keep the fixture's layer-3 termination flush; AC-6 covers the gap.
+        values.insert("support_bottom_z_distance".into(), ConfigValue::Float(0.0));
         ConfigView::from_map(values)
     };
     let output = run_planner_with_layer_plan(config, object, analysis, layers);
@@ -2102,16 +2132,19 @@ fn model_termination_surface_stops_descent() {
         .iter()
         .filter(|entry| entry.decline_reason.is_none())
         .collect();
+    // The surface is layer 4 (z = 1.0 mm); the canonical default
+    // `support_bottom_z_distance = 0.2` advances the lowest support layer to
+    // the first layer with z >= 1.2 mm, i.e. layer 5 (z = 1.2 mm).
     assert_eq!(
         entries.iter().map(|entry| entry.global_layer_index).min(),
-        Some(4)
+        Some(5)
     );
     let termination = entries
         .iter()
-        .find(|entry| entry.global_layer_index == 4)
+        .find(|entry| entry.global_layer_index == 5)
         .unwrap();
-    assert_eq!(termination.anchor_layer_index, 4);
-    assert_eq!(termination.anchor_z, slicer_ir::mm_to_units(1.0));
+    assert_eq!(termination.anchor_layer_index, 5);
+    assert_eq!(termination.anchor_z, slicer_ir::mm_to_units(1.2));
 }
 
 #[test]
@@ -2799,6 +2832,8 @@ fn coarse_intermediate_plane_on_occupied_grid_plane_publishes_one_entry() {
             "support_interface_bottom_layers".into(),
             ConfigValue::Int(0),
         );
+        // Keep the fixture's layer-2 termination flush; AC-6 covers the gap.
+        values.insert("support_bottom_z_distance".into(), ConfigValue::Float(0.0));
         ConfigView::from_map(values)
     };
     let output = run_planner_with_config(config, object, analysis);
@@ -3126,8 +3161,11 @@ fn occupancy_and_termination_scans_require_the_exact_source_chain() {
         .map(|entry| entry.global_layer_index)
         .min()
         .expect("the chained column must be planned");
+    // Chain-matched surface at layer 2 (z = 0.6 mm) + default bottom gap
+    // 0.2 mm -> first support layer with z >= 0.8 mm is layer 3. The chain-less
+    // decoy at layer 5 would give layer 6 instead and must be ignored.
     assert_eq!(
-        lowest, 2,
+        lowest, 3,
         "only the chain-matched termination surface (layer 2) may stop the \
          column; the chain-less decoy at layer 5 must be ignored"
     );

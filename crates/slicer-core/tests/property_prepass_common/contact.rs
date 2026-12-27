@@ -82,6 +82,9 @@ fn params(width_mm: f32) -> SupportContactParams {
         bridge_no_support: false,
         bridge_polygons: Vec::new(),
         enforce_support_layers: 2,
+        critical_regions_only: false,
+        remove_small_overhang: false,
+        line_width_mm: 0.4,
         layer_id: 1,
         raft_layers: 0,
     }

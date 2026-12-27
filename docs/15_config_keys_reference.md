@@ -416,10 +416,12 @@ is the authoritative catalog of their defaults and ranges.
 | `nozzle_diameter` | float | `0.4` | >= 0.0 | — | `traditional-support-planner` |
 | `support_area_rasterizer` | enum | `"legacy_semantic"` | — (values: agg|legacy_semantic) | — | `traditional-support-planner` |
 | `support_base_pattern_spacing` | float | `2.5` | [0.1, 10.0] | — | `traditional-support-planner` |
+| `support_bottom_z_distance` | float | `—` | >= 0.0 | — | `traditional-support-planner` |
 | `support_interface_bottom_layers` | int | `-1` | [-1.0, 10.0] | — | `traditional-support-planner` |
 | `support_interface_top_layers` | int | `2` | [0.0, 10.0] | — | `traditional-support-planner` |
 | `support_layer_height_mm` | float | `0.0` | [0.0, 1.0] | — | `traditional-support-planner` |
 | `support_line_width` | float_or_percent | `0.0` | [0.0, 1000.0] | base `nozzle_diameter` | `traditional-support-planner` |
+| `support_object_first_layer_gap` | float | `—` | >= 0.0 | — | `traditional-support-planner` |
 | `support_object_xy_distance` | float | `0.35` | [0.0, 10.0] | — | `traditional-support-planner` |
 | `support_overhang_angle` | float | `30.0` | [0.0, 90.0] | — | `traditional-support-planner` |
 | `support_threshold_angle` | float | `30.0` | [0.0, 90.0] | — | `traditional-support-planner` |
@@ -450,7 +452,7 @@ is the authoritative catalog of their defaults and ranges.
 | `num_top_base_interface_layers` | int | `0` | [0.0, 10.0] | — | `tree-support-planner` |
 | `raft_first_layer_density` | float | `90.0` | [10.0, 100.0] | — | `tree-support-planner` |
 | `support_bottom_interface_spacing` | float | `0.5` | >= -1.0 | — | `tree-support-planner` |
-| `support_bottom_z_distance` | float | `0.2` | >= 0.0 | — | `tree-support-planner` |
+| `support_bottom_z_distance` | float | `—` | >= 0.0 | — | `tree-support-planner` |
 | `support_branch_merge_distance_mm` | float | `0.8` | >= 0.0 | — | `tree-support-planner` |
 | `support_interface_bottom_layers` | int | `-1` | [-1.0, 10.0] | — | `tree-support-planner` |
 | `support_interface_spacing` | float | `0.4` | [0.0, 2.0] | — | `tree-support-planner` |
@@ -458,6 +460,7 @@ is the authoritative catalog of their defaults and ranges.
 | `support_layer_height_mm` | float | `0.0` | [0.0, 1.0] | — | `tree-support-planner` |
 | `support_line_width` | float_or_percent | `0.0` | [0.0, 1000.0] | base `nozzle_diameter` | `tree-support-planner` |
 | `support_max_branches_per_layer` | int | `1024` | [1.0, 10000.0] | — | `tree-support-planner` |
+| `support_object_first_layer_gap` | float | `—` | >= 0.0 | — | `tree-support-planner` |
 | `support_object_xy_distance` | float | `0.35` | [0.0, 10.0] | — | `tree-support-planner` |
 | `support_on_build_plate_only` | bool | `false` | — | — | `tree-support-planner` |
 | `support_raft_layers` | int | `0` | [0.0, 20.0] | — | `tree-support-planner` |

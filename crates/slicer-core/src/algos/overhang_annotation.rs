@@ -189,6 +189,24 @@ pub struct SupportContactParams {
     pub bridge_polygons: Vec<ExPolygon>,
     /// Force plain differences for the first support layers.
     pub enforce_support_layers: u32,
+    /// `support_critical_regions_only` (`coBool`, default `false`): keep only
+    /// cantilever and sharp-tail contacts, dropping ordinary angle-detected
+    /// overhangs (canonical `TreeSupport::detect_overhangs`). The host applies
+    /// canonical's family/mode gating before setting this flag.
+    pub critical_regions_only: bool,
+    /// `support_remove_small_overhang` (`coBool`, default `true`): drop
+    /// contact components whose one-width erosion is narrower than two widths
+    /// on either axis, exempting cantilevers and sharp tails (canonical
+    /// `PrintObjectSupportMaterial::top_contact_layers` and the classic tree
+    /// `OverhangCluster` filter). The host applies canonical's family/mode
+    /// gating before setting this flag.
+    pub remove_small_overhang: bool,
+    /// Canonical's `line_width` in millimetres: the erode/measure width used
+    /// by [`SupportContactParams::remove_small_overhang`]. Deliberately
+    /// distinct from `external_perimeter_width_mm`, which drives the
+    /// zero-angle overlap and tiny-spot filter. Default `0.4` (canonical
+    /// `line_width` default) when the caller leaves the struct default.
+    pub line_width_mm: f32,
     /// Zero-based current **global** layer index.
     pub layer_id: u32,
     /// Global index of the object's bottom layer, i.e. `support_raft_layers`.
@@ -226,6 +244,9 @@ impl Default for SupportContactParams {
             bridge_no_support: false,
             bridge_polygons: Vec::new(),
             enforce_support_layers: 0,
+            critical_regions_only: false,
+            remove_small_overhang: true,
+            line_width_mm: 0.4,
             layer_id: 0,
             raft_layers: 0,
         }
@@ -367,8 +388,26 @@ pub fn detect_support_contacts(
     blockers: &[ExPolygon],
     params: &SupportContactParams,
 ) -> Vec<ExPolygon> {
+    let (contacts, sharp_tail_surfaces) =
+        detect_support_contacts_raw(region_polygons, lower_layer_polygons, blockers, params);
+    if contacts.is_empty() {
+        return contacts;
+    }
+    let cantilever_surfaces = annotate_cantilever_surfaces(&contacts, lower_layer_polygons);
+    filter_contact_set(contacts, &cantilever_surfaces, &sharp_tail_surfaces, params)
+}
+
+/// Raw unioned contacts plus the processed sharp-tail surface set, before the
+/// two config-gated contact filters (`critical_regions_only`,
+/// `remove_small_overhang`).
+fn detect_support_contacts_raw(
+    region_polygons: &[ExPolygon],
+    lower_layer_polygons: &[ExPolygon],
+    blockers: &[ExPolygon],
+    params: &SupportContactParams,
+) -> (Vec<ExPolygon>, Vec<ExPolygon>) {
     if region_polygons.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
 
     // The enforce window is object-relative: canonical counts
@@ -419,12 +458,14 @@ pub fn detect_support_contacts(
     // raft); under a raft this must not fire on the raft itself.
     let sharp_tail_enabled =
         SHARP_TAIL_OBJECT_BOTTOM_EXCEPTION && params.layer_id == params.raft_layers;
+    let mut sharp_tail_surfaces = Vec::new();
     if sharp_tail_enabled {
         let has_sharp_tail = region_polygons
             .iter()
             .any(|polygon| polygon.contour.points.len() == 3);
         if has_sharp_tail {
             diff_polygons = region_polygons.to_vec();
+            sharp_tail_surfaces = region_polygons.to_vec();
         }
     }
 
@@ -449,7 +490,7 @@ pub fn detect_support_contacts(
     // Step 5: tiny-spot filter -- a contact that erodes away under a tenth of a
     // line width cannot be printed on, so canonical drops it wholesale.
     if diff_polygons.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let erosion = -0.1 * params.external_perimeter_width_mm;
     if !sharp_tail_enabled
@@ -462,7 +503,7 @@ pub fn detect_support_contacts(
         )
         .is_empty()
     {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
 
     // Step 6: XY expansion (`support_expansion`, default 0).
@@ -476,7 +517,166 @@ pub fn detect_support_contacts(
     }
 
     // Step 7.
-    union_ex(&diff_polygons)
+    let contacts = union_ex(&diff_polygons);
+    let sharp_tail_surfaces = if sharp_tail_surfaces.is_empty() {
+        Vec::new()
+    } else {
+        intersection_ex(&sharp_tail_surfaces, &contacts)
+    };
+    (contacts, sharp_tail_surfaces)
+}
+
+/// Per-component cantilever annotation against the canonical 3 mm threshold
+/// from the lower layer. A contact polygon is a cantilever surface when part
+/// of it lies beyond `offset(lower_layer_polygons, 3.0 mm, Square)`.
+fn annotate_cantilever_surfaces(
+    contacts: &[ExPolygon],
+    lower_layer_polygons: &[ExPolygon],
+) -> Vec<ExPolygon> {
+    if contacts.is_empty() {
+        return Vec::new();
+    }
+
+    // Keep the threshold in the canonical scaled-unit domain before passing it
+    // to the millimetre-based polygon helpers.
+    let threshold_mm = slicer_ir::units_to_mm(slicer_ir::mm_to_units(3.0));
+    if certify_covered_by_square_offset(contacts, lower_layer_polygons, threshold_mm) {
+        return Vec::new();
+    }
+
+    let supported_extent = offset(
+        lower_layer_polygons,
+        threshold_mm,
+        SUPPORT_SURFACES_JOIN,
+        OFFSET_ARC_TOLERANCE_MM,
+    );
+    contacts
+        .iter()
+        .filter(|contact| {
+            !difference_ex(std::slice::from_ref(contact), &supported_extent).is_empty()
+        })
+        .cloned()
+        .collect()
+}
+
+/// Bounding box `(min_x, min_y, max_x, max_y)` in millimetres over the contours
+/// of `polygons`, or `None` when empty.
+fn contours_bbox_mm(polygons: &[ExPolygon]) -> Option<(f32, f32, f32, f32)> {
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut any = false;
+    for expoly in polygons {
+        for point in &expoly.contour.points {
+            let x = slicer_ir::units_to_mm(point.x);
+            let y = slicer_ir::units_to_mm(point.y);
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+            any = true;
+        }
+    }
+    any.then_some((min_x, min_y, max_x, max_y))
+}
+
+/// Apply the two canonical contact filters:
+///
+/// * `critical_regions_only` (canonical `TreeSupport::detect_overhangs`
+///   `clear()` + `append(cantilevers)` + `append(sharp_tail_overhangs)`):
+///   keep only cantilever and sharp-tail surfaces.
+/// * `remove_small_overhang` (canonical `PrintObjectSupportMaterial::
+///   top_contact_layers` / classic tree `OverhangCluster`): dilate each
+///   contact by `line_width_mm`, union, take connected components; exempt
+///   components touching a cantilever or sharp-tail surface; erode the rest
+///   by `-line_width_mm` and drop when the eroded bounding box is narrower
+///   than `2 * line_width_mm` on either axis (or the erosion is empty).
+fn filter_contact_set(
+    contacts: Vec<ExPolygon>,
+    cantilever_surfaces: &[ExPolygon],
+    sharp_tail_surfaces: &[ExPolygon],
+    params: &SupportContactParams,
+) -> Vec<ExPolygon> {
+    let mut contacts = if params.critical_regions_only {
+        let mut kept: Vec<ExPolygon> = Vec::new();
+        kept.extend(cantilever_surfaces.iter().cloned());
+        kept.extend(sharp_tail_surfaces.iter().cloned());
+        if kept.is_empty() {
+            return Vec::new();
+        }
+        union_ex(&kept)
+    } else {
+        contacts
+    };
+    if contacts.is_empty() || !params.remove_small_overhang {
+        return contacts;
+    }
+    let width_mm = params.line_width_mm;
+    if !width_mm.is_finite() || width_mm <= 0.0 {
+        return contacts;
+    }
+
+    // Canonical dilates each member overhang by one line width *before*
+    // unioning (`OverhangCluster::insert` unions `offset_ex(overhang,
+    // fw_scaled)`), so the dilation is what joins neighbouring members into a
+    // cluster. Dilation uses miter joins, matching `offset_ex` default.
+    let mut dilated_members: Vec<Vec<ExPolygon>> = Vec::with_capacity(contacts.len());
+    let mut all_dilated: Vec<ExPolygon> = Vec::new();
+    for contact in &contacts {
+        let dilated = offset(
+            std::slice::from_ref(contact),
+            width_mm,
+            OffsetJoinType::Miter,
+            0.0,
+        );
+        all_dilated.extend(dilated.iter().cloned());
+        dilated_members.push(dilated);
+    }
+    let components = union_ex(&all_dilated);
+    let mut kept_components: Vec<ExPolygon> = Vec::new();
+    for component in &components {
+        let component_set = std::slice::from_ref(component);
+        let exempt_cantilever = !cantilever_surfaces.is_empty()
+            && !intersection_ex(component_set, cantilever_surfaces).is_empty();
+        let exempt_sharp_tail = !sharp_tail_surfaces.is_empty()
+            && !intersection_ex(component_set, sharp_tail_surfaces).is_empty();
+        if exempt_cantilever || exempt_sharp_tail {
+            kept_components.push(component.clone());
+            continue;
+        }
+        let eroded = offset(component_set, -width_mm, OffsetJoinType::Miter, 0.0);
+        let Some((min_x, min_y, max_x, max_y)) = contours_bbox_mm(&eroded) else {
+            continue;
+        };
+        let minimum_span_mm = 2.0 * width_mm;
+        if max_x - min_x < minimum_span_mm || max_y - min_y < minimum_span_mm {
+            continue;
+        }
+        kept_components.push(component.clone());
+    }
+    if kept_components.is_empty() {
+        return Vec::new();
+    }
+
+    // Keep each original contact whose dilated member landed in a surviving
+    // component. `dilated_members` is aligned with `contacts`; a member can
+    // only belong to one connected component.
+    let mut keep_index = vec![false; contacts.len()];
+    for (index, member) in dilated_members.iter().enumerate() {
+        if member.is_empty() {
+            continue;
+        }
+        if !intersection_ex(member, &kept_components).is_empty() {
+            keep_index[index] = true;
+        }
+    }
+    contacts = contacts
+        .into_iter()
+        .zip(keep_index)
+        .filter_map(|(contact, keep)| keep.then_some(contact))
+        .collect();
+    contacts
 }
 
 /// Detect contacts and retain the complete union when any part spans more than
@@ -488,37 +688,21 @@ pub fn detect_support_contacts_with_annotations(
     blockers: &[ExPolygon],
     params: &SupportContactParams,
 ) -> SupportContactAnnotations {
-    let contacts = detect_support_contacts(region_polygons, lower_layer_polygons, blockers, params);
-    if contacts.is_empty() {
+    let (raw_contacts, sharp_tail_surfaces) =
+        detect_support_contacts_raw(region_polygons, lower_layer_polygons, blockers, params);
+    if raw_contacts.is_empty() {
         return SupportContactAnnotations {
-            contacts,
+            contacts: raw_contacts,
             cantilever_surfaces: Vec::new(),
         };
     }
-
-    // Keep the threshold in the canonical scaled-unit domain before passing it
-    // to the millimetre-based polygon helpers.
-    let threshold_mm = slicer_ir::units_to_mm(slicer_ir::mm_to_units(3.0));
-    if certify_covered_by_square_offset(&contacts, lower_layer_polygons, threshold_mm) {
-        return SupportContactAnnotations {
-            contacts,
-            cantilever_surfaces: Vec::new(),
-        };
-    }
-
-    let supported_extent = offset(
-        lower_layer_polygons,
-        threshold_mm,
-        SUPPORT_SURFACES_JOIN,
-        OFFSET_ARC_TOLERANCE_MM,
+    let cantilever_surfaces = annotate_cantilever_surfaces(&raw_contacts, lower_layer_polygons);
+    let contacts = filter_contact_set(
+        raw_contacts,
+        &cantilever_surfaces,
+        &sharp_tail_surfaces,
+        params,
     );
-    let beyond_threshold = difference_ex(&contacts, &supported_extent);
-    let cantilever_surfaces = if beyond_threshold.is_empty() {
-        Vec::new()
-    } else {
-        contacts.clone()
-    };
-
     SupportContactAnnotations {
         contacts,
         cantilever_surfaces,
