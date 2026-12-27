@@ -11,8 +11,13 @@ thiserror = "1.0"
 log = "0.4"
 rayon = "1.10"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "qoi"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = "1.0"
 
 [features]
+default = ["orca-compat"]
+# OrcaSlicer desktop-viewer compatibility, isolated in `compat::orca`.
+orca-compat = []
 # Empty selection feature (default off); gates the `property_gcode` target.
 # The property engine stays a dev-dependency and never enters a guest graph.
 property_testing = []

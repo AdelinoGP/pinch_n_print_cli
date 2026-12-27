@@ -31,7 +31,7 @@ mod visual_debug;
 
 use std::path::PathBuf;
 
-use clap::{ArgGroup, Parser, Subcommand};
+use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
 use slicer_runtime::{runtime_builtins, SliceRunOptions};
 use slicer_scheduler::dag_cli::{run_dag_claims, run_dag_depends, run_dag_stage, run_dag_stages};
 use slicer_scheduler::{
@@ -50,6 +50,21 @@ pub const EXIT_CODE_CANCELLED: i32 = 130;
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CompatProfileArg {
+    Orca,
+    Neutral,
+}
+
+impl From<CompatProfileArg> for slicer_frontend::CompatProfile {
+    fn from(profile: CompatProfileArg) -> Self {
+        match profile {
+            CompatProfileArg::Orca => Self::Orca,
+            CompatProfileArg::Neutral => Self::Neutral,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -77,6 +92,9 @@ enum Cmd {
         /// Path to the output G-code file (default: stdout).
         #[arg(long)]
         output: Option<PathBuf>,
+        /// Frontend compatibility profile (legacy default: Orca).
+        #[arg(long, value_enum, default_value = "orca")]
+        compat_profile: CompatProfileArg,
         /// Directory to search for additional modules. May be repeated.
         #[arg(long = "module-dir", value_name = "PATH")]
         module_dir: Vec<PathBuf>,
@@ -637,6 +655,7 @@ fn main() {
             scad_extrude_height,
             config,
             output,
+            compat_profile,
             module_dir,
             no_default_module_paths,
             no_integrated_modules,
@@ -870,7 +889,13 @@ fn main() {
                 config_overrides,
                 layer_ranges,
             };
-            match slicer_runtime::run_slice(opts) {
+            match slicer_runtime::run_slice_with_export_options(
+                opts,
+                slicer_runtime::SliceExportOptions {
+                    compat_profile: compat_profile.into(),
+                    capture_preview: false,
+                },
+            ) {
                 Ok(outcome) => {
                     // Printed to stderr, after the JSONL stream, so G-code on
                     // stdout is never polluted by a diagnostic.
@@ -2125,5 +2150,42 @@ mod scad_placement_tests {
             placed, unplaced,
             "an unusable bed_shape must leave the mesh unchanged"
         );
+    }
+}
+
+#[cfg(test)]
+mod compat_profile_arg_tests {
+    use super::{Cli, Cmd, CompatProfileArg};
+    use clap::Parser;
+
+    fn parse_profile(arguments: &[&str]) -> CompatProfileArg {
+        let cli = Cli::try_parse_from(arguments).expect("slice arguments parse");
+        match cli.cmd {
+            Cmd::Slice { compat_profile, .. } => compat_profile,
+            _ => panic!("expected slice command"),
+        }
+    }
+
+    #[test]
+    fn legacy_slice_defaults_to_orca() {
+        assert!(matches!(
+            parse_profile(&["pnp_cli", "slice", "--model", "model.stl"]),
+            CompatProfileArg::Orca
+        ));
+    }
+
+    #[test]
+    fn slice_accepts_neutral_profile() {
+        assert!(matches!(
+            parse_profile(&[
+                "pnp_cli",
+                "slice",
+                "--model",
+                "model.stl",
+                "--compat-profile",
+                "neutral",
+            ]),
+            CompatProfileArg::Neutral
+        ));
     }
 }

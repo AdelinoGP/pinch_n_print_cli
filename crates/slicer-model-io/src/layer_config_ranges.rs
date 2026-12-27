@@ -32,6 +32,7 @@ use quick_xml::Reader;
 use slicer_ir::ObjectId;
 
 use crate::limits::{read_zip_member_capped, MemberLimit, MemberReadError, ModelLoadLimits};
+use crate::normalization::{normalize_string_map, ImportNormalization, NoopImportNormalization};
 
 /// ZIP member carrying the canonical layer-range declarations.
 const RANGES_MEMBER: &str = "Metadata/layer_config_ranges.xml";
@@ -183,11 +184,52 @@ pub(crate) fn read_3mf_layer_config_ranges_with_limits(
     let file = std::fs::File::open(path).map_err(|err| LayerRangeParseError::ArchiveRead {
         detail: format!("cannot open {}: {err}", path.display()),
     })?;
-    let mut archive = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|err| {
-        LayerRangeParseError::ArchiveRead {
-            detail: format!("cannot read 3MF archive {}: {err}", path.display()),
-        }
-    })?;
+    read_3mf_layer_config_ranges_from_reader(
+        std::io::BufReader::new(file),
+        limits,
+        &NoopImportNormalization,
+        &path.to_string_lossy(),
+    )
+}
+
+/// Read layer configuration ranges from an in-memory 3MF archive.
+///
+/// # Errors
+///
+/// Returns [`LayerRangeParseError`] for invalid archives, XML, ordinals, or bounds.
+pub fn read_3mf_layer_config_ranges_from_bytes(
+    bytes: &[u8],
+) -> Result<Vec<RawLayerConfigRange>, LayerRangeParseError> {
+    read_3mf_layer_config_ranges_from_bytes_with_normalizer(bytes, &NoopImportNormalization)
+}
+
+/// Read layer ranges from bytes with a pure key/enum normalization hook.
+///
+/// # Errors
+///
+/// Returns [`LayerRangeParseError`] for invalid archives, XML, ordinals, or bounds.
+pub fn read_3mf_layer_config_ranges_from_bytes_with_normalizer(
+    bytes: &[u8],
+    normalizer: &dyn ImportNormalization,
+) -> Result<Vec<RawLayerConfigRange>, LayerRangeParseError> {
+    read_3mf_layer_config_ranges_from_reader(
+        std::io::Cursor::new(bytes),
+        &ModelLoadLimits::default(),
+        normalizer,
+        "<in-memory 3MF>",
+    )
+}
+
+fn read_3mf_layer_config_ranges_from_reader(
+    reader: impl std::io::Read + std::io::Seek,
+    limits: &ModelLoadLimits,
+    normalizer: &dyn ImportNormalization,
+    source_label: &str,
+) -> Result<Vec<RawLayerConfigRange>, LayerRangeParseError> {
+    let mut archive =
+        zip::ZipArchive::new(reader).map_err(|err| LayerRangeParseError::ArchiveRead {
+            detail: format!("cannot read 3MF archive {source_label}: {err}"),
+        })?;
     // Presence check BEFORE the capped reader: an absent member is an empty
     // success, and the cap must not start rejecting archives that
     // legitimately omit the member.
@@ -216,7 +258,11 @@ pub(crate) fn read_3mf_layer_config_ranges_with_limits(
         }
         MemberReadError::Unreadable(msg) => LayerRangeParseError::ArchiveRead { detail: msg },
     })?;
-    parse_ranges_xml(&bytes)
+    let mut ranges = parse_ranges_xml(&bytes)?;
+    for range in &mut ranges {
+        range.values = normalize_string_map(&range.values, normalizer);
+    }
+    Ok(ranges)
 }
 
 /// Map one-based raw ordinals onto the loaded object list, preserving `raw`

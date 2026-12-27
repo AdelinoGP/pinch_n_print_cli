@@ -19,10 +19,15 @@
 
 #[cfg(feature = "native")]
 pub mod native;
+pub mod preview_ir;
 pub mod protocol;
 pub mod schema;
 pub mod session;
 
+pub use preview_ir::{
+    PreviewIrDoc, PreviewLayer, PreviewMarker, PreviewOverlay, PreviewPolygon, PreviewPolyline,
+    PreviewToolpathChunk, PreviewVolume, PREVIEW_IR_VERSION,
+};
 pub use protocol::{
     CapabilitiesResponse, ConfigResolutionTarget, DiagnosticsModule, DiagnosticsRequest,
     DiagnosticsResponse, FrontendDiagnostic, FrontendError, FrontendErrorBody, FrontendEvent,
@@ -39,3 +44,4 @@ pub use schema::{
     UiPlacement, VisibleIf, CONFIG_SCHEMA_WIRE_VERSION,
 };
 pub use session::{FrontendBackend, FrontendSession};
+pub use slicer_gcode::{CompatProfile, CustomRoleDefinition};

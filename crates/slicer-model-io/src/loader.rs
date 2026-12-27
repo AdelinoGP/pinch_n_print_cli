@@ -14,6 +14,9 @@ use std::io::{BufReader, Read, Seek};
 use std::path::Path;
 
 use crate::limits::{read_zip_member_capped, MemberReadError, ModelLoadLimits, ModelLoadOptions};
+use crate::normalization::{
+    normalize_config_map, normalize_string_map, ImportNormalization, NoopImportNormalization,
+};
 use crate::sidecar::{parse_3mf_sidecar_with_limits, ParsedSidecar, PartSubtype};
 
 use slicer_ir::{
@@ -422,29 +425,12 @@ pub fn load_model_with_options(
             )]
         }
         ModelFormat::ThreeMf => {
-            let items = load_3mf(&mut reader, &options.limits)?;
-            items
-                .into_iter()
-                .enumerate()
-                .map(
-                    |(
-                        idx,
-                        (its, paint_data, modifiers, object_config_data, model_rotation_z_deg),
-                    )| {
-                        let mut object = assemble_object(
-                            path_object_id(path, idx),
-                            its,
-                            ObjectConfig {
-                                data: object_config_data,
-                            },
-                            modifiers,
-                            paint_data,
-                        );
-                        object.model_rotation_z_deg = model_rotation_z_deg;
-                        object
-                    },
-                )
-                .collect()
+            return load_3mf_mesh(
+                &mut reader,
+                &path.to_string_lossy(),
+                &options.limits,
+                &NoopImportNormalization,
+            );
         }
         ModelFormat::Scad => return Err(scad_refusal()),
     };
@@ -455,6 +441,111 @@ pub fn load_model_with_options(
 
     let build_volume = compute_bounding_box_union(objects.iter().map(|o| &o.mesh));
 
+    Ok(MeshIR {
+        objects,
+        build_volume,
+        ..Default::default()
+    })
+}
+
+/// Load a 3MF model from an in-memory archive using default limits.
+///
+/// `source_label` supplies the basename used for deterministic object IDs; it
+/// does not touch the filesystem. This is the byte-slice counterpart of
+/// [`load_model`] for the shared 3MF format importer.
+///
+/// # Errors
+///
+/// Returns [`ModelLoadError`] for invalid archives, malformed geometry, or
+/// limit violations.
+pub fn load_model_from_bytes(bytes: &[u8], source_label: &str) -> Result<MeshIR, ModelLoadError> {
+    load_3mf_from_bytes_with_options(bytes, source_label, &ModelLoadOptions::default())
+}
+
+/// Load `model.3mf` from an in-memory archive using default limits.
+///
+/// # Errors
+///
+/// Returns [`ModelLoadError`] for invalid archives, malformed geometry, or
+/// limit violations.
+pub fn load_3mf_from_bytes(bytes: &[u8]) -> Result<MeshIR, ModelLoadError> {
+    load_model_from_bytes(bytes, "model.3mf")
+}
+
+/// Load a 3MF archive from bytes with explicit limits and identity normalization.
+///
+/// # Errors
+///
+/// Returns [`ModelLoadError`] for invalid options, archives, geometry, or limits.
+pub fn load_3mf_from_bytes_with_options(
+    bytes: &[u8],
+    source_label: &str,
+    options: &ModelLoadOptions,
+) -> Result<MeshIR, ModelLoadError> {
+    load_3mf_from_bytes_with_normalizer(bytes, source_label, options, &NoopImportNormalization)
+}
+
+/// Load a 3MF archive from bytes with a pure key/enum normalization hook.
+///
+/// The hook runs before object and modifier metadata is converted into config
+/// values, so an Orca adapter can normalize aliases without moving archive
+/// parsing out of this shared importer.
+///
+/// # Errors
+///
+/// Returns [`ModelLoadError`] for invalid options, archives, geometry, or limits.
+pub fn load_3mf_from_bytes_with_normalizer(
+    bytes: &[u8],
+    source_label: &str,
+    options: &ModelLoadOptions,
+    normalizer: &dyn ImportNormalization,
+) -> Result<MeshIR, ModelLoadError> {
+    if let Some(detail) = options.limits.first_violation() {
+        return Err(ModelLoadError::InvalidLoadOptions {
+            detail: detail.to_string(),
+        });
+    }
+    let source_label = if source_label.trim().is_empty() {
+        "model.3mf"
+    } else {
+        source_label
+    };
+    let mut reader = std::io::Cursor::new(bytes);
+    load_3mf_mesh(&mut reader, source_label, &options.limits, normalizer)
+}
+
+/// Shared 3MF reader/assembler used by both path and in-memory entry points.
+fn load_3mf_mesh(
+    reader: &mut (impl Read + Seek),
+    source_label: &str,
+    limits: &ModelLoadLimits,
+    normalizer: &dyn ImportNormalization,
+) -> Result<MeshIR, ModelLoadError> {
+    let items = load_3mf(reader, limits, normalizer)?;
+    let source_path = Path::new(source_label);
+    let objects: Vec<ObjectMesh> = items
+        .into_iter()
+        .enumerate()
+        .map(
+            |(idx, (its, paint_data, modifiers, object_config_data, model_rotation_z_deg))| {
+                let mut object = assemble_object(
+                    path_object_id(source_path, idx),
+                    its,
+                    ObjectConfig {
+                        data: object_config_data,
+                    },
+                    modifiers,
+                    paint_data,
+                );
+                object.model_rotation_z_deg = model_rotation_z_deg;
+                object
+            },
+        )
+        .collect();
+    if objects.is_empty() {
+        return Err(ModelLoadError::ThreeMfParse("no objects in model".into()));
+    }
+    let build_volume = compute_bounding_box_union(objects.iter().map(|object| &object.mesh));
     Ok(MeshIR {
         objects,
         build_volume,
@@ -1378,9 +1469,20 @@ fn map_member_read_error(err: MemberReadError, member: &str) -> ModelLoadError {
     }
 }
 
+fn normalize_sidecar(sidecar: &mut ParsedSidecar, normalizer: &dyn ImportNormalization) {
+    for object in sidecar.objects.values_mut() {
+        object.object_metadata = normalize_string_map(&object.object_metadata, normalizer);
+        for part in object.parts.values_mut() {
+            part.metadata = normalize_string_map(&part.metadata, normalizer);
+        }
+    }
+    sidecar.plate_metadata = normalize_string_map(&sidecar.plate_metadata, normalizer);
+}
+
 fn load_3mf(
     reader: &mut (impl Read + Seek),
     limits: &ModelLoadLimits,
+    normalizer: &dyn ImportNormalization,
 ) -> Result<Vec<ThreeMfPart>, ModelLoadError> {
     let mut archive =
         zip::ZipArchive::new(reader).map_err(|e| ModelLoadError::ThreeMfParse(e.to_string()))?;
@@ -1391,9 +1493,10 @@ fn load_3mf(
         .map_err(|e| map_member_read_error(e, &model_path))?;
     remaining_total = remaining_total.saturating_sub(xml_bytes.len());
 
-    let (sidecar, sidecar_bytes) =
+    let (mut sidecar, sidecar_bytes) =
         parse_3mf_sidecar_with_limits(&mut archive, limits, remaining_total);
     remaining_total = remaining_total.saturating_sub(sidecar_bytes);
+    normalize_sidecar(&mut sidecar, normalizer);
 
     // Pre-read all sub-model files (referenced via <component p:path="...">)
     let mut sub_models: std::collections::HashMap<String, Vec<u8>> =
@@ -1476,7 +1579,34 @@ pub(crate) fn read_3mf_project_settings_with_limits(
     limits: &ModelLoadLimits,
 ) -> Option<HashMap<String, ConfigValue>> {
     let file = std::fs::File::open(path).ok()?;
-    let mut archive = zip::ZipArchive::new(BufReader::new(file)).ok()?;
+    read_3mf_project_settings_from_reader(BufReader::new(file), limits, &NoopImportNormalization)
+}
+
+/// Read project settings from an in-memory 3MF archive with identity normalization.
+#[must_use]
+pub fn read_3mf_project_settings_from_bytes(bytes: &[u8]) -> Option<HashMap<String, ConfigValue>> {
+    read_3mf_project_settings_from_bytes_with_normalizer(bytes, &NoopImportNormalization)
+}
+
+/// Read project settings from bytes with a pure key/enum normalization hook.
+#[must_use]
+pub fn read_3mf_project_settings_from_bytes_with_normalizer(
+    bytes: &[u8],
+    normalizer: &dyn ImportNormalization,
+) -> Option<HashMap<String, ConfigValue>> {
+    read_3mf_project_settings_from_reader(
+        std::io::Cursor::new(bytes),
+        &ModelLoadLimits::default(),
+        normalizer,
+    )
+}
+
+fn read_3mf_project_settings_from_reader(
+    reader: impl Read + Seek,
+    limits: &ModelLoadLimits,
+    normalizer: &dyn ImportNormalization,
+) -> Option<HashMap<String, ConfigValue>> {
+    let mut archive = zip::ZipArchive::new(reader).ok()?;
     let name = (0..archive.len()).find_map(|i| {
         let n = archive.name_for_index(i)?;
         if n.to_lowercase().ends_with("project_settings.config") {
@@ -1506,7 +1636,8 @@ pub(crate) fn read_3mf_project_settings_with_limits(
         Err(MemberReadError::Unreadable(_)) => return None,
     };
     let text = String::from_utf8(bytes).ok()?;
-    Some(parse_project_settings_json(&text))
+    let settings = parse_project_settings_json(&text);
+    Some(normalize_config_map(&settings, normalizer))
 }
 
 /// Read `<plate>` metadata key-value pairs from a 3MF's `Metadata/model_settings.config`
@@ -1524,9 +1655,39 @@ pub(crate) fn read_3mf_plate_metadata_with_limits(
     limits: &ModelLoadLimits,
 ) -> Option<std::collections::BTreeMap<String, String>> {
     let file = std::fs::File::open(path).ok()?;
-    let mut archive = zip::ZipArchive::new(BufReader::new(file)).ok()?;
-    let (sidecar, _) =
+    read_3mf_plate_metadata_from_reader(BufReader::new(file), limits, &NoopImportNormalization)
+}
+
+/// Read plate metadata from an in-memory 3MF archive.
+#[must_use]
+pub fn read_3mf_plate_metadata_from_bytes(
+    bytes: &[u8],
+) -> Option<std::collections::BTreeMap<String, String>> {
+    read_3mf_plate_metadata_from_bytes_with_normalizer(bytes, &NoopImportNormalization)
+}
+
+/// Read plate metadata from bytes with a pure key/enum normalization hook.
+#[must_use]
+pub fn read_3mf_plate_metadata_from_bytes_with_normalizer(
+    bytes: &[u8],
+    normalizer: &dyn ImportNormalization,
+) -> Option<std::collections::BTreeMap<String, String>> {
+    read_3mf_plate_metadata_from_reader(
+        std::io::Cursor::new(bytes),
+        &ModelLoadLimits::default(),
+        normalizer,
+    )
+}
+
+fn read_3mf_plate_metadata_from_reader(
+    reader: impl Read + Seek,
+    limits: &ModelLoadLimits,
+    normalizer: &dyn ImportNormalization,
+) -> Option<std::collections::BTreeMap<String, String>> {
+    let mut archive = zip::ZipArchive::new(reader).ok()?;
+    let (mut sidecar, _) =
         parse_3mf_sidecar_with_limits(&mut archive, limits, limits.max_3mf_total_bytes);
+    normalize_sidecar(&mut sidecar, normalizer);
     Some(sidecar.plate_metadata)
 }
 
@@ -3685,16 +3846,65 @@ pub fn is_project_3mf(path: &Path) -> bool {
     is_project_3mf_with_limits(path, &ModelLoadLimits::default())
 }
 
+/// True when the 3MF producer metadata specifically identifies OrcaSlicer.
+#[must_use]
+pub fn is_orca_3mf(path: &Path) -> bool {
+    is_project_3mf_from_path_with_producer(path, &ModelLoadLimits::default(), ProjectProducer::Orca)
+}
+
+/// True when an in-memory 3MF specifically identifies OrcaSlicer as producer.
+#[must_use]
+pub fn is_orca_3mf_from_bytes(bytes: &[u8]) -> bool {
+    is_project_3mf_from_reader(
+        std::io::Cursor::new(bytes),
+        &ModelLoadLimits::default(),
+        ProjectProducer::Orca,
+    )
+}
+
 /// Crate-private seam taking explicit limits, so the member cap is testable
 /// at kilobyte scale. Over-cap is `false` plus a `warn`: the public function
 /// keeps returning `bool` because its callers use it as a heuristic, not as
 /// a validation result.
 #[must_use]
 pub(crate) fn is_project_3mf_with_limits(path: &Path, limits: &ModelLoadLimits) -> bool {
+    is_project_3mf_from_path_with_producer(path, limits, ProjectProducer::Any)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProjectProducer {
+    Any,
+    Orca,
+}
+
+fn is_project_3mf_from_path_with_producer(
+    path: &Path,
+    limits: &ModelLoadLimits,
+    producer: ProjectProducer,
+) -> bool {
     let Ok(file) = std::fs::File::open(path) else {
         return false;
     };
-    let Ok(mut archive) = zip::ZipArchive::new(BufReader::new(file)) else {
+    is_project_3mf_from_reader(BufReader::new(file), limits, producer)
+}
+
+/// Classify an in-memory 3MF using the same project-producer metadata as
+/// [`is_project_3mf`].
+#[must_use]
+pub fn is_project_3mf_from_bytes(bytes: &[u8]) -> bool {
+    is_project_3mf_from_reader(
+        std::io::Cursor::new(bytes),
+        &ModelLoadLimits::default(),
+        ProjectProducer::Any,
+    )
+}
+
+fn is_project_3mf_from_reader(
+    reader: impl Read + Seek,
+    limits: &ModelLoadLimits,
+    producer: ProjectProducer,
+) -> bool {
+    let Ok(mut archive) = zip::ZipArchive::new(reader) else {
         return false;
     };
     let Ok(model_path) = find_model_path(&archive) else {
@@ -3719,11 +3929,11 @@ pub(crate) fn is_project_3mf_with_limits(path: &Path, limits: &ModelLoadLimits) 
         }
         Err(MemberReadError::Unreadable(_)) => return false,
     };
-    model_metadata_marks_project(&xml)
+    model_metadata_marks_project(&xml, producer)
 }
 
 /// The `is_bbl_3mf` decision over one model document's `<metadata>` entries.
-fn model_metadata_marks_project(xml: &[u8]) -> bool {
+fn model_metadata_marks_project(xml: &[u8], producer: ProjectProducer) -> bool {
     use quick_xml::events::Event;
     use quick_xml::Reader;
 
@@ -3751,7 +3961,9 @@ fn model_metadata_marks_project(xml: &[u8]) -> bool {
                 let value = text.trim();
                 let marks = match open_name.take().as_deref() {
                     Some(b"Application") => {
-                        value.starts_with("BambuStudio-") || value.starts_with("OrcaSlicer-")
+                        value.starts_with("OrcaSlicer-")
+                            || (producer == ProjectProducer::Any
+                                && value.starts_with("BambuStudio-"))
                     }
                     // Canonical accepts the tag when `Semver::parse` succeeds.
                     Some(b"OrcaSlicer") => is_semver_like(value),

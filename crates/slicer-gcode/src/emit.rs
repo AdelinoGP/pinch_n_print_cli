@@ -26,6 +26,7 @@ use slicer_ir::{
     ObjectMesh, PrintMetadata, PrintSequence, ResolvedConfig, TravelMove,
 };
 
+use crate::compat::{self, CompatProfile};
 use crate::error::GCodeEmitError;
 use crate::estimator::{EstimatorLimits, PrintEstimate};
 use crate::flavor::GcodeFlavor;
@@ -258,6 +259,14 @@ pub trait GCodeEmitter {
     fn travel_feedrate_mm_per_min(&self) -> Option<f32> {
         None
     }
+
+    /// Whether this emitter should retain structured layers for Preview IR.
+    ///
+    /// The default is false so existing emitters and legacy slices pay no
+    /// whole-print clone cost.
+    fn preview_capture_enabled(&self) -> bool {
+        false
+    }
 }
 
 /// Default GCode emitter (host-built-in).
@@ -296,6 +305,10 @@ pub struct DefaultGCodeEmitter {
     /// Resolved IMEX parallel-printing execution plan (ticket 09, P1.2).
     /// Inactive (`ImexPlan::disabled()`) for non-IMEX printers.
     imex_plan: slicer_ir::ImexPlan,
+    /// Frontend compatibility profile. Legacy constructors default to Orca.
+    compat_profile: CompatProfile,
+    /// Retain structured layers for the optional Preview IR export.
+    capture_preview: bool,
 }
 
 /// G-code `F` (mm/min) for a [`slicer_ir::TravelRetract::speed`] (mm/s).
@@ -321,6 +334,8 @@ impl DefaultGCodeEmitter {
             flavor: GcodeFlavor::Marlin,
             relative: true,
             imex_plan: slicer_ir::ImexPlan::disabled(),
+            compat_profile: CompatProfile::Orca,
+            capture_preview: false,
         }
     }
 
@@ -336,7 +351,23 @@ impl DefaultGCodeEmitter {
             flavor: GcodeFlavor::Marlin,
             relative: true,
             imex_plan: slicer_ir::ImexPlan::disabled(),
+            compat_profile: CompatProfile::Orca,
+            capture_preview: false,
         }
+    }
+
+    /// Select the frontend compatibility profile used for role markers.
+    #[must_use]
+    pub fn with_compat_profile(mut self, profile: CompatProfile) -> Self {
+        self.compat_profile = profile;
+        self
+    }
+
+    /// Enable or disable structured layer capture for Preview IR.
+    #[must_use]
+    pub fn with_preview_capture(mut self, enabled: bool) -> Self {
+        self.capture_preview = enabled;
+        self
     }
 
     /// Attaches a resolved IMEX parallel-printing plan (ticket 09, P1.2).
@@ -760,42 +791,8 @@ fn role_equals(a: &ExtrusionRole, b: &ExtrusionRole) -> bool {
     }
 }
 
-/// Returns the canonical OrcaSlicer ";TYPE:{label}" comment text for an extrusion
-/// role.
-///
-/// Labels MUST match the strings OrcaSlicer's g-code viewer parses
-/// (`ExtrusionEntity::string_to_role` in `src/libslic3r/GCode/ExtrusionEntity.cpp`):
-/// any value not in that set renders as "Undefined" in the viewer. In particular
-/// `BridgeInfill` -> `Bridge` (not `Bridge infill`), `GapFill` -> `Gap infill`
-/// (not `GapFill`), and `Skirt`/`Brim` -> `Skirt`/`Brim` (not the
-/// unrecognised `Skirt/Brim`).
-pub fn orca_type_label(role: &ExtrusionRole) -> &'static str {
-    match role {
-        ExtrusionRole::OuterWall => ";TYPE:Outer wall",
-        ExtrusionRole::InnerWall => ";TYPE:Inner wall",
-        ExtrusionRole::ThinWall => ";TYPE:Inner wall",
-        ExtrusionRole::TopSolidInfill => ";TYPE:Top surface",
-        ExtrusionRole::BottomSolidInfill => ";TYPE:Bottom surface",
-        ExtrusionRole::InternalSolidInfill => ";TYPE:Internal solid infill",
-        ExtrusionRole::SparseInfill => ";TYPE:Sparse infill",
-        ExtrusionRole::BridgeInfill => ";TYPE:Bridge",
-        ExtrusionRole::InternalBridgeInfill => ";TYPE:Internal Bridge",
-        ExtrusionRole::SupportMaterial => ";TYPE:Support",
-        ExtrusionRole::SupportInterface => ";TYPE:Support interface",
-        ExtrusionRole::SupportBaseInterface => ";TYPE:Support interface",
-        ExtrusionRole::Skirt => ";TYPE:Skirt",
-        ExtrusionRole::Brim => ";TYPE:Brim",
-        ExtrusionRole::WipeTower => ";TYPE:Prime tower",
-        ExtrusionRole::PrimeTower => ";TYPE:Prime tower",
-        ExtrusionRole::Ironing => ";TYPE:Ironing",
-        ExtrusionRole::Custom(_) => ";TYPE:Custom",
-        ExtrusionRole::GapFill => ";TYPE:Gap infill",
-        // Orca labels raft band material as support. Interface-band raft
-        // labeling remains a deferred refinement until the plan exposes that
-        // distinction separately from `RaftInfill`.
-        ExtrusionRole::RaftInfill => ";TYPE:Support",
-    }
-}
+#[cfg(feature = "orca-compat")]
+pub use crate::compat::orca::orca_type_label;
 
 /// Print-wide emission state threaded through
 /// [`DefaultGCodeEmitter::emit_instance`].
@@ -933,6 +930,10 @@ impl GCodeEmitter for DefaultGCodeEmitter {
     /// Resolved travel feedrate in mm/min for finalization-aware travel inserts.
     fn travel_feedrate_mm_per_min(&self) -> Option<f32> {
         Some(self.feedrate_config.travel_speed * 60.0)
+    }
+
+    fn preview_capture_enabled(&self) -> bool {
+        self.capture_preview
     }
 }
 
@@ -1718,7 +1719,7 @@ impl DefaultGCodeEmitter {
                     .is_none_or(|prev| !role_equals(prev, role));
                 if role_changed {
                     commands.push(GCodeCommand::Raw {
-                        text: orca_type_label(role).to_string(),
+                        text: compat::type_label(self.compat_profile, role),
                     });
                 }
                 state.prev_role = Some(role.clone());
