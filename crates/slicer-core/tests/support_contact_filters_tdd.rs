@@ -140,6 +140,7 @@ fn critical_regions_only_keeps_cantilevers() {
 /// `0.7 < 2 * lw`:
 /// * `line_width_mm = 0.4` -> `0.7 < 0.8` drops the fin;
 /// * `line_width_mm = 0.3` -> `0.7 > 0.6` keeps the fin.
+///
 /// `external_perimeter_width_mm` is held at 0.45 in every run: measuring with
 /// the outer-wall width would give `0.7 < 0.9` and wrongly drop the fin at
 /// `line_width_mm = 0.3`.
