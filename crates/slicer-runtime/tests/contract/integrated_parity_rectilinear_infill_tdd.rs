@@ -166,10 +166,6 @@ fn integrated_parity_rectilinear_infill() {
                 "internal_bridge_angle".to_string(),
                 slicer_ir::ConfigValue::Float(0.0),
             ),
-            (
-                "infill_shift_step".to_string(),
-                slicer_ir::ConfigValue::Float(0.0),
-            ),
             ("fill_multiline".to_string(), slicer_ir::ConfigValue::Int(1)),
         ]);
         for (key, value) in extra {

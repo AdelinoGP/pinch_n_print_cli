@@ -38,6 +38,9 @@ slicer-integrated-modules = { path = "../slicer-integrated-modules", features = 
     "lightning-infill",
     "machine-gcode-emit",
     "monotonic-infill",
+    "lateral-lattice-infill",
+    "lateral-honeycomb-infill",
+    "locked-zag-infill",
     "overhang-classifier-default",
     "part-cooling",
     "path-optimization-default",
@@ -134,6 +137,15 @@ path = "../../modules/core-modules/crosshatch-infill"
 
 [dev-dependencies.monotonic-infill]
 path = "../../modules/core-modules/monotonic-infill"
+
+[dev-dependencies.lateral-lattice-infill]
+path = "../../modules/core-modules/lateral-lattice-infill"
+
+[dev-dependencies.lateral-honeycomb-infill]
+path = "../../modules/core-modules/lateral-honeycomb-infill"
+
+[dev-dependencies.locked-zag-infill]
+path = "../../modules/core-modules/locked-zag-infill"
 
 [dev-dependencies.lightning-infill]
 path = "../../modules/core-modules/lightning-infill"

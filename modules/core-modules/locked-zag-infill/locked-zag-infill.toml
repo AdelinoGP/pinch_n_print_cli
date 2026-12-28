@@ -1,0 +1,156 @@
+[module]
+id           = "com.core.locked-zag-infill"
+version      = "0.1.0"
+display-name = "Locked Zag Infill"
+description  = "Locked-zag sparse infill holder (canonical FillLockedZag skin/skeleton zones)"
+author       = "modular-slicer"
+license      = "MIT"
+
+[stage]
+id = "Layer::Infill"
+
+[ir-access]
+reads  = ["SliceIR"]
+writes = ["InfillIR"]
+
+[claims]
+holds    = ["claim:sparse-fill"]
+requires = []
+
+[compatibility]
+incompatible-with = []
+requires          = []
+min-host-version  = "0.1.0"
+min-ir-schema     = "1.0.0"
+max-ir-schema     = "5.0.0"
+
+[config.schema]
+
+# Host keys: no `default` (the host channel owns it; S9).
+[config.schema.sparse_infill_density]
+type    = "float"
+min     = 0.0
+max     = 100.0
+display = "Sparse Infill Density"
+group   = "Infill"
+
+[config.schema.infill_direction]
+type    = "float"
+min     = 0.0
+max     = 360.0
+display = "Infill Direction"
+group   = "Infill"
+
+[config.schema.line_width]
+type    = "float"
+min     = 0.0
+max     = 2.0
+display = "Line Width"
+group   = "Infill"
+
+[config.schema.nozzle_diameter]
+type    = "float"
+vector_scope = "extruder"
+min     = 0.1
+max     = 2.0
+unit    = "mm"
+display = "Nozzle diameter"
+group   = "Infill"
+# ADR-0069: tool-capable — statable at tool scope, denied at every narrower scope.
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.initial_layer_line_width]
+# Host key: omit `default` (the host channel owns it; S9).
+type    = "float_or_percent"
+base_key = "nozzle_diameter"
+min     = 0.0
+max     = 2.0
+display = "Initial Layer Line Width"
+group   = "Infill"
+
+[config.schema.sparse_infill_line_width]
+type    = "float_or_percent"
+base_key = "nozzle_diameter"
+default = 0.0
+min     = 0.0
+max     = 2.0
+display = "Sparse Infill Line Width"
+group   = "Infill"
+
+# Pattern-specific keys.
+[config.schema.skin_infill_depth]
+type        = "float"
+default     = 2.0
+min         = 0.0
+max         = 100.0
+unit        = "mm"
+display     = "Skin infill depth"
+group       = "Infill"
+description = "Depth of the skin ring removed from the surface (canonical FillLockedZag::fill_surface_locked_zag: zig = offset(surface, -depth), skin = surface - zig)."
+
+[config.schema.infill_lock_depth]
+type        = "float"
+default     = 1.0
+min         = 0.0
+max         = 100.0
+unit        = "mm"
+display     = "Infill lock depth"
+group       = "Infill"
+description = "Overlap between skeleton and skin zones (canonical FillLockedZag::fill_surface_locked_zag: skeleton area = offset(lock_region & zig, +depth) & surface)."
+
+[config.schema.skin_infill_density]
+type        = "percent"
+default     = "25%"
+min         = 0.0
+max         = 100.0
+display     = "Skin infill density"
+group       = "Infill"
+description = "Skin zone line density (canonical FillLockedZag::fill_surface_locked_zag: skin line_spacing = spacing / density)."
+
+[config.schema.skeleton_infill_density]
+type        = "percent"
+default     = "25%"
+min         = 0.0
+max         = 100.0
+display     = "Skeleton infill density"
+group       = "Infill"
+description = "Skeleton zone line density (canonical FillLockedZag::fill_surface_locked_zag: skeleton line_spacing = spacing / density)."
+
+[config.schema.skin_infill_line_width]
+type        = "float_or_percent"
+base_key    = "nozzle_diameter"
+default     = "100%"
+min         = 0.0
+display     = "Skin line width"
+group       = "Infill"
+description = "Skin zone extrusion width (canonical Flow::new_from_config_width(frInfill, skin_infill_line_width, nozzle_diameter, height) in group_fills, emitted by FillLockedZag::fill_surface_extrusion)."
+
+[config.schema.skeleton_infill_line_width]
+type        = "float_or_percent"
+base_key    = "nozzle_diameter"
+default     = "100%"
+min         = 0.0
+display     = "Skeleton line width"
+group       = "Infill"
+description = "Skeleton zone extrusion width (canonical Flow::new_from_config_width(frInfill, skeleton_infill_line_width, nozzle_diameter, height) in group_fills, emitted by FillLockedZag::fill_surface_extrusion)."
+
+[config.schema.symmetric_infill_y_axis]
+type        = "bool"
+default     = false
+display     = "Symmetric infill Y axis"
+group       = "Infill"
+description = "Mirror the sparse expolygon about the extended object bbox centre x, fill it, mirror back, then clip to the unmirrored lock region (canonical Layer::make_fills expoly.symmetric_y and FillRectilinear::fill_surface_by_lines it->symmetric_y)."
+
+[config.schema.infill_shift_step]
+type        = "float"
+default     = 0.4
+min         = 0.0
+max         = 10.0
+unit        = "mm"
+display     = "Infill shift step"
+group       = "Infill"
+description = "Per-layer skin horiz_move: (layer_id even ? -1 : +1) * scale(step) * (layer_id / 2), skin only, skeleton horiz_move = 0 (canonical Layer::make_fills and FillLockedZag::fill_surface_locked_zag)."
+
+[hints]
+estimated-ms-per-layer = 10
+layer-parallel-safe    = true

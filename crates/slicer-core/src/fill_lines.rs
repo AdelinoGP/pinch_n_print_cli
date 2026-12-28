@@ -34,6 +34,7 @@
 use std::cmp::Ordering;
 use std::f64::consts::FRAC_PI_2;
 
+use slicer_ir::slice_ir::BoundingBox2;
 use slicer_ir::{ExPolygon, Point2, Polygon};
 
 /// `FillRectilinear::fill_surface_by_lines`' overlap-over-spacing constant.
@@ -67,6 +68,17 @@ pub struct LinesParams {
     pub dont_connect: bool,
     /// Skip `_adjust_solid_spacing` (`FillParams::dont_adjust`).
     pub dont_adjust: bool,
+    /// Pattern shift along the rotated x axis in port units (canonical
+    /// `pattern_shift`).
+    pub pattern_shift_units: i64,
+    /// Canonical `FillParams::horiz_move` in nanometres (f32).
+    pub horiz_move_nm: f32,
+    /// Rotate the line grid by a further `+pi/2` so skeleton lines are
+    /// perpendicular to skin lines (`FillParams::locked_zag`).
+    pub locked_zag: bool,
+    /// Object bounding box (port units) for `has_consistent_pattern`
+    /// alignment via canonical `extended_object_bounding_box`.
+    pub consistent_pattern: Option<BoundingBox2>,
 }
 
 /// Output of [`fill_surface_by_lines`].
@@ -2772,12 +2784,218 @@ fn align_to_grid_floor(coord: i64, spacing: i64) -> i64 {
     }
 }
 
+/// Canonical `BoundingBox FillRectilinear::extended_object_bounding_box`,
+/// placed in the rotated polygon frame about the object centre.
+///
+/// Canonical builds the extended box at the origin and uses it directly in the
+/// rotated frame because its object boxes are origin-centred. The port runs in
+/// world coordinates, so the origin-centred box (transpose merge, `sqrt(2)`
+/// scale) is translated by `c.rotated(-rotate_angle)` instead of by `c`.
+fn extended_object_bounding_box(bounds: BoundingBox2, rotate_angle: f64) -> Bbox {
+    let c = Point2 {
+        x: (bounds.min.x + bounds.max.x) / 2,
+        y: (bounds.min.y + bounds.max.y) / 2,
+    };
+    let min_x = bounds.min.x - c.x;
+    let min_y = bounds.min.y - c.y;
+    let max_x = bounds.max.x - c.x;
+    let max_y = bounds.max.y - c.y;
+    let sym_min = min_x.min(min_y);
+    let sym_max = max_x.max(max_y);
+    let half_min = (sym_min as f64 * std::f64::consts::SQRT_2) as i64;
+    let half_max = (sym_max as f64 * std::f64::consts::SQRT_2) as i64;
+    let rotated_c = rotate_point(c, -rotate_angle);
+    Bbox {
+        min: Point2 {
+            x: rotated_c.x + half_min,
+            y: rotated_c.y + half_min,
+        },
+        max: Point2 {
+            x: rotated_c.x + half_max,
+            y: rotated_c.y + half_max,
+        },
+    }
+}
+
+/// Canonical `fill_surface_by_lines`' `horiz_move` / `gap_line` arm.
+///
+/// `horiz_move_units` is canonical's f32 nanometre value divided by 100
+/// (port units); `gap_line` truncation is scale-invariant. The odd branch's
+/// extra line lies beyond the source bbox and never emits a segment.
+#[must_use]
+fn apply_horiz_move(
+    x0: i64,
+    n_vlines: usize,
+    horiz_move_units: f64,
+    line_spacing: i64,
+) -> (i64, usize) {
+    let gap_line = (horiz_move_units / line_spacing as f64) as i64;
+    if gap_line % 2 == 0 {
+        let shifted = x0 as f64 + (horiz_move_units - gap_line as f64 * line_spacing as f64);
+        (shifted as i64, n_vlines)
+    } else {
+        let shifted = x0 as f64 + (horiz_move_units - (gap_line - 1) as f64 * line_spacing as f64);
+        (shifted as i64, n_vlines + 1)
+    }
+}
+
+/// Canonical `fill_surface_by_lines` line grid (spacing, first line, count).
+#[derive(Debug, Clone, Copy)]
+struct FillGrid {
+    line_spacing: i64,
+    x0: i64,
+    n_vlines: usize,
+    out_spacing: i64,
+}
+
+fn compute_fill_grid(bbox_src: Bbox, params: &LinesParams, rotate_angle: f64) -> Option<FillGrid> {
+    let spacing_units = params.spacing_units;
+    let mut line_spacing = (spacing_units as f64 / params.density) as i64;
+    if line_spacing <= 0 {
+        return None;
+    }
+    let mut out_spacing = spacing_units;
+    let full_infill = params.density > 0.9999;
+    let mut bounding_box = match params.consistent_pattern {
+        Some(object_bbox) => extended_object_bounding_box(object_bbox, rotate_angle),
+        None => bbox_src,
+    };
+    if full_infill && !params.dont_adjust {
+        line_spacing = adjust_solid_spacing(bbox_src.width(), line_spacing);
+        out_spacing = line_spacing;
+    } else {
+        let mut refpt = rotate_point(params.reference, -rotate_angle);
+        // align_to_grid will not work correctly with positive pattern_shift.
+        let pattern_shift_scaled = params.pattern_shift_units % line_spacing;
+        refpt.x -= if pattern_shift_scaled >= 0 {
+            pattern_shift_scaled
+        } else {
+            line_spacing + pattern_shift_scaled
+        };
+        bounding_box.min.x = bounding_box
+            .min
+            .x
+            .min(refpt.x + align_to_grid_floor(bounding_box.min.x - refpt.x, line_spacing));
+        bounding_box.min.y = bounding_box
+            .min
+            .y
+            .min(refpt.y + align_to_grid_floor(bounding_box.min.y - refpt.y, line_spacing));
+    }
+    let width = bounding_box.max.x - bounding_box.min.x;
+    let n_vlines = ((width + line_spacing - 1) / line_spacing).max(0) as usize;
+    if n_vlines == 0 {
+        return Some(FillGrid {
+            line_spacing,
+            x0: 0,
+            n_vlines: 0,
+            out_spacing,
+        });
+    }
+    let mut x0 = bounding_box.min.x;
+    if full_infill {
+        x0 += (line_spacing + SCALED_EPSILON_UNITS) / 2;
+    }
+    let horiz_move_units = f64::from(params.horiz_move_nm) / 100.0;
+    let (x0, n_vlines) = apply_horiz_move(x0, n_vlines, horiz_move_units, line_spacing);
+    Some(FillGrid {
+        line_spacing,
+        x0,
+        n_vlines,
+        out_spacing,
+    })
+}
+
+/// Canonical `FillRectilinear.cpp` static `make_fill_lines`.
+///
+/// `pattern_shift` is in port units. `poly_with_offset` is the
+/// `ExPolygonWithOffset` the vertical lines are sliced against; lines span its
+/// `OUTER_LOW..OUTER_HIGH` intersections and are rotated back by `angle`.
+fn make_fill_lines(
+    poly_with_offset: &ExPolygonWithOffset,
+    refpt: Point2,
+    angle: f64,
+    x_margin: i64,
+    line_spacing: i64,
+    pattern_shift: i64,
+) -> Vec<Vec<Point2>> {
+    let mut fill_lines: Vec<Vec<Point2>> = Vec::new();
+    if line_spacing <= 0 {
+        return fill_lines;
+    }
+    let bounding_box = poly_with_offset.bounding_box_src();
+    // Don't produce infill lines, which fully overlap with the infill perimeter.
+    let x_min = bounding_box.min.x + x_margin;
+    let x_max = bounding_box.max.x - x_margin;
+    // extend bounding box so that our pattern will be aligned with other layers
+    // align_to_grid will not work correctly with positive pattern_shift.
+    let mut refpt = refpt;
+    let pattern_shift_scaled = pattern_shift % line_spacing;
+    refpt.x -= if pattern_shift_scaled >= 0 {
+        pattern_shift_scaled
+    } else {
+        line_spacing + pattern_shift_scaled
+    };
+    let bb_min_x = bounding_box
+        .min
+        .x
+        .min(refpt.x + align_to_grid_floor(bounding_box.min.x - refpt.x, line_spacing));
+    let bb_max_x = bounding_box.max.x;
+    let n_vlines = ((bb_max_x - bb_min_x + line_spacing - 1) / line_spacing).max(0) as usize;
+    if n_vlines == 0 {
+        return fill_lines;
+    }
+    for vline in slice_region_by_vertical_lines(poly_with_offset, n_vlines, bb_min_x, line_spacing)
+    {
+        if vline.pos < x_min {
+            continue;
+        }
+        if vline.pos > x_max {
+            break;
+        }
+        let mut i = 0usize;
+        while i < vline.intersections.len() {
+            if vline.intersections[i].ty == InterType::OuterLow {
+                let mut j = i + 1;
+                while j < vline.intersections.len()
+                    && vline.intersections[j].ty != InterType::OuterHigh
+                {
+                    j += 1;
+                }
+                if j < vline.intersections.len() {
+                    let low = Point2 {
+                        x: vline.pos,
+                        y: vline.intersections[i].pos(),
+                    };
+                    let high = Point2 {
+                        x: vline.pos,
+                        y: vline.intersections[j].pos(),
+                    };
+                    if angle == 0.0 {
+                        fill_lines.push(vec![low, high]);
+                    } else {
+                        fill_lines.push(vec![rotate_point(low, angle), rotate_point(high, angle)]);
+                    }
+                    i = j + 1;
+                } else {
+                    break;
+                }
+            } else {
+                i += 1;
+            }
+        }
+    }
+    fill_lines
+}
+
 /// Port of canonical `fill_surface_by_lines`' line placement and monotonic
 /// branch (`FillRectilinear.cpp`).
 #[must_use]
 pub fn fill_surface_by_lines(expoly: &ExPolygon, params: &LinesParams) -> LinesOutput {
     let spacing_units = params.spacing_units;
-    let rotate_angle = params.angle_rad + FRAC_PI_2;
+    let mut rotate_angle = params.angle_rad + FRAC_PI_2;
+    if params.locked_zag {
+        rotate_angle += FRAC_PI_2;
+    }
     let offset1 = (-(0.5 - INFILL_OVERLAP_OVER_SPACING) * spacing_units as f64) as i64;
     let offset2 = (-0.5 * spacing_units as f64) as i64;
 
@@ -2790,40 +3008,21 @@ pub fn fill_surface_by_lines(expoly: &ExPolygon, params: &LinesParams) -> LinesO
     }
 
     let bbox_src = poly_with_offset.bounding_box_src();
-    let mut line_spacing = (spacing_units as f64 / params.density) as i64;
-    if line_spacing <= 0 {
+    let Some(grid) = compute_fill_grid(bbox_src, params, rotate_angle) else {
         return LinesOutput {
             polylines: Vec::new(),
             spacing_units,
         };
-    }
-    let mut out_spacing = spacing_units;
-    let full_infill = params.density > 0.9999;
-    let mut bb_min = bbox_src.min;
-    let bb_max = bbox_src.max;
-    if full_infill && !params.dont_adjust {
-        line_spacing = adjust_solid_spacing(bbox_src.width(), line_spacing);
-        out_spacing = line_spacing;
-    } else {
-        let refpt = rotate_point(params.reference, -rotate_angle);
-        bb_min.x = bb_min
-            .x
-            .min(refpt.x + align_to_grid_floor(bb_min.x - refpt.x, line_spacing));
-        bb_min.y = bb_min
-            .y
-            .min(refpt.y + align_to_grid_floor(bb_min.y - refpt.y, line_spacing));
-    }
-    let width = bb_max.x - bb_min.x;
-    let n_vlines = ((width + line_spacing - 1) / line_spacing).max(0) as usize;
+    };
+    let line_spacing = grid.line_spacing;
+    let n_vlines = grid.n_vlines;
+    let x0 = grid.x0;
+    let out_spacing = grid.out_spacing;
     if n_vlines == 0 {
         return LinesOutput {
             polylines: Vec::new(),
             spacing_units: out_spacing,
         };
-    }
-    let mut x0 = bb_min.x;
-    if full_infill {
-        x0 += (line_spacing + SCALED_EPSILON_UNITS) / 2;
     }
 
     let mut segs = slice_region_by_vertical_lines(&poly_with_offset, n_vlines, x0, line_spacing);
@@ -3021,6 +3220,7 @@ pub fn fill_surface_by_multilines(
     let rotate_vector_first = base_angle_rad + FRAC_PI_2;
 
     let mut fill_lines: Vec<Vec<Point2>> = Vec::new();
+    let x_margin = spacing_units + SCALED_EPSILON_UNITS;
     for &(angle_base, pattern_shift) in sweeps {
         let angle = rotate_vector_first + angle_base;
         let poly = ExPolygonWithOffset::new(expoly, -angle, base_offset, 0);
@@ -3028,66 +3228,14 @@ pub fn fill_surface_by_multilines(
             continue;
         }
         let refpt = rotate_point(reference, -angle);
-        let pattern_shift_scaled = pattern_shift % line_spacing;
-        let refpt_x = refpt.x
-            - if pattern_shift_scaled >= 0 {
-                pattern_shift_scaled
-            } else {
-                line_spacing + pattern_shift_scaled
-            };
-        let bbox = poly.bounding_box_src();
-        let bb_min_x = bbox
-            .min
-            .x
-            .min(refpt_x + align_to_grid_floor(bbox.min.x - refpt_x, line_spacing));
-        let bb_max_x = bbox.max.x;
-        let n_vlines = ((bb_max_x - bb_min_x + line_spacing - 1) / line_spacing).max(0) as usize;
-        if n_vlines == 0 {
-            continue;
-        }
-        let x_margin = spacing_units + SCALED_EPSILON_UNITS;
-        let x_min = bbox.min.x + x_margin;
-        let x_max = bbox.max.x - x_margin;
-        let mut line_points: Vec<Vec<Point2>> = Vec::new();
-        for vline in slice_region_by_vertical_lines(&poly, n_vlines, bb_min_x, line_spacing) {
-            if vline.pos < x_min {
-                continue;
-            }
-            if vline.pos > x_max {
-                break;
-            }
-            let mut i = 0usize;
-            while i < vline.intersections.len() {
-                if vline.intersections[i].ty == InterType::OuterLow {
-                    let mut j = i + 1;
-                    while j < vline.intersections.len()
-                        && vline.intersections[j].ty != InterType::OuterHigh
-                    {
-                        j += 1;
-                    }
-                    if j < vline.intersections.len() {
-                        let low = Point2 {
-                            x: vline.pos,
-                            y: vline.intersections[i].pos(),
-                        };
-                        let high = Point2 {
-                            x: vline.pos,
-                            y: vline.intersections[j].pos(),
-                        };
-                        if angle == 0.0 {
-                            line_points.push(vec![low, high]);
-                        } else {
-                            line_points
-                                .push(vec![rotate_point(low, angle), rotate_point(high, angle)]);
-                        }
-                    }
-                    i = j + 1;
-                } else {
-                    i += 1;
-                }
-            }
-        }
-        fill_lines.extend(line_points);
+        fill_lines.extend(make_fill_lines(
+            &poly,
+            refpt,
+            angle,
+            x_margin,
+            line_spacing,
+            pattern_shift,
+        ));
     }
 
     multiline_fill(&mut fill_lines, multiline, spacing_mm);
@@ -3719,5 +3867,182 @@ mod tests {
             vec![a, c],
             "B's midpoint is 2000 from A's; D's degenerate midpoint is 1000 from A's; tolerance is trunc(0.75*4000)=3000"
         );
+    }
+
+    fn congruent(coord: i64, target: i64, spacing: i64) -> bool {
+        let rem = (coord - target).rem_euclid(spacing);
+        rem <= 1 || spacing - rem <= 1
+    }
+
+    /// AC-1: `make_fill_lines` grid congruence on a 20 x 20 mm square.
+    ///
+    /// Spacing 0.45 mm = 4500 port units, density 0.1, so
+    /// `line_spacing = trunc(4500 / 0.1) = 45000` units. Every line sits at
+    /// `refpt.x - pattern_shift (mod ls)` (`FillRectilinear.cpp::make_fill_lines`).
+    #[test]
+    fn make_fill_lines_pattern_shift_congruence() {
+        let expoly = square(10.0, 10.0, 20.0);
+        // Zero offset: every vertex lies inside the input square (+1 unit).
+        let poly = ExPolygonWithOffset::new(&expoly, 0.0, 0, 0);
+        let ls = 45_000_i64;
+        let refpt = Point2::from_mm(10.0, 10.0);
+        for pattern_shift in [0_i64, ls / 3, -ls / 3, -2 * ls - 7] {
+            let lines = make_fill_lines(&poly, refpt, 0.0, 0, ls, pattern_shift);
+            assert!(
+                !lines.is_empty(),
+                "population guard: pattern_shift {pattern_shift} must emit lines"
+            );
+            let target = refpt.x - pattern_shift;
+            for line in &lines {
+                for &p in line {
+                    assert!(
+                        point_in_polygon_inclusive(p, &expoly) || near_edge(p, &expoly, 1),
+                        "make_fill_lines vertex {p:?} must lie inside the input square (+1 unit)"
+                    );
+                    assert!(
+                        congruent(p.x, target, ls),
+                        "line x={} must be congruent to refpt.x - pattern_shift = {target} (mod {ls}), pattern_shift={pattern_shift}",
+                        p.x
+                    );
+                }
+            }
+        }
+    }
+
+    /// AC-1: `apply_horiz_move` canonical even/odd `gap_line` arm.
+    ///
+    /// Hand-derived with `ls = 40000`, `x0 = -757500`, `n = 10`:
+    /// - `0`: gap 0 (even) -> `(-757500, 10)`
+    /// - `+1.5 ls`: gap trunc(+1.5) = 1 (odd) -> x0 += 1.5ls - 0 = +60000,
+    ///   n + 1 -> `(-697500, 11)`
+    /// - `-1.5 ls`: gap trunc(-1.5) = -1 (odd) -> x0 += -1.5ls - (-2)ls
+    ///   = +0.5ls = +20000, n + 1 -> `(-737500, 11)`
+    /// - `+2.5 ls`: gap trunc(+2.5) = 2 (even) -> x0 += 2.5ls - 2ls
+    ///   = +0.5ls = +20000 -> `(-737500, 10)`
+    /// - `-2.5 ls`: gap trunc(-2.5) = -2 (even, -2 % 2 == 0) ->
+    ///   x0 += -2.5ls - (-2)ls = -0.5ls = -20000 -> `(-777500, 10)`
+    #[test]
+    fn apply_horiz_move_even_and_odd_gap_line() {
+        let ls = 40_000_i64;
+        let x0 = -757_500_i64;
+        let n = 10_usize;
+        let cases = [
+            (0.0_f64, (-757_500_i64, 10_usize)),
+            (1.5 * ls as f64, (-697_500, 11)),
+            (-1.5 * ls as f64, (-737_500, 11)),
+            (2.5 * ls as f64, (-737_500, 10)),
+            (-2.5 * ls as f64, (-777_500, 10)),
+        ];
+        for (horiz_move, expected) in cases {
+            assert_eq!(
+                apply_horiz_move(x0, n, horiz_move, ls),
+                expected,
+                "horiz_move = {horiz_move}"
+            );
+        }
+    }
+
+    /// AC-1: `fill_surface_by_multilines` base offset (`+0.5 * spacing`) then
+    /// the `-0.5 * spacing` contraction clip keeps every vertex inside the
+    /// contracted 20 x 20 mm square, not merely the input square.
+    #[test]
+    fn fill_surface_by_multilines_vertices_lie_in_contracted_square() {
+        let expoly = square(10.0, 10.0, 20.0);
+        let spacing = 4071_i64;
+        let density = 0.2;
+        let sweeps = [(0.0_f64, 0_i64)];
+        let lines = fill_surface_by_multilines(
+            &expoly,
+            spacing,
+            density,
+            1,
+            0.0,
+            Point2::from_mm(10.0, 10.0),
+            &sweeps,
+        );
+        assert!(
+            !lines.is_empty(),
+            "population guard: multilines must emit legs"
+        );
+        let contracted = crate::polygon_ops::offset(
+            std::slice::from_ref(&expoly),
+            -(0.5 * spacing as f64 / slicer_ir::UNITS_PER_MM) as f32,
+            crate::polygon_ops::OffsetJoinType::Miter,
+            0.0,
+        );
+        assert!(!contracted.is_empty(), "contraction must be non-empty");
+        let contracted = contracted[0].clone();
+        for line in &lines {
+            for &p in line {
+                assert!(
+                    point_in_polygon_inclusive(p, &contracted) || near_edge(p, &contracted, 1),
+                    "vertex {p:?} must lie inside the contracted square (+1 unit)"
+                );
+            }
+        }
+    }
+
+    /// AC-1: `fill_surface_by_lines` with `consistent_pattern` at an
+    /// off-origin object box centred at `(40, 60)` mm and `angle = pi`.
+    ///
+    /// Hand-derived in the rotated frame centred at `c.rotated(-rotate_angle)`:
+    /// rotate_angle = pi + pi/2 = 3pi/2; c = (400000, 600000);
+    /// c.rotated(-3pi/2) = (-600000, 400000).
+    /// Extended box: origin-centred [-100000, 100000]^2 scaled by sqrt(2)
+    /// truncates to [-141421, 141421], giving
+    /// x in [-741421, -458579], y in [258579, 541421].
+    /// ls = trunc(4500 / 0.2) = 22500; aligned min x = -600000 +
+    /// floor(-141421/22500)*22500 = -757500;
+    /// width = -458579 - (-757500) = 298921;
+    /// n_vlines = (298921 + 22499) / 22500 = 14; x0 = -757500.
+    /// A verbatim origin-frame port leaves x0 = +300000 (no line intersects
+    /// the rotated polygon at x' < 0) and n_vlines = 9.
+    #[test]
+    fn fill_surface_by_lines_consistent_pattern_off_origin_rotated_frame() {
+        let expoly = square(40.0, 60.0, 10.0);
+        let object_bbox = BoundingBox2 {
+            min: Point2::from_mm(30.0, 50.0),
+            max: Point2::from_mm(50.0, 70.0),
+        };
+        let params = LinesParams {
+            spacing_units: 4500,
+            density: 0.2,
+            angle_rad: std::f64::consts::PI,
+            reference: Point2 {
+                x: (object_bbox.min.x + object_bbox.max.x) / 2,
+                y: (object_bbox.min.y + object_bbox.max.y) / 2,
+            },
+            consistent_pattern: Some(object_bbox),
+            ..LinesParams::default()
+        };
+        let rotate_angle = params.angle_rad + FRAC_PI_2;
+        let poly = ExPolygonWithOffset::new(
+            &expoly,
+            -rotate_angle,
+            (-(0.5 - INFILL_OVERLAP_OVER_SPACING) * params.spacing_units as f64) as i64,
+            (-0.5 * params.spacing_units as f64) as i64,
+        );
+        let grid = compute_fill_grid(poly.bounding_box_src(), &params, rotate_angle)
+            .expect("non-degenerate grid");
+        assert_eq!(grid.line_spacing, 22_500);
+        assert_eq!(grid.x0, -757_500, "first grid line x in rotated frame");
+        assert_eq!(grid.n_vlines, 14, "grid line count in rotated frame");
+
+        let out = fill_surface_by_lines(&expoly, &params);
+        assert!(
+            !out.polylines.is_empty(),
+            "population guard: consistent-pattern grid intersects the polygon"
+        );
+        let refpt_x = -600_000_i64;
+        for polyline in &out.polylines {
+            for &p in polyline {
+                let rotated = rotate_point(p, -rotate_angle);
+                assert!(
+                    congruent(rotated.x, refpt_x, 22_500),
+                    "emitted line x'={} must be congruent to refpt.x={refpt_x} (mod 22500)",
+                    rotated.x
+                );
+            }
+        }
     }
 }

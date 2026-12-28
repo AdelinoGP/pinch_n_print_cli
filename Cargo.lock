@@ -2268,6 +2268,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "lateral-honeycomb-infill"
+version = "0.1.0"
+dependencies = [
+ "slicer-core",
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
+name = "lateral-lattice-infill"
+version = "0.1.0"
+dependencies = [
+ "slicer-core",
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
 name = "layer-planner-default"
 version = "0.1.0"
 dependencies = [
@@ -2380,6 +2402,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965"
 dependencies = [
  "scopeguard",
+]
+
+[[package]]
+name = "locked-zag-infill"
+version = "0.1.0"
+dependencies = [
+ "slicer-core",
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
 ]
 
 [[package]]
@@ -4160,8 +4193,11 @@ dependencies = [
  "fuzzy-skin",
  "gyroid-infill",
  "infill-linker",
+ "lateral-honeycomb-infill",
+ "lateral-lattice-infill",
  "layer-planner-default",
  "lightning-infill",
+ "locked-zag-infill",
  "machine-gcode-emit",
  "monotonic-infill",
  "overhang-classifier-default",
@@ -4256,8 +4292,11 @@ dependencies = [
  "fuzzy-skin",
  "gyroid-infill",
  "infill-linker",
+ "lateral-honeycomb-infill",
+ "lateral-lattice-infill",
  "layer-planner-default",
  "lightning-infill",
+ "locked-zag-infill",
  "log",
  "machine-gcode-emit",
  "monotonic-infill",

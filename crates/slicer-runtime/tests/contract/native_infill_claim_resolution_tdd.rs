@@ -15,6 +15,9 @@ use std::sync::Arc;
 
 use crosshatch_infill::CrossHatchInfill;
 use gyroid_infill::GyroidInfill;
+use lateral_honeycomb_infill::LateralHoneycombInfill;
+use lateral_lattice_infill::LateralLatticeInfill;
+use locked_zag_infill::LockedZagInfill;
 use monotonic_infill::MonotonicInfill;
 use rectilinear_infill::RectilinearInfill;
 use slicer_ir::{
@@ -68,7 +71,6 @@ fn config() -> Arc<ConfigView> {
                 ConfigValue::Float(60.0),
             ),
             ("internal_bridge_angle".into(), ConfigValue::Float(0.0)),
-            ("infill_shift_step".into(), ConfigValue::Float(0.0)),
             ("line_width".into(), ConfigValue::Float(0.4)),
             ("nozzle_diameter".into(), ConfigValue::Float(0.4)),
             ("bridge_line_width".into(), ConfigValue::Float(0.0)),
@@ -91,6 +93,19 @@ fn config() -> Arc<ConfigView> {
             ),
             ("sparse_infill_line_width".into(), ConfigValue::Float(0.0)),
             ("solid_infill_direction".into(), ConfigValue::Float(0.0)),
+            // Packet 13 pattern-specific keys.
+            ("lateral_lattice_angle_1".into(), ConfigValue::Float(-45.0)),
+            ("lateral_lattice_angle_2".into(), ConfigValue::Float(45.0)),
+            ("infill_overhang_angle".into(), ConfigValue::Float(60.0)),
+            ("skin_infill_depth".into(), ConfigValue::Float(2.0)),
+            ("infill_lock_depth".into(), ConfigValue::Float(1.0)),
+            ("skin_infill_density".into(), ConfigValue::Float(25.0)),
+            ("skeleton_infill_density".into(), ConfigValue::Float(25.0)),
+            ("skin_infill_line_width".into(), ConfigValue::Float(0.4)),
+            ("skeleton_infill_line_width".into(), ConfigValue::Float(0.4)),
+            ("symmetric_infill_y_axis".into(), ConfigValue::Bool(false)),
+            ("infill_shift_step".into(), ConfigValue::Float(0.4)),
+            ("fill_multiline".into(), ConfigValue::Int(1)),
         ]
         .into_iter()
         .collect(),
@@ -203,6 +218,34 @@ fn slice_with_all_fill_buckets() -> SliceIR {
     }
 }
 
+/// Multi-role fixture for AC-N2: every fill bucket is non-empty, with
+/// depth-0 top and bottom shells so the exposed surface roles are exercised.
+fn slice_with_multi_role_buckets() -> SliceIR {
+    let sq = square();
+    SliceIR {
+        schema_version: slicer_ir::CURRENT_SLICE_IR_SCHEMA_VERSION,
+        global_layer_index: 0,
+        z: 0.2,
+        regions: vec![SlicedRegion {
+            object_id: "obj".into(),
+            region_id: 0,
+            polygons: vec![sq.clone()],
+            infill_areas: vec![sq.clone()],
+            sparse_infill_area: vec![sq.clone()],
+            top_shell_index: Some(0),
+            top_solid_fill: vec![sq.clone()],
+            bottom_shell_index: Some(0),
+            bottom_solid_fill: vec![sq.clone()],
+            internal_solid_fill: vec![sq.clone()],
+            bridge_areas: vec![sq.clone()],
+            is_bridge: true,
+            bridge_orientation_deg: 0.0,
+            effective_layer_height: 0.2,
+            ..Default::default()
+        }],
+    }
+}
+
 #[derive(Debug)]
 struct DispatchOutcome {
     sparse: usize,
@@ -270,6 +313,9 @@ fn dispatch_infill(
         "com.core.rectilinear-infill" => RectilinearInfill::__slicer_native_entry(),
         "com.core.crosshatch-infill" => CrossHatchInfill::__slicer_native_entry(),
         "com.core.monotonic-infill" => MonotonicInfill::__slicer_native_entry(),
+        "com.core.lateral-lattice-infill" => LateralLatticeInfill::__slicer_native_entry(),
+        "com.core.lateral-honeycomb-infill" => LateralHoneycombInfill::__slicer_native_entry(),
+        "com.core.locked-zag-infill" => LockedZagInfill::__slicer_native_entry(),
         other => panic!("unhandled module {other}"),
     });
     let layer = slicer_ir::GlobalLayer {
@@ -502,6 +548,137 @@ fn ac_n2_monotonic_emits_no_sparse_or_bridge_and_rectilinear_keeps_them() {
     );
 }
 
+// ── AC-N2: pattern-specific sparse holders ────────────────────────────────
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct RoleCounts {
+    sparse: usize,
+    top: usize,
+    bottom: usize,
+    internal_solid: usize,
+    bridge: usize,
+    internal_bridge: usize,
+}
+
+fn count_infill_roles(outcome: &DispatchOutcome) -> RoleCounts {
+    let mut counts = RoleCounts::default();
+    let Some(ir) = &outcome.infill else {
+        return counts;
+    };
+    for region in &ir.regions {
+        for path in region
+            .sparse_infill
+            .iter()
+            .chain(region.solid_infill.iter())
+            .chain(region.internal_bridge_infill.iter())
+        {
+            match path.role {
+                slicer_ir::ExtrusionRole::SparseInfill => counts.sparse += 1,
+                slicer_ir::ExtrusionRole::TopSolidInfill => counts.top += 1,
+                slicer_ir::ExtrusionRole::BottomSolidInfill => counts.bottom += 1,
+                slicer_ir::ExtrusionRole::InternalSolidInfill => counts.internal_solid += 1,
+                slicer_ir::ExtrusionRole::BridgeInfill => counts.bridge += 1,
+                slicer_ir::ExtrusionRole::InternalBridgeInfill => counts.internal_bridge += 1,
+                _ => {}
+            }
+        }
+    }
+    counts
+}
+
+/// Resolved config with `sparse_fill_holder` set to `holder` and the other
+/// four holders explicitly pinned to `rectilinear-infill`, so a later default
+/// change (ticket 246) cannot invert the control.
+fn resolved_with_sparse_holder(holder: &str) -> slicer_ir::ResolvedConfig {
+    let mut resolved = slicer_ir::ResolvedConfig {
+        sparse_fill_holder: holder.into(),
+        top_fill_holder: "rectilinear-infill".into(),
+        bottom_fill_holder: "rectilinear-infill".into(),
+        bridge_fill_holder: "rectilinear-infill".into(),
+        ..Default::default()
+    };
+    resolved.extensions.insert(
+        "internal_solid_fill_holder".to_string(),
+        ConfigValue::String("rectilinear-infill".to_string()),
+    );
+    resolved
+}
+
+fn native_role_counts(module_id: &str, claims: Vec<String>, holder: &str) -> RoleCounts {
+    let outcome = dispatch_infill(
+        module_id,
+        claims,
+        resolved_with_sparse_holder(holder),
+        cube_mesh(),
+        slice_with_multi_role_buckets(),
+        config(),
+        0.2,
+    )
+    .expect("native dispatch");
+    count_infill_roles(&outcome)
+}
+
+#[test]
+fn ac_n2_new_sparse_holders_emit_only_sparse_and_rectilinear_keeps_the_rest() {
+    for (module_id, holder) in [
+        ("com.core.lateral-lattice-infill", "lateral-lattice-infill"),
+        (
+            "com.core.lateral-honeycomb-infill",
+            "lateral-honeycomb-infill",
+        ),
+        ("com.core.locked-zag-infill", "locked-zag-infill"),
+    ] {
+        let counts = native_role_counts(module_id, vec!["claim:sparse-fill".to_string()], holder);
+        assert!(
+            counts.sparse > 0,
+            "{module_id}: population guard — sparse count must be > 0, got {counts:?}"
+        );
+        assert_eq!(counts.top, 0, "{module_id}: top count");
+        assert_eq!(counts.bottom, 0, "{module_id}: bottom count");
+        assert_eq!(
+            counts.internal_solid, 0,
+            "{module_id}: internal-solid count"
+        );
+        assert_eq!(counts.bridge, 0, "{module_id}: bridge count");
+        assert_eq!(
+            counts.internal_bridge, 0,
+            "{module_id}: internal-bridge count"
+        );
+    }
+
+    let rectilinear = native_role_counts(
+        "com.core.rectilinear-infill",
+        vec![
+            "claim:top-fill".to_string(),
+            "claim:bottom-fill".to_string(),
+            "claim:bridge-fill".to_string(),
+            "claim:sparse-fill".to_string(),
+            "claim:internal-solid-fill".to_string(),
+        ],
+        "com.core.lateral-lattice-infill",
+    );
+    assert_eq!(
+        rectilinear.sparse, 0,
+        "rectilinear must emit zero sparse paths under the same config"
+    );
+    assert!(
+        rectilinear.top > 0,
+        "rectilinear control: top count > 0, got {rectilinear:?}"
+    );
+    assert!(
+        rectilinear.bottom > 0,
+        "rectilinear control: bottom count > 0, got {rectilinear:?}"
+    );
+    assert!(
+        rectilinear.internal_solid > 0,
+        "rectilinear control: internal-solid count > 0, got {rectilinear:?}"
+    );
+    assert!(
+        rectilinear.bridge > 0,
+        "rectilinear control: bridge count > 0, got {rectilinear:?}"
+    );
+}
+
 // ── AC-10: native MeshIR object_bounds ────────────────────────────────────
 
 #[test]
@@ -514,6 +691,7 @@ fn ac10_crosshatch_native_dispatch_anchors_to_object_centre_and_restores_guard()
             ("nozzle_diameter".into(), ConfigValue::Float(0.4)),
             ("initial_layer_line_width".into(), ConfigValue::Float(0.0)),
             ("sparse_infill_line_width".into(), ConfigValue::Float(0.0)),
+            ("fill_multiline".into(), ConfigValue::Int(1)),
         ]
         .into_iter()
         .collect(),

@@ -57,7 +57,6 @@ fn baseline_config() -> ConfigViewBuilder {
         .bool("dont_filter_internal_bridges", false)
         .bool("enable_extra_bridge_layer", false)
         .float("internal_bridge_angle", 0.0)
-        .float("infill_shift_step", 0.0)
 }
 
 /// Create a minimal rectangular ExPolygon: 10mm x 10mm square from (0,0) to (10,10).

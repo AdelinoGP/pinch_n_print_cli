@@ -190,6 +190,21 @@ is the authoritative catalog of their defaults and ranges.
 | `layer_height` | float | `0.2` | [0.01, 2.0] | — | `infill-linker` |
 | `line_width` | float | `0.4` | [0.0, 2.0] | — | `infill-linker` |
 | `sparse_infill_density` | float | `20.0` | [0.0, 100.0] | — | `infill-linker` |
+| `infill_direction` | float | `—` | [0.0, 360.0] | — | `lateral-honeycomb-infill` |
+| `infill_overhang_angle` | float | `60.0` | [15.0, 75.0] | — | `lateral-honeycomb-infill` |
+| `initial_layer_line_width` | float_or_percent | `—` | [0.0, 2.0] | base `nozzle_diameter` | `lateral-honeycomb-infill` |
+| `line_width` | float | `—` | [0.0, 2.0] | — | `lateral-honeycomb-infill` |
+| `nozzle_diameter` | float | `—` | [0.1, 2.0] | — | `lateral-honeycomb-infill` |
+| `sparse_infill_density` | float | `—` | [0.0, 100.0] | — | `lateral-honeycomb-infill` |
+| `sparse_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `lateral-honeycomb-infill` |
+| `infill_direction` | float | `—` | [0.0, 360.0] | — | `lateral-lattice-infill` |
+| `initial_layer_line_width` | float_or_percent | `—` | [0.0, 2.0] | base `nozzle_diameter` | `lateral-lattice-infill` |
+| `lateral_lattice_angle_1` | float | `-45.0` | [-75.0, 75.0] | — | `lateral-lattice-infill` |
+| `lateral_lattice_angle_2` | float | `45.0` | [-75.0, 75.0] | — | `lateral-lattice-infill` |
+| `line_width` | float | `—` | [0.0, 2.0] | — | `lateral-lattice-infill` |
+| `nozzle_diameter` | float | `—` | [0.1, 2.0] | — | `lateral-lattice-infill` |
+| `sparse_infill_density` | float | `—` | [0.0, 100.0] | — | `lateral-lattice-infill` |
+| `sparse_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `lateral-lattice-infill` |
 | `initial_layer_print_height` | float | `0.2` | [0.01, 1.0] | — | `layer-planner-default` |
 | `layer_height` | float | `0.2` | [0.01, 1.0] | — | `layer-planner-default` |
 | `support_raft_layers` | int | `0` | [0.0, 100.0] | — | `layer-planner-default` |
@@ -204,6 +219,20 @@ is the authoritative catalog of their defaults and ranges.
 | `sparse_infill_density` | float | `20.0` | [0.0, 100.0] | — | `lightning-infill` |
 | `sparse_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `lightning-infill` |
 | `sparse_infill_speed` | float | `100.0` | >= 1.0 | — | `lightning-infill` |
+| `infill_direction` | float | `—` | [0.0, 360.0] | — | `locked-zag-infill` |
+| `infill_lock_depth` | float | `1.0` | [0.0, 100.0] | — | `locked-zag-infill` |
+| `infill_shift_step` | float | `0.4` | [0.0, 10.0] | — | `locked-zag-infill` |
+| `initial_layer_line_width` | float_or_percent | `—` | [0.0, 2.0] | base `nozzle_diameter` | `locked-zag-infill` |
+| `line_width` | float | `—` | [0.0, 2.0] | — | `locked-zag-infill` |
+| `nozzle_diameter` | float | `—` | [0.1, 2.0] | — | `locked-zag-infill` |
+| `skeleton_infill_density` | percent | `"25%"` | [0.0, 100.0] | — | `locked-zag-infill` |
+| `skeleton_infill_line_width` | float_or_percent | `"100%"` | >= 0.0 | base `nozzle_diameter` | `locked-zag-infill` |
+| `skin_infill_density` | percent | `"25%"` | [0.0, 100.0] | — | `locked-zag-infill` |
+| `skin_infill_depth` | float | `2.0` | [0.0, 100.0] | — | `locked-zag-infill` |
+| `skin_infill_line_width` | float_or_percent | `"100%"` | >= 0.0 | base `nozzle_diameter` | `locked-zag-infill` |
+| `sparse_infill_density` | float | `—` | [0.0, 100.0] | — | `locked-zag-infill` |
+| `sparse_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `locked-zag-infill` |
+| `symmetric_infill_y_axis` | bool | `false` | — | — | `locked-zag-infill` |
 | `bed_temperature_initial_layer_single` | int | `60` | [0.0, 120.0] | — | `machine-gcode-emit` |
 | `before_layer_change_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `change_extrusion_role_gcode` | string | `""` | — | — | `machine-gcode-emit` |
@@ -308,7 +337,6 @@ is the authoritative catalog of their defaults and ranges.
 | `enable_extra_bridge_layer` | bool | `false` | — | — | `rectilinear-infill` |
 | `fill_multiline` | int | `1` | [1.0, 10.0] | — | `rectilinear-infill` |
 | `infill_direction` | float | `45.0` | [0.0, 360.0] | — | `rectilinear-infill` |
-| `infill_shift_step` | float | `0.0` | — | — | `rectilinear-infill` |
 | `initial_layer_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `rectilinear-infill` |
 | `internal_bridge_angle` | float | `0.0` | [0.0, 180.0] | — | `rectilinear-infill` |
 | `internal_bridge_density` | percent | `"100%"` | [10.0, 125.0] | — | `rectilinear-infill` |
@@ -739,7 +767,6 @@ If `docs/ORCA_CONFIG_REFERENCE.md` is missing or parses to zero key rows, `cargo
 | `filament_max_volumetric_speed` | `resolved_config.rs::ResolvedConfig` | `0.0` | `2.0` |
 | `filter_out_gap_fill` | `classic-perimeters` | `0.5` | `0.0` |
 | `flush_into_support` | `wipe-tower` | `false` | `1.0` |
-| `infill_shift_step` | `rectilinear-infill` | `0.0` | `0.4` |
 | `nozzle_temperature_initial_layer` | `machine-gcode-emit` | `215` | `200.0` |
 | `precise_outer_wall` | `arachne-perimeters` | `false` | `1.0` |
 | `precise_outer_wall` | `classic-perimeters` | `false` | `1.0` |

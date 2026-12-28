@@ -517,7 +517,8 @@ Layer::Infill
                    bridge, bottom, top, internal, sparse — populated by the host
                    at Layer::Perimeters commit)
   Output: InfillIR
-  Purpose: Infill pattern generation (rectilinear, gyroid, TPMS, lightning, etc.).
+  Purpose: Infill pattern generation (rectilinear, gyroid, TPMS, lightning,
+           lateral-lattice, lateral-honeycomb, locked-zag, etc.).
            Each fill claim holder reads exactly one of:
              claim:sparse-fill → SlicedRegion.sparse_infill_area → SparseInfill
              claim:top-fill    → SlicedRegion.top_solid_fill     → TopSolidInfill

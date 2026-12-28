@@ -53,7 +53,6 @@ fn baseline_config() -> ConfigViewBuilder {
         .bool("dont_filter_internal_bridges", false)
         .bool("enable_extra_bridge_layer", false)
         .float("internal_bridge_angle", 0.0)
-        .float("infill_shift_step", 0.0)
 }
 
 fn make_config(density: f64, angle: f64, speed: f64, line_width: f64) -> ConfigView {

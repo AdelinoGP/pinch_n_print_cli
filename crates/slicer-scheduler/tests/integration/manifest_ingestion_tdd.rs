@@ -624,11 +624,12 @@ fn core_modules_directory_is_discoverable_and_all_load() {
     );
     // Base 24 + Packet 12 (crosshatch-infill, monotonic-infill) + Packet 61
     // (support-linker, traditional-support-body, traditional-support-body-honeycomb)
-    // + Packet 62 (fan-mover) + Packet 16 (traditional-support-interface-grid) = 31.
+    // + Packet 62 (fan-mover) + Packet 16 (traditional-support-interface-grid)
+    // + Packet 13 (lateral-lattice-infill, lateral-honeycomb-infill, locked-zag-infill) = 34.
     assert_eq!(
         report.modules.len(),
-        31,
-        "the core-module tree must report exactly 31 core modules"
+        34,
+        "the core-module tree must report exactly 34 core modules"
     );
 
     // Verify no errors in diagnostics (warnings are ok)

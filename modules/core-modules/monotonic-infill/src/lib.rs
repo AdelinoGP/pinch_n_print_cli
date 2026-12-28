@@ -210,6 +210,10 @@ impl LayerModule for MonotonicInfill {
                             monotonic: true,
                             dont_connect: false,
                             dont_adjust: false,
+                            pattern_shift_units: 0,
+                            horiz_move_nm: 0.0,
+                            locked_zag: false,
+                            consistent_pattern: None,
                         },
                     );
                     if lines.polylines.is_empty() {

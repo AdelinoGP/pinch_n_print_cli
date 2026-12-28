@@ -169,7 +169,6 @@ fn module_config() -> Arc<ConfigView> {
         ("internal_solid_infill_speed", 60.0),
         ("sparse_infill_speed", 60.0),
         ("internal_bridge_angle", 0.0),
-        ("infill_shift_step", 0.0),
         ("infill_direction", 45.0),
     ] {
         map.insert(key.into(), ConfigValue::Float(value));

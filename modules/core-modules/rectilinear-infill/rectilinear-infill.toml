@@ -44,12 +44,6 @@ max     = 100.0
 display = "Sparse Infill Density"
 group   = "Infill"
 
-[config.schema.infill_shift_step]
-type    = "float"
-default = 0.0
-display = "Infill Shift Step"
-group   = "Infill"
-
 [config.schema.infill_direction]
 type    = "float"
 default = 45.0
