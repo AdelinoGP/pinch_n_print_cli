@@ -59,6 +59,22 @@ fn expansion() -> ExpansionContext {
     }
 }
 
+/// Ingest authored string entries through the tolerant ingestor and return the
+/// typed scoped config. Ingestion does not range/enum-check host runtime keys,
+/// so the nozzle-hardness validator (or the resolver's scope admission) is the
+/// gate under test.
+fn ingest_strings(registry: &ConfigSchemaRegistry, entries: &[(&str, &str)]) -> ScopedConfig {
+    let mut ingestor = ConfigIngestor::tolerant(registry);
+    let authored = entries
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), ConfigValue::String((*value).to_owned())))
+        .collect();
+    ingestor
+        .ingest_flat(&authored)
+        .expect("ingestion types the value; domain validation is explicit");
+    ingestor.finish().scoped
+}
+
 #[test]
 fn scope_stack_matches_hand_authored_precedence_table() {
     let registry = registry();
@@ -784,5 +800,144 @@ fn invalid_filament_map_is_fatal() {
             value: 0,
             extruder_count: 2,
         })
+    );
+}
+
+/// AC-N1 (packet 69): out-of-range `nozzle_hrc` / `required_nozzle_HRC` fail
+/// fatally with `InvalidNozzleHrc`; the whole-print-only `nozzle_hrc` cannot
+/// be stated per extruder and `required_nozzle_HRC` cannot be stated per
+/// object.
+#[test]
+fn invalid_nozzle_hrc_is_fatal() {
+    use slicer_config::resolution::validate_nozzle_hrc_keys;
+
+    let registry = registry();
+    for (wire_key, key, scope) in [
+        ("nozzle_hrc", "nozzle_hrc", ConfigScope::Global),
+        (
+            "tool_config:1:required_nozzle_HRC",
+            "required_nozzle_HRC",
+            ConfigScope::Tool(1),
+        ),
+    ] {
+        for value in ["-1", "501"] {
+            let scoped = ingest_strings(&registry, &[(wire_key, value)]);
+            assert_eq!(
+                validate_nozzle_hrc_keys(&scoped),
+                Err(ResolutionError::InvalidNozzleHrc {
+                    key: key.to_owned(),
+                    scope: scope.clone(),
+                    value: value.parse::<i64>().expect("literal integer"),
+                }),
+                "{wire_key} = {value} must fail as InvalidNozzleHrc"
+            );
+        }
+    }
+
+    // Boundary values are accepted.
+    for value in ["0", "500"] {
+        let scoped = ingest_strings(
+            &registry,
+            &[("nozzle_hrc", value), ("required_nozzle_HRC", value)],
+        );
+        assert_eq!(validate_nozzle_hrc_keys(&scoped), Ok(()));
+    }
+
+    let scoped = ingest_strings(&registry, &[("extruder_config:0:nozzle_hrc", "50")]);
+    assert_eq!(
+        resolve_scope_stack(
+            &registry,
+            &scoped,
+            &ResolutionTarget {
+                extruder_index: Some(0),
+                ..ResolutionTarget::default()
+            },
+            &expansion(),
+        )
+        .expect_err("nozzle_hrc is whole-print-only"),
+        ResolutionError::ScopeDenied {
+            key: "nozzle_hrc".to_owned(),
+            scope: ConfigScope::Extruder(0),
+        }
+    );
+
+    let scoped = ingest_strings(
+        &registry,
+        &[("object_config:obj1:required_nozzle_HRC", "50")],
+    );
+    assert_eq!(
+        resolve_scope_stack(
+            &registry,
+            &scoped,
+            &ResolutionTarget {
+                object_id: "obj1".to_owned(),
+                ..ResolutionTarget::default()
+            },
+            &expansion(),
+        )
+        .expect_err("required_nozzle_HRC cannot be stated per object"),
+        ResolutionError::ScopeDenied {
+            key: "required_nozzle_HRC".to_owned(),
+            scope: ConfigScope::Object("obj1".to_owned()),
+        }
+    );
+}
+
+/// AC-N2 (packet 69): an unknown `nozzle_type` fails fatally with
+/// `InvalidNozzleType`; `object_config` cannot state `nozzle_type`.
+#[test]
+fn invalid_nozzle_type_is_fatal() {
+    use slicer_config::resolution::validate_nozzle_hrc_keys;
+
+    let registry = registry();
+    for (wire_key, scope) in [
+        ("nozzle_type", ConfigScope::Global),
+        ("extruder_config:1:nozzle_type", ConfigScope::Extruder(1)),
+    ] {
+        for value in ["titanium", "E3D"] {
+            let scoped = ingest_strings(&registry, &[(wire_key, value)]);
+            assert_eq!(
+                validate_nozzle_hrc_keys(&scoped),
+                Err(ResolutionError::InvalidNozzleType {
+                    scope: scope.clone(),
+                    value: value.to_owned(),
+                }),
+                "{wire_key} = {value} must fail as InvalidNozzleType"
+            );
+        }
+    }
+
+    // Every registered canonical value is accepted.
+    for value in [
+        "undefine",
+        "hardened_steel",
+        "stainless_steel",
+        "tungsten_carbide",
+        "brass",
+    ] {
+        let scoped = ingest_strings(&registry, &[("nozzle_type", value)]);
+        assert_eq!(
+            validate_nozzle_hrc_keys(&scoped),
+            Ok(()),
+            "registered nozzle_type {value:?} must be accepted"
+        );
+    }
+
+    let scoped = ingest_strings(&registry, &[("object_config:obj1:nozzle_type", "brass")]);
+    assert_eq!(
+        resolve_scope_stack(
+            &registry,
+            &scoped,
+            &ResolutionTarget {
+                object_id: "obj1".to_owned(),
+                ..ResolutionTarget::default()
+            },
+            &expansion(),
+        )
+        .expect_err("nozzle_type cannot be stated per object"),
+        ResolutionError::ScopeDenied {
+            key: "nozzle_type".to_owned(),
+            scope: ConfigScope::Object("obj1".to_owned()),
+        }
     );
 }

@@ -127,3 +127,8 @@ model_rotation_deg               = { default = 0.0, type = "float", owner = "res
 # bytes. `pnp_claim_holders` accepts scoped deltas for per-region overrides.
 pnp_disabled_modules             = { default = [], type = "string-list", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", omit_from_config_block = true, note = "omitted from CONFIG_BLOCK; complete disabled module-id set; active claim holders and IR dependents fail closed with structured errors" }
 pnp_claim_holders                = { default = [], type = "string-list", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", omit_from_config_block = true, note = "omitted from CONFIG_BLOCK; explicit claim_id=module_id entries; takes precedence over legacy holders and wall/support selectors, with object/modifier/layer/paint scopes providing per-region overrides" }
+# Packet orca-feature-gaps_69: nozzle hardness compatibility trio (canonical
+# `GCodeProcessor::apply_config` / `update_slice_warnings`).
+nozzle_hrc                       = { default = 0, type = "int", range = "[0, 500]", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInt nozzle hardness override; > 0 wins over nozzle_type when GCodeProcessor::update_slice_warnings compares against required_nozzle_HRC" }
+nozzle_type                      = { default = "undefine", type = "enum", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coEnums per-extruder nozzle material (undefine, hardened_steel, stainless_steel, tungsten_carbide, brass); vector_scope = \"extruder\"" }
+required_nozzle_HRC              = { default = 0, type = "int", range = "[0, 500]", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInts per-tool filament hardness requirement; vector_scope = \"tool\"" }

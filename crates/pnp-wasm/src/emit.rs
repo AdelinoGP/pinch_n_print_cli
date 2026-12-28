@@ -120,6 +120,12 @@ pub fn progress_event_to_frontend(event: ProgressEvent) -> Option<FrontendEvent>
                 .message
                 .unwrap_or_else(|| "slice cancelled".to_owned()),
         })),
+        ProgressEventType::SliceWarning => {
+            let warning = event.warning?;
+            Some(FrontendEvent::new(FrontendEventPayload::Warning {
+                message: format!("{} ({})", warning.msg, warning.params.join(", ")),
+            }))
+        }
         ProgressEventType::SliceComplete
         | ProgressEventType::SliceStats
         | ProgressEventType::ProfileSummary => None,

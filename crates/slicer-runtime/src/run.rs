@@ -314,7 +314,8 @@ use crate::prepass::ConfigExpansionAuthority;
 use crate::profiling_report::{ProfileAggregator, ProfileSummary};
 use crate::progress_events::{
     JsonLinesEmitter, NullEmitter, ProgressError, ProgressEvent, ProgressEventEmitter,
-    ProgressPhase, ProgressStatus, RuntimeProgressSink, SliceEventCollector,
+    ProgressPhase, ProgressStatus, RuntimeProgressSink, SliceEventCollector, SliceWarning,
+    NOZZLE_HRC_CHECKER_CODE, NOZZLE_HRC_CHECKER_MSG,
 };
 use crate::progress_instrumentation::{now_unix_ms, ProgressPipelineInstrumentation, ProgressTier};
 #[cfg(feature = "report")]
@@ -1413,6 +1414,93 @@ pub struct SliceOutcome {
     /// not carry (the emitter writes one config block per print, not per
     /// region). `None` when no prepass committed a region map.
     pub region_map: Option<Arc<slicer_ir::RegionMapIR>>,
+    /// Non-fatal post-export compatibility warnings (canonical
+    /// `GCodeProcessor::update_slice_warnings`), e.g. `NOZZLE_HRC_CHECKER`.
+    pub slice_warnings: Vec<SliceWarning>,
+}
+
+/// Inputs needed to evaluate canonical `GCodeProcessor::update_slice_warnings`
+/// without touching the resolved-config or topology maps after they move.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NozzleHrcInputs {
+    /// Print-wide scalar `nozzle_hrc`; `> 0` overrides every extruder's type.
+    pub global_nozzle_hrc: i64,
+    /// Per-extruder `nozzle_type` string (default `"undefine"`).
+    pub extruder_types: BTreeMap<u32, String>,
+    /// Per-tool `required_nozzle_HRC` requirement (default `0`).
+    pub tool_required_hrc: BTreeMap<u32, i64>,
+    /// Zero-based tool -> extruder map from `ToolTopology`.
+    pub filament_map: Vec<u32>,
+    /// Number of physical extruders the print declares.
+    pub extruder_count: u32,
+}
+
+fn resolved_extension_int(config: &ResolvedConfig, key: &str) -> Option<i64> {
+    match config.extensions.get(key) {
+        Some(ConfigValue::Int(value)) => Some(*value),
+        Some(ConfigValue::Float(value)) if value.is_finite() && value.fract() == 0.0 => {
+            Some(*value as i64)
+        }
+        _ => None,
+    }
+}
+
+/// Evaluate canonical `NOZZLE_HRC_CHECKER` (`GCodeProcessor::update_slice_warnings`,
+/// `GCodeProcessor.cpp`) for the used filaments.
+///
+/// Effective hardness per extruder is `nozzle_hrc` when `> 0`, otherwise
+/// `Print::get_hrc_by_nozzle_type(nozzle_type[e])`. Each used tool's
+/// `required_nozzle_HRC` is compared against its mapped extruder with a strict
+/// `<`; a zero hardness (unknown nozzle) never warns. Offending tool indices
+/// are collected in ascending order into one warning.
+pub fn evaluate_nozzle_hrc_warnings(
+    used_tools: &[u32],
+    inputs: &NozzleHrcInputs,
+) -> Vec<SliceWarning> {
+    let extruder_hrc: Vec<i64> = (0..inputs.extruder_count)
+        .map(|extruder| {
+            if inputs.global_nozzle_hrc > 0 {
+                inputs.global_nozzle_hrc
+            } else {
+                let nozzle_type = inputs
+                    .extruder_types
+                    .get(&extruder)
+                    .map_or("undefine", String::as_str);
+                slicer_ir::resolved_config::hrc_for_nozzle_type(nozzle_type)
+            }
+        })
+        .collect();
+
+    let mut tools = used_tools.to_vec();
+    tools.sort_unstable();
+    tools.dedup();
+
+    let mut params = Vec::new();
+    for tool in tools {
+        let filament_hrc = inputs.tool_required_hrc.get(&tool).copied().unwrap_or(0);
+        let extruder_id = inputs
+            .filament_map
+            .get(usize::try_from(tool).unwrap_or(usize::MAX))
+            .copied()
+            .unwrap_or(0);
+        let extruder_val = extruder_hrc
+            .get(usize::try_from(extruder_id).unwrap_or(usize::MAX))
+            .copied()
+            .unwrap_or(0);
+        if extruder_val != 0 && extruder_val < filament_hrc {
+            params.push(tool.to_string());
+        }
+    }
+
+    if params.is_empty() {
+        return Vec::new();
+    }
+    vec![SliceWarning {
+        level: 3,
+        error_code: NOZZLE_HRC_CHECKER_CODE.to_string(),
+        msg: NOZZLE_HRC_CHECKER_MSG.to_string(),
+        params,
+    }]
 }
 
 /// Machine-readable class of a [`SliceRunError`], chosen at the construction
@@ -2826,6 +2914,8 @@ fn run_slice_shared(
     )?;
     validate_support_layer_heights(&resolved_configs_map)
         .map_err(|e| SliceRunError::config_resolution(format!("{e}")))?;
+    slicer_config::resolution::validate_nozzle_hrc_keys(&scoped_config)
+        .map_err(|e| SliceRunError::config_resolution(format!("{e}")))?;
 
     // Build-volume height gate. Canonical rejects the same condition in
     // `Print::validate` (`Print.cpp`); here it runs on the object's world-space
@@ -3219,6 +3309,33 @@ fn run_slice_shared(
     // into the pipeline config; the per-tool values stay in
     // `per_tool_configs_map` (ADR-0075).
     let stats_global_filament_density = default_resolved_config.filament_density;
+    // Packet orca-feature-gaps_69: capture the nozzle-hardness inputs before
+    // `default_resolved_config` / the per-tier maps move into the pipeline.
+    let nozzle_hrc_inputs = NozzleHrcInputs {
+        global_nozzle_hrc: resolved_extension_int(&default_resolved_config, "nozzle_hrc")
+            .unwrap_or(0),
+        extruder_types: per_extruder_configs_map
+            .iter()
+            .map(|(&extruder, config)| {
+                let nozzle_type = match config.extensions.get("nozzle_type") {
+                    Some(ConfigValue::String(value)) => value.clone(),
+                    _ => "undefine".to_owned(),
+                };
+                (extruder, nozzle_type)
+            })
+            .collect(),
+        tool_required_hrc: per_tool_configs_map
+            .iter()
+            .map(|(&tool, config)| {
+                (
+                    tool,
+                    resolved_extension_int(config, "required_nozzle_HRC").unwrap_or(0),
+                )
+            })
+            .collect(),
+        filament_map: topology.filament_map.clone(),
+        extruder_count: topology.extruder_count,
+    };
 
     let pipeline_config = PipelineConfig {
         cancel_flag: opts.cancel_flag.clone(),
@@ -3457,6 +3574,7 @@ fn run_slice_shared(
     let final_ir = crate::postpass::take_final_gcode_ir();
     let preview_layers = crate::postpass::take_final_preview_layers();
     let layer_count = final_ir.as_ref().map_or(0, |ir| ir.metadata.layer_count);
+    let mut used_tools: Vec<u32> = Vec::new();
     let stats = final_ir.map(|ir| {
         let estimate = match cached_estimate {
             Some((est, limits, diameters))
@@ -3466,6 +3584,15 @@ fn run_slice_shared(
             }
             _ => estimate_print(&ir, &estimator_limits, &stats_tool_diameters),
         };
+        // Canonical `m_used_filaments.total_volumes_per_filament` keys are the
+        // tools that actually extruded; `filament_length_mm` is a `BTreeMap`
+        // keyed by logical tool index, so filtering preserves ascending order.
+        used_tools = estimate
+            .filament_length_mm
+            .iter()
+            .filter(|(_, length)| **length > 0.0)
+            .map(|(tool, _)| *tool)
+            .collect();
         // Weight is summed per tool, each priced with its own filament's
         // density (canonical `Extruder::filament_density` reads
         // `filament_density.get_at(m_id)` in `Extruder.cpp`). ADR-0075 keeps the
@@ -3515,6 +3642,25 @@ fn run_slice_shared(
             summary.clone(),
         ));
     }
+    // Packet orca-feature-gaps_69: non-fatal post-export hardware compatibility
+    // warnings (canonical `GCodeProcessor::update_slice_warnings`). Emitted
+    // strictly before `emit_end_of_slice_events` so `slice_stats` /
+    // `slice_complete` stay terminal, and printed to stderr even under
+    // `--no-progress-events`.
+    let slice_warnings = evaluate_nozzle_hrc_warnings(&used_tools, &nozzle_hrc_inputs);
+    for warning in &slice_warnings {
+        eprintln!(
+            "warning: [{}] {} (filaments: {})",
+            warning.error_code,
+            warning.msg,
+            warning.params.join(", ")
+        );
+        channel.sink.record(ProgressEvent::slice_warning(
+            channel.slice_id.clone(),
+            now_unix_ms(),
+            warning.clone(),
+        ));
+    }
     emit_end_of_slice_events(&channel.sink, &channel.slice_id, wallclock_ms, stats);
 
     // Canonical's export steps, in canonical order
@@ -3553,6 +3699,7 @@ fn run_slice_shared(
         module_diagnostics: loaded.diagnostics.clone(),
         preview_layers,
         region_map: pipeline_output.region_map,
+        slice_warnings,
     })))
 }
 
@@ -4018,9 +4165,10 @@ pub fn prepare_prepass_context(
 #[cfg(test)]
 mod tests {
     use super::{
-        add_line_numbers, emit_host_support_diagnostics, parse_feature_filament_selection,
-        parse_post_process_scripts, parse_support_tool_selection, resolve_support_line_width_mm,
-        run_post_process_scripts, typed_module_config_source,
+        add_line_numbers, emit_host_support_diagnostics, evaluate_nozzle_hrc_warnings,
+        parse_feature_filament_selection, parse_post_process_scripts, parse_support_tool_selection,
+        resolve_support_line_width_mm, run_post_process_scripts, typed_module_config_source,
+        NozzleHrcInputs,
     };
     use slicer_ir::resolved_config::ResolvedFloatOrPercent;
     use slicer_ir::{ConfigValue, Diagnostic, DiagnosticSeverity, ResolvedConfig};
@@ -5726,5 +5874,169 @@ mod tests {
             error.message().contains("nozzle_diameter"),
             "the missing-base error must name nozzle_diameter, got {error:?}"
         );
+    }
+
+    // ── Packet orca-feature-gaps_69: NOZZLE_HRC_CHECKER evaluator ──────────
+
+    fn hrc_inputs(global_hrc: i64, extruder_type: &str, required: i64) -> NozzleHrcInputs {
+        // exhaustive: single-extruder fixture pins every NozzleHrcInputs field for the canonical warning comparison.
+        NozzleHrcInputs {
+            global_nozzle_hrc: global_hrc,
+            extruder_types: BTreeMap::from([(0, extruder_type.to_owned())]),
+            tool_required_hrc: BTreeMap::from([(0, required)]),
+            filament_map: vec![0],
+            extruder_count: 1,
+        }
+    }
+
+    /// AC-2: the canonical hardness table and the strict-`<` / zero-hardness
+    /// boundaries of `GCodeProcessor::update_slice_warnings`.
+    #[test]
+    fn nozzle_hrc_hardness_lookup_and_strict_boundary() {
+        use slicer_ir::resolved_config::hrc_for_nozzle_type;
+
+        for (nozzle_type, expected) in [
+            ("undefine", 0),
+            ("brass", 2),
+            ("stainless_steel", 20),
+            ("hardened_steel", 55),
+            ("tungsten_carbide", 85),
+        ] {
+            assert_eq!(
+                hrc_for_nozzle_type(nozzle_type),
+                expected,
+                "{nozzle_type} hardness"
+            );
+        }
+        assert_eq!(
+            hrc_for_nozzle_type("titanium"),
+            0,
+            "unknown nozzle_type falls back to 0 (canonical catch fallback)"
+        );
+        assert_eq!(
+            hrc_for_nozzle_type("E3D"),
+            0,
+            "E3D is absent from canonical PrintConfig's registered enum"
+        );
+
+        for (nozzle_type, below, equal) in [
+            ("brass", 3, 2),
+            ("stainless_steel", 21, 20),
+            ("hardened_steel", 56, 55),
+        ] {
+            let warnings = evaluate_nozzle_hrc_warnings(&[0], &hrc_inputs(0, nozzle_type, below));
+            assert_eq!(
+                warnings.len(),
+                1,
+                "{nozzle_type} hardness must be strictly below requirement {below}"
+            );
+            assert_eq!(warnings[0].level, 3);
+            assert_eq!(warnings[0].error_code, "1000C002");
+            assert_eq!(
+                warnings[0].msg,
+                "the_actual_nozzle_hrc_smaller_than_the_required_nozzle_hrc"
+            );
+            assert_eq!(warnings[0].params, vec!["0".to_string()]);
+
+            assert!(
+                evaluate_nozzle_hrc_warnings(&[0], &hrc_inputs(0, nozzle_type, equal)).is_empty(),
+                "{nozzle_type} equality must not warn"
+            );
+        }
+
+        assert!(
+            evaluate_nozzle_hrc_warnings(&[0], &hrc_inputs(0, "tungsten_carbide", 85)).is_empty(),
+            "tungsten_carbide 85 vs required 85 must not warn"
+        );
+        assert_eq!(
+            evaluate_nozzle_hrc_warnings(&[0], &hrc_inputs(0, "tungsten_carbide", 86)).len(),
+            1,
+            "tungsten_carbide 85 vs required 86 must warn"
+        );
+
+        assert!(
+            evaluate_nozzle_hrc_warnings(&[0], &hrc_inputs(0, "undefine", 85)).is_empty(),
+            "unknown hardness (0) must never warn even against required 85"
+        );
+        assert!(
+            evaluate_nozzle_hrc_warnings(&[0], &hrc_inputs(0, "undefine", 500)).is_empty(),
+            "unknown hardness (0) must never warn even at the max requirement"
+        );
+    }
+
+    /// AC-3: scalar `nozzle_hrc > 0` overrides `nozzle_type` in both
+    /// directions; 0 falls back to the type lookup.
+    #[test]
+    fn nozzle_hrc_scalar_overrides_nozzle_type() {
+        assert!(
+            evaluate_nozzle_hrc_warnings(&[0], &hrc_inputs(55, "brass", 50)).is_empty(),
+            "nozzle_hrc = 55 raises brass (2) above required 50"
+        );
+
+        let warnings = evaluate_nozzle_hrc_warnings(&[0], &hrc_inputs(20, "hardened_steel", 50));
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(
+            warnings[0].params,
+            vec!["0".to_string()],
+            "nozzle_hrc = 20 lowers hardened_steel (55) below required 50"
+        );
+
+        assert!(
+            evaluate_nozzle_hrc_warnings(&[0], &hrc_inputs(0, "hardened_steel", 50)).is_empty(),
+            "nozzle_hrc = 0 falls back to nozzle_type hardness"
+        );
+    }
+
+    /// AC-4: per-tool requirement routed through `filament_map` to the
+    /// per-extruder hardness; only used tools participate.
+    #[test]
+    fn nozzle_hrc_multi_extruder_and_unused_tool() {
+        // exhaustive: two-extruder fixture pins every NozzleHrcInputs field for filament_map routing.
+        let inputs = NozzleHrcInputs {
+            global_nozzle_hrc: 0,
+            extruder_types: BTreeMap::from([
+                (0, "brass".to_owned()),
+                (1, "hardened_steel".to_owned()),
+            ]),
+            tool_required_hrc: BTreeMap::from([(0, 50), (1, 50)]),
+            filament_map: vec![0, 1],
+            extruder_count: 2,
+        };
+
+        let both = evaluate_nozzle_hrc_warnings(&[0, 1], &inputs);
+        assert_eq!(both.len(), 1);
+        assert_eq!(both[0].level, 3);
+        assert_eq!(both[0].error_code, "1000C002");
+        assert_eq!(
+            both[0].msg,
+            "the_actual_nozzle_hrc_smaller_than_the_required_nozzle_hrc"
+        );
+        assert_eq!(
+            both[0].params,
+            vec!["0".to_string()],
+            "only brass tool 0 is below 50"
+        );
+
+        assert!(
+            evaluate_nozzle_hrc_warnings(&[1], &inputs).is_empty(),
+            "unused tool 0 (the only offending tool) must not warn"
+        );
+
+        let reversed = NozzleHrcInputs {
+            filament_map: vec![1, 0],
+            ..inputs.clone()
+        };
+        let routed = evaluate_nozzle_hrc_warnings(&[0, 1], &reversed);
+        assert_eq!(
+            routed.len(),
+            1,
+            "tool 1 maps to brass extruder 0 through the swapped filament_map"
+        );
+        assert_eq!(routed[0].params, vec!["1".to_string()]);
+
+        // Unsorted/duplicate caller input still yields ascending unique params.
+        let duplicated = evaluate_nozzle_hrc_warnings(&[1, 0, 0], &inputs);
+        assert_eq!(duplicated.len(), 1);
+        assert_eq!(duplicated[0].params, vec!["0".to_string()]);
     }
 }

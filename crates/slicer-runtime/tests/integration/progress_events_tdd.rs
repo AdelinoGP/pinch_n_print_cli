@@ -56,7 +56,7 @@ fn phase_start_event_has_required_fields() {
     let event = ProgressEvent::phase_start(slice_id(), ProgressPhase::Prepass, timestamp_ms());
 
     // Required fields: schema_version, event, timestamp_ms, slice_id, phase, status
-    assert_eq!(event.schema_version, "1.5.0");
+    assert_eq!(event.schema_version, "1.6.0");
     assert_eq!(event.event, ProgressEventType::PhaseStart);
     assert_eq!(event.timestamp_ms, timestamp_ms());
     assert_eq!(event.slice_id, slice_id());
@@ -80,7 +80,7 @@ fn phase_complete_event_has_required_fields() {
     );
 
     // Required fields: schema_version, event, timestamp_ms, slice_id, phase, status, elapsed_ms
-    assert_eq!(event.schema_version, "1.5.0");
+    assert_eq!(event.schema_version, "1.6.0");
     assert_eq!(event.event, ProgressEventType::PhaseComplete);
     assert_eq!(event.timestamp_ms, timestamp_ms());
     assert_eq!(event.slice_id, slice_id());
@@ -99,7 +99,7 @@ fn layer_start_event_has_required_fields() {
     let event = ProgressEvent::layer_start(slice_id(), ProgressPhase::PerLayer, 42, timestamp_ms());
 
     // Required fields: schema_version, event, timestamp_ms, slice_id, phase, layer_index, status
-    assert_eq!(event.schema_version, "1.5.0");
+    assert_eq!(event.schema_version, "1.6.0");
     assert_eq!(event.event, ProgressEventType::LayerStart);
     assert_eq!(event.timestamp_ms, timestamp_ms());
     assert_eq!(event.slice_id, slice_id());
@@ -126,7 +126,7 @@ fn layer_complete_event_has_required_fields() {
     );
 
     // Required fields: schema_version, event, timestamp_ms, slice_id, phase, layer_index, status, elapsed_ms, degraded
-    assert_eq!(event.schema_version, "1.5.0");
+    assert_eq!(event.schema_version, "1.6.0");
     assert_eq!(event.event, ProgressEventType::LayerComplete);
     assert_eq!(event.timestamp_ms, timestamp_ms());
     assert_eq!(event.slice_id, slice_id());
@@ -156,7 +156,7 @@ fn module_error_event_has_required_fields() {
     );
 
     // Required fields: schema_version, event, timestamp_ms, slice_id, phase, stage, layer_index, module_id, status, error
-    assert_eq!(event.schema_version, "1.5.0");
+    assert_eq!(event.schema_version, "1.6.0");
     assert_eq!(event.event, ProgressEventType::ModuleError);
     assert_eq!(event.timestamp_ms, timestamp_ms());
     assert_eq!(event.slice_id, slice_id());
@@ -183,7 +183,7 @@ fn validation_error_event_has_required_fields() {
     let event = ProgressEvent::validation_error(slice_id(), timestamp_ms(), error.clone());
 
     // Required fields: schema_version, event, timestamp_ms, slice_id, phase, status, error
-    assert_eq!(event.schema_version, "1.5.0");
+    assert_eq!(event.schema_version, "1.6.0");
     assert_eq!(event.event, ProgressEventType::ValidationError);
     assert_eq!(event.timestamp_ms, timestamp_ms());
     assert_eq!(event.slice_id, slice_id());
@@ -210,7 +210,7 @@ fn slice_complete_event_has_required_fields() {
     );
 
     // Required fields: schema_version, event, timestamp_ms, slice_id, status, degraded, elapsed_ms, fatal_error_count, non_fatal_error_count
-    assert_eq!(event.schema_version, "1.5.0");
+    assert_eq!(event.schema_version, "1.6.0");
     assert_eq!(event.event, ProgressEventType::SliceComplete);
     assert_eq!(event.timestamp_ms, timestamp_ms());
     assert_eq!(event.slice_id, slice_id());
@@ -246,7 +246,7 @@ fn json_lines_emitter_serializes_to_valid_json() {
 
     // Check that required fields are present
     let json = parsed.unwrap();
-    assert_eq!(json["schema_version"], "1.5.0");
+    assert_eq!(json["schema_version"], "1.6.0");
     assert_eq!(json["event"], "phase_start");
     assert!(json["timestamp_ms"].is_number());
     assert_eq!(json["slice_id"], slice_id());
@@ -808,4 +808,65 @@ fn phase_start_per_layer_carries_layer_count_through_composite() {
         Some(u64::from(global_layer_count)),
         "composite must forward layer_count to its delegates, not drop it via the default method"
     );
+}
+
+// ============================================================================
+// Packet 69: additive slice_warning event (schema 1.6.0)
+// ============================================================================
+
+#[test]
+fn slice_warning_event_serializes_and_does_not_degrade_the_collector() {
+    use slicer_runtime::progress_events::SliceWarning;
+
+    let warning = SliceWarning {
+        level: 3,
+        error_code: "1000C002".to_string(),
+        msg: "the_actual_nozzle_hrc_smaller_than_the_required_nozzle_hrc".to_string(),
+        params: vec!["0".to_string(), "2".to_string()],
+    };
+    let event = ProgressEvent::slice_warning(slice_id(), timestamp_ms(), warning.clone());
+    let json = serde_json::to_string(&event).expect("slice_warning serializes");
+    let value: serde_json::Value =
+        serde_json::from_str(&json).expect("slice_warning must be valid JSON");
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "schema_version": "1.6.0",
+            "event": "slice_warning",
+            "timestamp_ms": timestamp_ms(),
+            "slice_id": slice_id(),
+            "phase": "postpass",
+            "status": "ok",
+            "warning": {
+                "level": 3,
+                "error_code": "1000C002",
+                "msg": "the_actual_nozzle_hrc_smaller_than_the_required_nozzle_hrc",
+                "params": ["0", "2"]
+            }
+        }),
+        "slice_warning must carry the exact additive 1.6.0 payload"
+    );
+    assert!(
+        !json.contains("\"error\""),
+        "a slice_warning must not carry an error object: {json}"
+    );
+
+    let mut collector = SliceEventCollector::new();
+    collector.record(event);
+    assert_eq!(
+        collector.fatal_count(),
+        0,
+        "an advisory slice_warning must not increment fatal_error_count"
+    );
+    assert_eq!(
+        collector.non_fatal_count(),
+        0,
+        "an advisory slice_warning must not increment non_fatal_error_count"
+    );
+    assert!(
+        !collector.is_degraded(),
+        "an advisory slice_warning must leave the slice non-degraded"
+    );
+    assert_eq!(collector.events().len(), 1);
+    assert_eq!(collector.events()[0].warning, Some(warning));
 }

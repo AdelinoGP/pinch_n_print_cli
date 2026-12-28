@@ -1974,6 +1974,40 @@ pub const BELT_REMAP_VALUES: &[&str] = &[
 /// Accepted `belt_slice_rotation` values (Orca's `BeltRotationAxis` spelling).
 pub const BELT_ROTATION_AXIS_VALUES: &[&str] = &["none", "x", "y", "z"];
 
+/// Accepted `nozzle_type` values (canonical `PrintConfig.cpp`
+/// `s_keys_map_NozzleType` / `init_fff_params`).
+///
+/// `"E3D"` is deliberately absent: canonical `CommonDefs.hpp` / `nozzle_info.json`
+/// name it, but `PrintConfig.cpp` omits it from the registered enum domain.
+pub const NOZZLE_TYPE_VALUES: &[&str] = &[
+    "undefine",
+    "hardened_steel",
+    "stainless_steel",
+    "tungsten_carbide",
+    "brass",
+];
+
+/// Inclusive lower bound for `nozzle_hrc` and `required_nozzle_HRC`
+/// (canonical `PrintConfig.cpp` `init_fff_params`).
+pub const NOZZLE_HRC_MIN: i64 = 0;
+
+/// Inclusive upper bound for `nozzle_hrc` and `required_nozzle_HRC`
+/// (canonical `PrintConfig.cpp` `init_fff_params`).
+pub const NOZZLE_HRC_MAX: i64 = 500;
+
+/// Hardness (HRC) of one `nozzle_type`, matching canonical
+/// `Print::get_hrc_by_nozzle_type` (`Print.cpp`) and
+/// `resources/info/nozzle_info.json`.
+pub fn hrc_for_nozzle_type(nozzle_type: &str) -> i64 {
+    match nozzle_type {
+        "brass" => 2,
+        "stainless_steel" => 20,
+        "hardened_steel" => 55,
+        "tungsten_carbide" => 85,
+        _ => 0,
+    }
+}
+
 /// Static config keys read directly by host runtime code.
 ///
 /// The first three rows predate packet 06; the remaining rows are the
@@ -2885,6 +2919,50 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         selector: false,
         denied_scopes: &[],
         vector_scope: VectorScope::None,
+    },
+    // Packet orca-feature-gaps_69: nozzle hardness compatibility trio
+    // (canonical `GCodeProcessor::apply_config` and `update_slice_warnings`).
+    HostRuntimeKey {
+        key: "nozzle_hrc",
+        field_type: "int",
+        scope: SCOPE_PRINTER,
+        default: Some("0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(500.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "nozzle_type",
+        field_type: "string",
+        scope: SCOPE_PRINTER,
+        default: Some("undefine"),
+        meta: HostKeyMeta {
+            values: NOZZLE_TYPE_VALUES,
+            wire_type: Some("enum"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: EXTRUDER_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "required_nozzle_HRC",
+        field_type: "int",
+        scope: SCOPE_FILAMENT,
+        default: Some("0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(500.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Tool,
     },
 ];
 
@@ -5692,6 +5770,7 @@ mod config_map_parity_tests {
                 "pnp_disabled_modules",
                 "silent_mode",
                 "support_base_fill_holder",
+                "support_interface_fill_holder",
                 "thumbnail_path",
             ],
             "exactly the declared host-only keys carry config_block = false"
@@ -5775,6 +5854,8 @@ mod scope_eligibility_tests {
         // PnpModularFrontendMap ticket 05: lifecycle is print-wide; claim
         // holders intentionally have no denials and need no roster entry.
         "pnp_disabled_modules",
+        // Packet orca-feature-gaps_69: scalar nozzle hardness override.
+        "nozzle_hrc",
     ];
 
     /// AC-1 tool-capable host keys.
@@ -5784,6 +5865,9 @@ mod scope_eligibility_tests {
         "filament_max_volumetric_speed",
         "nozzle_diameter",
         "retract_length",
+        // Packet orca-feature-gaps_69: per-extruder type and per-tool HRC.
+        "nozzle_type",
+        "required_nozzle_HRC",
     ];
 
     /// Packet 11: host-published per-object key with its own denied set

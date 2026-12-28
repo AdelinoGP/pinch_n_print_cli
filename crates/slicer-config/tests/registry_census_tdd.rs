@@ -276,8 +276,9 @@ fn assembled_real_registry() -> slicer_config::ConfigSchemaRegistry {
 fn host_runtime_rows_are_exact() {
     // Base 50 (after deduplicating `support_type` into typed ResolvedConfig) +
     // five packet-57 sequential-print keys + two ADR-0075 rows + three ADR-0076
-    // holder rows + two packet-11 alignment rows + two ticket-05 lifecycle rows = 64.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 64);
+    // holder rows + two packet-11 alignment rows + two ticket-05 lifecycle rows
+    // + three packet-69 nozzle-hardness keys = 67.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 67);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -538,6 +539,10 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             // PnpModularFrontendMap ticket 05: generic lifecycle keys.
             "pnp_disabled_modules",
             "pnp_claim_holders",
+            // Packet orca-feature-gaps_69: nozzle hardness compatibility trio.
+            "nozzle_hrc",
+            "nozzle_type",
+            "required_nozzle_HRC",
         ]
     );
 
@@ -635,6 +640,68 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "tool"
         ]
         .as_slice()
+    );
+
+    // Packet orca-feature-gaps_69: nozzle hardness trio.
+    let nozzle_hrc = &HOST_RUNTIME_KEYS[64];
+    assert_eq!(nozzle_hrc.key, "nozzle_hrc");
+    assert_eq!(nozzle_hrc.field_type, "int");
+    assert_eq!(nozzle_hrc.scope, "printer");
+    assert_eq!(nozzle_hrc.default, Some("0"));
+    assert_eq!(
+        (nozzle_hrc.meta.min, nozzle_hrc.meta.max),
+        (Some(0.0), Some(500.0))
+    );
+    assert_eq!(nozzle_hrc.vector_scope, VectorScope::None);
+    assert_eq!(
+        nozzle_hrc.denied_scopes,
+        [
+            "object",
+            "layer_range",
+            "modifier",
+            "paint_semantic",
+            "extruder",
+            "tool"
+        ]
+        .as_slice()
+    );
+
+    let nozzle_type = &HOST_RUNTIME_KEYS[65];
+    assert_eq!(nozzle_type.key, "nozzle_type");
+    assert_eq!(nozzle_type.field_type, "string");
+    assert_eq!(nozzle_type.scope, "printer");
+    assert_eq!(nozzle_type.default, Some("undefine"));
+    assert_eq!(
+        nozzle_type.meta.values,
+        [
+            "undefine",
+            "hardened_steel",
+            "stainless_steel",
+            "tungsten_carbide",
+            "brass"
+        ]
+        .as_slice()
+    );
+    assert_eq!(nozzle_type.meta.wire_type, Some("enum"));
+    assert_eq!(nozzle_type.vector_scope, VectorScope::Extruder);
+    assert_eq!(
+        nozzle_type.denied_scopes,
+        ["object", "layer_range", "modifier", "paint_semantic"].as_slice()
+    );
+
+    let required = &HOST_RUNTIME_KEYS[66];
+    assert_eq!(required.key, "required_nozzle_HRC");
+    assert_eq!(required.field_type, "int");
+    assert_eq!(required.scope, "filament");
+    assert_eq!(required.default, Some("0"));
+    assert_eq!(
+        (required.meta.min, required.meta.max),
+        (Some(0.0), Some(500.0))
+    );
+    assert_eq!(required.vector_scope, VectorScope::Tool);
+    assert_eq!(
+        required.denied_scopes,
+        ["object", "layer_range", "modifier", "paint_semantic"].as_slice()
     );
 
     // Packet orca-feature-gaps_16: the support interface-fill holder key mirrors
