@@ -223,9 +223,13 @@ fn ac2_rectangle_wall_emits_closed_footprint_ring_without_fillet() {
         ]);
         let depths = plan_layer_depths(&tower, &layers);
         let expected_depth = depths[0];
+        // Wipe rows: 45 mm^3 at 4.8 mm^3/row -> 10 rows x 0.6 pitch = 6.0 mm.
+        // Packet 67 reserves the canonical ramming depth (default SEMM
+        // parameters at 60 mm x 0.4 mm x 0.2 mm): 4 rows * 0.48 = 1.92 mm, so
+        // the planned layer depth is 6.0 + 1.92 = 7.92 mm.
         assert!(
-            (expected_depth - 6.0).abs() < 1e-3,
-            "fixture hand check: 45 mm^3 at 4.8 mm^3/row -> 10 rows x 0.6 pitch = 6.0 mm"
+            (expected_depth - 7.92).abs() < 1e-3,
+            "fixture hand check: 6.0 wipe + 1.92 ramming = 7.92 mm planned depth"
         );
         let (body, _) = run_finalization(&tower, &config, &layers);
         let wall = wall_path_for_layer(&body, 0);
@@ -272,9 +276,11 @@ fn ac3_cone_wall_emits_two_symmetric_40_segment_arcs() {
     let wall_60 = run_cone(60.0, &layers_with_top);
     let wall_30 = run_cone(30.0, &layers_with_top);
 
-    // Hand formula: d = 6.0, top = 50.0, z = 0.2.
-    let d = 6.0_f32;
-    let center = (40.0_f32, 43.0_f32);
+    // Hand formula: planned depth d = 6.0 wipe rows + 1.92 packet-67 ramming
+    // reservation = 7.92 mm; tower at (10, 40), top = 50.0, z = 0.2, so the
+    // cone centre is (10 + 60/2, 40 + d/2) = (40.0, 43.96).
+    let d = 7.92_f32;
+    let center = (40.0_f32, 43.96_f32);
     let r = |angle_deg: f32| (angle_deg / 2.0).to_radians().tan() * (50.0 - 0.2);
     for (wall, angle) in [(&wall_60, 60.0_f32), (&wall_30, 30.0_f32)] {
         assert!(

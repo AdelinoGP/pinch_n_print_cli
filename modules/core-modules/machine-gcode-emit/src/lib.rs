@@ -399,9 +399,15 @@ impl PostpassModule for MachineGcodeEmit {
                     config.get("timelapse_type"),
                     Some(ConfigValue::String(s)) if matches!(s.as_str(), "smooth" | "1")
                 ));
+        let single_extruder_multi_material = config
+            .get_bool("single_extruder_multi_material")
+            .unwrap_or(true);
+        // Canonical `WipeTower2::wait_for_temp_enabled`:
+        // `wait_for_temp_on_wipe_tower && !single_extruder_multi_material`.
         let wait_for_temp_on_wipe_tower = config
             .get_bool("wait_for_temp_on_wipe_tower")
-            .unwrap_or(false);
+            .unwrap_or(false)
+            && !single_extruder_multi_material;
         let enable_tower_interface_features = config
             .get_bool("enable_tower_interface_features")
             .unwrap_or(false);
@@ -492,6 +498,25 @@ impl PostpassModule for MachineGcodeEmit {
             _ => FlavorClass::Other,
         };
         let is_rrf = matches!(flavor, FlavorClass::RepRapFirmware);
+        // SEMM unload/cooling/park/load choreography: gated on
+        // `enable_prime_tower && single_extruder_multi_material &&
+        // enable_filament_ramming` (`WipeTower2::tool_change`).
+        let semm_choreography = SemmChoreography::from_config(config, flavor);
+        let semm_toolchanges: HashMap<usize, (u32, u32)> =
+            if config.get_bool("enable_prime_tower").unwrap_or(false)
+                && single_extruder_multi_material
+                && config.get_bool("enable_filament_ramming").unwrap_or(true)
+            {
+                wipe_tower_runs
+                    .iter()
+                    .filter_map(|run| {
+                        run.toolchange_index
+                            .map(|index| (index, (run.from_tool, run.tool)))
+                    })
+                    .collect()
+            } else {
+                HashMap::new()
+            };
         // Bed writer state. Canonical `GCode::_do_export` syncs it through the
         // start-time `_print_first_layer_bed_temperature` call only when
         // `gcode_flavor != gcfKlipper`; under Klipper it stays at the
@@ -594,6 +619,9 @@ impl PostpassModule for MachineGcodeEmit {
             layer_z: String::new(),
             max_layer_z: String::new(),
         };
+        // Running absolute-E position mirroring the serializer's accumulator so
+        // synthesized `Move` commands carry correct absolute anchors.
+        let mut e_position: f64 = 0.0;
         let mut toolchange_count = 0u32;
         let mut last_extrusion_role = String::new();
         // Deferred blocking temperature wait for `wait_for_temp_on_wipe_tower`:
@@ -706,6 +734,10 @@ impl PostpassModule for MachineGcodeEmit {
                 }
                 _ => None,
             };
+
+            if let Some(&(old_tool, _new_tool)) = semm_toolchanges.get(&i) {
+                semm_choreography.emit_unload(output, config, old_tool, &mut e_position)?;
+            }
 
             if let Some(toolchange) = toolchange.as_ref() {
                 for (idx, point) in INJECTION_POINTS.iter().enumerate() {
@@ -877,6 +909,7 @@ impl PostpassModule for MachineGcodeEmit {
             }
 
             reemit_command(&commands[i], output)?;
+            advance_e_position(&commands[i], &mut e_position);
 
             if let Some(&run_index) = run_ends.get(&i) {
                 let run = &wipe_tower_runs[run_index];
@@ -928,6 +961,10 @@ impl PostpassModule for MachineGcodeEmit {
                         }
                     }
                 }
+            }
+
+            if let Some(&(_old_tool, new_tool)) = semm_toolchanges.get(&i) {
+                semm_choreography.emit_load(output, config, new_tool, &mut e_position)?;
             }
 
             if matches!(&commands[i], GCodeCommand::Raw { text } if text == ";LAYER_CHANGE") {
@@ -988,6 +1025,7 @@ impl PostpassModule for MachineGcodeEmit {
                 if splice_at > i {
                     for cmd in &commands[i + 1..=splice_at] {
                         reemit_command(cmd, output)?;
+                        advance_e_position(cmd, &mut e_position);
                     }
                     i = splice_at;
                 }
@@ -1343,12 +1381,15 @@ fn interface_temperature(config: &ConfigView, tool: u32) -> i64 {
 /// contiguous wipe-tower move and any intervening non-extruding commands
 /// (`Move` with no/zero E, `Retract`, `Unretract`). Records the active tool from
 /// the preceding `ToolChange` (default 0) and the 1-based layer index at run
-/// entry.
+/// entry, plus the immediately governing `ToolChange` command index (and its
+/// `from` tool) when the run is a tool-change purge run.
 struct WipeTowerRun {
     start: usize,
     end: usize,
     tool: u32,
     layer_num: u32,
+    toolchange_index: Option<usize>,
+    from_tool: u32,
 }
 
 /// Group the stream into maximal wipe-tower runs (packet 03).
@@ -1362,15 +1403,20 @@ fn scan_wipe_tower_runs(commands: &[GCodeCommand]) -> Vec<WipeTowerRun> {
     let mut runs = Vec::new();
     let mut layer_num = 0u32;
     let mut active_tool = 0u32;
+    // `(command index, from tool)` of the most recent `ToolChange` not yet
+    // consumed by (or disqualified from) a wipe-tower purge run.
+    let mut pending_toolchange: Option<(usize, u32)> = None;
     let mut i = 0usize;
     while i < commands.len() {
         match &commands[i] {
             GCodeCommand::Raw { text } if text == ";LAYER_CHANGE" => {
                 layer_num += 1;
+                pending_toolchange = None;
                 i += 1;
             }
-            GCodeCommand::ToolChange { to, .. } => {
+            GCodeCommand::ToolChange { from, to, .. } => {
                 active_tool = *to;
+                pending_toolchange = Some((i, *from));
                 i += 1;
             }
             GCodeCommand::Move {
@@ -1380,6 +1426,7 @@ fn scan_wipe_tower_runs(commands: &[GCodeCommand]) -> Vec<WipeTowerRun> {
                 let start = i;
                 let tool = active_tool;
                 let run_layer = layer_num;
+                let governing = pending_toolchange.take();
                 let mut end = i;
                 i += 1;
                 while i < commands.len() {
@@ -1420,7 +1467,16 @@ fn scan_wipe_tower_runs(commands: &[GCodeCommand]) -> Vec<WipeTowerRun> {
                     end,
                     tool,
                     layer_num: run_layer,
+                    toolchange_index: governing.map(|(index, _)| index),
+                    from_tool: governing.map(|(_, from)| from).unwrap_or(tool),
                 });
+            }
+            GCodeCommand::Move { .. } => {
+                // An extruding move of another role closes the association
+                // window: a later wipe-tower body run is not the toolchange
+                // purge choreography.
+                pending_toolchange = None;
+                i += 1;
             }
             _ => i += 1,
         }
@@ -1708,6 +1764,7 @@ fn site_lookup(
 }
 
 /// The `gcode_flavor` distinctions this module acts on.
+#[derive(Clone, Copy)]
 enum FlavorClass {
     /// `klipper`: canonical skips the start-time bed writer-state sync.
     Klipper,
@@ -1716,6 +1773,527 @@ enum FlavorClass {
     RepRapFirmware,
     /// Every other flavour, and an absent value (Marlin).
     Other,
+}
+
+/// Resolved SEMM unload/cooling/park/load choreography parameters and tower
+/// X-axis span for canonical `WipeTower2::toolchange_Unload` /
+/// `toolchange_Load` emission.
+struct SemmChoreography {
+    flavor_klipper: bool,
+    flavor_rrf: bool,
+    cooling_tube_retraction: f32,
+    cooling_tube_length: f32,
+    parking_pos_retraction: f32,
+    extra_loading_move: f32,
+    high_current: bool,
+    tower_x: f32,
+    tower_width: f32,
+    line_width: f32,
+    travel_speed: f32,
+}
+
+/// Mutable nozzle motion state for stationary/advancing SEMM moves.
+struct SemmMotion {
+    x: f32,
+    y: f32,
+}
+
+impl SemmChoreography {
+    fn from_config(config: &ConfigView, flavor: FlavorClass) -> Self {
+        Self {
+            flavor_klipper: matches!(flavor, FlavorClass::Klipper),
+            flavor_rrf: matches!(flavor, FlavorClass::RepRapFirmware),
+            cooling_tube_retraction: config.get_float("cooling_tube_retraction").unwrap_or(91.5)
+                as f32,
+            cooling_tube_length: config.get_float("cooling_tube_length").unwrap_or(5.0) as f32,
+            parking_pos_retraction: config.get_float("parking_pos_retraction").unwrap_or(92.0)
+                as f32,
+            extra_loading_move: config.get_float("extra_loading_move").unwrap_or(-2.0) as f32,
+            high_current: config
+                .get_bool("high_current_on_filament_swap")
+                .unwrap_or(false),
+            tower_x: config.get_float("wipe_tower_x").unwrap_or(10.0) as f32,
+            tower_width: config.get_float("prime_tower_width").unwrap_or(60.0) as f32,
+            line_width: config.get_float("line_width").unwrap_or(0.4) as f32,
+            travel_speed: config.get_float("travel_speed").unwrap_or(120.0) as f32,
+        }
+    }
+
+    /// Unload span `xl = wipe_tower_x + line_width`.
+    fn unload_xl(&self) -> f32 {
+        self.tower_x + self.line_width
+    }
+
+    /// Unload span `xr = wipe_tower_x + prime_tower_width - line_width`.
+    fn unload_xr(&self) -> f32 {
+        self.tower_x + self.tower_width - self.line_width
+    }
+
+    /// Load span with the canonical `0.75 * line_width` inset.
+    fn load_xl(&self) -> f32 {
+        self.tower_x + 0.75 * self.line_width
+    }
+
+    /// Load span right edge with the canonical `0.75 * line_width` inset.
+    fn load_xr(&self) -> f32 {
+        self.tower_x + self.tower_width - 0.75 * self.line_width
+    }
+
+    /// `WipeTowerWriter2::set_extruder_trimpot`: Marlin/other `M907 E<n>`,
+    /// RepRapFirmware `M906 E<n>`, Klipper emits nothing.
+    fn trimpot(&self, current: i32) -> Option<String> {
+        if !self.high_current || self.flavor_klipper {
+            None
+        } else if self.flavor_rrf {
+            Some(format!("M906 E{current}"))
+        } else {
+            Some(format!("M907 E{current}"))
+        }
+    }
+
+    /// `WipeTowerWriter2::disable_linear_advance`.
+    fn disable_linear_advance(&self, old_tool: u32) -> String {
+        if self.flavor_klipper {
+            "SET_PRESSURE_ADVANCE ADVANCE=0".to_string()
+        } else if self.flavor_rrf {
+            format!("M572 D{old_tool} S0")
+        } else {
+            "M900 K0".to_string()
+        }
+    }
+
+    /// `wait_command` (`WipeTower.cpp`): Klipper `G4 P<ms>`, else
+    /// `G4 S<seconds to 3 dp>`.
+    fn wait_command(&self, seconds: f32) -> String {
+        if self.flavor_klipper {
+            format!("G4 P{}", (seconds * 1000.0).round() as i64)
+        } else {
+            format!("G4 S{seconds:.3}")
+        }
+    }
+
+    /// `flush_planner_queue_command` (`WipeTower.cpp`): Klipper `M400`, else
+    /// `G4 S0`.
+    fn flush_queue(&self) -> &'static str {
+        if self.flavor_klipper {
+            "M400"
+        } else {
+            "G4 S0"
+        }
+    }
+
+    /// Canonical `WipeTower2::toolchange_Unload` SEMM sequence: optional
+    /// trimpot 750, linear-advance disable, unload retraction ladder, cooling
+    /// shuttle + stamping, dwell, cooling park retract, and planner flush.
+    fn emit_unload(
+        &self,
+        output: &mut GcodeOutputBuilder,
+        config: &ConfigView,
+        old_tool: u32,
+        e_position: &mut f64,
+    ) -> Result<(), ModuleError> {
+        let push_raw = |output: &mut GcodeOutputBuilder, text: String, what: &str| {
+            output
+                .push_raw(text)
+                .map_err(|error| ModuleError::fatal(21, format!("push_raw SEMM {what}: {error}")))
+        };
+        let push_retract = |output: &mut GcodeOutputBuilder,
+                            length: f32,
+                            speed: f32,
+                            what: &str,
+                            e_position: &mut f64|
+         -> Result<(), ModuleError> {
+            output
+                .push_retract(length, speed, slicer_ir::RetractMode::Gcode)
+                .map_err(|error| {
+                    ModuleError::fatal(22, format!("push_retract SEMM {what}: {error}"))
+                })?;
+            *e_position -= f64::from(length);
+            Ok(())
+        };
+        if let Some(text) = self.trimpot(750) {
+            push_raw(output, text, "trimpot 750")?;
+        }
+        push_raw(
+            output,
+            self.disable_linear_advance(old_tool),
+            "linear advance",
+        )?;
+
+        let unloading_speed_start =
+            tool_config_f32(config, old_tool, "filament_unloading_speed_start").unwrap_or(100.0);
+        let unloading_speed =
+            tool_config_f32(config, old_tool, "filament_unloading_speed").unwrap_or(90.0);
+
+        if self.cooling_tube_retraction != 0.0 || self.cooling_tube_length != 0.0 {
+            let total_retraction_distance =
+                self.cooling_tube_retraction + self.cooling_tube_length / 2.0 - 15.0;
+            push_retract(
+                output,
+                15.0,
+                unloading_speed_start * 60.0,
+                "unload initial",
+                e_position,
+            )?;
+            push_retract(
+                output,
+                0.70 * total_retraction_distance,
+                unloading_speed * 60.0,
+                "unload 0.70",
+                e_position,
+            )?;
+            push_retract(
+                output,
+                0.20 * total_retraction_distance,
+                0.5 * unloading_speed * 60.0,
+                "unload 0.20",
+                e_position,
+            )?;
+            push_retract(
+                output,
+                0.10 * total_retraction_distance,
+                0.3 * unloading_speed * 60.0,
+                "unload 0.10",
+                e_position,
+            )?;
+        }
+
+        let xl = self.unload_xl();
+        let xr = self.unload_xr();
+        let mut motion = SemmMotion {
+            x: xl,
+            y: self.line_width / 2.0,
+        };
+        let cooling_moves =
+            tool_config_i64(config, old_tool, "filament_cooling_moves").unwrap_or(4);
+        if cooling_moves > 0 && self.cooling_tube_length != 0.0 {
+            let initial_speed =
+                tool_config_f32(config, old_tool, "filament_cooling_initial_speed").unwrap_or(2.2);
+            let final_speed =
+                tool_config_f32(config, old_tool, "filament_cooling_final_speed").unwrap_or(3.4);
+            let speed_inc = (final_speed - initial_speed) / (2.0 * cooling_moves as f32 - 1.0);
+            let stamping_distance =
+                tool_config_f32(config, old_tool, "filament_stamping_distance").unwrap_or(0.0);
+            let stamping_loading_speed =
+                tool_config_f32(config, old_tool, "filament_stamping_loading_speed").unwrap_or(0.0);
+            let stamping_dist_e = stamping_distance + self.cooling_tube_length / 2.0;
+            let old_x = xl;
+            let turning_point = xr;
+            for i in 0..cooling_moves {
+                if i > 0 && stamping_distance != 0.0 && stamping_loading_speed > 0.0 {
+                    let dir = if turning_point - old_x > 0.0 {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    let stamping_turning_point = (old_x + 20.0 * dir).clamp(xl, xr);
+                    if stamping_dist_e > 5.0 {
+                        let cent = motion.x;
+                        load_move_x_advanced(
+                            output,
+                            &mut motion,
+                            stamping_turning_point,
+                            stamping_dist_e - 5.0,
+                            stamping_loading_speed,
+                            200.0,
+                            e_position,
+                        )?;
+                        load_move_x_advanced(
+                            output,
+                            &mut motion,
+                            cent,
+                            5.0,
+                            stamping_loading_speed,
+                            self.travel_speed,
+                            e_position,
+                        )?;
+                        push_semm_move(
+                            output,
+                            cent,
+                            motion.y,
+                            None,
+                            Some(self.travel_speed * 60.0),
+                            e_position,
+                        )?;
+                        motion.x = cent;
+                    } else {
+                        load_move_x_advanced_there_and_back(
+                            output,
+                            &mut motion,
+                            stamping_turning_point,
+                            stamping_dist_e,
+                            stamping_loading_speed,
+                            self.travel_speed,
+                            e_position,
+                        )?;
+                    }
+                    push_retract(
+                        output,
+                        stamping_dist_e,
+                        unloading_speed * 60.0,
+                        "stamping",
+                        e_position,
+                    )?;
+                }
+                let s0 = initial_speed + speed_inc * (2.0 * i as f32);
+                if s0 > 0.0 {
+                    load_move_x_advanced(
+                        output,
+                        &mut motion,
+                        turning_point,
+                        self.cooling_tube_length,
+                        s0,
+                        50.0,
+                        e_position,
+                    )?;
+                }
+                let s1 = s0 + speed_inc;
+                if s1 > 0.0 {
+                    load_move_x_advanced(
+                        output,
+                        &mut motion,
+                        old_x,
+                        -self.cooling_tube_length,
+                        s1,
+                        50.0,
+                        e_position,
+                    )?;
+                }
+            }
+        }
+
+        let delay = tool_config_f32(config, old_tool, "filament_toolchange_delay").unwrap_or(0.0);
+        if delay > 0.0 {
+            push_raw(output, self.wait_command(delay), "dwell")?;
+        }
+        let e_park = -self.cooling_tube_length / 2.0 + self.parking_pos_retraction
+            - self.cooling_tube_retraction;
+        if e_park != 0.0 {
+            push_retract(output, e_park, 2000.0, "park", e_position)?;
+        }
+        push_raw(output, self.flush_queue().to_string(), "unload flush")?;
+        Ok(())
+    }
+
+    /// Canonical `WipeTower2::toolchange_Load` SEMM sequence: three-phase load
+    /// ladder with return travel, planner flush, and optional trimpot 550.
+    fn emit_load(
+        &self,
+        output: &mut GcodeOutputBuilder,
+        config: &ConfigView,
+        new_tool: u32,
+        e_position: &mut f64,
+    ) -> Result<(), ModuleError> {
+        let loading_speed_start =
+            tool_config_f32(config, new_tool, "filament_loading_speed_start").unwrap_or(3.0);
+        let loading_speed =
+            tool_config_f32(config, new_tool, "filament_loading_speed").unwrap_or(28.0);
+        if self.parking_pos_retraction != 0.0 || self.extra_loading_move != 0.0 {
+            let old_x = self.load_xl();
+            let turning_point = self.load_xr();
+            let edist = self.parking_pos_retraction + self.extra_loading_move;
+            let mut motion = SemmMotion {
+                x: old_x,
+                y: self.line_width / 2.0,
+            };
+            let unretract_length = 0.2 * edist;
+            output
+                .push_unretract(
+                    unretract_length,
+                    60.0 * loading_speed_start,
+                    slicer_ir::RetractMode::Gcode,
+                )
+                .map_err(|error| {
+                    ModuleError::fatal(23, format!("push_unretract SEMM load: {error}"))
+                })?;
+            *e_position += f64::from(unretract_length);
+            load_move_x_advanced(
+                output,
+                &mut motion,
+                turning_point,
+                0.7 * edist,
+                loading_speed,
+                50.0,
+                e_position,
+            )?;
+            load_move_x_advanced(
+                output,
+                &mut motion,
+                old_x,
+                0.1 * edist,
+                0.1 * loading_speed,
+                50.0,
+                e_position,
+            )?;
+            push_semm_move(
+                output,
+                old_x,
+                motion.y,
+                None,
+                Some(self.travel_speed * 60.0),
+                e_position,
+            )?;
+        }
+        output
+            .push_raw(self.flush_queue().to_string())
+            .map_err(|error| {
+                ModuleError::fatal(24, format!("push_raw SEMM load flush: {error}"))
+            })?;
+        if let Some(text) = self.trimpot(550) {
+            output.push_raw(text).map_err(|error| {
+                ModuleError::fatal(24, format!("push_raw SEMM trimpot 550: {error}"))
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// Advance the running absolute-E position over one command exactly as the
+/// serializer's accumulator does (`Move { e: Some }` is an absolute anchor,
+/// retracts/unretracts are deltas, `G92 E` resets).
+fn advance_e_position(command: &GCodeCommand, e_position: &mut f64) {
+    match command {
+        GCodeCommand::Move { e: Some(e), .. } => *e_position = f64::from(*e),
+        GCodeCommand::Retract {
+            length,
+            mode: slicer_ir::RetractMode::Gcode,
+            ..
+        } => *e_position -= f64::from(*length),
+        GCodeCommand::Unretract {
+            length,
+            mode: slicer_ir::RetractMode::Gcode,
+            ..
+        } => *e_position += f64::from(*length),
+        GCodeCommand::Raw { text } => {
+            if let Some(value) = parse_g92_e(text) {
+                *e_position = value;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Parse a `G92 E<value>` raw command's E coordinate.
+fn parse_g92_e(text: &str) -> Option<f64> {
+    let trimmed = text.trim();
+    if !trimmed.starts_with("G92") {
+        return None;
+    }
+    for token in trimmed.split_whitespace().skip(1) {
+        if let Some(value) = token.strip_prefix('E') {
+            return value.parse::<f64>().ok();
+        }
+    }
+    None
+}
+
+/// Push one `ExtrusionRole::WipeTower` move for SEMM choreography. `e` is the
+/// relative extrusion delta (zero-E when `None`); the IR command carries the
+/// absolute-E anchor derived from `e_position`.
+fn push_semm_move(
+    output: &mut GcodeOutputBuilder,
+    x: f32,
+    y: f32,
+    e: Option<f32>,
+    f: Option<f32>,
+    e_position: &mut f64,
+) -> Result<(), ModuleError> {
+    let absolute_e = e.map(|delta| {
+        let target = (*e_position + f64::from(delta)) as f32;
+        *e_position = f64::from(target);
+        target
+    });
+    output
+        .push_move(GcodeMoveCmd::new(
+            Some(x),
+            Some(y),
+            None,
+            absolute_e,
+            f,
+            ExtrusionRole::WipeTower,
+        ))
+        .map_err(|error| ModuleError::fatal(20, format!("push_move SEMM: {error}")))
+}
+
+/// `WipeTower2::WipeTowerWriter2::load_move_x_advanced`: extrude `loading_dist`
+/// while moving toward `farthest_x` in time `|loading_dist / loading_speed|`,
+/// clamping the X speed to `max_x_speed` by shortening the X travel.
+fn load_move_x_advanced(
+    output: &mut GcodeOutputBuilder,
+    motion: &mut SemmMotion,
+    farthest_x: f32,
+    loading_dist: f32,
+    loading_speed: f32,
+    max_x_speed: f32,
+    e_position: &mut f64,
+) -> Result<(), ModuleError> {
+    if loading_speed <= 0.0 || loading_dist == 0.0 {
+        return Ok(());
+    }
+    let time = (loading_dist / loading_speed).abs();
+    if time <= 0.0 || !time.is_finite() {
+        return Ok(());
+    }
+    let mut x_distance = (farthest_x - motion.x).abs();
+    let mut x_speed = x_distance / time;
+    if x_speed > max_x_speed {
+        x_distance = max_x_speed * time;
+        x_speed = max_x_speed;
+    }
+    let dir = if farthest_x >= motion.x { 1.0 } else { -1.0 };
+    let end_x = motion.x + dir * x_distance;
+    push_semm_move(
+        output,
+        end_x,
+        motion.y,
+        Some(loading_dist),
+        Some(x_speed * 60.0),
+        e_position,
+    )?;
+    motion.x = end_x;
+    Ok(())
+}
+
+/// `WipeTower2::WipeTowerWriter2::load_move_x_advanced_there_and_back`: `n`
+/// out-and-back pairs distributing `e_dist` across X travel limited to
+/// `x_speed` (mm/s).
+fn load_move_x_advanced_there_and_back(
+    output: &mut GcodeOutputBuilder,
+    motion: &mut SemmMotion,
+    farthest_x: f32,
+    e_dist: f32,
+    e_speed: f32,
+    x_speed: f32,
+    e_position: &mut f64,
+) -> Result<(), ModuleError> {
+    if e_speed <= 0.0 || e_dist == 0.0 || x_speed <= 0.0 {
+        return Ok(());
+    }
+    let old_x = motion.x;
+    let time = (e_dist / e_speed).abs();
+    if time <= 0.0 || !time.is_finite() {
+        return Ok(());
+    }
+    let x_max_dist = (farthest_x - old_x).abs();
+    let x_dist = x_speed * time;
+    if x_max_dist <= 0.0 || x_dist <= 0.0 {
+        return Ok(());
+    }
+    let n = (x_dist / (2.0 * x_max_dist) + 1.0).trunc() as usize;
+    if n == 0 {
+        return Ok(());
+    }
+    let r = 2.0 * n as f32 * x_max_dist / x_dist;
+    let dir = if farthest_x > old_x { 1.0 } else { -1.0 };
+    let end_x = old_x + dir * x_max_dist / r;
+    let e_each = e_dist / (2.0 * n as f32);
+    let f = x_speed * 60.0;
+    for _ in 0..n {
+        push_semm_move(output, end_x, motion.y, Some(e_each), Some(f), e_position)?;
+        push_semm_move(output, old_x, motion.y, Some(e_each), Some(f), e_position)?;
+    }
+    motion.x = old_x;
+    Ok(())
 }
 
 /// Whether a resolved custom G-code sets a temperature.

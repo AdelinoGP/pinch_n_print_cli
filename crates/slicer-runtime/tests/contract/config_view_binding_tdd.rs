@@ -728,3 +728,98 @@ fn wipe_tower_geometry_keys_do_not_leak_to_undeclaring_modules() {
         Some(&ConfigValue::Percent(200.0))
     );
 }
+
+/// Packet 67 AC-N1: a module declaring none of the MMU hardware / SEMM /
+/// multi-extruder bound keys sees `None` for all of them through
+/// `bind_module_config_view`, while a declaring module sees its values.
+#[test]
+fn packet67_mmu_hardware_keys_do_not_leak_to_undeclaring_modules() {
+    let keys: [(&str, ConfigValue); 24] = [
+        ("single_extruder_multi_material", ConfigValue::Bool(false)),
+        ("enable_filament_ramming", ConfigValue::Bool(false)),
+        ("cooling_tube_retraction", ConfigValue::Float(60.0)),
+        ("cooling_tube_length", ConfigValue::Float(8.0)),
+        ("parking_pos_retraction", ConfigValue::Float(100.0)),
+        ("extra_loading_move", ConfigValue::Float(8.0)),
+        ("high_current_on_filament_swap", ConfigValue::Bool(true)),
+        ("filament_unloading_speed_start", ConfigValue::Float(80.0)),
+        ("filament_unloading_speed", ConfigValue::Float(60.0)),
+        ("filament_loading_speed_start", ConfigValue::Float(4.0)),
+        ("filament_loading_speed", ConfigValue::Float(30.0)),
+        ("filament_cooling_moves", ConfigValue::Int(2)),
+        ("filament_cooling_initial_speed", ConfigValue::Float(2.0)),
+        ("filament_cooling_final_speed", ConfigValue::Float(5.0)),
+        ("filament_stamping_distance", ConfigValue::Float(1.0)),
+        ("filament_stamping_loading_speed", ConfigValue::Float(20.0)),
+        ("filament_toolchange_delay", ConfigValue::Float(1.5)),
+        (
+            "filament_ramming_parameters",
+            ConfigValue::String("120 100 6.6 10.0| 0.05 6.6".to_string()),
+        ),
+        ("filament_multitool_ramming", ConfigValue::Bool(true)),
+        (
+            "filament_multitool_ramming_volume",
+            ConfigValue::Float(12.0),
+        ),
+        ("filament_multitool_ramming_flow", ConfigValue::Float(6.0)),
+        (
+            "filament_minimal_purge_on_wipe_tower",
+            ConfigValue::List(vec![ConfigValue::Float(5.0), ConfigValue::Float(25.0)]),
+        ),
+        (
+            "extruder_printable_area",
+            ConfigValue::String("0x0,200x0,200x200,0x200#50x0,250x0,250x200,50x200".to_string()),
+        ),
+        (
+            "extruder_printable_height",
+            ConfigValue::List(vec![ConfigValue::Float(100.0), ConfigValue::Float(1.0)]),
+        ),
+    ];
+    let mut source = HashMap::new();
+    for (key, value) in &keys {
+        source.insert((*key).to_string(), value.clone());
+    }
+    let resolved = resolved_from(source);
+
+    let undeclaring = module_with_config_keys("com.example.unrelated", &["density"]);
+    let view = bind_module_config_view(&undeclaring, &resolved);
+    for (key, _) in &keys {
+        assert!(
+            !view.contains_key(key),
+            "undeclaring module must not receive packet 67 key {key}"
+        );
+        assert!(
+            view.get(key).is_none()
+                && view.get_float(key).is_none()
+                && view.get_bool(key).is_none()
+                && view.get_string(key).is_none(),
+            "typed reads for {key} must be None on an undeclaring module"
+        );
+    }
+
+    // Positive control: a module declaring three of the keys sees their values.
+    let declaring = module_with_config_keys(
+        "com.example.wipe-mmu",
+        &[
+            "single_extruder_multi_material",
+            "extruder_printable_area",
+            "extruder_printable_height",
+        ],
+    );
+    let declared_view = bind_module_config_view(&declaring, &resolved);
+    assert_eq!(
+        declared_view.get_bool("single_extruder_multi_material"),
+        Some(false)
+    );
+    assert_eq!(
+        declared_view.get_string("extruder_printable_area"),
+        Some("0x0,200x0,200x200,0x200#50x0,250x0,250x200,50x200")
+    );
+    assert_eq!(
+        declared_view.get("extruder_printable_height"),
+        Some(&ConfigValue::List(vec![
+            ConfigValue::Float(100.0),
+            ConfigValue::Float(1.0)
+        ]))
+    );
+}

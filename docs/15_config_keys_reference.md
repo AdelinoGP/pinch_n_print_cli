@@ -216,21 +216,37 @@ is the authoritative catalog of their defaults and ranges.
 | `change_extrusion_role_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `change_filament_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `complete_print_exhaust_fan_speed` | int | `80` | [0.0, 100.0] | — | `machine-gcode-emit` |
+| `cooling_tube_length` | float | `5.0` | >= 0.0 | — | `machine-gcode-emit` |
+| `cooling_tube_retraction` | float | `91.5` | >= 0.0 | — | `machine-gcode-emit` |
 | `during_print_exhaust_fan_speed` | int | `60` | [0.0, 100.0] | — | `machine-gcode-emit` |
+| `enable_filament_ramming` | bool | `true` | — | — | `machine-gcode-emit` |
 | `enable_pressure_advance` | bool | `false` | — | — | `machine-gcode-emit` |
 | `enable_prime_tower` | bool | `false` | — | — | `machine-gcode-emit` |
 | `enable_tower_interface_cooldown_during_tower` | bool | `false` | — | — | `machine-gcode-emit` |
 | `enable_tower_interface_features` | bool | `false` | — | — | `machine-gcode-emit` |
+| `extra_loading_move` | float | `-2.0` | — | — | `machine-gcode-emit` |
 | `filament_change_extrusion_role_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `filament_cooling_before_tower` | float | `10.0` | — | — | `machine-gcode-emit` |
+| `filament_cooling_final_speed` | float | `3.4` | >= 0.0 | — | `machine-gcode-emit` |
+| `filament_cooling_initial_speed` | float | `2.2` | >= 0.0 | — | `machine-gcode-emit` |
+| `filament_cooling_moves` | int | `4` | [0.0, 20.0] | — | `machine-gcode-emit` |
 | `filament_end_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `filament_flush_temp` | int | `0` | [0.0, 1500.0] | — | `machine-gcode-emit` |
 | `filament_flush_volumetric_speed` | float | `0.0` | [0.0, 200.0] | — | `machine-gcode-emit` |
+| `filament_loading_speed` | float | `28.0` | >= 0.0 | — | `machine-gcode-emit` |
+| `filament_loading_speed_start` | float | `3.0` | >= 0.0 | — | `machine-gcode-emit` |
 | `filament_max_volumetric_speed` | float | `0.0` | >= 0.0 | — | `machine-gcode-emit` |
+| `filament_stamping_distance` | float | `0.0` | >= 0.0 | — | `machine-gcode-emit` |
+| `filament_stamping_loading_speed` | float | `0.0` | >= 0.0 | — | `machine-gcode-emit` |
 | `filament_start_gcode` | string | `""` | — | — | `machine-gcode-emit` |
+| `filament_toolchange_delay` | float | `0.0` | >= 0.0 | — | `machine-gcode-emit` |
 | `filament_tower_interface_print_temp` | int | `-1` | >= -1.0 | — | `machine-gcode-emit` |
+| `filament_unloading_speed` | float | `90.0` | >= 0.0 | — | `machine-gcode-emit` |
+| `filament_unloading_speed_start` | float | `100.0` | >= 0.0 | — | `machine-gcode-emit` |
 | `gcode_flavor` | string | `—` | — | — | `machine-gcode-emit` |
+| `high_current_on_filament_swap` | bool | `false` | — | — | `machine-gcode-emit` |
 | `layer_change_gcode` | string | `""` | — | — | `machine-gcode-emit` |
+| `line_width` | float | `—` | — | — | `machine-gcode-emit` |
 | `machine_end_gcode` | string | `"PRINT_END"` | — | — | `machine-gcode-emit` |
 | `machine_start_gcode` | string | `"M190 S[bed_temperature_initial_layer_single]\nM…"` | — | — | `machine-gcode-emit` |
 | `manual_filament_change` | bool | `false` | — | — | `machine-gcode-emit` |
@@ -238,15 +254,20 @@ is the authoritative catalog of their defaults and ranges.
 | `nozzle_temperature` | int | `200` | [0.0, 1500.0] | — | `machine-gcode-emit` |
 | `nozzle_temperature_initial_layer` | int | `200` | [0.0, 1500.0] | — | `machine-gcode-emit` |
 | `nozzle_temperature_range_high` | int | `240` | [0.0, 1500.0] | — | `machine-gcode-emit` |
+| `parking_pos_retraction` | float | `92.0` | >= 0.0 | — | `machine-gcode-emit` |
 | `pressure_advance` | float | `0.02` | [0.0, 2.0] | — | `machine-gcode-emit` |
+| `prime_tower_width` | float | `60.0` | [1.0, 100.0] | — | `machine-gcode-emit` |
 | `printer_structure` | enum | `"undefine"` | — (values: undefine|corexy|i3|hbot|delta) | — | `machine-gcode-emit` |
 | `printing_by_object_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `process_change_extrusion_role_gcode` | string | `""` | — | — | `machine-gcode-emit` |
+| `single_extruder_multi_material` | bool | `true` | — | — | `machine-gcode-emit` |
 | `support_air_filtration` | bool | `true` | — | — | `machine-gcode-emit` |
 | `temperature_vitrification` | int | `100` | — | — | `machine-gcode-emit` |
 | `time_lapse_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `timelapse_type` | enum | `"traditional"` | — (values: traditional|smooth) | — | `machine-gcode-emit` |
+| `travel_speed` | float | `—` | — | — | `machine-gcode-emit` |
 | `wait_for_temp_on_wipe_tower` | bool | `false` | — | — | `machine-gcode-emit` |
+| `wipe_tower_x` | float | `10.0` | [0.0, 300.0] | — | `machine-gcode-emit` |
 | `align_infill_direction_to_model` | bool | `—` | — | — | `monotonic-infill` |
 | `infill_direction` | float | `—` | [0.0, 360.0] | — | `monotonic-infill` |
 | `initial_layer_line_width` | float_or_percent | `—` | [0.0, 2.0] | base `nozzle_diameter` | `monotonic-infill` |
@@ -529,8 +550,14 @@ is the authoritative catalog of their defaults and ranges.
 | `enable_filament_ramming` | bool | `true` | — | — | `wipe-tower` |
 | `enable_prime_tower` | bool | `false` | — | — | `wipe-tower` |
 | `enable_tower_interface_features` | bool | `false` | — | — | `wipe-tower` |
-| `filament_minimal_purge_on_wipe_tower` | float-list | `—` | >= 0.0 | — | `wipe-tower` |
+| `extruder_printable_area` | string | `—` | — | — | `wipe-tower` |
+| `extruder_printable_height` | float | `0.0` | [0.0, 1000.0] | — | `wipe-tower` |
+| `filament_minimal_purge_on_wipe_tower` | float | `15.0` | >= 0.0 | — | `wipe-tower` |
+| `filament_multitool_ramming` | bool | `false` | — | — | `wipe-tower` |
+| `filament_multitool_ramming_flow` | float | `10.0` | >= 0.0 | — | `wipe-tower` |
+| `filament_multitool_ramming_volume` | float | `10.0` | >= 0.0 | — | `wipe-tower` |
 | `filament_prime_volume` | float | `—` | >= 1.0 | — | `wipe-tower` |
+| `filament_ramming_parameters` | string | `"120 100 6.6 6.8 7.2 7.6 7.9 8.2 8.7 9.4 9.9 10.…"` | — | — | `wipe-tower` |
 | `filament_tower_interface_pre_extrusion_dist` | float | `10.0` | >= 0.0 | — | `wipe-tower` |
 | `filament_tower_interface_pre_extrusion_length` | float | `0.0` | >= 0.0 | — | `wipe-tower` |
 | `filament_tower_interface_purge_volume` | float | `20.0` | >= 0.0 | — | `wipe-tower` |
@@ -552,6 +579,7 @@ is the authoritative catalog of their defaults and ranges.
 | `prime_volume` | float | `45.0` | >= 1.0 | — | `wipe-tower` |
 | `printable_area` | float-list | `—` | — | — | `wipe-tower` |
 | `retract_length` | float | `2.0` | [0.0, 20.0] | — | `wipe-tower` |
+| `single_extruder_multi_material` | bool | `true` | — | — | `wipe-tower` |
 | `timelapse_type` | enum | `"traditional"` | — (values: traditional|smooth) | — | `wipe-tower` |
 | `tool_change_on_wipe_tower` | bool | `false` | — | — | `wipe-tower` |
 | `wipe_tower_bridging` | float | `10.0` | — | — | `wipe-tower` |
@@ -809,6 +837,7 @@ If `docs/ORCA_CONFIG_REFERENCE.md` is missing or parses to zero key rows, `cargo
 | `top_surface_speed` | `rectilinear-infill` | `60.0` | `100.0` |
 | `tree_support_branch_angle` | `tree-support-planner` | `45.0` | `40.0` |
 | `tree_support_branch_distance` | `tree-support-planner` | `1.0` | `5.0` |
+| `wipe_tower_x` | `machine-gcode-emit` | `10.0` | `15.0` |
 | `wipe_tower_x` | `wipe-tower` | `10.0` | `15.0` |
 | `wipe_tower_y` | `wipe-tower` | `10.0` | `220.0` |
 <!-- END GENERATED: orca-deviations -->

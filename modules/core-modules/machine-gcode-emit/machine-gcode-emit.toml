@@ -482,6 +482,210 @@ group         = "Machine G-code"
 description   = "OrcaSlicer coFloats key filament_cooling_before_tower (default 10.0 s); per-tool placeholder and post-first-layer non-blocking M104 guard at wipe-tower entry."
 denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
 
+# ── MMU SEMM hardware choreography (packet 67) ─────────────────────────
+# `single_extruder_multi_material` is co-declared identically with
+# `wipe-tower.toml`; `enable_filament_ramming` matches packet 03's
+# `wipe-tower.toml` declaration; `wipe_tower_x` / `prime_tower_width` match
+# `wipe-tower.toml`; `line_width` / `travel_speed` are host-owned keys and
+# carry no module default (avoids RegistryWarning::ModuleDefaultForHostKey).
+
+[config.schema.single_extruder_multi_material]
+type          = "bool"
+default       = true
+vector_scope  = "none"
+display       = "Single extruder multi material"
+group         = "Machine G-code"
+description   = "OrcaSlicer coBool key single_extruder_multi_material (default true); gates SEMM unload/load choreography and wait_for_temp_on_wipe_tower."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.enable_filament_ramming]
+type          = "bool"
+default       = true
+vector_scope  = "none"
+display       = "Enable filament ramming"
+group         = "Machine G-code"
+description   = "OrcaSlicer coBool key enable_filament_ramming (default true); master gate for SEMM unload/cooling/park/load choreography."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.cooling_tube_retraction]
+type          = "float"
+default       = 91.5
+min           = 0.0
+vector_scope  = "none"
+display       = "Cooling tube position"
+group         = "Machine G-code"
+description   = "OrcaSlicer coFloat key cooling_tube_retraction (default 91.5 mm); SEMM unloading ladder and park retraction distance."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.cooling_tube_length]
+type          = "float"
+default       = 5.0
+min           = 0.0
+vector_scope  = "none"
+display       = "Cooling tube length"
+group         = "Machine G-code"
+description   = "OrcaSlicer coFloat key cooling_tube_length (default 5.0 mm); SEMM cooling shuttle stroke and unloading/stamping distance term."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.parking_pos_retraction]
+type          = "float"
+default       = 92.0
+min           = 0.0
+vector_scope  = "none"
+display       = "Filament parking position"
+group         = "Machine G-code"
+description   = "OrcaSlicer coFloat key parking_pos_retraction (default 92.0 mm); SEMM park retraction and loading ladder distance."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.extra_loading_move]
+type          = "float"
+default       = -2.0
+vector_scope  = "none"
+display       = "Extra loading distance"
+group         = "Machine G-code"
+description   = "OrcaSlicer coFloat key extra_loading_move (default -2.0 mm, negatives valid); added to parking_pos_retraction for the SEMM loading ladder distance."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.high_current_on_filament_swap]
+type          = "bool"
+default       = false
+vector_scope  = "none"
+display       = "High extruder current on filament swap"
+group         = "Machine G-code"
+description   = "OrcaSlicer coBool key high_current_on_filament_swap (default false); emits M907/M906 E750 before unload and E550 after load."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.filament_unloading_speed_start]
+type          = "float"
+default       = 100.0
+min           = 0.0
+vector_scope  = "tool"
+display       = "Unloading speed at the start"
+group         = "Machine G-code"
+description   = "OrcaSlicer coFloats key filament_unloading_speed_start (default 100.0 mm/s); first 15 mm SEMM unload retract speed."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.filament_unloading_speed]
+type          = "float"
+default       = 90.0
+min           = 0.0
+vector_scope  = "tool"
+display       = "Unloading speed"
+group         = "Machine G-code"
+description   = "OrcaSlicer coFloats key filament_unloading_speed (default 90.0 mm/s); SEMM unload ladder and stamping retract speed."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.filament_loading_speed_start]
+type          = "float"
+default       = 3.0
+min           = 0.0
+vector_scope  = "tool"
+display       = "Loading speed at the start"
+group         = "Machine G-code"
+description   = "OrcaSlicer coFloats key filament_loading_speed_start (default 3.0 mm/s); SEMM load unretract phase speed."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.filament_loading_speed]
+type          = "float"
+default       = 28.0
+min           = 0.0
+vector_scope  = "tool"
+display       = "Loading speed"
+group         = "Machine G-code"
+description   = "OrcaSlicer coFloats key filament_loading_speed (default 28.0 mm/s); SEMM fast and slow load ladder phase speeds."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.filament_cooling_moves]
+type          = "int"
+default       = 4
+min           = 0
+max           = 20
+vector_scope  = "tool"
+display       = "Number of cooling moves"
+group         = "Machine G-code"
+description   = "OrcaSlicer coInts key filament_cooling_moves (default 4, range [0, 20]); SEMM cooling shuttle move-pair count; 0 disables cooling."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.filament_cooling_initial_speed]
+type          = "float"
+default       = 2.2
+min           = 0.0
+vector_scope  = "tool"
+display       = "Speed of the first cooling move"
+group         = "Machine G-code"
+description   = "OrcaSlicer coFloats key filament_cooling_initial_speed (default 2.2 mm/s); SEMM first cooling shuttle stroke speed."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.filament_cooling_final_speed]
+type          = "float"
+default       = 3.4
+min           = 0.0
+vector_scope  = "tool"
+display       = "Speed of the last cooling move"
+group         = "Machine G-code"
+description   = "OrcaSlicer coFloats key filament_cooling_final_speed (default 3.4 mm/s); SEMM final cooling shuttle stroke speed."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.filament_stamping_distance]
+type          = "float"
+default       = 0.0
+min           = 0.0
+vector_scope  = "tool"
+display       = "Stamping distance measured from the center of the cooling tube"
+group         = "Machine G-code"
+description   = "OrcaSlicer coFloats key filament_stamping_distance (default 0.0 mm); extra SEMM stamping load distance between cooling moves."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.filament_stamping_loading_speed]
+type          = "float"
+default       = 0.0
+min           = 0.0
+vector_scope  = "tool"
+display       = "Stamping loading speed"
+group         = "Machine G-code"
+description   = "OrcaSlicer coFloats key filament_stamping_loading_speed (default 0.0 mm/s); SEMM stamping load speed."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.filament_toolchange_delay]
+type          = "float"
+default       = 0.0
+min           = 0.0
+vector_scope  = "tool"
+display       = "Delay after unloading"
+group         = "Machine G-code"
+description   = "OrcaSlicer coFloats key filament_toolchange_delay (default 0.0 s); SEMM dwell emitted via wait_command before the cooling park move."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.wipe_tower_x]
+type         = "float"
+default      = 10.0
+min          = 0.0
+max          = 300.0
+vector_scope = "none"
+display      = "Wipe Tower X"
+group        = "Machine G-code"
+
+[config.schema.prime_tower_width]
+type         = "float"
+default      = 60.0
+min          = 1.0
+max          = 100.0
+vector_scope = "none"
+display      = "Wipe Tower Width"
+group        = "Machine G-code"
+
+# Host-owned `line_width` / `travel_speed`: deliberately no module default
+# (host keys channel supplies the authoritative defaults).
+[config.schema.line_width]
+type         = "float"
+vector_scope = "none"
+group        = "Machine G-code"
+
+[config.schema.travel_speed]
+type         = "float"
+vector_scope = "none"
+group        = "Machine G-code"
+
 [config.overridable-per-region]
 keys = []
 

@@ -1873,9 +1873,13 @@ fn wait_for_temp_on_wipe_tower_defers_blocking_wait_to_tower() {
         },
     ];
 
+    // Canonical `WipeTower2::wait_for_temp_enabled` is
+    // `wait_for_temp_on_wipe_tower && !single_extruder_multi_material`, so the
+    // deferred wait fixture sets SEMM off (packet 67 gate closure).
     let enabled_pairs = [
         ("enable_prime_tower", ConfigValue::Bool(true)),
         ("wait_for_temp_on_wipe_tower", ConfigValue::Bool(true)),
+        ("single_extruder_multi_material", ConfigValue::Bool(false)),
         (
             "nozzle_temperature",
             ConfigValue::List(vec![ConfigValue::Int(200), ConfigValue::Int(230)]),

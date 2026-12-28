@@ -1596,3 +1596,243 @@ fn selector_statable_per_extruder_is_rejected() {
         }
     );
 }
+
+// ── Packet 67: shared MMU/SEMM manifest declarations reconcile ─────────────
+
+fn manifest_field_entry_with_metadata(
+    value: &toml::Value,
+    key: &str,
+    path: &Path,
+) -> ConfigFieldEntry {
+    let mut entry = manifest_field_entry(value, key, path);
+    let Some(field) = value.as_table() else {
+        return entry;
+    };
+    entry.default = field.get("default").map(|default| match default {
+        toml::Value::String(text) => text.clone(),
+        toml::Value::Integer(number) => number.to_string(),
+        toml::Value::Float(number) => number.to_string(),
+        toml::Value::Boolean(flag) => flag.to_string(),
+        other => panic!(
+            "manifest {} has unsupported default shape for {key}: {other:?}",
+            path.display()
+        ),
+    });
+    let as_number = |number: &toml::Value| match number {
+        toml::Value::Float(value) => Some(*value),
+        toml::Value::Integer(value) => Some(*value as f64),
+        _ => None,
+    };
+    entry.min = field.get("min").and_then(as_number);
+    entry.max = field.get("max").and_then(as_number);
+    entry.vector_scope = match field
+        .get("vector_scope")
+        .and_then(toml::Value::as_str)
+        .unwrap_or("none")
+    {
+        "none" => VectorScope::None,
+        "tool" => VectorScope::Tool,
+        "extruder" => VectorScope::Extruder,
+        other => panic!(
+            "manifest {} has unknown vector_scope {other} for {key}",
+            path.display()
+        ),
+    };
+    entry.denied_scopes = field
+        .get("denied_scopes")
+        .and_then(toml::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "manifest {} has non-string denied_scopes for {key}",
+                                path.display()
+                            )
+                        })
+                        .to_owned()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    entry
+}
+
+fn parse_full_real_manifest(name: &str, keys: &[&str]) -> ModuleDeclaration {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("modules/core-modules")
+        .join(name)
+        .join(format!("{name}.toml"));
+    let text = fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+    let document: toml::Value = toml::from_str(&text)
+        .unwrap_or_else(|error| panic!("cannot parse {}: {error}", path.display()));
+    let module_id = document
+        .get("module")
+        .and_then(toml::Value::as_table)
+        .and_then(|module| module.get("id"))
+        .and_then(toml::Value::as_str)
+        .unwrap_or_else(|| panic!("manifest {} has no module.id", path.display()))
+        .to_owned();
+    let schema_table = document
+        .get("config")
+        .and_then(toml::Value::as_table)
+        .and_then(|config| config.get("schema"))
+        .and_then(toml::Value::as_table)
+        .unwrap_or_else(|| panic!("manifest {} has no config.schema", path.display()));
+    let schema = keys
+        .iter()
+        .map(|key| {
+            let value = schema_table
+                .get(*key)
+                .unwrap_or_else(|| panic!("manifest {} does not declare {key}", path.display()));
+            (
+                (*key).to_owned(),
+                manifest_field_entry_with_metadata(value, key, &path),
+            )
+        })
+        .collect();
+    ModuleDeclaration {
+        module_id,
+        schema: ConfigSchema { entries: schema },
+        claim_exclusive_group: None,
+    }
+}
+
+/// Packet 67 AC-1: the shared declarations (`single_extruder_multi_material`,
+/// `enable_filament_ramming`, `wipe_tower_x`, `prime_tower_width`, and the
+/// no-default host keys `line_width`, `travel_speed`) reconcile cleanly across
+/// `wipe-tower` and `machine-gcode-emit` with zero new
+/// `RegistryWarning::ModuleDefaultForHostKey` warnings, and the ADR-0075
+/// vector scopes survive assembly.
+#[test]
+fn packet67_shared_mmu_declarations_reconcile_without_host_default_warnings() {
+    let wipe = parse_full_real_manifest(
+        "wipe-tower",
+        &[
+            "single_extruder_multi_material",
+            "enable_filament_ramming",
+            "wipe_tower_x",
+            "prime_tower_width",
+            "line_width",
+            "filament_ramming_parameters",
+            "filament_multitool_ramming",
+            "filament_multitool_ramming_volume",
+            "filament_multitool_ramming_flow",
+            "extruder_printable_area",
+            "extruder_printable_height",
+            "filament_minimal_purge_on_wipe_tower",
+        ],
+    );
+    let emit = parse_full_real_manifest(
+        "machine-gcode-emit",
+        &[
+            "single_extruder_multi_material",
+            "enable_filament_ramming",
+            "wipe_tower_x",
+            "prime_tower_width",
+            "line_width",
+            "travel_speed",
+            "cooling_tube_retraction",
+            "cooling_tube_length",
+            "parking_pos_retraction",
+            "extra_loading_move",
+            "high_current_on_filament_swap",
+            "filament_unloading_speed_start",
+            "filament_unloading_speed",
+            "filament_loading_speed_start",
+            "filament_loading_speed",
+            "filament_cooling_moves",
+            "filament_cooling_initial_speed",
+            "filament_cooling_final_speed",
+            "filament_stamping_distance",
+            "filament_stamping_loading_speed",
+            "filament_toolchange_delay",
+        ],
+    );
+    let outcome = assemble_registry(&[wipe, emit], &HostChannels::from_live())
+        .expect("packet 67 manifests must reconcile");
+    let new_host_default_warnings: Vec<_> = outcome
+        .warnings
+        .iter()
+        .filter(|warning| {
+            matches!(
+                warning,
+                RegistryWarning::ModuleDefaultForHostKey { module_id, .. }
+                    if module_id == "com.core.machine-gcode-emit"
+            )
+        })
+        .collect();
+    assert!(
+        new_host_default_warnings.is_empty(),
+        "machine-gcode-emit must not add a module default for host keys line_width/travel_speed: {new_host_default_warnings:?}"
+    );
+
+    for shared in [
+        "single_extruder_multi_material",
+        "enable_filament_ramming",
+        "wipe_tower_x",
+        "prime_tower_width",
+        "line_width",
+        "travel_speed",
+    ] {
+        let entry = outcome
+            .registry
+            .entry(shared)
+            .unwrap_or_else(|| panic!("assembled registry must contain {shared}"));
+        assert!(
+            entry.provenance.len() >= 2,
+            "{shared}: expected module (and host where applicable) declarers in provenance, got {:?}",
+            entry.provenance
+        );
+    }
+    let entry = |key: &str| {
+        outcome
+            .registry
+            .entry(key)
+            .unwrap_or_else(|| panic!("assembled registry must contain {key}"))
+    };
+    assert_eq!(
+        entry("single_extruder_multi_material").default.as_deref(),
+        Some("true")
+    );
+    assert_eq!(entry("wipe_tower_x").vector_scope, VectorScope::None);
+    assert!(
+        entry("line_width").default.is_some(),
+        "line_width default comes from the host channel"
+    );
+    assert!(
+        entry("travel_speed").default.is_some(),
+        "travel_speed default comes from the host speed channel"
+    );
+    assert_eq!(
+        entry("filament_ramming_parameters").vector_scope,
+        VectorScope::Tool
+    );
+    assert_eq!(
+        entry("filament_minimal_purge_on_wipe_tower").vector_scope,
+        VectorScope::Tool
+    );
+    assert_eq!(
+        entry("extruder_printable_area").vector_scope,
+        VectorScope::Extruder
+    );
+    assert_eq!(
+        entry("extruder_printable_height").vector_scope,
+        VectorScope::Extruder
+    );
+    assert_eq!(
+        entry("filament_cooling_moves").vector_scope,
+        VectorScope::Tool
+    );
+    assert!(
+        !entry("extruder_printable_area")
+            .denied_scopes
+            .iter()
+            .any(|scope| scope == "extruder" || scope == "tool"),
+        "extruder-scoped keys remain statable per extruder"
+    );
+}

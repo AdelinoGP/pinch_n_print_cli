@@ -18,7 +18,7 @@
 #![warn(missing_docs)]
 #![warn(unused_imports)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use slicer_ir::{
     ConfigValue, ConfigView, ExtrusionPath3D, ExtrusionRole, Point3WithWidth, PrintEntity,
@@ -82,9 +82,23 @@ pub struct WipeTower {
     /// filament change; the purge volume for that change is reduced by the
     /// corresponding volume (canonical `grab_length`).
     grab_length: f32,
-    /// Per-filament floor on the tower purge, indexed by the incoming tool.
-    /// Never empty.
-    minimal_purge: Vec<f32>,
+    /// Per-tool floor on the tower purge (`filament_minimal_purge_on_wipe_tower`,
+    /// ADR-0075 `vector_scope = "tool"`).
+    minimal_purge: BTreeMap<u32, f32>,
+    /// Root-level scalar fallback for `filament_minimal_purge_on_wipe_tower`.
+    minimal_purge_fallback: f32,
+    /// `single_extruder_multi_material` (canonical default true).
+    single_extruder_multi_material: bool,
+    /// Per-tool ramming parameters parsed once at construction.
+    ramming_params: BTreeMap<u32, ToolRamming>,
+    /// Fallback ramming parameters for tools with no resolved entry.
+    default_ramming: ToolRamming,
+    /// Parsed per-extruder `extruder_printable_area` polygons.
+    extruder_printable_areas: BTreeMap<u32, Vec<(f32, f32)>>,
+    /// Parsed per-extruder `extruder_printable_height` values (mm).
+    extruder_printable_height: BTreeMap<u32, f32>,
+    /// Root-level scalar fallback for `extruder_printable_height`.
+    extruder_printable_height_fallback: f32,
     /// Belt-printer floor plane in the slicing frame (`None` in Cartesian mode).
     belt_floor: Option<slicer_sdk::belt_floor::BeltFloor>,
     /// Absorb tool-change purge volume into sparse/internal infill of `to_tool`.
@@ -174,6 +188,194 @@ pub struct TowerPlan {
 /// Canonical OrcaSlicer default for `filament_minimal_purge_on_wipe_tower`
 /// (`PrintConfig.cpp`), in mm^3.
 const DEFAULT_MINIMAL_PURGE: f32 = 15.0;
+
+/// Canonical `filament_ramming_parameters` default (`PrintConfig.cpp`).
+const DEFAULT_RAMMING_PARAMETERS: &str = "120 100 6.6 6.8 7.2 7.6 7.9 8.2 8.7 9.4 9.9 10.0|\
+ 0.05 6.6 0.45 6.8 0.95 7.8 1.45 8.3 1.95 9.7 2.45 10 2.95 7.6 3.45 7.6 3.95 7.6 4.45 7.6 \
+ 4.95 7.6";
+
+/// Parsed per-tool ramming parameters (canonical `WipeTower2::FilamentParameters`).
+#[derive(Debug, Clone)]
+struct ToolRamming {
+    line_width_multiplicator: f32,
+    step_multiplicator: f32,
+    speed: Vec<f32>,
+    multitool_ramming: bool,
+    multitool_time: f32,
+}
+
+impl Default for ToolRamming {
+    fn default() -> Self {
+        let (line_width_multiplicator, step_multiplicator, speed) =
+            parse_ramming_parameters(DEFAULT_RAMMING_PARAMETERS);
+        Self {
+            line_width_multiplicator,
+            step_multiplicator,
+            speed,
+            multitool_ramming: false,
+            multitool_time: 0.0,
+        }
+    }
+}
+
+impl ToolRamming {
+    /// Canonical `WipeTower2::set_extruder` ramming-parameter resolution.
+    fn from_config(config: &ConfigView, tool: u32, semm: bool) -> Self {
+        if semm {
+            let raw = tool_string_value(config, tool, "filament_ramming_parameters")
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| DEFAULT_RAMMING_PARAMETERS.to_string());
+            let (line_width_multiplicator, step_multiplicator, speed) =
+                parse_ramming_parameters(&raw);
+            Self {
+                line_width_multiplicator,
+                step_multiplicator,
+                speed,
+                multitool_ramming: false,
+                multitool_time: 0.0,
+            }
+        } else {
+            let enabled =
+                tool_bool_value(config, tool, "filament_multitool_ramming").unwrap_or(false);
+            let vol =
+                tool_f32_value(config, tool, "filament_multitool_ramming_volume").unwrap_or(10.0);
+            let flow =
+                tool_f32_value(config, tool, "filament_multitool_ramming_flow").unwrap_or(10.0);
+            Self {
+                line_width_multiplicator: 2.0,
+                step_multiplicator: 1.0,
+                speed: vec![flow],
+                multitool_ramming: enabled && vol > 0.0 && flow > 0.0,
+                multitool_time: if flow > 0.0 { vol / flow } else { 0.0 },
+            }
+        }
+    }
+}
+
+/// Parse the prefix before `|` of `filament_ramming_parameters`: two
+/// space-delimited multiplicators (stored as percent) followed by ramming
+/// speeds (`WipeTower2::set_extruder`).
+fn parse_ramming_parameters(raw: &str) -> (f32, f32, Vec<f32>) {
+    let prefix = raw.split('|').next().unwrap_or("");
+    let mut tokens = prefix.split_whitespace();
+    let line_width = tokens
+        .next()
+        .and_then(|token| token.parse::<f32>().ok())
+        .unwrap_or(120.0)
+        / 100.0;
+    let step = tokens
+        .next()
+        .and_then(|token| token.parse::<f32>().ok())
+        .unwrap_or(100.0)
+        / 100.0;
+    let speeds = tokens
+        .filter_map(|token| token.parse::<f32>().ok())
+        .collect();
+    (line_width, step, speeds)
+}
+
+/// Per-tool float read: child view first, then root scalar or root vector
+/// indexed by `tool` with first-element fallback (`ConfigOptionVector::get_at`).
+fn tool_f32_value(config: &ConfigView, tool: u32, key: &str) -> Option<f32> {
+    if let Some(child) = config.for_tool(tool) {
+        if let Some(value) = child.get_float(key) {
+            return Some(value as f32);
+        }
+    }
+    match config.get(key)? {
+        ConfigValue::List(items) => items
+            .get(tool as usize)
+            .or_else(|| items.first())
+            .and_then(config_value_f32),
+        other => config_value_f32(other),
+    }
+}
+
+/// Per-tool bool read through the same child/root fallback as [`tool_f32_value`].
+fn tool_bool_value(config: &ConfigView, tool: u32, key: &str) -> Option<bool> {
+    if let Some(child) = config.for_tool(tool) {
+        if let Some(value) = child.get_bool(key) {
+            return Some(value);
+        }
+    }
+    match config.get(key)? {
+        ConfigValue::Bool(value) => Some(*value),
+        ConfigValue::List(items) => {
+            items
+                .get(tool as usize)
+                .or_else(|| items.first())
+                .and_then(|item| match item {
+                    ConfigValue::Bool(value) => Some(*value),
+                    _ => None,
+                })
+        }
+        _ => None,
+    }
+}
+
+/// Per-tool string read through the same child/root fallback.
+fn tool_string_value(config: &ConfigView, tool: u32, key: &str) -> Option<String> {
+    if let Some(child) = config.for_tool(tool) {
+        if let Some(value) = child.get_string(key) {
+            return Some(value.to_string());
+        }
+    }
+    match config.get(key)? {
+        ConfigValue::String(value) => Some(value.clone()),
+        ConfigValue::List(items) => {
+            items
+                .get(tool as usize)
+                .or_else(|| items.first())
+                .and_then(|item| match item {
+                    ConfigValue::String(value) => Some(value.clone()),
+                    _ => None,
+                })
+        }
+        _ => None,
+    }
+}
+
+/// Parse a comma-delimited `ConfigOptionPointsGroups` group
+/// (`"x0xy0,x1xy1,..."`) into `(x, y)` vertices.
+fn parse_points_group(raw: &str) -> Vec<(f32, f32)> {
+    raw.split(',')
+        .filter_map(|point| {
+            slicer_ir::parse_orca_point_string(point.trim()).map(|(x, y)| (x as f32, y as f32))
+        })
+        .collect()
+}
+
+/// Parse one `ConfigValue` holding an `extruder_printable_area` record: a
+/// group string, a list of point strings, or interleaved floats.
+fn parse_points_value(value: &ConfigValue) -> Vec<(f32, f32)> {
+    match value {
+        ConfigValue::String(text) => parse_points_group(text),
+        ConfigValue::List(items) => {
+            if items
+                .iter()
+                .all(|item| matches!(item, ConfigValue::String(_)))
+            {
+                let mut points = Vec::new();
+                for item in items {
+                    if let ConfigValue::String(text) = item {
+                        if let Some((x, y)) = slicer_ir::parse_orca_point_string(text.trim()) {
+                            points.push((x as f32, y as f32));
+                        }
+                    }
+                }
+                points
+            } else {
+                let floats: Vec<f32> = items.iter().filter_map(config_value_f32).collect();
+                if floats.len() >= 6 && floats.len().is_multiple_of(2) {
+                    floats.chunks(2).map(|pair| (pair[0], pair[1])).collect()
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+        _ => Vec::new(),
+    }
+}
 
 /// Canonical OrcaSlicer default for `flush_multiplier` (`PrintConfig.cpp`).
 const DEFAULT_FLUSH_MULTIPLIER: f32 = 0.3;
@@ -775,11 +977,131 @@ impl WipeTower {
             _ => 0.0,
         };
 
-        let minimal_purge: Vec<f32> =
-            match float_list_from_config(config, "filament_minimal_purge_on_wipe_tower") {
-                Some(raw) if !raw.is_empty() => raw.iter().map(|v| *v as f32).collect(),
-                _ => vec![DEFAULT_MINIMAL_PURGE],
-            };
+        let single_extruder_multi_material = config
+            .get_bool("single_extruder_multi_material")
+            .unwrap_or(true);
+        let minimal_purge_fallback = config
+            .get_float("filament_minimal_purge_on_wipe_tower")
+            .map(|v| v as f32)
+            .unwrap_or(DEFAULT_MINIMAL_PURGE);
+        let mut tool_indices: BTreeSet<u32> = config.tool_view_indices().collect();
+        tool_indices.insert(0);
+        for key in [
+            "filament_minimal_purge_on_wipe_tower",
+            "filament_ramming_parameters",
+            "filament_multitool_ramming",
+            "filament_multitool_ramming_volume",
+            "filament_multitool_ramming_flow",
+        ] {
+            if let Some(ConfigValue::List(items)) = config.get(key) {
+                for index in 0..items.len() {
+                    tool_indices.insert(index as u32);
+                }
+            }
+        }
+        for tool in 0..slicer_sdk::host::tool_count() {
+            tool_indices.insert(tool);
+        }
+        let mut minimal_purge = BTreeMap::new();
+        let mut ramming_params = BTreeMap::new();
+        for &tool in &tool_indices {
+            if let Some(value) = config
+                .for_tool(tool)
+                .and_then(|view| view.get_float("filament_minimal_purge_on_wipe_tower"))
+            {
+                minimal_purge.insert(tool, value as f32);
+            }
+            ramming_params.insert(
+                tool,
+                ToolRamming::from_config(config, tool, single_extruder_multi_material),
+            );
+        }
+        let default_ramming = ToolRamming::from_config(config, 0, single_extruder_multi_material);
+
+        // Per-extruder `extruder_printable_area` (canonical
+        // `ConfigOptionPointsGroups` serialization: groups joined with `#`, each
+        // group comma-separated `x0xy0` points).
+        let mut extruder_printable_areas: BTreeMap<u32, Vec<(f32, f32)>> = BTreeMap::new();
+        for extruder in config.extruder_view_indices() {
+            if let Some(child) = config.for_extruder(extruder) {
+                if let Some(value) = child.get("extruder_printable_area") {
+                    let points = match value {
+                        ConfigValue::String(text) if text.contains('#') => text
+                            .split('#')
+                            .nth(extruder as usize)
+                            .map(parse_points_group)
+                            .unwrap_or_default(),
+                        other => parse_points_value(other),
+                    };
+                    extruder_printable_areas.insert(extruder, points);
+                }
+            }
+        }
+        if extruder_printable_areas.is_empty() {
+            if let Some(value) = config.get("extruder_printable_area") {
+                match value {
+                    ConfigValue::String(text) => {
+                        for (index, group) in text.split('#').enumerate() {
+                            extruder_printable_areas
+                                .insert(index as u32, parse_points_group(group));
+                        }
+                    }
+                    ConfigValue::List(items)
+                        if items
+                            .iter()
+                            .all(|item| matches!(item, ConfigValue::String(_))) =>
+                    {
+                        let groups: Vec<&str> = items
+                            .iter()
+                            .filter_map(|item| match item {
+                                ConfigValue::String(text) => Some(text.as_str()),
+                                _ => None,
+                            })
+                            .collect();
+                        if groups
+                            .iter()
+                            .any(|group| group.contains(',') || group.contains('#'))
+                        {
+                            let mut index = 0u32;
+                            for group in groups {
+                                for piece in group.split('#') {
+                                    extruder_printable_areas
+                                        .insert(index, parse_points_group(piece));
+                                    index += 1;
+                                }
+                            }
+                        } else {
+                            extruder_printable_areas.insert(0, parse_points_value(value));
+                        }
+                    }
+                    other => {
+                        extruder_printable_areas.insert(0, parse_points_value(other));
+                    }
+                }
+            }
+        }
+        let extruder_printable_height_fallback = config
+            .get_float("extruder_printable_height")
+            .map(|v| v as f32)
+            .unwrap_or(0.0);
+        let mut extruder_printable_height: BTreeMap<u32, f32> = BTreeMap::new();
+        for extruder in config.extruder_view_indices() {
+            if let Some(value) = config
+                .for_extruder(extruder)
+                .and_then(|view| view.get_float("extruder_printable_height"))
+            {
+                extruder_printable_height.insert(extruder, value as f32);
+            }
+        }
+        if let Some(ConfigValue::List(items)) = config.get("extruder_printable_height") {
+            for (index, item) in items.iter().enumerate() {
+                if let Some(value) = config_value_f32(item) {
+                    extruder_printable_height
+                        .entry(index as u32)
+                        .or_insert(value);
+                }
+            }
+        }
 
         let belt_floor = slicer_sdk::belt_floor::BeltFloor::from_config(config)?;
         let flush_into_infill = config.get_bool("flush_into_infill").unwrap_or(false);
@@ -867,6 +1189,13 @@ impl WipeTower {
             flush_multiplier,
             grab_length,
             minimal_purge,
+            minimal_purge_fallback,
+            single_extruder_multi_material,
+            ramming_params,
+            default_ramming,
+            extruder_printable_areas,
+            extruder_printable_height,
+            extruder_printable_height_fallback,
             belt_floor,
             flush_into_infill,
             flush_into_support,
@@ -1225,7 +1554,10 @@ impl WipeTower {
                 let absorbed =
                     self.absorbed_flush_volume(view.ordered_entities(), tc, layer_height);
                 let effective = self.effective_purge_volume(tc.from_tool, tc.to_tool, absorbed);
-                depths.push(self.block_depth_for(layer_height, effective));
+                depths.push(
+                    self.ramming_depth_for(tc.from_tool, layer_height)
+                        + self.block_depth_for(layer_height, effective),
+                );
             }
             has_tool_change[idx] = !changes.is_empty();
             tool_change_depths.push(depths);
@@ -1492,9 +1824,12 @@ impl WipeTower {
         let x_max = self.tower_x + self.tower_width;
         let rows = (purge_volume / cross_section).trunc() + 1.0;
         let depth = rows * pitch;
+        let ramming_depth = self.ramming_depth_for(tc.from_tool, layer_height);
         let y_min = self.tower_y + block_start_depth;
-        let y_max = y_min + depth;
-        let block_row_y = y_min + line_width / 2.0;
+        let wipe_y_min = y_min + ramming_depth;
+        let y_max = wipe_y_min + depth;
+        let entry_y = y_min + line_width / 2.0;
+        let block_row_y = wipe_y_min + line_width / 2.0;
         let incoming_tool = tc.to_tool;
 
         let point = |x: f32, y: f32, width: f32, flow_factor: f32| {
@@ -1528,8 +1863,8 @@ impl WipeTower {
         let travel_points = if self.interface_features {
             let dist = self.pre_extrusion_dist_for(incoming_tool).max(0.0);
             vec![
-                point(x_min - dist, block_row_y, line_width, 0.0),
-                point(x_min, block_row_y, line_width, 0.0),
+                point(x_min - dist, entry_y, line_width, 0.0),
+                point(x_min, entry_y, line_width, 0.0),
             ]
         } else {
             vec![
@@ -1553,8 +1888,8 @@ impl WipeTower {
                 pairs.push((
                     make_path(
                         vec![
-                            point(x_min, block_row_y, line_width, 1.0),
-                            point(x_min + lead_in_len, block_row_y, line_width, 1.0),
+                            point(x_min, entry_y, line_width, 1.0),
+                            point(x_min + lead_in_len, entry_y, line_width, 1.0),
                         ],
                         ExtrusionRole::WipeTower,
                     ),
@@ -1564,19 +1899,20 @@ impl WipeTower {
         }
 
         // ── 3. Ramming zigzag ────────────────────────────────────────────────
-        // `WipeTower::toolchange_Unload` ramps with `y_step` from the
-        // `m_extra_spacing` basis; the port's zigzag spans the block's leading
-        // `y_step = (prime_tower_infill_gap / 100.0) * line_width` band.
-        if self.ramming {
-            let y_step = (self.infill_gap_percent / 100.0) * line_width;
-            if y_step > 0.0 {
+        // `WipeTower2::set_toolchange` reserves `ramming_depth` ahead of the
+        // wipe rows and `toolchange_Unload` steps `ram_y_step` per ramming
+        // line; the port's zigzag spans the block's leading `ram_y_step` band
+        // when `tool_ramming_enabled(old_tool)` (zero extra entities otherwise).
+        if self.tool_ramming_enabled(tc.from_tool) {
+            let ram_y_step = self.ram_y_step_for(tc.from_tool);
+            if ram_y_step > 0.0 {
                 pairs.push((
                     make_path(
                         vec![
                             point(x_min, y_min, line_width, 1.0),
                             point(x_max, y_min, line_width, 1.0),
-                            point(x_max, y_min + y_step, line_width, 1.0),
-                            point(x_min, y_min + y_step, line_width, 1.0),
+                            point(x_max, y_min + ram_y_step, line_width, 1.0),
+                            point(x_min, y_min + ram_y_step, line_width, 1.0),
                         ],
                         ExtrusionRole::WipeTower,
                     ),
@@ -1745,15 +2081,125 @@ impl WipeTower {
         self.filament_prime_volume.get(&tool).copied()
     }
 
-    /// Smallest purge `tool` leaves on the tower: its entry in
-    /// `filament_minimal_purge_on_wipe_tower`, or the first entry when the list
-    /// is shorter (canonical `ConfigOptionVector::get_at`).
+    /// Smallest purge `tool` leaves on the tower: its per-tool
+    /// `filament_minimal_purge_on_wipe_tower` value (ADR-0075), falling back to
+    /// the root scalar or the canonical default 15.0 mm^3.
     pub fn minimal_purge_for(&self, tool: u32) -> f32 {
         self.minimal_purge
-            .get(tool as usize)
-            .or_else(|| self.minimal_purge.first())
+            .get(&tool)
             .copied()
-            .unwrap_or(DEFAULT_MINIMAL_PURGE)
+            .unwrap_or(self.minimal_purge_fallback)
+    }
+
+    /// Whether `single_extruder_multi_material` selects SEMM ramming.
+    pub fn single_extruder_multi_material(&self) -> bool {
+        self.single_extruder_multi_material
+    }
+
+    /// Per-tool ramming parameters.
+    fn ramming_for_tool(&self, tool: u32) -> &ToolRamming {
+        self.ramming_params
+            .get(&tool)
+            .unwrap_or(&self.default_ramming)
+    }
+
+    /// Canonical `WipeTower2::tool_ramming_enabled`: SEMM ramming gated by
+    /// `enable_filament_ramming`, or multi-tool ramming when not SEMM.
+    pub fn tool_ramming_enabled(&self, tool: u32) -> bool {
+        (self.single_extruder_multi_material && self.ramming)
+            || self.ramming_for_tool(tool).multitool_ramming
+    }
+
+    /// `ramming_line_width_multiplicator` for `tool` (first token of
+    /// `filament_ramming_parameters` / 100, or 2.0 for multi-tool ramming).
+    pub fn ramming_line_width_multiplicator(&self, tool: u32) -> f32 {
+        self.ramming_for_tool(tool).line_width_multiplicator
+    }
+
+    /// `ramming_step_multiplicator` for `tool` (second token of
+    /// `filament_ramming_parameters` / 100, or 1.0 for multi-tool ramming).
+    pub fn ramming_step_multiplicator(&self, tool: u32) -> f32 {
+        self.ramming_for_tool(tool).step_multiplicator
+    }
+
+    /// Multi-tool ramming time (`volume / flow`) for `tool`.
+    pub fn multitool_ramming_time(&self, tool: u32) -> f32 {
+        self.ramming_for_tool(tool).multitool_time
+    }
+
+    /// Canonical `ramming_volume`: `(SEMM ? 0.25 : multitool_ramming_time) *
+    /// sum(ramming_speed)` in mm^3.
+    pub fn ramming_volume_for(&self, tool: u32) -> f32 {
+        let params = self.ramming_for_tool(tool);
+        let time_step = if self.single_extruder_multi_material {
+            0.25
+        } else {
+            params.multitool_time
+        };
+        time_step * params.speed.iter().sum::<f32>()
+    }
+
+    /// Ramming row spacing: `line_width * line_width_multiplicator *
+    /// step_multiplicator` (mm).
+    pub fn ram_y_step_for(&self, tool: u32) -> f32 {
+        let params = self.ramming_for_tool(tool);
+        self.line_width * params.line_width_multiplicator * params.step_multiplicator
+    }
+
+    /// Canonical `WipeTower2::set_toolchange` reserved ramming depth for
+    /// `tool` (0.0 when ramming is disabled for it):
+    /// `((ramming_volume / (ram_line_width * layer_height * usable_width)) + 1)
+    /// * ram_y_step` with `usable_width = prime_tower_width - 3 * line_width`.
+    pub fn ramming_depth_for(&self, tool: u32, layer_height: f32) -> f32 {
+        if !self.tool_ramming_enabled(tool) {
+            return 0.0;
+        }
+        let params = self.ramming_for_tool(tool);
+        let ram_line_width = self.line_width * params.line_width_multiplicator;
+        let ram_y_step = ram_line_width * params.step_multiplicator;
+        let usable_width = self.tower_width - 3.0 * self.line_width;
+        if ram_line_width <= 0.0 || ram_y_step <= 0.0 || layer_height <= 0.0 || usable_width <= 0.0
+        {
+            return 0.0;
+        }
+        let volume = self.ramming_volume_for(tool);
+        ((volume / (ram_line_width * layer_height * usable_width)).trunc() + 1.0) * ram_y_step
+    }
+
+    /// Parsed per-extruder `extruder_printable_area` polygon, if present.
+    pub fn extruder_printable_area_for(&self, extruder: u32) -> Option<&[(f32, f32)]> {
+        self.extruder_printable_areas
+            .get(&extruder)
+            .map(Vec::as_slice)
+    }
+
+    /// Per-extruder `extruder_printable_height` in mm (0.0 = unset).
+    pub fn extruder_printable_height_for(&self, extruder: u32) -> f32 {
+        self.extruder_printable_height
+            .get(&extruder)
+            .copied()
+            .unwrap_or(self.extruder_printable_height_fallback)
+    }
+
+    /// Canonical `WipeTower::is_valid_last_layer` (`WipeTower.cpp`): false when
+    /// the extruder's last layer id matches `layer_id` and the layer z exceeds
+    /// its printable height on a multi-extruder print.
+    fn is_valid_last_layer(
+        &self,
+        tool: u32,
+        layer_id: u32,
+        layer_z: f32,
+        last_layer_id: &BTreeMap<u32, u32>,
+    ) -> bool {
+        if slicer_sdk::host::extruder_count() < 2 {
+            return true;
+        }
+        let extruder_id = slicer_sdk::host::extruder_for_tool(tool).unwrap_or(0);
+        let height = self.extruder_printable_height_for(extruder_id);
+        if height <= 0.0 {
+            return true;
+        }
+        !(last_layer_id.get(&extruder_id).copied() == Some(layer_id) && layer_z > height)
     }
 
     /// Volume the tower prints for a tool change once `absorbed` mm^3 went into
@@ -2029,6 +2475,32 @@ impl FinalizationModule for WipeTower {
             0.0
         };
 
+        // Canonical `Print::get_extruder_shared_printable_polygon`: on a
+        // multi-extruder print where every extruder declares a usable polygon
+        // (`>= 3` vertices), every tower corner must lie inside every extruder's
+        // polygon (equivalent to the intersection polygon).
+        let shared_extruder_areas: Option<Vec<(u32, Vec<(f32, f32)>)>> =
+            if slicer_sdk::host::extruder_count() >= 2 {
+                let mut collected = Vec::new();
+                let mut complete = true;
+                for extruder in 0..slicer_sdk::host::extruder_count() {
+                    match self
+                        .extruder_printable_areas
+                        .get(&extruder)
+                        .filter(|polygon| polygon.len() >= 3)
+                    {
+                        Some(polygon) => collected.push((extruder, polygon.clone())),
+                        None => {
+                            complete = false;
+                            break;
+                        }
+                    }
+                }
+                complete.then_some(collected)
+            } else {
+                None
+            };
+
         // Validate the tower footprint against `printable_area` and
         // `bed_exclude_area`: the brim-expanded bounding rectangle legs and the
         // placed wall-loop vertices across all tower layers (so cone arcs,
@@ -2068,6 +2540,18 @@ impl FinalizationModule for WipeTower {
                             "wipe_tower corner ({cx:.3}, {cy:.3}) lies outside printable_area bed polygon"
                         ),
                     ));
+                }
+                if let Some(areas) = &shared_extruder_areas {
+                    for (extruder, polygon) in areas {
+                        if !point_in_polygon(cx, cy, polygon) {
+                            return Err(ModuleError::fatal(
+                                3,
+                                format!(
+                                    "wipe_tower corner ({cx:.3}, {cy:.3}) lies outside extruder_printable_area bed polygon for extruder {extruder}"
+                                ),
+                            ));
+                        }
+                    }
                 }
                 if !self.bed_exclude_area.is_empty()
                     && point_in_polygon(cx, cy, &self.bed_exclude_area)
@@ -2119,6 +2603,19 @@ impl FinalizationModule for WipeTower {
         let first_body_layer = plan.body_layers.first().copied();
         let mut last_tool = 0_u32;
 
+        // Canonical `WipeTower::set_nozzle_last_layer_id`: per-extruder last
+        // layer index carrying a tool change involving that extruder.
+        let mut last_layer_id: BTreeMap<u32, u32> = BTreeMap::new();
+        for view in layers {
+            let layer_id = view.layer_index();
+            for tc in view.tool_changes() {
+                let old_extruder = slicer_sdk::host::extruder_for_tool(tc.from_tool).unwrap_or(0);
+                let new_extruder = slicer_sdk::host::extruder_for_tool(tc.to_tool).unwrap_or(0);
+                last_layer_id.insert(old_extruder, layer_id);
+                last_layer_id.insert(new_extruder, layer_id);
+            }
+        }
+
         for (idx, view) in layers.iter().enumerate() {
             let z = view.z();
             let layer_index = view.layer_index();
@@ -2140,7 +2637,14 @@ impl FinalizationModule for WipeTower {
                 .map(|tc| tc.to_tool)
                 .unwrap_or(last_tool);
             if !view.tool_changes().is_empty() {
-                let mut changes = view.tool_changes().to_vec();
+                let mut changes: Vec<slicer_ir::ToolChange> = view
+                    .tool_changes()
+                    .iter()
+                    .filter(|tc| {
+                        self.is_valid_last_layer(tc.to_tool, layer_index, z, &last_layer_id)
+                    })
+                    .cloned()
+                    .collect();
                 changes.sort_by_key(|tc| tc.after_entity_index);
                 // Accumulate each block's Y start in ascending
                 // `after_entity_index` order so blocks of unequal depth still
@@ -2154,7 +2658,8 @@ impl FinalizationModule for WipeTower {
                     let effective_purge =
                         self.effective_purge_volume(tc.from_tool, tc.to_tool, absorbed);
                     block_starts.push((cursor, effective_purge));
-                    cursor += self.block_depth_for(layer_height, effective_purge);
+                    cursor += self.ramming_depth_for(tc.from_tool, layer_height)
+                        + self.block_depth_for(layer_height, effective_purge);
                 }
                 let mut work: Vec<(usize, slicer_ir::ToolChange)> =
                     changes.into_iter().enumerate().collect();
@@ -2183,18 +2688,20 @@ impl FinalizationModule for WipeTower {
 
             if plan.emit_body.get(idx).copied().unwrap_or(false) {
                 let body_tool = forced_tool.unwrap_or(auto_tool);
-                self.emit_finish_layer(
-                    output,
-                    layer_index,
-                    z,
-                    plan.layer_depths[idx],
-                    layer_height,
-                    Some(idx) == first_body_layer,
-                    plan.smooth,
-                    body_tool,
-                    top_z,
-                    tower_top_z,
-                )?;
+                if self.is_valid_last_layer(body_tool, layer_index, z, &last_layer_id) {
+                    self.emit_finish_layer(
+                        output,
+                        layer_index,
+                        z,
+                        plan.layer_depths[idx],
+                        layer_height,
+                        Some(idx) == first_body_layer,
+                        plan.smooth,
+                        body_tool,
+                        top_z,
+                        tower_top_z,
+                    )?;
+                }
             }
 
             if !view.tool_changes().is_empty() {

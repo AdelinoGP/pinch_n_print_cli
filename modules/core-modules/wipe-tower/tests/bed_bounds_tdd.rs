@@ -9,11 +9,16 @@
 
 #![allow(missing_docs)]
 
-use slicer_ir::{ConfigValue, ExtrusionRole, Point3WithWidth, RegionKey};
+use std::collections::{BTreeMap, HashMap};
+
+use slicer_ir::{ConfigValue, ConfigView, ExtrusionRole, Point3WithWidth, RegionKey};
+use slicer_sdk::host::{with_tool_topology, ToolTopology};
 use slicer_sdk::test_prelude::{
     print_entity, tool_change, ConfigViewBuilder, LayerCollectionFixtureBuilder,
 };
-use slicer_sdk::traits::{FinalizationModule, FinalizationOutputBuilder, LayerCollectionView};
+use slicer_sdk::traits::{
+    FinalizationModule, FinalizationOutputBuilder, LayerCollectionView, MergeOp,
+};
 use wipe_tower::WipeTower;
 
 /// Build a minimal ConfigView for the given key-value pairs.
@@ -386,10 +391,18 @@ fn deep_tower_overrunning_far_bed_edge_is_rejected() {
         .run_finalization(&sdk_layers, &mut output, &config)
         .expect_err("a 50.4 mm deep tower at y = 172.972 overruns the 200 mm bed edge");
     assert!(err.fatal, "bed rejection must stay fatal: {}", err.message);
+    // Wipe rows: 80 * 0.63 = 50.4 mm; `WipeTower2::set_toolchange` also
+    // reserves the canonical ramming depth for the default SEMM parameters:
+    // ram_line_width = 1.2 * 0.42 = 0.504, usable_width = 60 - 3 * 0.42 =
+    // 58.74, volume = 0.25 * 86.1 = 21.525, quotient 21.525 / (0.504 * 0.2 *
+    // 58.74) = 3.635 -> (trunc + 1) = 4 rows * 0.504 = 2.016 mm. Planned depth
+    // = 50.4 + 2.016 = 52.416; max_depth adds one line width (0.42) = 52.836;
+    // y = 172.972 + 52.836 = 225.808.
     assert!(
-        err.message.contains("223.792") && err.message.contains("printable_area"),
-        "the error must name the y the real footprint reaches (223.792), not the \
-         square's 232.972, and name printable_area. Got: {}",
+        err.message.contains("225.808") && err.message.contains("printable_area"),
+        "the error must name the y the real footprint reaches (225.808 = 172.972 + \
+         50.4 rows + 2.016 ramming + 0.42 line width), not the square's 232.972, \
+         and name printable_area. Got: {}",
         err.message
     );
 }
@@ -737,5 +750,306 @@ fn rotated_wall_vertex_inside_bed_exclude_area_is_rejected_fatally() {
         err.message.contains("bed_exclude_area") && err.message.contains("52.426"),
         "error must name bed_exclude_area and the offending rotated vertex (52.426); got: {}",
         err.message
+    );
+}
+
+// ── Packet 67 AC-13/AC-14: multi-extruder shared bed & printable height ────
+
+fn topology(tool_count: u32, extruder_count: u32, filament_map: Vec<u32>) -> ToolTopology {
+    ToolTopology {
+        tool_count,
+        extruder_count,
+        filament_map,
+    }
+}
+
+fn two_extruder_topology() -> ToolTopology {
+    topology(2, 2, vec![0, 1])
+}
+
+fn single_extruder_topology() -> ToolTopology {
+    topology(2, 1, vec![0, 0])
+}
+
+fn run_with_topology(
+    config: &ConfigView,
+    topo: ToolTopology,
+    layers: &[slicer_ir::LayerCollectionIR],
+) -> Result<FinalizationOutputBuilder, slicer_sdk::error::ModuleError> {
+    with_tool_topology(topo, || {
+        let tower = WipeTower::from_config(config)?;
+        let views: Vec<LayerCollectionView> = layers
+            .iter()
+            .cloned()
+            .map(LayerCollectionView::new)
+            .collect();
+        let mut output = FinalizationOutputBuilder::new();
+        tower.run_finalization(&views, &mut output, config)?;
+        Ok(output)
+    })
+}
+
+fn multi_extruder_base_pairs(tower_x: f64) -> Vec<(&'static str, ConfigValue)> {
+    vec![
+        ("enable_prime_tower", ConfigValue::Bool(true)),
+        ("wipe_tower_x", ConfigValue::Float(tower_x)),
+        ("wipe_tower_y", ConfigValue::Float(10.0)),
+        ("prime_tower_width", ConfigValue::Float(60.0)),
+        ("prime_volume", ConfigValue::Float(45.0)),
+        ("line_width", ConfigValue::Float(0.4)),
+        ("retract_length", ConfigValue::Float(2.0)),
+        ("printable_area", bed_250()),
+    ]
+}
+
+fn inserted_tool_indices(output: &FinalizationOutputBuilder) -> Vec<u32> {
+    output
+        .merge_ops()
+        .filter_map(|op| match op {
+            MergeOp::InsertEntityAt { tool_index, .. } => Some(*tool_index),
+            _ => None,
+        })
+        .collect()
+}
+
+fn body_push_count(output: &FinalizationOutputBuilder) -> usize {
+    output.priority_pushes().count()
+}
+
+/// AC-13: `Print::get_extruder_shared_printable_polygon` ->
+/// `WipeTower::set_shared_print_bed`. Two extruders with areas
+/// `0x0,200x0,200x200,0x200` and `50x0,250x0,250x200,50x200`: a tower at
+/// x = 10 is inside `printable_area` and extruder 0 but outside extruder 1, so
+/// it fails fatally naming `extruder_printable_area`, extruder 1, and the
+/// offending corner (10 - brim 2.857 = 7.143); moving it to x = 60 succeeds.
+#[test]
+fn ac13_extruder_printable_area_shared_bed_intersection() {
+    let area = ConfigValue::String("0x0,200x0,200x200,0x200#50x0,250x0,250x200,50x200".to_string());
+    let layer = layer_with_tool_change();
+
+    let mut rejected_pairs = multi_extruder_base_pairs(10.0);
+    rejected_pairs.push(("extruder_printable_area", area.clone()));
+    let rejected = config_from_pairs(&rejected_pairs);
+    let err = run_with_topology(&rejected, two_extruder_topology(), &[layer.clone()])
+        .expect_err("tower at x=10 lies outside extruder 1's printable polygon");
+    assert!(
+        err.fatal,
+        "shared-bed rejection must be fatal: {}",
+        err.message
+    );
+    assert!(
+        err.message.contains("extruder_printable_area")
+            && err.message.contains("extruder 1")
+            && err.message.contains("7.143"),
+        "error must name extruder_printable_area, extruder 1, and the corner (7.143, 7.143); got: {}",
+        err.message
+    );
+
+    let mut accepted_pairs = multi_extruder_base_pairs(60.0);
+    accepted_pairs.push(("extruder_printable_area", area.clone()));
+    let accepted = config_from_pairs(&accepted_pairs);
+    run_with_topology(&accepted, two_extruder_topology(), &[layer.clone()])
+        .expect("tower at x=60 lies inside both extruders' polygons");
+
+    // Degenerate extruder polygon (< 3 vertices) falls back to printable_area.
+    let mut degenerate_pairs = multi_extruder_base_pairs(10.0);
+    degenerate_pairs.push((
+        "extruder_printable_area",
+        ConfigValue::String("0x0,200x0,200x200,0x200#50x0,250x0".to_string()),
+    ));
+    let degenerate = config_from_pairs(&degenerate_pairs);
+    run_with_topology(&degenerate, two_extruder_topology(), &[layer.clone()])
+        .expect("degenerate extruder polygon falls back to printable_area");
+
+    // Single extruder (extruder_count = 1) ignores extruder_printable_area.
+    let mut single_pairs = multi_extruder_base_pairs(10.0);
+    single_pairs.push(("extruder_printable_area", area));
+    let single = config_from_pairs(&single_pairs);
+    run_with_topology(&single, single_extruder_topology(), &[layer.clone()])
+        .expect("single-extruder print falls back to printable_area");
+
+    // Same polygons supplied through per-extruder child views.
+    let mut root = HashMap::new();
+    for (key, value) in multi_extruder_base_pairs(10.0) {
+        root.insert(key.to_string(), value);
+    }
+    let extruder_views = BTreeMap::from([
+        (
+            0u32,
+            ConfigView::from_map(HashMap::from([(
+                "extruder_printable_area".to_string(),
+                ConfigValue::String("0x0,200x0,200x200,0x200".to_string()),
+            )])),
+        ),
+        (
+            1u32,
+            ConfigView::from_map(HashMap::from([(
+                "extruder_printable_area".to_string(),
+                ConfigValue::String("50x0,250x0,250x200,50x200".to_string()),
+            )])),
+        ),
+    ]);
+    let scoped = ConfigView::from_map(root).with_scoped_views(BTreeMap::new(), extruder_views);
+    let err = run_with_topology(&scoped, two_extruder_topology(), &[layer])
+        .expect_err("per-extruder child views enforce the shared polygon too");
+    assert!(
+        err.fatal && err.message.contains("extruder 1"),
+        "{}",
+        err.message
+    );
+}
+
+fn layer_at_z_with_tool_changes(
+    z: f32,
+    tool_changes: Vec<slicer_ir::ToolChange>,
+) -> slicer_ir::LayerCollectionIR {
+    let entity = |entity_id: u64, x: f32| {
+        print_entity(
+            entity_id,
+            ExtrusionRole::OuterWall,
+            vec![
+                Point3WithWidth {
+                    x,
+                    y: 5.0,
+                    z,
+                    width: 0.4,
+                    flow_factor: 1.0,
+                    ..Default::default()
+                },
+                Point3WithWidth {
+                    x: x + 1.0,
+                    y: 5.0,
+                    z,
+                    width: 0.4,
+                    flow_factor: 1.0,
+                    ..Default::default()
+                },
+            ],
+            RegionKey {
+                global_layer_index: 0,
+                object_id: "cube".to_string(),
+                region_id: 0,
+                variant_chain: Vec::new(),
+            },
+            0,
+        )
+    };
+    let mut builder = LayerCollectionFixtureBuilder::new()
+        .global_layer_index(0)
+        .z(z)
+        .add_entity(entity(1, 5.0))
+        .add_entity(entity(2, 7.0));
+    for tc in tool_changes {
+        builder = builder.add_tool_change(tc);
+    }
+    builder.build()
+}
+
+/// AC-14: `WipeTower::is_valid_last_layer`. With `extruder_count = 2`,
+/// `filament_map = [0, 1]`, extruder 0 height 100.0 and extruder 1 height 1.0,
+/// on a last layer at z = 2.0 tool 1's purge and finish-layer are skipped while
+/// tool 0's emit normally; 0.0 (unset) or a single-extruder machine skips
+/// nothing.
+#[test]
+fn ac14_extruder_printable_height_last_layer_skip() {
+    let mut pairs = multi_extruder_base_pairs(10.0);
+    pairs.push((
+        "extruder_printable_height",
+        ConfigValue::List(vec![ConfigValue::Float(100.0), ConfigValue::Float(1.0)]),
+    ));
+    let config = config_from_pairs(&pairs);
+    let z = 2.0;
+
+    // Incoming tool 1 (extruder 1, height 1.0) above the limit: its purge
+    // block and finish-layer body are skipped (auto_tool = tool 1).
+    let tool1_layer = layer_at_z_with_tool_changes(z, vec![tool_change(0, 0, 1)]);
+    let tool1_output =
+        run_with_topology(&config, two_extruder_topology(), &[tool1_layer]).expect("tool 1 skip");
+    assert!(
+        inserted_tool_indices(&tool1_output).is_empty(),
+        "tool 1's last-layer purge above height 1.0 must be skipped, got {:?}",
+        inserted_tool_indices(&tool1_output)
+    );
+    assert_eq!(
+        body_push_count(&tool1_output),
+        0,
+        "tool 1's finish-layer body above height 1.0 must be skipped"
+    );
+
+    // Incoming tool 0 (extruder 0, height 100.0) emits normally.
+    let tool0_layer = layer_at_z_with_tool_changes(z, vec![tool_change(0, 1, 0)]);
+    let tool0_output =
+        run_with_topology(&config, two_extruder_topology(), &[tool0_layer]).expect("tool 0 emit");
+    assert!(
+        inserted_tool_indices(&tool0_output).contains(&0),
+        "tool 0's purge below height 100.0 must emit, got {:?}",
+        inserted_tool_indices(&tool0_output)
+    );
+    assert!(
+        body_push_count(&tool0_output) > 0,
+        "tool 0's finish-layer body must emit on z = 2.0 <= 100.0"
+    );
+
+    // Both tools on the last layer: tool 1's block skipped, tool 0's emitted.
+    let both_layer =
+        layer_at_z_with_tool_changes(z, vec![tool_change(0, 0, 1), tool_change(1, 1, 0)]);
+    let both_output =
+        run_with_topology(&config, two_extruder_topology(), &[both_layer]).expect("mixed layer");
+    let indices = inserted_tool_indices(&both_output);
+    assert!(
+        indices.contains(&0) && !indices.contains(&1),
+        "only tool 0's purge may emit on z = 2.0, got {indices:?}"
+    );
+    assert!(body_push_count(&both_output) > 0, "tool 0 body emits");
+
+    // 0.0 unset sentinel and single-extruder prints skip nothing.
+    let mut unset_pairs = multi_extruder_base_pairs(10.0);
+    unset_pairs.push((
+        "extruder_printable_height",
+        ConfigValue::List(vec![ConfigValue::Float(0.0), ConfigValue::Float(0.0)]),
+    ));
+    let unset = config_from_pairs(&unset_pairs);
+    let layer = layer_at_z_with_tool_changes(z, vec![tool_change(0, 0, 1)]);
+    let unset_output =
+        run_with_topology(&unset, two_extruder_topology(), &[layer.clone()]).expect("unset height");
+    assert!(
+        inserted_tool_indices(&unset_output).contains(&1) && body_push_count(&unset_output) > 0,
+        "0.0 height means unset: nothing skipped"
+    );
+    let single_output =
+        run_with_topology(&config, single_extruder_topology(), &[layer]).expect("single extruder");
+    assert!(
+        inserted_tool_indices(&single_output).contains(&1) && body_push_count(&single_output) > 0,
+        "extruder_count = 1 skips nothing"
+    );
+
+    // Per-extruder child views resolve the same height values.
+    let mut root = HashMap::new();
+    for (key, value) in multi_extruder_base_pairs(10.0) {
+        root.insert(key.to_string(), value);
+    }
+    let extruder_views = BTreeMap::from([
+        (
+            0u32,
+            ConfigView::from_map(HashMap::from([(
+                "extruder_printable_height".to_string(),
+                ConfigValue::Float(100.0),
+            )])),
+        ),
+        (
+            1u32,
+            ConfigView::from_map(HashMap::from([(
+                "extruder_printable_height".to_string(),
+                ConfigValue::Float(1.0),
+            )])),
+        ),
+    ]);
+    let scoped = ConfigView::from_map(root).with_scoped_views(BTreeMap::new(), extruder_views);
+    let tool1_layer = layer_at_z_with_tool_changes(z, vec![tool_change(0, 0, 1)]);
+    let scoped_output =
+        run_with_topology(&scoped, two_extruder_topology(), &[tool1_layer]).expect("scoped height");
+    assert!(
+        inserted_tool_indices(&scoped_output).is_empty() && body_push_count(&scoped_output) == 0,
+        "child extruder view height 1.0 must skip tool 1 at z = 2.0"
     );
 }
