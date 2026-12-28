@@ -2586,9 +2586,9 @@ and each names a key the loader accepts. Cosmetic padding must not fabricate
 motion or machine-limit values — a padding key may only be a key
 the viewer's `GCodeProcessor` does not feed into
 motion/time computation (pattern/enum/toggle/count/geometry-cosmetic keys
-such as `sparse_infill_pattern`, `ironing_type`, `gap_fill_target`,
-`fuzzy_skin_mode`), and any retained cosmetic padding key uses the
-corresponding OrcaSlicer upstream default value per
+such as `sparse_infill_pattern`, `ironing_type`, `fuzzy_skin_mode`), and any
+retained cosmetic padding key uses the corresponding OrcaSlicer upstream default
+value per
 `docs/ORCA_CONFIG_REFERENCE.md`.
 
 When `raw_config` lacks `printer_model`, PNP emits

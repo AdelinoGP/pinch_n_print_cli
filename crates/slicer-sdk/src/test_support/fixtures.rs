@@ -647,10 +647,17 @@ pub struct PerimeterRegionViewBuilder {
     seam_candidates: Vec<SeamCandidate>,
     next_inner_index: u32,
     sparse_infill_area: Vec<ExPolygon>,
+    variant_chain: Vec<(String, slicer_ir::PaintValue)>,
     top_solid_fill: Vec<ExPolygon>,
     bottom_solid_fill: Vec<ExPolygon>,
+    internal_solid_fill: Vec<ExPolygon>,
     bridge_areas: Vec<ExPolygon>,
     raft_fill: Vec<ExPolygon>,
+    z: f32,
+    effective_layer_height: f32,
+    top_shell_index: Option<u8>,
+    bottom_shell_index: Option<u8>,
+    config: Option<slicer_ir::ConfigView>,
     tool_index: u32,
     wall_source_region_id: Option<u64>,
 }
@@ -675,10 +682,17 @@ impl PerimeterRegionViewBuilder {
             seam_candidates: Vec::new(),
             next_inner_index: 1,
             sparse_infill_area: Vec::new(),
+            variant_chain: Vec::new(),
             top_solid_fill: Vec::new(),
             bottom_solid_fill: Vec::new(),
+            internal_solid_fill: Vec::new(),
             bridge_areas: Vec::new(),
             raft_fill: Vec::new(),
+            z: 0.0,
+            effective_layer_height: 0.0,
+            top_shell_index: None,
+            bottom_shell_index: None,
+            config: None,
             tool_index: 0,
             wall_source_region_id: None,
         }
@@ -835,6 +849,13 @@ impl PerimeterRegionViewBuilder {
         self
     }
 
+    /// Set the region's ordered paint-variant chain (default empty).
+    #[must_use]
+    pub fn variant_chain(mut self, chain: Vec<(String, slicer_ir::PaintValue)>) -> Self {
+        self.variant_chain = chain;
+        self
+    }
+
     /// Set the raft-substrate fill polygons (packet 240a; default empty).
     #[must_use]
     pub fn raft_fill(mut self, polygons: Vec<ExPolygon>) -> Self {
@@ -856,10 +877,53 @@ impl PerimeterRegionViewBuilder {
         self
     }
 
+    /// Set the internal-solid fill polygons (ADR-0028; default empty).
+    #[must_use]
+    pub fn internal_solid_fill(mut self, polygons: Vec<ExPolygon>) -> Self {
+        self.internal_solid_fill = polygons;
+        self
+    }
+
     /// Set the bridge-area polygons (ADR-0028; default empty).
     #[must_use]
     pub fn bridge_areas(mut self, polygons: Vec<ExPolygon>) -> Self {
         self.bridge_areas = polygons;
+        self
+    }
+
+    /// Set the layer Z in millimetres (packet 63; default `0.0`).
+    #[must_use]
+    pub fn z(mut self, z: f32) -> Self {
+        self.z = z;
+        self
+    }
+
+    /// Set the effective layer height in millimetres (packet 63; default
+    /// `0.0`).
+    #[must_use]
+    pub fn effective_layer_height(mut self, effective_layer_height: f32) -> Self {
+        self.effective_layer_height = effective_layer_height;
+        self
+    }
+
+    /// Set the top shell index (packet 63; default `None`).
+    #[must_use]
+    pub fn top_shell_index(mut self, top_shell_index: Option<u8>) -> Self {
+        self.top_shell_index = top_shell_index;
+        self
+    }
+
+    /// Set the bottom shell index (packet 63; default `None`).
+    #[must_use]
+    pub fn bottom_shell_index(mut self, bottom_shell_index: Option<u8>) -> Self {
+        self.bottom_shell_index = bottom_shell_index;
+        self
+    }
+
+    /// Set the per-region config view (packet 131; default `None`).
+    #[must_use]
+    pub fn config(mut self, config: slicer_ir::ConfigView) -> Self {
+        self.config = Some(config);
         self
     }
 
@@ -889,10 +953,19 @@ impl PerimeterRegionViewBuilder {
         view.set_seam_candidates(self.seam_candidates);
         view.set_resolved_seam(None);
         view.set_sparse_infill_area(self.sparse_infill_area);
+        view.set_variant_chain(self.variant_chain);
         view.set_raft_fill(self.raft_fill);
         view.set_top_solid_fill(self.top_solid_fill);
         view.set_bottom_solid_fill(self.bottom_solid_fill);
+        view.set_internal_solid_fill(self.internal_solid_fill);
         view.set_bridge_areas(self.bridge_areas);
+        view.set_z(self.z);
+        view.set_effective_layer_height(self.effective_layer_height);
+        view.set_top_shell_index(self.top_shell_index);
+        view.set_bottom_shell_index(self.bottom_shell_index);
+        if let Some(config) = self.config {
+            view.set_config(config);
+        }
         view.set_tool_index(self.tool_index);
         view.set_wall_source_region_id(self.wall_source_region_id);
         view

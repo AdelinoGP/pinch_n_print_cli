@@ -439,3 +439,93 @@ fn float_or_percent_literal_max_does_not_cap_a_percent_magnitude() {
         })
     );
 }
+
+/// Packet 63 (AC-10): `gap_fill_target` over a registry built from the real
+/// `infill-gap-fill` manifest declaration.
+///
+/// A scoped config that never states the key resolves the canonical default
+/// `nowhere`; an `Object` statement of `everywhere` resolves for that object's
+/// target only.
+#[test]
+fn gap_fill_target_resolves_default_and_object_scope() {
+    let manifest_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/core-modules/infill-gap-fill/infill-gap-fill.toml");
+    let manifest: toml::Value = std::fs::read_to_string(manifest_path)
+        .expect("read infill-gap-fill manifest")
+        .parse()
+        .expect("parse manifest");
+    let field = &manifest["config"]["schema"]["gap_fill_target"];
+    let entry = ConfigFieldEntry {
+        field_type: field["type"].as_str().expect("type").to_owned(),
+        default: field["default"].as_str().map(str::to_owned),
+        values: Some(
+            field["values"]
+                .as_array()
+                .expect("values")
+                .iter()
+                .map(|value| value.as_str().expect("value").to_owned())
+                .collect(),
+        ),
+        denied_scopes: field["denied_scopes"]
+            .as_array()
+            .expect("denied_scopes")
+            .iter()
+            .map(|scope| scope.as_str().expect("scope").to_owned())
+            .collect(),
+        ..Default::default()
+    };
+    let registry = registry(BTreeMap::from([("gap_fill_target".to_owned(), entry)]));
+
+    // Default: nothing states the key.
+    let none = ConfigIngestor::new(&registry).finish().scoped;
+    let resolved =
+        resolve_scope_stack(&registry, &none, &ResolutionTarget::default(), &expansion())
+            .expect("an unstated enum key resolves to its default");
+    assert_eq!(
+        resolved.to_config_map().get("gap_fill_target"),
+        Some(&ConfigValue::String("nowhere".to_string())),
+        "canonical default is gftNowhere"
+    );
+
+    // Object scope: object `obj` says everywhere; another object keeps nowhere.
+    let mut ingestor = ConfigIngestor::new(&registry);
+    ingestor
+        .ingest_delta(
+            ConfigScope::Object("obj".to_owned()),
+            &HashMap::from([(
+                "gap_fill_target".to_owned(),
+                ConfigValue::String("everywhere".to_owned()),
+            )]),
+        )
+        .expect("enum value is in the declared domain");
+    let scoped = ingestor.finish().scoped;
+    let for_obj = resolve_scope_stack(
+        &registry,
+        &scoped,
+        &ResolutionTarget {
+            object_id: "obj".to_owned(),
+            ..ResolutionTarget::default()
+        },
+        &expansion(),
+    )
+    .expect("object scope resolves");
+    assert_eq!(
+        for_obj.to_config_map().get("gap_fill_target"),
+        Some(&ConfigValue::String("everywhere".to_string()))
+    );
+    let for_other = resolve_scope_stack(
+        &registry,
+        &scoped,
+        &ResolutionTarget {
+            object_id: "other".to_owned(),
+            ..ResolutionTarget::default()
+        },
+        &expansion(),
+    )
+    .expect("another object resolves");
+    assert_eq!(
+        for_other.to_config_map().get("gap_fill_target"),
+        Some(&ConfigValue::String("nowhere".to_string())),
+        "the object statement must not leak to sibling objects"
+    );
+}

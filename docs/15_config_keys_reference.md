@@ -230,6 +230,13 @@ is the authoritative catalog of their defaults and ranges.
 | `resolution` | float | `0.01` | >= 0.0 | — | `hilbert-curve-infill` |
 | `solid_infill_direction` | float | `45.0` | [0.0, 360.0] | — | `hilbert-curve-infill` |
 | `top_surface_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `hilbert-curve-infill` |
+| `filter_out_gap_fill` | float | `0.5` | [0.0, 5.0] | — | `infill-gap-fill` |
+| `gap_fill_target` | enum | `"nowhere"` | — (values: everywhere|topbottom|nowhere) | — | `infill-gap-fill` |
+| `infill_overlap` | float | `0.45` | [0.0, 1.0] | — | `infill-gap-fill` |
+| `initial_layer_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `infill-gap-fill` |
+| `internal_solid_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `infill-gap-fill` |
+| `line_width` | float | `0` | [0.0, 2.0] | — | `infill-gap-fill` |
+| `top_surface_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `infill-gap-fill` |
 | `fill_multiline` | int | `1` | [1.0, 10.0] | — | `infill-linker` |
 | `infill_anchor` | float_or_percent | `"400%"` | [0.0, 1000.0] | — | `infill-linker` |
 | `infill_anchor_max` | float_or_percent | `20.0` | [0.0, 1000.0] | — | `infill-linker` |
@@ -1083,6 +1090,7 @@ If `docs/ORCA_CONFIG_REFERENCE.md` is missing or parses to zero key rows, `cargo
 | `filament_max_volumetric_speed` | `machine-gcode-emit` | `0.0` | `2.0` |
 | `filament_max_volumetric_speed` | `resolved_config.rs::ResolvedConfig` | `0.0` | `2.0` |
 | `filter_out_gap_fill` | `classic-perimeters` | `0.5` | `0.0` |
+| `filter_out_gap_fill` | `infill-gap-fill` | `0.5` | `0.0` |
 | `flush_into_support` | `wipe-tower` | `false` | `1.0` |
 | `precise_outer_wall` | `arachne-perimeters` | `false` | `1.0` |
 | `precise_outer_wall` | `classic-perimeters` | `false` | `1.0` |

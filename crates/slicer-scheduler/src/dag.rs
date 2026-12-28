@@ -219,10 +219,16 @@ pub enum SharedPathPolicy {
     /// pair produces a 2-cycle that `validate_cycles` reports.
     Strict,
     /// `PrePass::SliceTransform` / `PrePass::SlicePostProcess` /
-    /// `Layer::SupportPostProcess`: emit no synthetic edge for a mutual pair.
-    /// The serial order comes from `requires` / `after` / `before` edges plus
-    /// the `(priority, module id)` tie-break, so a transitive soft-order chain
-    /// with inverted priorities does not gain a spurious back-edge.
+    /// `Layer::SupportPostProcess` / `Layer::InfillPostProcess`: emit no
+    /// synthetic edge for a mutual pair. The serial order comes from
+    /// `requires` / `after` / `before` edges plus the `(priority, module id)`
+    /// tie-break, so a transitive soft-order chain with inverted priorities
+    /// does not gain a spurious back-edge.
+    ///
+    /// `Layer::InfillPostProcess` is the packet-63 addition: `infill-linker`
+    /// and `infill-gap-fill` both read and write `InfillIR`, and the ordering
+    /// comes from `infill-gap-fill`'s `compatibility.after`. See ADR-0077
+    /// §Amendment.
     SoftOrdered,
     /// `PostPass::GCodePostProcess` / `PostPass::TextPostProcess`: emit one
     /// directed chain edge instead of a mutual pair, core modules first, then
@@ -238,9 +244,10 @@ pub enum SharedPathPolicy {
 /// serial-edge mirror all consult it instead of keeping their own stage lists.
 pub fn shared_path_policy(stage: &str) -> SharedPathPolicy {
     match stage {
-        "PrePass::SliceTransform" | "PrePass::SlicePostProcess" | "Layer::SupportPostProcess" => {
-            SharedPathPolicy::SoftOrdered
-        }
+        "PrePass::SliceTransform"
+        | "PrePass::SlicePostProcess"
+        | "Layer::SupportPostProcess"
+        | "Layer::InfillPostProcess" => SharedPathPolicy::SoftOrdered,
         "PostPass::GCodePostProcess" | "PostPass::TextPostProcess" => SharedPathPolicy::CoreFirst,
         _ => SharedPathPolicy::Strict,
     }
@@ -256,11 +263,13 @@ pub fn stage_allows_shared_path_chain(stage: &str) -> bool {
     shared_path_policy(stage) != SharedPathPolicy::Strict
 }
 
-/// True for the two PrePass slice-mutator stages (`PrePass::SliceTransform`,
-/// `PrePass::SlicePostProcess`), whose mutual read-modify-write pairs on the
-/// shared `SliceIR` path are ordered by soft/explicit edges rather than by a
-/// synthetic `IrWriteRead` edge.
-pub fn is_prepass_slice_mutator_stage(stage: &str) -> bool {
+/// True for the soft-ordered mutator stages — the two PrePass slice mutators
+/// (`PrePass::SliceTransform`, `PrePass::SlicePostProcess`),
+/// `Layer::SupportPostProcess` and `Layer::InfillPostProcess` — whose mutual
+/// read-modify-write pairs are ordered by `requires` / `after` / `before`
+/// edges and the `(priority, module id)` tie-break rather than by a synthetic
+/// `IrWriteRead` edge.
+pub fn is_soft_ordered_mutator_stage(stage: &str) -> bool {
     shared_path_policy(stage) == SharedPathPolicy::SoftOrdered
 }
 

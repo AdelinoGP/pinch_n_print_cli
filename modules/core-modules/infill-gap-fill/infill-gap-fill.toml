@@ -1,0 +1,92 @@
+[module]
+id           = "com.core.infill-gap-fill"
+version      = "0.1.0"
+display-name = "Infill Gap Fill"
+description  = "Fill-side gap fill over the linked solid fill (canonical Fill::_create_gap_fill), gated by gap_fill_target and filtered by filter_out_gap_fill. Runs after infill-linker on Layer::InfillPostProcess (ADR-0028 §Amendment 2026-07-01, ADR-0077 §Amendment)."
+author       = "modular-slicer"
+license      = "MIT"
+
+[stage]
+id = "Layer::InfillPostProcess"
+
+[ir-access]
+reads  = ["InfillIR", "PerimeterIR", "RegionMapIR"]
+writes = ["InfillIR"]
+
+[claims]
+holds    = ["claim:infill-gap-fill"]
+requires = []
+
+[compatibility]
+incompatible-with = []
+requires          = []
+after             = ["com.core.infill-linker"]
+min-host-version  = "0.1.0"
+min-ir-schema     = "3.0.0"
+max-ir-schema     = "5.0.0"
+
+[config.schema.gap_fill_target]
+# Rule 4: `gap_fill_target` restricts one algorithm to a subset of surfaces; it
+# does not choose between implementations, so it is an ordinary enum key
+# declared by the module that implements it (D1), not a holder key.
+type          = "enum"
+values        = ["everywhere", "topbottom", "nowhere"]
+default       = "nowhere"
+denied_scopes = ["tool"]
+display       = "Apply gap fill"
+group         = "Strength"
+
+[config.schema.filter_out_gap_fill]
+type    = "float"
+default = 0.5
+min     = 0.0
+max     = 5.0
+display = "Minimum gap-fill segment length (mm)"
+group   = "Quality"
+
+[config.schema.infill_overlap]
+type    = "float"
+default = 0.45
+min     = 0.0
+max     = 1.0
+display = "Infill Overlap (×spacing)"
+group   = "Infill"
+
+[config.schema.line_width]
+type    = "float"
+default = 0
+min     = 0.0
+max     = 2.0
+display = "Line Width"
+group   = "Infill"
+
+[config.schema.initial_layer_line_width]
+type     = "float_or_percent"
+base_key = "nozzle_diameter"
+default  = 0.0
+min      = 0.0
+max      = 2.0
+display  = "Initial Layer Line Width"
+group    = "Infill"
+
+[config.schema.top_surface_line_width]
+type     = "float_or_percent"
+base_key = "nozzle_diameter"
+default  = 0.0
+min      = 0.0
+max      = 2.0
+display  = "Top Surface Line Width"
+group    = "Infill"
+
+[config.schema.internal_solid_infill_line_width]
+type     = "float_or_percent"
+base_key = "nozzle_diameter"
+default  = 0.0
+min      = 0.0
+max      = 2.0
+display  = "Internal Solid Infill Line Width"
+group    = "Infill"
+
+[hints]
+estimated-ms-per-layer = 30
+layer-parallel-safe    = true

@@ -808,6 +808,10 @@ fn linker_bundle() -> TestModuleBundle {
             "sparse_infill_density".to_string(),
             ConfigValue::Float(20.0),
         ),
+        // Declared `int` with default 1 in infill-linker.toml; the linker reads
+        // it through `require_int` on the region view, so the fixture region
+        // config must carry it.
+        ("fill_multiline".to_string(), ConfigValue::Int(1)),
     ]));
     let module = CompiledModuleBuilder::new(loaded.id().to_string())
         .config_view(Arc::new(config))
@@ -817,6 +821,236 @@ fn linker_bundle() -> TestModuleBundle {
         pool,
         component: Some(wasm_cache::compiled_component_at(&wasm_path)),
     }
+}
+
+// ── Packet 63: AC-8 runtime chain ─────────────────────────────────────────
+
+/// The real `infill-gap-fill` core module bundle.
+fn gap_fill_bundle(target: &str) -> TestModuleBundle {
+    let wasm_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/core-modules/infill-gap-fill/infill-gap-fill.wasm");
+    assert!(
+        wasm_path.exists(),
+        "infill-gap-fill.wasm not found at {}. Build it with: `cargo xtask build-guests`",
+        wasm_path.display()
+    );
+    let loaded = LoadedModuleBuilder::new(
+        "com.core.infill-gap-fill",
+        SemVer {
+            major: 0,
+            minor: 1,
+            patch: 0,
+        },
+        "Layer::InfillPostProcess",
+        wasm_path.clone(),
+    )
+    .ir_reads(vec![
+        "InfillIR".to_string(),
+        "PerimeterIR".to_string(),
+        "RegionMapIR".to_string(),
+    ])
+    .ir_writes(vec!["InfillIR".to_string()])
+    .claims(vec!["claim:infill-gap-fill".to_string()])
+    .after(vec!["com.core.infill-linker".to_string()])
+    .min_host_version(SemVer {
+        major: 0,
+        minor: 1,
+        patch: 0,
+    })
+    .min_ir_schema(SemVer {
+        major: 3,
+        minor: 0,
+        patch: 0,
+    })
+    .max_ir_schema(SemVer {
+        major: 5,
+        minor: 0,
+        patch: 0,
+    })
+    .layer_parallel_safe(true)
+    .build();
+    let pool = Arc::new(
+        build_wasm_instance_pool(
+            loaded.id(),
+            loaded.stage(),
+            loaded.layer_parallel_safe(),
+            1,
+            WasmArtifactMetadata {
+                uses_shared_memory: false,
+            },
+        )
+        .expect("instance pool must build"),
+    );
+    let config = ConfigView::from_map(HashMap::from([
+        (
+            "gap_fill_target".to_string(),
+            ConfigValue::String(target.to_string()),
+        ),
+        ("filter_out_gap_fill".to_string(), ConfigValue::Float(0.5)),
+        ("infill_overlap".to_string(), ConfigValue::Float(0.45)),
+        ("line_width".to_string(), ConfigValue::Float(0.4)),
+        (
+            "initial_layer_line_width".to_string(),
+            ConfigValue::Float(0.4),
+        ),
+        (
+            "top_surface_line_width".to_string(),
+            ConfigValue::Float(0.4),
+        ),
+        (
+            "internal_solid_infill_line_width".to_string(),
+            ConfigValue::Float(0.4),
+        ),
+    ]));
+    let module = CompiledModuleBuilder::new(loaded.id().to_string())
+        .config_view(Arc::new(config))
+        .build();
+    TestModuleBundle {
+        module,
+        pool,
+        component: Some(wasm_cache::compiled_component_at(&wasm_path)),
+    }
+}
+
+/// A 10 x 1 mm top bucket with two raw solid segments the linker merges into
+/// one polyline.
+fn gap_fill_fixture() -> dispatch_fixture::DispatchFixture {
+    let mut slice = ir_builders::slice_ir::with_ids(&[("obj-0", 0)]).build();
+    slice.z = 0.2;
+    slice.regions[0].effective_layer_height = 0.2;
+    slice.regions[0].top_shell_index = Some(0);
+    slice.regions[0].top_solid_fill = vec![expoly(
+        &[(0, -5_000), (100_000, -5_000), (100_000, 5_000), (0, 5_000)],
+        &[],
+    )];
+    let mut fx = dispatch_fixture::for_stage("Layer::InfillPostProcess")
+        .with_slice(slice)
+        .with_perimeter(ir_builders::perimeter_ir::with_ids(&[("obj-0", 0)]).build())
+        .build();
+    let prior = InfillIR {
+        regions: vec![InfillRegion {
+            object_id: "obj-0".into(),
+            region_id: 0,
+            solid_infill: vec![
+                path(
+                    ExtrusionRole::TopSolidInfill,
+                    &[(0.0, 0.0, 0.2), (5.0, 0.0, 0.2)],
+                ),
+                path(
+                    ExtrusionRole::TopSolidInfill,
+                    &[(5.0, 0.0, 0.2), (10.0, 0.0, 0.2)],
+                ),
+            ],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    fx.arena.set_infill(prior).expect("stage prior InfillIR");
+    fx
+}
+
+/// Run the real linker, then the real gap-fill module, on one arena.
+fn run_linker_then_gap_fill(
+    fx: &mut dispatch_fixture::DispatchFixture,
+    target: &str,
+) -> (InfillIR, InfillIR) {
+    let layer = layer_at(0, 0.2);
+    let linker = linker_bundle();
+    let gap_fill = gap_fill_bundle(target);
+    // One region map serves both modules: the host resolves a per-module view
+    // from the same per-region config, so the fixture carries the union of both
+    // modules' declared keys. The RegionMap slot may only be committed once.
+    let mut merged: HashMap<String, ConfigValue> = HashMap::new();
+    for view in [linker.module.config_view(), gap_fill.module.config_view()] {
+        for (key, value) in view.iter_entries() {
+            merged.insert(key.to_owned(), value.clone());
+        }
+    }
+    let merged = ConfigView::from_map(merged);
+    fx.blackboard
+        .commit_region_map(Arc::new(fixture_region_map(
+            0,
+            &[("obj-0", 0, Vec::new())],
+            &merged,
+        )))
+        .expect("commit the shared region map");
+    run_layer_and_commit_with_bundle(
+        &fx.dispatcher,
+        "Layer::InfillPostProcess",
+        &layer,
+        &linker,
+        &fx.blackboard,
+        &mut fx.arena,
+    )
+    .expect("real linker dispatch+commit must succeed");
+    let after_linker = fx
+        .arena
+        .infill()
+        .expect("the linker always commits a replacement set")
+        .clone();
+
+    run_layer_and_commit_with_bundle(
+        &fx.dispatcher,
+        "Layer::InfillPostProcess",
+        &layer,
+        &gap_fill,
+        &fx.blackboard,
+        &mut fx.arena,
+    )
+    .expect("real gap-fill dispatch+commit must succeed");
+    let after_gap_fill = fx
+        .arena
+        .infill()
+        .expect("the gap-fill module always commits a replacement set")
+        .clone();
+    (after_linker, after_gap_fill)
+}
+
+/// AC-8 (`nowhere`): the committed `InfillIR` must equal the linker's commit,
+/// exactly — the re-emit contract under a default-config run.
+#[test]
+fn infill_gap_fill_chain_nowhere_is_identity() {
+    let mut fx = gap_fill_fixture();
+    let (after_linker, after_gap_fill) = run_linker_then_gap_fill(&mut fx, "nowhere");
+    assert!(
+        !after_linker.regions[0].solid_infill.is_empty(),
+        "the linker must produce solid paths for the fixture"
+    );
+    assert_eq!(
+        after_gap_fill, after_linker,
+        "`nowhere` re-emits the linker's InfillIR byte-for-byte"
+    );
+}
+
+/// AC-8 (`everywhere`): the commit gains `GapFill` paths and every non-GapFill
+/// path still equals the linker's commit.
+#[test]
+fn infill_gap_fill_chain_everywhere_appends_gap_fill() {
+    let mut fx = gap_fill_fixture();
+    let (after_linker, after_gap_fill) = run_linker_then_gap_fill(&mut fx, "everywhere");
+
+    assert_eq!(after_gap_fill.regions.len(), after_linker.regions.len());
+    let mut gap_total = 0_usize;
+    for (linked, filled) in after_linker.regions.iter().zip(&after_gap_fill.regions) {
+        assert_eq!(linked.object_id, filled.object_id);
+        assert_eq!(linked.region_id, filled.region_id);
+        assert_eq!(linked.sparse_infill, filled.sparse_infill);
+        assert_eq!(linked.ironing, filled.ironing);
+        assert_eq!(
+            &filled.solid_infill[..linked.solid_infill.len()],
+            linked.solid_infill.as_slice(),
+            "every non-GapFill path equals the linker's commit"
+        );
+        let appended = &filled.solid_infill[linked.solid_infill.len()..];
+        gap_total += appended.len();
+        assert!(appended
+            .iter()
+            .all(|path| path.role == ExtrusionRole::GapFill));
+    }
+    assert!(
+        gap_total >= 1,
+        "`everywhere` must append at least one GapFill path"
+    );
 }
 
 /// Root cause named by the regression: on several matched Benchy layers the

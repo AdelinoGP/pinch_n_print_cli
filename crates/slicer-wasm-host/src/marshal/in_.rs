@@ -816,6 +816,13 @@ pub fn perimeter_region_to_data(region: &slicer_ir::PerimeterRegion) -> Perimete
         internal_solid_fill: Vec::new(),
         bridge_areas: Vec::new(),
         raft_fill: Vec::new(),
+        // Off-stage defaults: the four SliceIR-sourced accessors are populated
+        // only by the Layer::InfillPostProcess enrichment (crate::dispatch /
+        // crate::marshal::native), the same convention as the buckets above.
+        z: 0.0,
+        effective_layer_height: 0.0,
+        top_shell_index: None,
+        bottom_shell_index: None,
         tool_index: 0,
         wall_source_region_id: None,
         // Note: width and flow_factor are intentionally discarded here;

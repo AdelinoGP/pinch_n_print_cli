@@ -189,11 +189,14 @@ fn priority_tie_break() {
 /// other stage keeps the strict per-direction `IrWriteRead` rule (AC-9's
 /// negative control at the predicate level).
 #[test]
-fn shared_path_gate_names_the_four_chain_stages() {
+fn shared_path_gate_names_the_soft_ordered_stages() {
     for stage in [
         "PrePass::SliceTransform",
         "PrePass::SlicePostProcess",
         "Layer::SupportPostProcess",
+        // Packet 63: `infill-linker` + `infill-gap-fill` read-modify-write
+        // `InfillIR`, ordered by `infill-gap-fill`'s `compatibility.after`.
+        "Layer::InfillPostProcess",
     ] {
         assert!(
             stage_allows_shared_path_chain(stage),

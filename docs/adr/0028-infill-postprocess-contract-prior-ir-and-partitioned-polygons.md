@@ -222,6 +222,17 @@ lacked `raft_fill`, so a native raft-only `InfillPostProcess` output was
 dropped). Each of those assertions was watched red under a deliberately
 reverted source before being accepted green.
 
+## Amendment (2026-12-28) — a second occupant: `com.core.infill-gap-fill`
+
+Packet [`orca-feature-gaps_63_infill-gap-fill`](../spec_packets/orca-feature-gaps_63_infill-gap-fill/packet.spec.md) adds the fill-side gap-fill pass (canonical `Fill::_create_gap_fill`, `FillBase.cpp`) as a second `Layer::InfillPostProcess` module. Five points follow.
+
+1. **Per-region config is visible at this stage (correcting the 2026-07-01 amendment, item 3).** That item said per-region *config* "remains invisible at this stage … a single global `ConfigView`". It is no longer true: since packet 131 the `perimeter-region-view` `config` accessor is populated for this stage — the wasm leg resolves it through `indexed_region_origins` in `crates/slicer-wasm-host/src/host.rs`, and the native leg calls `PerimeterRegionView::set_config` in `native_infill_postprocess_regions`. `infill-gap-fill`'s per-region `gap_fill_target` (read from that view, falling back to the module config) depends on it.
+2. **ADR-0025 Decision 2 still holds — connection stays single-owner.** Its "single `Layer::InfillPostProcess` module" is the single owner of path *connection*. `infill-gap-fill` connects, clips and chains nothing: it re-emits the linker's paths verbatim and appends `GapFill` chains derived from area the linked fill left uncovered. The stage therefore gains a second occupant with a different responsibility, not a second linker.
+3. **Multiple modules compose module-by-module on this stage.** `execute_single_layer_inner` (`crates/slicer-runtime/src/layer_executor.rs`) builds each module's `LayerStageInput` from the arena and applies that module's `LayerStageCommit::InfillPostProcess` before the next module runs, so `infill-gap-fill` receives the linker's committed `InfillIR` as `prior_infill`. The ordering edge is the soft `compatibility.after` (ADR-0077 §Amendment), not a synthetic IR edge.
+4. **`perimeter-region-view` gains four additive accessors.** `z`, `effective-layer-height`, `top-shell-index` and `bottom-shell-index` mirror the matching `slice-region-view` accessors, with `infill-gap-fill` as the concrete consumer: `z` stamps the appended paths (a wall-less sub-region has no walls to read it from), `effective-layer-height` is canonical `Flow::height()` for the spacing and width conversions, and the shell indices decide whether a solid bucket is canonical `stTop` / `stBottom` or `stInternalSolid`. The change stays inside `slicer:ir-handles@1.0.0`, following the `raft-fill` precedent (commit `c49f3410`).
+5. **The re-emit obligation applies to every occupant.** Under Change 3 each `Layer::InfillPostProcess` module emits the complete replacement `InfillIR`: for every `prior_infill` region it calls `begin_region`, re-pushes every sparse, solid and ironing path verbatim and in order, then appends its own paths. Under `gap_fill_target = nowhere` (the canonical default) the output equals `prior_infill` exactly, which is what keeps a default-config slice byte-identical.
+
+
 ## Future-Reviewer Notes
 
 - **Do not add fields to `PerimeterRegionView` that are not needed by a concrete

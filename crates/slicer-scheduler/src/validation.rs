@@ -934,13 +934,15 @@ fn validate_write_conflicts(request: &DagValidationRequest, report: &mut DagVali
                             || field.starts_with("SupportPlanIR.")
                             || field == "SupportIR"
                             || field.starts_with("SupportIR."));
-                    // Multi-mutator PrePass stages intentionally emit no
+                    // Multi-mutator soft-ordered stages (the PrePass slice
+                    // mutators, `Layer::SupportPostProcess` and
+                    // `Layer::InfillPostProcess`) intentionally emit no
                     // synthetic `IrWriteRead` edge between a mutual RMW pair
                     // (D4). Their order is a validated tie-break over
                     // `requires` / `after` / `before` edges, so the pair is
                     // orderable rather than an unresolvable write conflict.
                     let mutual_rmw_on_slice_stage =
-                        crate::dag::is_prepass_slice_mutator_stage(&stage_dag.stage)
+                        crate::dag::is_soft_ordered_mutator_stage(&stage_dag.stage)
                             && left.ir_reads.contains(&field)
                             && right.ir_reads.contains(&field);
                     let orderable = left_transforms_right

@@ -19,6 +19,8 @@ use fuzzy_skin::FuzzySkinModule;
 use gyroid_infill::GyroidInfill;
 #[cfg(feature = "hilbert-curve-infill")]
 use hilbert_curve_infill::HilbertCurveInfill;
+#[cfg(feature = "infill-gap-fill")]
+use infill_gap_fill::InfillGapFill;
 #[cfg(feature = "infill-linker")]
 use infill_linker::InfillLinker;
 #[cfg(feature = "lateral-honeycomb-infill")]
@@ -184,6 +186,11 @@ manifest_const!(
     INFILL_LINKER_MANIFEST,
     "infill-linker",
     "../../../modules/core-modules/infill-linker/infill-linker.toml"
+);
+manifest_const!(
+    INFILL_GAP_FILL_MANIFEST,
+    "infill-gap-fill",
+    "../../../modules/core-modules/infill-gap-fill/infill-gap-fill.toml"
 );
 manifest_const!(
     LAYER_PLANNER_DEFAULT_MANIFEST,
@@ -499,6 +506,13 @@ integrated_registry!(
         "integrated://infill-linker"
     ),
     (
+        "infill-gap-fill",
+        INFILL_GAP_FILL_MANIFEST,
+        InfillGapFill,
+        "com.core.infill-gap-fill",
+        "integrated://infill-gap-fill"
+    ),
+    (
         "layer-planner-default",
         LAYER_PLANNER_DEFAULT_MANIFEST,
         DefaultLayerPlanner,
@@ -793,6 +807,7 @@ mod classic_perimeters_tests {
     not(feature = "lateral-honeycomb-infill"),
     not(feature = "locked-zag-infill"),
     not(feature = "infill-linker"),
+    not(feature = "infill-gap-fill"),
     not(feature = "layer-planner-default"),
     not(feature = "lightning-infill"),
     not(feature = "overhang-classifier-default"),
@@ -847,6 +862,7 @@ fn integrated_registrations_are_empty_by_default() {
     not(feature = "lateral-honeycomb-infill"),
     not(feature = "locked-zag-infill"),
     not(feature = "infill-linker"),
+    not(feature = "infill-gap-fill"),
     not(feature = "layer-planner-default"),
     not(feature = "lightning-infill"),
     not(feature = "overhang-classifier-default"),
@@ -952,6 +968,7 @@ mod hybrid_pilot_tests {
     feature = "lateral-honeycomb-infill",
     feature = "locked-zag-infill",
     feature = "infill-linker",
+    feature = "infill-gap-fill",
     feature = "layer-planner-default",
     feature = "lightning-infill",
     feature = "overhang-classifier-default",
@@ -1143,8 +1160,9 @@ mod full_coverage_tests {
         assert_eq!(unique.len(), dependency_features.len());
         // Base 24 + Packet 12 (2) + Packet 61 (3) + Packet 62 (1) + Packet 16 (1)
         // + Packet 13 (3) + Packet 14 (6) + Packet 74 (1) + Packet 43 (1)
-        // + Packet 53 (1) + Packet 49 (1) + Packet 36 (1) + Packet 50 (1) = 46.
-        assert_eq!(dependency_features.len(), 46);
+        // + Packet 53 (1) + Packet 49 (1) + Packet 36 (1) + Packet 50 (1)
+        // + Packet 63 (1) = 47.
+        assert_eq!(dependency_features.len(), 47);
         assert_eq!(native_entries().len(), dependency_features.len());
         assert_eq!(integrated_registrations().len(), dependency_features.len());
     }

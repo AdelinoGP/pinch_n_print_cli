@@ -2053,3 +2053,70 @@ fn packet23_retraction_wipe_rows_carry_canonical_registry_shape() {
         );
     }
 }
+
+/// Packet 63 (AC-10): `gap_fill_target` is a module-declared `enum` with the
+/// three canonical `GapFillTarget` keys, default `nowhere`, and `tool` denied;
+/// `filter_out_gap_fill` gains a second declarer (`classic-perimeters` and
+/// `infill-gap-fill`) without a `RegistryLoadError`.
+#[test]
+fn gap_fill_target_is_a_module_enum_key() {
+    let manifests = parse_real_manifests();
+    let modules = projected_module_declarations(&manifests);
+    // A second declarer of an existing key must reconcile, not fail.
+    let outcome = assemble_registry(&modules, &HostChannels::from_live())
+        .unwrap_or_else(|error| panic!("registry assembly failed: {error:?}"));
+    let registry = outcome.registry;
+
+    let entry = registry
+        .entry("gap_fill_target")
+        .expect("infill-gap-fill must declare gap_fill_target");
+    assert_eq!(entry.field_type, "enum");
+    assert_eq!(
+        entry.values.as_deref(),
+        Some(
+            ["everywhere", "topbottom", "nowhere"]
+                .map(str::to_owned)
+                .to_vec()
+                .as_slice()
+        ),
+        "values must be exactly the canonical GapFillTarget keys"
+    );
+    // The census projection carries types and enum domains but not defaults, so
+    // the declared default is read from the manifest; its *effective* value is
+    // pinned through `resolve_scope_stack` by
+    // `resolver_validation_tdd::gap_fill_target_resolves_default_and_object_scope`.
+    let manifest_text = fs::read_to_string(
+        workspace_root().join("modules/core-modules/infill-gap-fill/infill-gap-fill.toml"),
+    )
+    .expect("read infill-gap-fill manifest");
+    let manifest: toml::Value = toml::from_str(&manifest_text).expect("parse manifest");
+    assert_eq!(
+        manifest["config"]["schema"]["gap_fill_target"]["default"].as_str(),
+        Some("nowhere"),
+        "canonical default is gftNowhere"
+    );
+    assert_eq!(
+        manifest["config"]["schema"]["gap_fill_target"]["denied_scopes"]
+            .as_array()
+            .expect("denied_scopes array"),
+        &vec![toml::Value::String("tool".to_string())],
+        "gap scope is not a filament property, so `tool` is denied"
+    );
+    assert!(registry.entry("filter_out_gap_fill").is_some());
+
+    // Both modules declare `filter_out_gap_fill` with identical tables.
+    let declarers: Vec<&ParsedManifest> = manifests
+        .iter()
+        .filter(|manifest| manifest.field_types.contains_key("filter_out_gap_fill"))
+        .collect();
+    let declarer_ids: BTreeSet<&str> = declarers
+        .iter()
+        .map(|manifest| manifest.module_id.as_str())
+        .collect();
+    for expected in ["com.core.classic-perimeters", "com.core.infill-gap-fill"] {
+        assert!(
+            declarer_ids.contains(expected),
+            "{expected} must declare filter_out_gap_fill; got {declarer_ids:?}"
+        );
+    }
+}

@@ -8,6 +8,7 @@
 mod claim_transition_matrix_tdd;
 mod core_module_ir_access_contract_tdd;
 mod holder_matching_tdd;
+mod infill_postprocess_ordering_tdd;
 mod module_manifest_tdd;
 mod soft_ordering_tdd;
 mod spiral_vase_arachne_dispatch_tdd;

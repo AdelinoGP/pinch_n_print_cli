@@ -811,6 +811,24 @@ pub fn offset_polylines(
     expolygons_from_tree_normalized(&tree)
 }
 
+/// Offsets open polylines by `delta_mm` with canonical `offset(const
+/// Polylines &, …)`'s defaults: `jtSquare` joins and `etOpenButt` ends.
+///
+/// Port of canonical `offset(const Polyline &polyline, delta, jtSquare,
+/// DefaultMiterLimit, etOpenButt)` (`ClipperUtils.cpp`) followed by the union
+/// canonical applies to the per-polyline bands. `ExtrusionPath::
+/// polygons_covered_by_spacing` (`ExtrusionEntity.cpp`) uses exactly these
+/// defaults to build the coverage a fill left behind.
+///
+/// Square joins in both Clipper1 `jtSquare` and Clipper2 `JoinType::Square`
+/// are cut perpendicular to the bisector at distance `delta`; round joins or
+/// `EndType::Square` covers would change the covered area, so both are load
+/// bearing. The band therefore stops at the endpoints (no cap) and miter
+/// joins are not used.
+pub fn offset_open_polylines(polylines: &[Vec<Point2>], delta_mm: f64) -> Vec<ExPolygon> {
+    offset_polylines(polylines, delta_mm as f32, OffsetJoinType::Square)
+}
+
 /// OrcaSlicer `ClipperOffsetShortestEdgeFactor` (`ClipperUtils.hpp`): the
 /// pre-offset edge-decimation threshold as a fraction of `|delta|`.
 ///
@@ -2671,6 +2689,77 @@ mod tests {
         assert_eq!(
             signed_area_points(&[Point2 { x: 5, y: 7 }, Point2 { x: -3, y: 11 }]),
             0.0
+        );
+    }
+}
+
+#[cfg(test)]
+mod offset_open_polylines_tests {
+    use super::{expolygon_area, offset_open_polylines};
+    use slicer_ir::Point2;
+
+    /// AC-11a: canonical `offset(Polyline, delta, jtSquare, 0, jtSquare /
+    /// etOpenButt)` on a straight segment is the rectangle the segment sweeps,
+    /// with butt ends: no cap past either endpoint. `(0,0)->(10,0)`, delta
+    /// `0.2` gives `[0,10] x [-0.2,0.2]`, area `10 * 0.4 = 4.0 mm²`.
+    #[test]
+    fn offset_open_polylines_straight_segment_is_a_butt_ended_rectangle() {
+        let polyline = vec![Point2::from_mm(0.0, 0.0), Point2::from_mm(10.0, 0.0)];
+        let bands = offset_open_polylines(&[polyline], 0.2);
+        assert_eq!(bands.len(), 1, "one unioned band");
+        let band = &bands[0];
+        assert!(band.holes.is_empty(), "a straight band has no holes");
+        // 4.0 mm² in units²: 1 mm² = 1e8 units².
+        let area_mm2 = expolygon_area(band) / 1e8;
+        assert!(
+            (area_mm2 - 4.0).abs() < 0.001,
+            "expected 4.0 mm², got {area_mm2}"
+        );
+        // Butt ends: nothing outside the segment's x range (±1 unit grid
+        // slack, which is 1e-4 mm).
+        let bbox = band.contour.points.iter().fold(
+            (i64::MAX, i64::MIN, i64::MAX, i64::MIN),
+            |(min_x, max_x, min_y, max_y), p| {
+                (
+                    min_x.min(p.x),
+                    max_x.max(p.x),
+                    min_y.min(p.y),
+                    max_y.max(p.y),
+                )
+            },
+        );
+        assert!(bbox.0.abs() <= 1, "left end sits at x=0: {bbox:?}");
+        assert!((bbox.1 - 100_000).abs() <= 1, "right end at x=10mm");
+        assert_eq!(bbox.2, -2_000, "band spans -0.2 mm");
+        assert_eq!(bbox.3, 2_000, "band spans +0.2 mm");
+    }
+
+    /// AC-11b: an L-polyline `(0,0)->(10,0)->(10,10)` at delta `0.2`.
+    ///
+    /// Hand derivation, from canonical square joins and butt ends:
+    /// - two butt-ended bands, `4.0 mm²` each (`10 mm * 0.4 mm` for the first
+    ///   arm, `10 mm * 0.4 mm` for the second) = `8.0`;
+    /// - minus the inner overlap the two arms share, `[9.8,10] x [0,0.2]` =
+    ///   `0.2 * 0.2 = 0.04`;
+    /// - plus the convex-corner square join: a `δ²`-area corner square is cut
+    ///   back to `δ²(√2 − 1)²`, so it adds
+    ///   `0.04 − 0.006863 = 0.033137`.
+    ///
+    /// Total `8.0 − 0.04 + 0.033137 = 7.993137 mm²`. A round join (arc instead
+    /// of a chamfer) or square ends would both move this number.
+    #[test]
+    fn offset_open_polylines_l_polyline_uses_square_joins() {
+        let polyline = vec![
+            Point2::from_mm(0.0, 0.0),
+            Point2::from_mm(10.0, 0.0),
+            Point2::from_mm(10.0, 10.0),
+        ];
+        let bands = offset_open_polylines(&[polyline], 0.2);
+        assert_eq!(bands.len(), 1, "the L joins into one unioned band");
+        let area_mm2 = bands.iter().map(expolygon_area).sum::<f64>() / 1e8;
+        assert!(
+            (area_mm2 - 7.993137).abs() < 0.001,
+            "expected 7.993137 mm² (square join), got {area_mm2}"
         );
     }
 }

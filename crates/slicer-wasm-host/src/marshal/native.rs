@@ -644,6 +644,7 @@ pub(crate) fn build_native_layer_request_from_selection(
     {
         Some(native_transport_infill_postprocess_regions(
             &transport.models,
+            selected_slice.z,
         ))
     } else {
         Some(native_transport_perimeter_regions(&transport.perimeters))
@@ -763,6 +764,7 @@ fn native_transport_perimeter_regions(
 /// the current region, tool from the build-time source authority.
 fn native_transport_infill_postprocess_regions(
     models: &[crate::marshal::transport::CurrentModelView<'_>],
+    layer_z: f32,
 ) -> Vec<PerimeterRegionView> {
     models
         .iter()
@@ -779,8 +781,16 @@ fn native_transport_infill_postprocess_regions(
             rendered.set_sparse_infill_area(region.sparse_infill_area.clone());
             rendered.set_top_solid_fill(region.top_solid_fill.clone());
             rendered.set_bottom_solid_fill(region.bottom_solid_fill.clone());
+            // Packet 63: the same enrichment `set_enriched_fields` performs on
+            // the legacy path — the internal-solid bucket and the four
+            // SliceIR-sourced accessors must reach the selected path too.
+            rendered.set_internal_solid_fill(region.internal_solid_fill.clone());
             rendered.set_bridge_areas(region.bridge_areas.clone());
             rendered.set_raft_fill(region.raft_fill.clone());
+            rendered.set_z(layer_z);
+            rendered.set_effective_layer_height(region.effective_layer_height);
+            rendered.set_top_shell_index(region.top_shell_index);
+            rendered.set_bottom_shell_index(region.bottom_shell_index);
             let tool = region
                 .variant_chain
                 .iter()
@@ -1323,11 +1333,13 @@ fn native_infill_postprocess_regions(
         wall_source_region_id,
     };
 
+    #[allow(clippy::too_many_arguments)]
     fn set_enriched_fields(
         view: &mut PerimeterRegionView,
         region: &slicer_ir::SlicedRegion,
         region_map: Option<&slicer_ir::RegionMapIR>,
         layer_index: u32,
+        layer_z: f32,
         wall_source: Option<slicer_ir::RegionId>,
         selection: Option<&LayerSelection>,
     ) {
@@ -1342,8 +1354,18 @@ fn native_infill_postprocess_regions(
         view.set_sparse_infill_area(region.sparse_infill_area.clone());
         view.set_top_solid_fill(region.top_solid_fill.clone());
         view.set_bottom_solid_fill(region.bottom_solid_fill.clone());
+        // Packet 63: the internal-solid bucket was never copied on this leg,
+        // so it was always empty natively while the WASM leg carried it.
+        view.set_internal_solid_fill(region.internal_solid_fill.clone());
         view.set_bridge_areas(region.bridge_areas.clone());
         view.set_raft_fill(region.raft_fill.clone());
+        // Packet 63 accessors. `z` has no `SlicedRegion` field: it is the
+        // current layer's `SliceIR.z`, the same expression the native
+        // layer-request builder computes for `layer_z`.
+        view.set_z(layer_z);
+        view.set_effective_layer_height(region.effective_layer_height);
+        view.set_top_shell_index(region.top_shell_index);
+        view.set_bottom_shell_index(region.bottom_shell_index);
         // Indexed calls use build-time host tool authority; only legacy calls read the map.
         view.set_tool_index(resolve_region_tool_index_with_selection(
             &region.variant_chain,
@@ -1472,11 +1494,16 @@ fn native_infill_postprocess_regions(
                 Some(p) => native_perimeter_view(p),
                 None => PerimeterRegionView::default(),
             };
+            let layer_z = input
+                .slice
+                .filter(|slice| slice.global_layer_index == layer_index)
+                .map_or(0.0, |slice| slice.z);
             set_enriched_fields(
                 &mut view,
                 region,
                 input.region_map.as_deref(),
                 layer_index,
+                layer_z,
                 wall_source,
                 selection,
             );

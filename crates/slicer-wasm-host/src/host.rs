@@ -361,6 +361,15 @@ pub struct PerimeterRegionData {
     /// Raft-substrate fill polygons mirrored from the matching `SliceIR`
     /// region at dispatch time (packet 240a).
     pub raft_fill: Vec<layer_perimeters::slicer::types::geometry::ExPolygon>,
+    /// Layer Z (mm) for this region: the matching `SliceIR.z`. `SlicedRegion`
+    /// carries no `z`, so the dispatch threads the current layer's value in.
+    pub z: f32,
+    /// Canonical `flow.height()` for the matching `SlicedRegion`.
+    pub effective_layer_height: f32,
+    /// Top shell depth from the matching `SlicedRegion` (`None` = absent).
+    pub top_shell_index: Option<u8>,
+    /// Bottom shell depth from the matching `SlicedRegion` (`None` = absent).
+    pub bottom_shell_index: Option<u8>,
     /// Host-computed tool index (ADR-0028 §Amendment): variant-chain material
     /// tool → `RegionMapIR` `extensions["extruder"]` → 0. Pinned in
     /// `crate::dispatch::resolve_region_tool_index`.
@@ -4188,6 +4197,10 @@ mod region_origin_tests {
                     internal_solid_fill: Vec::new(),
                     bridge_areas: Vec::new(),
                     raft_fill: Vec::new(),
+                    z: 0.0,
+                    effective_layer_height: 0.0,
+                    top_shell_index: None,
+                    bottom_shell_index: None,
                     tool_index: 0,
                     wall_source_region_id: None,
                     variant_chain: Vec::new(),
@@ -4822,6 +4835,35 @@ impl ir::HostPerimeterRegionView for HostExecutionContext {
         self.runtime_reads
             .push(String::from("PerimeterIR.raft-fill"));
         Ok(self.table.get(&self_)?.raft_fill.clone())
+    }
+    fn z(&mut self, self_: Resource<PerimeterRegionData>) -> wasmtime::Result<f32> {
+        self.touch_perimeter_region(&self_)?;
+        self.runtime_reads.push(String::from("SliceIR"));
+        Ok(self.table.get(&self_)?.z)
+    }
+    fn effective_layer_height(
+        &mut self,
+        self_: Resource<PerimeterRegionData>,
+    ) -> wasmtime::Result<f32> {
+        self.touch_perimeter_region(&self_)?;
+        self.runtime_reads.push(String::from("SliceIR"));
+        Ok(self.table.get(&self_)?.effective_layer_height)
+    }
+    fn top_shell_index(
+        &mut self,
+        self_: Resource<PerimeterRegionData>,
+    ) -> wasmtime::Result<Option<u8>> {
+        self.touch_perimeter_region(&self_)?;
+        self.runtime_reads.push(String::from("SliceIR"));
+        Ok(self.table.get(&self_)?.top_shell_index)
+    }
+    fn bottom_shell_index(
+        &mut self,
+        self_: Resource<PerimeterRegionData>,
+    ) -> wasmtime::Result<Option<u8>> {
+        self.touch_perimeter_region(&self_)?;
+        self.runtime_reads.push(String::from("SliceIR"));
+        Ok(self.table.get(&self_)?.bottom_shell_index)
     }
     fn top_solid_fill(
         &mut self,

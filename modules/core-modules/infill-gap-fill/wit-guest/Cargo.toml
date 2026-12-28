@@ -1,0 +1,16 @@
+[package]
+name = "infill-gap-fill-guest"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+infill-gap-fill = { path = "..", default-features = false }
+
+[workspace]
+
+[features]
+default = []
+wasm-guest = ["infill-gap-fill/wasm-guest"]
