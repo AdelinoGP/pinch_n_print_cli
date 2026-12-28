@@ -160,6 +160,12 @@ fn module_config(aligned: bool) -> Arc<ConfigView> {
             "sparse_infill_line_width".to_string(),
             ConfigValue::Float(0.0),
         ),
+        // Packet 64 manifest defaults (required reads).
+        (
+            "detect_narrow_internal_solid_infill".to_string(),
+            ConfigValue::Bool(true),
+        ),
+        ("seam_gap".to_string(), ConfigValue::Float(0.04)),
     ]);
     if aligned {
         entries.insert(

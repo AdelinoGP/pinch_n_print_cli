@@ -303,3 +303,20 @@ fn params_nozzle_diameter_gates_thin_features() {
         coarse.len()
     );
 }
+
+/// Canonical `WallToolPaths::generate` returns empty toolpaths when the
+/// preprocessed outline has non-positive area (`if (area(prepared_outline) <= 0)
+/// return toolpaths;`). A tiny opening sliver from `split_solid_surface` (e.g.
+/// the rounded T-junction fillets of a sliced mesh) must therefore yield no
+/// paths, never a fatal module error.
+#[test]
+fn params_degenerate_sliver_yields_no_paths_not_an_error() {
+    let tiny = rect(100.0, 100.0, 100.002, 100.002);
+    let result = fill_concentric_internal(&tiny, &params((115.0, 130.0), 0.4, SEAM_GAP_MM));
+    let paths = result.expect("a degenerate sliver must produce empty toolpaths, not an error");
+    assert!(
+        paths.is_empty(),
+        "a 0.002 mm square has non-positive preprocessed area and must emit no paths, got {}",
+        paths.len()
+    );
+}

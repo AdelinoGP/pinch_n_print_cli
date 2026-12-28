@@ -140,7 +140,14 @@ pub fn fill_concentric_internal(
         0.4,
     );
     let (lines, _inner_contour) =
-        crate::host::generate_arachne_walls(std::slice::from_ref(narrow), &arachne_params)?;
+        match crate::host::generate_arachne_walls(std::slice::from_ref(narrow), &arachne_params) {
+            Ok(result) => result,
+            // Canonical `WallToolPaths::generate` returns empty toolpaths when
+            // the preprocessed outline has non-positive area (e.g. a tiny
+            // opening sliver from `split_solid_surface`); it is not an error.
+            Err(message) if message == "EmptyAfterPreprocess" => return Ok(Vec::new()),
+            Err(message) => return Err(message),
+        };
 
     let seam_origin_mm = (
         f64::from(slicer_ir::units_to_mm(params.seam_origin.x)),

@@ -809,6 +809,8 @@ fn linker_bundle() -> TestModuleBundle {
             "sparse_infill_density".to_string(),
             ConfigValue::Float(20.0),
         ),
+        // Packet 12 manifest default required read (infill-linker.toml).
+        ("fill_multiline".to_string(), ConfigValue::Int(1)),
     ]));
     let module = CompiledModuleBuilder::new(loaded.id().to_string())
         .config_view(Arc::new(config))

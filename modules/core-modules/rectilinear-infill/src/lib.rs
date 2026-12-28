@@ -1317,6 +1317,12 @@ mod tests {
         );
         fields.insert("internal_bridge_angle".to_string(), ConfigValue::Float(0.0));
         fields.insert("fill_multiline".to_string(), ConfigValue::Int(1));
+        // Packet 64 manifest defaults (required reads).
+        fields.insert(
+            "detect_narrow_internal_solid_infill".to_string(),
+            ConfigValue::Bool(true),
+        );
+        fields.insert("seam_gap".to_string(), ConfigValue::Float(0.04));
         let config = ConfigView::from_map(fields);
         let module = RectilinearInfill::from_config(&config).unwrap();
         assert!((module.density - 0.2).abs() < 0.001);

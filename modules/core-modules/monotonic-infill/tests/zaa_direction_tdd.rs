@@ -25,6 +25,9 @@ fn config(zaa_enabled: bool, dont_alternate: bool) -> ConfigView {
         .float("top_surface_line_width", 0.0)
         .float("internal_solid_infill_line_width", 0.0)
         .float("sparse_infill_line_width", 0.0)
+        // Packet 64 manifest defaults (required reads).
+        .bool("detect_narrow_internal_solid_infill", false)
+        .float("seam_gap", 0.04)
         .build()
 }
 

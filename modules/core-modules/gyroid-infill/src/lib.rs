@@ -1387,6 +1387,12 @@ mod tests {
         values.insert("sparse_infill_density".into(), ConfigValue::Float(20.0));
         values.insert("infill_direction".into(), ConfigValue::Float(45.0));
         values.insert("fill_multiline".into(), ConfigValue::Int(1));
+        // Packet 64 manifest defaults (required reads).
+        values.insert(
+            "detect_narrow_internal_solid_infill".into(),
+            ConfigValue::Bool(true),
+        );
+        values.insert("seam_gap".into(), ConfigValue::Float(0.04));
         // Wayfinder ticket 127: the bridge density/flow family at manifest
         // defaults (100% / 1.0 / false / true).
         values.insert("bridge_density".into(), ConfigValue::Percent(100.0));
