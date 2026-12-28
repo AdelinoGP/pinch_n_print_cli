@@ -104,7 +104,7 @@ fn integrated_parity_arachne_perimeters_native_matches_wasm() {
             ConfigValue::String("counter_clockwise".to_owned()),
         ),
         ("alternate_extra_wall".to_owned(), ConfigValue::Bool(false)),
-        ("spiral_vase".to_owned(), ConfigValue::Bool(false)),
+        ("spiral_mode".to_owned(), ConfigValue::Bool(false)),
         ("sparse_infill_density".to_owned(), ConfigValue::Float(20.0)),
         (
             "only_one_wall_first_layer".to_owned(),

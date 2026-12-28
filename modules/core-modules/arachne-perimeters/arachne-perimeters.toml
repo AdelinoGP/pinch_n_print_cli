@@ -365,7 +365,7 @@ group       = "Walls"
 type        = "bool"
 default     = false
 display     = "Alternate extra wall"
-description = "OrcaSlicer coBool key alternate_extra_wall; adds an extra perimeter wall on alternating layers to correct over-extrusion patterns. Consumed by run_perimeters: D3 gate bumps ArachneParams.max_bead_count by +2 on odd layers when !spiral_vase && sparse_infill_density > 0."
+description = "OrcaSlicer coBool key alternate_extra_wall; adds an extra perimeter wall on alternating layers to correct over-extrusion patterns. Consumed by run_perimeters: D3 gate bumps ArachneParams.max_bead_count by +2 on odd layers when !spiral_mode && sparse_infill_density > 0."
 group       = "Walls"
 
 [config.schema.bridge_flow]
@@ -383,12 +383,12 @@ display     = "Thick bridges"
 description = "OrcaSlicer coBool key thick_bridges; when true, bridge extrusions use full un-scarfed layer height instead of the thin/adaptive bridge height. Consumed by run_perimeters: D4 per-vertex bridge flow factor via slicer_core::flow::bridging_flow (thick_bridges=true short-circuits the ratio to 1.0)."
 group       = "Quality"
 
-[config.schema.spiral_vase]
-type        = "bool"
-default     = false
-display     = "Spiral vase mode"
-description = "OrcaSlicer coBool key spiral_vase; enables spiral/vase mode (continuous single-wall Z-ramp, no top layers, only one wall). No existing registration found elsewhere in modules/core-modules/*/*.toml (grepped). Consumed by run_perimeters: part of the D3 odd-layer max_bead_count gate (alternate_extra_wall applies only when !spiral_vase)."
-group       = "Walls"
+[config.schema.spiral_mode]
+type          = "bool"
+display       = "Spiral vase mode"
+description   = "Canonical OrcaSlicer coBool key spiral_mode (host HOST_RUNTIME_KEYS row; legacy spiral_vase resolves through CONFIG_KEY_ALIASES). No default on this module declaration: the host row owns the default. Consumed by run_perimeters: part of the D3 odd-layer max_bead_count gate (alternate_extra_wall applies only when !spiral_mode)."
+group         = "Walls"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.sparse_infill_density]
 type        = "float"

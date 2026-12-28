@@ -13,7 +13,7 @@ use slicer_ir::config_schema::{ConfigFieldEntry, ConfigSchema};
 use slicer_ir::resolved_config::{ResolvedConfig, HOST_RUNTIME_KEYS};
 use slicer_ir::{ConfigValue, SemVer};
 use slicer_scheduler::execution_plan::{
-    SPIRAL_VASE_CONFIG_KEY, SUPPORT_GENERATOR_CONFIG_KEY, WALL_GENERATOR_CONFIG_KEY,
+    SPIRAL_MODE_CONFIG_KEY, SUPPORT_GENERATOR_CONFIG_KEY, WALL_GENERATOR_CONFIG_KEY,
 };
 use slicer_scheduler::{
     dedup_same_claim_modules_with_typed_wall_generator, LoadDiagnostic, LoadedModule,
@@ -283,7 +283,7 @@ fn typed_wall_generator_selector_claim_selection() {
             WALL_GENERATOR_CONFIG_KEY.to_owned(),
             ConfigValue::String("arachne".to_owned()),
         ),
-        (SPIRAL_VASE_CONFIG_KEY.to_owned(), ConfigValue::Bool(true)),
+        (SPIRAL_MODE_CONFIG_KEY.to_owned(), ConfigValue::Bool(true)),
         (
             SUPPORT_GENERATOR_CONFIG_KEY.to_owned(),
             ConfigValue::String("tree(auto)".to_owned()),
@@ -302,8 +302,8 @@ fn typed_wall_generator_selector_claim_selection() {
 
     assert_eq!(
         outcome.selector_values.len(),
-        1,
-        "only wall_generator may enter the selector channel"
+        2,
+        "wall_generator and spiral_mode are the only selector-channel keys"
     );
     assert_eq!(
         outcome
@@ -311,26 +311,33 @@ fn typed_wall_generator_selector_claim_selection() {
             .keys()
             .cloned()
             .collect::<BTreeSet<_>>(),
-        BTreeSet::from([WALL_GENERATOR_CONFIG_KEY.to_owned()]),
-        "selector channel must contain exactly the wall_generator key"
+        BTreeSet::from([
+            WALL_GENERATOR_CONFIG_KEY.to_owned(),
+            SPIRAL_MODE_CONFIG_KEY.to_owned(),
+        ]),
+        "selector channel must contain exactly wall_generator and spiral_mode"
     );
     assert_eq!(
         outcome.selector_values.get(WALL_GENERATOR_CONFIG_KEY),
         Some(&ConfigValue::String("arachne".to_owned()))
     );
+    assert_eq!(
+        outcome.selector_values.get(SPIRAL_MODE_CONFIG_KEY),
+        Some(&ConfigValue::Bool(true)),
+        "spiral_mode is a selector because it forces classic-perimeters"
+    );
 
     let global = outcome.scoped.global().expect("global authored delta");
     assert_eq!(
-        global.values.get(SPIRAL_VASE_CONFIG_KEY),
+        global.values.get(SPIRAL_MODE_CONFIG_KEY),
         Some(&ConfigValue::Bool(true)),
-        "spiral_vase remains an ordinary typed global value"
+        "the authored spiral_mode value remains in the global delta"
     );
     assert_eq!(
         global.values.get(SUPPORT_GENERATOR_CONFIG_KEY),
         Some(&ConfigValue::String("tree(auto)".to_owned())),
         "support_type remains an ordinary global value"
     );
-    assert!(!outcome.selector_values.contains_key(SPIRAL_VASE_CONFIG_KEY));
     assert!(!outcome
         .selector_values
         .contains_key(SUPPORT_GENERATOR_CONFIG_KEY));
@@ -354,6 +361,11 @@ fn typed_wall_generator_selector_claim_selection() {
     }));
 
     let wall_generator = outcome.selector_values.get(WALL_GENERATOR_CONFIG_KEY);
+    let spiral_mode = outcome.selector_values.get(SPIRAL_MODE_CONFIG_KEY);
+    assert!(
+        matches!(spiral_mode, Some(ConfigValue::Bool(true))),
+        "the spiral_mode selector value must be the authored boolean; got {spiral_mode:?}"
+    );
     assert_eq!(
         kept_ids(wall_generator, false, Some("tree(auto)")),
         vec![ARACHNE_PERIMETERS_MODULE_ID.to_owned()],
@@ -367,6 +379,6 @@ fn typed_wall_generator_selector_claim_selection() {
     assert_eq!(
         kept_ids(wall_generator, true, Some("tree(auto)")),
         vec![CLASSIC_PERIMETERS_MODULE_ID.to_owned()],
-        "spiral_vase remains a separate canonical classic-perimeter override"
+        "spiral_mode forces classic-perimeters over wall_generator=arachne"
     );
 }

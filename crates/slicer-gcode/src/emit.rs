@@ -32,6 +32,7 @@ use crate::error::GCodeEmitError;
 use crate::estimator::{EstimatorLimits, PrintEstimate};
 use crate::flavor::GcodeFlavor;
 use crate::serialize::{format_xyz, tolerance_for_role};
+use crate::spiral_vase::{emitted_e_accumulator, SpiralVase};
 
 /// Cached print estimate produced by `DefaultGCodeEmitter::emit_from_reconciled_layers`,
 /// keyed by the exact `(EstimatorLimits, tool_diameters)` inputs used to compute it.
@@ -2616,6 +2617,75 @@ impl DefaultGCodeEmitter {
         }
     }
 
+    /// Canonical `GCode::process_layer`'s `spiral_vase_enable` predicate
+    /// (`GCode.cpp`): a layer is eligible when it is a single-layer/support-free
+    /// layer above bed adhesion and bottom shells, with at most one perimeter
+    /// loop and no fill entities.
+    fn spiral_layer_enabled(&self, layer: &LayerCollectionIR) -> bool {
+        let layer_id = layer.global_layer_index;
+        if layer.ordered_entities.iter().any(|entity| {
+            matches!(
+                entity.role,
+                ExtrusionRole::SupportMaterial
+                    | ExtrusionRole::SupportInterface
+                    | ExtrusionRole::SupportBaseInterface
+                    | ExtrusionRole::WipeTower
+                    | ExtrusionRole::PrimeTower
+            )
+        }) {
+            return false;
+        }
+        let has_brim = layer
+            .ordered_entities
+            .iter()
+            .any(|entity| matches!(entity.role, ExtrusionRole::Brim));
+        let skirt_height = match self.resolved_config.extensions.get("skirt_height") {
+            Some(ConfigValue::Int(value)) if *value >= 0 => *value as u32,
+            Some(ConfigValue::Float(value)) if *value >= 0.0 => *value as u32,
+            Some(ConfigValue::String(value)) => value.trim().parse::<u32>().unwrap_or(1),
+            _ => 1,
+        };
+        let mut enable = (layer_id > 0 || !has_brim) && layer_id >= skirt_height;
+        if enable {
+            if self.resolved_config.bottom_shell_layers > layer_id {
+                enable = false;
+            }
+            let perimeter_count = layer
+                .ordered_entities
+                .iter()
+                .filter(|entity| {
+                    matches!(
+                        entity.role,
+                        ExtrusionRole::OuterWall
+                            | ExtrusionRole::InnerWall
+                            | ExtrusionRole::ThinWall
+                    )
+                })
+                .count();
+            if perimeter_count > 1 {
+                enable = false;
+            }
+            let has_fill = layer.ordered_entities.iter().any(|entity| {
+                matches!(
+                    entity.role,
+                    ExtrusionRole::TopSolidInfill
+                        | ExtrusionRole::BottomSolidInfill
+                        | ExtrusionRole::InternalSolidInfill
+                        | ExtrusionRole::SparseInfill
+                        | ExtrusionRole::RaftInfill
+                        | ExtrusionRole::BridgeInfill
+                        | ExtrusionRole::InternalBridgeInfill
+                        | ExtrusionRole::GapFill
+                        | ExtrusionRole::Ironing
+                )
+            });
+            if has_fill {
+                enable = false;
+            }
+        }
+        enable
+    }
+
     /// Run one instance's layer rows through the per-layer walk.
     ///
     /// `rows` is one instance's row set: the whole reconciled collection on the
@@ -2730,8 +2800,32 @@ impl DefaultGCodeEmitter {
             .map_err(GCodeEmitError::Config)?;
         let ooze = self.ooze_settings();
 
+        // Packet orca-feature-gaps_25: SpiralVase post-stage. Constructed once
+        // per instance, seeded with the original input-E cursor and the already
+        // emitted output-E accumulator so by-object instances remain
+        // serializable in relative E mode.
+        let spiral_config = self
+            .resolved_config
+            .spiral_vase_config()
+            .map_err(GCodeEmitError::Config)?;
+        let mut spiral = if spiral_config.enabled {
+            Some(
+                SpiralVase::new(spiral_config, self.resolved_config.resolution())
+                    .with_e_origin(state.e_position as f64, emitted_e_accumulator(commands)),
+            )
+        } else {
+            None
+        };
+        let last_emitting_index = rows.iter().rposition(|layer| {
+            !layer.ordered_entities.is_empty()
+                || !layer.travel_moves.is_empty()
+                || !layer.retracts.is_empty()
+                || !layer.tool_changes.is_empty()
+                || !layer.z_hops.is_empty()
+        });
+
         // Walk layers in order (already Z-sorted by LayerFinalization)
-        for layer in rows {
+        for (row_index, layer) in rows.iter().enumerate() {
             let layer_z = layer.z;
 
             // Skip layers that produce no g-code moves (no extrusion entities,
@@ -2758,6 +2852,7 @@ impl DefaultGCodeEmitter {
                     .max_printed_z
                     .map_or(layer_z, |max_z| max_z.max(layer_z)),
             );
+            let spiral_layer_start = spiral.as_ref().map(|_| commands.len());
 
             // Emit Orca layer-change headers BEFORE the first Move of this layer
             // Insert ;LAYER_CHANGE, ;Z:{z}, ;HEIGHT:{h} before the first command
@@ -3582,6 +3677,17 @@ impl DefaultGCodeEmitter {
                         commands.push(GCodeCommand::Raw { text: text.clone() });
                     }
                 }
+            }
+
+            // Canonical `GCode::process_layers` runs the SpiralVase filter on
+            // every layer (disabled layers feed the reader to track positions).
+            if let (Some(spiral), Some(start)) = (spiral.as_mut(), spiral_layer_start) {
+                let enabled = self.spiral_layer_enabled(layer);
+                spiral.enable(enabled);
+                let layer_commands = commands.split_off(start);
+                let last_layer = Some(row_index) == last_emitting_index;
+                let transformed = spiral.process_layer(layer_commands, last_layer);
+                commands.extend(transformed);
             }
         }
 

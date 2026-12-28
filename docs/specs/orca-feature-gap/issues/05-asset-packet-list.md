@@ -539,6 +539,8 @@ flows with no port subject (purge-only tower); sequences after ticket 122
 
 `spiral_finishing_flow_ratio`, `spiral_mode`, `spiral_mode_max_xy_smoothing`, `spiral_mode_smooth`, `spiral_starting_flow_ratio`
 
+`spiral_mode` adopts the canonical OrcaSlicer spelling; legacy `spiral_vase` resolves through `CONFIG_KEY_ALIASES` (packet `orca-feature-gaps_25_spiral-vase-modes`).
+
 ### P46 — Printer / Machine / Bed mesh — emitter (4 keys, Tier B)
 
 `adaptive_bed_mesh_margin`, `bed_mesh_max`, `bed_mesh_min`, `bed_mesh_probe_distance`

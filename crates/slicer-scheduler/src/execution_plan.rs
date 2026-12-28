@@ -246,18 +246,19 @@ fn config_key_declared(
 pub const WALL_GENERATOR_CONFIG_KEY: &str = "wall_generator";
 
 /// Config key selecting whether the slice is a "spiral vase" print.
-/// Mirrors OrcaSlicer's `spiral_mode` / `spiral_vase` setting. When `true`,
-/// the classic perimeter generator (`com.core.classic-perimeters`) is forced
-/// for the `perimeter-generator` claim regardless of `wall_generator`, because
-/// Arachne's variable-width walls are incompatible with spiral-vase mode
-/// (OrcaSlicer gates Arachne dispatch on `!spiral_mode` at
-/// `LayerRegion.cpp:138-141`).
+/// Canonical OrcaSlicer spelling (`PrintConfig.cpp`); the legacy
+/// `spiral_vase` spelling resolves through `CONFIG_KEY_ALIASES` to this key.
+/// When `true`, the classic perimeter generator
+/// (`com.core.classic-perimeters`) is forced for the `perimeter-generator`
+/// claim regardless of `wall_generator`, because Arachne's variable-width
+/// walls are incompatible with spiral-vase mode (OrcaSlicer gates Arachne
+/// dispatch on `!spiral_mode` in `LayerRegion.cpp`).
 ///
 /// Read directly from the raw CLI/JSON config source at module-load time, like
 /// [`WALL_GENERATOR_CONFIG_KEY`], because this selection has to happen before
 /// `ResolvedConfig` is built (module loading / claim dedup runs first; see
 /// `crates/slicer-runtime/src/run.rs`).
-pub const SPIRAL_VASE_CONFIG_KEY: &str = "spiral_vase";
+pub const SPIRAL_MODE_CONFIG_KEY: &str = "spiral_mode";
 
 /// Default `wall_generator` value used when the config key is absent.
 /// Keeps every existing golden/regression test slicing with

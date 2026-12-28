@@ -216,6 +216,9 @@ enum CodeFallback {
     /// Declared in the manifest (schema/UI surface) but never read by the
     /// module's code — there is no code fallback to reconcile. Presence-only.
     Unread,
+    /// Host-owned `HOST_RUNTIME_KEYS` key co-declared without a manifest
+    /// default (S9); the read falls back to the host default at the consumer.
+    HostOwned,
 }
 use CodeFallback::*;
 
@@ -232,7 +235,18 @@ const CLASSIC_FALLBACKS: &[(&str, CodeFallback)] = &[
     // `run_perimeters`. Registered here so the reads are live rather than
     // dropped by `ConfigView::from_declared`; both mirror the arachne module's
     // own registration and read-site fallbacks.
-    ("spiral_vase", Bool(false)), // get_bool(..).unwrap_or(false)
+    // Host-owned co-declared keys without a module default (S9). The
+    // overhang fan keys are declared for the cooling surface but read by the
+    // host; `overhang_flow_ratio` / `set_other_flow_ratios` are host flow-ratio
+    // keys declared by packet 33; `top_shell_layers` / `top_surface_expansion`
+    // are host typed/extension keys declared for the P94 read gate.
+    ("enable_overhang_bridge_fan", Unread),
+    ("overhang_fan_threshold", Unread),
+    ("overhang_flow_ratio", HostOwned),
+    ("set_other_flow_ratios", HostOwned),
+    ("top_shell_layers", HostOwned),
+    ("top_surface_expansion", HostOwned),
+    ("spiral_mode", HostOwned), // host key (S9): no manifest default; get_bool(..).unwrap_or(false)
     ("sparse_infill_density", Float(20.0)), // get_float(..).unwrap_or(20.0)
     // Packet 185 (AC-5): the defaults moved to the canonical auto-0 sentinel.
     // `legacy_line_width` (run_perimeters) routes an absent/zero `line_width`
@@ -393,7 +407,18 @@ const ARACHNE_FALLBACKS: &[(&str, CodeFallback)] = &[
     ("alternate_extra_wall", Bool(false)),
     ("bridge_flow", Float(1.0)),
     ("thick_bridges", Bool(false)),
-    ("spiral_vase", Bool(false)),
+    // Host-owned co-declared keys without a module default (S9). The
+    // overhang fan keys are declared for the cooling surface but read by the
+    // host; `overhang_flow_ratio` / `set_other_flow_ratios` are host flow-ratio
+    // keys declared by packet 33; `top_shell_layers` / `top_surface_expansion`
+    // are host typed/extension keys declared for the P94 read gate.
+    ("enable_overhang_bridge_fan", Unread),
+    ("overhang_fan_threshold", Unread),
+    ("overhang_flow_ratio", HostOwned),
+    ("set_other_flow_ratios", HostOwned),
+    ("top_shell_layers", HostOwned),
+    ("top_surface_expansion", HostOwned),
+    ("spiral_mode", HostOwned), // host key (S9): no manifest default; get_bool(..).unwrap_or(false)
     ("sparse_infill_density", Float(20.0)),
     ("only_one_wall_top", Bool(false)),
     ("only_one_wall_first_layer", Bool(false)),
@@ -443,12 +468,16 @@ fn assert_exhaustive_reconcile(module: &str, manifest: &str, table: &[(&str, Cod
 
     // Value equality per key.
     for (key, expected) in table {
-        let default = &schema[*key]["default"];
+        let field = &schema[*key];
+        let default = field.get("default");
         match expected {
             Float(v) => {
                 let got = default
-                    .as_float()
-                    .or_else(|| default.as_integer().map(|i| i as f64))
+                    .and_then(|value| {
+                        value
+                            .as_float()
+                            .or_else(|| value.as_integer().map(|i| i as f64))
+                    })
                     .unwrap_or_else(|| panic!("{module}: `{key}` default is not numeric"));
                 assert!(
                     (got - v).abs() < 1e-9,
@@ -461,8 +490,11 @@ fn assert_exhaustive_reconcile(module: &str, manifest: &str, table: &[(&str, Cod
                     "{module}: `{key}` expected an absolute default"
                 );
                 let got = default
-                    .as_float()
-                    .or_else(|| default.as_integer().map(|i| i as f64))
+                    .and_then(|value| {
+                        value
+                            .as_float()
+                            .or_else(|| value.as_integer().map(|i| i as f64))
+                    })
                     .unwrap_or_else(|| panic!("{module}: `{key}` default is not numeric"));
                 assert!(
                     (got - value).abs() < 1e-9,
@@ -470,21 +502,25 @@ fn assert_exhaustive_reconcile(module: &str, manifest: &str, table: &[(&str, Cod
                 );
             }
             Int(v) => assert_eq!(
-                default.as_integer(),
+                default.and_then(toml::Value::as_integer),
                 Some(*v),
                 "{module}: `{key}` manifest default != code fallback {v}"
             ),
             Bool(v) => assert_eq!(
-                default.as_bool(),
+                default.and_then(toml::Value::as_bool),
                 Some(*v),
                 "{module}: `{key}` manifest default != code fallback {v}"
             ),
             Str(v) => assert_eq!(
-                default.as_str(),
+                default.and_then(toml::Value::as_str),
                 Some(*v),
                 "{module}: `{key}` manifest default != code fallback {v:?}"
             ),
             Unread => {} // presence already proven by set-equality above
+            HostOwned => assert!(
+                default.is_none(),
+                "{module}: host-owned key `{key}` must carry no module default (S9)"
+            ),
         }
     }
 }

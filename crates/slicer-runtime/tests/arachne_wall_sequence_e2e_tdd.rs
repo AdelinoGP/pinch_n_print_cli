@@ -99,7 +99,7 @@ fn live_arachne_layer_one_sandwich_reaches_path_optimizer_unchanged() {
                     ConfigValue::String("counter_clockwise".to_string()),
                 ),
                 ("alternate_extra_wall", ConfigValue::Bool(false)),
-                ("spiral_vase", ConfigValue::Bool(false)),
+                ("spiral_mode", ConfigValue::Bool(false)),
                 ("sparse_infill_density", ConfigValue::Float(20.0)),
                 ("only_one_wall_first_layer", ConfigValue::Bool(false)),
                 ("detect_overhang_wall", ConfigValue::Bool(true)),

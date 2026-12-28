@@ -1951,10 +1951,11 @@ mod tests {
         for key in ORCA_CONFIG_REJECTED_KEYS {
             cfg.insert((*key).to_string(), ConfigValue::Bool(true));
         }
-        // Packet 33 deleted nine padding rows as they became live registry
-        // keys, so the fixture takes 46 real keys (was 40) to keep the remaining
-        // 42 padding rows load-bearing: pre-padding accepted stays below 96 and
-        // the padding loop must still reach CONFIG_BLOCK_ACCEPTED_TARGET.
+        // Deleted padding rows (packet 33; packet 25's `spiral_mode` is the
+        // latest removal) shrink the padding table, so the fixture takes 48
+        // real keys to keep the remaining padding rows load-bearing:
+        // pre-padding accepted stays below 96 and the padding loop must still
+        // reach CONFIG_BLOCK_ACCEPTED_TARGET.
         let real_keys: Vec<&str> = reference_keys
             .into_iter()
             .filter(|key| {
@@ -1963,7 +1964,7 @@ mod tests {
                         .iter()
                         .any(|(padding, _)| padding == key)
             })
-            .take(48)
+            .take(49)
             .collect();
         for key in &real_keys {
             cfg.insert((*key).to_string(), ConfigValue::Bool(true));
@@ -2019,9 +2020,9 @@ mod tests {
                 .iter()
                 .any(|needle| key.to_ascii_lowercase().contains(needle))
         };
-        // Keys the viewer's `GCodeProcessor` reads. `spiral_mode` is exempt
-        // because it is not a fabrication: `ORCA_CONFIG_ALIAS_KEYS` renders it
-        // from PnP's real `spiral_vase` setting.
+        // Keys the viewer's `GCodeProcessor` reads. `spiral_mode` is a live
+        // registry key now (packet 25), rendered from the resolved config, not
+        // a padding row.
         let viewer_consumed: [&str; 4] = [
             "single_extruder_multi_material",
             "ooze_prevention",

@@ -48,7 +48,7 @@ fn config_with_min_feature_size(percent: f64) -> ConfigView {
         ConfigValue::String("counter_clockwise".to_string()),
     );
     fields.insert("alternate_extra_wall".to_string(), ConfigValue::Bool(false));
-    fields.insert("spiral_vase".to_string(), ConfigValue::Bool(false));
+    fields.insert("spiral_mode".to_string(), ConfigValue::Bool(false));
     fields.insert(
         "sparse_infill_density".to_string(),
         ConfigValue::Float(20.0),

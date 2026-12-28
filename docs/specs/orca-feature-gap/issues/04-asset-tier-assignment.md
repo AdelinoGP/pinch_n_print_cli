@@ -442,7 +442,7 @@ findings (the one flagged row was a stale-asset artifact).
 | `print_sequence` | B | layer-planner (object ordering, Print.cpp) |
 | `slicing_mode` | B | layer-planner (PrintObjectSlice.cpp) |
 | `spiral_finishing_flow_ratio` | B | crates/slicer-gcode (SpiralVase.cpp) |
-| `spiral_mode` | B | print/orchestration + crates/slicer-gcode (cross-cutting: slicing + SpiralVase) |
+| `spiral_mode` | B | print/orchestration + crates/slicer-gcode (cross-cutting: slicing + SpiralVase; adopted canonical spelling, legacy `spiral_vase` routed through `CONFIG_KEY_ALIASES`) |
 | `spiral_mode_max_xy_smoothing` | B | crates/slicer-gcode (SpiralVase.cpp) |
 | `spiral_mode_smooth` | B | crates/slicer-gcode (SpiralVase.cpp) |
 | `spiral_starting_flow_ratio` | B | crates/slicer-gcode (SpiralVase.cpp) |

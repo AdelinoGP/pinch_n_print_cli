@@ -100,7 +100,7 @@ is the authoritative catalog of their defaults and ranges.
 | `seam_candidate_angle_threshold_deg` | float | `30.0` | [0.0, 180.0] | — | `arachne-perimeters` |
 | `set_other_flow_ratios` | bool | `—` | — | — | `arachne-perimeters` |
 | `sparse_infill_density` | float | `20.0` | [0.0, 100.0] | — | `arachne-perimeters` |
-| `spiral_vase` | bool | `false` | — | — | `arachne-perimeters` |
+| `spiral_mode` | bool | `—` | — | — | `arachne-perimeters` |
 | `support_raft_layers` | int | `0` | [0.0, 20.0] | — | `arachne-perimeters` |
 | `thick_bridges` | bool | `false` | — | — | `arachne-perimeters` |
 | `top_shell_layers` | int | `—` | — | — | `arachne-perimeters` |
@@ -166,7 +166,7 @@ is the authoritative catalog of their defaults and ranges.
 | `small_perimeter_threshold` | float | `0.0` | [0.0, 10.0] | — | `classic-perimeters` |
 | `smaller_perimeter_line_width` | float | `0.25` | [0.05, 2.0] | — | `classic-perimeters` |
 | `sparse_infill_density` | float | `20.0` | [0.0, 100.0] | — | `classic-perimeters` |
-| `spiral_vase` | bool | `false` | — | — | `classic-perimeters` |
+| `spiral_mode` | bool | `—` | — | — | `classic-perimeters` |
 | `support_raft_layers` | int | `0` | [0.0, 20.0] | — | `classic-perimeters` |
 | `thick_bridges` | bool | `false` | — | — | `classic-perimeters` |
 | `top_bottom_infill_wall_overlap` | percent | `"25%"` | — | — | `classic-perimeters` |
@@ -348,6 +348,7 @@ is the authoritative catalog of their defaults and ranges.
 | `printing_by_object_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `process_change_extrusion_role_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `single_extruder_multi_material` | bool | `true` | — | — | `machine-gcode-emit` |
+| `spiral_mode` | bool | `—` | — | — | `machine-gcode-emit` |
 | `supertack_plate_temp` | int | `—` | [0.0, 120.0] | — | `machine-gcode-emit` |
 | `supertack_plate_temp_initial_layer` | int | `—` | [0.0, 120.0] | — | `machine-gcode-emit` |
 | `support_air_filtration` | bool | `true` | — | — | `machine-gcode-emit` |
@@ -929,6 +930,11 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `sparse_infill_acceleration` | float_or_percent | `"100%"` | >= 0 (canonical coFloatsOrPercents nullable, default 100%, min 0; relative to default_acceleration; SparseInfill) | base `default_acceleration` | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `sparse_infill_filament_id` | int | `0` | — (canonical coInt, 1-based tool for sparse-infill roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `sparse_infill_flow_ratio` | float | `1.0` | 0.0 to 2.0 (canonical coFloat, default 1.0, min 0, max 2; gated by set_other_flow_ratios, SparseInfill) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `spiral_finishing_flow_ratio` | float | `0.0` | [0.0, 1.0] (canonical coFloat, default 0.0, min 0 max 1; appended flat-Z transition layer ramps 100%→this ratio (default 0%)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `spiral_mode` | bool | `false` | — (canonical coBool, default false; selector that forces classic-perimeters and enables the SpiralVase post-stage) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `spiral_mode_max_xy_smoothing` | float_or_percent | `"200%"` | [0, 1000] (canonical coFloatOrPercent, default 200%, min 0 max 1000, max_literal 10 (GUI clamp), ratio_over nozzle_diameter; resolved to mm against nozzle_diameter) | base `nozzle_diameter` | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `spiral_mode_smooth` | bool | `false` | — (canonical coBool, default false; interpolates XY toward the previous layer so the spiral has no seam) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `spiral_starting_flow_ratio` | float | `0.0` | [0.0, 1.0] (canonical coFloat, default 0.0, min 0 max 1; first spiral layer ramps 0%→100% (or this ratio→100%)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `standby_temperature_delta` | int | `-5` | -1500 to 1500 (canonical coInt, default -5, range [-1500, 1500]; delta applied when the per-filament idle_temperature is 0) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `supertack_plate_temp` | int | `35` | — (canonical coInts Supertack Plate other-layers temp, default 35, range 0 to 120; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `supertack_plate_temp_initial_layer` | int | `35` | — (canonical coInts Supertack Plate initial-layer temp, default 35, range 0 to 120; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |

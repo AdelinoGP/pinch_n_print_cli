@@ -15,6 +15,7 @@ pub mod m73;
 pub mod ooze;
 pub mod roles;
 pub mod serialize;
+pub mod spiral_vase;
 pub mod thumbnail;
 pub mod thumbnail_btt;
 pub mod thumbnail_colpic;

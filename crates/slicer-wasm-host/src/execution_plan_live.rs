@@ -23,7 +23,7 @@ use slicer_scheduler::dag::{build_intra_stage_dag, Producer};
 use slicer_scheduler::execution_plan::{
     bind_module_config_view, build_execution_plan, dedup_same_claim_modules_with_lifecycle,
     validate_support_family_pairing, ExecutionModuleBinding, ExecutionPlan, ExecutionPlanError,
-    ExecutionPlanRequest, SortedStageModules, SPIRAL_VASE_CONFIG_KEY, STAGE_ORDER,
+    ExecutionPlanRequest, SortedStageModules, SPIRAL_MODE_CONFIG_KEY, STAGE_ORDER,
     SUPPORT_FAMILY_CONFIG_KEY, SUPPORT_GENERATOR_CONFIG_KEY, WALL_GENERATOR_CONFIG_KEY,
 };
 use slicer_scheduler::manifest::{
@@ -42,6 +42,17 @@ use crate::instance::{WasmComponent, WasmEngine};
 use crate::pool::{
     build_wasm_instance_pool, InstancePoolError, WasmArtifactMetadata, WasmInstancePool,
 };
+
+/// Read a boolean selector value from the raw ingested delta.
+fn selector_bool(value: &ConfigValue) -> Option<bool> {
+    match value {
+        ConfigValue::Bool(value) => Some(*value),
+        ConfigValue::Int(0) => Some(false),
+        ConfigValue::Int(1) => Some(true),
+        ConfigValue::String(text) => slicer_ir::slice_ir::cli_bool_spelling(text),
+        _ => None,
+    }
+}
 
 /// Runtime bindings for one loaded module, minus its `ConfigView`.
 ///
@@ -548,11 +559,22 @@ pub fn load_live_modules_for_plan_manifest_first(
 
     let wall_generator = ingestion.selector_values.get(WALL_GENERATOR_CONFIG_KEY);
     let global = ingestion.scoped.global();
-    let spiral_vase = global
-        .and_then(|delta| delta.values.get(SPIRAL_VASE_CONFIG_KEY))
-        .and_then(|v| match v {
-            ConfigValue::Bool(b) => Some(*b),
-            _ => None,
+    // Canonical `spiral_mode` (alias `spiral_vase` via `CONFIG_KEY_ALIASES`).
+    // Authored canonical spelling arrives in `selector_values`; the legacy
+    // alias keeps its authored key in the global delta, so scan the delta
+    // through the same alias table when the selector channel has no entry.
+    let spiral_mode = ingestion
+        .selector_values
+        .get(SPIRAL_MODE_CONFIG_KEY)
+        .and_then(selector_bool)
+        .or_else(|| {
+            global.and_then(|delta| {
+                delta.values.iter().find_map(|(key, value)| {
+                    (slicer_config::canonical_config_key(key) == SPIRAL_MODE_CONFIG_KEY)
+                        .then(|| selector_bool(value))
+                        .flatten()
+                })
+            })
         })
         .unwrap_or(false);
 
@@ -582,7 +604,7 @@ pub fn load_live_modules_for_plan_manifest_first(
         &mut report.modules,
         &mut report.diagnostics,
         wall_generator,
-        spiral_vase,
+        spiral_mode,
         support_type.or(support_family),
         &explicit_claim_holders,
         &region_overridden_claims,

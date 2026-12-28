@@ -559,11 +559,14 @@ impl LayerModule for ArachnePerimeters {
         // downstream of it, mirroring how `params.is_initial_layer` is set
         // just above (this function has no access to `layer_index`).
         let alternate_extra_wall = config.require_bool("alternate_extra_wall")?;
-        let spiral_vase = config.require_bool("spiral_vase")?;
+        // Canonical `spiral_mode` (host key, default false; legacy
+        // `spiral_vase` resolves through CONFIG_KEY_ALIASES). Absent in a
+        // direct ConfigView fixture means the host default false.
+        let spiral_mode = config.get_bool("spiral_mode").unwrap_or(false);
         let sparse_infill_density = config.require_float("sparse_infill_density")?;
         if alternate_extra_wall
             && layer_index % 2 == 1
-            && !spiral_vase
+            && !spiral_mode
             && sparse_infill_density > 0.0
         {
             // Empirically measured (see alternate_extra_wall_tdd.rs's module

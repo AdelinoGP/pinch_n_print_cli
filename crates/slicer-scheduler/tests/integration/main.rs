@@ -20,6 +20,7 @@ mod integrated_tier_tdd;
 mod manifest_ingestion_tdd;
 mod manifest_skip_tdd;
 mod manifest_unknown_stage_tdd;
+mod spiral_vase_modes_tdd;
 mod support_family_pairing_rejected;
 mod support_family_selection;
 mod support_interface_fill_holders_coexist;

@@ -251,11 +251,14 @@ impl LayerModule for ClassicPerimeters {
         // expresses the same +1 wall as `max_bead_count += 2`, per canonical's
         // `max_bead_count = 2 * inset_count` in `WallToolPaths::generate`.
         let alternate_extra_wall = _config.require_bool("alternate_extra_wall")?;
-        let spiral_vase = _config.require_bool("spiral_vase")?;
+        // Canonical `spiral_mode` (host key, default false; legacy
+        // `spiral_vase` resolves through CONFIG_KEY_ALIASES). Absent in a
+        // direct ConfigView fixture means the host default false.
+        let spiral_mode = _config.get_bool("spiral_mode").unwrap_or(false);
         let sparse_infill_density = _config.require_float("sparse_infill_density")?;
         let base_wall_count = if alternate_extra_wall
             && layer_index % 2 == 1
-            && !spiral_vase
+            && !spiral_mode
             && sparse_infill_density > 0.0
         {
             base_wall_count + 1

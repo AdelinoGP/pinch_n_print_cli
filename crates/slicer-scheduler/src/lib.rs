@@ -17,6 +17,7 @@ pub mod manifest;
 pub mod module_search_path;
 pub mod preparation;
 pub mod region_split;
+pub mod spiral_mode;
 pub mod stage_order;
 pub mod topology;
 pub mod validation;
@@ -67,6 +68,10 @@ pub use manifest::{
 pub use manifest::{ConfigFieldEntry, ConfigSchema, RegionSplitValueType};
 pub use module_search_path::{assemble_search_roots, SLICER_MODULE_PATH_ENV};
 pub use region_split::AggregatedRegionSplitEntry;
+pub use spiral_mode::{
+    object_region_materials, validate_spiral_mode, validate_spiral_mode_for_objects,
+    SpiralModeValidationError,
+};
 pub use topology::topological_sort;
 pub use validation::{
     resolve_held_claims, validate_configured_claim_holders, validate_startup_dag,

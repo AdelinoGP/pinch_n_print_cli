@@ -121,6 +121,17 @@ default = "undefine"
 display = "Printer Structure"
 group   = "Machine G-code"
 
+# Canonical `GCode::process_layer` gates time-lapse injection on
+# `need_insert_timelapse_gcode_for_traditional = (is_i3_printer && !m_spiral_vase) || is_multi_extruder`.
+# Host-owned `HOST_RUNTIME_KEYS` row (`spiral_mode`, selector); deliberately no
+# `default` here (S9): a module default for a host key is rejected and never wins.
+[config.schema.spiral_mode]
+type          = "bool"
+display       = "Spiral vase mode"
+description   = "Canonical coBool spiral_mode (host key); suppresses traditional time-lapse injection on single-extruder i3 printers"
+group         = "Machine G-code"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
 [config.schema.bed_temperature_initial_layer_single]
 type    = "int"
 default = 60

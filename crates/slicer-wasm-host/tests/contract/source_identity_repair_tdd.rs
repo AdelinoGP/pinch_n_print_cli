@@ -117,7 +117,7 @@ fn resolved(width: f64) -> ResolvedConfig {
         "slice_has_paint",
         "precise_outer_wall",
         "alternate_extra_wall",
-        "spiral_vase",
+        "spiral_mode",
         "extra_perimeters_on_overhangs",
         "only_one_wall_top",
         "only_one_wall_first_layer",

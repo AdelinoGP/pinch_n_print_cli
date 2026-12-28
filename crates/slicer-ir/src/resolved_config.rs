@@ -80,6 +80,45 @@ pub fn resolve_initial_layer_line_width_mm(
     }
 }
 
+/// Effective spiral-vase parameters, read from [`ResolvedConfig::extensions`]
+/// by [`ResolvedConfig::spiral_vase_config`].
+///
+/// Mirrors canonical `PrintConfig` `spiral_mode`, `spiral_mode_smooth`,
+/// `spiral_mode_max_xy_smoothing`, `spiral_starting_flow_ratio`,
+/// `spiral_finishing_flow_ratio`, and `use_relative_e_distances`
+/// (`PrintConfig.cpp`) plus the nozzle diameter base used to resolve the
+/// smoothing cap. `spiral_mode_max_xy_smoothing` is resolved to millimetres
+/// against `nozzle_diameter` (canonical `GCode::process_layers`:
+/// `get_abs_value("spiral_mode_max_xy_smoothing", nozzle_diameter)`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpiralVaseConfig {
+    /// `spiral_mode`: run the SpiralVase post-stage.
+    pub enabled: bool,
+    /// `spiral_mode_smooth`: interpolate XY toward the previous layer.
+    pub smooth: bool,
+    /// `spiral_mode_max_xy_smoothing` resolved to millimetres.
+    pub max_xy_smoothing_mm: f32,
+    /// `spiral_starting_flow_ratio` (canonical `coFloat`, `0.0..=1.0`).
+    pub starting_flow_ratio: f32,
+    /// `spiral_finishing_flow_ratio` (canonical `coFloat`, `0.0..=1.0`).
+    pub finishing_flow_ratio: f32,
+    /// `use_relative_e_distances`: transition flow ramps require relative E.
+    pub use_relative_e_distances: bool,
+}
+
+impl Default for SpiralVaseConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            smooth: false,
+            max_xy_smoothing_mm: 0.8,
+            starting_flow_ratio: 0.0,
+            finishing_flow_ratio: 0.0,
+            use_relative_e_distances: true,
+        }
+    }
+}
+
 impl Default for ResolvedFloatOrPercent {
     fn default() -> Self {
         Self {
@@ -639,6 +678,91 @@ impl ResolvedConfig {
         get: &dyn Fn(&str) -> Option<&'a ConfigValue>,
     ) -> Result<BeltConfig, BeltConfigError> {
         parse_belt_config(get)
+    }
+
+    /// Effective spiral-vase configuration (`spiral_mode`, `spiral_mode_smooth`,
+    /// `spiral_mode_max_xy_smoothing`, `spiral_starting_flow_ratio`,
+    /// `spiral_finishing_flow_ratio`, `use_relative_e_distances`), read from
+    /// the [`ResolvedConfig::extensions`] carrier (packet
+    /// orca-feature-gaps_25). Every error names the offending key.
+    pub fn spiral_vase_config(&self) -> Result<SpiralVaseConfig, String> {
+        let key = "spiral_mode_max_xy_smoothing";
+        let max_xy_smoothing = match self.extensions.get(key) {
+            None => ResolvedFloatOrPercent {
+                value: 200.0,
+                is_percent: true,
+            },
+            Some(ConfigValue::Float(value)) => ResolvedFloatOrPercent {
+                value: *value,
+                is_percent: false,
+            },
+            Some(ConfigValue::Int(value)) => ResolvedFloatOrPercent {
+                value: *value as f64,
+                is_percent: false,
+            },
+            Some(ConfigValue::Percent(value)) => ResolvedFloatOrPercent {
+                value: *value,
+                is_percent: true,
+            },
+            Some(ConfigValue::FloatOrPercent { value, is_percent }) => ResolvedFloatOrPercent {
+                value: *value,
+                is_percent: *is_percent,
+            },
+            Some(ConfigValue::String(text)) => {
+                let trimmed = text.trim();
+                let (magnitude_text, is_percent) = match trimmed.strip_suffix('%') {
+                    Some(percent) => (percent.trim(), true),
+                    None => (trimmed, false),
+                };
+                let value = magnitude_text.parse::<f64>().map_err(|_| {
+                    format!(
+                        "config key '{key}': expected FloatOrPercent value, got String {text:?}"
+                    )
+                })?;
+                ResolvedFloatOrPercent { value, is_percent }
+            }
+            Some(other) => {
+                return Err(format!(
+                    "config key '{key}': expected FloatOrPercent value, got {}",
+                    variant_name(other)
+                ))
+            }
+        };
+        if !max_xy_smoothing.value.is_finite() || max_xy_smoothing.value < 0.0 {
+            return Err(format!(
+                "config key '{key}': value {} outside allowed range [0, +inf)",
+                max_xy_smoothing.value
+            ));
+        }
+        let nozzle_diameter_mm = self.extension_float("nozzle_diameter", 0.4)?;
+        let max_xy_smoothing_mm = if max_xy_smoothing.is_percent {
+            max_xy_smoothing.value as f32 / 100.0 * nozzle_diameter_mm
+        } else {
+            max_xy_smoothing.value as f32
+        };
+        if !max_xy_smoothing_mm.is_finite() || !(0.0..=1000.0).contains(&max_xy_smoothing_mm) {
+            return Err(format!(
+                "config key '{key}': value {max_xy_smoothing_mm} outside allowed range [0, 1000]"
+            ));
+        }
+        Ok(SpiralVaseConfig {
+            enabled: self.extension_bool("spiral_mode", false)?,
+            smooth: self.extension_bool("spiral_mode_smooth", false)?,
+            max_xy_smoothing_mm,
+            starting_flow_ratio: self.extension_float_bounded(
+                "spiral_starting_flow_ratio",
+                0.0,
+                0.0,
+                1.0,
+            )?,
+            finishing_flow_ratio: self.extension_float_bounded(
+                "spiral_finishing_flow_ratio",
+                0.0,
+                0.0,
+                1.0,
+            )?,
+            use_relative_e_distances: self.extension_bool("use_relative_e_distances", true)?,
+        })
     }
 
     /// Build an [`crate::ImexConfig`] from this resolved config's extension carrier (ticket 09).
@@ -4678,6 +4802,95 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         denied_scopes: TOOL_CAPABLE_SCOPES,
         vector_scope: VectorScope::Tool,
     },
+    // Packet orca-feature-gaps_25: spiral vase mode and its SpiralVase
+    // post-stage parameters (canonical `PrintConfigDef::init_fff_params`,
+    // `PrintConfig.cpp`). `spiral_mode` is a selector because it forces the
+    // classic perimeter generator in `execution_plan_live.rs`; the four
+    // parameter rows are read by `ResolvedConfig::spiral_vase_config`.
+    HostRuntimeKey {
+        key: "spiral_mode",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("false"),
+        meta: HostKeyMeta {
+            display: Some("Spiral vase"),
+            group: Some("Walls"),
+            description: Some(
+                "Enable spiral vase mode: continuous Z-ramp on a single perimeter wall with no top layers.",
+            ),
+            ..HostKeyMeta::NONE
+        },
+        selector: true,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "spiral_mode_smooth",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("false"),
+        meta: HostKeyMeta {
+            display: Some("Smooth spiral"),
+            group: Some("Walls"),
+            advanced: true,
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "spiral_mode_max_xy_smoothing",
+        field_type: "float_or_percent",
+        scope: SCOPE_PRINT,
+        default: Some("200%"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(1000.0),
+            base_key: Some("nozzle_diameter"),
+            display: Some("Max XY smoothing"),
+            group: Some("Walls"),
+            advanced: true,
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "spiral_starting_flow_ratio",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("0.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(1.0),
+            display: Some("Spiral starting flow ratio"),
+            group: Some("Walls"),
+            advanced: true,
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "spiral_finishing_flow_ratio",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("0.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(1.0),
+            display: Some("Spiral finishing flow ratio"),
+            group: Some("Walls"),
+            advanced: true,
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
 ];
 
 /// Maps a declared Rust field type onto the config-schema wire vocabulary and
@@ -7634,6 +7847,8 @@ mod scope_eligibility_tests {
         // Packet orca-feature-gaps_35: Klipper accel_to_decel print-wide flags.
         "accel_to_decel_enable",
         "accel_to_decel_factor",
+        // Packet orca-feature-gaps_25: spiral vase mode selector.
+        "spiral_mode",
     ];
 
     /// AC-1 tool-capable host keys. `nozzle_diameter` and `extruder_offset`

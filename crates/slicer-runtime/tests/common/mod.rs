@@ -74,7 +74,7 @@ pub fn classic_perimeters_baseline() -> ConfigViewBuilder {
         .bool("slice_has_paint", false)
         .bool("precise_outer_wall", false)
         .bool("alternate_extra_wall", false)
-        .bool("spiral_vase", false)
+        .bool("spiral_mode", false)
         .bool("extra_perimeters_on_overhangs", false)
         .bool("only_one_wall_top", false)
         .bool("only_one_wall_first_layer", false)

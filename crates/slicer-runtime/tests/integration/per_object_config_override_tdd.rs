@@ -258,7 +258,7 @@ fn matrix_config(as_percent: bool, bridge_width_mm: Option<f64>) -> ConfigView {
         .insert("alternate_extra_wall".to_owned(), ConfigValue::Bool(false));
     resolved
         .extensions
-        .insert("spiral_vase".to_owned(), ConfigValue::Bool(false));
+        .insert("spiral_mode".to_owned(), ConfigValue::Bool(false));
     resolved
         .extensions
         .insert("sparse_infill_density".to_owned(), ConfigValue::Float(20.0));

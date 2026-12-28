@@ -263,7 +263,7 @@ fn run_real_arachne_guest(layer_index: u32, wall_sequence: &str) {
         ConfigValue::String("counter_clockwise".to_string()),
     );
     config.insert("alternate_extra_wall".to_string(), ConfigValue::Bool(false));
-    config.insert("spiral_vase".to_string(), ConfigValue::Bool(false));
+    config.insert("spiral_mode".to_string(), ConfigValue::Bool(false));
     config.insert(
         "sparse_infill_density".to_string(),
         ConfigValue::Float(20.0),

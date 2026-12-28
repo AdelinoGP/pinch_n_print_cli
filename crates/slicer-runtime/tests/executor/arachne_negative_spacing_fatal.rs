@@ -156,7 +156,7 @@ fn arachne_negative_spacing_config_fails_the_slice_with_actionable_error() {
         slicer_ir::ConfigValue::Bool(false),
     );
     fields.insert(
-        "spiral_vase".to_string(),
+        "spiral_mode".to_string(),
         slicer_ir::ConfigValue::Bool(false),
     );
     fields.insert(

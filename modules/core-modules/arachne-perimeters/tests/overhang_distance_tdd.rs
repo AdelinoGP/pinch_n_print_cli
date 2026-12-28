@@ -43,7 +43,7 @@ fn make_config(overhang_speed_active: bool) -> ConfigView {
         .bool("only_one_wall_top", false)
         .string("wall_direction", "counter_clockwise")
         .bool("alternate_extra_wall", false)
-        .bool("spiral_vase", false)
+        .bool("spiral_mode", false)
         .float("sparse_infill_density", 20.0)
         .bool("only_one_wall_first_layer", false)
         .bool("detect_overhang_wall", true)
