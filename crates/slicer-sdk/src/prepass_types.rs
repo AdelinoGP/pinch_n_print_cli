@@ -3,6 +3,8 @@
 //! These types correspond to the WIT definitions in docs/03_wit_and_manifest.md (world-prepass.wit).
 //! They are used by PrepassModule implementations for mesh analysis and layer planning stages.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use slicer_ir::{ExPolygon, PaintSemantic, PaintValue, Point3WithWidth};
 
@@ -389,6 +391,22 @@ pub struct SlicePostProcessRegionInput {
 pub struct SlicePostProcessView {
     /// Every committed region in the print.
     pub regions: Vec<SlicePostProcessRegionInput>,
+    /// Per-region resolved config (`ConfigScope::Object` via
+    /// `resolve_scope_stack`), filtered to the invoking module's declared
+    /// config keys. Empty by default so fixtures without regional config stay
+    /// source-compatible via `..Default::default()`.
+    #[serde(default)]
+    pub region_configs: BTreeMap<slicer_ir::RegionKey, slicer_ir::ConfigView>,
+}
+
+impl SlicePostProcessView {
+    /// Per-region resolved config for `key`, or `None` when the view has no
+    /// entry for that exact region identity. Never falls back to another
+    /// region's config.
+    #[must_use]
+    pub fn region_config(&self, key: &slicer_ir::RegionKey) -> Option<&slicer_ir::ConfigView> {
+        self.region_configs.get(key)
+    }
 }
 
 /// One vertex Z update emitted through `SlicePostProcessOutput::set_path_z`

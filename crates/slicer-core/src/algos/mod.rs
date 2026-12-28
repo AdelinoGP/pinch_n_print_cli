@@ -1,5 +1,7 @@
 /// Internal bridge-over-infill geometry.
 pub mod bridge_over_infill;
+/// Conical overhang slice-transform kernel (ungated for wasm32 guests).
+pub mod conical_overhang;
 /// Mesh analysis utilities.
 #[cfg(feature = "host-algos")]
 pub mod mesh_analysis;

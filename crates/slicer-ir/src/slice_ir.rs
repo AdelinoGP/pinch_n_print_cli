@@ -2679,7 +2679,7 @@ impl Default for SupportAnalysisIR {
 // ============================================================================
 
 /// Region key (unique identifier for a region in a layer)
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct RegionKey {
     /// Global layer index
     pub global_layer_index: u32,

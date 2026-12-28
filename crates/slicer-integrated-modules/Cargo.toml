@@ -45,6 +45,7 @@ path-optimization-default = { path = "../../modules/core-modules/path-optimizati
 machine-gcode-emit = { path = "../../modules/core-modules/machine-gcode-emit", optional = true }
 raft-default = { path = "../../modules/core-modules/raft-default", optional = true }
 wave-overhangs = { path = "../../modules/core-modules/wave-overhangs", optional = true }
+conical-overhang = { path = "../../modules/core-modules/conical-overhang", optional = true }
 
 [features] # arachne-perimeters and tree-support-planner are optional pilot integrations
 default = []
@@ -87,6 +88,7 @@ integrated-all = [
     "tree-support-planner",
     "wave-overhangs",
     "wipe-tower",
+    "conical-overhang",
 ]
 classic-perimeters = ["dep:classic-perimeters"]
 arachne-perimeters = ["dep:arachne-perimeters"]
@@ -122,3 +124,4 @@ path-optimization-default = ["dep:path-optimization-default"]
 machine-gcode-emit = ["dep:machine-gcode-emit"]
 raft-default = ["dep:raft-default"]
 wave-overhangs = ["dep:wave-overhangs"]
+conical-overhang = ["dep:conical-overhang"]

@@ -1619,6 +1619,8 @@ impl WasmRuntimeDispatcher {
                     .unwrap_or_else(|| host::prepass::LayerPlanView { layers: Vec::new() });
                 let regions = crate::marshal::in_::project_slice_postprocess_view(
                     slice_ir.as_deref().map_or(&[], Vec::as_slice),
+                    region_map.as_deref(),
+                    config_view.declared_keys(),
                 );
                 let regions = store
                     .data_mut()

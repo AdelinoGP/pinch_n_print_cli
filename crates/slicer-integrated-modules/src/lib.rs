@@ -1,6 +1,8 @@
 use slicer_scheduler::IntegratedModuleRegistration;
 use slicer_sdk::native::NativeStageEntry;
 
+#[cfg(feature = "conical-overhang")]
+use conical_overhang::ConicalOverhangModule;
 #[cfg(feature = "crosshatch-infill")]
 use crosshatch_infill::CrossHatchInfill;
 #[cfg(feature = "fan-mover")]
@@ -235,6 +237,11 @@ manifest_const!(
     WAVE_OVERHANGS_MANIFEST,
     "wave-overhangs",
     "../../../modules/core-modules/wave-overhangs/wave-overhangs.toml"
+);
+manifest_const!(
+    CONICAL_OVERHANG_MANIFEST,
+    "conical-overhang",
+    "../../../modules/core-modules/conical-overhang/conical-overhang.toml"
 );
 manifest_const!(
     RAFT_DEFAULT_MANIFEST,
@@ -526,6 +533,13 @@ integrated_registry!(
         "com.core.traditional-support-interface-grid",
         "integrated://traditional-support-interface-grid"
     ),
+    (
+        "conical-overhang",
+        CONICAL_OVERHANG_MANIFEST,
+        ConicalOverhangModule,
+        "com.core.conical-overhang",
+        "integrated://conical-overhang"
+    ),
 );
 
 /// Return the generated prepared pair for every integrated module that declares
@@ -640,7 +654,8 @@ mod classic_perimeters_tests {
     not(feature = "machine-gcode-emit"),
     not(feature = "wave-overhangs"),
     not(feature = "raft-default"),
-    not(feature = "fan-mover")
+    not(feature = "fan-mover"),
+    not(feature = "conical-overhang")
 ))]
 #[test]
 fn integrated_registrations_are_empty_by_default() {
@@ -682,7 +697,8 @@ fn integrated_registrations_are_empty_by_default() {
     not(feature = "machine-gcode-emit"),
     not(feature = "wave-overhangs"),
     not(feature = "raft-default"),
-    not(feature = "fan-mover")
+    not(feature = "fan-mover"),
+    not(feature = "conical-overhang")
 ))]
 mod hybrid_pilot_tests {
     use super::{integrated_registrations, native_entries};
@@ -775,7 +791,8 @@ mod hybrid_pilot_tests {
     feature = "machine-gcode-emit",
     feature = "wave-overhangs",
     feature = "raft-default",
-    feature = "fan-mover"
+    feature = "fan-mover",
+    feature = "conical-overhang"
 ))]
 mod full_coverage_tests {
     use super::{integrated_registrations, native_entries};
@@ -938,8 +955,8 @@ mod full_coverage_tests {
         let unique: BTreeSet<_> = dependency_features.iter().collect();
         assert_eq!(unique.len(), dependency_features.len());
         // Base 24 + Packet 12 (2) + Packet 61 (3) + Packet 62 (1) + Packet 16 (1)
-        // + Packet 13 (3) = 34.
-        assert_eq!(dependency_features.len(), 34);
+        // + Packet 13 (3) + Packet 43 (1) = 35.
+        assert_eq!(dependency_features.len(), 35);
         assert_eq!(native_entries().len(), dependency_features.len());
         assert_eq!(integrated_registrations().len(), dependency_features.len());
     }

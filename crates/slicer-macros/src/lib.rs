@@ -3158,16 +3158,31 @@ fn build_prepass_slice_postprocess_glue(self_ty: &syn::Type, stage_method: &str)
                 effective_layer_height: e.effective_layer_height,
             }).collect(),
         };
-        let sdk_regions = ::slicer_sdk::prepass_types::SlicePostProcessView {
-            regions: match regions
-                .regions()
-                .into_iter()
-                .map(__slicer_slice_region_from_wit)
-                .collect::<::std::result::Result<::std::vec::Vec<_>, _>>()
-            {
-                Ok(regions) => regions,
+        let mut sdk_region_list: ::std::vec::Vec<::slicer_sdk::prepass_types::SlicePostProcessRegionInput> = ::std::vec::Vec::new();
+        let mut sdk_region_configs: ::std::collections::BTreeMap<
+            ::slicer_ir::RegionKey,
+            ::slicer_ir::ConfigView,
+        > = ::std::collections::BTreeMap::new();
+        for region in regions.regions().into_iter() {
+            let wit_key = RegionKey {
+                global_layer_index: region.global_layer_index,
+                object_id: region.object_id.clone(),
+                region_id: region.region_id.clone(),
+                variant_chain: region.variant_chain.clone(),
+            };
+            let wit_config = regions.region_config(&wit_key);
+            let parsed = match __slicer_slice_region_from_wit(region) {
+                Ok(parsed) => parsed,
                 Err(e) => return Err(__slicer_error_out(e)),
-            },
+            };
+            if let Some(wit_config) = wit_config {
+                sdk_region_configs.insert(parsed.key.clone(), __slicer_adapt_config_flat(&wit_config));
+            }
+            sdk_region_list.push(parsed);
+        }
+        let sdk_regions = ::slicer_sdk::prepass_types::SlicePostProcessView {
+            regions: sdk_region_list,
+            region_configs: sdk_region_configs,
         };
         let mut sdk_output = ::slicer_sdk::prepass_builders::SlicePostProcessOutput::new();
         let out = #call;

@@ -581,6 +581,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
 
 [[package]]
+name = "conical-overhang"
+version = "0.1.0"
+dependencies = [
+ "slicer-config",
+ "slicer-core",
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "toml 0.8.23",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
 name = "convert_case"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4222,6 +4235,7 @@ version = "0.1.0"
 dependencies = [
  "arachne-perimeters",
  "classic-perimeters",
+ "conical-overhang",
  "crosshatch-infill",
  "fan-mover",
  "fuzzy-skin",
@@ -4319,6 +4333,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "classic-perimeters",
+ "conical-overhang",
  "criterion",
  "crosshatch-infill",
  "fan-mover",

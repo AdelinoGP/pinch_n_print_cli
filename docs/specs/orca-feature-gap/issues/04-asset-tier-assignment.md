@@ -125,7 +125,7 @@ source-missing `*_filament_id` siblings − ticket 89's preset-management
 | Quality / Walls and surfaces | B | crates/slicer-gcode (flow scaling, travel, ordering) + ticket 124 (`extruder` — **P80 dissolved, folded into 124** by ticket 87, 2026-09-10: canonical's `extruder` assigns objects/volumes to tools and normalises onto the six `*_filament_id` selectors (`apply_to_print_region_config` + `normalize_fdm`, `PrintObject.cpp`; ticket 46's runtime seam already resolves those), so a standalone packet would be declaration-only (rule 1); the per-object identity the assignment needs is 124's sequential-printing feature) | canonical `GCode::_extrude` mm3_per_mm scaling, `AvoidCrossingPerimeters.cpp`, `Print.cpp` per-object extruder |
 | Quality / Wall generator — Arachne | A | arachne-perimeters | `min_feature_size` in Arachne/WallToolPaths.cpp |
 | Quality / Line width | B | support-planner | `support_line_width` in Flow.cpp / TreeSupport.cpp (support flow) |
-| Quality / Overhangs | B | slice-prepass | canonical `PrintObjectSlice.cpp::apply_conical_overhang` |
+| Quality / Overhangs | B | `com.core.conical-overhang` (`PrePass::SliceTransform`) | canonical `PrintObjectSlice.cpp::apply_conical_overhang` |
 | Quality / Bridging | B (split) | pattern keys (2) → infill modules; bridge-over-infill (3) → host prepass qualification + InfillPostProcess construction seam; bridge-angle + flow (2) → perimeters/emitter; perimeter (1) → classic/arachne | canonical `Fill.cpp::Layer::make_fills`, `PrintObject.cpp::bridge_over_infill`, `GCode::_extrude`, `PerimeterGenerator::process_no_bridge`, `LayerRegion.cpp` |
 | Quality / Precision | C/B | new modules: elefant-foot (2), polyhole (3), contour-compensation (2); `enable_arc_fitting` → emitter; `precise_z_height` → layer-planner; `resolution` → emitter/generation-time (re-adjudicated in ticket 105) | canonical `PrintObject::slice` transforms; arc fitting is G2/G3 emission; z-height is layer-z generation |
 | Others / Fuzzy Skin | A | fuzzy-skin | canonical `Feature/FuzzySkin/FuzzySkin.cpp::apply_fuzzy_skin` |
@@ -526,9 +526,9 @@ findings (the one flagged row was a stale-asset artifact).
 | `support_line_width` | B | support-planner (support flow) |
 
 ### Quality / Overhangs
-| `make_overhang_printable` | B | slice-prepass (apply_conical_overhang) |
-| `make_overhang_printable_angle` | B | slice-prepass (apply_conical_overhang) |
-| `make_overhang_printable_hole_size` | B | slice-prepass (apply_conical_overhang) |
+| `make_overhang_printable` | B | `com.core.conical-overhang` (`PrePass::SliceTransform`) |
+| `make_overhang_printable_angle` | B | `com.core.conical-overhang` (`PrePass::SliceTransform`) |
+| `make_overhang_printable_hole_size` | B | `com.core.conical-overhang` (`PrePass::SliceTransform`) |
 
 ### Quality / Precision
 | `elefant_foot_compensation` | C | new elefant-foot module |

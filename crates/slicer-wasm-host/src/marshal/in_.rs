@@ -210,15 +210,51 @@ pub(crate) fn slice_postprocess_region_order(
     out
 }
 
+/// Project per-region resolved config for the `slice-postprocess-view`
+/// (packet 43, D1): one entry per committed source `RegionKey`, resolved
+/// through `RegionMapIR::config_for` at the map-space address and filtered to
+/// the invoking module's declared config keys (`project_declared_config_view`).
+///
+/// Unknown region keys (or a missing region map entry) are simply absent, so a
+/// lookup never falls back to another region's config.
+pub fn project_slice_postprocess_region_configs(
+    slices: &[slicer_ir::SliceIR],
+    region_map: Option<&slicer_ir::RegionMapIR>,
+    declared_keys: &[String],
+) -> std::collections::BTreeMap<slicer_ir::RegionKey, slicer_ir::ConfigView> {
+    let mut configs = std::collections::BTreeMap::new();
+    let Some(map) = region_map else {
+        return configs;
+    };
+    for (slice, region) in slice_postprocess_region_order(slices) {
+        let map_key =
+            crate::selection::region_map_key_for_sliced_region(slice.global_layer_index, region);
+        if !map.entries.contains_key(&map_key) {
+            continue;
+        }
+        let source_key = slicer_ir::RegionKey {
+            global_layer_index: slice.global_layer_index,
+            object_id: region.object_id.clone(),
+            region_id: region.region_id,
+            variant_chain: region.variant_chain.clone(),
+        };
+        let projected = slicer_scheduler::execution_plan::project_declared_config_view(
+            map.config_for(&map_key),
+            declared_keys.iter().map(String::as_str),
+        );
+        configs.insert(source_key, projected);
+    }
+    configs
+}
+
 /// Project the whole committed `SliceIR` into the `slice-postprocess-view`
 /// for `PrePass::SliceTransform` / `PrePass::SlicePostProcess` (packet 60,
 /// D6): every layer and every region, with `z`, `polygons`, `infill_areas`
-/// and `uncompensated_polygons`.
-///
-/// `SlicedRegion` has no un-compensated footprint carrier yet (packet 60
-/// Step 3 adds it), so `uncompensated_polygons` is always `None` here.
+/// and `uncompensated_polygons`, plus the per-region config map (packet 43, D1).
 pub fn project_slice_postprocess_view(
     slices: &[slicer_ir::SliceIR],
+    region_map: Option<&slicer_ir::RegionMapIR>,
+    declared_keys: &[String],
 ) -> host::SlicePostprocessViewData {
     let regions = slice_postprocess_region_order(slices)
         .into_iter()
@@ -239,7 +275,12 @@ pub fn project_slice_postprocess_view(
             },
         )
         .collect();
-    host::SlicePostprocessViewData { regions }
+    let region_configs =
+        project_slice_postprocess_region_configs(slices, region_map, declared_keys);
+    host::SlicePostprocessViewData {
+        regions,
+        region_configs,
+    }
 }
 
 /// Project committed SOURCE origins plus `RegionMapIR` configuration into the

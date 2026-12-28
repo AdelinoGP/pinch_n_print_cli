@@ -1801,28 +1801,35 @@ pub fn build_native_prepass_request(
                     })
                     .collect(),
             });
-    // Same whole-print order and paint normalisation as the WASM leg's
-    // `project_slice_postprocess_view`.
+    // Same whole-print order, paint normalisation and per-region config
+    // projection as the WASM leg's `project_slice_postprocess_view`.
     let slice_regions = input.slice_ir.as_deref().map(|slices| {
-        slicer_sdk::prepass_types::SlicePostProcessView {
-            regions: crate::marshal::in_::slice_postprocess_region_order(slices)
-                .into_iter()
-                .map(
-                    |(slice, region)| slicer_sdk::prepass_types::SlicePostProcessRegionInput {
-                        key: slicer_ir::RegionKey {
-                            global_layer_index: slice.global_layer_index,
-                            object_id: region.object_id.clone(),
-                            region_id: region.region_id,
-                            variant_chain: normalize_host_variant_chain(&region.variant_chain),
-                        },
-                        z: slice.z,
-                        polygons: region.polygons.clone(),
-                        infill_areas: region.infill_areas.clone(),
-                        // No IR carrier until packet 60 Step 3.
-                        uncompensated_polygons: None,
+        let region_configs = crate::marshal::in_::project_slice_postprocess_region_configs(
+            slices,
+            input.region_map.as_deref(),
+            module.config_view.declared_keys(),
+        );
+        let regions = crate::marshal::in_::slice_postprocess_region_order(slices)
+            .into_iter()
+            .map(
+                |(slice, region)| slicer_sdk::prepass_types::SlicePostProcessRegionInput {
+                    key: slicer_ir::RegionKey {
+                        global_layer_index: slice.global_layer_index,
+                        object_id: region.object_id.clone(),
+                        region_id: region.region_id,
+                        variant_chain: normalize_host_variant_chain(&region.variant_chain),
                     },
-                )
-                .collect(),
+                    z: slice.z,
+                    polygons: region.polygons.clone(),
+                    infill_areas: region.infill_areas.clone(),
+                    // No IR carrier until packet 60 Step 3.
+                    uncompensated_polygons: None,
+                },
+            )
+            .collect();
+        slicer_sdk::prepass_types::SlicePostProcessView {
+            regions,
+            region_configs,
         }
     });
     NativePrepassRequest {

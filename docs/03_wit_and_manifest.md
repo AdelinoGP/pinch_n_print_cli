@@ -1263,6 +1263,18 @@ rejected at manifest load (`crates/slicer-scheduler/src/manifest.rs`,
 The two PrePass slice-mutator stages use these hints plus the shared-path
 scheduler exemption to order several modules that each read and write `SliceIR`.
 
+`slice-postprocess-view` (`slicer:prepass-slice-postprocess@1.0.0`) exposes
+`regions()` plus the additive
+`region-config: func(key: region-key) -> option<config-view>` accessor (packet
+43). `region-config` projects `RegionMapIR::config_for` through the same
+`project_declared_config_view` filter as Tier-2 `slice-region-view.config`,
+restricted to the invoking module's declared config keys, so whole-print slice
+mutators observe `ConfigScope::Object` / `resolve_scope_stack` overrides per
+region. An unknown `region-key` answers `none` and never falls back to another
+region's or object's config. The native SDK mirrors this with
+`SlicePostProcessView::region_config(&RegionKey) -> Option<&ConfigView>` backed
+by `SlicePostProcessView::region_configs`.
+
 Declaring `[[region_split]]` registers paint semantics in the cross-manifest
 aggregate; `paint_only = true` is a separate opt-in that makes the declaration
 also gate per-layer invocation. A module may declare semantics and still run

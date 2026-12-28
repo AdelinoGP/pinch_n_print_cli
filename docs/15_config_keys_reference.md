@@ -156,6 +156,9 @@ is the authoritative catalog of their defaults and ranges.
 | `top_surface_expansion` | float | `—` | — | — | `classic-perimeters` |
 | `wall_loops` | int | `2` | [1.0, 10.0] | — | `classic-perimeters` |
 | `wall_sequence` | string | `"InnerOuter"` | — | — | `classic-perimeters` |
+| `make_overhang_printable` | bool | `false` | — | — | `conical-overhang` |
+| `make_overhang_printable_angle` | float | `55.0` | — | — | `conical-overhang` |
+| `make_overhang_printable_hole_size` | float | `0.0` | — | — | `conical-overhang` |
 | `align_infill_direction_to_model` | bool | `—` | — | — | `crosshatch-infill` |
 | `fill_multiline` | int | `1` | [1.0, 10.0] | — | `crosshatch-infill` |
 | `infill_direction` | float | `—` | [0.0, 360.0] | — | `crosshatch-infill` |

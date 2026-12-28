@@ -715,8 +715,9 @@ are the feature's core semantic, so no substitute clamp). **Re-filed as
 [ticket 145](145-author-packet-p70-precise-z-height-refiled.md), blocked on
 141 + 144.** The authoring ticket for the key is 145, not 77.
 
-### P71 — Quality / Overhangs — slice-prepass (3 keys, Tier B)
+### P71 — Quality / Overhangs — `com.core.conical-overhang` (`PrePass::SliceTransform`) (3 keys, Tier B)
 
+Owner: `com.core.conical-overhang` (`PrePass::SliceTransform`).
 `make_overhang_printable`, `make_overhang_printable_angle`, `make_overhang_printable_hole_size`
 
 ### P72 — Support / Tree supports — tree-support (8 keys, Tier B; packet 298)
