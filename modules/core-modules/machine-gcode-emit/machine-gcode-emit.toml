@@ -556,6 +556,48 @@ group         = "Machine G-code"
 description   = "OrcaSlicer coBool key wait_for_temp_on_wipe_tower (default false); raises the incoming tool temperature non-blocking before Tx and blocks at the tower."
 denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
+# Prime-tower interface & ramming (packet 03). `enable_tower_interface_features`
+# is co-declared identically to `wipe-tower.toml` so `assemble_registry`
+# reconciles both declarations; machine-gcode-emit reads it only to gate the
+# interface-temperature M109 / cooldown M104 sequence.
+
+[config.schema.enable_tower_interface_features]
+type          = "bool"
+default       = false
+vector_scope  = "none"
+display       = "Enable tower interface features"
+group         = "Machine G-code"
+description   = "OrcaSlicer coBool key enable_tower_interface_features (default false); gates the interface-temperature M109 and cooldown M104 sequence on wipe-tower runs."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.enable_tower_interface_cooldown_during_tower]
+type          = "bool"
+default       = false
+vector_scope  = "none"
+display       = "Cool down during tower"
+group         = "Machine G-code"
+description   = "OrcaSlicer coBool key enable_tower_interface_cooldown_during_tower (default false); places the non-blocking cooldown M104 before the tower wipe run instead of after it."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.filament_tower_interface_print_temp]
+type          = "int"
+default       = -1
+min           = -1
+vector_scope  = "tool"
+display       = "Interface print temperature"
+group         = "Machine G-code"
+description   = "OrcaSlicer coInts key filament_tower_interface_print_temp (default -1 = nozzle_temperature_range_high); per-tool blocking interface temperature on wipe-tower runs."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.filament_cooling_before_tower]
+type          = "float"
+default       = 10.0
+vector_scope  = "tool"
+display       = "Filament cooling before tower"
+group         = "Machine G-code"
+description   = "OrcaSlicer coFloats key filament_cooling_before_tower (default 10.0 s); per-tool placeholder and post-first-layer non-blocking M104 guard at wipe-tower entry."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
 [config.overridable-per-region]
 keys = []
 

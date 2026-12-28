@@ -1474,6 +1474,115 @@ fn shared_auxiliary_fan_reconciles() {
     );
 }
 
+/// Packet 03 AC-2: `machine-gcode-emit.toml` and `wipe-tower.toml` co-declare
+/// `enable_tower_interface_features` with identical type/default/vector_scope/
+/// denied scopes so `assemble_registry` reconciles both declarations.
+#[test]
+fn shared_enable_tower_interface_features_reconciles() {
+    fn interface_gate_declaration(name: &str) -> ModuleDeclaration {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("modules/core-modules")
+            .join(name)
+            .join(format!("{name}.toml"));
+        let text = fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+        let document: toml::Value = toml::from_str(&text)
+            .unwrap_or_else(|error| panic!("cannot parse {}: {error}", path.display()));
+        let module_id = document
+            .get("module")
+            .and_then(toml::Value::as_table)
+            .and_then(|module| module.get("id"))
+            .and_then(toml::Value::as_str)
+            .unwrap_or_else(|| panic!("manifest {} has no module.id", path.display()))
+            .to_owned();
+        let entry = document
+            .get("config")
+            .and_then(toml::Value::as_table)
+            .and_then(|config| config.get("schema"))
+            .and_then(toml::Value::as_table)
+            .and_then(|schema| schema.get("enable_tower_interface_features"))
+            .and_then(toml::Value::as_table)
+            .unwrap_or_else(|| {
+                panic!(
+                    "manifest {} has no enable_tower_interface_features schema entry",
+                    path.display()
+                )
+            });
+        let field_type = entry
+            .get("type")
+            .and_then(toml::Value::as_str)
+            .expect("enable_tower_interface_features type")
+            .to_owned();
+        let default = entry
+            .get("default")
+            .and_then(toml::Value::as_bool)
+            .expect("enable_tower_interface_features default")
+            .to_string();
+        let vector_scope = match entry
+            .get("vector_scope")
+            .and_then(toml::Value::as_str)
+            .unwrap_or("none")
+        {
+            "none" => VectorScope::None,
+            "tool" => VectorScope::Tool,
+            "extruder" => VectorScope::Extruder,
+            other => panic!("unknown vector_scope {other:?} for enable_tower_interface_features"),
+        };
+        let denied_scopes = entry
+            .get("denied_scopes")
+            .and_then(toml::Value::as_array)
+            .expect("enable_tower_interface_features denied_scopes")
+            .iter()
+            .map(|scope| {
+                scope
+                    .as_str()
+                    .expect("denied_scopes entry string")
+                    .to_owned()
+            })
+            .collect();
+        ModuleDeclaration {
+            module_id,
+            schema: ConfigSchema {
+                entries: std::collections::BTreeMap::from([(
+                    "enable_tower_interface_features".to_owned(),
+                    ConfigFieldEntry {
+                        field_type,
+                        default: Some(default),
+                        denied_scopes,
+                        vector_scope,
+                        ..Default::default()
+                    },
+                )]),
+            },
+            claim_exclusive_group: None,
+        }
+    }
+
+    let wipe = interface_gate_declaration("wipe-tower");
+    let emit = interface_gate_declaration("machine-gcode-emit");
+    let outcome = assemble_registry(&[wipe, emit], &empty_host())
+        .expect("identical enable_tower_interface_features declarations must reconcile");
+    let entry = outcome
+        .registry
+        .entry("enable_tower_interface_features")
+        .expect("enable_tower_interface_features must be registered");
+    assert_eq!(entry.field_type, "bool");
+    assert_eq!(entry.default.as_deref(), Some("false"));
+    assert_eq!(entry.vector_scope, VectorScope::None);
+    assert_eq!(
+        entry.denied_scopes,
+        [
+            "object",
+            "layer_range",
+            "modifier",
+            "paint_semantic",
+            "extruder",
+            "tool"
+        ]
+    );
+}
+
 #[test]
 fn selector_statable_per_extruder_is_rejected() {
     let mut selector = field("string");

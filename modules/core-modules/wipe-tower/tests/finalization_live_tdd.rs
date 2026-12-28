@@ -366,16 +366,29 @@ fn purge_volume_mm3(inserts: &[(u32, ExtrusionPath3D, RegionKey)], layer_height:
     total
 }
 
-/// Inserts carrying at least one positive-flow segment — the scan rows. The
-/// zero-flow travel pair is excluded; a positive-flow prime segment (pre-fix)
-/// is counted, which is what makes the row-count assertions discriminate.
+/// Two-point positive-flow inserts — the scan rows. The zero-flow travel pair
+/// is excluded and so is the packet-03 ramming zigzag (canonical default-on
+/// `enable_filament_ramming`, a four-point boustrophedon path); a pre-fix
+/// two-point positive-flow prime segment is counted, which is what makes the
+/// row-count assertions discriminate.
 fn positive_flow_inserts<'a>(
     inserts: &'a [(u32, ExtrusionPath3D, RegionKey)],
 ) -> Vec<&'a (u32, ExtrusionPath3D, RegionKey)> {
     inserts
         .iter()
-        .filter(|(_, path, _)| path.points.windows(2).any(|w| w[1].flow_factor > 0.0))
+        .filter(|(_, path, _)| {
+            path.points.len() == 2 && path.points.windows(2).any(|w| w[1].flow_factor > 0.0)
+        })
         .collect()
+}
+
+/// Hand-derived volume of the packet-03 ramming zigzag over the leading
+/// `y_step = (prime_tower_infill_gap / 100) * line_width` band: two full
+/// `tower_width` passes plus the `y_step` turnaround segment at
+/// `width * layer_height * flow_factor`.
+fn ramming_zigzag_volume(tower_width: f32, line_width: f32, layer_height: f32) -> f32 {
+    let y_step = 1.5 * line_width;
+    (2.0 * tower_width + y_step) * line_width * layer_height
 }
 
 /// AC-1: one tool change emits one zero-flow travel pair plus exactly 15
@@ -465,9 +478,43 @@ fn purge_depth_is_canonical_row_count_times_row_pitch() {
         );
     }
 
-    // No positive-flow segment outside those rows — catches the pre-fix prime
-    // segment at y = tower_y and any row-pitch drift.
+    // The only other positive-flow entity is the packet-03 ramming zigzag: one
+    // four-point path spanning the leading 0.6 mm `y_step` band.
+    let mut non_row_positive: Vec<&ExtrusionPath3D> = inserts
+        .iter()
+        .filter(|(_, path, _)| path.points.windows(2).any(|w| w[1].flow_factor > 0.0))
+        .map(|(_, path, _)| path)
+        .filter(|path| path.points.len() != 2)
+        .collect();
+    assert_eq!(
+        non_row_positive.len(),
+        1,
+        "AC-1: expected only the four-point ramming zigzag outside the 15 scan rows"
+    );
+    let ramp = non_row_positive.pop().expect("one non-row positive path");
+    assert_eq!(ramp.points.len(), 4, "ramming zigzag is a four-point path");
+    for point in &ramp.points {
+        assert_eq!(point.flow_factor, 1.0, "ramming zigzag flow_factor is 1.0");
+    }
+    let ramp_min_y = ramp
+        .points
+        .iter()
+        .map(|p| p.y)
+        .fold(f32::INFINITY, f32::min);
+    let ramp_max_y = ramp
+        .points
+        .iter()
+        .map(|p| p.y)
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!((ramp_min_y - 10.0).abs() < 1e-3);
+    assert!((ramp_max_y - ramp_min_y - row_pitch).abs() < 1e-3);
+
+    // No positive-flow segment outside those rows (or the ramming zigzag) —
+    // catches the pre-fix prime segment at y = tower_y and any row-pitch drift.
     for (_, path, _) in &inserts {
+        if path.points.len() == 4 {
+            continue;
+        }
         for pair in path.points.windows(2) {
             if pair[1].flow_factor <= 0.0 {
                 continue;
@@ -510,28 +557,40 @@ fn emitted_purge_volume_matches_effective_purge_volume() {
     let inserts = wipe_tower_inserts_for_layer(&output, 0);
     let layer_height = 0.2f32; // DEFAULT_LAYER_HEIGHT for a single-layer fixture
     let emitted = purge_volume_mm3(&inserts, layer_height);
-
-    // 15 rows × (60 mm × 0.4 mm × 0.2 mm) = 72.0 mm³, f32 rounding within 1e-3.
+    // Scan-row contribution only: 15 rows × (60 mm × 0.4 mm × 0.2 mm) = 72.0
+    // mm³, f32 rounding within 1e-3. The canonical-default-on ramming zigzag
+    // (packet 03) adds (2*60 + 0.6) * 0.4 * 0.2 = 9.648 mm³.
+    let scan_rows: Vec<(u32, ExtrusionPath3D, RegionKey)> = positive_flow_inserts(&inserts)
+        .into_iter()
+        .cloned()
+        .collect();
+    let scan_volume = purge_volume_mm3(&scan_rows, layer_height);
     assert!(
-        (emitted - 72.0f32).abs() <= 1e-3,
-        "AC-2: emitted purge volume must be 72.0 mm³ within 1e-3 (15 rows × 4.8), got {emitted}"
+        (scan_volume - 72.0f32).abs() <= 1e-3,
+        "AC-2: scan-row purge volume must be 72.0 mm³ within 1e-3 (15 rows × 4.8), got {scan_volume}"
     );
+    let expected_total = 72.0 + ramming_zigzag_volume(60.0, 0.4, 0.2);
     let effective = wt.effective_purge_volume(0, 1, 0.0);
     assert_eq!(
         effective, 70.0,
         "AC-2 fixture: effective_purge_volume(0, 1, 0.0) must be the 70.0 prime_volume"
     );
     assert!(
-        emitted >= effective,
-        "AC-2: emitted {emitted} mm³ must be at or above the effective purge volume {effective}"
+        scan_volume >= effective,
+        "AC-2: scan-row volume {scan_volume} mm³ must be at or above the effective purge volume {effective}"
     );
     // One row's cross-section: line_width * layer_height * tower_width.
     let row_volume = 0.4f32 * 0.2f32 * 60.0f32;
     assert!(
-        emitted < effective + row_volume,
-        "AC-2: emitted {emitted} mm³ must be strictly below effective + one row ({}); \
+        scan_volume < effective + row_volume,
+        "AC-2: scan-row volume {scan_volume} mm³ must be strictly below effective + one row ({}); \
          that bound is itself below 2 * 70.0",
         effective + row_volume
+    );
+    assert!(
+        (emitted - expected_total).abs() <= 1e-3,
+        "AC-2: total emitted volume {emitted} mm³ must equal scan rows 72.0 + ramming {:.3}",
+        expected_total - 72.0
     );
 }
 
@@ -692,18 +751,30 @@ fn flush_into_objects_floor_survives_the_row_count_fix() {
 
     let inserts = wipe_tower_inserts_for_layer(&output, 0);
     let layer_height = 0.2f32; // DEFAULT_LAYER_HEIGHT for a single-layer fixture
-    let emitted = purge_volume_mm3(&inserts, layer_height);
+    let scan_rows: Vec<(u32, ExtrusionPath3D, RegionKey)> = positive_flow_inserts(&inserts)
+        .into_iter()
+        .cloned()
+        .collect();
+    let emitted = purge_volume_mm3(&scan_rows, layer_height);
 
-    // The floor (DEFAULT_MINIMAL_PURGE = 15.0) governs; one row is
-    // line_width * layer_height * tower_width = 0.4 * 0.2 * 60 = 4.8 mm³.
+    // The floor (DEFAULT_MINIMAL_PURGE = 15.0) governs the scan-row volume;
+    // one row is line_width * layer_height * tower_width = 0.4 * 0.2 * 60 =
+    // 4.8 mm³. (The packet-03 ramming zigzag is a separate non-row entity.)
     let row_volume = 0.4f32 * 0.2f32 * 60.0f32;
     assert!(
         emitted >= 15.0,
-        "AC-N3: emitted {emitted} mm³ must be at or above the 15.0 minimal-purge floor"
+        "AC-N3: scan-row volume {emitted} mm³ must be at or above the 15.0 minimal-purge floor"
     );
     assert!(
         emitted < 15.0 + row_volume,
-        "AC-N3: emitted {emitted} mm³ must be strictly below floor + one row ({})",
+        "AC-N3: scan-row volume {emitted} mm³ must be strictly below floor + one row ({})",
         15.0 + row_volume
+    );
+    let total = purge_volume_mm3(&inserts, layer_height);
+    let expected_total = emitted + ramming_zigzag_volume(60.0, 0.4, 0.2);
+    assert!(
+        (total - expected_total).abs() <= 1e-3,
+        "AC-N3: total {total} mm³ must equal scan rows {emitted} + ramming {:.3}",
+        expected_total - emitted
     );
 }

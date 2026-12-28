@@ -427,6 +427,121 @@ fn machine_gcode_emit_declares_and_reconciles_prime_tower_keys() {
     }
 }
 
+/// Packet 03 AC-1: the seven prime-tower interface / ramming / ironing keys
+/// carry canonical types, defaults, bounds, vector scopes, and denied scopes.
+#[test]
+fn wipe_tower_declares_interface_ramming_and_ironing_keys() {
+    let m = manifest("wipe-tower.toml");
+    assert_bool_key(
+        &m,
+        "enable_tower_interface_features",
+        false,
+        "none",
+        WHOLE_PRINT_ONLY,
+    );
+    assert_bool_key(
+        &m,
+        "enable_filament_ramming",
+        true,
+        "none",
+        WHOLE_PRINT_ONLY,
+    );
+    assert_bool_key(
+        &m,
+        "prime_tower_flat_ironing",
+        false,
+        "none",
+        WHOLE_PRINT_ONLY,
+    );
+    assert_float_key(
+        &m,
+        "filament_tower_interface_pre_extrusion_dist",
+        Some(10.0),
+        Some(0.0),
+        "tool",
+        TOOL_CAPABLE,
+    );
+    assert_float_key(
+        &m,
+        "filament_tower_interface_pre_extrusion_length",
+        Some(0.0),
+        Some(0.0),
+        "tool",
+        TOOL_CAPABLE,
+    );
+    assert_float_key(
+        &m,
+        "filament_tower_interface_purge_volume",
+        Some(20.0),
+        Some(0.0),
+        "tool",
+        TOOL_CAPABLE,
+    );
+    assert_float_key(
+        &m,
+        "filament_tower_ironing_area",
+        Some(4.0),
+        Some(0.0),
+        "tool",
+        TOOL_CAPABLE,
+    );
+}
+
+/// Packet 03 AC-2 manifest half: `machine-gcode-emit.toml` declares the three
+/// temperature/cooling keys and co-declares `enable_tower_interface_features`
+/// identically to `wipe-tower.toml`.
+#[test]
+fn machine_gcode_emit_declares_interface_tower_keys_and_shared_gate() {
+    let wipe = manifest("wipe-tower.toml");
+    let emit = manifest("../machine-gcode-emit/machine-gcode-emit.toml");
+
+    assert_int_key(
+        &emit,
+        "filament_tower_interface_print_temp",
+        -1,
+        Some(-1),
+        "tool",
+        TOOL_CAPABLE,
+    );
+    assert_bool_key(
+        &emit,
+        "enable_tower_interface_cooldown_during_tower",
+        false,
+        "none",
+        WHOLE_PRINT_ONLY,
+    );
+    assert_float_key(
+        &emit,
+        "filament_cooling_before_tower",
+        Some(10.0),
+        None,
+        "tool",
+        TOOL_CAPABLE,
+    );
+    assert_bool_key(
+        &emit,
+        "enable_tower_interface_features",
+        false,
+        "none",
+        WHOLE_PRINT_ONLY,
+    );
+
+    let wipe_entry = schema_entry(&wipe, "enable_tower_interface_features");
+    let emit_entry = schema_entry(&emit, "enable_tower_interface_features");
+    for field in ["type", "default", "values", "vector_scope"] {
+        assert_eq!(
+            wipe_entry.get(field),
+            emit_entry.get(field),
+            "enable_tower_interface_features: co-declared {field} must match"
+        );
+    }
+    assert_eq!(
+        deny_sets(wipe_entry),
+        deny_sets(emit_entry),
+        "enable_tower_interface_features: co-declared denied scopes must match"
+    );
+}
+
 fn deny_sets(entry: &Value) -> Vec<String> {
     let mut scopes: Vec<String> = entry
         .get("denied_scopes")

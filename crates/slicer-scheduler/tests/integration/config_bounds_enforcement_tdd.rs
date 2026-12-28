@@ -1033,6 +1033,102 @@ fn p20_prime_tower_body_bounds_and_scopes() {
     .expect("tool_config:1:filament_prime_volume = 60.0 must be accepted");
 }
 
+/// Packet 03 AC-11: the prime-tower interface / ramming / cooling keys enforce
+/// their manifest bounds and denied scopes, while the canonical `-1` interface
+/// temperature sentinel and a per-tool interface purge volume are accepted.
+#[test]
+fn p03_prime_tower_interface_bounds_and_scopes() {
+    let wipe_manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/core-modules/wipe-tower/wipe-tower.toml");
+    let wipe = load_module_from_paths(&wipe_manifest, &wipe_manifest.with_extension("wasm"))
+        .expect("real wipe-tower manifest must load");
+    let emit_manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/core-modules/machine-gcode-emit/machine-gcode-emit.toml");
+    let emit = load_module_from_paths(&emit_manifest, &emit_manifest.with_extension("wasm"))
+        .expect("real machine-gcode-emit manifest must load");
+    let bounds = ConfigBoundsIndex::try_from_modules([&wipe, &emit])
+        .expect("wipe-tower and machine-gcode-emit schemas reconcile");
+
+    let rejected = [
+        (
+            "filament_tower_interface_purge_volume",
+            ConfigValue::Float(-1.0),
+        ),
+        ("filament_tower_ironing_area", ConfigValue::Float(-1.0)),
+        (
+            "filament_tower_interface_pre_extrusion_dist",
+            ConfigValue::Float(-1.0),
+        ),
+        ("filament_tower_interface_print_temp", ConfigValue::Int(-2)),
+    ];
+    for (key, value) in rejected {
+        let source = HashMap::from([(key.to_string(), value)]);
+        let error = resolve_global_config(&source, &bounds)
+            .expect_err("out-of-range prime-tower interface value must reject");
+        match error {
+            ConfigResolutionError::OutOfRange {
+                key: ref rejected_key,
+                ..
+            } => assert_eq!(
+                rejected_key, key,
+                "rejection must name the offending key {key}"
+            ),
+            other => panic!("expected OutOfRange naming {key}, got {other:?}"),
+        }
+    }
+
+    resolve_global_config(
+        &HashMap::from([(
+            "filament_tower_interface_print_temp".to_string(),
+            ConfigValue::Int(-1),
+        )]),
+        &bounds,
+    )
+    .expect("filament_tower_interface_print_temp = -1 must be accepted");
+
+    let tool_scope = HashMap::from([(
+        "tool_config:0:enable_filament_ramming".to_string(),
+        ConfigValue::Bool(false),
+    )]);
+    let error = resolve_config(
+        &tool_scope,
+        &bounds,
+        &ResolutionTarget {
+            tool_index: Some(0),
+            ..ResolutionTarget::default()
+        },
+        &ExpansionContext {
+            nozzle_diameter_mm: 0.4,
+            ..ExpansionContext::default()
+        },
+    )
+    .expect_err("enable_filament_ramming at tool scope must be denied");
+    assert_eq!(
+        error,
+        ResolutionError::ScopeDenied {
+            key: "enable_filament_ramming".to_owned(),
+            scope: slicer_config::ConfigScope::Tool(0),
+        }
+    );
+
+    resolve_config(
+        &HashMap::from([(
+            "tool_config:1:filament_tower_interface_purge_volume".to_string(),
+            ConfigValue::Float(35.0),
+        )]),
+        &bounds,
+        &ResolutionTarget {
+            tool_index: Some(1),
+            ..ResolutionTarget::default()
+        },
+        &ExpansionContext {
+            nozzle_diameter_mm: 0.4,
+            ..ExpansionContext::default()
+        },
+    )
+    .expect("tool_config:1:filament_tower_interface_purge_volume = 35.0 must be accepted");
+}
+
 /// AC-4 (packet 09 steps 4-5): a module-schema disagreement must become a typed
 /// `Err` instead of a panic. The step-4 failing-first RED drove the old
 /// panicking constructor (since deleted) and panicked inside

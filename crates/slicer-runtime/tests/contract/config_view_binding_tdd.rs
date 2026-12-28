@@ -592,3 +592,84 @@ fn prime_tower_body_keys_do_not_leak_to_undeclaring_modules() {
     let declared_view = bind_module_config_view(&declaring, &resolved);
     assert_eq!(declared_view.get_float("wipe_tower_bridging"), Some(12.5));
 }
+
+/// Packet 03 AC-N1: a module declaring none of the prime-tower interface /
+/// ramming / cooling keys sees `None` for all ten through
+/// `bind_module_config_view`, while a declaring module sees its values.
+#[test]
+fn prime_tower_interface_keys_do_not_leak_to_undeclaring_modules() {
+    let interface_keys: [(&str, ConfigValue); 10] = [
+        ("enable_tower_interface_features", ConfigValue::Bool(true)),
+        ("enable_filament_ramming", ConfigValue::Bool(false)),
+        ("prime_tower_flat_ironing", ConfigValue::Bool(true)),
+        (
+            "filament_tower_interface_pre_extrusion_dist",
+            ConfigValue::List(vec![ConfigValue::Float(25.0), ConfigValue::Float(12.0)]),
+        ),
+        (
+            "filament_tower_interface_pre_extrusion_length",
+            ConfigValue::List(vec![ConfigValue::Float(5.0), ConfigValue::Float(0.0)]),
+        ),
+        (
+            "filament_tower_interface_purge_volume",
+            ConfigValue::List(vec![ConfigValue::Float(40.0), ConfigValue::Float(60.0)]),
+        ),
+        (
+            "filament_tower_ironing_area",
+            ConfigValue::List(vec![ConfigValue::Float(9.0), ConfigValue::Float(4.0)]),
+        ),
+        (
+            "filament_tower_interface_print_temp",
+            ConfigValue::List(vec![ConfigValue::Int(250), ConfigValue::Int(-1)]),
+        ),
+        (
+            "enable_tower_interface_cooldown_during_tower",
+            ConfigValue::Bool(true),
+        ),
+        (
+            "filament_cooling_before_tower",
+            ConfigValue::List(vec![ConfigValue::Float(12.0), ConfigValue::Float(0.0)]),
+        ),
+    ];
+    let mut source = HashMap::new();
+    for (key, value) in &interface_keys {
+        source.insert((*key).to_string(), value.clone());
+    }
+    let resolved = resolved_from(source);
+
+    let undeclaring = module_with_config_keys("com.example.unrelated", &["density"]);
+    let view = bind_module_config_view(&undeclaring, &resolved);
+    for (key, _) in &interface_keys {
+        assert!(
+            !view.contains_key(key),
+            "undeclaring module must not receive prime-tower interface key {key}"
+        );
+        assert!(
+            view.get(key).is_none()
+                && view.get_float(key).is_none()
+                && view.get_bool(key).is_none(),
+            "typed reads for {key} must be None on an undeclaring module"
+        );
+    }
+
+    // Positive control: a module declaring two of the keys sees their values.
+    let declaring = module_with_config_keys(
+        "com.example.wipe-interface",
+        &[
+            "enable_tower_interface_features",
+            "filament_cooling_before_tower",
+        ],
+    );
+    let declared_view = bind_module_config_view(&declaring, &resolved);
+    assert_eq!(
+        declared_view.get_bool("enable_tower_interface_features"),
+        Some(true)
+    );
+    assert_eq!(
+        declared_view.get("filament_cooling_before_tower"),
+        Some(&ConfigValue::List(vec![
+            ConfigValue::Float(12.0),
+            ConfigValue::Float(0.0)
+        ]))
+    );
+}
