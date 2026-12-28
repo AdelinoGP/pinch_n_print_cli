@@ -392,6 +392,12 @@ pub struct Segment {
     /// question can only be answered per segment, so each one carries its
     /// own line.
     pub source_line: usize,
+    /// The active modal feedrate (`F` in mm/min) after this move's own line
+    /// was parsed, or `None` until the file states an `F` token. Kept in
+    /// mm/min exactly as written; renderers that want mm/s divide by 60.
+    ///
+    /// Additive (visual-debugger v2): existing renderers ignore it.
+    pub feedrate_mm_min: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -543,6 +549,8 @@ pub fn parse_gcode(text: &str) -> ParsedGcode {
     // is classified as a z-hop.
     let mut current_tool: u32 = 0;
     let mut layer_base_z: Option<f64> = None;
+    // Modal feedrate (mm/min), `None` until the file states an `F` token.
+    let mut current_feedrate_mm_min: Option<f64> = None;
 
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
@@ -685,7 +693,14 @@ pub fn parse_gcode(text: &str) -> ParsedGcode {
                         // A Z value doesn't affect XY segments/viewport, but
                         // is tracked to classify Z-only lifts as z-hops.
                         "Z" => new_z = Some(value),
-                        "F" => {} // feed rate; irrelevant to geometry.
+                        "F" => {
+                            // Feed rate: geometric renderers ignore it, but
+                            // visual-debugger v2's speed heatmap reads the
+                            // modal value captured on each segment.
+                            if value.is_finite() && value > 0.0 {
+                                current_feedrate_mm_min = Some(value);
+                            }
+                        }
                         "E" => {
                             has_e = true;
                             e_delta = match mode {
@@ -830,6 +845,7 @@ pub fn parse_gcode(text: &str) -> ParsedGcode {
                         tool: current_tool,
                         e_delta_mm: if has_e { e_delta } else { 0.0 },
                         source_line: line_no,
+                        feedrate_mm_min: current_feedrate_mm_min,
                     });
                 }
             }
@@ -988,8 +1004,12 @@ fn parse_printable_area_comment(rest: &str) -> Option<(f64, f64, f64, f64)> {
 /// diameters in mm, or `None` if this comment isn't `filament_diameter` or
 /// its value isn't a usable list.
 ///
-/// The emitted form is `; filament_diameter = 1.75,1.75` — one positive
-/// finite value per extruder, comma separated.
+/// Both emitted forms are accepted:
+/// - `; filament_diameter = 1.75,1.75` (config block trailer), and
+/// - `; filament_diameter: 1.75` (the compact header block Pinch 'n Print and
+///   OrcaSlicer both write).
+///
+/// One positive finite value per extruder, comma separated.
 ///
 /// `rest` is the comment body with its leading `;` already stripped. As with
 /// [`parse_printable_area_comment`], the key is matched EXACTLY: this file
@@ -1001,7 +1021,10 @@ fn parse_printable_area_comment(rest: &str) -> Option<(f64, f64, f64, f64)> {
 /// partial list: an extruder-indexed list with a hole would silently
 /// misattribute diameters to the wrong extruder.
 fn parse_filament_diameter_comment(rest: &str) -> Option<Vec<f64>> {
-    let (key, value) = rest.split_once('=')?;
+    let (key, value) = match rest.split_once('=') {
+        Some(pair) => pair,
+        None => rest.split_once(':')?,
+    };
     if key.trim() != "filament_diameter" {
         return None;
     }

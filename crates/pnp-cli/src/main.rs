@@ -27,7 +27,6 @@ static ALLOC: slicer_runtime::report::AccountingAllocator<mimalloc::MiMalloc> =
 
 mod helpers_cmd;
 mod scad_cmd;
-mod visual_debug;
 
 use std::path::PathBuf;
 
@@ -167,14 +166,19 @@ enum Cmd {
         #[arg(long = "no-default-module-paths")]
         no_default_module_paths: bool,
     },
-    /// Generate a versioned visual-debug bundle.
+    /// Generate a versioned visual-debug bundle, or render/compare G-code
+    /// with the v2 shaded renderers (`render`, `compare`).
     VisualDebug {
+        /// Legacy bundle request JSON (omit when using a subcommand).
         #[arg(long)]
-        request: PathBuf,
+        request: Option<PathBuf>,
+        /// Legacy bundle output directory (omit when using a subcommand).
         #[arg(long)]
-        output: PathBuf,
+        output: Option<PathBuf>,
         #[arg(long, default_value_t = false)]
         overwrite: bool,
+        #[command(subcommand)]
+        action: Option<pnp_cli::visual_debug_v2::VisualDebugAction>,
     },
     /// Module-author commands
     Module {
@@ -966,13 +970,33 @@ fn main() {
             request,
             output,
             overwrite,
-        } => match visual_debug::run_cli(&request, &output, overwrite) {
-            Ok(manifest_path) => println!("{}", manifest_path.display()),
-            Err(e) => {
-                eprintln!("error: {e}");
-                std::process::exit(1);
+            action,
+        } => {
+            if let Some(action) = action {
+                match pnp_cli::visual_debug_v2::run_cli(action) {
+                    Ok(summary_path) => println!("{}", summary_path.display()),
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            } else {
+                let (Some(request), Some(output)) = (request, output) else {
+                    eprintln!(
+                        "error: visual-debug requires --request and --output (legacy bundle mode), \
+                         or a subcommand: render, compare"
+                    );
+                    std::process::exit(1);
+                };
+                match pnp_cli::visual_debug::run_cli(&request, &output, overwrite) {
+                    Ok(manifest_path) => println!("{}", manifest_path.display()),
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        std::process::exit(1);
+                    }
+                }
             }
-        },
+        }
 
         // ── module ─────────────────────────────────────────────────────────
         Cmd::Module { action } => match action {
