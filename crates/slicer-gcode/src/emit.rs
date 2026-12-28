@@ -567,6 +567,55 @@ impl DefaultGCodeEmitter {
             |tool| self.tool_extension_i64(tool, key),
         )
     }
+
+    /// Read a boolean key from `resolved_config.extensions` (module-owned
+    /// carrier), accepting canonical CLI spellings.
+    fn extension_bool(&self, key: &str, default: bool) -> bool {
+        match self.resolved_config.extensions.get(key) {
+            Some(ConfigValue::Bool(value)) => *value,
+            Some(ConfigValue::Int(value)) => *value != 0,
+            Some(ConfigValue::String(text)) => match text.trim() {
+                "true" | "1" | "yes" => true,
+                "false" | "0" | "no" => false,
+                _ => default,
+            },
+            _ => default,
+        }
+    }
+
+    /// Read a float key from `resolved_config.extensions`.
+    fn extension_f32(&self, key: &str, default: f32) -> f32 {
+        match self.resolved_config.extensions.get(key) {
+            Some(ConfigValue::Float(value)) => *value as f32,
+            Some(ConfigValue::Int(value)) => *value as f32,
+            Some(ConfigValue::String(text)) => text.trim().parse::<f32>().unwrap_or(default),
+            _ => default,
+        }
+    }
+
+    /// `tool_change_on_wipe_tower`: push a zero-E travel move to the tower
+    /// coordinates immediately before a tool change (`GCode.cpp`
+    /// `WipeTowerIntegration::append_tcr2`). Gated on the prime tower being
+    /// enabled and no belt purge tower taking over.
+    fn push_pre_toolchange_tower_travel(&self, commands: &mut Vec<GCodeCommand>) {
+        if !self.resolved_config.enable_prime_tower
+            || !self.extension_bool("tool_change_on_wipe_tower", false)
+            || self.extension_bool("belt_purge_tower_enabled", false)
+        {
+            return;
+        }
+        let x = self.extension_f32("wipe_tower_x", 10.0);
+        let y = self.extension_f32("wipe_tower_y", 10.0);
+        commands.push(GCodeCommand::Move {
+            x: Some(x),
+            y: Some(y),
+            z: None,
+            e: None,
+            f: self.travel_feedrate_mm_per_min(),
+            role: ExtrusionRole::Custom("Travel".to_string()),
+        });
+    }
+
     /// `z_hop` for `tool`, in mm: the per-tool value, else the global value,
     /// else canonical's 0.4 mm default.
     ///
@@ -1815,6 +1864,7 @@ impl DefaultGCodeEmitter {
                             mode: slicer_ir::RetractMode::Gcode,
                         });
                     }
+                    self.push_pre_toolchange_tower_travel(commands);
                     commands.push(GCodeCommand::ToolChange {
                         after_entity_index: u32::MAX,
                         from: state.current_tool,
@@ -2222,6 +2272,7 @@ impl DefaultGCodeEmitter {
                         });
                     }
 
+                    self.push_pre_toolchange_tower_travel(commands);
                     commands.push(GCodeCommand::ToolChange {
                         after_entity_index: tc.after_entity_index,
                         from: tc.from_tool,

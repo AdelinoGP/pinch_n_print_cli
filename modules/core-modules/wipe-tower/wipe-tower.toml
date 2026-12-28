@@ -26,10 +26,13 @@ max-ir-schema     = "5.0.0"
 
 [config.schema]
 [config.schema.enable_prime_tower]
-type    = "bool"
-default = false
-display = "Wipe Tower Enabled"
-group   = "Wipe Tower"
+type          = "bool"
+default       = false
+vector_scope  = "none"
+display       = "Wipe Tower Enabled"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coBool key enable_prime_tower (default false); master enable for the prime/wipe tower."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.wipe_tower_x]
 type    = "float"
@@ -176,6 +179,132 @@ denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extrude
 type          = "bool"
 display       = "Belt Purge Tower Enabled"
 group         = "Printer"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+# ── Prime-tower body parity (packet 20) ────────────────────────────────
+# Core `_20` keys.
+
+[config.schema.wipe_tower_bridging]
+type          = "float"
+default       = 10.0
+vector_scope  = "none"
+display       = "Maximal bridging distance"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coFloat key wipe_tower_bridging (default 10.0 mm); maximal spacing between sparse tower grid lines."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.wipe_tower_no_sparse_layers]
+type          = "bool"
+default       = false
+vector_scope  = "none"
+display       = "No sparse layers"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coBool key wipe_tower_no_sparse_layers (default false); when true the tower body is emitted only on layers carrying a tool change."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.prime_tower_skip_points]
+type          = "bool"
+default       = true
+vector_scope  = "none"
+display       = "Skip points"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coBool key prime_tower_skip_points (default true); leaves a gap corridor in the tower outer wall."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.wipe_tower_filament]
+type          = "int"
+default       = 0
+min           = 0
+vector_scope  = "none"
+display       = "Wipe tower filament"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coInt key wipe_tower_filament (default 0, 1-based when set); forces the filament printing the tower body."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.timelapse_type]
+type          = "enum"
+values        = ["traditional", "smooth"]
+default       = "traditional"
+vector_scope  = "none"
+display       = "Timelapse"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coEnum key timelapse_type (canonical spellings 0=traditional, 1=smooth); smooth mode keeps a wall-only tower on every layer and suppresses traditional snapshots."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+# Folded `_02` keys.
+
+[config.schema.prime_tower_infill_gap]
+type          = "percent"
+default       = "150%"
+min           = 100
+unit          = "%"
+vector_scope  = "none"
+display       = "Infill gap"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coPercent key prime_tower_infill_gap (default 150%, min 100%); scan-line pitch multiplier for tower purge blocks and solid infill."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.prime_tower_brim_width]
+type          = "float"
+default       = 3.0
+min           = -1.0
+vector_scope  = "none"
+display       = "Brim width"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coFloat key prime_tower_brim_width (default 3.0 mm, min -1.0 where -1 selects the auto height formula); first-layer tower brim width."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.prime_tower_enable_framework]
+type          = "bool"
+default       = false
+vector_scope  = "none"
+display       = "Prime tower framework"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coBool key prime_tower_enable_framework (default false); forces every tower layer to the first tower layer's depth."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+# Host-owned `layer_height` co-declaration: deliberately no `default` so
+# `assemble_registry` never emits `RegistryWarning::ModuleDefaultForHostKey`.
+# No `denied_scopes` here either — other core modules and per-layer config
+# ranges author `layer_height`, and the registry unions denials across
+# declarers (adding WHOLE_PRINT_ONLY would deny those scopes globally).
+[config.schema.layer_height]
+type         = "float"
+min          = 0.01
+unit         = "mm"
+vector_scope = "none"
+display      = "Layer height"
+group        = "Wipe Tower"
+description  = "Host-owned layer height (mm) used by tower depth and brim spacing; the module falls back to the layer Z delta when absent."
+
+# Folded `05(b)` key.
+
+[config.schema.bed_exclude_area]
+type          = "float-list"
+vector_scope  = "none"
+display       = "Bed exclude area"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coPoints key bed_exclude_area; unprintable bed polygon the tower footprint (including brim) must stay outside of. Accepts interleaved floats or Orca point strings."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+# Folded `166` keys.
+
+[config.schema.filament_prime_volume]
+type          = "float"
+min           = 1.0
+vector_scope  = "tool"
+display       = "Filament prime volume"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coFloats key filament_prime_volume (per-filament, min 1.0 mm^3); overrides prime_volume for the incoming tool when set. No default: falls back to prime_volume."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.tool_change_on_wipe_tower]
+type          = "bool"
+default       = false
+vector_scope  = "none"
+display       = "Tool change on wipe tower"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coBool key tool_change_on_wipe_tower (default false); travels to the tower coordinates before issuing the tool change command."
 denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [hints]

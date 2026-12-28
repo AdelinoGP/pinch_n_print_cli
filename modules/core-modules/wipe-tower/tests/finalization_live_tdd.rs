@@ -379,9 +379,9 @@ fn positive_flow_inserts<'a>(
 }
 
 /// AC-1: one tool change emits one zero-flow travel pair plus exactly 15
-/// `ExtrusionRole::WipeTower` scan rows at `y = 10.2 + k * 0.4` for
-/// `k = 0..=14`, each spanning `x` from 10.0 to 70.0, with no positive-flow
-/// segment outside those rows.
+/// `ExtrusionRole::WipeTower` scan rows at `y = 10.2 + k * 0.6` for
+/// `k = 0..=14` (`pitch = 150% * 0.4 = 0.6`), each spanning `x` from 10.0 to
+/// 70.0, with no positive-flow segment outside those rows.
 ///
 /// Fixture: `prime_volume = 70.0`, `prime_tower_width = 60.0`,
 /// `line_width = 0.4`, tower at `(10, 10)`, one layer at `z = 0.2` (the
@@ -437,10 +437,11 @@ fn purge_depth_is_canonical_row_count_times_row_pitch() {
         rows.len()
     );
 
-    // Row k sits at y = 10.2 + k * 0.4 and spans the full tower width
+    // Row k sits at y = 10.2 + k * 0.6 and spans the full tower width
     // (direction alternates, so compare the x extent, not the endpoints).
+    let row_pitch = 0.6f32; // (150 / 100) * line_width
     for (k, (_, path, _)) in rows.iter().enumerate() {
-        let expected_y = 10.2f32 + k as f32 * 0.4f32;
+        let expected_y = 10.2f32 + k as f32 * row_pitch;
         for p in &path.points {
             assert!(
                 (p.y - expected_y).abs() < 1e-3,
@@ -473,7 +474,7 @@ fn purge_depth_is_canonical_row_count_times_row_pitch() {
             }
             let y = pair[1].y;
             let on_a_row =
-                (0..expected_rows).any(|k| (y - (10.2f32 + k as f32 * 0.4f32)).abs() < 1e-3);
+                (0..expected_rows).any(|k| (y - (10.2f32 + k as f32 * row_pitch)).abs() < 1e-3);
             assert!(
                 on_a_row,
                 "AC-1: positive-flow segment at y = {y} lies outside the 15 canonical rows"

@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_20_prime-tower-body-parity
-status: draft
+status: implemented
 legacy_id: 307-prime-tower-body-parity (P22+P24) + folded 254a (P02) + 05(b) (P04) + 165/166 folds
 ---
 
@@ -193,3 +193,90 @@ Capture every `cargo test` run with `2>&1 | tee target/test-output.log` and conf
 
 - `docs/15_config_keys_reference.md`: regenerate via `cargo xtask gen-config-docs` (adds all new `wipe-tower` and `machine-gcode-emit` keys). Verify: `cargo xtask gen-config-docs --check`.
 - `docs/DEVIATION_LOG.md`: append rows for the recorded divergences above (re-derive next free `DEV-###` IDs via `rg -o '^\| DEV-[0-9]{3}' docs/DEVIATION_LOG.md | sort -u | tail -1`).
+
+## Implementation closure record (2026-12-28)
+
+Implemented on branch `pkt/20-prime-tower-body-parity`.
+
+### Files changed
+
+- `modules/core-modules/wipe-tower/wipe-tower.toml`: declared the 12 `wipe-tower` schema keys (including host-owned `layer_height` co-declaration without default and `bed_exclude_area` with no default, plus per-tool `filament_prime_volume`).
+- `modules/core-modules/wipe-tower/src/lib.rs`: per-layer/global depth planning (`plan_tower_depths`, cumulative-Y block tiling, framework uniformity, canonical `WipeTower2::plan_tower` backward max-propagation, idle-layer gating, smooth equalisation), `scan_pitch`, `auto_brim_width` / `brim_loops`, `emit_finish_layer` (inner perimeter → grid infill → open/closed outer wall → first-layer brim via anchor-free `push_entity_with_priority`), forced `wipe_tower_filament` + fatal range check, widened bed-bounds and `bed_exclude_area` corner checks, `belt_floor` guard/clipping, and per-tool `filament_prime_volume` override.
+- `modules/core-modules/wipe-tower/Cargo.toml`: added `toml = "0.8"` dev-dependency for the schema guard.
+- `modules/core-modules/machine-gcode-emit/machine-gcode-emit.toml`, `src/lib.rs`: declared `timelapse_type`, `enable_prime_tower`, `wait_for_temp_on_wipe_tower`; added smooth-timelapse `InjectionSite::TimeLapse` suppression; added pre-`Tx` non-blocking `M104` and tower-entry blocking `M109` via the packet 66 per-tool thermal seam; indexed root `ConfigValue::List` by tool for direct `ConfigView` fixtures.
+- `crates/slicer-gcode/src/compat/orca.rs`: removed the `prime_tower_brim_width` and `wipe_tower_no_sparse_layers` `ORCA_CONFIG_PADDING` twins.
+- `crates/slicer-gcode/src/emit.rs`: emitted the `tool_change_on_wipe_tower` zero-E travel move to `(wipe_tower_x, wipe_tower_y)` immediately before `GCodeCommand::ToolChange` when tower is enabled and not belt-purge-clipped.
+- Tests: new `modules/core-modules/wipe-tower/tests/wipe_tower_config_schema_tdd.rs` and `wipe_tower_body_tdd.rs`; extended `wipe-tower/tests/{wipe_tower_tdd.rs, bed_bounds_tdd.rs, finalization_live_tdd.rs}`, `machine-gcode-emit/tests/machine_gcode_emit_tdd.rs`, `slicer-gcode/tests/gcode_emit_tdd.rs`, `slicer-scheduler/tests/integration/config_bounds_enforcement_tdd.rs`, `slicer-runtime/tests/contract/config_view_binding_tdd.rs`, `slicer-runtime/tests/e2e/by_object_emission_e2e_tdd.rs`.
+- `docs/15_config_keys_reference.md`: regenerated (495 module keys, 82 host keys, 33 Orca deviations).
+- `docs/DEVIATION_LOG.md`: appended `DEV-215`..`DEV-221` for the seven recorded divergences above.
+- `Cargo.lock` plus 48 guest `Cargo.lock` files updated by `cargo xtask build-guests --sync-locks` (lock convergence; 27 root-workspace members skipped by design).
+
+### Deviations from the authored plan
+
+- **AC-3 prose arithmetic:** canonical `WipeTower2::plan_tower` over raw depths `(6.0, 2.0, 4.0)` with top-down propagation yields planned depths `(6.0, 4.0, 4.0)` and tower max `6.0 + line_width` (`6.4` at `line_width = 0.4`); `WipeTower2::plan_tower`'s `depth[j] - this_layer_depth < 2 * line_width` check leaves layer 0 at `6.0` and raises layer 1 to `4.0` from the top layer, not `(6.0, 6.0, 4.0)` as the AC prose sketched. `wipe_tower_body_tdd.rs` pins the canonical `[6.0, 4.0, 4.0]` and max `6.4`.
+- **AC-2 row-count wording:** `prime_tower_infill_gap` scales scan-line pitch (`150%` → `0.75` mm at `0.5` mm line width; `200%` → `1.0` mm), while fixed purge volume keeps the scan-row count unchanged rather than halving it. Live OrcaSlicer 2.5.1 Type1 D2 showed the same 8 rows at `z=2.0` with spacing `0.75` → `1.00` mm and depth growth (`7.25` → `9.5` mode); port depth grew `6.0` → `8.0` with matching pitch `0.75` → `1.00` mm. Tests pin pitch/density and canonical row invariance.
+- **`layer_height` denied scopes:** the co-declared host key intentionally has no `denied_scopes`; adding `WHOLE_PRINT_ONLY` would make the registry union a new denial onto host key `layer_height` and break existing production `layer_range` height-profile tests. Documented in the schema guard and tests.
+- **`enable_prime_tower` scope split:** `enable_prime_tower` carries `WHOLE_PRINT_ONLY` denied scopes in `machine-gcode-emit`; the existing by-object e2e fixture was updated to author it globally only (no object scope) and include `timelapse_type = "smooth"` for AC-N3 (packet 58's host override still clears it for multi-object by-object prints).
+- **`tool_config_value` list indexing:** `machine-gcode-emit` now indexes root `ConfigValue::List` entries by tool index so AC-18's `nozzle_temperature = [200, 230]` works for direct `ConfigView` fixtures as well as resolved per-tool vectors.
+
+### Verification results (closing tree)
+
+- `cargo xtask build-guests --sync-locks && cargo xtask build-guests && cargo xtask build-guests --check` — all exit 0; final check fresh (0 built; lock sync 48 files).
+- `cargo xtask gen-config-docs` and `--check` — exit 0 (`495 module keys, 82 host keys, 33 Orca deviation(s)`).
+- `cargo build --workspace` — exit 0.
+- `cargo check --workspace --all-targets` — exit 0.
+- `cargo clippy --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo xtask check-literals` — exit 0 (`0 violation(s) in 0 file(s)`).
+- `cargo xtask check-test-quality` — exit 0 (`0 finding(s) in 0 file(s)`).
+- `cargo xtask check-fmt` — exit 0 (`80 package(s) clean`); `cargo fmt -p wipe-tower` applied after the final test addition.
+- `cargo test -p wipe-tower --no-fail-fast` — 73 passed across 7 binaries (14 + 11 + 10 + 1 + 15 + 2 + 20), 0 failed.
+- `cargo test -p machine-gcode-emit --test machine_gcode_emit_tdd --no-fail-fast` — 41 passed, 0 failed.
+- `cargo test -p slicer-gcode --test gcode_emit_tdd --no-fail-fast -- tool_change_on_wipe_tower` — 1 passed (47 filtered), 0 failed.
+- `cargo test -p slicer-scheduler --test scheduler_integration --no-fail-fast -- config_bounds_enforcement_tdd` — 37 passed (71 filtered), 0 failed.
+- `cargo test -p slicer-runtime --test contract --no-fail-fast -- config_view_binding_tdd integrated_parity_wipe_tower_tdd` — 20 passed (302 filtered), 0 failed.
+- `cargo test -p slicer-runtime --test e2e --no-fail-fast -- slice_end_to_end_tdd by_object_emission_e2e_tdd` — 39 passed (165 filtered), 0 failed.
+
+### Rule 8 live differential
+
+- OrcaSlicer: installed `C:\Program Files\OrcaSlicer\orca-slicer.exe`, artifact header `; generated by OrcaSlicer 2.5.1`.
+- Presets: `target/orca-vendor` materialized by `prepare_orca_vendor.ps1` (`Bambu Lab X1 Carbon 0.4 nozzle.json`, `0.20mm Standard @BBL X1C.json`, scratch `P92 Filament A/B/C` derived from the BBL PLA template). BBL-vendor presets force Type1 (`Print::wipe_tower_type` returns Type1 when `is_BBL_printer()`); for Type2-sensitive cases a scratch non-BBL copy (`Custom X1 Carbon 0.4 nozzle.json` + `0.20mm Standard @Custom X1C.json`, registered in the scratch `target/orca-vendor/BBL.json`) selected `wipe_tower_type = type2` with `single_extruder_multi_material = 0` and `layer_change_gcode = G92 E0` (non-BBL Marlin relative-E validation). Both scratch presets live under ignored `target/`.
+- Models (generated by `target/scratch/orca-diff-20/make_models20.py`, synthetic cubes with `Metadata/model_settings.config` extruder sidecars): `two_tool_10.3mf` (two 10 mm cubes, extruders 1/2), `two_tool_50.3mf` / `two_tool_150.3mf` (same at 50/150 mm), `two_tool_short_10.3mf` (tool 0 10 mm, tool 1 4 mm), `three_tool_10.3mf` (tools 0/1 10 mm, tool 2 0.2 mm pad), `cube20.stl` (20×20×10 mm single-tool cube).
+- Driver/evidence: `target/scratch/orca-diff-20/run_diff20_final.py`, `diff20_final.json`, `final_run.log`, per-case `target/scratch/orca-diff-20/out/final_orca_*` and `final_port_*`.
+- Orca command shape: `orca-slicer.exe --slice 0 --load-settings <machine>;<process> --load-filaments <P92 A[;B[;C]]> --arrange=0 --auxiliary-fan=0 --additional-cooling-fan-speed=0 --machine-start-gcode=START --machine-end-gcode=END --change-filament-gcode=CHANGE --enable-prime-tower=1 --wipe-tower-x=30 --wipe-tower-y=50 --prime-tower-width=60 --wipe-tower-wall-type=rectangle [T2: --wipe-tower-type=type2 --layer-change-gcode=G92\ E0 --single-extruder-multi-material=0] [per-case overrides] --outputdir <dir> <model>`.
+- Port command shape: `target/debug/pnp_cli.exe slice --model <model> --module-dir modules/core-modules --no-default-module-paths --config <per-case JSON> --output <out.gcode> --no-progress-events`; port config uses `layer_height=0.2`, `nozzle_diameter=0.4`, `line_width=0.5` (matches Orca's nozzle×1.25 perimeter width), `prime_tower_width=60`, `prime_volume=45`, `retract_length=2`, matching start/end/change macros, two tools at `nozzle_temperature=[200,230]`/`initial=[200,200]`, and matching per-case keys.
+- Measurement scope: tower moves isolated by coordinate region (`15..105 × 30..85` mm), layer Z from `; Z_HEIGHT:` (Type1) / `;Z:` (Type2/port), plus raw `CHANGE`, `M104`/`M109`, and `TIMELAPSE` line counts.
+
+| Case | Mode/model + overrides | OrcaSlicer 2.5.1 measured | Port measured | Verdict |
+|---|---|---|---|---|
+| D1 default | T1 · `two_tool_10.3mf` | 50 tower layers; first outward X `3.2`; `z=2.0` scan pitch `0.75` mm (8 rows of dx=59); non-first depth mode `7.25`; first-layer len `1948.876` | 50 layers; first outward `3.2`; scan pitch `0.75` mm (dx=59 rows); non-first depth mode `6.0`; first-layer len `2173.376` | Match on layers, brim, default pitch; body depth/wall geometry differs (`7.25` vs `6.0`, recorded single-tower union) |
+| D2 `prime_tower_infill_gap=200%` | T1 · `two_tool_10.3mf` | 50 layers; `z=2.0` pitch `1.00` mm (same 8 rows); depth mode `7.25`→`9.5`; first-layer len `2282.376` | 50 layers; `z=2.0` pitch `1.00` mm; depth `6.0`→`8.0`; first-layer len `2207.376` | Match on pitch doubling and row invariance; depth/geometry offset as D1 |
+| D3 auto brim (`-1`) @ 50 / 150 mm | T1 · `two_tool_50.3mf` / `two_tool_150.3mf` | outward X `4.114` / `8.227` mm (250 / 750 layers) | outward X `4.114` / `8.227` mm (250 / 750 layers) | Match on auto-brim width and layer count |
+| D4 `prime_tower_enable_framework=1` | T1 · `three_tool_10.3mf` | 50 layers; non-first depth mode `14.0` (range `14.0..18.57`; baseline D1 `7.25`); first-layer len `2827.376` | 50 layers; non-first depth `12.0` (range `12.0..12.0`; baseline `6.0`); first-layer len `3227.376` | Match on framework expanding/equalising depth; exact span differs (T1 body + ram geometry vs port body) |
+| D5 `wipe_tower_no_sparse_layers=1` | T2 · `two_tool_short_10.3mf` off vs on | off/on both 20 tower layers (`0.2..4.0`, the toolchange span), no geometry delta | off/on both 20 tower layers, no geometry delta | Not observable on this live fixture (spanned tower equals toolchange span; Orca CLI drops floating pads); AC-4 unit test pins the 5-layer idle fixture |
+| D6 `wipe_tower_bridging=4` | T1 · `two_tool_10.3mf`; T2 off/on check | T1 byte-identical to D1 (first-layer len `1948.876`, total `36875.336`); T2 off/on byte-identical apart from config header (first-layer solid grid unchanged; no non-first sparse body in fixture) | port default total extrusion `58376.376` → `41030.376` with `wipe_tower_bridging=4` (sparse spacing `0.75` floor → `4.0` mm, fewer rows) | Live Orca 2.5.1 does not expose the key here (Type1 ctor hardcodes bridging `10.0`); port honors AC-6; Type2 live sparse-grid check deferred |
+| D7 `wipe_tower_filament=2` | T2 · `two_tool_10.3mf` | first-layer len `1539.429`→`1674.429`; non-first depth mode `4.0`→`5.0`; total `27967.851`→`31221.334` | total `58376.376` unchanged from default; only config block changes; unit AC-8 pins body entity `tool_index=1` | Live g-code divergence: port IR tool index verified by AC-8 but extrusion flow/geometry not re-driven by forced finish filament |
+| D8 smooth / traditional | T1 · `cube20.stl`, `timelapse_type=1/0`, `time_lapse_gcode=TIMELAPSE` | smooth: 50 layers, first outward `3.2`, wall-only body with first-layer taper (`10.36`→`5.789` y-span), first-layer len `1282.59`; 50 `TIMELAPSE`; traditional: 0 tower layers, 50 `TIMELAPSE` | smooth: 50 layers, outward `3.2`, wall-only body plus first-layer brim, constant `5.789` span, first-layer len `1149.223`; 0 `TIMELAPSE`; traditional: 0 layers, 50 `TIMELAPSE` | Match wall-only/traditional zero tower and first-layer brim; divergences: non-first-layer taper (recorded DEV-221) and TimeLapse template markers (port suppresses per AC-10; installed 2.5.1 emitted 50) |
+| D9 `prime_tower_skip_points=0` | T1 · `two_tool_10.3mf` | full-height left-wall closed layers `27/49` → `49/49`; 50 layers; first outward `3.2` | `0/49` → `49/49`; 50 layers; first outward `3.2` | Match closure response (closed outer wall loop) |
+| D10 `filament_prime_volume=30,90` | T1 · `two_tool_10.3mf` | depth mode `7.25`→`13.25` (range `5.0..17.82`); first-layer len `1948.876`→`2758.876` | depth `6.0`→`12.0`; first-layer len `2173.376`→`3227.376` | Both honor per-tool purge volumes; depth grows in both (exact geometry differs) |
+| D11 `tool_change_on_wipe_tower=1` | T2 · `two_tool_10.3mf` | toolchange/wipe block changes vs baseline (3,233 unified-diff lines; retract/travel ordering around `CHANGE` shifts; total `27967.851`) | extra zero-E `G0 X30 Y50` immediately before `CHANGE` (two pre-CHANGE tower travels vs one default); AC-17 unit test pins move before `ToolChange` | Both respond to key; port pre-`Tx` travel observed; Orca's surrounding toolchange ordering differs (block reorder) |
+| D12 `wait_for_temp_on_wipe_tower=1` | T2 · `two_tool_10.3mf`, SEMM=0 | 53 `M104` + 50 `M109`; each toolchange emits preheat `M104` and blocking `M109 S200/230 ;_WAIT_FOR_TEMP_ON_WIPE_TOWER` before tower wipe (200 first layer, 230 later) | preheat `M104 T<n> S200/230` ahead of `CHANGE` and blocking `M109 T<n> S200/230` immediately before tower wipe (204/98 due to 203 toolchange cycles vs Orca 50) | Match deferred-wait semantics, timing and target temperatures; emission counts differ due to toolchange-cycle splitting |
+
+Live-differential observations and divergences (beyond the seven recorded rows):
+
+- Type1/Type2 body geometry differs as expected from the recorded single-tower union: `prime_tower_infill_gap` is a Type1 spacing key in canonical, while canonical Type2 uses `wipe_tower_extra_spacing`/`wipe_tower_extra_flow` and `wipe_tower_bridging`; the port applies the Type1-style gap pitch to its one body, and Type1's `WipeTower::WipeTower` hardcodes `m_bridging(10.f)` in the installed binary. Live depth/geometry offsets are therefore not a formula mismatch inside the chosen single body.
+- `wipe_tower_filament=2` changes Orca Type2's live body volume/depth, while port's g-code output is unchanged (IR entity `tool_index=1` is pinned by AC-8).
+- On two-tool prints the port emits extra `CHANGE`/tool-change cycles per layer (`203` vs Orca `50` on `two_tool_10.3mf`, `1003` vs `250`, etc.), which explains the larger `M104`/`M109` counts in D12; this is pre-existing emitter scheduling outside the new tower-body entity emission, but it is visible in Rule 8.
+- Smooth timelapse: port implements AC-10 (suppresses `InjectionSite::TimeLapse` when `enable_prime_tower && timelapse_type == smooth/1`), while the installed OrcaSlicer 2.5.1 BBL Type1 run still emitted the user `time_lapse_gcode` template once per layer (50 markers). Port also emits only first-layer brim (no non-first-layer taper, DEV-221).
+- Idle-layer live fixture limitation: non-project 3mf objects are dropped to the bed by Orca's CLI loader, and a multi-pad floating object was rejected by the installed CLI; with toolchange span equal to tower span, `wipe_tower_no_sparse_layers` had no geometric delta in either engine on the live fixture. AC-4 unit coverage remains the verified gate.
+- Type2 custom-machine non-first layers emitted toolchange wipe rows without the full inner-perimeter/grid/wall body that the port emits every layer; this is part of the deferred Type1/Type2 selector/body-shape work rather than a hidden tweak to the single body.
+
+### Rule 9 deferral drafts (unnumbered — orchestrator assigns IDs)
+
+1. **Type1/Type2 tower selector and per-type geometry.** Implement `wipe_tower_type` selection so Type1 and Type2 body shapes/planning can diverge canonically (covers single-tower union, Type1 `wipe_tower_bridging` hardcode, `prime_tower_infill_gap` vs `wipe_tower_extra_spacing`, and Type2 per-layer wipe-integrated body vs full finish-layer body). Existing packet 20 records the union in `DEV-215`; this draft is the follow-up owner.
+2. **Soluble-lookahead solid trigger.** Canonical Type2 `finish_layer` forces solid infill when the next layer has a soluble filament wipe/ram; the packet's `finish_layer` body has no soluble-filament lookahead yet (also listed in `_20`'s out-of-scope note).
+3. **Emitter-side travel-avoid-perimeter routing through skip-point gaps.** `prime_tower_skip_points` currently controls only the open gap corridor in the outer wall; emitter travel avoidance through the gap is still deferred (`DEV-217`).
+4. **`single_extruder_multi_material` gating for `wait_for_temp_on_wipe_tower`.** Canonical `WipeTower2::wait_for_temp_enabled` disables the wait when `single_extruder_multi_material` is true; port gates on `wait_for_temp_on_wipe_tower` alone until SEMM lands (`DEV-219`).
+5. **Forced `wipe_tower_filament` live g-code emission.** Wire the forced 1-based finish filament selection into extrusion flow/tool-index path emission so live g-code geometry/tool choice matches Orca Type2 D7 (unit AC-8 already pins IR `tool_index`).
+6. **Toolchange-cycle grouping parity.** Align emitter per-layer toolchange scheduling/path ordering so two-tool prints do not emit extra `CHANGE` cycles (`203` vs Orca `50` on the Rule 8 two-tool fixture), which currently inflates purge/wipe and wait-temperature counts.
+7. **Smooth-timelapse template injection gate recheck.** Confirm against the target OrcaSlicer version whether `time_lapse_gcode` user-template injection in smooth+prime-tower mode is suppressed (documented `GCode.cpp::process_layer` gate / AC-10) or still emitted (observed 50 markers in installed 2.5.1 BBL Type1); reconcile port suppression behavior with the version matrix.
+8. **Orca-compatible live idle-layer fixture.** Add a project-format 3mf fixture that preserves floating/part z placements (or a supported split-part construction) so `wipe_tower_no_sparse_layers` can be live-diffed against Orca rather than only unit-tested (AC-4).

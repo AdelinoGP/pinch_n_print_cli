@@ -31,7 +31,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use slicer_ir::{BoundingBox3, ConfigValue, MeshIR, ObjectMesh, Point3};
+use slicer_ir::{BoundingBox3, MeshIR, ObjectMesh, Point3};
 use slicer_runtime::{run_slice, SliceRunOptions};
 
 fn workspace_root() -> PathBuf {
@@ -200,9 +200,13 @@ fn first_line_containing(gcode: &str, needle: &str) -> Option<usize> {
 /// this port; packet 58 § Deviations item 10 records that the port counts
 /// instances where canonical counts model objects).
 ///
-/// The fixture authors `enable_prime_tower: true` **twice** — globally and on
-/// object `cube#1`'s own scope — so each observation below is falsifiable: the
-/// authored values say `true`, the port must resolve `false`.
+/// The fixture authors `enable_prime_tower: true` globally (the key is now
+/// whole-print-only, so an object-scoped statement would be rejected), so each
+/// observation below is falsifiable: the authored value says `true`, the port
+/// must resolve `false` in both the default and every per-object config.
+///
+/// Packet 20 AC-N3: the forced-off override also takes precedence when
+/// `timelapse_type = "smooth"` (which otherwise keeps the tower).
 ///
 /// Falsified by: a `1` reaching the `CONFIG_BLOCK` (default resolved config), any
 /// region-carried per-object config reading `true`, a `;TYPE:Prime tower`
@@ -217,29 +221,19 @@ fn by_object_disables_prime_tower() {
         &[
             ("print_sequence", "\"by object\""),
             ("enable_prime_tower", "true"),
+            // Packet 20 AC-N3: the forced-off override takes precedence even
+            // when smooth timelapse (which otherwise requires/keeps the tower)
+            // is selected.
+            ("timelapse_type", "\"smooth\""),
         ],
     );
 
-    let mut mesh = two_cube_mesh(&root, 100.0);
+    let mesh = two_cube_mesh(&root, 100.0);
     let authored_global = std::fs::read_to_string(&config_path)
         .expect("the config file this fixture just wrote must be readable");
     assert!(
         authored_global.contains("\"enable_prime_tower\": true"),
         "fixture invariant: the default config must author the tower ON, got {authored_global}"
-    );
-    mesh.objects[1]
-        .config
-        .data
-        .insert("enable_prime_tower".to_owned(), ConfigValue::Bool(true));
-    let object_scope_authored = mesh.objects[1]
-        .config
-        .data
-        .get("enable_prime_tower")
-        .cloned();
-    assert_eq!(
-        object_scope_authored,
-        Some(ConfigValue::Bool(true)),
-        "fixture invariant: object cube#1 must author its own tower ON"
     );
 
     let outcome = run_slice(slice_options(&root, mesh, config_path)).expect(
@@ -295,8 +289,13 @@ fn by_object_disables_prime_tower() {
     // text inside the G-code.
     assert!(
         !gcode.contains(";TYPE:Prime tower"),
-        "a by-object print must emit no prime-tower section; found one in:\n{}",
+        "a by-object print (even with timelapse_type=smooth) must emit no prime-tower section; found one in:\n{}",
         section_lines(gcode, ";TYPE:Prime tower")
+    );
+    assert_eq!(
+        config_block_values(gcode, "timelapse_type"),
+        ["smooth"],
+        "the fixture's smooth timelapse selection must reach CONFIG_BLOCK (forcing the host override to run)"
     );
 }
 

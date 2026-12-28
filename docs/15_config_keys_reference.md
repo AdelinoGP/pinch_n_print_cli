@@ -251,6 +251,7 @@ is the authoritative catalog of their defaults and ranges.
 | `curr_bed_type` | enum | `—` | — (values: Cool Plate|Engineering Plate|High Temp Plate|Textured PEI Plate|Textured Cool Plate|Supertack Plate) | — | `machine-gcode-emit` |
 | `during_print_exhaust_fan_speed` | int | `60` | [0.0, 100.0] | — | `machine-gcode-emit` |
 | `enable_pressure_advance` | bool | `false` | — | — | `machine-gcode-emit` |
+| `enable_prime_tower` | bool | `false` | — | — | `machine-gcode-emit` |
 | `eng_plate_temp` | int | `—` | [0.0, 300.0] | — | `machine-gcode-emit` |
 | `eng_plate_temp_initial_layer` | int | `—` | [0.0, 300.0] | — | `machine-gcode-emit` |
 | `filament_change_extrusion_role_gcode` | string | `""` | — | — | `machine-gcode-emit` |
@@ -283,6 +284,8 @@ is the authoritative catalog of their defaults and ranges.
 | `textured_plate_temp` | int | `—` | [0.0, 300.0] | — | `machine-gcode-emit` |
 | `textured_plate_temp_initial_layer` | int | `—` | [0.0, 300.0] | — | `machine-gcode-emit` |
 | `time_lapse_gcode` | string | `""` | — | — | `machine-gcode-emit` |
+| `timelapse_type` | enum | `"traditional"` | — (values: traditional|smooth) | — | `machine-gcode-emit` |
+| `wait_for_temp_on_wipe_tower` | bool | `false` | — | — | `machine-gcode-emit` |
 | `align_infill_direction_to_model` | bool | `—` | — | — | `monotonic-infill` |
 | `infill_direction` | float | `—` | [0.0, 360.0] | — | `monotonic-infill` |
 | `initial_layer_line_width` | float_or_percent | `—` | [0.0, 2.0] | base `nozzle_diameter` | `monotonic-infill` |
@@ -554,6 +557,7 @@ is the authoritative catalog of their defaults and ranges.
 | `wave_overhang_pattern` | string | `"smart"` | — | — | `wave-overhangs` |
 | `wave_overhang_perimeter_overlap` | float | `0.1` | [0.0, 5.0] | — | `wave-overhangs` |
 | `wave_overhang_print_speed` | float | `2.0` | >= 0.1 | — | `wave-overhangs` |
+| `bed_exclude_area` | float-list | `—` | — | — | `wipe-tower` |
 | `belt_printer` | bool | `—` | — | — | `wipe-tower` |
 | `belt_purge_tower_enabled` | bool | `—` | — | — | `wipe-tower` |
 | `belt_slice_rotation` | string | `—` | — (values: none|x|y|z) | — | `wipe-tower` |
@@ -562,17 +566,28 @@ is the authoritative catalog of their defaults and ranges.
 | `belt_z_shift` | float | `—` | — | — | `wipe-tower` |
 | `enable_prime_tower` | bool | `false` | — | — | `wipe-tower` |
 | `filament_minimal_purge_on_wipe_tower` | float-list | `—` | >= 0.0 | — | `wipe-tower` |
+| `filament_prime_volume` | float | `—` | >= 1.0 | — | `wipe-tower` |
 | `flush_into_infill` | bool | `false` | — | — | `wipe-tower` |
 | `flush_into_objects` | bool | `false` | — | — | `wipe-tower` |
 | `flush_into_support` | bool | `false` | — | — | `wipe-tower` |
 | `flush_multiplier` | float | `0.3` | >= 0.0 | — | `wipe-tower` |
 | `flush_volumes_matrix` | float-list | `—` | — | — | `wipe-tower` |
 | `grab_length` | float | `0.0` | >= 0.0 | — | `wipe-tower` |
+| `layer_height` | float | `—` | >= 0.01 | — | `wipe-tower` |
 | `line_width` | float | `0.4` | [0.0, 2.0] | — | `wipe-tower` |
+| `prime_tower_brim_width` | float | `3.0` | >= -1.0 | — | `wipe-tower` |
+| `prime_tower_enable_framework` | bool | `false` | — | — | `wipe-tower` |
+| `prime_tower_infill_gap` | percent | `"150%"` | >= 100.0 | — | `wipe-tower` |
+| `prime_tower_skip_points` | bool | `true` | — | — | `wipe-tower` |
 | `prime_tower_width` | float | `60.0` | [1.0, 100.0] | — | `wipe-tower` |
 | `prime_volume` | float | `45.0` | >= 1.0 | — | `wipe-tower` |
 | `printable_area` | float-list | `—` | — | — | `wipe-tower` |
 | `retract_length` | float | `2.0` | [0.0, 20.0] | — | `wipe-tower` |
+| `timelapse_type` | enum | `"traditional"` | — (values: traditional|smooth) | — | `wipe-tower` |
+| `tool_change_on_wipe_tower` | bool | `false` | — | — | `wipe-tower` |
+| `wipe_tower_bridging` | float | `10.0` | — | — | `wipe-tower` |
+| `wipe_tower_filament` | int | `0` | >= 0.0 | — | `wipe-tower` |
+| `wipe_tower_no_sparse_layers` | bool | `false` | — | — | `wipe-tower` |
 | `wipe_tower_x` | float | `10.0` | [0.0, 300.0] | — | `wipe-tower` |
 | `wipe_tower_y` | float | `10.0` | [0.0, 300.0] | — | `wipe-tower` |
 <!-- END GENERATED: module-config-keys -->

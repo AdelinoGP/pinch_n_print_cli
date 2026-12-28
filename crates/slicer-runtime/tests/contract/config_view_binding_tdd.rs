@@ -535,3 +535,60 @@ fn parse_cli_config_source_output_feeds_bind_module_config_view_cleanly() {
     assert_eq!(view.get_float("density"), Some(0.42));
     assert!(view.get("undeclared").is_none());
 }
+
+/// Packet 20 AC-N1: a module that declares none of the prime-tower body keys
+/// sees `None` for every one of them through `bind_module_config_view`, while
+/// a module that declares one of them sees its value.
+#[test]
+fn prime_tower_body_keys_do_not_leak_to_undeclaring_modules() {
+    let prime_tower_keys: [(&str, ConfigValue); 14] = [
+        ("wipe_tower_bridging", ConfigValue::Float(12.5)),
+        ("wipe_tower_no_sparse_layers", ConfigValue::Bool(true)),
+        ("prime_tower_skip_points", ConfigValue::Bool(false)),
+        ("wipe_tower_filament", ConfigValue::Int(2)),
+        ("timelapse_type", ConfigValue::String("smooth".to_string())),
+        ("enable_prime_tower", ConfigValue::Bool(true)),
+        ("prime_tower_infill_gap", ConfigValue::Percent(200.0)),
+        ("prime_tower_brim_width", ConfigValue::Float(6.0)),
+        ("prime_tower_enable_framework", ConfigValue::Bool(true)),
+        ("layer_height", ConfigValue::Float(0.24)),
+        (
+            "bed_exclude_area",
+            ConfigValue::List(vec![
+                ConfigValue::String("0x0".into()),
+                ConfigValue::String("10x0".into()),
+                ConfigValue::String("10x10".into()),
+                ConfigValue::String("0x10".into()),
+            ]),
+        ),
+        (
+            "filament_prime_volume",
+            ConfigValue::List(vec![ConfigValue::Float(30.0), ConfigValue::Float(90.0)]),
+        ),
+        ("tool_change_on_wipe_tower", ConfigValue::Bool(true)),
+        ("wait_for_temp_on_wipe_tower", ConfigValue::Bool(true)),
+    ];
+    let mut source = HashMap::new();
+    for (key, value) in &prime_tower_keys {
+        source.insert((*key).to_string(), value.clone());
+    }
+    let resolved = resolved_from(source);
+
+    let undeclaring = module_with_config_keys("com.example.unrelated", &["density"]);
+    let view = bind_module_config_view(&undeclaring, &resolved);
+    for (key, _) in &prime_tower_keys {
+        assert!(
+            !view.contains_key(key),
+            "undeclaring module must not receive prime-tower key {key}"
+        );
+        assert!(
+            view.get(key).is_none() && view.get_float(key).is_none(),
+            "typed reads for {key} must be None on an undeclaring module"
+        );
+    }
+
+    // Positive control: a module that declares the key sees the value.
+    let declaring = module_with_config_keys("com.example.wipe", &["wipe_tower_bridging"]);
+    let declared_view = bind_module_config_view(&declaring, &resolved);
+    assert_eq!(declared_view.get_float("wipe_tower_bridging"), Some(12.5));
+}

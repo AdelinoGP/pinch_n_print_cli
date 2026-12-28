@@ -18,6 +18,8 @@
 #![warn(missing_docs)]
 #![warn(unused_imports)]
 
+use std::collections::BTreeMap;
+
 use slicer_ir::{
     ConfigValue, ConfigView, ExtrusionPath3D, ExtrusionRole, Point3WithWidth, PrintEntity,
     RegionKey,
@@ -30,10 +32,20 @@ use slicer_sdk::traits::{FinalizationModule, FinalizationOutputBuilder, LayerCol
 /// adjacent layers.
 const DEFAULT_LAYER_HEIGHT: f32 = 0.2;
 
+/// Canonical `wipe_tower_bridging` default (`PrintConfig.cpp`), in mm.
+const DEFAULT_WIPE_TOWER_BRIDGING: f32 = 10.0;
+
+/// Canonical `prime_tower_brim_width` default (`PrintConfig.cpp`), in mm.
+const DEFAULT_PRIME_TOWER_BRIM_WIDTH: f32 = 3.0;
+
+/// Canonical `prime_tower_infill_gap` default (`PrintConfig.cpp`), in percent.
+const DEFAULT_PRIME_TOWER_INFILL_GAP: f32 = 150.0;
+
 /// Wipe tower purge/prime path generator.
 ///
 /// Generates rectangular rectilinear scan-line purge extrusions at each
-/// tool change location across all layers.
+/// tool change location across all layers plus the canonical finish-layer body
+/// (inner perimeter, grid infill, outer wall, first-layer brim).
 pub struct WipeTower {
     tower_x: f32,
     tower_y: f32,
@@ -45,7 +57,8 @@ pub struct WipeTower {
     printable_area: Vec<(f32, f32)>,
     /// Per-filament-pair purge volumes in mm^3, indexed `[from_tool][to_tool]`.
     /// Empty when the profile supplied no `flush_volumes_matrix`, in which case
-    /// every tool change falls back to the flat `purge_volume`.
+    /// every tool change falls back to the flat `purge_volume` (or the
+    /// incoming tool's `filament_prime_volume` override).
     flush_volumes: Vec<Vec<f32>>,
     /// Scale applied to every `flush_volumes` entry. Inert while `flush_volumes`
     /// is empty — it never scales the `purge_volume` fallback.
@@ -68,6 +81,48 @@ pub struct WipeTower {
     /// When true on a belt printer, the synthetic belt purge prism replaces the
     /// classic rectangular wipe tower.
     belt_purge_tower_enabled: bool,
+    /// `prime_tower_infill_gap` percent (canonical default 150).
+    infill_gap_percent: f32,
+    /// `wipe_tower_bridging` mm (canonical default 10.0).
+    bridging: f32,
+    /// `wipe_tower_no_sparse_layers` (canonical default false).
+    no_sparse_layers: bool,
+    /// `prime_tower_skip_points` (canonical default true).
+    skip_points: bool,
+    /// 1-based forced body filament, 0 = auto.
+    wipe_tower_filament: i64,
+    /// Whether `timelapse_type` selects canonical smooth mode.
+    timelapse_smooth: bool,
+    /// `prime_tower_brim_width` mm; negative selects the auto height formula.
+    brim_width: f32,
+    /// `prime_tower_enable_framework`: force every layer to the first layer's depth.
+    enable_framework: bool,
+    /// Optional host `layer_height` override (mm); absent keeps the Δz derivation.
+    layer_height_override: Option<f32>,
+    /// Parsed `bed_exclude_area` polygon; empty when absent or degenerate.
+    bed_exclude_area: Vec<(f32, f32)>,
+    /// Per-incoming-tool `filament_prime_volume` overrides (mm^3).
+    filament_prime_volume: BTreeMap<u32, f32>,
+}
+
+/// Planned tower depths for one print.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TowerPlan {
+    /// Planned depth (mm) of the tower body on each input layer, in layer order.
+    pub layer_depths: Vec<f32>,
+    /// Tower-wide maximum depth (mm): max layer depth + line width.
+    pub max_depth: f32,
+    /// Whether the tower body is emitted on each input layer.
+    pub emit_body: Vec<bool>,
+    /// Indices of layers that emit body geometry.
+    pub body_layers: Vec<usize>,
+    /// Per-layer purge-block depths, in ascending `after_entity_index` order
+    /// (the tiling order).
+    pub tool_change_depths: Vec<Vec<f32>>,
+    /// Layer height (mm) used for each input layer.
+    pub layer_heights: Vec<f32>,
+    /// Whether canonical smooth timelapse mode produced the plan.
+    pub smooth: bool,
 }
 
 /// Canonical OrcaSlicer default for `filament_minimal_purge_on_wipe_tower`
@@ -173,6 +228,83 @@ fn parse_printable_area(raw: &[f64]) -> Result<Vec<(f32, f32)>, ModuleError> {
         ));
     }
     Ok(raw.chunks(2).map(|c| (c[0] as f32, c[1] as f32)).collect())
+}
+
+/// Read a numeric scalar from a `ConfigValue` (plain or percent spelling).
+fn config_value_f32(value: &ConfigValue) -> Option<f32> {
+    match value {
+        ConfigValue::Float(v) => Some(*v as f32),
+        ConfigValue::Int(i) => Some(*i as f32),
+        ConfigValue::Percent(p) => Some(*p as f32),
+        ConfigValue::FloatOrPercent { value, .. } => Some(*value as f32),
+        ConfigValue::String(text) => text
+            .trim()
+            .strip_suffix('%')
+            .unwrap_or(text.trim())
+            .parse::<f64>()
+            .ok()
+            .map(|v| v as f32),
+        _ => None,
+    }
+}
+
+/// Read a `percent`-typed config key's raw magnitude, falling back to `default`.
+fn read_percent(config: &ConfigView, key: &str, default: f32) -> f32 {
+    config
+        .get(key)
+        .and_then(config_value_f32)
+        .unwrap_or(default)
+}
+
+/// Collect a tool-scoped float vector from either a `List` value on the root
+/// view or per-tool child views (`config.for_tool(tool)`).
+fn read_tool_float_map(config: &ConfigView, key: &str) -> BTreeMap<u32, f32> {
+    let mut map = BTreeMap::new();
+    if let Some(ConfigValue::List(items)) = config.get(key) {
+        for (index, item) in items.iter().enumerate() {
+            if let Some(value) = config_value_f32(item) {
+                map.insert(index as u32, value);
+            }
+        }
+    }
+    for tool in config.tool_view_indices() {
+        if let Some(child) = config.for_tool(tool) {
+            if let Some(value) = child.get(key).and_then(config_value_f32) {
+                map.insert(tool, value);
+            }
+        }
+    }
+    if map.is_empty() {
+        if let Some(value) = config.get(key).and_then(config_value_f32) {
+            map.insert(0, value);
+        }
+    }
+    map
+}
+
+/// Parse `timelapse_type` accepting both the port's word vocabulary and
+/// canonical OrcaSlicer `s_keys_map_TimelapseType`'s `"0"` / `"1"` ingest
+/// spellings; any other value is a fatal config error naming the key.
+fn parse_timelapse_smooth(config: &ConfigView) -> Result<bool, ModuleError> {
+    match config.get("timelapse_type") {
+        None => Ok(false),
+        Some(ConfigValue::String(text)) => match text.as_str() {
+            "traditional" | "0" => Ok(false),
+            "smooth" | "1" => Ok(true),
+            other => Err(ModuleError::fatal(
+                6,
+                format!(
+                    "timelapse_type = {other:?} is invalid; expected \"traditional\" (\"0\") or \"smooth\" (\"1\")"
+                ),
+            )),
+        },
+        Some(other) => Err(ModuleError::fatal(
+            6,
+            format!(
+                "timelapse_type has unsupported value {other:?}; expected \"traditional\" (\"0\") or \"smooth\" (\"1\")"
+            ),
+        )),
+    }
 }
 
 /// Point-in-polygon test using ray casting (even-odd rule).
@@ -287,6 +419,42 @@ impl WipeTower {
         let flush_into_support = config.get_bool("flush_into_support").unwrap_or(false);
         let flush_into_objects = config.get_bool("flush_into_objects").unwrap_or(false);
         let belt_purge_tower_enabled = config.get_bool("belt_purge_tower_enabled").unwrap_or(false);
+
+        let infill_gap_percent = read_percent(
+            config,
+            "prime_tower_infill_gap",
+            DEFAULT_PRIME_TOWER_INFILL_GAP,
+        );
+        let bridging = config
+            .get_float("wipe_tower_bridging")
+            .map(|v| v as f32)
+            .unwrap_or(DEFAULT_WIPE_TOWER_BRIDGING);
+        let no_sparse_layers = config
+            .get_bool("wipe_tower_no_sparse_layers")
+            .unwrap_or(false);
+        let skip_points = config.get_bool("prime_tower_skip_points").unwrap_or(true);
+        let wipe_tower_filament = config.get_int("wipe_tower_filament").unwrap_or(0);
+        let timelapse_smooth = parse_timelapse_smooth(config)?;
+        let brim_width = config
+            .get_float("prime_tower_brim_width")
+            .map(|v| v as f32)
+            .unwrap_or(DEFAULT_PRIME_TOWER_BRIM_WIDTH);
+        let enable_framework = config
+            .get_bool("prime_tower_enable_framework")
+            .unwrap_or(false);
+        let layer_height_override = config
+            .get_float("layer_height")
+            .map(|v| v as f32)
+            .filter(|v| *v > 0.0);
+        let bed_exclude_area = match float_list_from_config(config, "bed_exclude_area") {
+            Some(raw) if raw.len() >= 6 && raw.len().is_multiple_of(2) => raw
+                .chunks(2)
+                .map(|pair| (pair[0] as f32, pair[1] as f32))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let filament_prime_volume = read_tool_float_map(config, "filament_prime_volume");
+
         Ok(Self {
             tower_x,
             tower_y,
@@ -305,59 +473,276 @@ impl WipeTower {
             flush_into_support,
             flush_into_objects,
             belt_purge_tower_enabled,
+            infill_gap_percent,
+            bridging,
+            no_sparse_layers,
+            skip_points,
+            wipe_tower_filament,
+            timelapse_smooth,
+            brim_width,
+            enable_framework,
+            layer_height_override,
+            bed_exclude_area,
+            filament_prime_volume,
         })
     }
 
-    /// Emitted depth (y-extent, in millimetres) of the purge box for a single
-    /// tool change: `rows * line_width`, where `rows = trunc(volume /
-    /// cross_section) + 1` is the scan-line row count `generate_purge_paths`
-    /// lays down (canonical `WipeTower2::get_wipe_depth`'s `int(...) + 1`).
-    ///
-    /// This is the `y_max - y_min` of the scan-line box `generate_purge_paths`
-    /// lays down, and both call it so the validated footprint and the emitted
-    /// footprint cannot drift. Canonical models the tower the same way — width
-    /// and depth are independent quantities there too (`WipeTower::get_depth`,
-    /// paired with `WipeTower::width` by `Print.cpp`'s `construct_mesh` call).
-    ///
-    /// Returns 0.0 for a degenerate cross section, matching
-    /// `generate_purge_paths`, which emits nothing in that case.
-    fn purge_depth_for(&self, layer_height: f32, tc: &slicer_ir::ToolChange) -> f32 {
-        let cross_section = self.line_width * layer_height * self.tower_width;
-        if cross_section <= 0.0 {
-            return 0.0;
-        }
-        let volume = self.effective_purge_volume(tc.from_tool, tc.to_tool, 0.0);
-        ((volume / cross_section).trunc() + 1.0) * self.line_width
+    /// Scan-line pitch in mm: `(prime_tower_infill_gap / 100) * line_width`.
+    /// Canonical default `150%` at `line_width = 0.4` yields `0.6` mm.
+    pub fn scan_pitch(&self) -> f32 {
+        (self.infill_gap_percent / 100.0) * self.line_width
     }
 
-    /// Largest [`purge_depth_for`](Self::purge_depth_for) any purge box in
-    /// `layers` will reach, or `None` when no tool change will emit anything.
-    ///
-    /// `None` is the single-filament case: no tool changes means no tower, so
-    /// there is no footprint to validate against the bed. The layer-height
-    /// derivation mirrors `run_finalization`'s exactly.
-    fn max_purge_depth(&self, layers: &[LayerCollectionView]) -> Option<f32> {
-        let mut max_depth: Option<f32> = None;
-        for (idx, view) in layers.iter().enumerate() {
-            if view.tool_changes().is_empty() {
-                continue;
-            }
-            let layer_height = if idx > 0 {
-                let dz = view.z() - layers[idx - 1].z();
-                if dz > 0.0 {
-                    dz
-                } else {
-                    DEFAULT_LAYER_HEIGHT
-                }
-            } else {
-                DEFAULT_LAYER_HEIGHT
-            };
-            for tc in view.tool_changes() {
-                let depth = self.purge_depth_for(layer_height, tc);
-                max_depth = Some(max_depth.map_or(depth, |m: f32| m.max(depth)));
+    /// Canonical `WipeTower::get_auto_brim_by_height`.
+    pub fn auto_brim_width(top_z: f32) -> f32 {
+        if top_z < 100.0 {
+            top_z / 100.0 * 8.0
+        } else {
+            8.0
+        }
+    }
+
+    /// Brim loop spacing: `line_width - layer_height * (1 - PI / 4)`.
+    pub fn brim_spacing(&self, layer_height: f32) -> f32 {
+        self.line_width - layer_height * (1.0 - std::f32::consts::FRAC_PI_4)
+    }
+
+    /// Effective brim width at the print's top Z (auto formula when negative).
+    pub fn effective_brim_width(&self, top_z: f32) -> f32 {
+        if self.brim_width < 0.0 {
+            Self::auto_brim_width(top_z)
+        } else {
+            self.brim_width
+        }
+    }
+
+    /// Number of outward brim loops on the first tower layer.
+    pub fn brim_loops(&self, top_z: f32, layer_height: f32) -> usize {
+        let spacing = self.brim_spacing(layer_height);
+        if spacing <= 0.0 {
+            return 0;
+        }
+        let width = self.effective_brim_width(top_z);
+        if width <= 0.0 {
+            return 0;
+        }
+        ((width + spacing / 2.0) / spacing).floor().max(0.0) as usize
+    }
+
+    /// Brim extent in mm: `loops_num * spacing`.
+    pub fn brim_extent(&self, top_z: f32, layer_height: f32) -> f32 {
+        self.brim_loops(top_z, layer_height) as f32 * self.brim_spacing(layer_height)
+    }
+
+    /// Canonical `WipeTower::get_limit_depth_by_height`.
+    fn limit_depth_by_height(max_height: f32) -> f32 {
+        const TABLE: [(f32, f32); 4] = [(5.0, 5.0), (100.0, 20.0), (250.0, 40.0), (350.0, 60.0)];
+        if max_height <= TABLE[0].0 {
+            return TABLE[0].1;
+        }
+        for pair in TABLE.windows(2) {
+            let (h0, d0) = pair[0];
+            let (h1, d1) = pair[1];
+            if max_height <= h1 {
+                return d0 + (max_height - h0) / (h1 - h0) * (d1 - d0);
             }
         }
-        max_depth
+        TABLE[TABLE.len() - 1].1
+    }
+
+    /// Whether smooth timelapse mode is active (requires the tower enabled).
+    pub fn smooth_timelapse_enabled(&self) -> bool {
+        self.enabled && self.timelapse_smooth
+    }
+
+    /// Emitted depth (y-extent, in millimetres) of one purge box for a tool
+    /// change: `rows * pitch`, where `rows = trunc(volume / cross_section) + 1`
+    /// is the scan-line row count and `pitch = scan_pitch()` (canonical
+    /// `WipeTower2::get_wipe_depth`).
+    fn block_depth_for(&self, layer_height: f32, volume: f32) -> f32 {
+        let cross_section = self.line_width * layer_height * self.tower_width;
+        let pitch = self.scan_pitch();
+        if cross_section <= 0.0 || pitch <= 0.0 {
+            return 0.0;
+        }
+        let rows = (volume / cross_section).trunc() + 1.0;
+        rows * pitch
+    }
+
+    /// Layer height used for layer `idx`: the host `layer_height` override
+    /// when present, else the Δz from the previous layer.
+    fn layer_height_for(&self, layers: &[LayerCollectionView], idx: usize) -> f32 {
+        if let Some(layer_height) = self.layer_height_override {
+            return layer_height;
+        }
+        if idx > 0 {
+            let dz = layers[idx].z() - layers[idx - 1].z();
+            if dz > 0.0 {
+                dz
+            } else {
+                DEFAULT_LAYER_HEIGHT
+            }
+        } else {
+            DEFAULT_LAYER_HEIGHT
+        }
+    }
+
+    /// Plan per-layer tower depths: block tiling depths, framework uniformity,
+    /// canonical `WipeTower2::plan_tower` backward max-propagation, idle-layer
+    /// membership (`wipe_tower_no_sparse_layers`), and smooth timelapse
+    /// equalisation.
+    pub fn plan_tower_depths(
+        &self,
+        layers: &[LayerCollectionView],
+    ) -> Result<TowerPlan, ModuleError> {
+        let n = layers.len();
+        let mut layer_heights = Vec::with_capacity(n);
+        let mut tool_change_depths: Vec<Vec<f32>> = Vec::with_capacity(n);
+        let mut has_tool_change = vec![false; n];
+
+        for (idx, view) in layers.iter().enumerate() {
+            let layer_height = self.layer_height_for(layers, idx);
+            layer_heights.push(layer_height);
+            let mut changes = view.tool_changes().to_vec();
+            changes.sort_by_key(|tc| tc.after_entity_index);
+            let mut depths = Vec::with_capacity(changes.len());
+            for tc in &changes {
+                let absorbed =
+                    self.absorbed_flush_volume(view.ordered_entities(), tc, layer_height);
+                let effective = self.effective_purge_volume(tc.from_tool, tc.to_tool, absorbed);
+                depths.push(self.block_depth_for(layer_height, effective));
+            }
+            has_tool_change[idx] = !changes.is_empty();
+            tool_change_depths.push(depths);
+        }
+
+        let smooth = self.smooth_timelapse_enabled();
+        let any_tool_change = has_tool_change.iter().any(|flag| *flag);
+        if !any_tool_change && !smooth {
+            return Ok(TowerPlan {
+                layer_depths: vec![0.0; n],
+                max_depth: 0.0,
+                emit_body: vec![false; n],
+                body_layers: Vec::new(),
+                tool_change_depths,
+                layer_heights,
+                smooth,
+            });
+        }
+
+        let mut raw_depths: Vec<f32> = tool_change_depths
+            .iter()
+            .map(|depths| depths.iter().sum())
+            .collect();
+        let top_z = layers.last().map(|layer| layer.z()).unwrap_or(0.0);
+        if smooth {
+            let min_depth = Self::limit_depth_by_height(top_z);
+            for depth in &mut raw_depths {
+                if *depth <= 0.0 {
+                    *depth = min_depth;
+                }
+            }
+        }
+
+        // `prime_tower_enable_framework`: force every tower layer to the
+        // first tower layer's depth (`WipeTower::generate_wipe_tower_blocks`).
+        if self.enable_framework {
+            if let Some(&first_depth) = raw_depths.first() {
+                for depth in raw_depths.iter_mut().skip(1) {
+                    *depth = first_depth;
+                }
+            }
+        }
+
+        // Canonical `WipeTower2::plan_tower` backward max-propagation: the
+        // planned depth of each layer starts at zero and is raised by every
+        // layer above it, then clamped to at least its own toolchanges_depth.
+        let line_width = self.line_width;
+        let mut max_depth = 0.0_f32;
+        let mut depths = vec![0.0_f32; n];
+        for layer_index in (0..n).rev() {
+            let this_layer_depth = depths[layer_index].max(raw_depths[layer_index]);
+            depths[layer_index] = this_layer_depth;
+            if this_layer_depth > max_depth - line_width {
+                max_depth = this_layer_depth + line_width;
+            }
+            for lower in 0..layer_index {
+                if depths[lower] - this_layer_depth < 2.0 * line_width {
+                    depths[lower] = this_layer_depth;
+                }
+            }
+        }
+
+        if smooth {
+            let equalised = depths.first().copied().unwrap_or(0.0);
+            depths.fill(equalised);
+            max_depth = if equalised > 0.0 {
+                equalised + line_width
+            } else {
+                0.0
+            };
+        }
+
+        let mut emit_body = vec![false; n];
+        let mut body_layers = Vec::new();
+        for idx in 0..n {
+            let emit = if smooth {
+                true
+            } else if self.no_sparse_layers {
+                has_tool_change[idx]
+            } else {
+                depths[idx] > 0.0
+            };
+            if emit {
+                emit_body[idx] = true;
+                body_layers.push(idx);
+            }
+        }
+
+        Ok(TowerPlan {
+            layer_depths: depths,
+            max_depth,
+            emit_body,
+            body_layers,
+            tool_change_depths,
+            layer_heights,
+            smooth,
+        })
+    }
+
+    /// Total number of tools in this print: the highest tool referenced by
+    /// layers/entities or the host topology, at least 1.
+    fn print_tool_count(&self, layers: &[LayerCollectionView]) -> u32 {
+        let mut max_tool = 0_u32;
+        for view in layers {
+            for entity in view.ordered_entities() {
+                max_tool = max_tool.max(entity.tool_index);
+                if let Some(tool) = entity.path.tool_index {
+                    max_tool = max_tool.max(tool);
+                }
+            }
+            for tc in view.tool_changes() {
+                max_tool = max_tool.max(tc.from_tool).max(max_tool.max(tc.to_tool));
+            }
+        }
+        (max_tool + 1).max(slicer_sdk::host::tool_count()).max(1)
+    }
+
+    /// Spacing between grid-infill lines: solid at the scan pitch on the first
+    /// tower layer; sparse at `max(pitch, wipe_tower_bridging)` later, falling
+    /// back to the pitch floor when the inner depth is shallower than the
+    /// bridging span.
+    fn grid_spacing_for(&self, first_tower_layer: bool, inner_depth: f32) -> f32 {
+        let pitch = self.scan_pitch();
+        if first_tower_layer {
+            return pitch;
+        }
+        let bridging = self.bridging.max(pitch);
+        if inner_depth < bridging {
+            pitch
+        } else {
+            bridging
+        }
     }
 
     /// Compute how much purge volume (mm³) is absorbed by flush-into targets
@@ -413,7 +798,7 @@ impl WipeTower {
     /// Returns `(ExtrusionPath3D, RegionKey)` pairs in the order:
     /// 1. Travel-to-tower entity (zero E)
     /// 2. Rectilinear scan-line wall entities — `rows = trunc(purge_volume /
-    ///    cross_section) + 1` full-width rows at `line_width` pitch (canonical
+    ///    cross_section) + 1` full-width rows at `scan_pitch()` pitch (canonical
     ///    `WipeTower2::get_wipe_depth`'s `int(...) + 1` rounding), so one tool
     ///    change lays down `rows * cross_section` mm³ exactly once, with no
     ///    second extrusion source.
@@ -433,6 +818,7 @@ impl WipeTower {
     /// `flush_volumes_matrix` entry for this tool change (see
     /// [`WipeTower::purge_volume_for`]), minus any volume absorbed by
     /// `flush_into_*` targets.
+    #[cfg(test)]
     fn generate_purge_paths(
         &self,
         z: f32,
@@ -441,8 +827,36 @@ impl WipeTower {
         _tc: &slicer_ir::ToolChange,
         purge_volume: f32,
     ) -> Vec<(ExtrusionPath3D, RegionKey)> {
+        self.generate_purge_paths_in_block(
+            z,
+            layer_height,
+            global_layer_index,
+            _tc,
+            purge_volume,
+            0.0,
+        )
+    }
+
+    /// Generate one tool change's purge box starting at `block_start_depth` mm
+    /// above `tower_y`.
+    ///
+    /// Multiple tool changes on the same layer tile disjointly by accumulating
+    /// each block's `rows * pitch` depth in ascending `after_entity_index`
+    /// order. Each scan row is `pitch = scan_pitch()` apart and the box depth
+    /// is `rows * pitch` (canonical `WipeTower2::get_wipe_depth` with row count
+    /// `trunc(volume / cross_section) + 1`).
+    fn generate_purge_paths_in_block(
+        &self,
+        z: f32,
+        layer_height: f32,
+        global_layer_index: u32,
+        _tc: &slicer_ir::ToolChange,
+        purge_volume: f32,
+        block_start_depth: f32,
+    ) -> Vec<(ExtrusionPath3D, RegionKey)> {
         let cross_section = self.line_width * layer_height * self.tower_width;
-        if cross_section <= 0.0 {
+        let pitch = self.scan_pitch();
+        if cross_section <= 0.0 || pitch <= 0.0 {
             return Vec::new();
         }
 
@@ -487,17 +901,12 @@ impl WipeTower {
         };
         pairs.push((travel_path, region_key.clone()));
 
-        // ── 2. Rectilinear scan-line wall entities ───────────────────────────
-        // The volume quotient is a row count, not a millimetre extent:
-        // `cross_section` is mm³ per full-width row, so `rows` is dimensionless
-        // and the depth is that many row pitches (canonical
-        // `WipeTower2::get_wipe_depth`, `WipeTower2.cpp`: `int(...) + 1` rows,
-        // one more than `ceil` on an exact quotient).
+        // ── 2. Rectilinear scan-line purge entities ──────────────────────────
         let rows = (purge_volume / cross_section).trunc() + 1.0;
-        let depth = rows * self.line_width;
+        let depth = rows * pitch;
         let x_min = self.tower_x;
         let x_max = self.tower_x + self.tower_width;
-        let y_min = self.tower_y;
+        let y_min = self.tower_y + block_start_depth;
         let y_max = y_min + depth;
 
         let mut y = y_min + self.line_width / 2.0;
@@ -542,7 +951,7 @@ impl WipeTower {
             pairs.push((path, region_key.clone()));
 
             forward = !forward;
-            y += self.line_width;
+            y += pitch;
         }
 
         if let Some(belt_floor) = self.belt_floor {
@@ -624,13 +1033,22 @@ impl WipeTower {
         let (from, to) = (from_tool as usize, to_tool as usize);
         let base = match self.flush_volumes.get(from).and_then(|row| row.get(to)) {
             Some(v) => v * self.flush_multiplier,
-            None => self.purge_volume,
+            None => self
+                .filament_prime_volume
+                .get(&to_tool)
+                .copied()
+                .unwrap_or(self.purge_volume),
         };
         // During the filament change, the extruder extrudes an extra length of
         // `grab_length` for the corresponding detection, so the purge can
         // reduce this length (canonical `GCode.cpp` toolchange path:
         // `wipe_volume = std::max(0.f, wipe_volume - grab_purge_volume)`).
         (base - self.grab_length * GRAB_CROSS_SECTION).max(0.0)
+    }
+
+    /// Per-tool `filament_prime_volume` override for `tool`, if authored.
+    pub fn filament_prime_volume_for(&self, tool: u32) -> Option<f32> {
+        self.filament_prime_volume.get(&tool).copied()
     }
 
     /// Smallest purge `tool` leaves on the tower: its entry in
@@ -673,6 +1091,183 @@ impl WipeTower {
     }
 }
 
+impl WipeTower {
+    /// Build a point for the module's plain-mm tower geometry.
+    fn body_point(&self, x: f32, y: f32, z: f32, flow_factor: f32) -> Point3WithWidth {
+        Point3WithWidth {
+            x,
+            y,
+            z,
+            width: self.line_width,
+            flow_factor,
+            overhang_quartile: None,
+            dist_to_top_mm: 0.0,
+            overhang_distance_mm: None,
+        }
+    }
+
+    /// Build a WipeTower-role path from `(x, y)` vertices at layer `z`.
+    fn body_path(&self, points: &[(f32, f32)], z: f32, flow_factor: f32) -> ExtrusionPath3D {
+        ExtrusionPath3D {
+            points: points
+                .iter()
+                .map(|(x, y)| self.body_point(*x, *y, z, flow_factor))
+                .collect(),
+            role: ExtrusionRole::WipeTower,
+            speed_factor: 1.0,
+            tool_index: None,
+            order_lock: None,
+        }
+    }
+
+    /// Push one body path through the belt-floor clipper when on a belt
+    /// printer, then into the anchor-free priority channel.
+    fn push_body_path(
+        &self,
+        output: &mut FinalizationOutputBuilder,
+        layer_index: u32,
+        path: ExtrusionPath3D,
+        tool_index: u32,
+        region_key: &RegionKey,
+    ) -> Result<(), ModuleError> {
+        let priority = ExtrusionRole::WipeTower.default_priority();
+        if let Some(belt_floor) = self.belt_floor {
+            let z = path.points.first().map(|p| p.z).unwrap_or(0.0);
+            for segment in belt_floor.clip_polyline_above_floor(&path.points, z) {
+                if segment.len() < 2 {
+                    continue;
+                }
+                let mut clipped = path.clone();
+                clipped.points = segment;
+                output
+                    .push_entity_with_priority(
+                        layer_index,
+                        clipped,
+                        tool_index,
+                        region_key.clone(),
+                        priority,
+                    )
+                    .map_err(|e| ModuleError::fatal(4, e))?;
+            }
+        } else {
+            output
+                .push_entity_with_priority(
+                    layer_index,
+                    path,
+                    tool_index,
+                    region_key.clone(),
+                    priority,
+                )
+                .map_err(|e| ModuleError::fatal(4, e))?;
+        }
+        Ok(())
+    }
+
+    /// Emit canonical `finish_layer` body geometry for one tower layer in
+    /// order: inner perimeter -> grid infill -> outer wall -> first-layer brim.
+    /// `wall_only` is the smooth timelapse deliverable (outer wall only).
+    #[allow(clippy::too_many_arguments)]
+    fn emit_finish_layer(
+        &self,
+        output: &mut FinalizationOutputBuilder,
+        layer_index: u32,
+        z: f32,
+        depth: f32,
+        layer_height: f32,
+        first_tower_layer: bool,
+        wall_only: bool,
+        body_tool_index: u32,
+        top_z: f32,
+    ) -> Result<(), ModuleError> {
+        if depth <= 0.0 || self.line_width <= 0.0 || self.tower_width <= 0.0 {
+            return Ok(());
+        }
+        let region_key = RegionKey {
+            global_layer_index: layer_index,
+            object_id: "__wipe_tower__".to_string(),
+            region_id: 0,
+            variant_chain: Vec::new(),
+        };
+        let x0 = self.tower_x;
+        let x1 = self.tower_x + self.tower_width;
+        let y0 = self.tower_y;
+        let y1 = self.tower_y + depth;
+
+        let inset = self.line_width;
+        let ix0 = x0 + inset;
+        let ix1 = x1 - inset;
+        let iy0 = y0 + inset;
+        let iy1 = y1 - inset;
+        let has_inner = ix1 > ix0 && iy1 > iy0;
+
+        if !wall_only {
+            // 1. Inner perimeter of the sparse section (closed rectangle).
+            if has_inner {
+                let points = [(ix0, iy0), (ix1, iy0), (ix1, iy1), (ix0, iy1), (ix0, iy0)];
+                let path = self.body_path(&points, z, 1.0);
+                self.push_body_path(output, layer_index, path, body_tool_index, &region_key)?;
+            }
+
+            // 2. Grid infill: horizontal lines at the solid/sparse spacing.
+            if has_inner {
+                let spacing = self.grid_spacing_for(first_tower_layer, iy1 - iy0);
+                if spacing > 0.0 {
+                    let mut y = iy0 + spacing * 0.5;
+                    while y < iy1 {
+                        let path = self.body_path(&[(ix0, y), (ix1, y)], z, 1.0);
+                        self.push_body_path(
+                            output,
+                            layer_index,
+                            path,
+                            body_tool_index,
+                            &region_key,
+                        )?;
+                        y += spacing;
+                    }
+                }
+            }
+        }
+
+        // 3. Outer wall: open gap corridor when skip points are enabled, else
+        // a closed loop (explicit closing repeat).
+        let outer_open = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+        let outer_closed = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)];
+        let outer_points: &[(f32, f32)] = if self.skip_points {
+            &outer_open
+        } else {
+            &outer_closed
+        };
+        let outer_path = self.body_path(outer_points, z, 1.0);
+        self.push_body_path(
+            output,
+            layer_index,
+            outer_path,
+            body_tool_index,
+            &region_key,
+        )?;
+
+        // 4. First-layer brim: outward-offset closed rectangle loops. Smooth
+        // timelapse keeps the first-layer brim (only the body infill/perimeter
+        // is wall-only), matching canonical `finish_layer_new`.
+        if first_tower_layer {
+            let loops = self.brim_loops(top_z, layer_height);
+            let spacing = self.brim_spacing(layer_height);
+            if loops > 0 && spacing > 0.0 {
+                for brim_loop in 1..=loops {
+                    let offset = spacing * brim_loop as f32;
+                    let (bx0, by0) = (x0 - offset, y0 - offset);
+                    let (bx1, by1) = (x1 + offset, y1 + offset);
+                    let points = [(bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1), (bx0, by0)];
+                    let path = self.body_path(&points, z, 1.0);
+                    self.push_body_path(output, layer_index, path, 0, &region_key)?;
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
+
 // ── SDK authoring-path adoption (TASK-111 / packet-17) ─────────────────
 //
 // `from_config` delegates to the existing `from_config` constructor.
@@ -698,88 +1293,159 @@ impl FinalizationModule for WipeTower {
             return Ok(());
         }
 
-        // Validate the 4 corners of the tower's real bounding rectangle against
-        // the bed polygon parsed at construction: `tower_width` wide by the
-        // deepest purge box any tool change in this print will lay down
-        // (`max_purge_depth`). The depth is NOT the width — the box is
-        // `rows * line_width` deep with `rows = trunc(purge_volume / (line_width
-        // · layer_height · tower_width)) + 1`, which is what
-        // `generate_purge_paths` emits and what canonical means by
-        // `WipeTower::get_depth` as distinct from `WipeTower::width`.
-        // Validating a `width × width` square instead rejected towers that fit
-        // (ticket 129).
-        //
-        // `None` means no layer carries a tool change, so no tower geometry is
-        // emitted at all; a print with no tool changes has no footprint to place
-        // and is not rejected for one.
-        if let Some(max_depth) = self.max_purge_depth(layers) {
-            let tower_corners = [
-                (self.tower_x, self.tower_y),
-                (self.tower_x + self.tower_width, self.tower_y),
-                (self.tower_x + self.tower_width, self.tower_y + max_depth),
-                (self.tower_x, self.tower_y + max_depth),
+        let tool_count = self.print_tool_count(layers);
+        if self.wipe_tower_filament > 0 && self.wipe_tower_filament > i64::from(tool_count) {
+            return Err(ModuleError::fatal(
+                7,
+                format!(
+                    "wipe_tower_filament = {} is out of range for this {}-tool print (valid range 1..={})",
+                    self.wipe_tower_filament, tool_count, tool_count
+                ),
+            ));
+        }
+        let forced_tool = if self.wipe_tower_filament > 0 {
+            Some((self.wipe_tower_filament - 1) as u32)
+        } else {
+            None
+        };
+
+        let plan = self.plan_tower_depths(layers)?;
+        let top_z = layers.last().map(|layer| layer.z()).unwrap_or(0.0);
+
+        // Validate the 4 corners of the tower's real bounding rectangle
+        // (width x deepest planned layer, widened by the first-layer brim)
+        // against `printable_area` and `bed_exclude_area`.
+        if !plan.body_layers.is_empty() || plan.max_depth > 0.0 {
+            let first_idx = plan.body_layers.first().copied().unwrap_or(0);
+            let first_layer_height = plan
+                .layer_heights
+                .get(first_idx)
+                .copied()
+                .unwrap_or(DEFAULT_LAYER_HEIGHT);
+            let brim_extent = if plan.smooth {
+                0.0
+            } else {
+                self.brim_extent(top_z, first_layer_height)
+            };
+            let corners = [
+                (self.tower_x - brim_extent, self.tower_y - brim_extent),
+                (
+                    self.tower_x + self.tower_width + brim_extent,
+                    self.tower_y - brim_extent,
+                ),
+                (
+                    self.tower_x + self.tower_width + brim_extent,
+                    self.tower_y + plan.max_depth + brim_extent,
+                ),
+                (
+                    self.tower_x - brim_extent,
+                    self.tower_y + plan.max_depth + brim_extent,
+                ),
             ];
-            for (cx, cy) in &tower_corners {
-                if !point_in_polygon(*cx, *cy, &self.printable_area) {
+            for (cx, cy) in corners {
+                if !point_in_polygon(cx, cy, &self.printable_area) {
                     return Err(ModuleError::fatal(
                         3,
                         format!(
-                            "wipe-tower corner ({:.3}, {:.3}) lies outside bed polygon",
-                            cx, cy
+                            "wipe_tower corner ({cx:.3}, {cy:.3}) lies outside printable_area bed polygon"
+                        ),
+                    ));
+                }
+                if !self.bed_exclude_area.is_empty()
+                    && point_in_polygon(cx, cy, &self.bed_exclude_area)
+                {
+                    return Err(ModuleError::fatal(
+                        3,
+                        format!(
+                            "wipe_tower corner ({cx:.3}, {cy:.3}) lies inside bed_exclude_area"
                         ),
                     ));
                 }
             }
         }
 
-        for (idx, view) in layers.iter().enumerate() {
-            if view.tool_changes().is_empty() {
-                continue;
-            }
+        let first_body_layer = plan.body_layers.first().copied();
+        let mut last_tool = 0_u32;
 
+        for (idx, view) in layers.iter().enumerate() {
             let z = view.z();
             let layer_index = view.layer_index();
-
-            let layer_height = if idx > 0 {
-                let dz = z - layers[idx - 1].z();
-                if dz > 0.0 {
-                    dz
-                } else {
-                    DEFAULT_LAYER_HEIGHT
-                }
-            } else {
-                DEFAULT_LAYER_HEIGHT
-            };
+            let layer_height = plan
+                .layer_heights
+                .get(idx)
+                .copied()
+                .unwrap_or(DEFAULT_LAYER_HEIGHT);
 
             // Snapshot tool_changes BEFORE any insertions to avoid index-remap
-            // confusion. Process in REVERSE order (highest after_entity_index first)
-            // so that insertions at higher indices do not shift lower indices.
-            let mut tool_changes = view.tool_changes().to_vec();
-            tool_changes.sort_by_key(|tc| std::cmp::Reverse(tc.after_entity_index));
-
-            for tc in &tool_changes {
-                let absorbed =
-                    self.absorbed_flush_volume(view.ordered_entities(), tc, layer_height);
-                let effective_purge =
-                    self.effective_purge_volume(tc.from_tool, tc.to_tool, absorbed);
-                let pairs =
-                    self.generate_purge_paths(z, layer_height, layer_index, tc, effective_purge);
-                // Insert entities starting at tc.after_entity_index + 1, in order.
-                // Each insert shifts later entities right by 1, so offset 0 → position K+1,
-                // offset 1 → K+2, etc. The SDK's apply_to handles remap for other
-                // ToolChange references with after_entity_index >= position.
-                let base_position = tc.after_entity_index + 1;
-                for (offset, (path, region_key)) in pairs.into_iter().enumerate() {
-                    let position = base_position + offset as u32;
-                    // The purge prints with the DESTINATION filament being changed
-                    // to (`tc.to_tool`) — the tower extrudes the incoming material to
-                    // flush the old colour. region_id is a pure identity post-split
-                    // and is never read as the tool (D-125 invariant).
-                    let tool_index = tc.to_tool;
-                    output
-                        .insert_entity_at(layer_index, position, path, tool_index, region_key)
-                        .map_err(|e| ModuleError::fatal(4, e))?;
+            // confusion. Compute tiling block indices in ascending
+            // `after_entity_index` order, then insert in REVERSE order (highest
+            // after_entity_index first) so insertions at higher indices do not
+            // shift lower indices.
+            let auto_tool = view
+                .tool_changes()
+                .iter()
+                .max_by_key(|tc| tc.after_entity_index)
+                .map(|tc| tc.to_tool)
+                .unwrap_or(last_tool);
+            if !view.tool_changes().is_empty() {
+                let mut changes = view.tool_changes().to_vec();
+                changes.sort_by_key(|tc| tc.after_entity_index);
+                // Accumulate each block's Y start in ascending
+                // `after_entity_index` order so blocks of unequal depth still
+                // tile disjointly; the old `k * block_depth` slot formula
+                // overlapped whenever volumes differed.
+                let mut block_starts = Vec::with_capacity(changes.len());
+                let mut cursor = 0.0_f32;
+                for tc in &changes {
+                    let absorbed =
+                        self.absorbed_flush_volume(view.ordered_entities(), tc, layer_height);
+                    let effective_purge =
+                        self.effective_purge_volume(tc.from_tool, tc.to_tool, absorbed);
+                    block_starts.push((cursor, effective_purge));
+                    cursor += self.block_depth_for(layer_height, effective_purge);
                 }
+                let mut work: Vec<(usize, slicer_ir::ToolChange)> =
+                    changes.into_iter().enumerate().collect();
+                work.sort_by_key(|(_, tc)| std::cmp::Reverse(tc.after_entity_index));
+
+                for (block_index, tc) in work {
+                    let (block_start_depth, effective_purge) = block_starts[block_index];
+                    let pairs = self.generate_purge_paths_in_block(
+                        z,
+                        layer_height,
+                        layer_index,
+                        &tc,
+                        effective_purge,
+                        block_start_depth,
+                    );
+                    let base_position = tc.after_entity_index + 1;
+                    for (offset, (path, region_key)) in pairs.into_iter().enumerate() {
+                        let position = base_position + offset as u32;
+                        let tool_index = tc.to_tool;
+                        output
+                            .insert_entity_at(layer_index, position, path, tool_index, region_key)
+                            .map_err(|e| ModuleError::fatal(4, e))?;
+                    }
+                }
+            }
+
+            if plan.emit_body.get(idx).copied().unwrap_or(false) {
+                let body_tool = forced_tool.unwrap_or(auto_tool);
+                self.emit_finish_layer(
+                    output,
+                    layer_index,
+                    z,
+                    plan.layer_depths[idx],
+                    layer_height,
+                    Some(idx) == first_body_layer,
+                    plan.smooth,
+                    body_tool,
+                    top_z,
+                )?;
+            }
+
+            if !view.tool_changes().is_empty() {
+                last_tool = auto_tool;
             }
         }
 
@@ -1020,10 +1686,13 @@ mod tests {
             "NC4 FAIL: expected run_finalization to return Err for tower outside bed, got Ok"
         );
         let err = result.unwrap_err();
-        // The error message must name the violating coordinate (contains "150").
+        // The error message must name the violating corner: the default 3.0 mm
+        // first-layer brim expands the footprint by 8 loops * 0.35708 mm =
+        // 2.8566 mm, so the left/top corner sits at 150 - 2.8566 = 147.143.
         assert!(
-            err.message.contains("150"),
-            "NC4 FAIL: error message does not name the violating coordinate (150). Got: {}",
+            err.message.contains("147.143") && err.message.contains("printable_area"),
+            "NC4 FAIL: error message must name the brim-expanded violating corner \
+             (147.143) and printable_area. Got: {}",
             err.message
         );
         assert!(

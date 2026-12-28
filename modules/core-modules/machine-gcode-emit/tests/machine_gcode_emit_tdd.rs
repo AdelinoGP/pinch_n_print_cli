@@ -1733,6 +1733,232 @@ fn timelapse_gate_run(extruder_count: u32, with_toolchange: bool) -> GcodeOutput
     )
 }
 
+/// Packet 20 AC-10: smooth timelapse with the prime tower enabled suppresses
+/// `InjectionSite::TimeLapse` on every topology (`GCode.cpp::process_layer`),
+/// while traditional spellings and `enable_prime_tower = false` keep the
+/// pre-existing `printer_structure`/`extruder_count` gate.
+#[test]
+fn smooth_timelapse_suppresses_traditional_snapshots() {
+    let base: Vec<(&str, ConfigValue)> = vec![
+        ("time_lapse_gcode", ConfigValue::String("TIMELAPSE".into())),
+        ("layer_change_gcode", ConfigValue::String("CHANGE".into())),
+    ];
+
+    let two_extruders = slicer_sdk::host::ToolTopology {
+        tool_count: 2,
+        extruder_count: 2,
+        filament_map: vec![0, 1],
+    };
+    for smooth in ["smooth", "1"] {
+        for structure in ["undefine", "corexy"] {
+            let mut pairs = base.clone();
+            pairs.push(("enable_prime_tower", ConfigValue::Bool(true)));
+            pairs.push(("timelapse_type", ConfigValue::String(smooth.into())));
+            pairs.push(("printer_structure", ConfigValue::String(structure.into())));
+            for topology in [
+                slicer_sdk::host::ToolTopology::single(),
+                two_extruders.clone(),
+            ] {
+                let raws = slicer_sdk::host::with_tool_topology(topology, || {
+                    raw_texts(&run(&pairs, &one_layer_commands()))
+                });
+                assert!(
+                    !raws.iter().any(|text| text == "TIMELAPSE"),
+                    "enable_prime_tower=true + timelapse_type={smooth} structure={structure} \
+                     must suppress traditional timelapse regardless of extruder_count; got {raws:?}"
+                );
+                assert!(
+                    raws.iter().any(|text| text == "CHANGE"),
+                    "smooth suppression must not remove layer_change_gcode; got {raws:?}"
+                );
+            }
+        }
+    }
+
+    // Traditional spellings keep the existing printer_structure gate on a
+    // single-extruder machine.
+    for traditional in ["traditional", "0"] {
+        let mut pairs = base.clone();
+        pairs.push(("enable_prime_tower", ConfigValue::Bool(true)));
+        pairs.push(("timelapse_type", ConfigValue::String(traditional.into())));
+        pairs.push(("printer_structure", ConfigValue::String("undefine".into())));
+        let injects =
+            slicer_sdk::host::with_tool_topology(slicer_sdk::host::ToolTopology::single(), || {
+                raw_texts(&run(&pairs, &one_layer_commands()))
+            });
+        assert!(
+            injects.iter().any(|text| text == "TIMELAPSE"),
+            "traditional timelapse on an undefined single-extruder machine must inject; got {injects:?}"
+        );
+
+        let suppressed =
+            slicer_sdk::host::with_tool_topology(slicer_sdk::host::ToolTopology::single(), || {
+                raw_texts(&run(&pairs, &one_layer_commands()))
+            });
+        *pairs.last_mut().expect("printer_structure pair") =
+            ("printer_structure", ConfigValue::String("corexy".into()));
+        let corexy =
+            slicer_sdk::host::with_tool_topology(slicer_sdk::host::ToolTopology::single(), || {
+                raw_texts(&run(&pairs, &one_layer_commands()))
+            });
+        assert!(
+            !corexy.iter().any(|text| text == "TIMELAPSE"),
+            "traditional timelapse on a single-extruder corexy must still be suppressed; got {corexy:?}"
+        );
+        assert!(suppressed.iter().any(|text| text == "TIMELAPSE"));
+    }
+
+    // enable_prime_tower=false leaves smooth in the existing structure gate.
+    let mut pairs = base.clone();
+    pairs.push(("enable_prime_tower", ConfigValue::Bool(false)));
+    pairs.push(("timelapse_type", ConfigValue::String("smooth".into())));
+    pairs.push(("printer_structure", ConfigValue::String("undefine".into())));
+    let injects =
+        slicer_sdk::host::with_tool_topology(slicer_sdk::host::ToolTopology::single(), || {
+            raw_texts(&run(&pairs, &one_layer_commands()))
+        });
+    assert!(
+        injects.iter().any(|text| text == "TIMELAPSE"),
+        "enable_prime_tower=false + smooth on undefine must match the old gate (inject); got {injects:?}"
+    );
+    *pairs.last_mut().expect("printer_structure pair") =
+        ("printer_structure", ConfigValue::String("corexy".into()));
+    let suppressed =
+        slicer_sdk::host::with_tool_topology(slicer_sdk::host::ToolTopology::single(), || {
+            raw_texts(&run(&pairs, &one_layer_commands()))
+        });
+    assert!(
+        !suppressed.iter().any(|text| text == "TIMELAPSE"),
+        "enable_prime_tower=false + smooth on single-extruder corexy keeps old suppression; got {suppressed:?}"
+    );
+}
+
+/// Packet 20 AC-18: `wait_for_temp_on_wipe_tower` emits a non-blocking preheat
+/// temperature ahead of `ToolChange { to: 1 }` and a blocking wait immediately
+/// before the first wipe-tower extrusion (`GCode::set_extruder` `defer_temp_wait`
+/// + `WipeTower2::toolchange_Change`).
+#[test]
+fn wait_for_temp_on_wipe_tower_defers_blocking_wait_to_tower() {
+    let commands = vec![
+        GCodeCommand::Raw {
+            text: ";LAYER_CHANGE".into(),
+        },
+        GCodeCommand::Raw {
+            text: ";Z:0.2".into(),
+        },
+        GCodeCommand::Raw {
+            text: ";HEIGHT:0.2".into(),
+        },
+        GCodeCommand::Raw {
+            text: ";LAYER_CHANGE".into(),
+        },
+        GCodeCommand::Raw {
+            text: ";Z:0.4".into(),
+        },
+        GCodeCommand::Raw {
+            text: ";HEIGHT:0.2".into(),
+        },
+        GCodeCommand::ToolChange {
+            after_entity_index: 0,
+            from: 0,
+            to: 1,
+        },
+        GCodeCommand::Move {
+            x: Some(10.0),
+            y: Some(10.0),
+            z: Some(0.4),
+            e: Some(0.01),
+            f: Some(1800.0),
+            role: ExtrusionRole::WipeTower,
+        },
+    ];
+
+    let enabled_pairs = [
+        ("enable_prime_tower", ConfigValue::Bool(true)),
+        ("wait_for_temp_on_wipe_tower", ConfigValue::Bool(true)),
+        (
+            "nozzle_temperature",
+            ConfigValue::List(vec![ConfigValue::Int(200), ConfigValue::Int(230)]),
+        ),
+    ];
+    let output = run(&enabled_pairs, &commands);
+    let emitted = output.commands();
+    let temperatures: Vec<(usize, u32, f32, bool)> = emitted
+        .iter()
+        .enumerate()
+        .filter_map(|(index, command)| match command {
+            GcodeOutputCommand::Command(GCodeCommand::Temperature {
+                tool,
+                celsius,
+                wait,
+            }) => Some((index, *tool, *celsius, *wait)),
+            _ => None,
+        })
+        .collect();
+    let tool_change_at = emitted
+        .iter()
+        .position(|command| {
+            matches!(
+                command,
+                GcodeOutputCommand::Command(GCodeCommand::ToolChange { to: 1, .. })
+            )
+        })
+        .expect("ToolChange to tool 1 must be re-emitted");
+    let wipe_move_at = emitted
+        .iter()
+        .position(|command| {
+            matches!(
+                command,
+                GcodeOutputCommand::Command(GCodeCommand::Move {
+                    role: ExtrusionRole::WipeTower,
+                    ..
+                })
+            )
+        })
+        .expect("wipe-tower Move must be re-emitted");
+
+    assert_eq!(
+        temperatures.len(),
+        2,
+        "expected one preheat and one blocking wait, got {temperatures:?}"
+    );
+    let (preheat_at, preheat_tool, preheat_c, preheat_wait) = temperatures[0];
+    assert_eq!((preheat_tool, preheat_c, preheat_wait), (1, 230.0, false));
+    assert!(
+        preheat_at < tool_change_at,
+        "non-blocking M104 must precede ToolChange({tool_change_at}), got {preheat_at}"
+    );
+    let (wait_at, wait_tool, wait_c, wait_wait) = temperatures[1];
+    assert_eq!((wait_tool, wait_c, wait_wait), (1, 230.0, true));
+    assert!(
+        tool_change_at < wait_at && wait_at < wipe_move_at,
+        "blocking M109 must sit between ToolChange({tool_change_at}) and tower wipe ({wipe_move_at}), got {wait_at}"
+    );
+
+    // Default false: neither temperature command is synthesized.
+    let disabled_output = run(
+        &[
+            ("enable_prime_tower", ConfigValue::Bool(true)),
+            (
+                "nozzle_temperature",
+                ConfigValue::List(vec![ConfigValue::Int(200), ConfigValue::Int(230)]),
+            ),
+        ],
+        &commands,
+    );
+    let any_temperature = disabled_output.commands().iter().any(|command| {
+        matches!(
+            command,
+            GcodeOutputCommand::Command(GCodeCommand::Temperature { .. })
+        )
+    });
+    assert!(
+        !any_temperature,
+        "wait_for_temp_on_wipe_tower=false must emit no wait temperatures; got {:?}",
+        disabled_output.commands()
+    );
+}
+
 #[test]
 fn timelapse_gate_reads_extruder_count_not_the_command_stream() {
     // Two extruders: the gate opens even with no ToolChange in the stream.
